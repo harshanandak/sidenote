@@ -80,6 +80,7 @@ pub(super) fn request_close(state: &mut State, tx: &mut rune::Tx) -> bool {
     let safe = state.live_close();
     if safe {
         CLOSE_ACCEPTED.set(true);
+        state.capture_launch_snapshot();
         tx.quit();
     }
     safe

@@ -22,6 +22,7 @@ pub(crate) mod hex_pin;
 pub mod home_rows;
 pub(crate) mod idle_pass;
 pub mod knowledge_scope;
+pub mod launch_snapshot;
 pub mod lid;
 pub mod meeting_completion;
 pub mod meeting_delete;

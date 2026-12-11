@@ -361,6 +361,9 @@ pub struct State {
     pub asks: HashMap<String, AskRun>,
     pub ask_errors: HashMap<String, String>,
     pub generation: u64,
+    launch_preview: Option<u64>,
+    launch_deferred_done: bool,
+    launch_guard: core::launch_snapshot::GenerationGuard,
     /// The sidebar is open (else a rail of icons). The view folds it once for a narrow window,
     /// so both are cells.
     pub sidebar_open: Cell<bool>,
@@ -444,7 +447,98 @@ pub struct State {
     pub poll_budget_started: Option<Sender<()>>,
 }
 
+fn stub_meetings(snapshot: &core::launch_snapshot::Snapshot) -> Vec<Meeting> {
+    snapshot
+        .rows
+        .iter()
+        .map(|row| Meeting {
+            folder: std::path::PathBuf::from(&row.folder),
+            device: row.device.clone(),
+            id: row.id.clone(),
+            title: row.title.clone(),
+            diary_title: String::new(),
+            summary: core::Summary {
+                title: row.title.clone(),
+                ..Default::default()
+            },
+            summary_raw: String::new(),
+            draft_raw: String::new(),
+            transcript_raw: String::new(),
+            routed: None,
+            routed_revision: String::new(),
+            summary_language: None,
+            notes_freshness: Default::default(),
+            notes: String::new(),
+            lines: Default::default(),
+            started: row
+                .started_ms
+                .and_then(chrono::DateTime::from_timestamp_millis)
+                .map(|at| at.with_timezone(&chrono::Local)),
+            minutes: row.minutes,
+            export_path: None,
+            tags: row.tags.clone(),
+            search: row.title.to_lowercase(),
+        })
+        .collect()
+}
+
 impl State {
+    fn capture_launch_snapshot(&mut self) {
+        if self.launch_preview.is_some() {
+            return;
+        }
+        let existing = core::launch_snapshot::Snapshot::load_default()
+            .map(|s| s.generation)
+            .unwrap_or(0);
+        let generation = existing.max(self.launch_guard.current()) + 1;
+        if !self.launch_guard.admit(generation) {
+            return;
+        }
+        let (width, height) = if self.app_w.get() >= 360.0 && self.app_h.get() >= 480.0 {
+            (self.app_w.get(), self.app_h.get())
+        } else {
+            DEFAULT_SIZE
+        };
+        let theme_mode = match self.theme_mode {
+            core::ThemeMode::Light => "light",
+            core::ThemeMode::Dark => "dark",
+            core::ThemeMode::System => "system",
+        };
+        let snapshot = core::launch_snapshot::capture(
+            &self.meetings,
+            &self.nav.meeting_project,
+            generation,
+            width,
+            height,
+            theme_mode,
+            Some(!self.sidebar_open.get()),
+        );
+        let _ = snapshot.write_to(&core::launch_snapshot::default_path());
+    }
+
+    fn launch_deferred_init(&mut self) {
+        if self.launch_deferred_done {
+            return;
+        }
+        self.launch_deferred_done = true;
+        let (runners, runner_error) = match ask_runners(core::list_runners()) {
+            Ok(r) => (r, None),
+            Err(e) => (Vec::new(), Some(e)),
+        };
+        let found = found_runners(&runners);
+        self.runner = default_runner(&runners, &found, core::last_used_runner().ok().flatten());
+        self.runner_found = found;
+        self.runners = runners;
+        self.runner_error = runner_error;
+        self.models = models::Models::load(&self.store.root, &self.config);
+        if self.config.features.annotations {
+            self.load_annotation_options();
+        }
+        if self.config.features.enabled(core::Feature::DailyCheck) && self.check.report.is_none() {
+            self.check.refresh();
+        }
+    }
+
     pub fn toggle_feature(&mut self, feature: core::Feature) {
         let result = core::Config::load_in(&self.store.root).and_then(|mut config| {
             config.features.toggle(feature);
@@ -539,24 +633,48 @@ impl State {
     }
 
     fn new_in(store: Option<StateStore>, delete_enabled: bool) -> Self {
+        Self::new_in_preview(store, delete_enabled, None)
+    }
+
+    fn new_in_preview(
+        store: Option<StateStore>,
+        delete_enabled: bool,
+        preview: Option<core::launch_snapshot::Snapshot>,
+    ) -> Self {
         #[cfg(test)]
         crate::test_paths::isolate();
+        let previewing = preview.is_some();
         let settle_recovery_error = core::settle::Store::default().recover().err();
         let delete_recovery_failed =
             delete_enabled && meeting_delete::maintain(&core::state_dir()).is_err();
-        let (meetings, scan_errors) = core::scan();
+        let (meetings, scan_errors) = match &preview {
+            Some(snapshot) => (stub_meetings(snapshot), Vec::new()),
+            None => core::scan(),
+        };
         let (events_tx, events_rx) = mpsc::channel();
         let store = store.unwrap_or_default();
-        let (runners, runner_error) = match ask_runners(core::list_runners()) {
-            Ok(r) => (r, None),
-            Err(e) => (Vec::new(), Some(e)),
+        let (runners, runner_error) = if previewing {
+            (Vec::new(), None)
+        } else {
+            match ask_runners(core::list_runners()) {
+                Ok(r) => (r, None),
+                Err(e) => (Vec::new(), Some(e)),
+            }
         };
-        let runner_found = found_runners(&runners);
-        let runner = default_runner(
-            &runners,
-            &runner_found,
-            core::last_used_runner().ok().flatten(),
-        );
+        let runner_found = if previewing {
+            HashSet::new()
+        } else {
+            found_runners(&runners)
+        };
+        let runner = if previewing {
+            None
+        } else {
+            default_runner(
+                &runners,
+                &runner_found,
+                core::last_used_runner().ok().flatten(),
+            )
+        };
         let (config, feature_error) = match core::Config::load_in(&store.root) {
             Ok(config) => (config, None),
             Err(error) => (
@@ -587,18 +705,23 @@ impl State {
             people,
             companies,
             updates: updates::Updates::default(),
-            models: models::Models::load(&store.root, &config),
+            models: if previewing {
+                models::Models::default()
+            } else {
+                models::Models::load(&store.root, &config)
+            },
             config,
             feature_error,
             selected: None,
             meetings,
             scan_errors,
             delete_recovery_failed,
-            short_recordings: core::recording_guard::short_recordings(
-                &core::state_dir(),
-                &core::meetings_dir(),
-            )
-            .unwrap_or_default(),
+            short_recordings: if previewing {
+                Vec::new()
+            } else {
+                core::recording_guard::short_recordings(&core::state_dir(), &core::meetings_dir())
+                    .unwrap_or_default()
+            },
             search: TextEdit::new(""),
             groups: Vec::new(),
             cursor: 0,
@@ -635,6 +758,11 @@ impl State {
             asks: HashMap::new(),
             ask_errors: HashMap::new(),
             generation: 0,
+            launch_preview: preview.as_ref().map(|s| s.generation),
+            launch_deferred_done: !previewing,
+            launch_guard: core::launch_snapshot::GenerationGuard::new(
+                preview.as_ref().map_or(0, |s| s.generation),
+            ),
             sidebar_open: Cell::new(!prefs.sidebar_collapsed.unwrap_or(false)),
             sidebar_sized: Cell::new(false),
             drawer_open: Cell::new(false),
@@ -689,7 +817,7 @@ impl State {
             #[cfg(test)]
             poll_budget_started: None,
         };
-        if s.config.features.annotations {
+        if !previewing && s.config.features.annotations {
             s.load_annotation_options();
         }
         let device_name = if rune::tooling::headless_run().is_some() {
@@ -717,7 +845,7 @@ impl State {
         s.refresh_list();
         s.load_saved();
         s.refresh_ask_model_input();
-        if s.config.features.enabled(core::Feature::DailyCheck) {
+        if !previewing && s.config.features.enabled(core::Feature::DailyCheck) {
             s.check.refresh();
         }
         if s.config.features.memory {
@@ -920,6 +1048,9 @@ impl State {
     }
 
     pub fn select(&mut self, id: &str, tx: &mut Tx) {
+        if self.launch_preview.is_some() {
+            return;
+        }
         self.hex.setup_on_missing = false;
         self.leave_delete_view();
         let timing = Operation::new(TimedAction::Meeting);
@@ -1986,6 +2117,10 @@ impl State {
                 }
                 self.last_updated = refresh::updated_at(self.last_updated, shared, content_changed);
                 startup::observe(startup::DATA_LOADED, Instant::now());
+                let was_preview = self.launch_preview.take();
+                if was_preview.is_some() || content_changed {
+                    self.capture_launch_snapshot();
+                }
             }
             Event::Progress {
                 id,
@@ -3544,6 +3679,43 @@ pub fn spec() -> AppSpec<State> {
     let mut spec = core_spec();
     spec.scenes = review_scenes::all(spec.scenes);
     spec
+}
+
+fn launch_snapshot_cached() -> Option<core::launch_snapshot::Snapshot> {
+    static SNAPSHOT: std::sync::OnceLock<Option<core::launch_snapshot::Snapshot>> =
+        std::sync::OnceLock::new();
+    SNAPSHOT
+        .get_or_init(|| {
+            if cfg!(test)
+                || rune::tooling::headless_run().is_some()
+                || startup::probe::active()
+                || isolated()
+            {
+                None
+            } else {
+                core::launch_snapshot::Snapshot::load_default()
+            }
+        })
+        .clone()
+}
+
+fn launch_window_size() -> (f32, f32) {
+    launch_snapshot_cached()
+        .and_then(|s| s.window_size())
+        .unwrap_or(DEFAULT_SIZE)
+}
+
+fn launch_init() -> State {
+    if let Some(snapshot) = launch_snapshot_cached() {
+        return State::new_in_preview(
+            None,
+            core::Config::default()
+                .features
+                .enabled(core::Feature::Delete),
+            Some(snapshot),
+        );
+    }
+    State::new()
 }
 
 fn core_spec() -> AppSpec<State> {
@@ -5294,7 +5466,7 @@ fn core_spec() -> AppSpec<State> {
                 s.tasks.inputs.owner.focused = true;
             }),
         ],
-        ..AppSpec::new("Sidenote", DEFAULT_SIZE, State::new, view)
+        ..AppSpec::new("Sidenote", launch_window_size(), launch_init, view)
     }
 }
 
@@ -5356,6 +5528,7 @@ pub fn run() {
             startup::observe(startup::FIRST_PAINT, f.at());
             refresh::first_frame();
             refresh_handle.update(|s, _| {
+                s.launch_deferred_init();
                 if let Some(handle) = &s.scan_tx {
                     handle.invalidate();
                     handle.request(s.refresh_options());
@@ -5370,6 +5543,90 @@ pub fn run() {
         }
     });
     window::configure(app).run();
+}
+
+#[cfg(test)]
+mod launch_snapshot_tests {
+    use super::*;
+
+    #[test]
+    fn launch_preview_renders_snapshot_rows_and_first_commit_is_bounded() {
+        crate::test_paths::isolate();
+        let snapshot = core::launch_snapshot::Snapshot {
+            version: core::launch_snapshot::VERSION,
+            generation: 11,
+            window_width: DEFAULT_SIZE.0,
+            window_height: DEFAULT_SIZE.1,
+            theme_mode: "system".into(),
+            sidebar_collapsed: None,
+            rows: (0..40)
+                .map(|i| core::launch_snapshot::Row {
+                    id: format!("1700000000000-{i}"),
+                    title: format!("Preview meeting {i}"),
+                    folder: format!("synthetic/{i}"),
+                    started_ms: Some(1_700_000_000_000 + i64::from(i) * 60_000),
+                    minutes: Some(30),
+                    project: None,
+                    device: None,
+                    tags: Vec::new(),
+                })
+                .collect(),
+        };
+        let now_ms = chrono::Local::now().timestamp_millis();
+        let mut snapshot = snapshot;
+        for (i, row) in snapshot.rows.iter_mut().enumerate() {
+            row.started_ms = Some(now_ms - i64::try_from(i).unwrap() * 60_000);
+        }
+        let started = Instant::now();
+        let preview_state = State::new_in_preview(None, true, Some(snapshot.clone()));
+        assert_eq!(preview_state.launch_preview, Some(11));
+        assert_eq!(preview_state.meetings.len(), 40);
+        let mut rt = rune::Runtime::new(
+            preview_state,
+            view,
+            snapshot.window_size().unwrap(),
+            rune::Env::default(),
+        );
+        rt.frame(0.0);
+        let preview_ms = started.elapsed().as_millis();
+        let texts: Vec<String> = rt
+            .elements()
+            .iter()
+            .filter_map(|e| e.text.as_deref().map(str::to_string))
+            .collect();
+        assert!(
+            texts.iter().any(|t| t == "40")
+                && texts.iter().any(|t| t.contains("meetings since yesterday")),
+            "snapshot counts must render on the first frame, texts: {texts:?}"
+        );
+        rt.state.go_meetings();
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(
+            rt.elements().iter().any(|e| e
+                .text
+                .as_deref()
+                .is_some_and(|t| t.contains("Preview meeting 0"))),
+            "snapshot rows must render in the meetings list"
+        );
+        preview_ms_configured(rt.state.launch_guard.current());
+        fn preview_ms_configured(current: u64) {
+            assert_eq!(
+                current, 11,
+                "a preview state must not advance the capture generation"
+            );
+        }
+
+        let started = Instant::now();
+        let mut full = rune::Runtime::new(State::new(), view, DEFAULT_SIZE, rune::Env::default());
+        full.frame(0.0);
+        let full_ms = started.elapsed().as_millis();
+        println!("launch first commit: with_snapshot={preview_ms}ms without_snapshot={full_ms}ms");
+        assert!(
+            preview_ms < 5_000,
+            "preview first commit took {preview_ms}ms"
+        );
+    }
 }
 
 #[cfg(test)]
