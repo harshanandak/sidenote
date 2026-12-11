@@ -1,5 +1,5 @@
 use rune::{Align, Color, Cx, El, Icon, Span, Tx, col, el, row};
-use rune_motion::tokens::{SETTLE, pair};
+use rune_motion::tokens::{INSTANT, SETTLE, pair};
 use rune_motion::{Spring, Transition};
 use sidenote::core::Urgency;
 use std::{rc::Rc, time::Duration};
@@ -172,7 +172,11 @@ fn save_line(save: Save<'_>, p: Palette) -> Option<El> {
         }
         Save::Idle => return None,
     };
-    Some(line.mt(4.0).key("save").transition(Transition::opacity()))
+    Some(
+        line.mt(4.0)
+            .key("save")
+            .transition(Transition::opacity().springs(pair::SNAP)),
+    )
 }
 
 pub(super) fn task_row(t: Task<'_>, density: Density, width: f32, reduced: bool, p: Palette) -> El {
@@ -219,8 +223,7 @@ pub(super) fn task_row(t: Task<'_>, density: Density, width: f32, reduced: bool,
     if done {
         name = name.strike(0, t.row.title.len(), None);
     }
-    let fade = Spring::new(0.18, 0.0);
-    let spring = if reduced { fade } else { SETTLE };
+    let spring = if reduced { INSTANT } else { SETTLE };
     let body = copy()
         .gap(if meeting_rail { 0.0 } else { 2.0 })
         .child(name.motion(spring));
@@ -439,6 +442,31 @@ fn row_states_draw_glyphs_without_pills_and_borders() {
                     assert_eq!(i.fill, p.faint.premul(1.0));
                 }
             }
+        }
+    }
+}
+
+#[test]
+fn sheet_motion_settles_to_idle() {
+    for reduced in [false, true] {
+        let p = super::theme::palette(false);
+        fn view(s: &(Palette, bool), _: &mut Cx<(Palette, bool)>) -> El {
+            sheet(1334.0, s.1, s.0)
+        }
+        let mut rt = rune::Runtime::new((p, reduced), view, (1334.0, 1250.0), rune::Env::default());
+        let mut frames = 0;
+        while rt.frame(1.0 / 60.0) {
+            frames += 1;
+            assert!(
+                frames < 120,
+                "rows still animating after {frames} frames (reduced={reduced})"
+            );
+        }
+        for _ in 0..30 {
+            assert!(
+                !rt.frame(1.0 / 60.0),
+                "idle rows sheet keeps requesting frames (reduced={reduced})"
+            );
         }
     }
 }

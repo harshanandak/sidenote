@@ -2,7 +2,8 @@
 use super::*;
 use crate::ui::widgets::{menu_row, menu_surface, menu_trigger};
 use rune::{Align, Side};
-use rune_motion::{Beat, Curve, Easing, Sequence};
+use rune_motion::tokens::CSS_ENTER;
+use rune_motion::{Beat, Sequence};
 
 const CHIP: &str = "meeting-sections";
 const GLOW: &[Beat] = &[Beat::new(0.0), Beat::new(0.66).opacity(0.0)];
@@ -19,16 +20,18 @@ pub(super) struct Visit {
     selected: Option<Section>,
     pulse: u64,
     open: bool,
+    reduced: bool,
 }
 
 impl Visit {
-    pub(super) fn sync(&mut self, m: &Meeting, tab: Tab, strip: bool) {
+    pub(super) fn sync(&mut self, m: &Meeting, tab: Tab, strip: bool, reduced: bool) {
         if !self.matches(m, tab) {
             *self = Self {
                 scope: Some((m.id.clone(), tab, m.has_summary())),
                 ..Self::default()
             };
         }
+        self.reduced = reduced;
         self.open &= !strip;
     }
 
@@ -56,7 +59,7 @@ impl Visit {
             key,
             label: label.into(),
         };
-        let glow = self.selected.as_ref() == Some(&section);
+        let glow = !self.reduced && self.selected.as_ref() == Some(&section);
         let role = if count.is_some() {
             roles::WORDMARK
         } else {
@@ -124,7 +127,7 @@ impl Visit {
             .label("Sections")
             .focus_group()
             .children(buttons);
-        let fade = Curve::tween(0.16, Easing::EASE_OUT);
+        let fade = CSS_ENTER;
         col()
             .h_full()
             .min_h(0.0)
@@ -179,4 +182,68 @@ fn jump(s: &mut State, tx: &mut Tx, section: &Section) {
     visit.selected = Some(section.clone());
     visit.pulse += 1;
     tx.scroll_key_to(&section.key, 12.0);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rune::{Env, Runtime};
+
+    fn heading_view(reduced: &bool, _: &mut rune::Cx<bool>) -> El {
+        let visit = Visit {
+            selected: Some(Section {
+                key: "sec-context".into(),
+                label: "Context".into(),
+            }),
+            pulse: 1,
+            reduced: *reduced,
+            ..Visit::default()
+        };
+        let mut sections = Vec::new();
+        let p = crate::ui::theme::palette(false);
+        visit.heading(
+            &mut sections,
+            "Context",
+            "sec-context".into(),
+            true,
+            None,
+            p,
+        )
+    }
+
+    fn heading_runtime(reduced: bool) -> Runtime<bool> {
+        Runtime::new(reduced, heading_view, (360.0, 200.0), Env::default())
+    }
+
+    #[test]
+    fn glow_sequence_finishes_and_the_page_goes_idle() {
+        let mut rt = heading_runtime(false);
+        rt.frame(0.0);
+        assert!(rt.find("section-glow-1").is_some());
+        let mut frames = 0;
+        while rt.frame(1.0 / 60.0) {
+            frames += 1;
+            assert!(frames < 120, "glow still animating after {frames} frames");
+        }
+        for _ in 0..30 {
+            assert!(
+                !rt.frame(1.0 / 60.0),
+                "idle heading keeps requesting frames"
+            );
+        }
+        assert_eq!(rt.presented("section-glow-1").unwrap().1, 0.0);
+    }
+
+    #[test]
+    fn glow_sequence_is_absent_under_reduced_motion() {
+        let mut rt = heading_runtime(true);
+        rt.frame(0.0);
+        assert!(rt.find("section-glow-1").is_none());
+        for _ in 0..30 {
+            assert!(
+                !rt.frame(1.0 / 60.0),
+                "reduced heading keeps requesting frames"
+            );
+        }
+    }
 }

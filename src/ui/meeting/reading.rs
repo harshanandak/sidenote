@@ -766,9 +766,15 @@ fn rail_task(s: &State, t: &TaskItem, width: f32, p: Palette) -> El {
         toggle: Some(toggle),
     };
     let id = t.meeting_id.clone();
-    rows::task_row(task, rows::Density::MeetingRail, width, false, p)
-        .key(format!("meeting-task-{index}"))
-        .on_press(move |s: &mut State| open_rail_task(s, &id, index))
+    rows::task_row(
+        task,
+        rows::Density::MeetingRail,
+        width,
+        s.ask_settings.reduced_motion.get(),
+        p,
+    )
+    .key(format!("meeting-task-{index}"))
+    .on_press(move |s: &mut State| open_rail_task(s, &id, index))
 }
 
 fn rail_list(s: &State, list: El, tasks: &[&TaskItem], width: f32, p: Palette) -> El {
@@ -1100,7 +1106,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
         (None, None, None)
     } else {
         let mut visit = s.meeting_ui.sections.borrow_mut();
-        visit.sync(m, s.meeting_tab, strip);
+        visit.sync(m, s.meeting_tab, strip, s.ask_settings.reduced_motion.get());
         let mut sections = Vec::new();
         let mut doc = narrative(s, m, p, &visit, &mut sections);
         visit.retain(&sections);

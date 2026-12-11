@@ -50,6 +50,7 @@ pub struct AskSettings {
     #[cfg(test)]
     pub(super) omit_codex_model: Option<usize>,
     pub reduced_motion: Cell<bool>,
+    pub(super) shown_seconds: Cell<u64>,
     pub details_open: Option<String>,
     pub retry_questions: HashMap<String, core::Message>,
     pub saved_all: bool,
@@ -102,6 +103,7 @@ impl AskSettings {
             #[cfg(test)]
             omit_codex_model: None,
             reduced_motion: Cell::default(),
+            shown_seconds: Cell::default(),
             details_open: None,
             retry_questions: HashMap::new(),
             saved_all: false,

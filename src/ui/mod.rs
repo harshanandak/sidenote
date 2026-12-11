@@ -2312,12 +2312,18 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     // another scope must not repaint a thread nobody can see; showing the
     // window or the thread attributes the elapsed time on that frame, as the
     // Hex pause does (`hex::window_shown` is false while iconic).
-    if !headless
-        && hex::window_shown()
-        && !s.ask_hidden
-        && s.asks.get(&s.ask_key()).is_some_and(|run| run.live)
-    {
-        changed = true;
+    if !headless && hex::window_shown() && !s.ask_hidden {
+        match s.asks.get(&s.ask_key()).filter(|run| run.live) {
+            Some(run) => {
+                let secs = run.started.elapsed().as_secs();
+                tx.wake_after(std::time::Duration::from_secs(1));
+                if secs != s.ask_settings.shown_seconds.get() {
+                    s.ask_settings.shown_seconds.set(secs);
+                    changed = true;
+                }
+            }
+            None => s.ask_settings.shown_seconds.set(0),
+        }
     }
     changed |= s.reconcile_failed_notes(Instant::now(), tx);
     changed |= s.live_tick_tx(tx);

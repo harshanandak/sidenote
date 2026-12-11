@@ -902,8 +902,13 @@ fn sentence_then(label: &str, action: &str) -> String {
     format!("{label}{end} {action}")
 }
 
-pub(super) fn live_recording_dot(size: f32, p: Palette) -> El {
-    dot(size, p.danger).looping(rune_motion::LoopSpec::opacity(1.8, 0.0, 0.55, 1.0))
+pub(super) fn live_recording_dot(size: f32, reduced: bool, p: Palette) -> El {
+    let dot = dot(size, p.danger);
+    if reduced {
+        dot
+    } else {
+        dot.looping(rune_motion::LoopSpec::opacity(1.8, 0.0, 0.55, 1.0))
+    }
 }
 
 fn owns_live_recording(s: &State, id: &str) -> bool {
@@ -972,9 +977,10 @@ fn recording_pill(s: &State, p: Palette, narrow: bool) -> Option<El> {
         None
     } else {
         match status {
-            RecordingStatus::Recording => {
-                Some(live_recording_dot(8.0, p).key("recording-live-dot"))
-            }
+            RecordingStatus::Recording => Some(
+                live_recording_dot(8.0, s.ask_settings.reduced_motion.get(), p)
+                    .key("recording-live-dot"),
+            ),
             RecordingStatus::Unknown => Some(dot(8.0, p.warn).key("recording-live-dot")),
             _ => None,
         }
@@ -1343,6 +1349,37 @@ mod tests {
         rt.settle_all();
         rt.frame(0.0);
         rt
+    }
+
+    #[test]
+    fn recording_dot_is_static_and_idle_under_reduced_motion() {
+        for reduced in [false, true] {
+            let p = crate::ui::theme::palette(false);
+            fn dot_view(
+                s: &(bool, crate::ui::theme::Palette),
+                _: &mut rune::Cx<(bool, crate::ui::theme::Palette)>,
+            ) -> El {
+                live_recording_dot(8.0, s.0, s.1).key("recording-dot")
+            }
+            let mut rt = Runtime::new((reduced, p), dot_view, (120.0, 80.0), Env::default());
+            rt.frame(0.0);
+            if reduced {
+                for _ in 0..30 {
+                    assert!(
+                        !rt.frame(1.0 / 60.0),
+                        "reduced recording dot keeps requesting frames"
+                    );
+                }
+                assert_eq!(rt.presented("recording-dot").unwrap().1, 1.0);
+            } else {
+                for _ in 0..120 {
+                    assert!(
+                        rt.frame(1.0 / 60.0),
+                        "recording dot loop stopped while recording"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
