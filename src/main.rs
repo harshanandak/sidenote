@@ -1,5 +1,5 @@
 #![cfg_attr(all(windows, feature = "desktop"), windows_subsystem = "windows")]
-#[cfg(feature = "desktop")]
+#[cfg(all(feature = "desktop", not(test)))]
 #[global_allocator]
 static ALLOCATOR: procwatch::alloc::Counting = procwatch::alloc::Counting::system();
 #[cfg(windows)]
