@@ -534,9 +534,10 @@ fn flat_item(s: &State, i: usize) -> Option<(&ListGroup, &ListItem, usize, bool)
 /// row's meeting index, id and title, the search text the hits are cut from,
 /// the layout width class, the palette and the font epoch. Unchanged across
 /// steady and scroll-only commits, so Rune skips its per-row key calls there.
-fn meetings_version(s: &State, _narrow: bool, p: Palette) -> (u64, u64, u64) {
+fn meetings_version(s: &State, narrow: bool, p: Palette) -> (u64, u64, u64) {
     use chrono::Datelike as _;
     let mut hash = super::theme::Fnv::new();
+    hash.value(u64::from(narrow));
     hash.text(&s.search.text);
     hash.value(match s.meetings_view {
         MeetingsView::All => 0,
@@ -992,6 +993,21 @@ mod tests {
                 .join("tools/ui-fixtures/screens/meetings/1793955600000-1"),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn meetings_version_changes_with_the_width_class() {
+        let state = home_state(solo_meeting());
+        let p = super::super::theme::palette(false);
+        assert_eq!(
+            meetings_version(&state, false, p),
+            meetings_version(&state, false, p)
+        );
+        assert_ne!(
+            meetings_version(&state, false, p),
+            meetings_version(&state, true, p),
+            "resizing across the breakpoint reused the other width's rows"
+        );
     }
 
     #[test]

@@ -753,7 +753,13 @@ fn transcript_rows(s: &State, m: &Meeting, p: Palette) -> (El, Rc<TranscriptWind
                         )
                     },
                 )
-                .virtual_rows_version((Rc::as_ptr(&window), tabs, page_w(s).to_bits(), epoch))
+                .virtual_rows_version((
+                    Rc::as_ptr(&window),
+                    tabs,
+                    page_w(s).to_bits(),
+                    epoch,
+                    super::theme::palette_epoch(&p),
+                ))
                 .on_visible_rows(move |s: &mut State, visible| {
                     if !visible.is_empty() {
                         s.meeting_ui.transcript_anchor =

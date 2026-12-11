@@ -152,6 +152,40 @@ fn desktop_transcript_aligns_time_speaker_and_text_columns() {
 }
 
 #[test]
+fn transcript_rows_recolor_when_the_system_theme_changes() {
+    if isolated() {
+        return;
+    }
+    let lines = vec![
+        line(Some(12), "You", "Print the map."),
+        line(Some(15), "You", "Add the route."),
+    ];
+    let mut rt = page(lines, (1320.0, 820.0), false);
+    assert_eq!(
+        element(&rt, "line-0/transcript-words").text_color,
+        Some(theme::palette(false).body)
+    );
+    super::virtual_transcript_tests::KEYS.with(|keys| keys.set(0));
+    rt.update(|s, _| s.theme_mode = core::ThemeMode::Dark);
+    rt.frame(0.0);
+    assert!(
+        super::virtual_transcript_tests::KEYS.with(|keys| keys.get()) > 0,
+        "the palette change did not invalidate the transcript row version"
+    );
+    let mut frames = 0;
+    while rt.frame(1.0 / 60.0) {
+        frames += 1;
+        assert!(frames < 120, "transcript theme transition did not settle");
+    }
+    assert_eq!(
+        element(&rt, "line-0/transcript-words").text_color,
+        Some(theme::palette(true).body),
+        "mounted transcript rows kept the previous theme's colors"
+    );
+    isolated_process::acknowledge_pass();
+}
+
+#[test]
 fn desktop_untimed_transcript_starts_at_the_row_edge() {
     if isolated() {
         return;
