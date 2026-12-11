@@ -211,15 +211,15 @@ impl WorkerTranscriber {
                 words,
                 confidence,
                 language,
-            } if reply_id == id => Ok(Transcript {
+                salvaged,
+            } if reply_id == id => Ok(transcript_from_wire(
+                chunk.start_ms,
                 text,
-                words: map_words(chunk.start_ms, &words),
+                words,
                 confidence,
                 language,
-                // Protocol v1 has no salvaged mark; the worker logs salvaged
-                // partials itself (sidenote-asr main).
-                salvaged: false,
-            }),
+                salvaged,
+            )),
             Response::Error {
                 id: error_id,
                 kind,
@@ -541,6 +541,25 @@ fn sample_count(len: usize) -> Result<u32, TranscribeError> {
         .map_err(|_| TranscribeError::InvalidAudio("audio chunk is too large".to_owned()))
 }
 
+/// Builds a [`Transcript`] from a worker response, keeping its `salvaged`
+/// mark so the session's manifest warning fires for salvaged partials.
+fn transcript_from_wire(
+    start_ms: u64,
+    text: String,
+    words: Vec<protocol::WireWord>,
+    confidence: Option<f32>,
+    language: Option<String>,
+    salvaged: bool,
+) -> Transcript {
+    Transcript {
+        text,
+        words: map_words(start_ms, &words),
+        confidence,
+        language,
+        salvaged,
+    }
+}
+
 /// Maps worker-relative word offsets onto the meeting timeline.
 fn map_words(start_ms: u64, words: &[protocol::WireWord]) -> Vec<Word> {
     words
@@ -677,6 +696,18 @@ mod tests {
         assert_eq!(
             remaining_until(deadline_after(Duration::ZERO)),
             Duration::ZERO
+        );
+    }
+
+    #[test]
+    fn a_salvaged_wire_response_maps_to_a_salvaged_transcript() {
+        // The mark must survive onto Transcript so session.rs's manifest
+        // warning path (transcript.salvaged) fires in production.
+        let transcript =
+            transcript_from_wire(1_000, "partial".to_owned(), Vec::new(), None, None, true);
+        assert!(transcript.salvaged);
+        assert!(
+            !transcript_from_wire(0, "clean".to_owned(), Vec::new(), None, None, false).salvaged
         );
     }
 

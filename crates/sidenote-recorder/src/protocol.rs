@@ -151,6 +151,12 @@ pub enum Response {
         confidence: Option<f32>,
         /// Language transcribed in, as a BCP 47 tag.
         language: Option<String>,
+        /// Whether `text` was salvaged from a decode the engine stopped
+        /// early (a truncated chunk); callers must mark it as such (a
+        /// manifest warning), never present it as a clean decode. Old
+        /// workers omit the field; it then defaults to `false`.
+        #[serde(default)]
+        salvaged: bool,
     },
     /// Answer to [`Request::Detect`]: speech spans relative to the chunk start, in
     /// milliseconds, sorted and non-overlapping.
@@ -251,6 +257,27 @@ mod tests {
         let samples = read_samples(&mut input, header.payload_samples()).unwrap();
         assert_eq!(samples, [0.5, -0.25, 0.0]);
         assert!(read_header::<Request>(&mut input).unwrap().is_none());
+    }
+
+    #[test]
+    fn transcript_without_salvaged_field_still_deserializes() {
+        // An old worker omits `salvaged`; it must default to false.
+        let old: Response = serde_json::from_str(
+            r#"{"type":"transcript","id":7,"text":"hi","words":[],"confidence":null,"language":null}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            old,
+            Response::Transcript {
+                salvaged: false,
+                ..
+            }
+        ));
+        let new: Response = serde_json::from_str(
+            r#"{"type":"transcript","id":7,"text":"hi","words":[],"confidence":null,"language":null,"salvaged":true}"#,
+        )
+        .unwrap();
+        assert!(matches!(new, Response::Transcript { salvaged: true, .. }));
     }
 
     #[test]

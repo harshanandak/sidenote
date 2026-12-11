@@ -126,6 +126,7 @@ impl Worker {
                 words: Vec::new(),
                 confidence: None,
                 language,
+                salvaged: false,
             };
         }
         let vad = self.vad.as_mut();
@@ -137,8 +138,9 @@ impl Worker {
         };
         match result {
             Ok(transcript) if transcript.salvaged => {
-                // Protocol v1 cannot carry the mark; the worker log is where
-                // a salvaged (incomplete) decode is recorded as such.
+                // The response carries the mark so the app records a
+                // salvaged (incomplete) decode in its manifest warnings;
+                // the worker log notes it too.
                 eprintln!(
                     "sidenote-asr: request {id} returned a salvaged partial transcript; \
                      it is incomplete by contract"
@@ -157,6 +159,7 @@ impl Worker {
                         .collect(),
                     confidence: transcript.confidence,
                     language: transcript.language.or(language),
+                    salvaged: true,
                 }
             }
             Ok(transcript) => Response::Transcript {
@@ -173,6 +176,7 @@ impl Worker {
                     .collect(),
                 confidence: transcript.confidence,
                 language: transcript.language.or(language),
+                salvaged: false,
             },
             Err(TranscribeFailure::Language(message)) => {
                 error(Some(id), ErrorKind::Language, message)
