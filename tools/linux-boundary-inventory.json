@@ -83,7 +83,7 @@
 
   "src/core/ask_session.rs": "30d959733b740b7228fd79e17fbaf33e8b8b2e7cd06ca37248be228d13c854ba",
 
-  "src/core/asr/onnx.rs": "2eba9905bf3e3da8174122a852c9e8837d750e2e7bea024badc3770f98cf0f81",
+  "src/core/asr/onnx.rs": "9eabfde1e8c244ad3c1d78458c0851db93b5fabe1ebc4c0034bf43f2a3aff715",
 
   "src/core/asr/onnx/indic_tests.rs": "4b17ace8ef158174d37f689d5a0c833f6757ba7d405d72b241d6b258bccae811",
 
@@ -187,7 +187,7 @@
 
   "src/core/meeting_router/inputs.rs": "6cfe7b902fc72d6ec7b24b80590cf95f2d906644622d28ff290d69f4ad2197c7",
 
-  "src/core/meeting_router/jobs.rs": "9eccba7a256532dd9ffcae0e3c089d48595a928f275fe2090634617cfff67fcc",
+  "src/core/meeting_router/jobs.rs": "c1eaeef5491af0299de0dddc6252eb24f366fe782fb2a4d848323a2783129445",
 
   "src/core/meeting_router/jobs/handoff.rs": "72363e9e8d36f378a511d61bef70771c893c8ac2a19e07d104ee0af551924eec",
 
@@ -225,9 +225,7 @@
 
   "src/core/meeting_router/revision/publication.rs": "da33ed11c6f1933e9e904e2ab5da62f1173c82a505407a7d1d66b74abaff2a97",
 
-  "src/core/meeting_router/vad.rs": "b0203465f9a611f25bae0e3b4481f60bf8fd635a7b5898b01575af839b2701a2",
-
-  "src/core/meeting_router/vad/linux_tests.rs": "2b4d89aa53b55d8a45dfeefd24808a1ff446f2a1a2036925bba21b4c577d5680",
+  "src/core/meeting_router/vad.rs": "37d9285cbb5f5d60147c5f62e67875c8e332d93dc49c87825fd145e34193a948",
 
   "src/core/meeting_watch.rs": "ebbc5f6e1098ccd9a234f67fcd468ace7f0b04b42ce693cc52a8f91b38ae7e65",
 
@@ -556,6 +554,8 @@
   "src/ui/models.rs": "e232d9c92e1a25e6fe822a69ff9d6782c29b3dfb41865ad73afdb3159f3e0425",
 
   "src/ui/notes_status.rs": "3197486a1ee1faf45d31ea788a2c8440e276d6dd99869b3bc3d17bae0f8a07d1",
+
+  "src/ui/perf.rs": "d5036a8910a53f2f6250ca647986c893395c5a2ab4732775471cdc3068fe0258",
 
   "src/ui/project_merge.rs": "042d7dc17e74c81f2cc8d338f87a3362b9df36f9e8be3686da873fedbc974579",
 
