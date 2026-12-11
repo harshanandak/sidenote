@@ -309,21 +309,11 @@ impl ModelStore {
         // One agent serves every piece of every file in this install, so
         // ureq keeps its connections alive per host (Hex #3746); a failure
         // rebuilds it, dropping the pooled connections.
-        let make_agent = || {
-            download_agent(
-                ureq::Agent::config_builder()
-                    .proxy(None)
-                    .https_only(true)
-                    .max_redirects(0)
-                    .timeout_resolve(Some(Duration::from_secs(3)))
-                    .http_status_as_error(false)
-                    .timeout_connect(Some(Duration::from_secs(15)))
-                    .timeout_per_read(Some(Duration::from_secs(3)))
-                    .timeout_recv_response(Some(Duration::from_secs(20)))
-                    .build(),
-            )
+        let mut source = HttpPieceSource {
+            agent: new_download_agent(),
+            url: "",
+            check,
         };
-        let mut agent = make_agent();
         let mut completed = 0;
         for f in m.files {
             check()?;
@@ -343,149 +333,22 @@ impl ModelStore {
                 fs::remove_file(&part)?;
                 offset = 0;
             }
-            // Ranged pieces over the one reused agent: pieces start at
-            // FIRST_PIECE and double (to MAX_PIECE) while each arrives
-            // within GROW_UNDER; a failure starts over at FIRST_PIECE on a
-            // fresh agent (Hex #3746). Every piece resumes at `offset`.
-            let mut size = FIRST_PIECE;
-            let mut failures = 0;
-            while offset < f.bytes {
-                check()?;
-                let range_end = piece_end_inclusive(offset, size, f.bytes);
-                let piece_started = Instant::now();
-                let mut response = match request(&agent, f.url, offset, Some(range_end), check) {
-                    Ok(response) => {
-                        failures = 0;
-                        response
-                    }
-                    Err(error) => {
-                        if error.kind() == io::ErrorKind::Interrupted {
-                            return Err(error);
-                        }
-                        failures += 1;
-                        if failures >= PIECE_ATTEMPTS {
-                            return Err(error);
-                        }
-                        agent = make_agent();
-                        size = FIRST_PIECE;
-                        std::thread::sleep(Duration::from_secs(2));
-                        continue;
-                    }
-                };
-                check()?;
-                if response.status() == 200 {
-                    // The server ignored the range: rewrite from the start,
-                    // still bounded to this piece's length below.
-                    offset = 0;
-                } else if response.status() == 206 {
-                    let expected = format!("bytes {offset}-");
-                    let range = response
-                        .headers()
-                        .get("content-range")
-                        .and_then(|v| v.to_str().ok())
-                        .unwrap_or("");
-                    if !range.starts_with(&expected) || !range.ends_with(&format!("/{}", f.bytes)) {
-                        return Err(store_io::invalid("Server returned an invalid resume range"));
-                    }
-                } else {
-                    return Err(io::Error::other(format!(
-                        "Download failed (HTTP {})",
-                        response.status().as_u16()
-                    )));
-                }
-                if response
-                    .headers()
-                    .get("content-length")
-                    .and_then(|v| v.to_str().ok())
-                    .and_then(|v| v.parse::<u64>().ok())
-                    .is_some_and(|len| len > f.bytes - offset)
-                {
-                    return Err(store_io::invalid("Download exceeds catalogue size"));
-                }
-                check()?;
-                let mut output = OpenOptions::new()
-                    .create(true)
-                    .write(true)
-                    .truncate(offset == 0)
-                    .append(offset > 0)
-                    .open(&part)?;
-                let mut reader = response.body_mut().as_reader();
-                let mut buffer = [0; 64 * 1024];
-                let mut last = Instant::now();
-                // The per-read timeout restarts on every byte, so a server trickling one byte at a
-                // time never trips it. After a minute in one piece, require a floor rate; the
-                // .part resumes. Reads stop at this piece's end: any body past it (a server that
-                // ignored the range) is dropped and re-fetched by range next piece.
-                let piece_end = piece_end_inclusive(offset, size, f.bytes) + 1;
-                let start_offset = offset;
-                progress(Progress {
-                    downloaded: completed + offset,
-                    total: m.bytes(),
-                    phase: Phase::Downloading,
-                });
-                let read_result = (|| -> io::Result<()> {
-                    while offset < piece_end {
-                        let n = read_download_chunk(&mut reader, &mut buffer, check)?;
-                        if n == 0 {
-                            break;
-                        }
-                        let take = (n as u64).min(piece_end - offset) as usize;
-                        output.write_all(&buffer[..take])?;
-                        offset += take as u64;
-                        let secs = piece_started.elapsed().as_secs();
-                        if secs >= 60 && offset - start_offset < secs * MIN_BYTES_PER_SEC {
-                            check()?;
-                            return Err(io::Error::new(
-                                io::ErrorKind::TimedOut,
-                                "The download is too slow. Try again later; it will resume.",
-                            ));
-                        }
-                        if last.elapsed() >= Duration::from_millis(150) {
-                            progress(Progress {
-                                downloaded: completed + offset,
-                                total: m.bytes(),
-                                phase: Phase::Downloading,
-                            });
-                            last = Instant::now();
-                        }
-                    }
-                    Ok(())
-                })();
-                if let Err(error) = read_result {
-                    output.sync_all()?;
-                    if error.kind() == io::ErrorKind::Interrupted
-                        || error.kind() == io::ErrorKind::TimedOut
-                    {
-                        return Err(error);
-                    }
-                    failures += 1;
-                    if failures >= PIECE_ATTEMPTS {
-                        return Err(error);
-                    }
-                    agent = make_agent();
-                    size = FIRST_PIECE;
-                    std::thread::sleep(Duration::from_secs(2));
-                    continue;
-                }
-                check()?;
-                output.sync_all()?;
-                drop(output);
-                if offset == start_offset {
-                    // The piece moved nothing; retrying the same range would spin.
-                    failures += 1;
-                    if failures >= PIECE_ATTEMPTS {
-                        return Err(io::Error::new(
-                            io::ErrorKind::TimedOut,
-                            "The download made no progress. Try again later; it will resume.",
-                        ));
-                    }
-                    agent = make_agent();
-                    size = FIRST_PIECE;
-                    std::thread::sleep(Duration::from_secs(2));
-                    continue;
-                }
-                size = next_piece_size(size, piece_started.elapsed());
-            }
+            source.url = f.url;
+            offset = download_pieces(
+                &mut source,
+                &part,
+                f.bytes,
+                offset,
+                check,
+                &mut |downloaded| {
+                    progress(Progress {
+                        downloaded: completed + downloaded,
+                        total: m.bytes(),
+                        phase: Phase::Downloading,
+                    })
+                },
+                &mut |wait| std::thread::sleep(wait),
+            )?;
             progress(Progress {
                 downloaded: completed + offset,
                 total: m.bytes(),
@@ -519,6 +382,217 @@ impl ModelStore {
 /// Integration seam for the pipeline lane, using the existing legacy-aware state_dir().
 pub fn installed_model_paths(id: &str) -> io::Result<Option<Vec<PathBuf>>> {
     ModelStore::default().installed_paths(id)
+}
+
+/// One ranged piece response: HTTP status, the `Content-Range` /
+/// `Content-Length` headers, and the body reader.
+struct PieceResponse {
+    status: u16,
+    content_range: String,
+    content_length: Option<u64>,
+    reader: Box<dyn Read>,
+}
+
+/// Source of ranged download pieces. Production uses [`HttpPieceSource`];
+/// tests substitute a scripted fake so the retry cap and range handling
+/// can be exercised without a server.
+trait PieceSource {
+    fn fetch(&mut self, offset: u64, range_end: u64) -> io::Result<PieceResponse>;
+    /// Drops pooled connections after a failure (a fresh agent).
+    fn reset(&mut self);
+}
+
+struct HttpPieceSource<'a> {
+    agent: ureq::Agent,
+    url: &'a str,
+    check: &'a (dyn Fn() -> io::Result<()> + 'a),
+}
+
+impl PieceSource for HttpPieceSource<'_> {
+    fn fetch(&mut self, offset: u64, range_end: u64) -> io::Result<PieceResponse> {
+        let response = request(&self.agent, self.url, offset, Some(range_end), self.check)?;
+        let status = response.status().as_u16();
+        let content_range = response
+            .headers()
+            .get("content-range")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_owned();
+        let content_length = response
+            .headers()
+            .get("content-length")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.parse::<u64>().ok());
+        Ok(PieceResponse {
+            status,
+            content_range,
+            content_length,
+            reader: Box::new(response.into_body().into_reader()),
+        })
+    }
+
+    fn reset(&mut self) {
+        self.agent = new_download_agent();
+    }
+}
+
+fn new_download_agent() -> ureq::Agent {
+    download_agent(
+        ureq::Agent::config_builder()
+            .proxy(None)
+            .https_only(true)
+            .max_redirects(0)
+            .timeout_resolve(Some(Duration::from_secs(3)))
+            .http_status_as_error(false)
+            .timeout_connect(Some(Duration::from_secs(15)))
+            .timeout_per_read(Some(Duration::from_secs(3)))
+            .timeout_recv_response(Some(Duration::from_secs(20)))
+            .build(),
+    )
+}
+
+/// Downloads `total` bytes into `part` in ranged pieces starting at
+/// `initial_offset`, returning the final offset. Pieces start at
+/// FIRST_PIECE and double (to MAX_PIECE) while each arrives within
+/// GROW_UNDER; a failure starts over at FIRST_PIECE on a fresh source.
+/// The consecutive-failure counter resets only when a piece completes
+/// having actually advanced the offset, so a server that accepts every
+/// request and then resets mid-body still trips the cap.
+fn download_pieces(
+    source: &mut dyn PieceSource,
+    part: &Path,
+    total: u64,
+    initial_offset: u64,
+    check: &impl Fn() -> io::Result<()>,
+    progress: &mut dyn FnMut(u64),
+    sleep: &mut dyn FnMut(Duration),
+) -> io::Result<u64> {
+    let mut offset = initial_offset;
+    let mut size = FIRST_PIECE;
+    let mut failures = 0;
+    while offset < total {
+        check()?;
+        let range_end = piece_end_inclusive(offset, size, total);
+        let piece_started = Instant::now();
+        let response = match source.fetch(offset, range_end) {
+            Ok(response) => response,
+            Err(error) => {
+                if error.kind() == io::ErrorKind::Interrupted {
+                    return Err(error);
+                }
+                failures += 1;
+                if failures >= PIECE_ATTEMPTS {
+                    return Err(error);
+                }
+                source.reset();
+                size = FIRST_PIECE;
+                sleep(Duration::from_secs(2));
+                continue;
+            }
+        };
+        check()?;
+        if response.status == 200 {
+            // The server ignored the range: rewrite from the start,
+            // still bounded to this piece's length below.
+            offset = 0;
+        } else if response.status == 206 {
+            let expected = format!("bytes {offset}-");
+            if !response.content_range.starts_with(&expected)
+                || !response.content_range.ends_with(&format!("/{total}"))
+            {
+                return Err(store_io::invalid("Server returned an invalid resume range"));
+            }
+        } else {
+            return Err(io::Error::other(format!(
+                "Download failed (HTTP {})",
+                response.status
+            )));
+        }
+        if response
+            .content_length
+            .is_some_and(|len| len > total - offset)
+        {
+            return Err(store_io::invalid("Download exceeds catalogue size"));
+        }
+        check()?;
+        let mut output = OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(offset == 0)
+            .append(offset > 0)
+            .open(part)?;
+        let mut reader = response.reader;
+        let mut buffer = [0; 64 * 1024];
+        let mut last = Instant::now();
+        // The per-read timeout restarts on every byte, so a server trickling one byte at a
+        // time never trips it. After a minute in one piece, require a floor rate; the
+        // .part resumes. Reads stop at this piece's end: any body past it (a server that
+        // ignored the range) is dropped and re-fetched by range next piece.
+        let piece_end = piece_end_inclusive(offset, size, total) + 1;
+        let start_offset = offset;
+        progress(offset);
+        let read_result = (|| -> io::Result<()> {
+            while offset < piece_end {
+                let n = read_download_chunk(&mut reader, &mut buffer, check)?;
+                if n == 0 {
+                    break;
+                }
+                let take = (n as u64).min(piece_end - offset) as usize;
+                output.write_all(&buffer[..take])?;
+                offset += take as u64;
+                let secs = piece_started.elapsed().as_secs();
+                if secs >= 60 && offset - start_offset < secs * MIN_BYTES_PER_SEC {
+                    check()?;
+                    return Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "The download is too slow. Try again later; it will resume.",
+                    ));
+                }
+                if last.elapsed() >= Duration::from_millis(150) {
+                    progress(offset);
+                    last = Instant::now();
+                }
+            }
+            Ok(())
+        })();
+        if let Err(error) = read_result {
+            output.sync_all()?;
+            if error.kind() == io::ErrorKind::Interrupted || error.kind() == io::ErrorKind::TimedOut
+            {
+                return Err(error);
+            }
+            failures += 1;
+            if failures >= PIECE_ATTEMPTS {
+                return Err(error);
+            }
+            source.reset();
+            size = FIRST_PIECE;
+            sleep(Duration::from_secs(2));
+            continue;
+        }
+        check()?;
+        output.sync_all()?;
+        drop(output);
+        if offset == start_offset {
+            // The piece moved nothing; retrying the same range would spin.
+            failures += 1;
+            if failures >= PIECE_ATTEMPTS {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "The download made no progress. Try again later; it will resume.",
+                ));
+            }
+            source.reset();
+            size = FIRST_PIECE;
+            sleep(Duration::from_secs(2));
+            continue;
+        }
+        // The piece completed and advanced the offset: only now does the
+        // consecutive-failure counter reset.
+        failures = 0;
+        size = next_piece_size(size, piece_started.elapsed());
+    }
+    Ok(offset)
 }
 /// The agent model downloads use. On Windows its HTTPS stops at TLS 1.2:
 /// through some managed proxies, TLS 1.3 connections failed mid-download
@@ -621,7 +695,7 @@ fn request(
     source: &str,
     offset: u64,
     end: Option<u64>,
-    check: &impl Fn() -> io::Result<()>,
+    check: &(dyn Fn() -> io::Result<()>),
 ) -> io::Result<ureq::http::Response<ureq::Body>> {
     let mut url = url::Url::parse(source).map_err(|_| store_io::invalid("Invalid model URL"))?;
     for _ in 0..8 {
@@ -790,6 +864,70 @@ mod integrity_tests {
             .expect("a hex catalog model")
             .id;
         assert!(store.remove_with_hex_dirs(hex_id, &[]).is_err());
+    }
+
+    /// A reader that yields a few bytes then resets, like a connection
+    /// dropped mid-body.
+    struct ResetReader {
+        left: usize,
+    }
+    impl Read for ResetReader {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            if self.left == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::ConnectionReset,
+                    "connection reset mid-body",
+                ));
+            }
+            let n = self.left.min(buffer.len());
+            buffer[..n].fill(7);
+            self.left -= n;
+            Ok(n)
+        }
+    }
+
+    /// A source that accepts every ranged request (206, valid range) and
+    /// then resets mid-body on every piece.
+    struct AlwaysResets {
+        fetches: u32,
+        total: u64,
+    }
+    impl PieceSource for AlwaysResets {
+        fn fetch(&mut self, offset: u64, range_end: u64) -> io::Result<PieceResponse> {
+            self.fetches += 1;
+            Ok(PieceResponse {
+                status: 206,
+                content_range: format!("bytes {offset}-{range_end}/{}", self.total),
+                content_length: Some(range_end - offset + 1),
+                reader: Box::new(ResetReader { left: 10 }),
+            })
+        }
+        fn reset(&mut self) {}
+    }
+
+    #[test]
+    fn a_server_always_resetting_mid_body_trips_the_retry_cap() {
+        let root = tempfile::tempdir().unwrap();
+        let part = root.path().join("synthetic.bin.part");
+        let mut source = AlwaysResets {
+            fetches: 0,
+            total: 1_000_000,
+        };
+        let check = || Ok(());
+        let result = download_pieces(
+            &mut source,
+            &part,
+            1_000_000,
+            0,
+            &check,
+            &mut |_| {},
+            &mut |_| {},
+        );
+        assert!(result.is_err(), "must fail after the cap, got {result:?}");
+        assert_eq!(
+            source.fetches, PIECE_ATTEMPTS,
+            "the cap trips after PIECE_ATTEMPTS consecutive mid-body resets"
+        );
     }
 
     #[test]
