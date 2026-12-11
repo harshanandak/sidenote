@@ -10,7 +10,8 @@ use std::{
     sync::{LazyLock, Mutex},
 };
 
-static UNKNOWN: Mutex<BTreeMap<PathBuf, (String, String)>> = Mutex::new(BTreeMap::new());
+static CLASSIFIED: Mutex<BTreeMap<PathBuf, (String, String, Eligibility)>> =
+    Mutex::new(BTreeMap::new());
 
 pub const EXPLANATION: &str =
     "Short recordings (under 30 seconds or 25 words) are hidden and not processed.";
@@ -116,11 +117,11 @@ pub fn eligibility(root: &Path, meetings: &Path, id: &str) -> io::Result<Eligibi
     let revision = super::recording_source::revision::input(&meetings.join(id)).ok();
     let path = state_path(root, id);
     let unknown_key = revision.clone().zip(revision::file(&path).ok());
-    if unknown_key
-        .as_ref()
-        .is_some_and(|key| UNKNOWN.lock().unwrap().get(&path) == Some(key))
+    if let Some(key) = &unknown_key
+        && let Some((input, state, result)) = CLASSIFIED.lock().unwrap().get(&path)
+        && (input, state) == (&key.0, &key.1)
     {
-        return Ok(Eligibility::Unknown);
+        return Ok(*result);
     }
     let state: State = store_io::read(&path)?;
     if super::paths::read_only() && state.input_revision != revision {
@@ -156,15 +157,12 @@ pub fn eligibility(root: &Path, meetings: &Path, id: &str) -> io::Result<Eligibi
         state.input_revision = revision;
         store_io::write(&path, &state)?;
     }
-    if cacheable
-        && result == Eligibility::Unknown
-        && let Some(key) = unknown_key
-    {
-        let mut cache = UNKNOWN.lock().unwrap();
+    if cacheable && let Some(key) = unknown_key {
+        let mut cache = CLASSIFIED.lock().unwrap();
         if cache.len() >= super::file_reads::ENTRIES_MAX {
             cache.clear();
         }
-        cache.insert(path, key);
+        cache.insert(path, (key.0, key.1, result));
     }
     Ok(result)
 }
@@ -541,6 +539,32 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
+    #[test]
+    fn unchanged_eligible_guard_does_not_reread_inputs() {
+        let root = fixture();
+        let meetings = root.join("meetings");
+        write(&root, serde_json::json!(30000), &"Synthetic ".repeat(25));
+        assert_eq!(
+            eligibility(&root, &meetings, ID).unwrap(),
+            Eligibility::Eligible
+        );
+        let reads = super::super::meeting_router::inputs::body_reads();
+        assert_eq!(
+            eligibility(&root, &meetings, ID).unwrap(),
+            Eligibility::Eligible
+        );
+        assert_eq!(super::super::meeting_router::inputs::body_reads(), reads);
+        fs::write(
+            meetings.join(ID).join("transcript.ndjson"),
+            b"invalid synthetic JSON",
+        )
+        .unwrap();
+        assert_eq!(
+            eligibility(&root, &meetings, ID).unwrap(),
+            Eligibility::Unknown
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
     #[test]
     fn unknown_idle_retry_is_shared_between_workers() {
         let root = fixture();

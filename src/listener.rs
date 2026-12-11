@@ -295,24 +295,48 @@ fn script_folders(
     meetings: &std::path::Path,
     meeting_id: Option<&str>,
 ) -> io::Result<Vec<PathBuf>> {
-    Ok(fs::read_dir(meetings)?
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|folder| {
-            folder
-                .file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|id| {
-                    meeting_id.is_none_or(|requested| requested == id)
-                        && (meetings == crate::core::meeting_parts::inputs(state)
-                            || !crate::core::meeting_parts::held_in(state, meetings, id)
-                                .unwrap_or(true))
-                        && crate::core::recording_guard::eligibility(state, meetings, id)
-                            .is_ok_and(|e| e == crate::core::recording_guard::Eligibility::Eligible)
-                })
-                && !folder.join("english-summary.json").is_file()
-        })
-        .collect())
+    // Held/pending state is scanned once for the corpus; holders and pending
+    // claims still take the full held_in path per folder.
+    let is_inputs = meetings == crate::core::meeting_parts::inputs(state);
+    let held_ids = (!is_inputs)
+        .then(|| crate::core::meeting_parts::held_ids(state).ok())
+        .flatten();
+    let any_pending = held_ids
+        .as_ref()
+        .map(|_| crate::core::meeting_parts::any_pending(state).unwrap_or(true));
+    let mut folders = Vec::new();
+    for entry in fs::read_dir(meetings)?.flatten() {
+        let folder = entry.path();
+        let Some(id) = folder.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if !meeting_id.is_none_or(|requested| requested == id) {
+            continue;
+        }
+        let held = if is_inputs {
+            false
+        } else if held_ids.as_ref().is_some() {
+            match (held_ids.as_ref().unwrap().contains(id), any_pending) {
+                (true, _) => true,
+                (false, Some(false)) => false,
+                _ => crate::core::meeting_parts::held_in(state, meetings, id).unwrap_or(true),
+            }
+        } else {
+            crate::core::meeting_parts::held_in(state, meetings, id).unwrap_or(true)
+        };
+        if held {
+            continue;
+        }
+        if !crate::core::recording_guard::eligibility(state, meetings, id)
+            .is_ok_and(|e| e == crate::core::recording_guard::Eligibility::Eligible)
+        {
+            continue;
+        }
+        if !folder.join("english-summary.json").is_file() {
+            folders.push(folder);
+        }
+    }
+    Ok(folders)
 }
 pub(crate) fn catch_up_routing_automatic(meetings: &std::path::Path) -> io::Result<()> {
     catch_up_routing(meetings, |id| {
@@ -323,15 +347,24 @@ fn catch_up_routing(
     meetings: &std::path::Path,
     mut enqueue: impl FnMut(&str) -> io::Result<()>,
 ) -> io::Result<()> {
-    for entry in fs::read_dir(meetings).at(Stage::CatchUpMeetings)? {
+    let mut entries = fs::read_dir(meetings).at(Stage::CatchUpMeetings)?;
+    // One parts scan for the corpus; on failure the per-folder check (and its
+    // error propagation) is kept.
+    let held_ids = crate::core::meeting_parts::held_ids(&crate::core::state_dir()).ok();
+    for entry in entries.by_ref() {
         let entry = entry.at(Stage::CatchUpMeetings)?;
         let id = entry.file_name().to_string_lossy().into_owned();
         if !id.is_empty()
             && id.bytes().any(|b| b.is_ascii_digit())
             && id.bytes().all(|b| b.is_ascii_digit() || b == b'-')
-            && !crate::core::meeting_parts::held(&crate::core::state_dir(), &id)?
         {
-            enqueue(&id).at(Stage::CatchUpRouting)?;
+            let held = match &held_ids {
+                Some(ids) => ids.contains(&id),
+                None => crate::core::meeting_parts::held(&crate::core::state_dir(), &id)?,
+            };
+            if !held {
+                enqueue(&id).at(Stage::CatchUpRouting)?;
+            }
         }
     }
     Ok(())
@@ -387,17 +420,38 @@ fn script_command(
     })
 }
 #[cfg(windows)]
+static SCRIPT_PROBE: std::sync::OnceLock<std::sync::Mutex<Option<(PathBuf, String, bool)>>> =
+    std::sync::OnceLock::new();
+#[cfg(windows)]
+fn script_accepts_folders(script: &std::path::Path) -> bool {
+    // The probe spawns PowerShell; an unchanged script file keeps its answer.
+    let fingerprint = crate::core::recording_source::revision::file(script).ok();
+    let cache = SCRIPT_PROBE.get_or_init(|| std::sync::Mutex::new(None));
+    if let Some(fingerprint) = &fingerprint
+        && let Some((path, cached, filtered)) = &*cache.lock().unwrap()
+        && path.as_path() == script
+        && cached == fingerprint
+    {
+        return *filtered;
+    }
+    let filtered = crate::platform::windows_powershell()
+        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-NonInteractive", "-Command",
+            "$ErrorActionPreference='Stop'; if ((Get-Command -Name $env:SIDENOTE_NOTES_SCRIPT).Parameters.ContainsKey('MeetingFolders')) { exit 0 }; exit 1"])
+        .env("SIDENOTE_NOTES_SCRIPT", script)
+        .output().is_ok_and(|output| output.status.success());
+    if let Some(fingerprint) = fingerprint {
+        *cache.lock().unwrap() = Some((script.to_owned(), fingerprint, filtered));
+    }
+    filtered
+}
+#[cfg(windows)]
 fn script_command_with_environment(
     script: &std::path::Path,
     folders: &[PathBuf],
     report: impl FnOnce(&str),
     refresh: impl FnOnce(&mut Command) -> io::Result<()>,
 ) -> io::Result<(Command, bool)> {
-    let filtered = crate::platform::windows_powershell()
-        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-NonInteractive", "-Command",
-            "$ErrorActionPreference='Stop'; if ((Get-Command -Name $env:SIDENOTE_NOTES_SCRIPT).Parameters.ContainsKey('MeetingFolders')) { exit 0 }; exit 1"])
-        .env("SIDENOTE_NOTES_SCRIPT", script)
-        .output().is_ok_and(|output| output.status.success());
+    let filtered = script_accepts_folders(script);
     let mut command = crate::platform::windows_powershell();
     if filtered {
         command.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-NonInteractive", "-Command",
@@ -964,6 +1018,37 @@ mod pipeline_tests {
             })
             .unwrap();
         }
+    }
+    #[cfg(target_os = "linux")]
+    fn idle_fixture(root: &std::path::Path, count: usize) -> (PathBuf, PathBuf) {
+        let state = root.join("state");
+        let meetings = root.join("meetings");
+        fs::create_dir_all(&state).unwrap();
+        for n in 0..count {
+            let folder = meetings.join(format!("1700000000000-{n}"));
+            fs::create_dir_all(&folder).unwrap();
+            fs::write(
+                folder.join("manifest.json"),
+                br#"{"status":"complete","duration_ms":30000}"#,
+            )
+            .unwrap();
+            fs::write(
+                folder.join("transcript.ndjson"),
+                serde_json::json!({"text":vec!["word";30].join(" ")}).to_string(),
+            )
+            .unwrap();
+        }
+        (state, meetings)
+    }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn script_folders_idle_tick_does_not_reread_unchanged_inputs() {
+        let root = tempfile::tempdir().unwrap();
+        let (state, meetings) = idle_fixture(root.path(), 12);
+        assert_eq!(script_folders(&state, &meetings, None).unwrap().len(), 12);
+        let reads = crate::core::meeting_router::inputs::body_reads();
+        assert_eq!(script_folders(&state, &meetings, None).unwrap().len(), 12);
+        assert_eq!(crate::core::meeting_router::inputs::body_reads(), reads);
     }
     #[cfg(windows)]
     fn script_command(

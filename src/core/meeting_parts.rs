@@ -985,6 +985,45 @@ pub fn held(root: &Path, id: &str) -> io::Result<bool> {
     Ok(scan_owner(root, id, false)?.is_some())
 }
 
+/// Every part id held by any logical meeting, from one scan. Batch form of
+/// [`held`] for corpus scans; a part claimed mid-scan is the caller's race, as
+/// it was between the per-folder check and enqueue.
+pub fn held_ids(root: &Path) -> io::Result<std::collections::BTreeSet<String>> {
+    let directory = root.join("local/meeting-parts");
+    if !file_reads::directory(&directory) {
+        return if directory.try_exists()? {
+            Err(store_io::invalid("Unsafe meeting parts folder"))
+        } else {
+            Ok(std::collections::BTreeSet::new())
+        };
+    }
+    let mut entries = std::fs::read_dir(&directory)?;
+    let mut held = std::collections::BTreeSet::new();
+    for entry in entries.by_ref().take(file_reads::ENTRIES_MAX) {
+        let path = entry?.path();
+        if path.extension().is_some_and(|e| e == "json") {
+            let id = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+            if let Some(meeting) = read_locked(&path, id)? {
+                held.extend(meeting.parts.into_iter().map(|part| part.id));
+            }
+        }
+    }
+    if entries.next().is_some() {
+        return Err(store_io::invalid(
+            "Meeting parts folder entry limit exceeded",
+        ));
+    }
+    Ok(held)
+}
+
+/// Whether any logical meeting awaits a part claim. One scan; the batch form
+/// of the pending half of [`held_in`].
+pub fn any_pending(root: &Path) -> io::Result<bool> {
+    Ok(list(root)?
+        .iter()
+        .any(|meeting| meeting.pending_start_ms.is_some()))
+}
+
 #[path = "meeting_parts_input.rs"]
 mod input;
 pub use input::{EndedNotes, NotesIntent};
