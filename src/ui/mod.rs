@@ -38,6 +38,7 @@ mod nav;
 mod notes_scene;
 mod notes_status;
 mod people;
+mod perf;
 mod project;
 mod project_merge;
 mod prompt_library;
@@ -5345,8 +5346,13 @@ pub fn run() {
             confirmation_drawn = updates::acknowledge_drawn_confirmation(rt);
         }
     });
+    let perf = std::sync::Arc::new(std::sync::Mutex::new(perf::Perf::start()));
+    let perf_frames = perf.clone();
     let mut first_frame = false;
     app = app.on_frame_encoded(move |f| {
+        if let Ok(mut perf) = perf_frames.lock() {
+            perf.record(f);
+        }
         if f.outcome() == rune::FrameOutcome::Drawn {
             sidenote::response_time::frame(f.at());
         }
@@ -5370,6 +5376,9 @@ pub fn run() {
         }
     });
     window::configure(app).run();
+    if let Ok(mut perf) = perf.lock() {
+        perf.shutdown();
+    }
 }
 
 #[cfg(test)]

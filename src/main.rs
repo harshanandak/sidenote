@@ -1,4 +1,7 @@
 #![cfg_attr(all(windows, feature = "desktop"), windows_subsystem = "windows")]
+#[cfg(feature = "desktop")]
+#[global_allocator]
+static ALLOCATOR: procwatch::alloc::Counting = procwatch::alloc::Counting::system();
 #[cfg(windows)]
 mod hex_probe;
 #[cfg(all(windows, test))]
