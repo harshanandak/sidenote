@@ -154,6 +154,9 @@ mod tests {
         (920576, 952832),
     ];
 
+    /// Coverage parity within 1 s: the GGUF detector may merge spans the
+    /// ONNX boundary rule split at a brief dip, so compare covered speech
+    /// rather than span-for-span identity.
     #[test]
     #[ignore = "requires HEX_VAD_MODEL (silero-vad-v6.2-F32.gguf) and HEX_VAD_WAV (16 kHz mono PCM16)"]
     fn gguf_detector_matches_onnx_spans_within_a_second() {
@@ -170,9 +173,6 @@ mod tests {
             .iter()
             .map(|&(start, end)| ((start * 1000 / 16_000) as u64, (end * 1000 / 16_000) as u64))
             .collect();
-        // Coverage parity within 1 s: the GGUF detector may merge spans the
-        // ONNX boundary rule split at a brief dip, so compare covered speech
-        // rather than span-for-span identity.
         let covered = |span: (u64, u64), others: &[(u64, u64)]| -> u64 {
             let mut total = 0;
             let mut cursor = span.0;
