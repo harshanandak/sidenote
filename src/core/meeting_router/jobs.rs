@@ -117,6 +117,8 @@ impl std::fmt::Display for CpuAssetsUnavailable {
 }
 impl std::error::Error for CpuAssetsUnavailable {}
 
+/// Silero VAD is GGUF now; the ONNX runtime is only required when an
+/// ONNX consumer (Anuvani LID or a local IndicConformer route) will run.
 #[cfg(all(windows, feature = "asr-runtime"))]
 fn require_cpu_assets(config: &RoutingConfig) -> std::result::Result<(), CpuAssetsUnavailable> {
     use super::super::model_catalog::ModelStore;
@@ -127,8 +129,6 @@ fn require_cpu_assets(config: &RoutingConfig) -> std::result::Result<(), CpuAsse
         (routes.supporting.is_empty() || config.language_mode == "off")
             .then_some(routes.primary.as_str())
     });
-    // Silero VAD is GGUF now; the ONNX runtime is only required when an
-    // ONNX consumer (Anuvani LID or a local IndicConformer route) will run.
     let needs_onnx = forced.is_none()
         || routes.routes.iter().any(|(language, route)| {
             route.provider == "local" && forced.is_none_or(|only| language == only)

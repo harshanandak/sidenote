@@ -290,13 +290,13 @@ fn script_result(result: io::Result<std::process::ExitStatus>) -> io::Result<()>
     }
 }
 
+/// Held/pending state is scanned once for the corpus; holders and pending
+/// claims still take the full held_in path per folder.
 fn script_folders(
     state: &std::path::Path,
     meetings: &std::path::Path,
     meeting_id: Option<&str>,
 ) -> io::Result<Vec<PathBuf>> {
-    // Held/pending state is scanned once for the corpus; holders and pending
-    // claims still take the full held_in path per folder.
     let is_inputs = meetings == crate::core::meeting_parts::inputs(state);
     let held_ids = (!is_inputs)
         .then(|| crate::core::meeting_parts::held_ids(state).ok())
@@ -349,14 +349,14 @@ fn catch_up_routing(
 ) -> io::Result<()> {
     catch_up_routing_in(&crate::core::state_dir(), meetings, enqueue)
 }
+/// One parts scan for the corpus; on failure the per-folder check (and its
+/// error propagation) is kept.
 fn catch_up_routing_in(
     state: &std::path::Path,
     meetings: &std::path::Path,
     mut enqueue: impl FnMut(&str) -> io::Result<()>,
 ) -> io::Result<()> {
     let mut entries = fs::read_dir(meetings).at(Stage::CatchUpMeetings)?;
-    // One parts scan for the corpus; on failure the per-folder check (and its
-    // error propagation) is kept.
     let held_ids = crate::core::meeting_parts::held_ids(state).ok();
     let any_pending = held_ids
         .as_ref()
@@ -433,9 +433,9 @@ fn script_command(
 #[cfg(windows)]
 static SCRIPT_PROBE: std::sync::OnceLock<std::sync::Mutex<Option<(PathBuf, String, bool)>>> =
     std::sync::OnceLock::new();
+/// The probe spawns PowerShell; an unchanged script file keeps its answer.
 #[cfg(windows)]
 fn script_accepts_folders(script: &std::path::Path) -> bool {
-    // The probe spawns PowerShell; an unchanged script file keeps its answer.
     let fingerprint = crate::core::recording_source::revision::file(script).ok();
     let cache = SCRIPT_PROBE.get_or_init(|| std::sync::Mutex::new(None));
     if let Some(fingerprint) = &fingerprint
