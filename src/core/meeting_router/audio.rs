@@ -132,3 +132,17 @@ impl Audio {
         Ok(chunks)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_recorder_track_opens_as_pcm16_audio() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("system.wav");
+        sidenote_recorder::track::write_empty_track(&path, 16_000).unwrap();
+        let audio = Audio::open(&[("system".to_owned(), path)]).unwrap();
+        assert_eq!(audio.duration(), 0.0);
+    }
+}
