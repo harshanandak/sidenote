@@ -9,7 +9,6 @@ use std::{
 };
 
 pub mod probe;
-pub mod projection;
 pub mod recovery;
 #[derive(Clone, Copy)]
 pub struct Stage(&'static str, u8);

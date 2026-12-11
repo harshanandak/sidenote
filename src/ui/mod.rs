@@ -2505,6 +2505,11 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
 }
 
 fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
+    // A launch preview is inert (see `view`); app-level shortcuts must not
+    // bypass it either (Ctrl+K finder, Ctrl+, settings, arrows and Enter).
+    if s.launch_preview.is_some() {
+        return true;
+    }
     if s.ask_settings.runner_picker_dismissed {
         return true;
     }
@@ -3049,6 +3054,14 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     meeting_delete::overlay(s, p, &mut layer);
     layer.extend(updates::notice(s, p));
     let root = rune_kit::root(app, layer).on_window_focus(window_focus);
+    // The launch preview stands in for data that has not loaded yet: its rows
+    // are stubs, so nothing in it may be pressed, focused, scrolled or dropped
+    // on. Inert passes every input through without running a handler inside.
+    let root = if s.launch_preview.is_some() {
+        root.inert()
+    } else {
+        root
+    };
     startup::probe::mark(startup::probe::Stage::ViewBuilt, Instant::now);
     root
 }
@@ -5617,14 +5630,292 @@ mod launch_snapshot_tests {
             );
         }
 
-        let started = Instant::now();
-        let mut full = rune::Runtime::new(State::new(), view, DEFAULT_SIZE, rune::Env::default());
-        full.frame(0.0);
-        let full_ms = started.elapsed().as_millis();
-        println!("launch first commit: with_snapshot={preview_ms}ms without_snapshot={full_ms}ms");
         assert!(
             preview_ms < 5_000,
             "preview first commit took {preview_ms}ms"
+        );
+    }
+
+    const CORPUS_MEETINGS: usize = 185;
+    const CORPUS_PREFIX: &str = "1790000000000";
+
+    fn corpus_folder(i: usize) -> std::path::PathBuf {
+        core::meetings_dir().join(format!("{CORPUS_PREFIX}-{i}"))
+    }
+
+    /// Writes a realistic corpus: one saved meeting folder per day, each with a
+    /// manifest, a summary with topics and tasks, a ~45-minute transcript and
+    /// notes, so a full scan reads and parses what a real library costs.
+    fn write_corpus() -> Vec<std::path::PathBuf> {
+        use std::fmt::Write as _;
+        let now_ms = chrono::Local::now().timestamp_millis();
+        let speakers = ["Maya", "You", "Alex", "Priya"];
+        let sentences = [
+            "We agreed to reserve the workshop room for the next planning session and send the agenda by Friday.",
+            "The budget line for tooling needs a second quote before procurement can approve the purchase.",
+            "Action from last week is still open, so we reassign it and set a date to check again.",
+            "Customer feedback points at onboarding, and the team wants a smaller first step shipped soon.",
+            "Risk noted: the vendor timeline slips if the data export arrives after the freeze.",
+            "Decision: keep the current stack, revisit the migration question next quarter with numbers.",
+            "Follow-up needed with finance on the invoice schedule and the remaining headcount plan.",
+            "Prototype results look promising, but load testing has to cover the peak-hour case first.",
+        ];
+        (0..CORPUS_MEETINGS)
+            .map(|i| {
+                let folder = corpus_folder(i);
+                std::fs::create_dir_all(&folder).unwrap();
+                // Newest first: meeting 0 is today, each next one a day older.
+                let started_ms = now_ms - i64::try_from(i).unwrap() * 86_400_000 - 3_600_000;
+                let title = format!("Corpus meeting {i}: quarterly planning review");
+                let manifest = serde_json::json!({
+                    "status": "complete",
+                    "title": title,
+                    "title_source": "user",
+                    "created_at_ms": started_ms,
+                    "duration_ms": 2_700_000.0,
+                    "tags": ["work", "planning"],
+                    "speakers": [],
+                });
+                std::fs::write(
+                    folder.join("manifest.json"),
+                    serde_json::to_string(&manifest).unwrap(),
+                )
+                .unwrap();
+                let topics: Vec<_> = (0..6)
+                    .map(|t| {
+                        serde_json::json!({
+                            "title": format!("Topic {} for meeting {i}", t + 1),
+                            "points": (0..4).map(|p| serde_json::json!({
+                                "type": "note",
+                                "text": format!("{} Point {} discussed the plan, the risks and the next step in detail.", sentences[(i + t + p) % sentences.len()], p + 1),
+                                "who": speakers[(i + p) % speakers.len()],
+                                "at": [],
+                            })).collect::<Vec<_>>(),
+                        })
+                    })
+                    .collect();
+                let todo: Vec<_> = (0..6)
+                    .map(|t| {
+                        serde_json::json!({
+                            "id": format!("corpus-{i}-task-{t}"),
+                            "task": sentences[(i + t) % sentences.len()],
+                            "title": format!("Task {} for meeting {i}", t + 1),
+                            "status": "todo",
+                        })
+                    })
+                    .collect();
+                let summary = serde_json::json!({
+                    "schema": 1,
+                    "title": title,
+                    "kind": "meeting",
+                    "people": speakers,
+                    "context": [
+                        format!("Regular planning cadence for corpus meeting {i}."),
+                        "Budget and roadmap season.",
+                    ],
+                    "topics": topics,
+                    "todo": todo,
+                    "to_settle": [{"question": "Confirm the venue booking for next month.", "waits_on": null}],
+                    "verify": ["Check the figures in the appendix before circulating."],
+                });
+                std::fs::write(
+                    folder.join("english-summary.json"),
+                    serde_json::to_string(&summary).unwrap(),
+                )
+                .unwrap();
+                let mut transcript = String::with_capacity(90_000);
+                for line in 0..600_u64 {
+                    let secs = line * 4 + (i as u64 % 3);
+                    let _ = writeln!(
+                        transcript,
+                        "[{:02}:{:02}:{:02}.500] {} (English): {}",
+                        secs / 3600,
+                        (secs % 3600) / 60,
+                        secs % 60,
+                        speakers[(line as usize + i) % speakers.len()],
+                        sentences[(line as usize + i) % sentences.len()],
+                    );
+                }
+                std::fs::write(folder.join("english-transcript.md"), transcript).unwrap();
+                let mut notes = String::with_capacity(4_000);
+                for n in 0..40 {
+                    let _ = writeln!(
+                        notes,
+                        "- Note {}: {}",
+                        n + 1,
+                        sentences[(n + i) % sentences.len()]
+                    );
+                }
+                std::fs::write(folder.join("notes.md"), notes).unwrap();
+                folder
+            })
+            .collect()
+    }
+
+    fn first_commit_us(preview: Option<core::launch_snapshot::Snapshot>) -> u128 {
+        let started = Instant::now();
+        let state = match preview {
+            Some(snapshot) => State::new_in_preview(None, true, Some(snapshot)),
+            None => State::new(),
+        };
+        let mut rt = rune::Runtime::new(state, view, DEFAULT_SIZE, rune::Env::default());
+        rt.frame(0.0);
+        started.elapsed().as_micros()
+    }
+
+    fn median(mut samples: Vec<u128>) -> u128 {
+        samples.sort_unstable();
+        samples[samples.len() / 2]
+    }
+
+    /// UI-init to first committed frame, snapshot vs full constructor, on a
+    /// realistic 185-meeting corpus. Warmup runs absorb first-Runtime costs
+    /// (fonts, layout caches) on both sides; run order alternates so drift
+    /// cannot favour one side. Prints both medians for the launch record.
+    #[test]
+    fn launch_snapshot_first_commit_on_realistic_corpus() {
+        crate::test_paths::isolate();
+        let folders = write_corpus();
+        let (all, _) = core::scan();
+        let ours: Vec<Meeting> = all
+            .into_iter()
+            .filter(|m| m.id.starts_with(CORPUS_PREFIX))
+            .collect();
+        let scanned = ours.len();
+        let snapshot = core::launch_snapshot::capture(
+            &ours,
+            &HashMap::new(),
+            1,
+            DEFAULT_SIZE.0,
+            DEFAULT_SIZE.1,
+            "system",
+            None,
+        );
+        drop(ours);
+
+        // Warmup: both constructors and the first Runtime of the process.
+        first_commit_us(Some(snapshot.clone()));
+        first_commit_us(None);
+
+        let mut with_runs = Vec::new();
+        let mut without_runs = Vec::new();
+        for run in 0..5 {
+            if run % 2 == 0 {
+                with_runs.push(first_commit_us(Some(snapshot.clone())));
+                without_runs.push(first_commit_us(None));
+            } else {
+                without_runs.push(first_commit_us(None));
+                with_runs.push(first_commit_us(Some(snapshot.clone())));
+            }
+        }
+        let with_median = median(with_runs.clone());
+        let without_median = median(without_runs.clone());
+        println!(
+            "launch_corpus_first_commit_us corpus_meetings={scanned} with_snapshot_median={with_median} without_snapshot_median={without_median} with_runs={with_runs:?} without_runs={without_runs:?}"
+        );
+        for folder in &folders {
+            let _ = std::fs::remove_dir_all(folder);
+        }
+        assert_eq!(scanned, CORPUS_MEETINGS, "corpus must scan completely");
+        assert!(
+            with_median < 5_000_000,
+            "preview first commit took {with_median}us"
+        );
+        assert!(
+            with_median < without_median,
+            "snapshot first commit median {with_median}us must beat full constructor {without_median}us on the realistic corpus"
+        );
+    }
+
+    /// The preview root is inert and app shortcuts are swallowed, so no press,
+    /// key or programmatic selection can act on stub rows. Delete, context
+    /// menus and drag targets live inside the same tree (and Home has no
+    /// context-menu or drag handlers), so this covers them too.
+    #[test]
+    fn launch_preview_is_inert_to_clicks_keys_and_selection() {
+        crate::test_paths::isolate();
+        let now_ms = chrono::Local::now().timestamp_millis();
+        let snapshot = core::launch_snapshot::Snapshot {
+            version: core::launch_snapshot::VERSION,
+            generation: 12,
+            window_width: DEFAULT_SIZE.0,
+            window_height: DEFAULT_SIZE.1,
+            theme_mode: "system".into(),
+            sidebar_collapsed: None,
+            rows: (0..3)
+                .map(|i| core::launch_snapshot::Row {
+                    id: format!("1700000000012-{i}"),
+                    title: format!("Preview meeting {i}"),
+                    folder: format!("synthetic/{i}"),
+                    started_ms: Some(now_ms - i64::from(i) * 3_600_000),
+                    minutes: Some(30),
+                    project: None,
+                    device: None,
+                    tags: Vec::new(),
+                })
+                .collect(),
+        };
+        let mut rt = rune::Runtime::new(
+            State::new_in_preview(None, true, Some(snapshot)),
+            view,
+            DEFAULT_SIZE,
+            rune::Env::default(),
+        );
+        rt.on_key = Some(on_key);
+        rt.frame(0.0);
+        assert!(
+            !rt.elements().is_empty() && rt.elements().iter().all(|e| e.inert),
+            "every element of the launch preview must be inert"
+        );
+        let sidebar_before = rt.state.sidebar_open.get();
+        let click = |rt: &mut rune::Runtime<State>, keys: &[&str]| {
+            let key = keys
+                .iter()
+                .find(|key| rt.find(key).is_some())
+                .unwrap_or_else(|| panic!("Missing any of {keys:?}"));
+            let (x, y) = rt.find(key).unwrap();
+            rt.pointer_move(x, y);
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.settle_all();
+            rt.frame(0.0);
+        };
+        click(&mut rt, &["sidebar-toggle", "nav-collapse"]);
+        click(&mut rt, &["nav-meetings"]);
+        assert_eq!(rt.state.sidebar_open.get(), sidebar_before);
+        assert!(rt.state.page() == nav::Page::Home);
+        assert!(rt.state.selected.is_none());
+
+        for key in [rune::Key::Down, rune::Key::Enter] {
+            rt.key(key.into());
+            rt.frame(0.0);
+        }
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Text("k".into()),
+            mods: rune::Mods {
+                ctrl: true,
+                ..Default::default()
+            },
+        });
+        rt.frame(0.0);
+        assert!(
+            rt.state.selected.is_none(),
+            "Enter must not open a stub row"
+        );
+        assert_eq!(
+            rt.state.cursor, 0,
+            "arrows must not move the preview cursor"
+        );
+        assert!(rt.state.finder.is_none(), "Ctrl+K must not open the finder");
+
+        rt.update(|s, tx| s.select("1700000000012-0", tx));
+        assert!(
+            rt.state.selected.is_none(),
+            "select stays guarded behind the inert tree"
+        );
+        assert!(
+            rt.elements().iter().all(|e| e.inert),
+            "the preview stays inert until real data replaces it"
         );
     }
 }
