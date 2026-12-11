@@ -491,10 +491,14 @@ fn download_pieces(
             }
         };
         check()?;
+        // A 200 for a ranged request means the server (or a proxy)
+        // ignored `Range`: the body starts at byte 0, so stream it whole
+        // in this one pass instead of capping it at this piece and
+        // re-requesting a range the server will ignore again.
+        let mut range_ignored = false;
         if response.status == 200 {
-            // The server ignored the range: rewrite from the start,
-            // still bounded to this piece's length below.
             offset = 0;
+            range_ignored = true;
         } else if response.status == 206 {
             let expected = format!("bytes {offset}-");
             if !response.content_range.starts_with(&expected)
@@ -526,9 +530,13 @@ fn download_pieces(
         let mut last = Instant::now();
         // The per-read timeout restarts on every byte, so a server trickling one byte at a
         // time never trips it. After a minute in one piece, require a floor rate; the
-        // .part resumes. Reads stop at this piece's end: any body past it (a server that
-        // ignored the range) is dropped and re-fetched by range next piece.
-        let piece_end = piece_end_inclusive(offset, size, total) + 1;
+        // .part resumes. Reads stop at this piece's end for a ranged (206)
+        // piece; a range-ignored (200) body is streamed whole to `total`.
+        let piece_end = if range_ignored {
+            total
+        } else {
+            piece_end_inclusive(offset, size, total) + 1
+        };
         let start_offset = offset;
         progress(offset);
         let read_result = (|| -> io::Result<()> {
@@ -573,6 +581,16 @@ fn download_pieces(
         check()?;
         output.sync_all()?;
         drop(output);
+        if range_ignored && offset < total {
+            // The whole-body pass ended short: re-requesting would get
+            // the same short 200 forever, so fail here instead. The
+            // `.part` holds a prefix from byte 0, which a later ranged
+            // resume can continue from if the server honours ranges.
+            return Err(store_io::invalid(
+                "Server ignored the download range and sent a short body. \
+                 Try again later; it will resume.",
+            ));
+        }
         if offset == start_offset {
             // The piece moved nothing; retrying the same range would spin.
             failures += 1;
@@ -695,7 +713,7 @@ fn request(
     source: &str,
     offset: u64,
     end: Option<u64>,
-    check: &(dyn Fn() -> io::Result<()>),
+    check: &dyn Fn() -> io::Result<()>,
 ) -> io::Result<ureq::http::Response<ureq::Body>> {
     let mut url = url::Url::parse(source).map_err(|_| store_io::invalid("Invalid model URL"))?;
     for _ in 0..8 {
@@ -928,6 +946,79 @@ mod integrity_tests {
             source.fetches, PIECE_ATTEMPTS,
             "the cap trips after PIECE_ATTEMPTS consecutive mid-body resets"
         );
+    }
+
+    /// A server/proxy that strips `Range`: every request, whatever the
+    /// offset, gets a 200 with the whole body from byte 0.
+    struct RangeIgnoring {
+        fetches: u32,
+        body: Vec<u8>,
+    }
+    impl PieceSource for RangeIgnoring {
+        fn fetch(&mut self, _offset: u64, _range_end: u64) -> io::Result<PieceResponse> {
+            self.fetches += 1;
+            Ok(PieceResponse {
+                status: 200,
+                content_range: String::new(),
+                content_length: Some(self.body.len() as u64),
+                reader: Box::new(io::Cursor::new(self.body.clone())),
+            })
+        }
+        fn reset(&mut self) {}
+    }
+
+    #[test]
+    fn a_range_ignoring_server_is_streamed_whole_in_one_pass() {
+        // Total exceeds one (first) piece, and the download resumes
+        // mid-file: the old capped-piece handling looped forever
+        // re-reading the first piece.
+        let total = FIRST_PIECE + 100_000;
+        let root = tempfile::tempdir().unwrap();
+        let part = root.path().join("synthetic.bin.part");
+        let mut source = RangeIgnoring {
+            fetches: 0,
+            body: vec![7; total as usize],
+        };
+        let check = || Ok(());
+        let result = download_pieces(
+            &mut source,
+            &part,
+            total,
+            FIRST_PIECE,
+            &check,
+            &mut |_| {},
+            &mut |_| {},
+        );
+        assert_eq!(result.unwrap(), total);
+        assert_eq!(source.fetches, 1, "one whole-body pass, no re-requests");
+        assert_eq!(fs::metadata(&part).unwrap().len(), total);
+    }
+
+    #[test]
+    fn a_range_ignoring_server_with_a_short_body_fails_instead_of_looping() {
+        let total = FIRST_PIECE + 100_000;
+        let root = tempfile::tempdir().unwrap();
+        let part = root.path().join("synthetic.bin.part");
+        let mut source = RangeIgnoring {
+            fetches: 0,
+            body: vec![7; 10],
+        };
+        let check = || Ok(());
+        let result = download_pieces(
+            &mut source,
+            &part,
+            total,
+            FIRST_PIECE,
+            &check,
+            &mut |_| {},
+            &mut |_| {},
+        );
+        let error = result.unwrap_err();
+        assert!(
+            error.to_string().contains("ignored the download range"),
+            "{error}"
+        );
+        assert_eq!(source.fetches, 1, "must terminate, not re-request forever");
     }
 
     #[test]
