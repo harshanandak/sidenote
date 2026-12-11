@@ -480,10 +480,7 @@ pub fn banner(title: &str, body: impl Into<String>, kind: BannerKind, p: Palette
     let mark = match kind {
         BannerKind::Problem => super::icons::draw(&super::icons::WARNING, 16.0, ink),
         BannerKind::Info => roles::NAME.wrap("i", p.soft),
-        BannerKind::Working => rune_kit::Spinner::new()
-            .size(16.0)
-            .color(p.ink)
-            .build(&super::theme::kit(&p)),
+        BannerKind::Working => dot(6.0, ink),
     };
     col()
         .w_full()

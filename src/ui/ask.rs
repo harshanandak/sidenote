@@ -16,11 +16,10 @@ use super::{
 };
 use regex::{Captures, Regex};
 use rune::{
-    Align, Anim, Curve, Easing, El, Key, KeyEvent, Shadow, Side, Spring, SpringPair, Transition,
-    Tx, col, el, row,
+    Align, Anim, El, Key, KeyEvent, Shadow, Side, Spring, SpringPair, Transition, Tx, col, el, row,
 };
 use rune_kit::{Kit, Markdown, MarkdownStyle, TextInput};
-use rune_motion::tokens::{SNAP, pair};
+use rune_motion::tokens::{CSS_ENTER, SNAP, pair};
 use sidenote::core::{
     self, Meeting, Message, ask::SUGGESTIONS, ask_all, ask_options::Thinking, runners::discovery,
 };
@@ -146,7 +145,7 @@ fn message(s: &State, k: &Kit, i: usize, m: &Message, p: Palette) -> El {
         .transition(if user {
             slide(8.0, pair::GLIDE)
         } else {
-            Transition::opacity()
+            Transition::opacity().springs(pair::SNAP)
         })
         .child(body)
         .children((!user && m.stopped).then(|| roles::META.wrap("Stopped", p.faint).mt(4.0)))
@@ -225,7 +224,7 @@ fn motion_policy(s: &State) -> AskMotion {
     }
     AskMotion {
         card: pair::SNAP.enter,
-        chip_fade: Curve::tween(0.12, Easing::ENTER).into(),
+        chip_fade: CSS_ENTER.into(),
         chip_delay: 0.06,
         paint: pair::SNAP.exit,
     }

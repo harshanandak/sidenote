@@ -4565,7 +4565,7 @@ fn ask_motion_chips_fade_after_60ms() {
     if in_parent("ask_motion_chips_fade_after_60ms") { return; }
     for (mut rt, _) in ask_card_pages() {
         press_ask_input_for_motion(&mut rt);
-        let fades = motion_frames_at(&mut rt, &[0.0, 0.016, 0.06, 0.064, 0.128, 0.18, 0.2], |rt| {
+        let fades = motion_frames_at(&mut rt, &[0.0, 0.016, 0.06, 0.064, 0.128, 0.22, 0.26], |rt| {
             rt.presented("ask-quick-0").map(|(_, opacity)| opacity)
         });
         for opacity in fades[..3].iter().flatten() {
@@ -4574,9 +4574,52 @@ fn ask_motion_chips_fade_after_60ms() {
         for opacity in &fades[3..5] {
             assert!(opacity.is_some_and(|opacity| opacity > 0.0 && opacity < 1.0), "fading after the delay: {fades:?}");
         }
-        assert!(fades[5].is_some_and(|opacity| opacity >= 0.999), "landed by 180 ms: {fades:?}");
-        assert_eq!(fades[6], Some(1.0), "resting at 200 ms");
+        assert!(fades[5].is_some_and(|opacity| opacity >= 0.999), "landed by 220 ms: {fades:?}");
+        assert_eq!(fades[6], Some(1.0), "resting at 260 ms");
         settle_ask_bar(&mut rt);
+        assert_eq!(rt.presented("ask-quick-0").unwrap().1, 1.0);
+    }
+}
+
+#[rustfmt::skip]
+#[test]
+fn ask_motion_idle_frames_stop_after_settle() {
+    if in_parent("ask_motion_idle_frames_stop_after_settle") { return; }
+    for (mut rt, _) in ask_card_pages() {
+        press_ask_input_for_motion(&mut rt);
+        let mut frames = 0;
+        while rt.frame(1.0 / 60.0) {
+            frames += 1;
+            assert!(frames < 120, "ask card still animating after {frames} frames");
+        }
+        assert!(frames > 0, "the card animated before settling");
+        let rested = presented_rect(&rt, "ask-wrap");
+        for _ in 0..30 {
+            assert!(!rt.frame(1.0 / 60.0), "idle ask card keeps requesting frames");
+        }
+        assert_eq!(presented_rect(&rt, "ask-wrap"), rested);
+        assert_eq!(rt.presented("ask-quick-0").unwrap().1, 1.0);
+    }
+}
+
+#[rustfmt::skip]
+#[test]
+fn ask_motion_reduced_idle_frames_stop_at_once() {
+    if in_parent("ask_motion_reduced_idle_frames_stop_at_once") { return; }
+    for (mut rt, _) in ask_card_pages() {
+        rt.set_system_reduced_motion(true);
+        settle_ask_bar(&mut rt);
+        press_ask_input_for_motion(&mut rt);
+        rt.frame(0.0);
+        assert_eq!(rt.presented("ask-quick-0").unwrap().1, 1.0, "reduced chips land at once");
+        let mut frames = 0;
+        while rt.frame(1.0 / 60.0) {
+            frames += 1;
+            assert!(frames < 120, "reduced ask card still animating after {frames} frames");
+        }
+        for _ in 0..30 {
+            assert!(!rt.frame(1.0 / 60.0), "reduced ask card keeps requesting frames");
+        }
         assert_eq!(rt.presented("ask-quick-0").unwrap().1, 1.0);
     }
 }
