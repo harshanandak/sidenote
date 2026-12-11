@@ -16,10 +16,12 @@ PE_SUFFIXES = {".dll", ".exe"}
 WINDOWS_DLLS = frozenset("""
     advapi32.dll bcrypt.dll bcryptprimitives.dll combase.dll comctl32.dll comdlg32.dll
     crypt32.dll dbghelp.dll dwmapi.dll dwrite.dll dxgi.dll gdi32.dll imm32.dll
-    iphlpapi.dll kernel32.dll msvcrt.dll ntdll.dll ole32.dll oleaut32.dll
-    propsys.dll psapi.dll setupapi.dll shell32.dll uiautomationcore.dll user32.dll userenv.dll
-    uxtheme.dll winhttp.dll ws2_32.dll
+    iphlpapi.dll kernel32.dll mmdevapi.dll msvcrt.dll ntdll.dll ole32.dll oleaut32.dll
+    propsys.dll psapi.dll secur32.dll setupapi.dll shell32.dll uiautomationcore.dll user32.dll
+    userenv.dll uxtheme.dll winhttp.dll ws2_32.dll
 """.split())
+# Driver-provided loaders allowed only as delay-load imports, never hard imports.
+DELAY_LOAD_ONLY_DLLS = frozenset({"vulkan-1.dll"})
 VC143_X64_DLLS = {
     "concrt140.dll", "msvcp140.dll", "msvcp140_1.dll", "vcruntime140.dll", "vcruntime140_1.dll",
 }
@@ -61,6 +63,7 @@ def pe_imports(data):
         raise ValueError(f"unmapped PE address {rva:#x}")
 
     imports = set()
+    delay_imports = set()
     for index, words, name_field in ((1, 5, 3), (13, 8, 1)):
         if directory_count <= index:
             continue
@@ -84,10 +87,11 @@ def pe_imports(data):
             name_end = data.find(b"\0", name_start, name_limit)
             if name_end <= name_start:
                 raise ValueError("empty or unterminated PE import name")
-            imports.add(data[name_start:name_end].decode("ascii").casefold())
+            name = data[name_start:name_end].decode("ascii").casefold()
+            (delay_imports if index == 13 else imports).add(name)
         else:
             raise ValueError("unterminated PE import directory")
-    return machine, imports
+    return machine, imports, delay_imports
 
 
 def check_binaries(binaries, runtimes):
@@ -103,20 +107,26 @@ def check_binaries(binaries, runtimes):
         parent, name = path.parent.as_posix().lower(), path.name.lower()
         if (parent, name) in parsed:
             raise ValueError(f"ambiguous Windows binary path {path}")
-        machine, imports = None, ()
+        machine, imports, delay_imports = None, (), ()
         try:
-            machine, imports = pe_imports(data)
+            machine, imports, delay_imports = pe_imports(data)
         except (ValueError, struct.error) as error:
             errors.append(f"{path}: invalid PE ({error})")
-        parsed[parent, name] = path, machine, imports
+        parsed[parent, name] = path, machine, imports, delay_imports
         if machine is not None and path.suffix.casefold() == ".dll":
             shipped.add((parent, name, machine))
 
-    for (parent, _), (path, machine, imports) in parsed.items():
+    for (parent, _), (path, machine, imports, delay_imports) in parsed.items():
         allowed = WINDOWS_DLLS
         if machine == 0x8664 and "vcredist143-x64" in runtimes:
             allowed |= VC143_X64_DLLS
         for dll in sorted(imports):
+            if (dll not in allowed and not dll.startswith(("api-ms-win-", "ext-ms-"))
+                    and (parent, dll, machine) not in shipped):
+                errors.append(f"{path}: missing imported DLL {dll}")
+        for dll in sorted(delay_imports):
+            if dll in DELAY_LOAD_ONLY_DLLS:
+                continue
             if (dll not in allowed and not dll.startswith(("api-ms-win-", "ext-ms-"))
                     and (parent, dll, machine) not in shipped):
                 errors.append(f"{path}: missing imported DLL {dll}")
@@ -205,6 +215,10 @@ def self_test():
         ("combase.dll", False, "", False),
         ("api-ms-win-crt-runtime-l1-1-0.dll", False, "", False),
         ("ext-ms-win-test-l1-1-0.dll", True, "", False),
+        ("mmdevapi.dll", False, "", False),
+        ("secur32.dll", False, "", False),
+        ("vulkan-1.dll", True, "", False),
+        ("vulkan-1.dll", False, "", True),
     )
     layouts = (
         ("subfolder copy", "plugins/UNKNOWN.DLL", 0x8664, True),
