@@ -173,7 +173,10 @@ fn select_gguf_model(
 fn expected_hex_ggufs() -> Vec<(&'static str, sidenote_recorder::hex_models::ExpectedGguf)> {
     crate::core::model_catalog::catalog()
         .iter()
-        .filter(|model| model.runtime == crate::core::model_catalog::Runtime::TranscribeCpp)
+        .filter(|model| {
+            model.runtime == crate::core::model_catalog::Runtime::TranscribeCpp
+                && model.role == crate::core::model_catalog::Role::Asr
+        })
         .flat_map(|model| {
             model.files.iter().filter_map(move |file| {
                 if !file.name.ends_with(".gguf") && !file.name.ends_with(".bin") {
@@ -245,8 +248,9 @@ fn gguf_model() -> Option<(PathBuf, ModelKind)> {
         crate::core::model_catalog::catalog()
             .iter()
             .map(|model| {
-                let has_gguf = model.runtime == crate::core::model_catalog::Runtime::TranscribeCpp
-                    || model.files.iter().any(|file| file.name.ends_with(".gguf"));
+                let has_gguf = model.role == crate::core::model_catalog::Role::Asr
+                    && (model.runtime == crate::core::model_catalog::Runtime::TranscribeCpp
+                        || model.files.iter().any(|file| file.name.ends_with(".gguf")));
                 let paths = crate::core::model_catalog::installed_model_paths(model.id)
                     .ok()
                     .flatten();
@@ -428,6 +432,50 @@ mod tests {
         .unwrap();
         assert!(path.ends_with("ggml-hinglish-swift-q5_1.bin"));
         assert_eq!(kind, ModelKind::Whisper);
+    }
+
+    #[test]
+    fn expected_hex_ggufs_exclude_the_vad_model() {
+        assert!(
+            !expected_hex_ggufs()
+                .iter()
+                .any(|(id, _)| *id == "silero-vad"),
+            "the VAD model was expected as a Hex speech GGUF"
+        );
+    }
+
+    #[test]
+    fn vad_only_install_is_not_selected_as_the_speech_model() {
+        if crate::core::meeting_router::jobs::isolated_test() {
+            return;
+        }
+        let model = crate::core::model_catalog::model("silero-vad").unwrap();
+        let file = &model.files[0];
+        let dir = crate::core::state_dir().join("models").join("silero-vad");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(file.name), vec![0u8; file.bytes as usize]).unwrap();
+        let expected: Vec<_> = model
+            .files
+            .iter()
+            .map(|f| (f.name, f.sha256, f.bytes))
+            .collect();
+        std::fs::write(
+            dir.join("installed.json"),
+            serde_json::to_vec(&expected).unwrap(),
+        )
+        .unwrap();
+        assert!(
+            crate::core::model_catalog::ModelStore::default()
+                .installed_paths("silero-vad")
+                .unwrap()
+                .is_some()
+        );
+        let selected = gguf_model();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            selected.is_none_or(|(path, _)| path.file_name().is_some_and(|name| name != file.name)),
+            "the VAD file was selected as the speech model"
+        );
     }
 
     #[test]

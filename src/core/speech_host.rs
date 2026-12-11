@@ -217,7 +217,7 @@ impl Host {
         let host: Reply = serde_json::from_slice(&body).ok()?;
         (host.api == 1 && host.role == "server").then_some(match host.asr.state {
             Asr::Ready => Status::Ready,
-            Asr::Unavailable => Status::Unavailable,
+            Asr::NeedsDownload | Asr::Unavailable => Status::Unavailable,
         })
     }
 }
@@ -246,6 +246,8 @@ struct AsrReply {
 #[serde(rename_all = "lowercase")]
 enum Asr {
     Ready,
+    #[serde(rename = "needs-download")]
+    NeedsDownload,
     Unavailable,
 }
 

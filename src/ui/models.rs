@@ -1,7 +1,7 @@
 use super::{Event, State, hex, roles, theme::Palette, widgets::pressable};
 use rune::{El, col, row};
 use rune_kit::{Kit, TextInput};
-use sidenote::core::model_catalog::{self, ModelStore, Phase, Progress, Runtime, SizeTier};
+use sidenote::core::model_catalog::{self, ModelStore, Phase, Progress, Role, Runtime, SizeTier};
 #[cfg(not(test))]
 use sidenote::hex_engine::HexEngine;
 use sidenote::hex_engine::{EngineState, HexError};
@@ -95,7 +95,7 @@ impl Models {
     pub fn any_gguf_installed_own(&self) -> bool {
         model_catalog::catalog()
             .iter()
-            .filter(|m| m.runtime == Runtime::TranscribeCpp)
+            .filter(|m| m.runtime == Runtime::TranscribeCpp && m.role == Role::Asr)
             .any(|m| self.installed.contains(m.id))
     }
     /// Whether any catalog GGUF speech model can be resolved: Sidenote's own store first, then Hex's models folder read-only.
@@ -1085,5 +1085,22 @@ pub fn scene(s: &mut State, name: &str) {
             );
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vad_only_install_is_not_a_speech_gguf() {
+        let mut models = Models::default();
+        models.installed.insert("silero-vad");
+        assert!(
+            !models.any_gguf_installed_own(),
+            "the VAD model counted as an installed speech GGUF"
+        );
+        models.installed.insert("parakeet_v2");
+        assert!(models.any_gguf_installed_own());
     }
 }
