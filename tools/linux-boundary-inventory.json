@@ -11,7 +11,11 @@
 
   "crates/sidenote-recorder/src/hex_models.rs": "b904ffdb41078b0ff7c38389d8cbce8e0785e817d6bc54cf896e39c0ea23bb75",
 
-  "crates/sidenote-recorder/src/session.rs": "a7502c22207634407a979287f82a8e0039c90a1959d52e4d0235374935445bc0",
+  "crates/sidenote-recorder/src/models.rs": "8b25984a59854ad897e75d3ca6b64d9f2136e7da4d620617dd9a07d6c210e1d6",
+
+  "crates/sidenote-recorder/src/session.rs": "95f875753de3185e70de463dda08485da186b18984d09409050611724ae3ab05",
+
+  "crates/sidenote-recorder/src/track.rs": "859b1e4b55eb3dc60eb8875daf0c3321da57f8686502b127906d37f6cac42ba4",
 
   "crates/sidenote-recorder/src/watcher.rs": "cd6c0cf6883658b0c355600b5ba161faffa893a5acb8b7676287772ded2d51e7",
 
@@ -237,7 +241,7 @@
 
   "src/core/memory_migration.rs": "b916a59b0a5a39b7d92ee6264c49f1e764bf0d069dfd91b5efca60b5de4957a3",
 
-  "src/core/model_catalog.rs": "449e7dc61a31635d864a2db07850ce48e30f368b618346d594a997118cf7aca3",
+  "src/core/model_catalog.rs": "8d816babeb07734ca5a2b3ac1c66d8e6afe05f81712ea1badb12f2e0e04bb9d9",
 
   "src/core/notes/attempt.rs": "de50736629e84261e97e9c956d92c1fa701bd8901b68e608c6d68fd22855523d",
 
@@ -374,6 +378,8 @@
   "src/core/tasks_board.rs": "8f5a42ca8e567a2dcec60d7be25e46447de4a18cf3ced72a9c8f7a2919b89b0e",
 
   "src/core/tasks_v2.rs": "9face6906b8a469b159003a7e1e8056207de83433c9e6312fc7a95ee95268b35",
+
+  "src/core/tls12.rs": "e74799a8719a6f4ed8c5384c5af365c07e6dcfebed052a9721c49b6c9c69d6fc",
 
   "src/core/ui_prefs.rs": "335848d3385c2d396c7c7b5e2c7c22fe2963c1506cd2feb905e2b68da6f8ecd6",
 
