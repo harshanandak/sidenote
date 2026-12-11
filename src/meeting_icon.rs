@@ -672,6 +672,7 @@ mod tests {
                 title: None,
                 since: Some(std::time::UNIX_EPOCH + Duration::from_millis(start_ms)),
                 elapsed_seconds: Some(120),
+                started_at_ms: None,
             }),
             meeting_state: state.into(),
             dictating: Some(false),

@@ -1955,6 +1955,7 @@ restore_test!(accepted_start_does_not_use_a_preacceptance_sample, {
         title: None,
         since: None,
         elapsed_seconds: Some(1),
+        started_at_ms: None,
     });
     rt.update(|s, _| s.hex_apply(Msg::ObservedStatus((Instant::now(), Ok(cached)))));
     release.send(()).unwrap();
