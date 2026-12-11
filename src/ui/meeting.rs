@@ -636,6 +636,9 @@ impl TranscriptWindow {
     }
 }
 
+/// A mounted row rebuilds only when something it reads changes: the prepared
+/// window it came from, its spot in it, the search highlight, the layout
+/// switches, the measured time column, the palette and fonts.
 fn transcript_rows(s: &State, m: &Meeting, p: Palette) -> (El, Rc<TranscriptWindow>) {
     let filter = if s.meeting_ui.tabs {
         s.transcript_filter.text.trim().to_lowercase()
@@ -709,10 +712,6 @@ fn transcript_rows(s: &State, m: &Meeting, p: Palette) -> (El, Rc<TranscriptWind
                         virtual_transcript_tests::BUILDS.with(|n| n.set(n.get() + 1));
                         let (index, gap) = data.rows[i];
                         let para = &data.prepared.paragraphs[index];
-                        // A mounted row rebuilds only when something it reads
-                        // changes: the prepared window it came from, its spot
-                        // in it, the search highlight, the layout switches,
-                        // the measured time column, the palette and fonts.
                         rune::memo::memo(
                             row_keys.row_key(i),
                             (

@@ -63,7 +63,6 @@ fn meetings_state(n: usize) -> State {
     let today = chrono::Local::now().date_naive();
     let mut meetings = Vec::with_capacity(n);
     for i in 0..n {
-        // Spread over ~100 days so the list has many day groups.
         let day = today - chrono::Days::new((i / 5) as u64);
         let started = day
             .and_hms_opt(9 + (i % 8) as u32, (i % 60) as u32, 0)
@@ -160,13 +159,14 @@ fn drive(rt: &mut Runtime<State>, mode: &str) -> (f64, f64, f64, f64) {
     (p50.min(f64::MAX), p95, kb, commits)
 }
 
+/// Warms lazy caches (fonts, markdown parses), then asserts generous
+/// per-frame bounds that only trip on a real regression.
 fn bench_view(label: &str, state: State, scroll_key: &str) {
     let mut rt = Runtime::new(state, super::view, (WIDTH, HEIGHT), Env::default());
     rt.on_key = Some(super::on_key);
     rt.frame(0.0);
     rt.settle_all();
     rt.frame(0.0);
-    // Warm-up frames so lazy caches (fonts, markdown parses) are populated.
     for _ in 0..3 {
         rt.invalidate();
         rt.frame(1.0 / 60.0);
@@ -182,8 +182,6 @@ fn bench_view(label: &str, state: State, scroll_key: &str) {
         );
         eprintln!("{line}");
         RESULTS.with(|r| r.borrow_mut().push(line));
-        // Generous bounds: a whole-list rebuild on this box is tens of ms and
-        // hundreds of KB, so these only trip on a real regression.
         assert!(
             p95 < 600.0,
             "{label} {mode} p95 {p95:.1}ms blew the generous bound"
@@ -192,6 +190,8 @@ fn bench_view(label: &str, state: State, scroll_key: &str) {
     }
 }
 
+/// Leaves the bench numbers in a file because the isolated-process parent
+/// swallows child output on success.
 #[test]
 fn commit_cost_long_views() {
     if isolated_process::run(
@@ -207,8 +207,6 @@ fn commit_cost_long_views() {
     bench_view("transcript-2000", meeting_state(2_000), "meeting-scroll");
     bench_view("ask-200", ask_state(200), "thread-scroll");
 
-    // The isolated-process parent swallows child output on success; leave the
-    // numbers in a file so they can be read after the run.
     let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("target/test-storage/commit-bench.txt");
     if let Some(parent) = out.parent() {

@@ -2513,9 +2513,10 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     changed
 }
 
+/// A launch preview is inert (see `view`); app-level shortcuts must not
+/// bypass it either (Ctrl+K finder, Ctrl+, settings, arrows and Enter), so
+/// they are swallowed while a preview is present.
 fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
-    // A launch preview is inert (see `view`); app-level shortcuts must not
-    // bypass it either (Ctrl+K finder, Ctrl+, settings, arrows and Enter).
     if s.launch_preview.is_some() {
         return true;
     }
@@ -2788,6 +2789,10 @@ fn window_focus(s: &mut State, focused: bool, _: &mut Tx) {
     s.hex_visibility(focused || hex::window_shown());
 }
 
+/// The launch preview stands in for data that has not loaded yet, so its
+/// stub rows must not be pressed, focused, scrolled or dropped on: while it
+/// is present the root is inert, passing every input through without
+/// running a handler inside.
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let dark = s.theme_mode.is_dark(cx.system_dark());
     let p = theme::palette(dark);
@@ -3063,9 +3068,6 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     meeting_delete::overlay(s, p, &mut layer);
     layer.extend(updates::notice(s, p));
     let root = rune_kit::root(app, layer).on_window_focus(window_focus);
-    // The launch preview stands in for data that has not loaded yet: its rows
-    // are stubs, so nothing in it may be pressed, focused, scrolled or dropped
-    // on. Inert passes every input through without running a handler inside.
     let root = if s.launch_preview.is_some() {
         root.inert()
     } else {
@@ -5681,7 +5683,6 @@ mod launch_snapshot_tests {
             .map(|i| {
                 let folder = corpus_folder(i);
                 std::fs::create_dir_all(&folder).unwrap();
-                // Newest first: meeting 0 is today, each next one a day older.
                 let started_ms = now_ms - i64::try_from(i).unwrap() * 86_400_000 - 3_600_000;
                 let title = format!("Corpus meeting {i}: quarterly planning review");
                 let manifest = serde_json::json!({
@@ -5791,6 +5792,13 @@ mod launch_snapshot_tests {
     /// cannot favour one side. Prints both medians for the launch record.
     #[test]
     fn launch_snapshot_first_commit_on_realistic_corpus() {
+        if super::isolated_process::run(
+            "SIDENOTE_LAUNCH_CORPUS_TEST",
+            std::thread::current().name().unwrap(),
+            |_| {},
+        ) {
+            return;
+        }
         crate::test_paths::isolate();
         let folders = write_corpus();
         let (all, _) = core::scan();
@@ -5810,7 +5818,6 @@ mod launch_snapshot_tests {
         );
         drop(ours);
 
-        // Warmup: both constructors and the first Runtime of the process.
         first_commit_us(Some(snapshot.clone()));
         first_commit_us(None);
 
@@ -5842,6 +5849,7 @@ mod launch_snapshot_tests {
             with_median < without_median,
             "snapshot first commit median {with_median}us must beat full constructor {without_median}us on the realistic corpus"
         );
+        super::isolated_process::acknowledge_pass();
     }
 
     /// The preview root is inert and app shortcuts are swallowed, so no press,

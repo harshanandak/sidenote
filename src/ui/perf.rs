@@ -219,6 +219,9 @@ mod tests {
         assert!((next_ms - 2.0).abs() < 0.001, "{next_ms}");
     }
 
+    /// The writer creates and locks its directory on its own thread; a
+    /// shutdown before it starts cancels the run, so the test waits for the
+    /// lock before shutting down.
     #[test]
     fn recorder_writes_bounded_perf_files() {
         let root = tempfile::tempdir().unwrap();
@@ -235,8 +238,6 @@ mod tests {
                 None,
             ));
         }
-        // The writer creates and locks its directory on its own thread; a
-        // shutdown before it starts cancels the run.
         let lock_path = directory.join(".perf.lock");
         let deadline = Instant::now() + std::time::Duration::from_secs(5);
         loop {

@@ -968,11 +968,11 @@ fn projects(r: &DailyCheck) -> Vec<String> {
 
 // ---- prose with citations --------------------------------------------------------------------
 
+/// The link handler keeps Rune's Markdown subtree cache off this call, so
+/// the result is memoized by hand on the source, its origin, the body size,
+/// the palette and font epochs, and a fingerprint of the meetings its
+/// citations resolve against.
 pub fn prose(s: &State, k: &Kit, p: Palette, md: &str, origin: &str, size: f32) -> El {
-    // The link handler keeps Rune's Markdown subtree cache off this call, so
-    // memoize by hand: the source, the origin it reports, the body size, the
-    // palette and font epochs, and a fingerprint of the meetings its citations
-    // resolve against.
     let mut citations = super::theme::Fnv::new();
     for meeting in &s.meetings {
         citations.text(&meeting.id);

@@ -570,7 +570,11 @@ fn meetings_version(s: &State, narrow: bool, p: Palette) -> (u64, u64, u64) {
 
 /// Builds the open row menu's surface into the view's layer. The trigger is
 /// built by the virtual row; the surface it returns here is discarded, only
-/// the layer entries `more::menu` pushes matter.
+/// the layer entries `more::menu` pushes matter. Only one row menu can be
+/// open, and its surface is anchored to its trigger by key, so the view
+/// builds it into the real layer while the virtual rows build their
+/// triggers; a layout-time build cannot reach the layer, so it uses a
+/// scratch layer that is discarded.
 fn row_surface(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) {
     let Some(id) = s
         .more_menu
@@ -585,7 +589,9 @@ fn row_surface(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) {
 }
 
 /// The home page: saved and pending meetings, newest day first, with the Ask bar floating over
-/// it. Ask here covers all of them.
+/// it. Ask here covers all of them. The day label sits in the gutter beside
+/// its day's first row, so flattened rows keep the grouped layout while only
+/// rows in the mounted window are built.
 pub fn home(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -> El {
     if s.filter == Filter::Short {
         return short_recordings(s, p, narrow);
@@ -629,9 +635,6 @@ pub fn home(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
         .children(super::area::project_tools(s, k, p, layer))
         .child(toolbar(s, k, p, layer));
     let today = chrono::Local::now().date_naive();
-    // The day label sits in the gutter beside the first row of its day, so the
-    // flattened rows keep the grouped layout while `virtual_rows` builds only
-    // the rows in the mounted window: no full-list build to virtualize after.
     let total = s.row_count();
     let mut list_col = col().min_w(0.0).mt(10.0);
     if total == 0 {
@@ -676,12 +679,8 @@ pub fn home(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
                                     (!date.is_empty()).then(|| roles::META.line(date, p.faint)),
                                 )
                         } else {
-                            // The empty gutter keeps later rows under the day label.
                             el().w(76.0)
                         };
-                        // A row's menu surface goes to the view's layer, which a
-                        // layout-time build cannot reach (see `row_surface` below);
-                        // the scratch layer here discards the duplicate build.
                         let mut scratch = Vec::new();
                         let body = home_row(s, &kit, item, position, narrow, p, &mut scratch);
                         row()
@@ -695,9 +694,6 @@ pub fn home(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
                 )
                 .virtual_rows_version(version),
         );
-        // Only one row menu can be open, and its surface is anchored to its
-        // trigger by key, so the view builds it into the real layer here while
-        // the virtual rows above build their triggers.
         row_surface(s, k, p, layer);
     }
     // Notes only shows its rail beside the list.

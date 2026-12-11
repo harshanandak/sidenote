@@ -574,6 +574,11 @@ fn thread_tail(s: &State, k: &Kit, id: &str, p: Palette, citations: u64) -> Vec<
     out
 }
 
+/// Long threads virtualize saved messages, with the running reply, an error
+/// and the endpoint details in one tail row. Short threads keep a plain
+/// column so every element stays mounted (the endpoint recovery strip is
+/// found and measured offscreen) and scroll anchoring inside a tall message
+/// stays exact, which estimated virtual row heights miss at this Rune pin.
 fn thread(s: &State, k: &Kit, id: &str, p: Palette) -> Option<El> {
     let run = s.asks.get(id);
     let error = s.ask_errors.get(id);
@@ -656,13 +661,6 @@ fn thread(s: &State, k: &Kit, id: &str, p: Palette) -> Option<El> {
         }
         hash.finish()
     };
-    // Long threads virtualize: saved messages are `virtual_rows` (built only
-    // inside the mounted window, each still a `saved_message` memo) with the
-    // running reply, an error and the endpoint details in one tail row. Short
-    // threads keep the plain column: it keeps every element mounted (the
-    // endpoint recovery strip is found and measured offscreen) and keeps
-    // `scroll_key_to` anchoring inside a tall message exact, which estimated
-    // virtual row heights miss at this Rune pin.
     let saved_count = s.saved.messages.len();
     let messages = if saved_count > 32 {
         let unanswered = run.is_none()
@@ -2658,14 +2656,11 @@ mod stream_split_tests {
 
     #[test]
     fn refuses_constructs_that_continue_across_the_break() {
-        // An open code fence in the head.
         assert_eq!(stream_split("```\ncode\n\nmore code"), None);
-        // A quote or table row arriving, and a list the split would renumber.
         assert_eq!(stream_split("Intro.\n\n> quoted tail"), None);
         assert_eq!(stream_split("Intro.\n\n| a | b |"), None);
         assert_eq!(stream_split("Intro.\n\n- item tail"), None);
         assert_eq!(stream_split("Intro.\n\n3. third item"), None);
-        // A head ending inside a table.
         assert_eq!(stream_split("| a |\n|---|\n| 1 |\n\ntail text"), None);
     }
 
