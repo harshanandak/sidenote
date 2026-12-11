@@ -364,6 +364,9 @@ pub struct State {
     pub asks: HashMap<String, AskRun>,
     pub ask_errors: HashMap<String, String>,
     pub generation: u64,
+    launch_preview: Option<u64>,
+    launch_deferred_done: bool,
+    launch_guard: core::launch_snapshot::GenerationGuard,
     /// The sidebar is open (else a rail of icons). The view folds it once for a narrow window,
     /// so both are cells.
     pub sidebar_open: Cell<bool>,
@@ -447,7 +450,98 @@ pub struct State {
     pub poll_budget_started: Option<Sender<()>>,
 }
 
+fn stub_meetings(snapshot: &core::launch_snapshot::Snapshot) -> Vec<Meeting> {
+    snapshot
+        .rows
+        .iter()
+        .map(|row| Meeting {
+            folder: std::path::PathBuf::from(&row.folder),
+            device: row.device.clone(),
+            id: row.id.clone(),
+            title: row.title.clone(),
+            diary_title: String::new(),
+            summary: core::Summary {
+                title: row.title.clone(),
+                ..Default::default()
+            },
+            summary_raw: String::new(),
+            draft_raw: String::new(),
+            transcript_raw: String::new(),
+            routed: None,
+            routed_revision: String::new(),
+            summary_language: None,
+            notes_freshness: Default::default(),
+            notes: String::new(),
+            lines: Default::default(),
+            started: row
+                .started_ms
+                .and_then(chrono::DateTime::from_timestamp_millis)
+                .map(|at| at.with_timezone(&chrono::Local)),
+            minutes: row.minutes,
+            export_path: None,
+            tags: row.tags.clone(),
+            search: row.title.to_lowercase(),
+        })
+        .collect()
+}
+
 impl State {
+    fn capture_launch_snapshot(&mut self) {
+        if self.launch_preview.is_some() {
+            return;
+        }
+        let existing = core::launch_snapshot::Snapshot::load_default()
+            .map(|s| s.generation)
+            .unwrap_or(0);
+        let generation = existing.max(self.launch_guard.current()) + 1;
+        if !self.launch_guard.admit(generation) {
+            return;
+        }
+        let (width, height) = if self.app_w.get() >= 360.0 && self.app_h.get() >= 480.0 {
+            (self.app_w.get(), self.app_h.get())
+        } else {
+            DEFAULT_SIZE
+        };
+        let theme_mode = match self.theme_mode {
+            core::ThemeMode::Light => "light",
+            core::ThemeMode::Dark => "dark",
+            core::ThemeMode::System => "system",
+        };
+        let snapshot = core::launch_snapshot::capture(
+            &self.meetings,
+            &self.nav.meeting_project,
+            generation,
+            width,
+            height,
+            theme_mode,
+            Some(!self.sidebar_open.get()),
+        );
+        let _ = snapshot.write_to(&core::launch_snapshot::default_path());
+    }
+
+    fn launch_deferred_init(&mut self) {
+        if self.launch_deferred_done {
+            return;
+        }
+        self.launch_deferred_done = true;
+        let (runners, runner_error) = match ask_runners(core::list_runners()) {
+            Ok(r) => (r, None),
+            Err(e) => (Vec::new(), Some(e)),
+        };
+        let found = found_runners(&runners);
+        self.runner = default_runner(&runners, &found, core::last_used_runner().ok().flatten());
+        self.runner_found = found;
+        self.runners = runners;
+        self.runner_error = runner_error;
+        self.models = models::Models::load(&self.store.root, &self.config);
+        if self.config.features.annotations {
+            self.load_annotation_options();
+        }
+        if self.config.features.enabled(core::Feature::DailyCheck) && self.check.report.is_none() {
+            self.check.refresh();
+        }
+    }
+
     pub fn toggle_feature(&mut self, feature: core::Feature) {
         let result = core::Config::load_in(&self.store.root).and_then(|mut config| {
             config.features.toggle(feature);
@@ -542,24 +636,48 @@ impl State {
     }
 
     fn new_in(store: Option<StateStore>, delete_enabled: bool) -> Self {
+        Self::new_in_preview(store, delete_enabled, None)
+    }
+
+    fn new_in_preview(
+        store: Option<StateStore>,
+        delete_enabled: bool,
+        preview: Option<core::launch_snapshot::Snapshot>,
+    ) -> Self {
         #[cfg(test)]
         crate::test_paths::isolate();
+        let previewing = preview.is_some();
         let settle_recovery_error = core::settle::Store::default().recover().err();
         let delete_recovery_failed =
             delete_enabled && meeting_delete::maintain(&core::state_dir()).is_err();
-        let (meetings, scan_errors) = core::scan();
+        let (meetings, scan_errors) = match &preview {
+            Some(snapshot) => (stub_meetings(snapshot), Vec::new()),
+            None => core::scan(),
+        };
         let (events_tx, events_rx) = mpsc::channel();
         let store = store.unwrap_or_default();
-        let (runners, runner_error) = match ask_runners(core::list_runners()) {
-            Ok(r) => (r, None),
-            Err(e) => (Vec::new(), Some(e)),
+        let (runners, runner_error) = if previewing {
+            (Vec::new(), None)
+        } else {
+            match ask_runners(core::list_runners()) {
+                Ok(r) => (r, None),
+                Err(e) => (Vec::new(), Some(e)),
+            }
         };
-        let runner_found = found_runners(&runners);
-        let runner = default_runner(
-            &runners,
-            &runner_found,
-            core::last_used_runner().ok().flatten(),
-        );
+        let runner_found = if previewing {
+            HashSet::new()
+        } else {
+            found_runners(&runners)
+        };
+        let runner = if previewing {
+            None
+        } else {
+            default_runner(
+                &runners,
+                &runner_found,
+                core::last_used_runner().ok().flatten(),
+            )
+        };
         let (config, feature_error) = match core::Config::load_in(&store.root) {
             Ok(config) => (config, None),
             Err(error) => (
@@ -590,18 +708,23 @@ impl State {
             people,
             companies,
             updates: updates::Updates::default(),
-            models: models::Models::load(&store.root, &config),
+            models: if previewing {
+                models::Models::default()
+            } else {
+                models::Models::load(&store.root, &config)
+            },
             config,
             feature_error,
             selected: None,
             meetings,
             scan_errors,
             delete_recovery_failed,
-            short_recordings: core::recording_guard::short_recordings(
-                &core::state_dir(),
-                &core::meetings_dir(),
-            )
-            .unwrap_or_default(),
+            short_recordings: if previewing {
+                Vec::new()
+            } else {
+                core::recording_guard::short_recordings(&core::state_dir(), &core::meetings_dir())
+                    .unwrap_or_default()
+            },
             search: TextEdit::new(""),
             groups: Vec::new(),
             cursor: 0,
@@ -638,6 +761,11 @@ impl State {
             asks: HashMap::new(),
             ask_errors: HashMap::new(),
             generation: 0,
+            launch_preview: preview.as_ref().map(|s| s.generation),
+            launch_deferred_done: !previewing,
+            launch_guard: core::launch_snapshot::GenerationGuard::new(
+                preview.as_ref().map_or(0, |s| s.generation),
+            ),
             sidebar_open: Cell::new(!prefs.sidebar_collapsed.unwrap_or(false)),
             sidebar_sized: Cell::new(false),
             drawer_open: Cell::new(false),
@@ -692,7 +820,7 @@ impl State {
             #[cfg(test)]
             poll_budget_started: None,
         };
-        if s.config.features.annotations {
+        if !previewing && s.config.features.annotations {
             s.load_annotation_options();
         }
         let device_name = if rune::tooling::headless_run().is_some() {
@@ -720,7 +848,7 @@ impl State {
         s.refresh_list();
         s.load_saved();
         s.refresh_ask_model_input();
-        if s.config.features.enabled(core::Feature::DailyCheck) {
+        if !previewing && s.config.features.enabled(core::Feature::DailyCheck) {
             s.check.refresh();
         }
         if s.config.features.memory {
@@ -923,6 +1051,9 @@ impl State {
     }
 
     pub fn select(&mut self, id: &str, tx: &mut Tx) {
+        if self.launch_preview.is_some() {
+            return;
+        }
         self.hex.setup_on_missing = false;
         self.leave_delete_view();
         let timing = Operation::new(TimedAction::Meeting);
@@ -1989,6 +2120,10 @@ impl State {
                 }
                 self.last_updated = refresh::updated_at(self.last_updated, shared, content_changed);
                 startup::observe(startup::DATA_LOADED, Instant::now());
+                let was_preview = self.launch_preview.take();
+                if was_preview.is_some() || content_changed {
+                    self.capture_launch_snapshot();
+                }
             }
             Event::Progress {
                 id,
@@ -2379,6 +2514,11 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
 }
 
 fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
+    // A launch preview is inert (see `view`); app-level shortcuts must not
+    // bypass it either (Ctrl+K finder, Ctrl+, settings, arrows and Enter).
+    if s.launch_preview.is_some() {
+        return true;
+    }
     if s.ask_settings.runner_picker_dismissed {
         return true;
     }
@@ -2923,6 +3063,14 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     meeting_delete::overlay(s, p, &mut layer);
     layer.extend(updates::notice(s, p));
     let root = rune_kit::root(app, layer).on_window_focus(window_focus);
+    // The launch preview stands in for data that has not loaded yet: its rows
+    // are stubs, so nothing in it may be pressed, focused, scrolled or dropped
+    // on. Inert passes every input through without running a handler inside.
+    let root = if s.launch_preview.is_some() {
+        root.inert()
+    } else {
+        root
+    };
     startup::probe::mark(startup::probe::Stage::ViewBuilt, Instant::now);
     root
 }
@@ -3553,6 +3701,43 @@ pub fn spec() -> AppSpec<State> {
     let mut spec = core_spec();
     spec.scenes = review_scenes::all(spec.scenes);
     spec
+}
+
+fn launch_snapshot_cached() -> Option<core::launch_snapshot::Snapshot> {
+    static SNAPSHOT: std::sync::OnceLock<Option<core::launch_snapshot::Snapshot>> =
+        std::sync::OnceLock::new();
+    SNAPSHOT
+        .get_or_init(|| {
+            if cfg!(test)
+                || rune::tooling::headless_run().is_some()
+                || startup::probe::active()
+                || isolated()
+            {
+                None
+            } else {
+                core::launch_snapshot::Snapshot::load_default()
+            }
+        })
+        .clone()
+}
+
+fn launch_window_size() -> (f32, f32) {
+    launch_snapshot_cached()
+        .and_then(|s| s.window_size())
+        .unwrap_or(DEFAULT_SIZE)
+}
+
+fn launch_init() -> State {
+    if let Some(snapshot) = launch_snapshot_cached() {
+        return State::new_in_preview(
+            None,
+            core::Config::default()
+                .features
+                .enabled(core::Feature::Delete),
+            Some(snapshot),
+        );
+    }
+    State::new()
 }
 
 fn core_spec() -> AppSpec<State> {
@@ -5303,7 +5488,7 @@ fn core_spec() -> AppSpec<State> {
                 s.tasks.inputs.owner.focused = true;
             }),
         ],
-        ..AppSpec::new("Sidenote", DEFAULT_SIZE, State::new, view)
+        ..AppSpec::new("Sidenote", launch_window_size(), launch_init, view)
     }
 }
 
@@ -5370,6 +5555,7 @@ pub fn run() {
             startup::observe(startup::FIRST_PAINT, f.at());
             refresh::first_frame();
             refresh_handle.update(|s, _| {
+                s.launch_deferred_init();
                 if let Some(handle) = &s.scan_tx {
                     handle.invalidate();
                     handle.request(s.refresh_options());
@@ -5386,6 +5572,368 @@ pub fn run() {
     window::configure(app).run();
     if let Ok(mut perf) = perf.lock() {
         perf.shutdown();
+    }
+}
+
+#[cfg(test)]
+mod launch_snapshot_tests {
+    use super::*;
+
+    #[test]
+    fn launch_preview_renders_snapshot_rows_and_first_commit_is_bounded() {
+        crate::test_paths::isolate();
+        let snapshot = core::launch_snapshot::Snapshot {
+            version: core::launch_snapshot::VERSION,
+            generation: 11,
+            window_width: DEFAULT_SIZE.0,
+            window_height: DEFAULT_SIZE.1,
+            theme_mode: "system".into(),
+            sidebar_collapsed: None,
+            rows: (0..40)
+                .map(|i| core::launch_snapshot::Row {
+                    id: format!("1700000000000-{i}"),
+                    title: format!("Preview meeting {i}"),
+                    folder: format!("synthetic/{i}"),
+                    started_ms: Some(1_700_000_000_000 + i64::from(i) * 60_000),
+                    minutes: Some(30),
+                    project: None,
+                    device: None,
+                    tags: Vec::new(),
+                })
+                .collect(),
+        };
+        let now_ms = chrono::Local::now().timestamp_millis();
+        let mut snapshot = snapshot;
+        for (i, row) in snapshot.rows.iter_mut().enumerate() {
+            row.started_ms = Some(now_ms - i64::try_from(i).unwrap() * 60_000);
+        }
+        let started = Instant::now();
+        let preview_state = State::new_in_preview(None, true, Some(snapshot.clone()));
+        assert_eq!(preview_state.launch_preview, Some(11));
+        assert_eq!(preview_state.meetings.len(), 40);
+        let mut rt = rune::Runtime::new(
+            preview_state,
+            view,
+            snapshot.window_size().unwrap(),
+            rune::Env::default(),
+        );
+        rt.frame(0.0);
+        let preview_ms = started.elapsed().as_millis();
+        let texts: Vec<String> = rt
+            .elements()
+            .iter()
+            .filter_map(|e| e.text.as_deref().map(str::to_string))
+            .collect();
+        assert!(
+            texts.iter().any(|t| t == "40")
+                && texts.iter().any(|t| t.contains("meetings since yesterday")),
+            "snapshot counts must render on the first frame, texts: {texts:?}"
+        );
+        rt.state.go_meetings();
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(
+            rt.elements().iter().any(|e| e
+                .text
+                .as_deref()
+                .is_some_and(|t| t.contains("Preview meeting 0"))),
+            "snapshot rows must render in the meetings list"
+        );
+        preview_ms_configured(rt.state.launch_guard.current());
+        fn preview_ms_configured(current: u64) {
+            assert_eq!(
+                current, 11,
+                "a preview state must not advance the capture generation"
+            );
+        }
+
+        assert!(
+            preview_ms < 5_000,
+            "preview first commit took {preview_ms}ms"
+        );
+    }
+
+    const CORPUS_MEETINGS: usize = 185;
+    const CORPUS_PREFIX: &str = "1790000000000";
+
+    fn corpus_folder(i: usize) -> std::path::PathBuf {
+        core::meetings_dir().join(format!("{CORPUS_PREFIX}-{i}"))
+    }
+
+    /// Writes a realistic corpus: one saved meeting folder per day, each with a
+    /// manifest, a summary with topics and tasks, a ~45-minute transcript and
+    /// notes, so a full scan reads and parses what a real library costs.
+    fn write_corpus() -> Vec<std::path::PathBuf> {
+        use std::fmt::Write as _;
+        let now_ms = chrono::Local::now().timestamp_millis();
+        let speakers = ["Maya", "You", "Alex", "Priya"];
+        let sentences = [
+            "We agreed to reserve the workshop room for the next planning session and send the agenda by Friday.",
+            "The budget line for tooling needs a second quote before procurement can approve the purchase.",
+            "Action from last week is still open, so we reassign it and set a date to check again.",
+            "Customer feedback points at onboarding, and the team wants a smaller first step shipped soon.",
+            "Risk noted: the vendor timeline slips if the data export arrives after the freeze.",
+            "Decision: keep the current stack, revisit the migration question next quarter with numbers.",
+            "Follow-up needed with finance on the invoice schedule and the remaining headcount plan.",
+            "Prototype results look promising, but load testing has to cover the peak-hour case first.",
+        ];
+        (0..CORPUS_MEETINGS)
+            .map(|i| {
+                let folder = corpus_folder(i);
+                std::fs::create_dir_all(&folder).unwrap();
+                // Newest first: meeting 0 is today, each next one a day older.
+                let started_ms = now_ms - i64::try_from(i).unwrap() * 86_400_000 - 3_600_000;
+                let title = format!("Corpus meeting {i}: quarterly planning review");
+                let manifest = serde_json::json!({
+                    "status": "complete",
+                    "title": title,
+                    "title_source": "user",
+                    "created_at_ms": started_ms,
+                    "duration_ms": 2_700_000.0,
+                    "tags": ["work", "planning"],
+                    "speakers": [],
+                });
+                std::fs::write(
+                    folder.join("manifest.json"),
+                    serde_json::to_string(&manifest).unwrap(),
+                )
+                .unwrap();
+                let topics: Vec<_> = (0..6)
+                    .map(|t| {
+                        serde_json::json!({
+                            "title": format!("Topic {} for meeting {i}", t + 1),
+                            "points": (0..4).map(|p| serde_json::json!({
+                                "type": "note",
+                                "text": format!("{} Point {} discussed the plan, the risks and the next step in detail.", sentences[(i + t + p) % sentences.len()], p + 1),
+                                "who": speakers[(i + p) % speakers.len()],
+                                "at": [],
+                            })).collect::<Vec<_>>(),
+                        })
+                    })
+                    .collect();
+                let todo: Vec<_> = (0..6)
+                    .map(|t| {
+                        serde_json::json!({
+                            "id": format!("corpus-{i}-task-{t}"),
+                            "task": sentences[(i + t) % sentences.len()],
+                            "title": format!("Task {} for meeting {i}", t + 1),
+                            "status": "todo",
+                        })
+                    })
+                    .collect();
+                let summary = serde_json::json!({
+                    "schema": 1,
+                    "title": title,
+                    "kind": "meeting",
+                    "people": speakers,
+                    "context": [
+                        format!("Regular planning cadence for corpus meeting {i}."),
+                        "Budget and roadmap season.",
+                    ],
+                    "topics": topics,
+                    "todo": todo,
+                    "to_settle": [{"question": "Confirm the venue booking for next month.", "waits_on": null}],
+                    "verify": ["Check the figures in the appendix before circulating."],
+                });
+                std::fs::write(
+                    folder.join("english-summary.json"),
+                    serde_json::to_string(&summary).unwrap(),
+                )
+                .unwrap();
+                let mut transcript = String::with_capacity(90_000);
+                for line in 0..600_u64 {
+                    let secs = line * 4 + (i as u64 % 3);
+                    let _ = writeln!(
+                        transcript,
+                        "[{:02}:{:02}:{:02}.500] {} (English): {}",
+                        secs / 3600,
+                        (secs % 3600) / 60,
+                        secs % 60,
+                        speakers[(line as usize + i) % speakers.len()],
+                        sentences[(line as usize + i) % sentences.len()],
+                    );
+                }
+                std::fs::write(folder.join("english-transcript.md"), transcript).unwrap();
+                let mut notes = String::with_capacity(4_000);
+                for n in 0..40 {
+                    let _ = writeln!(
+                        notes,
+                        "- Note {}: {}",
+                        n + 1,
+                        sentences[(n + i) % sentences.len()]
+                    );
+                }
+                std::fs::write(folder.join("notes.md"), notes).unwrap();
+                folder
+            })
+            .collect()
+    }
+
+    fn first_commit_us(preview: Option<core::launch_snapshot::Snapshot>) -> u128 {
+        let started = Instant::now();
+        let state = match preview {
+            Some(snapshot) => State::new_in_preview(None, true, Some(snapshot)),
+            None => State::new(),
+        };
+        let mut rt = rune::Runtime::new(state, view, DEFAULT_SIZE, rune::Env::default());
+        rt.frame(0.0);
+        started.elapsed().as_micros()
+    }
+
+    fn median(mut samples: Vec<u128>) -> u128 {
+        samples.sort_unstable();
+        samples[samples.len() / 2]
+    }
+
+    /// UI-init to first committed frame, snapshot vs full constructor, on a
+    /// realistic 185-meeting corpus. Warmup runs absorb first-Runtime costs
+    /// (fonts, layout caches) on both sides; run order alternates so drift
+    /// cannot favour one side. Prints both medians for the launch record.
+    #[test]
+    fn launch_snapshot_first_commit_on_realistic_corpus() {
+        crate::test_paths::isolate();
+        let folders = write_corpus();
+        let (all, _) = core::scan();
+        let ours: Vec<Meeting> = all
+            .into_iter()
+            .filter(|m| m.id.starts_with(CORPUS_PREFIX))
+            .collect();
+        let scanned = ours.len();
+        let snapshot = core::launch_snapshot::capture(
+            &ours,
+            &HashMap::new(),
+            1,
+            DEFAULT_SIZE.0,
+            DEFAULT_SIZE.1,
+            "system",
+            None,
+        );
+        drop(ours);
+
+        // Warmup: both constructors and the first Runtime of the process.
+        first_commit_us(Some(snapshot.clone()));
+        first_commit_us(None);
+
+        let mut with_runs = Vec::new();
+        let mut without_runs = Vec::new();
+        for run in 0..5 {
+            if run % 2 == 0 {
+                with_runs.push(first_commit_us(Some(snapshot.clone())));
+                without_runs.push(first_commit_us(None));
+            } else {
+                without_runs.push(first_commit_us(None));
+                with_runs.push(first_commit_us(Some(snapshot.clone())));
+            }
+        }
+        let with_median = median(with_runs.clone());
+        let without_median = median(without_runs.clone());
+        println!(
+            "launch_corpus_first_commit_us corpus_meetings={scanned} with_snapshot_median={with_median} without_snapshot_median={without_median} with_runs={with_runs:?} without_runs={without_runs:?}"
+        );
+        for folder in &folders {
+            let _ = std::fs::remove_dir_all(folder);
+        }
+        assert_eq!(scanned, CORPUS_MEETINGS, "corpus must scan completely");
+        assert!(
+            with_median < 5_000_000,
+            "preview first commit took {with_median}us"
+        );
+        assert!(
+            with_median < without_median,
+            "snapshot first commit median {with_median}us must beat full constructor {without_median}us on the realistic corpus"
+        );
+    }
+
+    /// The preview root is inert and app shortcuts are swallowed, so no press,
+    /// key or programmatic selection can act on stub rows. Delete, context
+    /// menus and drag targets live inside the same tree (and Home has no
+    /// context-menu or drag handlers), so this covers them too.
+    #[test]
+    fn launch_preview_is_inert_to_clicks_keys_and_selection() {
+        crate::test_paths::isolate();
+        let now_ms = chrono::Local::now().timestamp_millis();
+        let snapshot = core::launch_snapshot::Snapshot {
+            version: core::launch_snapshot::VERSION,
+            generation: 12,
+            window_width: DEFAULT_SIZE.0,
+            window_height: DEFAULT_SIZE.1,
+            theme_mode: "system".into(),
+            sidebar_collapsed: None,
+            rows: (0..3)
+                .map(|i| core::launch_snapshot::Row {
+                    id: format!("1700000000012-{i}"),
+                    title: format!("Preview meeting {i}"),
+                    folder: format!("synthetic/{i}"),
+                    started_ms: Some(now_ms - i64::from(i) * 3_600_000),
+                    minutes: Some(30),
+                    project: None,
+                    device: None,
+                    tags: Vec::new(),
+                })
+                .collect(),
+        };
+        let mut rt = rune::Runtime::new(
+            State::new_in_preview(None, true, Some(snapshot)),
+            view,
+            DEFAULT_SIZE,
+            rune::Env::default(),
+        );
+        rt.on_key = Some(on_key);
+        rt.frame(0.0);
+        assert!(
+            !rt.elements().is_empty() && rt.elements().iter().all(|e| e.inert),
+            "every element of the launch preview must be inert"
+        );
+        let sidebar_before = rt.state.sidebar_open.get();
+        let click = |rt: &mut rune::Runtime<State>, keys: &[&str]| {
+            let key = keys
+                .iter()
+                .find(|key| rt.find(key).is_some())
+                .unwrap_or_else(|| panic!("Missing any of {keys:?}"));
+            let (x, y) = rt.find(key).unwrap();
+            rt.pointer_move(x, y);
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.settle_all();
+            rt.frame(0.0);
+        };
+        click(&mut rt, &["sidebar-toggle", "nav-collapse"]);
+        click(&mut rt, &["nav-meetings"]);
+        assert_eq!(rt.state.sidebar_open.get(), sidebar_before);
+        assert!(rt.state.page() == nav::Page::Home);
+        assert!(rt.state.selected.is_none());
+
+        for key in [rune::Key::Down, rune::Key::Enter] {
+            rt.key(key.into());
+            rt.frame(0.0);
+        }
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Text("k".into()),
+            mods: rune::Mods {
+                ctrl: true,
+                ..Default::default()
+            },
+        });
+        rt.frame(0.0);
+        assert!(
+            rt.state.selected.is_none(),
+            "Enter must not open a stub row"
+        );
+        assert_eq!(
+            rt.state.cursor, 0,
+            "arrows must not move the preview cursor"
+        );
+        assert!(rt.state.finder.is_none(), "Ctrl+K must not open the finder");
+
+        rt.update(|s, tx| s.select("1700000000012-0", tx));
+        assert!(
+            rt.state.selected.is_none(),
+            "select stays guarded behind the inert tree"
+        );
+        assert!(
+            rt.elements().iter().all(|e| e.inert),
+            "the preview stays inert until real data replaces it"
+        );
     }
 }
 

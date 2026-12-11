@@ -115,6 +115,8 @@
 
   "src/core/hex_pin/tests.rs": "0229c9497aad6d96e6af055950787da2f8512de16579626fc6d66f69f6fdb921",
 
+  "src/core/launch_snapshot.rs": "55870c76f4e31a1e9cad7305541863e1b38614ccd6bd1688786e88713eab26b7",
+
   "src/core/lid/anuvani.rs": "bd96ac349e7f779fd745b2d73a0d8d4e2991cc533fba1a185280d3efbac71900",
 
   "src/core/lid/cli.rs": "63e6914cad86691dc37cd3e981a18762153631ac1f44ab6d471be7a510a8836a",
@@ -388,10 +390,6 @@
   "src/desktop/startup/probe.rs": "0cb396be64dd607581a88c919d2cf65aa631bf2e9ec76f376fcf2d62073e55d5",
 
   "src/desktop/startup/probe/useful_tests.rs": "7e82623ec45a63ca4940c31c3f23e61c9b6c936efa1696fcbe3de96548eb1396",
-
-  "src/desktop/startup/projection.rs": "d13824e60ce309d3128d60b5a1a5f90d15c093b2e46b0efeb55f9a7e88bd7679",
-
-  "src/desktop/startup/projection/publish_tests.rs": "54bc791233837a9714c4ef27e6474117ffc83fbd5c510eb4936241d9a983405e",
 
   "src/hex_engine.rs": "e149fb576979e996a209095b3b2d39c877ee622fec69c7fa9f6c45f5ee9ab8d8",
 

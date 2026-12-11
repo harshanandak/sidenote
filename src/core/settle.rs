@@ -136,11 +136,6 @@ pub(super) fn summary_lock(root: &Path) -> io::Result<MeetingClaim> {
     MeetingClaim::lock(&root.join(LOCK_PATH))
 }
 
-#[cfg(feature = "desktop")]
-pub(crate) fn writer_lock(root: &Path) -> io::Result<MeetingClaim> {
-    MeetingClaim::try_lock(&root.join(LOCK_PATH))
-}
-
 const LOCK_PATH: &str = "local/settle-log.lock";
 const INTENT_MAX: u64 = 64 * 1024 * 1024;
 const OUTCOME_MAX: u64 = 4096;
