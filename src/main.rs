@@ -16,6 +16,57 @@ fn default_test_paths_are_isolated_from_owner_appdata() {
 }
 #[cfg(feature = "desktop")]
 mod ui;
+/// Bytes asked of the allocator, counted only in tests so
+/// `ui::commit_bench_tests` can report per-frame allocation traffic without a
+/// window. Wraps the system allocator; inert outside tests.
+#[cfg(all(test, feature = "desktop"))]
+pub(crate) mod bench_alloc {
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static BYTES: AtomicU64 = AtomicU64::new(0);
+
+    pub(crate) fn allocated_bytes() -> u64 {
+        BYTES.load(Ordering::Relaxed)
+    }
+
+    fn note(size: usize) {
+        BYTES.fetch_add(size as u64, Ordering::Relaxed);
+    }
+
+    pub(crate) struct Counting;
+
+    unsafe impl GlobalAlloc for Counting {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            let p = unsafe { System.alloc(layout) };
+            if !p.is_null() {
+                note(layout.size());
+            }
+            p
+        }
+        unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+            let p = unsafe { System.alloc_zeroed(layout) };
+            if !p.is_null() {
+                note(layout.size());
+            }
+            p
+        }
+        unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+            unsafe { System.dealloc(ptr, layout) }
+        }
+        unsafe fn realloc(&self, ptr: *mut u8, old: Layout, new_size: usize) -> *mut u8 {
+            let p = unsafe { System.realloc(ptr, old, new_size) };
+            if !p.is_null() {
+                note(new_size);
+            }
+            p
+        }
+    }
+}
+
+#[cfg(all(test, feature = "desktop"))]
+#[global_allocator]
+static BENCH_ALLOCATOR: bench_alloc::Counting = bench_alloc::Counting;
 fn unavailable_in_stable(args: &[std::ffi::OsString]) -> Option<&str> {
     const DEV_FLAGS: &[&str] = &[
         "--server",

@@ -969,25 +969,48 @@ fn projects(r: &DailyCheck) -> Vec<String> {
 // ---- prose with citations --------------------------------------------------------------------
 
 pub fn prose(s: &State, k: &Kit, p: Palette, md: &str, origin: &str, size: f32) -> El {
+    // The link handler keeps Rune's Markdown subtree cache off this call, so
+    // memoize by hand: the source, the origin it reports, the body size, the
+    // palette and font epochs, and a fingerprint of the meetings its citations
+    // resolve against.
+    let mut citations = super::theme::Fnv::new();
+    for meeting in &s.meetings {
+        citations.text(&meeting.id);
+        citations.text(&meeting.title);
+    }
     let origin = origin.to_string();
-    Markdown::new(link_citations(md, &s.meetings))
-        .style(
-            MarkdownStyle::from_kit(k)
-                .text(p.ink)
-                .muted(p.soft)
-                .link(p.ink)
-                .body_font(if size >= roles::READ.size {
-                    roles::READ.style()
-                } else {
-                    roles::SMALL.style()
-                }),
-        )
-        .on_link_tx(move |s: &mut State, url, tx| {
-            if let Some(target) = url.strip_prefix("cite:") {
-                s.open_check_citation(target, origin.clone(), tx);
-            }
-        })
-        .build(k)
+    let origin_for_closure = origin.clone();
+    rune::memo::memo(
+        format!("check-prose-{origin}"),
+        (
+            md,
+            origin.as_str(),
+            size.to_bits(),
+            citations.finish(),
+            super::theme::palette_epoch(&p),
+            rune::text::font_epoch(),
+        ),
+        || {
+            Markdown::new(link_citations(md, &s.meetings))
+                .style(
+                    MarkdownStyle::from_kit(k)
+                        .text(p.ink)
+                        .muted(p.soft)
+                        .link(p.ink)
+                        .body_font(if size >= roles::READ.size {
+                            roles::READ.style()
+                        } else {
+                            roles::SMALL.style()
+                        }),
+                )
+                .on_link_tx(move |s: &mut State, url, tx| {
+                    if let Some(target) = url.strip_prefix("cite:") {
+                        s.open_check_citation(target, origin_for_closure.clone(), tx);
+                    }
+                })
+                .build(k)
+        },
+    )
 }
 
 fn bullet(p: Palette) -> El {

@@ -105,7 +105,6 @@ pub(super) fn link_citations(answer: &str, meetings: &[Meeting]) -> String {
 
 fn message(s: &State, k: &Kit, i: usize, m: &Message, p: Palette) -> El {
     let key = s.msg_key(i);
-    let from = s.back.as_deref() == Some(key.as_str());
     let user = m.role == "user";
     let body = if user {
         roles::TITLE.wrap(&m.text, p.ink)
@@ -133,6 +132,15 @@ fn message(s: &State, k: &Kit, i: usize, m: &Message, p: Palette) -> El {
         })
         .build(k)
     };
+    message_shell(s, i, m, p, body)
+}
+
+/// The question/answer block shell around a built body: key, back-highlight,
+/// entry transition, the stopped marker and the answer label.
+fn message_shell(s: &State, i: usize, m: &Message, p: Palette, body: El) -> El {
+    let key = s.msg_key(i);
+    let from = s.back.as_deref() == Some(key.as_str());
+    let user = m.role == "user";
     // A question and its answer read as one block; the hairline goes above each question.
     col()
         .key(key)
@@ -187,6 +195,135 @@ fn saved_message(s: &State, k: &Kit, i: usize, m: &Message, p: Palette, citation
         ),
         || message(s, k, i, m, p),
     )
+}
+
+/// The byte offset where the settled head of a streaming reply ends and its
+/// still-arriving tail begins: the last paragraph break, when neither side is
+/// part of a construct that continues across it (an open code fence, a quote
+/// or table row, or a list whose numbering a separate document would reset).
+/// The head then parses and builds once per completed paragraph (memoized
+/// below, and by Rune's parse cache) instead of on every token.
+fn stream_split(text: &str) -> Option<usize> {
+    let at = text.rfind("\n\n")? + 2;
+    if at >= text.len() {
+        return None;
+    }
+    let (head, tail) = text.split_at(at);
+    if head.matches("```").count() % 2 == 1 {
+        return None;
+    }
+    let first = tail.trim_start();
+    if first.starts_with('>') || first.starts_with('|') {
+        return None;
+    }
+    if matches!(first.split_whitespace().next(), Some("-" | "*" | "+")) {
+        return None;
+    }
+    if let Some(marker) = first.split(|c: char| c.is_whitespace()).next()
+        && marker.len() > 1
+        && marker.ends_with('.')
+        && marker[..marker.len() - 1]
+            .chars()
+            .all(|c| c.is_ascii_digit())
+    {
+        return None;
+    }
+    let last = head.trim_end_matches('\n').lines().last().unwrap_or("");
+    let last = last.trim_start();
+    if last.starts_with('|') || last.starts_with('>') {
+        return None;
+    }
+    Some(at)
+}
+
+/// The reply still streaming in, as a `message_shell` block. Finished
+/// paragraphs are one memoized Markdown (keyed on their whole text, the
+/// citation scope and fingerprint, the palette and the font epoch); only the
+/// tail paragraph rebuilds per token. Without a safe split the whole reply
+/// builds as before.
+fn streaming_message(s: &State, k: &Kit, p: Palette, run: &super::AskRun, citations: u64) -> El {
+    let i = s.saved.messages.len();
+    let key = s.msg_key(i);
+    let origin = key.clone();
+    let all = s.ask_meeting_id().is_none() && !s.ask_current_live();
+    let style = |k: &Kit| {
+        MarkdownStyle::from_kit(k)
+            .text(p.ink)
+            .muted(p.soft)
+            .link(p.ink)
+            .body_font(roles::READ.style())
+    };
+    let body = match stream_split(&run.text) {
+        Some(at) => {
+            let (head, tail) = run.text.split_at(at);
+            let origin_done = origin.clone();
+            let done = rune::memo::memo(
+                format!("{key}-settled"),
+                (
+                    head,
+                    all,
+                    citations,
+                    super::theme::palette_epoch(&p),
+                    rune::text::font_epoch(),
+                ),
+                || {
+                    Markdown::new(if all {
+                        link_citations(head, &s.meetings)
+                    } else {
+                        linkify(head)
+                    })
+                    .style(style(k))
+                    .on_link_tx(move |s: &mut State, url, tx| {
+                        if let Some(stamp) = url.strip_prefix("stamp:") {
+                            s.jump(stamp, origin_done.clone(), tx);
+                        } else if let Some(target) = url.strip_prefix("cite:") {
+                            s.open_citation(target, origin_done.clone(), tx);
+                        }
+                    })
+                    .build(k)
+                },
+            );
+            let live = Markdown::new(if all {
+                link_citations(tail, &s.meetings)
+            } else {
+                linkify(tail)
+            })
+            .style(style(k))
+            .on_link_tx(move |s: &mut State, url, tx| {
+                if let Some(stamp) = url.strip_prefix("stamp:") {
+                    s.jump(stamp, origin.clone(), tx);
+                } else if let Some(target) = url.strip_prefix("cite:") {
+                    s.open_citation(target, origin.clone(), tx);
+                }
+            })
+            .build(k);
+            col().w_full().child(done).child(live)
+        }
+        None => Markdown::new(if all {
+            link_citations(&run.text, &s.meetings)
+        } else {
+            linkify(&run.text)
+        })
+        .style(style(k))
+        .on_link_tx(move |s: &mut State, url, tx| {
+            if let Some(stamp) = url.strip_prefix("stamp:") {
+                s.jump(stamp, origin.clone(), tx);
+            } else if let Some(target) = url.strip_prefix("cite:") {
+                s.open_citation(target, origin.clone(), tx);
+            }
+        })
+        .build(k),
+    };
+    let label = Message {
+        role: "assistant".into(),
+        text: String::new(),
+        runner: Some(run.runner.clone()),
+        model: run.reported_model.clone(),
+        requested_model: run.requested_model.clone(),
+        fallback: run.fell_back,
+        ..Default::default()
+    };
+    message_shell(s, i, &label, p, body).role("status")
 }
 
 /// Show the provider and the reported model when available. Older messages can lack both.
@@ -397,6 +534,41 @@ pub(super) fn raised(e: El, p: Palette) -> El {
         .shadow(8.0, 28.0, p.shadow)
 }
 
+/// What follows the saved messages in a thread: the running reply (or its
+/// progress placeholder), the unanswered notice, an error card and the
+/// endpoint details, each when present.
+fn thread_tail(s: &State, k: &Kit, id: &str, p: Palette, citations: u64) -> Vec<El> {
+    let mut out = Vec::new();
+    if let Some(run) = s.asks.get(id) {
+        out.push(if run.text.is_empty() {
+            progress(run, s, p)
+        } else {
+            streaming_message(s, k, p, run, citations)
+        });
+    }
+    let unanswered = !s.asks.contains_key(id)
+        && !s.ask_errors.contains_key(id)
+        && s.saved.messages.last().is_some_and(|m| m.role == "user");
+    if unanswered {
+        out.push(
+            roles::META
+                .wrap(
+                    "No answer was saved for this question. Ask it again to retry.",
+                    p.faint,
+                )
+                .px(8.0)
+                .pb(14.0),
+        );
+    }
+    if let Some(e) = s.ask_errors.get(id) {
+        out.push(answer_error(s, id, e, p));
+    }
+    if let Some(details) = endpoint_details(s, id, p) {
+        out.push(details);
+    }
+    out
+}
+
 fn thread(s: &State, k: &Kit, id: &str, p: Palette) -> Option<El> {
     let run = s.asks.get(id);
     let error = s.ask_errors.get(id);
@@ -469,11 +641,6 @@ fn thread(s: &State, k: &Kit, id: &str, p: Palette) -> Option<El> {
     if hidden {
         return Some(panel);
     }
-    let mut messages = col()
-        .w_full()
-        .px(10.0)
-        .py(2.0)
-        .growth(rune::GrowthSpec::default());
     // What the home-scope citations in finished answers resolve against. One
     // fingerprint for the whole thread, keyed into every saved message.
     let citations = {
@@ -484,54 +651,76 @@ fn thread(s: &State, k: &Kit, id: &str, p: Palette) -> Option<El> {
         }
         hash.finish()
     };
-    for (i, m) in s.saved.messages.iter().enumerate() {
-        if i > 0 && m.role == "user" {
-            messages = messages.child(hairline(p));
-        }
-        messages = messages.child(saved_message(s, k, i, m, p, citations));
-    }
-    if let Some(run) = run {
-        if run.text.is_empty() {
-            messages = messages.child(progress(run, s, p));
-        } else {
-            messages = messages.child(
-                message(
-                    s,
-                    k,
-                    s.saved.messages.len(),
-                    &Message {
-                        role: "assistant".into(),
-                        text: run.text.clone(),
-                        runner: Some(run.runner.clone()),
-                        model: run.reported_model.clone(),
-                        requested_model: run.requested_model.clone(),
-                        fallback: run.fell_back,
-                        ..Default::default()
-                    },
-                    p,
-                )
-                .role("status"),
-            );
-        }
-    }
-    let unanswered = run.is_none()
-        && error.is_none()
-        && s.saved.messages.last().is_some_and(|m| m.role == "user");
-    if unanswered {
-        messages = messages.child(
-            roles::META
-                .wrap(
-                    "No answer was saved for this question. Ask it again to retry.",
-                    p.faint,
-                )
-                .px(8.0)
-                .pb(14.0),
+    // Long threads virtualize: saved messages are `virtual_rows` (built only
+    // inside the mounted window, each still a `saved_message` memo) with the
+    // running reply, an error and the endpoint details in one tail row. Short
+    // threads keep the plain column: it keeps every element mounted (the
+    // endpoint recovery strip is found and measured offscreen) and keeps
+    // `scroll_key_to` anchoring inside a tall message exact, which estimated
+    // virtual row heights miss at this Rune pin.
+    let saved_count = s.saved.messages.len();
+    let messages = if saved_count > 32 {
+        let unanswered = run.is_none()
+            && error.is_none()
+            && s.saved.messages.last().is_some_and(|m| m.role == "user");
+        let has_tail = run.is_some()
+            || error.is_some()
+            || unanswered
+            || s.ask_settings.connection.labels.contains_key(id);
+        let version = (
+            saved_count,
+            has_tail,
+            citations,
+            s.ask_meeting_id().is_some(),
+            s.ask_current_live(),
+            super::theme::palette_epoch(&p),
+            rune::text::font_epoch(),
         );
-    }
-    if let Some(e) = error {
-        messages = messages.child(answer_error(s, id, e, p));
-    }
-    messages = messages.children(endpoint_details(s, id, p));
+        let kit = k.clone();
+        let tail_id = id.to_string();
+        col()
+            .w_full()
+            .px(10.0)
+            .py(2.0)
+            .growth(rune::GrowthSpec::default())
+            .virtual_rows(
+                saved_count + usize::from(has_tail),
+                120.0,
+                move |s: &State, i| {
+                    if i < saved_count {
+                        std::borrow::Cow::Owned(s.msg_key(i))
+                    } else {
+                        std::borrow::Cow::Borrowed("ask-thread-tail")
+                    }
+                },
+                move |s: &State, i| {
+                    if i >= saved_count {
+                        return col()
+                            .w_full()
+                            .children(thread_tail(s, &kit, &tail_id, p, citations));
+                    }
+                    let m = &s.saved.messages[i];
+                    col()
+                        .w_full()
+                        .children((i > 0 && m.role == "user").then(|| hairline(p)))
+                        .child(saved_message(s, &kit, i, m, p, citations))
+                },
+            )
+            .virtual_rows_version(version)
+    } else {
+        let mut short = col()
+            .w_full()
+            .px(10.0)
+            .py(2.0)
+            .growth(rune::GrowthSpec::default());
+        for (i, m) in s.saved.messages.iter().enumerate() {
+            if i > 0 && m.role == "user" {
+                short = short.child(hairline(p));
+            }
+            short = short.child(saved_message(s, k, i, m, p, citations));
+        }
+        short.children(thread_tail(s, k, id, p, citations))
+    };
     // Leave room for the document and any open transcript above the dock.
     let max_h = if s.on_live() {
         (s.pane_h.get() * 0.5).clamp(180.0, 460.0)
@@ -2446,5 +2635,39 @@ mod meeting_agent_tests {
         run.starting_codex = false;
         run.turn_started = true;
         assert!(status(&run).0.starts_with("Thinking,"));
+    }
+}
+
+#[cfg(test)]
+mod stream_split_tests {
+    use super::stream_split;
+
+    #[test]
+    fn splits_before_the_last_paragraph() {
+        let text = "First para.\n\nSecond para.\n\nThird still arriving";
+        assert_eq!(
+            stream_split(text),
+            Some(text.len() - "Third still arriving".len())
+        );
+    }
+
+    #[test]
+    fn refuses_constructs_that_continue_across_the_break() {
+        // An open code fence in the head.
+        assert_eq!(stream_split("```\ncode\n\nmore code"), None);
+        // A quote or table row arriving, and a list the split would renumber.
+        assert_eq!(stream_split("Intro.\n\n> quoted tail"), None);
+        assert_eq!(stream_split("Intro.\n\n| a | b |"), None);
+        assert_eq!(stream_split("Intro.\n\n- item tail"), None);
+        assert_eq!(stream_split("Intro.\n\n3. third item"), None);
+        // A head ending inside a table.
+        assert_eq!(stream_split("| a |\n|---|\n| 1 |\n\ntail text"), None);
+    }
+
+    #[test]
+    fn refuses_no_break_and_empty_tail() {
+        assert_eq!(stream_split("only one paragraph"), None);
+        assert_eq!(stream_split("para.\n\n"), None);
+        assert_eq!(stream_split(""), None);
     }
 }
