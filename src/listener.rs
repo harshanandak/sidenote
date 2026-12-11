@@ -1082,15 +1082,6 @@ mod pipeline_tests {
     }
 
     #[cfg(target_os = "linux")]
-    #[test]
-    fn script_folders_idle_tick_does_not_reread_unchanged_inputs() {
-        let root = tempfile::tempdir().unwrap();
-        let (state, meetings) = idle_fixture(root.path(), 12);
-        assert_eq!(script_folders(&state, &meetings, None).unwrap().len(), 12);
-        let reads = crate::core::meeting_router::inputs::body_reads();
-        assert_eq!(script_folders(&state, &meetings, None).unwrap().len(), 12);
-        assert_eq!(crate::core::meeting_router::inputs::body_reads(), reads);
-    }
     #[cfg(windows)]
     fn script_command(
         script: &std::path::Path,

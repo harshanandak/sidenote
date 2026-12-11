@@ -10,8 +10,7 @@ use std::{
     sync::{LazyLock, Mutex},
 };
 
-static CLASSIFIED: Mutex<BTreeMap<PathBuf, (String, String, Eligibility)>> =
-    Mutex::new(BTreeMap::new());
+static UNKNOWN: Mutex<BTreeMap<PathBuf, (String, String)>> = Mutex::new(BTreeMap::new());
 
 pub const EXPLANATION: &str =
     "Short recordings (under 30 seconds or 25 words) are hidden and not processed.";
@@ -45,9 +44,6 @@ fn valid_id(id: &str) -> bool {
 fn state_path(root: &Path, id: &str) -> PathBuf {
     root.join("local/recording-guard")
         .join(format!("{id}.json"))
-}
-fn invalidate(path: &Path) {
-    CLASSIFIED.lock().unwrap().remove(path);
 }
 fn classify(folder: &Path) -> Eligibility {
     classify_input(folder).unwrap_or(Eligibility::Unknown)
@@ -120,14 +116,13 @@ pub fn eligibility(root: &Path, meetings: &Path, id: &str) -> io::Result<Eligibi
     let revision = super::recording_source::revision::input(&meetings.join(id)).ok();
     let path = state_path(root, id);
     let unknown_key = revision.clone().zip(revision::file(&path).ok());
-    if let Some(key) = &unknown_key
-        && let Some((input, state, result)) = CLASSIFIED.lock().unwrap().get(&path)
-        && (input, state) == (&key.0, &key.1)
+    if unknown_key
+        .as_ref()
+        .is_some_and(|key| UNKNOWN.lock().unwrap().get(&path) == Some(key))
     {
-        return Ok(*result);
+        return Ok(Eligibility::Unknown);
     }
     let state: State = store_io::read(&path)?;
-    let mut cache_revision = unknown_key.as_ref().map(|(_, rev)| rev.clone());
     if super::paths::read_only() && state.input_revision != revision {
         let result = classify(&meetings.join(id));
         return Ok(if state.kept && result != Eligibility::Unknown {
@@ -142,13 +137,16 @@ pub fn eligibility(root: &Path, meetings: &Path, id: &str) -> io::Result<Eligibi
         state.short = false;
         state.input_revision = revision.clone();
         store_io::write(&path, &state)?;
-        cache_revision = revision::file(&path).ok();
-        invalidate(&path);
     }
     let classification = classify_input(&meetings.join(id));
     let cacheable = classification.is_ok();
-    let classified = classification.unwrap_or(Eligibility::Unknown);
-    let (result, _) = apply_eligibility(root, id, classified, None, true)?;
+    let (result, _) = apply_eligibility(
+        root,
+        id,
+        classification.unwrap_or(Eligibility::Unknown),
+        None,
+        true,
+    )?;
     if result == Eligibility::Short
         && state.input_revision != revision
         && !super::paths::read_only()
@@ -157,33 +155,16 @@ pub fn eligibility(root: &Path, meetings: &Path, id: &str) -> io::Result<Eligibi
         let mut state: State = store_io::read(&path)?;
         state.input_revision = revision;
         store_io::write(&path, &state)?;
-        cache_revision = revision::file(&path).ok();
-        invalidate(&path);
     }
     if cacheable
-        && let Some((input, _)) = &unknown_key
-        && let Ok(_lock) = store_io::lock(&path.with_extension("lock"))
-        && let (Some(expected), Ok(now_revision), Ok(now_state)) = (
-            &cache_revision,
-            revision::file(&path),
-            store_io::read::<State>(&path),
-        )
-        && *expected == now_revision
+        && result == Eligibility::Unknown
+        && let Some(key) = unknown_key
     {
-        let consistent = if now_state.kept {
-            result != Eligibility::Short
-        } else if now_state.short && now_state.input_revision.as_deref() == Some(input.as_str()) {
-            result == Eligibility::Short
-        } else {
-            result == classified
-        };
-        if consistent {
-            let mut cache = CLASSIFIED.lock().unwrap();
-            if cache.len() >= super::file_reads::ENTRIES_MAX {
-                cache.clear();
-            }
-            cache.insert(path, (input.clone(), now_revision, result));
+        let mut cache = UNKNOWN.lock().unwrap();
+        if cache.len() >= super::file_reads::ENTRIES_MAX {
+            cache.clear();
         }
+        cache.insert(path, key);
     }
     Ok(result)
 }
@@ -279,7 +260,6 @@ fn apply_eligibility(
                 state.input_revision = Some(revision.into());
             }
             store_io::write(&path, &state)?;
-            invalidate(&path);
         }
     }
     Ok((result, false))
@@ -392,14 +372,11 @@ pub fn keep_in(root: &Path, id: &str) -> io::Result<()> {
     let _lock = store_io::lock(&path.with_extension("lock"))?;
     let mut state: State = store_io::read(&path)?;
     if state.kept {
-        invalidate(&path);
         return Ok(());
     }
     state.short = false;
     state.kept = true;
-    store_io::write(&path, &state)?;
-    invalidate(&path);
-    Ok(())
+    store_io::write(&path, &state)
 }
 pub fn is_kept(root: &Path, id: &str) -> bool {
     valid_id(id) && store_io::read::<State>(&state_path(root, id)).is_ok_and(|s| s.kept)
@@ -414,7 +391,6 @@ fn keep_queued(root: &Path, id: &str, enqueue: impl FnOnce() -> io::Result<()>) 
         enqueue()?;
         state.work_queued = true;
         store_io::write(&path, &state)?;
-        invalidate(&path);
     }
     Ok(())
 }
@@ -509,123 +485,6 @@ mod tests {
     }
 
     #[test]
-    fn eligibility_cache_uses_the_guard_written_by_the_same_call() {
-        let root = tempfile::tempdir().unwrap();
-        let root = root.path();
-        let meetings = root.join("meetings");
-        fs::create_dir_all(meetings.join(ID)).unwrap();
-        write(root, serde_json::json!(30000), &"Synthetic ".repeat(25));
-        store_io::write(
-            &state_path(root, ID),
-            &State {
-                short: true,
-                detected_at: Some(1),
-                kept: false,
-                work_queued: false,
-                input_revision: Some("stale".into()),
-            },
-        )
-        .unwrap();
-        assert_eq!(
-            eligibility(root, &meetings, ID).unwrap(),
-            Eligibility::Eligible
-        );
-        assert_eq!(receipt(root, ID), Eligibility::Unknown);
-        let reads = super::super::meeting_router::inputs::body_reads();
-        assert_eq!(
-            eligibility(root, &meetings, ID).unwrap(),
-            Eligibility::Eligible
-        );
-        assert_eq!(
-            super::super::meeting_router::inputs::body_reads(),
-            reads,
-            "the second call reclassified instead of reusing the post-write cache key"
-        );
-    }
-
-    #[test]
-    fn eligibility_does_not_cache_against_another_writers_guard_revision() {
-        let root = tempfile::tempdir().unwrap();
-        let root = root.path();
-        let meetings = root.join("meetings");
-        fs::create_dir_all(meetings.join(ID)).unwrap();
-        write(root, serde_json::json!(29999), &"Synthetic ".repeat(25));
-        let hook_root = root.to_owned();
-        BEFORE_GUARD_LOCK.set(Some(Box::new(move || {
-            keep_in(&hook_root, ID).unwrap();
-        })));
-        assert_eq!(
-            eligibility(root, &meetings, ID).unwrap(),
-            Eligibility::Eligible,
-            "the racing keep_in should win through the slow path"
-        );
-        assert!(is_kept(root, ID));
-        assert!(
-            !CLASSIFIED
-                .lock()
-                .unwrap()
-                .contains_key(&state_path(root, ID)),
-            "the result was cached against the other writer's guard revision"
-        );
-        assert_eq!(
-            eligibility(root, &meetings, ID).unwrap(),
-            Eligibility::Eligible
-        );
-        assert!(
-            CLASSIFIED
-                .lock()
-                .unwrap()
-                .contains_key(&state_path(root, ID)),
-            "the unchanged kept guard should be cacheable on the next call"
-        );
-        keep_in(root, ID).unwrap();
-        assert!(
-            !CLASSIFIED
-                .lock()
-                .unwrap()
-                .contains_key(&state_path(root, ID)),
-            "keep_in's already-kept return left a stale classification cached"
-        );
-        assert_eq!(
-            eligibility(root, &meetings, ID).unwrap(),
-            Eligibility::Eligible
-        );
-    }
-
-    #[test]
-    fn captured_guard_write_invalidates_the_eligibility_cache() {
-        let root = tempfile::tempdir().unwrap();
-        let root = root.path();
-        let meetings = root.join("meetings");
-        fs::create_dir_all(meetings.join(ID)).unwrap();
-        write(root, serde_json::json!(30000), &"Synthetic ".repeat(25));
-        assert_eq!(
-            eligibility(root, &meetings, ID).unwrap(),
-            Eligibility::Eligible
-        );
-        assert!(
-            CLASSIFIED
-                .lock()
-                .unwrap()
-                .contains_key(&state_path(root, ID))
-        );
-        let short = br#"{"status":"complete","duration_ms":20000}"#;
-        let speech = serde_json::json!({"text": "Synthetic ".repeat(25)}).to_string();
-        assert_eq!(
-            eligibility_captured(root, ID, short, speech.as_bytes(), Some("captured")).unwrap(),
-            Eligibility::Short
-        );
-        assert_eq!(receipt(root, ID), Eligibility::Short);
-        assert!(
-            !CLASSIFIED
-                .lock()
-                .unwrap()
-                .contains_key(&state_path(root, ID)),
-            "the captured write left a stale classification cached"
-        );
-    }
-
-    #[test]
     fn unchanged_unknown_guard_does_not_reread_inputs() {
         let root = fixture();
         let meetings = root.join("meetings");
@@ -682,32 +541,6 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
-    #[test]
-    fn unchanged_eligible_guard_does_not_reread_inputs() {
-        let root = fixture();
-        let meetings = root.join("meetings");
-        write(&root, serde_json::json!(30000), &"Synthetic ".repeat(25));
-        assert_eq!(
-            eligibility(&root, &meetings, ID).unwrap(),
-            Eligibility::Eligible
-        );
-        let reads = super::super::meeting_router::inputs::body_reads();
-        assert_eq!(
-            eligibility(&root, &meetings, ID).unwrap(),
-            Eligibility::Eligible
-        );
-        assert_eq!(super::super::meeting_router::inputs::body_reads(), reads);
-        fs::write(
-            meetings.join(ID).join("transcript.ndjson"),
-            b"invalid synthetic JSON",
-        )
-        .unwrap();
-        assert_eq!(
-            eligibility(&root, &meetings, ID).unwrap(),
-            Eligibility::Unknown
-        );
-        fs::remove_dir_all(root).unwrap();
-    }
     #[test]
     fn unknown_idle_retry_is_shared_between_workers() {
         let root = fixture();
