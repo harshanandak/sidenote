@@ -45,6 +45,8 @@ rune = { optional = true, git = "https://github.com/anomalyco/rune", rev = "3d03
 rune-kit = { git = "https://github.com/anomalyco/rune", rev = "3d037b49e459cd45d9438a46d50be3b20d53542a", optional = true, features = ["markdown"] }
 rune-motion = { git = "https://github.com/anomalyco/rune", rev = "3d037b49e459cd45d9438a46d50be3b20d53542a", optional = true }
 rune-theme-opencode = { git = "https://github.com/anomalyco/rune", rev = "3d037b49e459cd45d9438a46d50be3b20d53542a", optional = true }
+rune-perf = { git = "https://github.com/anomalyco/rune", rev = "3d037b49e459cd45d9438a46d50be3b20d53542a", optional = true }
+procwatch = { git = "https://github.com/anomalyco/rune", rev = "3d037b49e459cd45d9438a46d50be3b20d53542a", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 semver = "1"
@@ -82,7 +84,7 @@ relay-qualification = []
 # Explicit opt-in for the isolated headless idle-CPU qualification entry.
 idle-cpu-proof = ["desktop"]
 default = ["desktop", "ui-kit"]
-desktop = ["dep:rune", "dep:wgpu", "dep:rune-kit", "dep:rune-motion", "dep:rune-theme-opencode"]
+desktop = ["dep:rune", "dep:wgpu", "dep:rune-kit", "dep:rune-motion", "dep:rune-theme-opencode", "dep:rune-perf", "dep:procwatch"]
 server = []
 ui-kit = ["desktop"]
 

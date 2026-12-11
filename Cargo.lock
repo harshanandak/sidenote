@@ -3859,6 +3859,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "procwatch"
+version = "0.1.0"
+source = "git+https://github.com/anomalyco/rune?rev=3d037b49e459cd45d9438a46d50be3b20d53542a#3d037b49e459cd45d9438a46d50be3b20d53542a"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "profiling"
 version = "1.0.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4349,6 +4357,15 @@ version = "0.1.0"
 source = "git+https://github.com/anomalyco/rune?rev=3d037b49e459cd45d9438a46d50be3b20d53542a#3d037b49e459cd45d9438a46d50be3b20d53542a"
 
 [[package]]
+name = "rune-perf"
+version = "0.1.0"
+source = "git+https://github.com/anomalyco/rune?rev=3d037b49e459cd45d9438a46d50be3b20d53542a#3d037b49e459cd45d9438a46d50be3b20d53542a"
+dependencies = [
+ "procwatch",
+ "serde_json",
+]
+
+[[package]]
 name = "rune-staging"
 version = "0.0.1"
 source = "git+https://github.com/anomalyco/rune?rev=3d037b49e459cd45d9438a46d50be3b20d53542a#3d037b49e459cd45d9438a46d50be3b20d53542a"
@@ -4758,11 +4775,13 @@ dependencies = [
  "ort",
  "parley",
  "pollster",
+ "procwatch",
  "regex",
  "rmcp",
  "rune",
  "rune-kit",
  "rune-motion",
+ "rune-perf",
  "rune-theme-opencode",
  "semver",
  "serde",

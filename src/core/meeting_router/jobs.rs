@@ -20,9 +20,10 @@ use crate::{
     platform::CommandExt,
 };
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, HashSet},
     io,
     process::{Command, Stdio},
+    sync::Mutex,
     thread,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -249,6 +250,144 @@ pub fn enqueue(id: &str) -> Result<()> {
 pub(crate) fn enqueue_in(root: &Path, meetings: &Path, id: &str) -> Result<()> {
     enqueue_with(root, meetings, id, false)
 }
+#[derive(Clone)]
+struct AcceptedEntry {
+    validation: String,
+    config_key: String,
+    receipt: Option<String>,
+    released: String,
+    destination: String,
+}
+type AcceptedKey = (PathBuf, PathBuf, String);
+static AUTOMATIC_ACCEPTED: Mutex<BTreeMap<AcceptedKey, AcceptedEntry>> =
+    Mutex::new(BTreeMap::new());
+type Fingerprints = Vec<(PathBuf, String)>;
+static CONFIGURATION_KEY: Mutex<Option<(Fingerprints, String)>> = Mutex::new(None);
+
+fn fingerprint(path: &Path) -> String {
+    match super::super::recording_source::revision::file(path) {
+        Ok(value) => value,
+        Err(error) => format!("err:{:?}", error.kind()),
+    }
+}
+fn validation_key(meetings: &Path, id: &str) -> Option<String> {
+    let folder = meetings.join(id);
+    let input = super::super::recording_source::revision::input(&folder).ok()?;
+    super::super::recording_source::revision::validation(&folder, &input).ok()
+}
+
+/// `configuration_key` hashes the runtime library and resolves pack identity;
+/// memoize it on the metadata fingerprints of every file it reads.
+fn configuration_key_cached(root: &Path) -> Result<String> {
+    fn tracked(root: &Path, extra: &[PathBuf]) -> Vec<(PathBuf, String)> {
+        let mut paths = vec![
+            root.join("config.json"),
+            root.join("meeting-languages.json"),
+        ];
+        paths.extend(extra.iter().cloned());
+        paths
+            .iter()
+            .map(|path| (path.clone(), fingerprint(path)))
+            .collect()
+    }
+    if let Some((fingerprints, key)) = &*CONFIGURATION_KEY.lock().unwrap() {
+        let extra: Vec<PathBuf> = fingerprints
+            .iter()
+            .skip(2)
+            .map(|(path, _)| path.clone())
+            .collect();
+        if tracked(root, &extra) == *fingerprints {
+            return Ok(key.clone());
+        }
+    }
+    let config = load_config(root)?;
+    let key = super::configuration_key(&config)?;
+    let model_state = if config.model_state_dir.as_os_str().is_empty() {
+        super::super::state_dir()
+    } else {
+        config.model_state_dir.clone()
+    };
+    let mut extra = vec![
+        model_state.clone(),
+        if config.runtime_dll.as_os_str().is_empty() {
+            std::env::current_exe()?.with_file_name(crate::platform::asr_library_name())
+        } else {
+            config.runtime_dll.clone()
+        },
+    ];
+    for pack in ["anuvani-lid-int8", "indicconformer-hi-ctc"] {
+        if let Ok(Some(paths)) =
+            super::super::model_catalog::ModelStore::new(model_state.clone()).installed_paths(pack)
+        {
+            for path in paths {
+                if let Some(parent) = path.parent() {
+                    extra.push(parent.to_path_buf());
+                }
+                extra.push(path);
+            }
+        }
+    }
+    let fingerprints = tracked(root, &extra);
+    *CONFIGURATION_KEY.lock().unwrap() = Some((fingerprints, key.clone()));
+    Ok(key)
+}
+
+fn automatic_fast_accepted(root: &Path, meetings: &Path, id: &str) -> bool {
+    let Ok(pending) = store_io::read::<Option<Pending>>(&queue(root).join(format!("{id}.json")))
+    else {
+        return false;
+    };
+    if let Some(pending) = pending {
+        return pending.id == id;
+    }
+    let Some(validation) = validation_key(meetings, id) else {
+        return false;
+    };
+    let Ok(receipt) = automatic_revision(root, id) else {
+        return false;
+    };
+    let Ok(config_key) = configuration_key_cached(root) else {
+        return false;
+    };
+    let entry = AUTOMATIC_ACCEPTED
+        .lock()
+        .unwrap()
+        .get(&(root.to_owned(), meetings.to_owned(), id.to_owned()))
+        .cloned();
+    let Some(entry) = entry else {
+        return false;
+    };
+    if entry.validation != validation || entry.config_key != config_key || entry.receipt != receipt
+    {
+        return false;
+    }
+    if notes_enabled(root).unwrap_or(false) {
+        return entry.released == fingerprint(&handoff::work(root, id).join("released.json"))
+            && entry.destination == fingerprint(&destination(root, id));
+    }
+    true
+}
+fn remember_accepted(root: &Path, meetings: &Path, id: &str) {
+    let (Some(validation), Ok(config_key), Ok(receipt)) = (
+        validation_key(meetings, id),
+        configuration_key_cached(root),
+        automatic_revision(root, id),
+    ) else {
+        return;
+    };
+    let entry = AcceptedEntry {
+        validation,
+        config_key,
+        receipt,
+        released: fingerprint(&handoff::work(root, id).join("released.json")),
+        destination: fingerprint(&destination(root, id)),
+    };
+    let mut cache = AUTOMATIC_ACCEPTED.lock().unwrap();
+    if cache.len() >= super::super::file_reads::ENTRIES_MAX {
+        cache.clear();
+    }
+    cache.insert((root.to_owned(), meetings.to_owned(), id.to_owned()), entry);
+}
 fn enqueue_with(root: &Path, meetings: &Path, id: &str, automatic: bool) -> Result<()> {
     let _update_activity = crate::updates::activity(crate::updates::ActivityKind::RoutingEnqueue)?;
     if !valid_id(id) {
@@ -257,6 +396,9 @@ fn enqueue_with(root: &Path, meetings: &Path, id: &str, automatic: bool) -> Resu
     let Some(_recycle) = super::super::meeting_delete::claim_write(root, id)? else {
         return Ok(());
     };
+    if automatic && automatic_fast_accepted(root, meetings, id) {
+        return Ok(());
+    }
     let input = match super::inputs::Snapshot::capture(&meetings.join(id)) {
         Ok(input) => input,
         Err(_) => return Ok(()),
@@ -272,9 +414,17 @@ fn enqueue_with(root: &Path, meetings: &Path, id: &str, automatic: bool) -> Resu
         return Ok(());
     }
     let _lock = pending_lock(root, id)?;
-    if (automatic && automatic_accepted_locked(root, meetings, id)?)
-        || queue(root).join(format!("{id}.json")).exists()
-    {
+    if automatic {
+        match automatic_status_locked(root, meetings, id)? {
+            AutomaticStatus::Pending => return Ok(()),
+            AutomaticStatus::Completed => {
+                remember_accepted(root, meetings, id);
+                return Ok(());
+            }
+            AutomaticStatus::Rejected => {}
+        }
+    }
+    if queue(root).join(format!("{id}.json")).exists() {
         return Ok(());
     }
     if !automatic {
@@ -314,18 +464,34 @@ fn automatic_revision(root: &Path, id: &str) -> io::Result<Option<String>> {
         Err(e) => Err(e),
     }
 }
-fn automatic_accepted_locked(root: &Path, meetings: &Path, id: &str) -> Result<bool> {
+enum AutomaticStatus {
+    Rejected,
+    Pending,
+    Completed,
+}
+fn automatic_status_locked(root: &Path, meetings: &Path, id: &str) -> Result<AutomaticStatus> {
     let pending: Option<Pending> = store_io::read(&queue(root).join(format!("{id}.json")))?;
     if let Some(pending) = pending {
         if pending.id != id {
             return Err("Invalid queued meeting".into());
         }
-        return Ok(true);
+        return Ok(AutomaticStatus::Pending);
     }
     match snapshot_in(root, meetings, id)? {
-        Some(job) => completed(root, &job),
-        None => Ok(false),
+        Some(job) => Ok(if completed(root, &job)? {
+            AutomaticStatus::Completed
+        } else {
+            AutomaticStatus::Rejected
+        }),
+        None => Ok(AutomaticStatus::Rejected),
     }
+}
+#[cfg(any(windows, test))]
+fn automatic_accepted_locked(root: &Path, meetings: &Path, id: &str) -> Result<bool> {
+    Ok(!matches!(
+        automatic_status_locked(root, meetings, id)?,
+        AutomaticStatus::Rejected
+    ))
 }
 fn completed(root: &Path, job: &Job) -> Result<bool> {
     Ok(
@@ -1451,6 +1617,46 @@ mod tests {
         source::sweep_meeting(state, &meetings, id).unwrap();
         drain();
         assert!(!pending.exists());
+    }
+
+    #[test]
+    fn automatic_completed_meeting_is_not_recaptured_on_idle_ticks() {
+        let root = tempfile::tempdir().unwrap();
+        let state = root.path();
+        let meetings = state.join("meetings");
+        let id = "100-1";
+        let folder = meetings.join(id);
+        fs::create_dir_all(&folder).unwrap();
+        let mut config = super::super::super::Config::default();
+        config.features.indic_engine = true;
+        config.labs.after_stop_language_routing = false;
+        config.pipeline.profile = "experimental".into();
+        config.pipeline.language_mode = "forced:hi".into();
+        store_io::write(&state.join("config.json"), &config).unwrap();
+        let transcript = folder.join("transcript.ndjson");
+        let row = format!(
+            "{{\"source\":\"system\",\"start_ms\":0,\"end_ms\":100,\"text\":\"{}\"}}\n",
+            "Synthetic words ".repeat(15)
+        );
+        fs::write(
+            folder.join("manifest.json"),
+            r#"{"status":"complete","duration_ms":90000}"#,
+        )
+        .unwrap();
+        fs::write(&transcript, row.repeat(2)).unwrap();
+        let job = snapshot_in(state, &meetings, id).unwrap().unwrap();
+        complete_automatic(state, id, &job.input_revision).unwrap();
+        let pending = queue(state).join(format!("{id}.json"));
+        enqueue_with(state, &meetings, id, true).unwrap();
+        assert!(!pending.exists());
+        let reads = super::super::inputs::body_reads();
+        enqueue_with(state, &meetings, id, true).unwrap();
+        assert_eq!(super::super::inputs::body_reads(), reads);
+        assert!(!pending.exists());
+        fs::write(&transcript, row.repeat(3)).unwrap();
+        enqueue_with(state, &meetings, id, true).unwrap();
+        assert!(super::super::inputs::body_reads() > reads);
+        assert!(pending.is_file());
     }
 }
 
