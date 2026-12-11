@@ -94,7 +94,7 @@ pub(crate) fn library() -> PathBuf {
 /// The production Silero pack (catalogue url and hash), installed with a receipt in a temporary store.
 pub(crate) fn silero_store() -> (tempfile::TempDir, ModelStore) {
     let file = &model_catalog::model("silero-vad").unwrap().files[0];
-    let bytes = fetch("silero_vad_catalogue.onnx", file.url, file.sha256);
+    let bytes = fetch(file.name, file.url, file.sha256);
     assert_eq!(bytes.len() as u64, file.bytes);
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path().join("models/silero-vad");
@@ -142,9 +142,10 @@ fn qualified_runtime_loads_and_runs_one_silero_frame() {
     eprintln!("loaded ONNX Runtime {version} from sha256 {RUNTIME_SHA256}");
     assert!(version.starts_with("1."));
 
-    // The sherpa asr-models silero_vad.onnx is an older (x, h, c) graph; the app pins the v5 file.
+    // The catalogue Silero pack is GGUF now: loading it verifies the pack and
+    // spawns no worker (and loads no ONNX runtime) until a window flushes.
     let (_temp, store) = silero_store();
-    let mut vad = Silero::load(&store, &library).expect("Silero::load on Linux");
+    let mut vad = Silero::load(&store).expect("Silero::load on Linux");
     // One 512 sample frame runs through the real session; any inference failure is an error here.
     let spans = vad.push(
         &mut Checkpoint::default(),
@@ -174,7 +175,14 @@ fn a_flipped_byte_in_the_library_is_refused() {
 #[test]
 fn relative_and_missing_paths_are_refused() {
     assert!(initialize(Path::new("libonnxruntime.so")).is_err());
-    assert!(initialize(Path::new("/missing/libonnxruntime.so")).is_err());
+    let error = initialize(Path::new("/missing/libonnxruntime.so"))
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("needs download"), "{error}");
+    assert!(runtime_needs_download(Path::new(
+        "/missing/libonnxruntime.so"
+    )));
+    assert!(!runtime_needs_download(Path::new("libonnxruntime.so")));
 }
 
 #[test]

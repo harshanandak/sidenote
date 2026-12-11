@@ -114,27 +114,32 @@ pub(super) fn runtime_library() -> io::Result<PathBuf> {
 }
 pub(super) fn runtime_probe() -> io::Result<serde_json::Value> {
     let library = runtime_library()?;
+    // Lazy: probing verifies the pinned file but never loads the runtime.
+    // Loading happens only when IndicConformer or Anuvani LID actually runs.
     #[cfg(feature = "asr-runtime")]
-    let (state, reason, version) = {
-        static PROBE: std::sync::OnceLock<(&str, Option<&str>, Option<&str>)> =
+    let (state, reason, loaded) = {
+        static PROBE: std::sync::OnceLock<(&'static str, Option<&'static str>)> =
             std::sync::OnceLock::new();
-        *PROBE.get_or_init(|| {
-            if crate::core::asr::initialize(&library).is_ok() {
-                ("ready", None, crate::core::asr::runtime_version())
+        let (state, reason) = *PROBE.get_or_init(|| {
+            if crate::core::asr::runtime_file_ok(&library) {
+                ("ready", None)
+            } else if crate::core::asr::runtime_needs_download(&library) {
+                ("needs-download", Some("runtime-needs-download"))
             } else {
-                ("unavailable", Some("runtime-refused"), None)
+                ("unavailable", Some("runtime-refused"))
             }
-        })
+        });
+        (state, reason, crate::core::asr::runtime_loaded())
     };
     #[cfg(not(feature = "asr-runtime"))]
-    let (state, reason, version) = {
+    let (state, reason, loaded) = {
         let _ = library;
-        (
-            "unavailable",
-            Some("built-without-asr-runtime"),
-            None::<&str>,
-        )
+        ("unavailable", Some("built-without-asr-runtime"), false)
     };
+    #[cfg(all(feature = "asr-runtime", target_os = "linux"))]
+    let version = crate::core::asr::runtime_version();
+    #[cfg(not(all(feature = "asr-runtime", target_os = "linux")))]
+    let version = None::<&str>;
     let store = crate::core::model_catalog::ModelStore::default();
     let mut languages = Vec::new();
     let mut models = Vec::new();
@@ -148,7 +153,7 @@ pub(super) fn runtime_probe() -> io::Result<serde_json::Value> {
         }
     }
     Ok(
-        json!({"state":state,"reason":reason,"runtime_version":version,"languages":languages,"models":models}),
+        json!({"state":state,"reason":reason,"loaded":loaded,"runtime_version":version,"languages":languages,"models":models}),
     )
 }
 pub(super) fn bind() -> io::Result<(tokio::net::TcpListener, Router)> {
