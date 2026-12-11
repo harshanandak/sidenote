@@ -1081,7 +1081,6 @@ mod pipeline_tests {
         );
     }
 
-    #[cfg(target_os = "linux")]
     #[cfg(windows)]
     fn script_command(
         script: &std::path::Path,
