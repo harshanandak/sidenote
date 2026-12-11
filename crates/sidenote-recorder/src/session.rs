@@ -1888,8 +1888,11 @@ fn run_transcription(
                                 &mut first_error,
                             );
                         }
+                        seam_consumed = true;
                     }
-                    seam_consumed = true;
+                    // An empty seam decode consumed nothing: fall through
+                    // so the held chunk is published as first read and the
+                    // current chunk is decoded on its own below.
                 }
             }
             if seam_consumed {
@@ -2598,6 +2601,44 @@ mod tests {
                 2 => "Can you check whether the backup finished and then \
                       send me the log."
                     .to_owned(),
+                _ => format!("later {call}"),
+            };
+            Ok(Transcript {
+                text,
+                ..Transcript::default()
+            })
+        }
+    }
+
+    /// Scripted empty-seam transcriber: the first speech chunk gains an
+    /// invented question mark, the combined seam re-decode answers empty,
+    /// and the current chunk decoded on its own answers distinctly.
+    struct EmptySeamTranscriber {
+        calls: Arc<std::sync::atomic::AtomicU32>,
+    }
+
+    impl Transcriber for EmptySeamTranscriber {
+        fn id(&self) -> &str {
+            "empty-seam-test"
+        }
+
+        fn supports(&self, _language: &str) -> bool {
+            true
+        }
+
+        fn transcribe(
+            &mut self,
+            chunk: &Chunk<'_>,
+            _hint: &LanguageHint,
+        ) -> Result<Transcript, TranscribeError> {
+            if chunk.samples.iter().all(|sample| sample.abs() < 0.01) {
+                return Ok(Transcript::default());
+            }
+            let call = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
+            let text = match call {
+                1 => "Can you check whether the backup finished?".to_owned(),
+                2 => String::new(),
+                3 => "the current chunk on its own".to_owned(),
                 _ => format!("later {call}"),
             };
             Ok(Transcript {
@@ -3413,6 +3454,55 @@ mod tests {
         assert!(
             calls.load(Ordering::SeqCst) >= 3,
             "first chunk, seam re-decode, then later chunks"
+        );
+    }
+
+    #[test]
+    fn an_empty_seam_decode_publishes_the_held_chunk_and_decodes_current_on_its_own() {
+        let root = tempfile::tempdir().unwrap();
+        let calls = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let factory_calls = Arc::clone(&calls);
+        let recorder = custom_recorder(
+            root.path(),
+            Some(Box::new(FixtureSource::new(
+                Source::Microphone,
+                ASR_SAMPLE_RATE,
+                &speech_audio(),
+                1_600,
+            ))),
+            None,
+            Box::new(move || {
+                Ok(Box::new(EmptySeamTranscriber {
+                    calls: Arc::clone(&factory_calls),
+                }) as Box<dyn Transcriber>)
+            }),
+        );
+        let id = recorder
+            .start(&StartRequest {
+                title: Some("Empty seam".to_owned()),
+                microphone: None,
+                system_audio: false,
+            })
+            .unwrap();
+        let folder = root.path().join(id.as_str());
+        wait_until("the microphone track to be written", || {
+            wav_samples(&folder.join("microphone.wav")) > 0
+        });
+        recorder.stop(&id).unwrap();
+        let manifest = read_manifest(&folder);
+        assert_eq!(manifest.status, MeetingStatus::Complete);
+        let transcript = fs::read_to_string(folder.join("transcript.ndjson")).unwrap();
+        assert!(
+            transcript.contains("Can you check whether the backup finished?"),
+            "the held chunk must be published when the seam decode is empty: {transcript}"
+        );
+        assert!(
+            transcript.contains("the current chunk on its own"),
+            "the current chunk must be decoded on its own after an empty seam: {transcript}"
+        );
+        assert!(
+            calls.load(Ordering::SeqCst) >= 3,
+            "held chunk, empty seam re-decode, current chunk on its own"
         );
     }
 
