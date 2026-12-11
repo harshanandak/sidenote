@@ -105,21 +105,6 @@ impl TensorTypes {
     }
 }
 
-/// The Parakeet keys its stream menus come from, and the only int32 arrays
-/// kept: a buffered model's chunk menus and a cache-aware model's flat
-/// `(left, right)` context pairs (hex a1301dd7c).
-const STREAM_MENUS: [&str; 3] = [
-    "stt.parakeet.encoder.att_chunk_chunk_choices",
-    "stt.parakeet.encoder.att_chunk_right_choices",
-    "stt.parakeet.encoder.att_context_size_choices",
-];
-
-/// The smallest right context, in encoder frames, the Faster live text
-/// lab picks for a cache-aware model.
-pub const FASTER_MIN_FRAMES: i32 = 2;
-/// The largest right context, in encoder frames, that lab picks.
-pub const FASTER_TARGET_FRAMES: i32 = 7;
-
 /// What an import needs from the header.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct GgufHeader {
@@ -127,9 +112,6 @@ pub struct GgufHeader {
     pub strings: BTreeMap<String, String>,
     pub bools: BTreeMap<String, bool>,
     pub string_arrays: BTreeMap<String, Vec<String>>,
-    /// The Parakeet stream menus (`STREAM_MENUS`), in encoder frames; empty
-    /// for a model without them.
-    pub int32_arrays: BTreeMap<String, Vec<i32>>,
     /// Tensor count per ggml type id.
     pub tensor_types: BTreeMap<u32, usize>,
     /// Where the tensor data ends: the file must be at least this long.
@@ -148,33 +130,6 @@ impl GgufHeader {
 
     pub fn bool(&self, key: &str) -> bool {
         self.bools.get(key).copied().unwrap_or(false)
-    }
-
-    /// A cache-aware model's `att_context_right` choices, in encoder frames
-    /// and the order its GGUF lists them (the first is the model's default):
-    /// the right halves of its `(left, right)` context pairs, de-duplicated.
-    /// `None` when the header has no complete pairs menu. Adapted from Hex
-    /// `StreamMenus::cache_aware` (MIT, hex a1301dd7c).
-    pub fn cache_aware_right_frames(&self) -> Option<Vec<i32>> {
-        let pairs = self
-            .int32_arrays
-            .get("stt.parakeet.encoder.att_context_size_choices")?;
-        if pairs.is_empty() || !pairs.len().is_multiple_of(2) {
-            return None;
-        }
-        let mut right_frames: Vec<i32> = Vec::new();
-        for &right in pairs.iter().skip(1).step_by(2) {
-            if right >= 0 && !right_frames.contains(&right) {
-                right_frames.push(right);
-            }
-        }
-        (!right_frames.is_empty()).then_some(right_frames)
-    }
-
-    /// The shorter `att_context_right` the Faster live text lab asks a
-    /// cache-aware model for, or `None` to keep the model's default.
-    pub fn faster_cache_aware_right(&self) -> Option<i32> {
-        faster_cache_aware_right(&self.cache_aware_right_frames()?)
     }
 
     /// Whether any tensor uses a K-quant type (`Q4_K`, `Q5_K`, or `Q6_K`).
@@ -201,22 +156,6 @@ impl GgufHeader {
     pub fn unsupported_tensor_types(&self) -> Vec<String> {
         self.unsupported_tensor_types_with(TensorTypes::STANDARD)
     }
-}
-
-/// The cache-aware selection rule: the largest `att_context_right` from
-/// [`FASTER_MIN_FRAMES`] to [`FASTER_TARGET_FRAMES`] frames in the model's
-/// own menu, so the lab's chunk stays near the buffered target (Nemotron's
-/// `[13, 6, 3, 0]` and `[13, 6, 1, 0]` both give 6: a 560 ms chunk against
-/// the default's 1.12 s). `None` keeps the default, as does a pick that is
-/// already the model's default. Adapted from Hex `stream_tuning.rs`
-/// (MIT, hex a1301dd7c).
-pub fn faster_cache_aware_right(right_choices: &[i32]) -> Option<i32> {
-    let right = right_choices
-        .iter()
-        .copied()
-        .filter(|frames| (FASTER_MIN_FRAMES..=FASTER_TARGET_FRAMES).contains(frames))
-        .max()?;
-    (right_choices.first() != Some(&right)).then_some(right)
 }
 
 /// Reads the header of the GGUF at `path`.
@@ -293,14 +232,6 @@ impl<R: Read + Seek> Reader<R> {
                             values.push(self.string()?);
                         }
                         header.string_arrays.insert(key, values);
-                    } else if item == 5 && STREAM_MENUS.contains(&key.as_str()) {
-                        // GGUF INT32 array element type; kept only for the
-                        // Parakeet stream menus above.
-                        let mut values = Vec::new();
-                        for _ in 0..count {
-                            values.push(self.u32()? as i32);
-                        }
-                        header.int32_arrays.insert(key, values);
                     } else {
                         self.skip_array(item, count, 0)?;
                     }
@@ -521,37 +452,6 @@ pub mod tests {
         out
     }
 
-    /// A minimal GGUF with one INT32-array metadata entry and standard tensors.
-    pub fn gguf_with_int_array(key: &str, values: &[i32], tensors: &[(&str, u32, u64)]) -> Vec<u8> {
-        fn string(out: &mut Vec<u8>, text: &str) {
-            out.extend((text.len() as u64).to_le_bytes());
-            out.extend(text.as_bytes());
-        }
-        let mut out = Vec::new();
-        out.extend(MAGIC);
-        out.extend(3_u32.to_le_bytes());
-        out.extend((tensors.len() as u64).to_le_bytes());
-        out.extend(1_u64.to_le_bytes());
-        string(&mut out, key);
-        out.extend(9_u32.to_le_bytes());
-        out.extend(5_u32.to_le_bytes());
-        out.extend((values.len() as u64).to_le_bytes());
-        for value in values {
-            out.extend(value.to_le_bytes());
-        }
-        let mut offset = 0_u64;
-        for (name, kind, elements) in tensors {
-            string(&mut out, name);
-            out.extend(1_u32.to_le_bytes());
-            out.extend(elements.to_le_bytes());
-            out.extend(kind.to_le_bytes());
-            out.extend(offset.to_le_bytes());
-            offset += tensor_bytes(*kind, *elements).unwrap_or(4).div_ceil(32) * 32;
-        }
-        out.resize(out.len().div_ceil(32) * 32 + offset as usize, 0);
-        out
-    }
-
     pub fn read_header(bytes: Vec<u8>) -> GgufHeader {
         read_bytes(bytes).unwrap()
     }
@@ -650,44 +550,6 @@ pub mod tests {
         assert!(!TensorTypes::STANDARD.names().contains("Q4_K"));
         let plain = read_bytes(gguf(&[], &[], &[], &[("a", 8, 64)])).unwrap();
         assert!(!plain.uses_k_quants());
-    }
-
-    /// Cache-aware menus (hex a1301dd7c, #3511): the context pairs are kept
-    /// from the header and the faster pick halves Nemotron's chunk.
-    #[test]
-    fn a_cache_aware_models_context_pairs_come_from_the_gguf_header() {
-        let header = read_bytes(gguf_with_int_array(
-            "stt.parakeet.encoder.att_context_size_choices",
-            &[56, 13, 56, 6, 56, 3, 56, 0],
-            &[("a", 8, 64)],
-        ))
-        .unwrap();
-        assert_eq!(header.cache_aware_right_frames(), Some(vec![13, 6, 3, 0]));
-        assert_eq!(header.faster_cache_aware_right(), Some(6));
-        // An odd-length array is not a list of pairs.
-        let odd = read_bytes(gguf_with_int_array(
-            "stt.parakeet.encoder.att_context_size_choices",
-            &[56, 13, 56],
-            &[("a", 8, 64)],
-        ))
-        .unwrap();
-        assert_eq!(odd.cache_aware_right_frames(), None);
-        // No menu at all: nothing to fit a request to.
-        let plain = read_bytes(gguf(&[], &[], &[], &[("a", 8, 64)])).unwrap();
-        assert_eq!(plain.faster_cache_aware_right(), None);
-    }
-
-    #[test]
-    fn faster_live_text_halves_a_cache_aware_models_chunk() {
-        // Nemotron 3.5's menu and English Nemotron's: 6 frames, a 560 ms chunk.
-        for menu in [vec![13, 6, 3, 0], vec![13, 6, 1, 0]] {
-            assert_eq!(faster_cache_aware_right(&menu), Some(6));
-        }
-        // Nothing between 2 and 7 frames, or only the default: keep it.
-        for menu in [vec![13, 1, 0], vec![6, 0]] {
-            assert_eq!(faster_cache_aware_right(&menu), None);
-        }
-        assert_eq!(faster_cache_aware_right(&[]), None);
     }
 
     #[test]
