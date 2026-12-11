@@ -687,6 +687,7 @@ fn transcript_rows(s: &State, m: &Meeting, p: Palette) -> (El, Rc<TranscriptWind
     };
     if !window.rows.is_empty() {
         let keys = Rc::clone(&window);
+        let row_keys = Rc::clone(&window);
         let data = Rc::clone(&window);
         let anchor = Rc::clone(&window);
         let id = m.id.clone();
@@ -708,21 +709,48 @@ fn transcript_rows(s: &State, m: &Meeting, p: Palette) -> (El, Rc<TranscriptWind
                         virtual_transcript_tests::BUILDS.with(|n| n.set(n.get() + 1));
                         let (index, gap) = data.rows[i];
                         let para = &data.prepared.paragraphs[index];
-                        let builder = TranscriptRowBuilder {
-                            lines: &data.prepared.lines,
-                            speaker_order: Cow::Borrowed(&data.speaker_order),
-                            filter: &data.filter,
-                            original,
-                            tabs,
-                            phone,
-                            has_time,
-                            has_routed,
-                            highlight,
-                            columns: (time_width, data.prepared.has_speaker),
-                            palette: p,
-                        };
-                        let [marker, line] = builder.build(para, gap, !gap);
-                        marker.or(line).unwrap()
+                        // A mounted row rebuilds only when something it reads
+                        // changes: the prepared window it came from, its spot
+                        // in it, the search highlight, the layout switches,
+                        // the measured time column, the palette and fonts.
+                        rune::memo::memo(
+                            row_keys.row_key(i),
+                            (
+                                (
+                                    Rc::as_ptr(&data) as usize,
+                                    index,
+                                    gap,
+                                    highlight,
+                                    original,
+                                    tabs,
+                                ),
+                                (
+                                    phone,
+                                    has_time,
+                                    has_routed,
+                                    time_width.map_or(0, f32::to_bits),
+                                    epoch,
+                                    super::theme::palette_epoch(&p),
+                                ),
+                            ),
+                            || {
+                                let builder = TranscriptRowBuilder {
+                                    lines: &data.prepared.lines,
+                                    speaker_order: Cow::Borrowed(&data.speaker_order),
+                                    filter: &data.filter,
+                                    original,
+                                    tabs,
+                                    phone,
+                                    has_time,
+                                    has_routed,
+                                    highlight,
+                                    columns: (time_width, data.prepared.has_speaker),
+                                    palette: p,
+                                };
+                                let [marker, line] = builder.build(para, gap, !gap);
+                                marker.or(line).unwrap()
+                            },
+                        )
                     },
                 )
                 .virtual_rows_version((Rc::as_ptr(&window), tabs, page_w(s).to_bits(), epoch))

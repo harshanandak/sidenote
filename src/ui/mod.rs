@@ -14,6 +14,8 @@ mod ask_switch_tests;
 mod cards;
 mod check;
 mod cloud_ask;
+#[cfg(test)]
+mod commit_bench_tests;
 mod companies;
 mod diary;
 mod edit_worker;
