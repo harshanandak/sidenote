@@ -422,8 +422,13 @@ pub(super) fn focus_open(s: &mut State, tx: &mut Tx) -> bool {
     }
     if open != s.ask_open {
         // Focus is reported by a later poll, after the input event that caused it.
-        tx.animated();
-        let spring = if s.ask_settings.reduced_motion.get() {
+        let reduced = s.ask_settings.reduced_motion.get();
+        if reduced {
+            tx.instant();
+        } else {
+            tx.animated();
+        }
+        let spring = if reduced {
             Spring::NONE
         } else if open {
             pair::SNAP.enter

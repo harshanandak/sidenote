@@ -4617,6 +4617,7 @@ fn ask_motion_reduced_idle_frames_stop_at_once() {
             frames += 1;
             assert!(frames < 120, "reduced ask card still animating after {frames} frames");
         }
+        assert_eq!(frames, 0, "reduced-motion frames must stop at once");
         for _ in 0..30 {
             assert!(!rt.frame(1.0 / 60.0), "reduced ask card keeps requesting frames");
         }
