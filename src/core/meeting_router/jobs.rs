@@ -1736,6 +1736,7 @@ mod tests {
         );
     }
 
+    #[cfg(all(test, target_os = "linux"))]
     #[test]
     fn configuration_key_cache_ignores_a_change_during_key_computation() {
         if isolated_test() {

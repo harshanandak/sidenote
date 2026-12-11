@@ -243,21 +243,23 @@ fn resolve_gguf_model(
     sidenote_recorder::hex_models::prefer_own(own, hex)
 }
 
-fn gguf_model() -> Option<(PathBuf, ModelKind)> {
-    let own = select_gguf_model(
+fn own_gguf_model(store: &crate::core::model_catalog::ModelStore) -> Option<(PathBuf, ModelKind)> {
+    select_gguf_model(
         crate::core::model_catalog::catalog()
             .iter()
             .map(|model| {
                 let has_gguf = model.role == crate::core::model_catalog::Role::Asr
                     && (model.runtime == crate::core::model_catalog::Runtime::TranscribeCpp
                         || model.files.iter().any(|file| file.name.ends_with(".gguf")));
-                let paths = crate::core::model_catalog::installed_model_paths(model.id)
-                    .ok()
-                    .flatten();
+                let paths = store.installed_paths(model.id).ok().flatten();
                 (model.id.to_owned(), has_gguf, paths)
             })
             .collect::<Vec<_>>(),
-    );
+    )
+}
+
+fn gguf_model() -> Option<(PathBuf, ModelKind)> {
+    let own = own_gguf_model(&crate::core::model_catalog::ModelStore::default());
     resolve_gguf_model(own, hex_gguf_model())
 }
 
@@ -446,12 +448,11 @@ mod tests {
 
     #[test]
     fn vad_only_install_is_not_selected_as_the_speech_model() {
-        if crate::core::meeting_router::jobs::isolated_test() {
-            return;
-        }
+        let root = tempfile::tempdir().unwrap();
+        let store = crate::core::model_catalog::ModelStore::new(root.path().to_owned());
         let model = crate::core::model_catalog::model("silero-vad").unwrap();
         let file = &model.files[0];
-        let dir = crate::core::state_dir().join("models").join("silero-vad");
+        let dir = root.path().join("models").join("silero-vad");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join(file.name), vec![0u8; file.bytes as usize]).unwrap();
         let expected: Vec<_> = model
@@ -465,15 +466,12 @@ mod tests {
         )
         .unwrap();
         assert!(
-            crate::core::model_catalog::ModelStore::default()
-                .installed_paths("silero-vad")
-                .unwrap()
-                .is_some()
+            store.installed_paths("silero-vad").unwrap().is_some(),
+            "the temp VAD install was not recognised as installed"
         );
-        let selected = gguf_model();
-        let _ = std::fs::remove_dir_all(&dir);
         assert!(
-            selected.is_none_or(|(path, _)| path.file_name().is_some_and(|name| name != file.name)),
+            own_gguf_model(&store)
+                .is_none_or(|(path, _)| path.file_name().is_some_and(|name| name != file.name)),
             "the VAD file was selected as the speech model"
         );
     }

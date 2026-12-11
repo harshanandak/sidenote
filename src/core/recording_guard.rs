@@ -127,6 +127,7 @@ pub fn eligibility(root: &Path, meetings: &Path, id: &str) -> io::Result<Eligibi
         return Ok(*result);
     }
     let state: State = store_io::read(&path)?;
+    let mut cache_revision = unknown_key.as_ref().map(|(_, rev)| rev.clone());
     if super::paths::read_only() && state.input_revision != revision {
         let result = classify(&meetings.join(id));
         return Ok(if state.kept && result != Eligibility::Unknown {
@@ -141,17 +142,13 @@ pub fn eligibility(root: &Path, meetings: &Path, id: &str) -> io::Result<Eligibi
         state.short = false;
         state.input_revision = revision.clone();
         store_io::write(&path, &state)?;
+        cache_revision = revision::file(&path).ok();
         invalidate(&path);
     }
     let classification = classify_input(&meetings.join(id));
     let cacheable = classification.is_ok();
-    let (result, _) = apply_eligibility(
-        root,
-        id,
-        classification.unwrap_or(Eligibility::Unknown),
-        None,
-        true,
-    )?;
+    let classified = classification.unwrap_or(Eligibility::Unknown);
+    let (result, _) = apply_eligibility(root, id, classified, None, true)?;
     if result == Eligibility::Short
         && state.input_revision != revision
         && !super::paths::read_only()
@@ -160,17 +157,33 @@ pub fn eligibility(root: &Path, meetings: &Path, id: &str) -> io::Result<Eligibi
         let mut state: State = store_io::read(&path)?;
         state.input_revision = revision;
         store_io::write(&path, &state)?;
+        cache_revision = revision::file(&path).ok();
         invalidate(&path);
     }
     if cacheable
         && let Some((input, _)) = &unknown_key
-        && let Ok(state) = revision::file(&path)
+        && let Ok(_lock) = store_io::lock(&path.with_extension("lock"))
+        && let (Some(expected), Ok(now_revision), Ok(now_state)) = (
+            &cache_revision,
+            revision::file(&path),
+            store_io::read::<State>(&path),
+        )
+        && *expected == now_revision
     {
-        let mut cache = CLASSIFIED.lock().unwrap();
-        if cache.len() >= super::file_reads::ENTRIES_MAX {
-            cache.clear();
+        let consistent = if now_state.kept {
+            result != Eligibility::Short
+        } else if now_state.short && now_state.input_revision.as_deref() == Some(input.as_str()) {
+            result == Eligibility::Short
+        } else {
+            result == classified
+        };
+        if consistent {
+            let mut cache = CLASSIFIED.lock().unwrap();
+            if cache.len() >= super::file_reads::ENTRIES_MAX {
+                cache.clear();
+            }
+            cache.insert(path, (input.clone(), now_revision, result));
         }
-        cache.insert(path, (input.clone(), state, result));
     }
     Ok(result)
 }
@@ -379,6 +392,7 @@ pub fn keep_in(root: &Path, id: &str) -> io::Result<()> {
     let _lock = store_io::lock(&path.with_extension("lock"))?;
     let mut state: State = store_io::read(&path)?;
     if state.kept {
+        invalidate(&path);
         return Ok(());
     }
     state.short = false;
@@ -526,6 +540,55 @@ mod tests {
             super::super::meeting_router::inputs::body_reads(),
             reads,
             "the second call reclassified instead of reusing the post-write cache key"
+        );
+    }
+
+    #[test]
+    fn eligibility_does_not_cache_against_another_writers_guard_revision() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let meetings = root.join("meetings");
+        fs::create_dir_all(meetings.join(ID)).unwrap();
+        write(root, serde_json::json!(29999), &"Synthetic ".repeat(25));
+        let hook_root = root.to_owned();
+        BEFORE_GUARD_LOCK.set(Some(Box::new(move || {
+            keep_in(&hook_root, ID).unwrap();
+        })));
+        assert_eq!(
+            eligibility(root, &meetings, ID).unwrap(),
+            Eligibility::Eligible,
+            "the racing keep_in should win through the slow path"
+        );
+        assert!(is_kept(root, ID));
+        assert!(
+            !CLASSIFIED
+                .lock()
+                .unwrap()
+                .contains_key(&state_path(root, ID)),
+            "the result was cached against the other writer's guard revision"
+        );
+        assert_eq!(
+            eligibility(root, &meetings, ID).unwrap(),
+            Eligibility::Eligible
+        );
+        assert!(
+            CLASSIFIED
+                .lock()
+                .unwrap()
+                .contains_key(&state_path(root, ID)),
+            "the unchanged kept guard should be cacheable on the next call"
+        );
+        keep_in(root, ID).unwrap();
+        assert!(
+            !CLASSIFIED
+                .lock()
+                .unwrap()
+                .contains_key(&state_path(root, ID)),
+            "keep_in's already-kept return left a stale classification cached"
+        );
+        assert_eq!(
+            eligibility(root, &meetings, ID).unwrap(),
+            Eligibility::Eligible
         );
     }
 

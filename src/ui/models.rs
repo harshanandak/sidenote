@@ -79,6 +79,13 @@ const LANGUAGES: &[(&str, &str)] = &[
     ("te", "Telugu"),
     ("mr", "Marathi"),
 ];
+fn hex_gguf_speech_models() -> HashSet<&'static str> {
+    sidenote::recorder::hex_gguf_models()
+        .into_iter()
+        .map(|(id, _)| id)
+        .filter(|id| model_catalog::model(id).is_ok_and(|m| m.role == Role::Asr))
+        .collect()
+}
 impl Models {
     pub fn has_local_files(&self, id: &str) -> bool {
         self.installed.contains(id) || self.partial.contains(id)
@@ -100,7 +107,11 @@ impl Models {
     }
     /// Whether any catalog GGUF speech model can be resolved: Sidenote's own store first, then Hex's models folder read-only.
     pub fn any_gguf_installed(&self) -> bool {
-        self.any_gguf_installed_own() || !self.hex_gguf.is_empty()
+        self.any_gguf_installed_own()
+            || self
+                .hex_gguf
+                .iter()
+                .any(|id| model_catalog::model(id).is_ok_and(|m| m.role == Role::Asr))
     }
     /// Whether a GGUF speech model is available only through Hex's models folder, read-only in place.
     pub fn gguf_shared_from_hex(&self) -> bool {
@@ -132,10 +143,7 @@ impl Models {
             .filter(|m| !installed.contains(m.id) && store.stored_bytes(m.id).unwrap_or(0) > 0)
             .map(|m| m.id)
             .collect();
-        let hex_gguf: HashSet<&'static str> = sidenote::recorder::hex_gguf_models()
-            .into_iter()
-            .map(|(id, _)| id)
-            .collect();
+        let hex_gguf = hex_gguf_speech_models();
         Self {
             store,
             languages,
@@ -185,10 +193,7 @@ impl Models {
                 } else {
                     self.partial.remove(id);
                 }
-                self.hex_gguf = sidenote::recorder::hex_gguf_models()
-                    .into_iter()
-                    .map(|(hex_id, _)| hex_id)
-                    .collect();
+                self.hex_gguf = hex_gguf_speech_models();
                 match result {
                     Ok(()) => {
                         self.errors.remove(id);
@@ -1102,5 +1107,22 @@ mod tests {
         );
         models.installed.insert("parakeet_v2");
         assert!(models.any_gguf_installed_own());
+    }
+
+    #[test]
+    fn vad_only_hex_install_is_not_a_speech_gguf() {
+        let mut models = Models::default();
+        models.hex_gguf.insert("silero-vad");
+        assert!(
+            !models.any_gguf_installed(),
+            "a VAD-only Hex folder counted as an installed speech GGUF"
+        );
+        assert!(
+            !models.gguf_shared_from_hex(),
+            "a VAD-only Hex folder counted as a Hex-shared speech GGUF"
+        );
+        models.hex_gguf.insert("parakeet_v2");
+        assert!(models.any_gguf_installed());
+        assert!(models.gguf_shared_from_hex());
     }
 }

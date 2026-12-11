@@ -495,39 +495,52 @@ impl Snapshot {
         stamp_key(&self.directory.base, &files)
     }
     pub(crate) fn stamps_key(folder: &Path) -> io::Result<String> {
-        let mut directory = Directory::open(folder)?;
-        let mut owned: Vec<(&'static str, String)> = Vec::new();
-        let push = |directory: &mut Directory,
-                    owned: &mut Vec<(&'static str, String)>,
-                    name: &'static str,
-                    cap: u64|
-         -> io::Result<bool> {
-            let Some(file) = directory.file(name)? else {
-                return Ok(false);
-            };
-            if file.metadata()?.len() > cap {
+        fn collect(directory: &mut Directory) -> io::Result<Vec<(&'static str, String)>> {
+            fn push(
+                directory: &mut Directory,
+                owned: &mut Vec<(&'static str, String)>,
+                name: &'static str,
+                cap: u64,
+            ) -> io::Result<bool> {
+                let Some(file) = directory.file(name)? else {
+                    return Ok(false);
+                };
+                if file.metadata()?.len() > cap {
+                    return Err(invalid());
+                }
+                owned.push((name, stamp(&file, false)?));
+                Ok(true)
+            }
+            let mut owned: Vec<(&'static str, String)> = Vec::new();
+            if !push(directory, &mut owned, "manifest.json", 1024 * 1024)? {
                 return Err(invalid());
             }
-            owned.push((name, stamp(&file, false)?));
-            Ok(true)
-        };
-        if !push(&mut directory, &mut owned, "manifest.json", 1024 * 1024)? {
-            return Err(invalid());
+            if !push(
+                directory,
+                &mut owned,
+                "hex-original/transcript.ndjson",
+                JSON_MAX,
+            )? && !push(directory, &mut owned, "transcript.ndjson", JSON_MAX)?
+            {
+                return Err(invalid());
+            }
+            push(directory, &mut owned, "audio-evidence.json", JSON_MAX)?;
+            for name in ["system.wav", "microphone.wav"] {
+                push(directory, &mut owned, name, AUDIO_MAX)?;
+            }
+            Ok(owned)
         }
-        if !push(
-            &mut directory,
-            &mut owned,
-            "hex-original/transcript.ndjson",
-            JSON_MAX,
-        )? && !push(&mut directory, &mut owned, "transcript.ndjson", JSON_MAX)?
-        {
-            return Err(invalid());
+        let mut directory = Directory::open(folder)?;
+        let first = collect(&mut directory)?;
+        #[cfg(all(test, target_os = "linux"))]
+        if let Some(hook) = AFTER_FILE_READ.take() {
+            hook(folder);
         }
-        push(&mut directory, &mut owned, "audio-evidence.json", JSON_MAX)?;
-        for name in ["system.wav", "microphone.wav"] {
-            push(&mut directory, &mut owned, name, AUDIO_MAX)?;
+        let second = collect(&mut directory)?;
+        if first != second {
+            return Err(io::ErrorKind::WouldBlock.into());
         }
-        let files: Vec<_> = owned.iter().map(|(name, stamp)| (*name, stamp)).collect();
+        let files: Vec<_> = first.iter().map(|(name, stamp)| (*name, stamp)).collect();
         stamp_key(&directory.base, &files)
     }
     pub(crate) fn wav_header(
@@ -658,6 +671,22 @@ mod tests {
             Snapshot::read_file(&path, 1).unwrap_err().kind(),
             io::ErrorKind::InvalidData
         );
+    }
+    #[test]
+    fn stamps_key_defers_when_a_file_changes_between_stamp_passes() {
+        let (_root, folder) = fixture();
+        AFTER_FILE_READ.set(Some(|path| {
+            fs::write(
+                path.join("transcript.ndjson"),
+                br#"{"text":"replacement synthetic words here"}"#,
+            )
+            .unwrap();
+        }));
+        assert_eq!(
+            Snapshot::stamps_key(&folder).unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        assert!(Snapshot::stamps_key(&folder).is_ok());
     }
     fn fixture() -> (tempfile::TempDir, std::path::PathBuf) {
         let root = tempfile::tempdir().unwrap();
