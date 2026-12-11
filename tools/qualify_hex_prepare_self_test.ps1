@@ -235,9 +235,12 @@ function Invoke-HexInstallerPreparation([string]$WorkRoot, [string]$InputDirecto
 if ($env:HEX_ENTRY_FIXTURE_CASE -ceq 'tool_loader_boundary') { throw 'hex-proof-path-canary' }
 if ($env:HEX_ENTRY_FIXTURE_CASE -clike 'composed_*') { return }
 if ($env:HEX_ENTRY_FIXTURE_CASE -cin 'speech_startup', 'speech_timeout') {
+    $resolveFixtureWorkRoot = (Get-Item -LiteralPath Function:Resolve-ProofWorkRoot).ScriptBlock
     . (Join-Path $env:HEX_ENTRY_FIXTURE_TOOLS 'qualify_hex_pair_internal.ps1')
     . (Join-Path $env:HEX_ENTRY_FIXTURE_TOOLS 'hex_prepare_entry_tools.ps1')
     $runFixtureChild = ${function:Invoke-HexPreparationTool}
+    # Loading the production helper also loads its workspace resolver; staging must keep the fixture resolver.
+    Set-Item -LiteralPath Function:Resolve-ProofWorkRoot -Value $resolveFixtureWorkRoot
 }
 function Invoke-HexPreparationTool([string]$Image, [string[]]$Arguments, [string]$Directory, [int]$Limit) {
     if ($Limit -le 0 -or ![IO.Directory]::Exists($Directory)) { throw 'unbounded tool' }
@@ -524,8 +527,12 @@ time.sleep(60)
                 }
                 Remove-FixtureShellStage $existing
             }
-            if ([IO.File]::ReadAllText($traceFile).Trim() -cne $steps -or [IO.Directory]::GetFileSystemEntries($root).Length) {
-                throw "FAIL prepare.entry.$case ordering or cleanup"
+            $actualSteps = [IO.File]::ReadAllText($traceFile).Trim()
+            $residue = @([IO.Directory]::GetFileSystemEntries($root) | ForEach-Object { [IO.Path]::GetFileName($_) })
+            if ($actualSteps -cne $steps -or $residue.Length) {
+                $traceState = if ($actualSteps -cne $steps) { 'mismatch' } else { 'ok' }
+                throw ("FAIL prepare.entry.$case ordering or cleanup trace=$traceState expected_trace=<$steps> " +
+                    "actual_trace=<$actualSteps> residue_count=$($residue.Length) residue=<$($residue -join '|')>")
             }
             if ($case -clike 'checkout_*' -or $case -cin 'speech_startup', 'speech_timeout') {
                 [int]$childPid = 0
