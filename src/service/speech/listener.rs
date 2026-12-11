@@ -112,10 +112,10 @@ pub(super) fn runtime_library() -> io::Result<PathBuf> {
         .map(PathBuf::from)
         .unwrap_or(std::env::current_exe()?.with_file_name(crate::platform::asr_library_name())))
 }
+/// Lazy: probing verifies the pinned file but never loads the runtime.
+/// Loading happens only when IndicConformer or Anuvani LID actually runs.
 pub(super) fn runtime_probe() -> io::Result<serde_json::Value> {
     let library = runtime_library()?;
-    // Lazy: probing verifies the pinned file but never loads the runtime.
-    // Loading happens only when IndicConformer or Anuvani LID actually runs.
     #[cfg(feature = "asr-runtime")]
     let (state, reason, loaded) = {
         static PROBE: std::sync::OnceLock<(&'static str, Option<&'static str>)> =

@@ -142,8 +142,6 @@ fn qualified_runtime_loads_and_runs_one_silero_frame() {
     eprintln!("loaded ONNX Runtime {version} from sha256 {RUNTIME_SHA256}");
     assert!(version.starts_with("1."));
 
-    // The catalogue Silero pack is GGUF now: loading it verifies the pack and
-    // spawns no worker (and loads no ONNX runtime) until a window flushes.
     let (_temp, store) = silero_store();
     let mut vad = Silero::load(&store).expect("Silero::load on Linux");
     // One 512 sample frame runs through the real session; any inference failure is an error here.
