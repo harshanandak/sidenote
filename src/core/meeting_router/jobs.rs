@@ -120,9 +120,6 @@ impl std::error::Error for CpuAssetsUnavailable {}
 #[cfg(all(windows, feature = "asr-runtime"))]
 fn require_cpu_assets(config: &RoutingConfig) -> std::result::Result<(), CpuAssetsUnavailable> {
     use super::super::model_catalog::ModelStore;
-    if crate::core::asr::verify_runtime(&config.runtime_dll).is_err() {
-        return Err(CpuAssetsUnavailable(None));
-    }
     let Some(routes) = &config.after_stop_languages else {
         return Err(CpuAssetsUnavailable(None));
     };
@@ -130,6 +127,15 @@ fn require_cpu_assets(config: &RoutingConfig) -> std::result::Result<(), CpuAsse
         (routes.supporting.is_empty() || config.language_mode == "off")
             .then_some(routes.primary.as_str())
     });
+    // Silero VAD is GGUF now; the ONNX runtime is only required when an
+    // ONNX consumer (Anuvani LID or a local IndicConformer route) will run.
+    let needs_onnx = forced.is_none()
+        || routes.routes.iter().any(|(language, route)| {
+            route.provider == "local" && forced.is_none_or(|only| language == only)
+        });
+    if needs_onnx && crate::core::asr::verify_runtime(&config.runtime_dll).is_err() {
+        return Err(CpuAssetsUnavailable(None));
+    }
     let store = ModelStore::new(config.model_state_dir.clone());
     let mut models = std::iter::once(super::vad::MODEL_ID)
         .chain(forced.is_none().then_some("anuvani-lid-int8"))

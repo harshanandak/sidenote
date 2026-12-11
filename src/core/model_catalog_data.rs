@@ -3,20 +3,20 @@ use super::model_catalog::{Model, ModelFile, Role, Runtime};
 pub static MODELS: &[Model] = &[
     Model {
         id: "silero-vad",
-        name: "Silero VAD (S45)",
+        name: "Silero VAD v6.2 (GGUF)",
         languages: &[],
-        runtime: Runtime::SherpaOnnx,
+        runtime: Runtime::TranscribeCpp,
         role: Role::VoiceActivity,
         files: &[ModelFile {
-            name: "silero_vad.onnx",
-            url: "https://raw.githubusercontent.com/snakers4/silero-vad/066409f3d9db45a30d21dfcbf9147826ffdd7052/src/silero_vad/data/silero_vad.onnx",
-            sha256: "1a153a22f4509e292a94e67d6f9b85e8deb25b4988682b7e174c65279d8788e3",
-            bytes: 2327524,
+            name: "silero-vad-v6.2-F32.gguf",
+            url: "https://huggingface.co/handy-computer/silero-vad-v6.2-gguf/resolve/a9b2d61c20ae4ddf3644edb34969e8185a485448/silero-vad-v6.2-F32.gguf",
+            sha256: "0d871a800c420fdd5d1b17a3aea4296d1c39608f0ff4a9295eb76457eb1c88e6",
+            bytes: 1_241_056,
         }],
         licence: "MIT",
         minimum_ram_mb: None,
-        source: "https://github.com/snakers4/silero-vad/tree/066409f3d9db45a30d21dfcbf9147826ffdd7052",
-        runtime_note: "Existing optional CPU ONNX runtime; explicit installation only.",
+        source: "https://huggingface.co/handy-computer/silero-vad-v6.2-gguf/blob/a9b2d61c20ae4ddf3644edb34969e8185a485448/README.md",
+        runtime_note: "Silero VAD v6.2 converted to GGUF (MIT); runs in the built-in recorder's speech worker, never on ONNX Runtime. A validated copy in Hex's models folder is reused read-only. Explicit installation only.",
     },
     Model {
         id: "indicconformer-hi-ctc",

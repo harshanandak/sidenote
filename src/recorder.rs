@@ -123,7 +123,7 @@ fn missing_pieces(worker: Option<&PathBuf>, model: Option<&PathBuf>, windows: bo
 }
 
 /// The `sidenote-asr` executable beside the current executable, when present.
-fn worker_exe() -> Option<PathBuf> {
+pub(crate) fn worker_exe() -> Option<PathBuf> {
     let exe = std::env::current_exe()
         .ok()?
         .with_file_name(ASR_WORKER_NAME);

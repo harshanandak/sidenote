@@ -1,4 +1,5 @@
-//! Adapted from Hex `src/transcription/speech_detector.rs` (MIT).
+//! Adapted from Hex `src/transcription/speech_detector.rs`
+//! @ 68f866e9c77bfd86b2b4b6d32f6a9fc207768a78 (MIT).
 //!
 //! Silero voice activity detection through transcribe.cpp, loaded on the CPU
 //! from the file a `Load` request names. Hex's background download, prewarm
@@ -127,6 +128,82 @@ mod tests {
             16_000,
         );
         assert_eq!(spans, vec![(0, 2_000)]);
+    }
+
+    /// Speech spans (sample offsets) recorded from the former ONNX Silero
+    /// detector on the public 60 s `test_silero_vad.wav` clip.
+    const ONNX_EXPECTED_SAMPLES: &[(i64, i64)] = &[
+        (512, 32256),
+        (43008, 74752),
+        (79872, 109568),
+        (149504, 212992),
+        (217088, 241152),
+        (245760, 253440),
+        (261120, 286208),
+        (294400, 313344),
+        (325632, 521216),
+        (523776, 569344),
+        (572416, 601600),
+        (607744, 622592),
+        (638464, 692224),
+        (698368, 713728),
+        (720896, 748544),
+        (781824, 799232),
+        (817664, 867328),
+        (871936, 918016),
+        (920576, 952832),
+    ];
+
+    #[test]
+    #[ignore = "requires HEX_VAD_MODEL (silero-vad-v6.2-F32.gguf) and HEX_VAD_WAV (16 kHz mono PCM16)"]
+    fn gguf_detector_matches_onnx_spans_within_a_second() {
+        let mut detector = SpeechDetector::load(&std::env::var("HEX_VAD_MODEL").unwrap()).unwrap();
+        let mut reader = hound::WavReader::open(std::env::var("HEX_VAD_WAV").unwrap()).unwrap();
+        assert_eq!(reader.spec().sample_rate, 16_000);
+        assert_eq!(reader.spec().channels, 1);
+        let samples: Vec<f32> = reader
+            .samples::<i16>()
+            .map(|sample| f32::from(sample.unwrap()) / 32768.0)
+            .collect();
+        let spans = detector.detect(&samples).unwrap();
+        let expected: Vec<(u64, u64)> = ONNX_EXPECTED_SAMPLES
+            .iter()
+            .map(|&(start, end)| ((start * 1000 / 16_000) as u64, (end * 1000 / 16_000) as u64))
+            .collect();
+        // Coverage parity within 1 s: the GGUF detector may merge spans the
+        // ONNX boundary rule split at a brief dip, so compare covered speech
+        // rather than span-for-span identity.
+        let covered = |span: (u64, u64), others: &[(u64, u64)]| -> u64 {
+            let mut total = 0;
+            let mut cursor = span.0;
+            for &(start, end) in others {
+                let start = start.max(span.0);
+                let end = end.min(span.1);
+                if end > start.max(cursor) {
+                    total += end - start.max(cursor);
+                    cursor = end;
+                }
+            }
+            total
+        };
+        for want in &expected {
+            let allowance = ((want.1 - want.0) / 4).min(1_000);
+            let got = covered(*want, &spans);
+            assert!(
+                want.1 - want.0 - got <= allowance,
+                "expected span {want:?} only {got} samples covered (allowance {allowance}); \
+                 actual: {spans:?}"
+            );
+        }
+        for got_span in &spans {
+            let allowance = ((got_span.1 - got_span.0) / 4).min(1_000);
+            let got = covered(*got_span, &expected);
+            assert!(
+                got_span.1 - got_span.0 - got <= allowance,
+                "actual span {got_span:?} only {got} samples covered by ONNX spans \
+                 (allowance {allowance}); expected: {expected:?}"
+            );
+        }
     }
 
     #[test]

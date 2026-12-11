@@ -320,7 +320,9 @@ fn setup() -> tempfile::TempDir {
     let dir = root.path().join("models/silero-vad");
     fs::create_dir_all(&dir).unwrap();
     let bytes = fs::read(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("target/l1-fixtures/silero_vad_catalogue.onnx"),
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target/l1-fixtures")
+            .join(model.files[0].name),
     )
     .unwrap();
     assert_eq!(digest(&bytes), model.files[0].sha256);

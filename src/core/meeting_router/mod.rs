@@ -277,9 +277,12 @@ pub fn route(request: Request<'_>) -> Result<Transcript> {
                 Some(model)
             }
             Err(_) => {
-                transcript
-                    .warnings
-                    .push("Language detector unavailable; English retained".into());
+                let warning = if asr::runtime_needs_download(&config.runtime_dll) {
+                    "Language detector unavailable: ONNX runtime needs download; English retained"
+                } else {
+                    "Language detector unavailable; English retained"
+                };
+                transcript.warnings.push(warning.into());
                 None
             }
         }

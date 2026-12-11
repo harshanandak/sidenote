@@ -139,12 +139,13 @@ fn exercise_server(native: bool) {
     println!("host={host}");
     #[cfg(feature = "asr-runtime")]
     {
-        sidenote::core::asr::initialize(std::path::Path::new(&library)).unwrap();
+        let _ = library;
         assert_eq!(host["asr"]["state"], "ready");
         assert_eq!(
-            host["asr"]["runtime_version"],
-            sidenote::core::asr::runtime_version().unwrap()
+            host["asr"]["loaded"], false,
+            "the startup probe must not load the ONNX runtime"
         );
+        assert!(host["asr"]["runtime_version"].is_null());
     }
     #[cfg(not(feature = "asr-runtime"))]
     assert_eq!(host["asr"]["state"], "unavailable");
