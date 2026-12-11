@@ -345,12 +345,22 @@ pub(crate) fn catch_up_routing_automatic(meetings: &std::path::Path) -> io::Resu
 }
 fn catch_up_routing(
     meetings: &std::path::Path,
+    enqueue: impl FnMut(&str) -> io::Result<()>,
+) -> io::Result<()> {
+    catch_up_routing_in(&crate::core::state_dir(), meetings, enqueue)
+}
+fn catch_up_routing_in(
+    state: &std::path::Path,
+    meetings: &std::path::Path,
     mut enqueue: impl FnMut(&str) -> io::Result<()>,
 ) -> io::Result<()> {
     let mut entries = fs::read_dir(meetings).at(Stage::CatchUpMeetings)?;
     // One parts scan for the corpus; on failure the per-folder check (and its
     // error propagation) is kept.
-    let held_ids = crate::core::meeting_parts::held_ids(&crate::core::state_dir()).ok();
+    let held_ids = crate::core::meeting_parts::held_ids(state).ok();
+    let any_pending = held_ids
+        .as_ref()
+        .map(|_| crate::core::meeting_parts::any_pending(state).unwrap_or(true));
     for entry in entries.by_ref() {
         let entry = entry.at(Stage::CatchUpMeetings)?;
         let id = entry.file_name().to_string_lossy().into_owned();
@@ -358,9 +368,10 @@ fn catch_up_routing(
             && id.bytes().any(|b| b.is_ascii_digit())
             && id.bytes().all(|b| b.is_ascii_digit() || b == b'-')
         {
-            let held = match &held_ids {
-                Some(ids) => ids.contains(&id),
-                None => crate::core::meeting_parts::held(&crate::core::state_dir(), &id)?,
+            let held = match (&held_ids, any_pending) {
+                (Some(ids), _) if ids.contains(&id) => true,
+                (Some(_), Some(false)) => false,
+                _ => crate::core::meeting_parts::held_in(state, meetings, &id)?,
             };
             if !held {
                 enqueue(&id).at(Stage::CatchUpRouting)?;
@@ -1040,6 +1051,36 @@ mod pipeline_tests {
         }
         (state, meetings)
     }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn catch_up_routing_skips_a_meeting_with_a_pending_claim() {
+        let root = tempfile::tempdir().unwrap();
+        let (state, meetings) = idle_fixture(root.path(), 0);
+        crate::core::meeting_parts::Meeting::pending(&state, 200).unwrap();
+        let folder = meetings.join("200-2");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(
+            folder.join("manifest.json"),
+            br#"{"status":"complete","duration_ms":30000,"created_at_ms":200}"#,
+        )
+        .unwrap();
+        fs::write(
+            folder.join("transcript.ndjson"),
+            serde_json::json!({"text":vec!["word";30].join(" ")}).to_string(),
+        )
+        .unwrap();
+        let mut queued = Vec::new();
+        catch_up_routing_in(&state, &meetings, |id| {
+            queued.push(id.to_owned());
+            Ok(())
+        })
+        .unwrap();
+        assert!(
+            queued.is_empty(),
+            "a meeting with a pending claim was auto-routed: {queued:?}"
+        );
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn script_folders_idle_tick_does_not_reread_unchanged_inputs() {

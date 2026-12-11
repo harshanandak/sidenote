@@ -359,6 +359,9 @@ pub(crate) struct Snapshot {
     pub transcript: Vec<u8>,
     pub windows: serde_json::Value,
 }
+fn stamp_key(directory: &fs::File, files: &[(&'static str, &String)]) -> io::Result<String> {
+    Ok(format!("{}:{:?}", stamp(directory, true)?, files))
+}
 impl Snapshot {
     pub(crate) fn stamp(file: &fs::File) -> io::Result<String> {
         let stamp = stamp(file, false)?;
@@ -488,14 +491,44 @@ impl Snapshot {
         Ok(bytes)
     }
     pub fn revision(&self) -> io::Result<String> {
-        Ok(format!(
-            "{}:{:?}",
-            stamp(&self.directory.base, true)?,
-            self.files
-                .iter()
-                .map(|f| (f.name, &f.stamp))
-                .collect::<Vec<_>>()
-        ))
+        let files: Vec<_> = self.files.iter().map(|f| (f.name, &f.stamp)).collect();
+        stamp_key(&self.directory.base, &files)
+    }
+    pub(crate) fn stamps_key(folder: &Path) -> io::Result<String> {
+        let mut directory = Directory::open(folder)?;
+        let mut owned: Vec<(&'static str, String)> = Vec::new();
+        let push = |directory: &mut Directory,
+                    owned: &mut Vec<(&'static str, String)>,
+                    name: &'static str,
+                    cap: u64|
+         -> io::Result<bool> {
+            let Some(file) = directory.file(name)? else {
+                return Ok(false);
+            };
+            if file.metadata()?.len() > cap {
+                return Err(invalid());
+            }
+            owned.push((name, stamp(&file, false)?));
+            Ok(true)
+        };
+        if !push(&mut directory, &mut owned, "manifest.json", 1024 * 1024)? {
+            return Err(invalid());
+        }
+        if !push(
+            &mut directory,
+            &mut owned,
+            "hex-original/transcript.ndjson",
+            JSON_MAX,
+        )? && !push(&mut directory, &mut owned, "transcript.ndjson", JSON_MAX)?
+        {
+            return Err(invalid());
+        }
+        push(&mut directory, &mut owned, "audio-evidence.json", JSON_MAX)?;
+        for name in ["system.wav", "microphone.wav"] {
+            push(&mut directory, &mut owned, name, AUDIO_MAX)?;
+        }
+        let files: Vec<_> = owned.iter().map(|(name, stamp)| (*name, stamp)).collect();
+        stamp_key(&directory.base, &files)
     }
     pub(crate) fn wav_header(
         &mut self,

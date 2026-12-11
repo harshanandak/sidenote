@@ -258,17 +258,24 @@ pub(crate) fn enqueue_in(root: &Path, meetings: &Path, id: &str) -> Result<()> {
 }
 #[derive(Clone)]
 struct AcceptedEntry {
-    validation: String,
+    input_stamp: String,
     config_key: String,
     receipt: Option<String>,
     released: String,
     destination: String,
+    notes_enabled: bool,
+    handoff_verified: bool,
 }
 type AcceptedKey = (PathBuf, PathBuf, String);
 static AUTOMATIC_ACCEPTED: Mutex<BTreeMap<AcceptedKey, AcceptedEntry>> =
     Mutex::new(BTreeMap::new());
 type Fingerprints = Vec<(PathBuf, String)>;
 static CONFIGURATION_KEY: Mutex<Option<(Fingerprints, String)>> = Mutex::new(None);
+#[cfg(all(test, target_os = "linux"))]
+thread_local! {
+    static CONFIG_KEY_CHANGE: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::Cell::new(None) };
+}
 
 fn fingerprint(path: &Path) -> String {
     match super::super::recording_source::revision::file(path) {
@@ -276,10 +283,33 @@ fn fingerprint(path: &Path) -> String {
         Err(error) => format!("err:{:?}", error.kind()),
     }
 }
-fn validation_key(meetings: &Path, id: &str) -> Option<String> {
-    let folder = meetings.join(id);
-    let input = super::super::recording_source::revision::input(&folder).ok()?;
-    super::super::recording_source::revision::validation(&folder, &input).ok()
+fn configuration_extra_paths(config: &RoutingConfig) -> Result<Vec<PathBuf>> {
+    let model_state = if config.model_state_dir.as_os_str().is_empty() {
+        super::super::state_dir()
+    } else {
+        config.model_state_dir.clone()
+    };
+    let mut extra = vec![
+        model_state.clone(),
+        if config.runtime_dll.as_os_str().is_empty() {
+            std::env::current_exe()?.with_file_name(crate::platform::asr_library_name())
+        } else {
+            config.runtime_dll.clone()
+        },
+    ];
+    for pack in ["anuvani-lid-int8", "indicconformer-hi-ctc"] {
+        if let Ok(Some(paths)) =
+            super::super::model_catalog::ModelStore::new(model_state.clone()).installed_paths(pack)
+        {
+            for path in paths {
+                if let Some(parent) = path.parent() {
+                    extra.push(parent.to_path_buf());
+                }
+                extra.push(path);
+            }
+        }
+    }
+    Ok(extra)
 }
 
 /// `configuration_key` hashes the runtime library and resolves pack identity;
@@ -306,35 +336,18 @@ fn configuration_key_cached(root: &Path) -> Result<String> {
             return Ok(key.clone());
         }
     }
+    let preliminary = load_config(root)?;
+    let before = tracked(root, &configuration_extra_paths(&preliminary)?);
+    #[cfg(all(test, target_os = "linux"))]
+    if let Some(change) = CONFIG_KEY_CHANGE.take() {
+        change();
+    }
     let config = load_config(root)?;
     let key = super::configuration_key(&config)?;
-    let model_state = if config.model_state_dir.as_os_str().is_empty() {
-        super::super::state_dir()
-    } else {
-        config.model_state_dir.clone()
-    };
-    let mut extra = vec![
-        model_state.clone(),
-        if config.runtime_dll.as_os_str().is_empty() {
-            std::env::current_exe()?.with_file_name(crate::platform::asr_library_name())
-        } else {
-            config.runtime_dll.clone()
-        },
-    ];
-    for pack in ["anuvani-lid-int8", "indicconformer-hi-ctc"] {
-        if let Ok(Some(paths)) =
-            super::super::model_catalog::ModelStore::new(model_state.clone()).installed_paths(pack)
-        {
-            for path in paths {
-                if let Some(parent) = path.parent() {
-                    extra.push(parent.to_path_buf());
-                }
-                extra.push(path);
-            }
-        }
+    let after = tracked(root, &configuration_extra_paths(&config)?);
+    if before == after {
+        *CONFIGURATION_KEY.lock().unwrap() = Some((after, key.clone()));
     }
-    let fingerprints = tracked(root, &extra);
-    *CONFIGURATION_KEY.lock().unwrap() = Some((fingerprints, key.clone()));
     Ok(key)
 }
 
@@ -346,7 +359,7 @@ fn automatic_fast_accepted(root: &Path, meetings: &Path, id: &str) -> bool {
     if let Some(pending) = pending {
         return pending.id == id;
     }
-    let Some(validation) = validation_key(meetings, id) else {
+    let Ok(input_stamp) = super::inputs::Snapshot::stamps_key(&meetings.join(id)) else {
         return false;
     };
     let Ok(receipt) = automatic_revision(root, id) else {
@@ -363,31 +376,22 @@ fn automatic_fast_accepted(root: &Path, meetings: &Path, id: &str) -> bool {
     let Some(entry) = entry else {
         return false;
     };
-    if entry.validation != validation || entry.config_key != config_key || entry.receipt != receipt
+    if entry.input_stamp != input_stamp
+        || entry.config_key != config_key
+        || entry.receipt != receipt
     {
         return false;
     }
     if notes_enabled(root).unwrap_or(false) {
+        if !entry.notes_enabled || !entry.handoff_verified {
+            return false;
+        }
         return entry.released == fingerprint(&handoff::work(root, id).join("released.json"))
             && entry.destination == fingerprint(&destination(root, id));
     }
     true
 }
-fn remember_accepted(root: &Path, meetings: &Path, id: &str) {
-    let (Some(validation), Ok(config_key), Ok(receipt)) = (
-        validation_key(meetings, id),
-        configuration_key_cached(root),
-        automatic_revision(root, id),
-    ) else {
-        return;
-    };
-    let entry = AcceptedEntry {
-        validation,
-        config_key,
-        receipt,
-        released: fingerprint(&handoff::work(root, id).join("released.json")),
-        destination: fingerprint(&destination(root, id)),
-    };
+fn remember_accepted(root: &Path, meetings: &Path, id: &str, entry: AcceptedEntry) {
     let mut cache = AUTOMATIC_ACCEPTED.lock().unwrap();
     if cache.len() >= super::super::file_reads::ENTRIES_MAX {
         cache.clear();
@@ -423,8 +427,8 @@ fn enqueue_with(root: &Path, meetings: &Path, id: &str, automatic: bool) -> Resu
     if automatic {
         match automatic_status_locked(root, meetings, id)? {
             AutomaticStatus::Pending => return Ok(()),
-            AutomaticStatus::Completed => {
-                remember_accepted(root, meetings, id);
+            AutomaticStatus::Completed(entry) => {
+                remember_accepted(root, meetings, id, entry);
                 return Ok(());
             }
             AutomaticStatus::Rejected => {}
@@ -473,7 +477,7 @@ fn automatic_revision(root: &Path, id: &str) -> io::Result<Option<String>> {
 enum AutomaticStatus {
     Rejected,
     Pending,
-    Completed,
+    Completed(AcceptedEntry),
 }
 fn automatic_status_locked(root: &Path, meetings: &Path, id: &str) -> Result<AutomaticStatus> {
     let pending: Option<Pending> = store_io::read(&queue(root).join(format!("{id}.json")))?;
@@ -483,12 +487,28 @@ fn automatic_status_locked(root: &Path, meetings: &Path, id: &str) -> Result<Aut
         }
         return Ok(AutomaticStatus::Pending);
     }
-    match snapshot_in(root, meetings, id)? {
-        Some(job) => Ok(if completed(root, &job)? {
-            AutomaticStatus::Completed
-        } else {
-            AutomaticStatus::Rejected
-        }),
+    match snapshot_capture(root, meetings, id)? {
+        Some(captured) => {
+            let job = &captured.job;
+            let receipt = automatic_revision(root, id)?;
+            if receipt.as_deref() != Some(job.input_revision.as_str()) {
+                return Ok(AutomaticStatus::Rejected);
+            }
+            let notes = notes_enabled(root)?;
+            let handoff_verified = notes && handoff::completed(root, id, &job.input_revision);
+            if notes && !handoff_verified {
+                return Ok(AutomaticStatus::Rejected);
+            }
+            Ok(AutomaticStatus::Completed(AcceptedEntry {
+                input_stamp: captured.input_stamp,
+                config_key: captured.config_key,
+                receipt,
+                released: fingerprint(&handoff::work(root, id).join("released.json")),
+                destination: fingerprint(&destination(root, id)),
+                notes_enabled: notes,
+                handoff_verified,
+            }))
+        }
         None => Ok(AutomaticStatus::Rejected),
     }
 }
@@ -605,7 +625,15 @@ fn snapshot(root: &Path, id: &str) -> Result<Option<Job>> {
     snapshot_in(root, &super::super::meetings_dir(), id)
 }
 
+struct CapturedJob {
+    job: Job,
+    config_key: String,
+    input_stamp: String,
+}
 fn snapshot_in(root: &Path, meetings: &Path, id: &str) -> Result<Option<Job>> {
+    Ok(snapshot_capture(root, meetings, id)?.map(|captured| captured.job))
+}
+fn snapshot_capture(root: &Path, meetings: &Path, id: &str) -> Result<Option<CapturedJob>> {
     if !valid_id(id) {
         return Err("Invalid meeting id".into());
     }
@@ -624,23 +652,24 @@ fn snapshot_in(root: &Path, meetings: &Path, id: &str) -> Result<Option<Job>> {
     let baseline = read_baseline(&input.transcript)?;
     let config = load_config(root)?;
     let windows = input.windows.clone();
-    let revision = cache::key(
-        &[],
-        &configuration_key(&config)?,
-        &input.revision()?,
-        "pinned-input-v1",
-    );
-    Ok(Some(Job {
-        id: id.into(),
-        folder,
-        baseline,
-        languages: config.meeting_languages.clone(),
-        routes: config.route_snapshot(speech_packs::registry()?),
-        config,
-        input_revision: revision,
-        generation: 0,
-        windows,
-        input: Some(input),
+    let config_key = configuration_key(&config)?;
+    let input_stamp = input.revision()?;
+    let revision = cache::key(&[], &config_key, &input_stamp, "pinned-input-v1");
+    Ok(Some(CapturedJob {
+        job: Job {
+            id: id.into(),
+            folder,
+            baseline,
+            languages: config.meeting_languages.clone(),
+            routes: config.route_snapshot(speech_packs::registry()?),
+            config,
+            input_revision: revision,
+            generation: 0,
+            windows,
+            input: Some(input),
+        },
+        config_key,
+        input_stamp,
     }))
 }
 
@@ -1663,6 +1692,84 @@ mod tests {
         enqueue_with(state, &meetings, id, true).unwrap();
         assert!(super::super::inputs::body_reads() > reads);
         assert!(pending.is_file());
+    }
+
+    #[test]
+    fn automatic_acceptance_does_not_survive_enabling_notes() {
+        let root = tempfile::tempdir().unwrap();
+        let state = root.path();
+        let meetings = state.join("meetings");
+        let id = "100-1";
+        let folder = meetings.join(id);
+        fs::create_dir_all(&folder).unwrap();
+        let mut config = super::super::super::Config::default();
+        config.features.indic_engine = true;
+        config.labs.after_stop_language_routing = false;
+        config.pipeline.profile = "experimental".into();
+        config.pipeline.language_mode = "forced:hi".into();
+        store_io::write(&state.join("config.json"), &config).unwrap();
+        let transcript = folder.join("transcript.ndjson");
+        let row = format!(
+            "{{\"source\":\"system\",\"start_ms\":0,\"end_ms\":100,\"text\":\"{}\"}}\n",
+            "Synthetic words ".repeat(15)
+        );
+        fs::write(
+            folder.join("manifest.json"),
+            r#"{"status":"complete","duration_ms":90000}"#,
+        )
+        .unwrap();
+        fs::write(&transcript, row.repeat(2)).unwrap();
+        let job = snapshot_in(state, &meetings, id).unwrap().unwrap();
+        complete_automatic(state, id, &job.input_revision).unwrap();
+        let pending = queue(state).join(format!("{id}.json"));
+        enqueue_with(state, &meetings, id, true).unwrap();
+        assert!(!pending.exists());
+        enqueue_with(state, &meetings, id, true).unwrap();
+        assert!(!pending.exists());
+        let mut enabled = config;
+        enabled.labs.after_stop_language_routing = true;
+        store_io::write(&state.join("config.json"), &enabled).unwrap();
+        enqueue_with(state, &meetings, id, true).unwrap();
+        assert!(
+            pending.is_file(),
+            "accepted with notes off, then kept fast-accepted after notes were enabled"
+        );
+    }
+
+    #[test]
+    fn configuration_key_cache_ignores_a_change_during_key_computation() {
+        if isolated_test() {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let state = root.path();
+        let mut config_a = super::super::super::Config::default();
+        config_a.pipeline.profile = "experimental".into();
+        config_a.pipeline.language_mode = "auto".into();
+        let mut config_b = config_a.clone();
+        config_b.pipeline.language_mode = "off".into();
+        let write = |config: &super::super::super::Config| {
+            store_io::write(&state.join("config.json"), config).unwrap();
+        };
+        write(&config_a);
+        let key_a = super::configuration_key(&load_config(state).unwrap()).unwrap();
+        write(&config_b);
+        let key_b = super::configuration_key(&load_config(state).unwrap()).unwrap();
+        assert_ne!(key_a, key_b);
+        write(&config_a);
+        *CONFIGURATION_KEY.lock().unwrap() = None;
+        let hook_state = state.to_owned();
+        CONFIG_KEY_CHANGE.set(Some(Box::new(move || {
+            store_io::write(&hook_state.join("config.json"), &config_b).unwrap();
+        })));
+        let _ = configuration_key_cached(state).unwrap();
+        assert_eq!(
+            configuration_key_cached(state).unwrap(),
+            key_b,
+            "the key computed before the change was cached under the new fingerprints"
+        );
+        write(&config_a);
+        assert_eq!(configuration_key_cached(state).unwrap(), key_a);
     }
 }
 

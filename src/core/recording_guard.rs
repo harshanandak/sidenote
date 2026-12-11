@@ -46,6 +46,9 @@ fn state_path(root: &Path, id: &str) -> PathBuf {
     root.join("local/recording-guard")
         .join(format!("{id}.json"))
 }
+fn invalidate(path: &Path) {
+    CLASSIFIED.lock().unwrap().remove(path);
+}
 fn classify(folder: &Path) -> Eligibility {
     classify_input(folder).unwrap_or(Eligibility::Unknown)
 }
@@ -138,6 +141,7 @@ pub fn eligibility(root: &Path, meetings: &Path, id: &str) -> io::Result<Eligibi
         state.short = false;
         state.input_revision = revision.clone();
         store_io::write(&path, &state)?;
+        invalidate(&path);
     }
     let classification = classify_input(&meetings.join(id));
     let cacheable = classification.is_ok();
@@ -156,13 +160,17 @@ pub fn eligibility(root: &Path, meetings: &Path, id: &str) -> io::Result<Eligibi
         let mut state: State = store_io::read(&path)?;
         state.input_revision = revision;
         store_io::write(&path, &state)?;
+        invalidate(&path);
     }
-    if cacheable && let Some(key) = unknown_key {
+    if cacheable
+        && let Some((input, _)) = &unknown_key
+        && let Ok(state) = revision::file(&path)
+    {
         let mut cache = CLASSIFIED.lock().unwrap();
         if cache.len() >= super::file_reads::ENTRIES_MAX {
             cache.clear();
         }
-        cache.insert(path, (key.0, key.1, result));
+        cache.insert(path, (input.clone(), state, result));
     }
     Ok(result)
 }
@@ -258,6 +266,7 @@ fn apply_eligibility(
                 state.input_revision = Some(revision.into());
             }
             store_io::write(&path, &state)?;
+            invalidate(&path);
         }
     }
     Ok((result, false))
@@ -374,7 +383,9 @@ pub fn keep_in(root: &Path, id: &str) -> io::Result<()> {
     }
     state.short = false;
     state.kept = true;
-    store_io::write(&path, &state)
+    store_io::write(&path, &state)?;
+    invalidate(&path);
+    Ok(())
 }
 pub fn is_kept(root: &Path, id: &str) -> bool {
     valid_id(id) && store_io::read::<State>(&state_path(root, id)).is_ok_and(|s| s.kept)
@@ -389,6 +400,7 @@ fn keep_queued(root: &Path, id: &str, enqueue: impl FnOnce() -> io::Result<()>) 
         enqueue()?;
         state.work_queued = true;
         store_io::write(&path, &state)?;
+        invalidate(&path);
     }
     Ok(())
 }
@@ -480,6 +492,74 @@ mod tests {
         assert_eq!(state.input_revision.as_deref(), Some("c"));
         assert_eq!(result.unwrap_err().kind(), io::ErrorKind::WouldBlock);
         assert_eq!(classify(short, "c").unwrap(), Eligibility::Short);
+    }
+
+    #[test]
+    fn eligibility_cache_uses_the_guard_written_by_the_same_call() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let meetings = root.join("meetings");
+        fs::create_dir_all(meetings.join(ID)).unwrap();
+        write(root, serde_json::json!(30000), &"Synthetic ".repeat(25));
+        store_io::write(
+            &state_path(root, ID),
+            &State {
+                short: true,
+                detected_at: Some(1),
+                kept: false,
+                work_queued: false,
+                input_revision: Some("stale".into()),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            eligibility(root, &meetings, ID).unwrap(),
+            Eligibility::Eligible
+        );
+        assert_eq!(receipt(root, ID), Eligibility::Unknown);
+        let reads = super::super::meeting_router::inputs::body_reads();
+        assert_eq!(
+            eligibility(root, &meetings, ID).unwrap(),
+            Eligibility::Eligible
+        );
+        assert_eq!(
+            super::super::meeting_router::inputs::body_reads(),
+            reads,
+            "the second call reclassified instead of reusing the post-write cache key"
+        );
+    }
+
+    #[test]
+    fn captured_guard_write_invalidates_the_eligibility_cache() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let meetings = root.join("meetings");
+        fs::create_dir_all(meetings.join(ID)).unwrap();
+        write(root, serde_json::json!(30000), &"Synthetic ".repeat(25));
+        assert_eq!(
+            eligibility(root, &meetings, ID).unwrap(),
+            Eligibility::Eligible
+        );
+        assert!(
+            CLASSIFIED
+                .lock()
+                .unwrap()
+                .contains_key(&state_path(root, ID))
+        );
+        let short = br#"{"status":"complete","duration_ms":20000}"#;
+        let speech = serde_json::json!({"text": "Synthetic ".repeat(25)}).to_string();
+        assert_eq!(
+            eligibility_captured(root, ID, short, speech.as_bytes(), Some("captured")).unwrap(),
+            Eligibility::Short
+        );
+        assert_eq!(receipt(root, ID), Eligibility::Short);
+        assert!(
+            !CLASSIFIED
+                .lock()
+                .unwrap()
+                .contains_key(&state_path(root, ID)),
+            "the captured write left a stale classification cached"
+        );
     }
 
     #[test]
