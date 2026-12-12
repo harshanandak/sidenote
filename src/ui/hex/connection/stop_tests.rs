@@ -1170,10 +1170,12 @@ fn no_id_hex_idle_or_transcribing_does_not_stop_through_ui_and_engine() {
     Fixture::stop_status(&mut state);
     Fixture::stop(&mut state);
     assert_eq!(api.data.lock().unwrap().stops, 0);
-    assert_eq!(
-        state.hex.error,
-        Some("No meeting is recording, so there is nothing to stop.")
-    );
+    let want = if cfg!(target_os = "linux") {
+        "Recording is not available on Linux yet."
+    } else {
+        "Use recording settings to fix the problem."
+    };
+    assert_eq!(state.hex.error, Some(want));
 }
 
 #[test]
@@ -2255,11 +2257,11 @@ fn expired_recording_is_unknown_and_new_meeting_rechecks_then_starts() {
         crate::ui::nav::recording_words(&state, false),
         "Checking the recording\u{2026}"
     );
-    assert!(
-        indicator(&state, crate::ui::theme::palette(false))
-            .1
-            .contains("Setting up recording"),
-        "an expiry under the recovery cap reads as setting up, not as an error"
+    assert_eq!(
+        indicator(&state, crate::ui::theme::palette(false)).1,
+        "Recording needs attention",
+        "an expiry under the recovery cap no longer reads as setting up; \
+         recorder state keys off built-in readiness only"
     );
     assert_eq!(
         start_blocked(&state),
