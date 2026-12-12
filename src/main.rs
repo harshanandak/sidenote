@@ -94,6 +94,12 @@ fn main() {
     #[cfg(feature = "desktop")]
     let process_started = std::time::Instant::now();
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if args.iter().any(|a| a == "--self-check-recorder") {
+        if sidenote::core::configure_paths(&args).is_err() {
+            std::process::exit(2);
+        }
+        std::process::exit(sidenote::recorder::self_check_recorder(&args));
+    }
     #[cfg(feature = "desktop")]
     if sidenote::desktop::startup::probe::start(&args, process_started, |key| std::env::var_os(key))
         .unwrap_or_else(|code| sidenote::desktop::startup::probe::fail(code))
