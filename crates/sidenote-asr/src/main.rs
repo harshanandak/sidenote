@@ -246,9 +246,29 @@ impl Worker {
     }
 }
 
+fn avx2_missing_message() -> &'static str {
+    "this CPU lacks AVX2, required by the built-in speech engine"
+}
+
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+fn cpu_supports_required_isa() -> bool {
+    std::arch::is_x86_feature_detected!("avx2")
+}
+
+#[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+fn cpu_supports_required_isa() -> bool {
+    true
+}
+
 fn main() -> io::Result<()> {
     let mut input = BufReader::new(io::stdin().lock());
     let mut output = BufWriter::new(io::stdout().lock());
+    if !cpu_supports_required_isa() {
+        let message = avx2_missing_message().to_string();
+        eprintln!("sidenote-asr: {message}");
+        write_frame(&mut output, &error(None, ErrorKind::Engine, message), &[])?;
+        std::process::exit(1);
+    }
     let mut worker = Worker::default();
     while let Some(request) = read_header::<Request>(&mut input)? {
         let audio = read_samples(&mut input, request.payload_samples())?;
@@ -263,6 +283,14 @@ fn main() -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn avx2_missing_message_is_clear() {
+        assert_eq!(
+            avx2_missing_message(),
+            "this CPU lacks AVX2, required by the built-in speech engine"
+        );
+    }
 
     #[test]
     fn sanitize_replaces_non_finite_and_clamps() {
