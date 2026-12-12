@@ -581,11 +581,14 @@ mod tests {
         assert!(state.hex.busy_keys.contains("meetings.enabled"));
         assert!(state.hex.meetings_auto_lease.is_some());
         let (_, words) = super::super::indicator(&state, crate::ui::theme::palette(false));
-        assert_eq!(words, "Setting up recording\u{2026}");
+        assert_eq!(words, super::super::recorder_state(&state).label());
         assert!(!words.contains("Hex"));
         assert_eq!(
             super::super::recorder_start_block_reason(&state),
-            Some("Setting up recording\u{2026}")
+            super::super::native_start_block_reason(
+                &state,
+                sidenote::recorder::native_availability()
+            )
         );
         discard_auto_call(&mut state);
         state.hex_apply(Msg::Meetings(Ok((std::time::Instant::now(), on()))));

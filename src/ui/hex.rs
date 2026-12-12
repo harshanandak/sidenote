@@ -4400,7 +4400,8 @@ pub(super) mod notes_stop_tests {
     #[test]
     fn panicking_record_commands_release_start_and_stop_controls() {
         let mut state = recording_command_state(false);
-        for command in [RecordCommand::Start(1)] {
+        {
+            let command = RecordCommand::Start(1);
             if let RecordCommand::Start(sequence) = command {
                 state.hex.start_command = Some(StartCommand {
                     sequence,

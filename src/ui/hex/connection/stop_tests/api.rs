@@ -78,11 +78,13 @@ fn legacy_caps() -> Capabilities {
 
 /// A built-in recorder stand-in for tests that start through New meeting:
 /// start succeeds with id `100-1` and reports Recording until stopped.
+#[cfg(windows)]
 pub(super) struct FakeNative {
     status: Mutex<sidenote_recorder::RecorderStatus>,
     starts: Mutex<usize>,
 }
 
+#[cfg(windows)]
 impl FakeNative {
     pub(super) fn starts(&self) -> usize {
         *self
@@ -92,6 +94,7 @@ impl FakeNative {
     }
 }
 
+#[cfg(windows)]
 impl sidenote_recorder::RecorderBackend for FakeNative {
     fn kind(&self) -> sidenote_recorder::BackendKind {
         sidenote_recorder::BackendKind::Native
@@ -152,6 +155,7 @@ impl sidenote_recorder::RecorderBackend for FakeNative {
     }
 }
 
+#[cfg(windows)]
 impl Fixture {
     /// Retains the fake built-in recorder and marks built-in readiness Ready,
     /// so New meeting starts through the fake instead of the Hex API.

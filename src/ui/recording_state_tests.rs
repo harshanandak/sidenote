@@ -297,11 +297,7 @@ fn recording_clock_stays_visible_on_the_live_page() {
     rt.update(|s, _| s.go_meetings());
     rt.frame(0.2);
     let record = element(&rt, nav::TITLEBAR_NEW_MEETING);
-    let reason = if cfg!(target_os = "linux") {
-        "Recording is not available on Linux yet."
-    } else {
-        "Already recording"
-    };
+    let reason = crate::ui::hex::NATIVE_UNAVAILABLE;
     assert_eq!(
         (record.focusable, record.help.as_deref()),
         (true, Some(reason))

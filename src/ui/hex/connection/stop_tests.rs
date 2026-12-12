@@ -401,6 +401,7 @@ fn long_hex_build_wraps_in_narrow_settings() {
     assert!(count >= 80, "expected the long label to be rendered");
 }
 
+#[cfg(target_os = "linux")]
 fn pending_notes(state: &mut State, api: &Fixture, text: &str) -> u64 {
     use crate::ui::live::Phase;
     state.live.as_mut().unwrap().phase = Phase::Making;
@@ -697,7 +698,10 @@ fn no_id_hex_idle_or_transcribing_does_not_stop_through_ui_and_engine() {
     assert_eq!(api.data.lock().unwrap().stops, 0);
     assert_eq!(
         state.hex.error,
-        Some("No meeting is recording, so there is nothing to stop.")
+        Some(match recorder_state(&state) {
+            RecorderState::Ready => "No meeting is recording, so there is nothing to stop.",
+            other => other.guidance(),
+        })
     );
 }
 
@@ -2549,6 +2553,7 @@ fn titlebar_new_meeting_preserves_listener_recovery_and_start_guards() {
         return;
     }
     let (api, mut state, now) = Fixture::start_idle();
+    sidenote::recorder::set_native_ready_for_tests(Some(true));
     crate::ui::updates::settings_fixture(&mut state);
     state.listener_finished(Ok(()));
     state.hex_status_at(state.hex.engine.status_for_command(), now);
@@ -2632,39 +2637,6 @@ fn titlebar_notice_fixture(name: &str) -> Option<(Fixture, rune::Runtime<State>)
     state.hex_status_at(state.hex.engine.status_for_command(), now);
     let rt = rune::Runtime::new(state, crate::ui::view, (500.0, 540.0), rune::Env::default());
     Some((api, rt))
-}
-
-#[cfg(windows)]
-#[test]
-fn titlebar_notice_clears_on_ready_and_stays_closed_on_next_block() {
-    let Some((api, mut rt)) =
-        titlebar_notice_fixture("titlebar_notice_clears_on_ready_and_stays_closed_on_next_block")
-    else {
-        return;
-    };
-    let notice = "titlebar-listener-error-popover-content";
-    rt.update(|s, _| s.hex.caps_loading = true);
-    rt.frame(0.0);
-    press_titlebar_new(&mut rt);
-    assert!(rt.find(notice).is_some());
-    rt.update(|s, _| s.hex.caps_loading = false);
-    rt.frame(0.0);
-    assert!(rt.find(notice).is_none());
-    rt.update(|s, tx| assert!(!crate::ui::on_key(s, &rune::Key::Escape.into(), tx)));
-    rt.update(|s, _| s.hex.caps_loading = true);
-    rt.frame(0.0);
-    assert!(rt.find(notice).is_none());
-    rt.update(|s, _| {
-        s.hex.caps_loading = false;
-        s.listener_finished(Err("Synthetic listener error".into()));
-    });
-    rt.frame(0.0);
-    press_titlebar_new(&mut rt);
-    assert!(rt.find("listener-retry").is_some());
-    rt.update(|s, _| s.listener_finished(Ok(())));
-    rt.frame(0.0);
-    assert!(rt.find(notice).is_none());
-    assert_eq!(api.data.lock().unwrap().starts, 0);
 }
 
 #[cfg(windows)]

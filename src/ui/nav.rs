@@ -1415,16 +1415,17 @@ mod tests {
         } else {
             assert_eq!(
                 hex::short_status(&rt.state, palette),
-                (palette.faint, hex::RecorderState::SettingUp.label().into())
+                (
+                    palette.warn,
+                    hex::RecorderState::NeedsAttention(hex::RecorderAction::Fix)
+                        .label()
+                        .into()
+                )
             );
         }
 
         tap(&mut rt, TITLEBAR_NEW_MEETING);
-        let reason = if cfg!(windows) {
-            "Checking the meeting listener"
-        } else {
-            "Recording is not available on Linux yet."
-        };
+        let reason = "Checking the meeting listener";
         start_notice(&rt, reason);
         assert!(!rt.state.hex_record_busy());
         assert!(!rt.state.on_live());
@@ -1485,11 +1486,7 @@ mod tests {
     fn blocked_titlebar_new_meeting_shows_reason_in_popover() {
         use crate::ui::theme;
 
-        let reason = if cfg!(target_os = "linux") {
-            "Recording is not available on Linux yet."
-        } else {
-            "Checking the meeting listener"
-        };
+        let reason = "Checking the meeting listener";
         let label = format!("New meeting ({reason})");
         for width in [360.0, 1334.0] {
             let mut rt = new_meeting_runtime(width, true);
@@ -1591,13 +1588,13 @@ mod tests {
     #[test]
     fn blocked_titlebar_new_meeting_shows_hex_reason_at_360() {
         let mut rt = new_meeting_runtime(360.0, false);
-        let reason = hex::CHECKING;
+        let reason = hex::NATIVE_UNAVAILABLE;
         let button = el(&rt, TITLEBAR_NEW_MEETING);
         assert_eq!(
             button.label.as_deref(),
-            Some("New meeting (Setting up recording\u{2026})")
+            Some(format!("New meeting ({reason})").as_str())
         );
-        assert_eq!(button.help.as_deref(), Some("Setting up recording\u{2026}"));
+        assert_eq!(button.help.as_deref(), Some(reason));
         assert!(button.focusable);
         assert!(button.rect[0] >= 0.0 && button.rect[0] + button.rect[2] <= 360.0);
         tap(&mut rt, TITLEBAR_NEW_MEETING);
@@ -2845,7 +2842,11 @@ mod tests {
         assert_eq!(hex::recorder_state(&rt.state), want);
         assert_eq!(
             el(&rt, "profile-fix").label.as_deref(),
-            Some("Meeting summary needs attention. Fix")
+            Some(if cfg!(target_os = "linux") {
+                "Recording is not available on Linux yet."
+            } else {
+                "Recording needs attention. Fix"
+            })
         );
         tap(&mut rt, "profile-fix");
         assert!(rt.state.on_hex());
