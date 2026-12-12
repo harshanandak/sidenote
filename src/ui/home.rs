@@ -1270,6 +1270,23 @@ mod tests {
         settle(rt);
     }
 
+    /// Applies worker events until the Memory refresh worker, which reads
+    /// `device.json` without write sharing, has finished and nothing is queued.
+    fn settle_memory(rt: &mut rune::Runtime<State>) {
+        use std::time::{Duration, Instant};
+        rt.update(|s, _| {
+            let hang_guard = Instant::now() + Duration::from_secs(30);
+            while s.memory.refresh_pending {
+                let event = s
+                    .events_rx
+                    .recv_timeout(hang_guard.saturating_duration_since(Instant::now()))
+                    .unwrap();
+                s.apply_event(event);
+            }
+        });
+        settle(rt);
+    }
+
     fn projects_home(block_device_creation: bool, area_only: bool) -> rune::Runtime<State> {
         use sidenote::core;
         let root = core::state_dir();
@@ -1408,6 +1425,7 @@ mod tests {
             }
         }
         settle_areas(&mut rt);
+        settle_memory(&mut rt);
         let device = sidenote::core::state_dir().join("device.json");
         let saved_device = sidenote::core::DeviceSettings::load().unwrap();
         std::fs::write(&device, "invalid").unwrap();
@@ -1422,6 +1440,7 @@ mod tests {
         settle(&mut rt);
         assert_no_project_count(&rt);
         settle_areas(&mut rt);
+        settle_memory(&mut rt);
         rt.update(|s, _| assert!(s.areas.error.is_some()));
         settle(&mut rt);
         assert_no_project_count(&rt);

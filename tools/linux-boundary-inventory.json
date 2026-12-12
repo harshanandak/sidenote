@@ -13,7 +13,7 @@
 
   "crates/sidenote-recorder/src/models.rs": "8b25984a59854ad897e75d3ca6b64d9f2136e7da4d620617dd9a07d6c210e1d6",
 
-  "crates/sidenote-recorder/src/session.rs": "95f875753de3185e70de463dda08485da186b18984d09409050611724ae3ab05",
+  "crates/sidenote-recorder/src/session.rs": "4f3830c29389289f326c47cf32e4071a775a6329045a3b752b3901d94c59a1e7",
 
   "crates/sidenote-recorder/src/track.rs": "859b1e4b55eb3dc60eb8875daf0c3321da57f8686502b127906d37f6cac42ba4",
 
