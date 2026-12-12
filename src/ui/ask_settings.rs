@@ -354,7 +354,6 @@ impl State {
         self.choose_normal_ask_runner(name);
     }
     pub fn choose_normal_ask_runner(&mut self, name: String) {
-        self.launch_deferred_dirty.runners = true;
         self.runner = Some(name);
         super::ask::close_model_picker(self);
         if let Some(name) = &self.runner

@@ -185,33 +185,9 @@ impl State {
         Ok(options)
     }
     pub fn load_annotation_options(&mut self) {
-        self.launch_deferred_dirty.annotations = true;
-        let options = generation::load_options(&self.store.root);
-        self.apply_annotation_options(options);
-    }
-
-    pub(crate) fn apply_annotation_options(
-        &mut self,
-        options: std::io::Result<Option<generation::Options>>,
-    ) {
-        match options {
-            Ok(options) => {
-                self.annotations.options = options;
-                self.annotations.model = TextEdit::new(
-                    self.annotations
-                        .options
-                        .as_ref()
-                        .map(|o| o.model.as_str())
-                        .unwrap_or("claude-sonnet-5-5"),
-                );
-            }
-            Err(_) => {
-                self.annotations.status = "Could not read annotation agent settings. Choose the agent again in Models and agents.".into();
-            }
-        }
+        match generation::load_options(&self.store.root){Ok(options)=>{self.annotations.options=options;self.annotations.model=TextEdit::new(self.annotations.options.as_ref().map(|o|o.model.as_str()).unwrap_or("claude-sonnet-5-5"));},Err(_)=>self.annotations.status="Could not read annotation agent settings. Choose the agent again in Models and agents.".into()}
     }
     fn choose_annotation_agent(&mut self, helper: sidenote::core::notes::Helper) {
-        self.launch_deferred_dirty.annotations = true;
         let model = if self
             .annotations
             .options
@@ -237,7 +213,6 @@ impl State {
         }
     }
     fn save_annotation_model(&mut self) {
-        self.launch_deferred_dirty.annotations = true;
         let Some(current) = self.annotations.options.as_ref() else {
             self.annotations.status = "Choose an annotation agent before saving a model.".into();
             return;
@@ -1142,10 +1117,7 @@ pub(in crate::ui) fn agents_section(
                         .label("Other annotation model")
                         .placeholder("Model name")
                         .height(30.0)
-                        .on_edit(|s: &mut State| {
-                            s.launch_deferred_dirty.annotations = true;
-                            &mut s.annotations.model
-                        })
+                        .on_edit(|s: &mut State| &mut s.annotations.model)
                         .on_submit(|s: &mut State, _| s.save_annotation_model())
                         .build(k)
                         .key("annotation-model")
@@ -1227,53 +1199,4 @@ fn annotation_model_save_keeps_the_agent_after_reenabling() {
     let saved = generation::load_options(&root).unwrap().unwrap();
     assert_eq!(saved.helper, Helper::Codex);
     assert_eq!(saved.model, "synthetic-replacement-model");
-}
-
-#[test]
-fn launch_deferred_keeps_annotation_options_edited_after_launch() {
-    crate::test_paths::isolate();
-    let root = tempfile::tempdir().unwrap();
-    let snapshot = sidenote::core::launch_snapshot::Snapshot {
-        version: sidenote::core::launch_snapshot::VERSION,
-        generation: 42,
-        window_width: 800.0,
-        window_height: 600.0,
-        theme_mode: "system".into(),
-        sidebar_collapsed: None,
-        rows: Vec::new(),
-    };
-    let mut state = State::new_in_preview(
-        Some(sidenote::core::StateStore::new(root.path().to_owned())),
-        true,
-        Some(snapshot),
-    );
-    state.config.features.annotations = true;
-    state.choose_annotation_agent(sidenote::core::notes::Helper::Codex);
-    let edited = state.annotations.options.clone().unwrap();
-    let deferred = crate::ui::LaunchDeferred {
-        runners: Vec::new(),
-        runner_found: std::collections::HashSet::new(),
-        runner: None,
-        runner_error: None,
-        models: crate::ui::models::Models::default(),
-        annotation_options: Some(Ok(Some(generation::Options {
-            helper: sidenote::core::notes::Helper::Claude,
-            model: "deferred-model".into(),
-        }))),
-        check: None,
-        check_date: None,
-    };
-    let worker = std::thread::spawn(|| std::thread::current().id())
-        .join()
-        .unwrap();
-
-    state.apply_event(Event::LaunchDeferred {
-        worker,
-        result: Ok(Box::new(deferred)),
-    });
-
-    let current = state.annotations.options.as_ref().unwrap();
-    assert_eq!(current.helper, edited.helper);
-    assert_eq!(current.model, edited.model);
-    assert_eq!(state.annotations.model.text, edited.model);
 }

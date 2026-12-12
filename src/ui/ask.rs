@@ -1268,7 +1268,6 @@ fn start_runner_refresh(s: &mut State, tx: &mut Tx) {
         }
     }) {
         Ok(Some(deadline)) => {
-            s.launch_deferred_dirty.runners = true;
             s.runner_error = None;
             tx.wake_at(deadline);
         }

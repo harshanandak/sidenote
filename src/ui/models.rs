@@ -63,8 +63,6 @@ pub struct Models {
     errors: HashMap<&'static str, String>,
     jobs: HashMap<&'static str, Job>,
     pack_queue: VecDeque<&'static str>,
-    languages_dirty: bool,
-    touched: HashSet<&'static str>,
     #[cfg(test)]
     install_fixture: Option<std::sync::mpsc::Sender<&'static str>>,
     /// The Hex status the recording check reads. Tests never reach the real Hex.
@@ -88,16 +86,6 @@ fn hex_gguf_speech_models() -> HashSet<&'static str> {
         .filter(|id| model_catalog::model(id).is_ok_and(|m| m.role == Role::Asr))
         .collect()
 }
-fn model_store_root(root: &Path, config: &sidenote::core::Config) -> std::path::PathBuf {
-    if cfg!(all(windows, feature = "asr-runtime"))
-        && !config.pipeline.model_state_dir.as_os_str().is_empty()
-    {
-        config.pipeline.model_state_dir.clone()
-    } else {
-        root.to_owned()
-    }
-}
-
 impl Models {
     pub fn has_local_files(&self, id: &str) -> bool {
         self.installed.contains(id) || self.partial.contains(id)
@@ -129,12 +117,6 @@ impl Models {
     pub fn gguf_shared_from_hex(&self) -> bool {
         self.any_gguf_installed() && !self.any_gguf_installed_own()
     }
-    pub(super) fn unloaded(root: &Path, config: &sidenote::core::Config) -> Self {
-        let mut models = Self::default();
-        models.store = ModelStore::new(model_store_root(root, config));
-        models
-    }
-
     pub fn load(root: &Path, config: &sidenote::core::Config) -> Self {
         let (languages, preference_error) = match model_catalog::load_meeting_languages(root) {
             Ok(languages) => (languages, None),
@@ -143,7 +125,14 @@ impl Models {
                 Some(format!("Could not read meeting languages: {e}")),
             ),
         };
-        let store = ModelStore::new(model_store_root(root, config));
+        let model_root = if cfg!(all(windows, feature = "asr-runtime"))
+            && !config.pipeline.model_state_dir.as_os_str().is_empty()
+        {
+            config.pipeline.model_state_dir.clone()
+        } else {
+            root.to_owned()
+        };
+        let store = ModelStore::new(model_root);
         let installed: HashSet<_> = model_catalog::catalog()
             .iter()
             .filter(|m| store.installed_paths(m.id).ok().flatten().is_some())
@@ -166,8 +155,6 @@ impl Models {
             errors: HashMap::new(),
             jobs: HashMap::new(),
             pack_queue: VecDeque::new(),
-            languages_dirty: false,
-            touched: HashSet::new(),
             #[cfg(test)]
             install_fixture: None,
             #[cfg(test)]
@@ -175,35 +162,6 @@ impl Models {
             scene: false,
         }
     }
-    pub(super) fn merge_launch_metadata(&mut self, loaded: Self) {
-        self.store = loaded.store.clone();
-        if !self.languages_dirty {
-            self.languages = loaded.languages.clone();
-            self.preference_error = loaded.preference_error.clone();
-        }
-        for model in model_catalog::catalog() {
-            let id = model.id;
-            if self.touched.contains(id) {
-                continue;
-            }
-            if loaded.installed.contains(id) {
-                self.installed.insert(id);
-            } else {
-                self.installed.remove(id);
-            }
-            if loaded.partial.contains(id) {
-                self.partial.insert(id);
-            } else {
-                self.partial.remove(id);
-            }
-            if loaded.hex_gguf.contains(id) {
-                self.hex_gguf.insert(id);
-            } else {
-                self.hex_gguf.remove(id);
-            }
-        }
-    }
-
     fn apply(&mut self, msg: Msg) -> bool {
         match msg {
             Msg::Progress(id, progress) => {
@@ -252,7 +210,6 @@ impl Models {
     }
 
     fn start(&mut self, id: &'static str, action: Action, notify: impl Fn(Msg) + Send + 'static) {
-        self.touched.insert(id);
         let cancel = Arc::new(AtomicBool::new(false));
         let worker_cancel = cancel.clone();
         let store = self.store.clone();
@@ -376,7 +333,6 @@ impl Drop for Models {
 }
 impl State {
     fn model_language(&mut self, language: &'static str) {
-        self.models.languages_dirty = true;
         let mut languages = self.models.languages.clone();
         if languages.iter().any(|l| l == language) {
             languages.retain(|l| l != language);
@@ -645,178 +601,6 @@ fn dev40_prompt_queues_exactly_four_manual_installs() {
     assert!(runtime.state.models.jobs.is_empty());
     assert!(runtime.state.models.pack_queue.is_empty());
     assert!(installed_rx.try_recv().is_err());
-}
-
-#[cfg(test)]
-mod launch_deferred_tests {
-    use super::{Models, State};
-    use sidenote::hex_engine::HexError;
-    use std::{
-        collections::HashSet,
-        path::Path,
-        sync::{
-            Arc,
-            atomic::{AtomicBool, Ordering},
-        },
-        thread,
-        time::Duration,
-    };
-
-    fn snapshot() -> sidenote::core::launch_snapshot::Snapshot {
-        sidenote::core::launch_snapshot::Snapshot {
-            version: sidenote::core::launch_snapshot::VERSION,
-            generation: 41,
-            window_width: 800.0,
-            window_height: 600.0,
-            theme_mode: "system".into(),
-            sidebar_collapsed: None,
-            rows: Vec::new(),
-        }
-    }
-
-    fn preview_state() -> State {
-        crate::test_paths::isolate();
-        State::new_in_preview(None, true, Some(snapshot()))
-    }
-
-    fn preview_state_in(root: &Path) -> State {
-        crate::test_paths::isolate();
-        State::new_in_preview(
-            Some(sidenote::core::StateStore::new(root.to_owned())),
-            true,
-            Some(snapshot()),
-        )
-    }
-
-    fn deferred(models: Models) -> super::super::LaunchDeferred {
-        super::super::LaunchDeferred {
-            runners: Vec::new(),
-            runner_found: HashSet::new(),
-            runner: None,
-            runner_error: None,
-            models,
-            annotation_options: None,
-            check: None,
-            check_date: None,
-        }
-    }
-
-    fn apply_deferred(state: &mut State, deferred: super::super::LaunchDeferred) {
-        let worker = std::thread::spawn(|| std::thread::current().id())
-            .join()
-            .unwrap();
-        state.apply_event(super::super::Event::LaunchDeferred {
-            worker,
-            result: Ok(Box::new(deferred)),
-        });
-    }
-
-    #[test]
-    fn launch_deferred_merges_model_metadata_when_untouched() {
-        let mut state = preview_state();
-        let mut loaded = Models::default();
-        loaded.languages = vec!["en".into(), "hi".into()];
-        loaded.preference_error = Some("synthetic preference warning".into());
-        loaded.installed.insert("indicconformer-te-ctc");
-        loaded.partial.insert("anuvani-lid-int8");
-        loaded.hex_gguf.insert("parakeet_v3");
-
-        apply_deferred(&mut state, deferred(loaded));
-
-        assert_eq!(
-            state.models.languages,
-            vec!["en".to_string(), "hi".to_string()]
-        );
-        assert_eq!(
-            state.models.preference_error.as_deref(),
-            Some("synthetic preference warning")
-        );
-        assert!(state.models.installed.contains("indicconformer-te-ctc"));
-        assert!(state.models.partial.contains("anuvani-lid-int8"));
-        assert!(state.models.hex_gguf.contains("parakeet_v3"));
-    }
-
-    #[test]
-    fn launch_deferred_keeps_a_language_edit_made_after_launch() {
-        let root = tempfile::tempdir().unwrap();
-        let mut state = preview_state_in(root.path());
-        state.model_language("hi");
-        let mut loaded = Models::default();
-        loaded.languages = vec!["en".into()];
-        loaded.preference_error = Some("deferred snapshot warning".into());
-
-        apply_deferred(&mut state, deferred(loaded));
-
-        assert_eq!(state.models.languages, vec!["hi".to_string()]);
-        assert!(state.models.preference_error.is_none());
-    }
-
-    #[test]
-    fn launch_deferred_does_not_cancel_or_join_a_live_download() {
-        const ID: &str = "indicconformer-hi-ctc";
-        let mut state = preview_state();
-        let entered = Arc::new(AtomicBool::new(false));
-        let release = Arc::new(AtomicBool::new(false));
-        let worker_finished = Arc::new(AtomicBool::new(false));
-        state.models.status_fixture = Some(Arc::new({
-            let entered = entered.clone();
-            let release = release.clone();
-            let worker_finished = worker_finished.clone();
-            move || {
-                entered.store(true, Ordering::SeqCst);
-                while !release.load(Ordering::SeqCst) {
-                    thread::sleep(Duration::from_millis(1));
-                }
-                worker_finished.store(true, Ordering::SeqCst);
-                Err(HexError::HexNotRunning)
-            }
-        }));
-        assert!(state.models.request_download(ID, false, |_| {}));
-        let cancel = state.models.jobs[ID].cancel.clone();
-        let watchdog = thread::spawn({
-            let cancel = cancel.clone();
-            let release = release.clone();
-            move || {
-                while !cancel.load(Ordering::SeqCst) && !release.load(Ordering::SeqCst) {
-                    thread::sleep(Duration::from_millis(1));
-                }
-                release.store(true, Ordering::SeqCst);
-            }
-        });
-        let deadline = std::time::Instant::now() + Duration::from_secs(2);
-        while !entered.load(Ordering::SeqCst) {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "download worker did not start"
-            );
-            thread::sleep(Duration::from_millis(1));
-        }
-        let mut loaded = Models::default();
-        loaded.installed.insert(ID);
-        loaded.installed.insert("indicconformer-te-ctc");
-
-        apply_deferred(&mut state, deferred(loaded));
-
-        assert!(state.models.jobs.contains_key(ID));
-        assert!(!cancel.load(Ordering::SeqCst));
-        assert!(
-            !worker_finished.load(Ordering::SeqCst),
-            "applying LaunchDeferred waited for the live download worker"
-        );
-        assert!(!state.models.installed.contains(ID));
-        assert!(state.models.installed.contains("indicconformer-te-ctc"));
-
-        release.store(true, Ordering::SeqCst);
-        watchdog.join().unwrap();
-        let deadline = std::time::Instant::now() + Duration::from_secs(2);
-        while !worker_finished.load(Ordering::SeqCst) {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "download worker did not finish"
-            );
-            thread::sleep(Duration::from_millis(1));
-        }
-    }
 }
 
 #[cfg(all(test, feature = "asr-runtime"))]
@@ -1278,8 +1062,6 @@ pub fn scene(s: &mut State, name: &str) {
         errors: HashMap::new(),
         jobs: HashMap::new(),
         pack_queue: VecDeque::new(),
-        languages_dirty: false,
-        touched: HashSet::new(),
         #[cfg(test)]
         install_fixture: None,
         #[cfg(test)]
