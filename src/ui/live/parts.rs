@@ -1099,10 +1099,6 @@ impl State {
             self.native_resume_recording();
             return;
         }
-        if self.hex_status_unknown() || self.hex_start_needs_recheck() {
-            self.hex_recheck_resume();
-            return;
-        }
         if let Some(reason) = hex::start_blocked(self) {
             self.hex.error = Some(reason);
             return;

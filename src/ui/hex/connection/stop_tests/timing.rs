@@ -95,7 +95,7 @@ fn retired_start_does_not_block_next_recording_after_idle() {
     let sequence = retired_start_waiting_for_reply(&mut state);
     state.hex_apply(Msg::StartDone(sequence, StartOutcome::Unchanged));
     assert!(state.hex.start_command.is_none());
-    assert!(state.hex_start_needs_recheck());
+    assert!(state.hex.start_recheck_after.is_some());
 
     let polls = script(
         &api,
@@ -110,7 +110,7 @@ fn retired_start_does_not_block_next_recording_after_idle() {
         }),
         Some(2)
     );
-    assert!(!state.hex_start_needs_recheck());
+    assert!(!state.hex.start_recheck_after.is_some());
 }
 
 #[test]
@@ -121,17 +121,17 @@ fn retired_start_late_recording_is_not_adopted_before_idle() {
     let (api, mut state, _) = Fixture::start_idle();
     let sequence = retired_start_waiting_for_reply(&mut state);
     script(&api, &mut state, &[("idle", 0, None)]);
-    assert!(state.hex_start_needs_recheck());
+    assert!(state.hex.start_recheck_after.is_some());
     let early_idle = command_status_sample(&state);
     let sent = early_idle.0;
     state.hex_apply(Msg::StartDone(sequence, StartOutcome::Accepted));
     state.hex_apply(Msg::ObservedStatus(early_idle));
     assert_eq!(state.hex.last_status_request, Some(sent));
-    assert!(state.hex_start_needs_recheck());
+    assert!(state.hex.start_recheck_after.is_some());
 
     state.hex.pending_recovery_in_flight = true;
     script(&api, &mut state, &[("idle", 0, None)]);
-    assert!(state.hex_start_needs_recheck());
+    assert!(state.hex.start_recheck_after.is_some());
     state.hex.pending_recovery_in_flight = false;
 
     let polls = script(
@@ -140,7 +140,7 @@ fn retired_start_late_recording_is_not_adopted_before_idle() {
         &[("transcribing", 0, None), ("recording", 1, None)],
     );
     assert!(state.hex_fresh_recording());
-    assert!(state.hex_start_needs_recheck());
+    assert!(state.hex.start_recheck_after.is_some());
     assert!(polls.iter().all(|poll| poll.live.is_none()));
 }
 

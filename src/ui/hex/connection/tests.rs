@@ -1482,6 +1482,57 @@ fn resumed_pending_start_routes_pause_and_resume_to_native_backend() {
 }
 
 #[test]
+fn resume_starts_built_in_recording_with_hex_absent() {
+    crate::test_paths::isolate();
+    let (mut state, _client) = setup([], false);
+    let stub = std::sync::Arc::new(StartRecordingStub {
+        status: std::sync::Mutex::new(sidenote_recorder::RecorderStatus::Idle),
+        starts: std::sync::Mutex::new(Vec::new()),
+    });
+    state.hex.native_recorder = Some(stub.clone());
+    state.hex.status = Some(Err(HexError::HexNotRunning));
+    state.hex.connection.expire_for_tests();
+    assert!(state.hex_status_unknown(), "Hex status must read as absent");
+    let root = sidenote::core::state_dir();
+    let mut meeting =
+        sidenote::core::meeting_parts::Meeting::begin(&root, "1765262400000-11", 1_765_262_400_000)
+            .unwrap();
+    meeting.pause(&root).unwrap();
+    let meeting_id = meeting.id.clone();
+    let mut live = crate::ui::live::Live::scene(crate::ui::live::Phase::Paused, None);
+    live.session = Some(meeting);
+    state.live = Some(live);
+    state.selected = Some(meeting_id);
+    sidenote::recorder::set_native_ready_for_tests(Some(true));
+    state.meeting_resume();
+    sidenote::recorder::set_native_ready_for_tests(None);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while state.hex_record_busy() {
+        let left = deadline.saturating_duration_since(Instant::now());
+        assert!(!left.is_zero(), "resume start never completed");
+        let event = state.events_rx.recv_timeout(left).unwrap();
+        state.apply_event(event);
+    }
+    assert_eq!(
+        stub.starts
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .len(),
+        1,
+        "resume must start the built-in recorder with Hex absent"
+    );
+    assert!(
+        state
+            .live
+            .as_ref()
+            .and_then(|live| live.session.as_ref())
+            .is_some_and(|session| session.pending_start_ms.is_some()),
+        "resume must admit the pending start"
+    );
+    state.release_native_recorder();
+}
+
+#[test]
 fn hex_path_output_is_unchanged_when_the_choice_is_hex() {
     let (mut state, mut client) = setup([], true);
     client.poll(&mut state);

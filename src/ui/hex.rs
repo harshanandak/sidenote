@@ -204,7 +204,6 @@ impl StopReply {
 #[derive(Clone, Copy)]
 pub enum RecordCommand {
     Start(u64),
-    RecheckResume,
     Stop(u64),
 }
 
@@ -269,7 +268,6 @@ pub enum Msg {
     WatcherStopped,
     NativeLive(NativeLive),
     StopStatus(Instant, StatusSample),
-    RecheckResume(Option<String>, String, StatusSample),
     SettingsStatus(StatusSample),
     Caps(String, Result<Capabilities, HexError>),
     Data {
@@ -1109,27 +1107,6 @@ impl State {
                 request,
                 result,
             } => self.parts_notes_requested(&id, &request, result),
-            Msg::RecheckResume(selected, meeting, (sent, result)) => {
-                self.hex.record_busy = false;
-                match result {
-                    Ok(status) => {
-                        self.hex_observed_event((sent, Ok(status)));
-                        if self.hex_recording() {
-                            self.hex.error =
-                                Some("Hex is already recording. No new part was started.");
-                        } else if self.selected == selected
-                            && self.hex_resume_target() == Some(meeting.as_str())
-                            && self.hex_start_rechecked(sent)
-                        {
-                            self.meeting_resume();
-                        }
-                    }
-                    Err(e) => {
-                        self.hex.error = Some(plain(&e));
-                        self.hex_observed_event((sent, Err(e)));
-                    }
-                }
-            }
             Msg::Caps(version, r) => {
                 self.hex.caps_loading = false;
                 match r {
@@ -1845,47 +1822,6 @@ impl State {
 
     fn hex_live_meeting_id(&self) -> Option<&str> {
         Some(self.live.as_ref()?.session.as_ref()?.id.as_str())
-    }
-
-    fn hex_resume_target(&self) -> Option<&str> {
-        self.selected.as_deref().or(self.hex_live_meeting_id())
-    }
-
-    pub(super) fn hex_recheck_resume(&mut self) {
-        if self.hex.record_busy {
-            return;
-        }
-        let Some(meeting) = self.hex_resume_target().map(str::to_owned) else {
-            return;
-        };
-        let selected = self.selected.clone();
-        self.hex_spawn_record_command(RecordCommand::RecheckResume, move |engine| {
-            let sample = sample_status(|| engine.status_for_command());
-            Msg::RecheckResume(selected, meeting, sample)
-        });
-    }
-    pub(super) fn hex_start_needs_recheck(&self) -> bool {
-        self.hex.start_recheck_after.is_some()
-    }
-
-    fn hex_start_rechecked(&mut self, sent: Instant) -> bool {
-        let Some(after) = self.hex.start_recheck_after else {
-            return true;
-        };
-        if self.hex.start_command.is_some() {
-            self.hex.error =
-                Some("Hex has not answered the previous recording request. Try again.");
-            return false;
-        }
-        if sent < after
-            || self.hex.last_status_request.is_some_and(|last| sent < last)
-            || !self.hex_stop_confirmed()
-        {
-            self.hex.error = Some("Could not get a fresh recording status from Hex. Try again.");
-            return false;
-        }
-        self.hex.start_recheck_after = None;
-        true
     }
 
     pub(super) fn hex_owns_live_start(&self) -> bool {
@@ -4424,7 +4360,7 @@ pub(super) mod notes_stop_tests {
         crate::test_paths::isolate();
         let mut state = State::new();
         assert!(
-            !state.hex_queue_record_command(RecordCommand::RecheckResume, |s| {
+            !state.hex_queue_record_command(RecordCommand::Stop(9), |s| {
                 assert!(s.hex_record_busy());
                 false
             })
@@ -4465,7 +4401,7 @@ pub(super) mod notes_stop_tests {
     #[test]
     fn panicking_record_commands_release_start_and_stop_controls() {
         let mut state = recording_command_state(false);
-        for command in [RecordCommand::Start(1), RecordCommand::RecheckResume] {
+        for command in [RecordCommand::Start(1)] {
             if let RecordCommand::Start(sequence) = command {
                 state.hex.start_command = Some(StartCommand {
                     sequence,
