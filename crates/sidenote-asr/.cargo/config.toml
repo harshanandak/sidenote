@@ -8,4 +8,6 @@ target = "x86_64-pc-windows-msvc"
 rustflags = ["-C", "target-feature=+crt-static"]
 
 [env]
-CMAKE_ARGS = "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded -DGGML_VULKAN_SHADER_TYPES=f32,f16,q8_0,q5_0,q5_1 -DGGML_VULKAN_MUL_MAT_ID=OFF"
+# TRANSCRIBE_X86_CONSERVATIVE keeps the packaged worker on baseline x86-64 instead of
+# the packaging host's AVX/AVX2/AVX512 level.
+CMAKE_ARGS = "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded -DGGML_VULKAN_SHADER_TYPES=f32,f16,q8_0,q5_0,q5_1 -DGGML_VULKAN_MUL_MAT_ID=OFF -DTRANSCRIBE_X86_CONSERVATIVE=ON"
