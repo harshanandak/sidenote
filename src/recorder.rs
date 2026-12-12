@@ -2,7 +2,7 @@
 //! adapters that put Hex and the ONNX Indic models behind the `sidenote_recorder` traits.
 //!
 //! Wave 2 adds the switch: [`RecorderChoice`] is persisted in `UiPrefs`
-//! (`recorder_choice`, default Hex), and [`RecorderChoice::backend`] builds the chosen
+//! (`recorder_choice`, default Native), and [`RecorderChoice::backend`] builds the chosen
 //! [`RecorderBackend`]. Hex keeps its existing behaviour untouched; the built-in
 //! recorder is [`sidenote_recorder::session::NativeRecorder`] over the real
 //! Windows capture sources and a `sidenote-asr` worker transcriber.

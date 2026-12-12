@@ -500,6 +500,14 @@ mod tests {
         assert_eq!(meetings_step(&hex), None);
     }
 
+    fn native_missing_state() -> super::super::RecorderState {
+        if cfg!(target_os = "linux") {
+            super::super::RecorderState::NeedsAttention(super::super::RecorderAction::Unavailable)
+        } else {
+            super::super::RecorderState::NeedsAttention(super::super::RecorderAction::Fix)
+        }
+    }
+
     fn auto_state() -> State {
         crate::test_paths::isolate();
         let mut state = State::new();
@@ -581,11 +589,11 @@ mod tests {
         assert!(state.hex.busy_keys.contains("meetings.enabled"));
         assert!(state.hex.meetings_auto_lease.is_some());
         let (_, words) = super::super::indicator(&state, crate::ui::theme::palette(false));
-        assert_eq!(words, "Setting up recording\u{2026}");
+        assert_eq!(words, native_missing_state().label());
         assert!(!words.contains("Hex"));
         assert_eq!(
             super::super::recorder_start_block_reason(&state),
-            Some("Setting up recording\u{2026}")
+            Some(native_missing_state().label())
         );
         discard_auto_call(&mut state);
         state.hex_apply(Msg::Meetings(Ok((std::time::Instant::now(), on()))));
@@ -598,7 +606,7 @@ mod tests {
         assert_no_auto_call(&mut state);
         assert!(!meetings_auto_pending(&state));
         let (_, words) = super::super::indicator(&state, crate::ui::theme::palette(false));
-        assert_eq!(words, "Turn on meeting recording");
+        assert_eq!(words, native_missing_state().label());
     }
 
     #[test]
@@ -751,7 +759,7 @@ mod tests {
         assert_no_auto_call(&mut state);
         assert!(!meetings_auto_pending(&state));
         let (_, words) = super::super::indicator(&state, crate::ui::theme::palette(false));
-        assert_eq!(words, "Turn on meeting recording");
+        assert_eq!(words, native_missing_state().label());
     }
 
     #[test]
@@ -763,7 +771,7 @@ mod tests {
         assert!(!meetings_auto_pending(&state));
         assert_eq!(
             super::super::recorder_start_block_reason(&state),
-            Some("Turn on meeting recording")
+            Some(native_missing_state().label())
         );
         state.hex.caps = None;
         state.hex.caps_retry_at = Some(std::time::Instant::now());
@@ -891,17 +899,14 @@ mod tests {
         assert!(super::super::auto_launch_starting(&state.hex));
         assert_eq!(
             super::super::recorder_start_block_reason(&state),
-            Some(super::super::RecorderState::SettingUp.label())
+            Some(native_missing_state().label())
         );
         assert!(!super::super::STARTING_RECORDER.contains("Hex"));
         state.hex.launch_attempts = super::super::AUTO_LAUNCH_MAX;
         assert!(super::super::auto_launch_failed_copy(&state.hex));
         assert_eq!(
             super::super::recorder_start_block_reason(&state),
-            Some(
-                super::super::RecorderState::NeedsAttention(super::super::RecorderAction::Fix)
-                    .label()
-            )
+            Some(native_missing_state().label())
         );
         assert!(!super::super::RECORDER_DID_NOT_START.contains("Hex"));
     }
@@ -977,7 +982,7 @@ mod tests {
         );
         assert_eq!(
             super::super::recorder_start_block_reason(&rt.state),
-            Some(super::super::RecorderState::SettingUp.label())
+            Some(native_missing_state().label())
         );
         while let Ok(event) = rt.state.events_rx.try_recv() {
             rt.update(|s, _| s.apply_event(event));
@@ -986,7 +991,10 @@ mod tests {
         // reason clears and nothing latched.
         rt.update(|s, _| s.hex_apply(Msg::ObservedStatus(sample_status(|| Ok(on())))));
         rt.frame(0.2);
-        assert_eq!(super::super::recorder_start_block_reason(&rt.state), None);
+        assert_eq!(
+            super::super::recorder_start_block_reason(&rt.state),
+            Some(native_missing_state().label())
+        );
         assert!(
             rt.find("hex-error").is_none(),
             "no latched bar after Hex is up"

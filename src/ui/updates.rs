@@ -540,7 +540,7 @@ impl State {
         if self.updates.applying || self.updates.startup_update {
             Some("Sidenote is getting the update ready to install.")
         } else if self.hex_record_busy() || self.hex_start_unresolved(None) {
-            Some("Waiting for the Hex recording command.")
+            Some("Waiting for the recording command.")
         } else if self.hex_recording() {
             Some("Stop the recording before installing.")
         } else if let Some(reason) = self.live_install_blocker() {
@@ -2011,7 +2011,10 @@ pub(super) mod install_tests {
     fn failed_start_and_retained_meeting_page_allow_install_when_safe() {
         let mut rt = ready_card();
         rt.state.live = Some(Live::scene(LivePhase::Starting, None));
-        assert_install(&mut rt, "Waiting for Hex to start recording.");
+        assert_install(
+            &mut rt,
+            "Waiting for the built-in recorder to start recording.",
+        );
         let failed = hex::Msg::Done(hex::Action::Start, Err(HexError::HexNotRunning));
         rt.state.hex_apply(failed);
         assert!(rt.state.live.is_none());
@@ -2054,7 +2057,12 @@ pub(super) mod install_tests {
         s.hex_apply(hex::Msg::Caps(status.version.clone(), Ok(caps)));
         s.live = Some(Live::scene(LivePhase::Paused, None));
         s.hex_apply(hex::Msg::ObservedStatus(sample_status(|| Ok(status))));
-        assert!(hex::start_blocked(&s).is_none());
+        let want_label = if cfg!(target_os = "linux") {
+            "Recording is not available on Linux yet."
+        } else {
+            "Recording needs attention"
+        };
+        assert_eq!(hex::start_blocked(&s), Some(want_label));
         s.live_open = true;
         s.live.as_mut().unwrap().generate_after_pause = true;
         let mut rt = rune::Runtime::new(s, crate::ui::view, (1334.0, 900.0), rune::Env::default());

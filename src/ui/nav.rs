@@ -2832,43 +2832,43 @@ mod tests {
     }
 
     #[test]
-    fn profile_summary_item_opens_the_connect_section() {
+    fn profile_fix_item_opens_the_dictation_section() {
         let mut rt = profile_recorder_fixture(true);
-        assert_eq!(hex::recorder_state(&rt.state), hex::RecorderState::Ready);
-        assert_eq!(
-            el(&rt, "profile-fix").label.as_deref(),
-            Some("Meeting summary needs attention. Fix")
-        );
+        let want = if cfg!(target_os = "linux") {
+            hex::RecorderState::NeedsAttention(hex::RecorderAction::Unavailable)
+        } else {
+            hex::RecorderState::NeedsAttention(hex::RecorderAction::Fix)
+        };
+        assert_eq!(hex::recorder_state(&rt.state), want);
+        let want_label = if cfg!(target_os = "linux") {
+            "Recording is not available on Linux yet."
+        } else {
+            "Recording needs attention. Fix"
+        };
+        assert_eq!(el(&rt, "profile-fix").label.as_deref(), Some(want_label));
         tap(&mut rt, "profile-fix");
         assert!(rt.state.on_hex());
-        assert_eq!(rt.state.hex.section, hex::Section::Connect);
+        assert_eq!(rt.state.hex.section, hex::Section::Dictation);
     }
 
     #[test]
-    fn profile_turn_on_item_names_and_starts_the_action() {
+    fn profile_recorder_fix_item_opens_dictation_without_hex_turn_on() {
         let mut rt = profile_recorder_fixture(false);
-        assert_eq!(
-            hex::recorder_state(&rt.state),
-            hex::RecorderState::NeedsAttention(hex::RecorderAction::TurnOn)
-        );
-        assert_eq!(
-            el(&rt, "profile-fix").label.as_deref(),
-            Some("Turn on meeting recording")
-        );
+        let want = if cfg!(target_os = "linux") {
+            hex::RecorderState::NeedsAttention(hex::RecorderAction::Unavailable)
+        } else {
+            hex::RecorderState::NeedsAttention(hex::RecorderAction::Fix)
+        };
+        assert_eq!(hex::recorder_state(&rt.state), want);
+        let want_label = if cfg!(target_os = "linux") {
+            "Recording is not available on Linux yet."
+        } else {
+            "Recording needs attention. Fix"
+        };
+        assert_eq!(el(&rt, "profile-fix").label.as_deref(), Some(want_label));
         rt.state.hex.section = hex::Section::Connect;
         tap(&mut rt, "profile-fix");
-        assert_eq!(
-            hex::recorder_state(&rt.state),
-            hex::RecorderState::SettingUp
-        );
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        loop {
-            let left = deadline.saturating_duration_since(std::time::Instant::now());
-            let event = rt.state.events_rx.recv_timeout(left).unwrap();
-            if matches!(event, crate::ui::Event::Hex(hex::Msg::Meetings(_))) {
-                break;
-            }
-        }
+        assert_eq!(hex::recorder_state(&rt.state), want);
         assert!(rt.state.on_hex());
         assert_eq!(rt.state.hex.section, hex::Section::Dictation);
     }

@@ -2628,8 +2628,8 @@ mod tests {
         assert_eq!(failed.text.as_deref(), Some(expected));
         assert_eq!(failed.role, "alert");
         assert!(
-            shown(&rt, "meeting-finishing-relaunch"),
-            "failed finishing must offer the recorder relaunch"
+            !shown(&rt, "meeting-finishing-relaunch"),
+            "failed finishing must not offer a recorder relaunch"
         );
     }
 
@@ -2725,53 +2725,30 @@ mod tests {
     }
 
     #[test]
-    fn failed_restart_button_relaunches_the_recorder() {
+    fn failed_finishing_offers_no_recorder_restart() {
         let (mut state, id) = finishing_scene();
-        // Seed exhausted auto-launch state: the press must run the shared relaunch,
-        // which forgets past failures and then launches the installed recorder.
-        state.hex.launch_attempts = 3;
-        state.hex.launch_failed = true;
         dead_recorder(&mut state);
         assert!(state.hex_finishing_failed(&id));
-        let mut rt = render_finishing(state);
-        let elements = rt.elements();
-        let button = elements
-            .iter()
-            .find(|el| el.key.as_deref() == Some("meeting-finishing-relaunch"))
-            .expect("failed finishing must offer the recorder relaunch");
-        assert!(
-            button
-                .label
-                .as_deref()
-                .is_some_and(|label| label.contains("Restart recorder")),
-            "relaunch control must name the action, got {:?}",
-            button.label
-        );
-        let (cx, cy) = rt
-            .find("meeting-finishing-relaunch")
-            .expect("relaunch control placed");
-        rt.pointer_move(cx, cy);
-        rt.pointer_down(cx, cy);
-        rt.pointer_up(cx, cy);
-        rt.frame(0.0);
-        assert_eq!(
-            rt.state.hex.launch_attempts, 1,
-            "press must reset the cap and record exactly one launch"
-        );
-        assert!(
-            !rt.state.hex.launch_failed,
-            "press must run the shared relaunch reset"
-        );
-        assert!(
-            rt.state.hex.launch_last_at.is_some(),
-            "an installed, stopped recorder must be launched"
-        );
-        // Honest behaviour: the escalation stays until the recorder answers.
-        rt.settle_all();
-        rt.frame(0.0);
+        let rt = render_finishing(state);
         assert!(
             shown(&rt, "meeting-finishing-failed"),
             "escalation must persist while the recorder is still down"
+        );
+        assert!(
+            !shown(&rt, "meeting-finishing-relaunch"),
+            "failed finishing must not offer a recorder relaunch"
+        );
+        assert!(
+            rt.elements().iter().all(|el| {
+                !el.label
+                    .as_deref()
+                    .is_some_and(|label| label.contains("Restart recorder"))
+            }),
+            "no control may offer Restart recorder for recording"
+        );
+        assert_eq!(
+            rt.state.hex.launch_attempts, 0,
+            "failed finishing must not launch Hex"
         );
     }
 
@@ -2805,8 +2782,8 @@ mod tests {
             "making page must escalate its own stuck transcript"
         );
         assert!(
-            shown(&rt, "meeting-finishing-relaunch"),
-            "making page must offer the recorder relaunch"
+            !shown(&rt, "meeting-finishing-relaunch"),
+            "making page must not offer a recorder relaunch"
         );
         assert!(
             rt.elements()

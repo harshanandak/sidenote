@@ -1526,7 +1526,7 @@ fn apply_result_for_start(rt: &mut Runtime<State>, sequence: u64) {
     rt.frame(0.2);
 }
 
-const INSTALL_WAIT: Option<&str> = Some("Waiting for the Hex recording command.");
+const INSTALL_WAIT: Option<&str> = Some("Waiting for the recording command.");
 
 restore_test!(post_click_recording_does_not_override_refusal, {
     for (code, message) in [

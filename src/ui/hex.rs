@@ -138,6 +138,10 @@ pub(in crate::ui) fn relaunch_recorder(s: &mut State) {
 /// the New meeting control fall back to the derived launch copy. No Hex
 /// process exists in this state, so the retired start can't still be running.
 pub(super) fn retry_failed_start(s: &mut State) {
+    if s.hex.recorder_choice == RecorderChoice::Native || s.native_backend_owns() {
+        s.new_meeting();
+        return;
+    }
     if !should_auto_launch_on_user(&s.hex) {
         s.new_meeting();
         return;
@@ -1709,6 +1713,12 @@ impl State {
                             {
                                 plain(&e)
                             }
+                            (
+                                Action::Stop(..),
+                                HexError::Failed {
+                                    code: Some(code), ..
+                                },
+                            ) if code.starts_with("native-") => plain(&e),
                             (Action::Stop(..), _) => "Could not stop recording. Stop it from Hex.",
                             _ => plain(&e),
                         });
@@ -2225,7 +2235,7 @@ impl State {
                 connection::Connection::log_action(action, "completed");
             }
             if !command.retired && command.recording == self.live.as_ref().map(|l| l.recording_id) {
-                let message = "Could not start the Hex recording command.";
+                let message = "Could not start the built-in recording command.";
                 if self.hex_confirmed_recording() || native_confirmed {
                     self.hex.error = Some(message);
                 } else {
@@ -2238,12 +2248,12 @@ impl State {
         if let RecordCommand::Stop(recording) = command {
             self.hex.stop = None;
             self.hex.notes_stop_recording = None;
-            self.hex.error = Some("Could not stop recording. Try Stop again or stop it in Hex.");
+            self.hex.error = Some("Could not stop recording. Try Stop again.");
             if let Some(live) = &mut self.live {
                 super::response_time::failed(live.take_notes_timing(recording));
             }
         } else {
-            self.hex.error = Some("Could not start the Hex recording command. Try again.");
+            self.hex.error = Some("Could not start the built-in recording command. Try again.");
             if matches!(command, RecordCommand::RecheckStart) {
                 self.hex.connection.finish_action();
             }
@@ -2540,25 +2550,15 @@ impl State {
                 .is_some_and(|state| !stop::terminal(state) && state.recording.is_some())
     }
 
-    /// The backend that owns live start/stop/status/levels: a retained native
-    /// recorder with an active recording wins over the persisted choice, so
-    /// stop and status always reach the backend holding the active id.
+    /// The backend that owns live start/stop/status/levels: always the
+    /// built-in recorder, reusing the retained instance when one is kept so
+    /// stop and status reach the backend holding the active id. The stored
+    /// recorder choice never selects a different backend here.
     pub(super) fn recorder_backend(&self) -> Arc<dyn sidenote::recorder::RecorderBackend> {
-        if self.native_recording_active()
-            && let Some(native) = &self.hex.native_recorder
-        {
-            return Arc::clone(native);
-        }
-        match self.hex.recorder_choice {
-            RecorderChoice::Hex => Arc::new(sidenote::recorder::hex_backend::HexBackend::new(
-                self.hex.engine.clone(),
-            )),
-            RecorderChoice::Native => self
-                .hex
-                .native_recorder
-                .clone()
-                .unwrap_or_else(sidenote::recorder::native_backend),
-        }
+        self.hex
+            .native_recorder
+            .clone()
+            .unwrap_or_else(sidenote::recorder::native_backend)
     }
 
     pub(super) fn recorder_status(
@@ -2568,11 +2568,12 @@ impl State {
     }
 
     pub fn hex_record_start(&mut self) {
-        if self.hex.start_command.is_some() || self.hex_start_needs_recheck() {
+        let native = self.hex.recorder_choice == RecorderChoice::Native
+            || self.hex.native_recorder.is_some();
+        if self.hex.start_command.is_some() || (!native && self.hex_start_needs_recheck()) {
             self.hex.connection.finish_action();
             return;
         }
-        let native = self.hex.recorder_choice == RecorderChoice::Native;
         if !super::updates::listener_ready(self)
             || self.hex_record_busy()
             || (!native
@@ -2609,7 +2610,7 @@ impl State {
             retired: false,
         });
         if native {
-            let backend = sidenote::recorder::native_backend();
+            let backend = self.recorder_backend();
             self.hex.native_recorder = Some(Arc::clone(&backend));
             self.start_native_watcher();
             let request = sidenote_recorder::StartRequest {
@@ -3014,8 +3015,14 @@ impl RecorderState {
     }
 }
 
-fn recorder_state_with_listener(s: &State, listener: Option<&str>) -> RecorderState {
-    let h = &s.hex;
+fn recorder_state_with_listener(listener: Option<&str>) -> RecorderState {
+    recorder_state_for_availability(listener, sidenote::recorder::native_availability())
+}
+
+fn recorder_state_for_availability(
+    listener: Option<&str>,
+    availability: sidenote_recorder::Availability,
+) -> RecorderState {
     match listener {
         Some(_) if cfg!(target_os = "linux") => {
             return RecorderState::NeedsAttention(RecorderAction::Unavailable);
@@ -3026,47 +3033,25 @@ fn recorder_state_with_listener(s: &State, listener: Option<&str>) -> RecorderSt
         Some(_) => return RecorderState::SettingUp,
         None => {}
     }
-    if !h.running() && matches!(h.install, InstallState::Failed(_)) {
-        return RecorderState::NeedsAttention(RecorderAction::Repair);
+    match availability {
+        sidenote_recorder::Availability::Ready => RecorderState::Ready,
+        sidenote_recorder::Availability::NeedsSetup(_)
+        | sidenote_recorder::Availability::Unavailable(_) => {
+            if cfg!(target_os = "linux") {
+                RecorderState::NeedsAttention(RecorderAction::Unavailable)
+            } else {
+                RecorderState::NeedsAttention(RecorderAction::Fix)
+            }
+        }
     }
-    let meetings_off = setup::meetings_step(h).is_some();
-    if h.connection.expired() {
-        return if h.connection.recovery_exhausted() {
-            RecorderState::NeedsAttention(RecorderAction::Fix)
-        } else {
-            RecorderState::SettingUp
-        };
-    }
-    if h.connection.slow(&h.status)
-        || h.status.is_none()
-        || h.installation == Installation::Checking
-        || (!h.running() && h.install_busy())
-        || auto_launch_starting(h)
-        || (meetings_off && setup::meetings_auto_pending(s))
-    {
-        return RecorderState::SettingUp;
-    }
-    if !h.running()
-        && matches!(
-            h.installation,
-            Installation::Missing | Installation::Incomplete
-        )
-    {
-        return RecorderState::NeedsAttention(RecorderAction::Repair);
-    }
-    if meetings_off {
-        return RecorderState::NeedsAttention(RecorderAction::TurnOn);
-    }
-    if matches!(h.status, Some(Err(_))) {
-        return RecorderState::NeedsAttention(RecorderAction::Fix);
-    }
-    RecorderState::Ready
 }
 
 /// The one recorder state behind the indicator, Hex page note, start and stop blockers,
-/// and the profile action. Meetings auto-enable shares these inputs through its pending check.
+/// and the profile action. It keys off the update listener and the built-in
+/// recorder's own readiness only; no Hex install, connection, status or
+/// meetings setting changes it.
 pub(in crate::ui) fn recorder_state(s: &State) -> RecorderState {
-    recorder_state_with_listener(s, super::updates::listener_start_blocked(s))
+    recorder_state_with_listener(super::updates::listener_start_blocked(s))
 }
 
 /// Why nothing on the page can be read or changed right now.
@@ -3213,7 +3198,8 @@ const LINUX_OFF: &str = "Recording is not available on Linux yet.";
 /// Matches the live page's fact for a recording whose state is not known yet.
 const CHECKING_RECORDING: &str = "Checking the recording\u{2026}";
 pub(super) const CHECKING: &str = RecorderState::SettingUp.label();
-pub(super) const WAIT_FOR_STOP: &str = "Check that Hex has finished the previous recording.";
+pub(super) const WAIT_FOR_STOP: &str =
+    "Check that the built-in recorder has finished the previous recording.";
 
 /// Why a new recording cannot start right now, in words fit for a tooltip.
 pub fn start_blocked(s: &State) -> Option<&'static str> {
@@ -4327,8 +4313,6 @@ pub(super) mod notes_stop_tests {
         use RecorderAction::*;
         use RecorderState::*;
         let fix = NeedsAttention(Fix);
-        let turn = NeedsAttention(TurnOn);
-        let repair = NeedsAttention(Repair);
         let restart = NeedsAttention(Restart);
         let inputs = [
             "ready",
@@ -4343,9 +4327,23 @@ pub(super) mod notes_stop_tests {
             "stale status, recovery exhausted",
             "listener not ready, heal exhausted",
         ];
+        let native_missing = if cfg!(target_os = "linux") {
+            NeedsAttention(Unavailable)
+        } else {
+            fix
+        };
         let mut wants = [
-            Ready, SettingUp, SettingUp, SettingUp, SettingUp, repair, repair, turn, SettingUp,
-            fix, restart,
+            native_missing,
+            SettingUp,
+            native_missing,
+            native_missing,
+            native_missing,
+            native_missing,
+            native_missing,
+            native_missing,
+            native_missing,
+            native_missing,
+            restart,
         ];
         let mut labels = [
             "Ready to record",
@@ -4358,9 +4356,10 @@ pub(super) mod notes_stop_tests {
         if cfg!(target_os = "linux") {
             wants[1] = NeedsAttention(Unavailable);
             wants[10] = NeedsAttention(Unavailable);
+            labels[1] = LINUX_OFF;
             labels[5] = LINUX_OFF;
         }
-        let order = [0, 2, 2, 2, 2, 3, 3, 4, 2, 1, 5];
+        let order = [1, 2, 1, 1, 1, 1, 1, 1, 1, 1, 5];
         for input in 0..inputs.len() {
             let mut s = recorder_fixture();
             recorder_input(input, &mut s);
@@ -4425,6 +4424,44 @@ pub(super) mod notes_stop_tests {
         s.updates.spend_listener_heal_for_tests(false);
         assert_eq!(recorder_state(&s), restart, "the budget is spent");
         assert_eq!(listener_start_blocked(&s), Some(LISTENER_DOWN));
+    }
+
+    #[test]
+    fn hex_down_with_native_ready_is_ready_to_record() {
+        let mut s = recorder_fixture();
+        recorder_input(6, &mut s);
+        set_listener_ready(&mut s, true);
+        assert_eq!(
+            recorder_state_for_availability(None, sidenote_recorder::Availability::Ready),
+            RecorderState::Ready
+        );
+        assert_eq!(
+            native_start_block_reason(&s, sidenote_recorder::Availability::Ready),
+            None
+        );
+    }
+
+    #[test]
+    fn native_missing_worker_or_model_names_the_gap_without_hex() {
+        let mut s = recorder_fixture();
+        set_listener_ready(&mut s, true);
+        let missing = sidenote_recorder::Availability::Unavailable(
+            "missing the sidenote-asr speech worker beside the app; missing a downloaded GGUF speech model"
+                .into(),
+        );
+        let want = if cfg!(target_os = "linux") {
+            RecorderState::NeedsAttention(RecorderAction::Unavailable)
+        } else {
+            RecorderState::NeedsAttention(RecorderAction::Fix)
+        };
+        let state = recorder_state_for_availability(None, missing.clone());
+        assert_eq!(state, want);
+        assert!(!state.label().contains("Hex"), "{}", state.label());
+        assert!(!state.guidance().contains("Hex"), "{}", state.guidance());
+        let reason = native_start_block_reason(&s, missing).expect("native gap blocks start");
+        assert!(reason.contains("sidenote-asr"), "{reason}");
+        assert!(reason.contains("GGUF"), "{reason}");
+        assert!(!reason.contains("Hex"), "{reason}");
     }
 
     #[test]
@@ -4504,14 +4541,13 @@ pub(super) mod notes_stop_tests {
         s.hex.connection.expire_for_tests();
         s.hex.connection.exhaust_recovery_for_tests();
         set_listener_ready(&mut s, true);
-        assert_eq!(
-            recorder_state(&s),
+        let want = if cfg!(target_os = "linux") {
+            RecorderState::NeedsAttention(RecorderAction::Unavailable)
+        } else {
             RecorderState::NeedsAttention(RecorderAction::Fix)
-        );
-        assert_eq!(
-            page_note(&s).as_deref(),
-            Some("Use recording settings to fix the problem.")
-        );
+        };
+        assert_eq!(recorder_state(&s), want);
+        assert_eq!(page_note(&s).as_deref(), Some(want.guidance()));
     }
 
     #[cfg(target_os = "linux")]
@@ -4567,26 +4603,21 @@ pub(super) mod notes_stop_tests {
         let note = page_note(s);
         let start = recorder_start_block_reason(s);
         let stop = stop_blocked(s);
-        let no_meeting = "No meeting is recording, so there is nothing to stop.";
         for (surface, copy, want) in [
             ("indicator", Some(indicator.as_str()), Some(state.label())),
-            (
-                "page note",
-                note.as_deref(),
-                (input != 0).then_some(state.guidance()),
-            ),
+            ("page note", note.as_deref(), Some(state.guidance())),
             (
                 "start reason",
                 start,
-                (!matches!(input, 0 | 4 | 9)).then_some(state.label()),
+                (!matches!(input, 4 | 9)).then_some(state.label()),
             ),
             (
                 "stop reason",
                 stop,
-                Some(match input {
-                    0 => no_meeting,
-                    2 => CHECKING_RECORDING,
-                    _ => state.guidance(),
+                Some(if input == 2 {
+                    CHECKING_RECORDING
+                } else {
+                    state.guidance()
                 }),
             ),
         ] {
@@ -4607,25 +4638,34 @@ pub(super) mod notes_stop_tests {
         s.hex.connection.expire_for_tests();
         s.hex.connection.exhaust_recovery_for_tests();
         set_listener_ready(&mut s, true);
-        let fix = RecorderState::NeedsAttention(RecorderAction::Fix);
-        assert_eq!(indicator(&s, p), (p.warn, fix.label().into()));
+        let want = if cfg!(target_os = "linux") {
+            RecorderState::NeedsAttention(RecorderAction::Unavailable)
+        } else {
+            RecorderState::NeedsAttention(RecorderAction::Fix)
+        };
+        assert_eq!(indicator(&s, p), (p.warn, want.label().into()));
     }
 
     #[test]
-    fn install_busy_alone_leaves_a_usable_recorder_ready() {
+    fn install_busy_alone_does_not_ready_the_native_recorder() {
         let mut s = recorder_fixture();
         s.hex.install_check_pending = true;
         set_listener_ready(&mut s, true);
         let p = crate::ui::theme::palette(false);
-        assert_eq!(recorder_start_block_reason(&s), None);
-        assert_eq!(short_status(&s, p).1, "Ready to record");
+        let want = if cfg!(target_os = "linux") {
+            RecorderState::NeedsAttention(RecorderAction::Unavailable)
+        } else {
+            RecorderState::NeedsAttention(RecorderAction::Fix)
+        };
+        assert_eq!(recorder_start_block_reason(&s), Some(want.label()));
+        assert_eq!(short_status(&s, p).1, want.label());
     }
 
     #[test]
     fn stopped_installation_and_unsupported_stop_blocks_use_state_guidance() {
         use RecorderAction::*;
-        for (error, installation, action) in [
-            (HexError::HexNotRunning, Installation::Incomplete, Repair),
+        for (error, installation) in [
+            (HexError::HexNotRunning, Installation::Incomplete),
             (
                 HexError::unsupported(
                     sidenote::hex_engine::CompatibilityReason::CommandUnavailable,
@@ -4634,15 +4674,19 @@ pub(super) mod notes_stop_tests {
                     version: "test".into(),
                     exe: "fixture/hex.exe".into(),
                 },
-                Fix,
             ),
         ] {
             let mut s = recorder_fixture();
             s.hex.status = Some(Err(error));
             s.hex.installation = installation;
             set_listener_ready(&mut s, true);
+            let want = if cfg!(target_os = "linux") {
+                Unavailable
+            } else {
+                Fix
+            };
             let stop = stop_blocked(&s);
-            assert_eq!(stop, Some(RecorderState::NeedsAttention(action).guidance()));
+            assert_eq!(stop, Some(RecorderState::NeedsAttention(want).guidance()));
             let start = recorder_start_block_reason(&s);
             let copy = format!("{start:?} {stop:?} {:?}", page_note(&s));
             assert!(!copy.contains("Hex"), "{copy}");
@@ -4656,13 +4700,15 @@ pub(super) mod notes_stop_tests {
         s.hex_set_recorder_status_for_tests(Err(HexError::unsupported(
             sidenote::hex_engine::CompatibilityReason::CommandUnavailable,
         )));
-        assert_eq!(
-            recorder_state(&s),
-            RecorderState::NeedsAttention(RecorderAction::Fix)
-        );
+        let want = if cfg!(target_os = "linux") {
+            RecorderAction::Unavailable
+        } else {
+            RecorderAction::Fix
+        };
+        assert_eq!(recorder_state(&s), RecorderState::NeedsAttention(want));
         assert_eq!(
             stop_blocked(&s),
-            Some(RecorderState::NeedsAttention(RecorderAction::Fix).guidance())
+            Some(RecorderState::NeedsAttention(want).guidance())
         );
     }
 
@@ -4965,7 +5011,7 @@ pub(super) mod notes_stop_tests {
         assert_eq!(next_event.err(), Some(TryRecvError::Empty));
         assert_eq!(
             state.hex.error,
-            Some("Could not stop recording. Try Stop again or stop it in Hex.")
+            Some("Could not stop recording. Try Stop again.")
         );
         assert!(!state.hex_stop_pending());
         assert!(

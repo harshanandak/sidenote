@@ -1694,7 +1694,7 @@ fn shutdown_after_expired_stop_releases_controls_and_preserves_recovery() {
     assert!(state.hex_stop_unconfirmed());
     assert_eq!(
         state.install_blocker(),
-        Some("Waiting for the Hex recording command.")
+        Some("Waiting for the recording command.")
     );
 
     for (case, sample) in [
@@ -1728,7 +1728,7 @@ fn shutdown_after_expired_stop_releases_controls_and_preserves_recovery() {
     assert!(state.hex.stopped());
     assert_ne!(
         state.install_blocker(),
-        Some("Waiting for the Hex recording command.")
+        Some("Waiting for the recording command.")
     );
     let live = state.live.as_ref().unwrap();
     assert_eq!(live.phase, Phase::Paused);
@@ -2358,7 +2358,7 @@ fn superseded_stop_refusal_keeps_transcribing_meeting_pending() {
     assert!(state.hex_stop_pending());
     assert_eq!(
         recorder_start_block_reason(&state),
-        Some("Check that Hex has finished the previous recording.")
+        Some("Check that the built-in recorder has finished the previous recording.")
     );
     state.meeting_resume();
     state.new_meeting();
