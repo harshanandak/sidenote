@@ -377,7 +377,7 @@ fn probe_worker(exe: &std::path::Path) -> Result<(Vec<String>, String), String> 
         .stdout
         .take()
         .ok_or_else(|| "worker stdout unavailable".to_owned())?;
-    let guard = WorkerProbeGuard(Some(child));
+    let mut guard = WorkerProbeGuard(Some(child));
     let (sender, receiver) = mpsc::channel();
     std::thread::Builder::new()
         .name("sidenote-asr-probe".to_owned())
