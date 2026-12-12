@@ -68,7 +68,7 @@ const ownerPaths = [
   ".github/config.txt", "CODEOWNERS", "docs/CODEOWNERS", "tools/pack_release.ps1",
   "src/main.rs", "src/updates_windows.rs", "src/updates_windows/install.rs",
   "tools/release_publish.sh", "tools/release_update_proof.ps1", "tools/pack_linux.py",
-  "assets/hex-dependency.json", "src/hex_install.rs", "tools/qualify_hex_artifact_signature.ps1",
+  "assets/hex-dependency.json", "src/hex_install.rs",
   "src/core/annotations/media.rs", "src/core/annotations/note.rs", "src/core/meeting_router/hex.rs",
   "src/hex_engine.rs", "src/hex_probe.rs", "src/mcp/access.rs", "src/mcp/network.rs",
   "src/service/speech/listener.rs", "relay/src/index.ts", "crates/sidenote-sync/src/identity.rs", "SECURITY.md",

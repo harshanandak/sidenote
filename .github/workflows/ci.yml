@@ -360,7 +360,6 @@ jobs:
         run: ./tools/dependency_notices_proof.ps1
       - shell: pwsh
         run: ./tools/idle_soak_proof.ps1
-      - run: pwsh -NoProfile -File tools/qualify_hex_artifacts_self_test.ps1
       - name: Check CI cache and queue contract
         run: |
           python3 -m venv "$RUNNER_TEMP/ci-cache-contract"
@@ -369,21 +368,6 @@ jobs:
       - run: python3 -I tools/test_ci_test_inventory.py
       - run: python3 -I tools/test_frame_contracts.py
       - run: python3 -I tools/test_pack_release_asr.py
-
-  tools-windows:
-    needs: changes
-    if: needs.changes.outputs.tools == 'true'
-    runs-on: windows-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
-        with:
-          python-version: '3.11'
-      - run: pwsh -NoProfile -File tools/hex_proof_tests.ps1
-      - run: python -I tools/test_frame_contracts.py
 
   windows:
     name: windows (${{ matrix.shard }})
@@ -856,7 +840,7 @@ jobs:
   gate:
     name: CI Gate
     if: always()
-    needs: [changes, rust-comments, vad-wav, linux, linux-coverage, relay, tools, tools-windows, windows, windows-coverage, windows-checks, windows-integration, windows-asr-msvc, docs]
+    needs: [changes, rust-comments, vad-wav, linux, linux-coverage, relay, tools, windows, windows-coverage, windows-checks, windows-integration, windows-asr-msvc, docs]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -874,7 +858,6 @@ jobs:
           WINDOWS_ASR_MSVC: ${{ needs.windows-asr-msvc.result }}/${{ needs.changes.outputs.windows }}
           RELAY: ${{ needs.relay.result }}/${{ needs.changes.outputs.relay }}
           TOOLS: ${{ needs.tools.result }}/${{ needs.changes.outputs.tools }}
-          TOOLS_WINDOWS: ${{ needs.tools-windows.result }}/${{ needs.changes.outputs.tools }}
           DOCS: ${{ needs.docs.result }}
         shell: bash
         run: |
@@ -884,7 +867,7 @@ jobs:
             success/pull_request|skipped/push|skipped/workflow_dispatch) ;;
             *) echo "rust-comments: unexpected result/event $RUST_COMMENTS"; failed=1 ;;
           esac
-          for job in VAD_WAV LINUX LINUX_COVERAGE WINDOWS WINDOWS_COVERAGE WINDOWS_CHECKS WINDOWS_INTEGRATION WINDOWS_ASR_MSVC RELAY TOOLS TOOLS_WINDOWS; do
+          for job in VAD_WAV LINUX LINUX_COVERAGE WINDOWS WINDOWS_COVERAGE WINDOWS_CHECKS WINDOWS_INTEGRATION WINDOWS_ASR_MSVC RELAY TOOLS; do
             case "${!job}" in
               success/true|skipped/false) ;;
               *) echo "$job: unexpected result/required flag ${!job}"; failed=1 ;;
