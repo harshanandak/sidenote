@@ -958,26 +958,9 @@ impl State {
             self.open_live();
             return;
         }
-        if self.hex.recorder_choice == sidenote::core::RecorderChoice::Native
-            || self.native_backend_owns()
-        {
-            // The built-in recorder needs no Hex install, capabilities or
-            // status: `start_blocked` routes Native to
-            // `recorder_start_block_reason`, which gates it on the native
-            // backend's own availability instead.
-            if hex::start_blocked(self).is_some() {
-                self.hex.connection.finish_action();
-                return;
-            }
-        } else {
-            if hex::start_blocked(self).is_some() {
-                self.hex.connection.finish_action();
-                return;
-            }
-            if self.hex_status_unknown() || self.hex_start_needs_recheck() {
-                self.hex_recheck_start();
-                return;
-            }
+        if hex::start_blocked(self).is_some() {
+            self.hex.connection.finish_action();
+            return;
         }
         if !self.live_begin(Phase::Starting, self.known_ids()) {
             self.hex.error = Some("Save these notes before starting another meeting.");

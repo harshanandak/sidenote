@@ -509,15 +509,13 @@
 
   "src/ui/hex/connection/stop.rs": "a7722b5cd7a0781e5df92f3c96b9c2e6347d826dcbe3ee99e214e0ff379f54a3",
 
-  "src/ui/hex/connection/stop_tests.rs": "370c1423700008e5de3d32cfbfb62c7c925f6378f566abf7a7dca10166c89f19",
+  "src/ui/hex/connection/stop_tests.rs": "cf08079804a8f2cc70f4f33f1909fe7c6a772bd2a7b70537264692fead89bbd2",
 
   "src/ui/hex/connection/stop_tests/api.rs": "c22f3754fa781d1e84b0b1ffbdc01e690e31ed34258edba96d6ee5d392c64944",
 
   "src/ui/hex/connection/stop_tests/external_end.rs": "0fc2f3501c1174899ae276f30afd2302f70e0cdf1f7f85941c18053ececaf253",
 
   "src/ui/hex/connection/stop_tests/readiness.rs": "b4e3fd7bbbf4a56b7340a9bf93496afc6ae74c1cd73db5bcc4ed651b403835d6",
-
-  "src/ui/hex/connection/stop_tests/start.rs": "e415ae98496e1b3d00ff9012e4504e34b020a6b107fd7f8e0da4ebb3b4afe222",
 
   "src/ui/hex/connection/stop_tests/start_outcome.rs": "674b53ccbdd0236c4a6fbc47faad50bad99bb96c147e8b632e38eaca72c6a308",
 
@@ -543,7 +541,7 @@
 
   "src/ui/meeting_delete.rs": "f8f32b7038fd72fd24f64bfd77f7d49470be47a62630569e2a17cb8c0e32012f",
 
-  "src/ui/meeting_delete/paused_tests.rs": "0a550fc70ead366e1b55c3408f1df7540fc0c652324c468386c6b8509b3fe155",
+  "src/ui/meeting_delete/paused_tests.rs": "da355e271e656cd7bab6fa9004c0c4bc52e232c8198a55c46ce13bb2fa4974a5",
 
   "src/ui/memory.rs": "b35f228ea146ec4174e11c63e24de5ca55275aa8203bc839c0df4fb0e720e106",
 

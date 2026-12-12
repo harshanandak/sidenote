@@ -1225,8 +1225,7 @@ fn profile(s: &State, p: Palette, page: Palette, wide: bool, layer: &mut Vec<El>
             let recorder = hex::recorder_state(s);
             let turn_on =
                 recorder == hex::RecorderState::NeedsAttention(hex::RecorderAction::TurnOn);
-            let recording_settings = s.native_backend_owns()
-                && matches!(recorder, hex::RecorderState::NeedsAttention(_));
+            let recording_settings = matches!(recorder, hex::RecorderState::NeedsAttention(_));
             let summary_issue = helper_issue && idle_status;
             let name = match recorder {
                 hex::RecorderState::NeedsAttention(
@@ -2838,7 +2837,12 @@ mod tests {
     #[test]
     fn profile_summary_item_opens_the_connect_section() {
         let mut rt = profile_recorder_fixture(true);
-        assert_eq!(hex::recorder_state(&rt.state), hex::RecorderState::Ready);
+        let want = if cfg!(target_os = "linux") {
+            hex::RecorderState::NeedsAttention(hex::RecorderAction::Unavailable)
+        } else {
+            hex::RecorderState::NeedsAttention(hex::RecorderAction::Fix)
+        };
+        assert_eq!(hex::recorder_state(&rt.state), want);
         assert_eq!(
             el(&rt, "profile-fix").label.as_deref(),
             Some("Meeting summary needs attention. Fix")
@@ -2849,38 +2853,9 @@ mod tests {
     }
 
     #[test]
-    fn profile_turn_on_item_names_and_starts_the_action() {
-        let mut rt = profile_recorder_fixture(false);
-        assert_eq!(
-            hex::recorder_state(&rt.state),
-            hex::RecorderState::NeedsAttention(hex::RecorderAction::TurnOn)
-        );
-        assert_eq!(
-            el(&rt, "profile-fix").label.as_deref(),
-            Some("Turn on meeting recording")
-        );
-        rt.state.hex.section = hex::Section::Connect;
-        tap(&mut rt, "profile-fix");
-        assert_eq!(
-            hex::recorder_state(&rt.state),
-            hex::RecorderState::SettingUp
-        );
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        loop {
-            let left = deadline.saturating_duration_since(std::time::Instant::now());
-            let event = rt.state.events_rx.recv_timeout(left).unwrap();
-            if matches!(event, crate::ui::Event::Hex(hex::Msg::Meetings(_))) {
-                break;
-            }
-        }
-        assert!(rt.state.on_hex());
-        assert_eq!(rt.state.hex.section, hex::Section::Dictation);
-    }
-
-    #[test]
     fn profile_native_fix_item_opens_the_recording_settings() {
         let mut rt = profile_recorder_fixture(true);
-        rt.state.hex.recorder_choice = sidenote::core::RecorderChoice::Native;
+        rt.state.hex.recorder_choice = sidenote::core::RecorderChoice::Hex;
         rt.state.ai_notes.error = None;
         settle(&mut rt);
         let want = if cfg!(target_os = "linux") {
@@ -2889,6 +2864,8 @@ mod tests {
             hex::RecorderState::NeedsAttention(hex::RecorderAction::Fix)
         };
         assert_eq!(hex::recorder_state(&rt.state), want);
+        assert!(!want.label().contains("Hex"), "{}", want.label());
+        assert!(!want.guidance().contains("Hex"), "{}", want.guidance());
         tap(&mut rt, "profile-fix");
         assert!(rt.state.on_hex());
         assert_eq!(rt.state.hex.section, hex::Section::Meetings);

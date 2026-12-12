@@ -33,6 +33,63 @@ fn receive_until(state: &mut State, ready: impl Fn(&State) -> bool) {
     }
 }
 
+struct PausedBackend {
+    status: std::sync::Mutex<sidenote_recorder::RecorderStatus>,
+}
+
+impl PausedBackend {
+    fn lock(&self) -> std::sync::MutexGuard<'_, sidenote_recorder::RecorderStatus> {
+        self.status
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+    }
+}
+
+impl sidenote_recorder::RecorderBackend for PausedBackend {
+    fn kind(&self) -> sidenote_recorder::BackendKind {
+        sidenote_recorder::BackendKind::Native
+    }
+
+    fn availability(&self) -> sidenote_recorder::Availability {
+        sidenote_recorder::Availability::Ready
+    }
+
+    fn start(
+        &self,
+        _request: &sidenote_recorder::StartRequest,
+    ) -> Result<sidenote_recorder::RecordingId, sidenote_recorder::RecorderError> {
+        let id = sidenote_recorder::RecordingId::new(PART).unwrap();
+        *self.lock() = sidenote_recorder::RecorderStatus::Recording {
+            id: id.clone(),
+            started_at_ms: 100,
+        };
+        Ok(id)
+    }
+
+    fn stop(
+        &self,
+        id: &sidenote_recorder::RecordingId,
+    ) -> Result<sidenote_recorder::StopReport, sidenote_recorder::RecorderError> {
+        *self.lock() = sidenote_recorder::RecorderStatus::Idle;
+        Ok(sidenote_recorder::StopReport {
+            id: id.clone(),
+            duration_ms: Some(60_000),
+        })
+    }
+
+    fn status(
+        &self,
+    ) -> Result<sidenote_recorder::RecorderStatus, sidenote_recorder::RecorderError> {
+        Ok(self.lock().clone())
+    }
+
+    fn levels(
+        &self,
+    ) -> Result<Option<sidenote_recorder::Levels>, sidenote_recorder::RecorderError> {
+        Ok(None)
+    }
+}
+
 fn paused() -> (Runtime<State>, meeting_parts::Meeting) {
     crate::test_paths::isolate();
     crate::ui::hex::SKIP_INSTALL_DETECT.set(true);
@@ -56,28 +113,28 @@ fn paused() -> (Runtime<State>, meeting_parts::Meeting) {
             (Feature::RecordStop, Support::Supported),
         ])),
     ));
-    let done = json!({"version": PROTOCOL, "status": "done", "changed": true});
-    let api = hex_replies(
-        [
-            ("status", status("idle", None)),
-            ("meeting-record", done.clone()),
-            ("status", status("recording", Some(PART))),
-            ("status", status("recording", Some(PART))),
-            ("meeting-stop", done),
-            ("status", status("idle", None)),
-        ],
-        || {},
-    );
-    let idle = sample_status(|| HexEngine::new().status());
-    state.hex_apply(Msg::ObservedStatus(idle));
+    state.hex.native_recorder = Some(Arc::new(PausedBackend {
+        status: std::sync::Mutex::new(sidenote_recorder::RecorderStatus::Recording {
+            id: sidenote_recorder::RecordingId::new(PART).unwrap(),
+            started_at_ms: 100,
+        }),
+    }));
+    state.hex_apply(Msg::ObservedStatus((
+        Instant::now(),
+        Ok(crate::ui::hex::notes_stop_tests::status(false)),
+    )));
     state.hex_record_start();
+    receive_until(&mut state, |s| !s.hex_record_busy());
+    state.hex_apply(Msg::ObservedStatus((
+        Instant::now(),
+        Ok(crate::ui::hex::notes_stop_tests::status(true)),
+    )));
     receive_until(&mut state, State::hex_recording);
-    state.meeting_pause();
+    state.hex_submit_stop(Some(PART.into()), false);
     assert!(state.hex_stop_pending(), "{:?}", state.hex.error);
     receive_until(&mut state, |s| {
         s.live.as_ref().unwrap().phase == live::Phase::Paused
     });
-    api.join().unwrap();
     let meeting = state.live.as_ref().unwrap().session.clone().unwrap();
     let mut rt = runtime(state);
     rt.update(|s, _| s.open_live());

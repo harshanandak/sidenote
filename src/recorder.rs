@@ -263,8 +263,24 @@ fn gguf_model() -> Option<(PathBuf, ModelKind)> {
     resolve_gguf_model(own, hex_gguf_model())
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Test-only readiness override, so start-gate tests need no worker beside
+    /// the test binary and no downloaded model.
+    static TEST_NATIVE_READY: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn set_native_ready_for_tests(ready: Option<bool>) {
+    TEST_NATIVE_READY.set(ready);
+}
+
 /// Whether the built-in recorder can start now, and what is missing if not.
 pub fn native_availability() -> Availability {
+    #[cfg(test)]
+    if TEST_NATIVE_READY.get() == Some(true) {
+        return Availability::Ready;
+    }
     let worker = worker_exe();
     let model = gguf_model().map(|(path, _)| path);
     let missing = missing_pieces(worker.as_ref(), model.as_ref(), cfg!(windows));

@@ -2476,7 +2476,7 @@ mod tests {
         super::super::parts_scene(&mut state, "finishing");
         assert_eq!(
             crate::ui::hex::recorder_start_block_reason(&state),
-            Some(crate::ui::hex::stop::FINISHING)
+            Some(crate::ui::hex::NATIVE_UNAVAILABLE)
         );
         let mut rt = Runtime::with_text(
             state,
