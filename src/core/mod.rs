@@ -97,9 +97,7 @@ pub use runner_process::run_runner;
 pub use runners::{AskProgress, Runner, last_used_runner, list_runners};
 pub use search::*;
 pub use tasks::*;
-pub use ui_prefs::{
-    MemoryLayout, RecorderChoice, SidebarMode, TasksLayout, ThemeMode, ThemePreset, UiPrefs,
-};
+pub use ui_prefs::{MemoryLayout, SidebarMode, TasksLayout, ThemeMode, ThemePreset, UiPrefs};
 
 pub mod model_catalog;
 mod model_catalog_data;

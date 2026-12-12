@@ -2850,7 +2850,6 @@ mod tests {
     #[test]
     fn profile_native_fix_item_opens_the_recording_settings() {
         let mut rt = profile_recorder_fixture(true);
-        rt.state.hex.recorder_choice = sidenote::core::RecorderChoice::Hex;
         rt.state.ai_notes.error = None;
         settle(&mut rt);
         let want = if cfg!(target_os = "linux") {

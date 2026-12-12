@@ -17,7 +17,6 @@ fn is_parent() -> bool {
 
 fn isolate_poll(state: &mut State) {
     ui::updates::settings_fixture(state);
-    state.hex.shell.labs_loading = true;
 }
 
 fn fixture() -> (Fixture, State) {

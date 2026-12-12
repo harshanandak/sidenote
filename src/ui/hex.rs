@@ -22,7 +22,6 @@ use serde_json::Value;
 pub use settings::{
     nav_docked, nav_open, sidebar as settings_sidebar, tick as settings_tick, toggle_nav,
 };
-use sidenote::core::RecorderChoice;
 use sidenote::core::meeting_parts::{Meeting, PendingStartRecovery};
 use sidenote::hex_engine::{
     AudioRetention, Capabilities, EngineState, Feature, HexEngine, HexError, ModelInfo, ModelState,
@@ -50,77 +49,6 @@ const CAPS_RETRY: Duration = Duration::from_secs(30);
 const MEETINGS_AUTO_RETRY: Duration = Duration::from_secs(60);
 /// How often the forwarder looks for a visibility change while the window is visible.
 const FORWARD_TICK: Duration = Duration::from_millis(500);
-
-// ---- automatic Hex launch -------------------------------------------------------------------
-
-/// At most three launches per app session.
-pub(super) const AUTO_LAUNCH_MAX: u32 = 3;
-pub(super) const STARTING_RECORDER: &str = "Starting the recorder…";
-pub(super) const RECORDER_DID_NOT_START: &str = "The recorder did not start.";
-
-/// Installed but closed. `open_installed_hex` can only launch an `Installed` build.
-pub(super) fn auto_launch_eligible(h: &HexState) -> bool {
-    h.stopped() && matches!(h.installation, Installation::Installed { .. })
-}
-
-pub(super) fn auto_launch_failed(h: &HexState) -> bool {
-    h.launch_failed || h.launch_attempts >= AUTO_LAUNCH_MAX
-}
-
-fn auto_launch_guarded(h: &HexState) -> bool {
-    setup::install_scene() || h.install_busy()
-}
-
-/// The launch itself runs an installation check, so the copy steps aside only for a real
-/// install or repair; otherwise Windows would show Open Hex while the recorder starts.
-/// Scenes still show the copy (they never launch), so renders can inspect it.
-fn auto_launch_copy_guarded(h: &HexState) -> bool {
-    h.install.busy() || matches!(h.install, InstallState::Failed(_))
-}
-
-/// New copy replaces the Open Hex prompts wherever the automatic path applies.
-pub(super) fn auto_launch_starting(h: &HexState) -> bool {
-    !auto_launch_copy_guarded(h) && auto_launch_eligible(h) && !auto_launch_failed(h)
-}
-
-#[allow(dead_code)]
-pub(super) fn auto_launch_failed_copy(h: &HexState) -> bool {
-    !auto_launch_copy_guarded(h) && auto_launch_eligible(h) && auto_launch_failed(h)
-}
-
-/// User path (Try again): one attempt even inside the cooldown, still capped.
-pub(super) fn should_auto_launch_on_user(h: &HexState) -> bool {
-    !auto_launch_guarded(h) && auto_launch_eligible(h) && !auto_launch_failed(h)
-}
-
-pub(super) fn record_auto_launch(h: &mut HexState, now: Instant) {
-    h.launch_attempts = h.launch_attempts.saturating_add(1);
-    h.launch_last_at = Some(now);
-}
-
-/// A running sample clears the count but keeps the last attempt time, so a recorder that
-/// starts and dies again is still relaunched at most once per cooldown.
-fn auto_launch_running(h: &mut HexState) {
-    h.launch_attempts = 0;
-    h.launch_failed = false;
-}
-
-pub(super) fn reset_auto_launch(h: &mut HexState) {
-    h.launch_attempts = 0;
-    h.launch_last_at = None;
-    h.launch_failed = false;
-}
-
-/// The owner's explicit retry of the automatic recorder launch: forget past
-/// failures, then start Hex again when an automatic launch is allowed. Shared
-/// by the setup page retry and the stuck-transcript escalation.
-pub(in crate::ui) fn relaunch_recorder(s: &mut State) {
-    reset_auto_launch(&mut s.hex);
-    if should_auto_launch_on_user(&s.hex) {
-        record_auto_launch(&mut s.hex, Instant::now());
-        s.open_installed_hex();
-    }
-}
 
 /// The error-bar Retry after a failed start: begin a fresh meeting with the
 /// built-in recorder. Hex is never launched for recording.
@@ -182,7 +110,6 @@ pub enum Action {
     Set(String),
     Add,
     Remove,
-    Model,
 }
 
 pub struct StopReply {
@@ -249,7 +176,6 @@ pub enum Msg {
     },
     Meetings(Result<(Instant, EngineState), HexError>),
     Installation(Installation, Option<&'static str>),
-    Install(InstallState, Option<Installation>),
     ObservedStatus(StatusSample),
     RecoveryStatus(StatusSample),
     RecordingRecovered {
@@ -277,11 +203,6 @@ pub enum Msg {
     },
     Settings(Result<Vec<Setting>, HexError>),
     AudioSettings(Result<(), HexError>, Result<Vec<Setting>, HexError>),
-    #[allow(dead_code)]
-    Labs(
-        Result<sidenote::hex_labs::Snapshot, HexError>,
-        Result<(), HexError>,
-    ),
     Vocabulary(Result<Vec<VocabularyEntry>, HexError>),
     Done(Action, Result<(), HexError>),
     IndicatorChecked(bool),
@@ -548,16 +469,11 @@ pub struct HexState {
     pub(super) meetings_auto_failures: u32,
     pub(super) meetings_auto_failure_lease: Option<(u64, String)>,
     pub(super) meetings_auto_retry_at: Option<Instant>,
-    pub(super) launch_attempts: u32,
-    pub(super) launch_last_at: Option<Instant>,
-    pub(super) launch_failed: bool,
     pub(super) installation: Installation,
     install_check_pending: bool,
     pub(super) setup_on_missing: bool,
     install: InstallState,
     engine: HexEngine,
-    /// Which backend records, mirrored from persisted `UiPrefs` at startup.
-    pub(super) recorder_choice: RecorderChoice,
     /// Microphone endpoint for the built-in recorder; `None` is the system default.
     pub(super) recorder_microphone: Option<String>,
     /// Whether the built-in recorder also captures system audio.
@@ -615,7 +531,6 @@ pub struct HexState {
     finishing_stops: Vec<stop::ReceiptWrite>,
     notes_stop_recording: Option<u64>,
     vocab_busy: bool,
-    model_busy: bool,
     busy_keys: HashSet<String>,
     /// Keys whose draft takes the value Hex reports next, because the write just went through.
     fresh: HashSet<String>,
@@ -649,15 +564,11 @@ impl Default for HexState {
             meetings_auto_failures: 0,
             meetings_auto_failure_lease: None,
             meetings_auto_retry_at: None,
-            launch_attempts: 0,
-            launch_last_at: None,
-            launch_failed: false,
             installation,
             install_check_pending: false,
             setup_on_missing: true,
             install: InstallState::default(),
             engine: HexEngine::new(),
-            recorder_choice: RecorderChoice::Hex,
             recorder_microphone: None,
             recorder_system_audio: true,
             native_recorder: None,
@@ -706,7 +617,6 @@ impl Default for HexState {
             finishing_stops: Vec::new(),
             notes_stop_recording: None,
             vocab_busy: false,
-            model_busy: false,
             busy_keys: HashSet::new(),
             fresh: HashSet::new(),
             drafts: HashMap::new(),
@@ -1060,13 +970,6 @@ impl State {
             Msg::Installation(installation, error) => {
                 self.hex_installation_checked(installation, error);
             }
-            Msg::Install(state, installation) => {
-                if let Some(installation) = installation {
-                    self.hex.installation = installation;
-                    self.hex_refresh_if_due();
-                }
-                self.hex.install = state;
-            }
             Msg::ObservedStatus(sample) => {
                 self.hex_observed_event(sample);
             }
@@ -1158,24 +1061,6 @@ impl State {
                         self.hex.models_note = None;
                     }
                     Err(e) => self.hex.models_note = Some(plain(&e)),
-                }
-            }
-            Msg::Labs(snapshot, result) => {
-                self.hex.shell.labs_loading = false;
-                self.hex.shell.lab_error = result.err().map(|e| match &e {
-                    HexError::Failed { stderr_summary, .. } => {
-                        format!("{} {stderr_summary}", plain(&e))
-                    }
-                    _ => plain(&e).to_owned(),
-                });
-                match snapshot {
-                    Ok(snapshot) => self.hex.shell.labs = snapshot,
-                    Err(e) => {
-                        self.hex.shell.labs = Default::default();
-                        let previous = self.hex.shell.lab_error.take().unwrap_or_default();
-                        self.hex.shell.lab_error =
-                            Some(format!("{previous} Labs state unavailable. {}", plain(&e)));
-                    }
                 }
             }
             Msg::Settings(r) => self.hex_set_settings(r),
@@ -1343,9 +1228,6 @@ impl State {
             self.hex_check_stop();
         }
         self.hex.status = Some(r);
-        if running {
-            auto_launch_running(&mut self.hex);
-        }
         if self.waker.is_some() {
             self.hex_refresh_installation();
         }
@@ -1661,17 +1543,6 @@ impl State {
                     }
                 }
             }
-            Action::Model => {
-                self.hex.model_busy = false;
-                match r {
-                    Ok(()) => {
-                        self.hex.models_note = None;
-                        self.hex.data_dirty = true;
-                        self.hex_refresh_if_due();
-                    }
-                    Err(e) => self.hex.models_note = Some(plain(&e)),
-                }
-            }
             Action::Add | Action::Remove => {
                 self.hex.vocab_busy = false;
                 match r {
@@ -1684,47 +1555,6 @@ impl State {
                 }
             }
         }
-    }
-
-    fn hex_change_model(&mut self, id: &str, action: ModelAction) {
-        if rune::tooling::headless_run().is_some()
-            || self.hex.installation_blocker().is_some()
-            || self.hex.model_busy
-            || self.hex_recording()
-            || self
-                .hex
-                .state()
-                .is_none_or(|st| st.dictating != Some(false) || st.model.preparing.is_some())
-        {
-            return;
-        }
-        let Some(model) = self.hex.models.iter().find(|m| m.id == id) else {
-            return;
-        };
-        if model_action(model, self.hex.can(Feature::ModelInstall)) != Some(action) {
-            return;
-        }
-        let feature = match action {
-            ModelAction::Use => Feature::ModelUse,
-            ModelAction::Install => Feature::ModelInstall,
-            ModelAction::OpenHex => Feature::WindowShow,
-        };
-        if !self.hex.can(feature) {
-            return;
-        }
-        self.hex.model_busy = true;
-        self.hex.models_note = None;
-        let id = id.to_owned();
-        self.hex_spawn(move |e| {
-            Msg::Done(
-                Action::Model,
-                match action {
-                    ModelAction::Use => e.model_use(&id),
-                    ModelAction::Install => e.model_install(&id),
-                    ModelAction::OpenHex => e.open_models(),
-                },
-            )
-        });
     }
 
     pub(super) fn hex_check_settings(&mut self) {
@@ -2389,20 +2219,6 @@ impl State {
         self.native_recording_active()
     }
 
-    /// Whether switching recorder choice must wait: some backend is starting,
-    /// recording or finishing, or a stop is still pending.
-    pub(super) fn recorder_choice_change_blocked(&self) -> bool {
-        self.hex_stop_pending()
-            || self.hex.start_command.is_some()
-            || self.hex_recording()
-            || self.hex_has_starting_target()
-            || self.native_recording_active()
-            || self
-                .hex
-                .state()
-                .is_some_and(|state| !stop::terminal(state) && state.recording.is_some())
-    }
-
     /// The backend that owns live start/stop/status/levels: always the
     /// built-in recorder, reusing the retained instance when one is kept so
     /// stop and status reach the backend holding the active id. The stored
@@ -2795,7 +2611,6 @@ impl State {
 pub(in crate::ui) enum RecorderAction {
     Fix,
     TurnOn,
-    Repair,
     Restart,
     Unavailable,
 }
@@ -2814,7 +2629,6 @@ impl RecorderState {
             Self::SettingUp => "Setting up recording\u{2026}",
             Self::NeedsAttention(RecorderAction::Fix) => "Recording needs attention",
             Self::NeedsAttention(RecorderAction::TurnOn) => "Turn on meeting recording",
-            Self::NeedsAttention(RecorderAction::Repair) => "Recording support needs repair",
             Self::NeedsAttention(RecorderAction::Unavailable) => LINUX_OFF,
             Self::NeedsAttention(RecorderAction::Restart) => "Recording is unavailable",
         }
@@ -2830,7 +2644,6 @@ impl RecorderState {
             Self::NeedsAttention(RecorderAction::TurnOn) => {
                 "Turn on meeting recording in settings."
             }
-            Self::NeedsAttention(RecorderAction::Repair) => "Repair recording support in settings.",
             Self::NeedsAttention(RecorderAction::Unavailable) => LINUX_OFF,
             Self::NeedsAttention(RecorderAction::Restart) => "Restart Sidenote to retry.",
         }
@@ -2840,7 +2653,6 @@ impl RecorderState {
         match self {
             Self::NeedsAttention(RecorderAction::Fix) => Some("Fix"),
             Self::NeedsAttention(RecorderAction::TurnOn) => Some("Turn on"),
-            Self::NeedsAttention(RecorderAction::Repair) => Some("Repair"),
             Self::Ready
             | Self::SettingUp
             | Self::NeedsAttention(RecorderAction::Restart | RecorderAction::Unavailable) => None,
@@ -3223,25 +3035,6 @@ fn note(text: &str, p: Palette) -> El {
         .mb(8.0)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ModelAction {
-    Use,
-    Install,
-    OpenHex,
-}
-fn model_action(model: &ModelInfo, can_install: bool) -> Option<ModelAction> {
-    if !model.installed {
-        Some(if can_install {
-            ModelAction::Install
-        } else {
-            ModelAction::OpenHex
-        })
-    } else if model.selected {
-        None
-    } else {
-        Some(ModelAction::Use)
-    }
-}
 fn vocabulary_section(s: &State, k: &Kit, p: Palette) -> El {
     let h = &s.hex;
     let can_add = h.can(Feature::VocabularyAdd) && !h.vocab_busy;
@@ -3892,47 +3685,8 @@ pub fn scene(s: &mut State, recording: bool) {
     s.hex.was_running = true;
     s.hex.data_dirty = false;
     s.hex.models = f.models;
-    let labs: Value =
-        serde_json::from_str(include_str!("../../tests/fixtures/hex-labs/settings.json"))
-            .expect("synthetic Labs fixture");
-    let labs: Vec<Setting> =
-        serde_json::from_value(labs["settings"].clone()).expect("synthetic Labs settings");
-    s.hex.shell.labs = sidenote::hex_labs::Snapshot::settings(&labs);
     s.hex_set_settings(Ok(f.settings));
     s.hex_set_vocabulary(Ok(f.vocabulary));
-}
-
-#[cfg(test)]
-mod model_action_tests {
-    use super::*;
-    #[test]
-    fn installed_models_never_offer_download_and_selected_models_are_information() {
-        let fixture: Fixture =
-            serde_json::from_str(include_str!("../../tools/ui-fixtures/hex.json")).unwrap();
-        assert_eq!(model_action(&fixture.models[0], true), None);
-        assert_eq!(
-            model_action(&fixture.models[1], true),
-            Some(ModelAction::Use)
-        );
-        assert_eq!(
-            model_action(&fixture.models[1], false),
-            Some(ModelAction::Use)
-        );
-        assert_eq!(
-            model_action(&fixture.models[2], true),
-            Some(ModelAction::Install)
-        );
-        assert_eq!(
-            model_action(&fixture.models[2], false),
-            Some(ModelAction::OpenHex)
-        );
-        let mut missing_selected = fixture.models[2].clone();
-        missing_selected.selected = true;
-        assert_eq!(
-            model_action(&missing_selected, true),
-            Some(ModelAction::Install)
-        );
-    }
 }
 
 #[cfg(test)]
@@ -4231,7 +3985,6 @@ pub(super) mod notes_stop_tests {
             SettingUp,
             NeedsAttention(Fix),
             NeedsAttention(TurnOn),
-            NeedsAttention(Repair),
             NeedsAttention(Restart),
             NeedsAttention(Unavailable),
         ] {

@@ -2,8 +2,7 @@
 use super::*;
 use crate::ui::{ai_notes, cards, icons, nav, tasks, widgets::ButtonDisabled};
 use sidenote::core::{
-    CHANNEL, Channel, Feature as AppFeature, RecorderChoice, TaskGrouping, TasksLayout, UiPrefs,
-    Who,
+    CHANNEL, Channel, Feature as AppFeature, TaskGrouping, TasksLayout, UiPrefs, Who,
 };
 use std::collections::BTreeMap;
 
@@ -23,11 +22,6 @@ pub struct Settings {
     pub navigation_open: bool,
     /// The settings list is folded away in a window wide enough to show it.
     pub nav_hidden: bool,
-    #[allow(dead_code)]
-    pub labs: sidenote::hex_labs::Snapshot,
-    #[allow(dead_code)]
-    pub labs_loading: bool,
-    pub lab_error: Option<String>,
     jump_active: usize,
     jump_requested: Option<usize>,
     jump_origin: f32,
@@ -1826,22 +1820,6 @@ fn recorder_save_failed(s: &mut State) {
     s.feature_error = Some("Could not save recorder settings. Try again.".into());
 }
 
-#[allow(dead_code)]
-fn set_recorder_choice(s: &mut State, choice: RecorderChoice) {
-    if choice != s.hex.recorder_choice && s.recorder_choice_change_blocked() {
-        s.feature_error = Some("Stop the current recording before switching the recorder.".into());
-        return;
-    }
-    match UiPrefs::save_recorder_choice(&s.store.root, choice) {
-        Ok(()) => {
-            s.hex.recorder_choice = choice;
-            s.hex.shell.recorder_microphones_loaded = false;
-            recorder_saved(s);
-        }
-        Err(_) => recorder_save_failed(s),
-    }
-}
-
 fn set_recorder_microphone(s: &mut State, microphone: Option<String>) {
     match UiPrefs::save_recorder_microphone(&s.store.root, microphone.clone()) {
         Ok(()) => {
@@ -3509,7 +3487,6 @@ pub fn scene(s: &mut State, name: &str) {
         | "settings-hex-installed"
         | "settings-hex-start-failed" => {
             use sidenote::hex_install::{Installation, State};
-            s.hex.launch_failed = name == "settings-hex-start-failed";
             s.hex.status = Some(Err(HexError::HexNotRunning));
             s.hex.installation = Installation::Missing;
             s.hex.install = match name {
@@ -5578,29 +5555,6 @@ pub(super) mod tests {
         assert!(!rt.state.hex.recorder_system_audio);
         assert!(!UiPrefs::load(root.path()).recorder_system_audio);
         assert_eq!(rt.state.feature_error, None);
-    }
-
-    #[test]
-    fn recorder_choice_change_is_blocked_while_hex_is_recording() {
-        let root = tempfile::tempdir().unwrap();
-        crate::test_paths::isolate();
-        let mut state = State::new();
-        state.store.root = root.path().to_path_buf();
-        state.hex.status = Some(Ok(crate::ui::ask_switch_tests::hex_engine_recording()));
-        assert!(state.recorder_choice_change_blocked());
-        set_recorder_choice(&mut state, RecorderChoice::Native);
-        assert_eq!(state.hex.recorder_choice, RecorderChoice::Hex);
-        assert_eq!(
-            state.feature_error.as_deref(),
-            Some("Stop the current recording before switching the recorder.")
-        );
-        assert_eq!(
-            UiPrefs::load(root.path()).recorder_choice,
-            RecorderChoice::Hex
-        );
-        // Re-selecting the current choice is not a change and stays allowed.
-        set_recorder_choice(&mut state, RecorderChoice::Hex);
-        assert_eq!(state.hex.recorder_choice, RecorderChoice::Hex);
     }
 
     #[test]

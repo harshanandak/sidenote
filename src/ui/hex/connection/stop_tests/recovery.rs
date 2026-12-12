@@ -24,7 +24,6 @@ fn event_description(event: &Event) -> String {
         Event::Hex(Msg::ObservedStatus((_, result))) => format!("Hex::ObservedStatus({result:?})"),
         Event::Hex(Msg::WatcherStopped) => "Hex::WatcherStopped".into(),
         Event::Hex(Msg::Caps(..)) => "Hex::Caps".into(),
-        Event::Hex(Msg::Install(..)) => "Hex::Install".into(),
         Event::Hex(msg) => format!("Hex message {:?}", std::mem::discriminant(msg)),
         other => format!("Event {:?}", std::mem::discriminant(other)),
     }

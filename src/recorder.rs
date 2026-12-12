@@ -1,11 +1,9 @@
-//! The app's side of the recorder seam (ADR 0011): which backend records, and the
-//! adapters that put Hex and the ONNX Indic models behind the `sidenote_recorder` traits.
+//! The app's side of the recorder seam (ADR 0011): the adapters that put the
+//! built-in recorder and the ONNX Indic models behind the `sidenote_recorder` traits.
 //!
-//! Wave 2 adds the switch: [`RecorderChoice`] is persisted in `UiPrefs`
-//! (`recorder_choice`, default Hex), and [`RecorderChoice::backend`] builds the chosen
-//! [`RecorderBackend`]. Hex keeps its existing behaviour untouched; the built-in
-//! recorder is [`sidenote_recorder::session::NativeRecorder`] over the real
-//! Windows capture sources and a `sidenote-asr` worker transcriber.
+//! The built-in recorder is [`sidenote_recorder::session::NativeRecorder`] over the
+//! real Windows capture sources and a `sidenote-asr` worker transcriber. It is the
+//! only recorder; there is no stored backend choice.
 
 pub use sidenote_recorder::{BackendKind, RecorderBackend, Transcriber};
 
@@ -13,9 +11,6 @@ pub mod hex_backend;
 #[cfg(feature = "asr-runtime")]
 pub mod onnx_transcriber;
 
-use crate::core::RecorderChoice;
-use crate::hex_engine::HexEngine;
-use hex_backend::HexBackend;
 use sidenote_recorder::asr_client::WorkerTranscriber;
 use sidenote_recorder::backend::RecorderError;
 use sidenote_recorder::protocol::ModelKind;
@@ -31,25 +26,6 @@ pub const ASR_WORKER_NAME: &str = if cfg!(windows) {
 } else {
     "sidenote-asr"
 };
-
-impl RecorderChoice {
-    /// The backend this choice selects.
-    pub const fn kind(self) -> BackendKind {
-        match self {
-            Self::Hex => BackendKind::Hex,
-            Self::Native => BackendKind::Native,
-        }
-    }
-
-    /// Builds the backend for this choice. Construction never starts a
-    /// recording; see [`native_backend`] for the built-in recorder.
-    pub fn backend(self, engine: HexEngine, meetings_dir: PathBuf) -> Arc<dyn RecorderBackend> {
-        match self {
-            Self::Hex => Arc::new(HexBackend::new(engine)),
-            Self::Native => native_backend_with_dir(meetings_dir),
-        }
-    }
-}
 
 /// The built-in recorder over `meetings_dir`, with the worker factory and the
 /// real capture sources. Construction never spawns the worker; that happens
@@ -341,22 +317,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn choices_map_to_backend_kinds() {
-        assert_eq!(RecorderChoice::Hex.kind(), BackendKind::Hex);
-        assert_eq!(RecorderChoice::Native.kind(), BackendKind::Native);
-    }
-
-    #[test]
-    fn hex_choice_builds_the_hex_backend() {
-        let backend =
-            RecorderChoice::Hex.backend(HexEngine::new(), PathBuf::from("unused-meetings"));
-        assert_eq!(backend.kind(), BackendKind::Hex);
-    }
-
-    #[test]
-    fn native_choice_builds_a_native_backend_without_starting_it() {
-        let backend =
-            RecorderChoice::Native.backend(HexEngine::new(), PathBuf::from("unused-meetings"));
+    fn the_built_in_backend_is_built_without_starting_it() {
+        let backend = native_backend_with_dir(PathBuf::from("unused-meetings"));
         assert_eq!(backend.kind(), BackendKind::Native);
     }
 

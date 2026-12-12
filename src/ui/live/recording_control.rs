@@ -2746,10 +2746,6 @@ mod tests {
             }),
             "no control may offer Restart recorder for recording"
         );
-        assert_eq!(
-            rt.state.hex.launch_attempts, 0,
-            "failed finishing must not launch Hex"
-        );
     }
 
     fn stuck_making_scene(own: bool) -> (Runtime<State>, String) {
