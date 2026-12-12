@@ -445,7 +445,7 @@
 
   "src/platform/windows/update_processes.rs": "1d0788b311d32fc0a43e58fa0a38f1ce4220686777e0e4be419a82163c16abde",
 
-  "src/recorder.rs": "38b33a3a47101fd3c4da2044c25e0ed3ec559c07f8a25dfede517c37163c8f4d",
+  "src/recorder.rs": "178499bd9936a497e30910b6449d86fe6834ec197d9ebd4c05521848e41cf267",
 
   "src/recorder/hex_backend.rs": "239893ac0c1dd0e00325ea605ee219be0ca8cdfc5ec97b526fe4d922116a4804",
 
