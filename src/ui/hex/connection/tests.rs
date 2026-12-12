@@ -65,14 +65,6 @@ fn setup(
     )
 }
 
-fn native_missing_state() -> hex::RecorderState {
-    if cfg!(target_os = "linux") {
-        hex::RecorderState::NeedsAttention(hex::RecorderAction::Unavailable)
-    } else {
-        hex::RecorderState::NeedsAttention(hex::RecorderAction::Fix)
-    }
-}
-
 #[test]
 fn startup_verifier_does_not_block_construction_and_publishes_to_ui() {
     use crate::ui::Event::Hex;
@@ -131,9 +123,15 @@ fn unresolved_and_resolved_hex_keep_their_action_guards() {
 
     control.replies.push_back(Err(HexError::HexNotRunning));
     control.poll(&mut state);
-    assert_eq!(recorder_start_block_reason(&state), None);
+    assert_eq!(
+        recorder_start_block_reason(&state),
+        Some(hex::RecorderState::NeedsAttention(hex::RecorderAction::Repair).label())
+    );
     state.hex_apply(Msg::Installation(Installation::Missing, None));
-    assert_eq!(recorder_start_block_reason(&state), None);
+    assert_eq!(
+        recorder_start_block_reason(&state),
+        Some("Recording support needs repair")
+    );
     assert!(state.hex.install.begin(&state.hex.installation));
     assert!(state.hex.install_busy());
     assert!(!state.hex.install.begin(&state.hex.installation));
@@ -146,7 +144,10 @@ fn unresolved_and_resolved_hex_keep_their_action_guards() {
         },
         None,
     ));
-    assert_eq!(recorder_start_block_reason(&state), None);
+    assert_eq!(
+        recorder_start_block_reason(&state),
+        Some(super::super::RecorderState::SettingUp.label())
+    );
     assert!(!state.hex.install.begin(&state.hex.installation));
     control.replies.push_back(running);
     control.poll(&mut state);
@@ -209,7 +210,10 @@ fn not_running_clears_immediately_and_initial_timeout_never_says_open_hex() {
     assert!(!state.hex_recording());
     // Exercise the ordinary installed case independently of this laptop's installation.
     state.hex.installation = sidenote::hex_install::Installation::Incomplete;
-    assert_eq!(super::super::recorder_start_block_reason(&state), None);
+    assert_eq!(
+        super::super::recorder_start_block_reason(&state),
+        Some(hex::RecorderState::NeedsAttention(hex::RecorderAction::Repair).label())
+    );
     state.hex_apply(Msg::ObservedStatus(sample_status(|| {
         Err(HexError::Timeout)
     })));
@@ -241,9 +245,10 @@ fn stale_bound_expires_availability_but_keeps_stop() {
     );
     assert_eq!(super::super::recorder_start_block_reason(&state), None);
     state.hex.connection.exhaust_recovery_for_tests();
-    assert_eq!(
-        hex::indicator(&state, theme::palette(false)).1,
-        native_missing_state().label()
+    assert!(
+        hex::indicator(&state, theme::palette(false))
+            .1
+            .contains("Recording needs attention")
     );
     assert_eq!(hex::stop_blocked(&state), None);
     client.poll(&mut state);
@@ -252,24 +257,28 @@ fn stale_bound_expires_availability_but_keeps_stop() {
 }
 
 #[test]
-fn an_expired_connection_under_the_recovery_cap_reads_native_missing() {
+fn an_expired_connection_under_the_recovery_cap_reads_setting_up() {
     let (mut state, mut client) = setup([], true);
     client.poll(&mut state);
     state.hex.connection.expire_for_tests();
     assert!(state.hex.connection.expired());
     assert!(!state.hex.connection.recovery_exhausted());
-    assert_eq!(hex::recorder_state(&state), native_missing_state());
+    assert_eq!(
+        hex::recorder_state(&state),
+        hex::RecorderState::SettingUp,
+        "recovery is still running, so the label stays quiet"
+    );
 }
 
 #[test]
-fn an_expired_connection_inside_the_recovery_window_without_probes_reads_native_missing() {
+fn an_expired_connection_inside_the_recovery_window_without_probes_reads_setting_up() {
     let (mut state, mut client) = setup([], true);
     client.poll(&mut state);
     state.hex.connection.expire_for_tests();
     assert!(state.hex.connection.expired());
     assert_eq!(state.hex.connection.recovery_attempts, 0);
     assert!(!state.hex.connection.recovery_exhausted());
-    assert_eq!(hex::recorder_state(&state), native_missing_state());
+    assert_eq!(hex::recorder_state(&state), hex::RecorderState::SettingUp);
 }
 
 #[test]
@@ -282,7 +291,10 @@ fn an_expired_connection_past_the_recovery_window_without_probes_reads_needs_att
     assert!(state.hex.connection.expired());
     assert_eq!(state.hex.connection.recovery_attempts, 0);
     assert!(state.hex.connection.recovery_exhausted());
-    assert_eq!(hex::recorder_state(&state), native_missing_state());
+    assert_eq!(
+        hex::recorder_state(&state),
+        hex::RecorderState::NeedsAttention(hex::RecorderAction::Fix)
+    );
 }
 
 #[test]
@@ -294,10 +306,17 @@ fn an_exhausted_expiry_reads_needs_attention() {
     for _ in 1..RECOVERY_ATTEMPTS {
         state.hex.connection.finish_recovery(now);
     }
-    assert_eq!(hex::recorder_state(&state), native_missing_state());
+    assert_eq!(
+        hex::recorder_state(&state),
+        hex::RecorderState::SettingUp,
+        "one attempt short of the cap still reads as setting up"
+    );
     state.hex.connection.finish_recovery(now);
     assert!(state.hex.connection.recovery_exhausted());
-    assert_eq!(hex::recorder_state(&state), native_missing_state());
+    assert_eq!(
+        hex::recorder_state(&state),
+        hex::RecorderState::NeedsAttention(hex::RecorderAction::Fix)
+    );
     assert!(
         !state.hex.connection.recovering,
         "exhaustion only changes the label, not the recovery"
