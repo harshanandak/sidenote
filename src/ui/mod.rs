@@ -139,6 +139,55 @@ fn default_runner(
     })
 }
 
+struct LaunchDeferredInput {
+    root: std::path::PathBuf,
+    config: core::Config,
+    annotations: bool,
+    check: bool,
+    check_date: Option<chrono::NaiveDate>,
+}
+
+pub(crate) struct LaunchDeferred {
+    runners: Vec<Runner>,
+    runner_found: HashSet<String>,
+    runner: Option<String>,
+    runner_error: Option<String>,
+    models: models::Models,
+    annotation_options: Option<std::io::Result<Option<core::annotations::generation::Options>>>,
+    check: Option<check::Refresh>,
+    check_date: Option<chrono::NaiveDate>,
+}
+
+fn read_launch_deferred(input: LaunchDeferredInput) -> LaunchDeferred {
+    let (runners, runner_error) = match ask_runners(core::list_runners()) {
+        Ok(r) => (r, None),
+        Err(e) => (Vec::new(), Some(e)),
+    };
+    let runner_found = found_runners(&runners);
+    let runner = default_runner(
+        &runners,
+        &runner_found,
+        core::last_used_runner().ok().flatten(),
+    );
+    let models = models::Models::load(&input.root, &input.config);
+    let annotation_options = input
+        .annotations
+        .then(|| core::annotations::generation::load_options(&input.root));
+    let check = input
+        .check
+        .then(|| check::CheckState::read_refresh(input.check_date));
+    LaunchDeferred {
+        runners,
+        runner_found,
+        runner,
+        runner_error,
+        models,
+        annotation_options,
+        check,
+        check_date: input.check_date,
+    }
+}
+
 pub enum Event {
     CloudModels(Result<Vec<String>, String>),
     RelayPair {
@@ -159,6 +208,10 @@ pub enum Event {
         generation: u64,
         worker: std::thread::ThreadId,
         result: Result<Box<memory::Snapshot>, String>,
+    },
+    LaunchDeferred {
+        worker: std::thread::ThreadId,
+        result: Result<Box<LaunchDeferred>, String>,
     },
     MemoryRewritten {
         id: String,
@@ -520,25 +573,76 @@ impl State {
     }
 
     fn launch_deferred_init(&mut self) {
+        self.launch_deferred_init_with(read_launch_deferred);
+    }
+
+    fn launch_deferred_init_with(
+        &mut self,
+        read: impl FnOnce(LaunchDeferredInput) -> LaunchDeferred + Send + 'static,
+    ) {
         if self.launch_deferred_done {
             return;
         }
         self.launch_deferred_done = true;
-        let (runners, runner_error) = match ask_runners(core::list_runners()) {
-            Ok(r) => (r, None),
-            Err(e) => (Vec::new(), Some(e)),
+        startup::observe(startup::DEFERRED_INIT_BEGIN, Instant::now());
+        let input = LaunchDeferredInput {
+            root: self.store.root.clone(),
+            config: self.config.clone(),
+            annotations: self.config.features.annotations,
+            check: self.config.features.enabled(core::Feature::DailyCheck)
+                && self.check.report.is_none(),
+            check_date: self.check.date,
         };
-        let found = found_runners(&runners);
-        self.runner = default_runner(&runners, &found, core::last_used_runner().ok().flatten());
-        self.runner_found = found;
-        self.runners = runners;
-        self.runner_error = runner_error;
-        self.models = models::Models::load(&self.store.root, &self.config);
-        if self.config.features.annotations {
-            self.load_annotation_options();
+        let events = self.events_tx.clone();
+        let waker = self.waker.clone();
+        let spawned = std::thread::Builder::new()
+            .name("launch-deferred-init".into())
+            .spawn(move || {
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| read(input)))
+                    .map(Box::new)
+                    .map_err(|_| {
+                        "The startup setup stopped. Reopen Sidenote to try again.".to_owned()
+                    });
+                startup::observe(startup::DEFERRED_INIT_END, Instant::now());
+                let _ = events.send(Event::LaunchDeferred {
+                    worker: std::thread::current().id(),
+                    result,
+                });
+                if let Some(waker) = waker {
+                    waker();
+                }
+            });
+        if spawned.is_err() {
+            startup::observe(startup::DEFERRED_INIT_END, Instant::now());
+            self.runner_error =
+                Some("Could not start the startup setup. Reopen Sidenote to try again.".into());
         }
-        if self.config.features.enabled(core::Feature::DailyCheck) && self.check.report.is_none() {
-            self.check.refresh();
+    }
+
+    fn launch_deferred_finished(&mut self, result: Result<Box<LaunchDeferred>, String>) {
+        let deferred = match result {
+            Ok(deferred) => *deferred,
+            Err(error) => {
+                self.runner_error = Some(error);
+                return;
+            }
+        };
+        self.runner = deferred.runner;
+        self.runner_found = deferred.runner_found;
+        self.runners = deferred.runners;
+        self.runner_error = deferred.runner_error;
+        self.models = deferred.models;
+        if self.config.features.annotations
+            && let Some(options) = deferred.annotation_options
+        {
+            self.apply_annotation_options(options);
+        }
+        if self.config.features.enabled(core::Feature::DailyCheck)
+            && self.check.report.is_none()
+            && self.check.date == deferred.check_date
+            && let Some(check) = deferred.check
+        {
+            self.check.apply_refresh(check);
         }
     }
 
@@ -1903,6 +2007,10 @@ impl State {
                 debug_assert_ne!(worker, std::thread::current().id());
                 self.memory_refreshed(generation, result.map(|s| *s));
             }
+            Event::LaunchDeferred { worker, result } => {
+                debug_assert_ne!(worker, std::thread::current().id());
+                self.launch_deferred_finished(result);
+            }
             Event::MemoryRewritten { id, result } => self.memory_rewritten(&id, result),
             Event::Edited(result) => self.edit_finished(result),
             Event::MeetingRecycle { generation, result } => {
@@ -1951,6 +2059,7 @@ impl State {
                 }
             }
             Event::Refreshed(result) => {
+                startup::observe(startup::REFRESHED_HANDLER_BEGIN, Instant::now());
                 if self.edit_busy
                     || result.generation != core::mutation_generation()
                     || result.options != self.refresh_options()
@@ -1988,20 +2097,6 @@ impl State {
                     handle.invalidate();
                 }
                 self.cancel_missing_summary(known, &meetings, &retained);
-                for meeting in &meetings {
-                    if meeting.has_summary()
-                        && meeting
-                            .folder
-                            .parent()
-                            .is_some_and(|p| p == core::meetings_dir())
-                    {
-                        core::notes::draft::discard_final(
-                            &self.store.root,
-                            &meeting.folder,
-                            &meeting.id,
-                        );
-                    }
-                }
                 let mut content_changed = !same_catalog(&self.meetings, &meetings);
                 if content_changed {
                     let previous = std::mem::replace(&mut self.meetings, meetings);
@@ -2120,6 +2215,9 @@ impl State {
                 self.last_updated = refresh::updated_at(self.last_updated, shared, content_changed);
                 startup::observe(startup::DATA_LOADED, Instant::now());
                 let was_preview = self.launch_preview.take();
+                if was_preview.is_some() {
+                    startup::preview_cleared(Instant::now());
+                }
                 if was_preview.is_some() || content_changed {
                     self.capture_launch_snapshot();
                 }
@@ -2290,6 +2388,20 @@ fn setup(s: &mut State, waker: Waker) {
     }
     s.scan_tx = Some(refresh::start(waker, s.refresh_options()));
     startup::probe::mark(startup::probe::Stage::SetupComplete, Instant::now);
+}
+
+fn first_frame_launch(s: &mut State) {
+    s.request_refresh();
+    s.launch_deferred_init();
+}
+
+#[cfg(test)]
+fn first_frame_launch_with(
+    s: &mut State,
+    read: impl FnOnce(LaunchDeferredInput) -> LaunchDeferred + Send + 'static,
+) {
+    s.request_refresh();
+    s.launch_deferred_init_with(read);
 }
 
 fn apply_pending(s: &mut State, headless: bool, tx: &mut Tx) -> (bool, usize) {
@@ -2519,6 +2631,7 @@ fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     if s.launch_preview.is_some() {
         return true;
     }
+    startup::input(Instant::now());
     if s.ask_settings.runner_picker_dismissed {
         return true;
     }
@@ -5543,7 +5656,15 @@ pub fn run() {
     let perf = std::sync::Arc::new(std::sync::Mutex::new(perf::Perf::start()));
     let perf_frames = perf.clone();
     let mut first_frame = false;
+    let mut input_seen = None;
     app = app.on_frame_encoded(move |f| {
+        let input = rune::last_input();
+        if input != input_seen {
+            input_seen = input;
+            if let Some(at) = input {
+                startup::input(at);
+            }
+        }
         if let Ok(mut perf) = perf_frames.lock() {
             perf.record(f);
         }
@@ -5555,13 +5676,7 @@ pub fn run() {
             startup::probe::mark(startup::probe::Stage::Encoded, || f.at());
             startup::observe(startup::FIRST_PAINT, f.at());
             refresh::first_frame();
-            refresh_handle.update(|s, _| {
-                s.launch_deferred_init();
-                if let Some(handle) = &s.scan_tx {
-                    handle.invalidate();
-                    handle.request(s.refresh_options());
-                }
-            });
+            refresh_handle.update(|s, _| first_frame_launch(s));
             if let Some(path) = &trace {
                 let micros = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
@@ -5652,6 +5767,134 @@ mod launch_snapshot_tests {
             preview_ms < 5_000,
             "preview first commit took {preview_ms}ms"
         );
+    }
+
+    fn empty_preview(generation: u64) -> core::launch_snapshot::Snapshot {
+        core::launch_snapshot::Snapshot {
+            version: core::launch_snapshot::VERSION,
+            generation,
+            window_width: DEFAULT_SIZE.0,
+            window_height: DEFAULT_SIZE.1,
+            theme_mode: "system".into(),
+            sidebar_collapsed: None,
+            rows: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn first_refresh_request_precedes_deferred_completion() {
+        crate::test_paths::isolate();
+        let (ready_send, ready) = mpsc::channel();
+        let handle = refresh::start_when(
+            std::sync::Arc::new(|| {}),
+            refresh::Options::default(),
+            move || {
+                let _ = ready_send.send(());
+                false
+            },
+        );
+        ready
+            .recv_timeout(Duration::from_secs(10))
+            .expect("refresh worker did not make its initial readiness check");
+        let mut state = State::new_in_preview(None, true, Some(empty_preview(30)));
+        state.scan_tx = Some(handle);
+        let (seen_send, seen) = mpsc::channel();
+        let read = move |_| {
+            let requested = ready.recv_timeout(Duration::from_secs(10)).is_ok();
+            seen_send.send(requested).unwrap();
+            LaunchDeferred {
+                runners: vec![Runner {
+                    name: "Deferred Agent".into(),
+                    program: "deferred-agent".into(),
+                    args: Vec::new(),
+                    stdin: false,
+                    tools: true,
+                    model: None,
+                }],
+                runner_found: HashSet::from(["Deferred Agent".into()]),
+                runner: Some("Deferred Agent".into()),
+                runner_error: None,
+                models: models::Models::default(),
+                annotation_options: None,
+                check: None,
+                check_date: None,
+            }
+        };
+
+        first_frame_launch_with(&mut state, read);
+
+        assert!(
+            seen.recv_timeout(Duration::from_secs(10)).unwrap(),
+            "the deferred worker completed before observing the first refresh request"
+        );
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let event = loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            assert!(
+                !remaining.is_zero(),
+                "the deferred worker did not post its event"
+            );
+            match state.events_rx.recv_timeout(remaining) {
+                Ok(event @ Event::LaunchDeferred { .. }) => break event,
+                Ok(_) => {}
+                Err(error) => panic!("the deferred worker did not post its event: {error}"),
+            }
+        };
+        state.apply_event(event);
+        assert_eq!(state.runner.as_deref(), Some("Deferred Agent"));
+        assert_eq!(state.runners.len(), 1);
+    }
+
+    #[test]
+    fn launch_deferred_results_apply_through_the_event() {
+        crate::test_paths::isolate();
+        let mut state = State::new_in_preview(None, true, Some(empty_preview(31)));
+        state.config.features.annotations = true;
+        state.config.features.memory = true;
+        state.config.features.daily_check = true;
+        let runner = Runner {
+            name: "Synthetic Agent".into(),
+            program: "synthetic-agent".into(),
+            args: Vec::new(),
+            stdin: false,
+            tools: true,
+            model: None,
+        };
+        let date = chrono::NaiveDate::from_ymd_opt(2026, 1, 2).unwrap();
+        let mut check = check::CheckState::read_refresh(None);
+        check.dates = vec![date];
+        check.date = Some(date);
+        let deferred = LaunchDeferred {
+            runners: vec![runner.clone()],
+            runner_found: HashSet::from([runner.name.clone()]),
+            runner: Some(runner.name.clone()),
+            runner_error: Some("synthetic runner error".into()),
+            models: models::Models::default(),
+            annotation_options: Some(Ok(Some(core::annotations::generation::Options {
+                helper: core::notes::Helper::Claude,
+                model: "synthetic-model".into(),
+            }))),
+            check: Some(check),
+            check_date: None,
+        };
+        let worker = std::thread::spawn(|| std::thread::current().id())
+            .join()
+            .unwrap();
+
+        state.apply_event(Event::LaunchDeferred {
+            worker,
+            result: Ok(Box::new(deferred)),
+        });
+
+        assert_eq!(state.runners, vec![runner]);
+        assert_eq!(state.runner.as_deref(), Some("Synthetic Agent"));
+        assert!(state.runner_found.contains("Synthetic Agent"));
+        assert_eq!(
+            state.runner_error.as_deref(),
+            Some("synthetic runner error")
+        );
+        assert_eq!(state.check.dates, vec![date]);
+        assert_eq!(state.check.date, Some(date));
     }
 
     const CORPUS_MEETINGS: usize = 185;

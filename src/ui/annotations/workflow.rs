@@ -185,7 +185,29 @@ impl State {
         Ok(options)
     }
     pub fn load_annotation_options(&mut self) {
-        match generation::load_options(&self.store.root){Ok(options)=>{self.annotations.options=options;self.annotations.model=TextEdit::new(self.annotations.options.as_ref().map(|o|o.model.as_str()).unwrap_or("claude-sonnet-5-5"));},Err(_)=>self.annotations.status="Could not read annotation agent settings. Choose the agent again in Models and agents.".into()}
+        let options = generation::load_options(&self.store.root);
+        self.apply_annotation_options(options);
+    }
+
+    pub(crate) fn apply_annotation_options(
+        &mut self,
+        options: std::io::Result<Option<generation::Options>>,
+    ) {
+        match options {
+            Ok(options) => {
+                self.annotations.options = options;
+                self.annotations.model = TextEdit::new(
+                    self.annotations
+                        .options
+                        .as_ref()
+                        .map(|o| o.model.as_str())
+                        .unwrap_or("claude-sonnet-5-5"),
+                );
+            }
+            Err(_) => {
+                self.annotations.status = "Could not read annotation agent settings. Choose the agent again in Models and agents.".into();
+            }
+        }
     }
     fn choose_annotation_agent(&mut self, helper: sidenote::core::notes::Helper) {
         let model = if self
