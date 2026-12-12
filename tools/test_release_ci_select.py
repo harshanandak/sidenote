@@ -42,7 +42,7 @@ class API:
         jobs = [
             dict(name=name, run_id=22, run_attempt=1, head_sha=SELECTED, status="completed",
                  conclusion="success" if name != "rust-comments" else "skipped")
-            for name in (*NAMES, *linux_jobs, *windows_jobs, "relay", "rust-comments", "tools", "tools-windows")
+            for name in (*NAMES, *linux_jobs, *windows_jobs, "relay", "rust-comments", "tools")
         ]
         self.routes = {
             (WORKFLOW, False): dict(id=7, path=WORKFLOW_PATH),
@@ -134,7 +134,7 @@ class ReleaseCISelector(unittest.TestCase):
     def test_main_push_requires_public_vad_wav_fixture(self):
         api = API(linux_jobs=LINUX_SHARDS, windows_jobs=WINDOWS_SHARDS)
         for job in api.jobs():
-            if job["name"] in {"relay", "tools", "tools-windows"}:
+            if job["name"] in {"relay", "tools"}:
                 job["conclusion"] = "skipped"
         self.assertEqual(api.select()["sha"], SELECTED)
 
@@ -222,12 +222,9 @@ class ReleaseCISelector(unittest.TestCase):
     def test_valid_path_skips(self):
         api = API()
         for job in api.jobs():
-            if job["name"] in {"relay", "tools", "tools-windows"}:
+            if job["name"] in {"relay", "tools"}:
                 job["conclusion"] = "skipped"
         self.assertEqual(api.select()["sha"], SELECTED)
-        api.jobs()[-1]["conclusion"] = "success"
-        with self.assertRaisesRegex(ValueError, "path-based skip"):
-            api.select()
 
     def test_cancelled_or_changed_attempt(self):
         for endpoint, delta in ((RUN, {"run_attempt": 2}), (ATTEMPT, {"conclusion": "cancelled"}),

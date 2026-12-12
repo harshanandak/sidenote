@@ -17,7 +17,7 @@ REQUIRED = {"changes", "docs", "public VAD wav fixture", "windows-checks", "wind
 # the introducing PR/commit unselectable (no bootstrap). When such a job does
 # run it is still required to pass: unknown/new jobs are never skipped over.
 REQUIRED_IF_PRESENT = {"windows-asr-msvc"}
-CONDITIONAL = {"relay", "tools", "tools-windows"}
+CONDITIONAL = {"relay", "tools"}
 PULL_REQUEST_ONLY = {"rust-comments"}
 WINDOWS_SHARDS = {
     "windows (library-asr)", "windows (ui-asr)", "windows (admission-stress)",
@@ -100,9 +100,6 @@ def verify_jobs(jobs, run_id, attempt, sha):
         allowed = ({"success", "skipped"} if name in CONDITIONAL else
                    {"skipped"} if name in PULL_REQUEST_ONLY else {"success"})
         require(job.get("conclusion") in allowed, f"{name} did not pass")
-    # CI Gate validates the path flags; both tools jobs use the same flag.
-    results = {job["name"]: job["conclusion"] for job in jobs}
-    require(results["tools"] == results["tools-windows"], "tools jobs disagree on the path-based skip")
 
 
 def verify_ancestry(get, repo, sha):
