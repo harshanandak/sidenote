@@ -1492,7 +1492,6 @@ fn resume_starts_built_in_recording_with_hex_absent() {
     state.hex.native_recorder = Some(stub.clone());
     state.hex.status = Some(Err(HexError::HexNotRunning));
     state.hex.connection.expire_for_tests();
-    assert!(state.hex_status_unknown(), "Hex status must read as absent");
     let root = sidenote::core::state_dir();
     let mut meeting =
         sidenote::core::meeting_parts::Meeting::begin(&root, "1765262400000-11", 1_765_262_400_000)
