@@ -20,6 +20,9 @@ on:
       - tools/release_version.ps1
       - tools/install_release.ps1
       - tools/install_recovery_check.ps1
+      - tools/release_recorder_check.ps1
+      - src/recorder.rs
+      - crates/sidenote-recorder/**
       - tools/pack_release.ps1
       - tools/test_pack_release_asr.py
       - crates/sidenote-asr/**
@@ -496,6 +499,36 @@ jobs:
         shell: pwsh
         run: python -I tools/check_package_imports.py (Join-Path $env:RUNNER_TEMP 'sidenote-release')
 
+  recorder-no-hex:
+    name: Prove packaged recorder records built-in with no Hex
+    needs: package
+    if: >-
+      !cancelled() && needs.package.result == 'success' &&
+      (github.event_name != 'workflow_dispatch' || inputs.hex_qualification == 'none') &&
+      !inputs.prove_published
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      RELEASE_TAG: ${{ needs.package.outputs.tag }}
+    steps:
+      - *checkout
+      - name: Require the uploaded artifact ID
+        if: '!needs.package.outputs.artifact-id'
+        shell: pwsh
+        run: throw 'Packaging did not return an artifact ID.'
+      - name: Download the uploaded packages
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          artifact-ids: ${{ needs.package.outputs.artifact-id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/sidenote-release
+      - name: Prove packaged recorder with no Hex installed
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -File tools/release_recorder_check.ps1 -SelfTest
+          if ($LASTEXITCODE -ne 0) { throw 'Recorder check self-test failed.' }
+          ./tools/release_recorder_check.ps1 -PackageDirectory (Join-Path $env:RUNNER_TEMP 'sidenote-release') -ExpectedTag $env:RELEASE_TAG
+
   publish-dry-run:
     name: Dry-run Windows release publish
     if: >-
@@ -538,9 +571,10 @@ jobs:
       (github.event_name == 'push' || github.event_name == 'workflow_run') &&
       needs.package.result == 'success' &&
       needs.exact-package-proof.result == 'success' &&
+      needs.recorder-no-hex.result == 'success' &&
       needs.exact-package-proof.outputs.artifact-id != '' &&
       needs.exact-package-proof.outputs.artifact-id == needs.package.outputs.artifact-id
-    needs: [package, exact-package-proof]
+    needs: [package, exact-package-proof, recorder-no-hex]
     concurrency:
       group: ${{ github.event_name == 'workflow_run' && 'release-publish-latest' || 'release-publish' }}
       cancel-in-progress: false

@@ -163,8 +163,14 @@ Assert-JobGuard 'publish' @'
 (github.event_name == 'push' || github.event_name == 'workflow_run') &&
 needs.package.result == 'success' &&
 needs.exact-package-proof.result == 'success' &&
+needs.recorder-no-hex.result == 'success' &&
 needs.exact-package-proof.outputs.artifact-id != '' &&
 needs.exact-package-proof.outputs.artifact-id == needs.package.outputs.artifact-id
+'@
+Assert-JobGuard 'recorder-no-hex' @'
+!cancelled() && needs.package.result == 'success' &&
+(github.event_name != 'workflow_dispatch' || inputs.hex_qualification == 'none') &&
+!inputs.prove_published
 '@
 'ok qualification.selection.release_exclusion'
 
