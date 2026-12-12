@@ -1414,13 +1414,12 @@ mod tests {
             );
         } else {
             assert_eq!(
+                hex::recorder_state(&rt.state),
+                hex::RecorderState::SettingUp
+            );
+            assert_eq!(
                 hex::short_status(&rt.state, palette),
-                (
-                    palette.warn,
-                    hex::RecorderState::NeedsAttention(hex::RecorderAction::Fix)
-                        .label()
-                        .into()
-                )
+                (palette.faint, hex::RecorderState::SettingUp.label().into())
             );
         }
 
@@ -2833,24 +2832,19 @@ mod tests {
 
     #[test]
     fn profile_summary_item_opens_the_connect_section() {
+        sidenote::recorder::set_native_ready_for_tests(Some(true));
         let mut rt = profile_recorder_fixture(true);
-        let want = if cfg!(target_os = "linux") {
-            hex::RecorderState::NeedsAttention(hex::RecorderAction::Unavailable)
-        } else {
-            hex::RecorderState::NeedsAttention(hex::RecorderAction::Fix)
-        };
-        assert_eq!(hex::recorder_state(&rt.state), want);
+        assert_eq!(hex::recorder_state(&rt.state), hex::RecorderState::Ready);
         assert_eq!(
             el(&rt, "profile-fix").label.as_deref(),
-            Some(if cfg!(target_os = "linux") {
-                "Recording is not available on Linux yet."
-            } else {
-                "Recording needs attention. Fix"
-            })
+            Some("Meeting summary needs attention. Fix")
         );
         tap(&mut rt, "profile-fix");
-        assert!(rt.state.on_hex());
-        assert_eq!(rt.state.hex.section, hex::Section::Connect);
+        let section = rt.state.hex.section;
+        let on_hex = rt.state.on_hex();
+        sidenote::recorder::set_native_ready_for_tests(None);
+        assert!(on_hex);
+        assert_eq!(section, hex::Section::Connect);
     }
 
     #[test]

@@ -130,7 +130,8 @@ fn paused() -> (Runtime<State>, meeting_parts::Meeting) {
         Ok(crate::ui::hex::notes_stop_tests::status(true)),
     )));
     receive_until(&mut state, State::hex_recording);
-    state.hex_submit_stop(Some(PART.into()), false);
+    state.parts_sync();
+    state.hex_submit_scoped_stop(PART.into(), false);
     assert!(state.hex_stop_pending(), "{:?}", state.hex.error);
     state.hex_apply(Msg::ObservedStatus((
         Instant::now(),
