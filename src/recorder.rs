@@ -16,8 +16,9 @@ use sidenote_recorder::backend::RecorderError;
 use sidenote_recorder::protocol::{ErrorKind, ModelKind, Request, Response};
 use sidenote_recorder::session::{NativeRecorder, SourcePair};
 use sidenote_recorder::{Availability, StartRequest};
+use std::io::Read;
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::Arc;
 use std::sync::mpsc;
 use std::time::Duration;
@@ -345,6 +346,145 @@ impl Drop for WorkerProbeGuard {
     }
 }
 
+/// Largest stderr tail kept from one probed worker.
+const PROBE_STDERR_TAIL_BYTES: usize = 4 * 1024;
+
+/// How long probe cleanup waits for a worker whose stdout has already closed.
+const PROBE_EXIT_STATUS_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Reads at most the final `capacity` bytes of `input`.
+fn read_bounded_tail(mut input: impl Read, capacity: usize) -> Vec<u8> {
+    let mut tail = Vec::new();
+    let mut chunk = [0_u8; 1024];
+    loop {
+        match input.read(&mut chunk) {
+            Ok(0) | Err(_) => break,
+            Ok(count) => {
+                tail.extend_from_slice(&chunk[..count]);
+                if tail.len() > capacity {
+                    let excess = tail.len() - capacity;
+                    tail.drain(..excess);
+                }
+            }
+        }
+    }
+    tail
+}
+
+/// Formats an exit status with both signed and hexadecimal forms for Windows codes.
+fn format_exit_status(status: ExitStatus) -> String {
+    match status.code() {
+        Some(code) => format!("{status} (code {code}, hex 0x{:08x})", code as u32),
+        None => status.to_string(),
+    }
+}
+
+/// Waits briefly for a worker whose stdout closed, killing it if it stayed alive.
+fn wait_for_probe_exit(child: &mut Child) -> Result<(ExitStatus, bool), String> {
+    let started = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Ok((status, false)),
+            Ok(None) if started.elapsed() < PROBE_EXIT_STATUS_TIMEOUT => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Ok(None) => {
+                child
+                    .kill()
+                    .map_err(|error| format!("killing worker after stdout closed: {error}"))?;
+                let status = child
+                    .wait()
+                    .map_err(|error| format!("waiting for killed worker: {error}"))?;
+                return Ok((status, true));
+            }
+            Err(error) => return Err(format!("reading worker exit status: {error}")),
+        }
+    }
+}
+
+/// Returns the captured stderr tail in a printable, lossy form.
+fn probe_stderr_tail(receiver: &mpsc::Receiver<Vec<u8>>) -> String {
+    let Ok(bytes) = receiver.recv_timeout(PROBE_EXIT_STATUS_TIMEOUT) else {
+        return "<unavailable>".to_owned();
+    };
+    let text = String::from_utf8_lossy(&bytes);
+    let text = text.trim();
+    if text.is_empty() {
+        "<empty>".to_owned()
+    } else {
+        text.to_owned()
+    }
+}
+
+/// Collects exit and stderr evidence for a probe that cannot continue.
+fn probe_exit_evidence(
+    guard: &mut WorkerProbeGuard,
+    stderr_receiver: &mpsc::Receiver<Vec<u8>>,
+) -> String {
+    let status = match guard.0.as_mut() {
+        Some(child) => {
+            let outcome = wait_for_probe_exit(child);
+            if outcome.is_ok() {
+                guard.0.take();
+            }
+            match outcome {
+                Ok((status, false)) => format_exit_status(status),
+                Ok((status, true)) => format!(
+                    "worker was still running when the probe ended; killed it, then {}",
+                    format_exit_status(status)
+                ),
+                Err(error) => format!("exit status unavailable: {error}"),
+            }
+        }
+        None => "exit status unavailable: worker process was already taken".to_owned(),
+    };
+    let stderr = probe_stderr_tail(stderr_receiver);
+    format!("{status}; stderr tail: {stderr}")
+}
+
+/// Describes a worker that closed stdout before sending an expected answer.
+fn probe_exit_error(
+    stage: &str,
+    guard: &mut WorkerProbeGuard,
+    stderr_receiver: &mpsc::Receiver<Vec<u8>>,
+) -> String {
+    format!(
+        "worker exited before answering {stage}; {}",
+        probe_exit_evidence(guard, stderr_receiver)
+    )
+}
+
+/// Describes a probe frame write failure with the worker's final evidence.
+fn probe_write_error(
+    stage: &str,
+    error: impl std::fmt::Display,
+    guard: &mut WorkerProbeGuard,
+    stderr_receiver: &mpsc::Receiver<Vec<u8>>,
+) -> String {
+    format!(
+        "worker {stage} frame: {error}; {}",
+        probe_exit_evidence(guard, stderr_receiver)
+    )
+}
+
+/// Receives the next probe answer, adding process evidence when stdout closes.
+fn next_probe_response(
+    receiver: &mpsc::Receiver<Result<Option<Response>, String>>,
+    stage: &str,
+    guard: &mut WorkerProbeGuard,
+    stderr_receiver: &mpsc::Receiver<Vec<u8>>,
+) -> Result<Response, String> {
+    match receiver.recv_timeout(PROBE_TIMEOUT) {
+        Ok(Ok(Some(response))) => Ok(response),
+        Ok(Ok(None)) => Err(probe_exit_error(stage, guard, stderr_receiver)),
+        Ok(Err(error)) => Err(format!(
+            "{error}; {}",
+            probe_exit_evidence(guard, stderr_receiver)
+        )),
+        Err(_) => Err("worker probe timed out".to_owned()),
+    }
+}
+
 /// Launches the worker at `exe`, handshakes, offers one short silent chunk,
 /// and shuts it down cleanly. No model is loaded and nothing is downloaded.
 fn probe_worker(exe: &std::path::Path) -> Result<(Vec<String>, String), String> {
@@ -352,7 +492,7 @@ fn probe_worker(exe: &std::path::Path) -> Result<(Vec<String>, String), String> 
     command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+        .stderr(Stdio::piped());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -369,7 +509,19 @@ fn probe_worker(exe: &std::path::Path) -> Result<(Vec<String>, String), String> 
         .stdout
         .take()
         .ok_or_else(|| "worker stdout unavailable".to_owned())?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| "worker stderr unavailable".to_owned())?;
     let mut guard = WorkerProbeGuard(Some(child));
+    let (stderr_sender, stderr_receiver) = mpsc::channel();
+    std::thread::Builder::new()
+        .name("sidenote-asr-probe-stderr".to_owned())
+        .spawn(move || {
+            let tail = read_bounded_tail(stderr, PROBE_STDERR_TAIL_BYTES);
+            let _ = stderr_sender.send(tail);
+        })
+        .map_err(|error| format!("failed to start probe stderr reader: {error}"))?;
     let (sender, receiver) = mpsc::channel();
     std::thread::Builder::new()
         .name("sidenote-asr-probe".to_owned())
@@ -394,14 +546,6 @@ fn probe_worker(exe: &std::path::Path) -> Result<(Vec<String>, String), String> 
             }
         })
         .map_err(|error| format!("failed to start probe reader: {error}"))?;
-    let next = |receiver: &mpsc::Receiver<Result<Option<Response>, String>>| match receiver
-        .recv_timeout(PROBE_TIMEOUT)
-    {
-        Ok(Ok(Some(response))) => Ok(response),
-        Ok(Ok(None)) => Err("worker exited before answering".to_owned()),
-        Ok(Err(error)) => Err(error),
-        Err(_) => Err("worker probe timed out".to_owned()),
-    };
     sidenote_recorder::protocol::write_frame(
         &mut stdin,
         &Request::Hello {
@@ -409,16 +553,17 @@ fn probe_worker(exe: &std::path::Path) -> Result<(Vec<String>, String), String> 
         },
         &[],
     )
-    .map_err(|error| format!("worker hello frame: {error}"))?;
-    let backends = match next(&receiver)? {
-        Response::Ready { version, backends }
-            if version == sidenote_recorder::protocol::PROTOCOL_VERSION
-                && backends.iter().any(|backend| backend == "cpu") =>
-        {
-            backends
-        }
-        _ => return Err("worker hello was not a Ready with a cpu backend".to_owned()),
-    };
+    .map_err(|error| probe_write_error("hello", error, &mut guard, &stderr_receiver))?;
+    let backends =
+        match next_probe_response(&receiver, "the hello probe", &mut guard, &stderr_receiver)? {
+            Response::Ready { version, backends }
+                if version == sidenote_recorder::protocol::PROTOCOL_VERSION
+                    && backends.iter().any(|backend| backend == "cpu") =>
+            {
+                backends
+            }
+            _ => return Err("worker hello was not a Ready with a cpu backend".to_owned()),
+        };
     let samples = vec![0.0_f32; 1_600];
     sidenote_recorder::protocol::write_frame(
         &mut stdin,
@@ -430,17 +575,18 @@ fn probe_worker(exe: &std::path::Path) -> Result<(Vec<String>, String), String> 
         },
         &samples,
     )
-    .map_err(|error| format!("worker transcribe frame: {error}"))?;
-    let transcribe_probe = match next(&receiver)? {
-        Response::Error {
-            id: Some(1),
-            kind: ErrorKind::NotLoaded,
-            ..
-        } => "not_loaded_no_model",
-        _ => return Err("worker answered the silent chunk unexpectedly".to_owned()),
-    };
+    .map_err(|error| probe_write_error("transcribe", error, &mut guard, &stderr_receiver))?;
+    let transcribe_probe =
+        match next_probe_response(&receiver, "the silent chunk", &mut guard, &stderr_receiver)? {
+            Response::Error {
+                id: Some(1),
+                kind: ErrorKind::NotLoaded,
+                ..
+            } => "not_loaded_no_model",
+            _ => return Err("worker answered the silent chunk unexpectedly".to_owned()),
+        };
     sidenote_recorder::protocol::write_frame(&mut stdin, &Request::Shutdown, &[])
-        .map_err(|error| format!("worker shutdown frame: {error}"))?;
+        .map_err(|error| probe_write_error("shutdown", error, &mut guard, &stderr_receiver))?;
     drop(stdin);
     match receiver.recv_timeout(PROBE_TIMEOUT) {
         Ok(Ok(None)) => {}
@@ -732,5 +878,44 @@ mod tests {
             Err(other) => panic!("expected Unavailable, got {other:?}"),
             Ok(_) => panic!("worker spawned without a resolved GGUF model"),
         }
+    }
+
+    #[test]
+    fn stderr_tail_reading_keeps_only_the_end() {
+        let mut input = vec![b'a'; 10];
+        input.extend_from_slice(b"tail");
+        assert_eq!(read_bounded_tail(input.as_slice(), 4), b"tail");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn probe_reports_exit_status_and_stderr_tail_when_worker_exits() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = tempfile::tempdir().unwrap();
+        let worker = root.path().join("fake-worker");
+        let mut hello = Vec::new();
+        sidenote_recorder::protocol::write_frame(
+            &mut hello,
+            &Request::Hello {
+                version: sidenote_recorder::protocol::PROTOCOL_VERSION,
+            },
+            &[],
+        )
+        .unwrap();
+        let script = format!(
+            "#!/bin/sh\nhead -c {} >/dev/null 2>/dev/null\necho probe-worker-fatal-line >&2\nexit 42\n",
+            hello.len()
+        );
+        std::fs::write(&worker, script).unwrap();
+        let mut permissions = worker.metadata().unwrap().permissions();
+        permissions.set_mode(0o700);
+        std::fs::set_permissions(&worker, permissions).unwrap();
+        let error = probe_worker(&worker).unwrap_err();
+        assert!(error.contains("worker exited before answering"), "{error}");
+        assert!(error.contains("exit status: 42"), "{error}");
+        assert!(error.contains("code 42"), "{error}");
+        assert!(error.contains("0x0000002a"), "{error}");
+        assert!(error.contains("probe-worker-fatal-line"), "{error}");
     }
 }

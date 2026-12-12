@@ -524,6 +524,7 @@ impl State {
             return;
         }
         self.launch_deferred_done = true;
+        startup::observe(startup::DEFERRED_INIT_BEGIN, Instant::now());
         let (runners, runner_error) = match ask_runners(core::list_runners()) {
             Ok(r) => (r, None),
             Err(e) => (Vec::new(), Some(e)),
@@ -540,6 +541,7 @@ impl State {
         if self.config.features.enabled(core::Feature::DailyCheck) && self.check.report.is_none() {
             self.check.refresh();
         }
+        startup::observe(startup::DEFERRED_INIT_END, Instant::now());
     }
 
     pub fn toggle_feature(&mut self, feature: core::Feature) {
@@ -1951,6 +1953,7 @@ impl State {
                 }
             }
             Event::Refreshed(result) => {
+                startup::observe(startup::REFRESHED_HANDLER_BEGIN, Instant::now());
                 if self.edit_busy
                     || result.generation != core::mutation_generation()
                     || result.options != self.refresh_options()
@@ -1988,20 +1991,6 @@ impl State {
                     handle.invalidate();
                 }
                 self.cancel_missing_summary(known, &meetings, &retained);
-                for meeting in &meetings {
-                    if meeting.has_summary()
-                        && meeting
-                            .folder
-                            .parent()
-                            .is_some_and(|p| p == core::meetings_dir())
-                    {
-                        core::notes::draft::discard_final(
-                            &self.store.root,
-                            &meeting.folder,
-                            &meeting.id,
-                        );
-                    }
-                }
                 let mut content_changed = !same_catalog(&self.meetings, &meetings);
                 if content_changed {
                     let previous = std::mem::replace(&mut self.meetings, meetings);
@@ -2120,6 +2109,9 @@ impl State {
                 self.last_updated = refresh::updated_at(self.last_updated, shared, content_changed);
                 startup::observe(startup::DATA_LOADED, Instant::now());
                 let was_preview = self.launch_preview.take();
+                if was_preview.is_some() {
+                    startup::preview_cleared(Instant::now());
+                }
                 if was_preview.is_some() || content_changed {
                     self.capture_launch_snapshot();
                 }
@@ -2290,6 +2282,15 @@ fn setup(s: &mut State, waker: Waker) {
     }
     s.scan_tx = Some(refresh::start(waker, s.refresh_options()));
     startup::probe::mark(startup::probe::Stage::SetupComplete, Instant::now);
+}
+
+fn first_frame_launch(s: &mut State) {
+    first_frame_launch_with(s, State::launch_deferred_init);
+}
+
+fn first_frame_launch_with(s: &mut State, deferred_init: impl FnOnce(&mut State)) {
+    s.request_refresh();
+    deferred_init(s);
 }
 
 fn apply_pending(s: &mut State, headless: bool, tx: &mut Tx) -> (bool, usize) {
@@ -2519,6 +2520,7 @@ fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     if s.launch_preview.is_some() {
         return true;
     }
+    startup::input(Instant::now());
     if s.ask_settings.runner_picker_dismissed {
         return true;
     }
@@ -5543,7 +5545,15 @@ pub fn run() {
     let perf = std::sync::Arc::new(std::sync::Mutex::new(perf::Perf::start()));
     let perf_frames = perf.clone();
     let mut first_frame = false;
+    let mut input_seen = None;
     app = app.on_frame_encoded(move |f| {
+        let input = rune::last_input();
+        if input != input_seen {
+            input_seen = input;
+            if let Some(at) = input {
+                startup::input(at);
+            }
+        }
         if let Ok(mut perf) = perf_frames.lock() {
             perf.record(f);
         }
@@ -5555,13 +5565,7 @@ pub fn run() {
             startup::probe::mark(startup::probe::Stage::Encoded, || f.at());
             startup::observe(startup::FIRST_PAINT, f.at());
             refresh::first_frame();
-            refresh_handle.update(|s, _| {
-                s.launch_deferred_init();
-                if let Some(handle) = &s.scan_tx {
-                    handle.invalidate();
-                    handle.request(s.refresh_options());
-                }
-            });
+            refresh_handle.update(|s, _| first_frame_launch(s));
             if let Some(path) = &trace {
                 let micros = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
@@ -5651,6 +5655,48 @@ mod launch_snapshot_tests {
         assert!(
             preview_ms < 5_000,
             "preview first commit took {preview_ms}ms"
+        );
+    }
+
+    fn empty_preview(generation: u64) -> core::launch_snapshot::Snapshot {
+        core::launch_snapshot::Snapshot {
+            version: core::launch_snapshot::VERSION,
+            generation,
+            window_width: DEFAULT_SIZE.0,
+            window_height: DEFAULT_SIZE.1,
+            theme_mode: "system".into(),
+            sidebar_collapsed: None,
+            rows: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn first_refresh_request_precedes_deferred_init() {
+        crate::test_paths::isolate();
+        let (ready_send, ready) = mpsc::channel();
+        let handle = refresh::start_when(
+            std::sync::Arc::new(|| {}),
+            refresh::Options::default(),
+            move || {
+                let _ = ready_send.send(());
+                false
+            },
+        );
+        ready
+            .recv_timeout(Duration::from_secs(10))
+            .expect("refresh worker did not make its initial readiness check");
+        let mut state = State::new_in_preview(None, true, Some(empty_preview(30)));
+        state.scan_tx = Some(handle);
+        let (probe_send, probe) = mpsc::channel();
+
+        first_frame_launch_with(&mut state, move |_| {
+            let requested = ready.recv_timeout(Duration::from_secs(5)).is_ok();
+            probe_send.send(requested).unwrap();
+        });
+
+        assert!(
+            probe.recv_timeout(Duration::from_secs(10)).unwrap(),
+            "deferred init began before the first refresh request"
         );
     }
 

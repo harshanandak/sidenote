@@ -342,7 +342,12 @@ pub struct NativeRecorder {
     availability_probe: Option<Arc<dyn Fn() -> Availability + Send + Sync>>,
     hint: Mutex<LanguageHint>,
     state: Mutex<State>,
+    /// How long `finish` waits for the capture thread (and for either
+    /// thread during a failed start) before leaving it detached.
     join_timeout: Duration,
+    /// How long `finish` waits for the transcription worker; kept apart from
+    /// `join_timeout` so a slow transcriber never costs the captured audio.
+    transcription_join_timeout: Duration,
     capture_clock: Option<CaptureClock>,
 }
 
@@ -429,6 +434,7 @@ impl NativeRecorder {
                 last_finished: None,
             }),
             join_timeout: DEFAULT_JOIN_TIMEOUT,
+            transcription_join_timeout: DEFAULT_JOIN_TIMEOUT,
             capture_clock: None,
         }
     }
@@ -695,7 +701,9 @@ impl NativeRecorder {
         manifest.error = None;
         let transcribing_write = folder.write_manifest(&manifest);
         let (mut entries, first_error, mut transcription_error, transcription_warnings) =
-            match transcribe.and_then(|handle| bounded_join(handle, self.join_timeout)) {
+            match transcribe
+                .and_then(|handle| bounded_join(handle, self.transcription_join_timeout))
+            {
                 Some(Ok(outcome)) => {
                     let TranscriptionOutcome {
                         entries,
@@ -2712,9 +2720,80 @@ mod tests {
         }
     }
 
-    /// A transcriber that blocks until the test releases it.
+    /// A transcriber that blocks until the test releases it, and reports when
+    /// its worker has dropped it (the worker's last act).
     struct BlockingTranscriber {
         release: Arc<(Mutex<bool>, Condvar)>,
+        exited: mpsc::Sender<()>,
+    }
+
+    impl Drop for BlockingTranscriber {
+        fn drop(&mut self) {
+            let _ = self.exited.send(());
+        }
+    }
+
+    /// A rendezvous that lets a test hold a source at its end-of-stream:
+    /// the source marks `reached`, then waits for the test to `open` it.
+    struct EndGate {
+        state: Mutex<(bool, bool)>,
+        changed: Condvar,
+    }
+
+    impl EndGate {
+        fn new() -> Arc<Self> {
+            Arc::new(Self {
+                state: Mutex::new((false, false)),
+                changed: Condvar::new(),
+            })
+        }
+
+        fn reach_and_wait(&self) {
+            let mut state = lock(&self.state);
+            state.0 = true;
+            self.changed.notify_all();
+            while !state.1 {
+                state = self
+                    .changed
+                    .wait(state)
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+            }
+        }
+
+        fn reached(&self) -> bool {
+            lock(&self.state).0
+        }
+
+        fn open(&self) {
+            lock(&self.state).1 = true;
+            self.changed.notify_all();
+        }
+    }
+
+    /// A fixture source that delivers all its audio, then holds its
+    /// end-of-stream until the test opens the gate, so the capture thread
+    /// cannot finish until the test says so.
+    struct HeldEndSource {
+        inner: FixtureSource,
+        gate: Arc<EndGate>,
+    }
+
+    impl AudioSource for HeldEndSource {
+        fn source(&self) -> Source {
+            self.inner.source()
+        }
+
+        fn recv(&mut self, timeout: Duration) -> SourceEvent {
+            let event = self.inner.recv(timeout);
+            if event == SourceEvent::Ended {
+                self.gate.reach_and_wait();
+            }
+            event
+        }
+
+        fn stop(&mut self) {
+            self.inner.stop();
+        }
     }
 
     impl Transcriber for BlockingTranscriber {
@@ -2929,27 +3008,40 @@ mod tests {
         );
     }
 
+    /// A transcription worker that never finishes is abandoned with an
+    /// interrupted manifest, and a stop that arrives while the first stop
+    /// is still finishing waits for it and returns its report. Nothing here
+    /// depends on how long a step takes: the capture thread is held at its
+    /// end-of-stream until the concurrent stop is provably waiting, and the
+    /// blocked worker can never join, so a zero-length bound always expires.
     #[test]
     fn blocking_transcriber_times_out_stop_and_concurrent_stop_waits() {
         let root = tempfile::tempdir().unwrap();
         let release = Arc::new((Mutex::new(false), Condvar::new()));
         let factory_release = Arc::clone(&release);
+        let (exited_sender, exited) = mpsc::channel();
+        let gate = EndGate::new();
         let mut recorder = custom_recorder(
             root.path(),
-            Some(Box::new(FixtureSource::new(
-                Source::Microphone,
-                ASR_SAMPLE_RATE,
-                &speech_audio(),
-                1_600,
-            ))),
+            Some(Box::new(HeldEndSource {
+                inner: FixtureSource::new(
+                    Source::Microphone,
+                    ASR_SAMPLE_RATE,
+                    &speech_audio(),
+                    1_600,
+                ),
+                gate: Arc::clone(&gate),
+            })),
             None,
             Box::new(move || {
                 Ok(Box::new(BlockingTranscriber {
                     release: Arc::clone(&factory_release),
+                    exited: exited_sender.clone(),
                 }) as Box<dyn Transcriber>)
             }),
         );
-        recorder.join_timeout = Duration::from_millis(300);
+        recorder.join_timeout = Duration::from_secs(3_600);
+        recorder.transcription_join_timeout = Duration::ZERO;
         let recorder = Arc::new(recorder);
         let id = recorder
             .start(&StartRequest {
@@ -2959,17 +3051,29 @@ mod tests {
             })
             .unwrap();
         let folder = root.path().join(id.as_str());
-        wait_until("the microphone track to be written", || {
-            wav_samples(&folder.join("microphone.wav")) > 0
-        });
-        let concurrent = Arc::clone(&recorder);
-        let concurrent_id = id.clone();
-        let handle = thread::spawn(move || concurrent.stop(&concurrent_id));
+        wait_until("every sample to be delivered", || gate.reached());
+        let first = {
+            let recorder = Arc::clone(&recorder);
+            let id = id.clone();
+            thread::spawn(move || recorder.stop(&id))
+        };
         wait_until("the recorder to be finishing", || {
             recorder.status().unwrap() == RecorderStatus::Finishing(id.clone())
         });
-        let report = recorder.stop(&id).unwrap();
-        assert_eq!(handle.join().unwrap().unwrap(), report);
+        let second = {
+            let recorder = Arc::clone(&recorder);
+            let id = id.clone();
+            thread::spawn(move || recorder.stop(&id))
+        };
+        wait_until("the concurrent stop to be waiting", || {
+            matches!(
+                &*lock(&recorder.state),
+                State::Finishing { shared, .. } if Arc::strong_count(shared) == 3
+            )
+        });
+        gate.open();
+        let report = first.join().unwrap().unwrap();
+        assert_eq!(second.join().unwrap().unwrap(), report);
         let manifest = read_manifest(&folder);
         assert_eq!(manifest.status, MeetingStatus::Interrupted);
         let error = manifest.error.as_deref().unwrap();
@@ -2977,7 +3081,9 @@ mod tests {
         let (lock, ready) = &*release;
         *lock.lock().unwrap() = true;
         ready.notify_all();
-        thread::sleep(Duration::from_millis(300));
+        exited
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the released transcription worker to exit");
     }
 
     #[test]

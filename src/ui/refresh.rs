@@ -4,7 +4,10 @@
 mod coalesce;
 
 use super::{Waker, check, memory};
-use sidenote::core::{self, Meeting, Saved};
+use sidenote::{
+    core::{self, Meeting, Saved},
+    desktop::startup,
+};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -341,7 +344,7 @@ impl Data {
                 reads.skipped
             ));
         }
-        Self {
+        let data = Self {
             recent_meeting: core::ask_options::recent_meeting(
                 &core::meetings_dir(),
                 chrono::Utc::now().timestamp_millis(),
@@ -364,7 +367,19 @@ impl Data {
             memory,
             profile,
             check,
+        };
+        drop(scope);
+        for meeting in &data.meetings {
+            if meeting.has_summary()
+                && meeting
+                    .folder
+                    .parent()
+                    .is_some_and(|p| p == core::meetings_dir())
+            {
+                core::notes::draft::discard_final(&core::state_dir(), &meeting.folder, &meeting.id);
+            }
         }
+        data
     }
 }
 pub(super) fn retain_catalog(
@@ -765,7 +780,11 @@ pub(super) fn start(waker: Waker, initial: Options) -> Handle {
     })
 }
 
-fn start_when(waker: Waker, initial: Options, ready: impl Fn() -> bool + Send + 'static) -> Handle {
+pub(super) fn start_when(
+    waker: Waker,
+    initial: Options,
+    ready: impl Fn() -> bool + Send + 'static,
+) -> Handle {
     let (tx, rx) = mpsc::sync_channel(1);
     let tx = Arc::new(tx);
     let options = Arc::new(Mutex::new(initial));
@@ -812,7 +831,13 @@ fn start_when(waker: Waker, initial: Options, ready: impl Fn() -> bool + Send + 
                 next_background = now + EVERY;
             }
             let data = if refresh_needed(force, changed, &retry) {
+                startup::observe(startup::REFRESH_READ_BEGIN, Instant::now());
                 let (mut data, panicked) = read_caught(options);
+                startup::observe_meetings(
+                    startup::REFRESH_READ_END,
+                    Instant::now(),
+                    data.meetings.len(),
+                );
                 retry.complete(panicked || temporary || data.temporary);
                 data.search_index = reclaim.as_ref().and_then(|reclaim| {
                     let index = index_catalog(&data.meetings, generation, panicked)?;
