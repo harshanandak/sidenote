@@ -3622,7 +3622,7 @@ pub(super) mod tests {
     fn recording_page_shows_builtin_controls_without_a_recorder_picker() {
         crate::test_paths::isolate();
         let mut state = State::new();
-        super::super::models::scene(&mut state, "empty");
+        super::super::super::models::scene(&mut state, "empty");
         navigate(&mut state, Page::Hex, 0);
         let rt = settings_runtime(state, (1334.0, 900.0));
         for key in [
