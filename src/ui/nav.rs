@@ -1225,6 +1225,8 @@ fn profile(s: &State, p: Palette, page: Palette, wide: bool, layer: &mut Vec<El>
             let recorder = hex::recorder_state(s);
             let turn_on =
                 recorder == hex::RecorderState::NeedsAttention(hex::RecorderAction::TurnOn);
+            let recording_settings = s.native_backend_owns()
+                && matches!(recorder, hex::RecorderState::NeedsAttention(_));
             let summary_issue = helper_issue && idle_status;
             let name = match recorder {
                 hex::RecorderState::NeedsAttention(
@@ -1247,6 +1249,8 @@ fn profile(s: &State, p: Palette, page: Palette, wide: bool, layer: &mut Vec<El>
                     s.open_hex();
                     s.hex.section = if summary_issue {
                         hex::Section::Connect
+                    } else if recording_settings {
+                        hex::Section::Meetings
                     } else {
                         hex::Section::Dictation
                     };
@@ -2871,6 +2875,23 @@ mod tests {
         }
         assert!(rt.state.on_hex());
         assert_eq!(rt.state.hex.section, hex::Section::Dictation);
+    }
+
+    #[test]
+    fn profile_native_fix_item_opens_the_recording_settings() {
+        let mut rt = profile_recorder_fixture(true);
+        rt.state.hex.recorder_choice = sidenote::core::RecorderChoice::Native;
+        rt.state.ai_notes.error = None;
+        settle(&mut rt);
+        let want = if cfg!(target_os = "linux") {
+            hex::RecorderState::NeedsAttention(hex::RecorderAction::Unavailable)
+        } else {
+            hex::RecorderState::NeedsAttention(hex::RecorderAction::Fix)
+        };
+        assert_eq!(hex::recorder_state(&rt.state), want);
+        tap(&mut rt, "profile-fix");
+        assert!(rt.state.on_hex());
+        assert_eq!(rt.state.hex.section, hex::Section::Meetings);
     }
 
     #[test]
