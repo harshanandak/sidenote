@@ -509,7 +509,7 @@
 
   "src/ui/hex/connection/stop.rs": "a7722b5cd7a0781e5df92f3c96b9c2e6347d826dcbe3ee99e214e0ff379f54a3",
 
-  "src/ui/hex/connection/stop_tests.rs": "cf08079804a8f2cc70f4f33f1909fe7c6a772bd2a7b70537264692fead89bbd2",
+  "src/ui/hex/connection/stop_tests.rs": "02ffc6c50caf63adc29bb0584ba3eeb8cb8e6f5d7e5c15907e20891b951c3621",
 
   "src/ui/hex/connection/stop_tests/api.rs": "c22f3754fa781d1e84b0b1ffbdc01e690e31ed34258edba96d6ee5d392c64944",
 
@@ -524,8 +524,6 @@
   "src/ui/hex/connection/stop_tests/timing.rs": "6b56183ec3ff4130702baf68a8720373c0f555304adcb4cdfd6f44fb8a98b4cb",
 
   "src/ui/hex/settings.rs": "d76e26e17189d3fc7c35e50deaa7d1383f8825df984b8cc4f8008a4d6d70e769",
-
-  "src/ui/hex/setup.rs": "25d1ab28d3167bb458d355693ee513afdbee7a280b428a7917ce2e0c258dbba4",
 
   "src/ui/icons.rs": "b0a2bb8146e7fff559bc407c7690a3ede0d9c52f4b6d197c023fda5e36a12390",
 

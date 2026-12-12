@@ -109,9 +109,9 @@ app, a GGUF model (Sidenote's own, or shared read-only from Hex's models
 folder), and Windows capture. This replaces the earlier "Hex stays, opt-in
 only" decision. Sidenote keeps reading Hex's models
 (`sidenote_recorder::hex_models`) and meetings from `meetings_dir()`; the
-folder format in D1 is unchanged, so ingestion needs no change. The stored
-`recorder_choice` preference is ignored for recording until the settings
-slice removes the picker.
+folder format in D1 is unchanged, so ingestion needs no change. There is no
+recorder picker and no stored `recorder_choice` preference; an old value left in
+a saved `local/ui.json` is ignored on load.
 
 ### D6. Multi-language specialists stay in the app
 

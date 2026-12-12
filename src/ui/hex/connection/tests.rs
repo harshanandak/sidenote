@@ -417,78 +417,6 @@ fn a_paused_tick_schedules_a_window_recheck() {
 }
 
 #[test]
-#[cfg(windows)]
-fn unknown_status_does_not_offer_to_open_an_installed_hex() {
-    fn setup_view(state: &State, _: &mut rune::Cx<State>) -> rune::El {
-        hex::setup::card(state, theme::palette(false)).unwrap_or_else(rune::el)
-    }
-
-    struct RestoreInstallDetect(bool);
-    impl Drop for RestoreInstallDetect {
-        fn drop(&mut self) {
-            hex::SKIP_INSTALL_DETECT.set(self.0);
-        }
-    }
-    let _restore = RestoreInstallDetect(hex::SKIP_INSTALL_DETECT.replace(true));
-    let (mut state, mut client) = setup([], false);
-    state.hex.installation = sidenote::hex_install::Installation::Installed {
-        version: "0.0.0-dev-1085".into(),
-        exe: "fixture/hex.exe".into(),
-    };
-    client.replies[0].as_mut().unwrap().version = "0.0.0-dev-1083".into();
-    state.hex.caps_version = Some("0.0.0-dev-1083".into());
-    client.poll(&mut state);
-    assert!(state.hex_running(), "an update waiting does not stop Hex");
-    assert!(hex::setup::card(&state, theme::palette(false)).is_none());
-    let good = state.hex.status.as_ref().unwrap().as_ref().unwrap().clone();
-    state.hex_status_at(Ok(good), Instant::now() - Duration::from_secs(11));
-    assert!(state.hex_status_unknown());
-    assert!(hex::setup::card(&state, theme::palette(false)).is_none());
-    let mut runtime = rune::Runtime::new(state, setup_view, (640.0, 480.0), rune::Env::default());
-    runtime.state.hex.install = sidenote::hex_install::State::Complete;
-    for error in [
-        HexError::Timeout,
-        HexError::Failed {
-            code: None,
-            stderr_summary: "synthetic",
-        },
-    ] {
-        runtime
-            .state
-            .hex_apply(Msg::ObservedStatus(sample_status(|| Err(error))));
-        runtime.invalidate();
-        runtime.frame(0.0);
-        assert!(
-            runtime
-                .elements()
-                .iter()
-                .all(|element| element.key.as_deref() != Some("hex-setup-open"))
-        );
-    }
-    runtime.state.hex.install = sidenote::hex_install::State::Idle;
-    runtime
-        .state
-        .hex_apply(Msg::ObservedStatus(sample_status(|| {
-            Err(HexError::HexNotRunning)
-        })));
-    runtime.invalidate();
-    runtime.frame(0.0);
-    assert!(
-        runtime
-            .elements()
-            .iter()
-            .all(|element| element.key.as_deref() != Some("hex-setup-open"))
-    );
-    assert!(runtime.elements().iter().any(|element| {
-        element.key.as_deref() == Some("hex-install-progress")
-            && element
-                .text
-                .as_deref()
-                .is_some_and(|text| text.contains("Starting the recorder"))
-    }));
-}
-
-#[test]
 fn focus_trigger_requests_an_immediate_probe_while_not_running() {
     crate::test_paths::isolate();
     let (mut state, mut client) = setup([Err(HexError::HexNotRunning)], false);
@@ -612,7 +540,6 @@ fn native_id() -> sidenote_recorder::RecordingId {
 fn native_start_gate_ignores_hex_and_keys_off_availability() {
     let (mut state, mut client) = setup([], false);
     client.poll(&mut state);
-    state.hex.recorder_choice = sidenote::core::RecorderChoice::Native;
     state.hex.caps = Some(Capabilities::default());
     state.hex.installation = Installation::Missing;
     state.hex.status = Some(Err(HexError::HexNotRunning));
@@ -698,13 +625,9 @@ impl sidenote_recorder::RecorderBackend for StartRecordingStub {
 }
 
 #[test]
-fn start_uses_the_native_backend_even_when_the_stored_choice_is_hex() {
+fn start_uses_the_native_backend() {
     crate::test_paths::isolate();
     let (mut state, _client) = setup([], false);
-    assert_eq!(
-        state.hex.recorder_choice,
-        sidenote::core::RecorderChoice::Hex
-    );
     let stub = std::sync::Arc::new(StartRecordingStub {
         status: std::sync::Mutex::new(sidenote_recorder::RecorderStatus::Idle),
         starts: std::sync::Mutex::new(Vec::new()),
@@ -747,10 +670,6 @@ fn native_stop_and_status_route_to_the_backend_owning_the_recording() {
             started_at_ms: 1_765_262_400_000,
         },
     }));
-    assert_eq!(
-        state.hex.recorder_choice,
-        sidenote::core::RecorderChoice::Hex
-    );
     assert_eq!(hex::stop_blocked(&state), None);
     assert!(matches!(
         state.recorder_status(),
@@ -761,17 +680,14 @@ fn native_stop_and_status_route_to_the_backend_owning_the_recording() {
         super::super::native_start_block_reason(&state, sidenote_recorder::Availability::Ready),
         Some("Already recording")
     );
-    assert!(state.recorder_choice_change_blocked());
 
     state.hex.native_recorder = Some(std::sync::Arc::new(StubBackend {
         status: sidenote_recorder::RecorderStatus::Idle,
     }));
-    state.hex.recorder_choice = sidenote::core::RecorderChoice::Native;
     assert_eq!(
         hex::stop_blocked(&state),
         Some("No built-in recording is active.")
     );
-    assert!(!state.recorder_choice_change_blocked());
 }
 
 #[test]
@@ -779,7 +695,6 @@ fn native_confirmed_start_binds_without_the_hex_cap() {
     crate::test_paths::isolate();
     let (mut state, mut client) = setup([], false);
     client.poll(&mut state);
-    state.hex.recorder_choice = sidenote::core::RecorderChoice::Native;
     state.hex.caps = Some(Capabilities::default());
     assert!(!state.hex.can(Feature::ConfirmedStartId));
     let root = sidenote::core::state_dir();
@@ -818,7 +733,6 @@ fn native_confirmed_start_binds_without_the_hex_cap() {
 #[test]
 fn native_stop_completion_releases_the_recorder_only_when_applied() {
     let (mut state, _client) = setup([], false);
-    state.hex.recorder_choice = sidenote::core::RecorderChoice::Native;
     state.hex.native_recorder = Some(std::sync::Arc::new(StubBackend {
         status: sidenote_recorder::RecorderStatus::Recording {
             id: native_id(),
@@ -845,7 +759,6 @@ fn native_stop_completion_releases_the_recorder_only_when_applied() {
 fn native_failed_stop_retains_the_recorder_for_a_retry() {
     crate::test_paths::isolate();
     let (mut state, _client) = setup([], false);
-    state.hex.recorder_choice = sidenote::core::RecorderChoice::Native;
     state.hex.native_recorder = Some(std::sync::Arc::new(StubBackend {
         status: sidenote_recorder::RecorderStatus::Finishing(native_id()),
     }));
@@ -868,7 +781,6 @@ fn native_failed_stop_retains_the_recorder_for_a_retry() {
 fn native_recording_confirms_the_live_start_without_hex_status() {
     crate::test_paths::isolate();
     let (mut state, _client) = setup([], false);
-    state.hex.recorder_choice = sidenote::core::RecorderChoice::Native;
     state.hex.native_recorder = Some(std::sync::Arc::new(StubBackend {
         status: sidenote_recorder::RecorderStatus::Recording {
             id: native_id(),
@@ -1048,7 +960,6 @@ fn native_watcher_publishes_live_status_without_hex() {
         started_at_ms,
     });
     let (mut state, _client) = setup([], false);
-    state.hex.recorder_choice = sidenote::core::RecorderChoice::Native;
     state.hex.status = Some(Err(HexError::HexNotRunning));
     state.hex.native_recorder = Some(stub.clone());
     state.live = Some(crate::ui::live::Live::scene(
@@ -1154,7 +1065,6 @@ fn native_pause_and_resume_are_scoped_to_the_recording_id() {
         started_at_ms: 1_765_262_400_000,
     });
     let (mut state, _client) = setup([], false);
-    state.hex.recorder_choice = sidenote::core::RecorderChoice::Native;
     state.hex.native_recorder = Some(stub.clone());
     state.live = Some(crate::ui::live::Live::scene(
         crate::ui::live::Phase::Recording,
@@ -1211,7 +1121,6 @@ fn native_pause_and_resume_are_scoped_to_the_recording_id() {
 fn native_parts_sync_retries_adoption_once_the_manifest_lands() {
     crate::test_paths::isolate();
     let (mut state, _client) = setup([], false);
-    state.hex.recorder_choice = sidenote::core::RecorderChoice::Native;
     state.hex.native_recorder = Some(native_control_stub(
         sidenote_recorder::RecorderStatus::Recording {
             id: native_id(),
@@ -1271,7 +1180,6 @@ fn native_resume_for_another_meeting_does_not_resume_the_active_recording() {
         .lock()
         .unwrap_or_else(|error| error.into_inner()) = true;
     let (mut state, _client) = setup([], false);
-    state.hex.recorder_choice = sidenote::core::RecorderChoice::Native;
     state.hex.native_recorder = Some(stub.clone());
     let root = sidenote::core::state_dir();
     let other = sidenote::core::meeting_parts::Meeting {
@@ -1328,7 +1236,6 @@ fn native_generate_for_another_meeting_does_not_stop_the_active_recording() {
         started_at_ms: 1_765_262_400_000,
     });
     let (mut state, _client) = setup([], false);
-    state.hex.recorder_choice = sidenote::core::RecorderChoice::Native;
     state.hex.native_recorder = Some(stub.clone());
     let other = sidenote::core::meeting_parts::Meeting {
         id: "1765262403000-9".to_owned(),
@@ -1372,7 +1279,6 @@ fn failed_stop_dispatch_keeps_recorder_for_retry() {
         started_at_ms: 1_765_262_400_000,
     });
     let (mut state, _client) = setup([], false);
-    state.hex.recorder_choice = sidenote::core::RecorderChoice::Native;
     state.hex.native_recorder = Some(stub.clone());
 
     state.apply_event(crate::ui::Event::Hex(Msg::RecordDispatchFailed(
@@ -1399,7 +1305,6 @@ fn stale_native_generation_after_release_is_ignored() {
         started_at_ms: 1_765_262_400_000,
     });
     let (mut state, _client) = setup([], false);
-    state.hex.recorder_choice = sidenote::core::RecorderChoice::Native;
     state.hex.native_recorder = Some(stub.clone());
     state.live = Some(crate::ui::live::Live::scene(
         crate::ui::live::Phase::Starting,
@@ -1442,7 +1347,6 @@ fn resumed_pending_start_routes_pause_and_resume_to_native_backend() {
         .lock()
         .unwrap_or_else(|error| error.into_inner()) = true;
     let (mut state, _client) = setup([], false);
-    state.hex.recorder_choice = sidenote::core::RecorderChoice::Native;
     state.hex.native_recorder = Some(stub.clone());
     let meeting = sidenote::core::meeting_parts::Meeting {
         id: "1765262400000-10".to_owned(),
@@ -1529,13 +1433,9 @@ fn resume_starts_built_in_recording_with_hex_absent() {
 }
 
 #[test]
-fn hex_path_output_is_unchanged_when_the_choice_is_hex() {
+fn live_output_is_unchanged_without_a_native_recording() {
     let (mut state, mut client) = setup([], true);
     client.poll(&mut state);
-    assert_eq!(
-        state.hex.recorder_choice,
-        sidenote::core::RecorderChoice::Hex
-    );
     assert!(state.native_live_snapshot().is_none());
     assert!(state.hex.native_watcher.is_none());
     let palette = theme::palette(false);
