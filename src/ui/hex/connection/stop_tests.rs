@@ -366,41 +366,6 @@ fn malformed_hex_status_preserves_stop_and_in_flight_recording() {
     assert!(state.hex.running(), "earlier good status was discarded");
 }
 
-#[test]
-fn long_hex_build_wraps_in_narrow_settings() {
-    if isolated_api_test("long_hex_build_wraps_in_narrow_settings") {
-        return;
-    }
-    let (api, mut state, now) = Fixture::start();
-    let build = format!("1.2.3-{}", "W".repeat(74));
-    api.data.lock().unwrap().status_reply =
-        Some(json!({"version":4,"status":"status","app_version":build}));
-    state.hex_apply(Msg::ObservedStatus((now, state.hex.engine.status())));
-    state.hex_open = true;
-    settings::navigate(&mut state, settings::Page::Hex, 0);
-    let rt = settings::tests::settings_runtime(state, (360.0, 900.0));
-    let reason = rt
-        .elements()
-        .into_iter()
-        .find(|e| e.key.as_deref() == Some("hex-unavailable-reason"))
-        .unwrap();
-    assert!(reason.text.as_deref().unwrap().contains(&build));
-    let [x, y, w, h] = reason.rect;
-    let mut count = 0;
-    for glyph in &rt.instances {
-        let [gx, gy, gw, _] = glyph.rect;
-        if glyph.params[1] == rune::render::KIND_GLYPH && gx >= x - 1.0 && (y..y + h).contains(&gy)
-        {
-            assert!(
-                gx + gw <= (x + w).min(344.0) + 1.0,
-                "build label crossed the Settings column"
-            );
-            count += 1;
-        }
-    }
-    assert!(count >= 80, "expected the long label to be rendered");
-}
-
 #[cfg(target_os = "linux")]
 fn pending_notes(state: &mut State, api: &Fixture, text: &str) -> u64 {
     use crate::ui::live::Phase;

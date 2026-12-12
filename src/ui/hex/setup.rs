@@ -23,6 +23,7 @@ impl State {
         true
     }
 
+    #[allow(dead_code)]
     fn recheck_hex_meetings(&mut self) {
         if super::super::isolated() || self.hex.busy_keys.contains("meetings.enabled") {
             return;
@@ -87,6 +88,7 @@ impl State {
         changed || loading != self.hex.data_loading
     }
 
+    #[allow(dead_code)]
     fn install_hex(&mut self) {
         if install_scene() || self.hex.running() || self.hex.install_busy() {
             return;
@@ -143,6 +145,7 @@ impl State {
     }
 
     #[cfg(windows)]
+    #[allow(dead_code)]
     fn hex_download_page(&mut self) {
         if super::super::isolated() {
             return;
@@ -173,6 +176,7 @@ impl State {
     #[cfg(not(windows))]
     pub(in crate::ui) fn open_installed_hex(&mut self) {}
     #[cfg(not(windows))]
+    #[allow(dead_code)]
     fn hex_download_page(&mut self) {
         self.hex.install = InstallState::Failed("Hex installation is unavailable on Linux.");
     }
@@ -227,6 +231,7 @@ pub(super) fn meetings_auto_pending(s: &State) -> bool {
         && (meetings_can_try(h) || unknown)
 }
 
+#[allow(dead_code)]
 fn meetings_card(s: &State, p: Palette) -> Option<El> {
     if meetings_auto_pending(s) {
         return None;
@@ -270,6 +275,7 @@ fn meetings_card(s: &State, p: Palette) -> Option<El> {
         .child(actions))
 }
 
+#[allow(dead_code)]
 pub(super) fn card(s: &State, p: Palette) -> Option<El> {
     let h = &s.hex;
     if cfg!(target_os = "linux") && !h.running() {

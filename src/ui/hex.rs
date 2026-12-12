@@ -7,7 +7,7 @@
 use super::{
     Event, State, roles,
     theme::Palette,
-    widgets::{badge, hairline, pressable, scroll},
+    widgets::{hairline, pressable, scroll},
 };
 mod connection;
 mod meeting_languages;
@@ -83,6 +83,7 @@ pub(super) fn auto_launch_starting(h: &HexState) -> bool {
     !auto_launch_copy_guarded(h) && auto_launch_eligible(h) && !auto_launch_failed(h)
 }
 
+#[allow(dead_code)]
 pub(super) fn auto_launch_failed_copy(h: &HexState) -> bool {
     !auto_launch_copy_guarded(h) && auto_launch_eligible(h) && auto_launch_failed(h)
 }
@@ -276,6 +277,7 @@ pub enum Msg {
     },
     Settings(Result<Vec<Setting>, HexError>),
     AudioSettings(Result<(), HexError>, Result<Vec<Setting>, HexError>),
+    #[allow(dead_code)]
     Labs(
         Result<sidenote::hex_labs::Snapshot, HexError>,
         Result<(), HexError>,
@@ -3221,27 +3223,6 @@ fn note(text: &str, p: Palette) -> El {
         .mb(8.0)
 }
 
-fn summary_line(s: &State, p: Palette) -> El {
-    let (_, status) = indicator(s, p);
-    let missing =
-        s.hex.stopped() && s.hex.installation == sidenote::hex_install::Installation::Missing;
-    settings::setting_row(
-        s,
-        "hex-status",
-        "Recording",
-        if s.hex.running() {
-            "Recording support is running. Check its status here before recording."
-        } else if missing {
-            "Needed to record and transcribe meetings."
-        } else {
-            "Check recording support before recording."
-        },
-        roles::CONTROL.wrap(status, p.soft),
-        false,
-        p,
-    )
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ModelAction {
     Use,
@@ -3261,100 +3242,6 @@ fn model_action(model: &ModelInfo, can_install: bool) -> Option<ModelAction> {
         Some(ModelAction::Use)
     }
 }
-fn model_section(s: &State, p: Palette) -> El {
-    let h = &s.hex;
-    let mut sec = col().key("hex-models").w_full();
-    // The list below marks the selected model, so this line only stands in when it is empty.
-    if let Some(st) = h.state().filter(|_| h.models.is_empty()) {
-        let m = &st.model;
-        let name = m
-            .name
-            .clone()
-            .or_else(|| m.id.clone())
-            .unwrap_or_else(|| "Unknown".into());
-        let mut r = row()
-            .w_full()
-            .gap(8.0)
-            .items_center()
-            .flex_wrap()
-            .py(6.0)
-            .child(
-                roles::SMALL
-                    .medium()
-                    .wrap(format!("Selected: {name}"), p.ink),
-            );
-        r = r.child(match m.installed {
-            Some(true) => badge("Installed", p.ok, Some(p.okbg)),
-            Some(false) => badge("Not installed", p.warn, Some(p.warnbg)),
-            None => badge("Install state unknown", p.soft, Some(p.chip)),
-        });
-        if m.preparing.is_some() {
-            r = r.child(badge("Preparing", p.ink, Some(p.chip)));
-        }
-        sec = sec.child(r);
-    }
-    if let Some(n) = h.models_note.filter(|_| h.running()) {
-        sec = sec.child(note(n, p));
-    }
-    for m in &h.models {
-        let mut r = row()
-            .key(format!("hex-model-{}", m.id))
-            .w_full()
-            .gap(8.0)
-            .py(5.0)
-            .items_center()
-            .flex_wrap()
-            .child(
-                if m.selected {
-                    roles::NAME.wrap(m.name.clone(), p.ink)
-                } else {
-                    roles::SMALL.wrap(m.name.clone(), p.ink)
-                }
-                .w(170.0),
-            )
-            .child(
-                roles::META
-                    .wrap(format!("{}  {}", m.languages.join(", "), m.size), p.faint)
-                    .w(190.0),
-            )
-            .child(
-                if m.installed {
-                    badge("Installed", p.ok, None)
-                } else {
-                    badge("Not installed", p.faint, None)
-                }
-                .w(100.0),
-            );
-        if m.selected {
-            r = r.child(roles::CONTROL.line("Selected", p.soft));
-        }
-        if let Some(action) = model_action(m, h.can(Feature::ModelInstall)) {
-            let (label, feature, key) = match action {
-                ModelAction::Use => ("Use", Feature::ModelUse, "use"),
-                ModelAction::Install => ("Install", Feature::ModelInstall, "install"),
-                ModelAction::OpenHex => ("Install in Hex", Feature::WindowShow, "open"),
-            };
-            let id = m.id.clone();
-            let idle = !h.model_busy
-                && h.recording().is_none()
-                && h.state()
-                    .is_some_and(|st| st.dictating == Some(false) && st.model.preparing.is_none());
-            r = r.child(
-                crate::ui::widgets::button(
-                    label,
-                    &format!("hex-model-{key}-{}", m.id),
-                    crate::ui::widgets::ButtonRole::Secondary,
-                    p,
-                )
-                .disabled(h.installation_blocker().is_some() || !idle || !h.can(feature))
-                .on_press(move |s: &mut State| s.hex_change_model(&id, action)),
-            );
-        }
-        sec = sec.child(r);
-    }
-    sec
-}
-
 fn vocabulary_section(s: &State, k: &Kit, p: Palette) -> El {
     let h = &s.hex;
     let can_add = h.can(Feature::VocabularyAdd) && !h.vocab_busy;

@@ -23,11 +23,10 @@ pub struct Settings {
     pub navigation_open: bool,
     /// The settings list is folded away in a window wide enough to show it.
     pub nav_hidden: bool,
+    #[allow(dead_code)]
     pub labs: sidenote::hex_labs::Snapshot,
+    #[allow(dead_code)]
     pub labs_loading: bool,
-    labs_show_all: bool,
-    labs_version: Option<String>,
-    lab_confirm: Option<String>,
     pub lab_error: Option<String>,
     jump_active: usize,
     jump_requested: Option<usize>,
@@ -133,7 +132,7 @@ impl Page {
             Self::Experimental => Section::Experimental.name(),
             Self::Tasks => "Tasks",
             Self::People => "People",
-            Self::Hex => "Hex and dictation",
+            Self::Hex => "Recording",
             Self::Helpers => "Models and agents",
             Self::ConnectedApps => "Connected apps",
             Self::Appearance => "Appearance and startup",
@@ -283,7 +282,6 @@ pub(crate) fn navigate(s: &mut State, page: Page, tab: usize) {
         s.hex_check_settings();
     }
     s.hex.shell.navigation_open = false;
-    s.hex.shell.lab_confirm = None;
     s.hex.shell.jump_active = 0;
     s.hex.shell.jump_requested = None;
     s.hex.shell.jump_origin = 0.0;
@@ -354,17 +352,9 @@ pub fn tick(s: &mut State, _tx: &mut Tx) -> bool {
         load_kb(s);
         changed = true;
     }
-    if s.on_hex() && active(s) == (Page::Meetings, 0) && !s.hex.shell.recorder_microphones_loaded {
+    let recording_settings = active(s) == (Page::Meetings, 0) || active(s).0 == Page::Hex;
+    if s.on_hex() && recording_settings && !s.hex.shell.recorder_microphones_loaded {
         refresh_recorder_microphones(s);
-        changed = true;
-    }
-    if rune::tooling::headless_run().is_none()
-        && let Some(version) = s.hex.state().map(|state| state.version.clone())
-        && s.hex.shell.labs_version.as_ref() != Some(&version)
-        && !s.hex.shell.labs_loading
-    {
-        s.hex.shell.labs_version = Some(version);
-        refresh_labs(s, None);
         changed = true;
     }
     if s.on_hex() && !jump_groups(active(s).0, active(s).1).is_empty() {
@@ -502,21 +492,16 @@ pub(crate) fn row_control(s: &State, control: El) -> El {
     }
 }
 
-fn ownership_text(page: Page) -> &'static str {
-    if page == Page::Hex {
-        "These settings live in Hex and also change Hex."
-    } else {
-        "Settings labeled Hex also change Hex."
-    }
+fn ownership_text() -> &'static str {
+    "Settings labeled Hex also change Hex."
 }
-fn ownership(page: Page, p: Palette) -> El {
+fn ownership(p: Palette) -> El {
     row()
         .w_full()
         .items_center()
         .gap(6.0)
         .mt(10.0)
-        .children((page == Page::Hex).then(|| icons::draw(&icons::HEX_MARK, 14.0, p.soft)))
-        .child(roles::SMALL.wrap(ownership_text(page), p.soft))
+        .child(roles::SMALL.wrap(ownership_text(), p.soft))
 }
 pub(crate) fn row_icon(key: &str) -> &'static rune::Icon {
     match key.trim_start_matches("hs-") {
@@ -1233,9 +1218,33 @@ fn app_index() -> Vec<Destination> {
             true,
         ),
         entry(
-            "legacy-hex-models",
-            "Hex dictation model",
-            "model",
+            "recorder-microphone-row",
+            "Microphone",
+            "microphone input recording audio built-in",
+            Page::Hex,
+            0,
+            false,
+        ),
+        entry(
+            "recorder-system-audio-row",
+            "Record system audio",
+            "system audio output other side call recording built-in",
+            Page::Hex,
+            0,
+            false,
+        ),
+        entry(
+            "recorder-gguf-row",
+            "Speech model",
+            "speech model parakeet gguf download recording built-in",
+            Page::Hex,
+            0,
+            false,
+        ),
+        entry(
+            "recorder-native-note",
+            "Built-in recorder readiness",
+            "ready missing worker speech model recording built-in",
             Page::Hex,
             0,
             false,
@@ -1329,7 +1338,7 @@ fn index_for_channel(s: &State, channel: Channel) -> Vec<Destination> {
         s.hex
             .settings
             .iter()
-            .filter(|st| !readable::windows_only_hidden(st))
+            .filter(|st| !readable::windows_only_hidden(st) && location(st).0 != Page::Hex)
             .map(|st| {
                 let (page, tab, advanced) = location(st);
                 let key = if matches!(
@@ -1817,6 +1826,7 @@ fn recorder_save_failed(s: &mut State) {
     s.feature_error = Some("Could not save recorder settings. Try again.".into());
 }
 
+#[allow(dead_code)]
 fn set_recorder_choice(s: &mut State, choice: RecorderChoice) {
     if choice != s.hex.recorder_choice && s.recorder_choice_change_blocked() {
         s.feature_error = Some("Stop the current recording before switching the recorder.".into());
@@ -1914,64 +1924,12 @@ fn microphone_current_label<'a>(
         .map_or("System default", String::as_str)
 }
 
-fn recorder_picker(s: &State, p: Palette) -> El {
-    let options = [
-        (RecorderChoice::Hex, "recorder-hex", "Hex"),
-        (RecorderChoice::Native, "recorder-native", "Built-in"),
-    ];
-    let count = options.len();
-    row()
-        .key("recorder-options")
-        .role("radiogroup")
-        .label("Recorder")
-        .focus_group()
-        .w_full()
-        .gap(12.0)
-        .px(4.0)
-        .py(14.0)
-        .border_sides([1.0, 0.0, 0.0, 0.0], p.line)
-        .children(
-            options
-                .into_iter()
-                .enumerate()
-                .map(|(index, (choice, key, label))| {
-                    let selected = s.hex.recorder_choice == choice;
-                    col()
-                        .key(key)
-                        .role("radio")
-                        .label(label)
-                        .position_in_set(index + 1, count)
-                        .focusable(true)
-                        .focus_selected(selected)
-                        .focus_ring(2.0, 1.0, p.accent)
-                        .cursor(rune::Cursor::Pointer)
-                        .items_center()
-                        .px(14.0)
-                        .py(8.0)
-                        .radius(999.0)
-                        .fill(if selected { p.chip } else { Color::TRANSPARENT })
-                        .border(1.0, if selected { p.ink } else { p.line })
-                        .child(roles::CONTROL.line(label, p.ink).key("label").a11y_hidden())
-                        .on_press(move |s: &mut State| set_recorder_choice(s, choice))
-                        .on_key(move |s, event, tx| {
-                            if event.key != Key::Enter || event.mods != rune::Mods::default() {
-                                return false;
-                            }
-                            if !tx.key_repeat() {
-                                set_recorder_choice(s, choice);
-                            }
-                            true
-                        })
-                }),
-        )
-}
-
 fn recording_audio(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
     let devices = &s.hex.shell.recorder_microphones;
     let microphone_help = if devices.is_empty() {
         "No microphone list is available here. The built-in recorder uses the system default."
     } else {
-        "Used by the built-in recorder. Hex chooses its own microphone."
+        "Used by the built-in recorder."
     };
     let microphone = if devices.is_empty() {
         roles::CONTROL.line("System default", p.soft)
@@ -2001,17 +1959,13 @@ fn recording_audio(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
             .build(&row_field_kit(k, p), layer)
     };
     let system_audio = s.hex.recorder_system_audio;
-    let mut out = col()
+    let note = match sidenote::recorder::native_availability() {
+        sidenote_recorder::Availability::Ready => "Built-in recorder is ready.".to_owned(),
+        sidenote_recorder::Availability::Unavailable(message)
+        | sidenote_recorder::Availability::NeedsSetup(message) => message,
+    };
+    col()
         .w_full()
-        .child(setting_row(
-            s,
-            "recorder-choice-row",
-            "Recorder",
-            "Hex records through the Hex app. Built-in records on this PC without Hex.",
-            recorder_picker(s, p),
-            true,
-            p,
-        ))
         .child(setting_row(
             s,
             "recorder-microphone-row",
@@ -2025,33 +1979,23 @@ fn recording_audio(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
             s,
             "recorder-system-audio-row",
             "Record system audio",
-            "Also capture the other side of the call from the system output. Used by the built-in recorder.",
+            "Also capture the other side of the call from the system output.",
             Switch::new(system_audio)
                 .label("Record system audio")
                 .hide_label()
-                .on_toggle(move |s: &mut State| {
-                    set_recorder_system_audio(s, !system_audio)
-                })
+                .on_toggle(move |s: &mut State| set_recorder_system_audio(s, !system_audio))
                 .build(k)
                 .key("recorder-system-audio-toggle"),
             true,
             p,
-        ));
-    if s.hex.recorder_choice == RecorderChoice::Native {
-        let note = match sidenote::recorder::native_availability() {
-            sidenote_recorder::Availability::Ready => "Built-in recorder is ready.".to_owned(),
-            sidenote_recorder::Availability::Unavailable(message)
-            | sidenote_recorder::Availability::NeedsSetup(message) => message,
-        };
-        out = out.child(
+        ))
+        .child(
             roles::SMALL
                 .wrap(note, p.soft)
                 .padding(14.0)
                 .key("recorder-native-note"),
-        );
-        out = out.child(recorder_gguf_download(s, p));
-    }
-    out
+        )
+        .child(recorder_gguf_download(s, p))
 }
 
 /// The built-in recorder's speech-model download: the pinned Parakeet GGUF (Hex's catalog pin, ported in `sidenote-recorder`), installed through the same verified store as the meeting models. Hidden once Sidenote's own store holds any GGUF speech model; a model available only in Hex's folder is shown ready and shared read-only instead, and a lone `.part` file still offers Resume.
@@ -2100,6 +2044,51 @@ fn recorder_gguf_download(s: &State, p: Palette) -> El {
         true,
         p,
     )
+}
+
+fn hex_meetings_exist_in(meetings: &std::path::Path) -> bool {
+    std::fs::read_dir(meetings).is_ok_and(|entries| {
+        entries.flatten().any(|entry| {
+            entry.file_type().is_ok_and(|kind| kind.is_dir())
+                && entry.path().join("manifest.json").is_file()
+        })
+    })
+}
+
+fn hex_import_card(p: Palette) -> Option<El> {
+    let models = sidenote::recorder::hex_gguf_models();
+    let meetings = hex_meetings_exist_in(&sidenote::core::meetings_dir());
+    if models.is_empty() && !meetings {
+        return None;
+    }
+    let mut body = col().w_full().padding(14.0).gap(8.0);
+    if !models.is_empty() {
+        body = body.child(roles::SMALL.wrap("Hex speech models found", p.soft));
+        for (id, _) in models {
+            let name = sidenote::core::model_catalog::model(id).map_or(id, |model| model.name);
+            body = body.child(
+                row()
+                    .key(format!("from-hex-model-{id}"))
+                    .w_full()
+                    .items_center()
+                    .gap(8.0)
+                    .child(roles::CONTROL.wrap(name, p.ink).grow(1.0).min_w(0.0))
+                    .child(roles::META.line("Used read-only", p.soft)),
+            );
+        }
+        body = body.child(roles::SMALL.wrap(
+            "Sidenote reads these files in place and does not change Hex's copies.",
+            p.soft,
+        ));
+    }
+    if meetings {
+        body = body.child(
+            roles::SMALL
+                .wrap("Hex meetings on this PC appear in Sidenote.", p.soft)
+                .key("from-hex-meetings"),
+        );
+    }
+    Some(settings_card("From Hex", body, p).key("from-hex-card"))
 }
 
 fn save_labs(s: &mut State, edit: impl FnOnce(&mut sidenote::core::meeting_watch::Labs)) {
@@ -2459,206 +2448,14 @@ fn sync_page(s: &State, k: &Kit, p: Palette) -> El {
             .child(settings_card("Labs", relay_labs(s, k, p), p).key("relay-labs-card"))
     }
 }
-fn jump_groups(page: Page, _tab: usize) -> &'static [&'static str] {
-    if page == Page::Hex { &HEX_GROUPS } else { &[] }
+fn jump_groups(_page: Page, _tab: usize) -> &'static [&'static str] {
+    &[]
 }
-const HEX_GROUPS: [&str; 7] = [
-    "Engine",
-    "Shortcuts",
-    "Dictation",
-    "Speech model",
-    "Compatibility",
-    "Connection",
-    "Hex Labs",
-];
 fn hex_group(index: usize, body: El) -> El {
     body.key(format!("settings-group-{index}"))
         .on_layout(move |s: &mut State, rect| {
             s.hex.shell.jump_positions.insert(index, rect[1]);
         })
-}
-fn hex_group_rows(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>, group: usize) -> El {
-    let mut body = col().w_full();
-    for st in &s.hex.settings {
-        if readable::windows_only_hidden(st) || location(st).0 != Page::Hex {
-            continue;
-        }
-        let index = if matches!(st.key.as_str(), "network.proxy" | "cloud.api_key") {
-            5
-        } else if location(st).2 {
-            4
-        } else if matches!(place(st), Place::In(Section::Shortcuts)) {
-            1
-        } else {
-            2
-        };
-        if index == group {
-            body = body.child(super::setting_row(s, k, st, place(st), p, layer));
-        }
-    }
-    body
-}
-fn refresh_labs(s: &mut State, enable: Option<String>) {
-    if s.hex.shell.labs_loading || rune::tooling::headless_run().is_some() {
-        return;
-    }
-    s.hex.shell.labs_loading = true;
-    s.hex.shell.lab_error = None;
-    s.hex.shell.labs = Default::default();
-    s.hex_spawn(move |engine| {
-        let result = enable.as_deref().map_or(Ok(()), |id| engine.enable_lab(id));
-        let snapshot = engine.labs();
-        Msg::Labs(snapshot, result)
-    });
-}
-fn labs_group(s: &State, p: Palette) -> El {
-    use sidenote::hex_labs::{Group, Snapshot};
-    let unknown = Snapshot::default();
-    let snapshot = if s.hex.running() {
-        &s.hex.shell.labs
-    } else {
-        &unknown
-    };
-    let mut out = col().key("hex-labs").w_full().mt(18.0).child(
-        panel(p).child(setting_row(
-            s,
-            "hex-labs-refresh",
-            "Hex Labs",
-            "Hex Labs that change what Sidenote sees.",
-            crate::ui::widgets::action(
-                if s.hex.shell.labs_loading {
-                    "Reading..."
-                } else {
-                    "Refresh"
-                },
-                p,
-            )
-            .key("hex-labs-refresh-button")
-            .button_disabled(s.hex.shell.labs_loading || !s.hex.running())
-            .on_press(|s: &mut State| refresh_labs(s, None)),
-            false,
-            p,
-        )),
-    );
-    if let Some(error) = &s.hex.shell.lab_error {
-        out = out.child(roles::SMALL.wrap(error, p.warn).role("alert").padding(14.0));
-    }
-    let relevant = snapshot.relevant();
-    for group in Group::ALL {
-        let members: Vec<_> = relevant
-            .iter()
-            .filter(|(id, _, _)| snapshot.group(id, s.hex.shell.labs_show_all) == Some(group))
-            .collect();
-        if members.is_empty() {
-            continue;
-        }
-        let mut rows = col().w_full();
-        for (id, _, _) in members.iter() {
-            rows = rows.child(lab_row(s, snapshot, id, p));
-        }
-        out = out.child(
-            settings_card(group.name(), rows, p).key(format!("hex-labs-group-{}", group.key())),
-        );
-    }
-    if relevant
-        .iter()
-        .any(|(id, _, _)| snapshot.group(id, false).is_none() && snapshot.group(id, true).is_some())
-    {
-        out = out.child(
-            crate::ui::cards::fold_control(
-                "Show all",
-                "hex-labs-show-all",
-                s.hex.shell.labs_show_all,
-                p,
-            )
-            .mt(12.0)
-            .on_press(|s: &mut State| s.hex.shell.labs_show_all = !s.hex.shell.labs_show_all),
-        );
-    }
-    out
-}
-fn lab_row(s: &State, snapshot: &sidenote::hex_labs::Snapshot, id: &str, p: Palette) -> El {
-    use sidenote::hex_labs::{UNKNOWN_EFFECT, find};
-    let lab = find(id);
-    let name = snapshot.name(id);
-    let effect = lab.map_or(UNKNOWN_EFFECT, |lab| lab.effect);
-    let state = snapshot.state(id);
-    let mut controls = row().items_center().gap(8.0).child(
-        roles::META
-            .wrap(
-                match state {
-                    Some(true) => "On",
-                    Some(false) => "Off",
-                    None => "Unknown",
-                },
-                p.soft,
-            )
-            .key(format!("hex-lab-state-{id}")),
-    );
-    if snapshot.can_enable(id) {
-        let id = id.to_owned();
-        controls = controls.child(
-            crate::ui::widgets::row_button(
-                "Turn on",
-                &format!("hex-lab-enable-{id}"),
-                crate::ui::widgets::ButtonRole::Primary,
-                p,
-            )
-            .label(format!("Turn on {name}"))
-            .button_disabled(s.hex.shell.labs_loading)
-            .on_press(move |s: &mut State| s.hex.shell.lab_confirm = Some(id.clone())),
-        );
-    }
-    let mut out = col().w_full().child(setting_row(
-        s,
-        &format!("hex-lab-{id}"),
-        &name,
-        effect,
-        controls,
-        false,
-        p,
-    ));
-    if s.hex.shell.lab_confirm.as_deref() == Some(id) && lab.is_some() {
-        let id = id.to_owned();
-        out = out.child(
-            col()
-                .key("hex-lab-confirm-dialog")
-                .role("dialog")
-                .label(format!("Turn on {name} in Hex?"))
-                .w_full()
-                .padding(14.0)
-                .gap(8.0)
-                .child(roles::NAME.wrap(format!("Turn on {name} in Hex?"), p.ink))
-                .child(roles::SMALL.wrap(effect, p.soft))
-                .child(roles::SMALL.wrap("You can turn it off in Hex \u{203a} Labs.", p.soft))
-                .child(
-                    row()
-                        .flex_wrap()
-                        .gap(8.0)
-                        .child(
-                            crate::ui::widgets::action("Cancel", p)
-                                .key("hex-lab-cancel")
-                                .on_press(|s: &mut State| s.hex.shell.lab_confirm = None),
-                        )
-                        .child(
-                            crate::ui::widgets::button(
-                                "Turn on",
-                                "",
-                                crate::ui::widgets::ButtonRole::Primary,
-                                p,
-                            )
-                            .h(28.0)
-                            .key("hex-lab-confirm")
-                            .on_press(move |s: &mut State| {
-                                if s.hex.shell.lab_confirm.take().as_ref() == Some(&id) {
-                                    refresh_labs(s, Some(id.clone()));
-                                }
-                            }),
-                        ),
-                ),
-        );
-    }
-    out
 }
 fn hex_fold(title: &str, key: &str, open: bool, p: Palette) -> El {
     crate::ui::cards::fold_control(title, key, open, p).child(icons::draw(
@@ -3227,61 +3024,14 @@ fn body(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>, page: Page, tab: us
                     .child(super::super::models::advanced(s, p)),
                 p,
             ))),
-        (Page::Hex, _) => {
-            let mut out = col()
-                .w_full()
-                .child(hex_group(
-                    0,
-                    settings_card("Recording engine", summary_line(s, p), p),
-                ))
-                .child(hex_group(
-                    1,
-                    settings_card("Shortcuts", hex_group_rows(s, k, p, layer, 1), p),
-                ))
-                .child(hex_group(
-                    2,
-                    settings_card("Dictation", hex_group_rows(s, k, p, layer, 2), p),
-                ))
-                .child(hex_group(
-                    3,
-                    settings_card(
-                        "Speech model",
-                        model_section(s, p).padding(14.0).key("legacy-hex-models"),
-                        p,
-                    ),
-                ));
-            for index in [4, 5] {
-                let title = if index == 4 {
-                    "Dictation compatibility"
-                } else {
-                    "Connection"
-                };
-                let open = s.hex.open_groups.contains(if index == 4 {
-                    "hex-compatibility"
-                } else {
-                    "hex-connection"
-                }) || s.hex.shell.advanced.contains(page.name());
-                let key = if index == 4 {
-                    "hex-compatibility"
-                } else {
-                    "hex-connection"
-                };
-                let mut group = col().w_full().mt(18.0).child(
-                    crate::ui::cards::fold_control(title, key, open, p).on_press(
-                        move |s: &mut State| {
-                            if !s.hex.open_groups.remove(key) {
-                                s.hex.open_groups.insert(key);
-                            }
-                        },
-                    ),
-                );
-                if open {
-                    group = group.child(panel(p).child(hex_group_rows(s, k, p, layer, index)));
-                }
-                out = out.child(hex_group(index, group));
-            }
-            out.child(hex_group(6, labs_group(s, p)))
-        }
+        (Page::Hex, _) => col()
+            .w_full()
+            .child(settings_card(
+                "Built-in recorder",
+                recording_audio(s, k, p, layer),
+                p,
+            ))
+            .children(hex_import_card(p)),
         (Page::Appearance, _) => col()
             .w_full()
             .child(appearance::mode_picker(s, p))
@@ -3400,7 +3150,6 @@ pub fn pane(
     let pane_width = PAGE_COLUMN + 2.0 * gutter;
     let drawer = drawer_open(s);
     let header_layer = layer.len();
-    let hex_unavailable = page == Page::Hex && !s.hex.running();
     let page_note = super::page_note(s);
     let mut doc = col()
         .key("hex-top")
@@ -3409,28 +3158,7 @@ pub fn pane(
         .max_w(pane_width)
         .px(gutter)
         .pb(40.0);
-    let setup = (page == Page::Hex)
-        .then(|| super::setup::card(s, p))
-        .flatten();
-    let has_setup = setup.is_some();
-    if let Some(setup) = setup {
-        doc = doc.child(setup);
-    }
-    if page == Page::Hex
-        && let Some(status) = s.hex.state()
-        && let sidenote::hex_install::Installation::Installed { version, .. } = &s.hex.installation
-        && version != &status.version
-    {
-        doc = doc.child(
-            roles::SMALL
-                .wrap(
-                    format!("Hex will update to {version} when it restarts."),
-                    p.soft,
-                )
-                .key("hex-pending-update"),
-        );
-    }
-    if s.hex.settings_status_pending && !hex_unavailable {
+    if s.hex.settings_status_pending && page != Page::Hex {
         doc = doc.child(
             roles::SMALL
                 .wrap(super::RecorderState::SettingUp.label(), p.soft)
@@ -3439,16 +3167,7 @@ pub fn pane(
         );
     } else if let Some(note_) = page_note
         .as_deref()
-        .filter(|_| {
-            !hex_unavailable && matches!(page, Page::Hex | Page::Appearance | Page::Meetings)
-        })
-        .filter(|_| {
-            !has_setup
-                || !matches!(
-                    s.hex.status,
-                    None | Some(Ok(_) | Err(HexError::HexNotRunning))
-                )
-        })
+        .filter(|_| matches!(page, Page::Appearance | Page::Meetings))
     {
         doc = doc.child(note(note_, p).wrap_anywhere());
     }
@@ -3458,8 +3177,6 @@ pub fn pane(
     if let Some(problem) = &s.feature_error {
         doc = doc.child(roles::SMALL.wrap(problem, p.warn).role("alert"));
     }
-    // The section controls above always need their sections, so the body shows in every state.
-    // Its controls stay disabled and the header says why while Hex is unconfirmed.
     doc = doc.child(body(s, k, p, layer, page, tab));
     if drawer {
         let top = Some(crate::ui::TITLEBAR_H);
@@ -3543,44 +3260,14 @@ pub fn pane(
                             .then(|| roles::META.wrap("Applies to this PC", p.faint).mt(4.0)),
                     )
                     .children(
-                        matches!(
-                            page,
-                            Page::Hex | Page::Appearance | Page::Privacy | Page::Diagnostics
-                        )
-                        .then(|| ownership(page, p)),
+                        matches!(page, Page::Appearance | Page::Privacy | Page::Diagnostics)
+                            .then(|| ownership(p)),
                     )
-                    .children((page == Page::Meetings && tab <= 1).then(|| ownership(page, p)))
+                    .children((page == Page::Meetings && tab <= 1).then(|| ownership(p)))
                     .children((!page.tabs().is_empty()).then(|| tab_bar(s, p, false, page, tab)))
                     .children(
                         (!jump_groups(page, tab).is_empty())
                             .then(|| tab_bar(s, p, true, page, tab)),
-                    )
-                    .children(
-                        (hex_unavailable
-                            && (!has_setup
-                                || !matches!(
-                                    s.hex.status,
-                                    None | Some(Err(HexError::HexNotRunning))
-                                )))
-                        .then(|| {
-                            let reason: String = if s.hex.settings_status_pending {
-                                super::RecorderState::SettingUp.label().into()
-                            } else if let (Some(Err(HexError::Unsupported(detail))), Some(note)) =
-                                (&s.hex.status, page_note.as_deref())
-                            {
-                                format!("{note} {}", detail.message())
-                            } else {
-                                page_note.clone().unwrap_or_else(|| {
-                                    super::RecorderState::SettingUp.label().into()
-                                })
-                            };
-                            roles::SMALL
-                                .wrap(reason, p.soft)
-                                .wrap_anywhere()
-                                .role("status")
-                                .key("hex-unavailable-reason")
-                                .mt(8.0)
-                        }),
                     )
                     .pb(4.0),
             ),
@@ -3611,10 +3298,6 @@ pub fn pane(
         })
 }
 pub fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
-    if e.key == Key::Escape && s.hex.shell.lab_confirm.take().is_some() {
-        tx.blur();
-        return true;
-    }
     if e.key == Key::Escape && drawer_open(s) {
         close_drawer(s);
         tx.blur();
@@ -3902,9 +3585,8 @@ pub(super) mod tests {
         assert!(rt.find("kb-field-0").is_some());
     }
 
-    #[cfg(windows)]
     #[test]
-    fn missing_hex_shows_setup_without_asking_to_start_hex() {
+    fn recording_settings_never_offer_to_install_or_repair_hex() {
         crate::test_paths::isolate();
         let mut state = State::new();
         state.hex_open = true;
@@ -3918,13 +3600,96 @@ pub(super) mod tests {
             rune::Env::default(),
         );
         rt.frame(0.0);
-        assert!(rt.find("hex-install").is_some());
-        assert!(rt.find("hex-unavailable-reason").is_none());
+        for key in [
+            "hex-install",
+            "hex-setup",
+            "hex-setup-unavailable",
+            "hex-unavailable-reason",
+            "recorder-choice-row",
+        ] {
+            assert!(rt.find(key).is_none(), "{key}");
+        }
+        for text in rt.elements().iter().filter_map(|e| e.text.as_deref()) {
+            let lower = text.to_lowercase();
+            if lower.contains("hex") {
+                assert!(!lower.contains("install"), "{text}");
+                assert!(!lower.contains("repair"), "{text}");
+            }
+        }
+    }
+
+    #[test]
+    fn recording_page_shows_builtin_controls_without_a_recorder_picker() {
+        crate::test_paths::isolate();
+        let mut state = State::new();
+        super::super::models::scene(&mut state, "empty");
+        navigate(&mut state, Page::Hex, 0);
+        let rt = settings_runtime(state, (1334.0, 900.0));
+        for key in [
+            "recorder-microphone-row",
+            "recorder-system-audio-row",
+            "recorder-system-audio-toggle",
+            "recorder-native-note",
+            "recorder-gguf-row",
+        ] {
+            assert!(rt.find(key).is_some(), "{key}");
+        }
+        for key in [
+            "recorder-choice-row",
+            "recorder-options",
+            "recorder-hex",
+            "recorder-native",
+        ] {
+            assert!(rt.find(key).is_none(), "{key}");
+        }
+        let elements = rt.elements();
         assert!(
-            rt.elements()
-                .iter()
-                .any(|e| e.text.as_deref() == Some("Recording needs attention"))
+            elements.iter().any(|e| {
+                e.key.as_deref() == Some("settings-title") && e.text.as_deref() == Some("Recording")
+            }),
+            "the sidebar slot is the Recording page"
         );
+        assert!(
+            elements
+                .iter()
+                .all(|e| { e.text.as_deref() != Some("Settings labeled Hex also change Hex.") }),
+            "the Recording page does not use Hex settings ownership copy"
+        );
+    }
+
+    #[test]
+    fn recording_rows_are_indexed_on_the_recording_page() {
+        let entries = app_index();
+        for (key, query) in [
+            ("recorder-microphone-row", "microphone"),
+            ("recorder-system-audio-row", "system audio"),
+            ("recorder-gguf-row", "speech model"),
+            ("recorder-native-note", "readiness"),
+        ] {
+            let destination = entries
+                .iter()
+                .find(|destination| destination.key == key)
+                .unwrap_or_else(|| panic!("missing {key}"));
+            assert_eq!((destination.page, destination.tab), (Page::Hex, 0));
+            assert!(matches(destination, query), "{query}");
+        }
+        for key in ["legacy-hex-models", "recorder-choice-row"] {
+            assert!(
+                entries.iter().all(|destination| destination.key != key),
+                "{key}"
+            );
+        }
+    }
+
+    #[test]
+    fn hex_meeting_detection_requires_a_manifest_in_a_meeting_folder() {
+        let root = tempfile::tempdir().unwrap();
+        assert!(!hex_meetings_exist_in(root.path()));
+        let meeting = root.path().join("1700000000000-1");
+        std::fs::create_dir(&meeting).unwrap();
+        assert!(!hex_meetings_exist_in(root.path()));
+        std::fs::write(meeting.join("manifest.json"), br#"{"status":"complete"}"#).unwrap();
+        assert!(hex_meetings_exist_in(root.path()));
     }
 
     #[test]
@@ -4340,22 +4105,15 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn final_review_uses_one_meetings_tab_row_and_scopes_hex_ownership() {
+    fn meetings_tab_row_stays_compact_and_hex_ownership_is_scoped_to_hex_rows() {
         assert!(jump_groups(Page::Meetings, 0).is_empty());
         assert_eq!(
             Page::Meetings.tabs(),
             ["Recording", "Summaries", "Daily check", "Engine"]
         );
         assert_eq!(current(Page::Meetings.section(3)), (Page::Meetings, 3));
-        assert_eq!(jump_groups(Page::Hex, 0).len(), 7);
-        assert_eq!(
-            ownership_text(Page::Hex),
-            "These settings live in Hex and also change Hex."
-        );
-        assert_eq!(
-            ownership_text(Page::Meetings),
-            "Settings labeled Hex also change Hex."
-        );
+        assert!(jump_groups(Page::Hex, 0).is_empty());
+        assert_eq!(ownership_text(), "Settings labeled Hex also change Hex.");
         let fixture: Vec<Setting> = serde_json::from_str(include_str!(
             "../../../tools/ui-fixtures/settings-recording.json"
         ))
@@ -4370,7 +4128,7 @@ pub(super) mod tests {
         }
     }
     #[test]
-    fn approved_search_map_keeps_all_destinations() {
+    fn approved_search_map_keeps_live_destinations_and_retires_hex_engine_rows() {
         let map: serde_json::Value = serde_json::from_str(include_str!(
             "../../../tools/ui-fixtures/settings-search-map.json"
         ))
@@ -4387,12 +4145,36 @@ pub(super) mod tests {
             }
         }
         let entries = index_for_channel(&state, Channel::Dev);
+        let mut retired = 0;
         for row in rows {
             let key = row["key"].as_str().unwrap();
             let alias = legacy_aliases()
                 .iter()
                 .find(|a| a.words.split_whitespace().any(|w| w == key))
                 .unwrap_or_else(|| panic!("Missing alias {key}"));
+            let retired_hex_engine = matches!(
+                key,
+                "dictation.shortcut"
+                    | "dictation.language"
+                    | "dictation.max_seconds"
+                    | "dictation.paste_method"
+                    | "dictation.remove_filler_words"
+                    | "shortcuts.paste_last"
+                    | "shortcuts.toggle_meeting"
+                    | "cloud.api_key"
+                    | "network.proxy"
+                    | "hex.model"
+            );
+            if retired_hex_engine {
+                retired += 1;
+                assert!(
+                    entries
+                        .iter()
+                        .all(|destination| destination.key != alias.target),
+                    "Retired destination for {key} is still searchable"
+                );
+                continue;
+            }
             let dest = entries
                 .iter()
                 .find(|d| d.key == alias.target)
@@ -4406,6 +4188,7 @@ pub(super) mod tests {
                 "Invalid tab for {key}"
             );
         }
+        assert_eq!(retired, 10);
     }
     #[test]
     fn saved_overlay_preferences_have_no_settings_controls() {
@@ -5558,15 +5341,45 @@ pub(super) mod tests {
         }
     }
     #[test]
-    fn every_old_hex_setting_has_a_reachable_destination() {
+    fn old_hex_settings_are_reachable_or_retired_from_search() {
         let fixture: Fixture =
             serde_json::from_str(include_str!("../../../tools/ui-fixtures/hex.json")).unwrap();
-        for setting in fixture.settings {
-            let (page, tab, _) = location(&setting);
+        let mut state = State::new();
+        state.hex.settings = fixture.settings;
+        let entries = index_for_channel(&state, Channel::Dev);
+        let mut retired = 0;
+        let mut live = 0;
+        for setting in &state.hex.settings {
+            let (page, tab, _) = location(setting);
             assert!(Page::ALL.contains(&page), "{}", setting.key);
             assert!(tab < page.tabs().len().max(1), "{}", setting.key);
             assert_eq!(current(page.section(tab)), (page, tab));
+            let key = if matches!(
+                setting.key.as_str(),
+                "meetings.audio_retention" | "labs.expire_meeting_audio"
+            ) {
+                "keep-audio".to_owned()
+            } else {
+                format!("hs-{}", setting.key)
+            };
+            if page == Page::Hex {
+                retired += 1;
+                assert!(
+                    entries.iter().all(|destination| destination.key != key),
+                    "{} stayed searchable without a control",
+                    setting.key
+                );
+            } else {
+                live += 1;
+                assert!(
+                    entries.iter().any(|destination| destination.key == key),
+                    "{} is not searchable",
+                    setting.key
+                );
+            }
         }
+        assert_eq!(retired, 9);
+        assert_eq!(live, 15);
     }
     #[test]
     fn connected_apps_search_and_navigation() {
@@ -5698,6 +5511,9 @@ pub(super) mod tests {
         assert_eq!(current(Section::AiNotes), (Page::Meetings, 1));
         assert_eq!(current(Section::Teams), (Page::People, 0));
         assert_eq!(current(Section::Model), (Page::Hex, 0));
+        assert_eq!(current(Section::Dictation), (Page::Hex, 0));
+        assert_eq!(current(Section::Shortcuts), (Page::Hex, 0));
+        assert_eq!(Page::Hex.name(), "Recording");
         for page in Page::ALL {
             assert!(page.tabs().len() <= 4);
         }
@@ -5740,34 +5556,27 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn recording_and_audio_rows_choose_and_persist_the_recorder() {
+    fn recording_rows_have_no_picker_and_persist_system_audio() {
         let root = tempfile::tempdir().unwrap();
         crate::test_paths::isolate();
         let mut state = State::new();
         state.store.root = root.path().to_path_buf();
         state.open_hex();
         navigate(&mut state, Page::Meetings, 0);
-        assert_eq!(state.hex.recorder_choice, RecorderChoice::Hex);
         assert!(state.hex.recorder_system_audio);
         let mut rt = settings_runtime(state, (1334.0, 900.0));
-        assert!(rt.find("recorder-hex").is_some());
-        assert!(rt.find("recorder-native").is_some());
+        for key in [
+            "recorder-choice-row",
+            "recorder-options",
+            "recorder-hex",
+            "recorder-native",
+        ] {
+            assert!(rt.find(key).is_none(), "{key}");
+        }
         assert!(rt.find("recorder-system-audio-toggle").is_some());
-        tap_key(&mut rt, "recorder-native");
-        assert_eq!(rt.state.hex.recorder_choice, RecorderChoice::Native);
-        assert_eq!(
-            UiPrefs::load(root.path()).recorder_choice,
-            RecorderChoice::Native
-        );
         tap_key(&mut rt, "recorder-system-audio-toggle");
         assert!(!rt.state.hex.recorder_system_audio);
         assert!(!UiPrefs::load(root.path()).recorder_system_audio);
-        tap_key(&mut rt, "recorder-hex");
-        assert_eq!(rt.state.hex.recorder_choice, RecorderChoice::Hex);
-        assert_eq!(
-            UiPrefs::load(root.path()).recorder_choice,
-            RecorderChoice::Hex
-        );
         assert_eq!(rt.state.feature_error, None);
     }
 

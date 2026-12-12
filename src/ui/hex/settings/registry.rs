@@ -8,7 +8,6 @@ enum Section {
     General,
     Recording,
     Transcription,
-    Dictation,
     Ai,
     Appearance,
     Notifications,
@@ -25,14 +24,13 @@ const TABS: &[(Section, &str)] = &[
         Section::General,
         "preferences features downloads experimental",
     ),
-    (Section::Recording, "meetings call-apps automation advanced"),
+    (
+        Section::Recording,
+        "microphone system-audio speech-model readiness",
+    ),
     (
         Section::Transcription,
         "languages models names-and-terms processing-location advanced",
-    ),
-    (
-        Section::Dictation,
-        "general shortcuts speech-model advanced",
     ),
     (
         Section::Ai,
