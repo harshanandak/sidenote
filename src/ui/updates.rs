@@ -2057,12 +2057,7 @@ pub(super) mod install_tests {
         s.hex_apply(hex::Msg::Caps(status.version.clone(), Ok(caps)));
         s.live = Some(Live::scene(LivePhase::Paused, None));
         s.hex_apply(hex::Msg::ObservedStatus(sample_status(|| Ok(status))));
-        let want_label = if cfg!(target_os = "linux") {
-            "Recording is not available on Linux yet."
-        } else {
-            "Recording needs attention"
-        };
-        assert_eq!(hex::start_blocked(&s), Some(want_label));
+        assert!(hex::start_blocked(&s).is_none());
         s.live_open = true;
         s.live.as_mut().unwrap().generate_after_pause = true;
         let mut rt = rune::Runtime::new(s, crate::ui::view, (1334.0, 900.0), rune::Env::default());

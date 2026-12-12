@@ -66,14 +66,16 @@ pub enum SidebarMode {
     Chats,
 }
 
-/// Which engine records meetings on this PC (ADR 0011 Wave 2, amended
-/// 2026-12-12). The built-in recorder is the default, so a missing or
-/// unknown value records with the built-in engine.
+/// Which engine records meetings on this PC (ADR 0011 Wave 2). Hex stays the
+/// default until the settings slice removes the preference, so a missing or
+/// unknown value changes nothing for anyone who has not chosen the built-in
+/// recorder. Recorder state and the native backend selection no longer key
+/// off this choice.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RecorderChoice {
-    Hex,
     #[default]
+    Hex,
     Native,
 }
 
@@ -901,9 +903,9 @@ mod tests {
         assert_eq!(round_trip.sidebar_collapsed, Some(false));
     }
     #[test]
-    fn recorder_choice_defaults_to_native_and_round_trips() {
+    fn recorder_choice_defaults_to_hex_and_round_trips() {
         let mut prefs: UiPrefs = serde_json::from_str(r#"{"show_full_titles":true}"#).unwrap();
-        assert_eq!(prefs.recorder_choice, RecorderChoice::Native);
+        assert_eq!(prefs.recorder_choice, RecorderChoice::Hex);
         assert_eq!(prefs.recorder_microphone, None);
         assert!(prefs.recorder_system_audio);
         prefs.recorder_choice = RecorderChoice::Native;
@@ -918,7 +920,7 @@ mod tests {
         let unknown: UiPrefs =
             serde_json::from_str(r#"{"recorder_choice":"future","recorder_system_audio":"x"}"#)
                 .unwrap();
-        assert_eq!(unknown.recorder_choice, RecorderChoice::Native);
+        assert_eq!(unknown.recorder_choice, RecorderChoice::Hex);
         assert!(unknown.recorder_system_audio);
     }
     #[test]

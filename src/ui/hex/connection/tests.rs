@@ -116,12 +116,6 @@ fn startup_verifier_does_not_block_construction_and_publishes_to_ui() {
 #[test]
 fn unresolved_and_resolved_hex_keep_their_action_guards() {
     use super::super::{CHECKING, recorder_start_block_reason};
-    let want = if cfg!(target_os = "linux") {
-        hex::RecorderAction::Unavailable
-    } else {
-        hex::RecorderAction::Fix
-    };
-    let want_label = hex::RecorderState::NeedsAttention(want).label();
 
     let (mut state, mut control) = setup([], false);
     control.poll(&mut state);
@@ -132,14 +126,14 @@ fn unresolved_and_resolved_hex_keep_their_action_guards() {
     assert!(!state.hex.install.begin(&state.hex.installation));
 
     state.hex_apply(Msg::Installation(Installation::Incomplete, None));
-    assert_eq!(recorder_start_block_reason(&state), Some(want_label));
+    assert_eq!(recorder_start_block_reason(&state), None);
     assert!(!state.hex.install.begin(&state.hex.installation));
 
     control.replies.push_back(Err(HexError::HexNotRunning));
     control.poll(&mut state);
-    assert_eq!(recorder_start_block_reason(&state), Some(want_label));
+    assert_eq!(recorder_start_block_reason(&state), None);
     state.hex_apply(Msg::Installation(Installation::Missing, None));
-    assert_eq!(recorder_start_block_reason(&state), Some(want_label));
+    assert_eq!(recorder_start_block_reason(&state), None);
     assert!(state.hex.install.begin(&state.hex.installation));
     assert!(state.hex.install_busy());
     assert!(!state.hex.install.begin(&state.hex.installation));
@@ -152,11 +146,11 @@ fn unresolved_and_resolved_hex_keep_their_action_guards() {
         },
         None,
     ));
-    assert_eq!(recorder_start_block_reason(&state), Some(want_label));
+    assert_eq!(recorder_start_block_reason(&state), None);
     assert!(!state.hex.install.begin(&state.hex.installation));
     control.replies.push_back(running);
     control.poll(&mut state);
-    assert_eq!(recorder_start_block_reason(&state), Some(want_label));
+    assert_eq!(recorder_start_block_reason(&state), None);
 }
 #[test]
 fn timeout_and_transport_keep_recording_until_recovery() {
@@ -215,10 +209,7 @@ fn not_running_clears_immediately_and_initial_timeout_never_says_open_hex() {
     assert!(!state.hex_recording());
     // Exercise the ordinary installed case independently of this laptop's installation.
     state.hex.installation = sidenote::hex_install::Installation::Incomplete;
-    assert_eq!(
-        super::super::recorder_start_block_reason(&state),
-        Some(native_missing_state().label())
-    );
+    assert_eq!(super::super::recorder_start_block_reason(&state), None);
     state.hex_apply(Msg::ObservedStatus(sample_status(|| {
         Err(HexError::Timeout)
     })));

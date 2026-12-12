@@ -3254,23 +3254,18 @@ pub(in crate::ui) fn recorder_start_block_reason(s: &State) -> Option<&'static s
         if h.record_busy { Some(CHECKING) } else { None }
     } else if h.connection.slow(&h.status) {
         Some(connection::SLOW)
+    } else if h.caps_loading {
+        Some(CHECKING)
+    } else if h.recording().is_some() {
+        Some("Already recording")
+    } else if h.record_busy {
+        Some("Working")
+    } else if h.lacks(Feature::RecordStart) {
+        Some("This Hex build cannot record")
+    } else if !h.can(Feature::RecordStart) {
+        Some(CHECKING)
     } else {
-        let recorder = recorder_state(s);
-        if recorder != RecorderState::Ready {
-            Some(recorder.label())
-        } else if h.caps_loading {
-            Some(CHECKING)
-        } else if h.recording().is_some() {
-            Some("Already recording")
-        } else if h.record_busy {
-            Some("Working")
-        } else if h.lacks(Feature::RecordStart) {
-            Some("This Hex build cannot record")
-        } else if !h.can(Feature::RecordStart) {
-            Some(CHECKING)
-        } else {
-            None
-        }
+        None
     }
 }
 
@@ -4609,7 +4604,11 @@ pub(super) mod notes_stop_tests {
             (
                 "start reason",
                 start,
-                (!matches!(input, 4 | 9)).then_some(state.label()),
+                match input {
+                    3 => Some(state.label()),
+                    5 | 6 => Some(CHECKING),
+                    _ => None,
+                },
             ),
             (
                 "stop reason",
@@ -4657,7 +4656,7 @@ pub(super) mod notes_stop_tests {
         } else {
             RecorderState::NeedsAttention(RecorderAction::Fix)
         };
-        assert_eq!(recorder_start_block_reason(&s), Some(want.label()));
+        assert_eq!(recorder_start_block_reason(&s), None);
         assert_eq!(short_status(&s, p).1, want.label());
     }
 

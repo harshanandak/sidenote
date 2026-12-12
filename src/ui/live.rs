@@ -946,7 +946,7 @@ impl State {
         true
     }
 
-    /// The New meeting button: start the built-in recording and show the live page.
+    /// The New meeting button: start a recording and show the live page.
     pub fn new_meeting(&mut self) {
         if !self.updates.applying && self.hex.connection.begin_action() {
             self.new_meeting_continue();

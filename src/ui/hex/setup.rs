@@ -593,7 +593,7 @@ mod tests {
         assert!(!words.contains("Hex"));
         assert_eq!(
             super::super::recorder_start_block_reason(&state),
-            Some(native_missing_state().label())
+            Some(super::super::CHECKING)
         );
         discard_auto_call(&mut state);
         state.hex_apply(Msg::Meetings(Ok((std::time::Instant::now(), on()))));
@@ -771,7 +771,7 @@ mod tests {
         assert!(!meetings_auto_pending(&state));
         assert_eq!(
             super::super::recorder_start_block_reason(&state),
-            Some(native_missing_state().label())
+            Some(super::super::CHECKING)
         );
         state.hex.caps = None;
         state.hex.caps_retry_at = Some(std::time::Instant::now());
@@ -899,14 +899,14 @@ mod tests {
         assert!(super::super::auto_launch_starting(&state.hex));
         assert_eq!(
             super::super::recorder_start_block_reason(&state),
-            Some(native_missing_state().label())
+            Some(super::super::CHECKING)
         );
         assert!(!super::super::STARTING_RECORDER.contains("Hex"));
         state.hex.launch_attempts = super::super::AUTO_LAUNCH_MAX;
         assert!(super::super::auto_launch_failed_copy(&state.hex));
         assert_eq!(
             super::super::recorder_start_block_reason(&state),
-            Some(native_missing_state().label())
+            Some(super::super::CHECKING)
         );
         assert!(!super::super::RECORDER_DID_NOT_START.contains("Hex"));
     }
@@ -980,10 +980,7 @@ mod tests {
             rt.find("hex-error").is_none(),
             "no bar: the press stores no copy"
         );
-        assert_eq!(
-            super::super::recorder_start_block_reason(&rt.state),
-            Some(native_missing_state().label())
-        );
+        assert_eq!(super::super::recorder_start_block_reason(&rt.state), None);
         while let Ok(event) = rt.state.events_rx.try_recv() {
             rt.update(|s, _| s.apply_event(event));
         }
@@ -991,10 +988,7 @@ mod tests {
         // reason clears and nothing latched.
         rt.update(|s, _| s.hex_apply(Msg::ObservedStatus(sample_status(|| Ok(on())))));
         rt.frame(0.2);
-        assert_eq!(
-            super::super::recorder_start_block_reason(&rt.state),
-            Some(native_missing_state().label())
-        );
+        assert_eq!(super::super::recorder_start_block_reason(&rt.state), None);
         assert!(
             rt.find("hex-error").is_none(),
             "no latched bar after Hex is up"
