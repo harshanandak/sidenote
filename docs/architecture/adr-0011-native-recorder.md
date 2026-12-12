@@ -1,4 +1,4 @@
-# ADR 0011: Native recorder, with Hex as an opt-in backend
+# ADR 0011: Native recorder, with Hex no longer a recording backend
 
 Status: accepted (owner decisions 2026-12-09). Skeleton on `dev`; Wave 1 fills it.
 
@@ -98,11 +98,20 @@ Silero VAD; Vulkan with CPU fallback; no VC++ Redistributable.
 WASAPI microphone capture and loopback use the `windows` crate and `cpal` (Windows-only
 dependency), both of which build on windows-gnu. No `cpal` on Linux, so CI needs no ALSA.
 
-### D5. Hex stays, opt-in only
+### D5. Hex is no longer a recording backend (amended 2026-12-12)
 
-`HexEngine` is untouched. It becomes one `RecorderBackend` behind an adapter. No new Hex
-workarounds. The default backend switches to Native once Wave 2 ships and the owner
-verifies a recording on Windows.
+Owner decision 2026-12-12: Sidenote records only with the built-in engine
+(`NativeRecorder` in `crates/sidenote-recorder` plus the `sidenote-asr` worker).
+Hex is never a recording backend, and no Hex install state, pin, connection,
+status, "Meetings in Hex" setting or auto-launch gates recording. Recording
+readiness keys off the built-in recorder alone: the speech worker beside the
+app, a GGUF model (Sidenote's own, or shared read-only from Hex's models
+folder), and Windows capture. This replaces the earlier "Hex stays, opt-in
+only" decision. Sidenote keeps reading Hex's models
+(`sidenote_recorder::hex_models`) and meetings from `meetings_dir()`; the
+folder format in D1 is unchanged, so ingestion needs no change. The stored
+`recorder_choice` preference is ignored for recording until the settings
+slice removes the picker.
 
 ### D6. Multi-language specialists stay in the app
 

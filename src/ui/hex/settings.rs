@@ -3923,7 +3923,7 @@ pub(super) mod tests {
         assert!(
             rt.elements()
                 .iter()
-                .any(|e| e.text.as_deref() == Some("Recording support needs repair"))
+                .any(|e| e.text.as_deref() == Some("Recording needs attention"))
         );
     }
 

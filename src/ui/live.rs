@@ -472,16 +472,6 @@ impl Live {
         });
     }
 
-    #[cfg(all(test, windows))]
-    pub(super) fn age_past_start_timeout(&mut self) {
-        self.began = Instant::now() - START_WAIT - Duration::from_secs(1);
-    }
-
-    #[cfg(all(test, windows))]
-    pub(super) fn age_past_notes_autosave(&mut self) {
-        self.edited_at = Some(Instant::now() - SAVE_AFTER);
-    }
-
     pub(super) fn take_notes_timing(&mut self, recording: u64) -> u64 {
         if self.recording_id == recording {
             std::mem::take(&mut self.notes_response_time)
@@ -798,7 +788,7 @@ impl State {
     pub(super) fn live_install_blocker(&self) -> Option<&'static str> {
         let live = self.live.as_ref()?;
         if !live.start_failed && (live.phase == Phase::Starting || self.pending_recording_start()) {
-            Some("Waiting for Hex to start recording.")
+            Some("Waiting for the built-in recorder to start recording.")
         } else if !live.can_close(&self.live_notes.text) {
             Some("Save your meeting notes before installing.")
         } else {
@@ -946,7 +936,7 @@ impl State {
         true
     }
 
-    /// The New meeting button: start Hex recording and show the live page.
+    /// The New meeting button: start a recording and show the live page.
     pub fn new_meeting(&mut self) {
         if !self.updates.applying && self.hex.connection.begin_action() {
             self.new_meeting_continue();
@@ -958,26 +948,9 @@ impl State {
             self.open_live();
             return;
         }
-        if self.hex.recorder_choice == sidenote::core::RecorderChoice::Native
-            || self.native_backend_owns()
-        {
-            // The built-in recorder needs no Hex install, capabilities or
-            // status: `start_blocked` routes Native to
-            // `recorder_start_block_reason`, which gates it on the native
-            // backend's own availability instead.
-            if hex::start_blocked(self).is_some() {
-                self.hex.connection.finish_action();
-                return;
-            }
-        } else {
-            if hex::start_blocked(self).is_some() {
-                self.hex.connection.finish_action();
-                return;
-            }
-            if self.hex_status_unknown() || self.hex_start_needs_recheck() {
-                self.hex_recheck_start();
-                return;
-            }
+        if hex::start_blocked(self).is_some() {
+            self.hex.connection.finish_action();
+            return;
         }
         if !self.live_begin(Phase::Starting, self.known_ids()) {
             self.hex.error = Some("Save these notes before starting another meeting.");
@@ -2172,25 +2145,23 @@ fn recording_facts(s: &State, p: Palette, saved: Option<El>) -> Vec<El> {
     facts
 }
 
-/// Escalation for a transcript stuck behind a dead recorder: an alert, plus the
-/// relaunch only when an installed recorder can start (never a control that does
-/// nothing). Shared by the live, meeting and making pages.
-pub(super) fn finishing_failed_notice(s: &State, p: Palette) -> El {
+/// Escalation for a transcript stuck behind a dead recorder: an alert, plus
+/// the built-in recorder's readiness message when it cannot start. Shared by
+/// the live, meeting and making pages.
+pub(super) fn finishing_failed_notice(_s: &State, p: Palette) -> El {
     let notice = col().gap(8.0).child(
         roles::SMALL
             .wrap(hex::stop::FINISHING_FAILED, p.warn)
             .key("meeting-finishing-failed")
             .role("alert"),
     );
-    if !hex::auto_launch_eligible(&s.hex) {
-        return notice;
+    match sidenote::recorder::native_availability() {
+        sidenote_recorder::Availability::Ready => notice,
+        sidenote_recorder::Availability::NeedsSetup(message)
+        | sidenote_recorder::Availability::Unavailable(message) => {
+            notice.child(roles::SMALL.wrap(message, p.soft))
+        }
     }
-    notice.child(
-        quiet_button("Restart recorder", "meeting-finishing-relaunch", p)
-            .self_start()
-            .px(0.0)
-            .on_press(|s: &mut State| hex::relaunch_recorder(s)),
-    )
 }
 
 /// The live page's tab row while recording or paused: notes or the live transcript.
@@ -2651,7 +2622,7 @@ fn making_view(s: &State, p: Palette, narrow: bool) -> El {
         return col().key("live-notes-problem").w_full().gap(16.0)
             .child(header())
             .child(roles::READ.wrap(problem, p.ink).role("status"))
-            .child(roles::SMALL.wrap("Your recording is saved in Hex. Your own notes appear in saved meetings once they are saved.", p.soft))
+            .child(roles::SMALL.wrap("Your recording is saved. Your own notes appear in saved meetings once they are saved.", p.soft))
             .children((!s.live_notes.text.trim().is_empty()).then(|| your_notes(s.live_notes.text.trim(), p)))
             .child(link("Back to meetings", p).on_press(|s: &mut State| s.leave_live()));
     }

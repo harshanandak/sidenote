@@ -14,7 +14,6 @@ pub(super) const UNKNOWN: &str =
     super::RecorderState::NeedsAttention(super::RecorderAction::Fix).label();
 pub(super) const SLOW: &str = "The recorder is slow to answer, trying again";
 pub(super) const RECOVERY_ATTEMPTS: u32 = 6;
-const RECOVERY_WINDOW: Duration = Duration::from_secs(60);
 /// Minimum gap between user-triggered re-probes while Hex is unreachable, so repeated
 /// focus or hover events cannot storm the status sample path.
 pub(super) const TRIGGER_PROBE_DEBOUNCE: Duration = Duration::from_secs(1);
@@ -197,16 +196,6 @@ impl Connection {
         }
         self.recovering = true;
         true
-    }
-
-    /// Recovery never stops itself: past the cap or the window it keeps retrying and only the
-    /// label changes. The window is the paused-aware age, so a hide and show cannot restart it.
-    pub(super) fn recovery_exhausted(&self) -> bool {
-        self.recovery_attempts >= RECOVERY_ATTEMPTS
-            || (self.expired()
-                && self
-                    .limit_age()
-                    .is_some_and(|age| age > STALE_LIMIT + RECOVERY_WINDOW))
     }
 
     pub(super) fn finish_recovery(&mut self, now: Instant) -> Duration {

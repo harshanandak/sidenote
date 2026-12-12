@@ -67,8 +67,10 @@ pub enum SidebarMode {
 }
 
 /// Which engine records meetings on this PC (ADR 0011 Wave 2). Hex stays the
-/// default, so a missing or unknown value changes nothing for anyone who has
-/// not chosen the built-in recorder.
+/// default until the settings slice removes the preference, so a missing or
+/// unknown value changes nothing for anyone who has not chosen the built-in
+/// recorder. Recorder state and the native backend selection no longer key
+/// off this choice.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RecorderChoice {

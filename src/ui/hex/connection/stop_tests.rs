@@ -8,8 +8,6 @@ mod finishing;
 mod recovery;
 mod restart;
 #[cfg(windows)]
-mod start;
-#[cfg(windows)]
 mod summary_admission;
 mod timing;
 use api::Fixture;
@@ -210,9 +208,11 @@ fn restored_empty_start_is_removed_and_admits_new_meeting() {
             }),
             None,
         );
+        let fake = Fixture::use_fake_native(&mut state);
         state.new_meeting();
         Fixture::finish(&mut state);
-        assert_eq!(api.data.lock().unwrap().starts, 1);
+        assert_eq!(fake.starts(), 1);
+        assert_eq!(api.data.lock().unwrap().starts, 0);
         let live = state.live.as_ref().unwrap().session.as_ref().unwrap();
         assert_ne!(live.id, pending.id);
     }
@@ -401,6 +401,7 @@ fn long_hex_build_wraps_in_narrow_settings() {
     assert!(count >= 80, "expected the long label to be rendered");
 }
 
+#[cfg(target_os = "linux")]
 fn pending_notes(state: &mut State, api: &Fixture, text: &str) -> u64 {
     use crate::ui::live::Phase;
     state.live.as_mut().unwrap().phase = Phase::Making;
@@ -418,455 +419,6 @@ fn pending_notes(state: &mut State, api: &Fixture, text: &str) -> u64 {
     }
     api.data.lock().unwrap().id = Some("200-2");
     state.live.as_ref().unwrap().recording_id
-}
-
-fn active_recheck(state: &mut State) {
-    // Linux can read this status. The New meeting action itself remains unavailable.
-    #[cfg(target_os = "linux")]
-    state.hex_recheck_start();
-    #[cfg(not(target_os = "linux"))]
-    state.new_meeting();
-    Fixture::finish(state);
-}
-
-#[test]
-fn active_recheck_preserves_pending_notes() {
-    if isolated_api_test("active_recheck_preserves_pending_notes") {
-        return;
-    }
-    let (api, mut state, _) = Fixture::start();
-    let old = pending_notes(&mut state, &api, "Synthetic notes inside autosave delay");
-    active_recheck(&mut state);
-    assert_eq!(api.data.lock().unwrap().starts, 0);
-    let recovery = sidenote::core::state_dir().join("unsaved-notes");
-    let files: Vec<_> = std::fs::read_dir(recovery)
-        .unwrap()
-        .map(Result::unwrap)
-        .collect();
-    assert_eq!(files.len(), 1);
-    assert_eq!(
-        std::fs::read_to_string(files[0].path()).unwrap(),
-        "Synthetic notes inside autosave delay"
-    );
-    assert_ne!(state.live.as_ref().unwrap().recording_id, old);
-    assert_eq!(
-        state.live.as_ref().unwrap().phase,
-        crate::ui::live::Phase::Recording
-    );
-    assert!(
-        state
-            .hex
-            .error
-            .unwrap()
-            .contains("No new meeting was started")
-    );
-}
-
-#[test]
-fn active_recheck_failed_save_keeps_pending_notes() {
-    if isolated_api_test("active_recheck_failed_save_keeps_pending_notes") {
-        return;
-    }
-    let (api, mut state, _) = Fixture::start();
-    let old = pending_notes(&mut state, &api, "Synthetic notes on failed save");
-    let recovery = sidenote::core::state_dir().join("unsaved-notes");
-    std::fs::create_dir_all(recovery.parent().unwrap()).unwrap();
-    std::fs::write(&recovery, "synthetic blocker").unwrap();
-    active_recheck(&mut state);
-    assert_eq!(api.data.lock().unwrap().starts, 0);
-    let live = state.live.as_ref().unwrap();
-    assert_eq!(live.recording_id, old);
-    assert_eq!(live.phase, crate::ui::live::Phase::Making);
-    assert_eq!(state.live_notes.text, "Synthetic notes on failed save");
-    assert!(live.close_failed);
-    assert!(matches!(live.saving, crate::ui::live::Saving::Failed(_)));
-    assert!(state.on_live());
-}
-
-#[test]
-fn active_recheck_replaces_empty_page() {
-    if isolated_api_test("active_recheck_replaces_empty_page") {
-        return;
-    }
-    let (api, mut state, _) = Fixture::start();
-    let old = pending_notes(&mut state, &api, "");
-    active_recheck(&mut state);
-    assert_eq!(api.data.lock().unwrap().starts, 0);
-    assert_ne!(state.live.as_ref().unwrap().recording_id, old);
-    assert_eq!(
-        state.live.as_ref().unwrap().phase,
-        crate::ui::live::Phase::Recording
-    );
-    assert!(!state.live.as_ref().unwrap().close_failed);
-}
-
-#[cfg(windows)]
-fn saved_removal_notes(text: &str) {
-    let recovery = sidenote::core::state_dir().join("unsaved-notes");
-    assert!(
-        std::fs::read_dir(recovery)
-            .unwrap()
-            .any(|entry| { std::fs::read_to_string(entry.unwrap().path()).unwrap() == text }),
-        "latest notes must be durable before removing or leaving the page"
-    );
-}
-
-#[cfg(windows)]
-fn assert_recovery_close(api: &Fixture, state: &mut State, id: &str, text: &str) {
-    use sidenote::core::{self, meeting_parts};
-    assert!(state.live_close());
-    assert!(!state.on_live(), "restored storage must permit navigation");
-    let root = core::state_dir();
-    let record = meeting_parts::read(&root, id).unwrap().unwrap();
-    assert_eq!(record.phase, meeting_parts::Phase::Ended);
-    assert!(record.pending_start_ms.is_none() && record.parts.is_empty());
-    let notes = meeting_parts::inputs(&root)
-        .join(id)
-        .join(core::live::NOTES_FILE);
-    assert!(notes.is_dir());
-    saved_removal_notes(text);
-    assert!(!state.pending_recording_start());
-    let mut restarted = State::new();
-    let idle = command_status_sample(state);
-    restarted.hex_apply(Msg::ObservedStatus(idle));
-    assert!(restarted.live.is_none());
-    assert!(!restarted.pending_recording_start());
-    assert_eq!(api.data.lock().unwrap().starts, 1);
-
-    // Refuse the new command after admission so it cannot leave another pending fixture.
-    api.data.lock().unwrap().start_reply = Some((
-        200,
-        json!({"version":6,"status":"error","code":"unavailable"}).to_string(),
-    ));
-    state.new_meeting();
-    Fixture::finish(state);
-    assert_eq!(api.data.lock().unwrap().starts, 2);
-    assert!(!state.pending_recording_start());
-}
-
-#[cfg(windows)]
-fn start_removal_cases(failed_start: bool) {
-    use crate::ui::live::{Phase, Saving};
-    use sidenote::core::{self, meeting_parts};
-    for (text, fail_save) in [
-        ("Synthetic pending Start notes", true),
-        ("Synthetic pending Start notes", false),
-        ("", false),
-    ] {
-        let (api, mut state, _) = Fixture::start();
-        let (release, wait) = std::sync::mpsc::channel();
-        {
-            let mut data = api.data.lock().unwrap();
-            data.id = None;
-            data.start_failure = failed_start;
-            data.start_records = false;
-            data.start_release = Some(wait);
-        }
-        let idle = command_status_sample(&state);
-        state.hex_apply(Msg::ObservedStatus(idle));
-        state.new_meeting();
-        assert!(state.hex.record_busy);
-        let live = state.live.as_ref().unwrap();
-        assert_eq!(live.phase, Phase::Starting);
-        let page = live.recording_id;
-        let id = live.session.as_ref().unwrap().id.clone();
-        let root = core::state_dir();
-        let folder = meeting_parts::inputs(&root).join(&id);
-        let notes = folder.join("notes.md");
-        if !failed_start {
-            release.send(()).unwrap();
-            Fixture::finish(&mut state);
-            assert!(state.hex.error.is_none());
-            assert!(
-                state.live.is_some(),
-                "idle before START_WAIT must keep the page"
-            );
-            state.live.as_mut().unwrap().age_past_start_timeout();
-        }
-        state.live_notes = rune::TextEdit::new(text);
-        state.live_tick();
-        if !text.is_empty() {
-            assert_eq!(state.live.as_ref().unwrap().saving, Saving::Pending);
-        }
-        assert!(!notes.exists());
-        let recovery = root.join("unsaved-notes");
-        if fail_save {
-            std::fs::create_dir(&notes).unwrap();
-            std::fs::create_dir_all(recovery.parent().unwrap()).unwrap();
-            std::fs::write(&recovery, "synthetic recovery blocker").unwrap();
-        }
-        let (saved, wake) = std::sync::mpsc::channel();
-        state.waker = Some(std::sync::Arc::new(move || {
-            let _ = saved.send(());
-        }));
-        let (scan, dirty) = crate::ui::refresh::observing_handle();
-        state.scan_tx = Some(scan);
-        if failed_start {
-            release.send(()).unwrap();
-            Fixture::finish(&mut state);
-            assert!(
-                state.hex.error.is_some(),
-                "apply the real failed Start reply"
-            );
-        } else {
-            let idle = command_status_sample(&state);
-            assert!(idle.1.as_ref().unwrap().recording.is_none());
-            state.hex_apply(Msg::ObservedStatus(idle));
-        }
-        let save_waker = state.waker.take();
-        if !text.is_empty() {
-            wake.recv_timeout(Duration::from_secs(2)).unwrap();
-            state.live_tick();
-        }
-        assert_eq!(api.data.lock().unwrap().starts, 1);
-        if fail_save {
-            let live = state.live.as_ref().expect("failed save must keep the page");
-            assert_eq!(live.recording_id, page);
-            assert_eq!(live.phase, Phase::Starting);
-            assert_eq!(state.live_notes.text, text);
-            assert!(matches!(live.saving, Saving::Failed(_)));
-            assert!(state.on_live());
-            assert_eq!(live.session.as_ref().unwrap().id, id);
-            assert!(notes.is_dir());
-            assert!(meeting_parts::read(&root, &id).unwrap().is_some());
-            assert!(!state.live_close(), "blocked storage must refuse close");
-            std::fs::remove_file(&recovery).unwrap();
-            let edited = "Synthetic notes edited after storage recovery";
-            state.live_notes = rune::TextEdit::new(edited);
-            state.waker = save_waker;
-            state.live_flush();
-            wake.recv_timeout(Duration::from_secs(2)).unwrap();
-            state.waker = None;
-            state.live_tick();
-            assert!(state.on_live() && notes.is_dir());
-            saved_removal_notes(edited);
-            assert_recovery_close(&api, &mut state, &id, edited);
-        } else {
-            assert!(state.live.is_none(), "saved or empty page may be removed");
-            assert!(!state.on_live());
-            if !text.is_empty() {
-                assert_eq!(std::fs::read_to_string(notes).unwrap(), text);
-                let record = meeting_parts::read(&root, &id).unwrap().unwrap();
-                assert_eq!(record.phase, meeting_parts::Phase::Ended);
-                assert!(record.pending_start_ms.is_none() && record.parts.is_empty());
-                assert!(dirty.load(Ordering::Acquire));
-                let mut restarted = State::new();
-                let idle = command_status_sample(&state);
-                restarted.hex_apply(Msg::ObservedStatus(idle));
-                assert!(restarted.live.is_none());
-                let listed = restarted.meetings.iter().find(|m| m.id == id).unwrap();
-                assert_eq!(listed.notes, text);
-                assert!(crate::ui::notes_status::job(&restarted, listed).is_none());
-            } else {
-                assert!(meeting_parts::read(&root, &id).unwrap().is_none());
-                assert!(!folder.exists());
-            }
-        }
-    }
-}
-
-#[cfg(windows)]
-#[test]
-fn start_timeout_preserves_pending_notes_before_removal() {
-    if isolated_api_test("start_timeout_preserves_pending_notes_before_removal") {
-        return;
-    }
-    start_removal_cases(false);
-}
-
-#[cfg(windows)]
-fn refused_start_timeout(name: &str, restore_primary: bool) {
-    if isolated_api_test(name) {
-        return;
-    }
-    let (api, mut state, _) = Fixture::start_idle();
-    api.data.lock().unwrap().start_records = false;
-    let idle = command_status_sample(&state);
-    state.hex_apply(Msg::ObservedStatus(idle));
-    state.new_meeting();
-    assert!(state.hex.record_busy);
-    Fixture::finish(&mut state);
-    assert!(state.hex.error.is_none());
-    let live = state.live.as_mut().unwrap();
-    assert_eq!(live.phase, crate::ui::live::Phase::Starting);
-    live.age_past_start_timeout();
-    let page = live.recording_id;
-    let id = live.session.as_ref().unwrap().id.clone();
-
-    let root = sidenote::core::state_dir();
-    let notes = sidenote::core::meeting_parts::inputs(&root)
-        .join(&id)
-        .join(sidenote::core::live::NOTES_FILE);
-    let recovery = root.join("unsaved-notes");
-    std::fs::create_dir(&notes).unwrap();
-    std::fs::write(&recovery, "synthetic recovery blocker").unwrap();
-    let text = "Synthetic notes after a refused close";
-    state.live_notes = rune::TextEdit::new(text);
-    assert!(!state.live_close(), "both note destinations are blocked");
-
-    let idle = command_status_sample(&state);
-    assert!(idle.1.as_ref().unwrap().recording.is_none());
-    state.hex_apply(Msg::ObservedStatus(idle));
-    let live = state.live.as_ref().expect("failed save must keep the page");
-    assert_eq!(live.recording_id, page);
-    assert!(live.close_failed);
-    assert_eq!(state.live_notes.text, text);
-
-    std::fs::remove_file(&recovery).unwrap();
-    if restore_primary {
-        std::fs::remove_dir(&notes).unwrap();
-    }
-    let (saved, wake) = std::sync::mpsc::channel();
-    state.waker = Some(std::sync::Arc::new(move || {
-        let _ = saved.send(());
-    }));
-    state.live_flush();
-    wake.recv_timeout(Duration::from_secs(2)).unwrap();
-    state.waker = None;
-    state.live_tick();
-    if restore_primary {
-        assert_eq!(std::fs::read_to_string(&notes).unwrap(), text);
-    } else {
-        saved_removal_notes(text);
-    }
-
-    let idle = command_status_sample(&state);
-    assert!(idle.1.as_ref().unwrap().recording.is_none());
-    state.hex_apply(Msg::ObservedStatus(idle));
-    if !restore_primary {
-        let live = state.live.as_ref().unwrap();
-        assert_eq!(live.session.as_ref().unwrap().id, id);
-        assert!(state.on_live() && notes.is_dir());
-        assert_recovery_close(&api, &mut state, &id, text);
-        return;
-    }
-    assert!(
-        state.live.is_none(),
-        "durable notes must let the timeout finish"
-    );
-    if let Ok(preserved) = std::fs::read_to_string(&notes) {
-        assert_eq!(preserved, text);
-    } else {
-        saved_removal_notes(text);
-    }
-    if restore_primary {
-        let mut restarted = State::new();
-        let idle = command_status_sample(&state);
-        restarted.hex_apply(Msg::ObservedStatus(idle));
-        assert!(
-            restarted.live.is_none(),
-            "a finished draft must not reopen on restart"
-        );
-        let listed = restarted
-            .meetings
-            .iter()
-            .find(|meeting| meeting.id == id)
-            .expect("saved draft must be discoverable in the meeting list");
-        assert_eq!(listed.notes, text);
-        assert!(crate::ui::notes_status::job(&restarted, listed).is_none());
-        assert!(crate::ui::notes_status::read(&root, std::slice::from_ref(listed)).is_empty());
-        restarted.select(&id, &mut rune::Tx::default());
-        assert!(matches!(
-            restarted.meeting_tab,
-            crate::ui::meeting::Tab::Notes
-        ));
-        let mut view = rune::Runtime::new(
-            restarted,
-            crate::ui::view,
-            (960.0, 720.0),
-            rune::Env::default(),
-        );
-        view.frame(0.0);
-        let elements = view.elements();
-        assert!(
-            elements
-                .iter()
-                .any(|element| element.text.as_deref() == Some(text))
-        );
-        assert!(!elements.iter().any(|element| matches!(
-            element.key.as_deref(),
-            Some("meeting-resume" | "meeting-generate")
-        )));
-    }
-}
-
-#[cfg(windows)]
-#[test]
-fn failed_start_close_keeps_autosaved_primary_and_newer_recovery() {
-    if isolated_api_test("failed_start_close_keeps_autosaved_primary_and_newer_recovery") {
-        return;
-    }
-    use sidenote::core::{self, meeting_parts};
-    let (api, mut state, _) = Fixture::start_idle();
-    let (release, wait) = std::sync::mpsc::channel();
-    {
-        let mut data = api.data.lock().unwrap();
-        data.start_failure = true;
-        data.start_release = Some(wait);
-    }
-    let idle = command_status_sample(&state);
-    state.hex_apply(Msg::ObservedStatus(idle));
-    state.new_meeting();
-    assert!(state.hex.record_busy);
-    let primary = "Earlier synthetic notes";
-    let newer = "Newer synthetic notes\nKeep every line";
-    state.live_notes = rune::TextEdit::new(primary);
-    state.live_tick();
-    let live = state.live.as_mut().unwrap();
-    live.age_past_notes_autosave();
-    let id = live.session.as_ref().unwrap().id.clone();
-    let root = core::state_dir();
-    let notes = meeting_parts::inputs(&root).join(&id).join("notes.md");
-    let (saved, wake) = std::sync::mpsc::channel();
-    state.waker = Some(std::sync::Arc::new(move || {
-        let _ = saved.send(());
-    }));
-    state.live_tick();
-    wake.recv_timeout(Duration::from_secs(2)).unwrap();
-    state.live_tick();
-    assert_eq!(std::fs::read_to_string(&notes).unwrap(), primary);
-
-    let permissions = std::fs::metadata(&notes).unwrap().permissions();
-    let mut read_only = permissions.clone();
-    read_only.set_readonly(true);
-    std::fs::set_permissions(&notes, read_only).unwrap();
-    state.live_notes = rune::TextEdit::new(newer);
-    release.send(()).unwrap();
-    Fixture::finish(&mut state);
-    assert!(state.hex.error.is_some());
-    wake.recv_timeout(Duration::from_secs(2)).unwrap();
-    state.waker = None;
-    state.live_tick();
-    assert!(state.on_live());
-    saved_removal_notes(newer);
-    let closed = state.live_close();
-    std::fs::set_permissions(&notes, permissions).unwrap();
-    assert!(closed);
-    assert!(!state.on_live());
-    let record = meeting_parts::read(&root, &id).unwrap().unwrap();
-    assert_eq!(record.phase, meeting_parts::Phase::Ended);
-    assert!(record.pending_start_ms.is_none() && record.parts.is_empty());
-
-    let mut restarted = State::new();
-    let idle = command_status_sample(&state);
-    restarted.hex_apply(Msg::ObservedStatus(idle));
-    assert!(restarted.live.is_none());
-    let listed = restarted.meetings.iter().find(|m| m.id == id).unwrap();
-    assert_eq!(listed.notes, primary);
-    assert!(crate::ui::notes_status::job(&restarted, listed).is_none());
-    restarted.select(&id, &mut rune::Tx::default());
-    let mut view = rune::Runtime::new(
-        restarted,
-        crate::ui::view,
-        (960.0, 720.0),
-        rune::Env::default(),
-    );
-    view.frame(0.0);
-    assert!(!view.elements().iter().any(|element| matches!(
-        element.key.as_deref(),
-        Some("meeting-resume" | "meeting-generate")
-    )));
-    saved_removal_notes(newer);
 }
 
 #[cfg(windows)]
@@ -891,7 +443,8 @@ fn failed_resume_keeps_the_recorded_part_paused() {
     state.hex_apply(Msg::ObservedStatus(idle));
     state.meeting_resume();
     Fixture::finish(&mut state);
-    assert_eq!(api.data.lock().unwrap().starts, 1);
+    assert!(state.hex.error.is_some());
+    assert_eq!(api.data.lock().unwrap().starts, 0);
     assert_eq!(
         state.live.as_ref().unwrap().phase,
         crate::ui::live::Phase::Paused
@@ -900,24 +453,6 @@ fn failed_resume_keeps_the_recorded_part_paused() {
     assert_eq!(record.phase, meeting_parts::Phase::Paused);
     assert!(record.pending_start_ms.is_none());
     assert_eq!(record.parts.len(), 1);
-}
-
-#[cfg(windows)]
-#[test]
-fn refused_close_resumes_start_timeout_after_notes_recovery() {
-    refused_start_timeout(
-        "refused_close_resumes_start_timeout_after_notes_recovery",
-        false,
-    );
-}
-
-#[cfg(windows)]
-#[test]
-fn refused_close_resumes_start_timeout_after_primary_save() {
-    refused_start_timeout(
-        "refused_close_resumes_start_timeout_after_primary_save",
-        true,
-    );
 }
 
 #[test]
@@ -953,15 +488,6 @@ fn refused_close_save_failure_log_contains_only_route_and_kind() {
             format!("live notes save failed route=recovery_copy kind={kind:?}"),
         ]
     );
-}
-
-#[cfg(windows)]
-#[test]
-fn failed_start_preserves_pending_notes_before_removal() {
-    if isolated_api_test("failed_start_preserves_pending_notes_before_removal") {
-        return;
-    }
-    start_removal_cases(true);
 }
 
 fn no_id_stop(phase: &'static str) {
@@ -1172,7 +698,10 @@ fn no_id_hex_idle_or_transcribing_does_not_stop_through_ui_and_engine() {
     assert_eq!(api.data.lock().unwrap().stops, 0);
     assert_eq!(
         state.hex.error,
-        Some("No meeting is recording, so there is nothing to stop.")
+        Some(match recorder_state(&state) {
+            RecorderState::Ready => "No meeting is recording, so there is nothing to stop.",
+            other => other.guidance(),
+        })
     );
 }
 
@@ -1694,7 +1223,7 @@ fn shutdown_after_expired_stop_releases_controls_and_preserves_recovery() {
     assert!(state.hex_stop_unconfirmed());
     assert_eq!(
         state.install_blocker(),
-        Some("Waiting for the Hex recording command.")
+        Some("Waiting for the recording command.")
     );
 
     for (case, sample) in [
@@ -1728,7 +1257,7 @@ fn shutdown_after_expired_stop_releases_controls_and_preserves_recovery() {
     assert!(state.hex.stopped());
     assert_ne!(
         state.install_blocker(),
-        Some("Waiting for the Hex recording command.")
+        Some("Waiting for the recording command.")
     );
     let live = state.live.as_ref().unwrap();
     assert_eq!(live.phase, Phase::Paused);
@@ -1784,12 +1313,11 @@ fn shutdown_after_expired_stop_releases_controls_and_preserves_recovery() {
     api.data.lock().unwrap().meeting_state = Some("idle");
     let idle = command_status_sample(&state);
     state.apply_event(Event::Hex(Msg::ObservedStatus(idle)));
-    assert_eq!(start_blocked(&state), None);
-    api.data.lock().unwrap().meeting_state = None;
-    state.new_meeting();
-    assert!(state.hex.record_busy);
-    Fixture::finish(&mut state);
-    assert_eq!(api.data.lock().unwrap().starts, 1);
+    assert_eq!(
+        start_blocked(&state),
+        native_start_block_reason(&state, sidenote::recorder::native_availability())
+    );
+    assert_eq!(api.data.lock().unwrap().starts, 0);
 }
 
 #[cfg(windows)]
@@ -2243,45 +1771,6 @@ fn stop_keeps_the_identity_captured_by_the_rendered_button() {
     assert!(state.hex.error.unwrap().contains("Stop it from Hex"));
 }
 
-#[cfg(windows)]
-#[test]
-fn expired_recording_is_unknown_and_new_meeting_rechecks_then_starts() {
-    if isolated_api_test("expired_recording_is_unknown_and_new_meeting_rechecks_then_starts") {
-        return;
-    }
-    let (api, mut state, now) = Fixture::start();
-    state.hex_status_at(Err(HexError::Timeout), now + Duration::from_secs(11));
-    assert_eq!(
-        crate::ui::nav::recording_words(&state, false),
-        "Checking the recording\u{2026}"
-    );
-    assert!(
-        indicator(&state, crate::ui::theme::palette(false))
-            .1
-            .contains("Setting up recording"),
-        "an expiry under the recovery cap reads as setting up, not as an error"
-    );
-    assert_eq!(
-        start_blocked(&state),
-        None,
-        "stale observations must not permanently block New meeting"
-    );
-    assert_eq!(stop_blocked(&state), None);
-    {
-        let mut data = api.data.lock().unwrap();
-        data.id = None;
-        data.delay = Duration::from_millis(1000);
-    }
-    state.new_meeting();
-    Fixture::finish(&mut state);
-    let starts = api.data.lock().unwrap().starts;
-    assert_eq!(
-        starts, 1,
-        "New meeting must recheck, then send Start after a confirmed idle reply"
-    );
-    assert!(state.hex.error.is_none());
-}
-
 #[test]
 fn newer_watcher_status_supersedes_delayed_stop_snapshots() {
     if isolated_api_test("newer_watcher_status_supersedes_delayed_stop_snapshots") {
@@ -2358,7 +1847,7 @@ fn superseded_stop_refusal_keeps_transcribing_meeting_pending() {
     assert!(state.hex_stop_pending());
     assert_eq!(
         recorder_start_block_reason(&state),
-        Some("Check that Hex has finished the previous recording.")
+        Some("Check that the built-in recorder has finished the previous recording.")
     );
     state.meeting_resume();
     state.new_meeting();
@@ -2625,7 +2114,10 @@ fn successful_snapshot_expires_without_another_poll() {
         crate::ui::nav::recording_words(&state, false),
         "Checking the recording\u{2026}"
     );
-    assert_eq!(recorder_start_block_reason(&state), None);
+    assert_eq!(
+        recorder_start_block_reason(&state),
+        native_start_block_reason(&state, sidenote::recorder::native_availability())
+    );
     assert_eq!(stop_blocked(&state), None);
 }
 
@@ -2642,7 +2134,7 @@ fn new_meeting_refuses_on_linux_without_rechecking_or_replacing_pending_notes() 
     let page = pending_notes(&mut state, &api, notes);
     api.data.lock().unwrap().commands.clear();
 
-    let refusal = "Recording is not available on Linux yet.";
+    let refusal = NATIVE_UNAVAILABLE;
     assert_eq!(start_blocked(&state), Some(refusal));
     let mut runtime =
         rune::Runtime::new(state, meeting_control, (500.0, 160.0), rune::Env::default());
@@ -2977,43 +2469,6 @@ fn meeting_pause_resume_uses_hex_commands_and_keeps_one_meeting() {
         state.live.as_ref().unwrap().phase,
         crate::ui::live::Phase::Paused
     );
-    state.meeting_resume();
-    let since = state
-        .live
-        .as_ref()
-        .and_then(|live| live.session.as_ref()?.pending_start_ms)
-        .unwrap();
-    std::fs::write(
-        hex.join("300-3/manifest.json"),
-        serde_json::json!({"status":"recording","created_at_ms":since,"duration_ms":30_000})
-            .to_string(),
-    )
-    .unwrap();
-    Fixture::finish(&mut state);
-    let recording = command_status_sample(&state);
-    state.hex_apply(Msg::ObservedStatus(recording));
-    let session = state.live.as_ref().unwrap().session.as_ref().unwrap();
-    assert_eq!(session.id, "100-1");
-    assert!(session.stale());
-    assert_eq!(
-        session
-            .parts
-            .iter()
-            .map(|p| p.id.as_str())
-            .collect::<Vec<_>>(),
-        ["100-1", "300-3"]
-    );
-    assert_eq!(api.data.lock().unwrap().starts, 1);
-    assert_eq!(
-        api.data.lock().unwrap().stops,
-        1,
-        "restored pause stopped the resumed part"
-    );
-    assert!(
-        !sidenote::core::state_dir()
-            .join("local/notes-jobs")
-            .exists()
-    );
 }
 
 #[cfg(any(windows, target_os = "linux"))]
@@ -3063,65 +2518,6 @@ fn assert_blocked_record_row(runtime: &mut rune::Runtime<State>, reason: &str) {
     assert!(runtime.find(&key).is_none());
 }
 
-#[cfg(windows)]
-#[test]
-fn recorder_ready_new_meeting_logs_one_correlated_action_through_recheck() {
-    if isolated_api_test("recorder_ready_new_meeting_logs_one_correlated_action_through_recheck") {
-        return;
-    }
-    let (api, mut state, _) = Fixture::start_idle();
-    let idle = state.hex.engine.status_for_command().unwrap();
-    state.hex_status_at(Ok(idle), Instant::now() - Duration::from_secs(11));
-    let (release, wait) = std::sync::mpsc::channel();
-    api.data.lock().unwrap().start_release = Some(wait);
-    state.new_meeting();
-    let mut runtime =
-        rune::Runtime::new(state, crate::ui::view, (500.0, 160.0), rune::Env::default());
-    assert_blocked_record_row(&mut runtime, "Setting up recording\u{2026}");
-    let deadline = Instant::now() + Duration::from_secs(15);
-    loop {
-        let event = runtime
-            .state
-            .events_rx
-            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-            .unwrap();
-        let rechecked = matches!(&event, Event::Hex(Msg::RecheckStart(_)));
-        runtime.update(|state, _| state.apply_event(event));
-        if rechecked {
-            break;
-        }
-    }
-    assert!(runtime.state.on_live());
-    runtime.frame(0.0);
-    assert!(runtime.find(crate::ui::nav::TITLEBAR_NEW_MEETING).is_none());
-    runtime.update(|state, _| state.go_meetings());
-    assert_blocked_record_row(&mut runtime, "Working");
-    release.send(()).unwrap();
-    Fixture::finish(&mut runtime.state);
-    assert_eq!(api.data.lock().unwrap().starts, 1);
-    let log = std::fs::read_to_string(sidenote::core::log_path()).unwrap();
-    let actions: Vec<_> = log
-        .lines()
-        .filter(|line| line.contains("hex new_meeting action "))
-        .collect();
-    assert_eq!(actions.len(), 4, "{actions:?}");
-    let accepted = "command_accepted protocol=6 app_version=unknown";
-    for (line, stage) in actions
-        .iter()
-        .zip(["entry", "recheck_done", "request_sent", accepted])
-    {
-        assert!(
-            line.ends_with(&format!(
-                "seq=1 stage={stage} role=ui pid={}",
-                std::process::id()
-            )),
-            "{line}"
-        );
-    }
-    assert!(log.contains("hex new_meeting availability reason="));
-    assert!(!log.contains("hex new_meeting blocked"));
-}
-
 #[cfg(any(target_os = "linux", all(windows, feature = "recorder-ready-proof")))]
 fn meeting_control(state: &State, _: &mut rune::Cx<State>) -> rune::El {
     let mut layer = Vec::new();
@@ -3157,6 +2553,7 @@ fn titlebar_new_meeting_preserves_listener_recovery_and_start_guards() {
         return;
     }
     let (api, mut state, now) = Fixture::start_idle();
+    sidenote::recorder::set_native_ready_for_tests(Some(true));
     crate::ui::updates::settings_fixture(&mut state);
     state.listener_finished(Ok(()));
     state.hex_status_at(state.hex.engine.status_for_command(), now);
@@ -3244,39 +2641,6 @@ fn titlebar_notice_fixture(name: &str) -> Option<(Fixture, rune::Runtime<State>)
 
 #[cfg(windows)]
 #[test]
-fn titlebar_notice_clears_on_ready_and_stays_closed_on_next_block() {
-    let Some((api, mut rt)) =
-        titlebar_notice_fixture("titlebar_notice_clears_on_ready_and_stays_closed_on_next_block")
-    else {
-        return;
-    };
-    let notice = "titlebar-listener-error-popover-content";
-    rt.update(|s, _| s.hex.caps_loading = true);
-    rt.frame(0.0);
-    press_titlebar_new(&mut rt);
-    assert!(rt.find(notice).is_some());
-    rt.update(|s, _| s.hex.caps_loading = false);
-    rt.frame(0.0);
-    assert!(rt.find(notice).is_none());
-    rt.update(|s, tx| assert!(!crate::ui::on_key(s, &rune::Key::Escape.into(), tx)));
-    rt.update(|s, _| s.hex.caps_loading = true);
-    rt.frame(0.0);
-    assert!(rt.find(notice).is_none());
-    rt.update(|s, _| {
-        s.hex.caps_loading = false;
-        s.listener_finished(Err("Synthetic listener error".into()));
-    });
-    rt.frame(0.0);
-    press_titlebar_new(&mut rt);
-    assert!(rt.find("listener-retry").is_some());
-    rt.update(|s, _| s.listener_finished(Ok(())));
-    rt.frame(0.0);
-    assert!(rt.find(notice).is_none());
-    assert_eq!(api.data.lock().unwrap().starts, 0);
-}
-
-#[cfg(windows)]
-#[test]
 fn titlebar_pending_stop_notice_survives_healthy_listener_probe() {
     let Some((api, mut rt)) =
         titlebar_notice_fixture("titlebar_pending_stop_notice_survives_healthy_listener_probe")
@@ -3321,7 +2685,10 @@ fn paused_meeting_keeps_its_status_when_hex_expires() {
     let (_api, mut state, now) = Fixture::start_idle();
     let idle = state.hex.engine.status_for_command().unwrap();
     state.hex_status_at(Ok(idle), now);
-    assert_eq!(start_blocked(&state), None);
+    assert_eq!(
+        start_blocked(&state),
+        native_start_block_reason(&state, sidenote::recorder::native_availability())
+    );
     crate::ui::live::parts_scene(&mut state, "paused");
     state.live.as_mut().unwrap().tab = crate::ui::live::LiveTab::Transcript;
     let mut ui = rune::Runtime::with_text(
@@ -3520,9 +2887,9 @@ fn record_start_sends_no_settings_calls() {
     api.data.lock().unwrap().commands.clear();
     state.hex_record_start();
     Fixture::finish(&mut state);
-    assert_eq!(
-        api.data.lock().unwrap().commands.clone(),
-        ["meeting-record"]
+    assert!(
+        api.data.lock().unwrap().commands.is_empty(),
+        "built-in start sends no Hex commands at all"
     );
 }
 

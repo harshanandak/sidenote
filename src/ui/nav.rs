@@ -1225,6 +1225,7 @@ fn profile(s: &State, p: Palette, page: Palette, wide: bool, layer: &mut Vec<El>
             let recorder = hex::recorder_state(s);
             let turn_on =
                 recorder == hex::RecorderState::NeedsAttention(hex::RecorderAction::TurnOn);
+            let recording_settings = matches!(recorder, hex::RecorderState::NeedsAttention(_));
             let summary_issue = helper_issue && idle_status;
             let name = match recorder {
                 hex::RecorderState::NeedsAttention(
@@ -1247,6 +1248,8 @@ fn profile(s: &State, p: Palette, page: Palette, wide: bool, layer: &mut Vec<El>
                     s.open_hex();
                     s.hex.section = if summary_issue {
                         hex::Section::Connect
+                    } else if recording_settings {
+                        hex::Section::Meetings
                     } else {
                         hex::Section::Dictation
                     };
@@ -1411,17 +1414,17 @@ mod tests {
             );
         } else {
             assert_eq!(
+                hex::recorder_state(&rt.state),
+                hex::RecorderState::SettingUp
+            );
+            assert_eq!(
                 hex::short_status(&rt.state, palette),
                 (palette.faint, hex::RecorderState::SettingUp.label().into())
             );
         }
 
         tap(&mut rt, TITLEBAR_NEW_MEETING);
-        let reason = if cfg!(windows) {
-            "Checking the meeting listener"
-        } else {
-            "Recording is not available on Linux yet."
-        };
+        let reason = "Checking the meeting listener";
         start_notice(&rt, reason);
         assert!(!rt.state.hex_record_busy());
         assert!(!rt.state.on_live());
@@ -1482,11 +1485,7 @@ mod tests {
     fn blocked_titlebar_new_meeting_shows_reason_in_popover() {
         use crate::ui::theme;
 
-        let reason = if cfg!(target_os = "linux") {
-            "Recording is not available on Linux yet."
-        } else {
-            "Checking the meeting listener"
-        };
+        let reason = "Checking the meeting listener";
         let label = format!("New meeting ({reason})");
         for width in [360.0, 1334.0] {
             let mut rt = new_meeting_runtime(width, true);
@@ -1588,13 +1587,13 @@ mod tests {
     #[test]
     fn blocked_titlebar_new_meeting_shows_hex_reason_at_360() {
         let mut rt = new_meeting_runtime(360.0, false);
-        let reason = hex::CHECKING;
+        let reason = hex::NATIVE_UNAVAILABLE;
         let button = el(&rt, TITLEBAR_NEW_MEETING);
         assert_eq!(
             button.label.as_deref(),
-            Some("New meeting (Setting up recording\u{2026})")
+            Some(format!("New meeting ({reason})").as_str())
         );
-        assert_eq!(button.help.as_deref(), Some("Setting up recording\u{2026}"));
+        assert_eq!(button.help.as_deref(), Some(reason));
         assert!(button.focusable);
         assert!(button.rect[0] >= 0.0 && button.rect[0] + button.rect[2] <= 360.0);
         tap(&mut rt, TITLEBAR_NEW_MEETING);
@@ -2833,6 +2832,7 @@ mod tests {
 
     #[test]
     fn profile_summary_item_opens_the_connect_section() {
+        sidenote::recorder::set_native_ready_for_tests(Some(true));
         let mut rt = profile_recorder_fixture(true);
         assert_eq!(hex::recorder_state(&rt.state), hex::RecorderState::Ready);
         assert_eq!(
@@ -2840,37 +2840,30 @@ mod tests {
             Some("Meeting summary needs attention. Fix")
         );
         tap(&mut rt, "profile-fix");
-        assert!(rt.state.on_hex());
-        assert_eq!(rt.state.hex.section, hex::Section::Connect);
+        let section = rt.state.hex.section;
+        let on_hex = rt.state.on_hex();
+        sidenote::recorder::set_native_ready_for_tests(None);
+        assert!(on_hex);
+        assert_eq!(section, hex::Section::Connect);
     }
 
     #[test]
-    fn profile_turn_on_item_names_and_starts_the_action() {
-        let mut rt = profile_recorder_fixture(false);
-        assert_eq!(
-            hex::recorder_state(&rt.state),
-            hex::RecorderState::NeedsAttention(hex::RecorderAction::TurnOn)
-        );
-        assert_eq!(
-            el(&rt, "profile-fix").label.as_deref(),
-            Some("Turn on meeting recording")
-        );
-        rt.state.hex.section = hex::Section::Connect;
+    fn profile_native_fix_item_opens_the_recording_settings() {
+        let mut rt = profile_recorder_fixture(true);
+        rt.state.hex.recorder_choice = sidenote::core::RecorderChoice::Hex;
+        rt.state.ai_notes.error = None;
+        settle(&mut rt);
+        let want = if cfg!(target_os = "linux") {
+            hex::RecorderState::NeedsAttention(hex::RecorderAction::Unavailable)
+        } else {
+            hex::RecorderState::NeedsAttention(hex::RecorderAction::Fix)
+        };
+        assert_eq!(hex::recorder_state(&rt.state), want);
+        assert!(!want.label().contains("Hex"), "{}", want.label());
+        assert!(!want.guidance().contains("Hex"), "{}", want.guidance());
         tap(&mut rt, "profile-fix");
-        assert_eq!(
-            hex::recorder_state(&rt.state),
-            hex::RecorderState::SettingUp
-        );
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        loop {
-            let left = deadline.saturating_duration_since(std::time::Instant::now());
-            let event = rt.state.events_rx.recv_timeout(left).unwrap();
-            if matches!(event, crate::ui::Event::Hex(hex::Msg::Meetings(_))) {
-                break;
-            }
-        }
         assert!(rt.state.on_hex());
-        assert_eq!(rt.state.hex.section, hex::Section::Dictation);
+        assert_eq!(rt.state.hex.section, hex::Section::Meetings);
     }
 
     #[test]
