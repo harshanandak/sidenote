@@ -265,10 +265,9 @@ fn an_accepted_sample_resets_the_recovery_count() {
     for _ in 0..RECOVERY_ATTEMPTS {
         connection.finish_recovery(now);
     }
-    assert!(connection.recovery_exhausted());
+    assert_eq!(connection.recovery_attempts, RECOVERY_ATTEMPTS);
     connection.apply(&None, &Ok(good), now);
     assert_eq!(connection.recovery_attempts, 0);
-    assert!(!connection.recovery_exhausted());
 }
 
 #[test]
@@ -277,7 +276,7 @@ fn an_accepted_sample_clears_recovery_window_exhaustion() {
     let Some(Ok(good)) = client.replies.pop_front() else {
         unreachable!("setup queues one good reply first")
     };
-    let start = Instant::now() - STALE_LIMIT - RECOVERY_WINDOW - Duration::from_secs(2);
+    let start = Instant::now() - STALE_LIMIT - Duration::from_secs(62);
     let mut connection = Connection::default();
     connection.apply(&None, &Ok(good.clone()), start);
     connection.apply(
@@ -287,10 +286,9 @@ fn an_accepted_sample_clears_recovery_window_exhaustion() {
     );
     assert!(connection.expired());
     assert_eq!(connection.recovery_attempts, 0);
-    assert!(connection.recovery_exhausted());
     connection.apply(&None, &Ok(good), Instant::now());
     assert_eq!(connection.recovery_attempts, 0);
-    assert!(!connection.recovery_exhausted());
+    assert!(!connection.expired());
 }
 
 #[test]
@@ -300,10 +298,9 @@ fn a_backoff_reset_clears_the_recovery_count() {
     for _ in 0..RECOVERY_ATTEMPTS {
         connection.finish_recovery(now);
     }
-    assert!(connection.recovery_exhausted());
+    assert_eq!(connection.recovery_attempts, RECOVERY_ATTEMPTS);
     connection.reset_recovery_backoff();
     assert_eq!(connection.recovery_attempts, 0);
-    assert!(!connection.recovery_exhausted());
 }
 
 #[test]

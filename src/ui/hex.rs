@@ -53,8 +53,7 @@ const FORWARD_TICK: Duration = Duration::from_millis(500);
 
 // ---- automatic Hex launch -------------------------------------------------------------------
 
-/// At most one launch per cooldown and three launches per app session.
-pub(super) const AUTO_LAUNCH_COOLDOWN: Duration = Duration::from_secs(120);
+/// At most three launches per app session.
 pub(super) const AUTO_LAUNCH_MAX: u32 = 3;
 pub(super) const STARTING_RECORDER: &str = "Starting the recorder…";
 pub(super) const RECORDER_DID_NOT_START: &str = "The recorder did not start.";

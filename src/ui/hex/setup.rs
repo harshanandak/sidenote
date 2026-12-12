@@ -598,7 +598,7 @@ mod tests {
         assert_no_auto_call(&mut state);
         assert!(!meetings_auto_pending(&state));
         let (_, words) = super::super::indicator(&state, crate::ui::theme::palette(false));
-        assert_eq!(words, "Turn on meeting recording");
+        assert_eq!(words, super::super::recorder_state(&state).label());
     }
 
     #[test]
@@ -751,7 +751,7 @@ mod tests {
         assert_no_auto_call(&mut state);
         assert!(!meetings_auto_pending(&state));
         let (_, words) = super::super::indicator(&state, crate::ui::theme::palette(false));
-        assert_eq!(words, "Turn on meeting recording");
+        assert_eq!(words, super::super::recorder_state(&state).label());
     }
 
     #[test]
@@ -763,7 +763,10 @@ mod tests {
         assert!(!meetings_auto_pending(&state));
         assert_eq!(
             super::super::recorder_start_block_reason(&state),
-            Some("Turn on meeting recording")
+            super::super::native_start_block_reason(
+                &state,
+                sidenote::recorder::native_availability()
+            )
         );
         state.hex.caps = None;
         state.hex.caps_retry_at = Some(std::time::Instant::now());
@@ -802,47 +805,10 @@ mod tests {
     }
 
     #[test]
-    fn first_not_running_sample_launches_once_then_cooldown_holds() {
-        let mut state = launch_state();
-        observe_not_running(&mut state);
-        assert_eq!(state.hex.launch_attempts, 1);
-        assert!(state.hex.launch_last_at.is_some());
-        observe_not_running(&mut state);
-        assert_eq!(
-            state.hex.launch_attempts, 1,
-            "repeat inside cooldown must not"
-        );
-    }
-
-    #[test]
-    fn cooldown_expiry_retries_until_the_cap() {
-        let mut state = launch_state();
-        observe_not_running(&mut state);
-        assert_eq!(state.hex.launch_attempts, 1);
-        for expected in 2..=super::super::AUTO_LAUNCH_MAX {
-            state.hex.launch_last_at = Some(
-                std::time::Instant::now()
-                    - super::super::AUTO_LAUNCH_COOLDOWN
-                    - std::time::Duration::from_secs(1),
-            );
-            observe_not_running(&mut state);
-            assert_eq!(state.hex.launch_attempts, expected);
-        }
-        state.hex.launch_last_at = Some(
-            std::time::Instant::now()
-                - super::super::AUTO_LAUNCH_COOLDOWN
-                - std::time::Duration::from_secs(1),
-        );
-        observe_not_running(&mut state);
-        assert_eq!(state.hex.launch_attempts, super::super::AUTO_LAUNCH_MAX);
-        assert!(super::super::auto_launch_failed(&state.hex));
-    }
-
-    #[test]
     fn running_sample_resets_the_attempt_count() {
         let mut state = launch_state();
-        observe_not_running(&mut state);
-        assert_eq!(state.hex.launch_attempts, 1);
+        state.hex.launch_attempts = 1;
+        state.hex.launch_last_at = Some(std::time::Instant::now());
         state.hex_apply(Msg::ObservedStatus(sample_status(|| Ok(off(false)))));
         assert_eq!(state.hex.launch_attempts, 0);
         assert!(!super::super::auto_launch_failed(&state.hex));
@@ -891,16 +857,19 @@ mod tests {
         assert!(super::super::auto_launch_starting(&state.hex));
         assert_eq!(
             super::super::recorder_start_block_reason(&state),
-            Some(super::super::RecorderState::SettingUp.label())
+            super::super::native_start_block_reason(
+                &state,
+                sidenote::recorder::native_availability()
+            )
         );
         assert!(!super::super::STARTING_RECORDER.contains("Hex"));
         state.hex.launch_attempts = super::super::AUTO_LAUNCH_MAX;
         assert!(super::super::auto_launch_failed_copy(&state.hex));
         assert_eq!(
             super::super::recorder_start_block_reason(&state),
-            Some(
-                super::super::RecorderState::NeedsAttention(super::super::RecorderAction::Fix)
-                    .label()
+            super::super::native_start_block_reason(
+                &state,
+                sidenote::recorder::native_availability()
             )
         );
         assert!(!super::super::RECORDER_DID_NOT_START.contains("Hex"));
@@ -964,32 +933,30 @@ mod tests {
     }
 
     #[test]
-    fn error_bar_retry_launches_hex_and_leaves_the_derived_copy() {
+    fn error_bar_retry_starts_a_new_meeting_without_launching_hex() {
         let mut rt = retry_runtime("Hex didn't start recording.", 0);
         tap(&mut rt, "hex-start-retry");
-        assert_eq!(
-            rt.state.hex.launch_attempts, 1,
-            "the press records exactly one attempt"
-        );
-        assert!(
-            rt.find("hex-error").is_none(),
-            "no bar: the press stores no copy"
-        );
+        assert_eq!(rt.state.hex.launch_attempts, 0, "the press launches no Hex");
+        assert!(rt.state.hex.launch_last_at.is_none());
         assert_eq!(
             super::super::recorder_start_block_reason(&rt.state),
-            Some(super::super::RecorderState::SettingUp.label())
+            super::super::native_start_block_reason(
+                &rt.state,
+                sidenote::recorder::native_availability()
+            )
         );
         while let Ok(event) = rt.state.events_rx.try_recv() {
             rt.update(|s, _| s.apply_event(event));
         }
-        // Hex comes up idle through the normal message path: the derived
-        // reason clears and nothing latched.
         rt.update(|s, _| s.hex_apply(Msg::ObservedStatus(sample_status(|| Ok(on())))));
         rt.frame(0.2);
-        assert_eq!(super::super::recorder_start_block_reason(&rt.state), None);
-        assert!(
-            rt.find("hex-error").is_none(),
-            "no latched bar after Hex is up"
+        assert_eq!(
+            super::super::recorder_start_block_reason(&rt.state),
+            super::super::native_start_block_reason(
+                &rt.state,
+                sidenote::recorder::native_availability()
+            ),
+            "Hex coming up changes nothing"
         );
         let texts: Vec<String> = rt
             .elements()

@@ -263,21 +263,21 @@ fn gguf_model() -> Option<(PathBuf, ModelKind)> {
     resolve_gguf_model(own, hex_gguf_model())
 }
 
-#[cfg(test)]
 thread_local! {
     /// Test-only readiness override, so start-gate tests need no worker beside
-    /// the test binary and no downloaded model.
+    /// the test binary and no downloaded model. Ungated: the library is built
+    /// without `cfg(test)` when the binary's tests link it.
     static TEST_NATIVE_READY: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
-#[cfg(test)]
-pub(crate) fn set_native_ready_for_tests(ready: Option<bool>) {
+/// Test-only: force built-in readiness on or off for this thread. Production
+/// code never calls it; `None` restores the real probe.
+pub fn set_native_ready_for_tests(ready: Option<bool>) {
     TEST_NATIVE_READY.set(ready);
 }
 
 /// Whether the built-in recorder can start now, and what is missing if not.
 pub fn native_availability() -> Availability {
-    #[cfg(test)]
     if TEST_NATIVE_READY.get() == Some(true) {
         return Availability::Ready;
     }
