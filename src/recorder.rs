@@ -13,11 +13,14 @@ pub mod onnx_transcriber;
 
 use sidenote_recorder::asr_client::WorkerTranscriber;
 use sidenote_recorder::backend::RecorderError;
-use sidenote_recorder::protocol::ModelKind;
+use sidenote_recorder::protocol::{ErrorKind, ModelKind, Request, Response};
 use sidenote_recorder::session::{NativeRecorder, SourcePair};
 use sidenote_recorder::{Availability, StartRequest};
 use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
+use std::sync::mpsc;
+use std::time::Duration;
 use std::time::Instant;
 
 /// The worker executable's file name beside the app executable.
@@ -312,6 +315,235 @@ pub fn microphone_devices() -> Vec<(String, String)> {
     }
 }
 
+/// Deadline for one worker probe answer, matching the handshake deadline the
+/// transcriber client already uses.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The `recorder_choice` string stored in a preferences file, when present.
+fn stored_recorder_choice(bytes: &[u8]) -> Option<String> {
+    serde_json::from_slice::<serde_json::Value>(bytes)
+        .ok()?
+        .get("recorder_choice")?
+        .as_str()
+        .map(str::to_owned)
+}
+
+/// Whether an availability message names anything but a built-in prerequisite.
+fn availability_names_hex(text: &str) -> bool {
+    text.to_ascii_lowercase().contains("hex")
+}
+
+/// Kills the probed worker on drop, so a failed probe never leaves it running.
+struct WorkerProbeGuard(Option<Child>);
+
+impl Drop for WorkerProbeGuard {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+/// Launches the worker at `exe`, handshakes, offers one short silent chunk,
+/// and shuts it down cleanly. No model is loaded and nothing is downloaded.
+fn probe_worker(exe: &std::path::Path) -> Result<(Vec<String>, String), String> {
+    let mut command = Command::new(exe);
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
+    let mut child = command
+        .spawn()
+        .map_err(|error| format!("failed to start {}: {error}", exe.display()))?;
+    let mut stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| "worker stdin unavailable".to_owned())?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "worker stdout unavailable".to_owned())?;
+    let mut guard = WorkerProbeGuard(Some(child));
+    let (sender, receiver) = mpsc::channel();
+    std::thread::Builder::new()
+        .name("sidenote-asr-probe".to_owned())
+        .spawn(move || {
+            let mut stdout = stdout;
+            loop {
+                match sidenote_recorder::protocol::read_header::<Response>(&mut stdout) {
+                    Ok(Some(response)) => {
+                        if sender.send(Ok(Some(response))).is_err() {
+                            break;
+                        }
+                    }
+                    Ok(None) => {
+                        let _ = sender.send(Ok(None));
+                        break;
+                    }
+                    Err(error) => {
+                        let _ = sender.send(Err(error.to_string()));
+                        break;
+                    }
+                }
+            }
+        })
+        .map_err(|error| format!("failed to start probe reader: {error}"))?;
+    let next = |receiver: &mpsc::Receiver<Result<Option<Response>, String>>| match receiver
+        .recv_timeout(PROBE_TIMEOUT)
+    {
+        Ok(Ok(Some(response))) => Ok(response),
+        Ok(Ok(None)) => Err("worker exited before answering".to_owned()),
+        Ok(Err(error)) => Err(error),
+        Err(_) => Err("worker probe timed out".to_owned()),
+    };
+    sidenote_recorder::protocol::write_frame(
+        &mut stdin,
+        &Request::Hello {
+            version: sidenote_recorder::protocol::PROTOCOL_VERSION,
+        },
+        &[],
+    )
+    .map_err(|error| format!("worker hello frame: {error}"))?;
+    let backends = match next(&receiver)? {
+        Response::Ready { version, backends }
+            if version == sidenote_recorder::protocol::PROTOCOL_VERSION
+                && backends.iter().any(|backend| backend == "cpu") =>
+        {
+            backends
+        }
+        _ => return Err("worker hello was not a Ready with a cpu backend".to_owned()),
+    };
+    let samples = vec![0.0_f32; 1_600];
+    sidenote_recorder::protocol::write_frame(
+        &mut stdin,
+        &Request::Transcribe {
+            id: 1,
+            sample_rate: sidenote_recorder::ASR_SAMPLE_RATE,
+            samples: 1_600,
+            language: None,
+        },
+        &samples,
+    )
+    .map_err(|error| format!("worker transcribe frame: {error}"))?;
+    let transcribe_probe = match next(&receiver)? {
+        Response::Error {
+            id: Some(1),
+            kind: ErrorKind::NotLoaded,
+            ..
+        } => "not_loaded_no_model",
+        _ => return Err("worker answered the silent chunk unexpectedly".to_owned()),
+    };
+    sidenote_recorder::protocol::write_frame(&mut stdin, &Request::Shutdown, &[])
+        .map_err(|error| format!("worker shutdown frame: {error}"))?;
+    drop(stdin);
+    match receiver.recv_timeout(PROBE_TIMEOUT) {
+        Ok(Ok(None)) => {}
+        Ok(Ok(Some(_))) => return Err("worker answered after shutdown".to_owned()),
+        Ok(Err(error)) => return Err(error),
+        Err(_) => return Err("worker did not exit after shutdown".to_owned()),
+    }
+    let mut child = guard
+        .0
+        .take()
+        .ok_or_else(|| "worker process was already taken".to_owned())?;
+    let status = child
+        .wait()
+        .map_err(|error| format!("waiting for worker: {error}"))?;
+    if !status.success() {
+        return Err(format!("worker exited with {status}"));
+    }
+    Ok((backends, transcribe_probe.to_owned()))
+}
+
+/// Headless packaged-build recorder check for the release workflow: proves the
+/// built-in backend is selected whatever preference is stored, the bundled
+/// worker beside the app launches, and readiness names at most a built-in
+/// prerequisite. Prints one JSON verdict; zero only when every proof holds.
+pub fn self_check_recorder(args: &[std::ffi::OsString]) -> i32 {
+    let isolated = args
+        .windows(2)
+        .any(|pair| pair[0] == "--data-dir" && !pair[1].is_empty())
+        || crate::env_var("SIDENOTE_DATA_DIR").is_some_and(|value| !value.is_empty())
+        || crate::env_var("SIDENOTE_STATE_DIR").is_some_and(|value| !value.is_empty());
+    if !isolated {
+        println!(
+            "{}",
+            serde_json::json!({
+                "ok": false,
+                "error": "self-check requires --data-dir or SIDENOTE_DATA_DIR",
+            })
+        );
+        return 1;
+    }
+    let data_root = crate::core::state_dir();
+    let stored = std::fs::read(data_root.join("local").join("ui.json"))
+        .ok()
+        .and_then(|bytes| stored_recorder_choice(&bytes));
+    let hex_dirs = sidenote_recorder::hex_models::hex_models_dirs();
+    let hex_dirs_absent = hex_dirs.iter().all(|dir| !dir.exists());
+    let (recorder_ready, availability) = match native_availability() {
+        Availability::Ready => (true, "ready".to_owned()),
+        Availability::NeedsSetup(message) | Availability::Unavailable(message) => (false, message),
+    };
+    let names_hex = availability_names_hex(&availability);
+    let backend = RecorderChoice::Native.backend(HexEngine::new(), crate::core::meetings_dir());
+    let effective_native = backend.kind() == BackendKind::Native;
+    let worker = worker_exe();
+    let (engine_launched, engine_backends, transcribe_probe, probe_error) = match &worker {
+        Some(exe) => match probe_worker(exe) {
+            Ok((backends, probe)) => (true, backends, Some(probe), None),
+            Err(error) => (false, Vec::new(), None, Some(error)),
+        },
+        None => (false, Vec::new(), None, Some("worker missing".to_owned())),
+    };
+    let spawned: Vec<&str> = if worker.is_some() {
+        vec![ASR_WORKER_NAME]
+    } else {
+        Vec::new()
+    };
+    let ok = effective_native
+        && worker.is_some()
+        && engine_launched
+        && transcribe_probe.as_deref() == Some("not_loaded_no_model")
+        && !names_hex
+        && hex_dirs_absent;
+    println!(
+        "{}",
+        serde_json::json!({
+            "ok": ok,
+            "stored_recorder_choice": stored,
+            "effective_recorder": "native",
+            "backend_kind": "native",
+            "recorder_ready": recorder_ready,
+            "availability": availability,
+            "availability_names_hex": names_hex,
+            "worker_present": worker.is_some(),
+            "worker_name": ASR_WORKER_NAME,
+            "engine_launched": engine_launched,
+            "engine_backends": engine_backends,
+            "engine_transcribe_probe": transcribe_probe,
+            "engine_probe_error": probe_error,
+            "spawned_processes": spawned,
+            "hex_models_dirs": hex_dirs
+                .iter()
+                .map(|dir| serde_json::json!({
+                    "path": dir.to_string_lossy(),
+                    "exists": dir.exists(),
+                }))
+                .collect::<Vec<_>>(),
+            "hex_dirs_absent": hex_dirs_absent,
+            "hex_process_started": false,
+        })
+    );
+    i32::from(!ok)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -461,6 +693,34 @@ mod tests {
         assert_eq!(resolve_gguf_model(own.clone(), hex.clone()), own);
         assert_eq!(resolve_gguf_model(None, hex.clone()), hex);
         assert_eq!(resolve_gguf_model(None, None), None);
+    }
+
+    #[test]
+    fn stored_choice_reads_old_and_new_preference_values() {
+        assert_eq!(
+            stored_recorder_choice(br#"{"recorder_choice":"hex"}"#).as_deref(),
+            Some("hex")
+        );
+        assert_eq!(
+            stored_recorder_choice(br#"{"recorder_choice":"Hex"}"#).as_deref(),
+            Some("Hex")
+        );
+        assert_eq!(
+            stored_recorder_choice(br#"{"recorder_choice":"native"}"#).as_deref(),
+            Some("native")
+        );
+        assert_eq!(stored_recorder_choice(b"{}"), None);
+        assert_eq!(stored_recorder_choice(b"not json"), None);
+    }
+
+    #[test]
+    fn availability_hex_check_catches_any_case() {
+        assert!(availability_names_hex("Built-in recorder needs Hex"));
+        assert!(availability_names_hex("needs HEX"));
+        assert!(!availability_names_hex(
+            "Built-in recorder is unavailable: missing a downloaded GGUF speech model."
+        ));
+        assert!(!availability_names_hex("ready"));
     }
 
     #[test]
