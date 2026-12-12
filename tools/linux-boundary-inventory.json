@@ -483,7 +483,7 @@
 
   "src/ui/annotations/notebooks.rs": "8046080829c56289bf770a2d4b94d203cb8bc5f96f9a3610a3ccbf5df2a6b8dd",
 
-  "src/ui/annotations/workflow.rs": "1b8fcc572edecd5452f0fc637e483705e94d3789752fca1c68c9616dc6087b89",
+  "src/ui/annotations/workflow.rs": "1846c83d5b5c9c63524f8557563ff1c5473d22ef2f216e0748dc352642dd7ebd",
 
   "src/ui/area.rs": "22e3b11707bcae637c382bee68225bd3dd694e80e3ea9a364f8d71c358d7d086",
 
@@ -545,9 +545,9 @@
 
   "src/ui/memory/settled.rs": "9f1d05838bbb0703de1759b3ab6ee253993b93abeb3bdb70c2930072a2f5ebcc",
 
-  "src/ui/mod.rs": "9d9ce25f4f982777faa7445fd807ddc3701ee3c871be9e9044e36ef84e8f8ee7",
+  "src/ui/mod.rs": "557fa3a98181d2e38baed2e4d21790f50ff60e4934e7f42ace38a1bc7ddf04a9",
 
-  "src/ui/models.rs": "e232d9c92e1a25e6fe822a69ff9d6782c29b3dfb41865ad73afdb3159f3e0425",
+  "src/ui/models.rs": "1dfd204558236c9d8f02d47b138eda448f90e337b7f84f2ae1dc94ed6ab45495",
 
   "src/ui/notes_status.rs": "3197486a1ee1faf45d31ea788a2c8440e276d6dd99869b3bc3d17bae0f8a07d1",
 

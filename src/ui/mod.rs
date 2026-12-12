@@ -158,6 +158,13 @@ pub(crate) struct LaunchDeferred {
     check_date: Option<chrono::NaiveDate>,
 }
 
+#[derive(Default)]
+struct LaunchDeferredDirty {
+    runners: bool,
+    annotations: bool,
+    check: bool,
+}
+
 fn read_launch_deferred(input: LaunchDeferredInput) -> LaunchDeferred {
     let (runners, runner_error) = match ask_runners(core::list_runners()) {
         Ok(r) => (r, None),
@@ -419,6 +426,7 @@ pub struct State {
     pub generation: u64,
     launch_preview: Option<u64>,
     launch_deferred_done: bool,
+    launch_deferred_dirty: LaunchDeferredDirty,
     launch_guard: core::launch_snapshot::GenerationGuard,
     /// The sidebar is open (else a rail of icons). The view folds it once for a narrow window,
     /// so both are cells.
@@ -623,21 +631,27 @@ impl State {
         let deferred = match result {
             Ok(deferred) => *deferred,
             Err(error) => {
-                self.runner_error = Some(error);
+                if !self.launch_deferred_dirty.runners {
+                    self.runner_error = Some(error);
+                }
                 return;
             }
         };
-        self.runner = deferred.runner;
-        self.runner_found = deferred.runner_found;
-        self.runners = deferred.runners;
-        self.runner_error = deferred.runner_error;
-        self.models = deferred.models;
+        if !self.launch_deferred_dirty.runners {
+            self.runner = deferred.runner;
+            self.runner_found = deferred.runner_found;
+            self.runners = deferred.runners;
+            self.runner_error = deferred.runner_error;
+        }
+        self.models.merge_launch_metadata(deferred.models);
         if self.config.features.annotations
+            && !self.launch_deferred_dirty.annotations
             && let Some(options) = deferred.annotation_options
         {
             self.apply_annotation_options(options);
         }
         if self.config.features.enabled(core::Feature::DailyCheck)
+            && !self.launch_deferred_dirty.check
             && self.check.report.is_none()
             && self.check.date == deferred.check_date
             && let Some(check) = deferred.check
@@ -711,7 +725,7 @@ impl State {
                     self.load_annotation_options();
                 }
                 if self.config.features.enabled(core::Feature::DailyCheck) {
-                    self.check.refresh();
+                    self.refresh_check();
                 }
                 if projects_changed {
                     self.refresh_areas();
@@ -813,7 +827,7 @@ impl State {
             companies,
             updates: updates::Updates::default(),
             models: if previewing {
-                models::Models::default()
+                models::Models::unloaded(&store.root, &config)
             } else {
                 models::Models::load(&store.root, &config)
             },
@@ -867,6 +881,7 @@ impl State {
             generation: 0,
             launch_preview: preview.as_ref().map(|s| s.generation),
             launch_deferred_done: !previewing,
+            launch_deferred_dirty: LaunchDeferredDirty::default(),
             launch_guard: core::launch_snapshot::GenerationGuard::new(
                 preview.as_ref().map_or(0, |s| s.generation),
             ),
@@ -952,7 +967,7 @@ impl State {
         s.load_saved();
         s.refresh_ask_model_input();
         if !previewing && s.config.features.enabled(core::Feature::DailyCheck) {
-            s.check.refresh();
+            s.refresh_check();
         }
         if s.config.features.memory {
             s.refresh_memory(true);
@@ -965,6 +980,11 @@ impl State {
     pub fn current(&self) -> Option<&Meeting> {
         let id = self.selected.as_ref()?;
         self.meetings.iter().find(|m| &m.id == id)
+    }
+
+    fn refresh_check(&mut self) {
+        self.launch_deferred_dirty.check = true;
+        self.check.refresh();
     }
 
     /// What the Ask thread is stored under: the open meeting, or `core::ALL_KEY` on the home
@@ -1433,7 +1453,7 @@ impl State {
             let key = self.back.take();
             self.go_home();
             self.check_open = true;
-            self.check.refresh();
+            self.refresh_check();
             self.pending_thread = key.map(|key| PendingScroll {
                 key,
                 center: false,
@@ -1491,6 +1511,7 @@ impl State {
     }
 
     fn apply_runner_discovery(&mut self, result: RunnerDiscovery) {
+        self.launch_deferred_dirty.runners = true;
         match result {
             Ok((runners, found)) => {
                 self.runner_found = found;
@@ -2210,6 +2231,7 @@ impl State {
                         || self.check.dates != check.dates
                         || self.check.done_on != check.done_on
                         || self.check.day_summaries != check.day_summaries;
+                    self.launch_deferred_dirty.check = true;
                     self.check.apply_refresh(check);
                 }
                 self.last_updated = refresh::updated_at(self.last_updated, shared, content_changed);
@@ -5895,6 +5917,170 @@ mod launch_snapshot_tests {
         );
         assert_eq!(state.check.dates, vec![date]);
         assert_eq!(state.check.date, Some(date));
+    }
+
+    #[test]
+    fn launch_deferred_keeps_runner_state_changed_after_launch() {
+        if super::isolated_process::run(
+            "SIDENOTE_LAUNCH_DEFERRED_RUNNER_TEST",
+            std::thread::current().name().unwrap(),
+            |_| {},
+        ) {
+            return;
+        }
+        crate::test_paths::isolate();
+        let mut state = State::new_in_preview(None, true, Some(empty_preview(32)));
+        let first = Runner {
+            name: "First Live Agent".into(),
+            program: "first-live-agent".into(),
+            args: Vec::new(),
+            stdin: false,
+            tools: true,
+            model: None,
+        };
+        let second = Runner {
+            name: "Second Live Agent".into(),
+            program: "second-live-agent".into(),
+            args: Vec::new(),
+            stdin: false,
+            tools: true,
+            model: None,
+        };
+        state.apply_runner_discovery(Ok((
+            vec![first.clone(), second.clone()],
+            HashSet::from([first.name.clone(), second.name.clone()]),
+        )));
+        state.choose_normal_ask_runner(second.name.clone());
+        let deferred_runner = Runner {
+            name: "Deferred Agent".into(),
+            program: "deferred-agent".into(),
+            args: Vec::new(),
+            stdin: false,
+            tools: true,
+            model: None,
+        };
+        let deferred = LaunchDeferred {
+            runners: vec![deferred_runner],
+            runner_found: HashSet::from(["Deferred Agent".into()]),
+            runner: Some("Deferred Agent".into()),
+            runner_error: Some("deferred error".into()),
+            models: models::Models::default(),
+            annotation_options: None,
+            check: None,
+            check_date: None,
+        };
+        let worker = std::thread::spawn(|| std::thread::current().id())
+            .join()
+            .unwrap();
+
+        state.apply_event(Event::LaunchDeferred {
+            worker,
+            result: Ok(Box::new(deferred)),
+        });
+
+        assert_eq!(state.runners, vec![first, second]);
+        assert_eq!(state.runner.as_deref(), Some("Second Live Agent"));
+        assert!(state.runner_found.contains("First Live Agent"));
+        assert!(state.runner_found.contains("Second Live Agent"));
+        assert!(state.runner_error.is_none());
+        super::isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn launch_deferred_error_keeps_runner_state_changed_after_launch() {
+        crate::test_paths::isolate();
+        let mut state = State::new_in_preview(None, true, Some(empty_preview(34)));
+        let live = Runner {
+            name: "Live Agent".into(),
+            program: "live-agent".into(),
+            args: Vec::new(),
+            stdin: false,
+            tools: true,
+            model: None,
+        };
+        state.apply_runner_discovery(Ok((vec![live.clone()], HashSet::from([live.name.clone()]))));
+        let worker = std::thread::spawn(|| std::thread::current().id())
+            .join()
+            .unwrap();
+
+        state.apply_event(Event::LaunchDeferred {
+            worker,
+            result: Err("deferred startup failure".into()),
+        });
+
+        assert_eq!(state.runners, vec![live]);
+        assert!(state.runner_error.is_none());
+    }
+
+    #[test]
+    fn launch_deferred_keeps_check_state_refreshed_after_launch() {
+        if super::isolated_process::run(
+            "SIDENOTE_LAUNCH_DEFERRED_CHECK_TEST",
+            std::thread::current().name().unwrap(),
+            |_| {},
+        ) {
+            return;
+        }
+        crate::test_paths::isolate();
+        let mut state = State::new_in_preview(None, true, Some(empty_preview(33)));
+        state.config.features.memory = true;
+        state.config.features.daily_check = true;
+        let options = state.refresh_options();
+        state.apply_event(Event::Refreshed(refresh::Result {
+            generation: core::mutation_generation(),
+            options,
+            data: Some(Box::new(refresh::Data {
+                meetings: Vec::new(),
+                search_index: None,
+                short_recordings: None,
+                recent_meeting: None,
+                notes_jobs: Default::default(),
+                retained: Vec::new(),
+                temporary: false,
+                errors: Vec::new(),
+                pipeline: HashMap::new(),
+                shared: None,
+                projects: None,
+                companies: None,
+                affiliations: None,
+                overrides: None,
+                cutoff: None,
+                saved: HashMap::new(),
+                memory: None,
+                profile: None,
+                check: Some(check::CheckState::read_refresh(None)),
+            })),
+        }));
+        let date = chrono::NaiveDate::from_ymd_opt(2026, 1, 3).unwrap();
+        let mut refresh = check::CheckState::read_refresh(None);
+        refresh.dates = vec![date];
+        refresh.date = Some(date);
+        refresh
+            .day_summaries
+            .insert(date, "deferred check summary".into());
+        let deferred = LaunchDeferred {
+            runners: Vec::new(),
+            runner_found: HashSet::new(),
+            runner: None,
+            runner_error: None,
+            models: models::Models::default(),
+            annotation_options: None,
+            check: Some(refresh),
+            check_date: None,
+        };
+        let worker = std::thread::spawn(|| std::thread::current().id())
+            .join()
+            .unwrap();
+
+        state.apply_event(Event::LaunchDeferred {
+            worker,
+            result: Ok(Box::new(deferred)),
+        });
+
+        assert!(state.check.dates.is_empty());
+        assert_eq!(state.check.date, None);
+        assert!(state.check.day_summaries.is_empty());
+        super::isolated_process::acknowledge_pass();
     }
 
     const CORPUS_MEETINGS: usize = 185;

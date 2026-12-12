@@ -502,7 +502,7 @@ impl State {
         self.check.diary_week_open = false;
         self.check.shown = diary::PAGE;
         self.check.filter = Filter::Open;
-        self.check.refresh();
+        self.refresh_check();
         // Open findings of high priority should not hide behind a fold: open "Needs your
         // attention" for the latest check's day. Folding it again lasts until the next visit.
         let urgent = self.check.report.as_ref().and_then(|r| {
@@ -540,7 +540,7 @@ impl State {
         self.check.date = None;
         self.check.panel = false;
         self.check.cursor = None;
-        self.check.refresh();
+        self.refresh_check();
     }
 
     pub fn pick_check(&mut self, date: NaiveDate) {
@@ -549,7 +549,7 @@ impl State {
         self.check.errors.clear();
         self.check.panel = false;
         self.check.cursor = None;
-        self.check.refresh();
+        self.refresh_check();
     }
 
     /// Opens the meeting a citation names, at its line when it has a time. Back returns here.

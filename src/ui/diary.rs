@@ -1103,7 +1103,7 @@ impl State {
         self.go_home();
         self.check_open = true;
         self.check.report_open = false;
-        self.check.refresh();
+        self.refresh_check();
         self.pending_scroll = key.map(|key| super::PendingScroll {
             key,
             center: false,
@@ -1236,7 +1236,7 @@ fn rail(s: &State, followups: &[core::diary::Attention], p: Palette) -> El {
             .child(
                 super::widgets::action("Retry", p)
                     .key("diary-retry")
-                    .on_press(|s: &mut State| s.check.refresh()),
+                    .on_press(|s: &mut State| s.refresh_check()),
             );
     }
     if !followups.is_empty() {
