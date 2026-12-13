@@ -527,7 +527,7 @@ mod tests {
 
     #[test]
     fn error_bar_retry_starts_a_new_meeting() {
-        let mut rt = retry_runtime("Hex didn't start recording.");
+        let mut rt = retry_runtime("The recording did not start.");
         tap(&mut rt, "hex-start-retry");
         assert_eq!(
             super::super::recorder_start_block_reason(&rt.state),

@@ -61,7 +61,9 @@ pub struct SourcePair {
     pub system: Option<Box<dyn AudioSource>>,
 }
 
-/// Builds the transcriber for one recording.
+/// Builds the transcriber for one recording. The factory runs on the
+/// recording's transcription thread, so a slow model load never blocks capture
+/// or the caller of [`RecorderBackend::start`].
 pub type TranscriberFactory =
     Box<dyn FnMut() -> Result<Box<dyn Transcriber>, RecorderError> + Send>;
 
@@ -336,7 +338,7 @@ enum State {
 /// meeting folder (ADR 0011).
 pub struct NativeRecorder {
     meetings_dir: PathBuf,
-    make_transcriber: Mutex<TranscriberFactory>,
+    make_transcriber: Arc<Mutex<TranscriberFactory>>,
     make_sources: Mutex<SourceFactory>,
     headless_sources: bool,
     availability_probe: Option<Arc<dyn Fn() -> Availability + Send + Sync>>,
@@ -354,8 +356,8 @@ pub struct NativeRecorder {
 impl NativeRecorder {
     /// A recorder whose transcriber is built by the caller, once per meeting:
     /// `transcriber` is handed to the first recording's worker thread, so a
-    /// second recording on this recorder fails with
-    /// [`RecorderError::Unavailable`]. Prefer
+    /// second recording on this recorder preserves its audio while
+    /// transcription fails with [`RecorderError::Unavailable`]. Prefer
     /// [`NativeRecorder::with_transcriber_factory`] for a reused recorder.
     /// On Windows the sources are the real microphone and loopback captures;
     /// elsewhere a start fails with [`RecorderError::Unavailable`].
@@ -425,7 +427,7 @@ impl NativeRecorder {
     ) -> Self {
         Self {
             meetings_dir,
-            make_transcriber: Mutex::new(make_transcriber),
+            make_transcriber: Arc::new(Mutex::new(make_transcriber)),
             make_sources: Mutex::new(make_sources),
             headless_sources,
             availability_probe: None,
@@ -718,7 +720,7 @@ impl NativeRecorder {
                     Some("transcription thread panicked".to_owned()),
                     Some(format!(
                         "transcription thread panicked: {}",
-                        panic_message(&payload)
+                        panic_message(payload.as_ref())
                     )),
                     Vec::new(),
                 ),
@@ -893,27 +895,6 @@ impl RecorderBackend for NativeRecorder {
             tags: Vec::new(),
             extra: serde_json::Map::new(),
         };
-        // Build the transcriber before creating the folder or opening any
-        // capture source, so a missing worker/model fails without leaving a
-        // spurious failed folder or an opened device behind.
-        let transcriber = {
-            let mut make = lock(&self.make_transcriber);
-            let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (*make)()));
-            let result = match caught {
-                Ok(result) => result,
-                Err(payload) => Err(RecorderError::Other(format!(
-                    "transcriber factory panicked: {}",
-                    panic_message(&payload)
-                ))),
-            };
-            match result {
-                Ok(transcriber) => transcriber,
-                Err(error) => {
-                    restore_idle(last_finished, &error);
-                    return Err(error);
-                }
-            }
-        };
         let folder = match MeetingFolder::create(&self.meetings_dir, &manifest) {
             Ok(folder) => Arc::new(folder),
             Err(error) => {
@@ -930,7 +911,7 @@ impl RecorderBackend for NativeRecorder {
                 Ok(result) => result,
                 Err(payload) => Err(RecorderError::Other(format!(
                     "capture source factory panicked: {}",
-                    panic_message(&payload)
+                    panic_message(payload.as_ref())
                 ))),
             };
             match result {
@@ -946,13 +927,14 @@ impl RecorderBackend for NativeRecorder {
         let hint = lock(&self.hint).clone();
         let (job_sender, job_receiver) = mpsc::sync_channel(CHUNK_QUEUE_CAPACITY);
         let shared_entries: Arc<Mutex<Vec<TranscriptEntry>>> = Arc::new(Mutex::new(Vec::new()));
+        let transcriber_factory = Arc::clone(&self.make_transcriber);
         let transcribe_folder = Arc::clone(&folder);
         let transcribe_entries = Arc::clone(&shared_entries);
         let transcribe = match thread::Builder::new()
             .name("sidenote-recorder-transcribe".to_owned())
             .spawn(move || {
                 run_transcription(
-                    transcriber,
+                    transcriber_factory,
                     job_receiver,
                     transcribe_folder,
                     hint,
@@ -1344,6 +1326,19 @@ fn note_error(slot: &mut Option<String>, message: String) {
     if slot.is_none() {
         *slot = Some(message);
     }
+}
+
+/// Whether no later chunk can succeed after `error`. A worker exit carrying
+/// its stderr tail is an Engine value because WorkerExited has no detail
+/// field, but it still means the worker process died.
+fn fatal_transcribe_error(error: &TranscribeError) -> bool {
+    matches!(
+        error,
+        TranscribeError::ModelUnavailable(_) | TranscribeError::WorkerExited
+    ) || matches!(
+        error,
+        TranscribeError::Engine(message) if message.starts_with("ASR worker exited")
+    )
 }
 
 /// One source's capture pipeline, owned by the capture thread.
@@ -1748,11 +1743,6 @@ fn run_capture(
         .iter()
         .map(|pipeline| pipeline.dropped_chunks)
         .sum();
-    if capture_error.is_none() && dropped_chunks > 0 {
-        capture_error = Some(format!(
-            "{dropped_chunks} transcription chunk(s) were dropped"
-        ));
-    }
     let mut system_manifest = TrackManifest {
         file: "system.wav".to_owned(),
         ..TrackManifest::default()
@@ -1821,12 +1811,35 @@ fn publish_entry(
 /// transcription only when every speech chunk failed or the failure was
 /// fatal. Adapted from Hex's rolling resilience (MIT, #3662).
 fn run_transcription(
-    mut transcriber: Box<dyn Transcriber>,
+    make_transcriber: Arc<Mutex<TranscriberFactory>>,
     jobs: Receiver<ChunkJob>,
     folder: Arc<MeetingFolder>,
     hint: LanguageHint,
     shared_entries: Arc<Mutex<Vec<TranscriptEntry>>>,
 ) -> TranscriptionOutcome {
+    let mut transcriber = {
+        let mut make = lock(&make_transcriber);
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (*make)()));
+        let result = match caught {
+            Ok(result) => result,
+            Err(payload) => Err(RecorderError::Other(format!(
+                "transcriber factory panicked: {}",
+                panic_message(payload.as_ref())
+            ))),
+        };
+        match result {
+            Ok(transcriber) => transcriber,
+            Err(error) => {
+                let message = format!("transcription engine failed to start: {error}");
+                return TranscriptionOutcome {
+                    entries: Vec::new(),
+                    first_error: Some(message.clone()),
+                    dropped_error: Some(message),
+                    warnings: Vec::new(),
+                };
+            }
+        }
+    };
     let mut first_error: Option<String> = None;
     let mut fatal_error: Option<String> = None;
     let mut warnings: Vec<String> = Vec::new();
@@ -1932,7 +1945,7 @@ fn run_transcription(
             Err(payload) => {
                 let message = format!(
                     "transcription failed (panicked): {}",
-                    panic_message(&payload)
+                    panic_message(payload.as_ref())
                 );
                 note_error(&mut first_error, message.clone());
                 note_chunk_failure(
@@ -1946,10 +1959,7 @@ fn run_transcription(
             Ok(Err(error)) => {
                 let message = error.to_string();
                 note_error(&mut first_error, message.clone());
-                if matches!(
-                    error,
-                    TranscribeError::ModelUnavailable(_) | TranscribeError::WorkerExited
-                ) {
+                if fatal_transcribe_error(&error) {
                     // Fatal: Hex's Chunked::Unavailable. No later chunk can
                     // succeed on a missing model or a dead worker.
                     note_error(&mut fatal_error, message);
@@ -2835,6 +2845,67 @@ mod tests {
         fn stop(&mut self) {}
     }
 
+    /// A source that delivers one packet, proves the capture thread reached the
+    /// poll after it, then waits for the test to let the stream end.
+    struct GatedPacketSource {
+        sent_packet: bool,
+        announced: bool,
+        capture_seen: mpsc::Sender<()>,
+        release: Arc<(Mutex<bool>, Condvar)>,
+    }
+
+    impl GatedPacketSource {
+        fn new(capture_seen: mpsc::Sender<()>, release: Arc<(Mutex<bool>, Condvar)>) -> Self {
+            Self {
+                sent_packet: false,
+                announced: false,
+                capture_seen,
+                release,
+            }
+        }
+
+        fn wait_for_release(&self) {
+            let (mutex, ready) = &*self.release;
+            let mut released = lock(mutex);
+            while !*released {
+                released = ready
+                    .wait(released)
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+            }
+        }
+    }
+
+    impl AudioSource for GatedPacketSource {
+        fn source(&self) -> Source {
+            Source::Microphone
+        }
+
+        fn recv(&mut self, _timeout: Duration) -> SourceEvent {
+            if !self.sent_packet {
+                self.sent_packet = true;
+                return SourceEvent::Packet(Packet {
+                    source: Source::Microphone,
+                    samples: vec![0.2; 1_600],
+                    sample_rate: ASR_SAMPLE_RATE,
+                    pts_us: None,
+                    arrival_us: 100_000,
+                });
+            }
+            if !self.announced {
+                self.announced = true;
+                let _ = self.capture_seen.send(());
+            }
+            self.wait_for_release();
+            SourceEvent::Ended
+        }
+
+        fn stop(&mut self) {
+            let (mutex, ready) = &*self.release;
+            *lock(mutex) = true;
+            ready.notify_all();
+        }
+    }
+
     /// A source that delivers one packet, then fails.
     struct PartialFailSource {
         delivered: Arc<AtomicBool>,
@@ -2887,6 +2958,30 @@ mod tests {
                 Ok(SourcePair {
                     microphone: microphone_slot.take(),
                     system: system_slot.take(),
+                })
+            }),
+        )
+    }
+
+    /// A recorder whose microphone fixture is rebuilt for every start, so a
+    /// restart after a failed transcription setup still has audio.
+    fn repeating_speech_recorder(
+        root: &Path,
+        make_transcriber: TranscriberFactory,
+    ) -> NativeRecorder {
+        let audio = speech_audio();
+        NativeRecorder::with_factories(
+            root.to_path_buf(),
+            make_transcriber,
+            Box::new(move |_request, _clock| {
+                Ok(SourcePair {
+                    microphone: Some(Box::new(FixtureSource::new(
+                        Source::Microphone,
+                        ASR_SAMPLE_RATE,
+                        &audio,
+                        1_600,
+                    ))),
+                    system: None,
                 })
             }),
         )
@@ -3164,15 +3259,70 @@ mod tests {
         recorder.stop(&id).unwrap();
     }
 
+    /// The factory can represent a multi-minute model load. Starting capture
+    /// and returning the recording id must not wait for it.
     #[test]
-    fn transcriber_factory_error_restores_idle() {
+    fn transcriber_factory_loads_in_background_while_capture_starts() {
+        let root = tempfile::tempdir().unwrap();
+        let release = Arc::new((Mutex::new(false), Condvar::new()));
+        let (factory_started_sender, factory_started) = mpsc::channel();
+        let (capture_seen_sender, capture_seen) = mpsc::channel();
+        let factory_release = Arc::clone(&release);
+        let recorder = custom_recorder(
+            root.path(),
+            Some(Box::new(GatedPacketSource::new(
+                capture_seen_sender,
+                Arc::clone(&release),
+            ))),
+            None,
+            Box::new(move || {
+                let _ = factory_started_sender.send(());
+                let (mutex, ready) = &*factory_release;
+                let mut released = lock(mutex);
+                while !*released {
+                    released = ready
+                        .wait(released)
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                }
+                Ok(Box::new(FakeTranscriber) as Box<dyn Transcriber>)
+            }),
+        );
+        let recorder = Arc::new(recorder);
+        let (start_sender, start_done) = mpsc::channel();
+        let starter = {
+            let recorder = Arc::clone(&recorder);
+            thread::spawn(move || {
+                let request = StartRequest {
+                    title: Some("Background load".to_owned()),
+                    microphone: None,
+                    system_audio: false,
+                };
+                let _ = start_sender.send(recorder.start(&request));
+            })
+        };
+        factory_started
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the transcription factory to start");
+        let id = start_done
+            .recv_timeout(Duration::from_secs(10))
+            .expect("start to return while the factory is blocked")
+            .unwrap();
+        capture_seen
+            .recv_timeout(Duration::from_secs(10))
+            .expect("capture to start while the factory is blocked");
+        *lock(&release.0) = true;
+        release.1.notify_all();
+        starter.join().unwrap();
+        recorder.stop(&id).unwrap();
+    }
+
+    #[test]
+    fn transcriber_factory_error_preserves_capture_and_restores_idle() {
         let root = tempfile::tempdir().unwrap();
         let fail_first = Arc::new(AtomicBool::new(true));
         let failing = Arc::clone(&fail_first);
-        let recorder = custom_recorder(
+        let recorder = repeating_speech_recorder(
             root.path(),
-            Some(Box::new(BlockingSource)),
-            None,
             Box::new(move || {
                 if failing.swap(false, Ordering::SeqCst) {
                     return Err(RecorderError::Device("no model".to_owned()));
@@ -3185,24 +3335,32 @@ mod tests {
             microphone: None,
             system_audio: false,
         };
-        assert!(matches!(
-            recorder.start(&request),
-            Err(RecorderError::Device(_))
-        ));
+        let id = recorder.start(&request).unwrap();
+        let folder = root.path().join(id.as_str());
+        wait_until("the microphone track to be written", || {
+            wav_samples(&folder.join("microphone.wav")) > 0
+        });
+        recorder.stop(&id).unwrap();
+        let manifest = read_manifest(&folder);
+        assert_eq!(manifest.status, MeetingStatus::Interrupted);
+        let error = manifest.error.as_deref().unwrap();
+        assert!(
+            error.contains("transcription engine failed to start"),
+            "{error}"
+        );
+        assert!(error.contains("no model"), "{error}");
         assert_eq!(recorder.status().unwrap(), RecorderStatus::Idle);
         let id = recorder.start(&request).unwrap();
         recorder.stop(&id).unwrap();
     }
 
     #[test]
-    fn panicking_transcriber_factory_restores_idle() {
+    fn panicking_transcriber_factory_preserves_capture_and_restores_idle() {
         let root = tempfile::tempdir().unwrap();
         let panic_first = Arc::new(AtomicBool::new(true));
         let panicking = Arc::clone(&panic_first);
-        let recorder = custom_recorder(
+        let recorder = repeating_speech_recorder(
             root.path(),
-            Some(Box::new(BlockingSource)),
-            None,
             Box::new(move || {
                 if panicking.swap(false, Ordering::SeqCst) {
                     panic!("factory exploded");
@@ -3215,13 +3373,20 @@ mod tests {
             microphone: None,
             system_audio: false,
         };
-        let caught =
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| recorder.start(&request)));
-        let first = caught.unwrap();
+        let id = recorder.start(&request).unwrap();
+        let folder = root.path().join(id.as_str());
+        wait_until("the microphone track to be written", || {
+            wav_samples(&folder.join("microphone.wav")) > 0
+        });
+        recorder.stop(&id).unwrap();
+        let manifest = read_manifest(&folder);
+        assert_eq!(manifest.status, MeetingStatus::Interrupted);
+        let error = manifest.error.as_deref().unwrap();
         assert!(
-            matches!(&first, Err(RecorderError::Other(message)) if message.contains("panicked")),
-            "{first:?}"
+            error.contains("transcription engine failed to start"),
+            "{error}"
         );
+        assert!(error.contains("factory exploded"), "{error}");
         assert_eq!(recorder.status().unwrap(), RecorderStatus::Idle);
         let id = recorder.start(&request).unwrap();
         recorder.stop(&id).unwrap();
@@ -3829,28 +3994,27 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_transcriber_leaves_no_folder() {
+    fn a_missing_transcriber_preserves_capture_and_names_the_failure() {
         let root = tempfile::tempdir().unwrap();
-        let recorder = NativeRecorder::with_factories(
-            root.path().to_path_buf(),
+        let recorder = repeating_speech_recorder(
+            root.path(),
             Box::new(|| Err(RecorderError::Unavailable("no worker or model".to_owned()))),
-            Box::new(|_request, _clock| {
-                Ok(SourcePair {
-                    microphone: Some(Box::new(BlockingSource)),
-                    system: None,
-                })
-            }),
         );
-        assert!(matches!(
-            recorder.start(&StartRequest::default()),
-            Err(RecorderError::Unavailable(_))
-        ));
+        let id = recorder.start(&StartRequest::default()).unwrap();
+        let folder = root.path().join(id.as_str());
+        wait_until("the microphone track to be written", || {
+            wav_samples(&folder.join("microphone.wav")) > 0
+        });
+        recorder.stop(&id).unwrap();
         assert_eq!(recorder.status().unwrap(), RecorderStatus::Idle);
-        assert_eq!(
-            fs::read_dir(root.path()).unwrap().count(),
-            0,
-            "no failed folder may be left when the transcriber is missing"
+        let manifest = read_manifest(&folder);
+        assert_eq!(manifest.status, MeetingStatus::Interrupted);
+        let error = manifest.error.as_deref().unwrap();
+        assert!(
+            error.contains("transcription engine failed to start"),
+            "{error}"
         );
+        assert!(error.contains("no worker or model"), "{error}");
     }
 
     #[test]
@@ -3978,6 +4142,17 @@ mod tests {
         assert_eq!(manifest.microphone.samples, 96_000);
         assert!(manifest.microphone.gaps.is_empty());
         assert_eq!(manifest.status, MeetingStatus::Complete);
+    }
+
+    #[test]
+    fn detailed_worker_exits_are_still_fatal() {
+        assert!(fatal_transcribe_error(&TranscribeError::Engine(
+            "ASR worker exited; ASR worker stderr tail: crash".to_owned()
+        )));
+        assert!(fatal_transcribe_error(&TranscribeError::WorkerExited));
+        assert!(!fatal_transcribe_error(&TranscribeError::Engine(
+            "decode failed".to_owned()
+        )));
     }
 
     #[test]

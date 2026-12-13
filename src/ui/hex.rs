@@ -241,27 +241,33 @@ fn plain(e: &HexError) -> &'static str {
 }
 
 /// Maps a built-in recorder start onto the outcome the live flow already handles.
-/// The precise missing-piece detail stays on the `RecorderError` and in Settings;
-/// the live flow's error words are static, so they name the likely cause.
+/// The precise `RecorderError` goes to sidenote.log; the live flow's error words
+/// are static, so they name the likely cause.
 fn map_native_start(
     result: Result<sidenote_recorder::RecordingId, sidenote_recorder::RecorderError>,
 ) -> StartOutcome {
     match result {
         Ok(id) => StartOutcome::AcceptedConfirmed(id.as_str().to_owned()),
-        Err(sidenote_recorder::RecorderError::Busy) => StartOutcome::Failed {
-            kind: StartFailure::Busy,
-            error: HexError::Failed {
-                code: Some("busy".into()),
-                stderr_summary: "Built-in recorder is busy.",
-            },
-        },
-        Err(_) => StartOutcome::Failed {
-            kind: StartFailure::Unavailable,
-            error: HexError::Failed {
-                code: Some("native-unavailable".into()),
-                stderr_summary: "Built-in recorder is unavailable.",
-            },
-        },
+        Err(error) => {
+            sidenote::listener::log_process(&format!("built-in recorder start failed: {error}"));
+            if matches!(error, sidenote_recorder::RecorderError::Busy) {
+                StartOutcome::Failed {
+                    kind: StartFailure::Busy,
+                    error: HexError::Failed {
+                        code: Some("busy".into()),
+                        stderr_summary: "Built-in recorder is busy.",
+                    },
+                }
+            } else {
+                StartOutcome::Failed {
+                    kind: StartFailure::Unavailable,
+                    error: HexError::Failed {
+                        code: Some("native-unavailable".into()),
+                        stderr_summary: "Built-in recorder is unavailable.",
+                    },
+                }
+            }
+        }
     }
 }
 
@@ -2921,9 +2927,10 @@ pub fn stop_blocked(s: &State) -> Option<&'static str> {
     }
 }
 
-const START_NOT_CONFIRMED: &str = "Hex didn't start recording.";
-const START_CONFIRMATION_MISSING: &str = "Still waiting for Hex to confirm recording.";
-const START_SOURCE_MISSING: &str = "Hex recorded, but Sidenote could not identify the meeting.";
+const START_NOT_CONFIRMED: &str = "The recording did not start.";
+const START_CONFIRMATION_MISSING: &str = "Still starting the recording.";
+const START_SOURCE_MISSING: &str =
+    "The recording started, but Sidenote could not identify the meeting.";
 
 /// Why Record or Stop failed, with an action below the title bar.
 pub fn error_bar(s: &State, p: Palette) -> Option<El> {
@@ -4514,6 +4521,30 @@ pub(super) mod notes_stop_tests {
         assert!(matches!(work.try_recv(), Err(TryRecvError::Empty)));
         assert_eq!(notes::status(PART), Some(notes::JobState::Queued));
         assert_eq!(notes::status("200-2"), None);
+    }
+
+    #[test]
+    fn native_start_failure_logs_the_real_recorder_error() {
+        let marker = "native-start-marker-7f3a";
+        let path = core::log_path();
+        let before = fs::read_to_string(&path).unwrap_or_default().len();
+        assert!(matches!(
+            map_native_start(Err(sidenote_recorder::RecorderError::Device(
+                marker.to_owned()
+            ))),
+            StartOutcome::Failed {
+                kind: StartFailure::Unavailable,
+                ..
+            }
+        ));
+        let log = fs::read_to_string(&path).unwrap();
+        let added = log.get(before..).unwrap_or(&log);
+        assert!(
+            added.contains(&format!(
+                "built-in recorder start failed: audio device: {marker}"
+            )),
+            "{added}"
+        );
     }
 
     #[test]
