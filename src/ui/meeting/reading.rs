@@ -372,7 +372,7 @@ fn header(
         align_action_to_top: super::phone(s),
         back_overhang: (!super::phone(s) && (super::strip(s) || side >= 30.0)).then_some(
             if super::strip(s) {
-                38.0
+                ((super::page_w(s) - READING_COLUMN) / 2.0).min(38.0)
             } else {
                 side.min(38.0)
             },

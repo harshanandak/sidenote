@@ -156,8 +156,22 @@ mod tests {
             let (field, focus) = (rect(field), rect(focus));
             let main_left = rt.presented("meeting-main").expect("meeting-main").0[0];
             let wrap_lead = field[0] - focus[0];
-            let field = [main_left, field[1], field[2], field[3]];
-            let focus = [main_left - wrap_lead, focus[1], focus[2], focus[3]];
+            let field = [
+                if desktop { main_left } else { field[0] },
+                field[1],
+                field[2],
+                field[3],
+            ];
+            let focus = [
+                if desktop {
+                    main_left - wrap_lead
+                } else {
+                    focus[0]
+                },
+                focus[1],
+                focus[2],
+                focus[3],
+            ];
             assert_eq!(height - field[1] - field[3], 20.0);
             assert_eq!(height - focus[1] - focus[3], 16.0);
             let bounds = |rt: &Runtime<State>, key, expect: [f32; 4]| {
