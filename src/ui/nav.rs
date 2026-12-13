@@ -2848,7 +2848,6 @@ mod tests {
         let (places, peers) = places(&s, super::super::theme::palette(true));
         let names: Vec<_> = places.iter().map(|place| place.name).collect();
         let expected = "Home, Notes, Tasks, People, Memory, Diary, Annotations";
-        // Target sizes come from the nav-row and sidebar tokens.
         assert_eq!(
             (Size::NAV, WIDE, names.join(", ").as_str()),
             (30.0, Size::SIDEBAR, expected)

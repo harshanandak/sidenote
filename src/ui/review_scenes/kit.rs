@@ -1,4 +1,5 @@
 use super::Scene;
+use crate::ui::kit::card::CardVariant;
 use crate::ui::kit::tokens::{Radius, Space};
 use crate::ui::{State, cards, hex, icons, nav, roles, rows, theme, theme::Palette, widgets};
 use rune::{Cx, El, col, el, row};
@@ -233,7 +234,12 @@ fn card_sample(title: &str, compact: bool, p: Palette) -> El {
     } else {
         cards::settings_row(true).child(copy).child(action)
     };
-    cards::panel(p).child(content)
+    let variant = if compact {
+        CardVariant::Compact
+    } else {
+        CardVariant::Regular
+    };
+    crate::ui::kit::card::card([content], variant, p)
 }
 
 fn card_gallery(p: Palette) -> El {

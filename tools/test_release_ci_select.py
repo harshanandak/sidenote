@@ -20,7 +20,7 @@ SELECTED = "a" * 40
 MAIN = "b" * 40
 OLDER = "c" * 40
 NAMES = (
-    "changes", "docs", "windows-checks", "windows-integration", "ui-kit-guard", "ui-kit", "CI Gate", "public VAD wav fixture",
+    "changes", "docs", "windows-checks", "windows-integration", "CI Gate", "public VAD wav fixture",
 )
 WINDOWS_SHARDS = (
     "windows (library-asr)", "windows (ui-asr)", "windows (admission-stress)",
@@ -41,7 +41,7 @@ class API:
         jobs = [
             dict(name=name, run_id=22, run_attempt=1, head_sha=SELECTED, status="completed",
                  conclusion="success" if name != "rust-comments" else "skipped")
-            for name in (*NAMES, *linux_jobs, *windows_jobs, "relay", "rust-comments", "tools", "tools-windows")
+            for name in (*NAMES, *linux_jobs, *windows_jobs, "relay", "rust-comments", "tools", "tools-windows", "ui-kit-guard", "ui-kit")
         ]
         self.routes = {
             (WORKFLOW, False): dict(id=7, path=WORKFLOW_PATH),
@@ -121,6 +121,17 @@ class ReleaseCISelector(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     api.select()
 
+    def test_run_without_ui_kit_jobs_still_selects(self):
+        api = API()
+        for page in api.routes[JOBS, True]:
+            page["jobs"] = [job for job in page["jobs"] if job["name"] not in {"ui-kit-guard", "ui-kit"}]
+        self.assertEqual(api.select()["sha"], SELECTED)
+        api = API()
+        for job in api.jobs():
+            if job["name"] in {"ui-kit-guard", "ui-kit"}:
+                job["conclusion"] = "skipped"
+        self.assertEqual(api.select()["sha"], SELECTED)
+
     def test_sharded_windows_run_passes(self):
         self.assertEqual(API(windows_jobs=WINDOWS_SHARDS).select()["sha"], SELECTED)
 
@@ -185,7 +196,7 @@ class ReleaseCISelector(unittest.TestCase):
             if job["name"] in {"relay", "tools", "tools-windows"}:
                 job["conclusion"] = "skipped"
         self.assertEqual(api.select()["sha"], SELECTED)
-        api.jobs()[-1]["conclusion"] = "success"
+        next(job for job in api.jobs() if job["name"] == "tools-windows")["conclusion"] = "success"
         with self.assertRaisesRegex(ValueError, "path-based skip"):
             api.select()
 

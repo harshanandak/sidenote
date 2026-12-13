@@ -35,7 +35,7 @@ pub(crate) fn shell(variant: ListRowVariant) -> El {
         .px(Space::X10)
         .radius(Radius::ROW);
     match variant {
-        ListRowVariant::Regular => shell.h(Size::ROW).items_center(),
+        ListRowVariant::Regular => shell.min_h(Size::ROW).items_center(),
         ListRowVariant::Tall => shell.min_h(Size::ROW_TALL).py(Space::X8).items_start(),
     }
 }
@@ -106,5 +106,28 @@ mod tests {
         let child = rt.presented("tall-child").expect("tall child").0;
         assert_eq!(row[3], Size::ROW_TALL);
         assert_eq!(child[1] - row[1], Space::X8);
+    }
+
+    #[test]
+    fn wrapped_list_row_grows_past_the_row_token() {
+        let p = theme::palette(false);
+        let view = |p: &Palette, _: &mut Cx<Palette>| {
+            col().child(
+                list_row(
+                    [col()
+                        .child(el().size(10.0, 14.0))
+                        .child(el().size(10.0, 14.0))
+                        .child(el().size(10.0, 14.0))],
+                    ListRowVariant::Regular,
+                    ListRowState::Rest,
+                    *p,
+                )
+                .key("wrapped-row"),
+            )
+        };
+        let mut rt = Runtime::with_text(p, view, (320.0, 100.0), Env::default(), text_system());
+        rt.frame(0.0);
+        let row = rt.presented("wrapped-row").expect("wrapped row").0;
+        assert!(row[3] > Size::ROW);
     }
 }
