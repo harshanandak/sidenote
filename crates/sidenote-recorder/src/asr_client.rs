@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// How long the worker may take to load a model after Load.
-const LOAD_TIMEOUT: Duration = Duration::from_secs(120);
+pub(crate) const LOAD_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// Largest stderr tail kept from one worker.
 const WORKER_STDERR_TAIL_BYTES: usize = 4 * 1024;

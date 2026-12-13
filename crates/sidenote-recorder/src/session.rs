@@ -24,6 +24,7 @@ use std::{
 
 use crate::ASR_SAMPLE_RATE;
 use crate::Source;
+use crate::asr_client::LOAD_TIMEOUT;
 use crate::backend::{
     Availability, BackendKind, Levels, RecorderBackend, RecorderError, RecorderStatus, RecordingId,
     StartRequest, StopReport,
@@ -201,80 +202,68 @@ impl FinishingShared {
     }
 }
 
-/// Which part of transcription startup still needs special stop handling.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum TranscriptionStage {
-    /// The factory, including the ASR worker's model load, has not returned.
-    FactoryLoading,
-    /// The factory returned, but chunks spooled during the load remain.
-    DrainingSpool,
-    /// Startup is over; ordinary rolling transcription is running.
-    Live,
-    /// The transcription thread has returned or unwound.
-    Ended,
-}
-
-/// Startup progress shared by the transcription thread and `finish`.
+/// Transcription startup progress shared by the transcription worker and
+/// `finish`. The worker continuously owns and drains `jobs`; these fields only
+/// tell stop when loading finished and whether the startup backlog is making
+/// progress.
 struct TranscriptionProgress {
     state: Mutex<TranscriptionProgressState>,
     changed: Condvar,
 }
 
 struct TranscriptionProgressState {
-    stage: TranscriptionStage,
-    spooled: usize,
-    spool_completed: usize,
-    input_closed: bool,
+    factory_started_at: Instant,
+    factory_finished: bool,
+    backlog_total: usize,
+    backlog_completed: usize,
+    backlog_progress_at: Option<Instant>,
+    worker_ended: bool,
 }
 
 impl TranscriptionProgress {
     fn new() -> Self {
         Self {
             state: Mutex::new(TranscriptionProgressState {
-                stage: TranscriptionStage::FactoryLoading,
-                spooled: 0,
-                spool_completed: 0,
-                input_closed: false,
+                factory_started_at: Instant::now(),
+                factory_finished: false,
+                backlog_total: 0,
+                backlog_completed: 0,
+                backlog_progress_at: None,
+                worker_ended: false,
             }),
             changed: Condvar::new(),
         }
     }
 
-    fn set_stage(&self, stage: TranscriptionStage) {
+    fn note_factory_started(&self) {
         let mut state = lock(&self.state);
-        state.stage = stage;
+        state.factory_started_at = Instant::now();
         drop(state);
         self.changed.notify_all();
     }
 
-    fn note_spooled(&self) {
+    fn note_factory_done(&self, backlog_total: usize) {
         let mut state = lock(&self.state);
-        state.spooled += 1;
-        drop(state);
-        self.changed.notify_all();
-    }
-
-    fn note_input_closed(&self) {
-        let mut state = lock(&self.state);
-        state.input_closed = true;
-        drop(state);
-        self.changed.notify_all();
-    }
-
-    fn note_factory_ready(&self, pending: usize) {
-        self.set_stage(if pending == 0 {
-            TranscriptionStage::Live
-        } else {
-            TranscriptionStage::DrainingSpool
-        });
-    }
-
-    fn note_spool_completed(&self, spool_empty: bool) {
-        let mut state = lock(&self.state);
-        state.spool_completed += 1;
-        if spool_empty && state.stage != TranscriptionStage::Ended {
-            state.stage = TranscriptionStage::Live;
+        state.factory_finished = true;
+        state.backlog_total = backlog_total;
+        if backlog_total > 0 {
+            state.backlog_progress_at = Some(Instant::now());
         }
+        drop(state);
+        self.changed.notify_all();
+    }
+
+    fn note_backlog_completed(&self) {
+        let mut state = lock(&self.state);
+        state.backlog_completed += 1;
+        state.backlog_progress_at = Some(Instant::now());
+        drop(state);
+        self.changed.notify_all();
+    }
+
+    fn note_worker_ended(&self) {
+        let mut state = lock(&self.state);
+        state.worker_ended = true;
         drop(state);
         self.changed.notify_all();
     }
@@ -285,43 +274,44 @@ impl TranscriptionProgress {
         }
     }
 
-    /// Waits while the factory load or startup spool needs time outside the
-    /// ordinary transcription join. The production factory is bounded by the
-    /// worker's own handshake and Load deadlines. Spool draining preserves the
-    /// existing join contract: `inactivity_timeout` without a completed chunk
-    /// means the worker is hung, and the caller should not wait that bound
-    /// again. The result is false only after that no-progress budget is
-    /// consumed.
-    fn wait_for_startup_spool(&self, inactivity_timeout: Duration) -> bool {
+    /// Waits for factory completion, bounded by the existing worker Load
+    /// timeout, then waits for the startup backlog to drain. The backlog
+    /// inactivity clock is the worker's own completion timestamp: it starts
+    /// when draining starts after the load and resets whenever a chunk
+    /// finishes. The result is false when either bound is consumed, so the
+    /// caller does not wait the same bound again.
+    fn wait_for_startup(&self, load_timeout: Duration, inactivity_timeout: Duration) -> bool {
         let mut guard = lock(&self.state);
-        let mut last_spool_completed = guard.spool_completed;
-        let mut last_spool_progress = Instant::now();
         loop {
-            match guard.stage {
-                TranscriptionStage::Live | TranscriptionStage::Ended => return true,
-                TranscriptionStage::FactoryLoading => {
-                    guard = self
-                        .changed
-                        .wait(guard)
-                        .unwrap_or_else(|poisoned| poisoned.into_inner());
-                }
-                TranscriptionStage::DrainingSpool => {
-                    if guard.spool_completed != last_spool_completed {
-                        last_spool_completed = guard.spool_completed;
-                        last_spool_progress = Instant::now();
-                    }
-                    let inactive = last_spool_progress.elapsed();
-                    if inactive >= inactivity_timeout {
-                        return false;
-                    }
-                    let remaining = inactivity_timeout - inactive;
-                    let (next, _) = self
-                        .changed
-                        .wait_timeout(guard, remaining)
-                        .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    guard = next;
-                }
+            if guard.factory_finished || guard.worker_ended {
+                break;
             }
+            let elapsed = guard.factory_started_at.elapsed();
+            if elapsed >= load_timeout {
+                return false;
+            }
+            let remaining = load_timeout - elapsed;
+            let (next, _) = self
+                .changed
+                .wait_timeout(guard, remaining)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard = next;
+        }
+        loop {
+            if guard.worker_ended || guard.backlog_completed >= guard.backlog_total {
+                return true;
+            }
+            let progress_at = guard.backlog_progress_at.unwrap_or_else(Instant::now);
+            let inactive = progress_at.elapsed();
+            if inactive >= inactivity_timeout {
+                return false;
+            }
+            let remaining = inactivity_timeout - inactive;
+            let (next, _) = self
+                .changed
+                .wait_timeout(guard, remaining)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard = next;
         }
     }
 }
@@ -333,20 +323,19 @@ struct TranscriptionProgressGuard {
 
 impl Drop for TranscriptionProgressGuard {
     fn drop(&mut self) {
-        self.progress.set_stage(TranscriptionStage::Ended);
+        self.progress.note_worker_ended();
     }
 }
 
-/// Marks one spooled chunk as attempted when its loop iteration finishes,
-/// including every early-continue path.
-struct SpoolJobProgress<'a> {
+/// Marks one startup-backlog chunk as attempted when its loop iteration
+/// finishes, including every early-continue path.
+struct BacklogJobProgress<'a> {
     progress: &'a TranscriptionProgress,
-    spool_empty: bool,
 }
 
-impl Drop for SpoolJobProgress<'_> {
+impl Drop for BacklogJobProgress<'_> {
     fn drop(&mut self) {
-        self.progress.note_spool_completed(self.spool_empty);
+        self.progress.note_backlog_completed();
     }
 }
 
@@ -807,8 +796,8 @@ impl NativeRecorder {
     }
 
     /// Runs the stop half of the lifecycle outside the state lock: stops
-    /// capture, lets an in-progress bounded factory load and the startup spool
-    /// finish before the ordinary transcription join, suppresses microphone
+    /// capture, lets an in-progress bounded factory load and the startup FIFO
+    /// drain before the ordinary transcription join, suppresses microphone
     /// echo against the completed envelope, finalizes the transcript, and
     /// writes the final manifest.
     fn finish(
@@ -855,12 +844,13 @@ impl NativeRecorder {
         manifest.status = MeetingStatus::Transcribing;
         manifest.error = None;
         let transcribing_write = folder.write_manifest(&manifest);
-        let ordinary_join =
-            if transcription_progress.wait_for_startup_spool(self.transcription_join_timeout) {
-                self.transcription_join_timeout
-            } else {
-                Duration::ZERO
-            };
+        let ordinary_join = if transcription_progress
+            .wait_for_startup(LOAD_TIMEOUT, self.transcription_join_timeout)
+        {
+            self.transcription_join_timeout
+        } else {
+            Duration::ZERO
+        };
         let (mut entries, first_error, mut transcription_error, transcription_warnings) =
             match transcribe.and_then(|handle| bounded_join(handle, ordinary_join)) {
                 Some(Ok(outcome)) => {
@@ -1980,11 +1970,13 @@ fn invoke_transcriber_factory(make_transcriber: Arc<Mutex<TranscriberFactory>>) 
 /// to drain capture's bounded queue while a slow model load runs.
 fn spawn_transcriber_factory(
     make_transcriber: Arc<Mutex<TranscriberFactory>>,
+    progress: Arc<TranscriptionProgress>,
 ) -> Result<Receiver<FactoryLoad>, RecorderError> {
     let (sender, receiver) = mpsc::channel();
     thread::Builder::new()
         .name("sidenote-recorder-transcriber-load".to_owned())
         .spawn(move || {
+            progress.note_factory_started();
             let _ = sender.send(invoke_transcriber_factory(make_transcriber));
         })
         .map(|_| receiver)
@@ -2002,65 +1994,14 @@ fn missing_factory_load() -> FactoryLoad {
     ))
 }
 
-/// Moves every chunk already queued in capture's bounded channel into the
-/// ordered startup spool.
-fn spool_ready_jobs(
-    jobs: &Receiver<ChunkJob>,
-    pending: &mut VecDeque<ChunkJob>,
-    progress: &TranscriptionProgress,
-) {
+/// Moves every ready chunk out of capture's bounded channel into the
+/// session FIFO. Returns true when the channel is closed and empty.
+fn drain_ready_jobs(jobs: &Receiver<ChunkJob>, pending: &mut VecDeque<ChunkJob>) -> bool {
     loop {
         match jobs.try_recv() {
-            Ok(job) => {
-                pending.push_back(job);
-                progress.note_spooled();
-            }
-            Err(mpsc::TryRecvError::Disconnected) => {
-                progress.note_input_closed();
-                break;
-            }
-            Err(mpsc::TryRecvError::Empty) => break,
-        }
-    }
-}
-
-/// Waits for the factory while moving every queued chunk out of capture's
-/// bounded channel. This is the spool that keeps a slow model load from
-/// stopping either audio source; production loads are bounded by the worker's
-/// handshake and Load deadlines.
-fn wait_for_factory_while_spooling(
-    jobs: &Receiver<ChunkJob>,
-    factory: &Receiver<FactoryLoad>,
-    progress: &TranscriptionProgress,
-) -> (FactoryLoad, VecDeque<ChunkJob>) {
-    let mut pending = VecDeque::new();
-    let mut jobs_closed = false;
-    loop {
-        match factory.try_recv() {
-            Ok(result) => {
-                spool_ready_jobs(jobs, &mut pending, progress);
-                return (result, pending);
-            }
-            Err(mpsc::TryRecvError::Disconnected) => {
-                spool_ready_jobs(jobs, &mut pending, progress);
-                return (missing_factory_load(), pending);
-            }
-            Err(mpsc::TryRecvError::Empty) => {}
-        }
-        if jobs_closed {
-            let result = factory.recv().unwrap_or_else(|_| missing_factory_load());
-            return (result, pending);
-        }
-        match jobs.recv_timeout(SEND_POLL_INTERVAL) {
-            Ok(job) => {
-                pending.push_back(job);
-                progress.note_spooled();
-            }
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
-                jobs_closed = true;
-                progress.note_input_closed();
-            }
+            Ok(job) => pending.push_back(job),
+            Err(mpsc::TryRecvError::Disconnected) => return true,
+            Err(mpsc::TryRecvError::Empty) => return false,
         }
     }
 }
@@ -2086,6 +2027,11 @@ fn transcription_startup_failure(error: RecorderError) -> TranscriptionOutcome {
 /// failure (no model, dead worker) stops everything. The meeting fails
 /// transcription only when every speech chunk failed or the failure was
 /// fatal. Adapted from Hex's rolling resilience (MIT, #3662).
+///
+/// This one loop owns `jobs` for the whole session. It moves every ready job
+/// into `pending` before each decode and continuously while the factory is
+/// loading, so capture's bounded channel always has a consumer; order is the
+/// original channel order.
 fn run_transcription(
     make_transcriber: Arc<Mutex<TranscriberFactory>>,
     jobs: Receiver<ChunkJob>,
@@ -2095,18 +2041,17 @@ fn run_transcription(
     progress: Arc<TranscriptionProgress>,
 ) -> TranscriptionOutcome {
     let _progress_done = progress.finish_guard();
-    let factory = match spawn_transcriber_factory(make_transcriber) {
+    let factory = match spawn_transcriber_factory(make_transcriber, Arc::clone(&progress)) {
         Ok(factory) => factory,
-        Err(error) => return transcription_startup_failure(error),
-    };
-    let (factory_load, mut pending) = wait_for_factory_while_spooling(&jobs, &factory, &progress);
-    let mut transcriber = match factory_load {
-        Ok(transcriber) => {
-            progress.note_factory_ready(pending.len());
-            transcriber
+        Err(error) => {
+            progress.note_factory_done(0);
+            return transcription_startup_failure(error);
         }
-        Err(error) => return transcription_startup_failure(error),
     };
+    let mut pending = VecDeque::new();
+    let mut jobs_closed = false;
+    let mut transcriber: Option<Box<dyn Transcriber>> = None;
+    let mut startup_backlog_remaining = 0_usize;
     let mut first_error: Option<String> = None;
     let mut fatal_error: Option<String> = None;
     let mut warnings: Vec<String> = Vec::new();
@@ -2117,18 +2062,63 @@ fn run_transcription(
     let mut decoded_speech = 0_usize;
     let mut held: Option<HeldChunk> = None;
     loop {
-        let (job, _spool_job) = if let Some(job) = pending.pop_front() {
-            let spool_job = SpoolJobProgress {
-                progress: progress.as_ref(),
-                spool_empty: pending.is_empty(),
+        if drain_ready_jobs(&jobs, &mut pending) {
+            jobs_closed = true;
+        }
+
+        if transcriber.is_none() {
+            let result = match factory.try_recv() {
+                Ok(result) => Some(result),
+                Err(mpsc::TryRecvError::Disconnected) => Some(missing_factory_load()),
+                Err(mpsc::TryRecvError::Empty) if jobs_closed => {
+                    Some(factory.recv().unwrap_or_else(|_| missing_factory_load()))
+                }
+                Err(mpsc::TryRecvError::Empty) => None,
             };
-            (job, Some(spool_job))
-        } else {
-            match jobs.recv() {
-                Ok(job) => (job, None),
-                Err(_) => break,
+            let Some(result) = result else {
+                match jobs.recv_timeout(SEND_POLL_INTERVAL) {
+                    Ok(job) => pending.push_back(job),
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(mpsc::RecvTimeoutError::Disconnected) => jobs_closed = true,
+                }
+                continue;
+            };
+            match result {
+                Ok(ready) => {
+                    if drain_ready_jobs(&jobs, &mut pending) {
+                        jobs_closed = true;
+                    }
+                    startup_backlog_remaining = pending.len();
+                    progress.note_factory_done(startup_backlog_remaining);
+                    transcriber = Some(ready);
+                }
+                Err(error) => {
+                    progress.note_factory_done(0);
+                    return transcription_startup_failure(error);
+                }
             }
+            continue;
+        }
+
+        let Some(job) = pending.pop_front() else {
+            if jobs_closed {
+                break;
+            }
+            match jobs.recv() {
+                Ok(job) => pending.push_back(job),
+                Err(_) => jobs_closed = true,
+            }
+            continue;
         };
+        let _backlog_job = if startup_backlog_remaining > 0 {
+            startup_backlog_remaining -= 1;
+            Some(BacklogJobProgress {
+                progress: progress.as_ref(),
+            })
+        } else {
+            None
+        };
+        let transcriber = transcriber.as_mut().expect("the factory is ready");
         let index = track_index(job.source);
         if fatal_error.is_some() || runs[index].stopped {
             continue;
@@ -2150,6 +2140,9 @@ fn run_transcription(
                     start_ms: held_chunk.start_ms,
                     source: held_chunk.source,
                 };
+                if drain_ready_jobs(&jobs, &mut pending) {
+                    jobs_closed = true;
+                }
                 let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     transcriber.transcribe(&seam_chunk, &hint)
                 }));
@@ -2217,6 +2210,9 @@ fn run_transcription(
             start_ms: job.start_ms,
             source: job.source,
         };
+        if drain_ready_jobs(&jobs, &mut pending) {
+            jobs_closed = true;
+        }
         let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             transcriber.transcribe(&chunk, &hint)
         }));
@@ -2411,6 +2407,22 @@ mod tests {
     use std::fs;
     use std::path::Path;
 
+    fn fake_speech_transcript(chunk: &Chunk<'_>) -> Transcript {
+        if chunk.samples.iter().all(|sample| sample.abs() < 0.01) {
+            return Transcript::default();
+        }
+        let source = match chunk.source {
+            Source::System => "system",
+            Source::Microphone => "microphone",
+        };
+        let end_ms =
+            chunk.start_ms + chunk.samples.len() as u64 * 1_000 / u64::from(ASR_SAMPLE_RATE);
+        Transcript {
+            text: format!("speech {source} {}-{end_ms}", chunk.start_ms),
+            ..Transcript::default()
+        }
+    }
+
     /// A transcriber that reads non-silent audio as speech on its own track.
     struct FakeTranscriber;
 
@@ -2428,19 +2440,162 @@ mod tests {
             chunk: &Chunk<'_>,
             _hint: &LanguageHint,
         ) -> Result<Transcript, TranscribeError> {
-            if chunk.samples.iter().all(|sample| sample.abs() < 0.01) {
-                return Ok(Transcript::default());
+            Ok(fake_speech_transcript(chunk))
+        }
+    }
+
+    /// Packet credits let a test produce exactly one new chunk of audio during
+    /// each transcription call, without timing sleeps.
+    struct CaptureCredits {
+        state: Mutex<CaptureCreditState>,
+        changed: Condvar,
+        total_packets: usize,
+    }
+
+    struct CaptureCreditState {
+        credits: usize,
+        produced: usize,
+        waiting: bool,
+    }
+
+    impl CaptureCredits {
+        fn new(total_packets: usize) -> Self {
+            Self {
+                state: Mutex::new(CaptureCreditState {
+                    credits: 0,
+                    produced: 0,
+                    waiting: false,
+                }),
+                changed: Condvar::new(),
+                total_packets,
             }
-            let source = match chunk.source {
-                Source::System => "system",
-                Source::Microphone => "microphone",
-            };
-            let end_ms =
-                chunk.start_ms + chunk.samples.len() as u64 * 1_000 / u64::from(ASR_SAMPLE_RATE);
-            Ok(Transcript {
-                text: format!("speech {source} {}-{end_ms}", chunk.start_ms),
-                ..Transcript::default()
-            })
+        }
+
+        fn wait_for_packet_credit(&self) {
+            let mut state = lock(&self.state);
+            loop {
+                if state.credits > 0 {
+                    state.credits -= 1;
+                    return;
+                }
+                if !state.waiting {
+                    state.waiting = true;
+                    self.changed.notify_all();
+                }
+                state = self
+                    .changed
+                    .wait(state)
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+            }
+        }
+
+        fn note_packet(&self) {
+            let mut state = lock(&self.state);
+            state.produced += 1;
+            drop(state);
+            self.changed.notify_all();
+        }
+
+        fn grant_and_wait_for_production(&self, packets: usize) {
+            let mut state = lock(&self.state);
+            let target = state
+                .produced
+                .saturating_add(packets)
+                .min(self.total_packets);
+            state.credits = state.credits.saturating_add(packets);
+            self.changed.notify_all();
+            while state.produced < target {
+                state = self
+                    .changed
+                    .wait(state)
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+            }
+        }
+
+        fn wait_until_waiting(&self, timeout: Duration) -> bool {
+            let deadline = Instant::now() + timeout;
+            let mut state = lock(&self.state);
+            while !state.waiting {
+                let now = Instant::now();
+                if now >= deadline {
+                    return false;
+                }
+                let (next, _) = self
+                    .changed
+                    .wait_timeout(state, deadline - now)
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                state = next;
+            }
+            true
+        }
+    }
+
+    /// A fixture that plays its first packets freely, then only when the
+    /// transcriber grants credit for another packet.
+    struct CreditFixtureSource {
+        inner: FixtureSource,
+        credits: Arc<CaptureCredits>,
+        initial_free_packets: usize,
+        packets_seen: usize,
+        finished: mpsc::Sender<()>,
+        announced: bool,
+    }
+
+    impl AudioSource for CreditFixtureSource {
+        fn source(&self) -> Source {
+            self.inner.source()
+        }
+
+        fn recv(&mut self, timeout: Duration) -> SourceEvent {
+            if self.packets_seen >= self.initial_free_packets
+                && self.packets_seen < self.credits.total_packets
+            {
+                self.credits.wait_for_packet_credit();
+            }
+            let event = self.inner.recv(timeout);
+            match &event {
+                SourceEvent::Packet(_) => {
+                    self.packets_seen += 1;
+                    self.credits.note_packet();
+                }
+                SourceEvent::Ended if !self.announced => {
+                    self.announced = true;
+                    let _ = self.finished.send(());
+                }
+                _ => {}
+            }
+            event
+        }
+
+        fn stop(&mut self) {
+            self.inner.stop();
+        }
+    }
+
+    /// A transcriber whose every call waits while capture produces one more
+    /// packet batch, modeling a slow engine whose input keeps arriving.
+    struct CreditPacedTranscriber {
+        credits: Arc<CaptureCredits>,
+        packets_per_chunk: usize,
+    }
+
+    impl Transcriber for CreditPacedTranscriber {
+        fn id(&self) -> &str {
+            "credit-paced-test"
+        }
+
+        fn supports(&self, _language: &str) -> bool {
+            true
+        }
+
+        fn transcribe(
+            &mut self,
+            chunk: &Chunk<'_>,
+            _hint: &LanguageHint,
+        ) -> Result<Transcript, TranscribeError> {
+            self.credits
+                .grant_and_wait_for_production(self.packets_per_chunk);
+            Ok(fake_speech_transcript(chunk))
         }
     }
 
@@ -2490,29 +2645,6 @@ mod tests {
 
     fn read_manifest(folder: &Path) -> MeetingManifest {
         serde_json::from_str(&fs::read_to_string(folder.join("manifest.json")).unwrap()).unwrap()
-    }
-
-    /// Waits for one transcription-progress condition without polling; the
-    /// timeout is only the test's failure bound.
-    fn wait_for_progress(
-        progress: &TranscriptionProgress,
-        description: &str,
-        condition: impl Fn(&TranscriptionProgressState) -> bool,
-    ) {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        let mut guard = lock(&progress.state);
-        loop {
-            if condition(&guard) {
-                return;
-            }
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            assert!(!remaining.is_zero(), "timed out waiting for {description}");
-            let (next, _) = progress
-                .changed
-                .wait_timeout(guard, remaining)
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            guard = next;
-        }
     }
 
     fn wait_until(description: &str, mut condition: impl FnMut() -> bool) {
@@ -3249,13 +3381,29 @@ mod tests {
     struct HeldOpenFixtureSource {
         inner: FixtureSource,
         exhausted: bool,
+        exhausted_sender: Option<mpsc::Sender<()>>,
+        dropped_sender: Option<mpsc::Sender<()>>,
     }
 
     impl HeldOpenFixtureSource {
-        fn new(inner: FixtureSource) -> Self {
+        fn new(
+            inner: FixtureSource,
+            exhausted_sender: mpsc::Sender<()>,
+            dropped_sender: mpsc::Sender<()>,
+        ) -> Self {
             Self {
                 inner,
                 exhausted: false,
+                exhausted_sender: Some(exhausted_sender),
+                dropped_sender: Some(dropped_sender),
+            }
+        }
+    }
+
+    impl Drop for HeldOpenFixtureSource {
+        fn drop(&mut self) {
+            if let Some(sender) = self.dropped_sender.take() {
+                let _ = sender.send(());
             }
         }
     }
@@ -3272,6 +3420,9 @@ mod tests {
             match self.inner.recv(timeout) {
                 SourceEvent::Ended => {
                     self.exhausted = true;
+                    if let Some(sender) = self.exhausted_sender.take() {
+                        let _ = sender.send(());
+                    }
                     SourceEvent::Timeout
                 }
                 event => event,
@@ -3733,7 +3884,7 @@ mod tests {
         );
         let id = recorder
             .start(&StartRequest {
-                title: Some("Spool while loading".to_owned()),
+                title: Some("Buffer while loading".to_owned()),
                 microphone: None,
                 system_audio: false,
             })
@@ -3750,7 +3901,102 @@ mod tests {
     }
 
     #[test]
-    fn stop_waits_for_model_load_and_drains_spooled_chunks() {
+    fn capture_keeps_draining_while_a_slow_transcriber_drains_the_backlog() {
+        let root = tempfile::tempdir().unwrap();
+        let packet_len = 1_600_usize;
+        let initial_pieces = CHUNK_QUEUE_CAPACITY + 4;
+        let extra_pieces = initial_pieces;
+        let total_pieces = initial_pieces + extra_pieces;
+        let piece = crate::segment::tests::utterance(&[(3_000, 1_000)], -70.0);
+        assert_eq!(
+            piece.len() % packet_len,
+            0,
+            "the fixture piece must align with capture packets"
+        );
+        let packets_per_piece = piece.len() / packet_len;
+        let mut audio = Vec::with_capacity(piece.len() * total_pieces);
+        for _ in 0..total_pieces {
+            audio.extend_from_slice(&piece);
+        }
+        let total_packets = audio.len() / packet_len;
+        let mut segmenter = PauseSegmenter::new(ASR_SAMPLE_RATE);
+        let speech_chunks = audio
+            .chunks(FRAME_SAMPLES)
+            .filter_map(|frame| segmenter.push(frame))
+            .count();
+        assert_eq!(
+            speech_chunks, total_pieces,
+            "every repeated fixture piece must produce one speech chunk"
+        );
+
+        let credits = Arc::new(CaptureCredits::new(total_packets));
+        let (source_finished_sender, source_finished) = mpsc::channel();
+        let source = CreditFixtureSource {
+            inner: FixtureSource::new(Source::Microphone, ASR_SAMPLE_RATE, &audio, packet_len),
+            credits: Arc::clone(&credits),
+            initial_free_packets: initial_pieces * packets_per_piece,
+            packets_seen: 0,
+            finished: source_finished_sender,
+            announced: false,
+        };
+        let release = Arc::new((Mutex::new(false), Condvar::new()));
+        let (factory_started_sender, factory_started) = mpsc::channel();
+        let factory_release = Arc::clone(&release);
+        let transcriber_credits = Arc::clone(&credits);
+        let recorder = custom_recorder(
+            root.path(),
+            Some(Box::new(source)),
+            None,
+            Box::new(move || {
+                let _ = factory_started_sender.send(());
+                let (mutex, ready) = &*factory_release;
+                let mut released = lock(mutex);
+                while !*released {
+                    released = ready
+                        .wait(released)
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                }
+                Ok(Box::new(CreditPacedTranscriber {
+                    credits: Arc::clone(&transcriber_credits),
+                    packets_per_chunk: packets_per_piece,
+                }) as Box<dyn Transcriber>)
+            }),
+        );
+        let id = recorder
+            .start(&StartRequest {
+                title: Some("Drain while slow".to_owned()),
+                microphone: None,
+                system_audio: false,
+            })
+            .unwrap();
+        factory_started
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the transcription factory to start");
+        assert!(
+            credits.wait_until_waiting(Duration::from_secs(10)),
+            "capture must consume the initial free audio and wait for transcription-paced credit"
+        );
+        *lock(&release.0) = true;
+        release.1.notify_all();
+        source_finished
+            .recv_timeout(Duration::from_secs(10))
+            .expect("capture to finish every packet while the slow transcriber drains the backlog");
+        recorder.stop(&id).unwrap();
+
+        let folder = root.path().join(id.as_str());
+        let manifest = read_manifest(&folder);
+        assert_eq!(manifest.status, MeetingStatus::Complete);
+        assert_eq!(manifest.error, None);
+        let transcript = fs::read_to_string(folder.join("transcript.ndjson")).unwrap();
+        assert_eq!(
+            transcript.matches("speech microphone ").count(),
+            speech_chunks,
+            "every paced chunk must be transcribed in order: {transcript}"
+        );
+    }
+
+    #[test]
+    fn stop_after_slow_load_drains_startup_backlog() {
         let root = tempfile::tempdir().unwrap();
         let parts = vec![(3_000_usize, 1_000_usize); 3];
         let full_audio = crate::segment::tests::utterance(&parts, -70.0);
@@ -3761,21 +4007,23 @@ mod tests {
                 cuts.push(cut);
             }
         }
-        assert!(cuts.len() >= 2, "the fixture must spool chunks: {cuts:?}");
+        assert!(cuts.len() >= 2, "the fixture must produce chunks: {cuts:?}");
         let audio = &full_audio;
         let chunk_count = cuts.len();
+        let inactivity_timeout = Duration::from_secs(1);
 
         let release = Arc::new((Mutex::new(false), Condvar::new()));
         let (factory_started_sender, factory_started) = mpsc::channel();
+        let (exhausted_sender, exhausted) = mpsc::channel();
+        let (capture_dropped_sender, capture_dropped) = mpsc::channel();
         let factory_release = Arc::clone(&release);
-        let recorder = Arc::new(custom_recorder(
+        let mut recorder = custom_recorder(
             root.path(),
-            Some(Box::new(HeldOpenFixtureSource::new(FixtureSource::new(
-                Source::Microphone,
-                ASR_SAMPLE_RATE,
-                audio,
-                1_600,
-            )))),
+            Some(Box::new(HeldOpenFixtureSource::new(
+                FixtureSource::new(Source::Microphone, ASR_SAMPLE_RATE, audio, 1_600),
+                exhausted_sender,
+                capture_dropped_sender,
+            ))),
             None,
             Box::new(move || {
                 let _ = factory_started_sender.send(());
@@ -3788,7 +4036,9 @@ mod tests {
                 }
                 Ok(Box::new(FakeTranscriber) as Box<dyn Transcriber>)
             }),
-        ));
+        );
+        recorder.transcription_join_timeout = inactivity_timeout;
+        let recorder = Arc::new(recorder);
         let id = recorder
             .start(&StartRequest {
                 title: Some("Stop during model load".to_owned()),
@@ -3799,16 +4049,23 @@ mod tests {
         factory_started
             .recv_timeout(Duration::from_secs(10))
             .expect("the transcription factory to start");
-        let progress = {
-            let state = lock(&recorder.state);
-            match &*state {
-                State::Recording { active } => Arc::clone(&active.transcription_progress),
-                _ => panic!("the recording must still be active"),
-            }
-        };
-        wait_for_progress(&progress, "captured chunks to spool", move |state| {
-            state.spooled >= chunk_count
-        });
+        {
+            let progress = {
+                let state = lock(&recorder.state);
+                match &*state {
+                    State::Recording { active } => Arc::clone(&active.transcription_progress),
+                    _ => panic!("the recording must still be active"),
+                }
+            };
+            let mut progress_state = lock(&progress.state);
+            let load_age = inactivity_timeout + Duration::from_secs(1);
+            progress_state.factory_started_at = Instant::now()
+                .checked_sub(load_age)
+                .expect("the test clock must represent a load older than the inactivity budget");
+        }
+        exhausted
+            .recv_timeout(Duration::from_secs(10))
+            .expect("capture to deliver every fixture packet while the factory is blocked");
 
         let (stop_sender, stop_done) = mpsc::channel();
         let stopper = {
@@ -3818,9 +4075,9 @@ mod tests {
                 let _ = stop_sender.send(recorder.stop(&id));
             })
         };
-        wait_for_progress(&progress, "stop to close capture input", |state| {
-            state.input_closed
-        });
+        capture_dropped
+            .recv_timeout(Duration::from_secs(10))
+            .expect("stop to end capture while the factory is blocked");
         *lock(&release.0) = true;
         release.1.notify_all();
         let report = stop_done
@@ -3838,7 +4095,7 @@ mod tests {
         let transcribed_chunks = transcript.matches("speech microphone ").count();
         assert_eq!(
             transcribed_chunks, chunk_count,
-            "every spooled chunk must reach the finalized transcript: {transcript}"
+            "every startup-backlog chunk must reach the finalized transcript: {transcript}"
         );
     }
 
