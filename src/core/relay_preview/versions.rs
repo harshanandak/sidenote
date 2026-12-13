@@ -8,7 +8,7 @@ pub struct Choice {
     pub source: String,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
 pub struct Conflict {
     #[serde(default)]
     pub domain: String,
@@ -18,7 +18,7 @@ pub struct Conflict {
     pub choices: Vec<Choice>,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
 pub struct Resolution {
     pub task_id: String,
     pub field: String,

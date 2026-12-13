@@ -226,3 +226,86 @@ fn multipart_publication_reaches_open_meeting_list_and_home() {
     assert!(state.meetings.iter().all(|m| m.id != id));
     assert!(summary.is_file());
 }
+
+#[test]
+fn refreshed_handler_defers_relay_reads_and_applies_worker_snapshot() {
+    if super::super::isolated_process::run(
+        "SIDENOTE_REFRESH_RELAY_WORKER_TEST",
+        std::thread::current().name().unwrap(),
+        |_| {},
+    ) {
+        return;
+    }
+    crate::test_paths::isolate();
+    let mut state = State::new();
+    state.config.features.people = false;
+    state.config.features.memory = false;
+    state.config.features.daily_check = false;
+    let options = state.refresh_options();
+    let data = Data::read(options);
+    state
+        .relay_ui
+        .peers
+        .push(sidenote::core::relay_preview::pairing::PairedDevice {
+            token: "synthetic-peer".into(),
+            tag: "peer".into(),
+            name: "Stale peer".into(),
+            local: false,
+            unconfirmed: false,
+            presence: sidenote::core::relay_preview::Presence::Online,
+        });
+    let generation = core::mutation_generation();
+    let relay_reads = crate::ui::relay::relay_refresh_calls();
+    state.apply_event(Event::Refreshed(Result {
+        generation,
+        options,
+        data: Some(Box::new(data)),
+    }));
+    assert_eq!(
+        crate::ui::relay::relay_refresh_calls(),
+        relay_reads,
+        "the Refreshed handler re-read relay state on the UI thread"
+    );
+    assert_eq!(
+        state.relay_ui.peers.len(),
+        1,
+        "the scan handler should not apply relay state"
+    );
+    let relay_result = || RelayResult {
+        generation,
+        options,
+        read: RelayRead {
+            enabled: false,
+            settings: Some(core::relay_preview::Settings::default()),
+            ..RelayRead::default()
+        },
+    };
+    assert!(state.apply_relay_result(relay_result()));
+    assert!(
+        state.relay_ui.peers.is_empty(),
+        "the worker relay snapshot was not applied"
+    );
+    assert!(
+        !state.apply_relay_result(relay_result()),
+        "an unchanged worker relay snapshot rebuilt the UI"
+    );
+
+    state.config.features.memory = true;
+    let memory_options = state.refresh_options();
+    let store = core::memory::MemoryStore::new(core::state_dir());
+    let view = crate::ui::memory::MemoryView::read(&store).unwrap();
+    state.memory.refresh_pending = true;
+    assert!(!state.apply_memory_result(MemoryResult {
+        generation,
+        options: memory_options,
+        shared: None,
+        view: Some(view),
+        error: None,
+    }));
+    assert_eq!(
+        state.memory.queued_refresh(),
+        None,
+        "an unchanged worker Memory snapshot queued another refresh"
+    );
+    super::super::isolated_process::acknowledge_pass();
+}

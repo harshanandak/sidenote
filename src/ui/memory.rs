@@ -452,6 +452,30 @@ impl MemState {
         }
     }
 
+    pub(super) fn matches_view(&self, view: &MemoryView) -> bool {
+        self.history == view.history
+            && self.comments_not_used == view.comments_not_used
+            && self.migrated == view.file.migration.is_some()
+            && self.accepted_at.as_deref()
+                == view
+                    .file
+                    .migration
+                    .as_ref()
+                    .map(|migration| migration.accepted_at.as_str())
+            && self.records == view.file.records
+            && self.events == view.file.events
+            && self.proposals.iter().eq(view
+                .file
+                .proposals
+                .iter()
+                .filter(|p| p.status == sidenote::core::memory::ProposalStatus::Pending))
+    }
+
+    #[cfg(test)]
+    pub(super) fn queued_refresh(&self) -> Option<bool> {
+        self.refresh_again
+    }
+
     pub(super) fn apply_file(&mut self, view: MemoryView) -> bool {
         let changed = !self.snapshot_loaded
             || self.history != view.history
@@ -498,7 +522,7 @@ impl MemState {
     }
 
     pub(super) fn replace_projects(&mut self, projects: sidenote::core::Projects) -> bool {
-        let changed = super::different(&self.projects, &projects);
+        let changed = self.projects != projects;
         self.projects = projects;
         if changed {
             self.invalidate_filter_counts();

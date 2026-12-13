@@ -203,6 +203,7 @@ pub(super) struct Options {
     pub people: bool,
     pub memory: bool,
     pub check: bool,
+    pub relay_enabled: bool,
 }
 impl Default for Options {
     fn default() -> Self {
@@ -211,6 +212,7 @@ impl Default for Options {
             people: true,
             memory: true,
             check: true,
+            relay_enabled: false,
         }
     }
 }
@@ -221,6 +223,60 @@ impl Options {
         self.people || self.memory
     }
 }
+#[derive(Default)]
+pub(super) struct RelayRead {
+    pub settings: Option<core::relay_preview::Settings>,
+    pub enabled: bool,
+    pub operational: Option<core::relay_preview::operations::Operational>,
+    pub peers: Option<Vec<core::relay_preview::pairing::PairedDevice>>,
+    pub conflicts: Option<Vec<core::relay_preview::Conflict>>,
+    pub resolutions: Option<Vec<core::relay_preview::Resolution>>,
+}
+impl RelayRead {
+    fn read(root: &Path, fallback_enabled: bool) -> Self {
+        let settings = core::relay_preview::Settings::load(root).ok();
+        let enabled = settings
+            .as_ref()
+            .map(|settings| settings.enabled)
+            .unwrap_or(fallback_enabled);
+        Self {
+            enabled,
+            settings,
+            operational: enabled
+                .then(|| core::relay_preview::operations::status(root).ok())
+                .flatten(),
+            peers: enabled
+                .then(|| core::relay_preview::pairing::devices(root).ok())
+                .flatten(),
+            conflicts: enabled
+                .then(|| core::relay_preview::conflicts(root).ok())
+                .flatten(),
+            resolutions: enabled
+                .then(|| {
+                    core::relay_preview::get(root)
+                        .ok()
+                        .flatten()
+                        .and_then(|preview| preview.resolutions().ok())
+                })
+                .flatten(),
+        }
+    }
+}
+
+pub(super) struct RelayResult {
+    pub(super) generation: u64,
+    pub(super) options: Options,
+    pub(super) read: RelayRead,
+}
+
+pub(super) struct MemoryResult {
+    pub(super) generation: u64,
+    pub(super) options: Options,
+    pub(super) shared: Option<bool>,
+    pub(super) view: Option<memory::MemoryView>,
+    pub(super) error: Option<String>,
+}
+
 pub(super) struct Data {
     pub meetings: Vec<Meeting>,
     // Candidate for these exact rows. The receiver must check the catalog after retention/deletion.
@@ -239,7 +295,6 @@ pub(super) struct Data {
     pub overrides: Option<core::Overrides>,
     pub cutoff: Option<Option<chrono::NaiveDate>>,
     pub saved: HashMap<String, Saved>,
-    pub memory: Option<memory::MemoryView>,
     pub profile: Option<core::relay_preview::SharedProfile>,
     pub check: Option<check::Refresh>,
 }
@@ -315,13 +370,6 @@ impl Data {
         let projects = loaded(store.load_projects());
         let overrides = loaded(store.load_overrides());
         let cutoff = loaded(store.load_settings()).map(|s| s.cutoff());
-        let memory = if options.memory {
-            loaded(memory::MemoryView::read(
-                &core::memory::MemoryStore::default(),
-            ))
-        } else {
-            None
-        };
         let check = options
             .check
             .then(|| check::CheckState::read_refresh(options.check_date))
@@ -364,7 +412,6 @@ impl Data {
             overrides,
             cutoff,
             saved,
-            memory,
             profile,
             check,
         };
@@ -638,6 +685,10 @@ pub(super) struct Handle {
     tx: Arc<SyncSender<()>>,
     options: Arc<Mutex<Options>>,
     slot: Arc<Mutex<Option<Result>>>,
+    #[cfg(any(test, all(windows, feature = "idle-cpu-proof")))]
+    completed_scans: Arc<AtomicU64>,
+    relay_slot: Arc<Mutex<Option<RelayResult>>>,
+    memory_slot: Arc<Mutex<Option<MemoryResult>>>,
     dirty: Arc<AtomicBool>,
     watched: Arc<Mutex<Watched>>,
 }
@@ -658,6 +709,11 @@ impl Handle {
             .unwrap()
             .as_ref()
             .is_some_and(|result| result.data.is_none())
+    }
+
+    #[cfg(any(test, all(windows, feature = "idle-cpu-proof")))]
+    pub(super) fn completed_scans(&self) -> u64 {
+        self.completed_scans.load(Ordering::Acquire)
     }
 
     #[cfg(any(test, all(windows, feature = "idle-cpu-proof")))]
@@ -692,6 +748,12 @@ impl Handle {
                 .take_if(|_| result.generation != core::mutation_generation());
         }
         Some(result)
+    }
+    pub fn take_relay(&self) -> Option<RelayResult> {
+        self.relay_slot.lock().unwrap().take()
+    }
+    pub fn take_memory(&self) -> Option<MemoryResult> {
+        self.memory_slot.lock().unwrap().take()
     }
 }
 fn visible() -> bool {
@@ -765,7 +827,6 @@ fn read_caught_with(read: impl FnOnce() -> Data + std::panic::UnwindSafe) -> (Da
                     overrides: None,
                     cutoff: None,
                     saved: HashMap::new(),
-                    memory: None,
                     profile: None,
                     check: None,
                 },
@@ -791,6 +852,14 @@ pub(super) fn start_when(
     let worker_options = options.clone();
     let slot = Arc::new(Mutex::new(None));
     let worker_slot = slot.clone();
+    #[cfg(any(test, all(windows, feature = "idle-cpu-proof")))]
+    let completed_scans = Arc::new(AtomicU64::new(0));
+    #[cfg(any(test, all(windows, feature = "idle-cpu-proof")))]
+    let worker_completed_scans = completed_scans.clone();
+    let relay_slot = Arc::new(Mutex::new(None));
+    let worker_relay_slot = relay_slot.clone();
+    let memory_slot = Arc::new(Mutex::new(None));
+    let worker_memory_slot = memory_slot.clone();
     let dirty = Arc::new(AtomicBool::new(true));
     let worker_dirty = dirty.clone();
     let watched = Arc::new(Mutex::new(Watched::default()));
@@ -830,6 +899,7 @@ pub(super) fn start_when(
                 previous_background = Some(background);
                 next_background = now + EVERY;
             }
+            let mut scan_failure = None;
             let data = if refresh_needed(force, changed, &retry) {
                 startup::observe(startup::REFRESH_READ_BEGIN, Instant::now());
                 let (mut data, panicked) = read_caught(options);
@@ -838,7 +908,7 @@ pub(super) fn start_when(
                     Instant::now(),
                     data.meetings.len(),
                 );
-                retry.complete(panicked || temporary || data.temporary);
+                scan_failure = Some(panicked || temporary || data.temporary);
                 data.search_index = reclaim.as_ref().and_then(|reclaim| {
                     let index = index_catalog(&data.meetings, generation, panicked)?;
                     SearchCandidate::admit(index, reclaim)
@@ -850,6 +920,8 @@ pub(super) fn start_when(
             if data.is_none() && !requested && !background_due {
                 continue;
             }
+            let deferred_after = data.is_some();
+            let shared = data.as_ref().and_then(|data| data.shared);
             let result = Result {
                 generation,
                 options,
@@ -864,13 +936,90 @@ pub(super) fn start_when(
             };
             drop(slot);
             drop(old);
+            #[cfg(any(test, all(windows, feature = "idle-cpu-proof")))]
+            worker_completed_scans.fetch_add(1, Ordering::AcqRel);
             waker();
+            if deferred_after {
+                let root = core::state_dir();
+                let revision_before = core::relay_preview::revision(&root).ok().flatten();
+                startup::observe(startup::REFRESH_DEFERRED_RELAY_BEGIN, Instant::now());
+                let relay =
+                    std::panic::catch_unwind(|| RelayRead::read(&root, options.relay_enabled));
+                startup::observe(startup::REFRESH_DEFERRED_RELAY_END, Instant::now());
+                let memory = options.memory.then(|| {
+                    startup::observe(startup::REFRESH_DEFERRED_MEMORY_BEGIN, Instant::now());
+                    let read = std::panic::catch_unwind(|| {
+                        let scope = core::file_reads::Scope::begin();
+                        let view = loaded(memory::MemoryView::read(
+                            &core::memory::MemoryStore::default(),
+                        ));
+                        let stats = scope.stats();
+                        let error = (stats.skipped > 0).then(|| {
+                            format!(
+                                "Skipped {} unreadable or unsafe files. Previous data is kept where a read failed.",
+                                stats.skipped
+                            )
+                        });
+                        (view, error, stats.temporary)
+                    });
+                    startup::observe(startup::REFRESH_DEFERRED_MEMORY_END, Instant::now());
+                    read
+                });
+                let revision_after = core::relay_preview::revision(&root).ok().flatten();
+                let memory_temporary = memory
+                    .as_ref()
+                    .and_then(|read| read.as_ref().ok())
+                    .is_some_and(|(_, _, temporary)| *temporary);
+                let panics = usize::from(relay.is_err())
+                    + usize::from(memory.as_ref().is_some_and(|read| read.is_err()));
+                if let Some(failed) = scan_failure.as_mut() {
+                    *failed |= panics > 0 || memory_temporary;
+                }
+                if panics > 0 {
+                    PANICS.fetch_add(panics, Ordering::Relaxed);
+                }
+                if revision_before == revision_after {
+                    let mut published = false;
+                    if let Ok(read) = relay {
+                        let old = worker_relay_slot.lock().unwrap().replace(RelayResult {
+                            generation,
+                            options,
+                            read,
+                        });
+                        drop(old);
+                        published = true;
+                    }
+                    if let Some(Ok((view, error, _))) = memory {
+                        let old = worker_memory_slot.lock().unwrap().replace(MemoryResult {
+                            generation,
+                            options,
+                            shared,
+                            view,
+                            error,
+                        });
+                        drop(old);
+                        published = true;
+                    }
+                    if published && worker_slot.lock().unwrap().is_none() {
+                        waker();
+                    }
+                } else {
+                    worker_dirty.store(true, Ordering::Release);
+                }
+            }
+            if let Some(failed) = scan_failure {
+                retry.complete(failed);
+            }
         }
     });
     Handle {
         tx,
         options,
         slot,
+        #[cfg(any(test, all(windows, feature = "idle-cpu-proof")))]
+        completed_scans,
+        relay_slot,
+        memory_slot,
         dirty,
         watched,
     }
@@ -885,6 +1034,9 @@ pub(super) fn observing_handle() -> (Handle, Arc<AtomicBool>) {
             tx: Arc::new(tx),
             options: Arc::new(Mutex::new(Options::default())),
             slot: Arc::new(Mutex::new(None)),
+            completed_scans: Arc::new(AtomicU64::new(0)),
+            relay_slot: Arc::new(Mutex::new(None)),
+            memory_slot: Arc::new(Mutex::new(None)),
             dirty: dirty.clone(),
             watched: Default::default(),
         },
