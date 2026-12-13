@@ -202,7 +202,7 @@ fn counts(m: &Meeting, p: Palette) -> El {
                 .px(4.0)
                 .radius(5.0)
                 .hover(p.chip)
-                .on_press_tx(move |_s: &mut State, tx| tx.scroll_key_to(target, 12.0))
+                .on_press(move |_s: &mut State, tx: &mut rune::Tx| tx.scroll_key_to(target, 12.0))
         };
         r = r.child(part);
     }
@@ -370,7 +370,7 @@ fn tab_row(s: &State, k: &Kit, m: &Meeting, p: Palette, layer: &mut Vec<El>) -> 
             tab == Tab::Summary,
             p,
         )
-        .on_press_tx(|s: &mut State, tx| {
+        .on_press(|s: &mut State, tx: &mut rune::Tx| {
             s.set_meeting_tab(Tab::Summary);
             tx.blur();
         }),
@@ -384,7 +384,7 @@ fn tab_row(s: &State, k: &Kit, m: &Meeting, p: Palette, layer: &mut Vec<El>) -> 
                 tab == Tab::Notes,
                 p,
             )
-            .on_press_tx(|s: &mut State, tx| {
+            .on_press(|s: &mut State, tx: &mut rune::Tx| {
                 s.set_meeting_tab(Tab::Notes);
                 tx.blur();
             }),
@@ -400,7 +400,7 @@ fn tab_row(s: &State, k: &Kit, m: &Meeting, p: Palette, layer: &mut Vec<El>) -> 
                 p,
             )
             .help("Open the transcript (T)")
-            .on_press_tx(|s: &mut State, tx| {
+            .on_press(|s: &mut State, tx: &mut rune::Tx| {
                 s.set_meeting_tab(Tab::Transcript);
                 tx.blur();
             }),
@@ -1050,7 +1050,7 @@ fn transcript_panel(
         .py(8.0)
         .child(
             quiet_button("Copy transcript", "transcript-copy", p)
-                .on_press_tx(move |s: &mut State, tx| s.copy_transcript(&id, tx)),
+                .on_press(move |s: &mut State, tx: &mut rune::Tx| s.copy_transcript(&id, tx)),
         )
         .child(el().grow(1.0))
         .children(s.meeting_ui.tabs.then(|| {
@@ -1078,7 +1078,7 @@ fn transcript_panel(
                 "back-to-summary",
                 p,
             )
-            .on_press_tx(|s: &mut State, tx| s.go_back(tx))
+            .on_press(|s: &mut State, tx: &mut rune::Tx| s.go_back(tx))
         });
         if let Some(back) = back {
             frame = frame.child(

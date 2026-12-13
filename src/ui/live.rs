@@ -2239,9 +2239,11 @@ fn notes_view(
                                 super::widgets::ButtonRole::Primary,
                                 p,
                             )
-                            .on_press_tx(|s: &mut State, tx| {
-                                tx.copy(s.live_notes.text.clone());
-                            }),
+                            .on_press(
+                                |s: &mut State, tx: &mut rune::Tx| {
+                                    tx.copy(s.live_notes.text.clone());
+                                },
+                            ),
                         )
                         .child(
                             super::area::button("Try saving again", "live-save-retry", p)
@@ -2253,7 +2255,7 @@ fn notes_view(
                         )
                         .children(close_failed.then(|| {
                             super::area::button("Close anyway", "live-close-anyway", p)
-                                .on_press_tx(|_: &mut State, tx| tx.quit())
+                                .on_press(|_: &mut State, tx: &mut rune::Tx| tx.quit())
                         })),
                 ),
         );
@@ -2338,6 +2340,7 @@ fn live_header(s: &State, title: &str, more: Option<El>, status: Option<El>, p: 
 }
 
 fn focusable_heading(title: impl Into<String>) -> El {
+    let title: String = title.into();
     text(title)
         .key("live-title")
         .focusable(true)
@@ -2440,8 +2443,8 @@ fn making_view(s: &State, p: Palette, narrow: bool) -> El {
                     (!s.live_notes.text.trim().is_empty())
                         .then(|| your_notes(s.live_notes.text.trim(), p)),
                 )
-                .child(link("Open meeting and transcript", p).on_press_tx(
-                    move |s: &mut State, tx| {
+                .child(link("Open meeting and transcript", p).on_press(
+                    move |s: &mut State, tx: &mut rune::Tx| {
                         s.leave_live();
                         if !s.on_live() {
                             s.select(&id, tx);

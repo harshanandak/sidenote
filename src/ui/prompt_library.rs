@@ -431,7 +431,7 @@ fn agent_index(agent: Agent) -> Option<usize> {
     Agent::ALL.iter().position(|x| *x == agent)
 }
 fn copy_button(index: usize, p: Palette) -> El {
-    button("Copy prompt", "prompt-copy", p).on_press_tx(move |s: &mut State, tx| {
+    button("Copy prompt", "prompt-copy", p).on_press(move |s: &mut State, tx: &mut rune::Tx| {
         let text = prompt_text(s, index);
         tx.copy(text);
         s.show_toast("Copied the whole prompt", tx);

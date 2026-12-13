@@ -1016,7 +1016,7 @@ fn area_meetings(s: &State, area: &str, p: Palette) -> El {
                         pressable(roles::SMALL.wrap(&m.title, p.ink))
                             .py(10.0)
                             .hover(p.chip)
-                            .on_press_tx(move |s: &mut State, tx| s.select(&id, tx))
+                            .on_press(move |s: &mut State, tx: &mut rune::Tx| s.select(&id, tx))
                     },
                 ),
         )

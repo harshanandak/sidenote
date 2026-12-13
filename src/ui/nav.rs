@@ -349,7 +349,7 @@ pub(super) fn toggle(s: &State, p: Palette) -> El {
     .size(28.0, 28.0)
     .px(6.0)
     .radius(7.0)
-    .on_press_tx(press_toggle)
+    .on_press(press_toggle)
 }
 
 /// A place or a tool: what it is called, where it goes and the one signal it may carry.
@@ -651,7 +651,7 @@ pub(super) fn collapse(p: Palette) -> El {
     .size(28.0, 28.0)
     .px(6.0)
     .radius(7.0)
-    .on_press_tx(press_toggle)
+    .on_press(press_toggle)
 }
 
 /// The sidebar scene with every project shown.
@@ -786,7 +786,7 @@ fn start_meeting_control<'a>(
         let trigger = control
             .label(format!("{name} ({error})"))
             .help(error)
-            .disabled(true)
+            .aria_disabled(true)
             .focusable(true);
         return (trigger, Some((error, true)));
     } else {
@@ -808,7 +808,7 @@ fn start_meeting_control<'a>(
             } else {
                 0.5
             })
-            .disabled(true)
+            .aria_disabled(true)
             .focusable(true)
             .on_hover_change(|s: &mut State, inside, _| {
                 if inside {
@@ -1618,8 +1618,7 @@ mod tests {
         let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
-        rt.settle_all();
-        rt.frame(0.0);
+        settle(rt);
     }
 
     fn el(rt: &rune::Runtime<State>, key: &str) -> rune::ElementInfo {
@@ -1636,6 +1635,14 @@ mod tests {
     }
 
     fn settle(rt: &mut rune::Runtime<State>) {
+        rt.settle_all();
+        rt.frame(0.0);
+        for _ in 0..200 {
+            if !rt.elements().iter().any(|e| e.exiting) {
+                break;
+            }
+            rt.frame(0.05);
+        }
         rt.settle_all();
         rt.frame(0.0);
     }
@@ -1963,6 +1970,7 @@ mod tests {
             let (x, y) = (header.rect[0] + header.rect[2] / 2.0, 24.0);
             rt.pointer_move(x, y);
             rt.pointer_down(x, y);
+            rt.pointer_move(x + 9.0, y);
             let action = rt.take_titlebar_action();
             assert_eq!(action, Some(rune::TitlebarAction::Drag), "{name}");
             rt.pointer_up(x, y);
@@ -1976,6 +1984,7 @@ mod tests {
             let [x, y, w, _] = el(&rt, sidebar).rect;
             let (x, y) = (x + w / 2.0, y + 24.0);
             rt.pointer_down(x, y);
+            rt.pointer_move(x + 9.0, y);
             assert_eq!(
                 rt.take_titlebar_action(),
                 Some(rune::TitlebarAction::Drag),
@@ -2881,6 +2890,7 @@ mod tests {
                 let (x, y) = (150.0, 24.0);
                 rt.pointer_move(x, y);
                 rt.pointer_down(x, y);
+                rt.pointer_move(x + 9.0, y);
                 assert_eq!(
                     rt.take_titlebar_action(),
                     Some(rune::TitlebarAction::Drag),
@@ -2964,7 +2974,7 @@ mod tests {
                 .find(|e| e.focus_visible)
                 .expect("a focused element");
             assert_eq!(field.key.as_deref(), Some("nav-search"), "dark={dark}");
-            let ring = crate::ui::theme::palette(dark).accent.premul(1.0);
+            let ring = crate::ui::theme::palette(dark).accent.premul_srgb(1.0);
             let inside = |rect: [f32; 4]| {
                 rect[0] >= field.rect[0] - 1.0
                     && rect[1] >= field.rect[1] - 1.0

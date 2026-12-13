@@ -167,7 +167,7 @@ fn save_line(save: Save<'_>, p: Palette) -> Option<El> {
             let action = retry_action(error)
                 .key("retry")
                 .focusable(false)
-                .on_press_tx(move |s, tx| retry(s, tx));
+                .on_press(move |s: &mut State, tx: &mut rune::Tx| retry(s, tx));
             widgets::inline_notice("Not saved.", action, p)
         }
         Save::Idle => return None,
@@ -439,7 +439,7 @@ fn row_states_draw_glyphs_without_pills_and_borders() {
                 assert_eq!(i.border[3], 0.0, "{key}");
                 assert_eq!(i.radii, [0.0; 4], "{key}");
                 if key == "Done" && i.fill[3] > 0.0 {
-                    assert_eq!(i.fill, p.faint.premul(1.0));
+                    assert_eq!(i.fill, p.faint.premul_srgb(1.0));
                 }
             }
         }

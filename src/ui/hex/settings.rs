@@ -3160,26 +3160,35 @@ pub fn pane(
     doc = doc.child(body(s, k, p, layer, page, tab));
     if drawer {
         let top = Some(crate::ui::TITLEBAR_H);
+        // Scope the modal to this wrapper: nodes behind a whole-window modal are
+        // inert, which would also inert the spliced page header below. Inside the
+        // host only the scrim is inert; the header (outside the host) stays live.
         layer.push(
             rune::el()
-                .key("settings-scrim")
-                .role("none")
-                .pin(Some(0.0), top, Some(0.0), Some(0.0))
-                .fill(p.scrim)
-                .on_press(close_drawer),
-        );
-        layer.push(
-            settings_list(s, sidebar_k, sidebar_p, nav::WIDE, false)
-                .key("settings-drawer")
-                .role("dialog")
-                .label("Settings pages")
-                .pin(Some(0.0), top, None, Some(0.0))
-                .focus_return("sidebar-toggle")
-                .modal_tx(true, |s, tx| {
-                    if !nav::dismiss_titlebar_start_notice(s, tx) {
-                        close_drawer(s);
-                    }
-                }),
+                .key("settings-modal-host")
+                .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                .child(
+                    rune::el()
+                        .key("settings-scrim")
+                        .role("none")
+                        .pin(Some(0.0), top, Some(0.0), Some(0.0))
+                        .fill(p.scrim)
+                        .on_press(close_drawer),
+                )
+                .child(
+                    settings_list(s, sidebar_k, sidebar_p, nav::WIDE, false)
+                        .key("settings-drawer")
+                        .role("dialog")
+                        .label("Settings pages")
+                        .pin(Some(0.0), top, None, Some(0.0))
+                        .focus_return("sidebar-toggle")
+                        .modal_tx(true, |s, tx| {
+                            if !nav::dismiss_titlebar_start_notice(s, tx) {
+                                close_drawer(s);
+                            }
+                        })
+                        .modal_scope("settings-modal-host"),
+                ),
         );
     }
     if narrow {

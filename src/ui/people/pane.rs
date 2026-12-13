@@ -125,7 +125,7 @@ fn history_section(
             }
         };
         button(label, control, ButtonRole::Ghost, p)
-            .on_press_tx(show)
+            .on_press(show)
             .on_key(plain_enter(show))
     });
     let heading = row()
@@ -263,7 +263,7 @@ fn person_card(s: &State, person: &Person, k: &Kit, p: Palette, shown: [usize; 2
     )
     .label(company_label)
     .button_disabled(s.company_edit_blocked())
-    .on_press_tx(edit_company.clone())
+    .on_press(edit_company.clone())
     .on_key(plain_enter(edit_company));
     let title = wrap(roles::TITLE.bold(), &person.name, p.ink).w_full();
     let address = email.map(|email| wrap(roles::META, email, p.soft).key("person-email-address"));
@@ -288,7 +288,7 @@ fn person_card(s: &State, person: &Person, k: &Kit, p: Palette, shown: [usize; 2
     )
     .key(format!("person-ask-{id}"))
     .label(format!("Ask about {}", person.name))
-    .on_press_tx(focus_ask_input)
+    .on_press(focus_ask_input)
     .on_key(plain_enter(focus_ask_input));
     let prompt = |label: String| {
         let ask = prefill_ask(label.clone());
@@ -305,7 +305,7 @@ fn person_card(s: &State, person: &Person, k: &Kit, p: Palette, shown: [usize; 2
         )
         .key(format!("person-prompt-{}", label.to_lowercase()))
         .label(label)
-        .on_press_tx(ask.clone())
+        .on_press(ask.clone())
         .on_key(plain_enter(ask))
     };
     col()
@@ -419,7 +419,7 @@ pub(in crate::ui) fn view(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &
             p,
         )
         .button_disabled(team && s.edit_busy)
-        .on_press_tx(close)
+        .on_press(close)
         .on_key(plain_enter(close));
         let top = row()
             .w_full()

@@ -769,7 +769,7 @@ fn answer_error(s: &State, id: &str, error: &str, p: Palette) -> El {
             let question = question.clone();
             button("Try again", "ask-retry", ButtonRole::Secondary, p)
                 .button_disabled(!s.question.text.is_empty() && s.question.text != question.text)
-                .on_press_tx(move |s: &mut State, tx| {
+                .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                     s.send_question(&question.text, question.id.as_deref());
                     keep_question_focus(s, tx);
                 })
@@ -781,7 +781,7 @@ fn answer_error(s: &State, id: &str, error: &str, p: Palette) -> El {
             ButtonRole::Secondary,
             p,
         )
-        .on_press_tx(|s: &mut State, tx| {
+        .on_press(|s: &mut State, tx: &mut rune::Tx| {
             if s.ask_settings.connection.settings.enabled {
                 s.open_connection_settings();
             } else {
@@ -1051,7 +1051,7 @@ fn mount_ask_menus(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>, shown: u
             layer,
             runner_choice(s, p),
             (PICKER_KEY, "Ask model", "ask-wrap", 8.0),
-            close_model_picker,
+            close_model_picker_keep_refresh,
         );
     } else if s.ask_settings.scope_open && !no_agent && (card_open(s) || s.on_live()) {
         let placement = if prompts_open(s) {
@@ -1123,7 +1123,7 @@ fn options_choices(s: &State, p: Palette, shown: usize) -> AskMenu {
                     .key("ask-options-scope")
                     .h(42.0)
                     .autofocus()
-                    .on_press_tx(open(Scope, scope_item)),
+                    .on_press(open(Scope, scope_item)),
             );
             let model = ask_menu_row("Model", p, Some(&picker_label(s)))
                 .key("ask-options-model")
@@ -1132,7 +1132,7 @@ fn options_choices(s: &State, p: Palette, shown: usize) -> AskMenu {
             menu.item(if connected && s.asks.contains_key(&s.ask_key()) {
                 ask_menu_disabled(model)
             } else {
-                model.on_press_tx(move |s: &mut State, tx| {
+                model.on_press(move |s: &mut State, tx: &mut rune::Tx| {
                     s.ask_settings.scope_open = false;
                     if connected && !local_picker::configured(s) {
                         s.open_connection_settings();
@@ -1145,7 +1145,7 @@ fn options_choices(s: &State, p: Palette, shown: usize) -> AskMenu {
                 ask_menu_row("Mode", p, Some("Read only"))
                     .key("ask-options-mode")
                     .h(42.0)
-                    .on_press_tx(open(Mode, "ask-options-read-only")),
+                    .on_press(open(Mode, "ask-options-read-only")),
             );
         }
     }
@@ -1157,7 +1157,7 @@ fn prompt_choices(s: &State, p: Palette, shown: usize, menu: &mut AskMenu) {
         menu.item(
             ask_menu_row(prompt, p, None)
                 .key(format!("{OPTIONS_KEY}-prompt-{prompt}"))
-                .on_press_tx(move |s: &mut State, tx| {
+                .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                     s.ask_settings.scope_open = false;
                     submit(s, prompt, tx);
                 }),
@@ -1203,6 +1203,14 @@ fn scope_choices(s: &State, p: Palette, menu: &mut AskMenu) {
 pub(super) fn close_model_picker(s: &mut State) {
     s.ask_settings.local_picker.invalidate();
     discard_runner_refresh(s);
+    s.runner_open = false;
+}
+
+/// Escape/outside-click dismissal of the picker menu: close without discarding
+/// a pending discovery, so its result still applies on the next poll
+/// (poll_runner_refresh takes a finished result before discarding).
+fn close_model_picker_keep_refresh(s: &mut State) {
+    s.ask_settings.local_picker.invalidate();
     s.runner_open = false;
 }
 
@@ -1278,9 +1286,6 @@ fn start_runner_refresh(s: &mut State, tx: &mut Tx) {
 
 pub(super) fn poll_runner_refresh(s: &mut State, tx: &mut Tx) -> bool {
     let visible = checking_runners(s) && !local_picker::configured(s);
-    if !visible {
-        discard_runner_refresh(s);
-    }
     let defer = visible && tx.input_waiting();
     if defer {
         // Let queued input reach the picker before its focused row can disappear.
@@ -1292,8 +1297,18 @@ pub(super) fn poll_runner_refresh(s: &mut State, tx: &mut Tx) -> bool {
             start_runner_refresh(s, tx);
             return true;
         }
-        None => return false,
+        None => {
+            if !visible {
+                discard_runner_refresh(s);
+            }
+            return false;
+        }
     };
+    // A discovery that finished while the picker was closed by Escape still
+    // updates the runner list, but its error is not surfaced after dismissal.
+    if !visible && result.is_err() {
+        return false;
+    }
     s.apply_runner_discovery(result);
     if let PickerPage::Models(agent) = s.ask_settings.picker_page
         && tx.focused() == Some(PICKER_RECOVERY)
@@ -1358,7 +1373,7 @@ fn options_button(s: &State, k: &Kit, p: Palette, icon_only: bool, layer: &mut V
             .inert()
             .dim(0.0),
     )
-    .on_press_tx(toggle)
+    .on_press(toggle)
     .on_key(move |s, event, tx| {
         if event.key != Key::Enter || event.mods != rune::Mods::default() {
             return false;
@@ -1545,7 +1560,7 @@ fn picker_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 fn picker_press(row: El, key: Key, press: impl Fn(&mut State, &mut Tx) + Clone + 'static) -> El {
-    row.on_press_tx(press.clone()).on_key(move |s, e, tx| {
+    row.on_press(press.clone()).on_key(move |s, e, tx| {
         if e.key != key || e.mods != rune::Mods::default() {
             return false;
         }
@@ -1642,7 +1657,7 @@ fn runner_choice(s: &State, p: Palette) -> AskMenu {
                     .hover(fill)
                     .focus_fill(fill)
                     .key(effort_key(level))
-                    .on_press_tx(move |s: &mut State, tx| {
+                    .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                         if checking_runners(s) || s.runner_error.is_some() {
                             return;
                         }
@@ -1724,7 +1739,7 @@ fn runner_choice(s: &State, p: Palette) -> AskMenu {
             ask_menu_row("Try again", p, None)
                 .key(PICKER_RECOVERY)
                 .autofocus()
-                .on_press_tx(move |s: &mut State, tx| {
+                .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                     start_runner_refresh(s, tx);
                     open_picker_models(s, tx, agent, 0);
                 }),
@@ -1759,7 +1774,7 @@ fn missing_agents(s: &State) -> Vec<&'static str> {
 fn picker_back_row(label: &str, p: Palette) -> El {
     ask_menu_row(label, p, None)
         .key(format!("{PICKER_KEY}-back"))
-        .on_press_tx(|s: &mut State, tx| {
+        .on_press(|s: &mut State, tx: &mut rune::Tx| {
             picker_back(s, tx);
         })
 }
@@ -1860,7 +1875,7 @@ fn focus_layer_button(e: El, p: Palette, choose: fn(&mut State, &mut Tx)) -> El 
         .focus_ring(1.0, -1.0, p.accent)
         .preserve_focus_on_press(true)
         .help_above()
-        .on_press_tx(choose)
+        .on_press(choose)
         .on_key(move |s, e, tx| {
             if e.key != Key::Enter || e.mods != rune::Mods::default() {
                 return false;
@@ -1939,7 +1954,7 @@ fn quick_chips(s: &State, p: Palette, reading: bool, motion: AskMotion, height: 
     let chips = prompt_list(s).into_iter().take(quick_chip_count(s, reading)).enumerate().map(|(index, prompt)| {
         chip(row().items_center().child(roles::CONTROL.line(prompt, p.ink)))
             .key(format!("ask-quick-{index}")).label(format!("Ask: {prompt}"))
-            .fill(p.sel).on_press_tx(move |s: &mut State, tx| submit(s, prompt, tx))
+            .fill(p.sel).on_press(move |s: &mut State, tx: &mut rune::Tx| submit(s, prompt, tx))
     });
     row().key("ask-chip-row").w_full()
         .h(height)
@@ -2018,7 +2033,7 @@ fn action(s: &State, p: Palette, pending: bool, empty: bool) -> El {
             .transition(replace)
             .opacity_motion(SNAP)
             .dim(if stopping { 0.5 } else { 1.0 })
-            .on_press_tx(|s: &mut State, tx| {
+            .on_press(|s: &mut State, tx: &mut rune::Tx| {
                 s.stop_ask();
                 keep_question_focus(s, tx);
             }),
@@ -2051,7 +2066,7 @@ fn action(s: &State, p: Palette, pending: bool, empty: bool) -> El {
     if empty {
         slot.child(send.disabled(true).inert())
     } else {
-        slot.child(send.on_press_tx(|s: &mut State, tx| {
+        slot.child(send.on_press(|s: &mut State, tx: &mut rune::Tx| {
             let q = s.question.text.clone();
             submit(s, &q, tx);
         }))
@@ -2067,7 +2082,7 @@ fn hidden_bar(s: &State, p: Palette, lead: Option<El>, gutter: f32, bottom_inset
         .help("Show Ask (Ctrl+J)")
         .help_above()
         .preserve_focus_on_press(true)
-        .on_press_tx(|s: &mut State, tx| s.toggle_ask_hidden(tx));
+        .on_press(|s: &mut State, tx: &mut rune::Tx| s.toggle_ask_hidden(tx));
     let capsule_gap = if lead.is_some() && s.app_w.get() - super::nav::width(s) >= 600.0 {
         CAPSULE_GAP
     } else {
@@ -2275,7 +2290,7 @@ fn overlay_at(
                     super::widgets::ButtonRole::Primary,
                     p,
                 )
-                .on_press_tx(|s: &mut State, tx| s.go_back(tx)),
+                .on_press(|s: &mut State, tx: &mut rune::Tx| s.go_back(tx)),
             ),
         );
     }
@@ -2539,7 +2554,7 @@ fn overlay_at(
     let wrap = wrap
         .fill(if open { fill } else { rune::Color::TRANSPARENT })
         .shadow(y, blur, p.shadow)
-        .on_press_tx(|_: &mut State, tx| tx.focus("ask-input", false))
+        .on_press(|_: &mut State, tx: &mut rune::Tx| tx.focus("ask-input", false))
         .child(pill);
     let bar = with_capsule(
         capsule_lead,

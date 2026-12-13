@@ -1242,7 +1242,7 @@ pub fn section(s: &State, k: &Kit, p: Palette, part: Part) -> El {
                         p,
                     )
                     .self_start()
-                    .on_press_tx(move |_: &mut State, tx| {
+                    .on_press(move |_: &mut State, tx: &mut rune::Tx| {
                         tx.copy(if h == Helper::Codex {
                             "codex"
                         } else {

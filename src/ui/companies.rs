@@ -397,7 +397,7 @@ fn meeting_row(
     ))
     .key(key)
     .label(format!("{}: {}", title, m.title))
-    .on_press_tx(move |s: &mut State, tx| s.select(&id, tx))
+    .on_press(move |s: &mut State, tx: &mut rune::Tx| s.select(&id, tx))
 }
 fn decision_row(s: &State, group: &core::companies::DecisionGroup<'_>, i: usize, p: Palette) -> El {
     let first = group.citations[0];
@@ -456,7 +456,7 @@ fn decision_row(s: &State, group: &core::companies::DecisionGroup<'_>, i: usize,
             )
             .key(format!("company-decision-source-{i}"))
             .label(format!("Open {}", first.title))
-            .on_press_tx(move |s: &mut State, tx| s.select(&source, tx)),
+            .on_press(move |s: &mut State, tx: &mut rune::Tx| s.select(&source, tx)),
         );
     let mut out = col().w_full().child(
         cards::row_shell()
@@ -509,7 +509,7 @@ fn task_group(
                 ),
             ))
             .key(format!("company-task-{}-{}", t.meeting_id, t.index))
-            .on_press_tx(move |s: &mut State, tx| s.select(&id, tx)),
+            .on_press(move |s: &mut State, tx: &mut rune::Tx| s.select(&id, tx)),
         );
     }
     out = out.child(panel);
@@ -517,21 +517,24 @@ fn task_group(
 }
 pub(super) fn company_notice(s: &State, p: Palette) -> Option<El> {
     if s.companies.read_error {
-        Some(error_state(
-            "Could not read companies",
-            "Your saved files are kept.",
-            Some(
-                button("Retry", "company-read-retry", p)
-                    .button_disabled(s.edit_busy)
-                    .on_press(State::retry_company_read),
-            ),
-            p,
-        ))
+        Some(
+            error_state(
+                "Could not read companies",
+                "Your saved files are kept.",
+                Some(
+                    button("Retry", "company-read-retry", p)
+                        .button_disabled(s.edit_busy)
+                        .on_press(State::retry_company_read),
+                ),
+                p,
+            )
+            .key("company-notice"),
+        )
     } else {
         s.companies
             .notice
             .as_deref()
-            .map(|message| error_state("Company error", message, None, p))
+            .map(|message| error_state("Company error", message, None, p).key("company-notice"))
     }
 }
 
@@ -543,10 +546,11 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
         .min_w(0.0)
         .py(24.0)
         .gap(12.0)
-        .children(
-            s.edit_busy
-                .then(|| loading_state("Saving changes...", s, p).role("status")),
-        )
+        .children(s.edit_busy.then(|| {
+            loading_state("Saving changes...", s, p)
+                .role("status")
+                .key("company-saving")
+        }))
         .children(company_notice(s, p));
     if let Some(undo) = &s.companies.data.undo {
         doc = doc.child(
@@ -937,6 +941,9 @@ mod tests {
         rt.pointer_move(x, y);
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
+        rt.settle_all();
+        rt.frame(0.0);
+        rt.frame(0.25);
         rt.settle_all();
         rt.frame(0.0);
     }

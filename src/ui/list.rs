@@ -344,7 +344,7 @@ fn home_row(
         .label(&m.title)
         .grow(1.0)
         .min_w(0.0)
-        .on_press_tx(move |s: &mut State, tx| s.select(&id, tx));
+        .on_press(move |s: &mut State, tx: &mut rune::Tx| s.select(&id, tx));
     // The row action ("Try again", "Choose an agent", "Turn on Meeting summary",
     // "Use first 4 hours"). Same key, label and press in both layouts; only its
     // placement changes.
@@ -386,7 +386,7 @@ fn home_row(
                 &format!("notes-list-action-{id}"),
                 p,
             )
-            .on_press_tx(move |s: &mut State, tx| {
+            .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                 if setup {
                     s.open_ai_notes();
                 } else if needs_page {
@@ -853,7 +853,7 @@ fn view_tab(s: &State, label: &str, key: &str, view: MeetingsView, p: Palette) -
         } else {
             rune::Color::TRANSPARENT
         })
-        .on_press_tx(move |s: &mut State, tx| {
+        .on_press(move |s: &mut State, tx: &mut rune::Tx| {
             s.set_meetings_view(view);
             // A clicked tab gives focus back to the page, so the arrows and Enter drive the list.
             if !tx.by_keys() {
@@ -1862,6 +1862,18 @@ mod tests {
         rt.pointer_move(x, y);
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
+        settle(rt);
+    }
+
+    fn settle(rt: &mut rune::Runtime<State>) {
+        rt.settle_all();
+        rt.frame(0.0);
+        for _ in 0..200 {
+            if !rt.elements().iter().any(|e| e.exiting) {
+                break;
+            }
+            rt.frame(0.05);
+        }
         rt.settle_all();
         rt.frame(0.0);
     }

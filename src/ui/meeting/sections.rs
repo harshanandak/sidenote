@@ -107,7 +107,7 @@ impl Visit {
                 .label(&section.label)
                 .focus_selected(active)
                 .focus_ring(1.0, -3.0, p.soft)
-                .on_press_tx(move |s, tx| jump(s, tx, &section))
+                .on_press(move |s: &mut State, tx: &mut rune::Tx| jump(s, tx, &section))
                 .child(
                     el().w(if active { 24.0 } else { 13.0 })
                         .h(2.0)
@@ -156,7 +156,7 @@ impl Visit {
             let rows = col().children(sections.iter().cloned().map(|section| {
                 menu_row(&section.label, p, None, None, None)
                     .key(format!("section-item-{}", section.key))
-                    .on_press_tx(move |s: &mut State, tx| {
+                    .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                         s.meeting_ui.sections.get_mut().open = false;
                         jump(s, tx, &section);
                     })

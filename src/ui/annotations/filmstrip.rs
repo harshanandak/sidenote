@@ -137,7 +137,7 @@ pub(super) fn view(s: &State, c: &Capture, width: f32, p: Palette) -> El {
                     format!("{number}{}{timestamp}", roles::DOT),
                     if selected { p.ink } else { p.faint },
                 ))
-                .on_press_tx(move |s: &mut State, tx| select_step(s, i, tx)),
+                .on_press(move |s: &mut State, tx: &mut rune::Tx| select_step(s, i, tx)),
         );
     }
     let strip = col()

@@ -310,16 +310,16 @@ fn check_effort_fills(mode: ThemeMode) {
             .unwrap_or_else(|| panic!("missing fill for {key}"))
             .fill
     };
-    let p = theme::palette(mode.is_dark(rt.env.system_dark));
+    let p = theme::palette(mode.is_dark(rt.env().system_dark));
     assert!(element(&rt, &medium).item_selected);
     assert!(!element(&rt, &high).item_selected);
     let selection = fill(&rt, &medium);
-    assert_eq!(selection, p.sel.premul(1.0));
-    let hover = over(fill(&rt, &high), p.raised.premul(1.0));
+    assert_eq!(selection, p.sel.premul_srgb(1.0));
+    let hover = over(fill(&rt, &high), p.raised.premul_srgb(1.0));
     assert_ne!(hover, selection);
     assert_eq!(
         hover,
-        over(p.button_hover.premul(1.0), p.raised.premul(1.0))
+        over(p.button_hover.premul_srgb(1.0), p.raised.premul_srgb(1.0))
     );
 
     rt.key(Key::Text("3".into()).into());
@@ -331,7 +331,7 @@ fn check_effort_fills(mode: ThemeMode) {
     assert_eq!(rt.state.ask_thinking(), Thinking::Medium);
     assert_eq!(fill(&rt, &medium), selection);
     assert_ne!(
-        over(fill(&rt, &high), p.raised.premul(1.0)),
+        over(fill(&rt, &high), p.raised.premul_srgb(1.0)),
         selection,
         "focused High matches selected Medium in {mode:?}"
     );
