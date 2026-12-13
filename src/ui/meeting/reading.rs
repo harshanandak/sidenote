@@ -371,7 +371,9 @@ fn header(
         title_action: menu,
         align_action_to_top: super::phone(s),
         back_overhang: (!super::phone(s) && (super::strip(s) || side >= 30.0)).then_some(
-            if super::strip(s) {
+            if super::wide(s) {
+                ((super::page_w(s) - super::WIDE_WIDTH) / 2.0 + super::WIDE_GUTTER).min(38.0)
+            } else if super::strip(s) {
                 ((super::page_w(s) - READING_COLUMN) / 2.0).min(38.0)
             } else {
                 side.min(38.0)
