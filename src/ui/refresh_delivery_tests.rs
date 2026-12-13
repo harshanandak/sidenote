@@ -309,3 +309,119 @@ fn refreshed_handler_defers_relay_reads_and_applies_worker_snapshot() {
     );
     super::super::isolated_process::acknowledge_pass();
 }
+
+#[test]
+fn startup_refresh_applies_when_options_change_mid_scan() {
+    if super::super::isolated_process::run(
+        "SIDENOTE_REFRESH_OPTIONS_LOOP_TEST",
+        std::thread::current().name().unwrap(),
+        |_| {},
+    ) {
+        return;
+    }
+    crate::test_paths::isolate();
+    let root = core::state_dir();
+    let started_ms = chrono::Utc::now().timestamp_millis();
+    let id = format!("{started_ms}-1");
+    let session = core::meeting_parts::Meeting {
+        id: id.clone(),
+        phase: core::meeting_parts::Phase::Ended,
+        parts: vec![core::meeting_parts::Part {
+            id: format!("{started_ms}-2"),
+            started_ms,
+            duration_ms: 65_000,
+        }],
+        ..Default::default()
+    };
+    session.save(&root).unwrap();
+    session.write_view(&root).unwrap();
+    let input = core::meeting_parts::inputs(&root).join(&id);
+    fs::write(
+        input.join("quick-title.json"),
+        br#"{"title":"First draft title"}"#,
+    )
+    .unwrap();
+
+    let mut state = State::new();
+    state.selected = Some(id.clone());
+    state.config.features.people = false;
+    state.config.features.memory = false;
+    state.config.features.daily_check = false;
+    let stale_options = state.refresh_options();
+    let (send, wake) = mpsc::channel();
+    let handle = start_when(
+        Arc::new(move || {
+            let _ = send.send(());
+        }),
+        stale_options,
+        || true,
+    );
+    state.scan_tx = Some(handle.clone());
+    state.hex.shell.relay.enabled = true;
+    let current_options = state.refresh_options();
+    assert!(stale_options != current_options);
+
+    let mut applied = false;
+    for _ in 0..5 {
+        let result = snapshot(&handle, &wake);
+        let matches = result.options == current_options;
+        state.apply_event(Event::Refreshed(result));
+        if matches {
+            applied = state
+                .current()
+                .is_some_and(|meeting| meeting.title == "First draft title");
+            break;
+        }
+    }
+    assert!(
+        applied,
+        "catalog was not applied within five scans after the refresh options changed mid-scan"
+    );
+
+    state.hex.shell.relay.enabled = false;
+    let relay_options = state.refresh_options();
+    assert!(!state.apply_relay_result(RelayResult {
+        generation: core::mutation_generation(),
+        options: current_options,
+        read: RelayRead::default(),
+    }));
+    let mut relay_applied = false;
+    for _ in 0..5 {
+        let result = snapshot(&handle, &wake);
+        let matches = result.options == relay_options;
+        state.apply_event(Event::Refreshed(result));
+        if matches {
+            relay_applied = true;
+            break;
+        }
+    }
+    assert!(
+        relay_applied,
+        "a stale relay result did not push the current options to the worker within five scans"
+    );
+
+    state.config.features.people = true;
+    let memory_options = state.refresh_options();
+    assert!(!state.apply_memory_result(MemoryResult {
+        generation: core::mutation_generation(),
+        options: relay_options,
+        shared: None,
+        view: None,
+        error: None,
+    }));
+    let mut memory_applied = false;
+    for _ in 0..5 {
+        let result = snapshot(&handle, &wake);
+        let matches = result.options == memory_options;
+        state.apply_event(Event::Refreshed(result));
+        if matches {
+            memory_applied = true;
+            break;
+        }
+    }
+    assert!(
+        memory_applied,
+        "a stale memory result did not push the current options to the worker within five scans"
+    );
+    super::super::isolated_process::acknowledge_pass();
+}
