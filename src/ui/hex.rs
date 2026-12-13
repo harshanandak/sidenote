@@ -233,6 +233,7 @@ fn plain(e: &HexError) -> &'static str {
                 "Could not confirm this recording. Stop was not confirmed. Stop it from Hex."
             }
             Some("not-recording") => "Hex says no meeting is recording.",
+            Some("native-busy") => "A recording is already active.",
             Some("native-unavailable") => NATIVE_UNAVAILABLE,
             Some("native-not-recording") => "No built-in recording is active.",
             _ => "Hex could not do that.",
@@ -254,8 +255,8 @@ fn map_native_start(
                 StartOutcome::Failed {
                     kind: StartFailure::Busy,
                     error: HexError::Failed {
-                        code: Some("busy".into()),
-                        stderr_summary: "Built-in recorder is busy.",
+                        code: Some("native-busy".into()),
+                        stderr_summary: "A recording is already active.",
                     },
                 }
             } else {
@@ -4554,13 +4555,19 @@ pub(super) mod notes_stop_tests {
             map_native_start(Ok(id.clone())),
             StartOutcome::AcceptedConfirmed(raw) if raw == "1765262400000-1"
         ));
+        let busy = map_native_start(Err(sidenote_recorder::RecorderError::Busy));
+        let StartOutcome::Failed { kind, error } = busy else {
+            panic!("busy start must fail");
+        };
+        assert_eq!(kind, StartFailure::Busy);
         assert!(matches!(
-            map_native_start(Err(sidenote_recorder::RecorderError::Busy)),
-            StartOutcome::Failed {
-                kind: StartFailure::Busy,
+            &error,
+            HexError::Failed {
+                code: Some(code),
                 ..
-            }
+            } if code == "native-busy"
         ));
+        assert_eq!(plain(&error), "A recording is already active.");
         assert!(matches!(
             map_native_start(Err(sidenote_recorder::RecorderError::Unavailable(
                 "missing".into()
