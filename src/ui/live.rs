@@ -3501,9 +3501,9 @@ pub(super) use parts_scene::scene_over as parts_scene_over;
 #[path = "live/recording_control.rs"]
 mod recording_control;
 pub(super) use parts_scene::scene as parts_scene;
+#[cfg(test)]
+pub(super) use recording_control::recording_elapsed_secs;
 pub(super) use recording_control::{
     RecordingStatus, generate_pill, generate_pill_in_stack, generate_pill_shown,
     live_ask_bar_mounted, parts_control, recording_note, status as parts_status,
 };
-#[cfg(test)]
-pub(super) use recording_control::recording_elapsed_secs;
