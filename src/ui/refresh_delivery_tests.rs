@@ -357,8 +357,6 @@ fn startup_refresh_applies_when_options_change_mid_scan() {
         || true,
     );
     state.scan_tx = Some(handle.clone());
-    // The UI options move on before the worker's first snapshot is applied:
-    // the worker is now scanning with stale options, as at a real startup.
     state.hex.shell.relay.enabled = true;
     let current_options = state.refresh_options();
     assert!(stale_options != current_options);
@@ -380,8 +378,6 @@ fn startup_refresh_applies_when_options_change_mid_scan() {
         "catalog was not applied within five scans after the refresh options changed mid-scan"
     );
 
-    // A relay result scanned with stale options must likewise push the
-    // current options to the worker instead of rescanning with the old ones.
     state.hex.shell.relay.enabled = false;
     let relay_options = state.refresh_options();
     assert!(!state.apply_relay_result(RelayResult {
@@ -404,7 +400,6 @@ fn startup_refresh_applies_when_options_change_mid_scan() {
         "a stale relay result did not push the current options to the worker within five scans"
     );
 
-    // And the same for a memory result.
     state.config.features.people = true;
     let memory_options = state.refresh_options();
     assert!(!state.apply_memory_result(MemoryResult {

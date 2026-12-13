@@ -1968,7 +1968,6 @@ impl State {
                         generation,
                         options_match,
                     );
-                    // The worker still holds the old options; rescan with the current ones.
                     self.request_refresh();
                     return;
                 }
