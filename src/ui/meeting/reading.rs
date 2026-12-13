@@ -1346,10 +1346,10 @@ mod tests {
             assert_isolated_catalog(&rt, &[&id]);
             rt.set_system_dark(dark);
             for (width, open, margin, measure, rail) in [
-                (1320.0, true, 61.5, 640.0, true),
-                (1320.0, false, 164.0, 640.0, true),
+                (1320.0, true, 69.5, 640.0, true),
+                (1320.0, false, 172.0, 640.0, true),
                 (1100.0, true, 127.5, 640.0, false),
-                (1100.0, false, 54.0, 640.0, true),
+                (1100.0, false, 62.0, 640.0, true),
                 (900.0, true, 27.5, 640.0, false),
                 (900.0, false, 130.0, 640.0, false),
                 (390.0, false, 16.0, 358.0, false),

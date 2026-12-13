@@ -1665,7 +1665,7 @@ mod tests {
         assert_eq!(header[1], rail[1]);
 
         rt.update(|s, _| s.sidebar_open.set(false));
-        rt.set_viewport((1072.0, 900.0), 1.0);
+        rt.set_viewport((1032.0, 900.0), 1.0);
         rt.settle_all();
         rt.frame(0.0);
         let frame = rect(&rt, "page-frame");

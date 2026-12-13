@@ -5891,7 +5891,6 @@ fn meeting_grid_stays_centred_through_the_breakpoints() {
         tap(&mut rt, "nav-collapse");
         rt.settle_all();
         rt.frame(0.0);
-        // Closed: 1040 is the narrowest wide window (32 px margins), then wider ones.
         for width in [1040.0, 1100.0, 1334.0, 1600.0] {
             rt.set_viewport((width, 900.0), 1.0);
             rt.settle_all();
@@ -5910,7 +5909,6 @@ fn meeting_grid_stays_centred_through_the_breakpoints() {
                 "rail beside the notes at {width}"
             );
         }
-        // 1039 closed drops under the wide grid. The notes stay centred.
         rt.set_viewport((1039.0, 900.0), 1.0);
         rt.settle_all();
         rt.frame(0.0);
@@ -5925,7 +5923,6 @@ fn meeting_grid_stays_centred_through_the_breakpoints() {
         let head = presented_rect(&rt, "meeting-header");
         assert_eq!((head[0], head[2]), (main[0], 640.0), "stacked header");
         assert!(rt.find("meeting-tasks-column").is_none());
-        // Open again: 1245 keeps the rail (page 1040), 1244 stacks it (page 1039).
         tap(&mut rt, "sidebar-toggle");
         rt.settle_all();
         rt.frame(0.0);
