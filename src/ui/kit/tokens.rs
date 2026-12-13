@@ -223,6 +223,11 @@ mod tests {
                 Radius::NOTICE,
                 Radius::SHEET,
                 Radius::LIVE_PILL,
+            ),
+            (8.0, 12.0, 12.0, 13.0, 14.0, 14.0, 18.0, 16.0)
+        );
+        assert_eq!(
+            (
                 Radius::ASK,
                 Radius::SEGMENTED,
                 Radius::SEGMENT_ITEM,
@@ -231,10 +236,7 @@ mod tests {
                 Radius::SWITCH,
                 Radius::PILL,
             ),
-            (
-                8.0, 12.0, 12.0, 13.0, 14.0, 14.0, 18.0, 16.0, 24.0, 9.0, 7.0, 8.0, 6.0, 10.0,
-                999.0
-            )
+            (24.0, 9.0, 7.0, 8.0, 6.0, 10.0, 999.0)
         );
         assert_eq!(
             (

@@ -116,6 +116,6 @@ mod tests {
             .expect("menu");
         assert_eq!(element.radius, Radius::MENU);
         let danger = rt.presented("danger").expect("danger").0;
-        assert_eq!(danger[3], 40.0);
+        assert_eq!(danger[3], 18.0 + Space::X1 + 16.0 + 2.0 * Space::X5);
     }
 }
