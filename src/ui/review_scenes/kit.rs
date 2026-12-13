@@ -494,7 +494,7 @@ fn chip_gallery(p: Palette) -> El {
 }
 
 fn segmented_sample(variant: SegmentedVariant, p: Palette) -> El {
-    segmented_track(
+    row().child(segmented_track(
         [
             segment(
                 segment_label("Summary", true, variant, p),
@@ -523,7 +523,7 @@ fn segmented_sample(variant: SegmentedVariant, p: Palette) -> El {
         ],
         variant,
         p,
-    )
+    ))
 }
 
 fn segmented_gallery(p: Palette) -> El {
@@ -678,8 +678,8 @@ fn toast_gallery(p: Palette) -> El {
         .w_full()
         .gap(roles::SECTION_GAP)
         .items_start()
-        .child(section("Toast", plain, p))
-        .child(section("Toast with action", with_action, p));
+        .child(section("Toast", row().child(plain), p))
+        .child(section("Toast with action", row().child(with_action), p));
     page("Toast", content, p)
 }
 
@@ -774,9 +774,10 @@ fn live_pill_gallery(p: Palette) -> El {
     )
     .px(Space::X10)
     .gap(Space::X6);
-    let content = col()
-        .w_full()
-        .gap(roles::SECTION_GAP)
-        .child(section("Live pill", sample, p));
+    let content =
+        col()
+            .w_full()
+            .gap(roles::SECTION_GAP)
+            .child(section("Live pill", row().child(sample), p));
     page("Live pill", content, p)
 }
