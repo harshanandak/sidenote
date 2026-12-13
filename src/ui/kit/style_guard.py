@@ -233,7 +233,11 @@ def cfg_item_end(text, pos):
                     return index + 1
                 if char == "{":
                     segment = strip_leading_attributes(text[pos:index])
-                    if re.match(r"(?:pub\s*(?:\([^)]*\))?\s*)?(?:let|const|static)\b", segment):
+                    if re.match(
+                        r"(?:pub\s*(?:\([^)]*\))?\s*)?"
+                        r"(?:(?:let|static)\b|const\b(?!\s+(?:async\s+|unsafe\s+)*fn\b))",
+                        segment,
+                    ):
                         return statement_end(text, pos)
                     return matching_brace_end(text, index)
                 if char == "}":
@@ -465,6 +469,18 @@ def self_test():
         "}\n"
     )
     expect("cfg let with attribute fixture", count_source(cfg_attr_let), {"literals": 1, "rune_kit": 0, "kit_mut": 0})
+
+    cfg_const_fn = (
+        "#[cfg(test)]\n"
+        "#[allow(dead_code)]\n"
+        "const fn helper() -> i32 { let _ = el.h(999); 1 }\n"
+        "#[cfg(test)]\n"
+        "const unsafe fn helper_unsafe() -> i32 { let _ = el.h(888); 1 }\n"
+        "#[cfg(test)]\n"
+        "const async fn helper_async() -> i32 { let _ = el.h(777); 1 }\n"
+        "fn prod() { let _ = el.h(7); }\n"
+    )
+    expect("cfg const fn fixture", count_source(cfg_const_fn), {"literals": 1, "rune_kit": 0, "kit_mut": 0})
 
     compare_only = (
         "fn f() { let _ = e.radius == 4.0; }\n"
