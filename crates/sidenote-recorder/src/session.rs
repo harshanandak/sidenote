@@ -11,6 +11,7 @@
 
 use std::{
     any::Any,
+    collections::VecDeque,
     path::PathBuf,
     sync::{
         Arc, Condvar, Mutex, MutexGuard,
@@ -1800,6 +1801,86 @@ fn publish_entry(
     }
 }
 
+type FactoryLoad = Result<Box<dyn Transcriber>, RecorderError>;
+
+/// Runs the transcriber factory once, preserving errors and panic text.
+fn invoke_transcriber_factory(make_transcriber: Arc<Mutex<TranscriberFactory>>) -> FactoryLoad {
+    let mut make = lock(&make_transcriber);
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (*make)()));
+    match caught {
+        Ok(result) => result,
+        Err(payload) => Err(RecorderError::Other(format!(
+            "transcriber factory panicked: {}",
+            panic_message(payload.as_ref())
+        ))),
+    }
+}
+
+/// Starts the factory on its own thread. The transcription thread stays free
+/// to drain capture's bounded queue while a slow model load runs.
+fn spawn_transcriber_factory(
+    make_transcriber: Arc<Mutex<TranscriberFactory>>,
+) -> Result<Receiver<FactoryLoad>, RecorderError> {
+    let (sender, receiver) = mpsc::channel();
+    thread::Builder::new()
+        .name("sidenote-recorder-transcriber-load".to_owned())
+        .spawn(move || {
+            let _ = sender.send(invoke_transcriber_factory(make_transcriber));
+        })
+        .map(|_| receiver)
+        .map_err(|error| {
+            RecorderError::Other(format!(
+                "could not start the transcription factory thread: {error}"
+            ))
+        })
+}
+
+/// The outcome when the factory thread vanished without reporting.
+fn missing_factory_load() -> FactoryLoad {
+    Err(RecorderError::Other(
+        "transcription factory ended without reporting".to_owned(),
+    ))
+}
+
+/// Waits for the factory while moving every queued chunk out of capture's
+/// bounded channel. This is the spool that keeps a slow model load from
+/// stopping either audio source; production loads are bounded by the worker's
+/// handshake and Load deadlines.
+fn wait_for_factory_while_spooling(
+    jobs: &Receiver<ChunkJob>,
+    factory: &Receiver<FactoryLoad>,
+) -> (FactoryLoad, VecDeque<ChunkJob>) {
+    let mut pending = VecDeque::new();
+    let mut jobs_closed = false;
+    loop {
+        match factory.try_recv() {
+            Ok(result) => return (result, pending),
+            Err(mpsc::TryRecvError::Disconnected) => return (missing_factory_load(), pending),
+            Err(mpsc::TryRecvError::Empty) => {}
+        }
+        if jobs_closed {
+            let result = factory.recv().unwrap_or_else(|_| missing_factory_load());
+            return (result, pending);
+        }
+        match jobs.recv_timeout(SEND_POLL_INTERVAL) {
+            Ok(job) => pending.push_back(job),
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => jobs_closed = true,
+        }
+    }
+}
+
+/// The transcription outcome for a factory that never produced an engine.
+fn transcription_startup_failure(error: RecorderError) -> TranscriptionOutcome {
+    let message = format!("transcription engine failed to start: {error}");
+    TranscriptionOutcome {
+        entries: Vec::new(),
+        first_error: Some(message.clone()),
+        dropped_error: Some(message),
+        warnings: Vec::new(),
+    }
+}
+
 /// Transcribes queued chunks until the capture thread drops the queue sender,
 /// appending each non-empty reading to the live transcript. Entries are
 /// shared as they accumulate and each call is caught, so a panicking or
@@ -1817,28 +1898,14 @@ fn run_transcription(
     hint: LanguageHint,
     shared_entries: Arc<Mutex<Vec<TranscriptEntry>>>,
 ) -> TranscriptionOutcome {
-    let mut transcriber = {
-        let mut make = lock(&make_transcriber);
-        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (*make)()));
-        let result = match caught {
-            Ok(result) => result,
-            Err(payload) => Err(RecorderError::Other(format!(
-                "transcriber factory panicked: {}",
-                panic_message(payload.as_ref())
-            ))),
-        };
-        match result {
-            Ok(transcriber) => transcriber,
-            Err(error) => {
-                let message = format!("transcription engine failed to start: {error}");
-                return TranscriptionOutcome {
-                    entries: Vec::new(),
-                    first_error: Some(message.clone()),
-                    dropped_error: Some(message),
-                    warnings: Vec::new(),
-                };
-            }
-        }
+    let factory = match spawn_transcriber_factory(make_transcriber) {
+        Ok(factory) => factory,
+        Err(error) => return transcription_startup_failure(error),
+    };
+    let (factory_load, mut pending) = wait_for_factory_while_spooling(&jobs, &factory);
+    let mut transcriber = match factory_load {
+        Ok(transcriber) => transcriber,
+        Err(error) => return transcription_startup_failure(error),
     };
     let mut first_error: Option<String> = None;
     let mut fatal_error: Option<String> = None;
@@ -1849,7 +1916,15 @@ fn run_transcription(
     let mut attempted = 0_usize;
     let mut decoded_speech = 0_usize;
     let mut held: Option<HeldChunk> = None;
-    while let Ok(job) = jobs.recv() {
+    loop {
+        let job = if let Some(job) = pending.pop_front() {
+            job
+        } else {
+            match jobs.recv() {
+                Ok(job) => job,
+                Err(_) => break,
+            }
+        };
         let index = track_index(job.source);
         if fatal_error.is_some() || runs[index].stopped {
             continue;
@@ -2129,7 +2204,6 @@ mod tests {
     use super::*;
     use crate::capture::FixtureSource;
     use crate::transcriber::{TranscribeError, Transcript};
-    use std::collections::VecDeque;
     use std::fs;
     use std::path::Path;
 
@@ -2906,6 +2980,43 @@ mod tests {
         }
     }
 
+    /// A fixture source that tells the test when capture has drained every
+    /// packet and first observes the end of the stream.
+    struct ObservedEndSource {
+        inner: FixtureSource,
+        ended: mpsc::Sender<()>,
+        announced: bool,
+    }
+
+    impl ObservedEndSource {
+        fn new(inner: FixtureSource, ended: mpsc::Sender<()>) -> Self {
+            Self {
+                inner,
+                ended,
+                announced: false,
+            }
+        }
+    }
+
+    impl AudioSource for ObservedEndSource {
+        fn source(&self) -> Source {
+            self.inner.source()
+        }
+
+        fn recv(&mut self, timeout: Duration) -> SourceEvent {
+            let event = self.inner.recv(timeout);
+            if matches!(&event, SourceEvent::Ended) && !self.announced {
+                self.announced = true;
+                let _ = self.ended.send(());
+            }
+            event
+        }
+
+        fn stop(&mut self) {
+            self.inner.stop();
+        }
+    }
+
     /// A source that delivers one packet, then fails.
     struct PartialFailSource {
         delivered: Arc<AtomicBool>,
@@ -3313,6 +3424,62 @@ mod tests {
         *lock(&release.0) = true;
         release.1.notify_all();
         starter.join().unwrap();
+        recorder.stop(&id).unwrap();
+    }
+
+    #[test]
+    fn capture_keeps_draining_past_the_queue_while_the_factory_loads() {
+        let root = tempfile::tempdir().unwrap();
+        let parts = vec![(3_000_usize, 1_000_usize); CHUNK_QUEUE_CAPACITY + 4];
+        let audio = crate::segment::tests::utterance(&parts, -70.0);
+        let mut segmenter = PauseSegmenter::new(ASR_SAMPLE_RATE);
+        let cuts = audio
+            .chunks(FRAME_SAMPLES)
+            .filter_map(|slice| segmenter.push(slice))
+            .count();
+        assert!(
+            cuts > CHUNK_QUEUE_CAPACITY,
+            "the fixture must exceed the transcription queue: {cuts}"
+        );
+
+        let release = Arc::new((Mutex::new(false), Condvar::new()));
+        let (factory_started_sender, factory_started) = mpsc::channel();
+        let (capture_finished_sender, capture_finished) = mpsc::channel();
+        let factory_release = Arc::clone(&release);
+        let recorder = custom_recorder(
+            root.path(),
+            Some(Box::new(ObservedEndSource::new(
+                FixtureSource::new(Source::Microphone, ASR_SAMPLE_RATE, &audio, 1_600),
+                capture_finished_sender,
+            ))),
+            None,
+            Box::new(move || {
+                let _ = factory_started_sender.send(());
+                let (mutex, ready) = &*factory_release;
+                let mut released = lock(mutex);
+                while !*released {
+                    released = ready
+                        .wait(released)
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                }
+                Ok(Box::new(FakeTranscriber) as Box<dyn Transcriber>)
+            }),
+        );
+        let id = recorder
+            .start(&StartRequest {
+                title: Some("Spool while loading".to_owned()),
+                microphone: None,
+                system_audio: false,
+            })
+            .unwrap();
+        factory_started
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the transcription factory to start");
+        capture_finished
+            .recv_timeout(Duration::from_secs(10))
+            .expect("capture to drain the source while the factory is blocked");
+        *lock(&release.0) = true;
+        release.1.notify_all();
         recorder.stop(&id).unwrap();
     }
 
