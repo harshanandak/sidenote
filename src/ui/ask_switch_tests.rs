@@ -8166,7 +8166,11 @@ fn live_transcript_tab_surface_sits_below_header_at_short_heights() {
     });
     rt.settle_all();
     rt.frame(0.0);
-    let [_, y, _, height] = rect_of(&rt, "hex-stop");
+    assert!(
+        rt.find("recording-open").is_none(),
+        "no titlebar chip on Home"
+    );
+    let [_, y, _, height] = rect_of(&rt, "meeting-pause");
     assert!(height > 0.0 && y >= 0.0 && y + height <= 600.0);
 }
 

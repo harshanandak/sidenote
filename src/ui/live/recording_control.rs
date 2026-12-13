@@ -232,6 +232,15 @@ pub(in crate::ui) fn recording_pill_shown(s: &State) -> bool {
     if is_recording(s, &m) && !pending_start {
         return true;
     }
+    // A fresh start still draws the pill (issue 1175): a held mark beside
+    // the Ask bar instead of nothing at all. The exception is a start the
+    // recorder has already observed but not yet adopted for this session:
+    // there the header clock carries the time (see `parts_control`).
+    if RecordingStatus::for_live(s, s.live.as_ref()) == RecordingStatus::Starting
+        && !(pending_start && s.hex_recording())
+    {
+        return true;
+    }
     let show_actions = !pending_start
         || m.as_ref()
             .is_some_and(|m| m.phase == SavedPhase::Paused && !m.parts.is_empty());
@@ -253,13 +262,53 @@ pub(in crate::ui) fn parts_control(s: &State, p: Palette) -> Option<El> {
         return None;
     }
     let pending_start = m.as_ref().is_some_and(|m| m.pending_start_ms.is_some());
-    let recording = is_recording(s, &m) && !pending_start;
+    // The live session recording while another meeting is on screen: its
+    // Pause used to ride the titlebar chip, now removed (issue 1175). The
+    // Ask pill shows it instead, keyed to the recorder's own observation.
+    let owned_live = m.is_none()
+        && s.live.as_ref().is_some_and(|live| {
+            live.session.as_ref().is_some_and(|sess| {
+                sess.phase == SavedPhase::Recording && sess.pending_start_ms.is_none()
+            }) && live.owns_observation(s)
+        });
+    let recording = (is_recording(s, &m) && !pending_start) || owned_live;
     let show_actions = !pending_start
         || m.as_ref()
             .is_some_and(|m| m.phase == SavedPhase::Paused && !m.parts.is_empty());
     let status = RecordingStatus::for_live(s, s.live.as_ref());
     let awaiting_owner = pending_start && s.hex_recording();
     let busy = s.hex_record_busy() || pending_start;
+    // A recording that is not the meeting on screen's: its Stop keeps a
+    // button in this row (see below), so the control must not bail early.
+    // At phone width beside a Generate button the row would push Send out
+    // of the Ask field; there the other recording's Stop waits on the live
+    // page (one tap on the pill clock), where it always fits.
+    let compact_pane = s.app_w.get() - crate::ui::nav::width(s) < 600.0;
+    let generate_shown = !s.on_live()
+        && m.as_ref()
+            .is_some_and(|meeting| meeting.phase != SavedPhase::Ended && !meeting.parts.is_empty())
+        && !recording
+        && show_actions;
+    let foreign_stop = s.hex_recording()
+        && !recording
+        && status != RecordingStatus::Starting
+        && !(compact_pane && generate_shown)
+        && {
+            let shown_part = m
+                .as_ref()
+                .and_then(|meeting| meeting.parts.last())
+                .or_else(|| {
+                    s.live
+                        .as_ref()
+                        .and_then(|live| live.session.as_ref())
+                        .and_then(|sess| sess.parts.last())
+                });
+            shown_part.is_some_and(|part| {
+                crate::ui::hex::recording_id(s).as_deref() != Some(part.id.as_str())
+            }) || (m.is_none()
+                && s.live.as_ref().is_some_and(|live| live.session.is_some())
+                && crate::ui::hex::recording_id(s).is_some())
+        };
     let elapsed = || {
         m.as_ref().map_or_else(
             || {
@@ -302,14 +351,22 @@ pub(in crate::ui) fn parts_control(s: &State, p: Palette) -> Option<El> {
         }
     };
     if !recording
+        && !foreign_stop
         && !live
+        && status != RecordingStatus::Starting
         && m.as_ref()
             .is_none_or(|m| m.phase == SavedPhase::Ended && m.parts.is_empty())
     {
         return None;
     }
     if recording {
-        let meeting_id = m.as_ref().map(|meeting| meeting.id.clone());
+        let meeting_id = m.as_ref().map(|meeting| meeting.id.clone()).or_else(|| {
+            s.live
+                .as_ref()
+                .and_then(|live| live.session.as_ref())
+                .filter(|sess| sess.phase == SavedPhase::Recording)
+                .map(|sess| sess.id.clone())
+        });
         let wire_id = crate::ui::hex::recording_id(s);
         let start_ms = crate::ui::hex::recording_start_ms(s);
         let pause = pill::logo(p, false, status);
@@ -327,12 +384,18 @@ pub(in crate::ui) fn parts_control(s: &State, p: Palette) -> Option<El> {
                 .on_press(|s: &mut State| s.meeting_resume())
         } else if let Some(reason) = unavailable {
             pause.help_row(reason).disabled(true).dim(0.5)
+        } else if meeting_id.is_none() {
+            // No session names this recording (adopted on the titlebar's
+            // Stop before): the plain pause submits it from any page.
+            pause
+                .button_disabled(busy)
+                .on_press(|s: &mut State| s.meeting_pause())
         } else {
             pause.button_disabled(busy).on_press(move |s: &mut State| {
                 s.meeting_pause_for(meeting_id.as_deref(), wire_id.clone(), start_ms);
             })
         };
-        control = control.child(pill::view(p, status, elapsed(), pause));
+        control = control.child(pill::view(p, status, elapsed(), pause, !live));
     } else if show_actions
         && m.as_ref()
             .is_some_and(|m| m.phase != SavedPhase::Ended || !m.parts.is_empty())
@@ -344,7 +407,37 @@ pub(in crate::ui) fn parts_control(s: &State, p: Palette) -> Option<El> {
                 .button_disabled(busy)
                 .on_press(|s: &mut State| s.meeting_resume())
         };
-        control = control.child(pill::view(p, status, elapsed(), resume));
+        control = control.child(pill::view(p, status, elapsed(), resume, !live));
+    } else if status == RecordingStatus::Starting && !awaiting_owner {
+        // Starting has no part to pause or resume yet: a held mark with the
+        // clock at zero (or the accumulated time of a resumed meeting, whose
+        // show_actions branch above already drew its pill).
+        let starting_elapsed = m.as_ref().map_or_else(
+            || "00:00".to_owned(),
+            |meeting| stamp(meeting.elapsed_ms() / 1000),
+        );
+        control = control.child(pill::view(
+            p,
+            status,
+            starting_elapsed,
+            pill::held_logo(p, status),
+            !live,
+        ));
+    }
+    // A recording that is not this meeting's: its Stop keeps its own button
+    // in this row, apart from the pill for the meeting on screen.
+    if foreign_stop {
+        let wire_id = crate::ui::hex::recording_id(s);
+        let start_ms = crate::ui::hex::recording_start_ms(s);
+        let stop = button("Stop", "hex-stop", &icons::STOP);
+        let stop = if super::super::hex::stop_blocked(s).is_some() {
+            stop.button_disabled(true).dim(0.5)
+        } else {
+            stop.on_press(move |s: &mut State| {
+                s.hex_stop_observed(wire_id.clone(), start_ms);
+            })
+        };
+        control = control.child(stop);
     }
     if let Some(m) = m
         && !live
@@ -1083,7 +1176,7 @@ mod tests {
         }
         let mut rt = navigate_to_live(Live::new(Phase::Recording, Default::default()));
         let _work = rt.state.capture_live_work();
-        rt.update(|_, tx| tx.focus("hex-stop", true));
+        rt.update(|_, tx| tx.focus("meeting-pause", true));
         settle_transcript(&mut rt);
         rt.key(rune::Key::Text(" ".into()).into());
         settle_transcript(&mut rt);
@@ -1103,7 +1196,7 @@ mod tests {
         }
         let mut rt = navigate_to_live(Live::new(Phase::Recording, Default::default()));
         let _work = rt.state.capture_live_work();
-        rt.update(|_, tx| tx.focus("hex-stop", true));
+        rt.update(|_, tx| tx.focus("meeting-pause", true));
         settle_transcript(&mut rt);
         rt.key(rune::Key::Text(" ".into()).into());
         settle_transcript(&mut rt);
@@ -1480,7 +1573,7 @@ mod tests {
         rt.set_viewport((360.0, 835.0), 1.0);
         settle_transcript(&mut rt);
         assert!(!rt.state.on_live());
-        let (x, y) = rt.find("recording-open").unwrap();
+        let (x, y) = rt.find("recording-pill-time").unwrap();
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
         settle_transcript(&mut rt);
@@ -1710,8 +1803,12 @@ mod tests {
                 "home at {size:?} still reads as the live page"
             );
             assert!(
-                rt.find("recording-open").is_some(),
-                "titlebar pill off the live page while recording at {size:?}"
+                rt.find("recording-open").is_none(),
+                "no titlebar chip off the live page while recording at {size:?}"
+            );
+            assert!(
+                rt.find("recording-logo-pill").is_some(),
+                "Ask pill off the live page while recording at {size:?}"
             );
         }
     }
@@ -2036,9 +2133,9 @@ mod tests {
         assert!(transcript_element(&rt, TRANSCRIPT_SCROLL).focused);
 
         let _work = rt.state.capture_live_work();
-        rt.update(|_, tx| tx.focus("hex-stop", true));
+        rt.update(|_, tx| tx.focus("meeting-pause", true));
         settle_transcript(&mut rt);
-        assert!(transcript_element(&rt, "hex-stop").focused);
+        assert!(transcript_element(&rt, "meeting-pause").focused);
         rt.key(rune::Key::Text(" ".into()).into());
         settle_transcript(&mut rt);
         assert!(rt.state.hex_stop_pending());

@@ -145,7 +145,7 @@ impl Transcript {
     fn heading(self, slow: bool) -> &'static str {
         match self {
             Self::Finishing => "You can leave this page",
-            Self::Interrupted => "Transcript waiting for Hex",
+            Self::Interrupted => "Transcript waiting for the recorder",
             Self::Ready if slow => "The summary is taking a while",
             Self::Ready => "Writing the summary",
         }
@@ -154,9 +154,9 @@ impl Transcript {
     fn detail(self) -> Option<&'static str> {
         match self {
             Self::Finishing => None,
-            Self::Interrupted => {
-                Some("Hex was restarted. It will finish this transcript when it starts again.")
-            }
+            Self::Interrupted => Some(
+                "The recorder was restarted. It will finish this transcript when it starts again.",
+            ),
             Self::Ready => {
                 Some("The summary opens here when it is ready. You can leave this page.")
             }
@@ -2067,10 +2067,7 @@ fn recording_facts(s: &State, p: Palette, saved: Option<El>) -> Vec<El> {
         status,
         RecordingStatus::Unknown | RecordingStatus::StartFailed | RecordingStatus::Unidentified
     );
-    let show_duration = matches!(
-        status,
-        RecordingStatus::Starting | RecordingStatus::Paused | RecordingStatus::Stopped
-    );
+    let show_duration = matches!(status, RecordingStatus::Paused | RecordingStatus::Stopped);
     let nub_shown = recording_pill_shown(s);
     let clock = (!nub_shown
         && (status == RecordingStatus::Recording
@@ -2129,7 +2126,11 @@ fn recording_facts(s: &State, p: Palette, saved: Option<El>) -> Vec<El> {
                 .key("live-recording-sentence")
         }));
     let mut facts = vec![fact];
-    if let Some(saved) = saved {
+    // While starting, the fact alone carries the state: no "Saved" and no
+    // zero duration beside it (issue 1175, rule 1).
+    if status != RecordingStatus::Starting
+        && let Some(saved) = saved
+    {
         facts.push(saved);
     }
     if show_duration && let Some(session) = live.and_then(|live| live.session.as_ref()) {
@@ -2274,15 +2275,17 @@ fn notes_view(
             .role("status")
     });
     let head = live_header(s, &heading(s), more, None, status, p);
+    // No hint line while starting: the placeholder sentence was UI chrome
+    // inside the document (issue 1175, rule 2).
     let hint = if matches!(
         recording,
         RecordingStatus::StartFailed | RecordingStatus::Unidentified
     ) {
-        "Your draft notes save as you type."
+        Some("Your draft notes save as you type.")
     } else if recording == RecordingStatus::Starting {
-        "Starting the recording. You can start writing now."
+        None
     } else {
-        "Your notes save as you type."
+        Some("Your notes save as you type.")
     };
     let notes_min_h = 2.0 * roles::READ.lh;
     let viewport_h = rune::memo::layout_with("live-scroll", |rect| rect[3]);
@@ -2399,7 +2402,9 @@ fn notes_view(
                         })),
                 ),
         );
-    } else if !matches!(recording, RecordingStatus::Paused | RecordingStatus::Ended) {
+    } else if !matches!(recording, RecordingStatus::Paused | RecordingStatus::Ended)
+        && let Some(hint) = hint
+    {
         c = c.child(roles::META.wrap(hint, p.faint));
     }
     let tabs = tabbed(s);
@@ -2693,7 +2698,7 @@ fn making_view(s: &State, p: Palette, narrow: bool) -> El {
                     false,
                     match transcript {
                         Transcript::Finishing => hex::stop::FINISHING,
-                        Transcript::Interrupted => "Waiting for Hex",
+                        Transcript::Interrupted => "Waiting for the recorder",
                         Transcript::Ready => "Writing the summary",
                     },
                 ))
@@ -3085,7 +3090,9 @@ mod writer_tests {
         assert_eq!(making_transcript(&state), Transcript::Interrupted);
         assert_eq!(
             making_transcript(&state).detail(),
-            Some("Hex was restarted. It will finish this transcript when it starts again.")
+            Some(
+                "The recorder was restarted. It will finish this transcript when it starts again."
+            )
         );
         manifest("complete");
         fs::remove_file(folder.join("final.pending")).unwrap();

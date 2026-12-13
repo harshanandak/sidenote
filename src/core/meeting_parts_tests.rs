@@ -731,7 +731,7 @@ fn guard2_unfinished_part_is_reported_before_a_bad_receipt() {
         let error = rejected_preparation(submit());
         assert_eq!(
             store_io::message(&error),
-            Some("Wait for Hex to finish the transcript")
+            Some("Wait for the recorder to finish the transcript")
         );
         assert!(!sidecar.exists());
         part(&hex, "200-2", 20_000, "complete");

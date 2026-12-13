@@ -9,7 +9,8 @@ use sidenote::core::{
 
 const NOTES_FAILURE_RECHECK: Duration = Duration::from_millis(250);
 const RECOVERY_SAVE_ERROR: &str = "Could not restore the recording.";
-pub(in crate::ui) const PART_FINISHING_WAIT: &str = "Wait for Hex to finish the stopped part.";
+pub(in crate::ui) const PART_FINISHING_WAIT: &str =
+    "Wait for the recorder to finish the stopped part.";
 
 fn restore_candidates(root: &Path) -> std::io::Result<(Vec<Meeting>, bool)> {
     let skipped = meeting_parts::restore_skips(root);
@@ -1242,7 +1243,7 @@ impl State {
                 let message = if error.kind() == std::io::ErrorKind::WouldBlock {
                     "Notes are still being written. Update them when they finish."
                 } else {
-                    "Wait for Hex to finish all parts, then Generate notes again."
+                    "Wait for the recorder to finish all parts, then Generate notes again."
                 };
                 if owns_live {
                     self.hex.error = Some(message);

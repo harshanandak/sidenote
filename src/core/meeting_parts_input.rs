@@ -160,7 +160,9 @@ impl Meeting {
                 1024 * 1024,
             )?)?;
             if manifest["status"] != "complete" {
-                return Err(store_io::invalid("Wait for Hex to finish the transcript"));
+                return Err(store_io::invalid(
+                    "Wait for the recorder to finish the transcript",
+                ));
             }
             if let Some(duration) = manifest["duration_ms"].as_f64().filter(|d| *d >= 0.0) {
                 part.duration_ms = duration as u64;

@@ -2921,9 +2921,10 @@ pub fn stop_blocked(s: &State) -> Option<&'static str> {
     }
 }
 
-const START_NOT_CONFIRMED: &str = "Hex didn't start recording.";
-const START_CONFIRMATION_MISSING: &str = "Still waiting for Hex to confirm recording.";
-const START_SOURCE_MISSING: &str = "Hex recorded, but Sidenote could not identify the meeting.";
+const START_NOT_CONFIRMED: &str = "The recording did not start.";
+const START_CONFIRMATION_MISSING: &str = "Still starting the recording.";
+const START_SOURCE_MISSING: &str =
+    "The recording started, but Sidenote could not identify the meeting.";
 
 /// Why Record or Stop failed, with an action below the title bar.
 pub fn error_bar(s: &State, p: Palette) -> Option<El> {
@@ -2961,6 +2962,16 @@ pub fn error_bar(s: &State, p: Palette) -> Option<El> {
             .flatten()
             .find_map(|(id, error)| (meeting == Some(id)).then_some(*error))?
     };
+    // While still starting, the pill beside the Ask bar (and the live page's
+    // fact) already says so: this banner would repeat the same state
+    // (issue 1175, rule 4). A failed start reports through the other
+    // messages above, with Retry.
+    if note == START_CONFIRMATION_MISSING
+        && super::live::RecordingStatus::for_live(s, s.live.as_ref())
+            == super::live::RecordingStatus::Starting
+    {
+        return None;
+    }
     let retry = !recheck
         && !abandon
         && receipt_error.is_none()

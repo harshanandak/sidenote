@@ -1261,7 +1261,7 @@ fn native_generate_for_another_meeting_does_not_stop_the_active_recording() {
     assert!(!state.hex_record_busy());
     assert_eq!(
         state.hex.error,
-        Some("Wait for Hex to finish all parts, then Generate notes again.")
+        Some("Wait for the recorder to finish all parts, then Generate notes again.")
     );
 
     let root = sidenote::core::state_dir();

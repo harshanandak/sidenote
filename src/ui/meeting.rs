@@ -1466,7 +1466,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
             k,
             p,
             layer,
-            None,
+            super::live::parts_control(s, p),
             ask::ReadingPlacement {
                 gutter: SIDE_GUTTER,
                 yield_thread: false,

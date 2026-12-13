@@ -5115,6 +5115,25 @@ fn core_spec() -> AppSpec<State> {
                 s.live = Some(live::Live::scene(live::Phase::Starting, None));
                 s.live_open = true;
             }),
+            // The live page after the recording ended elsewhere: the fact
+            // reads Ended and the Ask pill stays beside the bar.
+            ("live-ended", |s| {
+                live::parts_scene(s, "paused");
+                scene_agents(s, ALL_AGENTS);
+                let mut saved = s.live.as_ref().unwrap().session.clone().unwrap();
+                saved.phase = sidenote::core::meeting_parts::Phase::Ended;
+                saved.terminal_reason =
+                    Some(sidenote::core::meeting_parts::TerminalReason::EndedInHex);
+                s.hex.status = None;
+                s.apply_hex_recording_end(saved);
+            }),
+            // Home while a recording runs: the pill beside Ask is the only
+            // recording state on screen (no toolbar chip, no banner).
+            ("home-recording", |s| {
+                live::parts_scene(s, "recording");
+                scene_agents(s, ALL_AGENTS);
+                s.go_home();
+            }),
             ("live-notes-typed", |s| scene_live(s, SCENE_NOTES, &[])),
             ("live-panel", |s| scene_live(s, SCENE_NOTES, SCENE_LINES)),
             ("live-transcript-tab", |s| {

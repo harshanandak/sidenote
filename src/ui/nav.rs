@@ -673,17 +673,6 @@ pub(super) fn shown_live(s: &State) -> Option<&super::live::Live> {
     (s.on_live() || selected).then_some(live)
 }
 
-fn meeting_shows_pause(s: &State) -> bool {
-    let Some(live) = shown_live(s) else {
-        return false;
-    };
-    let recording = live
-        .session
-        .as_ref()
-        .filter(|session| session.phase == core::meeting_parts::Phase::Recording);
-    (s.on_live() && live.phase == super::live::Phase::Recording) || recording.is_some()
-}
-
 pub(super) fn recording_status(s: &State) -> super::live::RecordingStatus {
     use super::live::RecordingStatus::{self, *};
     match RecordingStatus::for_live(s, shown_live(s)) {
@@ -694,20 +683,9 @@ pub(super) fn recording_status(s: &State) -> super::live::RecordingStatus {
     }
 }
 
-/// Whether the live page's own bar already shows Pause for a Hex recording that
-/// is this page's owned session, so the titlebar needs no second Stop for it.
-fn live_bar_owns_recording(s: &State) -> bool {
-    shown_live(s).is_some_and(|live| {
-        let Some(session) = live.session.as_ref() else {
-            return false;
-        };
-        session.phase == core::meeting_parts::Phase::Recording
-            && session.pending_start_ms.is_none()
-            && session.parts.last().is_some()
-            && live.owns_observation(s)
-    })
-}
-
+/// The trailing titlebar actions. There is no recording chip here any more:
+/// the recording pill sits beside the Ask bar on every page (issue 1175,
+/// rule 3), so a second chip next to New meeting would repeat the state.
 pub(super) fn actions(s: &State, p: Palette, narrow: bool) -> (Option<El>, Option<El>) {
     if s.annotations.open {
         return (
@@ -717,18 +695,7 @@ pub(super) fn actions(s: &State, p: Palette, narrow: bool) -> (Option<El>, Optio
                 .then(|| super::annotations::new_button(s, p, narrow)),
         );
     }
-    if s.on_live() && (!s.hex_recording() || live_bar_owns_recording(s)) {
-        return (None, None);
-    }
-    if recording_status(s) == super::live::RecordingStatus::Paused {
-        return (recording_pill(s, p, narrow), None);
-    }
-    let recording = s.hex_recording() || s.native_recording_active();
-    let pending = s.pending_recording_start();
-    let pill = ((recording || pending) && (s.on_live() || !meeting_shows_pause(s)))
-        .then(|| recording_pill(s, p, narrow))
-        .flatten();
-    (pill, None)
+    (None, None)
 }
 
 pub(super) fn shows_titlebar_new(s: &State) -> bool {
@@ -873,6 +840,7 @@ pub(super) fn recording_clock(s: &State) -> Option<String> {
         .or_else(|| hex::recording_clock(s))
 }
 
+#[cfg(test)]
 pub(super) fn recording_words(s: &State, narrow: bool) -> String {
     let status = recording_status(s);
     if status == super::live::RecordingStatus::Unknown {
@@ -902,6 +870,7 @@ fn sentence_then(label: &str, action: &str) -> String {
     format!("{label}{end} {action}")
 }
 
+#[cfg(test)]
 pub(super) fn live_recording_dot(size: f32, reduced: bool, p: Palette) -> El {
     let dot = dot(size, p.danger);
     if reduced {
@@ -909,164 +878,6 @@ pub(super) fn live_recording_dot(size: f32, reduced: bool, p: Palette) -> El {
     } else {
         dot.looping(rune_motion::LoopSpec::opacity(1.8, 0.0, 0.55, 1.0))
     }
-}
-
-fn owns_live_recording(s: &State, id: &str) -> bool {
-    s.live
-        .as_ref()
-        .and_then(|live| live.session.as_ref())
-        .filter(|session| session.phase == core::meeting_parts::Phase::Recording)
-        .and_then(|session| session.parts.last())
-        .is_some_and(|part| part.id == id)
-}
-
-/// The pill never draws an empty open button: on the live page a state with no dot and no
-/// clock keeps only its Pause or Stop, and with neither the pill is not drawn. A page whose
-/// status line already shows the same recording state gets no repeated dot or clock. On the
-/// live page the titlebar pill is drawn only while its bar cannot stop the recording itself
-/// (awaiting the owner, or another meeting recording); `actions` suppresses it otherwise.
-fn recording_pill(s: &State, p: Palette, narrow: bool) -> Option<El> {
-    let words = recording_words(s, narrow);
-    use super::live::RecordingStatus;
-    let status = recording_status(s);
-    // The pill never reaches the caption buttons: its title takes what the header leaves.
-    let (lead, trail, _) = s.chrome.get();
-    let reserve = if !s.sidebar_docked() && !s.sidebar_is_open() {
-        150.0
-    } else {
-        130.0
-    };
-    let start = if narrow { 28.0 } else { NEW_MEETING_WIDE };
-    let room =
-        (s.app_w.get() - 13.0_f32.max(lead) - 8.0_f32.max(trail) - reserve - start - 6.0).max(0.0);
-    let title = s
-        .hex
-        .status
-        .as_ref()
-        .and_then(|r| r.as_ref().ok())
-        .and_then(|state| state.recording.as_ref())
-        .and_then(|r| r.title.as_deref());
-    let shown =
-        shown_live(s).is_some_and(|live| RecordingStatus::for_live(s, Some(live)) == status);
-    let display = if shown {
-        String::new()
-    } else if s.on_live() {
-        (status == RecordingStatus::Recording)
-            .then(|| recording_clock(s))
-            .flatten()
-            .unwrap_or_default()
-    } else {
-        match (status, title.filter(|t| !t.trim().is_empty())) {
-            (RecordingStatus::Recording, Some(title)) if narrow => title.to_owned(),
-            (RecordingStatus::Recording, Some(title)) => format!("{title} \u{b7} {words}"),
-            (RecordingStatus::Unknown, _) if narrow => "Unknown".into(),
-            _ => words.clone(),
-        }
-    };
-    let label_words = if s.on_live() {
-        display.clone()
-    } else {
-        words.clone()
-    };
-    let label = if label_words.is_empty() {
-        "Open the live meeting".into()
-    } else {
-        sentence_then(&label_words, "Open the live meeting")
-    };
-    let dot = if shown {
-        None
-    } else {
-        match status {
-            RecordingStatus::Recording => Some(
-                live_recording_dot(8.0, s.ask_settings.reduced_motion.get(), p)
-                    .key("recording-live-dot"),
-            ),
-            RecordingStatus::Unknown => Some(dot(8.0, p.warn).key("recording-live-dot")),
-            _ => None,
-        }
-    };
-    let open = (dot.is_some() || !display.is_empty()).then(|| {
-        super::widgets::button("", "recording-open", super::widgets::ButtonRole::Ghost, p)
-            .h(26.0)
-            .px(8.0)
-            .gap(0.0)
-            .child(row().gap(6.0).items_center().children(dot).children(
-                (!display.is_empty()).then(|| {
-                    roles::CONTROL
-                        .line(display, p.soft)
-                        .truncate()
-                        .max_w((if narrow { 70.0_f32 } else { 230.0 }).min(room))
-                }),
-            ))
-            .label(label)
-            .help("Open the live meeting")
-            .on_press(|s: &mut State| s.open_live())
-    });
-    let expected_id = hex::recording_id(s);
-    let start_ms = hex::recording_start_ms(s);
-    let pause = expected_id
-        .as_deref()
-        .is_some_and(|id| owns_live_recording(s, id));
-    let current_session = s
-        .live
-        .as_ref()
-        .and_then(|l| l.session.as_ref())
-        .is_some_and(|m| s.selected.as_ref() == Some(&m.id));
-    if s.hex_has_starting_target()
-        || (!s.hex_recording() && !s.native_recording_active())
-        || ((s.on_live() || current_session) && pause)
-    {
-        return open.map(|open| open.fill(p.card).radius(13.0));
-    }
-    let (glyph, name, key, label) = if pause {
-        (
-            &icons::CIRCLE_PAUSE,
-            "Pause",
-            "hex-pause",
-            "Pause recording",
-        )
-    } else {
-        (&icons::STOP, "Stop", "hex-stop", "Stop recording")
-    };
-    let action =
-        super::widgets::icon_button(glyph, label, key, super::widgets::ButtonRole::Ghost, p)
-            .size(24.0, 24.0)
-            .px(4.0);
-    let action = match hex::stop_blocked(s) {
-        Some(reason) => action
-            .label(format!("{name} ({reason})"))
-            .help(reason)
-            .disabled(true)
-            .dim(0.5),
-        None if pause => action.on_press(move |s: &mut State| {
-            if expected_id
-                .as_deref()
-                .is_some_and(|id| owns_live_recording(s, id))
-                && hex::recording_id(s) == expected_id
-            {
-                if s.native_backend_owns() && s.native_paused() {
-                    s.meeting_resume();
-                } else {
-                    s.meeting_pause();
-                }
-            }
-        }),
-        None => action.on_press_tx(move |s: &mut State, tx| {
-            s.hex_stop_observed(expected_id.clone(), start_ms);
-            if s.on_live() && s.hex_stop_pending() && tx.focused() == Some("hex-stop") {
-                tx.focus("live-title", tx.focus_visible());
-            }
-        }),
-    };
-    let pill = row()
-        .key("recording-pill")
-        .radius(14.0)
-        .fill(p.card)
-        .border(1.0, p.line)
-        .items_center()
-        .children(open)
-        .child(action);
-    Some(pill)
 }
 
 fn logo(p: Palette) -> El {

@@ -2092,6 +2092,9 @@ fn hidden_bar(s: &State, p: Palette, lead: Option<El>, gutter: f32, bottom_inset
 }
 
 /// Pinned to the bottom of the meeting pane or the home page, over what is behind it.
+/// The recording pill rides beside the bar on every page (issue 1175, rule 3),
+/// gated on a live session, a selected meeting or the recorder running so idle
+/// pages neither build it nor read a meeting file for it.
 pub fn overlay(
     s: &State,
     k: &Kit,
@@ -2099,7 +2102,9 @@ pub fn overlay(
     scroll: impl Into<Option<&'static str>>,
     layer: &mut Vec<El>,
 ) -> El {
-    overlay_at(s, k, p, layer, None, None, (None, scroll.into()))
+    let lead = (s.live.is_some() || s.selected.is_some() || s.hex_recording())
+        .then(|| super::live::parts_control(s, p));
+    overlay_at(s, k, p, layer, lead.flatten(), None, (None, scroll.into()))
 }
 
 /// The bar with room for more: `lead` sits beside the pill, and

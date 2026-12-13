@@ -82,7 +82,13 @@ pub(super) fn logo(p: Palette, paused: bool, status: RecordingStatus) -> El {
         .child(mark(p, status))
 }
 
-pub(super) fn view(p: Palette, status: RecordingStatus, elapsed: String, logo: El) -> El {
+pub(super) fn view(
+    p: Palette,
+    status: RecordingStatus,
+    elapsed: String,
+    logo: El,
+    open_live: bool,
+) -> El {
     let style = roles::CONTROL.bold().style().lh(16.0).tracking(0.0);
     let (text_width, _) = rune::text::measure(&elapsed, &[], style, None);
     let natural_width = TIMER_START + text_width + TRAILING;
@@ -110,7 +116,23 @@ pub(super) fn view(p: Palette, status: RecordingStatus, elapsed: String, logo: E
                     RecordingStatus::Unknown => p.warn,
                     _ => p.soft,
                 })
-                .on_press(|_: &mut State| {})
+                // Off the live page the clock is the way back to it (the
+                // titlebar chip that used to do this is gone, issue 1175).
+                .label(if open_live {
+                    "Open the live meeting"
+                } else {
+                    ""
+                })
+                .help(if open_live {
+                    "Open the live meeting"
+                } else {
+                    ""
+                })
+                .on_press(move |s: &mut State| {
+                    if open_live {
+                        s.open_live();
+                    }
+                })
                 .preserve_focus_on_press(true),
         )
 }

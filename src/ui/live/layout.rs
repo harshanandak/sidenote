@@ -38,7 +38,7 @@ mod tests {
         let mut rt = Runtime::new(state, view, (1320.0, 820.0), Env::default());
         settle(&mut rt);
         tap(&mut rt, "nav-meetings");
-        tap(&mut rt, "recording-open");
+        tap(&mut rt, "recording-pill-time");
         rt
     }
     fn settle(rt: &mut Runtime<State>) {
@@ -231,7 +231,7 @@ mod tests {
         settle(&mut rt);
         assert!(rt.state.page() == nav::Page::Meetings && rt.state.hex_recording());
         assert!(element(&rt, "meetings-title-more").focused);
-        tap(&mut rt, "recording-open");
+        tap(&mut rt, "recording-pill-time");
         assert!(rt.state.on_live());
         assert_eq!(rt.state.live_notes.text, DRAFT);
         isolated_process::acknowledge_pass();
@@ -482,7 +482,7 @@ mod tests {
 
     facts_fixture!(unlinked_capture_agrees_with_the_retirement_banner, |rt| {
         observe_start(&mut rt, Phase::Starting, None);
-        let reason = "Hex recorded, but Sidenote could not identify the meeting.";
+        let reason = "The recording started, but Sidenote could not identify the meeting.";
         rt.update(|s, _| {
             s.hex.status = None;
             s.live_notes = TextEdit::new("Unsaved fixture draft");
@@ -512,7 +512,19 @@ mod tests {
         });
         settle(&mut rt);
         assert_eq!(words(&rt, "live-recording-fact"), "Starting");
-        assert_eq!(words(&rt, "live-recorded-duration"), "00:00 recorded");
+        // One state while starting (issue 1175): no zero duration and no
+        // "Saved" beside it, and no placeholder sentence in the document.
+        assert!(
+            rt.find("live-recorded-duration").is_none(),
+            "no 00:00 recorded while starting"
+        );
+        assert!(rt.find("live-saved").is_none(), "no Saved while starting");
+        assert!(
+            rt.elements().iter().all(|e| {
+                e.text.as_deref() != Some("Starting the recording. You can start writing now.")
+            }),
+            "the starting placeholder sentence is gone"
+        );
         rt.update(|s, _| layout_status(s, Some(760)));
         settle(&mut rt);
         assert_eq!(words(&rt, "live-recording-fact"), "Recording");
@@ -628,7 +640,7 @@ mod tests {
     });
 
     facts_fixture!(
-        the_titlebar_pill_repeats_the_live_status_only_off_the_live_page,
+        the_ask_pill_carries_the_recording_off_the_live_page_without_a_titlebar_chip,
         |rt| {
             rt.update(|s, _| {
                 layout_status(s, Some(754));
@@ -636,15 +648,17 @@ mod tests {
             });
             settle(&mut rt);
             assert!(!rt.state.on_live());
-            let open = element(&rt, "recording-open");
-            let label = open.label.unwrap();
             assert!(
-                label.contains("12:34"),
-                "the off-page pill keeps its clock: {label}"
+                rt.find("recording-open").is_none(),
+                "no titlebar chip beside New meeting"
             );
-            assert!(rt.find("recording-live-dot").is_some());
-            tap(&mut rt, "recording-open");
-            assert!(rt.state.on_live());
+            assert_eq!(
+                element(&rt, "recording-pill-time").text.as_deref(),
+                Some("12:34"),
+                "the off-page Ask pill keeps its clock"
+            );
+            tap(&mut rt, "recording-pill-time");
+            assert!(rt.state.on_live(), "the Ask pill clock opens the live page");
             assert_pill_absent(&rt);
         }
     );
@@ -827,7 +841,7 @@ mod tests {
     );
 
     facts_fixture!(
-        an_ended_live_page_keeps_the_dot_while_hex_records_another_meeting,
+        an_ended_live_page_has_no_titlebar_chip_while_hex_records_another_meeting,
         |rt| {
             rt.update(|s, _| {
                 let mut saved = s.live.as_ref().unwrap().session.clone().unwrap();
@@ -847,10 +861,146 @@ mod tests {
             assert!(rt.state.hex_recording());
             assert_fact(&rt, "Ended");
             assert!(
-                rt.find("recording-live-dot").is_some(),
-                "the titlebar still shows a recording the ended page does not"
+                rt.find("recording-open").is_none(),
+                "no titlebar chip above the ended page"
             );
-            assert!(rt.find("recording-open").is_some());
+            assert!(rt.find("recording-live-dot").is_none());
+            assert!(
+                rt.find("hex-stop").is_some(),
+                "the other recording keeps its Stop in the Ask row"
+            );
+        }
+    );
+
+    facts_fixture!(
+        starting_is_the_only_state_and_ask_names_this_meeting,
+        |rt| {
+            rt.update(|s, _| {
+                let live = s.live.as_mut().unwrap();
+                live.phase = Phase::Starting;
+                live.scene = false;
+                live.session.as_mut().unwrap().parts[0].duration_ms = 0;
+            });
+            settle(&mut rt);
+            assert_fact(&rt, "Starting");
+            assert_eq!(status_occurrences(&rt, "Starting"), 1, "one Starting");
+            assert_eq!(status_occurrences(&rt, "Saved"), 0, "no Saved");
+            assert_eq!(
+                status_occurrences(&rt, "00:00 recorded"),
+                0,
+                "no zero duration"
+            );
+            assert!(rt.find("live-saved").is_none());
+            assert!(rt.find("live-recorded-duration").is_none());
+            assert!(
+                rt.elements().iter().all(|e| {
+                    e.text.as_deref() != Some("Starting the recording. You can start writing now.")
+                }),
+                "no placeholder sentence in the note body"
+            );
+            // Ask names this meeting while starting, not "All notes".
+            assert_eq!(
+                element(&rt, "ask-scope").text.as_deref(),
+                Some("This meeting")
+            );
+            assert!(rt.state.ask_current_live());
+            assert_ne!(rt.state.ask_key(), core::ALL_KEY);
+            // No Hex wording in the live page or its Ask row.
+            let live_root = element(&rt, "live").path;
+            let ask_root = element(&rt, "ask-stack").path;
+            assert!(
+                rt.elements().iter().all(|e| {
+                    !(e.path.starts_with(&live_root) || e.path.starts_with(&ask_root))
+                        || e.text.as_deref().is_none_or(|t| !t.contains("Hex"))
+                }),
+                "recording UI names no Hex"
+            );
+            // Rule 6 geometry in the starting state: one shared left edge
+            // inside the centred column, back arrow left of the title.
+            let pane = element(&rt, "live-pane").rect;
+            let frame = element(&rt, "page-frame").rect;
+            assert!(
+                (frame[0] - (pane[0] + (pane[2] - frame[2]) / 2.0)).abs() <= 1.0,
+                "content centred when the rail is empty: frame {frame:?} in pane {pane:?}"
+            );
+            for key in ["live-title-row", "live-facts-row", "live-notes"] {
+                assert_eq!(
+                    element(&rt, key).rect[0],
+                    frame[0] + 16.0,
+                    "{key} shares the column edge"
+                );
+            }
+            let back = element(&rt, "live-back").rect;
+            let title = element(&rt, "live-title").rect;
+            assert_eq!(back[0], frame[0] + 16.0);
+            assert!(
+                title[0] > back[0] + back[2],
+                "title right of the back arrow"
+            );
+            // The Starting pill sits left of the Ask bar, bottoms aligned.
+            let pill = element(&rt, "recording-logo-pill").rect;
+            let ask = element(&rt, "ask-pill").rect;
+            assert!(
+                pill[0] + pill[2] < ask[0],
+                "pill left of Ask: {pill:?} {ask:?}"
+            );
+            assert!(
+                (ask[0] - (pill[0] + pill[2]) - 12.0).abs() <= 1.0,
+                "small capsule gap: {pill:?} {ask:?}"
+            );
+            assert!((pill[3] - 32.0).abs() <= 1.0, "pill height: {pill:?}");
+            assert!(
+                ((pill[1] + pill[3]) - (ask[1] + ask[3])).abs() <= 1.0,
+                "same baseline as Ask: {pill:?} {ask:?}"
+            );
+        }
+    );
+
+    facts_fixture!(
+        ask_pill_sits_left_of_the_bar_on_home_and_inside_it_at_phone_width,
+        |rt| {
+            rt.update(|s, _| {
+                layout_status(s, Some(754));
+                s.go_home();
+            });
+            settle(&mut rt);
+            assert!(!rt.state.on_live());
+            assert!(rt.find("recording-open").is_none(), "no toolbar chip");
+            assert!(
+                rt.find("hex-error").is_none(),
+                "no banner duplicating the pill"
+            );
+            let pill = element(&rt, "recording-logo-pill").rect;
+            let ask = element(&rt, "ask-pill").rect;
+            assert!(
+                pill[0] + pill[2] < ask[0],
+                "pill left of Ask: {pill:?} {ask:?}"
+            );
+            assert!(
+                (ask[0] - (pill[0] + pill[2]) - 12.0).abs() <= 1.0,
+                "small capsule gap: {pill:?} {ask:?}"
+            );
+            assert!(
+                ((pill[1] + pill[3]) - (ask[1] + ask[3])).abs() <= 1.0,
+                "same baseline as Ask: {pill:?} {ask:?}"
+            );
+            assert_eq!(
+                element(&rt, "recording-pill-time").text.as_deref(),
+                Some("12:34")
+            );
+            rt.set_viewport((390.0, 780.0), 1.0);
+            rt.update(|s, _| {
+                s.sidebar_open.set(false);
+                s.drawer_open.set(false);
+            });
+            settle(&mut rt);
+            let pill = element(&rt, "recording-logo-pill").rect;
+            let ask = element(&rt, "ask-pill").rect;
+            assert!(
+                pill[0] >= ask[0] - 0.01 && pill[0] + pill[2] <= ask[0] + ask[2] + 0.01,
+                "phone pill inside the Ask bar: {pill:?} in {ask:?}"
+            );
+            assert!(rt.find("recording-open").is_none());
         }
     );
 }
