@@ -12,7 +12,7 @@ pub(super) enum Hint {
     AllRoots,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum DirtyRoots {
     Roots(BTreeSet<PathBuf>),
     All,
@@ -50,6 +50,7 @@ struct Burst {
     last: Instant,
 }
 
+#[derive(Clone)]
 pub(super) struct Scan {
     pub(super) id: u64,
     pub(super) roots: DirtyRoots,
@@ -91,17 +92,31 @@ impl DirtySet {
             .min()
     }
 
-    pub(super) fn scan_started(&mut self, now: Instant) -> Option<&Scan> {
+    pub(super) fn scan_started(&mut self, now: Instant) -> Option<Scan> {
         if now < self.due()? {
+            return None;
+        }
+        self.start_scan()
+    }
+
+    pub(super) fn scan_started_now(&mut self) -> Option<Scan> {
+        self.due()?;
+        self.start_scan()
+    }
+
+    fn start_scan(&mut self) -> Option<Scan> {
+        if self.active.is_some() {
             return None;
         }
         self.burst = None;
         self.retry_at = None;
         self.last_id += 1;
-        Some(self.active.insert(Scan {
+        let scan = Scan {
             id: self.last_id,
             roots: std::mem::take(&mut self.pending),
-        }))
+        };
+        self.active = Some(scan.clone());
+        Some(scan)
     }
 
     pub(super) fn scan_finished(&mut self, id: u64, retry_at: Option<Instant>) {
@@ -181,6 +196,22 @@ mod tests {
         scheduler.event(at(start, 500), root("peers"));
         let scan = scheduler.scan_started(at(start, 500)).unwrap();
         assert_eq!(scan.roots, roots(&["meetings", "peers"]));
+    }
+
+    #[test]
+    fn forced_scan_absorbs_pending_events_without_losing_later_events() {
+        let start = Instant::now();
+        let mut scheduler = DirtySet::default();
+        assert!(scheduler.scan_started_now().is_none());
+        scheduler.event(at(start, 0), root("a"));
+        assert!(scheduler.scan_started(at(start, 50)).is_none());
+        let forced = scheduler.scan_started_now().unwrap();
+        assert_eq!(forced.roots, roots(&["a"]));
+        scheduler.event(at(start, 60), root("b"));
+        scheduler.scan_finished(forced.id, None);
+        assert!(scheduler.scan_started(at(start, 209)).is_none());
+        let trailing = scheduler.scan_started(at(start, 210)).unwrap();
+        assert_eq!(trailing.roots, roots(&["b"]));
     }
 
     #[test]
