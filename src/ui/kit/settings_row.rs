@@ -21,16 +21,18 @@ pub(crate) fn shell() -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rune::{Cx, Env, Runtime, el};
+    use rune::{Cx, Env, Runtime, col, el};
 
     #[test]
     fn settings_row_geometry_reads_tokens() {
         let view = |_: &(), _: &mut Cx<()>| {
-            settings_row(
-                el().key("copy").size(20.0, 10.0).grow(1.0),
-                Some(el().key("control").size(20.0, 10.0)),
+            col().child(
+                settings_row(
+                    el().key("copy").size(20.0, 10.0).grow(1.0),
+                    Some(el().key("control").size(20.0, 10.0)),
+                )
+                .key("settings-row"),
             )
-            .key("settings-row")
         };
         let mut rt = Runtime::new((), view, (320.0, 100.0), Env::default());
         rt.frame(0.0);

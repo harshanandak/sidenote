@@ -111,15 +111,17 @@ mod tests {
     fn compact_nav_item_uses_compact_tokens() {
         let p = theme::palette(false);
         let view = |p: &Palette, _: &mut Cx<Palette>| {
-            nav_item(
-                "Home",
-                None,
-                None,
-                NavItemVariant::Compact,
-                NavItemState::Rest,
-                *p,
+            col().child(
+                nav_item(
+                    "Home",
+                    None,
+                    None,
+                    NavItemVariant::Compact,
+                    NavItemState::Rest,
+                    *p,
+                )
+                .key("compact-nav-item"),
             )
-            .key("compact-nav-item")
         };
         let mut rt = Runtime::with_text(p, view, (240.0, 80.0), Env::default(), text_system());
         rt.frame(0.0);

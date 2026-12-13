@@ -225,7 +225,6 @@ pub fn width(s: &State) -> f32 {
 
 const RAIL_ITEM_H: f32 = crate::ui::kit::tokens::Size::CONTROL;
 const PAD: f32 = 8.0;
-const ROW_INSET: f32 = 8.0;
 const ROW_GAP: f32 = 1.0;
 const PLACE_ICON: f32 = 14.0;
 const SEARCH_ICON: f32 = 13.0;
@@ -530,7 +529,13 @@ pub fn sidebar(s: &State, p: Palette, page: Palette, wide: bool, layer: &mut Vec
         col()
             .w_full()
             .mt(roles::SECTION_GAP)
-            .child(row().h(28.0).px(ROW_INSET).items_center().child(heading))
+            .child(
+                row()
+                    .h(28.0)
+                    .px(crate::ui::kit::tokens::Space::X10)
+                    .items_center()
+                    .child(heading),
+            )
             .child(main_row(place, icon, p))
     });
     let mut footer = col()

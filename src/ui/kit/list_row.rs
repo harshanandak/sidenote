@@ -90,13 +90,15 @@ mod tests {
     fn tall_list_row_uses_the_tall_token() {
         let p = theme::palette(false);
         let view = |p: &Palette, _: &mut Cx<Palette>| {
-            list_row(
-                [el().key("tall-child").size(10.0, 28.0)],
-                ListRowVariant::Tall,
-                ListRowState::Rest,
-                *p,
+            col().child(
+                list_row(
+                    [el().key("tall-child").size(10.0, 28.0)],
+                    ListRowVariant::Tall,
+                    ListRowState::Rest,
+                    *p,
+                )
+                .key("tall-row"),
             )
-            .key("tall-row")
         };
         let mut rt = Runtime::with_text(p, view, (320.0, 100.0), Env::default(), text_system());
         rt.frame(0.0);

@@ -46,7 +46,7 @@ pub(crate) fn icon_button_with_state(
 mod tests {
     use super::*;
     use crate::ui::{icons, theme};
-    use rune::{Cx, Env, Runtime, text::TextSystem};
+    use rune::{Cx, Env, Runtime, col, text::TextSystem};
 
     fn text_system() -> TextSystem {
         TextSystem::new(theme::fonts(), (theme::SANS, "Inter"))
@@ -54,7 +54,9 @@ mod tests {
 
     fn fixture(_: &Palette, _: &mut Cx<Palette>) -> El {
         let p = theme::palette(false);
-        icon_button(&icons::SEARCH, "Search", ButtonVariant::Neutral, p).key("icon-button")
+        col().child(
+            icon_button(&icons::SEARCH, "Search", ButtonVariant::Neutral, p).key("icon-button"),
+        )
     }
 
     #[test]

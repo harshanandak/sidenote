@@ -109,7 +109,7 @@ pub(crate) fn button_with_state(
 mod tests {
     use super::*;
     use crate::ui::theme;
-    use rune::{Cx, Env, Runtime, text::TextSystem};
+    use rune::{Cx, Env, Runtime, col, text::TextSystem};
 
     fn text_system() -> TextSystem {
         TextSystem::new(theme::fonts(), (theme::SANS, "Inter"))
@@ -117,7 +117,9 @@ mod tests {
 
     fn fixture(_: &Palette, _: &mut Cx<Palette>) -> El {
         let p = theme::palette(false);
-        button("Save", ButtonVariant::Neutral, p).key("button")
+        col()
+            .items_start()
+            .child(button("Save", ButtonVariant::Neutral, p).key("button"))
     }
 
     #[test]
