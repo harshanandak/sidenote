@@ -2091,6 +2091,32 @@ fn hidden_bar(s: &State, p: Palette, lead: Option<El>, gutter: f32, bottom_inset
     place(s, stack, bottom_inset)
 }
 
+/// The recording pill alone, pinned to the bottom corner where the Ask bar
+/// sits, for pages that mount no Ask bar (Settings).
+pub(super) fn recording_dock(s: &State, p: Palette) -> Option<El> {
+    let lead = super::live::parts_control(s, p)?;
+    let bar = row()
+        .key("ask-bar-row")
+        .w_full()
+        .items_center()
+        .justify_end()
+        .child(lead);
+    let stack = col()
+        .key("ask-stack")
+        .w_full()
+        .items_end()
+        .px(16.0)
+        .child(bar);
+    Some(
+        col()
+            .key("ask-overlay")
+            .pin(Some(0.0), None, Some(0.0), Some(0.0))
+            .items_center()
+            .pb(SAVED_MEETING_ASK_INSET)
+            .child(stack.min_h(0.0).shrink()),
+    )
+}
+
 /// Pinned to the bottom of the meeting pane or the home page, over what is behind it.
 /// The recording pill rides beside the bar on every page (issue 1175, rule 3),
 /// gated on a live session, a selected meeting or the recorder running so idle

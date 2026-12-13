@@ -3129,13 +3129,15 @@ pub fn pane(
     let drawer = drawer_open(s);
     let header_layer = layer.len();
     let page_note = super::page_note(s);
+    let recording_dock = super::super::ask::recording_dock(s, p);
+    let bottom_clearance = recording_dock.is_some();
     let mut doc = col()
         .key("hex-top")
         .on_layout(|s: &mut State, rect| s.hex.shell.jump_origin = rect[1])
         .w_full()
         .max_w(pane_width)
         .px(gutter)
-        .pb(40.0);
+        .pb(if bottom_clearance { 108.0 } else { 40.0 });
     if s.hex.settings_status_pending && page != Page::Hex {
         doc = doc.child(
             roles::SMALL
@@ -3253,12 +3255,11 @@ pub fn pane(
         .child(if page == Page::Prompts {
             // The prompt library is a list and an editor that fill the window. They scroll on
             // their own, so the page around them does not.
-            col()
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .items_center()
-                .child(doc.grow(1.0).min_h(0.0).pb(16.0))
+            col().w_full().grow(1.0).min_h(0.0).items_center().child(
+                doc.grow(1.0)
+                    .min_h(0.0)
+                    .pb(if bottom_clearance { 84.0 } else { 16.0 }),
+            )
         } else {
             super::super::ask::page_scroll(
                 s,
@@ -3274,6 +3275,7 @@ pub fn pane(
                 }
             })
         })
+        .children(recording_dock)
 }
 pub fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     if e.key == Key::Escape && drawer_open(s) {

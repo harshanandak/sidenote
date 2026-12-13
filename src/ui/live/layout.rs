@@ -463,6 +463,45 @@ mod tests {
         }
     );
 
+    facts_fixture!(awaiting_part_adoption_keeps_an_observed_stop, |rt| {
+        observe_start(&mut rt, Phase::Starting, Some("1800001000000-2"));
+        assert!(
+            rt.state
+                .live
+                .as_ref()
+                .unwrap()
+                .session
+                .as_ref()
+                .unwrap()
+                .parts
+                .is_empty(),
+            "the pending meeting adopted no part yet"
+        );
+        assert!(rt.state.hex_recording());
+        assert!(
+            rt.find("meeting-pause").is_none(),
+            "no Pause without an adopted part"
+        );
+        let stop = element(&rt, "hex-stop");
+        assert!(
+            stop.label.as_deref().unwrap().starts_with("Stop"),
+            "observed recording keeps its Stop: {:?}",
+            stop.label
+        );
+        rt.update(|s, _| {
+            use sidenote::hex_engine::{Feature, Support};
+            s.hex_apply(hex::Msg::Caps(
+                "test".into(),
+                Ok([(Feature::RecordStop, Support::Supported)]
+                    .into_iter()
+                    .collect()),
+            ));
+        });
+        settle(&mut rt);
+        tap(&mut rt, "hex-stop");
+        assert!(rt.state.hex_stop_pending(), "Stop dispatched the stop");
+    });
+
     facts_fixture!(
         idless_initial_capture_updates_the_header_before_adoption,
         |rt| {
@@ -1011,4 +1050,65 @@ mod tests {
             assert!(rt.find("recording-open").is_none());
         }
     );
+
+    facts_fixture!(recording_pill_renders_on_every_top_level_page, |rt| {
+        rt.update(|s, _| {
+            s.config.features.tasks = true;
+            s.config.features.people = true;
+            s.config.features.memory = true;
+            s.config.features.daily_check = true;
+            s.config.features.annotations = true;
+            s.rebuild_nav();
+            layout_status(s, Some(754));
+        });
+        settle(&mut rt);
+        let check = |rt: &Runtime<State>, page: &str| {
+            assert!(
+                rt.find("recording-logo-pill").is_some(),
+                "no recording pill on {page}"
+            );
+            assert!(rt.find("meeting-pause").is_some(), "no Pause on {page}");
+            assert!(
+                rt.find("recording-open").is_none(),
+                "toolbar chip on {page}"
+            );
+        };
+        check(&rt, "live");
+        rt.update(|s, _| s.go_home());
+        settle(&mut rt);
+        check(&rt, "home");
+        rt.update(|s, _| s.go_meetings());
+        settle(&mut rt);
+        check(&rt, "meetings list");
+        rt.update(|s, tx| s.select(&s.meetings[0].id.clone(), tx));
+        settle(&mut rt);
+        check(&rt, "saved meeting reading");
+        rt.update(|s, _| s.meeting_ui.tabs = true);
+        settle(&mut rt);
+        check(&rt, "saved meeting tabbed");
+        rt.update(|s, _| {
+            s.meeting_ui.tabs = false;
+            s.open_live();
+        });
+        settle(&mut rt);
+        check(&rt, "live again");
+        for (key, page) in [
+            ("view-tasks", "tasks"),
+            ("nav-people", "people"),
+            ("view-memory", "memory"),
+            ("nav-annotations", "annotations"),
+            ("view-check", "check"),
+        ] {
+            tap(&mut rt, key);
+            check(&rt, page);
+        }
+        rt.update(|s, _| s.open_company(None));
+        settle(&mut rt);
+        assert!(rt.state.companies.open);
+        check(&rt, "companies");
+        rt.update(|s, _| s.open_hex());
+        settle(&mut rt);
+        assert!(rt.state.on_hex());
+        check(&rt, "settings");
+    });
 }

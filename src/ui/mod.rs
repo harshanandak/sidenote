@@ -5130,6 +5130,11 @@ fn core_spec() -> AppSpec<State> {
                 scene_agents(s, ALL_AGENTS);
                 s.go_home();
             }),
+            ("settings-while-recording", |s| {
+                live::parts_scene(s, "recording");
+                scene_agents(s, ALL_AGENTS);
+                s.open_hex();
+            }),
             ("live-notes-typed", |s| scene_live(s, SCENE_NOTES, &[])),
             ("live-panel", |s| scene_live(s, SCENE_NOTES, SCENE_LINES)),
             ("live-transcript-tab", |s| {

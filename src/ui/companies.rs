@@ -3,7 +3,7 @@ use super::{
     State, ask, cards, icons, people, roles,
     theme::Palette,
     widgets::{
-        COLUMN, SIDE_GUTTER, hairline, page_shell, screen_header, scroll,
+        COLUMN, SIDE_GUTTER, hairline, page_shell, screen_header,
         state::{empty_state, error_state, loading_state},
     },
 };
@@ -616,7 +616,17 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
             }
             doc = doc.child(panel);
         }
-        return scroll(page_shell(doc, None, p), "companies-scroll");
+        return col()
+            .key("meeting-pane")
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .child(ask::page_scroll(
+                s,
+                page_shell(doc, None, p),
+                "companies-scroll",
+            ))
+            .children(ask::recording_dock(s, p));
     };
     doc = doc.child(super::widgets::breadcrumb(
         "People",

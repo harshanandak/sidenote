@@ -277,26 +277,25 @@ pub(in crate::ui) fn parts_control(s: &State, p: Palette) -> Option<El> {
             .is_some_and(|meeting| meeting.phase != SavedPhase::Ended && !meeting.parts.is_empty())
         && !recording
         && show_actions;
+    let shown_part = m
+        .as_ref()
+        .and_then(|meeting| meeting.parts.last())
+        .or_else(|| {
+            s.live
+                .as_ref()
+                .and_then(|live| live.session.as_ref())
+                .and_then(|sess| sess.parts.last())
+        });
     let foreign_stop = s.hex_recording()
         && !recording
-        && status != RecordingStatus::Starting
         && !(compact_pane && generate_shown)
-        && {
-            let shown_part = m
-                .as_ref()
-                .and_then(|meeting| meeting.parts.last())
-                .or_else(|| {
-                    s.live
-                        .as_ref()
-                        .and_then(|live| live.session.as_ref())
-                        .and_then(|sess| sess.parts.last())
-                });
-            shown_part.is_some_and(|part| {
+        && ((status != RecordingStatus::Starting
+            && (shown_part.is_some_and(|part| {
                 crate::ui::hex::recording_id(s).as_deref() != Some(part.id.as_str())
             }) || (m.is_none()
                 && s.live.as_ref().is_some_and(|live| live.session.is_some())
-                && crate::ui::hex::recording_id(s).is_some())
-        };
+                && crate::ui::hex::recording_id(s).is_some())))
+            || (m.is_some() && shown_part.is_none()));
     let elapsed = || {
         m.as_ref().map_or_else(
             || {
