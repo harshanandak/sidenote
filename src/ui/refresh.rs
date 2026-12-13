@@ -916,17 +916,12 @@ fn native_watcher(
                         scheduled.event(now, Hint::AllRoots);
                     }
                     for path in &event.paths {
-                        let mut root_boundary = false;
                         for root in roots.all() {
                             if path == root {
                                 root_lost |= !event.kind.is_create();
                             }
-                            root_boundary |= root.starts_with(path);
                         }
-                        if !root_boundary && !watch::metadata_path(path) {
-                            continue;
-                        }
-                        if let Some(hint) = watch::hint(path, &roots) {
+                        if let Some(hint) = watch::event_hint(path, &roots) {
                             relevant = true;
                             scheduled.event(now, hint);
                         }

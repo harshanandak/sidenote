@@ -72,7 +72,10 @@ fn existing_parent(root: &Path) -> Option<PathBuf> {
         .map(Path::to_path_buf)
 }
 
-pub(super) fn metadata_path(path: &Path) -> bool {
+fn metadata_path(path: &Path, state: &Path) -> bool {
+    if relay_replica_path(path, state) {
+        return true;
+    }
     let Some(extension) = path.extension().and_then(|extension| extension.to_str()) else {
         return true;
     };
@@ -80,7 +83,27 @@ pub(super) fn metadata_path(path: &Path) -> bool {
         || path.file_name() == Some(std::ffi::OsStr::new("sidenote-part-baselines.bin"))
 }
 
-pub(super) fn hint(path: &Path, roots: &Roots) -> Option<Hint> {
+fn relay_replica_path(path: &Path, state: &Path) -> bool {
+    let relay = state.join("local").join("relay");
+    let Some(parent) = path.parent() else {
+        return false;
+    };
+    parent == relay
+        && matches!(
+            path.file_name().and_then(|name| name.to_str()),
+            Some("replica.sqlite" | "replica.sqlite-wal")
+        )
+}
+
+pub(super) fn event_hint(path: &Path, roots: &Roots) -> Option<Hint> {
+    let root_boundary = roots.all().iter().any(|root| root.starts_with(path));
+    if !root_boundary && !metadata_path(path, &roots.state) {
+        return None;
+    }
+    hint(path, roots)
+}
+
+fn hint(path: &Path, roots: &Roots) -> Option<Hint> {
     if roots.all().iter().any(|root| root.starts_with(path)) {
         return Some(Hint::AllRoots);
     }
@@ -124,30 +147,72 @@ mod tests {
             peers: PathBuf::from("/peers"),
         };
         assert!(matches!(
-            hint(Path::new("/state/local/meeting-inputs/1/manifest.json"), &roots),
+            event_hint(
+                Path::new("/state/local/meeting-inputs/1/manifest.json"),
+                &roots
+            ),
             Some(Hint::Root(ref root)) if root == &roots.meetings
         ));
         assert!(matches!(
-            hint(Path::new("/meetings/1/manifest.json"), &roots),
+            event_hint(Path::new("/meetings/1/manifest.json"), &roots),
             Some(Hint::AllRoots)
         ));
         assert!(matches!(
-            hint(Path::new("/peers/device/1/manifest.json"), &roots),
+            event_hint(Path::new("/peers/device/1/manifest.json"), &roots),
             Some(Hint::Root(ref root)) if root == &roots.state
         ));
         assert!(matches!(
-            hint(Path::new("/state/memory/memory.json"), &roots),
+            event_hint(Path::new("/state/memory/memory.json"), &roots),
             Some(Hint::Root(ref root)) if root == &roots.state
         ));
-        assert!(matches!(hint(Path::new("/"), &roots), Some(Hint::AllRoots)));
-        assert!(hint(Path::new("/outside/file.json"), &roots).is_none());
-        assert!(metadata_path(Path::new("/state/memory/memory.json")));
-        assert!(metadata_path(Path::new(
-            "/state/local/meeting-inputs/1/sidenote-part-baselines.bin"
-        )));
-        assert!(metadata_path(Path::new("/meetings/100-1")));
-        assert!(!metadata_path(Path::new(
-            "/state/local/meeting-inputs/1/microphone.wav"
-        )));
+        assert!(matches!(
+            event_hint(Path::new("/"), &roots),
+            Some(Hint::AllRoots)
+        ));
+        assert!(event_hint(Path::new("/outside/file.json"), &roots).is_none());
+        assert!(metadata_path(
+            Path::new("/state/memory/memory.json"),
+            &roots.state
+        ));
+        assert!(metadata_path(
+            Path::new("/state/local/meeting-inputs/1/sidenote-part-baselines.bin"),
+            &roots.state
+        ));
+        assert!(metadata_path(Path::new("/meetings/100-1"), &roots.state));
+        assert!(!metadata_path(
+            Path::new("/state/local/meeting-inputs/1/microphone.wav"),
+            &roots.state
+        ));
+    }
+
+    #[test]
+    fn relay_replica_database_events_are_scoped_to_the_state_root() {
+        let roots = Roots {
+            state: PathBuf::from("/state"),
+            meetings: PathBuf::from("/meetings"),
+            peers: PathBuf::from("/peers"),
+        };
+        for file in ["replica.sqlite", "replica.sqlite-wal"] {
+            let path = roots.state.join("local/relay").join(file);
+            assert!(
+                matches!(
+                    event_hint(&path, &roots),
+                    Some(Hint::Root(ref root)) if root == &roots.state
+                ),
+                "{path:?} did not produce a state-root hint"
+            );
+        }
+        for path in [
+            roots.state.join("local/relay/replica.sqlite-shm"),
+            roots.state.join("local/relay/other.sqlite"),
+            roots.state.join("local/relay/nested/replica.sqlite"),
+            roots.state.join("memory/replica.sqlite"),
+            roots.meetings.join("replica.sqlite"),
+        ] {
+            assert!(
+                event_hint(&path, &roots).is_none(),
+                "{path:?} unexpectedly produced a refresh hint"
+            );
+        }
     }
 }
