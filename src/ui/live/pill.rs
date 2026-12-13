@@ -1,8 +1,8 @@
 use super::{El, Palette, RecordingStatus, State, roles};
 use crate::ui::widgets::{ButtonRole, button};
-use rune::{Icon, el, icon, row, text};
+use rune::{Icon, el, icon, text};
 
-const HEIGHT: f32 = 32.0;
+const HEIGHT: f32 = crate::ui::kit::tokens::Size::LIVE_PILL;
 const MARK_SIZE: f32 = 22.0;
 const LEADING: f32 = 8.0;
 const TRAILING: f32 = 10.0;
@@ -90,16 +90,9 @@ pub(super) fn view(p: Palette, status: RecordingStatus, elapsed: String, logo: E
     } else {
         (natural_width, style)
     };
-    row()
-        .key("recording-logo-pill")
-        .h(HEIGHT)
-        .w(width)
-        .radius(HEIGHT / 2.0)
-        .fill(p.chip)
-        .items_center()
-        .gap(TIMER_START - HEIGHT)
-        .child(logo)
-        .child(
+    crate::ui::kit::live_pill::live_pill(
+        [
+            logo,
             text(elapsed)
                 .key("recording-pill-time")
                 .font(style)
@@ -110,7 +103,12 @@ pub(super) fn view(p: Palette, status: RecordingStatus, elapsed: String, logo: E
                 })
                 .on_press(|_: &mut State| {})
                 .preserve_focus_on_press(true),
-        )
+        ],
+        p,
+    )
+    .key("recording-logo-pill")
+    .w(width)
+    .gap(TIMER_START - HEIGHT)
 }
 
 #[cfg(test)]

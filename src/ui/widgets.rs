@@ -85,7 +85,7 @@ pub fn menu_surface(
     (key, trigger, side, align, width): (&str, &str, Side, Align, f32),
     close: fn(&mut State),
 ) {
-    let rows = rune_kit::popover::fit_scroll(rows.padding(4.0));
+    let rows = rune_kit::popover::fit_scroll(rows);
     let scroll = rune_kit::scroll_bar(k, &format!("{key}-scroll-area"), "scroll", rows)
         .w_full()
         .shrink()
@@ -94,10 +94,9 @@ pub fn menu_surface(
         if align == Align::End { 1.0 } else { 0.0 },
         if side == Side::Top { 1.0 } else { 0.0 },
     );
-    let frame = col()
+    let frame = super::kit::menu::menu_surface(p)
         .key(format!("{key}-menu"))
         .w(width.clamp(220.0, 300.0))
-        .min_h(0.0)
         .role("menu")
         .label(if key == "profile-menu" {
             "Profile menu"
@@ -105,9 +104,6 @@ pub fn menu_surface(
             "Actions"
         })
         .focus_group()
-        .radius(10.0)
-        .fill(p.raised)
-        .border(1.0, p.line)
         .child(scroll)
         .anchored_fit(trigger, side, align, 6.0)
         .transition(Transition::scale_anchor(0.96, origin).springs(rune_motion::tokens::pair::SNAP))
@@ -115,14 +111,11 @@ pub fn menu_surface(
         .focus_return(trigger)
         .modal(true, close);
     layer.push(rune_kit::scrim(format!("{key}-scrim"), close));
-    layer.push(
-        k.shadow_layers(&k.elevation.floating)
-            .fold(frame, El::box_shadow),
-    );
+    layer.push(frame);
 }
 
 pub fn menu_separator(p: Palette) -> El {
-    el().h(1.0).my(4.0).mx(-4.0).fill(p.line).a11y_hidden()
+    super::kit::menu::menu_separator(p)
 }
 
 pub fn menu_row(
@@ -142,37 +135,7 @@ pub(super) fn menu_row_base(
     icon: Option<&'static Icon>,
     shortcut: Option<&str>,
 ) -> El {
-    let name = name.into();
-    let mut text = col()
-        .grow(1.0)
-        .shrink()
-        .gap(1.0)
-        .a11y_hidden()
-        .child(roles::NAV.line(name.clone(), p.ink).key("label"));
-    let mut entry = row()
-        .role("menuitem")
-        .label(name)
-        .radius(6.0)
-        .px(8.0)
-        .gap(10.0)
-        .items_center()
-        .focusable(true)
-        .no_focus_ring()
-        .children(icon.map(|glyph| icons::draw(glyph, 16.0, p.soft).a11y_hidden()));
-    if let Some(detail) = detail {
-        let description = roles::META.wrap(detail, p.faint).min_w(0.0);
-        text = text.child(description.key("description"));
-        entry = entry.description(detail).min_h(40.0).py(5.0);
-    } else {
-        entry = entry.h(30.0);
-    }
-    entry = entry.child(text);
-    if let Some(shortcut) = shortcut {
-        entry = entry
-            .shortcut_hint(shortcut)
-            .child(roles::META.line(shortcut, p.faint).a11y_hidden());
-    }
-    entry
+    super::kit::menu::menu_item(name, detail, icon, shortcut, false, p)
 }
 
 #[derive(Clone, Copy)]
@@ -437,23 +400,24 @@ pub fn banner(title: &str, body: impl Into<String>, kind: BannerKind, p: Palette
             .color(p.ink)
             .build(&super::theme::kit(&p)),
     };
-    col()
-        .w_full()
-        .min_w(0.0)
-        .padding(16.0)
-        .gap(12.0)
-        .radius(10.0)
-        .fill(if problem { p.warnbg } else { p.card })
-        .border(1.0, if problem { p.warn } else { p.line })
-        .role(if problem { "alert" } else { "status" })
-        .child(
-            row()
-                .gap(10.0)
-                .items_center()
-                .child(mark)
-                .child(roles::NAME.wrap(title, ink).grow(1.0).min_w(0.0)),
-        )
-        .child(roles::SMALL.wrap(body, p.ink))
+    super::kit::notice::notice_surface(
+        if problem {
+            super::kit::notice::NoticeVariant::Problem
+        } else {
+            super::kit::notice::NoticeVariant::Info
+        },
+        p,
+    )
+    .gap(super::kit::tokens::Space::X12)
+    .role(if problem { "alert" } else { "status" })
+    .child(
+        row()
+            .gap(10.0)
+            .items_center()
+            .child(mark)
+            .child(roles::NAME.wrap(title, ink).grow(1.0).min_w(0.0)),
+    )
+    .child(roles::SMALL.wrap(body, p.ink))
 }
 
 pub fn notice_action(name: &str, p: Palette) -> El {

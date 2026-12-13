@@ -136,7 +136,7 @@
   },
   "src/ui/live.rs": {
     "kit_mut": 0,
-    "literals": 57,
+    "literals": 52,
     "rune_kit": 2
   },
   "src/ui/live/pill.rs": {
@@ -161,7 +161,7 @@
   },
   "src/ui/meeting/note_frame.rs": {
     "kit_mut": 0,
-    "literals": 5,
+    "literals": 2,
     "rune_kit": 0
   },
   "src/ui/meeting/reading.rs": {
@@ -301,7 +301,7 @@
   },
   "src/ui/widgets.rs": {
     "kit_mut": 0,
-    "literals": 96,
+    "literals": 78,
     "rune_kit": 10
   },
   "src/ui/widgets/page.rs": {

@@ -96,13 +96,11 @@ impl NoteFrame<'_> {
 }
 
 pub(in crate::ui) fn tab_group(p: Palette) -> El {
-    row()
-        .role("radiogroup")
-        .focus_group()
-        .h(28.0)
-        .padding(2.0)
-        .radius(9.0)
-        .fill(p.chip)
+    crate::ui::kit::segmented::segmented_track(
+        Vec::<El>::new(),
+        crate::ui::kit::segmented::SegmentedVariant::Regular,
+        p,
+    )
 }
 
 #[cfg(test)]

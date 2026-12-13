@@ -29,6 +29,18 @@ SCENES = (
     "kit-nav-item",
     "kit-settings-row",
     "kit-empty-state",
+    "kit-chip",
+    "kit-segmented",
+    "kit-tabs",
+    "kit-menu",
+    "kit-sheet",
+    "kit-notice",
+    "kit-toast",
+    "kit-switch",
+    "kit-avatar",
+    "kit-search-field",
+    "kit-ask-pill",
+    "kit-live-pill",
 )
 THEMES = ("dark", "light")
 EVENTS = {
