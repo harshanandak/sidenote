@@ -512,8 +512,6 @@ mod tests {
         });
         settle(&mut rt);
         assert_eq!(words(&rt, "live-recording-fact"), "Starting");
-        // One state while starting (issue 1175): no zero duration and no
-        // "Saved" beside it, and no placeholder sentence in the document.
         assert!(
             rt.find("live-recorded-duration").is_none(),
             "no 00:00 recorded while starting"
@@ -608,7 +606,7 @@ mod tests {
         }
     );
 
-    facts_fixture!(note_frame_keeps_back_inside_the_column, |rt| {
+    facts_fixture!(note_frame_hangs_back_in_the_gutter_on_desktop, |rt| {
         for (size, desktop) in [((1320.0, 820.0), true), ((390.0, 780.0), false)] {
             rt.set_viewport(size, 1.0);
             rt.update(|s, _| {
@@ -626,15 +624,16 @@ mod tests {
                 let row = element(&rt, "live-title-row").rect;
                 let back = element(&rt, "live-back").rect;
                 let title = element(&rt, "live-title").rect;
-                assert_eq!(back, [row[0], row[1] + 1.0, 30.0, 30.0], "{scene} {size:?}");
-                assert!(
-                    back[0] >= row[0] - 0.01,
-                    "{scene} {size:?}: {back:?} vs {row:?}"
-                );
-                assert!(
-                    title[0] > back[0] + 30.0,
-                    "{scene} {size:?}: {title:?} vs {back:?}"
-                );
+                let back_x = if desktop { row[0] - 38.0 } else { row[0] };
+                assert_eq!(back, [back_x, row[1] + 1.0, 30.0, 30.0], "{scene} {size:?}");
+                if desktop {
+                    assert_eq!(title[0], row[0], "{scene}: title shares the column edge");
+                } else {
+                    assert!(
+                        title[0] > back[0] + 30.0,
+                        "{scene} {size:?}: {title:?} vs {back:?}"
+                    );
+                }
             }
         }
     });
@@ -898,14 +897,12 @@ mod tests {
                 }),
                 "no placeholder sentence in the note body"
             );
-            // Ask names this meeting while starting, not "All notes".
             assert_eq!(
                 element(&rt, "ask-scope").text.as_deref(),
                 Some("This meeting")
             );
             assert!(rt.state.ask_current_live());
             assert_ne!(rt.state.ask_key(), core::ALL_KEY);
-            // No Hex wording in the live page or its Ask row.
             let live_root = element(&rt, "live").path;
             let ask_root = element(&rt, "ask-stack").path;
             assert!(
@@ -915,8 +912,6 @@ mod tests {
                 }),
                 "recording UI names no Hex"
             );
-            // Rule 6 geometry in the starting state: one shared left edge
-            // inside the centred column, back arrow left of the title.
             let pane = element(&rt, "live-pane").rect;
             let frame = element(&rt, "page-frame").rect;
             assert!(
@@ -932,12 +927,21 @@ mod tests {
             }
             let back = element(&rt, "live-back").rect;
             let title = element(&rt, "live-title").rect;
-            assert_eq!(back[0], frame[0] + 16.0);
-            assert!(
-                title[0] > back[0] + back[2],
-                "title right of the back arrow"
+            assert_eq!(
+                back[0],
+                frame[0] + 16.0 - 38.0,
+                "back arrow hangs in the gutter left of the column"
             );
-            // The Starting pill sits left of the Ask bar, bottoms aligned.
+            assert_eq!(
+                title[0],
+                frame[0] + 16.0,
+                "title shares the column edge with facts and notes"
+            );
+            assert_eq!(
+                element(&rt, "recording-pill-time").text.as_deref(),
+                Some("Starting"),
+                "the pill shows the word, no counter, while starting"
+            );
             let pill = element(&rt, "recording-logo-pill").rect;
             let ask = element(&rt, "ask-pill").rect;
             assert!(
@@ -948,7 +952,11 @@ mod tests {
                 (ask[0] - (pill[0] + pill[2]) - 12.0).abs() <= 1.0,
                 "small capsule gap: {pill:?} {ask:?}"
             );
-            assert!((pill[3] - 32.0).abs() <= 1.0, "pill height: {pill:?}");
+            assert!((pill[3] - 48.0).abs() <= 1.0, "pill height: {pill:?}");
+            assert!(
+                (pill[1] - ask[1]).abs() <= 1.0,
+                "pill top aligned with Ask: {pill:?} {ask:?}"
+            );
             assert!(
                 ((pill[1] + pill[3]) - (ask[1] + ask[3])).abs() <= 1.0,
                 "same baseline as Ask: {pill:?} {ask:?}"

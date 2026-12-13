@@ -172,8 +172,6 @@ impl State {
         self.load_saved();
     }
     pub fn ask_live_meeting(&self) -> bool {
-        // A start still confirming is already this live meeting for Ask:
-        // its scope names the meeting, not "All notes" (issue 1175, rule 5).
         self.hex_recording()
             || self.ask_settings.recording
             || self.pending_recording_start()

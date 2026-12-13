@@ -2126,8 +2126,6 @@ fn recording_facts(s: &State, p: Palette, saved: Option<El>) -> Vec<El> {
                 .key("live-recording-sentence")
         }));
     let mut facts = vec![fact];
-    // While starting, the fact alone carries the state: no "Saved" and no
-    // zero duration beside it (issue 1175, rule 1).
     if status != RecordingStatus::Starting
         && let Some(saved) = saved
     {
@@ -2275,8 +2273,6 @@ fn notes_view(
             .role("status")
     });
     let head = live_header(s, &heading(s), more, None, status, p);
-    // No hint line while starting: the placeholder sentence was UI chrome
-    // inside the document (issue 1175, rule 2).
     let hint = if matches!(
         recording,
         RecordingStatus::StartFailed | RecordingStatus::Unidentified
@@ -2482,7 +2478,7 @@ fn live_header(
         .on_press(State::leave_live),
         title_action: more.unwrap_or_else(el),
         align_action_to_top: meeting::phone(s),
-        back_overhang: None,
+        back_overhang: (!meeting::phone(s)).then_some(38.0),
         reading_rhythm: false,
         gutter: 0.0,
         facts: recording_facts(s, p, saved),

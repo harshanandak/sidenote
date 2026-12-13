@@ -1,10 +1,11 @@
 use super::{El, Palette, RecordingStatus, State, roles};
-use crate::ui::widgets::{ButtonRole, button};
+use crate::ui::widgets::{ASK_HEIGHT, ButtonRole, button};
 use rune::{Icon, el, icon, row, text};
 
 const HEIGHT: f32 = 32.0;
-/// Height of the recording capsule that floats beside the Ask bar.
-pub(super) const CAPSULE_HEIGHT: f32 = HEIGHT;
+/// Height of the recording capsule: the Ask bar's height, so the capsule
+/// and the bar share one baseline and one top edge.
+pub(super) const CAPSULE_HEIGHT: f32 = ASK_HEIGHT;
 const MARK_SIZE: f32 = 22.0;
 const LEADING: f32 = 8.0;
 const TRAILING: f32 = 10.0;
@@ -116,8 +117,6 @@ pub(super) fn view(
                     RecordingStatus::Unknown => p.warn,
                     _ => p.soft,
                 })
-                // Off the live page the clock is the way back to it (the
-                // titlebar chip that used to do this is gone, issue 1175).
                 .label(if open_live {
                     "Open the live meeting"
                 } else {

@@ -232,10 +232,6 @@ pub(in crate::ui) fn recording_pill_shown(s: &State) -> bool {
     if is_recording(s, &m) && !pending_start {
         return true;
     }
-    // A fresh start still draws the pill (issue 1175): a held mark beside
-    // the Ask bar instead of nothing at all. The exception is a start the
-    // recorder has already observed but not yet adopted for this session:
-    // there the header clock carries the time (see `parts_control`).
     if RecordingStatus::for_live(s, s.live.as_ref()) == RecordingStatus::Starting
         && !(pending_start && s.hex_recording())
     {
@@ -262,9 +258,6 @@ pub(in crate::ui) fn parts_control(s: &State, p: Palette) -> Option<El> {
         return None;
     }
     let pending_start = m.as_ref().is_some_and(|m| m.pending_start_ms.is_some());
-    // The live session recording while another meeting is on screen: its
-    // Pause used to ride the titlebar chip, now removed (issue 1175). The
-    // Ask pill shows it instead, keyed to the recorder's own observation.
     let owned_live = m.is_none()
         && s.live.as_ref().is_some_and(|live| {
             live.session.as_ref().is_some_and(|sess| {
@@ -278,11 +271,6 @@ pub(in crate::ui) fn parts_control(s: &State, p: Palette) -> Option<El> {
     let status = RecordingStatus::for_live(s, s.live.as_ref());
     let awaiting_owner = pending_start && s.hex_recording();
     let busy = s.hex_record_busy() || pending_start;
-    // A recording that is not the meeting on screen's: its Stop keeps a
-    // button in this row (see below), so the control must not bail early.
-    // At phone width beside a Generate button the row would push Send out
-    // of the Ask field; there the other recording's Stop waits on the live
-    // page (one tap on the pill clock), where it always fits.
     let compact_pane = s.app_w.get() - crate::ui::nav::width(s) < 600.0;
     let generate_shown = !s.on_live()
         && m.as_ref()
@@ -359,7 +347,15 @@ pub(in crate::ui) fn parts_control(s: &State, p: Palette) -> Option<El> {
     {
         return None;
     }
-    if recording {
+    if status == RecordingStatus::Starting && !awaiting_owner {
+        control = control.child(pill::view(
+            p,
+            status,
+            "Starting".to_owned(),
+            pill::held_logo(p, status),
+            !live,
+        ));
+    } else if recording {
         let meeting_id = m.as_ref().map(|meeting| meeting.id.clone()).or_else(|| {
             s.live
                 .as_ref()
@@ -385,8 +381,6 @@ pub(in crate::ui) fn parts_control(s: &State, p: Palette) -> Option<El> {
         } else if let Some(reason) = unavailable {
             pause.help_row(reason).disabled(true).dim(0.5)
         } else if meeting_id.is_none() {
-            // No session names this recording (adopted on the titlebar's
-            // Stop before): the plain pause submits it from any page.
             pause
                 .button_disabled(busy)
                 .on_press(|s: &mut State| s.meeting_pause())
@@ -408,24 +402,7 @@ pub(in crate::ui) fn parts_control(s: &State, p: Palette) -> Option<El> {
                 .on_press(|s: &mut State| s.meeting_resume())
         };
         control = control.child(pill::view(p, status, elapsed(), resume, !live));
-    } else if status == RecordingStatus::Starting && !awaiting_owner {
-        // Starting has no part to pause or resume yet: a held mark with the
-        // clock at zero (or the accumulated time of a resumed meeting, whose
-        // show_actions branch above already drew its pill).
-        let starting_elapsed = m.as_ref().map_or_else(
-            || "00:00".to_owned(),
-            |meeting| stamp(meeting.elapsed_ms() / 1000),
-        );
-        control = control.child(pill::view(
-            p,
-            status,
-            starting_elapsed,
-            pill::held_logo(p, status),
-            !live,
-        ));
     }
-    // A recording that is not this meeting's: its Stop keeps its own button
-    // in this row, apart from the pill for the meeting on screen.
     if foreign_stop {
         let wire_id = crate::ui::hex::recording_id(s);
         let start_ms = crate::ui::hex::recording_start_ms(s);
@@ -1622,7 +1599,7 @@ mod tests {
             let el = |key| transcript_element(&rt, key);
             let pill = el("recording-logo-pill");
             let [x, _, w, h] = pill.rect;
-            assert_eq!((w, h, pill.radius), (77.0, 32.0, 16.0));
+            assert_eq!((w, h, pill.radius), (77.0, 48.0, 24.0));
             assert_eq!(el("meeting-pause").rect[2..], [32.0, 32.0]);
             assert_eq!(el("recording-pill-mark").rect[2..], [22.0, 22.0]);
             let timer = el("recording-pill-time");

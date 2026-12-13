@@ -7820,7 +7820,7 @@ fn live_resting_ask_bar_orders_controls_and_sizes_the_options_chip() {
     let row = rect_of(&rt, "ask-bar-row");
     assert_eq!(row[2], 640.0, "capsule plus 12px gap plus pill");
     let capsule = rect_of(&rt, "recording-logo-pill");
-    assert_eq!(capsule[3], 32.0, "recording capsule height");
+    assert_eq!(capsule[3], 48.0, "recording capsule height");
     assert!(
         (capsule[0] + capsule[2] + 12.0 - pill[0]).abs() <= 1.0,
         "capsule {capsule:?} not 12px left of pill {pill:?}"
@@ -7996,7 +7996,7 @@ fn live_transcript_tab_surface_sits_below_header_at_short_heights() {
                         assert!(inside([x, y, w, h], pill));
                         right = pill[0] + pill[2];
                         if capsule_outside {
-                            assert_eq!(pill[3], 32.0, "{key} capsule height at {width}");
+                            assert_eq!(pill[3], 48.0, "{key} capsule height at {width}");
                             assert!(
                                 (pill[0] + pill[2] + 12.0 - idle_pill[0]).abs() <= 1.0,
                                 "{key} capsule {pill:?} not 12px left of pill {idle_pill:?} at {width}"

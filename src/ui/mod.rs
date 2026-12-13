@@ -5115,8 +5115,6 @@ fn core_spec() -> AppSpec<State> {
                 s.live = Some(live::Live::scene(live::Phase::Starting, None));
                 s.live_open = true;
             }),
-            // The live page after the recording ended elsewhere: the fact
-            // reads Ended and the Ask pill stays beside the bar.
             ("live-ended", |s| {
                 live::parts_scene(s, "paused");
                 scene_agents(s, ALL_AGENTS);
@@ -5127,8 +5125,6 @@ fn core_spec() -> AppSpec<State> {
                 s.hex.status = None;
                 s.apply_hex_recording_end(saved);
             }),
-            // Home while a recording runs: the pill beside Ask is the only
-            // recording state on screen (no toolbar chip, no banner).
             ("home-recording", |s| {
                 live::parts_scene(s, "recording");
                 scene_agents(s, ALL_AGENTS);

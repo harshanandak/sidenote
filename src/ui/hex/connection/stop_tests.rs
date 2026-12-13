@@ -986,8 +986,6 @@ fn scoped_capable_idless_refusal_clears_pending_stop() {
 }
 
 fn header(state: &State, _: &mut rune::Cx<State>) -> rune::El {
-    // The recording pill that used to ride the titlebar now rides beside
-    // the Ask bar (issue 1175): render that control row on its own.
     let control = crate::ui::live::parts_control(state, crate::ui::theme::palette(false));
     rune_kit::root(rune::row().children(control), Vec::new())
 }
@@ -1059,9 +1057,6 @@ fn owned_ask_pill_pause_dispatches_the_stop_for_the_active_part() {
 
 #[test]
 fn expired_stop_reconciles_each_hex_outcome() {
-    // The titlebar Stop that this drove is gone with the chip (issue 1175);
-    // the reconciliation it exercised now runs through the Ask row's stop
-    // and pause controls, which submit through the same observed stop.
     if isolated_api_test("expired_stop_reconciles_each_hex_outcome") {
         return;
     }

@@ -390,8 +390,6 @@ fn the_ask_pill_stays_clear_of_the_caption_buttons_at_360_px() {
         return;
     }
     // Phone width on Windows: caption buttons take 138 px, the sidebar is a recording rail.
-    // The recording pill now rides inside the Ask bar at the bottom, clear of
-    // the caption buttons by construction; there is no titlebar chip.
     let mut rt = page(SavedPhase::Recording, (360.0, 800.0));
     let mut insets = rune::ChromeInsets::default();
     insets.trailing = 138.0;
@@ -495,8 +493,6 @@ Checking the recording\u{2026}"
         s.load_saved();
     });
     rt.frame(0.2);
-    // The owned recording viewed from another meeting: its Pause is the
-    // Ask pill's logo now, not a titlebar button.
     let managed = element(&rt, "meeting-pause");
     assert!(managed.label.as_deref().unwrap().starts_with("Pause"));
     assert!(rt.find("hex-stop").is_none());
