@@ -12,7 +12,8 @@ import sys
 CI_PATH = ".github/workflows/ci.yml"
 # Main pushes force the Linux matrix, so the fixture job must pass with it.
 REQUIRED = {"changes", "docs", "public VAD wav fixture", "windows-checks", "windows-integration", "CI Gate"}
-CONDITIONAL = {"relay", "tools", "tools-windows"}
+CONDITIONAL = {"relay", "tools", "tools-windows", "ui-kit-guard", "ui-kit"}
+ADDED_CONDITIONAL = {"ui-kit-guard", "ui-kit"}
 PULL_REQUEST_ONLY = {"rust-comments"}
 WINDOWS_SHARDS = {
     "windows (library-asr)", "windows (ui-asr)", "windows (admission-stress)",
@@ -73,10 +74,15 @@ def green_run(run, workflow_id, repository, repo_id):
 
 def verify_jobs(jobs, run_id, attempt, sha):
     names = Counter(job["name"] for job in jobs)
-    # Pull-request-only jobs may be absent: main runs made before the job existed never list it.
+    # Pull-request-only and newly added conditional jobs may be absent: main runs made before
+    # the job existed never list it. Older conditional jobs must be present (success or skipped).
     pr_only = Counter({name: count for name, count in names.items() if name in PULL_REQUEST_ONLY})
-    require(max(pr_only.values(), default=0) <= 1
-            and any(names - pr_only == Counter(REQUIRED | CONDITIONAL | platform) for platform in PLATFORM_TOPOLOGIES),
+    conditional = Counter({name: count for name, count in names.items() if name in CONDITIONAL})
+    added_conditional = Counter({name: count for name, count in names.items() if name in ADDED_CONDITIONAL})
+    require(max(pr_only.values(), default=0) <= 1 and max(conditional.values(), default=0) <= 1
+            and max(added_conditional.values(), default=0) <= 1
+            and all(names.get(name) == 1 for name in CONDITIONAL - ADDED_CONDITIONAL)
+            and any(names - pr_only - conditional == Counter(REQUIRED | platform) for platform in PLATFORM_TOPOLOGIES),
             "CI run has a missing, duplicate or unexpected job")
     for job in jobs:
         name = job["name"]
@@ -87,7 +93,7 @@ def verify_jobs(jobs, run_id, attempt, sha):
         require(job.get("conclusion") in allowed, f"{name} did not pass")
     # CI Gate validates the path flags; both tools jobs use the same flag.
     results = {job["name"]: job["conclusion"] for job in jobs}
-    require(results["tools"] == results["tools-windows"], "tools jobs disagree on the path-based skip")
+    require(results.get("tools") == results.get("tools-windows"), "tools jobs disagree on the path-based skip")
 
 
 def verify_ancestry(get, repo, sha):

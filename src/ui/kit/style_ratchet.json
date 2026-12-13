@@ -1,0 +1,322 @@
+{
+  "src/ui/ai_notes.rs": {
+    "kit_mut": 0,
+    "literals": 18,
+    "rune_kit": 3
+  },
+  "src/ui/annotations.rs": {
+    "kit_mut": 0,
+    "literals": 50,
+    "rune_kit": 6
+  },
+  "src/ui/annotations/filmstrip.rs": {
+    "kit_mut": 2,
+    "literals": 4,
+    "rune_kit": 3
+  },
+  "src/ui/annotations/notebooks.rs": {
+    "kit_mut": 0,
+    "literals": 25,
+    "rune_kit": 1
+  },
+  "src/ui/annotations/workflow.rs": {
+    "kit_mut": 0,
+    "literals": 19,
+    "rune_kit": 3
+  },
+  "src/ui/area.rs": {
+    "kit_mut": 0,
+    "literals": 26,
+    "rune_kit": 1
+  },
+  "src/ui/area_editor.rs": {
+    "kit_mut": 0,
+    "literals": 14,
+    "rune_kit": 5
+  },
+  "src/ui/area_migration.rs": {
+    "kit_mut": 0,
+    "literals": 29,
+    "rune_kit": 5
+  },
+  "src/ui/ask.rs": {
+    "kit_mut": 0,
+    "literals": 86,
+    "rune_kit": 7
+  },
+  "src/ui/ask_settings.rs": {
+    "kit_mut": 0,
+    "literals": 3,
+    "rune_kit": 7
+  },
+  "src/ui/ask_settings/local_picker.rs": {
+    "kit_mut": 0,
+    "literals": 4,
+    "rune_kit": 0
+  },
+  "src/ui/cards.rs": {
+    "kit_mut": 0,
+    "literals": 12,
+    "rune_kit": 0
+  },
+  "src/ui/check.rs": {
+    "kit_mut": 0,
+    "literals": 136,
+    "rune_kit": 7
+  },
+  "src/ui/cloud_ask.rs": {
+    "kit_mut": 0,
+    "literals": 6,
+    "rune_kit": 4
+  },
+  "src/ui/companies.rs": {
+    "kit_mut": 0,
+    "literals": 26,
+    "rune_kit": 3
+  },
+  "src/ui/diary.rs": {
+    "kit_mut": 0,
+    "literals": 63,
+    "rune_kit": 1
+  },
+  "src/ui/finder.rs": {
+    "kit_mut": 0,
+    "literals": 24,
+    "rune_kit": 2
+  },
+  "src/ui/hex.rs": {
+    "kit_mut": 0,
+    "literals": 31,
+    "rune_kit": 5
+  },
+  "src/ui/hex/readable.rs": {
+    "kit_mut": 0,
+    "literals": 2,
+    "rune_kit": 0
+  },
+  "src/ui/hex/settings.rs": {
+    "kit_mut": 6,
+    "literals": 67,
+    "rune_kit": 1
+  },
+  "src/ui/hex/settings/appearance.rs": {
+    "kit_mut": 0,
+    "literals": 15,
+    "rune_kit": 0
+  },
+  "src/ui/hex/settings/engine.rs": {
+    "kit_mut": 0,
+    "literals": 21,
+    "rune_kit": 4
+  },
+  "src/ui/hex/settings/host.rs": {
+    "kit_mut": 0,
+    "literals": 4,
+    "rune_kit": 2
+  },
+  "src/ui/hex/setup.rs": {
+    "kit_mut": 0,
+    "literals": 24,
+    "rune_kit": 0
+  },
+  "src/ui/home.rs": {
+    "kit_mut": 0,
+    "literals": 32,
+    "rune_kit": 1
+  },
+  "src/ui/icons.rs": {
+    "kit_mut": 0,
+    "literals": 3,
+    "rune_kit": 0
+  },
+  "src/ui/list.rs": {
+    "kit_mut": 0,
+    "literals": 45,
+    "rune_kit": 2
+  },
+  "src/ui/live.rs": {
+    "kit_mut": 0,
+    "literals": 57,
+    "rune_kit": 2
+  },
+  "src/ui/live/pill.rs": {
+    "kit_mut": 0,
+    "literals": 1,
+    "rune_kit": 0
+  },
+  "src/ui/live/recording_control.rs": {
+    "kit_mut": 0,
+    "literals": 8,
+    "rune_kit": 0
+  },
+  "src/ui/mcp_connect.rs": {
+    "kit_mut": 0,
+    "literals": 8,
+    "rune_kit": 0
+  },
+  "src/ui/meeting.rs": {
+    "kit_mut": 0,
+    "literals": 67,
+    "rune_kit": 2
+  },
+  "src/ui/meeting/note_frame.rs": {
+    "kit_mut": 0,
+    "literals": 5,
+    "rune_kit": 0
+  },
+  "src/ui/meeting/reading.rs": {
+    "kit_mut": 2,
+    "literals": 62,
+    "rune_kit": 2
+  },
+  "src/ui/meeting/sections.rs": {
+    "kit_mut": 0,
+    "literals": 8,
+    "rune_kit": 0
+  },
+  "src/ui/meeting_delete.rs": {
+    "kit_mut": 0,
+    "literals": 13,
+    "rune_kit": 1
+  },
+  "src/ui/memory.rs": {
+    "kit_mut": 0,
+    "literals": 103,
+    "rune_kit": 6
+  },
+  "src/ui/memory/deck.rs": {
+    "kit_mut": 0,
+    "literals": 9,
+    "rune_kit": 0
+  },
+  "src/ui/memory/landing.rs": {
+    "kit_mut": 0,
+    "literals": 24,
+    "rune_kit": 0
+  },
+  "src/ui/memory/layout.rs": {
+    "kit_mut": 0,
+    "literals": 1,
+    "rune_kit": 0
+  },
+  "src/ui/memory/settled.rs": {
+    "kit_mut": 0,
+    "literals": 7,
+    "rune_kit": 0
+  },
+  "src/ui/mod.rs": {
+    "kit_mut": 0,
+    "literals": 20,
+    "rune_kit": 1
+  },
+  "src/ui/models.rs": {
+    "kit_mut": 0,
+    "literals": 14,
+    "rune_kit": 2
+  },
+  "src/ui/more.rs": {
+    "kit_mut": 0,
+    "literals": 2,
+    "rune_kit": 1
+  },
+  "src/ui/nav.rs": {
+    "kit_mut": 0,
+    "literals": 33,
+    "rune_kit": 0
+  },
+  "src/ui/notes_status.rs": {
+    "kit_mut": 0,
+    "literals": 10,
+    "rune_kit": 0
+  },
+  "src/ui/people.rs": {
+    "kit_mut": 2,
+    "literals": 39,
+    "rune_kit": 3
+  },
+  "src/ui/people/pane.rs": {
+    "kit_mut": 0,
+    "literals": 41,
+    "rune_kit": 1
+  },
+  "src/ui/project.rs": {
+    "kit_mut": 0,
+    "literals": 27,
+    "rune_kit": 5
+  },
+  "src/ui/project_merge.rs": {
+    "kit_mut": 0,
+    "literals": 12,
+    "rune_kit": 4
+  },
+  "src/ui/prompt_library.rs": {
+    "kit_mut": 0,
+    "literals": 65,
+    "rune_kit": 0
+  },
+  "src/ui/relay.rs": {
+    "kit_mut": 0,
+    "literals": 21,
+    "rune_kit": 2
+  },
+  "src/ui/response_times.rs": {
+    "kit_mut": 0,
+    "literals": 4,
+    "rune_kit": 0
+  },
+  "src/ui/roles.rs": {
+    "kit_mut": 0,
+    "literals": 4,
+    "rune_kit": 0
+  },
+  "src/ui/rows.rs": {
+    "kit_mut": 0,
+    "literals": 23,
+    "rune_kit": 0
+  },
+  "src/ui/tasks.rs": {
+    "kit_mut": 0,
+    "literals": 185,
+    "rune_kit": 5
+  },
+  "src/ui/tasks_board.rs": {
+    "kit_mut": 5,
+    "literals": 36,
+    "rune_kit": 5
+  },
+  "src/ui/teams.rs": {
+    "kit_mut": 0,
+    "literals": 10,
+    "rune_kit": 2
+  },
+  "src/ui/todo.rs": {
+    "kit_mut": 0,
+    "literals": 12,
+    "rune_kit": 0
+  },
+  "src/ui/updates.rs": {
+    "kit_mut": 0,
+    "literals": 25,
+    "rune_kit": 2
+  },
+  "src/ui/widgets.rs": {
+    "kit_mut": 0,
+    "literals": 96,
+    "rune_kit": 10
+  },
+  "src/ui/widgets/page.rs": {
+    "kit_mut": 0,
+    "literals": 2,
+    "rune_kit": 0
+  },
+  "src/ui/widgets/pane.rs": {
+    "kit_mut": 0,
+    "literals": 1,
+    "rune_kit": 0
+  },
+  "src/ui/widgets/state.rs": {
+    "kit_mut": 0,
+    "literals": 3,
+    "rune_kit": 1
+  }
+}

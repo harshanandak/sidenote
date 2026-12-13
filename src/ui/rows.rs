@@ -67,10 +67,13 @@ pub(super) struct Task<'a> {
     pub toggle: Option<Action>,
 }
 
-fn shell(r: &Row<'_>, wide: bool, p: Palette) -> El {
-    let (x, y) = if wide { (12.0, 10.0) } else { (8.0, 8.0) };
-    let e = row().w_full().items_start().px(x).py(y);
-    let e = e.gap(10.0).radius(8.0);
+fn shell(r: &Row<'_>, compact: bool, p: Palette) -> El {
+    let variant = if compact {
+        super::kit::list_row::ListRowVariant::Regular
+    } else {
+        super::kit::list_row::ListRowVariant::Tall
+    };
+    let e = super::kit::list_row::shell(variant).items_start();
     if !r.interactive {
         return e;
     }
@@ -190,7 +193,7 @@ pub(super) fn task_row(t: Task<'_>, density: Density, width: f32, reduced: bool,
         icon = icon.transition(Transition::blur_replace().springs(pair::SNAP));
     }
     let meeting_rail = matches!(density, Density::MeetingRail);
-    let shell = shell(&t.row, wide, p);
+    let shell = shell(&t.row, meeting_rail, p);
     let shell = if meeting_rail {
         shell.px(0.0).py(0.0).gap(8.0)
     } else {
@@ -378,6 +381,9 @@ fn sheet(width: f32, reduced: bool, p: Palette) -> El {
 }
 
 pub(super) fn scene(s: &State, cx: &mut Cx<State>, p: Palette) -> El {
+    if let Some(gallery) = super::review_scenes::kit::gallery_for(s) {
+        return super::review_scenes::kit::render(gallery, s, cx, p);
+    }
     let width = cx.layout_with("rows-sheet", |r| r[2] as i32);
     let width = width.map_or(s.app_w.get(), |w| w as f32);
     let page = col().w_full().h_full().padding(16.0).fill(p.bg);
