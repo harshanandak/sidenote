@@ -62,6 +62,29 @@ fn isolated_test() -> bool {
     true
 }
 
+#[cfg(test)]
+fn background_busy(s: &State) -> bool {
+    s.asks.values().any(|r| r.live)
+        || (s.ai_notes.pending.is_some() && !s.ai_notes.scene)
+        || s.edit_busy
+        || s.memory.refresh_pending
+        || s.areas.refresh_pending
+        || s.areas.pending.is_some()
+}
+
+#[cfg(test)]
+fn drain_background_workers(rt: &mut Runtime<State>) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while background_busy(&rt.state) && std::time::Instant::now() < deadline {
+        rt.frame(0.0);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(
+        !background_busy(&rt.state),
+        "background workers did not drain"
+    );
+}
+
 fn runtime() -> Runtime<State> {
     #[cfg(test)]
     crate::test_paths::isolate();
@@ -202,20 +225,7 @@ fn idle_cpu_delayed_empty_poll_sleeps() {
     // arriving mid-frame would make the poll non-empty and legitimately reschedule via
     // apply_pending's waker, which is what flaked under CPU load.
     // Same in-flight set apply_pending waits on for a headless render.
-    let busy = |s: &State| {
-        s.asks.values().any(|r| r.live)
-            || (s.ai_notes.pending.is_some() && !s.ai_notes.scene)
-            || s.edit_busy
-            || s.memory.refresh_pending
-            || s.areas.refresh_pending
-            || s.areas.pending.is_some()
-    };
-    let deadline = std::time::Instant::now() + Duration::from_secs(30);
-    while busy(&rt.state) && std::time::Instant::now() < deadline {
-        rt.frame(0.0);
-        std::thread::sleep(Duration::from_millis(1));
-    }
-    assert!(!busy(&rt.state), "background workers did not drain");
+    drain_background_workers(&mut rt);
     let wakes = Arc::new(AtomicUsize::new(0));
     let count = wakes.clone();
     rt.state.waker = Some(Arc::new(move || {
@@ -433,6 +443,7 @@ fn idle_cpu_hidden_window_live_ask_does_not_repaint() {
     let mut rt = runtime();
     rt.settle_all();
     rt.frame(0.0);
+    drain_background_workers(&mut rt);
     // A live Ask on the current scope, as its ticker thread leaves it.
     let key = rt.state.ask_key();
     let mut run = AskRun::stand_in("Codex", &["Reading the meeting..."], 3);
