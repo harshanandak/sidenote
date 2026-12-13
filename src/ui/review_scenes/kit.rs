@@ -16,7 +16,7 @@ pub(in crate::ui) enum Gallery {
 }
 
 thread_local! {
-    static GALLERY: Cell<Option<Gallery>> = Cell::new(None);
+    static GALLERY: Cell<Option<Gallery>> = const { Cell::new(None) };
 }
 
 pub(in crate::ui) const SCENES: &[Scene] = &[

@@ -815,6 +815,8 @@ jobs:
         with:
           path: *cargo-cache-paths
           key: *windows-cargo-cache-key
+      - name: Build headless renderer
+        run: cargo build --locked --features dev -p sidenote --bin sidenote
       - name: Render kit gallery
         run: python -I src/ui/kit/gallery/check.py --output artifacts/kit
       - name: Upload kit gallery artifacts
