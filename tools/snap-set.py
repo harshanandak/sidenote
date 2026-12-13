@@ -51,7 +51,7 @@ def main() -> int:
     if len(set(args.scenes)) != len(args.scenes):
         parser.error("duplicate scene name")
 
-    out = args.out
+    out = args.out.resolve()  # subprocesses run with cwd=ROOT
     out.mkdir(parents=True, exist_ok=True)
     for scene in args.scenes:
         for theme in ("dark", "light"):
