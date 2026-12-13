@@ -56,7 +56,7 @@
   },
   "src/ui/cards.rs": {
     "kit_mut": 0,
-    "literals": 18,
+    "literals": 12,
     "rune_kit": 0
   },
   "src/ui/check.rs": {
@@ -221,7 +221,7 @@
   },
   "src/ui/nav.rs": {
     "kit_mut": 0,
-    "literals": 43,
+    "literals": 33,
     "rune_kit": 0
   },
   "src/ui/notes_status.rs": {
@@ -271,7 +271,7 @@
   },
   "src/ui/rows.rs": {
     "kit_mut": 0,
-    "literals": 25,
+    "literals": 23,
     "rune_kit": 0
   },
   "src/ui/tasks.rs": {
@@ -301,8 +301,8 @@
   },
   "src/ui/widgets.rs": {
     "kit_mut": 0,
-    "literals": 112,
-    "rune_kit": 14
+    "literals": 96,
+    "rune_kit": 10
   },
   "src/ui/widgets/page.rs": {
     "kit_mut": 0,
@@ -316,7 +316,7 @@
   },
   "src/ui/widgets/state.rs": {
     "kit_mut": 0,
-    "literals": 6,
+    "literals": 3,
     "rune_kit": 1
   }
 }

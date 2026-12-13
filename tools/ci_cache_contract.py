@@ -27,8 +27,9 @@ RESTORE = "actions/cache/restore"
 SAVE = "actions/cache/save"
 UPLOAD = "actions/upload-artifact"
 DOWNLOAD = "actions/download-artifact"
-CARGO_JOBS = {"linux", "windows", "windows-checks", "windows-integration"}
-RESTORE_ONLY = {"linux", "windows"}
+CARGO_JOBS = {"linux", "windows", "windows-checks", "windows-integration", "ui-kit"}
+RESTORE_ONLY = {"linux", "windows", "ui-kit"}
+SHARDED_RESTORE_ONLY = {"linux", "windows"}
 PATHS = [
     "~/.cargo/registry",
     "~/.cargo/git",
@@ -266,7 +267,7 @@ def self_test(workflow):
 
     valid_workflow()
     rejects(pr_cache_write, "save must require")
-    for job_id in sorted(RESTORE_ONLY):
+    for job_id in sorted(SHARDED_RESTORE_ONLY):
         def second_cache_writer(document):
             add_cache_writer(document, f"{job_id}-coverage")["with"]["key"] = f"shared-{job_id}-cache"
 

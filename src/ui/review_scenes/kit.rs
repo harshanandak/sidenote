@@ -1,4 +1,5 @@
 use super::Scene;
+use crate::ui::kit::tokens::{Radius, Space};
 use crate::ui::{State, cards, hex, icons, nav, roles, rows, theme, theme::Palette, widgets};
 use rune::{Cx, El, col, el, row};
 use sidenote::core::Urgency;
@@ -120,6 +121,7 @@ fn apply_preview_state(
     control: El,
     role: widgets::ButtonRole,
     state: PreviewState,
+    radius: f32,
     p: Palette,
 ) -> El {
     match state {
@@ -139,20 +141,20 @@ fn apply_preview_state(
             control.child(
                 el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
                     .fill(overlay)
-                    .radius(8.0),
+                    .radius(radius),
             )
         }
-        PreviewState::Focus => control.outline(2.0, 2.0, p.accent),
+        PreviewState::Focus => control.outline(Space::X2, Space::X2, p.accent),
         PreviewState::Disabled => control.disabled(true).inert().dim(0.5),
     }
 }
 
 fn button_variant_group(title: &str, slug: &str, role: widgets::ButtonRole, p: Palette) -> El {
-    let mut controls = row().flex_wrap().gap(8.0);
+    let mut controls = row().flex_wrap().gap(Space::X8);
     for (label, state) in PREVIEW_STATES {
         let key = format!("kit-button-{slug}-{}", label.to_lowercase());
         let control = widgets::button(label, &key, role, p);
-        controls = controls.child(apply_preview_state(control, role, state, p));
+        controls = controls.child(apply_preview_state(control, role, state, Radius::BUTTON, p));
     }
     col()
         .gap(roles::META_GAP)
@@ -161,7 +163,7 @@ fn button_variant_group(title: &str, slug: &str, role: widgets::ButtonRole, p: P
 }
 
 fn icon_button_group(p: Palette) -> El {
-    let mut controls = row().flex_wrap().gap(8.0);
+    let mut controls = row().flex_wrap().gap(Space::X8);
     for (label, state) in PREVIEW_STATES {
         let key = format!("kit-button-icon-{}", label.to_lowercase());
         let control = widgets::icon_button(
@@ -175,6 +177,7 @@ fn icon_button_group(p: Palette) -> El {
             control,
             widgets::ButtonRole::Ghost,
             state,
+            Radius::ICON_BUTTON,
             p,
         ));
     }
@@ -296,7 +299,7 @@ fn nav_item_gallery(s: &State, dark: bool, p: Palette) -> El {
     let panes = row()
         .w_full()
         .grow(1.0)
-        .min_h(0.0)
+        .min_h(Space::X0)
         .gap(roles::SECTION_GAP)
         .items_start()
         .child(

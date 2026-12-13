@@ -20,7 +20,7 @@ SELECTED = "a" * 40
 MAIN = "b" * 40
 OLDER = "c" * 40
 NAMES = (
-    "changes", "docs", "windows-checks", "windows-integration", "CI Gate", "public VAD wav fixture",
+    "changes", "docs", "windows-checks", "windows-integration", "ui-kit-guard", "ui-kit", "CI Gate", "public VAD wav fixture",
 )
 WINDOWS_SHARDS = (
     "windows (library-asr)", "windows (ui-asr)", "windows (admission-stress)",

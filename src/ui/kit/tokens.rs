@@ -8,6 +8,7 @@ use rune_motion::Spring;
 pub struct Space;
 
 impl Space {
+    pub const X0: f32 = 0.0;
     pub const X2: f32 = 2.0;
     pub const X4: f32 = 4.0;
     pub const X6: f32 = 6.0;
@@ -41,7 +42,7 @@ impl Radius {
     pub const PILL: f32 = 999.0;
 }
 
-/// Control and page sizes, in points.
+/// Control and page sizes, in points. The page-column tokens are retained for Phase 2.
 pub struct Size;
 
 impl Size {
