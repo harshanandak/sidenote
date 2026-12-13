@@ -7,7 +7,7 @@ pub fn switch(on: bool, p: Palette) -> El {
     let (track, knob_fill, knob_left) = if on {
         (
             p.switch_on,
-            p.button_ink,
+            p.switch_knob,
             Size::SWITCH_W - Space::X2 - Size::SWITCH_KNOB,
         )
     } else {
