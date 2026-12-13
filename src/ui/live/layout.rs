@@ -60,6 +60,75 @@ mod tests {
             .unwrap_or_else(|| panic!("missing {key}"))
     }
 
+    struct NativeFake {
+        status: std::sync::Mutex<sidenote_recorder::RecorderStatus>,
+        paused: std::sync::Mutex<Vec<String>>,
+        stopped: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl sidenote_recorder::RecorderBackend for NativeFake {
+        fn kind(&self) -> sidenote_recorder::BackendKind {
+            sidenote_recorder::BackendKind::Native
+        }
+
+        fn availability(&self) -> sidenote_recorder::Availability {
+            sidenote_recorder::Availability::Ready
+        }
+
+        fn start(
+            &self,
+            _request: &sidenote_recorder::StartRequest,
+        ) -> Result<sidenote_recorder::RecordingId, sidenote_recorder::RecorderError> {
+            Err(sidenote_recorder::RecorderError::Busy)
+        }
+
+        fn stop(
+            &self,
+            id: &sidenote_recorder::RecordingId,
+        ) -> Result<sidenote_recorder::StopReport, sidenote_recorder::RecorderError> {
+            self.stopped
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .push(id.as_str().to_owned());
+            *self
+                .status
+                .lock()
+                .unwrap_or_else(|error| error.into_inner()) =
+                sidenote_recorder::RecorderStatus::Idle;
+            Ok(sidenote_recorder::StopReport {
+                id: id.clone(),
+                duration_ms: Some(754_000),
+            })
+        }
+
+        fn pause(
+            &self,
+            id: &sidenote_recorder::RecordingId,
+        ) -> Result<(), sidenote_recorder::RecorderError> {
+            self.paused
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .push(id.as_str().to_owned());
+            Ok(())
+        }
+
+        fn status(
+            &self,
+        ) -> Result<sidenote_recorder::RecorderStatus, sidenote_recorder::RecorderError> {
+            Ok(self
+                .status
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .clone())
+        }
+
+        fn levels(
+            &self,
+        ) -> Result<Option<sidenote_recorder::Levels>, sidenote_recorder::RecorderError> {
+            Ok(None)
+        }
+    }
+
     #[test]
     fn transcript_error_marks_the_transcript_tab_while_notes_is_selected() {
         if isolated_process::run(
@@ -495,6 +564,100 @@ mod tests {
         tap(&mut rt, "hex-stop");
         assert!(rt.state.hex_stop_pending(), "Stop dispatched the stop");
     });
+
+    facts_fixture!(
+        native_recording_pill_wins_over_the_open_saved_meeting,
+        |rt| {
+            let fake = std::sync::Arc::new(NativeFake {
+                status: std::sync::Mutex::new(sidenote_recorder::RecorderStatus::Recording {
+                    id: sidenote_recorder::RecordingId::new("1800000000001-2").unwrap(),
+                    started_at_ms: 1_800_000_000_000,
+                }),
+                paused: std::sync::Mutex::new(Vec::new()),
+                stopped: std::sync::Mutex::new(Vec::new()),
+            });
+            rt.update(|s, _| {
+                let root = core::state_dir();
+                let mut saved_b =
+                    meeting_parts::Meeting::begin(&root, "1800000000000-1", 1_800_000_001_000)
+                        .unwrap();
+                saved_b.pause(&root).unwrap();
+                saved_b.parts[0].duration_ms = 3_720_000;
+                saved_b.save(&root).unwrap();
+                s.hex.native_recorder = Some(fake.clone());
+                s.hex.status = None;
+            });
+            settle(&mut rt);
+            assert_eq!(
+                rt.state
+                    .live
+                    .as_ref()
+                    .and_then(|l| l.session.as_ref())
+                    .map(|m| (m.id.clone(), m.phase)),
+                Some(("1800000000001-2".into(), SavedPhase::Recording)),
+                "stage1 live session"
+            );
+            rt.update(|s, _| {
+                s.selected = Some("1800000000000-1".into());
+                s.meeting_ui.tabs = false;
+                s.load_saved();
+            });
+            assert_eq!(
+                rt.state
+                    .live
+                    .as_ref()
+                    .and_then(|l| l.session.as_ref())
+                    .map(|m| (m.id.clone(), m.phase)),
+                Some(("1800000000001-2".into(), SavedPhase::Recording)),
+                "stage2 live session"
+            );
+            settle(&mut rt);
+            assert_eq!(
+                meeting_parts::read(&core::state_dir(), "1800000000000-1")
+                    .unwrap()
+                    .unwrap()
+                    .phase,
+                SavedPhase::Paused,
+                "persisted B phase"
+            );
+            assert_eq!(rt.state.selected.as_deref(), Some("1800000000000-1"));
+            assert!(!rt.state.on_live());
+            assert_eq!(
+                element(&rt, "recording-pill-time").text.as_deref(),
+                Some("12:34"),
+                "the pill shows the active recording's clock, not the open meeting's"
+            );
+            assert!(
+                rt.find("meeting-pause").is_some(),
+                "Pause for the active recording"
+            );
+            assert!(
+                rt.find("meeting-resume").is_none(),
+                "no Resume for the open meeting"
+            );
+            assert!(rt.find("hex-stop").is_none());
+            assert_eq!(
+                element(&rt, "meeting-recorded-time").text.as_deref(),
+                Some("Paused \u{b7} 1:02:00 recorded"),
+                "the open meeting keeps its own status separately"
+            );
+            tap(&mut rt, "meeting-pause");
+            assert_eq!(
+                *fake
+                    .paused
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner()),
+                ["1800000000001-2"],
+                "Pause acted on the active native recording"
+            );
+            assert!(
+                fake.stopped
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .is_empty()
+            );
+        }
+    );
 
     facts_fixture!(
         idless_initial_capture_shows_no_clock_before_adoption,

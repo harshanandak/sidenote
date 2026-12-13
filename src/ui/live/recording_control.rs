@@ -226,12 +226,11 @@ pub(in crate::ui) fn parts_control(s: &State, p: Palette) -> Option<El> {
         return None;
     }
     let pending_start = m.as_ref().is_some_and(|m| m.pending_start_ms.is_some());
-    let owned_live = m.is_none()
-        && s.live.as_ref().is_some_and(|live| {
-            live.session.as_ref().is_some_and(|sess| {
-                sess.phase == SavedPhase::Recording && sess.pending_start_ms.is_none()
-            }) && live.owns_observation(s)
-        });
+    let owned_live = s.live.as_ref().is_some_and(|live| {
+        live.session.as_ref().is_some_and(|sess| {
+            sess.phase == SavedPhase::Recording && sess.pending_start_ms.is_none()
+        }) && live.owns_observation(s)
+    });
     let recording = (is_recording(s, &m) && !pending_start) || owned_live;
     let show_actions = !pending_start
         || m.as_ref()
@@ -264,7 +263,25 @@ pub(in crate::ui) fn parts_control(s: &State, p: Palette) -> Option<El> {
                 && s.live.as_ref().is_some_and(|live| live.session.is_some())
                 && crate::ui::hex::recording_id(s).is_some())))
             || (m.is_some() && shown_part.is_none()));
+    let active_id = owned_live
+        .then(|| {
+            s.live
+                .as_ref()
+                .and_then(|live| live.session.as_ref())
+                .map(|sess| sess.id.clone())
+        })
+        .flatten();
+    let active_elapsed = active_id
+        .as_ref()
+        .filter(|id| m.as_ref().is_none_or(|meeting| &meeting.id != *id))
+        .map(|_| {
+            let live = s.live.as_ref().unwrap();
+            stamp(recording_elapsed_secs(live, live.session.as_ref().unwrap()))
+        });
     let elapsed = || {
+        if let Some(text) = &active_elapsed {
+            return text.clone();
+        }
         m.as_ref().map_or_else(
             || {
                 s.live
@@ -323,13 +340,16 @@ pub(in crate::ui) fn parts_control(s: &State, p: Palette) -> Option<El> {
             !live,
         ));
     } else if recording {
-        let meeting_id = m.as_ref().map(|meeting| meeting.id.clone()).or_else(|| {
-            s.live
-                .as_ref()
-                .and_then(|live| live.session.as_ref())
-                .filter(|sess| sess.phase == SavedPhase::Recording)
-                .map(|sess| sess.id.clone())
-        });
+        let meeting_id = active_id
+            .clone()
+            .or_else(|| m.as_ref().map(|meeting| meeting.id.clone()))
+            .or_else(|| {
+                s.live
+                    .as_ref()
+                    .and_then(|live| live.session.as_ref())
+                    .filter(|sess| sess.phase == SavedPhase::Recording)
+                    .map(|sess| sess.id.clone())
+            });
         let wire_id = crate::ui::hex::recording_id(s);
         let start_ms = crate::ui::hex::recording_start_ms(s);
         let pause = pill::logo(p, false, status);
