@@ -42,7 +42,7 @@ impl Radius {
     pub const PILL: f32 = 999.0;
 }
 
-/// Control and page sizes, in points. The page-column tokens are retained for Phase 2.
+/// Control and page sizes, in points.
 pub struct Size;
 
 impl Size {
