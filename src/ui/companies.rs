@@ -1134,6 +1134,9 @@ mod tests {
         let title = rect("No meetings yet");
         let body = rect("Meetings with this company will appear here.");
         assert_eq!(title[3], 20.0);
-        assert_eq!(body[1] - (title[1] + title[3]), 4.0);
+        assert_eq!(
+            body[1] - (title[1] + title[3]),
+            crate::ui::kit::tokens::Space::X6
+        );
     }
 }

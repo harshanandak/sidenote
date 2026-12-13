@@ -25,6 +25,7 @@ pub(crate) fn icon_button_with_state(
     let mut paint = button::paint(variant, p);
     if matches!(variant, ButtonVariant::Neutral) {
         paint.ink = p.soft;
+        paint.border = None;
     }
     if !matches!(variant, ButtonVariant::Primary) {
         paint.fill = rune::Color::TRANSPARENT;

@@ -3015,7 +3015,10 @@ mod refresh_tests {
             let [header_x, _, header_w, _] = page_rect(&rt, "screen-header");
             assert_eq!((title_x, title_w), (header_x, header_w));
             assert_eq!((body_x, body_w), (header_x, header_w));
-            assert_eq!(body_y - (title_y + title_h), 4.0);
+            assert_eq!(
+                body_y - (title_y + title_h),
+                crate::ui::kit::tokens::Space::X6
+            );
         }
     }
 

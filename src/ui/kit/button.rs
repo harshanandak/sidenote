@@ -27,7 +27,8 @@ pub(crate) fn paint(variant: ButtonVariant, p: Palette) -> ButtonPaint {
     };
     let fill = match variant {
         ButtonVariant::Primary => p.button_fill,
-        _ => p.chip,
+        ButtonVariant::Neutral => p.card,
+        ButtonVariant::Danger => p.chip,
     };
     let (hover, pressed) = if matches!(variant, ButtonVariant::Primary) {
         (p.button_primary_hover, p.button_primary_pressed)
@@ -39,7 +40,11 @@ pub(crate) fn paint(variant: ButtonVariant, p: Palette) -> ButtonPaint {
         fill,
         hover,
         pressed,
-        border: matches!(variant, ButtonVariant::Danger).then_some(p.danger_border),
+        border: match variant {
+            ButtonVariant::Neutral => Some(p.button_border),
+            ButtonVariant::Danger => Some(p.danger_border),
+            ButtonVariant::Primary => None,
+        },
     }
 }
 
