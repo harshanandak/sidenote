@@ -355,6 +355,7 @@ pub struct State {
     /// The Ask bar is open: its box has focus. It follows `question.focused` one commit late, from
     /// `poll`, because a click into a field is a settle commit and those land without motion.
     pub ask_open: bool,
+    ask_open_pending: Option<bool>,
     ask_scroll: ask::DockScroll,
     pub runner_open: bool,
     pub ask_settings: ask_settings::AskSettings,
@@ -758,6 +759,7 @@ impl State {
             runner_found,
             agents_rechecked: false,
             ask_open: false,
+            ask_open_pending: None,
             ask_scroll: ask::DockScroll::default(),
             runner_open: false,
             ask_settings: ask_settings::AskSettings::new(&prefs),
@@ -2578,6 +2580,14 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     s.footer_minute = minute;
     changed |= ask::poll_runner_refresh(s, tx);
     let ask_open = ask::focus_open(s, tx);
+    let ask_open =
+        if ask_open != s.ask_open && tx.input_waiting() && s.ask_open_pending != Some(ask_open) {
+            s.ask_open_pending = Some(ask_open);
+            s.ask_open
+        } else {
+            s.ask_open_pending = None;
+            ask_open
+        };
     changed |= ask::poll_scroll(s, tx);
     if s.ask_open != ask_open {
         if s.question.focused {
@@ -3153,6 +3163,11 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                 )),
         );
     }
+    let main = if on_hex && narrow_drawer_open(s) {
+        main.inert()
+    } else {
+        main
+    };
     let main = main.child(content);
     let mut app = col().key("app").w_full().h_full().fill(p.bg);
     let open = s.sidebar_is_open();

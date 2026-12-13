@@ -3530,14 +3530,38 @@ fn ask_card_pages() -> impl Iterator<Item = (Runtime<State>, theme::Palette)> {
 }
 
 fn focus_ask_card(rt: &mut Runtime<State>) {
-    // A pointer press on the already-focused editor blurs it under the new
-    // Rune pin (see PR #1150 notes); only tap to focus when unfocused.
-    if !rt.state.question.focused {
-        tap(rt, "ask-input");
-    }
+    tap(rt, "ask-input");
     poll_ask_bar(rt);
     assert!(rt.state.question.focused);
 }
+#[test]
+fn tapping_the_focused_ask_editor_keeps_focus() {
+    if in_parent("tapping_the_focused_ask_editor_keeps_focus") {
+        return;
+    }
+    let mut rt = page();
+    rt.poll = Some(poll);
+    focus_ask_card(&mut rt);
+    rt.key(rune::Key::Text("hello world".into()).into());
+    rt.frame(0.2);
+    assert!(rt.state.question.focused);
+    tap(&mut rt, "ask-input");
+    assert!(
+        rt.state.question.focused && ask_editor(&rt).focused,
+        "tapping the focused editor kept its focus"
+    );
+    poll_ask_bar(&mut rt);
+    assert!(
+        rt.state.question.focused && ask_editor(&rt).focused,
+        "the editor stayed focused after poll"
+    );
+    tap(&mut rt, "ask-input");
+    assert!(
+        rt.state.question.focused && ask_editor(&rt).focused,
+        "a second tap kept the editor's focus"
+    );
+}
+
 fn ask_cell(size: (f32, f32), dark: bool, open: fn(&mut State)) -> Runtime<State> {
     let mut rt = ask_page_fixture(size);
     rt.set_system_dark(dark);
@@ -8954,11 +8978,13 @@ fn ask_hidden_ctrl_j_from_ask_controls_and_menus_matches_the_input() {
         assert!(element(&rt, key).focused, "{key}");
         assert_ctrl_j_tucks_and_restores(&mut rt);
     }
-    focus_ask_card(&mut rt);
+    poll_ask_bar(&mut rt);
+    assert!(rt.state.question.focused);
     tap(&mut rt, "ask-options");
     assert!(rt.find("ask-options-menu").is_some());
     assert_ctrl_j_tucks_and_restores(&mut rt);
-    focus_ask_card(&mut rt);
+    poll_ask_bar(&mut rt);
+    assert!(rt.state.question.focused);
     tap(&mut rt, "ask-options");
     tap(&mut rt, "ask-options-model");
     settle_ask_bar(&mut rt);

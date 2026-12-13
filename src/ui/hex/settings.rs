@@ -3160,9 +3160,6 @@ pub fn pane(
     doc = doc.child(body(s, k, p, layer, page, tab));
     if drawer {
         let top = Some(crate::ui::TITLEBAR_H);
-        // Scope the modal to this wrapper: nodes behind a whole-window modal are
-        // inert, which would also inert the spliced page header below. Inside the
-        // host only the scrim is inert; the header (outside the host) stays live.
         layer.push(
             rune::el()
                 .key("settings-modal-host")
@@ -3186,6 +3183,20 @@ pub fn pane(
                             if !nav::dismiss_titlebar_start_notice(s, tx) {
                                 close_drawer(s);
                             }
+                        })
+                        .key_layer(|s: &mut State, e: &KeyEvent, tx: &mut Tx| {
+                            let _ = s;
+                            if e.key == Key::Tab
+                                && !e.mods.ctrl
+                                && !e.mods.cmd
+                                && !e.mods.alt
+                                && !e.mods.logo
+                                && !tx.focus_within("settings-drawer")
+                            {
+                                tx.focus("settings-back", true);
+                                return true;
+                            }
+                            false
                         })
                         .modal_scope("settings-modal-host"),
                 ),
@@ -4891,6 +4902,53 @@ pub(super) mod tests {
                 .all(|element| element.key.as_deref() != Some("phone-drawer-titlebar-patch")),
             "the patch leaves with the drawer"
         );
+    }
+
+    #[test]
+    fn narrow_settings_drawer_tabs_stay_in_the_drawer() {
+        crate::test_paths::isolate();
+        let mut state = State::new();
+        state.open_hex();
+        let mut rt = settings_runtime(state, (390.0, 844.0));
+        rt.on_key = Some(crate::ui::on_key);
+        rt.set_system_dark(false);
+        rt.settle_all();
+        rt.frame(0.0);
+        tap_key(&mut rt, "sidebar-toggle");
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(rt.find("settings-drawer").is_some());
+        let body = rt
+            .elements()
+            .into_iter()
+            .find(|element| element.key.as_deref() == Some("settings-header-back"))
+            .expect("body control behind the scrim");
+        assert!(body.inert, "the body behind the scrim is inert");
+        rt.update(|_, tx| tx.focus("sidebar-toggle", true));
+        rt.frame(0.05);
+        let focused_path = |rt: &rune::Runtime<State>| {
+            rt.elements()
+                .into_iter()
+                .find(|element| element.focused)
+                .map(|element| element.path)
+        };
+        for shift in [false, true] {
+            for _ in 0..16 {
+                rt.key(rune::KeyEvent {
+                    key: rune::Key::Tab,
+                    mods: rune::Mods {
+                        shift,
+                        ..rune::Mods::default()
+                    },
+                });
+                rt.frame(0.05);
+                let path = focused_path(&rt).expect("a drawer control keeps focus");
+                assert!(
+                    path.contains("settings-drawer"),
+                    "Tab with shift={shift} left the drawer: {path}"
+                );
+            }
+        }
     }
 
     #[test]

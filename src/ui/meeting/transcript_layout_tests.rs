@@ -272,7 +272,6 @@ fn source_jump_still_targets_the_grouped_transcript_paragraph() {
     rt.update(|s, tx| s.jump("0:24", "meeting-source".into(), tx));
     rt.settle_all();
     rt.frame(0.0);
-    // The jump splits the grouped paragraph at the highlighted line.
     assert_eq!(
         element(&rt, "line-23/transcript-words").text.as_deref(),
         Some("After the break.")

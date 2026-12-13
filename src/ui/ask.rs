@@ -1304,8 +1304,6 @@ pub(super) fn poll_runner_refresh(s: &mut State, tx: &mut Tx) -> bool {
             return false;
         }
     };
-    // A discovery that finished while the picker was closed by Escape still
-    // updates the runner list, but its error is not surfaced after dismissal.
     if !visible && result.is_err() {
         return false;
     }
@@ -2408,7 +2406,11 @@ fn overlay_at(
             .motion(motion.card)
             .child(top_slot)
     };
-    let pill = col().key("ask-pill").w_full().radius(ASK_HEIGHT / 2.0);
+    let pill = col()
+        .key("ask-pill")
+        .w_full()
+        .radius(ASK_HEIGHT / 2.0)
+        .pixel_snap(false);
     // The focus surface extends below the field without moving the field.
     let dock = col()
         .key("ask-controls")
