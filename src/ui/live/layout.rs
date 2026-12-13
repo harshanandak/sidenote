@@ -482,7 +482,7 @@ mod tests {
 
     facts_fixture!(unlinked_capture_agrees_with_the_retirement_banner, |rt| {
         observe_start(&mut rt, Phase::Starting, None);
-        let reason = "Hex recorded, but Sidenote could not identify the meeting.";
+        let reason = "The recording started, but Sidenote could not identify the meeting.";
         rt.update(|s, _| {
             s.hex.status = None;
             s.live_notes = TextEdit::new("Unsaved fixture draft");

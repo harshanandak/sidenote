@@ -274,6 +274,15 @@ pub fn native_availability() -> Availability {
     }
 }
 
+/// Writes a transcription-engine startup failure to the app log. The factory
+/// now runs after recording starts, so this is the log counterpart of the
+/// error the meeting manifest will carry.
+fn log_worker_startup_error(error: &RecorderError) {
+    crate::listener::log_process(&format!(
+        "built-in recorder transcription engine failed to start: {error}"
+    ));
+}
+
 /// Builds one worker transcriber for a recording, or fails with
 /// [`RecorderError::Unavailable`] naming precisely what is missing.
 pub fn worker_transcriber() -> Result<Box<dyn Transcriber>, RecorderError> {
@@ -285,22 +294,28 @@ pub fn worker_transcriber() -> Result<Box<dyn Transcriber>, RecorderError> {
         cfg!(windows),
     );
     if !missing.is_empty() {
-        return Err(RecorderError::Unavailable(format!(
-            "built-in recorder needs {}",
-            missing.join("; ")
-        )));
+        let error =
+            RecorderError::Unavailable(format!("built-in recorder needs {}", missing.join("; ")));
+        log_worker_startup_error(&error);
+        return Err(error);
     }
     let (exe, (model_path, kind)) = match (worker, model) {
         (Some(exe), Some(model)) => (exe, model),
         _ => {
-            return Err(RecorderError::Unavailable(
+            let error = RecorderError::Unavailable(
                 "built-in recorder worker or GGUF model is missing".to_owned(),
-            ));
+            );
+            log_worker_startup_error(&error);
+            return Err(error);
         }
     };
     match WorkerTranscriber::spawn(&exe, &model_path, kind, Vec::new()) {
         Ok(worker) => Ok(Box::new(worker)),
-        Err(error) => Err(RecorderError::Unavailable(error.to_string())),
+        Err(error) => {
+            let error = RecorderError::Unavailable(error.to_string());
+            log_worker_startup_error(&error);
+            Err(error)
+        }
     }
 }
 
@@ -870,7 +885,9 @@ mod tests {
     }
 
     #[test]
-    fn the_worker_factory_reports_what_is_missing() {
+    fn the_worker_factory_reports_and_logs_what_is_missing() {
+        let path = crate::core::log_path();
+        let before = std::fs::read_to_string(&path).unwrap_or_default().len();
         match worker_transcriber() {
             Err(RecorderError::Unavailable(message)) => {
                 assert!(message.contains("built-in recorder needs"), "{message}");
@@ -878,6 +895,12 @@ mod tests {
             Err(other) => panic!("expected Unavailable, got {other:?}"),
             Ok(_) => panic!("worker spawned without a resolved GGUF model"),
         }
+        let log = std::fs::read_to_string(&path).unwrap();
+        let added = log.get(before..).unwrap_or(&log);
+        assert!(
+            added.contains("built-in recorder transcription engine failed to start: recorder unavailable: built-in recorder needs"),
+            "{added}"
+        );
     }
 
     #[test]
