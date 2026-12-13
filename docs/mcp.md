@@ -313,8 +313,17 @@ Required local gates for this change: `cargo fmt --all --check`,
 `cargo test --workspace --locked`, and
 `cargo test --workspace --locked --features asr-runtime`. Unit tests cover effective
 fields, status filters, Teams aliases/paging and typed-notes search/paging. Offscreen
-Settings scenes are `mcp-connect` and `mcp-connect-560` in `tools/render_ui.ps1`,
-rendered in light and dark; they do not launch the desktop window.
+Settings scenes do not launch the desktop window. The `mcp-connect` scene is in
+`src/ui/mod.rs`; render it directly with the headless exe flags, in light and dark
+and at the widths this section's receipts name:
+
+```
+sidenote --scene mcp-connect --snap artifacts/mcp-connect-dark.png --tree artifacts/mcp-connect-dark.json --theme dark --size 1320x900
+sidenote --scene mcp-connect --snap artifacts/mcp-connect-light.png --theme light --size 1320x900
+sidenote --scene mcp-connect --snap artifacts/mcp-connect-560-dark.png --tree artifacts/mcp-connect-560-dark.json --theme dark --size 560x900
+```
+
+`tools/snap-set.py` wraps the same direct form for a named set of scenes.
 
 On 10 November 2026, all five local Cargo gates above passed. Each test build
 (default and `asr-runtime`) ran 163 tests with zero failures. The extended smoke
