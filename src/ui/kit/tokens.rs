@@ -9,9 +9,12 @@ pub struct Space;
 
 impl Space {
     pub const X0: f32 = 0.0;
+    pub const X1: f32 = 1.0;
     pub const X2: f32 = 2.0;
     pub const X4: f32 = 4.0;
+    pub const X5: f32 = 5.0;
     pub const X6: f32 = 6.0;
+    pub const X7: f32 = 7.0;
     pub const X8: f32 = 8.0;
     pub const X9: f32 = 9.0;
     pub const X10: f32 = 10.0;
@@ -19,6 +22,7 @@ impl Space {
     pub const X12: f32 = 12.0;
     pub const X14: f32 = 14.0;
     pub const X16: f32 = 16.0;
+    pub const X18: f32 = 18.0;
     pub const X20: f32 = 20.0;
     pub const X26: f32 = 26.0;
     pub const X32: f32 = 32.0;
@@ -34,11 +38,19 @@ impl Radius {
     pub const MENU_ITEM: f32 = 8.0;
     pub const CARD: f32 = 12.0;
     pub const MENU: f32 = 12.0;
+    pub const TOAST: f32 = 12.0;
     pub const CHIP: f32 = 13.0;
     pub const BUTTON: f32 = 14.0;
     pub const NOTICE: f32 = 14.0;
     pub const SHEET: f32 = 18.0;
     pub const ICON_BUTTON: f32 = 16.0;
+    pub const LIVE_PILL: f32 = 16.0;
+    pub const ASK: f32 = 24.0;
+    pub const SEGMENTED: f32 = 9.0;
+    pub const SEGMENT_ITEM: f32 = 7.0;
+    pub const SEGMENT_COMPACT: f32 = 8.0;
+    pub const SEGMENT_COMPACT_ITEM: f32 = 6.0;
+    pub const SWITCH: f32 = 10.0;
     pub const PILL: f32 = 999.0;
 }
 
@@ -53,6 +65,15 @@ impl Size {
     pub const SETTINGS_ROW: f32 = 44.0;
     pub const ASK: f32 = 48.0;
     pub const ICON_BUTTON: f32 = 32.0;
+    pub const CHIP: f32 = 26.0;
+    pub const SEGMENT_COMPACT: f32 = 26.0;
+    pub const LIVE_PILL: f32 = 32.0;
+    pub const SWITCH_W: f32 = 34.0;
+    pub const SWITCH_H: f32 = 20.0;
+    pub const SWITCH_KNOB: f32 = 16.0;
+    pub const AVATAR: f32 = 20.0;
+    pub const SEARCH_W: f32 = 230.0;
+    pub const DIALOG_W: f32 = 340.0;
     pub const SIDEBAR: f32 = 204.0;
     pub const PAGE_MAX: f32 = 1040.0;
     pub const PAGE_GUTTER: f32 = 32.0;
@@ -68,6 +89,8 @@ impl Elevation {
     pub const CARD_BLUR: f32 = 2.0;
     pub const FLOAT_Y: f32 = 8.0;
     pub const FLOAT_BLUR: f32 = 24.0;
+    pub const FLOAT_UP_Y: f32 = -6.0;
+    pub const FLOAT_UP_BLUR: f32 = 28.0;
 
     pub fn ring(line: Color) -> Shadow {
         Shadow {
@@ -86,6 +109,42 @@ impl Elevation {
                 x: 0.0,
                 y: Self::CARD_Y,
                 blur: Self::CARD_BLUR,
+                spread: 0.0,
+                color: shadow,
+                inset: false,
+            },
+            Self::ring(line),
+        ]
+    }
+
+    pub fn float_drop(shadow: Color) -> Shadow {
+        Shadow {
+            x: 0.0,
+            y: Self::FLOAT_Y,
+            blur: Self::FLOAT_BLUR,
+            spread: 0.0,
+            color: shadow,
+            inset: false,
+        }
+    }
+
+    pub fn drop(shadow: Color) -> Shadow {
+        Shadow {
+            x: 0.0,
+            y: Self::CARD_Y,
+            blur: Self::CARD_BLUR,
+            spread: 0.0,
+            color: shadow,
+            inset: false,
+        }
+    }
+
+    pub fn float_up(line: Color, shadow: Color) -> [Shadow; 2] {
+        [
+            Shadow {
+                x: 0.0,
+                y: Self::FLOAT_UP_Y,
+                blur: Self::FLOAT_UP_BLUR,
                 spread: 0.0,
                 color: shadow,
                 inset: false,
@@ -131,9 +190,12 @@ mod tests {
     fn scales_match_the_benchmark() {
         assert_eq!(
             [
+                Space::X1,
                 Space::X2,
                 Space::X4,
+                Space::X5,
                 Space::X6,
+                Space::X7,
                 Space::X8,
                 Space::X9,
                 Space::X10,
@@ -141,25 +203,40 @@ mod tests {
                 Space::X12,
                 Space::X14,
                 Space::X16,
+                Space::X18,
                 Space::X20,
                 Space::X26,
                 Space::X32,
             ],
             [
-                2.0, 4.0, 6.0, 8.0, 9.0, 10.0, 11.0, 12.0, 14.0, 16.0, 20.0, 26.0, 32.0
+                1.0, 2.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0, 14.0, 16.0, 18.0, 20.0,
+                26.0, 32.0
             ]
         );
         assert_eq!(
             (
                 Radius::ROW,
                 Radius::CARD,
+                Radius::TOAST,
                 Radius::CHIP,
                 Radius::BUTTON,
                 Radius::NOTICE,
                 Radius::SHEET,
+                Radius::LIVE_PILL,
+            ),
+            (8.0, 12.0, 12.0, 13.0, 14.0, 14.0, 18.0, 16.0)
+        );
+        assert_eq!(
+            (
+                Radius::ASK,
+                Radius::SEGMENTED,
+                Radius::SEGMENT_ITEM,
+                Radius::SEGMENT_COMPACT,
+                Radius::SEGMENT_COMPACT_ITEM,
+                Radius::SWITCH,
                 Radius::PILL,
             ),
-            (8.0, 12.0, 13.0, 14.0, 14.0, 18.0, 999.0)
+            (24.0, 9.0, 7.0, 8.0, 6.0, 10.0, 999.0)
         );
         assert_eq!(
             (
@@ -177,6 +254,29 @@ mod tests {
             (
                 28.0, 30.0, 36.0, 48.0, 44.0, 48.0, 32.0, 204.0, 1040.0, 32.0
             )
+        );
+        assert_eq!(
+            (
+                Size::CHIP,
+                Size::SEGMENT_COMPACT,
+                Size::LIVE_PILL,
+                Size::SWITCH_W,
+                Size::SWITCH_H,
+                Size::SWITCH_KNOB,
+                Size::AVATAR,
+                Size::SEARCH_W,
+                Size::DIALOG_W,
+            ),
+            (26.0, 26.0, 32.0, 34.0, 20.0, 16.0, 20.0, 230.0, 340.0)
+        );
+        let up = Elevation::float_up(hex("#112233").unwrap(), hex("#00000066").unwrap());
+        assert_eq!(
+            (up[0].y, up[0].blur),
+            (Elevation::FLOAT_UP_Y, Elevation::FLOAT_UP_BLUR)
+        );
+        assert_eq!(
+            Elevation::drop(hex("#00000066").unwrap()).blur,
+            Elevation::CARD_BLUR
         );
     }
 
