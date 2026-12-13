@@ -119,6 +119,22 @@ fn record(status: Option<&Value>, error: Option<&str>, shown: bool) -> Value {
         "capture_kind":status.map(|s| &s["capture_kind"]), "has_elapsed":status.map(|s| &s["has_elapsed"]),
         "has_id":status.map(|s| &s["has_id"]), "status_error":error, "window_visible":shown})
 }
+type Signature = (Option<String>, Option<String>, Option<String>);
+/// The fields that make one poll different from the next. Timestamps and
+/// window visibility never reset the cadence on their own.
+fn signature(entry: &Value) -> Signature {
+    (
+        entry["status_error"].as_str().map(str::to_owned),
+        entry["meeting_state"].as_str().map(str::to_owned),
+        entry["capture_state"].as_str().map(str::to_owned),
+    )
+}
+/// Quarter-second slices between polls: 3 s while status keeps changing,
+/// 30 s once the same status repeats. Meeting lifecycle events still
+/// arrive immediately over the SSE subscription; this only paces polling.
+fn poll_delay_slices(unchanged: u32) -> u32 {
+    if unchanged >= 2 { 120 } else { 12 }
+}
 pub(super) fn start() -> std::thread::JoinHandle<()> {
     std::thread::spawn(|| {
         let state = crate::core::state_dir();
@@ -135,7 +151,7 @@ pub(super) fn start() -> std::thread::JoinHandle<()> {
             let mut failed = false;
             loop {
                 let sample = if cfg!(windows) {
-                    samples.recv_timeout(Duration::from_secs(3))
+                    samples.recv_timeout(Duration::from_secs(30))
                 } else {
                     samples
                         .recv()
@@ -155,6 +171,8 @@ pub(super) fn start() -> std::thread::JoinHandle<()> {
             }
         });
         let mut log_failed = false;
+        let mut unchanged = 0u32;
+        let mut last_signature: Option<Signature> = None;
         'poll: while !crate::updates::listener_stopping() {
             let status = crate::hex_engine::listener_status();
             // Never format transport errors: a future server error could contain content.
@@ -205,7 +223,14 @@ pub(super) fn start() -> std::thread::JoinHandle<()> {
                     let _ = measurement.try_send((status, config.labs.process_meeting_windows));
                 }
             }
-            for _ in 0..12 {
+            let current = signature(&entry);
+            unchanged = if last_signature.as_ref() == Some(&current) {
+                unchanged.saturating_add(1)
+            } else {
+                0
+            };
+            last_signature = Some(current);
+            for _ in 0..poll_delay_slices(unchanged) {
                 if crate::updates::listener_stopping() {
                     break 'poll;
                 }
@@ -262,5 +287,28 @@ mod tests {
             assert!(b.contains("window_visible"));
         }
         assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 2);
+    }
+    #[test]
+    fn poll_cadence_backs_off_only_after_repeated_identical_status() {
+        let entry = |state: &str| {
+            json!({"meeting_state":state, "capture_state":"idle", "status_error":null,
+                "timestamp":"2026-01-01T00:00:00Z"})
+        };
+        assert_eq!(signature(&entry("idle")), signature(&entry("idle")));
+        assert_ne!(signature(&entry("idle")), signature(&entry("recording")));
+        let mut unchanged = 0u32;
+        let mut last: Option<Signature> = None;
+        let mut delays = Vec::new();
+        for state in ["idle", "idle", "idle", "idle", "recording", "recording"] {
+            let current = signature(&entry(state));
+            unchanged = if last.as_ref() == Some(&current) {
+                unchanged.saturating_add(1)
+            } else {
+                0
+            };
+            last = Some(current);
+            delays.push(poll_delay_slices(unchanged));
+        }
+        assert_eq!(delays, [12, 12, 120, 120, 12, 12]);
     }
 }

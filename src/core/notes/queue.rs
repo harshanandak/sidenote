@@ -559,6 +559,27 @@ pub(crate) fn enqueue_in(
     enqueue_request(root, meetings, id, mode, settings, false).map(|_| ())
 }
 
+/// Metadata-only twin of the unchanged-job answer in `enqueue_request`.
+/// A job already recorded at the folder's current input revision needs no
+/// eligibility classification, which rereads the whole transcript. Any
+/// failure to prove that here falls through to the full admission path.
+fn unchanged_existing(root: &Path, meetings: &Path, id: &str) -> Option<Admission> {
+    let source = core::meeting_parts::source(root, meetings, id);
+    let folder = source.join(id);
+    let revision = core::recording_source::revision::input(&folder).ok()?;
+    let job = read(root, id).ok()??;
+    let unchanged = job.input_revision.as_ref() == Some(&revision)
+        && (!matches!(job.state, JobState::Done { .. })
+            || folder.join("english-summary.json").is_file());
+    if !unchanged {
+        return None;
+    }
+    match current_binding(root, id, job.input_revision.as_deref()) {
+        Ok(_) => Some(Admission::Existing(job.generation)),
+        Err(_) => None,
+    }
+}
+
 pub(crate) fn enqueue_request(
     root: &Path,
     meetings: &Path,
@@ -586,6 +607,11 @@ pub(crate) fn enqueue_request(
             ));
         }
         return Ok(Admission::Skipped);
+    }
+    if mode.is_none()
+        && let Some(admission) = unchanged_existing(root, meetings, id)
+    {
+        return Ok(admission);
     }
     if mode.is_none()
         && core::recording_guard::eligibility(root, meetings, id)?

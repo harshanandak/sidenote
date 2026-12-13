@@ -385,3 +385,23 @@ fn retained_done_status_batch_is_idle_and_observes_requeued_work() {
     })
     .unwrap();
 }
+
+#[test]
+fn unchanged_job_admission_does_not_reread_transcript() {
+    let root = Temp::new();
+    let settings = settings_fixture();
+    meeting(&root.0, "Synthetic generation A");
+    enqueue(&root.0, &settings, None);
+    let reads = crate::core::meeting_router::inputs::body_reads();
+    let admission = queue::enqueue_request(
+        &root.0,
+        &root.0.join("meetings"),
+        ID,
+        None,
+        &settings,
+        false,
+    )
+    .unwrap();
+    assert!(matches!(admission, Admission::Existing(_)));
+    assert_eq!(crate::core::meeting_router::inputs::body_reads(), reads);
+}

@@ -327,14 +327,15 @@ fn script_folders(
         if held {
             continue;
         }
+        if folder.join("english-summary.json").is_file() {
+            continue;
+        }
         if !crate::core::recording_guard::eligibility(state, meetings, id)
             .is_ok_and(|e| e == crate::core::recording_guard::Eligibility::Eligible)
         {
             continue;
         }
-        if !folder.join("english-summary.json").is_file() {
-            folders.push(folder);
-        }
+        folders.push(folder);
     }
     Ok(folders)
 }
@@ -1211,6 +1212,34 @@ mod pipeline_tests {
             script_folders(&root, &meetings, Some("1793946600000-1"))
                 .unwrap()
                 .is_empty()
+        );
+    }
+    #[test]
+    fn script_folders_skip_classification_for_summarised_folders() {
+        let root = std::env::temp_dir().join(format!(
+            "rec-guard-summary-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap()
+        ));
+        let meetings = root.join("meetings");
+        let folder = meetings.join("1793946600000-2");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(
+            folder.join("manifest.json"),
+            br#"{"status":"complete","duration_ms":1000}"#,
+        )
+        .unwrap();
+        fs::write(
+            folder.join("transcript.ndjson"),
+            b"{\"text\":\"one two\"}\n",
+        )
+        .unwrap();
+        fs::write(folder.join("english-summary.json"), b"{}").unwrap();
+        assert!(script_folders(&root, &meetings, None).unwrap().is_empty());
+        assert!(
+            !root
+                .join("local/recording-guard/1793946600000-2.json")
+                .exists()
         );
     }
     fn script_fixture() -> PathBuf {
