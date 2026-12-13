@@ -885,12 +885,17 @@ pub(super) fn update<T: Serialize + DeserializeOwned + Default>(
     fence_local_mutation();
     Ok(value)
 }
+/// Saves only a real change: a no-op write publishes nothing and must not fence,
+/// or startup housekeeping that re-saves unchanged state invalidates in-flight snapshots.
 pub(super) fn save_changes<T: Serialize>(
     root: &Path,
     store: &str,
     before: &T,
     after: &T,
 ) -> io::Result<()> {
+    if serde_json::to_value(before)? == serde_json::to_value(after)? {
+        return Ok(());
+    }
     let mut session = Session::open(root, store)?;
     session.diff(
         flatten(store, serde_json::to_value(before)?)?,

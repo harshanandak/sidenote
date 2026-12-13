@@ -425,3 +425,100 @@ fn startup_refresh_applies_when_options_change_mid_scan() {
     );
     super::super::isolated_process::acknowledge_pass();
 }
+
+#[test]
+fn startup_first_refresh_snapshot_applies_on_first_scan() {
+    if super::super::isolated_process::run(
+        "SIDENOTE_REFRESH_STARTUP_FIRST_SNAPSHOT_TEST",
+        std::thread::current().name().unwrap(),
+        |_| {},
+    ) {
+        return;
+    }
+    crate::test_paths::isolate();
+    let root = core::state_dir();
+    let started_ms = chrono::Utc::now().timestamp_millis();
+    let id = format!("{started_ms}-1");
+    let session = core::meeting_parts::Meeting {
+        id: id.clone(),
+        phase: core::meeting_parts::Phase::Ended,
+        parts: vec![core::meeting_parts::Part {
+            id: format!("{started_ms}-2"),
+            started_ms,
+            duration_ms: 65_000,
+        }],
+        ..Default::default()
+    };
+    session.save(&root).unwrap();
+    session.write_view(&root).unwrap();
+    let input = core::meeting_parts::inputs(&root).join(&id);
+    fs::write(
+        input.join("quick-title.json"),
+        br#"{"title":"Constructor title"}"#,
+    )
+    .unwrap();
+    let check_date = chrono::NaiveDate::from_ymd_opt(2026, 12, 1).unwrap();
+    use sidenote::core::daily_check::{CheckContent, DailyCheck, KbSnapshot};
+    let report = DailyCheck {
+        schema_version: 2,
+        date: check_date,
+        runner: "Synthetic fixture".into(),
+        prompt_bytes: 0,
+        elapsed_seconds: 0.0,
+        meeting_count: 1,
+        task_count: 0,
+        kb: KbSnapshot {
+            revision: "synthetic".into(),
+            captured_at: String::new(),
+            path: Default::default(),
+            stale: false,
+        },
+        warnings: Vec::new(),
+        memory_updated: false,
+        content: CheckContent::default(),
+    };
+    fs::create_dir_all(root.join("checks")).unwrap();
+    fs::write(
+        root.join(format!("checks/{check_date}.json")),
+        serde_json::to_vec(&report).unwrap(),
+    )
+    .unwrap();
+    let store = core::memory::MemoryStore::new(root.clone());
+    store.stage_proposals(&[]).unwrap();
+
+    let mut state = State::new();
+    state.selected = Some(id.clone());
+    state.config.features.people = false;
+    state.config.features.memory = true;
+    state.config.features.daily_check = true;
+    fs::write(
+        input.join("quick-title.json"),
+        br#"{"title":"Startup snapshot title"}"#,
+    )
+    .unwrap();
+    state.check.date = None;
+    state.check.report = None;
+    let worker_options = state.refresh_options();
+    assert_eq!(worker_options.check_date, None);
+    let (send, wake) = mpsc::channel();
+    let handle = start_when(
+        Arc::new(move || {
+            let _ = send.send(());
+        }),
+        worker_options,
+        || true,
+    );
+    state.scan_tx = Some(handle.clone());
+    state.check.refresh();
+    assert_eq!(state.check.date, Some(check_date));
+
+    let result = snapshot(&handle, &wake);
+    store.stage_proposals(&[]).unwrap();
+    state.apply_event(Event::Refreshed(result));
+    assert_eq!(
+        state.current().unwrap().title,
+        "Startup snapshot title",
+        "the first startup snapshot was rejected instead of applied"
+    );
+    super::super::isolated_process::acknowledge_pass();
+}

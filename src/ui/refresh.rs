@@ -223,6 +223,18 @@ impl Options {
     pub(super) fn loads_affiliations(self) -> bool {
         self.people || self.memory
     }
+    /// Every field that changes what a scan reads, ignoring the check date:
+    /// relay and memory reads never use the date, and a scan started with no
+    /// date resolves the newest report exactly as the UI does after deferred init.
+    pub(super) fn same_without_check_date(self, other: Self) -> bool {
+        Self {
+            check_date: None,
+            ..self
+        } == Self {
+            check_date: None,
+            ..other
+        }
+    }
 }
 #[derive(Default)]
 pub(super) struct RelayRead {
