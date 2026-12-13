@@ -25,7 +25,7 @@ pub fn normalized_name(name: &str) -> String {
         .join(" ")
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct ProjectMerge {
     pub id: String,
     pub into: String,

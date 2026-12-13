@@ -1953,7 +1953,7 @@ impl State {
                 }
             }
             Event::Refreshed(result) => {
-                startup::observe(startup::REFRESHED_HANDLER_BEGIN, Instant::now());
+                observe_refreshed(RefreshedStage::Begin);
                 if self.edit_busy
                     || result.generation != core::mutation_generation()
                     || result.options != self.refresh_options()
@@ -1979,7 +1979,6 @@ impl State {
                     overrides,
                     cutoff,
                     saved,
-                    memory,
                     profile,
                     check,
                     notes_jobs,
@@ -1992,10 +1991,12 @@ impl State {
                 }
                 self.cancel_missing_summary(known, &meetings, &retained);
                 let mut content_changed = !same_catalog(&self.meetings, &meetings);
+                observe_refreshed(RefreshedStage::Catalog);
                 if content_changed {
                     let previous = std::mem::replace(&mut self.meetings, meetings);
                     self.brief_expanded = false;
                     self.rebuild_nav();
+                    observe_refreshed(RefreshedStage::Replace);
                     // An open meeting that has gone away returns to the home list.
                     if self.selected.is_some() && self.current().is_none() {
                         ask::close_model_picker(self);
@@ -2011,6 +2012,7 @@ impl State {
                     }
                     self.refresh_list();
                 }
+                observe_refreshed(RefreshedStage::List);
                 self.acknowledge_floating_draft();
                 if let Some(recordings) = short_recordings {
                     self.short_recordings = recordings;
@@ -2047,15 +2049,16 @@ impl State {
                 if result.options.people {
                     content_changed |= self.companies.apply_catalog_read(companies);
                 }
+                observe_refreshed(RefreshedStage::Profile);
                 if let Some(projects) = projects {
-                    content_changed |= different(&self.tasks.projects, &projects);
+                    content_changed |= self.tasks.projects != projects;
                     if !self.memory.refresh_pending {
                         content_changed |= self.memory.replace_projects(projects.clone());
                     }
                     self.tasks.projects = projects;
                 }
                 if let Some(overrides) = overrides {
-                    content_changed |= different(&self.tasks.overrides, &overrides);
+                    content_changed |= self.tasks.overrides != overrides;
                     self.tasks.overrides = overrides;
                 }
                 if let Some(cutoff) = cutoff {
@@ -2074,14 +2077,8 @@ impl State {
                     content_changed |= self.saved != *saved;
                     self.saved = saved.clone();
                 }
-                if let Some(view) = memory
-                    && !self.memory.refresh_pending
-                {
-                    let file = &view.file;
-                    content_changed |= different(&self.memory.events, &file.events)
-                        || self.memory.migrated != file.migration.is_some();
-                    content_changed |= self.memory.apply_file(view);
-                }
+                observe_refreshed(RefreshedStage::Projects);
+                observe_refreshed(RefreshedStage::Memory);
                 let mut pipeline = pipeline;
                 for (id, old) in &self.tasks.pipeline {
                     if !pipeline.contains_key(id)
@@ -2095,26 +2092,30 @@ impl State {
                         pipeline.insert(id.clone(), old.clone());
                     }
                 }
-                content_changed |= different(&self.tasks.pipeline, &pipeline);
+                content_changed |= self.tasks.pipeline != pipeline;
                 self.tasks.pipeline = pipeline;
-                self.rebuild_tasks();
+                observe_refreshed(RefreshedStage::Pipeline);
+                observe_refreshed(RefreshedStage::Relay);
+                self.refresh_areas();
                 self.live_scanned();
                 if let Some(check) = check {
-                    content_changed |= different(&self.check.report, &check.report)
+                    content_changed |= self.check.report != check.report
                         || self.check.dates != check.dates
                         || self.check.done_on != check.done_on
                         || self.check.day_summaries != check.day_summaries;
                     self.check.apply_refresh(check);
                 }
                 self.last_updated = refresh::updated_at(self.last_updated, shared, content_changed);
+                observe_refreshed(RefreshedStage::Tasks);
                 startup::observe(startup::DATA_LOADED, Instant::now());
                 let was_preview = self.launch_preview.take();
                 if was_preview.is_some() {
-                    startup::preview_cleared(Instant::now());
+                    observe_refreshed(RefreshedStage::PreviewCleared);
                 }
                 if was_preview.is_some() || content_changed {
                     self.capture_launch_snapshot();
                 }
+                observe_refreshed(RefreshedStage::Snapshot);
             }
             Event::Progress {
                 id,
@@ -2236,7 +2237,50 @@ impl State {
             people: self.config.features.people,
             memory: self.config.features.memory,
             check: self.config.features.enabled(core::Feature::DailyCheck),
+            relay_enabled: self.hex.shell.relay.enabled,
         }
+    }
+    fn apply_relay_result(&mut self, result: refresh::RelayResult) -> bool {
+        if result.generation != core::mutation_generation()
+            || result.options != self.refresh_options()
+        {
+            if let Some(handle) = &self.scan_tx {
+                handle.invalidate();
+            }
+            return false;
+        }
+        self.apply_relay_read(result.read);
+        true
+    }
+    fn apply_memory_result(&mut self, result: refresh::MemoryResult) -> bool {
+        if result.generation != core::mutation_generation()
+            || result.options != self.refresh_options()
+        {
+            if let Some(handle) = &self.scan_tx {
+                handle.invalidate();
+            }
+            return false;
+        }
+        let mut changed = false;
+        if let Some(error) = result.error
+            && !self.scan_errors.contains(&error)
+        {
+            self.scan_errors.push(error);
+            changed = true;
+        }
+        let Some(view) = result.view else {
+            return changed;
+        };
+        if self.memory.refresh_pending {
+            self.refresh_memory(false);
+            return changed;
+        }
+        let file = &view.file;
+        changed |=
+            self.memory.events != file.events || self.memory.migrated != file.migration.is_some();
+        changed |= self.memory.apply_file(view);
+        self.last_updated = refresh::updated_at(self.last_updated, result.shared, changed);
+        changed
     }
     pub fn request_refresh(&self) {
         if let Some(handle) = &self.scan_tx {
@@ -2246,9 +2290,50 @@ impl State {
     }
 }
 
-fn different<T: serde::Serialize, U: serde::Serialize>(a: &T, b: &U) -> bool {
-    serde_json::to_value(a).ok() != serde_json::to_value(b).ok()
+#[derive(Clone, Copy)]
+enum RefreshedStage {
+    Begin,
+    Catalog,
+    Replace,
+    List,
+    Profile,
+    Projects,
+    Memory,
+    Pipeline,
+    Relay,
+    Tasks,
+    PreviewCleared,
+    Snapshot,
 }
+
+impl RefreshedStage {
+    fn stage(self) -> startup::Stage {
+        match self {
+            Self::Begin => startup::REFRESHED_HANDLER_BEGIN,
+            Self::Catalog => startup::REFRESHED_HANDLER_CATALOG,
+            Self::Replace => startup::REFRESHED_HANDLER_REPLACE,
+            Self::List => startup::REFRESHED_HANDLER_LIST,
+            Self::Profile => startup::REFRESHED_HANDLER_PROFILE,
+            Self::Projects => startup::REFRESHED_HANDLER_PROJECTS,
+            Self::Memory => startup::REFRESHED_HANDLER_MEMORY,
+            Self::Pipeline => startup::REFRESHED_HANDLER_PIPELINE,
+            Self::Relay => startup::REFRESHED_HANDLER_RELAY,
+            Self::Tasks => startup::REFRESHED_HANDLER_TASKS,
+            Self::PreviewCleared => startup::PREVIEW_CLEARED,
+            Self::Snapshot => startup::REFRESHED_HANDLER_SNAPSHOT,
+        }
+    }
+}
+
+fn observe_refreshed(part: RefreshedStage) {
+    let at = Instant::now();
+    if matches!(part, RefreshedStage::PreviewCleared) {
+        startup::preview_cleared(at);
+    } else {
+        startup::observe(part.stage(), at);
+    }
+}
+
 fn same_catalog(a: &[Meeting], b: &[Meeting]) -> bool {
     a.len() == b.len()
         && a.iter().zip(b).all(|(x, y)| {
@@ -2321,12 +2406,18 @@ fn apply_pending(s: &mut State, headless: bool, tx: &mut Tx) -> (bool, usize) {
     if let Some(started) = &s.poll_budget_started {
         let _ = started.send(());
     }
-    if !s.edit_busy
-        && let Some(snapshot) = s.scan_tx.as_ref().and_then(|h| h.take())
-    {
-        changed |= snapshot.data.is_some();
-        s.apply_event(Event::Refreshed(snapshot));
-        recording_timing::observe_ui(s);
+    if !s.edit_busy {
+        if let Some(snapshot) = s.scan_tx.as_ref().and_then(|h| h.take()) {
+            changed |= snapshot.data.is_some();
+            s.apply_event(Event::Refreshed(snapshot));
+            recording_timing::observe_ui(s);
+        }
+        if let Some(relay) = s.scan_tx.as_ref().and_then(|h| h.take_relay()) {
+            changed |= s.apply_relay_result(relay);
+        }
+        if let Some(memory) = s.scan_tx.as_ref().and_then(|h| h.take_memory()) {
+            changed |= s.apply_memory_result(memory);
+        }
     }
     let mut events = 0;
     for _ in 0..8 {

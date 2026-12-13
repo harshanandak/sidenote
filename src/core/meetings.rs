@@ -360,31 +360,74 @@ pub(super) fn milliseconds(stamp: &str) -> Option<u64> {
 pub fn short(stamp: &str) -> &str {
     stamp.strip_prefix("00:").unwrap_or(stamp)
 }
-/// "Speaker A: text" or "(English): text", the labels an imported transcript can start with.
-static UNTIMED_LABEL: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^(?:(Speaker [A-Za-z0-9]+)|\(([^)]{1,30})\)):(?: (.*))?$").unwrap()
-});
-/// A trailing language tag such as "(Hindi+English)".
-static LANGUAGE_TAIL: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\s*\(([A-Za-z]+(?:\+[A-Za-z]+)*)\)$").unwrap());
+static DIGIT_RUN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\d+$").unwrap());
+fn digits(text: &str) -> Option<u64> {
+    if text.is_empty() {
+        return None;
+    }
+    if text.bytes().all(|b| b.is_ascii_digit()) {
+        return Some(text.parse().unwrap_or(0));
+    }
+    DIGIT_RUN.is_match(text).then_some(0)
+}
+
+fn parse_timed_line(raw: &str) -> Option<Line> {
+    let rest = raw.trim().strip_prefix('[')?;
+    let close = rest.find("] ")?;
+    let stamp = &rest[..close];
+    let rest = &rest[close + 2..];
+    let mut parts = stamp.split(':');
+    let hours = parts.next()?;
+    let minutes = parts.next()?;
+    let seconds_part = parts.next()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    let (seconds_part, fraction) = seconds_part
+        .split_once('.')
+        .map_or((seconds_part, None), |(whole, fraction)| {
+            (whole, Some(fraction))
+        });
+    if let Some(fraction) = fraction
+        && digits(fraction).is_none()
+    {
+        return None;
+    }
+    let hours = digits(hours)?;
+    let minutes = digits(minutes)?;
+    let seconds_value = digits(seconds_part)?;
+    let (who, rest) = rest.split_once(' ')?;
+    if who.is_empty() || who.chars().any(char::is_whitespace) {
+        return None;
+    }
+    let rest = rest.strip_prefix('(')?;
+    let language_end = rest.find(')')?;
+    let language = &rest[..language_end];
+    let text = rest[language_end + 1..].strip_prefix(':')?.trim();
+    let at = format!("{hours:02}:{minutes:02}:{seconds_value:02}");
+    let timed_seconds = if minutes < 60 && seconds_value < 60 {
+        hours
+            .checked_mul(3600)
+            .and_then(|hours| hours.checked_add(minutes * 60))
+            .and_then(|total| total.checked_add(seconds_value))
+            .unwrap_or(0)
+    } else {
+        0
+    };
+    Some(Line {
+        seconds: Some(timed_seconds),
+        at,
+        who: who.replace('_', " "),
+        language: language.into(),
+        text: text.into(),
+    })
+}
 
 pub fn parse_transcript(raw: &str) -> Vec<Line> {
     let mut lines: Vec<Line> = Vec::new();
     for raw in raw.lines() {
-        if let Some(c) = LINE.captures(raw.trim()) {
-            let at = format!(
-                "{:02}:{:02}:{:02}",
-                c[1].parse::<u64>().unwrap_or(0),
-                c[2].parse::<u64>().unwrap_or(0),
-                c[3].parse::<u64>().unwrap_or(0)
-            );
-            lines.push(Line {
-                seconds: Some(seconds(&at).unwrap_or(0)),
-                at,
-                who: c[5].replace('_', " "),
-                language: c[6].into(),
-                text: c[7].trim().into(),
-            });
+        if let Some(line) = parse_timed_line(raw) {
+            lines.push(line);
         } else if !raw.trim().is_empty()
             && !raw.starts_with('#')
             && let Some(last) = lines.last_mut()
@@ -399,6 +442,54 @@ pub fn parse_transcript(raw: &str) -> Vec<Line> {
     lines
 }
 
+fn untimed_label(line: &str) -> Option<(String, String, String)> {
+    let (who, language, rest) = if let Some(rest) = line.strip_prefix("Speaker ") {
+        let colon = rest.find(':')?;
+        let tag = &rest[..colon];
+        if tag.is_empty() || !tag.bytes().all(|b| b.is_ascii_alphanumeric()) {
+            return None;
+        }
+        let text = &rest[colon + 1..];
+        let text = if text.is_empty() {
+            text
+        } else {
+            text.strip_prefix(' ')?
+        };
+        (&line[.."Speaker ".len() + colon], "", text)
+    } else {
+        let rest = line.strip_prefix('(')?;
+        let close = rest.find(')')?;
+        let language = &rest[..close];
+        if !(1..=30).contains(&language.chars().count()) {
+            return None;
+        }
+        let rest = rest[close + 1..].strip_prefix(':')?;
+        let rest = if rest.is_empty() {
+            rest
+        } else {
+            rest.strip_prefix(' ')?
+        };
+        ("", language, rest)
+    };
+    Some((who.into(), language.into(), rest.trim().into()))
+}
+
+fn language_tail(text: &str) -> Option<(&str, &str)> {
+    if !text.ends_with(')') {
+        return None;
+    }
+    let open = text[..text.len() - 1].rfind('(')?;
+    let tag = &text[open + 1..text.len() - 1];
+    if tag.is_empty()
+        || tag
+            .split('+')
+            .any(|part| part.is_empty() || !part.bytes().all(|b| b.is_ascii_alphabetic()))
+    {
+        return None;
+    }
+    Some((text[..open].trim_end(), tag))
+}
+
 /// A transcript with no times. When any line names a speaker, an unlabelled line continues the
 /// one before it; when none does, every non-empty line is its own.
 fn parse_untimed(raw: &str) -> Vec<Line> {
@@ -407,15 +498,11 @@ fn parse_untimed(raw: &str) -> Vec<Line> {
         .map(str::trim)
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
         .collect();
-    let labelled = body.iter().any(|l| UNTIMED_LABEL.is_match(l));
+    let labelled = body.iter().any(|l| untimed_label(l).is_some());
     let mut lines: Vec<Line> = Vec::new();
     for l in body {
-        let (who, mut language, text) = match UNTIMED_LABEL.captures(l) {
-            Some(c) => (
-                c.get(1).map_or("", |m| m.as_str()).to_string(),
-                c.get(2).map_or("", |m| m.as_str()).to_string(),
-                c.get(3).map_or("", |m| m.as_str()).trim().to_string(),
-            ),
+        let (who, mut language, text) = match untimed_label(l) {
+            Some(parsed) => parsed,
             None if labelled => {
                 if let Some(last) = lines.last_mut() {
                     last.text.push(' ');
@@ -427,9 +514,9 @@ fn parse_untimed(raw: &str) -> Vec<Line> {
             None => (String::new(), String::new(), l.to_string()),
         };
         let mut text = text;
-        if let Some(c) = LANGUAGE_TAIL.captures(&text) {
-            language = c[1].to_string();
-            text.truncate(c.get(0).map_or(text.len(), |m| m.start()));
+        if let Some((before, tail)) = language_tail(&text) {
+            language = tail.to_string();
+            text.truncate(before.len());
         }
         if text.is_empty() {
             continue;
@@ -1181,6 +1268,115 @@ fn original_speaker_rename_changes_catalog_revision_without_english_transcript()
     let after = load("Bob");
     assert!(before.transcript_raw.is_empty() && after.transcript_raw.is_empty());
     assert_ne!(before.routed_revision, after.routed_revision);
+}
+
+#[cfg(test)]
+mod transcript_parse_tests {
+    use super::*;
+
+    fn tuples(lines: Vec<Line>) -> Vec<(String, Option<u64>, String, String, String)> {
+        lines
+            .into_iter()
+            .map(|line| (line.at, line.seconds, line.who, line.language, line.text))
+            .collect()
+    }
+
+    fn regex_reference(raw: &str) -> Vec<Line> {
+        let timed =
+            Regex::new(r"^\[(\d+):(\d+):(\d+)(?:\.(\d+))?\] (\S+) \(([^)]*)\): ?(.*)$").unwrap();
+        let untimed_label =
+            Regex::new(r"^(?:(Speaker [A-Za-z0-9]+)|\(([^)]{1,30})\)):(?: (.*))?$").unwrap();
+        let language_tail = Regex::new(r"\s*\(([A-Za-z]+(?:\+[A-Za-z]+)*)\)$").unwrap();
+        let mut lines = Vec::new();
+        for raw in raw.lines() {
+            if let Some(c) = timed.captures(raw.trim()) {
+                let at = format!(
+                    "{:02}:{:02}:{:02}",
+                    c[1].parse::<u64>().unwrap_or(0),
+                    c[2].parse::<u64>().unwrap_or(0),
+                    c[3].parse::<u64>().unwrap_or(0)
+                );
+                lines.push(Line {
+                    seconds: Some(seconds(&at).unwrap_or(0)),
+                    at,
+                    who: c[5].replace('_', " "),
+                    language: c[6].into(),
+                    text: c[7].trim().into(),
+                });
+            } else if !raw.trim().is_empty()
+                && !raw.starts_with('#')
+                && let Some(last) = lines.last_mut()
+            {
+                last.text.push(' ');
+                last.text.push_str(raw.trim());
+            }
+        }
+        if !lines.is_empty() {
+            return lines;
+        }
+        let body: Vec<&str> = raw
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .collect();
+        let labelled = body.iter().any(|l| untimed_label.is_match(l));
+        for l in body {
+            let (who, mut language, text) = match untimed_label.captures(l) {
+                Some(c) => (
+                    c.get(1).map_or("", |m| m.as_str()).to_string(),
+                    c.get(2).map_or("", |m| m.as_str()).to_string(),
+                    c.get(3).map_or("", |m| m.as_str()).trim().to_string(),
+                ),
+                None if labelled => {
+                    if let Some(last) = lines.last_mut() {
+                        last.text.push(' ');
+                        last.text.push_str(l);
+                        continue;
+                    }
+                    (String::new(), String::new(), l.to_string())
+                }
+                None => (String::new(), String::new(), l.to_string()),
+            };
+            let mut text = text;
+            if let Some(c) = language_tail.captures(&text) {
+                language = c[1].to_string();
+                text.truncate(c.get(0).map_or(text.len(), |m| m.start()));
+            }
+            if !text.is_empty() {
+                lines.push(Line {
+                    at: String::new(),
+                    seconds: None,
+                    who,
+                    language,
+                    text,
+                });
+            }
+        }
+        lines
+    }
+
+    #[test]
+    fn manual_parser_matches_the_former_regex_edges() {
+        for raw in [
+            "[00:00:01.250] Mira_Fennick (English): Hello\ncontinued here\n# a comment\n[01:02:03] You ():  spaced text  \n",
+            "[1:2:3] You (English): unpadded\n[00:61:99] Them (English): invalid clock\n",
+            "[00:00:01] Asha Rao (English): not a timed speaker label\nplain continuation\n",
+            "Speaker A: First\ncontinued\n(English): Second line   (Hindi+English)\nplain\n",
+            "First line\nSecond line (English)\nThird line noise (not-a-language?)\n",
+            "(Hindi): मूल पाठ\nSpeaker 9: Speaker text\nmore\n",
+            "  # heading\n\nSpeaker A:\nnext\n",
+            "[00:00:01x] You (English): malformed\n[00:00:02.] You (English): malformed fraction\nplain\n",
+            "Speaker A:no space\n(English):no space either\nSpeaker A: spaced\ncontinued\n",
+            "[٩:٠٠:٠١] You (English): unicode digits\nplain\n",
+            "[00:00:02.٥٥] You (English): unicode fraction\nplain\n",
+        ] {
+            assert_eq!(
+                tuples(parse_transcript(raw)),
+                tuples(regex_reference(raw)),
+                "{raw:?}"
+            );
+        }
+    }
 }
 
 #[cfg(test)]

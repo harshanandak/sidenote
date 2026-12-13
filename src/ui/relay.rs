@@ -145,8 +145,46 @@ fn field_name(field: &str) -> String {
         .unwrap_or_default()
 }
 
+#[cfg(test)]
+thread_local! {
+    static RELAY_REFRESH_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(super) fn relay_refresh_calls() -> usize {
+    RELAY_REFRESH_CALLS.with(|calls| calls.get())
+}
+
 impl State {
+    pub(super) fn apply_relay_read(&mut self, read: super::refresh::RelayRead) {
+        if self.relay_ui.fixture {
+            return;
+        }
+        if let Some(settings) = read.settings {
+            self.hex.shell.relay = settings;
+        }
+        if !read.enabled {
+            self.relay_ui.peers.clear();
+            self.relay_ui.conflicts.clear();
+            return;
+        }
+        if let Some(status) = read.operational {
+            self.relay_ui.operational = status;
+        }
+        if let Some(peers) = read.peers {
+            self.relay_ui.peers = peers;
+        }
+        if let Some(conflicts) = read.conflicts {
+            self.relay_ui.conflicts = conflicts;
+        }
+        if let Some(records) = read.resolutions {
+            self.relay_ui.resolutions = records;
+        }
+    }
+
     pub fn relay_refresh(&mut self) {
+        #[cfg(test)]
+        RELAY_REFRESH_CALLS.with(|calls| calls.set(calls.get() + 1));
         if self.relay_ui.fixture {
             return;
         }

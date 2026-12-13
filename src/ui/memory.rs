@@ -498,7 +498,7 @@ impl MemState {
     }
 
     pub(super) fn replace_projects(&mut self, projects: sidenote::core::Projects) -> bool {
-        let changed = super::different(&self.projects, &projects);
+        let changed = self.projects != projects;
         self.projects = projects;
         if changed {
             self.invalidate_filter_counts();

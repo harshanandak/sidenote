@@ -40,7 +40,7 @@ fn read_json<T: Default + DeserializeOwned>(path: &Path) -> io::Result<T> {
 
 // ---- the pipeline's tasks.json -------------------------------------------------------------
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct TaskTag {
     /// Index into the meeting's `todo` list.
     pub i: usize,
@@ -51,7 +51,7 @@ pub struct TaskTag {
     #[serde(default)]
     pub mine: Option<bool>,
 }
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct TasksFile {
     pub meeting_project: Option<String>,
@@ -82,7 +82,7 @@ pub fn load_pipeline_in(root: &Path, meetings: &[Meeting]) -> Pipeline {
 // ---- projects.json -------------------------------------------------------------------------
 
 /// `projects.json` in the selected state folder. Unknown keys survive a write.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Projects {
     pub projects: Vec<String>,
@@ -290,7 +290,7 @@ impl ManualTask {
     }
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Overrides {
     /// Meeting id, then to-do index.
