@@ -1091,6 +1091,28 @@ impl State {
         self.live = Some(live);
         true
     }
+    pub(in crate::ui) fn meeting_resume_for(&mut self, rendered_id: Option<&str>) {
+        if self.updates.applying || self.hex_stop_pending() {
+            return;
+        }
+        if self.live.is_none()
+            || rendered_id
+                != self
+                    .live
+                    .as_ref()
+                    .and_then(|live| live.session.as_ref())
+                    .map(|m| m.id.as_str())
+        {
+            self.hex.error = Some("This meeting is not the live recording.");
+            return;
+        }
+        if self.native_backend_owns() && self.native_paused() && self.native_matches_live_session()
+        {
+            self.native_resume_recording();
+            return;
+        }
+        self.meeting_resume();
+    }
     pub(in crate::ui) fn meeting_resume(&mut self) {
         if self.updates.applying || self.hex_stop_pending() {
             return;

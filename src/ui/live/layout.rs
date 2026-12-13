@@ -63,6 +63,8 @@ mod tests {
     struct NativeFake {
         status: std::sync::Mutex<sidenote_recorder::RecorderStatus>,
         paused: std::sync::Mutex<Vec<String>>,
+        resumed: std::sync::Mutex<Vec<String>>,
+        paused_flag: std::sync::Mutex<bool>,
         stopped: std::sync::Mutex<Vec<String>>,
     }
 
@@ -109,7 +111,33 @@ mod tests {
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
                 .push(id.as_str().to_owned());
+            *self
+                .paused_flag
+                .lock()
+                .unwrap_or_else(|error| error.into_inner()) = true;
             Ok(())
+        }
+
+        fn resume(
+            &self,
+            id: &sidenote_recorder::RecordingId,
+        ) -> Result<(), sidenote_recorder::RecorderError> {
+            self.resumed
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .push(id.as_str().to_owned());
+            *self
+                .paused_flag
+                .lock()
+                .unwrap_or_else(|error| error.into_inner()) = false;
+            Ok(())
+        }
+
+        fn is_paused(&self, _id: &sidenote_recorder::RecordingId) -> bool {
+            *self
+                .paused_flag
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
         }
 
         fn status(
@@ -574,6 +602,8 @@ mod tests {
                     started_at_ms: 1_800_000_000_000,
                 }),
                 paused: std::sync::Mutex::new(Vec::new()),
+                resumed: std::sync::Mutex::new(Vec::new()),
+                paused_flag: std::sync::Mutex::new(false),
                 stopped: std::sync::Mutex::new(Vec::new()),
             });
             rt.update(|s, _| {
@@ -656,6 +686,21 @@ mod tests {
                     .unwrap_or_else(|error| error.into_inner())
                     .is_empty()
             );
+            assert!(
+                rt.find("meeting-resume").is_some(),
+                "Resume for the paused active recording"
+            );
+            assert!(rt.find("meeting-pause").is_none());
+            tap(&mut rt, "meeting-resume");
+            assert_eq!(
+                *fake
+                    .resumed
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner()),
+                ["1800000000001-2"],
+                "Resume acted on the active native recording"
+            );
+            assert_eq!(rt.state.hex.error, None, "no Already recording outcome");
         }
     );
 

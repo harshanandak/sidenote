@@ -362,9 +362,10 @@ pub(in crate::ui) fn parts_control(s: &State, p: Palette) -> Option<El> {
             super::super::hex::stop_blocked(s).filter(|_| !s.hex_running() && !s.hex_recording())
         };
         let pause = if s.native_paused() {
+            let resume_id = meeting_id.clone();
             pill::logo(p, true, RecordingStatus::Paused)
                 .button_disabled(busy)
-                .on_press(|s: &mut State| s.meeting_resume())
+                .on_press(move |s: &mut State| s.meeting_resume_for(resume_id.as_deref()))
         } else if let Some(reason) = unavailable {
             pause.help_row(reason).disabled(true).dim(0.5)
         } else if meeting_id.is_none() {
