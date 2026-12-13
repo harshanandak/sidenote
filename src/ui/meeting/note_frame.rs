@@ -278,7 +278,7 @@ mod tests {
                 let label_width: f32 = (0..3)
                     .map(|index| rect(&format!("meeting-view-label-{index}"))[2])
                     .sum();
-                let view_width = label_width + 3.0 * 24.0 + 4.0;
+                let view_width = label_width + 3.0 * 24.0 + 4.0 + 2.0 * 2.0;
                 assert!((view[2] - view_width).abs() < 0.01, "{width}: {view:?}");
 
                 if status_height > 0.0 {
