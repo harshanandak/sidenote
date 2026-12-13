@@ -1,7 +1,7 @@
 {
   "crates/meetings-domain/tests/knowledge_chat_fixtures.rs": "a34a43c36df7c918d580b121efbcbab9c579356844d0e7b91532851ab31a7e66",
 
-  "crates/sidenote-recorder/src/asr_client.rs": "c45a53e9d9aa32aadb441a5089679751c7e2b8b8e39ae34954b1e5124573d800",
+  "crates/sidenote-recorder/src/asr_client.rs": "5f519c2159537672484a6c39d2bcfb41123c5b3ff5045793570ee3a90f3bdded",
 
   "crates/sidenote-recorder/src/capture/wasapi.rs": "042d7dc17e74c81f2cc8d338f87a3362b9df36f9e8be3686da873fedbc974579",
 
@@ -13,7 +13,7 @@
 
   "crates/sidenote-recorder/src/models.rs": "8b25984a59854ad897e75d3ca6b64d9f2136e7da4d620617dd9a07d6c210e1d6",
 
-  "crates/sidenote-recorder/src/session.rs": "4f3830c29389289f326c47cf32e4071a775a6329045a3b752b3901d94c59a1e7",
+  "crates/sidenote-recorder/src/session.rs": "85dc8f5e4ca777a2f7b7f511bae2712bddd76b6185a435045fd5a0e8abcd2562",
 
   "crates/sidenote-recorder/src/track.rs": "859b1e4b55eb3dc60eb8875daf0c3321da57f8686502b127906d37f6cac42ba4",
 
@@ -445,7 +445,7 @@
 
   "src/platform/windows/update_processes.rs": "1d0788b311d32fc0a43e58fa0a38f1ce4220686777e0e4be419a82163c16abde",
 
-  "src/recorder.rs": "54685373cecc6c139379e7c190a2b7c4790ad276dd0315e06f648a4e812ebe20",
+  "src/recorder.rs": "c332ab20dc2c885fe079e798e909c58262b27f7c245234c43adf70a42c3dc1f7",
 
   "src/recorder/hex_backend.rs": "239893ac0c1dd0e00325ea605ee219be0ca8cdfc5ec97b526fe4d922116a4804",
 
@@ -505,7 +505,7 @@
 
   "src/ui/final_refresh_proofs.rs": "eb798e7068ea13c8c508caed91421c542d36fafcefb54731651cc9c0a98684d5",
 
-  "src/ui/hex.rs": "749f16144713b9eb50421aca92607c8c2369972af15307a976d02658e2b6506f",
+  "src/ui/hex.rs": "25512b5774fef53cd483529b99b2aaeb3b93c8e6f35bbc68c280eca4096425ed",
 
   "src/ui/hex/connection/stop.rs": "a7722b5cd7a0781e5df92f3c96b9c2e6347d826dcbe3ee99e214e0ff379f54a3",
 
