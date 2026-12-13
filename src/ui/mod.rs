@@ -72,7 +72,10 @@ use sidenote::response_time::{self, Action as TimedAction, Operation};
 use std::{
     cell::Cell,
     collections::{HashMap, HashSet},
-    sync::mpsc::{self, Receiver, Sender},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, Sender},
+    },
     time::{Duration, Instant},
 };
 
@@ -1954,10 +1957,44 @@ impl State {
             }
             Event::Refreshed(result) => {
                 observe_refreshed(RefreshedStage::Begin);
-                if self.edit_busy
-                    || result.generation != core::mutation_generation()
-                    || result.options != self.refresh_options()
-                {
+                let generation = core::mutation_generation();
+                let options_match = result.options == self.refresh_options();
+                if !options_match {
+                    log_refreshed_rejected(
+                        "options",
+                        &REFRESHED_REJECTED_OPTIONS,
+                        self.edit_busy,
+                        result.generation,
+                        generation,
+                        options_match,
+                    );
+                    // The worker still holds the old options; rescan with the current ones.
+                    self.request_refresh();
+                    return;
+                }
+                if result.generation != generation {
+                    log_refreshed_rejected(
+                        "generation",
+                        &REFRESHED_REJECTED_GENERATION,
+                        self.edit_busy,
+                        result.generation,
+                        generation,
+                        options_match,
+                    );
+                    if let Some(handle) = &self.scan_tx {
+                        handle.invalidate();
+                    }
+                    return;
+                }
+                if self.edit_busy {
+                    log_refreshed_rejected(
+                        "edit_busy",
+                        &REFRESHED_REJECTED_EDIT_BUSY,
+                        self.edit_busy,
+                        result.generation,
+                        generation,
+                        options_match,
+                    );
                     if let Some(handle) = &self.scan_tx {
                         handle.invalidate();
                     }
@@ -2241,9 +2278,11 @@ impl State {
         }
     }
     fn apply_relay_result(&mut self, result: refresh::RelayResult) -> bool {
-        if result.generation != core::mutation_generation()
-            || result.options != self.refresh_options()
-        {
+        if result.options != self.refresh_options() {
+            self.request_refresh();
+            return false;
+        }
+        if result.generation != core::mutation_generation() {
             if let Some(handle) = &self.scan_tx {
                 handle.invalidate();
             }
@@ -2252,9 +2291,11 @@ impl State {
         self.apply_relay_read(result.read)
     }
     fn apply_memory_result(&mut self, result: refresh::MemoryResult) -> bool {
-        if result.generation != core::mutation_generation()
-            || result.options != self.refresh_options()
-        {
+        if result.options != self.refresh_options() {
+            self.request_refresh();
+            return false;
+        }
+        if result.generation != core::mutation_generation() {
             if let Some(handle) = &self.scan_tx {
                 handle.invalidate();
             }
@@ -2290,6 +2331,29 @@ impl State {
             handle.request(self.refresh_options());
         }
     }
+}
+
+static REFRESHED_REJECTED_OPTIONS: AtomicBool = AtomicBool::new(false);
+static REFRESHED_REJECTED_GENERATION: AtomicBool = AtomicBool::new(false);
+static REFRESHED_REJECTED_EDIT_BUSY: AtomicBool = AtomicBool::new(false);
+
+/// One startup-log line per guard, so a rejected snapshot names its guard
+/// without the rejection loop spamming the log.
+fn log_refreshed_rejected(
+    guard: &'static str,
+    logged: &AtomicBool,
+    edit_busy: bool,
+    result_generation: u64,
+    generation: u64,
+    options_match: bool,
+) {
+    if logged.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    sidenote::listener::log_process(&format!(
+        "startup refresh rejected guard={guard} edit_busy={edit_busy} \
+         result_generation={result_generation} generation={generation} options_match={options_match}"
+    ));
 }
 
 #[derive(Clone, Copy)]
