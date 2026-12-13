@@ -2304,6 +2304,10 @@ fn ask_follows_the_open_meeting_and_only_shows_a_prompt_in_an_empty_editor() {
                 (pause_y + pause_h - (pill_y + pill_h)).abs() <= 1.0,
                 "{size:?}: pause bottom not aligned with pill bottom"
             );
+            assert!(
+                (capsule[1] - pill_y).abs() <= 1.0 && (capsule[3] - pill_h).abs() <= 1.0,
+                "{size:?}: capsule {capsule:?} not the pill's height and top"
+            );
         } else {
             assert!(pause_x >= pill_x && pause_x + pause_w <= input_x);
             assert!(pause_y >= pill_y && pause_y + pause_h <= pill_y + pill_h);
@@ -7820,7 +7824,7 @@ fn live_resting_ask_bar_orders_controls_and_sizes_the_options_chip() {
     let row = rect_of(&rt, "ask-bar-row");
     assert_eq!(row[2], 640.0, "capsule plus 12px gap plus pill");
     let capsule = rect_of(&rt, "recording-logo-pill");
-    assert_eq!(capsule[3], 32.0, "recording capsule height");
+    assert_eq!(capsule[3], 48.0, "recording capsule height");
     assert!(
         (capsule[0] + capsule[2] + 12.0 - pill[0]).abs() <= 1.0,
         "capsule {capsule:?} not 12px left of pill {pill:?}"
@@ -7985,7 +7989,7 @@ fn live_transcript_tab_surface_sits_below_header_at_short_heights() {
                 let mut right = idle_pill[0] - 8.0;
                 for key in keys {
                     let [x, y, w, h] = rect_of(&rt, key);
-                    assert_eq!((w, h), (32.0, 32.0), "{key} at {width}");
+                    assert_eq!((w, h), (32.0, 48.0), "{key} at {width}");
                     if !capsule_outside {
                         assert!(x - right >= 8.0, "{key} at {width}");
                     }
@@ -7996,7 +8000,7 @@ fn live_transcript_tab_surface_sits_below_header_at_short_heights() {
                         assert!(inside([x, y, w, h], pill));
                         right = pill[0] + pill[2];
                         if capsule_outside {
-                            assert_eq!(pill[3], 32.0, "{key} capsule height at {width}");
+                            assert_eq!(pill[3], 48.0, "{key} capsule height at {width}");
                             assert!(
                                 (pill[0] + pill[2] + 12.0 - idle_pill[0]).abs() <= 1.0,
                                 "{key} capsule {pill:?} not 12px left of pill {idle_pill:?} at {width}"
@@ -8166,7 +8170,11 @@ fn live_transcript_tab_surface_sits_below_header_at_short_heights() {
     });
     rt.settle_all();
     rt.frame(0.0);
-    let [_, y, _, height] = rect_of(&rt, "hex-stop");
+    assert!(
+        rt.find("recording-open").is_none(),
+        "no titlebar chip on Home"
+    );
+    let [_, y, _, height] = rect_of(&rt, "meeting-pause");
     assert!(height > 0.0 && y >= 0.0 && y + height <= 600.0);
 }
 

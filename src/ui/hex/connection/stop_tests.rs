@@ -986,16 +986,16 @@ fn scoped_capable_idless_refusal_clears_pending_stop() {
 }
 
 fn header(state: &State, _: &mut rune::Cx<State>) -> rune::El {
-    let (pill, action) = crate::ui::nav::actions(state, crate::ui::theme::palette(false), false);
-    rune_kit::root(rune::row().children(pill).children(action), Vec::new())
+    let control = crate::ui::live::parts_control(state, crate::ui::theme::palette(false));
+    rune_kit::root(rune::row().children(control), Vec::new())
 }
 
 #[test]
-fn owned_header_pause_dispatches_the_stop_for_the_active_part() {
+fn owned_ask_pill_pause_dispatches_the_stop_for_the_active_part() {
     use crate::ui::live::{Live, Phase};
     use sidenote::core::meeting_parts::{Meeting, Part, Phase as SavedPhase};
 
-    if isolated_api_test("owned_header_pause_dispatches_the_stop_for_the_active_part") {
+    if isolated_api_test("owned_ask_pill_pause_dispatches_the_stop_for_the_active_part") {
         return;
     }
     let (api, mut state, _) = Fixture::start();
@@ -1016,19 +1016,21 @@ fn owned_header_pause_dispatches_the_stop_for_the_active_part() {
     let pause = |ui: &rune::Runtime<State>| {
         ui.elements()
             .into_iter()
-            .find(|e| e.key.as_deref() == Some("hex-pause"))
+            .find(|e| e.key.as_deref() == Some("meeting-pause"))
             .expect("away-page Pause")
     };
     ui.update(|state, _| state.hex.record_busy = true);
     ui.frame(0.0);
     let disabled = pause(&ui);
-    let reason = "Stop is already in progress.";
-    assert_eq!(disabled.label, Some(format!("Pause ({reason})")));
-    assert_eq!(disabled.help.as_deref(), Some(reason));
+    assert_eq!(disabled.label.as_deref(), Some("Pause recording"));
+    assert_eq!(
+        disabled.help.as_deref().and_then(|h| h.lines().next()),
+        Some("Pause")
+    );
     assert!(!disabled.focusable);
 
     let [x, y, width, height] = disabled.rect;
-    assert_eq!((width, height), (24.0, 24.0));
+    assert_eq!((width, height), (32.0, 48.0));
     let (x, y) = (x + width / 2.0, y + height / 2.0);
     ui.pointer_move(x, y);
     ui.pointer_down(x, y);
@@ -1041,7 +1043,7 @@ fn owned_header_pause_dispatches_the_stop_for_the_active_part() {
     ui.frame(0.0);
     let enabled = pause(&ui);
     assert_eq!(enabled.label.as_deref(), Some("Pause recording"));
-    assert_eq!(enabled.help.as_deref(), Some("Pause recording"));
+    assert_eq!(enabled.help.as_deref(), Some("Pause"));
     assert!(enabled.focusable);
     assert!(ui.find("hex-stop").is_none());
     ui.pointer_down(x, y);
@@ -1054,8 +1056,8 @@ fn owned_header_pause_dispatches_the_stop_for_the_active_part() {
 }
 
 #[test]
-fn expired_header_stop_reconciles_each_hex_outcome() {
-    if isolated_api_test("expired_header_stop_reconciles_each_hex_outcome") {
+fn expired_stop_reconciles_each_hex_outcome() {
+    if isolated_api_test("expired_stop_reconciles_each_hex_outcome") {
         return;
     }
     for phase in ["idle", "transcribing", "recording", "timeout"] {
@@ -1068,32 +1070,20 @@ fn expired_header_stop_reconciles_each_hex_outcome() {
             data.id = (phase == "recording").then_some("200-2");
             data.status_timeout = phase == "timeout";
         }
-        let mut ui = rune::Runtime::new(state, header, (600.0, 160.0), rune::Env::default());
-        ui.frame(0.0);
-        assert!(ui.find("hex-pause").is_none(), "Hex-only recording");
-        let stop = ui
-            .elements()
-            .into_iter()
-            .find(|e| e.key.as_deref() == Some("hex-stop"))
-            .unwrap();
-        let [x, y, w, h] = stop.rect;
-        let (x, y) = (x + w / 2.0, y + h / 2.0);
         assert_eq!(
-            crate::ui::nav::recording_words(&ui.state, false),
+            crate::ui::nav::recording_words(&state, false),
             "Checking the recording\u{2026}"
         );
-        ui.pointer_move(x, y);
-        ui.pointer_down(x, y);
-        ui.pointer_up(x, y);
-        ui.frame(0.0);
-        assert!(ui.state.hex.record_busy, "{phase}");
-        ui.update(|state, _| Fixture::finish(state));
-        ui.frame(0.0);
-        let state = &ui.state;
+        state.hex_stop_observed(
+            recording_id(&state),
+            crate::ui::hex::recording_start_ms(&state),
+        );
+        assert!(state.hex.record_busy, "{phase}");
+        Fixture::finish(&mut state);
         let unknown = phase == "timeout";
         let active = unknown || phase == "recording";
         assert_eq!(state.hex.connection.expired(), unknown, "{phase}");
-        let words = crate::ui::nav::recording_words(state, false);
+        let words = crate::ui::nav::recording_words(&state, false);
         assert_eq!(
             words == "Checking the recording\u{2026}",
             unknown,
@@ -1101,16 +1091,9 @@ fn expired_header_stop_reconciles_each_hex_outcome() {
         );
         assert_eq!(state.ask_live_meeting(), active, "{phase}");
         assert_eq!(state.hex_stop_pending(), phase == "transcribing");
-        assert_eq!(
-            ui.elements()
-                .iter()
-                .any(|e| e.key.as_deref() == Some("hex-stop") && e.focusable),
-            active,
-            "{phase}"
-        );
         assert_eq!(api.data.lock().unwrap().stops, 0, "{phase}");
         if phase == "recording" {
-            assert_eq!(recording_id(state).as_deref(), Some("200-2"));
+            assert_eq!(recording_id(&state).as_deref(), Some("200-2"));
             assert!(words.starts_with("Recording "));
         }
     }
@@ -2692,11 +2675,14 @@ fn paused_meeting_keeps_its_status_when_hex_expires() {
                 .all(|element| element.exiting || element.key.as_deref() != Some("recording-open")),
             "a paused live page keeps no empty titlebar pill (Hex status expired: {expired})"
         );
-        assert_eq!(keyed("live-recording-fact").text.as_deref(), Some("Paused"));
-        assert_eq!(
-            keyed("live-recorded-duration").text.as_deref(),
-            Some("12:34 recorded")
+        assert!(elements.iter().all(
+            |element| element.exiting || element.key.as_deref() != Some("live-recording-fact")
+        ));
+        assert!(
+            elements.iter().all(|element| element.exiting
+                || element.key.as_deref() != Some("live-recorded-duration"))
         );
+        assert_eq!(keyed("recording-pill-time").text.as_deref(), Some("12:34"));
         assert_eq!(
             keyed("transcript-ask-hint").text.as_deref(),
             Some("To search this transcript, ask below.")

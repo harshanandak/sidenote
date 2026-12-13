@@ -2969,6 +2969,12 @@ pub fn error_bar(s: &State, p: Palette) -> Option<El> {
             .flatten()
             .find_map(|(id, error)| (meeting == Some(id)).then_some(*error))?
     };
+    if note == START_CONFIRMATION_MISSING
+        && super::live::RecordingStatus::for_live(s, s.live.as_ref())
+            == super::live::RecordingStatus::Starting
+    {
+        return None;
+    }
     let retry = !recheck
         && !abandon
         && receipt_error.is_none()

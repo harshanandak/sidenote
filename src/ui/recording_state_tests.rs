@@ -223,8 +223,8 @@ fn caption(rt: &Runtime<State>) -> Option<String> {
 }
 
 #[test]
-fn saved_caption_and_live_facts_show_recording_and_pause_in_their_own_headers() {
-    if in_parent("saved_caption_and_live_facts_show_recording_and_pause_in_their_own_headers") {
+fn saved_caption_and_live_pill_show_recording_and_pause_in_their_own_headers() {
+    if in_parent("saved_caption_and_live_pill_show_recording_and_pause_in_their_own_headers") {
         return;
     }
     // The pill already shows the clock, so the meeting page says "recording" in two places only.
@@ -250,10 +250,8 @@ fn saved_caption_and_live_facts_show_recording_and_pause_in_their_own_headers() 
         "the live page is not shown"
     );
     hex_records(&mut rt);
-    assert_eq!(
-        element(&rt, "live-recording-fact").text.as_deref(),
-        Some("Recording")
-    );
+    assert!(rt.find("live-recording-fact").is_none());
+    assert!(rt.find("live-facts-row").is_none());
     assert!(
         rt.find("live-recording-clock").is_none(),
         "the header repeats the nub clock"
@@ -265,14 +263,13 @@ fn saved_caption_and_live_facts_show_recording_and_pause_in_their_own_headers() 
     );
     rt.update(|s, _| s.parts_paused());
     rt.frame(0.2);
+    assert!(rt.find("live-recording-fact").is_none());
+    assert!(rt.find("live-recorded-duration").is_none());
     assert_eq!(
-        element(&rt, "live-recording-fact").text.as_deref(),
-        Some("Paused")
+        element(&rt, "recording-pill-time").text.as_deref(),
+        Some("12:04")
     );
-    assert_eq!(
-        element(&rt, "live-recorded-duration").text.as_deref(),
-        Some("12:04 recorded")
-    );
+    assert!(rt.find("meeting-resume").is_some());
 }
 
 #[test]
@@ -313,7 +310,11 @@ fn recording_clock_stays_visible_on_the_live_page() {
 
     rt.update(|s, _| s.meeting_ui.tabs = true);
     rt.frame(0.2);
-    assert!(rt.find("recording-open").is_some());
+    assert!(rt.find("recording-open").is_none(), "no titlebar chip");
+    assert!(
+        rt.find("recording-pill-time").is_some(),
+        "the tabbed page keeps the Ask pill"
+    );
 
     rt.update(|s, _| {
         s.meeting_ui.tabs = false;
@@ -321,8 +322,12 @@ fn recording_clock_stays_visible_on_the_live_page() {
         s.load_saved();
     });
     rt.frame(0.2);
-    assert!(rt.find("recording-pill").is_some());
-    assert_eq!(&element(&rt, "hex-pause").rect[2..], &[24.0, 24.0]);
+    assert!(
+        rt.find("recording-logo-pill").is_some(),
+        "the owned recording keeps its Ask pill on another meeting"
+    );
+    assert_eq!(&element(&rt, "meeting-pause").rect[2..], &[32.0, 48.0]);
+    assert!(rt.find("hex-pause").is_none());
     assert!(rt.find("hex-stop").is_none());
 
     rt.update(|s, _| s.open_live());
@@ -335,7 +340,7 @@ fn recording_clock_stays_visible_on_the_live_page() {
     assert!(rt.find("recording-live-dot").is_none());
     assert!(
         rt.find("recording-pill").is_none(),
-        "the live page shows a second recording action"
+        "no titlebar pill container on the live page"
     );
     rt.update(|s, _| {
         s.go_meetings(); // Startup moved from Meetings to Home; the deleted-meetings control is on Meetings.
@@ -377,8 +382,8 @@ fn recording_clock_stays_visible_on_the_live_page() {
 }
 
 #[test]
-fn the_recording_pill_stays_clear_of_the_caption_buttons_at_360_px() {
-    if in_parent("the_recording_pill_stays_clear_of_the_caption_buttons_at_360_px") {
+fn the_ask_pill_stays_clear_of_the_caption_buttons_at_360_px() {
+    if in_parent("the_ask_pill_stays_clear_of_the_caption_buttons_at_360_px") {
         return;
     }
     // Phone width on Windows: caption buttons take 138 px, the sidebar is a recording rail.
@@ -399,30 +404,38 @@ fn the_recording_pill_stays_clear_of_the_caption_buttons_at_360_px() {
     });
     rt.settle_all();
     rt.frame(0.2);
-    let pill = element(&rt, "recording-pill");
-    assert!(pill.rect[0] + pill.rect[2] <= 360.0 - 138.0 + 0.5);
+    assert!(rt.find("recording-open").is_none(), "no titlebar chip");
+    assert!(
+        rt.find("recording-pill").is_none(),
+        "no titlebar pill container"
+    );
+    let pill = element(&rt, "recording-logo-pill").rect;
+    let ask = element(&rt, "ask-pill").rect;
+    assert!(pill[0] >= ask[0] - 0.01 && pill[0] + pill[2] <= ask[0] + ask[2] + 0.01);
+    assert!(pill[0] + pill[2] <= 360.0 + 0.5, "{pill:?}");
     // The rail starts below the header, so the toggle keeps its place.
     assert!(rt.find("rail-recording").is_some() && element(&rt, "sidebar-toggle").rect[0] < 20.0);
 }
 
 #[test]
-fn the_live_dot_in_the_top_right_is_danger_red_not_amber() {
-    if in_parent("the_live_dot_in_the_top_right_is_danger_red_not_amber") {
+fn the_live_page_has_no_recording_dot_under_the_title() {
+    if in_parent("the_live_page_has_no_recording_dot_under_the_title") {
         return;
     }
     let mut rt = page(SavedPhase::Recording, DEFAULT_SIZE);
     hex_records(&mut rt);
     rt.update(|s, _| {
-        s.selected = Some(OTHER.into());
-        s.load_saved();
+        s.selected = None;
+        s.live_open = true;
     });
     rt.frame(0.2);
-    let dot = element(&rt, "recording-live-dot");
-    assert_eq!((dot.rect[2], dot.rect[3]), (8.0, 8.0));
-    assert!(dot.path.starts_with(&element(&rt, "recording-open").path));
+    assert!(rt.find("recording-open").is_none(), "no titlebar chip");
+    assert!(rt.find("recording-live-dot").is_none());
+    assert!(rt.find("live-recording-status-dot").is_none());
+    assert!(rt.find("live-facts-row").is_none());
+    assert!(element(&rt, "recording-pill-time").text.is_some());
     let p = theme::palette(true);
-    assert_eq!(dot.fill, p.danger);
-    assert_ne!(dot.fill, p.warn);
+    assert_ne!(p.danger, p.warn);
     for (dark, classic_red, olive_red) in
         [(true, "#f29b99", "#f4a19a"), (false, "#a92b30", "#b42318")]
     {
@@ -442,7 +455,7 @@ fn pause_icon_is_distinct_from_stop_and_works_by_mouse_and_keyboard() {
     let mut rt = page(SavedPhase::Recording, DEFAULT_SIZE);
     hex_records(&mut rt);
     let pause = element(&rt, "meeting-pause");
-    assert_eq!((pause.rect[2], pause.rect[3]), (32.0, 32.0));
+    assert_eq!((pause.rect[2], pause.rect[3]), (32.0, 48.0));
     assert_eq!(
         (pause.role, pause.label.as_deref(), pause.help.as_deref()),
         ("button", Some("Pause recording"), Some("Pause"))
@@ -476,10 +489,11 @@ Checking the recording\u{2026}"
         s.load_saved();
     });
     rt.frame(0.2);
-    let managed = element(&rt, "hex-pause");
+    let managed = element(&rt, "meeting-pause");
     assert!(managed.label.as_deref().unwrap().starts_with("Pause"));
     assert!(rt.find("hex-stop").is_none());
-    assert!(rt.find("meeting-pause").is_none() && rt.find("recording-pill-mark").is_none());
+    assert!(rt.find("hex-pause").is_none());
+    assert!(rt.find("recording-pill-mark").is_some());
 
     rt.update(|s, _| {
         let Some(Ok(status)) = &mut s.hex.status else {

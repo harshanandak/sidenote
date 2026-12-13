@@ -172,7 +172,12 @@ impl State {
         self.load_saved();
     }
     pub fn ask_live_meeting(&self) -> bool {
-        self.hex_recording() || self.ask_settings.recording
+        self.hex_recording()
+            || self.ask_settings.recording
+            || self.pending_recording_start()
+            || self.live.as_ref().is_some_and(|live| {
+                live.phase == super::live::Phase::Starting && !live.start_failed
+            })
     }
     pub fn ask_runner_name(&self) -> Option<&str> {
         if self.ask_settings.connection.settings.enabled {

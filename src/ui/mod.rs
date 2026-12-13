@@ -5208,6 +5208,26 @@ fn core_spec() -> AppSpec<State> {
                 s.live = Some(live::Live::scene(live::Phase::Starting, None));
                 s.live_open = true;
             }),
+            ("live-ended", |s| {
+                live::parts_scene(s, "paused");
+                scene_agents(s, ALL_AGENTS);
+                let mut saved = s.live.as_ref().unwrap().session.clone().unwrap();
+                saved.phase = sidenote::core::meeting_parts::Phase::Ended;
+                saved.terminal_reason =
+                    Some(sidenote::core::meeting_parts::TerminalReason::EndedInHex);
+                s.hex.status = None;
+                s.apply_hex_recording_end(saved);
+            }),
+            ("home-recording", |s| {
+                live::parts_scene(s, "recording");
+                scene_agents(s, ALL_AGENTS);
+                s.go_home();
+            }),
+            ("settings-while-recording", |s| {
+                live::parts_scene(s, "recording");
+                scene_agents(s, ALL_AGENTS);
+                s.open_hex();
+            }),
             ("live-notes-typed", |s| scene_live(s, SCENE_NOTES, &[])),
             ("live-panel", |s| scene_live(s, SCENE_NOTES, SCENE_LINES)),
             ("live-transcript-tab", |s| {
