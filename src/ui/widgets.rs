@@ -312,13 +312,21 @@ pub fn button(name: impl Into<String>, key: &str, role: ButtonRole, p: Palette) 
 }
 
 pub fn row_button(name: impl Into<String>, key: &str, role: ButtonRole, p: Palette) -> El {
-    button(name, key, role, p).h(28.0).px(10.0).radius(7.0)
+    button(name, key, role, p)
 }
 
 pub fn row_action(name: impl Into<String>, key: &str, p: Palette) -> El {
     let name = name.into();
     let role = button_role(&name, false);
     row_button(name, key, role, p)
+}
+
+fn kit_button_variant(role: ButtonRole) -> super::kit::button::ButtonVariant {
+    match role {
+        ButtonRole::Primary => super::kit::button::ButtonVariant::Primary,
+        ButtonRole::Secondary | ButtonRole::Ghost => super::kit::button::ButtonVariant::Neutral,
+        ButtonRole::Destructive => super::kit::button::ButtonVariant::Danger,
+    }
 }
 
 fn button_state(
@@ -328,61 +336,12 @@ fn button_state(
     state: rune_kit::State,
     p: Palette,
 ) -> El {
-    let accessible_name = name.clone();
-    let ink = match role {
-        ButtonRole::Primary => p.button_ink,
-        ButtonRole::Destructive => p.danger,
-        _ => p.soft,
-    };
-    let fill = match role {
-        ButtonRole::Primary => p.button_fill,
-        ButtonRole::Secondary => p.card,
-        _ => Color::TRANSPARENT,
-    };
-    let (hover, pressed) = if matches!(role, ButtonRole::Primary) {
-        (p.button_primary_hover, p.button_primary_pressed)
-    } else {
-        (p.button_hover, p.button_pressed)
-    };
-    let mut b = pressable(
-        row()
-            .h(32.0)
-            .px(12.0)
-            .gap(6.0)
-            .center()
-            .radius(8.0)
-            .fill(fill)
-            .child(super::icons::styled(name, roles::CONTROL.bold().style(), ink).max_lines(1)),
-    )
-    .label(accessible_name)
-    .hover(hover)
-    .press(pressed)
-    .focus_ring(2.0, 2.0, p.accent);
+    let mut button =
+        super::kit::button::button_with_state(name, kit_button_variant(role), state, p);
     if !key.is_empty() {
-        b = b.key(key);
+        button = button.key(key);
     }
-    match role {
-        ButtonRole::Secondary => b = b.border(1.0, p.button_border).shadow(1.0, 0.0, p.shadow),
-        ButtonRole::Destructive => b = b.border(1.0, p.danger_border),
-        _ => {}
-    }
-    let overlay = match state {
-        rune_kit::State::Hover => Some(hover),
-        rune_kit::State::Pressed => Some(pressed),
-        _ => None,
-    };
-    if let Some(overlay) = overlay {
-        b = b.child(
-            el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-                .fill(overlay)
-                .radius(8.0),
-        );
-    }
-    match state {
-        rune_kit::State::Disabled => b.disabled(true).inert().dim(0.5),
-        rune_kit::State::Focus => b.outline(2.0, 2.0, p.accent),
-        _ => b,
-    }
+    button
 }
 
 pub fn icon_button(
@@ -392,28 +351,21 @@ pub fn icon_button(
     role: ButtonRole,
     p: Palette,
 ) -> El {
-    let ink = match role {
-        ButtonRole::Primary => p.button_ink,
-        ButtonRole::Destructive => p.danger,
-        _ => p.soft,
-    };
-    button("", key, role, p)
-        .w(32.0)
-        .px(8.0)
-        .gap(0.0)
-        .label(label)
-        .help(label)
-        .child(super::icons::draw(icon, 16.0, ink))
+    let mut button = super::kit::icon_button::icon_button(icon, label, kit_button_variant(role), p);
+    if !key.is_empty() {
+        button = button.key(key);
+    }
+    button
 }
 
 pub fn action(name: impl Into<String>, p: Palette) -> El {
     let name = name.into();
     let role = button_role(&name, false);
-    button(name, "", role, p).h(28.0)
+    button(name, "", role, p)
 }
 
 pub fn quiet_button(s: &str, key: &str, p: Palette) -> El {
-    button(s, key, ButtonRole::Ghost, p).h(28.0)
+    button(s, key, ButtonRole::Ghost, p)
 }
 
 pub fn button_sheet(p: Palette) -> El {

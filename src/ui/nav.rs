@@ -15,7 +15,7 @@ use sidenote::core::{self, UiPrefs};
 use std::collections::HashMap;
 
 /// The open sidebar, and the rail it folds to, in points.
-pub const WIDE: f32 = 204.0;
+pub const WIDE: f32 = crate::ui::kit::tokens::Size::SIDEBAR;
 pub const RAIL: f32 = 56.0;
 /// A window this wide or narrower starts with the sidebar folded.
 pub const COLLAPSE_AT: f32 = 820.0;
@@ -223,11 +223,10 @@ pub fn width(s: &State) -> f32 {
 
 // ---- the sidebar ------------------------------------------------------------------------------
 
-const MAIN_H: f32 = 28.0;
+const RAIL_ITEM_H: f32 = crate::ui::kit::tokens::Size::CONTROL;
 const PAD: f32 = 8.0;
 const ROW_INSET: f32 = 8.0;
 const ROW_GAP: f32 = 1.0;
-const ROW_ICON_GAP: f32 = 8.0;
 const PLACE_ICON: f32 = 14.0;
 const SEARCH_ICON: f32 = 13.0;
 const WORKSPACE_INSET_L: f32 = 16.0;
@@ -255,42 +254,30 @@ fn fills(active: bool, p: Palette) -> (Color, Color) {
     }
 }
 
-/// A place's name: 400 in `ink` when active, 400 in `soft` otherwise.
-fn place_name(name: &str, active: bool, p: Palette) -> El {
-    if active {
-        roles::NAV.line(name, p.ink)
-    } else {
-        roles::NAV.line(name, p.soft)
-    }
-}
-
 /// One of the places in the open sidebar: an icon and a name.
 fn main_row(place: Place, icon: El, p: Palette) -> El {
-    let mut r = row()
-        .w_full()
-        .h(MAIN_H)
-        .gap(ROW_ICON_GAP)
-        .items_center()
-        .px(ROW_INSET)
-        .child(icon)
-        .child(place_name(place.name, place.active, p).grow(1.0));
-    if let Some(c) = place.flag {
-        r = r.child(signal(c));
-    }
-    let (bg, hover) = fills(place.active, p);
-    pressable(r)
-        .key(place.key)
-        .label(place.help)
-        .help(place.name)
-        .radius(7.0)
-        .fill(bg)
-        .hover(hover)
-        .on_press(place.press)
+    let state = if place.active {
+        super::kit::nav_item::NavItemState::Selected
+    } else {
+        super::kit::nav_item::NavItemState::Rest
+    };
+    super::kit::nav_item::nav_item(
+        place.name,
+        Some(icon),
+        place.flag.map(signal),
+        super::kit::nav_item::NavItemVariant::Regular,
+        state,
+        p,
+    )
+    .key(place.key)
+    .label(place.help)
+    .help(place.name)
+    .on_press(place.press)
 }
 
 /// A place or a tool in the rail: the icon alone, with the place's dot on its corner.
 fn rail_item(place: Place, icon: El, p: Palette) -> El {
-    let mut b = col().size(RAIL_ITEM_W, MAIN_H).center().child(icon);
+    let mut b = col().size(RAIL_ITEM_W, RAIL_ITEM_H).center().child(icon);
     if let Some(c) = place.flag {
         b = b.child(
             signal(c)
@@ -303,7 +290,7 @@ fn rail_item(place: Place, icon: El, p: Palette) -> El {
         .key(place.key)
         .label(place.help.clone())
         .help(place.help)
-        .radius(7.0)
+        .radius(crate::ui::kit::tokens::Radius::NAV)
         .fill(bg)
         .hover(hover)
         .on_press(place.press)
@@ -342,9 +329,6 @@ pub(super) fn toggle(s: &State, p: Palette) -> El {
         super::widgets::ButtonRole::Ghost,
         p,
     )
-    .size(28.0, 28.0)
-    .px(6.0)
-    .radius(7.0)
     .on_press_tx(press_toggle)
 }
 
@@ -488,8 +472,6 @@ pub(super) fn search(p: Palette) -> El {
         super::widgets::ButtonRole::Ghost,
         p,
     )
-    .size(28.0, 28.0)
-    .px(6.0)
     .on_press(|s: &mut State| s.toggle_finder())
 }
 
@@ -557,11 +539,12 @@ pub fn sidebar(s: &State, p: Palette, page: Palette, wide: bool, layer: &mut Vec
         .child(profile(s, p, page, wide, layer));
     if !wide && s.hex_recording() {
         footer = footer.items_center().child(
-            pressable(col().size(RAIL_ITEM_W, MAIN_H).center().child(icons::draw(
-                &icons::MIC,
-                icons::ROW,
-                p.danger,
-            )))
+            pressable(
+                col()
+                    .size(RAIL_ITEM_W, RAIL_ITEM_H)
+                    .center()
+                    .child(icons::draw(&icons::MIC, icons::ROW, p.danger)),
+            )
             .key("rail-recording")
             .label("Recording. Open live meeting")
             .help("Recording")
@@ -644,9 +627,6 @@ pub(super) fn collapse(p: Palette) -> El {
         super::widgets::ButtonRole::Ghost,
         p,
     )
-    .size(28.0, 28.0)
-    .px(6.0)
-    .radius(7.0)
     .on_press_tx(press_toggle)
 }
 
@@ -1306,6 +1286,7 @@ fn profile_item(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::kit::tokens::{Size, Space};
     use rune::{Env, Runtime, text::TextSystem};
 
     fn new_meeting_runtime(width: f32, listener_preparing: bool) -> rune::Runtime<State> {
@@ -1809,7 +1790,7 @@ mod tests {
         let (nav, header) = (el(&rt, "nav"), el(&rt, "page-header"));
         assert_eq!((nav.rect[1], nav.rect[2]), (0.0, 204.0));
         assert_eq!(width(&rt.state), 204.0 + 1.0);
-        assert_eq!(el(&rt, "nav-meetings").rect[3], 28.0);
+        assert_eq!(el(&rt, "nav-meetings").rect[3], Size::NAV);
         assert_eq!(el(&rt, "nav-workspace").rect[3], 48.0);
         for key in ["nav-search", "nav-collapse"] {
             let path = el(&rt, key).path;
@@ -1914,12 +1895,12 @@ mod tests {
         let [nx, _, _, _] = el(&rt, "nav-name").rect;
         let [cx, _, cw, _] = el(&rt, "nav-collapse").rect;
         assert_eq!((lx - wx, wx + ww - cx - cw), (16.0, 8.0));
-        assert_eq!((nx - lx - lw, cw), (10.0, 28.0));
+        assert_eq!((nx - lx - lw, cw), (10.0, Size::ICON_BUTTON));
 
         let notes = el(&rt, "nav-meetings");
         assert_eq!(
             (hh, notes.rect[3], notes.rect[1] - hy - hh),
-            (28.0, 28.0, 1.0)
+            (Size::NAV, Size::NAV, 1.0)
         );
         let [_, my, _, mh] = el(&rt, "view-memory").rect;
         let diary = el(&rt, "view-check");
@@ -1940,7 +1921,10 @@ mod tests {
         let mut entries = children(&notes);
         let [ix, _, iw, _] = entries.next().expect("Notes icon").rect;
         let [tx, _, _, _] = entries.next().expect("Notes text").rect;
-        assert_eq!((ix - notes.rect[0], iw, tx - ix - iw), (8.0, 14.0, 8.0));
+        assert_eq!(
+            (ix - notes.rect[0], iw, tx - ix - iw),
+            (Space::X10, 14.0, Space::X9)
+        );
 
         let profile = el(&rt, "profile-button");
         let [px, py, _, ph] = profile.rect;
@@ -2859,10 +2843,10 @@ mod tests {
         let (places, peers) = places(&s, super::super::theme::palette(true));
         let names: Vec<_> = places.iter().map(|place| place.name).collect();
         let expected = "Home, Notes, Tasks, People, Memory, Diary, Annotations";
-        // Target sizes: nav rows 28 high and the open sidebar 204 wide (old 34.0 and 230.0).
+        // Target sizes come from the nav-row and sidebar tokens.
         assert_eq!(
-            (MAIN_H, WIDE, names.join(", ").as_str()),
-            (28.0, 204.0, expected)
+            (Size::NAV, WIDE, names.join(", ").as_str()),
+            (30.0, Size::SIDEBAR, expected)
         );
 
         let glyphs = [

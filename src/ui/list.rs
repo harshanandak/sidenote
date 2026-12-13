@@ -878,7 +878,8 @@ fn short_recordings(s: &State, p: Palette, narrow: bool) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::widgets::WIDE_WIDTH;
+    use crate::ui::kit::tokens::Size;
+    use crate::ui::widgets::{RAIL, RAIL_GAP, WIDE_WIDTH};
 
     fn fixture() -> Meeting {
         Meeting::load(
@@ -1660,12 +1661,15 @@ mod tests {
         let frame = rect(&rt, "page-frame");
         let header = rect(&rt, "screen-header");
         let rail = rect(&rt, "meetings-week-rail");
-        assert_eq!((header[0] - frame[0], header[2]), (44.0, 640.0));
-        assert_eq!((rail[0] - header[0] - header[2], rail[2]), (48.0, 304.0));
+        assert_eq!(
+            (header[0] - frame[0], header[2]),
+            (Size::PAGE_GUTTER, 640.0)
+        );
+        assert_eq!((rail[0] - header[0] - header[2], rail[2]), (RAIL_GAP, RAIL));
         assert_eq!(header[1], rail[1]);
 
         rt.update(|s, _| s.sidebar_open.set(false));
-        rt.set_viewport((1072.0, 900.0), 1.0);
+        rt.set_viewport((WIDE_WIDTH - 8.0, 900.0), 1.0);
         rt.settle_all();
         rt.frame(0.0);
         let frame = rect(&rt, "page-frame");
@@ -1678,7 +1682,7 @@ mod tests {
         rt.frame(0.0);
         let body = rect(&rt, "home");
         let rail = rect(&rt, "meetings-week-rail");
-        assert_eq!((rail[0] - body[0] - body[2], rail[2]), (48.0, 304.0));
+        assert_eq!((rail[0] - body[0] - body[2], rail[2]), (RAIL_GAP, RAIL));
         assert_eq!(body[1], rail[1]);
 
         rt.set_viewport((360.0, 900.0), 1.0);

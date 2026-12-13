@@ -1,0 +1,226 @@
+//! Layout, radius, elevation and motion tokens from the approved benchmark.
+//! Colours stay in `theme::Palette`; elevation functions only place those colours in the
+//! benchmark's shadow geometry.
+use rune::{Color, Shadow};
+use rune_motion::Spring;
+
+/// Spacing scale, in points.
+pub struct Space;
+
+impl Space {
+    pub const X2: f32 = 2.0;
+    pub const X4: f32 = 4.0;
+    pub const X6: f32 = 6.0;
+    pub const X8: f32 = 8.0;
+    pub const X9: f32 = 9.0;
+    pub const X10: f32 = 10.0;
+    pub const X11: f32 = 11.0;
+    pub const X12: f32 = 12.0;
+    pub const X14: f32 = 14.0;
+    pub const X16: f32 = 16.0;
+    pub const X20: f32 = 20.0;
+    pub const X26: f32 = 26.0;
+    pub const X32: f32 = 32.0;
+}
+
+/// Corner-radius scale, in points.
+pub struct Radius;
+
+impl Radius {
+    pub const ROW: f32 = 8.0;
+    pub const NAV: f32 = 8.0;
+    pub const TAB: f32 = 8.0;
+    pub const MENU_ITEM: f32 = 8.0;
+    pub const CARD: f32 = 12.0;
+    pub const MENU: f32 = 12.0;
+    pub const CHIP: f32 = 13.0;
+    pub const BUTTON: f32 = 14.0;
+    pub const NOTICE: f32 = 14.0;
+    pub const SHEET: f32 = 18.0;
+    pub const ICON_BUTTON: f32 = 16.0;
+    pub const PILL: f32 = 999.0;
+}
+
+/// Control and page sizes, in points.
+pub struct Size;
+
+impl Size {
+    pub const CONTROL: f32 = 28.0;
+    pub const NAV: f32 = 30.0;
+    pub const ROW: f32 = 36.0;
+    pub const ROW_TALL: f32 = 48.0;
+    pub const SETTINGS_ROW: f32 = 44.0;
+    pub const ASK: f32 = 48.0;
+    pub const ICON_BUTTON: f32 = 32.0;
+    pub const SIDEBAR: f32 = 204.0;
+    pub const PAGE_MAX: f32 = 1040.0;
+    pub const PAGE_GUTTER: f32 = 32.0;
+}
+
+/// Box-shadow geometry. `ring` is the zero-blur one-point outline; `card` adds the small
+/// drop shadow before it, and `float` is the larger overlay shadow with the same ring.
+pub struct Elevation;
+
+impl Elevation {
+    pub const RING_SPREAD: f32 = 1.0;
+    pub const CARD_Y: f32 = 1.0;
+    pub const CARD_BLUR: f32 = 2.0;
+    pub const FLOAT_Y: f32 = 8.0;
+    pub const FLOAT_BLUR: f32 = 24.0;
+
+    pub fn ring(line: Color) -> Shadow {
+        Shadow {
+            x: 0.0,
+            y: 0.0,
+            blur: 0.0,
+            spread: Self::RING_SPREAD,
+            color: line,
+            inset: false,
+        }
+    }
+
+    pub fn card(line: Color, shadow: Color) -> [Shadow; 2] {
+        [
+            Shadow {
+                x: 0.0,
+                y: Self::CARD_Y,
+                blur: Self::CARD_BLUR,
+                spread: 0.0,
+                color: shadow,
+                inset: false,
+            },
+            Self::ring(line),
+        ]
+    }
+
+    pub fn float(line: Color, shadow: Color) -> [Shadow; 2] {
+        [
+            Shadow {
+                x: 0.0,
+                y: Self::FLOAT_Y,
+                blur: Self::FLOAT_BLUR,
+                spread: 0.0,
+                color: shadow,
+                inset: false,
+            },
+            Self::ring(line),
+        ]
+    }
+}
+
+/// Motion scale. The three control tokens match the benchmark kit's critically damped
+/// springs; the named tokens are re-exported for entrances, settling and confirmations.
+pub struct Motion;
+
+impl Motion {
+    pub const CONTROL: Spring = Spring::new(0.2, 0.0);
+    pub const OVERLAY: Spring = Spring::new(0.24, 0.0);
+    pub const DISCLOSURE: Spring = Spring::new(0.3, 0.0);
+    pub const SNAP: Spring = rune_motion::tokens::SNAP;
+    pub const SETTLE: Spring = rune_motion::tokens::SETTLE;
+    pub const POP: Spring = rune_motion::tokens::POP;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rune::color::hex;
+
+    #[test]
+    fn scales_match_the_benchmark() {
+        assert_eq!(
+            [
+                Space::X2,
+                Space::X4,
+                Space::X6,
+                Space::X8,
+                Space::X9,
+                Space::X10,
+                Space::X11,
+                Space::X12,
+                Space::X14,
+                Space::X16,
+                Space::X20,
+                Space::X26,
+                Space::X32,
+            ],
+            [
+                2.0, 4.0, 6.0, 8.0, 9.0, 10.0, 11.0, 12.0, 14.0, 16.0, 20.0, 26.0, 32.0
+            ]
+        );
+        assert_eq!(
+            (
+                Radius::ROW,
+                Radius::CARD,
+                Radius::CHIP,
+                Radius::BUTTON,
+                Radius::NOTICE,
+                Radius::SHEET,
+                Radius::PILL,
+            ),
+            (8.0, 12.0, 13.0, 14.0, 14.0, 18.0, 999.0)
+        );
+        assert_eq!(
+            (
+                Size::CONTROL,
+                Size::NAV,
+                Size::ROW,
+                Size::ROW_TALL,
+                Size::SETTINGS_ROW,
+                Size::ASK,
+                Size::ICON_BUTTON,
+                Size::SIDEBAR,
+                Size::PAGE_MAX,
+                Size::PAGE_GUTTER,
+            ),
+            (
+                28.0, 30.0, 36.0, 48.0, 44.0, 48.0, 32.0, 204.0, 1040.0, 32.0
+            )
+        );
+    }
+
+    #[test]
+    fn elevation_and_motion_match_the_benchmark() {
+        let line = hex("#112233").unwrap();
+        let shadow = hex("#00000066").unwrap();
+        let [drop, ring] = Elevation::card(line, shadow);
+        assert_eq!(
+            (
+                drop.x,
+                drop.y,
+                drop.blur,
+                drop.spread,
+                drop.color,
+                drop.inset
+            ),
+            (0.0, 1.0, 2.0, 0.0, shadow, false)
+        );
+        assert_eq!(
+            (
+                ring.x,
+                ring.y,
+                ring.blur,
+                ring.spread,
+                ring.color,
+                ring.inset
+            ),
+            (0.0, 0.0, 0.0, 1.0, line, false)
+        );
+        let [float, _] = Elevation::float(line, shadow);
+        assert_eq!((float.x, float.y, float.blur), (0.0, 8.0, 24.0));
+        assert_eq!(
+            (
+                Motion::CONTROL.duration,
+                Motion::OVERLAY.duration,
+                Motion::DISCLOSURE.duration,
+                Motion::CONTROL.bounce,
+                Motion::OVERLAY.bounce,
+                Motion::DISCLOSURE.bounce,
+            ),
+            (0.2, 0.24, 0.3, 0.0, 0.0, 0.0)
+        );
+        assert_eq!(Motion::SNAP, rune_motion::tokens::SNAP);
+        assert_eq!(Motion::SETTLE, rune_motion::tokens::SETTLE);
+        assert_eq!(Motion::POP, rune_motion::tokens::POP);
+    }
+}
