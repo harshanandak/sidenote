@@ -701,7 +701,7 @@ pub(super) struct Handle {
     completed_scans: Arc<AtomicU64>,
     #[cfg(test)]
     metadata_scans: Arc<AtomicU64>,
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     watcher_active: Arc<AtomicBool>,
     scheduled: Arc<Mutex<DirtySet>>,
     relay_slot: Arc<Mutex<Option<RelayResult>>>,
@@ -738,7 +738,7 @@ impl Handle {
         self.metadata_scans.load(Ordering::Acquire)
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     fn watcher_active(&self) -> bool {
         self.watcher_active.load(Ordering::Acquire)
     }
@@ -910,6 +910,16 @@ fn root_is_lost(kind: &notify::EventKind, is_first_path: bool) -> bool {
         ))
 }
 
+/// Whether an access event carries no freshness signal worth a refresh.
+fn access_event_is_ignored(kind: &notify::EventKind) -> bool {
+    use notify::event::{AccessKind, AccessMode};
+    matches!(kind, notify::EventKind::Access(_))
+        && !matches!(
+            kind,
+            notify::EventKind::Access(AccessKind::Close(AccessMode::Write))
+        )
+}
+
 fn native_watcher(
     roots: &watch::Roots,
     scheduled: &Arc<Mutex<DirtySet>>,
@@ -930,6 +940,9 @@ fn native_watcher(
                     Trigger::WatchFailed
                 }
                 Ok(event) => {
+                    if access_event_is_ignored(&event.kind) {
+                        return;
+                    }
                     let mut scheduled = scheduled.lock().unwrap();
                     let mut relevant = event.paths.is_empty();
                     let mut lost = false;
@@ -1046,9 +1059,9 @@ fn start_worker(
     let metadata_scans = Arc::new(AtomicU64::new(0));
     #[cfg(test)]
     let worker_metadata_scans = metadata_scans.clone();
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     let watcher_active_state = Arc::new(AtomicBool::new(false));
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     let worker_watcher_active = watcher_active_state.clone();
     let scheduled = Arc::new(Mutex::new(DirtySet::default()));
     let worker_scheduled = scheduled.clone();
@@ -1064,7 +1077,7 @@ fn start_worker(
         let reclaim = reclaimer(drop).ok();
         let (mut active_watch, mut watcher_active) =
             start_watch(watcher_source, &roots, &worker_scheduled, &tx_weak);
-        #[cfg(test)]
+        #[cfg(all(test, target_os = "linux"))]
         worker_watcher_active.store(watcher_active, Ordering::Release);
         let mut previous_meetings = None;
         let mut previous_background = None;
@@ -1124,7 +1137,7 @@ fn start_worker(
             }
             if failed_now {
                 watcher_active = false;
-                #[cfg(test)]
+                #[cfg(all(test, target_os = "linux"))]
                 worker_watcher_active.store(false, Ordering::Release);
                 active_watch = None;
                 next_meeting = Some(now);
@@ -1337,7 +1350,7 @@ fn start_worker(
         completed_scans,
         #[cfg(test)]
         metadata_scans,
-        #[cfg(test)]
+        #[cfg(all(test, target_os = "linux"))]
         watcher_active: watcher_active_state,
         scheduled,
         relay_slot,
@@ -1358,6 +1371,7 @@ pub(super) fn observing_handle() -> (Handle, Arc<AtomicBool>) {
             slot: Arc::new(Mutex::new(None)),
             completed_scans: Arc::new(AtomicU64::new(0)),
             metadata_scans: Arc::new(AtomicU64::new(0)),
+            #[cfg(all(test, target_os = "linux"))]
             watcher_active: Arc::new(AtomicBool::new(false)),
             scheduled: Arc::new(Mutex::new(DirtySet::default())),
             relay_slot: Arc::new(Mutex::new(None)),
@@ -1515,6 +1529,28 @@ mod worker_tests {
         );
     }
 
+    #[test]
+    fn only_write_close_access_events_are_not_ignored() {
+        use notify::EventKind;
+        use notify::event::{AccessKind, AccessMode};
+        for kind in [
+            EventKind::Access(AccessKind::Read),
+            EventKind::Access(AccessKind::Open(AccessMode::Read)),
+            EventKind::Access(AccessKind::Close(AccessMode::Read)),
+            EventKind::Access(AccessKind::Close(AccessMode::Any)),
+            EventKind::Access(AccessKind::Any),
+        ] {
+            assert!(
+                access_event_is_ignored(&kind),
+                "{kind:?} must be ignored before any root is marked dirty"
+            );
+        }
+        assert!(
+            !access_event_is_ignored(&EventKind::Access(AccessKind::Close(AccessMode::Write))),
+            "write-close access events must be kept"
+        );
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn native_watcher_stays_active_across_startup_scan_and_root_metadata_change() {
@@ -1549,6 +1585,37 @@ mod worker_tests {
         assert!(
             active,
             "native watcher was dropped after a root metadata change"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn native_watcher_idle_scan_does_not_retrigger_itself() {
+        let temp = tempfile::tempdir().unwrap();
+        let roots = roots(temp.path());
+        for folder in [&roots.meetings, &roots.peers] {
+            for name in ["100-1", "100-2", "100-3"] {
+                let folder = folder.join(name);
+                std::fs::create_dir_all(&folder).unwrap();
+                std::fs::write(folder.join("manifest.json"), br#"{}"#).unwrap();
+            }
+        }
+        std::fs::write(roots.state.join("local/meeting-inputs/note.json"), br#"{}"#).unwrap();
+        let handle = start_worker(
+            Arc::new(|| {}),
+            options(),
+            || true,
+            roots.clone(),
+            WatcherSource::Native,
+        );
+        wait_for_scans(&handle, 1, Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(500));
+        let before = handle.metadata_scans();
+        std::thread::sleep(Duration::from_secs(1));
+        assert_eq!(
+            handle.metadata_scans(),
+            before,
+            "idle native watcher re-scanned itself"
         );
     }
 
