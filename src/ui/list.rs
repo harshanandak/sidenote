@@ -1660,8 +1660,8 @@ mod tests {
         let frame = rect(&rt, "page-frame");
         let header = rect(&rt, "screen-header");
         let rail = rect(&rt, "meetings-week-rail");
-        assert_eq!((header[0] - frame[0], header[2]), (44.0, 640.0));
-        assert_eq!((rail[0] - header[0] - header[2], rail[2]), (48.0, 304.0));
+        assert_eq!((header[0] - frame[0], header[2]), (32.0, 640.0));
+        assert_eq!((rail[0] - header[0] - header[2], rail[2]), (48.0, 288.0));
         assert_eq!(header[1], rail[1]);
 
         rt.update(|s, _| s.sidebar_open.set(false));
@@ -1678,7 +1678,7 @@ mod tests {
         rt.frame(0.0);
         let body = rect(&rt, "home");
         let rail = rect(&rt, "meetings-week-rail");
-        assert_eq!((rail[0] - body[0] - body[2], rail[2]), (48.0, 304.0));
+        assert_eq!((rail[0] - body[0] - body[2], rail[2]), (48.0, 288.0));
         assert_eq!(body[1], rail[1]);
 
         rt.set_viewport((360.0, 900.0), 1.0);
@@ -1693,7 +1693,7 @@ mod tests {
     #[test]
     fn week_rail_hides_just_below_the_breakpoint_at_scaled_widths() {
         crate::test_paths::isolate();
-        for (width, scale, docked) in [(1079.5, 2.0, false), (1284.8, 1.25, true)] {
+        for (width, scale, docked) in [(1039.5, 2.0, false), (1244.8, 1.25, true)] {
             let state = home_state(solo_meeting());
             state.sidebar_open.set(docked);
             let mut rt = render_home(state, width);

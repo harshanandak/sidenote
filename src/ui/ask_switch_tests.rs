@@ -1401,7 +1401,7 @@ fn meeting_tasks_cards_keep_every_fact() {
             (24.0, 0.0),
             "title {i}"
         );
-        assert_eq!(row(i)[2], 304.0, "row width {i}");
+        assert_eq!(row(i)[2], 288.0, "row width {i}");
     }
     // Only the late task's due date uses warning colour.
     let warn = p.warn.premul(1.0);
@@ -5739,9 +5739,9 @@ fn meeting_grid_is_a_44_strip_620_notes_36_gap_and_290_tasks() {
         rect(&rt, "meeting-main"),
         rect(&rt, "meeting-tasks-column"),
     );
-    assert_eq!(strip[2], 44.0, "strip");
+    assert_eq!(strip[2], 32.0, "strip");
     assert_eq!(main[2], 640.0, "notes column");
-    assert_eq!(tasks[2], 304.0, "tasks column");
+    assert_eq!(tasks[2], 288.0, "tasks column");
     assert_eq!(
         strip[0] + strip[2],
         main[0],
@@ -5749,8 +5749,8 @@ fn meeting_grid_is_a_44_strip_620_notes_36_gap_and_290_tasks() {
     );
     assert_eq!(tasks[0] - (main[0] + main[2]), 48.0, "gap");
     let pane = rect(&rt, "meeting-pane");
-    let left = pane[0] + (pane[2] - 992.0) / 2.0;
-    assert_eq!((grid[0], grid[2]), (left, 992.0), "grid {grid:?}");
+    let left = pane[0] + (pane[2] - 976.0) / 2.0;
+    assert_eq!((grid[0], grid[2]), (left, 976.0), "grid {grid:?}");
     let head = rect(&rt, "meeting-header");
     assert_eq!((head[0], head[2]), (left, 640.0), "header");
     assert_eq!(head[0], main[0], "title and notes align");
@@ -5805,7 +5805,7 @@ fn ctrl_backslash(rt: &mut Runtime<State>) {
 fn assert_centred_grid(rt: &Runtime<State>, grid_left: f32, area_centre: f32) {
     let pane = presented_rect(rt, "meeting-pane");
     let grid = presented_rect(rt, "meeting-grid");
-    assert_eq!(grid[2], 992.0, "grid width");
+    assert_eq!(grid[2], 976.0, "grid width");
     assert!((grid[0] - grid_left).abs() <= 0.5, "grid left {grid:?}");
     assert!(
         (grid[0] + grid[2] / 2.0 - area_centre).abs() <= 0.5,
@@ -5818,12 +5818,12 @@ fn assert_centred_grid(rt: &Runtime<State>, grid_left: f32, area_centre: f32) {
     let strip = presented_rect(rt, "meeting-grid-strip");
     let main = presented_rect(rt, "meeting-main");
     let tasks = presented_rect(rt, "meeting-tasks-column");
-    assert_eq!((strip[0], strip[2]), (grid[0] - 44.0, 44.0), "strip");
+    assert_eq!((strip[0], strip[2]), (grid[0] - 32.0, 32.0), "strip");
     assert_eq!((main[0], main[2]), (grid[0], 640.0), "notes column");
     assert_eq!(tasks[0] - (main[0] + main[2]), 48.0, "gap");
     assert_eq!(
         (tasks[0] + tasks[2], tasks[2]),
-        (grid[0] + 992.0, 304.0),
+        (grid[0] + 976.0, 288.0),
         "tasks column"
     );
     let head = presented_rect(rt, "meeting-header");
@@ -5846,14 +5846,14 @@ fn meeting_grid_is_centred_in_the_area_beside_the_sidebar() {
         rt.settle_all();
         rt.frame(0.0);
         // Open: the free area runs 205 to 1334.
-        assert_centred_grid(&rt, 273.5, 769.5);
+        assert_centred_grid(&rt, 281.5, 769.5);
         let grid_open = presented_rect(&rt, "meeting-grid")[0];
         let title_open = presented_rect(&rt, "meeting-title");
         // A real tap folds the sidebar; the grid recentres in the window.
         tap(&mut rt, "nav-collapse");
         rt.settle_all();
         rt.frame(0.0);
-        assert_centred_grid(&rt, 171.0, 667.0);
+        assert_centred_grid(&rt, 179.0, 667.0);
         let grid_closed = presented_rect(&rt, "meeting-grid")[0];
         let title_closed = presented_rect(&rt, "meeting-title");
         assert_eq!(
@@ -5869,12 +5869,12 @@ fn meeting_grid_is_centred_in_the_area_beside_the_sidebar() {
         tap(&mut rt, "sidebar-toggle");
         rt.settle_all();
         rt.frame(0.0);
-        assert_centred_grid(&rt, 273.5, 769.5);
+        assert_centred_grid(&rt, 281.5, 769.5);
         // Ctrl+\ twice: the same two positions.
         ctrl_backslash(&mut rt);
-        assert_centred_grid(&rt, 171.0, 667.0);
+        assert_centred_grid(&rt, 179.0, 667.0);
         ctrl_backslash(&mut rt);
-        assert_centred_grid(&rt, 273.5, 769.5);
+        assert_centred_grid(&rt, 281.5, 769.5);
     }
 }
 
@@ -5891,27 +5891,27 @@ fn meeting_grid_stays_centred_through_the_breakpoints() {
         tap(&mut rt, "nav-collapse");
         rt.settle_all();
         rt.frame(0.0);
-        // Closed: 1080 is the narrowest wide window (44 px margins), then wider ones.
-        for width in [1080.0, 1100.0, 1334.0, 1600.0] {
+        // Closed: 1040 is the narrowest wide window (32 px margins), then wider ones.
+        for width in [1040.0, 1100.0, 1334.0, 1600.0] {
             rt.set_viewport((width, 900.0), 1.0);
             rt.settle_all();
             rt.frame(0.0);
             let pane = presented_rect(&rt, "meeting-pane");
             let grid = presented_rect(&rt, "meeting-grid");
-            assert_eq!(grid[2], 992.0, "wide at {width}");
+            assert_eq!(grid[2], 976.0, "wide at {width}");
             assert!(
                 (grid[0] + grid[2] / 2.0 - (pane[0] + pane[2] / 2.0)).abs() <= 0.5,
                 "centred at {width}: {grid:?} in {pane:?}"
             );
             let margin = (grid[0] - pane[0]).min(pane[0] + pane[2] - (grid[0] + grid[2]));
-            assert_eq!(margin, (width - 992.0) / 2.0, "margin at {width}");
+            assert_eq!(margin, (width - 976.0) / 2.0, "margin at {width}");
             assert!(
                 rt.find("meeting-tasks-column").is_some(),
                 "rail beside the notes at {width}"
             );
         }
-        // 1079 closed drops under the wide grid. The notes stay centred.
-        rt.set_viewport((1079.0, 900.0), 1.0);
+        // 1039 closed drops under the wide grid. The notes stay centred.
+        rt.set_viewport((1039.0, 900.0), 1.0);
         rt.settle_all();
         rt.frame(0.0);
         let pane = presented_rect(&rt, "meeting-pane");
@@ -5925,32 +5925,32 @@ fn meeting_grid_stays_centred_through_the_breakpoints() {
         let head = presented_rect(&rt, "meeting-header");
         assert_eq!((head[0], head[2]), (main[0], 640.0), "stacked header");
         assert!(rt.find("meeting-tasks-column").is_none());
-        // Open again: 1285 keeps the rail (page 1080), 1284 stacks it (page 1079).
+        // Open again: 1245 keeps the rail (page 1040), 1244 stacks it (page 1039).
         tap(&mut rt, "sidebar-toggle");
         rt.settle_all();
         rt.frame(0.0);
-        rt.set_viewport((1285.0, 900.0), 1.0);
+        rt.set_viewport((1245.0, 900.0), 1.0);
         rt.settle_all();
         rt.frame(0.0);
         let pane = presented_rect(&rt, "meeting-pane");
         let grid = presented_rect(&rt, "meeting-grid");
-        assert_eq!(grid[2], 992.0, "wide at 1285 open");
+        assert_eq!(grid[2], 976.0, "wide at 1245 open");
         assert!(
             (grid[0] + grid[2] / 2.0 - (pane[0] + pane[2] / 2.0)).abs() <= 0.5,
-            "centred at 1285 open: {grid:?} in {pane:?}"
+            "centred at 1245 open: {grid:?} in {pane:?}"
         );
         let margin = (grid[0] - pane[0]).min(pane[0] + pane[2] - (grid[0] + grid[2]));
-        assert_eq!(margin, 44.0, "margin at 1285 open");
+        assert_eq!(margin, 32.0, "margin at 1245 open");
         assert!(rt.find("meeting-tasks-column").is_some());
-        rt.set_viewport((1284.0, 900.0), 1.0);
+        rt.set_viewport((1244.0, 900.0), 1.0);
         rt.settle_all();
         rt.frame(0.0);
         let pane = presented_rect(&rt, "meeting-pane");
         let grid = presented_rect(&rt, "meeting-grid");
-        assert_eq!(grid[2], 640.0, "stacked grid at 1284 open");
+        assert_eq!(grid[2], 640.0, "stacked grid at 1244 open");
         assert!(
             (grid[0] + grid[2] / 2.0 - (pane[0] + pane[2] / 2.0)).abs() <= 0.5,
-            "stacked grid centred at 1284 open: {grid:?} in {pane:?}"
+            "stacked grid centred at 1244 open: {grid:?} in {pane:?}"
         );
         assert!(rt.find("meeting-tasks-column").is_none());
     }
@@ -6708,7 +6708,7 @@ fn meeting_grid_keeps_its_strip_and_column_below_its_width_with_the_tasks_stacke
         r(&rt, "meeting-grid-strip"),
         r(&rt, "meeting-main"),
     );
-    assert_eq!((grid[2], strip[2], main[2]), (640.0, 44.0, 640.0));
+    assert_eq!((grid[2], strip[2], main[2]), (640.0, 32.0, 640.0));
     assert_eq!(
         strip[0] + strip[2],
         main[0],
@@ -8061,7 +8061,7 @@ fn meeting_summary_keeps_scroll_across_the_rail_breakpoint() {
     if in_parent("meeting_summary_keeps_scroll_across_the_rail_breakpoint") {
         return;
     }
-    let mut rt = page_at((1285.0, 500.0));
+    let mut rt = page_at((1245.0, 500.0));
     rt.update(|s, _| {
         s.meetings[0].summary.verify = vec![POINT.into(); 40];
         s.meetings[0].summary.to_settle = vec![core::Unsettled {
@@ -8104,8 +8104,8 @@ fn meeting_summary_keeps_scroll_when_resized_across_the_strip_breakpoint() {
     if in_parent("meeting_summary_keeps_scroll_when_resized_across_the_strip_breakpoint") {
         return;
     }
-    let mut rt = scrolled_meeting_summary(933.0, true);
-    for width in [932.0, 933.0] {
+    let mut rt = scrolled_meeting_summary(909.0, true);
+    for width in [908.0, 909.0] {
         rt.set_viewport((width, 500.0), 1.0);
         rt.settle_all();
         rt.frame(0.0);
@@ -8118,7 +8118,7 @@ fn meeting_summary_keeps_scroll_when_the_sidebar_reopens() {
     if in_parent("meeting_summary_keeps_scroll_when_the_sidebar_reopens") {
         return;
     }
-    let mut rt = scrolled_meeting_summary(925.0, false);
+    let mut rt = scrolled_meeting_summary(901.0, false);
     assert!(!rt.state.sidebar_docked());
     tap(&mut rt, "sidebar-toggle");
     rt.settle_all();
@@ -8165,7 +8165,7 @@ fn meeting_rail_sections_match_design() {
     // meeting-summary and meeting-transcript, owner pick 9: identical plain sections.
     assert_eq!(tasks[1] - (questions[1] + questions[3]), 24.0);
     assert_eq!(memory[1] - (tasks[1] + tasks[3]), 24.0);
-    assert_eq!(questions[2], 304.0);
+    assert_eq!(questions[2], 288.0);
     assert_eq!(element(&rt, "meeting-memory-toggle").expanded, Some(false));
     assert!(rt.find("meeting-settle-memory").is_none());
     let question = element(&rt, "meeting-question-0");

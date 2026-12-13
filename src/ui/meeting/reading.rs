@@ -1670,7 +1670,7 @@ mod tests {
                         assert_eq!(super::super::wide(&rt.state), wide);
                         if wide {
                             let rail = rect("meeting-rail-scroll");
-                            assert_eq!(rail[2], 304.0);
+                            assert_eq!(rail[2], 288.0);
                             assert_eq!(rail[1], 54.0);
                             if id == &short {
                                 assert_eq!((title[3], facts[3], scroll[1]), (32.0, 20.0, 162.0));
@@ -1984,7 +1984,7 @@ mod tests {
                     if width == 1320.0 {
                         let pane = rect("meeting-pane");
                         let [x, y, w, _] = rect("meeting-rail-scroll");
-                        assert_eq!((x, y, w), (row_x + 688.0, pane[1] + 6.0, 304.0));
+                        assert_eq!((x, y, w), (row_x + 688.0, pane[1] + 6.0, 288.0));
                     } else {
                         section_absent(&rt, "meeting-rail-scroll");
                         let point = rect("meeting-point-pt-0-0");
@@ -2074,7 +2074,7 @@ mod tests {
                     let section = element(&rt, "meeting-questions-card");
                     assert_eq!(section.fill, rune::Color::TRANSPARENT);
                     assert_eq!(rail[1] - pane[1], 6.0, "{tab}, sidebar open {open}");
-                    assert_eq!((rail[0] - x - w, rail[2]), (48.0, 304.0));
+                    assert_eq!((rail[0] - x - w, rail[2]), (48.0, 288.0));
                     assert_eq!(y - pane[1], 0.0);
                     let back = element(&rt, "meeting-back");
                     assert_eq!(back.rect, [x - 38.0, y + 1.0, 30.0, 30.0]);
