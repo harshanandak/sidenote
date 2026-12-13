@@ -3,11 +3,12 @@ use crate::ui::kit::ControlState;
 use crate::ui::kit::button::{ButtonVariant, button_with_state};
 use crate::ui::kit::card::CardVariant;
 use crate::ui::kit::icon_button::icon_button_with_state;
+use crate::ui::kit::list_row::{ListRowState, ListRowVariant, list_row as kit_list_row};
+use crate::ui::kit::nav_item::{NavItemState, NavItemVariant, nav_item as kit_nav_item};
 use crate::ui::kit::tokens::Space;
-use crate::ui::{State, cards, hex, icons, nav, roles, rows, theme, theme::Palette, widgets};
+use crate::ui::{State, cards, hex, icons, nav, roles, theme, theme::Palette, widgets};
 use rune::{Cx, El, col, row};
-use sidenote::core::Urgency;
-use std::{cell::Cell, rc::Rc};
+use std::cell::Cell;
 
 #[derive(Clone, Copy)]
 pub(in crate::ui) enum Gallery {
@@ -74,7 +75,7 @@ pub(in crate::ui) fn render(gallery: Gallery, s: &State, cx: &mut Cx<State>, p: 
     match gallery {
         Gallery::Button => button_gallery(p),
         Gallery::Card => card_gallery(p),
-        Gallery::ListRow => list_row_gallery(cx.is_reduced_motion(), p),
+        Gallery::ListRow => list_row_gallery(p),
         Gallery::NavItem => nav_item_gallery(s, s.theme_mode.is_dark(cx.system_dark()), p),
         Gallery::SettingsRow => settings_row_gallery(p),
         Gallery::EmptyState => empty_state_gallery(p),
@@ -220,45 +221,37 @@ fn card_gallery(p: Palette) -> El {
     page("Card", content, p)
 }
 
-fn task_sample(cursor: rows::Cursor, tall: bool, reduced: bool, p: Palette) -> El {
-    let toggle: rows::Action = Rc::new(|_| {});
-    let task = rows::Task {
-        row: rows::Row {
-            title: "Send the revised timeline",
-            cursor,
-            interactive: true,
-            ..rows::Row::default()
-        },
-        description: tall.then_some("Update the plan with the team's feedback."),
-        project: tall.then_some("Release plan"),
-        owner: tall.then_some("You"),
-        due: tall.then_some(("Today", Urgency::Today, false)),
-        status: rows::Status::Open,
-        toggle: Some(toggle),
-    };
-    let item = rows::task_row(task, rows::Density::List, widgets::WIDE_WIDTH, reduced, p);
+fn list_row_sample(variant: ListRowVariant, state: ListRowState, tall: bool, p: Palette) -> El {
+    let title = roles::NAME.wrap("Send the revised timeline", p.ink);
+    let meta = roles::META.line("Release plan · You · Today", p.faint);
+    let mut copy = col().gap(roles::META_GAP).child(title);
     if tall {
-        item.min_h(widgets::ASK_HEIGHT)
-    } else {
-        item
+        copy = copy.child(roles::META.line("Update the plan with the team's feedback.", p.soft));
     }
+    copy = copy.child(meta);
+    let tick = icons::draw(&icons::CIRCLE, icons::ROW, p.soft);
+    kit_list_row([tick, copy], variant, state, p)
 }
 
-fn list_row_gallery(reduced: bool, p: Palette) -> El {
-    let mut content = col().w_full().gap(roles::SECTION_GAP);
-    for (label, cursor) in [
-        ("Rest", rows::Cursor::Rest),
-        ("Hover", rows::Cursor::Hover),
-        ("Focus", rows::Cursor::Keyboard),
-        ("Selected", rows::Cursor::Selected),
-    ] {
-        content = content.child(section(label, task_sample(cursor, false, reduced, p), p));
-    }
-    content = content.child(section(
-        "Tall",
-        task_sample(rows::Cursor::Rest, true, reduced, p),
-        p,
-    ));
+fn list_row_gallery(p: Palette) -> El {
+    let content = col()
+        .w_full()
+        .gap(roles::SECTION_GAP)
+        .child(section(
+            "Regular",
+            list_row_sample(ListRowVariant::Regular, ListRowState::Rest, false, p),
+            p,
+        ))
+        .child(section(
+            "Tall",
+            list_row_sample(ListRowVariant::Tall, ListRowState::Rest, true, p),
+            p,
+        ))
+        .child(section(
+            "Selected",
+            list_row_sample(ListRowVariant::Regular, ListRowState::Selected, false, p),
+            p,
+        ));
     page("List row", content, p)
 }
 
@@ -266,7 +259,25 @@ fn nav_item_gallery(s: &State, dark: bool, p: Palette) -> El {
     let sidebar_p = theme::sidebar_palette(dark, p);
     let mut layer = Vec::new();
     let wide = nav::sidebar(s, sidebar_p, p, true, &mut layer);
-    let compact = nav::sidebar(s, sidebar_p, p, false, &mut layer);
+    let compact = col()
+        .w(nav::WIDE)
+        .gap(roles::META_GAP)
+        .child(kit_nav_item(
+            "Notes",
+            Some(icons::draw(&icons::MEETINGS, icons::INLINE, sidebar_p.soft)),
+            None,
+            NavItemVariant::Compact,
+            NavItemState::Rest,
+            sidebar_p,
+        ))
+        .child(kit_nav_item(
+            "Tasks",
+            Some(icons::draw(&icons::TASKS, icons::INLINE, sidebar_p.ink)),
+            None,
+            NavItemVariant::Compact,
+            NavItemState::Selected,
+            sidebar_p,
+        ));
     let panes = row()
         .w_full()
         .grow(1.0)
