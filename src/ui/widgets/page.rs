@@ -1,15 +1,16 @@
 //! Shared geometry for reading pages and their headers.
+use crate::ui::kit::tokens::Size;
 use crate::ui::theme::{PAGE_TITLE, Palette, display};
 use rune::{El, col, row};
 
 const SHELL_KEY: &str = "page-shell";
 pub(in crate::ui) const COLUMN: f32 = 640.0;
-pub(in crate::ui) const RAIL: f32 = 304.0;
 pub(in crate::ui) const RAIL_GAP: f32 = 48.0;
-pub(in crate::ui) const WIDE_GUTTER: f32 = 44.0;
+pub(in crate::ui) const WIDE_GUTTER: f32 = Size::PAGE_GUTTER;
 pub(in crate::ui) const SIDE_GUTTER: f32 = 16.0;
 const STACK_GAP: f32 = 24.0;
-pub(in crate::ui) const WIDE_WIDTH: f32 = COLUMN + RAIL_GAP + RAIL + 2.0 * WIDE_GUTTER;
+pub(in crate::ui) const WIDE_WIDTH: f32 = Size::PAGE_MAX;
+pub(in crate::ui) const RAIL: f32 = WIDE_WIDTH - 2.0 * WIDE_GUTTER - RAIL_GAP - COLUMN;
 
 /// Whether the measured shell has room for both desktop gutters and the rail.
 pub(in crate::ui) fn shell_is_wide() -> bool {
@@ -49,7 +50,7 @@ pub(in crate::ui) fn home_page_shell(
     let frame = col()
         .w_full()
         .max_w(1000.0)
-        .px(if wide { 32.0 } else { SIDE_GUTTER })
+        .px(if wide { Size::PAGE_GUTTER } else { SIDE_GUTTER })
         .child(body(wide).w_full());
     shell(frame, p)
 }
@@ -139,12 +140,28 @@ mod tests {
         let frame = rect(&rt, "page-frame");
         let body = rect(&rt, "body");
         let rail = rect(&rt, "rail");
-        assert_eq!(frame, [(pane_width - 1080.0) / 2.0, 0.0, 1080.0, 100.0]);
-        assert_eq!(body, [frame[0] + 44.0, 0.0, 640.0, 100.0]);
-        assert_eq!(rail, [body[0] + 640.0 + 48.0, 0.0, 304.0, 80.0]);
-        assert_eq!(frame[0] + frame[2] - (rail[0] + rail[2]), 44.0);
+        assert_eq!(
+            frame,
+            [
+                (pane_width - Size::PAGE_MAX) / 2.0,
+                0.0,
+                Size::PAGE_MAX,
+                100.0
+            ]
+        );
+        assert_eq!(body, [frame[0] + Size::PAGE_GUTTER, 0.0, COLUMN, 100.0]);
+        assert_eq!(
+            rail,
+            [
+                body[0] + COLUMN + RAIL_GAP,
+                0.0,
+                Size::PAGE_MAX - 2.0 * Size::PAGE_GUTTER - RAIL_GAP - COLUMN,
+                80.0
+            ]
+        );
+        assert_eq!(frame[0] + frame[2] - (rail[0] + rail[2]), Size::PAGE_GUTTER);
 
-        for (pane_width, rail_y) in [(1080.0, 0.0), (1079.0, 124.0)] {
+        for (pane_width, rail_y) in [(Size::PAGE_MAX, 0.0), (Size::PAGE_MAX - 1.0, 124.0)] {
             rt.set_viewport((pane_width, 400.0), 1.0);
             rt.update(|s, _| s.app_w.set(pane_width + nav::width(s)));
             rt.settle_all();
@@ -189,7 +206,7 @@ mod tests {
 
     #[test]
     fn page_shell_stacks_rail_just_below_the_breakpoint() {
-        assert_rail_stacks(1284.8, 1079.8, 1.25);
+        assert_rail_stacks(1244.8, Size::PAGE_MAX - 0.2, 1.25);
     }
 
     #[test]
