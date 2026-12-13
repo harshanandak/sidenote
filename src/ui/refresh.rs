@@ -227,10 +227,13 @@ impl Options {
     /// relay and memory reads never use the date, and a scan started with no
     /// date resolves the newest report exactly as the UI does after deferred init.
     pub(super) fn same_without_check_date(self, other: Self) -> bool {
-        self.people == other.people
-            && self.memory == other.memory
-            && self.check == other.check
-            && self.relay_enabled == other.relay_enabled
+        Self {
+            check_date: None,
+            ..self
+        } == Self {
+            check_date: None,
+            ..other
+        }
     }
 }
 #[derive(Default)]
