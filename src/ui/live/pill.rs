@@ -36,7 +36,7 @@ static TIP: Icon = Icon {
         fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>"#,
 };
 
-fn mark(p: Palette, status: RecordingStatus) -> El {
+fn mark(p: Palette, status: RecordingStatus, height: f32) -> El {
     let wave = matches!(
         status,
         RecordingStatus::Recording | RecordingStatus::Unknown
@@ -60,11 +60,11 @@ fn mark(p: Palette, status: RecordingStatus) -> El {
                 .color(p.warn.alpha(if wave { 1.0 } else { 0.6 }))
                 .absolute(0.0, 0.0),
         )
-        .absolute(LEADING, (HEIGHT - MARK_SIZE) / 2.0)
+        .absolute(LEADING, (height - MARK_SIZE) / 2.0)
 }
 
 pub(super) fn held_logo(p: Palette, status: RecordingStatus) -> El {
-    el().size(HEIGHT, HEIGHT).child(mark(p, status))
+    el().size(HEIGHT, HEIGHT).child(mark(p, status, HEIGHT))
 }
 
 pub(super) fn logo(p: Palette, paused: bool, status: RecordingStatus) -> El {
@@ -74,13 +74,13 @@ pub(super) fn logo(p: Palette, paused: bool, status: RecordingStatus) -> El {
         ("meeting-pause", "Pause recording", "Pause")
     };
     button("", key, ButtonRole::Ghost, p)
-        .size(HEIGHT, HEIGHT)
+        .size(HEIGHT, CAPSULE_HEIGHT)
         .radius(HEIGHT / 2.0)
         .px(0.0)
         .label(label)
         .help(help)
         .help_above()
-        .child(mark(p, status))
+        .child(mark(p, status, CAPSULE_HEIGHT))
 }
 
 pub(super) fn view(

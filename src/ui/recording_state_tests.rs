@@ -223,8 +223,8 @@ fn caption(rt: &Runtime<State>) -> Option<String> {
 }
 
 #[test]
-fn saved_caption_and_live_facts_show_recording_and_pause_in_their_own_headers() {
-    if in_parent("saved_caption_and_live_facts_show_recording_and_pause_in_their_own_headers") {
+fn saved_caption_and_live_pill_show_recording_and_pause_in_their_own_headers() {
+    if in_parent("saved_caption_and_live_pill_show_recording_and_pause_in_their_own_headers") {
         return;
     }
     // The pill already shows the clock, so the meeting page says "recording" in two places only.
@@ -250,10 +250,8 @@ fn saved_caption_and_live_facts_show_recording_and_pause_in_their_own_headers() 
         "the live page is not shown"
     );
     hex_records(&mut rt);
-    assert_eq!(
-        element(&rt, "live-recording-fact").text.as_deref(),
-        Some("Recording")
-    );
+    assert!(rt.find("live-recording-fact").is_none());
+    assert!(rt.find("live-facts-row").is_none());
     assert!(
         rt.find("live-recording-clock").is_none(),
         "the header repeats the nub clock"
@@ -265,14 +263,13 @@ fn saved_caption_and_live_facts_show_recording_and_pause_in_their_own_headers() 
     );
     rt.update(|s, _| s.parts_paused());
     rt.frame(0.2);
+    assert!(rt.find("live-recording-fact").is_none());
+    assert!(rt.find("live-recorded-duration").is_none());
     assert_eq!(
-        element(&rt, "live-recording-fact").text.as_deref(),
-        Some("Paused")
+        element(&rt, "recording-pill-time").text.as_deref(),
+        Some("12:04")
     );
-    assert_eq!(
-        element(&rt, "live-recorded-duration").text.as_deref(),
-        Some("12:04 recorded")
-    );
+    assert!(rt.find("meeting-resume").is_some());
 }
 
 #[test]
@@ -329,7 +326,7 @@ fn recording_clock_stays_visible_on_the_live_page() {
         rt.find("recording-logo-pill").is_some(),
         "the owned recording keeps its Ask pill on another meeting"
     );
-    assert_eq!(&element(&rt, "meeting-pause").rect[2..], &[32.0, 32.0]);
+    assert_eq!(&element(&rt, "meeting-pause").rect[2..], &[32.0, 48.0]);
     assert!(rt.find("hex-pause").is_none());
     assert!(rt.find("hex-stop").is_none());
 
@@ -421,8 +418,8 @@ fn the_ask_pill_stays_clear_of_the_caption_buttons_at_360_px() {
 }
 
 #[test]
-fn the_live_dot_on_the_live_page_is_danger_red_not_amber() {
-    if in_parent("the_live_dot_on_the_live_page_is_danger_red_not_amber") {
+fn the_live_page_has_no_recording_dot_under_the_title() {
+    if in_parent("the_live_page_has_no_recording_dot_under_the_title") {
         return;
     }
     let mut rt = page(SavedPhase::Recording, DEFAULT_SIZE);
@@ -434,12 +431,11 @@ fn the_live_dot_on_the_live_page_is_danger_red_not_amber() {
     rt.frame(0.2);
     assert!(rt.find("recording-open").is_none(), "no titlebar chip");
     assert!(rt.find("recording-live-dot").is_none());
-    let dot = element(&rt, "live-recording-status-dot");
-    assert_eq!((dot.rect[2], dot.rect[3]), (8.0, 8.0));
-    assert!(dot.path.starts_with(&element(&rt, "live").path));
+    assert!(rt.find("live-recording-status-dot").is_none());
+    assert!(rt.find("live-facts-row").is_none());
+    assert!(element(&rt, "recording-pill-time").text.is_some());
     let p = theme::palette(true);
-    assert_eq!(dot.fill, p.danger);
-    assert_ne!(dot.fill, p.warn);
+    assert_ne!(p.danger, p.warn);
     for (dark, classic_red, olive_red) in
         [(true, "#f29b99", "#f4a19a"), (false, "#a92b30", "#b42318")]
     {
@@ -459,7 +455,7 @@ fn pause_icon_is_distinct_from_stop_and_works_by_mouse_and_keyboard() {
     let mut rt = page(SavedPhase::Recording, DEFAULT_SIZE);
     hex_records(&mut rt);
     let pause = element(&rt, "meeting-pause");
-    assert_eq!((pause.rect[2], pause.rect[3]), (32.0, 32.0));
+    assert_eq!((pause.rect[2], pause.rect[3]), (32.0, 48.0));
     assert_eq!(
         (pause.role, pause.label.as_deref(), pause.help.as_deref()),
         ("button", Some("Pause recording"), Some("Pause"))

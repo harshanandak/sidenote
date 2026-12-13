@@ -1030,7 +1030,7 @@ fn owned_ask_pill_pause_dispatches_the_stop_for_the_active_part() {
     assert!(!disabled.focusable);
 
     let [x, y, width, height] = disabled.rect;
-    assert_eq!((width, height), (32.0, 32.0));
+    assert_eq!((width, height), (32.0, 48.0));
     let (x, y) = (x + width / 2.0, y + height / 2.0);
     ui.pointer_move(x, y);
     ui.pointer_down(x, y);
@@ -2675,11 +2675,14 @@ fn paused_meeting_keeps_its_status_when_hex_expires() {
                 .all(|element| element.exiting || element.key.as_deref() != Some("recording-open")),
             "a paused live page keeps no empty titlebar pill (Hex status expired: {expired})"
         );
-        assert_eq!(keyed("live-recording-fact").text.as_deref(), Some("Paused"));
-        assert_eq!(
-            keyed("live-recorded-duration").text.as_deref(),
-            Some("12:34 recorded")
+        assert!(elements.iter().all(
+            |element| element.exiting || element.key.as_deref() != Some("live-recording-fact")
+        ));
+        assert!(
+            elements.iter().all(|element| element.exiting
+                || element.key.as_deref() != Some("live-recorded-duration"))
         );
+        assert_eq!(keyed("recording-pill-time").text.as_deref(), Some("12:34"));
         assert_eq!(
             keyed("transcript-ask-hint").text.as_deref(),
             Some("To search this transcript, ask below.")

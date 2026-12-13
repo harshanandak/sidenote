@@ -2301,8 +2301,8 @@ fn ask_follows_the_open_meeting_and_only_shows_a_prompt_in_an_empty_editor() {
                 "{size:?}: capsule {capsule:?} not 12px left of wrap {wrap:?} (pill x={pill_x})"
             );
             assert!(
-                ((pause_y + pause_h / 2.0) - (capsule[1] + capsule[3] / 2.0)).abs() <= 1.0,
-                "{size:?}: pause not centred in the capsule"
+                (pause_y + pause_h - (pill_y + pill_h)).abs() <= 1.0,
+                "{size:?}: pause bottom not aligned with pill bottom"
             );
             assert!(
                 (capsule[1] - pill_y).abs() <= 1.0 && (capsule[3] - pill_h).abs() <= 1.0,
@@ -7989,7 +7989,7 @@ fn live_transcript_tab_surface_sits_below_header_at_short_heights() {
                 let mut right = idle_pill[0] - 8.0;
                 for key in keys {
                     let [x, y, w, h] = rect_of(&rt, key);
-                    assert_eq!((w, h), (32.0, 32.0), "{key} at {width}");
+                    assert_eq!((w, h), (32.0, 48.0), "{key} at {width}");
                     if !capsule_outside {
                         assert!(x - right >= 8.0, "{key} at {width}");
                     }

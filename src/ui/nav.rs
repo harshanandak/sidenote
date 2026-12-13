@@ -819,6 +819,7 @@ fn start_meeting_control<'a>(
     (control, blocked.map(|reason| (reason, false)))
 }
 
+#[cfg(test)]
 pub(super) fn recording_clock(s: &State) -> Option<String> {
     s.live
         .as_ref()

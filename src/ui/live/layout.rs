@@ -12,7 +12,7 @@ mod tests {
     const DRAFT: &str = "Confirm the pilot date on Friday.";
     const NAVIGATION: &str =
         "ui::live::layout::tests::live_header_uses_note_frame_through_notes_navigation";
-    const FACTS: &str = "ui::live::layout::tests::live_facts_follow_start_pause_and_unknown_status";
+    const FACTS: &str = "ui::live::layout::tests::live_state_shows_in_the_pill_without_a_facts_row";
 
     fn fixture() -> Runtime<State> {
         crate::test_paths::isolate();
@@ -213,13 +213,15 @@ mod tests {
             let title = element(&rt, "live-title");
             assert_eq!(title.text.as_deref(), Some("Meeting at 14:30"));
             assert_eq!(title.help, title.text);
+            assert!(
+                rt.find("live-facts-row").is_none(),
+                "no facts row under the title"
+            );
             let [_, y, _, h] = element(&rt, "live-title-row").rect;
-            let facts = element(&rt, "live-facts-row").rect;
-            assert!((facts[1] - y - h - 4.0).abs() < 0.01);
             let controls = element(&rt, "live-controls").rect;
-            assert!((controls[1] - facts[1] - facts[3] - 8.0).abs() < 0.01);
+            assert!((controls[1] - y - h - 14.0).abs() < 0.01);
             let header = element(&rt, "live-header").rect;
-            assert!((header[1] + header[3] - controls[1] - controls[3] - 14.0).abs() < 0.01);
+            assert!((header[1] + header[3] - controls[1] - controls[3] - 16.0).abs() < 0.01);
             let back = element(&rt, "live-back");
             assert_eq!(back.label.as_deref(), Some("Back to Notes"));
             assert_eq!(back.help, back.label);
@@ -255,11 +257,16 @@ mod tests {
         };
     }
 
-    fn assert_fact(rt: &Runtime<State>, expected: &str) {
-        assert_eq!(
-            element(rt, "live-recording-fact").text.as_deref(),
-            Some(expected)
+    fn assert_no_facts_row(rt: &Runtime<State>) {
+        assert!(
+            rt.find("live-facts-row").is_none(),
+            "no facts row under the title"
         );
+        assert!(rt.find("live-recording-fact").is_none());
+        assert!(rt.find("live-recording-clock").is_none());
+        assert!(rt.find("live-recording-sentence").is_none());
+        assert!(rt.find("live-recorded-duration").is_none());
+        assert!(rt.find("live-saved").is_none());
     }
 
     fn assert_pill_absent(rt: &Runtime<State>) {
@@ -281,14 +288,6 @@ mod tests {
             .sum()
     }
 
-    fn assert_status_once_in_facts(rt: &Runtime<State>, status: &str) {
-        let fact = element(rt, "live-recording-fact");
-        assert_eq!(fact.text.as_deref(), Some(status));
-        let facts_row = format!("{}/", element(rt, "live-facts-row").path);
-        assert!(fact.path.starts_with(&facts_row));
-        assert_eq!(status_occurrences(rt, status), 1, "{status} repeated");
-    }
-
     fn assert_recorder_banner_gone(rt: &Runtime<State>) {
         assert!(rt.elements().iter().all(|e| {
             e.role != "alert"
@@ -307,53 +306,41 @@ mod tests {
         settle(rt);
     }
 
-    facts_fixture!(
-        live_status_stays_in_one_facts_row_without_banner_or_pill_words,
-        |rt| {
-            rt.update(|s, _| layout_status(s, Some(754)));
-            settle(&mut rt);
-            assert_status_once_in_facts(&rt, "Recording");
-            assert!(
-                rt.find("live-recording-clock").is_none(),
-                "the header repeats the nub clock"
-            );
-            assert!(
-                rt.find("live-recording-sentence").is_none(),
-                "the header repeats the nub state"
-            );
-            assert_eq!(
-                element(&rt, "recording-pill-time").text.as_deref(),
-                Some("12:34")
-            );
-            assert_pill_absent(&rt);
-            assert_recorder_banner_gone(&rt);
+    facts_fixture!(live_status_shows_only_in_the_pill_without_banner, |rt| {
+        rt.update(|s, _| layout_status(s, Some(754)));
+        settle(&mut rt);
+        assert_no_facts_row(&rt);
+        assert_eq!(
+            element(&rt, "recording-pill-time").text.as_deref(),
+            Some("12:34")
+        );
+        assert_pill_absent(&rt);
+        assert_recorder_banner_gone(&rt);
 
-            stale_checking_status(&mut rt);
-            assert_status_once_in_facts(&rt, "Checking the recording\u{2026}");
-            assert_eq!(
-                element(&rt, "live-recording-sentence").text.as_deref(),
-                Some("Pause will check the recording before stopping it.")
-            );
-            assert_pill_absent(&rt);
-            assert_recorder_banner_gone(&rt);
+        stale_checking_status(&mut rt);
+        assert_no_facts_row(&rt);
+        assert!(element(&rt, "recording-pill-time").text.is_some());
+        assert!(rt.find("recording-pill-wave").is_some());
+        assert_pill_absent(&rt);
+        assert_recorder_banner_gone(&rt);
 
-            rt.update(|s, _| {
-                s.parts_paused();
-                let mut idle = hex_engine_recording();
-                idle.recording = None;
-                idle.meeting_state = "idle".into();
-                s.hex_apply(hex::Msg::ObservedStatus((Instant::now(), Ok(idle))));
-            });
-            settle(&mut rt);
-            assert_status_once_in_facts(&rt, "Paused");
-            assert!(!rt.state.hex_recording());
-            assert!(
-                rt.find("recording-open").is_none(),
-                "a paused live page keeps no empty titlebar pill"
-            );
-            assert_recorder_banner_gone(&rt);
-        }
-    );
+        rt.update(|s, _| {
+            s.parts_paused();
+            let mut idle = hex_engine_recording();
+            idle.recording = None;
+            idle.meeting_state = "idle".into();
+            s.hex_apply(hex::Msg::ObservedStatus((Instant::now(), Ok(idle))));
+        });
+        settle(&mut rt);
+        assert_no_facts_row(&rt);
+        assert!(element(&rt, "recording-pill-time").text.is_some());
+        assert!(!rt.state.hex_recording());
+        assert!(
+            rt.find("recording-open").is_none(),
+            "a paused live page keeps no empty titlebar pill"
+        );
+        assert_recorder_banner_gone(&rt);
+    });
 
     facts_fixture!(
         a_paused_live_page_keeps_stop_while_hex_records_another_meeting,
@@ -368,7 +355,7 @@ mod tests {
             settle(&mut rt);
             assert!(rt.state.on_live());
             assert!(rt.state.hex_recording());
-            assert_fact(&rt, "Paused");
+            assert_no_facts_row(&rt);
             assert!(
                 rt.find("hex-stop").is_some(),
                 "the titlebar keeps Stop for a recording the live page does not own"
@@ -389,7 +376,11 @@ mod tests {
             s.apply_hex_recording_end(saved);
         });
         settle(&mut rt);
-        assert_fact(&rt, "Ended");
+        assert_no_facts_row(&rt);
+        assert!(
+            element(&rt, "recording-pill-time").text.is_some(),
+            "Ended keeps its pill, so no Ended marker is kept under the title"
+        );
         let notice = element(&rt, "meeting-ended-in-hex");
         assert_eq!(
             notice.text.as_deref(),
@@ -411,18 +402,21 @@ mod tests {
         assert!(rt.find("recording-pill-line").is_none());
     });
 
-    facts_fixture!(missing_status_names_the_recorder_without_hex, |rt| {
+    facts_fixture!(missing_status_shows_only_the_pill_without_hex, |rt| {
         rt.update(|s, _| {
             s.hex.status = None;
         });
         settle(&mut rt);
-        assert_fact(&rt, "Checking the recording\u{2026}");
-        let notice = "The recorder is not answering. Your recording may still be running.";
+        assert_no_facts_row(&rt);
+        assert!(rt.find("recording-pill-wave").is_some());
+        let live_root = element(&rt, "live").path;
+        let ask_root = element(&rt, "ask-stack").path;
         assert!(
-            rt.elements()
-                .iter()
-                .any(|e| e.text.as_deref() == Some(notice)),
-            "the live page names the recorder without Hex"
+            rt.elements().iter().all(|e| {
+                !(e.path.starts_with(&live_root) || e.path.starts_with(&ask_root))
+                    || e.text.as_deref().is_none_or(|text| !text.contains("Hex"))
+            }),
+            "recording UI names no Hex"
         );
     });
 
@@ -503,18 +497,15 @@ mod tests {
     });
 
     facts_fixture!(
-        idless_initial_capture_updates_the_header_before_adoption,
+        idless_initial_capture_shows_no_clock_before_adoption,
         |rt| {
             observe_start(&mut rt, Phase::Starting, None);
-            assert_fact(&rt, "Recording");
+            assert_no_facts_row(&rt);
             assert!(
                 rt.find("recording-pill-time").is_none(),
                 "no nub is shown while the start is unadopted"
             );
-            assert_eq!(
-                element(&rt, "live-recording-clock").text.as_deref(),
-                Some("0:01")
-            );
+            assert!(rt.find("live-recording-clock").is_none());
             assert!(rt.find("live-recorded-duration").is_none());
         }
     );
@@ -528,7 +519,7 @@ mod tests {
             s.hex_retire_start(reason);
         });
         settle(&mut rt);
-        assert_fact(&rt, "Recording could not be linked");
+        assert_no_facts_row(&rt);
         assert!(
             rt.elements()
                 .iter()
@@ -537,7 +528,7 @@ mod tests {
     });
 
     #[test]
-    fn live_facts_follow_start_pause_and_unknown_status() {
+    fn live_state_shows_in_the_pill_without_a_facts_row() {
         if isolated_process::run("SIDENOTE_LIVE_LAYOUT_TEST", FACTS, |_| {}) {
             return;
         }
@@ -550,12 +541,19 @@ mod tests {
             live.session.as_mut().unwrap().parts[0].duration_ms = 0;
         });
         settle(&mut rt);
-        assert_eq!(words(&rt, "live-recording-fact"), "Starting");
+        assert_no_facts_row(&rt);
+        assert_eq!(words(&rt, "recording-pill-time"), "Starting");
         assert!(
             rt.find("live-recorded-duration").is_none(),
             "no 00:00 recorded while starting"
         );
         assert!(rt.find("live-saved").is_none(), "no Saved while starting");
+        assert!(
+            rt.elements()
+                .iter()
+                .all(|e| { e.text.as_deref() != Some("Your notes save as you type.") }),
+            "no hint line above the notes"
+        );
         assert!(
             rt.elements().iter().all(|e| {
                 e.text.as_deref() != Some("Starting the recording. You can start writing now.")
@@ -564,21 +562,18 @@ mod tests {
         );
         rt.update(|s, _| layout_status(s, Some(760)));
         settle(&mut rt);
-        assert_eq!(words(&rt, "live-recording-fact"), "Recording");
-        assert!(
-            rt.find("live-recording-clock").is_none(),
-            "the header repeats the nub clock"
-        );
+        assert_no_facts_row(&rt);
         assert_eq!(words(&rt, "recording-pill-time"), "12:40");
         rt.update(|s, _| layout_status(s, None));
         settle(&mut rt);
-        let unknown = words(&rt, "live-recording-fact");
-        assert_eq!(unknown, "Checking the recording\u{2026}");
-        assert_eq!(words(&rt, "live-saved"), "Saved");
+        assert_no_facts_row(&rt);
+        assert_eq!(words(&rt, "recording-pill-time"), "12:40");
+        assert!(rt.find("recording-pill-wave").is_some());
         rt.update(|s, _| s.parts_paused());
         settle(&mut rt);
-        assert_eq!(words(&rt, "live-recording-fact"), "Paused");
-        assert_eq!(words(&rt, "live-recorded-duration"), "12:40 recorded");
+        assert_no_facts_row(&rt);
+        assert_eq!(words(&rt, "recording-pill-time"), "12:40");
+        assert!(rt.find("meeting-resume").is_some());
         isolated_process::acknowledge_pass();
     }
 
@@ -701,32 +696,23 @@ mod tests {
         }
     );
 
-    facts_fixture!(live_facts_row_stays_inside_its_row_at_360, |rt| {
+    facts_fixture!(live_page_has_no_facts_row_at_360, |rt| {
         rt.set_viewport((360.0, 780.0), 1.0);
         rt.update(|s, _| {
             s.sidebar_open.set(false);
             s.drawer_open.set(false);
         });
         settle(&mut rt);
-        assert!(rt.find("live-recording-sentence").is_none());
-        assert!(rt.find("live-recording-clock").is_none());
-        let row = element(&rt, "live-facts-row").rect;
-        let fact = element(&rt, "live-recording-fact").rect;
+        assert_no_facts_row(&rt);
+        let pill = element(&rt, "recording-logo-pill").rect;
+        let ask = element(&rt, "ask-pill").rect;
         assert!(
-            fact[0] >= row[0] - 0.01,
-            "fact starts outside the row: {fact:?} vs {row:?}"
-        );
-        assert!(
-            fact[0] + fact[2] <= row[0] + row[2] + 0.01,
-            "fact ends outside the row: {fact:?} vs {row:?}"
-        );
-        assert!(
-            fact[1] >= row[1] - 0.01 && fact[1] + fact[3] <= row[1] + row[3] + 0.01,
-            "fact overflows the row vertically: {fact:?} vs {row:?}"
+            pill[0] >= ask[0] - 0.01 && pill[0] + pill[2] <= ask[0] + ask[2] + 0.01,
+            "phone pill inside the Ask bar: {pill:?} in {ask:?}"
         );
     });
 
-    facts_fixture!(notice_sentence_stays_inside_the_facts_row_at_360, |rt| {
+    facts_fixture!(unknown_state_has_no_facts_row_at_360, |rt| {
         rt.set_viewport((360.0, 780.0), 1.0);
         rt.update(|s, _| {
             s.sidebar_open.set(false);
@@ -734,109 +720,73 @@ mod tests {
         });
         settle(&mut rt);
         stale_checking_status(&mut rt);
-        assert_fact(&rt, "Checking the recording\u{2026}");
-        let sentence = element(&rt, "live-recording-sentence");
-        assert_eq!(
-            sentence.text.as_deref(),
-            Some("Pause will check the recording before stopping it.")
-        );
-        let row = element(&rt, "live-facts-row").rect;
-        let rect = sentence.rect;
+        assert_no_facts_row(&rt);
+        let pill = element(&rt, "recording-logo-pill").rect;
+        let ask = element(&rt, "ask-pill").rect;
         assert!(
-            rect[0] >= row[0] - 0.01 && rect[0] + rect[2] <= row[0] + row[2] + 0.01,
-            "sentence escapes the facts row horizontally: {rect:?} vs {row:?}"
-        );
-        assert!(
-            rect[1] >= row[1] - 0.01 && rect[1] + rect[3] <= row[1] + row[3] + 0.01,
-            "sentence escapes the facts row vertically: {rect:?} vs {row:?}"
+            pill[0] >= ask[0] - 0.01 && pill[0] + pill[2] <= ask[0] + ask[2] + 0.01,
+            "phone pill inside the Ask bar: {pill:?} in {ask:?}"
         );
     });
 
-    facts_fixture!(
-        stop_pending_unknown_keeps_the_header_clock_without_a_nub,
-        |rt| {
-            rt.update(|s, _| {
-                use sidenote::hex_engine::{Feature, Support};
-                s.hex_apply(hex::Msg::Caps(
-                    "test".into(),
-                    Ok([(Feature::RecordStop, Support::Supported)]
-                        .into_iter()
-                        .collect()),
-                ));
-                layout_status(s, Some(754));
-            });
-            settle(&mut rt);
-            assert_eq!(
-                element(&rt, "recording-pill-time").text.as_deref(),
-                Some("12:34")
-            );
-            rt.update(|s, _| {
-                let part = s.live.as_ref().unwrap().session.as_ref().unwrap().parts[0]
-                    .id
-                    .clone();
-                s.hex_record_stop(Some(part));
-            });
-            settle(&mut rt);
-            assert!(rt.state.hex_stop_pending());
-            assert_eq!(
-                element(&rt, "live-recording-clock").text.as_deref(),
-                Some("12:34")
-            );
-            assert!(rt.find("recording-pill-time").is_none());
-            assert!(rt.find("ask-pill").is_none());
+    facts_fixture!(stop_pending_shows_no_pill_or_facts_row, |rt| {
+        rt.update(|s, _| {
+            use sidenote::hex_engine::{Feature, Support};
+            s.hex_apply(hex::Msg::Caps(
+                "test".into(),
+                Ok([(Feature::RecordStop, Support::Supported)]
+                    .into_iter()
+                    .collect()),
+            ));
+            layout_status(s, Some(754));
+        });
+        settle(&mut rt);
+        assert_eq!(
+            element(&rt, "recording-pill-time").text.as_deref(),
+            Some("12:34")
+        );
+        rt.update(|s, _| {
+            let part = s.live.as_ref().unwrap().session.as_ref().unwrap().parts[0]
+                .id
+                .clone();
+            s.hex_record_stop(Some(part));
+        });
+        settle(&mut rt);
+        assert!(rt.state.hex_stop_pending());
+        assert_no_facts_row(&rt);
+        assert!(rt.find("live-stop-progress").is_some());
+        assert!(rt.find("recording-pill-time").is_none());
+        assert!(rt.find("ask-pill").is_none());
 
-            stale_checking_status(&mut rt);
-            assert!(rt.state.hex_stop_pending());
-            assert_fact(&rt, "Checking the recording\u{2026}");
-            assert_eq!(
-                element(&rt, "live-recording-clock").text.as_deref(),
-                Some("12:34"),
-                "the header clock falls back when Hex is gone and no nub draws"
-            );
-            assert_eq!(
-                element(&rt, "live-recording-sentence").text.as_deref(),
-                Some("You can generate notes after pausing.")
-            );
-            assert!(rt.find("recording-pill-time").is_none());
-            assert!(rt.find("ask-pill").is_none());
+        stale_checking_status(&mut rt);
+        assert!(rt.state.hex_stop_pending());
+        assert_no_facts_row(&rt);
+        assert!(rt.find("live-stop-progress").is_some());
+        assert!(rt.find("recording-pill-time").is_none());
+        assert!(rt.find("ask-pill").is_none());
 
-            rt.update(|s, _| s.live.as_mut().unwrap().close_failed = true);
-            settle(&mut rt);
-            assert!(rt.state.hex_stop_pending());
-            assert_eq!(
-                element(&rt, "live-recording-clock").text.as_deref(),
-                Some("12:34")
-            );
-        }
-    );
+        rt.update(|s, _| s.live.as_mut().unwrap().close_failed = true);
+        settle(&mut rt);
+        assert!(rt.state.hex_stop_pending());
+        assert_no_facts_row(&rt);
+    });
 
-    facts_fixture!(
-        saved_stays_inside_the_facts_row_at_360_in_the_unknown_notice_state,
-        |rt| {
-            rt.set_viewport((360.0, 780.0), 1.0);
-            rt.update(|s, _| {
-                s.sidebar_open.set(false);
-                s.drawer_open.set(false);
-            });
-            settle(&mut rt);
-            stale_checking_status(&mut rt);
-            assert_fact(&rt, "Checking the recording\u{2026}");
-            assert_eq!(
-                element(&rt, "live-recording-sentence").text.as_deref(),
-                Some("Pause will check the recording before stopping it.")
-            );
-            let row = element(&rt, "live-facts-row").rect;
-            let saved = element(&rt, "live-saved");
-            assert_eq!(saved.text.as_deref(), Some("Saved"));
-            assert!(
-                saved.rect[0] >= row[0] - 0.01
-                    && saved.rect[0] + saved.rect[2] <= row[0] + row[2] + 0.01
-                    && saved.rect[1] >= row[1] - 0.01
-                    && saved.rect[1] + saved.rect[3] <= row[1] + row[3] + 0.01,
-                "Saved escapes the facts row at 360px: {saved:?} vs row {row:?}"
-            );
-        }
-    );
+    facts_fixture!(unknown_state_has_no_saved_or_facts_row_at_360, |rt| {
+        rt.set_viewport((360.0, 780.0), 1.0);
+        rt.update(|s, _| {
+            s.sidebar_open.set(false);
+            s.drawer_open.set(false);
+        });
+        settle(&mut rt);
+        stale_checking_status(&mut rt);
+        assert_no_facts_row(&rt);
+        let pill = element(&rt, "recording-logo-pill").rect;
+        let ask = element(&rt, "ask-pill").rect;
+        assert!(
+            pill[0] >= ask[0] - 0.01 && pill[0] + pill[2] <= ask[0] + ask[2] + 0.01,
+            "phone pill inside the Ask bar: {pill:?} in {ask:?}"
+        );
+    });
 
     facts_fixture!(
         header_drops_clock_and_sentence_while_the_nub_shows_them,
@@ -846,12 +796,12 @@ mod tests {
             assert!(rt.find("recording-pill-time").is_some());
             assert!(rt.find("live-recording-clock").is_none());
             assert!(rt.find("live-recording-sentence").is_none());
-            assert_fact(&rt, "Recording");
+            assert_no_facts_row(&rt);
         }
     );
 
     facts_fixture!(
-        saved_in_the_facts_row_never_shifts_the_notes_body_and_editor_uses_body_colour,
+        saving_state_never_shifts_the_notes_body_and_editor_uses_body_colour,
         |rt| {
             rt.update(|s, _| s.live.as_mut().unwrap().saving = Saving::Quiet);
             settle(&mut rt);
@@ -864,15 +814,11 @@ mod tests {
             assert_ne!(editor.text_color, Some(palette.ink));
             rt.update(|s, _| s.live.as_mut().unwrap().saving = Saving::Saved);
             settle(&mut rt);
-            assert_eq!(element(&rt, "live-saved").text.as_deref(), Some("Saved"));
-            let saved = element(&rt, "live-saved");
-            assert_eq!(saved.role, "status");
-            let facts_row = format!("{}/", element(&rt, "live-facts-row").path);
-            assert!(saved.path.starts_with(&facts_row));
+            assert_no_facts_row(&rt);
             assert_eq!(
                 element(&rt, "live-notes").rect[1],
                 before[1],
-                "Saved appearing must not move the notes body: {before:?}"
+                "a save completing must not move the notes body: {before:?}"
             );
             assert_eq!(element(&rt, "live-notes").rect, before);
         }
@@ -897,7 +843,11 @@ mod tests {
             settle(&mut rt);
             assert!(rt.state.on_live());
             assert!(rt.state.hex_recording());
-            assert_fact(&rt, "Ended");
+            assert_no_facts_row(&rt);
+            assert!(
+                element(&rt, "recording-pill-time").text.is_some(),
+                "Ended keeps its pill, so no Ended marker is kept under the title"
+            );
             assert!(
                 rt.find("recording-open").is_none(),
                 "no titlebar chip above the ended page"
@@ -920,8 +870,26 @@ mod tests {
                 live.session.as_mut().unwrap().parts[0].duration_ms = 0;
             });
             settle(&mut rt);
-            assert_fact(&rt, "Starting");
-            assert_eq!(status_occurrences(&rt, "Starting"), 1, "one Starting");
+            assert_no_facts_row(&rt);
+            assert_eq!(
+                status_occurrences(&rt, "Starting"),
+                0,
+                "no Starting in the notes column"
+            );
+            assert_eq!(
+                rt.elements()
+                    .iter()
+                    .filter(|e| e.text.as_deref() == Some("Starting"))
+                    .count(),
+                1,
+                "the word Starting appears once on screen, in the pill"
+            );
+            assert!(
+                rt.elements()
+                    .iter()
+                    .all(|e| { e.text.as_deref() != Some("Your notes save as you type.") }),
+                "no hint line above the notes"
+            );
             assert_eq!(status_occurrences(&rt, "Saved"), 0, "no Saved");
             assert_eq!(
                 status_occurrences(&rt, "00:00 recorded"),
@@ -957,7 +925,7 @@ mod tests {
                 (frame[0] - (pane[0] + (pane[2] - frame[2]) / 2.0)).abs() <= 1.0,
                 "content centred when the rail is empty: frame {frame:?} in pane {pane:?}"
             );
-            for key in ["live-title-row", "live-facts-row", "live-notes"] {
+            for key in ["live-title-row", "live-notes"] {
                 assert_eq!(
                     element(&rt, key).rect[0],
                     frame[0] + 16.0,
@@ -974,7 +942,7 @@ mod tests {
             assert_eq!(
                 title[0],
                 frame[0] + 16.0,
-                "title shares the column edge with facts and notes"
+                "title shares the column edge with the notes body"
             );
             assert_eq!(
                 element(&rt, "recording-pill-time").text.as_deref(),
