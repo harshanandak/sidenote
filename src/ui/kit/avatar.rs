@@ -35,7 +35,7 @@ pub fn avatar_stack(initials: impl IntoIterator<Item = String>, p: Palette) -> E
 mod tests {
     use super::*;
     use crate::ui::theme;
-    use rune::{Cx, Env, Runtime, col, text::TextSystem};
+    use rune::{Cx, Env, Runtime, col, row, text::TextSystem};
 
     fn text_system() -> TextSystem {
         TextSystem::new(theme::fonts(), (theme::SANS, "Inter"))
@@ -47,8 +47,9 @@ mod tests {
         let view = |p: &Palette, _: &mut Cx<Palette>| {
             let p = *p;
             col()
+                .items_start()
                 .child(avatar("SL", p).key("avatar"))
-                .child(avatar_stack(["AB".into(), "CD".into()], p).key("stack"))
+                .child(row().child(avatar_stack(["AB".into(), "CD".into()], p).key("stack")))
         };
         let mut rt = Runtime::with_text(p, view, (160.0, 120.0), Env::default(), text_system());
         rt.frame(0.0);
