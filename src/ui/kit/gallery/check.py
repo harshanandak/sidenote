@@ -1,7 +1,10 @@
 """Render and compare the headless kit gallery goldens.
 
-Runner OS: Windows, like .github/workflows/render.yml. The shared renderer executes
-target/x86_64-pc-windows-gnu/debug/sidenote.exe; Linux is not supported by that render path.
+Runner OS: windows-latest, like .github/workflows/render.yml. CI runs
+`python -I src/ui/kit/gallery/check.py --output artifacts/kit`, then uploads
+artifacts/kit. The shared renderer executes
+target/x86_64-pc-windows-gnu/debug/sidenote.exe; Linux is not supported by that
+render path.
 """
 import argparse
 import importlib.util
@@ -9,6 +12,8 @@ from pathlib import Path
 import shutil
 import struct
 import sys
+import tempfile
+import zlib
 
 ROOT = Path(__file__).resolve().parents[4]
 GALLERY = Path(__file__).resolve().parent
@@ -152,6 +157,112 @@ def compare_png(rendered, golden, tools):
     )
 
 
+def _png_chunk(tag, payload):
+    return (
+        struct.pack(">I", len(payload))
+        + tag
+        + payload
+        + struct.pack(">I", zlib.crc32(tag + payload) & 0xFFFFFFFF)
+    )
+
+
+def write_test_png(path, rows):
+    """Write tiny RGBA8 rows (each row a list of (r, g, b, a)) as a PNG."""
+    height = len(rows)
+    width = len(rows[0]) if height else 0
+    raw = b"".join(
+        b"\x00" + b"".join(bytes(pixel) for pixel in row) for row in rows
+    )
+    data = (
+        b"\x89PNG\r\n\x1a\n"
+        + _png_chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0))
+        + _png_chunk(b"IDAT", zlib.compress(raw))
+        + _png_chunk(b"IEND", b"")
+    )
+    path.write_bytes(data)
+    return path
+
+
+def run_self_test():
+    """Exercise the compare logic on tiny generated PNGs; never renders."""
+    try:
+        tools = load_module(PNG_TOOLS, "sidenote_frame_contracts")
+    except (OSError, RuntimeError, ValueError) as error:
+        print(f"kit gallery self-test: FAIL (cannot load PNG tools: {error})")
+        return 1
+    checks = []
+
+    def check(label, condition, detail=""):
+        checks.append(bool(condition))
+        mark = "ok" if condition else "FAIL"
+        suffix = f" ({detail})" if detail and not condition else ""
+        print(f"self-test {mark}: {label}{suffix}")
+
+    golden_rows = [
+        [(255, 0, 0, 255), (0, 255, 0, 255)],
+        [(0, 0, 255, 255), (255, 255, 255, 255)],
+    ]
+    diff_rows = [
+        [(255, 0, 0, 255), (0, 0, 0, 255)],
+        [(0, 0, 255, 255), (255, 255, 255, 255)],
+    ]
+    with tempfile.TemporaryDirectory(prefix="kit-gallery-self-test-") as tmp:
+        directory = Path(tmp)
+        golden = write_test_png(directory / "kit-button-dark.png", golden_rows)
+        same = write_test_png(directory / "same.png", golden_rows)
+        different = write_test_png(directory / "different.png", diff_rows)
+        tiny = write_test_png(directory / "tiny.png", [[(1, 2, 3, 255)]])
+        invalid = directory / "invalid.png"
+        invalid.write_bytes(b"not a png")
+
+        status, line = compare_png(same, golden, tools)
+        check("identical PNGs match", status == "match", line)
+
+        status, line = compare_png(different, golden, tools)
+        check(
+            "one differing pixel is reported",
+            status == "different" and "1/4 pixels differ" in line and "first at 1,0" in line,
+            line,
+        )
+
+        status, line = compare_png(tiny, golden, tools)
+        check(
+            "dimension mismatch is reported",
+            status == "different" and "dimensions differ" in line,
+            line,
+        )
+
+        status, line = compare_png(same, directory / "missing-golden.png", tools)
+        check("missing golden is reported", status == "missing-golden", line)
+
+        status, line = compare_png(directory / "missing-render.png", golden, tools)
+        check("missing render is reported", status == "missing-render", line)
+
+        status, line = compare_png(invalid, golden, tools)
+        check("invalid PNG is reported", status == "invalid", line)
+
+        # Direct pixel_diff check on the rows decoded from the files above.
+        _, golden_pixels = read_png(golden, tools)
+        _, diff_pixels = read_png(different, tools)
+        count, first = pixel_diff(golden_pixels, diff_pixels, 2)
+        check("pixel_diff finds 1 pixel at 1,0", (count, first) == (1, (1, 0)), f"{count} {first}")
+
+    jobs = [(scene, scene, WIDTH, "dark", HEIGHT, None) for scene in SCENES]
+    expanded = list(fixed_review_jobs(jobs))
+    check(
+        "fixed_review_jobs yields dark+light at 1320 for every scene",
+        len(expanded) == len(SCENES) * len(THEMES)
+        and all(job[2] == WIDTH for job in expanded)
+        and {job[3] for job in expanded} == set(THEMES)
+        and {job[0] for job in expanded} == set(SCENES),
+        f"{len(expanded)} jobs",
+    )
+
+    passed = sum(checks)
+    print(f"kit gallery self-test: {passed}/{len(checks)} checks passed")
+    return 0 if passed == len(checks) else 1
+
+
 def update_golden(rendered, golden, tools):
     if not rendered.is_file():
         return False, f"missing render: {rendered}"
@@ -201,7 +312,21 @@ def main():
     parser.add_argument("--render-dir", type=Path, help="compare an already rendered directory")
     parser.add_argument("--update", action="store_true", help="rewrite the checked-in goldens")
     parser.add_argument("--exe", type=Path, help="render with this sidenote executable")
+    parser.add_argument(
+        "--self-test",
+        action="store_true",
+        help="exercise the compare logic on tiny generated PNGs without rendering",
+    )
     args = parser.parse_args()
+    if args.self_test:
+        if (
+            args.output is not None
+            or args.render_dir is not None
+            or args.exe is not None
+            or args.update
+        ):
+            parser.error("--self-test cannot be combined with --output, --render-dir, --exe or --update")
+        return run_self_test()
     if args.output is not None and args.render_dir is not None:
         parser.error("--output and --render-dir are mutually exclusive")
     if args.output is None and args.render_dir is None:

@@ -29,6 +29,12 @@ python -I src/ui/kit/gallery/check.py --output artifacts/kit --update
 
 `--update` also works with `--render-dir` when the rendered PNGs should be promoted without rendering again.
 
+Exercise the compare logic alone, on tiny generated PNGs and without building or rendering:
+
+```powershell
+python -I src/ui/kit/gallery/check.py --self-test
+```
+
 ## CI
 
 The `ui-kit` job runs on `windows-latest` after the same build step used by the render workflow:
