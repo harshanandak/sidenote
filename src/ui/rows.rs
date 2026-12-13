@@ -381,6 +381,9 @@ fn sheet(width: f32, reduced: bool, p: Palette) -> El {
 }
 
 pub(super) fn scene(s: &State, cx: &mut Cx<State>, p: Palette) -> El {
+    if let Some(gallery) = super::review_scenes::kit::gallery_for(s) {
+        return super::review_scenes::kit::render(gallery, s, cx, p);
+    }
     let width = cx.layout_with("rows-sheet", |r| r[2] as i32);
     let width = width.map_or(s.app_w.get(), |w| w as f32);
     let page = col().w_full().h_full().padding(16.0).fill(p.bg);

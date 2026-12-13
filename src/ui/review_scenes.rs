@@ -1,6 +1,7 @@
 mod appearance;
 mod ask;
 mod foundation;
+pub(in crate::ui) mod kit;
 mod meeting;
 mod memory;
 mod notes;
@@ -23,6 +24,7 @@ pub(super) fn all(core: &'static [Scene]) -> &'static [Scene] {
             tasks_people::SCENES,
             memory::SCENES,
             appearance::SCENES,
+            kit::SCENES,
         ]
         .into_iter()
         .flatten()
