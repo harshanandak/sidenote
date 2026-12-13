@@ -685,6 +685,8 @@ pub(super) struct Handle {
     tx: Arc<SyncSender<()>>,
     options: Arc<Mutex<Options>>,
     slot: Arc<Mutex<Option<Result>>>,
+    #[cfg(any(test, all(windows, feature = "idle-cpu-proof")))]
+    completed_scans: Arc<AtomicU64>,
     relay_slot: Arc<Mutex<Option<RelayResult>>>,
     memory_slot: Arc<Mutex<Option<MemoryResult>>>,
     dirty: Arc<AtomicBool>,
@@ -707,6 +709,11 @@ impl Handle {
             .unwrap()
             .as_ref()
             .is_some_and(|result| result.data.is_none())
+    }
+
+    #[cfg(any(test, all(windows, feature = "idle-cpu-proof")))]
+    pub(super) fn completed_scans(&self) -> u64 {
+        self.completed_scans.load(Ordering::Acquire)
     }
 
     #[cfg(any(test, all(windows, feature = "idle-cpu-proof")))]
@@ -845,6 +852,10 @@ pub(super) fn start_when(
     let worker_options = options.clone();
     let slot = Arc::new(Mutex::new(None));
     let worker_slot = slot.clone();
+    #[cfg(any(test, all(windows, feature = "idle-cpu-proof")))]
+    let completed_scans = Arc::new(AtomicU64::new(0));
+    #[cfg(any(test, all(windows, feature = "idle-cpu-proof")))]
+    let worker_completed_scans = completed_scans.clone();
     let relay_slot = Arc::new(Mutex::new(None));
     let worker_relay_slot = relay_slot.clone();
     let memory_slot = Arc::new(Mutex::new(None));
@@ -925,6 +936,8 @@ pub(super) fn start_when(
             };
             drop(slot);
             drop(old);
+            #[cfg(any(test, all(windows, feature = "idle-cpu-proof")))]
+            worker_completed_scans.fetch_add(1, Ordering::AcqRel);
             waker();
             if deferred_after {
                 let root = core::state_dir();
@@ -966,6 +979,7 @@ pub(super) fn start_when(
                     PANICS.fetch_add(panics, Ordering::Relaxed);
                 }
                 if revision_before == revision_after {
+                    let mut published = false;
                     if let Ok(read) = relay {
                         let old = worker_relay_slot.lock().unwrap().replace(RelayResult {
                             generation,
@@ -973,7 +987,7 @@ pub(super) fn start_when(
                             read,
                         });
                         drop(old);
-                        waker();
+                        published = true;
                     }
                     if let Some(Ok((view, error, _))) = memory {
                         let old = worker_memory_slot.lock().unwrap().replace(MemoryResult {
@@ -984,6 +998,9 @@ pub(super) fn start_when(
                             error,
                         });
                         drop(old);
+                        published = true;
+                    }
+                    if published && worker_slot.lock().unwrap().is_none() {
                         waker();
                     }
                 } else {
@@ -999,6 +1016,8 @@ pub(super) fn start_when(
         tx,
         options,
         slot,
+        #[cfg(any(test, all(windows, feature = "idle-cpu-proof")))]
+        completed_scans,
         relay_slot,
         memory_slot,
         dirty,
@@ -1015,6 +1034,7 @@ pub(super) fn observing_handle() -> (Handle, Arc<AtomicBool>) {
             tx: Arc::new(tx),
             options: Arc::new(Mutex::new(Options::default())),
             slot: Arc::new(Mutex::new(None)),
+            completed_scans: Arc::new(AtomicU64::new(0)),
             relay_slot: Arc::new(Mutex::new(None)),
             memory_slot: Arc::new(Mutex::new(None)),
             dirty: dirty.clone(),

@@ -2249,8 +2249,7 @@ impl State {
             }
             return false;
         }
-        self.apply_relay_read(result.read);
-        true
+        self.apply_relay_read(result.read)
     }
     fn apply_memory_result(&mut self, result: refresh::MemoryResult) -> bool {
         if result.generation != core::mutation_generation()
@@ -2262,6 +2261,7 @@ impl State {
             return false;
         }
         let mut changed = false;
+        let memory_error = result.error.is_some();
         if let Some(error) = result.error
             && !self.scan_errors.contains(&error)
         {
@@ -2272,7 +2272,9 @@ impl State {
             return changed;
         };
         if self.memory.refresh_pending {
-            self.refresh_memory(false);
+            if memory_error || !self.memory.matches_view(&view) {
+                self.refresh_memory(false);
+            }
             return changed;
         }
         let file = &view.file;

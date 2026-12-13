@@ -28,7 +28,7 @@ pub(super) fn supported(_root: &Path) -> Capabilities {
     }
     build_capabilities()
 }
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct Operational {
     pub read_only: bool,
     pub message: String,
