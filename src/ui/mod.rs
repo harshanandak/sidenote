@@ -1958,7 +1958,16 @@ impl State {
             Event::Refreshed(result) => {
                 observe_refreshed(RefreshedStage::Begin);
                 let generation = core::mutation_generation();
-                let options_match = result.options == self.refresh_options();
+                let current_options = self.refresh_options();
+                let resolved_check_date = result
+                    .data
+                    .as_ref()
+                    .and_then(|data| data.check.as_ref())
+                    .map(|check| check.date);
+                let options_match = result.options == current_options
+                    || (result.options.check_date.is_none()
+                        && result.options.same_without_check_date(current_options)
+                        && resolved_check_date == Some(current_options.check_date));
                 if !options_match {
                     log_refreshed_rejected(
                         "options",
@@ -2277,7 +2286,10 @@ impl State {
         }
     }
     fn apply_relay_result(&mut self, result: refresh::RelayResult) -> bool {
-        if result.options != self.refresh_options() {
+        if !result
+            .options
+            .same_without_check_date(self.refresh_options())
+        {
             self.request_refresh();
             return false;
         }
@@ -2290,7 +2302,10 @@ impl State {
         self.apply_relay_read(result.read)
     }
     fn apply_memory_result(&mut self, result: refresh::MemoryResult) -> bool {
-        if result.options != self.refresh_options() {
+        if !result
+            .options
+            .same_without_check_date(self.refresh_options())
+        {
             self.request_refresh();
             return false;
         }
