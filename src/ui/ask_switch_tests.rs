@@ -2301,8 +2301,12 @@ fn ask_follows_the_open_meeting_and_only_shows_a_prompt_in_an_empty_editor() {
                 "{size:?}: capsule {capsule:?} not 12px left of wrap {wrap:?} (pill x={pill_x})"
             );
             assert!(
-                (pause_y + pause_h - (pill_y + pill_h)).abs() <= 1.0,
-                "{size:?}: pause bottom not aligned with pill bottom"
+                ((pause_y + pause_h / 2.0) - (capsule[1] + capsule[3] / 2.0)).abs() <= 1.0,
+                "{size:?}: pause not centred in the capsule"
+            );
+            assert!(
+                (capsule[1] - pill_y).abs() <= 1.0 && (capsule[3] - pill_h).abs() <= 1.0,
+                "{size:?}: capsule {capsule:?} not the pill's height and top"
             );
         } else {
             assert!(pause_x >= pill_x && pause_x + pause_w <= input_x);
