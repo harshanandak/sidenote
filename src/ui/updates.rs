@@ -1384,10 +1384,15 @@ mod listener_tests {
         // Missing Hex opens setup and queues a summary load on Windows startup.
         let detect = hex::SKIP_INSTALL_DETECT.replace(true);
         let mut state = State::new();
+        state.hex.parts_restore_checked = true;
         state.hex_apply(hex::Msg::ObservedStatus(sample_status(|| {
             Err(HexError::HexNotRunning)
         })));
         hex::SKIP_INSTALL_DETECT.set(detect);
+        assert!(
+            state.live.is_none(),
+            "no meeting was restored into the update fixture"
+        );
         state.updates.status.phase = Phase::Available;
         let mut rt = rune::Runtime::new(
             state,

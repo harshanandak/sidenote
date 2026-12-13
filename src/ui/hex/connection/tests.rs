@@ -110,6 +110,11 @@ fn unresolved_and_resolved_hex_keep_their_action_guards() {
     use super::super::{CHECKING, recorder_start_block_reason};
 
     let (mut state, mut control) = setup([], false);
+    state.hex.parts_restore_checked = true;
+    assert!(
+        state.live.is_none(),
+        "fixture starts with no restored live meeting"
+    );
     control.poll(&mut state);
     let running = state.hex.status.clone().unwrap();
     let baseline = recorder_start_block_reason(&state);

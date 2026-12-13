@@ -1339,11 +1339,16 @@ mod tests {
         use sidenote::hex_engine::{HexError, sample_status};
         let mut rt = new_meeting_runtime(1334.0, false);
         rt.update(|s, _| {
+            s.hex.parts_restore_checked = true;
             s.hex_apply(hex::Msg::ObservedStatus(sample_status(|| {
                 Err(HexError::HexNotRunning)
             })));
         });
         settle(&mut rt);
+        assert!(
+            rt.state.live.is_none(),
+            "no meeting was restored into the fixture"
+        );
         assert_eq!(
             rt.state.hex.connection.trigger_probe_at(),
             None,
