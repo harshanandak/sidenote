@@ -158,6 +158,19 @@ fn idle_cpu_simulated_thirty_seconds() {
     assert!(wakeups <= 30, "idle UI keeps waking");
 }
 
+fn request_scan(rt: &Runtime<State>, receive: &Receiver<()>) {
+    let handle = rt.state.scan_tx.clone().unwrap();
+    let before = handle.completed_scans();
+    while receive.try_recv().is_ok() {}
+    handle.request(rt.state.refresh_options());
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while handle.completed_scans() == before {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        assert!(!remaining.is_zero(), "scan did not finish");
+        receive.recv_timeout(remaining).unwrap();
+    }
+}
+
 #[cfg_attr(test, test)]
 fn idle_cpu_unchanged_refresh_does_not_rebuild() {
     #[cfg(test)]
@@ -168,8 +181,7 @@ fn idle_cpu_unchanged_refresh_does_not_rebuild() {
     let before = rt.stats.commits;
     let handle = rt.state.scan_tx.as_ref().unwrap();
     // A real scan request, with no filesystem mutation.
-    handle.request(rt.state.refresh_options());
-    receive.recv_timeout(Duration::from_secs(30)).unwrap();
+    request_scan(&rt, &receive);
     assert!(handle.unchanged_snapshot_ready(), "fixture was not idle");
     rt.frame(1.0);
     assert_eq!(
@@ -198,8 +210,7 @@ fn refreshed_runtime() -> (Runtime<State>, Receiver<()>) {
     // real scans before measuring an unchanged one; never fabricate a refresh result.
     for scans in 1..=4 {
         let handle = rt.state.scan_tx.as_ref().unwrap();
-        handle.request(rt.state.refresh_options());
-        receive.recv_timeout(Duration::from_secs(30)).unwrap();
+        request_scan(&rt, &receive);
         let unchanged = handle.unchanged_snapshot_ready();
         rt.frame(0.1);
         if unchanged {

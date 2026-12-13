@@ -11,7 +11,7 @@ use std::{
 pub mod probe;
 pub mod recovery;
 #[derive(Clone, Copy)]
-pub struct Stage(&'static str, u16);
+pub struct Stage(&'static str, u64);
 pub const PROCESS_START: Stage = Stage("process_start", 1);
 pub const WINDOW_SHOWN: Stage = Stage("window_shown", 2);
 pub const FIRST_PAINT: Stage = Stage("first_paint", 4);
@@ -24,14 +24,28 @@ pub const REFRESH_READ_END: Stage = Stage("refresh_read_end", 256);
 pub const REFRESHED_HANDLER_BEGIN: Stage = Stage("refreshed_handler_begin", 512);
 pub const PREVIEW_CLEARED: Stage = Stage("preview_cleared", 1024);
 pub const FIRST_INPUT: Stage = Stage("first_input", 2048);
-const STAGE_COUNT: usize = 12;
+pub const REFRESHED_HANDLER_CATALOG: Stage = Stage("refreshed_handler_catalog", 4096);
+pub const REFRESHED_HANDLER_REPLACE: Stage = Stage("refreshed_handler_replace", 8192);
+pub const REFRESHED_HANDLER_LIST: Stage = Stage("refreshed_handler_list", 16384);
+pub const REFRESHED_HANDLER_PROFILE: Stage = Stage("refreshed_handler_profile", 32768);
+pub const REFRESHED_HANDLER_PROJECTS: Stage = Stage("refreshed_handler_projects", 65536);
+pub const REFRESHED_HANDLER_MEMORY: Stage = Stage("refreshed_handler_memory", 131072);
+pub const REFRESHED_HANDLER_PIPELINE: Stage = Stage("refreshed_handler_pipeline", 262144);
+pub const REFRESHED_HANDLER_RELAY: Stage = Stage("refreshed_handler_relay", 524288);
+pub const REFRESHED_HANDLER_TASKS: Stage = Stage("refreshed_handler_tasks", 1048576);
+pub const REFRESHED_HANDLER_SNAPSHOT: Stage = Stage("refreshed_handler_snapshot", 2097152);
+pub const REFRESH_DEFERRED_RELAY_BEGIN: Stage = Stage("refresh_deferred_relay_begin", 4194304);
+pub const REFRESH_DEFERRED_RELAY_END: Stage = Stage("refresh_deferred_relay_end", 8388608);
+pub const REFRESH_DEFERRED_MEMORY_BEGIN: Stage = Stage("refresh_deferred_memory_begin", 16777216);
+pub const REFRESH_DEFERRED_MEMORY_END: Stage = Stage("refresh_deferred_memory_end", 33554432);
+const STAGE_COUNT: usize = 26;
 // Submit under one lock to preserve order across callers. The writer never takes this lock.
 static LOG: Mutex<Option<Log>> = Mutex::new(None);
 static INPUT_AFTER: Mutex<Option<Instant>> = Mutex::new(None);
 
 struct Log {
     started: Instant,
-    seen: u16,
+    seen: u64,
     lines: SyncSender<String>,
 }
 

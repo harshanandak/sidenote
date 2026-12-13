@@ -233,6 +233,7 @@ fn plain(e: &HexError) -> &'static str {
                 "Could not confirm this recording. Stop was not confirmed. Stop it from Hex."
             }
             Some("not-recording") => "Hex says no meeting is recording.",
+            Some("native-busy") => "A recording is already active.",
             Some("native-unavailable") => NATIVE_UNAVAILABLE,
             Some("native-not-recording") => "No built-in recording is active.",
             _ => "Hex could not do that.",
@@ -241,27 +242,33 @@ fn plain(e: &HexError) -> &'static str {
 }
 
 /// Maps a built-in recorder start onto the outcome the live flow already handles.
-/// The precise missing-piece detail stays on the `RecorderError` and in Settings;
-/// the live flow's error words are static, so they name the likely cause.
+/// The precise `RecorderError` goes to sidenote.log; the live flow's error words
+/// are static, so they name the likely cause.
 fn map_native_start(
     result: Result<sidenote_recorder::RecordingId, sidenote_recorder::RecorderError>,
 ) -> StartOutcome {
     match result {
         Ok(id) => StartOutcome::AcceptedConfirmed(id.as_str().to_owned()),
-        Err(sidenote_recorder::RecorderError::Busy) => StartOutcome::Failed {
-            kind: StartFailure::Busy,
-            error: HexError::Failed {
-                code: Some("busy".into()),
-                stderr_summary: "Built-in recorder is busy.",
-            },
-        },
-        Err(_) => StartOutcome::Failed {
-            kind: StartFailure::Unavailable,
-            error: HexError::Failed {
-                code: Some("native-unavailable".into()),
-                stderr_summary: "Built-in recorder is unavailable.",
-            },
-        },
+        Err(error) => {
+            sidenote::listener::log_process(&format!("built-in recorder start failed: {error}"));
+            if matches!(error, sidenote_recorder::RecorderError::Busy) {
+                StartOutcome::Failed {
+                    kind: StartFailure::Busy,
+                    error: HexError::Failed {
+                        code: Some("native-busy".into()),
+                        stderr_summary: "A recording is already active.",
+                    },
+                }
+            } else {
+                StartOutcome::Failed {
+                    kind: StartFailure::Unavailable,
+                    error: HexError::Failed {
+                        code: Some("native-unavailable".into()),
+                        stderr_summary: "Built-in recorder is unavailable.",
+                    },
+                }
+            }
+        }
     }
 }
 
@@ -4524,19 +4531,49 @@ pub(super) mod notes_stop_tests {
     }
 
     #[test]
+    fn native_start_failure_logs_the_real_recorder_error() {
+        let marker = "native-start-marker-7f3a";
+        let path = core::log_path();
+        let before = fs::read_to_string(&path).unwrap_or_default().len();
+        assert!(matches!(
+            map_native_start(Err(sidenote_recorder::RecorderError::Device(
+                marker.to_owned()
+            ))),
+            StartOutcome::Failed {
+                kind: StartFailure::Unavailable,
+                ..
+            }
+        ));
+        let log = fs::read_to_string(&path).unwrap();
+        let added = log.get(before..).unwrap_or(&log);
+        assert!(
+            added.contains(&format!(
+                "built-in recorder start failed: audio device: {marker}"
+            )),
+            "{added}"
+        );
+    }
+
+    #[test]
     fn native_start_and_stop_map_onto_the_live_outcomes() {
         let id = sidenote_recorder::RecordingId::new("1765262400000-1").unwrap();
         assert!(matches!(
             map_native_start(Ok(id.clone())),
             StartOutcome::AcceptedConfirmed(raw) if raw == "1765262400000-1"
         ));
+        let busy = map_native_start(Err(sidenote_recorder::RecorderError::Busy));
+        let StartOutcome::Failed { kind, error } = busy else {
+            panic!("busy start must fail");
+        };
+        assert_eq!(kind, StartFailure::Busy);
         assert!(matches!(
-            map_native_start(Err(sidenote_recorder::RecorderError::Busy)),
-            StartOutcome::Failed {
-                kind: StartFailure::Busy,
+            &error,
+            HexError::Failed {
+                code: Some(code),
                 ..
-            }
+            } if code == "native-busy"
         ));
+        assert_eq!(plain(&error), "A recording is already active.");
         assert!(matches!(
             map_native_start(Err(sidenote_recorder::RecorderError::Unavailable(
                 "missing".into()

@@ -18,7 +18,7 @@ pub enum FindingChange {
     Changed,
     StillOpen,
 }
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct Coverage {
     pub meeting_count: usize,
     pub task_count: usize,
@@ -26,7 +26,7 @@ pub struct Coverage {
     pub kb_captured_at: String,
     pub warnings: Vec<String>,
 }
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AlignmentStatus {
     Aligned,
@@ -34,13 +34,13 @@ pub enum AlignmentStatus {
     Unknown,
     NeedsDecision,
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Claim {
     pub text: String,
     pub sources: Vec<String>,
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct StoryAlignment {
     pub project: String,
@@ -49,7 +49,7 @@ pub struct StoryAlignment {
     pub meeting_claim: Claim,
     pub question: String,
 }
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct Comparison {
     pub baseline_date: Option<NaiveDate>,
     pub complete: bool,
@@ -59,7 +59,7 @@ pub struct Comparison {
     pub resolved: Vec<String>,
     pub unmatched: Vec<String>,
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Resolution {
     pub finding_id: String,

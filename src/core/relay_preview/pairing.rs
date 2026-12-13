@@ -656,7 +656,7 @@ pub fn rename_device(root: &Path, name: &str) -> io::Result<()> {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct PairedDevice {
     pub token: String,
     /// Last 4 characters of the token: tells apart devices that share a name.

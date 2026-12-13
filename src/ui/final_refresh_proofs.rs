@@ -179,9 +179,7 @@ fn permanent_bad_file_does_not_force_reads_or_reset_the_footer_clock() {
     assert!(retry.due.is_none());
     assert!(!retry.ready());
     let before = Instant::now() - Duration::from_secs(120);
-    let unchanged = super::super::different(&vec!["kept"], &vec!["kept"]);
-    assert!(!unchanged);
-    let last_updated = updated_at(Some(before), Some(true), unchanged);
+    let last_updated = updated_at(Some(before), Some(true), false);
     assert_eq!(last_updated, Some(before));
     assert!(last_updated.unwrap().elapsed() >= Duration::from_secs(120));
     assert!(!refresh_needed(false, false, &retry));

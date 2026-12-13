@@ -216,14 +216,14 @@ impl PendingProposal {
         })
     }
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MemoryUndo {
     pub before: Vec<MemoryRecord>,
     pub after: Vec<MemoryRecord>,
     pub proposal_before: Option<PendingProposal>,
     pub proposal_after: Option<PendingProposal>,
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MemoryEvent {
     pub record_id: String,
     pub operation: String,

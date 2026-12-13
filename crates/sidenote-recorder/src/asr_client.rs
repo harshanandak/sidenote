@@ -6,7 +6,7 @@
 use crate::ASR_SAMPLE_RATE;
 use crate::protocol::{self, ErrorKind, ModelKind, Request, Response};
 use crate::transcriber::{Chunk, LanguageHint, TranscribeError, Transcriber, Transcript, Word};
-use std::io;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -16,7 +16,13 @@ use std::time::{Duration, Instant};
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// How long the worker may take to load a model after Load.
-const LOAD_TIMEOUT: Duration = Duration::from_secs(120);
+pub(crate) const LOAD_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// Largest stderr tail kept from one worker.
+const WORKER_STDERR_TAIL_BYTES: usize = 4 * 1024;
+
+/// How long collecting a finished worker's stderr tail may wait.
+const STDERR_TAIL_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Floor under every transcribe deadline, however short the chunk.
 const TRANSCRIBE_FLOOR_SECS: u64 = 60;
@@ -66,6 +72,48 @@ fn detect_timeout(samples_len: usize) -> Duration {
     proportional_timeout(samples_len, DETECT_FLOOR_SECS, DETECT_SECS_PER_AUDIO_SECS)
 }
 
+/// Reads at most the final `capacity` bytes of `input`.
+fn read_bounded_tail(mut input: impl Read, capacity: usize) -> Vec<u8> {
+    let mut tail = Vec::new();
+    let mut chunk = [0_u8; 1024];
+    loop {
+        match input.read(&mut chunk) {
+            Ok(0) | Err(_) => break,
+            Ok(count) => {
+                tail.extend_from_slice(&chunk[..count]);
+                if tail.len() > capacity {
+                    let excess = tail.len() - capacity;
+                    tail.drain(..excess);
+                }
+            }
+        }
+    }
+    tail
+}
+
+/// Adds the worker's non-empty stderr tail to a startup failure.
+fn error_with_stderr_tail(error: TranscribeError, tail: Option<String>) -> TranscribeError {
+    let Some(tail) = tail.filter(|tail| !tail.is_empty()) else {
+        return error;
+    };
+    let suffix = format!("; ASR worker stderr tail: {tail}");
+    match error {
+        TranscribeError::ModelUnavailable(message) => {
+            TranscribeError::ModelUnavailable(format!("{message}{suffix}"))
+        }
+        TranscribeError::UnsupportedLanguage(message) => {
+            TranscribeError::UnsupportedLanguage(format!("{message}{suffix}"))
+        }
+        TranscribeError::InvalidAudio(message) => {
+            TranscribeError::InvalidAudio(format!("{message}{suffix}"))
+        }
+        TranscribeError::Engine(message) => TranscribeError::Engine(format!("{message}{suffix}")),
+        TranscribeError::WorkerExited => {
+            TranscribeError::Engine(format!("ASR worker exited{suffix}"))
+        }
+    }
+}
+
 /// A [`Transcriber`] over the `sidenote-asr` worker (transcribe.cpp, out of process).
 ///
 /// One worker process is loaded with one model. If the worker exits (a crash, a driver
@@ -80,6 +128,7 @@ pub struct WorkerTranscriber {
     child: Option<Child>,
     writer: Option<Sender<WriterJob>>,
     reader: Option<Receiver<io::Result<Option<Response>>>>,
+    stderr_tail: Option<Receiver<Vec<u8>>>,
     next_id: u64,
     engine_id: String,
     backends: Vec<String>,
@@ -112,6 +161,7 @@ impl WorkerTranscriber {
             child: None,
             writer: None,
             reader: None,
+            stderr_tail: None,
             next_id: 1,
             engine_id: format!("sidenote-asr:{}", kind_name(kind)),
             backends: Vec::new(),
@@ -262,12 +312,24 @@ impl WorkerTranscriber {
     }
 
     fn start_worker(&mut self) -> Result<(), TranscribeError> {
+        match self.start_worker_inner() {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                self.kill();
+                let tail = self.take_stderr_tail();
+                Err(error_with_stderr_tail(error, tail))
+            }
+        }
+    }
+
+    fn start_worker_inner(&mut self) -> Result<(), TranscribeError> {
         self.kill();
+        self.stderr_tail = None;
         let mut command = Command::new(&self.exe);
         command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null());
+            .stderr(Stdio::piped());
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -289,6 +351,25 @@ impl WorkerTranscriber {
             let _ = child.wait();
             TranscribeError::Engine("ASR worker stdout unavailable".to_owned())
         })?;
+        let stderr = child.stderr.take().ok_or_else(|| {
+            let _ = child.kill();
+            let _ = child.wait();
+            TranscribeError::Engine("ASR worker stderr unavailable".to_owned())
+        })?;
+        let (stderr_sender, stderr_receiver) = mpsc::channel();
+        if let Err(error) = std::thread::Builder::new()
+            .name("sidenote-asr-stderr".into())
+            .spawn(move || {
+                let tail = read_bounded_tail(stderr, WORKER_STDERR_TAIL_BYTES);
+                let _ = stderr_sender.send(tail);
+            })
+        {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(TranscribeError::Engine(format!(
+                "failed to start ASR worker stderr reader: {error}"
+            )));
+        }
         let (writer_tx, writer_rx) = mpsc::channel::<WriterJob>();
         let _ = std::thread::Builder::new()
             .name("sidenote-asr-writer".into())
@@ -326,6 +407,7 @@ impl WorkerTranscriber {
         self.child = Some(child);
         self.writer = Some(writer_tx);
         self.reader = Some(reader_rx);
+        self.stderr_tail = Some(stderr_receiver);
         let handshake_deadline = deadline_after(HANDSHAKE_TIMEOUT);
         self.write_request(
             &Request::Hello {
@@ -455,6 +537,14 @@ impl WorkerTranscriber {
                 Err(TranscribeError::WorkerExited)
             }
         }
+    }
+
+    /// Takes the finished worker's bounded stderr tail, when its reader had one.
+    fn take_stderr_tail(&mut self) -> Option<String> {
+        let receiver = self.stderr_tail.take()?;
+        let bytes = receiver.recv_timeout(STDERR_TAIL_TIMEOUT).ok()?;
+        let text = String::from_utf8_lossy(&bytes).trim().to_owned();
+        (!text.is_empty()).then_some(text)
     }
 
     fn kill(&mut self) {
@@ -607,6 +697,7 @@ mod tests {
             child: None,
             writer: None,
             reader: None,
+            stderr_tail: None,
             next_id: 1,
             engine_id: format!("sidenote-asr:{}", kind_name(kind)),
             backends: Vec::new(),
@@ -670,6 +761,77 @@ mod tests {
             map_worker_error(ErrorKind::Engine, "boom".to_owned(), None),
             TranscribeError::Engine(_)
         ));
+    }
+
+    #[test]
+    fn stderr_tail_reading_keeps_only_the_end() {
+        let mut input = vec![b'a'; 10];
+        input.extend_from_slice(b"tail");
+        assert_eq!(read_bounded_tail(input.as_slice(), 4), b"tail");
+    }
+
+    #[test]
+    fn stderr_tail_is_appended_to_startup_errors() {
+        let error = error_with_stderr_tail(
+            TranscribeError::Engine("load failed".to_owned()),
+            Some("model stderr".to_owned()),
+        );
+        assert_eq!(
+            error.to_string(),
+            "engine: load failed; ASR worker stderr tail: model stderr"
+        );
+        assert!(matches!(
+            error_with_stderr_tail(TranscribeError::WorkerExited, Some("crash".to_owned())),
+            TranscribeError::Engine(_)
+        ));
+        assert!(matches!(
+            error_with_stderr_tail(TranscribeError::WorkerExited, None),
+            TranscribeError::WorkerExited
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_worker_that_exits_during_startup_reports_its_bounded_stderr_tail() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = tempfile::tempdir().unwrap();
+        let model = root.path().join("model.gguf");
+        std::fs::write(&model, []).unwrap();
+        let stderr_payload = root.path().join("stderr-payload");
+        let mut payload = vec![b'x'; WORKER_STDERR_TAIL_BYTES + 100];
+        payload.extend_from_slice(b"tail-marker");
+        std::fs::write(&stderr_payload, payload).unwrap();
+        let worker = root.path().join("fake-worker");
+        let mut hello = Vec::new();
+        protocol::write_frame(
+            &mut hello,
+            &Request::Hello {
+                version: protocol::PROTOCOL_VERSION,
+            },
+            &[],
+        )
+        .unwrap();
+        let script = format!(
+            "#!/bin/sh\nhead -c {} >/dev/null 2>/dev/null\ncat '{}' >&2\nexit 42\n",
+            hello.len(),
+            stderr_payload.display()
+        );
+        std::fs::write(&worker, script).unwrap();
+        let mut permissions = worker.metadata().unwrap().permissions();
+        permissions.set_mode(0o700);
+        std::fs::set_permissions(&worker, permissions).unwrap();
+
+        let error = match WorkerTranscriber::spawn(&worker, &model, ModelKind::Whisper, Vec::new())
+        {
+            Err(error) => error,
+            Ok(_) => panic!("fake worker unexpectedly loaded"),
+        };
+        let message = error.to_string();
+        assert!(message.contains("ASR worker stderr tail:"), "{message}");
+        assert!(message.contains("tail-marker"), "{message}");
+        let tail = message.rsplit("ASR worker stderr tail: ").next().unwrap();
+        assert!(tail.len() <= WORKER_STDERR_TAIL_BYTES, "{}", tail.len());
     }
 
     #[test]

@@ -169,7 +169,7 @@ pub fn seed_shared_render_conflict(root: &Path) -> io::Result<()> {
     })).map_err(failed)
 }
 
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Settings {
     #[cfg(target_os = "linux")]

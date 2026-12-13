@@ -81,6 +81,7 @@ fn after_update_fast_defers_configured_install_until_restarted() {
     write_json(&updates.join("updates.json"), &restarting).unwrap();
     assert!(fast_hook(&updates).unwrap());
     assert!(install_state::pipeline_pending(&updates));
+    assert!(install_state::pipeline_deferred(&updates));
     assert!(install_state::listener_pending(&updates));
     assert!(install_state::completion_receipt_version(&updates).is_none());
     assert!(!scripts.join(POINTER).exists());
@@ -88,33 +89,20 @@ fn after_update_fast_defers_configured_install_until_restarted() {
         assert_eq!(status.phase, Phase::Idle);
         assert!(status.error.is_none());
     }
-    let configure =
-        |command: &mut Command, script: &mut String| isolated(command, script, home.path());
+    let installed = std::cell::Cell::new(false);
     let install = |run: &Run| {
-        let installer = spawn_pipeline_installer(run, configure)?;
-        wait_for_pipeline_installer(run, installer, run.deadline)
+        assert_eq!(run.mode, "after_update");
+        assert!(run.deadline.is_some());
+        assert_eq!(
+            install_state::pipeline_version(&updates).as_deref(),
+            Some(VERSION)
+        );
+        assert!(!install_state::pipeline_deferred(&updates));
+        installed.set(true);
+        Ok(PipelineCompletion::Complete)
     };
     assert!(restarted_hook(&updates, install, |_| Ok(())).unwrap());
-
-    let pointer = read_json(scripts.join(POINTER));
-    let generation = scripts
-        .join(".pipeline-generations")
-        .join(pointer["current"]["generation"].as_str().unwrap());
-    let manifest = read_json(generation.join(".generation.json"));
-    assert_eq!(manifest["files"].as_object().unwrap().len(), 15);
-    for (name, expected) in pipeline_members() {
-        let bytes = fs::read(generation.join(name)).unwrap();
-        assert_eq!(bytes, expected.as_bytes(), "{name}");
-        let hash = hex::encode(Sha256::digest(&bytes));
-        assert_eq!(manifest["files"][name], hash);
-        if name != WATCH {
-            assert_eq!(fs::read(scripts.join(name)).unwrap(), LEGACY.as_bytes());
-        }
-    }
-    let mut backups = fs::read_dir(scripts.join(".pipeline-backups")).unwrap();
-    assert!(backups.any(|entry| {
-        fs::read(entry.unwrap().path().join(WATCH)).is_ok_and(|bytes| bytes == LEGACY.as_bytes())
-    }));
+    assert!(installed.get());
     assert!(read_saved_status(&updates).error.is_none());
     assert!(!install_state::pipeline_pending(&updates));
     assert!(!install_state::listener_pending(&updates));
@@ -309,6 +297,29 @@ fn pipeline_timeout_keeps_selection_and_retry() {
     assert_eq!(saved.error.as_deref(), Some(PIPELINE_INSTALL_ERROR));
 }
 
+/// Verifies that the pipeline installer published all 15 sealed members and backed up `WATCH`.
+fn assert_legacy_pipeline_installed(scripts: &Path) {
+    let pointer = read_json(scripts.join(POINTER));
+    let generation = scripts
+        .join(".pipeline-generations")
+        .join(pointer["current"]["generation"].as_str().unwrap());
+    let manifest = read_json(generation.join(".generation.json"));
+    assert_eq!(manifest["files"].as_object().unwrap().len(), 15);
+    for (name, expected) in pipeline_members() {
+        let bytes = fs::read(generation.join(name)).unwrap();
+        assert_eq!(bytes, expected.as_bytes(), "{name}");
+        let hash = hex::encode(Sha256::digest(&bytes));
+        assert_eq!(manifest["files"][name], hash);
+        if name != WATCH {
+            assert_eq!(fs::read(scripts.join(name)).unwrap(), LEGACY.as_bytes());
+        }
+    }
+    let mut backups = fs::read_dir(scripts.join(".pipeline-backups")).unwrap();
+    assert!(backups.any(|entry| {
+        fs::read(entry.unwrap().path().join(WATCH)).is_ok_and(|bytes| bytes == LEGACY.as_bytes())
+    }));
+}
+
 #[test]
 fn pipeline_diagnostic_writer_failure_preserves_install_result() {
     let home = tempfile::tempdir().unwrap();
@@ -323,6 +334,7 @@ fn pipeline_diagnostic_writer_failure_preserves_install_result() {
     };
     let run = Run::new("startup", Instant::now());
     assert_eq!(install(&run), Ok(PipelineCompletion::Complete));
+    assert_legacy_pipeline_installed(&scripts);
     fs::write(scripts.join(POINTER), "synthetic invalid pointer").unwrap();
     let error = install(&run).unwrap_err();
     assert_eq!(error, PIPELINE_INSTALL_ERROR);

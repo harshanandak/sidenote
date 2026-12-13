@@ -1,9 +1,10 @@
-//! Focus and visible-window timer refresh. One worker, no filesystem watcher.
-// The polling worker stays in use until the event-led refresh integration.
-#[cfg(test)]
+//! Focus and visible-window refresh, led by filesystem events with bounded timer reconciliation.
 mod coalesce;
+mod watch;
 
 use super::{Waker, check, memory};
+use coalesce::{DirtyRoots, DirtySet, Hint};
+use notify::Watcher as _;
 use sidenote::{
     core::{self, Meeting, Saved},
     desktop::startup,
@@ -203,6 +204,7 @@ pub(super) struct Options {
     pub people: bool,
     pub memory: bool,
     pub check: bool,
+    pub relay_enabled: bool,
 }
 impl Default for Options {
     fn default() -> Self {
@@ -211,6 +213,7 @@ impl Default for Options {
             people: true,
             memory: true,
             check: true,
+            relay_enabled: false,
         }
     }
 }
@@ -221,6 +224,60 @@ impl Options {
         self.people || self.memory
     }
 }
+#[derive(Default)]
+pub(super) struct RelayRead {
+    pub settings: Option<core::relay_preview::Settings>,
+    pub enabled: bool,
+    pub operational: Option<core::relay_preview::operations::Operational>,
+    pub peers: Option<Vec<core::relay_preview::pairing::PairedDevice>>,
+    pub conflicts: Option<Vec<core::relay_preview::Conflict>>,
+    pub resolutions: Option<Vec<core::relay_preview::Resolution>>,
+}
+impl RelayRead {
+    fn read(root: &Path, fallback_enabled: bool) -> Self {
+        let settings = core::relay_preview::Settings::load(root).ok();
+        let enabled = settings
+            .as_ref()
+            .map(|settings| settings.enabled)
+            .unwrap_or(fallback_enabled);
+        Self {
+            enabled,
+            settings,
+            operational: enabled
+                .then(|| core::relay_preview::operations::status(root).ok())
+                .flatten(),
+            peers: enabled
+                .then(|| core::relay_preview::pairing::devices(root).ok())
+                .flatten(),
+            conflicts: enabled
+                .then(|| core::relay_preview::conflicts(root).ok())
+                .flatten(),
+            resolutions: enabled
+                .then(|| {
+                    core::relay_preview::get(root)
+                        .ok()
+                        .flatten()
+                        .and_then(|preview| preview.resolutions().ok())
+                })
+                .flatten(),
+        }
+    }
+}
+
+pub(super) struct RelayResult {
+    pub(super) generation: u64,
+    pub(super) options: Options,
+    pub(super) read: RelayRead,
+}
+
+pub(super) struct MemoryResult {
+    pub(super) generation: u64,
+    pub(super) options: Options,
+    pub(super) shared: Option<bool>,
+    pub(super) view: Option<memory::MemoryView>,
+    pub(super) error: Option<String>,
+}
+
 pub(super) struct Data {
     pub meetings: Vec<Meeting>,
     // Candidate for these exact rows. The receiver must check the catalog after retention/deletion.
@@ -239,7 +296,6 @@ pub(super) struct Data {
     pub overrides: Option<core::Overrides>,
     pub cutoff: Option<Option<chrono::NaiveDate>>,
     pub saved: HashMap<String, Saved>,
-    pub memory: Option<memory::MemoryView>,
     pub profile: Option<core::relay_preview::SharedProfile>,
     pub check: Option<check::Refresh>,
 }
@@ -315,13 +371,6 @@ impl Data {
         let projects = loaded(store.load_projects());
         let overrides = loaded(store.load_overrides());
         let cutoff = loaded(store.load_settings()).map(|s| s.cutoff());
-        let memory = if options.memory {
-            loaded(memory::MemoryView::read(
-                &core::memory::MemoryStore::default(),
-            ))
-        } else {
-            None
-        };
         let check = options
             .check
             .then(|| check::CheckState::read_refresh(options.check_date))
@@ -364,7 +413,6 @@ impl Data {
             overrides,
             cutoff,
             saved,
-            memory,
             profile,
             check,
         };
@@ -514,6 +562,7 @@ fn walk_checked(path: &Path, out: &mut Metadata, depth: usize, watched: Option<&
         walk_checked(&folder, out, depth + 1, None);
     }
 }
+#[cfg(test)]
 fn meeting_metadata(watched: &Watched) -> Metadata {
     meeting_metadata_in(&core::state_dir(), &core::meetings_dir(), watched)
 }
@@ -599,22 +648,21 @@ fn prepared_baselines_invalidate_notes_status_on_damage_and_repair() {
     }
 }
 
-fn background_metadata() -> Metadata {
-    let root = core::state_dir();
+fn background_metadata_in(root: &Path, meetings: &Path, peers: &Path) -> Metadata {
     let mut out = Metadata {
-        relay_revision: core::relay_preview::revision(&root).ok().flatten(),
+        relay_revision: core::relay_preview::revision(root).ok().flatten(),
         ..Metadata::default()
     };
     for folder in [
         root.join("state"),
         root.join("memory"),
         root.join("checks"),
-        core::peers_dir(),
-        core::meetings_dir(),
+        peers.to_path_buf(),
+        meetings.to_path_buf(),
     ] {
         walk(&folder, &mut out, None);
     }
-    if let Ok(entries) = core::file_reads::entries(&root) {
+    if let Ok(entries) = core::file_reads::entries(root) {
         for e in entries {
             if e.path().extension().is_some_and(|e| e == "json") {
                 if let Ok(m) = core::file_reads::checked_metadata(&e.path()) {
@@ -631,13 +679,31 @@ fn background_metadata() -> Metadata {
 
 #[cfg(all(windows, test))]
 pub(super) fn metadata() -> (Metadata, Metadata) {
-    (meeting_metadata(&Watched::default()), background_metadata())
+    (
+        meeting_metadata_in(
+            &core::state_dir(),
+            &core::meetings_dir(),
+            &Watched::default(),
+        ),
+        background_metadata_in(
+            &core::state_dir(),
+            &core::meetings_dir(),
+            &core::peers_dir(),
+        ),
+    )
 }
 #[derive(Clone)]
 pub(super) struct Handle {
-    tx: Arc<SyncSender<()>>,
+    tx: Arc<mpsc::Sender<Trigger>>,
     options: Arc<Mutex<Options>>,
     slot: Arc<Mutex<Option<Result>>>,
+    #[cfg(any(test, all(windows, feature = "idle-cpu-proof")))]
+    completed_scans: Arc<AtomicU64>,
+    #[cfg(test)]
+    metadata_scans: Arc<AtomicU64>,
+    scheduled: Arc<Mutex<DirtySet>>,
+    relay_slot: Arc<Mutex<Option<RelayResult>>>,
+    memory_slot: Arc<Mutex<Option<MemoryResult>>>,
     dirty: Arc<AtomicBool>,
     watched: Arc<Mutex<Watched>>,
 }
@@ -661,6 +727,27 @@ impl Handle {
     }
 
     #[cfg(any(test, all(windows, feature = "idle-cpu-proof")))]
+    pub(super) fn completed_scans(&self) -> u64 {
+        self.completed_scans.load(Ordering::Acquire)
+    }
+
+    #[cfg(test)]
+    fn metadata_scans(&self) -> u64 {
+        self.metadata_scans.load(Ordering::Acquire)
+    }
+
+    #[cfg(test)]
+    fn test_events(&self, hints: impl IntoIterator<Item = Hint>) {
+        let now = Instant::now();
+        let mut scheduled = self.scheduled.lock().unwrap();
+        for hint in hints {
+            scheduled.event(now, hint);
+        }
+        drop(scheduled);
+        let _ = self.tx.send(Trigger::Watch);
+    }
+
+    #[cfg(any(test, all(windows, feature = "idle-cpu-proof")))]
     pub(super) fn pause_take(
         &self,
         acquired: mpsc::SyncSender<()>,
@@ -680,10 +767,15 @@ impl Handle {
             self.dirty.store(true, Ordering::Release);
         }
         drop(current);
-        let _ = self.tx.try_send(());
+        let _ = self.tx.send(Trigger::Request);
     }
     pub fn invalidate(&self) {
         self.dirty.store(true, Ordering::Release);
+        self.scheduled
+            .lock()
+            .unwrap()
+            .event(Instant::now(), Hint::AllRoots);
+        let _ = self.tx.send(Trigger::Watch);
     }
     pub fn take(&self) -> Option<Result> {
         let mut result = self.slot.lock().unwrap().take()?;
@@ -692,6 +784,12 @@ impl Handle {
                 .take_if(|_| result.generation != core::mutation_generation());
         }
         Some(result)
+    }
+    pub fn take_relay(&self) -> Option<RelayResult> {
+        self.relay_slot.lock().unwrap().take()
+    }
+    pub fn take_memory(&self) -> Option<MemoryResult> {
+        self.memory_slot.lock().unwrap().take()
     }
 }
 fn visible() -> bool {
@@ -720,7 +818,10 @@ struct Retry {
 }
 impl Retry {
     fn ready(&self) -> bool {
-        self.due.is_some_and(|d| Instant::now() >= d)
+        self.ready_at(Instant::now())
+    }
+    fn ready_at(&self, now: Instant) -> bool {
+        self.due.is_some_and(|d| now >= d)
     }
     fn complete(&mut self, temporary: bool) {
         if temporary {
@@ -765,7 +866,6 @@ fn read_caught_with(read: impl FnOnce() -> Data + std::panic::UnwindSafe) -> (Da
                     overrides: None,
                     cutoff: None,
                     saved: HashMap::new(),
-                    memory: None,
                     profile: None,
                     check: None,
                 },
@@ -774,6 +874,115 @@ fn read_caught_with(read: impl FnOnce() -> Data + std::panic::UnwindSafe) -> (Da
         }
     }
 }
+enum Trigger {
+    Request,
+    Watch,
+    WatchFailed,
+}
+
+#[derive(Clone, Copy)]
+enum WatcherSource {
+    Native,
+    #[cfg(test)]
+    External,
+    #[cfg(test)]
+    Fail,
+}
+
+fn native_watcher(
+    roots: &watch::Roots,
+    scheduled: &Arc<Mutex<DirtySet>>,
+    tx: &std::sync::Weak<mpsc::Sender<Trigger>>,
+) -> notify::Result<notify::RecommendedWatcher> {
+    let roots = roots.clone();
+    let scheduled = scheduled.clone();
+    let tx = tx.clone();
+    let config = notify::Config::default()
+        .with_event_kinds(notify::EventKindMask::CORE | notify::EventKindMask::ACCESS_CLOSE)
+        .with_follow_symlinks(false);
+    notify::RecommendedWatcher::new(
+        move |result: notify::Result<notify::Event>| {
+            let now = Instant::now();
+            let trigger = match result {
+                Ok(event) if event.need_rescan() => {
+                    scheduled.lock().unwrap().event(now, Hint::AllRoots);
+                    Trigger::WatchFailed
+                }
+                Ok(event) => {
+                    let mut scheduled = scheduled.lock().unwrap();
+                    let mut relevant = event.paths.is_empty();
+                    let mut root_lost = false;
+                    if event.paths.is_empty() {
+                        scheduled.event(now, Hint::AllRoots);
+                    }
+                    for path in &event.paths {
+                        for root in roots.all() {
+                            if path == root {
+                                root_lost |= !event.kind.is_create();
+                            }
+                        }
+                        if let Some(hint) = watch::event_hint(path, &roots) {
+                            relevant = true;
+                            scheduled.event(now, hint);
+                        }
+                    }
+                    if !relevant {
+                        return;
+                    }
+                    if root_lost {
+                        Trigger::WatchFailed
+                    } else {
+                        Trigger::Watch
+                    }
+                }
+                Err(_) => {
+                    scheduled.lock().unwrap().event(now, Hint::AllRoots);
+                    Trigger::WatchFailed
+                }
+            };
+            if let Some(tx) = tx.upgrade() {
+                let _ = tx.send(trigger);
+            }
+        },
+        config,
+    )
+}
+
+fn start_watch(
+    source: WatcherSource,
+    roots: &watch::Roots,
+    scheduled: &Arc<Mutex<DirtySet>>,
+    tx: &std::sync::Weak<mpsc::Sender<Trigger>>,
+) -> (Option<(notify::RecommendedWatcher, watch::Registry)>, bool) {
+    match source {
+        WatcherSource::Native => {
+            let Ok(mut watcher) = native_watcher(roots, scheduled, tx) else {
+                return (None, false);
+            };
+            let mut registry = watch::Registry::default();
+            if registry.sync(&mut watcher, roots).is_err() {
+                (None, false)
+            } else {
+                (Some((watcher, registry)), true)
+            }
+        }
+        #[cfg(test)]
+        WatcherSource::External => (None, true),
+        #[cfg(test)]
+        WatcherSource::Fail => (None, false),
+    }
+}
+
+fn dirty_scope(dirty: &DirtyRoots, roots: &watch::Roots) -> (bool, bool) {
+    match dirty {
+        DirtyRoots::All => (true, true),
+        DirtyRoots::Roots(paths) => (
+            paths.contains(&roots.meetings),
+            paths.contains(&roots.state),
+        ),
+    }
+}
+
 pub(super) fn start(waker: Waker, initial: Options) -> Handle {
     start_when(waker, initial, || {
         FIRST_FRAME.load(Ordering::Acquire) && visible()
@@ -785,51 +994,172 @@ pub(super) fn start_when(
     initial: Options,
     ready: impl Fn() -> bool + Send + 'static,
 ) -> Handle {
-    let (tx, rx) = mpsc::sync_channel(1);
+    start_worker(
+        waker,
+        initial,
+        ready,
+        watch::Roots::current(),
+        WatcherSource::Native,
+    )
+}
+
+fn start_worker(
+    waker: Waker,
+    initial: Options,
+    ready: impl Fn() -> bool + Send + 'static,
+    roots: watch::Roots,
+    watcher_source: WatcherSource,
+) -> Handle {
+    let (tx, rx) = mpsc::channel();
     let tx = Arc::new(tx);
+    let tx_weak = Arc::downgrade(&tx);
     let options = Arc::new(Mutex::new(initial));
     let worker_options = options.clone();
     let slot = Arc::new(Mutex::new(None));
     let worker_slot = slot.clone();
+    #[cfg(any(test, all(windows, feature = "idle-cpu-proof")))]
+    let completed_scans = Arc::new(AtomicU64::new(0));
+    #[cfg(any(test, all(windows, feature = "idle-cpu-proof")))]
+    let worker_completed_scans = completed_scans.clone();
+    #[cfg(test)]
+    let metadata_scans = Arc::new(AtomicU64::new(0));
+    #[cfg(test)]
+    let worker_metadata_scans = metadata_scans.clone();
+    let scheduled = Arc::new(Mutex::new(DirtySet::default()));
+    let worker_scheduled = scheduled.clone();
+    let relay_slot = Arc::new(Mutex::new(None));
+    let worker_relay_slot = relay_slot.clone();
+    let memory_slot = Arc::new(Mutex::new(None));
+    let worker_memory_slot = memory_slot.clone();
     let dirty = Arc::new(AtomicBool::new(true));
     let worker_dirty = dirty.clone();
     let watched = Arc::new(Mutex::new(Watched::default()));
     let worker_watched = watched.clone();
     std::thread::spawn(move || {
         let reclaim = reclaimer(drop).ok();
+        let (mut active_watch, mut watcher_active) =
+            start_watch(watcher_source, &roots, &worker_scheduled, &tx_weak);
         let mut previous_meetings = None;
         let mut previous_background = None;
         let mut retry = Retry::default();
-        let mut next = Instant::now();
-        let mut next_background = next;
+        let start = Instant::now();
+        let mut next_meeting = Some(start);
+        let mut next_background = Some(start);
+        let mut first_iteration = true;
+        let mut ready_now = true;
+        let mut not_ready_at = start;
         loop {
-            let requested = match rx.recv_timeout(next.saturating_duration_since(Instant::now())) {
-                Ok(()) => true,
-                Err(mpsc::RecvTimeoutError::Timeout) => false,
-                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            let wake_at = if first_iteration {
+                Some(Instant::now())
+            } else if ready_now {
+                [
+                    worker_scheduled.lock().unwrap().due(),
+                    retry.due,
+                    next_meeting,
+                    next_background,
+                ]
+                .into_iter()
+                .flatten()
+                .min()
+            } else {
+                Some(not_ready_at)
             };
+            let first = match wake_at {
+                Some(deadline) => {
+                    match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                        Ok(trigger) => Some(trigger),
+                        Err(mpsc::RecvTimeoutError::Timeout) => None,
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    }
+                }
+                None => match rx.recv() {
+                    Ok(trigger) => Some(trigger),
+                    Err(mpsc::RecvError) => break,
+                },
+            };
+            first_iteration = false;
+            let mut requested = false;
+            let mut watcher_failed = false;
+            for trigger in first.into_iter().chain(rx.try_iter()) {
+                match trigger {
+                    Trigger::Request => requested = true,
+                    Trigger::Watch => {}
+                    Trigger::WatchFailed => watcher_failed = true,
+                }
+            }
             let now = Instant::now();
+            let mut failed_now = watcher_failed;
+            if !failed_now
+                && let Some((watcher, registry)) = active_watch.as_mut()
+                && registry.sync(watcher, &roots).is_err()
+            {
+                failed_now = true;
+            }
+            if failed_now {
+                watcher_active = false;
+                active_watch = None;
+                next_meeting = Some(now);
+                next_background = Some(now);
+            }
             if !ready() {
-                next = now + EVERY;
+                ready_now = false;
+                not_ready_at = now + EVERY;
                 continue;
             }
-            next = now + MEETINGS_EVERY;
+            ready_now = true;
+            let scan_all = requested || retry.ready_at(now);
+            let mut scan_meetings = scan_all;
+            let mut scan_background = scan_all;
+            let mut background_timer = false;
+            if next_meeting.is_some_and(|due| now >= due) {
+                scan_meetings = true;
+                next_meeting = None;
+            }
+            if next_background.is_some_and(|due| now >= due) {
+                scan_background = true;
+                background_timer = true;
+                next_background = None;
+            }
+            let scan = {
+                let mut scheduled = worker_scheduled.lock().unwrap();
+                scheduled.scan_started(now).or_else(|| {
+                    if scan_meetings || scan_background {
+                        scheduled.scan_started_now()
+                    } else {
+                        None
+                    }
+                })
+            };
+            if let Some(scan) = &scan {
+                let (meetings, background) = dirty_scope(&scan.roots, &roots);
+                scan_meetings |= meetings;
+                scan_background |= background;
+            }
+            if !scan_meetings && !scan_background {
+                continue;
+            }
             let generation = core::mutation_generation();
             let options = *worker_options.lock().unwrap();
             let force = worker_dirty.swap(false, Ordering::AcqRel);
             let watched = worker_watched.lock().unwrap().clone();
-            let meetings = meeting_metadata(&watched);
-            let mut changed = previous_meetings.as_ref() != Some(&meetings);
-            let mut temporary = meetings.temporary;
-            previous_meetings = Some(meetings);
-            let background_due = force || now >= next_background;
-            if background_due {
-                let background = background_metadata();
+            let mut changed = false;
+            let mut temporary = false;
+            if scan_meetings {
+                let meetings = meeting_metadata_in(&roots.state, &roots.meetings, &watched);
+                changed |= previous_meetings.as_ref() != Some(&meetings);
+                temporary |= meetings.temporary;
+                previous_meetings = Some(meetings);
+            }
+            if scan_background {
+                let background =
+                    background_metadata_in(&roots.state, &roots.meetings, &roots.peers);
                 changed |= previous_background.as_ref() != Some(&background);
                 temporary |= background.temporary;
                 previous_background = Some(background);
-                next_background = now + EVERY;
             }
+            #[cfg(test)]
+            worker_metadata_scans.fetch_add(1, Ordering::AcqRel);
+            let mut scan_failure = None;
             let data = if refresh_needed(force, changed, &retry) {
                 startup::observe(startup::REFRESH_READ_BEGIN, Instant::now());
                 let (mut data, panicked) = read_caught(options);
@@ -838,7 +1168,7 @@ pub(super) fn start_when(
                     Instant::now(),
                     data.meetings.len(),
                 );
-                retry.complete(panicked || temporary || data.temporary);
+                scan_failure = Some(panicked || temporary || data.temporary);
                 data.search_index = reclaim.as_ref().and_then(|reclaim| {
                     let index = index_catalog(&data.meetings, generation, panicked)?;
                     SearchCandidate::admit(index, reclaim)
@@ -847,30 +1177,140 @@ pub(super) fn start_when(
             } else {
                 None
             };
-            if data.is_none() && !requested && !background_due {
-                continue;
+            let deferred_after = data.is_some();
+            let shared = data.as_ref().and_then(|data| data.shared);
+            if data.is_some() || requested || background_timer {
+                let result = Result {
+                    generation,
+                    options,
+                    data,
+                };
+                let mut slot = worker_slot.lock().unwrap();
+                // An unchanged poll must not replace changed data the UI has yet to take.
+                let old = if result.data.is_none() && slot.is_some() {
+                    None
+                } else {
+                    slot.replace(result)
+                };
+                drop(slot);
+                drop(old);
+                #[cfg(any(test, all(windows, feature = "idle-cpu-proof")))]
+                worker_completed_scans.fetch_add(1, Ordering::AcqRel);
+                waker();
             }
-            let result = Result {
-                generation,
-                options,
-                data,
-            };
-            let mut slot = worker_slot.lock().unwrap();
-            // An unchanged poll must not replace changed data the UI has yet to take.
-            let old = if result.data.is_none() && slot.is_some() {
-                None
+            if deferred_after {
+                let root = core::state_dir();
+                let revision_before = core::relay_preview::revision(&root).ok().flatten();
+                startup::observe(startup::REFRESH_DEFERRED_RELAY_BEGIN, Instant::now());
+                let relay =
+                    std::panic::catch_unwind(|| RelayRead::read(&root, options.relay_enabled));
+                startup::observe(startup::REFRESH_DEFERRED_RELAY_END, Instant::now());
+                let memory = options.memory.then(|| {
+                    startup::observe(startup::REFRESH_DEFERRED_MEMORY_BEGIN, Instant::now());
+                    let read = std::panic::catch_unwind(|| {
+                        let scope = core::file_reads::Scope::begin();
+                        let view = loaded(memory::MemoryView::read(
+                            &core::memory::MemoryStore::default(),
+                        ));
+                        let stats = scope.stats();
+                        let error = (stats.skipped > 0).then(|| {
+                            format!(
+                                "Skipped {} unreadable or unsafe files. Previous data is kept where a read failed.",
+                                stats.skipped
+                            )
+                        });
+                        (view, error, stats.temporary)
+                    });
+                    startup::observe(startup::REFRESH_DEFERRED_MEMORY_END, Instant::now());
+                    read
+                });
+                let revision_after = core::relay_preview::revision(&root).ok().flatten();
+                let memory_temporary = memory
+                    .as_ref()
+                    .and_then(|read| read.as_ref().ok())
+                    .is_some_and(|(_, _, temporary)| *temporary);
+                let panics = usize::from(relay.is_err())
+                    + usize::from(memory.as_ref().is_some_and(|read| read.is_err()));
+                if let Some(failed) = scan_failure.as_mut() {
+                    *failed |= panics > 0 || memory_temporary;
+                }
+                if panics > 0 {
+                    PANICS.fetch_add(panics, Ordering::Relaxed);
+                }
+                if revision_before == revision_after {
+                    let mut published = false;
+                    if let Ok(read) = relay {
+                        let old = worker_relay_slot.lock().unwrap().replace(RelayResult {
+                            generation,
+                            options,
+                            read,
+                        });
+                        drop(old);
+                        published = true;
+                    }
+                    if let Some(Ok((view, error, _))) = memory {
+                        let old = worker_memory_slot.lock().unwrap().replace(MemoryResult {
+                            generation,
+                            options,
+                            shared,
+                            view,
+                            error,
+                        });
+                        drop(old);
+                        published = true;
+                    }
+                    if published && worker_slot.lock().unwrap().is_none() {
+                        waker();
+                    }
+                } else {
+                    worker_dirty.store(true, Ordering::Release);
+                    worker_scheduled
+                        .lock()
+                        .unwrap()
+                        .event(Instant::now(), Hint::AllRoots);
+                }
+            }
+            if let Some(failed) = scan_failure {
+                retry.complete(failed);
+            }
+            let retry_at = if matches!(scan_failure, Some(true)) {
+                retry.due
             } else {
-                slot.replace(result)
+                None
             };
-            drop(slot);
-            drop(old);
-            waker();
+            let event_scan = scan.is_some();
+            if let Some(scan) = scan {
+                worker_scheduled
+                    .lock()
+                    .unwrap()
+                    .scan_finished(scan.id, retry_at);
+            }
+            if watcher_active {
+                if event_scan {
+                    next_meeting = Some(now + MEETINGS_EVERY);
+                    next_background = Some(now + EVERY);
+                }
+            } else {
+                if scan_meetings {
+                    next_meeting = Some(now + MEETINGS_EVERY);
+                }
+                if scan_background {
+                    next_background = Some(now + EVERY);
+                }
+            }
         }
     });
     Handle {
         tx,
         options,
         slot,
+        #[cfg(any(test, all(windows, feature = "idle-cpu-proof")))]
+        completed_scans,
+        #[cfg(test)]
+        metadata_scans,
+        scheduled,
+        relay_slot,
+        memory_slot,
         dirty,
         watched,
     }
@@ -878,13 +1318,18 @@ pub(super) fn start_when(
 
 #[cfg(test)]
 pub(super) fn observing_handle() -> (Handle, Arc<AtomicBool>) {
-    let (tx, _) = mpsc::sync_channel(1);
+    let (tx, _) = mpsc::channel();
     let dirty = Arc::new(AtomicBool::new(false));
     (
         Handle {
             tx: Arc::new(tx),
             options: Arc::new(Mutex::new(Options::default())),
             slot: Arc::new(Mutex::new(None)),
+            completed_scans: Arc::new(AtomicU64::new(0)),
+            metadata_scans: Arc::new(AtomicU64::new(0)),
+            scheduled: Arc::new(Mutex::new(DirtySet::default())),
+            relay_slot: Arc::new(Mutex::new(None)),
+            memory_slot: Arc::new(Mutex::new(None)),
             dirty: dirty.clone(),
             watched: Default::default(),
         },
@@ -899,6 +1344,93 @@ mod final_refresh_proofs;
 #[cfg(test)]
 #[path = "refresh_delivery_tests.rs"]
 mod delivery_tests;
+
+#[cfg(test)]
+mod worker_tests {
+    use super::*;
+
+    fn options() -> Options {
+        Options {
+            check_date: None,
+            people: false,
+            memory: false,
+            check: false,
+            relay_enabled: false,
+        }
+    }
+
+    fn roots(base: &Path) -> watch::Roots {
+        let roots = watch::Roots {
+            state: base.join("state"),
+            meetings: base.join("meetings"),
+            peers: base.join("peers"),
+        };
+        for path in [
+            roots.state.join("local/meeting-inputs"),
+            roots.meetings.clone(),
+            roots.peers.clone(),
+        ] {
+            std::fs::create_dir_all(path).unwrap();
+        }
+        roots
+    }
+
+    fn wait_for_scans(handle: &Handle, count: u64, timeout: Duration) {
+        let deadline = Instant::now() + timeout;
+        while handle.metadata_scans() < count {
+            assert!(
+                Instant::now() < deadline,
+                "worker scan count did not reach {count}"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn burst_file_events_produce_one_coalesced_scan_through_the_worker() {
+        let temp = tempfile::tempdir().unwrap();
+        let roots = roots(temp.path());
+        let handle = start_worker(
+            Arc::new(|| {}),
+            options(),
+            || true,
+            roots.clone(),
+            WatcherSource::External,
+        );
+        wait_for_scans(&handle, 1, Duration::from_secs(10));
+        let before = handle.metadata_scans();
+        let folder = roots.state.join("local/meeting-inputs/burst");
+        std::fs::create_dir_all(&folder).unwrap();
+        for i in 0..16 {
+            std::fs::write(folder.join(format!("part-{i}.json")), br#"{}"#).unwrap();
+        }
+        handle.test_events((0..16).map(|_| Hint::Root(roots.meetings.clone())));
+
+        wait_for_scans(&handle, before + 1, Duration::from_secs(2));
+        std::thread::sleep(Duration::from_millis(350));
+        assert_eq!(
+            handle.metadata_scans(),
+            before + 1,
+            "a filesystem burst was not coalesced into one worker scan"
+        );
+    }
+
+    #[test]
+    fn watcher_startup_failure_keeps_the_fallback_walk_running() {
+        let temp = tempfile::tempdir().unwrap();
+        let roots = roots(temp.path());
+        let handle = start_worker(
+            Arc::new(|| {}),
+            options(),
+            || true,
+            roots,
+            WatcherSource::Fail,
+        );
+        wait_for_scans(&handle, 1, Duration::from_secs(10));
+        let before = handle.metadata_scans();
+        wait_for_scans(&handle, before + 1, Duration::from_secs(3));
+    }
+}
 
 #[cfg(test)]
 mod recycle_tests {
