@@ -150,24 +150,33 @@ mod tests {
         .key("track")
     }
 
+    fn regular(p: &Palette, _: &mut Cx<Palette>) -> El {
+        col().child(track(SegmentedVariant::Regular, *p))
+    }
+
+    fn compact(p: &Palette, _: &mut Cx<Palette>) -> El {
+        col().child(track(SegmentedVariant::Compact, *p))
+    }
+
     #[test]
     fn segmented_geometry_reads_tokens() {
         let p = theme::palette(false);
-        for (variant, height, radius, item_height) in [
+        for (variant, view, height, radius, item_height) in [
             (
                 SegmentedVariant::Regular,
+                regular as fn(&Palette, &mut Cx<Palette>) -> El,
                 Size::CONTROL,
                 Radius::SEGMENTED,
                 24.0,
             ),
             (
                 SegmentedVariant::Compact,
+                compact as fn(&Palette, &mut Cx<Palette>) -> El,
                 Size::SEGMENT_COMPACT,
                 Radius::SEGMENT_COMPACT,
                 22.0,
             ),
         ] {
-            let view = move |_: &Palette, _: &mut Cx<Palette>| col().child(track(variant, p));
             let mut rt = Runtime::with_text(p, view, (320.0, 120.0), Env::default(), text_system());
             rt.frame(0.0);
             let track_rect = rt.presented("track").expect("track").0;

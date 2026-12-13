@@ -45,7 +45,8 @@ mod tests {
     #[test]
     fn switch_geometry_reads_tokens() {
         let p = theme::palette(false);
-        let view = |_: &Palette, _: &mut Cx<Palette>| {
+        let view = |p: &Palette, _: &mut Cx<Palette>| {
+            let p = *p;
             col()
                 .child(switch(true, p).key("switch-on"))
                 .child(switch(false, p).key("switch-off"))

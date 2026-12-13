@@ -89,7 +89,8 @@ mod tests {
     #[test]
     fn menu_geometry_reads_tokens() {
         let p = theme::palette(false);
-        let view = |_: &Palette, _: &mut Cx<Palette>| {
+        let view = |p: &Palette, _: &mut Cx<Palette>| {
+            let p = *p;
             menu_surface(p)
                 .key("menu")
                 .child(menu_item("Rename", None, None, None, false, p).key("item"))

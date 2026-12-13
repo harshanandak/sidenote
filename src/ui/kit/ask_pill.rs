@@ -39,7 +39,8 @@ mod tests {
     #[test]
     fn ask_pill_geometry_reads_tokens() {
         let p = theme::palette(false);
-        let view = |_: &Palette, _: &mut Cx<Palette>| {
+        let view = |p: &Palette, _: &mut Cx<Palette>| {
+            let p = *p;
             col()
                 .child(ask_pill([el().key("prompt").size(120.0, 20.0)], false, p).key("pill"))
                 .child(

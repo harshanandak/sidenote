@@ -26,7 +26,8 @@ mod tests {
     #[test]
     fn live_pill_geometry_reads_tokens() {
         let p = theme::palette(false);
-        let view = |_: &Palette, _: &mut Cx<Palette>| {
+        let view = |p: &Palette, _: &mut Cx<Palette>| {
+            let p = *p;
             col().child(live_pill([el().key("timer").size(44.0, 16.0)], p).key("live-pill"))
         };
         let mut rt = Runtime::with_text(p, view, (200.0, 80.0), Env::default(), text_system());

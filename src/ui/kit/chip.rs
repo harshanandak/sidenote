@@ -48,7 +48,8 @@ mod tests {
     #[test]
     fn chip_geometry_reads_tokens() {
         let p = theme::palette(false);
-        let view = |_: &Palette, _: &mut Cx<Palette>| {
+        let view = |p: &Palette, _: &mut Cx<Palette>| {
+            let p = *p;
             col()
                 .child(chip("Release plan", ChipVariant::Regular, p).key("chip"))
                 .child(chip("Quiet", ChipVariant::Quiet, p).key("quiet-chip"))

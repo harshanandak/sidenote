@@ -94,7 +94,8 @@ mod tests {
     #[test]
     fn notice_geometry_reads_tokens() {
         let p = theme::palette(false);
-        let view = |_: &Palette, _: &mut Cx<Palette>| {
+        let view = |p: &Palette, _: &mut Cx<Palette>| {
+            let p = *p;
             col()
                 .child(
                     notice(

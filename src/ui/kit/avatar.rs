@@ -44,7 +44,8 @@ mod tests {
     #[test]
     fn avatar_geometry_reads_tokens() {
         let p = theme::palette(false);
-        let view = |_: &Palette, _: &mut Cx<Palette>| {
+        let view = |p: &Palette, _: &mut Cx<Palette>| {
+            let p = *p;
             col()
                 .child(avatar("SL", p).key("avatar"))
                 .child(avatar_stack(["AB".into(), "CD".into()], p).key("stack"))

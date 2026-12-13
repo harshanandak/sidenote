@@ -34,7 +34,8 @@ mod tests {
     #[test]
     fn search_field_geometry_reads_tokens() {
         let p = theme::palette(false);
-        let view = |_: &Palette, _: &mut Cx<Palette>| {
+        let view = |p: &Palette, _: &mut Cx<Palette>| {
+            let p = *p;
             col().child(
                 search_field("Search", Some(el().key("icon").size(14.0, 14.0)), p).key("search"),
             )
