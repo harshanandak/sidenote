@@ -8813,8 +8813,7 @@ fn ask_hidden_ctrl_j(rt: &mut Runtime<State>) {
             ..Default::default()
         },
     });
-    rt.settle_all();
-    rt.frame(0.0);
+    settle_ask_bar(rt);
 }
 
 fn ask_hidden_seed_thread(s: &mut State) {
@@ -8978,18 +8977,55 @@ fn ask_hidden_ctrl_j_from_ask_controls_and_menus_matches_the_input() {
         assert!(element(&rt, key).focused, "{key}");
         assert_ctrl_j_tucks_and_restores(&mut rt);
     }
-    poll_ask_bar(&mut rt);
-    assert!(rt.state.question.focused);
+    focus_ask_card(&mut rt);
     tap(&mut rt, "ask-options");
     assert!(rt.find("ask-options-menu").is_some());
     assert_ctrl_j_tucks_and_restores(&mut rt);
-    poll_ask_bar(&mut rt);
-    assert!(rt.state.question.focused);
+    focus_ask_card(&mut rt);
     tap(&mut rt, "ask-options");
     tap(&mut rt, "ask-options-model");
     settle_ask_bar(&mut rt);
     assert!(rt.find("ask-model-picker-menu").is_some());
     assert_ctrl_j_tucks_and_restores(&mut rt);
+}
+
+#[test]
+fn ask_input_stays_in_viewport_at_1280x800_with_a_long_thread() {
+    if in_parent("ask_input_stays_in_viewport_at_1280x800_with_a_long_thread") {
+        return;
+    }
+    let mut rt = ask_page_fixture((1280.0, 800.0));
+    rt.update(|s, _| {
+        s.go_home();
+        s.saved.messages = (0..40)
+            .map(|i| Message {
+                role: if i % 2 == 0 { "user" } else { "assistant" }.into(),
+                text: format!(
+                    "Message {i}: the beta ships on Friday and the team agreed to hold the review."
+                ),
+                ..Default::default()
+            })
+            .collect();
+        s.store.save(&s.ask_key(), &s.saved).unwrap();
+    });
+    settle_ask_bar(&mut rt);
+    let assert_in_viewport = |rt: &Runtime<State>| {
+        let [x, y, w, h] = rect_of(rt, "ask-input");
+        assert!(
+            x >= 0.0 && y >= 0.0 && x + w <= 1280.0 && y + h <= 800.0,
+            "ask-input rect [{x}, {y}, {w}, {h}] inside 1280x800"
+        );
+    };
+    assert_in_viewport(&rt);
+    focus_ask_card(&mut rt);
+    assert_in_viewport(&rt);
+    ask_hidden_ctrl_j(&mut rt);
+    assert_ask_tucked(&rt);
+    ask_hidden_ctrl_j(&mut rt);
+    assert_ask_shown(&rt);
+    assert_in_viewport(&rt);
+    focus_ask_card(&mut rt);
+    assert_in_viewport(&rt);
 }
 
 #[test]
