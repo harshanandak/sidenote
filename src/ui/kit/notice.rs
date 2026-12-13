@@ -117,10 +117,22 @@ mod tests {
         rt.frame(0.0);
         let notice_rect = rt.presented("notice").expect("notice").0;
         let mark = rt.presented("mark").expect("mark").0;
-        assert_eq!(
-            (mark[0] - notice_rect[0], mark[1] - notice_rect[1]),
-            (Space::X14, Space::X12)
-        );
+        assert_eq!(mark[0] - notice_rect[0], Space::X14);
+        let elements = rt.elements();
+        let title = elements
+            .iter()
+            .find(|e| e.key.as_deref() == Some("notice-title"))
+            .expect("title")
+            .rect;
+        let body = elements
+            .iter()
+            .find(|e| e.key.as_deref() == Some("notice-body"))
+            .expect("body")
+            .rect;
+        assert_eq!(title[1] - notice_rect[1], Space::X12);
+        let copy_centre = (title[1] + body[1] + body[3]) / 2.0;
+        let mark_centre = mark[1] + mark[3] / 2.0;
+        assert!((mark_centre - copy_centre).abs() <= 0.5);
         let element = rt
             .elements()
             .into_iter()
