@@ -28,7 +28,7 @@ SAVE = "actions/cache/save"
 UPLOAD = "actions/upload-artifact"
 DOWNLOAD = "actions/download-artifact"
 CARGO_JOBS = {"linux", "windows", "windows-checks", "windows-integration", "ui-kit"}
-RESTORE_ONLY = {"linux", "windows", "ui-kit"}
+RESTORE_ONLY = {"linux", "windows"}
 SHARDED_RESTORE_ONLY = {"linux", "windows"}
 PATHS = [
     "~/.cargo/registry",
@@ -237,6 +237,9 @@ def self_test(workflow):
     def pr_cache_write(document):
         action_steps(document["jobs"]["windows-checks"], SAVE)[0]["if"] = "success()"
 
+    def ui_kit_pr_cache_write(document):
+        action_steps(document["jobs"]["ui-kit"], SAVE)[0]["if"] = "success()"
+
     def add_cache_writer(document, job_id):
         save = deepcopy(action_steps(document["jobs"]["windows-checks"], SAVE)[0])
         document["jobs"][job_id]["steps"].append(save)
@@ -267,6 +270,7 @@ def self_test(workflow):
 
     valid_workflow()
     rejects(pr_cache_write, "save must require")
+    rejects(ui_kit_pr_cache_write, "save must require")
     for job_id in sorted(SHARDED_RESTORE_ONLY):
         def second_cache_writer(document):
             add_cache_writer(document, f"{job_id}-coverage")["with"]["key"] = f"shared-{job_id}-cache"

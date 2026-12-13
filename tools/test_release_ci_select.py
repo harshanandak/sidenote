@@ -132,6 +132,13 @@ class ReleaseCISelector(unittest.TestCase):
                 job["conclusion"] = "skipped"
         self.assertEqual(api.select()["sha"], SELECTED)
 
+    def test_absent_relay_fails(self):
+        api = API()
+        for page in api.routes[JOBS, True]:
+            page["jobs"] = [job for job in page["jobs"] if job["name"] != "relay"]
+        with self.assertRaisesRegex(ValueError, "missing, duplicate or unexpected job"):
+            api.select()
+
     def test_sharded_windows_run_passes(self):
         self.assertEqual(API(windows_jobs=WINDOWS_SHARDS).select()["sha"], SELECTED)
 

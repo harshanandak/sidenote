@@ -43,7 +43,7 @@ LITERAL_RE = re.compile(
     r"(?:[eE][+-]?\d+)?|\.\d+)"
     r"(?:f32|f64|f16|i8|i16|i32|i64|i128|isize|u8|u16|u32|u64|u128|usize)?\b"
 )
-USE_RUNE_KIT_RE = re.compile(r"\buse\s+rune_kit\b[^;]*;", re.DOTALL)
+USE_RUNE_KIT_RE = re.compile(r"\buse\s+[^;]*\brune_kit\b[^;]*;", re.DOTALL)
 RUNE_KIT_PATH_RE = re.compile(r"\brune_kit::")
 KIT_MUT_RE = re.compile(
     r"\b[A-Za-z_]\w*(?:\s*\.\s*\w+)*\s*\.\s*"
@@ -154,7 +154,7 @@ def matching_brace_end(text, start):
     return len(text)
 
 
-def segment_terminates_at_comma(segment):
+def strip_leading_attributes(segment):
     segment = segment.strip()
     while segment.startswith("#["):
         depth = 0
@@ -168,8 +168,15 @@ def segment_terminates_at_comma(segment):
                     close = index
                     break
         if close is None:
-            return False
+            return segment
         segment = segment[close + 1:].strip()
+    return segment
+
+
+def segment_terminates_at_comma(segment):
+    segment = strip_leading_attributes(segment)
+    if segment.startswith("#["):
+        return False
     segment = re.sub(r"^pub\s*(?:\([^)]*\))?\s*", "", segment)
     if re.match(r"[A-Za-z_]\w*\s*:(?![=:])", segment):
         return True
@@ -225,7 +232,7 @@ def cfg_item_end(text, pos):
                 if char == "," and segment_terminates_at_comma(text[pos:index]):
                     return index + 1
                 if char == "{":
-                    segment = text[pos:index].strip()
+                    segment = strip_leading_attributes(text[pos:index])
                     if re.match(r"(?:pub\s*(?:\([^)]*\))?\s*)?(?:let|const|static)\b", segment):
                         return statement_end(text, pos)
                     return matching_brace_end(text, index)
@@ -266,12 +273,37 @@ def strip_cfg_test(text):
     return "".join(chars)
 
 
+def is_rune_kit_path(path):
+    path = path.strip()
+    while path.startswith("::"):
+        path = path[2:].strip()
+    parts = []
+    for part in path.split("::"):
+        tokens = part.strip().split()
+        parts.append(tokens[0] if tokens else "")
+    return "rune_kit" in parts
+
+
+def count_import_branch(branch, in_rune_kit):
+    branch = branch.strip()
+    while branch.startswith("::"):
+        branch = branch[2:].strip()
+    if branch.startswith("{"):
+        end = matching_brace_end(branch, 0)
+        inner = branch[1:end - 1]
+        return sum(count_import_branch(item, in_rune_kit) for item in split_top_level(inner) if item.strip())
+    brace_start = branch.find("{")
+    if brace_start >= 0:
+        nested = in_rune_kit or is_rune_kit_path(branch[:brace_start])
+        end = matching_brace_end(branch, brace_start)
+        inner = branch[brace_start + 1:end - 1]
+        return sum(count_import_branch(item, nested) for item in split_top_level(inner) if item.strip())
+    return 1 if in_rune_kit or is_rune_kit_path(branch) else 0
+
+
 def count_import_items(statement):
-    brace_start = statement.find("{")
-    if brace_start < 0:
-        return 1
-    inner = statement[brace_start + 1:statement.rfind("}")]
-    return sum(1 for item in split_top_level(inner) if item.strip())
+    body = re.sub(r"^use\s+", "", statement.strip()).rstrip(";").strip()
+    return count_import_branch(body, False)
 
 
 def count_rune_kit(cleaned):
@@ -414,6 +446,25 @@ def self_test():
         "}\n"
     )
     expect("cfg let fixture", count_source(cfg_let), {"literals": 1, "rune_kit": 0, "kit_mut": 0})
+
+    root_grouped = "use {rune_kit::{Kit, TextInput}};\n"
+    expect("root-grouped import fixture", count_source(root_grouped), {"literals": 0, "rune_kit": 2, "kit_mut": 0})
+
+    leading_colons = "use ::rune_kit::{Kit, TextInput};\nuse ::rune_kit::Button;\n"
+    expect("leading-colon import fixture", count_source(leading_colons), {"literals": 0, "rune_kit": 3, "kit_mut": 0})
+
+    mixed_grouped = "use {rune_kit::Kit, std::vec::Vec};\n"
+    expect("mixed grouped import fixture", count_source(mixed_grouped), {"literals": 0, "rune_kit": 1, "kit_mut": 0})
+
+    cfg_attr_let = (
+        "fn prod() {\n"
+        "    #[cfg(test)]\n"
+        "    #[allow(unused_variables)]\n"
+        "    let detail = if flag { el.h(99) } else { el.h(88) };\n"
+        "    let _ = el.h(7);\n"
+        "}\n"
+    )
+    expect("cfg let with attribute fixture", count_source(cfg_attr_let), {"literals": 1, "rune_kit": 0, "kit_mut": 0})
 
     compare_only = (
         "fn f() { let _ = e.radius == 4.0; }\n"

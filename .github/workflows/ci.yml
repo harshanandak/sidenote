@@ -783,7 +783,7 @@ jobs:
 
   ui-kit:
     needs: changes
-    if: needs.changes.outputs.linux == 'true'
+    if: needs.changes.outputs.linux == 'true' || needs.changes.outputs.tools == 'true'
     runs-on: windows-latest
     timeout-minutes: 45
     env:
@@ -819,6 +819,14 @@ jobs:
         run: cargo build --locked --features dev -p sidenote --bin sidenote
       - name: Render kit gallery
         run: python -I src/ui/kit/gallery/check.py --output artifacts/kit
+      - uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        if: >-
+          success() && github.event_name == 'push' &&
+          github.ref == 'refs/heads/main' &&
+          steps.cargo-cache.outputs.cache-hit != 'true'
+        with:
+          path: *cargo-cache-paths
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
       - name: Upload kit gallery artifacts
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -862,7 +870,7 @@ jobs:
           TOOLS: ${{ needs.tools.result }}/${{ needs.changes.outputs.tools }}
           TOOLS_WINDOWS: ${{ needs.tools-windows.result }}/${{ needs.changes.outputs.tools }}
           UI_KIT_GUARD: ${{ needs.ui-kit-guard.result }}/${{ needs.changes.outputs.linux }}
-          UI_KIT: ${{ needs.ui-kit.result }}/${{ needs.changes.outputs.linux }}
+          UI_KIT: ${{ needs.ui-kit.result }}/${{ needs.changes.outputs.linux == 'true' || needs.changes.outputs.tools == 'true' }}
           DOCS: ${{ needs.docs.result }}
         shell: bash
         run: |

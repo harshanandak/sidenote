@@ -2,7 +2,7 @@
 use super::button::{self, ButtonVariant};
 use super::tokens::{Radius, Size};
 use crate::ui::{icons, theme::Palette};
-use rune::{Cursor, El, col};
+use rune::{Cursor, El, row};
 use rune_kit::State as ControlState;
 
 pub fn icon_button(
@@ -29,7 +29,7 @@ pub(crate) fn icon_button_with_state(
     if !matches!(variant, ButtonVariant::Primary) {
         paint.fill = rune::Color::TRANSPARENT;
     }
-    let base = col()
+    let base = row()
         .size(Size::ICON_BUTTON, Size::ICON_BUTTON)
         .center()
         .radius(Radius::ICON_BUTTON)

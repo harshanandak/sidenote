@@ -1,8 +1,11 @@
 use super::Scene;
+use crate::ui::kit::ControlState;
+use crate::ui::kit::button::{ButtonVariant, button_with_state};
 use crate::ui::kit::card::CardVariant;
-use crate::ui::kit::tokens::{Radius, Space};
+use crate::ui::kit::icon_button::icon_button_with_state;
+use crate::ui::kit::tokens::Space;
 use crate::ui::{State, cards, hex, icons, nav, roles, rows, theme, theme::Palette, widgets};
-use rune::{Cx, El, col, el, row};
+use rune::{Cx, El, col, row};
 use sidenote::core::Urgency;
 use std::{cell::Cell, rc::Rc};
 
@@ -101,52 +104,19 @@ fn page(title: &str, content: El, p: Palette) -> El {
         ))
 }
 
-#[derive(Clone, Copy)]
-enum PreviewState {
-    Rest,
-    Hover,
-    Pressed,
-    Focus,
-    Disabled,
-}
-
-const PREVIEW_STATES: [(&str, PreviewState); 5] = [
-    ("Rest", PreviewState::Rest),
-    ("Hover", PreviewState::Hover),
-    ("Pressed", PreviewState::Pressed),
-    ("Focus", PreviewState::Focus),
-    ("Disabled", PreviewState::Disabled),
+const PREVIEW_STATES: [(&str, ControlState); 5] = [
+    ("Rest", ControlState::Rest),
+    ("Hover", ControlState::Hover),
+    ("Pressed", ControlState::Pressed),
+    ("Focus", ControlState::Focus),
+    ("Disabled", ControlState::Disabled),
 ];
 
-fn apply_preview_state(
-    control: El,
-    role: widgets::ButtonRole,
-    state: PreviewState,
-    radius: f32,
-    p: Palette,
-) -> El {
-    match state {
-        PreviewState::Rest => control,
-        PreviewState::Hover | PreviewState::Pressed => {
-            let overlay = if matches!(role, widgets::ButtonRole::Primary) {
-                if matches!(state, PreviewState::Hover) {
-                    p.button_primary_hover
-                } else {
-                    p.button_primary_pressed
-                }
-            } else if matches!(state, PreviewState::Hover) {
-                p.button_hover
-            } else {
-                p.button_pressed
-            };
-            control.child(
-                el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-                    .fill(overlay)
-                    .radius(radius),
-            )
-        }
-        PreviewState::Focus => control.outline(Space::X2, Space::X2, p.accent),
-        PreviewState::Disabled => control.disabled(true).inert().dim(0.5),
+fn button_variant(role: widgets::ButtonRole) -> ButtonVariant {
+    match role {
+        widgets::ButtonRole::Primary => ButtonVariant::Primary,
+        widgets::ButtonRole::Secondary | widgets::ButtonRole::Ghost => ButtonVariant::Neutral,
+        widgets::ButtonRole::Destructive => ButtonVariant::Danger,
     }
 }
 
@@ -154,8 +124,8 @@ fn button_variant_group(title: &str, slug: &str, role: widgets::ButtonRole, p: P
     let mut controls = row().flex_wrap().gap(Space::X8);
     for (label, state) in PREVIEW_STATES {
         let key = format!("kit-button-{slug}-{}", label.to_lowercase());
-        let control = widgets::button(label, &key, role, p);
-        controls = controls.child(apply_preview_state(control, role, state, Radius::BUTTON, p));
+        let control = button_with_state(label, button_variant(role), state, p).key(key);
+        controls = controls.child(control);
     }
     col()
         .gap(roles::META_GAP)
@@ -167,20 +137,15 @@ fn icon_button_group(p: Palette) -> El {
     let mut controls = row().flex_wrap().gap(Space::X8);
     for (label, state) in PREVIEW_STATES {
         let key = format!("kit-button-icon-{}", label.to_lowercase());
-        let control = widgets::icon_button(
+        let control = icon_button_with_state(
             &icons::ARROW_RIGHT,
             "Continue",
-            &key,
-            widgets::ButtonRole::Ghost,
-            p,
-        );
-        controls = controls.child(apply_preview_state(
-            control,
-            widgets::ButtonRole::Ghost,
+            ButtonVariant::Neutral,
             state,
-            Radius::ICON_BUTTON,
             p,
-        ));
+        )
+        .key(key);
+        controls = controls.child(control);
     }
     col()
         .gap(roles::META_GAP)
