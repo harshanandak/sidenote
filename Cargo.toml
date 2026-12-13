@@ -52,6 +52,8 @@ serde_json = { version = "1", features = ["float_roundtrip"] }
 semver = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
 regex = { version = "1", default-features = false, features = ["std", "perf", "unicode-case", "unicode-perl"] }
+notify = { version = "=9.0.0", default-features = false, features = ["macos_fsevent"] }
+
 [target.'cfg(windows)'.dependencies]
 # The Schannel connector `core::tls12` builds for model downloads, capping
 # Windows HTTPS at TLS 1.2. Sidenote's ureq otherwise uses rustls, so this
@@ -108,8 +110,6 @@ tempfile = "3"
 # The font tests read glyph ids from Rune's layout; Rune already pulls in this version.
 parley = { version = "0.12", default-features = false, features = ["std"] }
 
-[target.'cfg(any(target_os = "linux", windows))'.dev-dependencies]
-notify = { version = "=9.0.0", default-features = false }
 
 [patch.crates-io]
 spake2 = { path = "crates/sidenote-sync/vendor/spake2" }
