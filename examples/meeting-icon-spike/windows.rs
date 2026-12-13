@@ -300,7 +300,7 @@ fn button(label: &'static str, f: impl Fn(&mut Panel, &mut Tx) + 'static) -> El 
         .fill(Color::BLACK)
         .radius(4.0)
         .child(text(label).color(Color::WHITE))
-        .on_press_tx(f)
+        .on_press(f)
 }
 fn panel_view(s: &Panel, _: &mut Cx<Panel>) -> El {
     println!("panel render note={:?}", s.note.text);
@@ -449,10 +449,13 @@ pub(super) fn run() {
     ))
     .init(move || panel_state)
     .on_close(move_panel_closed);
-    let (_, panel) = app.window(WindowSpec::from_app("panel", panel_app).options(WindowOptions {
-        borderless: true, always_on_top: true, visible: false, min_size: Some((0.0, 0.0)), resizable: false,
-        ..Default::default()
-    }).on_created(|window| {
+    let mut panel_options = WindowOptions::default();
+    panel_options.borderless = true;
+    panel_options.always_on_top = true;
+    panel_options.visible = false;
+    panel_options.min_size = Some((0.0, 0.0));
+    panel_options.resizable = false;
+    let (_, panel) = app.window(WindowSpec::from_app("panel", panel_app).options(panel_options).on_created(|window| {
         window.with_raw_handle(|raw| {
             if let rune::raw_window_handle::RawWindowHandle::Win32(h) = raw.as_raw() {
                 unsafe {
@@ -469,41 +472,37 @@ pub(super) fn run() {
     shared.lock().unwrap().panel = Some(panel);
     let size = shared.lock().unwrap().size();
     let icon = app.overlay(
-        OverlaySpec {
-            name: ICON,
-            size,
-            edge: ScreenEdge::Top,
-            margin: 8.0,
-            align: Align::End,
-            inset: 8.0,
-            interactive: true,
-            view: icon_view,
-        }
-        .options(OverlayOptions {
-            input: OverlayInput::All,
-            // Only this synthetic inspection mode allows recording the placeholder's resize.
-            exclude_from_capture: !visual_proof,
-            ..Default::default()
-        })
-        .poll(poll)
-        .on_created(move |created| {
-            println!("overlay created {created:?}");
-            unsafe {
-                let hwnd = own_window(ICON);
-                let mut affinity = 0;
-                let ok = GetWindowDisplayAffinity(hwnd, &mut affinity);
-                println!("icon GetWindowDisplayAffinity={ok} affinity={affinity:#x}");
-                assert!(!hwnd.is_null());
-                assert_eq!(
-                    affinity,
-                    if visual_proof {
-                        WDA_NONE
-                    } else {
-                        WDA_EXCLUDEFROMCAPTURE
-                    }
-                );
-            }
-        }),
+        OverlaySpec::new(ICON, size, icon_view)
+            .edge(ScreenEdge::Top)
+            .margin(8.0)
+            .align(Align::End)
+            .inset(8.0)
+            .interactive(true)
+            .options(OverlayOptions {
+                input: OverlayInput::All,
+                // Only this synthetic inspection mode allows recording the placeholder's resize.
+                exclude_from_capture: !visual_proof,
+                ..Default::default()
+            })
+            .poll(poll)
+            .on_created(move |created| {
+                println!("overlay created {created:?}");
+                unsafe {
+                    let hwnd = own_window(ICON);
+                    let mut affinity = 0;
+                    let ok = GetWindowDisplayAffinity(hwnd, &mut affinity);
+                    println!("icon GetWindowDisplayAffinity={ok} affinity={affinity:#x}");
+                    assert!(!hwnd.is_null());
+                    assert_eq!(
+                        affinity,
+                        if visual_proof {
+                            WDA_NONE
+                        } else {
+                            WDA_EXCLUDEFROMCAPTURE
+                        }
+                    );
+                }
+            }),
         Icon {
             shared: shared.clone(),
             start: fraction,
