@@ -153,7 +153,7 @@ mod tests {
             let field = &expected.iter().find(|e| e["key"] == "ask-field").unwrap()["layout_rect"];
             let focus = &contract["focused_ask_wrap"][if desktop { "1320" } else { "390" }];
             let rect = |value: &Value| std::array::from_fn(|index| point(&value[index]));
-            let (field, focus) = (rect(field), rect(focus));
+            let (field, focus): ([f32; 4], [f32; 4]) = (rect(field), rect(focus));
             let main_left = rt.presented("meeting-main").expect("meeting-main").0[0];
             let wrap_lead = field[0] - focus[0];
             let field = [
