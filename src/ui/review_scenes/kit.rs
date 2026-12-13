@@ -1,6 +1,6 @@
 use super::Scene;
-use crate::ui::{State, cards, hex, nav, roles, rows, theme, theme::Palette, widgets};
-use rune::{Cx, El, col, row};
+use crate::ui::{State, cards, hex, icons, nav, roles, rows, theme, theme::Palette, widgets};
+use rune::{Cx, El, col, el, row};
 use sidenote::core::Urgency;
 use std::{cell::Cell, rc::Rc};
 
@@ -15,7 +15,7 @@ pub(in crate::ui) enum Gallery {
 }
 
 thread_local! {
-    static GALLERY: Cell<(usize, Option<Gallery>)> = Cell::new((0, None));
+    static GALLERY: Cell<Option<Gallery>> = Cell::new(None);
 }
 
 pub(in crate::ui) const SCENES: &[Scene] = &[
@@ -27,26 +27,17 @@ pub(in crate::ui) const SCENES: &[Scene] = &[
     ("kit-empty-state", empty_state),
 ];
 
-fn state_id(s: &State) -> usize {
-    s as *const State as usize
+fn select(gallery: Gallery) {
+    GALLERY.with(|selected| selected.set(Some(gallery)));
 }
 
-fn select(s: &mut State, gallery: Gallery) {
-    let id = state_id(s);
-    GALLERY.with(|selected| selected.set((id, Some(gallery))));
-}
-
-pub(in crate::ui) fn gallery_for(s: &State) -> Option<Gallery> {
-    let id = state_id(s);
-    GALLERY.with(|selected| match selected.get() {
-        (stored, gallery) if stored == id => gallery,
-        _ => None,
-    })
+pub(in crate::ui) fn gallery_for(_: &State) -> Option<Gallery> {
+    GALLERY.with(|selected| selected.get())
 }
 
 fn scene(s: &mut State, gallery: Gallery) {
     s.row_sheet = true;
-    select(s, gallery);
+    select(gallery);
 }
 
 fn button(s: &mut State) {
@@ -108,8 +99,115 @@ fn page(title: &str, content: El, p: Palette) -> El {
         ))
 }
 
+#[derive(Clone, Copy)]
+enum PreviewState {
+    Rest,
+    Hover,
+    Pressed,
+    Focus,
+    Disabled,
+}
+
+const PREVIEW_STATES: [(&str, PreviewState); 5] = [
+    ("Rest", PreviewState::Rest),
+    ("Hover", PreviewState::Hover),
+    ("Pressed", PreviewState::Pressed),
+    ("Focus", PreviewState::Focus),
+    ("Disabled", PreviewState::Disabled),
+];
+
+fn apply_preview_state(
+    control: El,
+    role: widgets::ButtonRole,
+    state: PreviewState,
+    p: Palette,
+) -> El {
+    match state {
+        PreviewState::Rest => control,
+        PreviewState::Hover | PreviewState::Pressed => {
+            let overlay = if matches!(role, widgets::ButtonRole::Primary) {
+                if matches!(state, PreviewState::Hover) {
+                    p.button_primary_hover
+                } else {
+                    p.button_primary_pressed
+                }
+            } else if matches!(state, PreviewState::Hover) {
+                p.button_hover
+            } else {
+                p.button_pressed
+            };
+            control.child(
+                el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                    .fill(overlay)
+                    .radius(8.0),
+            )
+        }
+        PreviewState::Focus => control.outline(2.0, 2.0, p.accent),
+        PreviewState::Disabled => control.disabled(true).inert().dim(0.5),
+    }
+}
+
+fn button_variant_group(title: &str, slug: &str, role: widgets::ButtonRole, p: Palette) -> El {
+    let mut controls = row().flex_wrap().gap(8.0);
+    for (label, state) in PREVIEW_STATES {
+        let key = format!("kit-button-{slug}-{}", label.to_lowercase());
+        let control = widgets::button(label, &key, role, p);
+        controls = controls.child(apply_preview_state(control, role, state, p));
+    }
+    col()
+        .gap(roles::META_GAP)
+        .child(roles::GROUP.wrap(title, p.soft))
+        .child(controls)
+}
+
+fn icon_button_group(p: Palette) -> El {
+    let mut controls = row().flex_wrap().gap(8.0);
+    for (label, state) in PREVIEW_STATES {
+        let key = format!("kit-button-icon-{}", label.to_lowercase());
+        let control = widgets::icon_button(
+            &icons::ARROW_RIGHT,
+            "Continue",
+            &key,
+            widgets::ButtonRole::Ghost,
+            p,
+        );
+        controls = controls.child(apply_preview_state(
+            control,
+            widgets::ButtonRole::Ghost,
+            state,
+            p,
+        ));
+    }
+    col()
+        .gap(roles::META_GAP)
+        .child(roles::GROUP.wrap("Icon button", p.soft))
+        .child(controls)
+}
+
 fn button_gallery(p: Palette) -> El {
-    widgets::button_sheet(p).fill(p.bg).w_full().h_full()
+    let content = col()
+        .w_full()
+        .gap(roles::SECTION_GAP)
+        .child(button_variant_group(
+            "Primary",
+            "primary",
+            widgets::ButtonRole::Primary,
+            p,
+        ))
+        .child(button_variant_group(
+            "Neutral",
+            "neutral",
+            widgets::ButtonRole::Secondary,
+            p,
+        ))
+        .child(button_variant_group(
+            "Danger",
+            "danger",
+            widgets::ButtonRole::Destructive,
+            p,
+        ))
+        .child(icon_button_group(p));
+    page("Button", content, p)
 }
 
 fn card_sample(title: &str, compact: bool, p: Palette) -> El {
