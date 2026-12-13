@@ -713,6 +713,8 @@ pub(super) struct Handle {
     completed_scans: Arc<AtomicU64>,
     #[cfg(test)]
     metadata_scans: Arc<AtomicU64>,
+    #[cfg(all(test, target_os = "linux"))]
+    watcher_active: Arc<AtomicBool>,
     scheduled: Arc<Mutex<DirtySet>>,
     relay_slot: Arc<Mutex<Option<RelayResult>>>,
     memory_slot: Arc<Mutex<Option<MemoryResult>>>,
@@ -746,6 +748,11 @@ impl Handle {
     #[cfg(test)]
     fn metadata_scans(&self) -> u64 {
         self.metadata_scans.load(Ordering::Acquire)
+    }
+
+    #[cfg(all(test, target_os = "linux"))]
+    fn watcher_active(&self) -> bool {
+        self.watcher_active.load(Ordering::Acquire)
     }
 
     #[cfg(test)]
@@ -901,6 +908,30 @@ enum WatcherSource {
     Fail,
 }
 
+/// Whether an event on a watched root means that root is gone.
+fn root_is_lost(kind: &notify::EventKind, is_first_path: bool) -> bool {
+    use notify::event::{ModifyKind, RenameMode};
+    matches!(
+        kind,
+        notify::EventKind::Remove(_)
+            | notify::EventKind::Modify(ModifyKind::Name(RenameMode::From | RenameMode::Any,))
+    ) || (is_first_path
+        && matches!(
+            kind,
+            notify::EventKind::Modify(ModifyKind::Name(RenameMode::Both))
+        ))
+}
+
+/// Whether an access event carries no freshness signal worth a refresh.
+fn access_event_is_ignored(kind: &notify::EventKind) -> bool {
+    use notify::event::{AccessKind, AccessMode};
+    matches!(kind, notify::EventKind::Access(_))
+        && !matches!(
+            kind,
+            notify::EventKind::Access(AccessKind::Close(AccessMode::Write))
+        )
+}
+
 fn native_watcher(
     roots: &watch::Roots,
     scheduled: &Arc<Mutex<DirtySet>>,
@@ -921,16 +952,19 @@ fn native_watcher(
                     Trigger::WatchFailed
                 }
                 Ok(event) => {
+                    if access_event_is_ignored(&event.kind) {
+                        return;
+                    }
                     let mut scheduled = scheduled.lock().unwrap();
                     let mut relevant = event.paths.is_empty();
-                    let mut root_lost = false;
+                    let mut lost = false;
                     if event.paths.is_empty() {
                         scheduled.event(now, Hint::AllRoots);
                     }
-                    for path in &event.paths {
+                    for (index, path) in event.paths.iter().enumerate() {
                         for root in roots.all() {
                             if path == root {
-                                root_lost |= !event.kind.is_create();
+                                lost |= root_is_lost(&event.kind, index == 0);
                             }
                         }
                         if let Some(hint) = watch::event_hint(path, &roots) {
@@ -941,7 +975,7 @@ fn native_watcher(
                     if !relevant {
                         return;
                     }
-                    if root_lost {
+                    if lost {
                         Trigger::WatchFailed
                     } else {
                         Trigger::Watch
@@ -1037,6 +1071,10 @@ fn start_worker(
     let metadata_scans = Arc::new(AtomicU64::new(0));
     #[cfg(test)]
     let worker_metadata_scans = metadata_scans.clone();
+    #[cfg(all(test, target_os = "linux"))]
+    let watcher_active_state = Arc::new(AtomicBool::new(false));
+    #[cfg(all(test, target_os = "linux"))]
+    let worker_watcher_active = watcher_active_state.clone();
     let scheduled = Arc::new(Mutex::new(DirtySet::default()));
     let worker_scheduled = scheduled.clone();
     let relay_slot = Arc::new(Mutex::new(None));
@@ -1051,6 +1089,8 @@ fn start_worker(
         let reclaim = reclaimer(drop).ok();
         let (mut active_watch, mut watcher_active) =
             start_watch(watcher_source, &roots, &worker_scheduled, &tx_weak);
+        #[cfg(all(test, target_os = "linux"))]
+        worker_watcher_active.store(watcher_active, Ordering::Release);
         let mut previous_meetings = None;
         let mut previous_background = None;
         let mut retry = Retry::default();
@@ -1109,6 +1149,8 @@ fn start_worker(
             }
             if failed_now {
                 watcher_active = false;
+                #[cfg(all(test, target_os = "linux"))]
+                worker_watcher_active.store(false, Ordering::Release);
                 active_watch = None;
                 next_meeting = Some(now);
                 next_background = Some(now);
@@ -1320,6 +1362,8 @@ fn start_worker(
         completed_scans,
         #[cfg(test)]
         metadata_scans,
+        #[cfg(all(test, target_os = "linux"))]
+        watcher_active: watcher_active_state,
         scheduled,
         relay_slot,
         memory_slot,
@@ -1339,6 +1383,8 @@ pub(super) fn observing_handle() -> (Handle, Arc<AtomicBool>) {
             slot: Arc::new(Mutex::new(None)),
             completed_scans: Arc::new(AtomicU64::new(0)),
             metadata_scans: Arc::new(AtomicU64::new(0)),
+            #[cfg(all(test, target_os = "linux"))]
+            watcher_active: Arc::new(AtomicBool::new(false)),
             scheduled: Arc::new(Mutex::new(DirtySet::default())),
             relay_slot: Arc::new(Mutex::new(None)),
             memory_slot: Arc::new(Mutex::new(None)),
@@ -1424,6 +1470,164 @@ mod worker_tests {
             handle.metadata_scans(),
             before + 1,
             "a filesystem burst was not coalesced into one worker scan"
+        );
+    }
+
+    #[test]
+    fn only_removal_and_rename_away_mark_a_watched_root_lost() {
+        use notify::EventKind;
+        use notify::event::{
+            AccessKind, AccessMode, CreateKind, DataChange, MetadataKind, ModifyKind, RemoveKind,
+            RenameMode,
+        };
+        for kind in [
+            EventKind::Access(AccessKind::Close(AccessMode::Read)),
+            EventKind::Access(AccessKind::Close(AccessMode::Write)),
+            EventKind::Access(AccessKind::Close(AccessMode::Any)),
+            EventKind::Access(AccessKind::Read),
+            EventKind::Access(AccessKind::Open(AccessMode::Read)),
+            EventKind::Access(AccessKind::Any),
+            EventKind::Modify(ModifyKind::Data(DataChange::Any)),
+            EventKind::Modify(ModifyKind::Data(DataChange::Content)),
+            EventKind::Modify(ModifyKind::Metadata(MetadataKind::Any)),
+            EventKind::Modify(ModifyKind::Metadata(MetadataKind::WriteTime)),
+            EventKind::Modify(ModifyKind::Metadata(MetadataKind::AccessTime)),
+            EventKind::Modify(ModifyKind::Any),
+            EventKind::Modify(ModifyKind::Other),
+            EventKind::Modify(ModifyKind::Name(RenameMode::To)),
+            EventKind::Modify(ModifyKind::Name(RenameMode::Other)),
+            EventKind::Create(CreateKind::Any),
+            EventKind::Create(CreateKind::File),
+            EventKind::Create(CreateKind::Folder),
+            EventKind::Any,
+            EventKind::Other,
+        ] {
+            assert!(
+                !root_is_lost(&kind, true),
+                "{kind:?} on the first path must not mark a watched root lost"
+            );
+            assert!(
+                !root_is_lost(&kind, false),
+                "{kind:?} on a later path must not mark a watched root lost"
+            );
+        }
+        for kind in [
+            EventKind::Remove(RemoveKind::Folder),
+            EventKind::Remove(RemoveKind::File),
+            EventKind::Remove(RemoveKind::Any),
+            EventKind::Remove(RemoveKind::Other),
+            EventKind::Modify(ModifyKind::Name(RenameMode::From)),
+            EventKind::Modify(ModifyKind::Name(RenameMode::Any)),
+        ] {
+            assert!(
+                root_is_lost(&kind, true),
+                "{kind:?} on the first path must mark a watched root lost"
+            );
+        }
+        assert!(
+            root_is_lost(&EventKind::Modify(ModifyKind::Name(RenameMode::Both)), true),
+            "rename Both away from the first path must mark a watched root lost"
+        );
+        assert!(
+            !root_is_lost(
+                &EventKind::Modify(ModifyKind::Name(RenameMode::Both)),
+                false
+            ),
+            "rename Both into a later path must not mark a watched root lost"
+        );
+        assert!(
+            !root_is_lost(&EventKind::Modify(ModifyKind::Name(RenameMode::To)), false),
+            "rename To into a later path must not mark a watched root lost"
+        );
+    }
+
+    #[test]
+    fn only_write_close_access_events_are_not_ignored() {
+        use notify::EventKind;
+        use notify::event::{AccessKind, AccessMode};
+        for kind in [
+            EventKind::Access(AccessKind::Read),
+            EventKind::Access(AccessKind::Open(AccessMode::Read)),
+            EventKind::Access(AccessKind::Close(AccessMode::Read)),
+            EventKind::Access(AccessKind::Close(AccessMode::Any)),
+            EventKind::Access(AccessKind::Any),
+        ] {
+            assert!(
+                access_event_is_ignored(&kind),
+                "{kind:?} must be ignored before any root is marked dirty"
+            );
+        }
+        assert!(
+            !access_event_is_ignored(&EventKind::Access(AccessKind::Close(AccessMode::Write))),
+            "write-close access events must be kept"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn native_watcher_stays_active_across_startup_scan_and_root_metadata_change() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let roots = roots(temp.path());
+        let handle = start_worker(
+            Arc::new(|| {}),
+            options(),
+            || true,
+            roots.clone(),
+            WatcherSource::Native,
+        );
+        wait_for_scans(&handle, 1, Duration::from_secs(10));
+        for root in roots.all() {
+            for _ in std::fs::read_dir(root).unwrap() {}
+        }
+        let before = handle.metadata_scans();
+        let mode = std::fs::metadata(&roots.meetings)
+            .unwrap()
+            .permissions()
+            .mode();
+        std::fs::set_permissions(
+            &roots.meetings,
+            std::fs::Permissions::from_mode(mode ^ 0o001),
+        )
+        .unwrap();
+        wait_for_scans(&handle, before + 1, Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(500));
+        let active = handle.watcher_active();
+        std::fs::set_permissions(&roots.meetings, std::fs::Permissions::from_mode(mode)).unwrap();
+        assert!(
+            active,
+            "native watcher was dropped after a root metadata change"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn native_watcher_idle_scan_does_not_retrigger_itself() {
+        let temp = tempfile::tempdir().unwrap();
+        let roots = roots(temp.path());
+        for folder in [&roots.meetings, &roots.peers] {
+            for name in ["100-1", "100-2", "100-3"] {
+                let folder = folder.join(name);
+                std::fs::create_dir_all(&folder).unwrap();
+                std::fs::write(folder.join("manifest.json"), br#"{}"#).unwrap();
+            }
+        }
+        std::fs::write(roots.state.join("local/meeting-inputs/note.json"), br#"{}"#).unwrap();
+        let handle = start_worker(
+            Arc::new(|| {}),
+            options(),
+            || true,
+            roots.clone(),
+            WatcherSource::Native,
+        );
+        wait_for_scans(&handle, 1, Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(500));
+        let before = handle.metadata_scans();
+        std::thread::sleep(Duration::from_secs(1));
+        assert_eq!(
+            handle.metadata_scans(),
+            before,
+            "idle native watcher re-scanned itself"
         );
     }
 
