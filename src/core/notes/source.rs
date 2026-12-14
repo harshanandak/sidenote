@@ -122,14 +122,29 @@ fn publication_fingerprint(manifest: &serde_json::Value) -> bool {
             .is_some_and(|count| notes["transcript_chars"].as_u64() == Some(count))
 }
 
+#[cfg(test)]
 pub(crate) fn sweep_meeting(state: &Path, meetings: &Path, id: &str) -> io::Result<()> {
     sweep_with(state, meetings, id, || Ok(()))
 }
 
+#[cfg(test)]
 fn sweep_with(
     state: &Path,
     meetings: &Path,
     id: &str,
+    before_replace: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
+    sweep_with_held(state, meetings, id, None, before_replace)
+}
+
+/// `held_ids` is the corpus scan computed once by [`sweep`]; a part claimed
+/// mid-sweep is the caller's race, as it was between the per-folder check
+/// and the claim each folder takes here.
+fn sweep_with_held(
+    state: &Path,
+    meetings: &Path,
+    id: &str,
+    held_ids: Option<&std::collections::BTreeSet<String>>,
     before_replace: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<()> {
     let folder = meetings.join(id);
@@ -139,7 +154,11 @@ fn sweep_with(
         return Ok(());
     };
     let _notes = meeting_job::try_claim(&folder)?;
-    if meeting_parts::held(state, id)? {
+    let held = match held_ids {
+        Some(ids) => ids.contains(id),
+        None => meeting_parts::held(state, id)?,
+    };
+    if held {
         return Ok(());
     }
 
@@ -228,11 +247,12 @@ pub(crate) fn sweep(state: &Path, meetings: &Path) {
             return;
         }
     };
+    let held_ids = meeting_parts::held_ids(state).ok();
     for entry in entries.flatten() {
         if let Some(id) = entry.file_name().to_str()
             && super::queue::valid_id(id)
             && entry.file_type().is_ok_and(|kind| kind.is_dir())
-            && let Err(error) = sweep_meeting(state, meetings, id)
+            && let Err(error) = sweep_with_held(state, meetings, id, held_ids.as_ref(), || Ok(()))
             && !meeting_delete::busy(&error)
             && error.kind() != io::ErrorKind::NotFound
         {

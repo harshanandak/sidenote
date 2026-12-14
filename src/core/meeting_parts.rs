@@ -1016,6 +1016,38 @@ pub fn held_ids(root: &Path) -> io::Result<std::collections::BTreeSet<String>> {
     Ok(held)
 }
 
+/// Held part ids plus the pending flag from the same single scan, so corpus
+/// passes need not read every parts record twice.
+pub fn held_ids_and_pending(root: &Path) -> io::Result<(std::collections::BTreeSet<String>, bool)> {
+    let directory = root.join("local/meeting-parts");
+    if !file_reads::directory(&directory) {
+        return if directory.try_exists()? {
+            Err(store_io::invalid("Unsafe meeting parts folder"))
+        } else {
+            Ok((std::collections::BTreeSet::new(), false))
+        };
+    }
+    let mut entries = std::fs::read_dir(&directory)?;
+    let mut held = std::collections::BTreeSet::new();
+    let mut pending = false;
+    for entry in entries.by_ref().take(file_reads::ENTRIES_MAX) {
+        let path = entry?.path();
+        if path.extension().is_some_and(|e| e == "json") {
+            let id = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+            if let Some(meeting) = read_locked(&path, id)? {
+                pending |= meeting.pending_start_ms.is_some();
+                held.extend(meeting.parts.into_iter().map(|part| part.id));
+            }
+        }
+    }
+    if entries.next().is_some() {
+        return Err(store_io::invalid(
+            "Meeting parts folder entry limit exceeded",
+        ));
+    }
+    Ok((held, pending))
+}
+
 /// Whether any logical meeting awaits a part claim. One scan; the batch form
 /// of the pending half of [`held_in`].
 pub fn any_pending(root: &Path) -> io::Result<bool> {

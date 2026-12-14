@@ -9,7 +9,7 @@ pub use handoff::{BatchOutput, commit_batches};
 pub(crate) use notes::notes_input;
 pub(crate) use notes::notes_input_sized;
 pub(crate) fn notes_enabled(root: &Path) -> io::Result<bool> {
-    Ok(notes::enabled(root).ok().flatten().is_some())
+    Ok(config_flags(root).map(|(_, notes)| notes).unwrap_or(false))
 }
 use crate::{
     core::{
@@ -236,9 +236,27 @@ fn acknowledge(root: &Path, id: &str, path: &Path, bytes: &[u8]) -> Result<()> {
     }
     Ok(())
 }
+static CONFIG_FLAGS: Mutex<Option<(PathBuf, String, bool, bool)>> = Mutex::new(None);
+/// Both flags derive from config.json, which idle scans consult per meeting;
+/// a metadata stamp on the file proves the cached pair still matches it.
+fn config_flags(root: &Path) -> io::Result<(bool, bool)> {
+    let stamp = fingerprint(&root.join("config.json"));
+    if let Some((cached_root, cached_stamp, configured, notes)) =
+        &*CONFIG_FLAGS.lock().unwrap_or_else(|e| e.into_inner())
+        && *cached_root == root
+        && *cached_stamp == stamp
+    {
+        return Ok((*configured, *notes));
+    }
+    let configured = super::super::Config::read_config(root)?
+        .is_some_and(|config| config.features.indic_engine && config.pipeline.enabled());
+    let notes = notes::enabled(root).ok().flatten().is_some();
+    *CONFIG_FLAGS.lock().unwrap_or_else(|e| e.into_inner()) =
+        Some((root.to_owned(), stamp, configured, notes));
+    Ok((configured, notes))
+}
 fn configured_at(root: &Path) -> io::Result<bool> {
-    Ok(super::super::Config::read_config(root)?
-        .is_some_and(|config| config.features.indic_engine && config.pipeline.enabled()))
+    Ok(config_flags(root)?.0)
 }
 
 const ENGINE_OFF: &str = "Hindi and Telugu routing is off. Check Settings > Experimental features.";
@@ -399,7 +417,6 @@ fn remember_accepted(root: &Path, meetings: &Path, id: &str, entry: AcceptedEntr
     cache.insert((root.to_owned(), meetings.to_owned(), id.to_owned()), entry);
 }
 fn enqueue_with(root: &Path, meetings: &Path, id: &str, automatic: bool) -> Result<()> {
-    let _update_activity = crate::updates::activity(crate::updates::ActivityKind::RoutingEnqueue)?;
     if !valid_id(id) {
         return Err("Invalid meeting id".into());
     }
@@ -407,6 +424,13 @@ fn enqueue_with(root: &Path, meetings: &Path, id: &str, automatic: bool) -> Resu
         return Ok(());
     };
     if automatic && automatic_fast_accepted(root, meetings, id) {
+        return Ok(());
+    }
+    if automatic
+        && let Ok(revision) = super::super::recording_source::revision::input(&meetings.join(id))
+        && super::super::recording_guard::receipt_at(root, id, &revision)
+            == Some(super::super::recording_guard::Eligibility::Short)
+    {
         return Ok(());
     }
     let input = match super::inputs::Snapshot::capture(&meetings.join(id)) {
@@ -423,6 +447,7 @@ fn enqueue_with(root: &Path, meetings: &Path, id: &str, automatic: bool) -> Resu
     {
         return Ok(());
     }
+    let _update_activity = crate::updates::activity(crate::updates::ActivityKind::RoutingEnqueue)?;
     let _lock = pending_lock(root, id)?;
     if automatic {
         match automatic_status_locked(root, meetings, id)? {
@@ -1692,6 +1717,61 @@ mod tests {
         enqueue_with(state, &meetings, id, true).unwrap();
         assert!(super::super::inputs::body_reads() > reads);
         assert!(pending.is_file());
+    }
+
+    #[test]
+    fn configuration_flags_follow_config_rewrites() {
+        let root = tempfile::tempdir().unwrap();
+        let state = root.path();
+        let mut config = super::super::super::Config::default();
+        config.features.indic_engine = true;
+        config.labs.after_stop_language_routing = false;
+        config.pipeline.profile = "experimental".into();
+        store_io::write(&state.join("config.json"), &config).unwrap();
+        assert!(configured_at(state).unwrap());
+        assert!(!notes_enabled(state).unwrap());
+        config.labs.after_stop_language_routing = true;
+        store_io::write(&state.join("config.json"), &config).unwrap();
+        assert!(configured_at(state).unwrap());
+        assert!(notes_enabled(state).unwrap());
+        config.pipeline.profile = "compat".into();
+        store_io::write(&state.join("config.json"), &config).unwrap();
+        assert!(!configured_at(state).unwrap());
+        assert!(!notes_enabled(state).unwrap());
+    }
+
+    #[test]
+    fn automatic_enqueue_skips_recapture_for_receipt_short_meeting() {
+        let root = tempfile::tempdir().unwrap();
+        let state = root.path();
+        let meetings = state.join("meetings");
+        let id = "100-1";
+        let folder = meetings.join(id);
+        fs::create_dir_all(&folder).unwrap();
+        let mut config = super::super::super::Config::default();
+        config.features.indic_engine = true;
+        config.labs.after_stop_language_routing = false;
+        config.pipeline.profile = "experimental".into();
+        config.pipeline.language_mode = "forced:hi".into();
+        store_io::write(&state.join("config.json"), &config).unwrap();
+        let row = format!(
+            "{{\"source\":\"system\",\"start_ms\":0,\"end_ms\":100,\"text\":\"{}\"}}\n",
+            "Synthetic words ".repeat(15)
+        );
+        fs::write(
+            folder.join("manifest.json"),
+            r#"{"status":"complete","duration_ms":20000}"#,
+        )
+        .unwrap();
+        fs::write(folder.join("transcript.ndjson"), row.repeat(2)).unwrap();
+        assert_eq!(
+            super::super::super::recording_guard::eligibility(state, &meetings, id).unwrap(),
+            super::super::super::recording_guard::Eligibility::Short
+        );
+        let reads = super::super::inputs::body_reads();
+        enqueue_with(state, &meetings, id, true).unwrap();
+        assert_eq!(super::super::inputs::body_reads(), reads);
+        assert!(!queue(state).join(format!("{id}.json")).exists());
     }
 
     #[test]
