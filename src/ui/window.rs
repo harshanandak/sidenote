@@ -270,7 +270,7 @@ mod close_tests {
         });
         let app = rune::App::new(spec).init(move || draft_state(state_root));
         let handle = app.handle();
-        configure(app)
+        let report = configure(app)
             .args([
                 "sidenote".into(),
                 "--desktop".into(),
@@ -282,7 +282,7 @@ mod close_tests {
                 "--scale".into(),
                 "1".into(),
             ])
-            .try_run()
+            .try_run_report()
             .unwrap();
         if refuse_save {
             assert!(handle.is_visible());
@@ -293,7 +293,9 @@ mod close_tests {
             assert_eq!(saved_drafts(root.path()), [DRAFT]);
             // A virtual desktop runs Close but leaves Tx::quit to its host.
             assert_eq!(handle.is_visible(), native);
-            let frames = rune::tooling::headless_run().unwrap().window_frames();
+            let frames = report
+                .expect("desktop run returns headless report")
+                .window_frames();
             assert!(
                 !frames
                     .windows(2)
