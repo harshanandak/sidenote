@@ -4626,7 +4626,10 @@ pub(super) mod tests {
             if index == selected {
                 let ring = element(&format!("{key}-selection"));
                 assert_eq!(ring.rect, ring.visible);
-                assert!(ring.rect[0] < preview.rect[0] && ring.rect[2] > preview.rect[2]);
+                assert_eq!(
+                    ring.rect, preview.rect,
+                    "{label} selection ring insets over its preview"
+                );
             }
         }
         let [column_x, _, column_w, _] = element("sidenote-theme-mode").rect;

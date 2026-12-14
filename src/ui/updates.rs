@@ -869,7 +869,7 @@ pub fn source(s: &State, p: Palette) -> El {
                 "E:\\Sidenote updates".into()
             } else {
                 updates::source_label()
-            }, p.ink))
+            }, p.ink).wrap_anywhere())
         .child(roles::SMALL.wrap(if updates::feed().is_some() {
             "Anyone who can change files in this folder can change what gets installed. Use a folder only you can write to."
         } else {
