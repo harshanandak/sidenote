@@ -24,6 +24,16 @@ pub fn live_capsule(children: impl IntoIterator<Item = El>, p: Palette) -> El {
         .children(children)
 }
 
+/// The next-step pill above the Ask bar: Generate or Update notes.
+pub fn next_step_pill(children: impl IntoIterator<Item = El>, p: Palette) -> El {
+    row()
+        .h(Size::NEXT_STEP)
+        .radius(Radius::NEXT_STEP)
+        .fill(p.chip)
+        .items_center()
+        .children(children)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -51,6 +61,28 @@ mod tests {
             .find(|e| e.key.as_deref() == Some("live-pill"))
             .expect("live pill");
         assert_eq!(element.radius, Radius::LIVE_PILL);
+        assert_eq!(element.fill, p.chip);
+    }
+
+    #[test]
+    fn next_step_pill_geometry_reads_tokens() {
+        let p = theme::palette(false);
+        let view = |p: &Palette, _: &mut Cx<Palette>| {
+            let p = *p;
+            col().child(next_step_pill([el().key("label").size(44.0, 16.0)], p).key("next-step"))
+        };
+        let mut rt = Runtime::with_text(p, view, (200.0, 80.0), Env::default(), text_system());
+        rt.frame(0.0);
+        assert_eq!(
+            rt.presented("next-step").expect("next step").0[3],
+            Size::NEXT_STEP
+        );
+        let element = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("next-step"))
+            .expect("next step");
+        assert_eq!(element.radius, Radius::NEXT_STEP);
         assert_eq!(element.fill, p.chip);
     }
 

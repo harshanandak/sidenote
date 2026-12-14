@@ -543,14 +543,18 @@ mod tests {
         |rt| {
             rt.update(|s, tx| s.select(&s.meetings[0].id.clone(), tx));
             observe_start(&mut rt, Phase::Paused, Some("1800001000000-2"));
+            assert!(
+                rt.find("meeting-recorded-time").is_none(),
+                "a pending resume reads as Starting, not as the paused status line"
+            );
             assert_eq!(
-                element(&rt, "meeting-recorded-time").text.as_deref(),
-                Some("Recording · 12:34 recorded")
+                element(&rt, "recording-pill-time").text.as_deref(),
+                Some("Starting")
             );
             assert_pill_absent(&rt);
             assert!(
-                rt.find("hex-stop").is_some(),
-                "the page keeps Stop for the recording it does not own"
+                rt.find("hex-stop").is_none(),
+                "a saved meeting never carries Stop for a recording it does not own"
             );
         }
     );
@@ -653,25 +657,37 @@ mod tests {
             );
             assert_eq!(rt.state.selected.as_deref(), Some("1800000000000-1"));
             assert!(!rt.state.on_live());
-            assert_eq!(
-                element(&rt, "recording-pill-time").text.as_deref(),
-                Some("12:34"),
-                "the pill shows the active recording's clock, not the open meeting's"
-            );
+            let elsewhere = element(&rt, "recording-elsewhere-pill");
+            let elsewhere_path = format!("{}/", elsewhere.path);
+            let elsewhere_clock = rt
+                .elements()
+                .into_iter()
+                .find(|el| {
+                    el.key.as_deref() == Some("recording-pill-time")
+                        && el.path.starts_with(&elsewhere_path)
+                })
+                .expect("active meeting clock");
+            assert_eq!(elsewhere_clock.text.as_deref(), Some("12:34"));
+            assert!(rt.find("meeting-pause").is_none());
+            let resume = element(&rt, "meeting-resume");
+            assert!(!resume.focusable);
             assert!(
-                rt.find("meeting-pause").is_some(),
-                "Pause for the active recording"
+                resume
+                    .help
+                    .as_deref()
+                    .is_some_and(|help| help.contains("Another meeting is recording")),
+                "B's Resume names the other recording: {:?}",
+                resume.help
             );
-            assert!(
-                rt.find("meeting-resume").is_none(),
-                "no Resume for the open meeting"
-            );
+            assert!(rt.find("meeting-generate").is_some());
             assert!(rt.find("hex-stop").is_none());
             assert_eq!(
                 element(&rt, "meeting-recorded-time").text.as_deref(),
                 Some("Paused \u{b7} 1:02:00 recorded"),
                 "the open meeting keeps its own status separately"
             );
+            tap(&mut rt, "recording-elsewhere-pill");
+            assert!(rt.state.on_live());
             tap(&mut rt, "meeting-pause");
             assert_eq!(
                 *fake
@@ -710,9 +726,10 @@ mod tests {
         |rt| {
             observe_start(&mut rt, Phase::Starting, None);
             assert_no_facts_row(&rt);
-            assert!(
-                rt.find("recording-pill-time").is_none(),
-                "no nub is shown while the start is unadopted"
+            assert_eq!(
+                element(&rt, "recording-pill-time").text.as_deref(),
+                Some("Starting"),
+                "the unadopted start reads as Starting, never as a running clock"
             );
             assert!(rt.find("live-recording-clock").is_none());
             assert!(rt.find("live-recorded-duration").is_none());

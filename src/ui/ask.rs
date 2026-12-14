@@ -2136,9 +2136,8 @@ pub fn overlay(
     scroll: impl Into<Option<&'static str>>,
     layer: &mut Vec<El>,
 ) -> El {
-    let lead = (s.live.is_some() || s.selected.is_some() || s.hex_recording())
-        .then(|| super::live::parts_control(s, p));
-    overlay_at(s, k, p, layer, lead.flatten(), None, (None, scroll.into()))
+    let lead = super::live::parts_control(s, p);
+    overlay_at(s, k, p, layer, lead, None, (None, scroll.into()))
 }
 
 /// The bar with room for more: `lead` sits beside the pill, and
@@ -2171,7 +2170,8 @@ pub(super) fn reading_overlay(
     placement: ReadingPlacement,
 ) -> El {
     let scroll = placement.scroll;
-    overlay_at(s, k, p, layer, lead, None, (Some(placement), Some(scroll)))
+    let above = super::live::generate_pill_in_stack(s, p);
+    overlay_at(s, k, p, layer, lead, above, (Some(placement), Some(scroll)))
 }
 
 /// Places `lead` in its own capsule beside `bar` at wider widths, bottoms
