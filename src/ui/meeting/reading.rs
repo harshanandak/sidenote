@@ -1220,11 +1220,8 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
     };
     let main = if strip {
         row()
-            .key("meeting-main-row")
             .w_full()
             .grow(1.0)
-            .min_h(crate::ui::kit::tokens::Space::X0)
-            .min_w(crate::ui::kit::tokens::Space::X0)
             .children(strip_mark)
             .child(main.w(READING_COLUMN))
     } else {
@@ -1234,10 +1231,11 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
     let mut body = row().key("meeting-grid").w_full().min_w(0.0);
     let rail_visible = wide_rail_shown(s, m);
     let notes = if strip {
+        let column = WIDE_GUTTER + READING_COLUMN;
         let width = if rail_visible {
-            WIDE_GUTTER + READING_COLUMN + RAIL_GAP + RAIL
+            column + RAIL_GAP + RAIL
         } else {
-            WIDE_GUTTER + READING_COLUMN
+            column
         };
         body = body
             .w(width)
@@ -1245,10 +1243,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
             .max_w(width)
             .ml(-WIDE_GUTTER / 2.0)
             .mr(WIDE_GUTTER / 2.0);
-        notes
-            .w(WIDE_GUTTER + READING_COLUMN)
-            .min_w(WIDE_GUTTER + READING_COLUMN)
-            .max_w(WIDE_GUTTER + READING_COLUMN)
+        notes.w(column).min_w(column).max_w(column)
     } else {
         notes.grow(1.0)
     };
