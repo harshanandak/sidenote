@@ -462,7 +462,7 @@ pub(in crate::ui) fn parts_control(s: &State, p: Palette) -> Option<El> {
                 }
             }
             item @ (meeting_state::Control::Generate(_) | meeting_state::Control::Update(_))
-                if s.ask_hidden && !s.on_live() =>
+                if s.ask_hidden && !s.on_live() && !failed_notes_job(s, &shown) =>
             {
                 control = control.child(generate_button(p, &shown, &item));
                 visible = true;
@@ -495,8 +495,18 @@ pub(in crate::ui) fn parts_control(s: &State, p: Palette) -> Option<El> {
     visible.then_some(control)
 }
 
+fn failed_notes_job(s: &State, view: &meeting_state::MeetingView) -> bool {
+    view.id
+        .as_deref()
+        .and_then(|id| s.ai_notes.jobs.get(id))
+        .is_some_and(|job| crate::ui::notes_status::is_failure(&job.state))
+}
+
 fn next_step(s: &State) -> Option<(meeting_state::MeetingView, meeting_state::Control)> {
     let (shown, elsewhere) = meeting_views(s);
+    if failed_notes_job(s, &shown) {
+        return None;
+    }
     meeting_state::controls(&shown, elsewhere.as_ref())
         .into_iter()
         .find_map(|control| match control {
@@ -1936,6 +1946,50 @@ mod tests {
         settle_transcript(&mut rt);
         assert_eq!(generate_count(&rt), 1, "notice cleared");
         assert!(rt.find("meeting-generate").is_some(), "notice cleared");
+    }
+
+    #[test]
+    fn paused_live_page_shows_the_paused_status_text() {
+        let mut state = isolated_state();
+        super::super::parts_scene(&mut state, "paused");
+        let mut rt = Runtime::with_text(
+            state,
+            view,
+            (1320.0, 900.0),
+            Env::default(),
+            TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+        );
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(rt.state.on_live(), "the live page is not mounted");
+        let status = transcript_element(&rt, "meeting-recorded-time");
+        let text = status.text.as_deref().unwrap_or_default();
+        assert!(
+            text.starts_with("Paused \u{00b7} ") && text.ends_with("recorded"),
+            "paused status: {text:?}"
+        );
+    }
+
+    #[test]
+    fn failed_notes_page_shows_try_again_without_the_generate_pill() {
+        let mut state = isolated_state();
+        super::super::parts_scene(&mut state, "failed");
+        let mut rt = Runtime::with_text(
+            state,
+            view,
+            (1320.0, 900.0),
+            Env::default(),
+            TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+        );
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(rt.state.on_live(), "the live page is not mounted");
+        let retry = transcript_element(&rt, "notes-state-retry");
+        assert_eq!(retry.label.as_deref(), Some("Try again"));
+        assert!(
+            rt.find("meeting-generate").is_none(),
+            "the Generate notes pill duplicates the Try again banner"
+        );
     }
 
     #[test]
