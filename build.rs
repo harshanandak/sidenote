@@ -14,7 +14,8 @@ fn main() {
     if env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
         println!("cargo:rustc-link-arg-bins=/STACK:8388608");
     } else {
-        println!("cargo:rustc-link-arg-bins=-Wl,--stack,8388608");
+        println!("cargo:rustc-link-arg-bins=--stack");
+        println!("cargo:rustc-link-arg-bins=8388608");
     }
     if env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("gnu") {
         println!("cargo:warning=app icon is only embedded for the windows-gnu target");
