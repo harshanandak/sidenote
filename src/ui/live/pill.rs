@@ -67,12 +67,13 @@ pub(super) fn held_logo(p: Palette, status: RecordingStatus) -> El {
     el().size(HEIGHT, HEIGHT).child(mark(p, status, HEIGHT))
 }
 
-pub(super) fn logo(p: Palette, paused: bool, status: RecordingStatus) -> El {
-    let (key, label, help) = if paused {
-        ("meeting-resume", "Resume recording", "Resume")
-    } else {
-        ("meeting-pause", "Pause recording", "Pause")
-    };
+fn logo_button(
+    p: Palette,
+    key: &'static str,
+    label: &'static str,
+    help: &'static str,
+    status: RecordingStatus,
+) -> El {
     button("", key, ButtonRole::Ghost, p)
         .size(HEIGHT, CAPSULE_HEIGHT)
         .radius(HEIGHT / 2.0)
@@ -81,6 +82,30 @@ pub(super) fn logo(p: Palette, paused: bool, status: RecordingStatus) -> El {
         .help(help)
         .help_above()
         .child(mark(p, status, CAPSULE_HEIGHT))
+}
+
+pub(super) fn logo(p: Palette, paused: bool, status: RecordingStatus) -> El {
+    if paused {
+        logo_button(p, "meeting-resume", "Resume recording", "Resume", status)
+    } else {
+        logo_button(p, "meeting-pause", "Pause recording", "Pause", status)
+    }
+}
+
+/// The pre-recording capsule: the same mark, flat and without a timer.
+pub(super) fn start_logo(p: Palette) -> El {
+    logo_button(
+        p,
+        "meeting-start",
+        "Start recording",
+        "Start recording",
+        RecordingStatus::Paused,
+    )
+}
+
+/// A capsule containing only its logo control.
+pub(super) fn logo_only(logo: El, p: Palette) -> El {
+    crate::ui::kit::live_pill::live_capsule([logo], p).key("recording-logo-pill")
 }
 
 pub(super) fn view(

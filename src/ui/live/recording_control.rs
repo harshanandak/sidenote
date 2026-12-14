@@ -1,3 +1,4 @@
+use super::meeting_state::{self, recording_elapsed_secs};
 use super::*;
 use crate::ui::{
     ask::DOCK_BUTTON,
@@ -136,38 +137,6 @@ impl Live {
     }
 }
 
-/// Seconds on the clock while the meeting records. Persisted part durations only move
-/// when a fresh Hex observation adopts them, so a missed probe would freeze (or stick
-/// at 00:00 for a fresh part); the part's own start keeps the timer advancing instead.
-/// Once a duration is adopted for a part, the shown time extends from that adopted
-/// total by the wall time since the adoption, under the same evidence rule as a
-/// fresh part, so a missed probe does not freeze it either.
-pub(in crate::ui) fn recording_elapsed_secs(live: &Live, m: &meeting_parts::Meeting) -> u64 {
-    let stored = m.elapsed_ms();
-    if live.phase != Phase::Recording {
-        return stored / 1000;
-    }
-    let now_ms = live.wall_now().timestamp_millis();
-    let evidenced = live.transcript_evidence_recent();
-    match m.parts.last() {
-        // Only a fresh part runs on the wall clock, and only while live words prove the
-        // recording: a part with a saved duration may have been resumed under the same id,
-        // and an idle poll or a recovered part keeps the stored clock until Hex reports.
-        Some(part) if part.duration_ms == 0 && part.started_ms > 0 && evidenced => {
-            let running_ms = now_ms.saturating_sub(part.started_ms).max(0) as u64;
-            stored.saturating_add(running_ms) / 1000
-        }
-        Some(part) if evidenced => live
-            .adopted_elapsed_ms(&part.id, now_ms)
-            .map_or(stored / 1000, |adopted_ms| adopted_ms.max(stored) / 1000),
-        Some(_) => stored / 1000,
-        None => {
-            let pending_ms = m.pending_start_ms.unwrap_or(now_ms);
-            stored / 1000 + (now_ms.saturating_sub(pending_ms).max(0) as u64) / 1000
-        }
-    }
-}
-
 fn session(s: &State) -> Option<meeting_parts::Meeting> {
     s.live
         .as_ref()
@@ -212,254 +181,320 @@ pub(in crate::ui) fn live_ask_bar_mounted(s: &State) -> bool {
             || s.question.focused
             || s.live.as_ref().is_some_and(|live| live.session.is_some()))
 }
+fn shown_meeting_id(s: &State) -> Option<String> {
+    s.selected.clone().or_else(|| {
+        s.on_live()
+            .then(|| {
+                s.live
+                    .as_ref()
+                    .and_then(|live| live.session.as_ref())
+                    .map(|m| m.id.clone())
+            })
+            .flatten()
+    })
+}
+
+fn meeting_views(
+    s: &State,
+) -> (
+    meeting_state::MeetingView,
+    Option<meeting_state::MeetingView>,
+) {
+    let id = shown_meeting_id(s);
+    let shown = meeting_state::derive(s, id.as_deref());
+    let other = meeting_state::elsewhere(s, shown.id.as_deref());
+    (shown, other)
+}
+
+fn control_status(s: &State, view: &meeting_state::MeetingView) -> RecordingStatus {
+    match view.state {
+        meeting_state::MeetingState::Starting => RecordingStatus::Starting,
+        meeting_state::MeetingState::Recording => {
+            let live_matches = s.live.as_ref().is_some_and(|live| {
+                live.session
+                    .as_ref()
+                    .is_some_and(|session| Some(&session.id) == view.id.as_ref())
+            });
+            if live_matches
+                && RecordingStatus::for_live(s, s.live.as_ref()) == RecordingStatus::Unknown
+            {
+                RecordingStatus::Unknown
+            } else {
+                RecordingStatus::Recording
+            }
+        }
+        _ => RecordingStatus::Paused,
+    }
+}
+
+fn elapsed_text(view: &meeting_state::MeetingView) -> String {
+    view.elapsed
+        .map(|elapsed| stamp(elapsed.as_secs()))
+        .unwrap_or_else(|| "—".into())
+}
+
+fn open_live_timer(s: &State, view: &meeting_state::MeetingView) -> bool {
+    !s.on_live()
+        && s.live.as_ref().is_some_and(|live| {
+            live.session
+                .as_ref()
+                .is_some_and(|session| Some(&session.id) == view.id.as_ref())
+        })
+}
+
+fn pause_capsule(s: &State, p: Palette, view: &meeting_state::MeetingView, id: String) -> El {
+    let status = control_status(s, view);
+    let wire_id = crate::ui::hex::recording_id(s);
+    let start_ms = crate::ui::hex::recording_start_ms(s);
+    let pause = pill::logo(p, false, status);
+    // The built-in backend is exempt from the Hex-derived filter: its
+    // stop availability keys off its own recorder status, so an active
+    // native recording never disables Pause for a missing Hex.
+    let unavailable = if s.native_backend_owns() {
+        super::super::hex::stop_blocked(s)
+    } else {
+        super::super::hex::stop_blocked(s).filter(|_| !s.hex_running() && !s.hex_recording())
+    };
+    let pause = if let Some(reason) = unavailable {
+        pause.help_row(reason).button_disabled(true)
+    } else {
+        let rendered_id = id.clone();
+        pause
+            .button_disabled(view.busy)
+            .on_press(move |s: &mut State| {
+                s.meeting_pause_for(Some(rendered_id.as_str()), wire_id.clone(), start_ms);
+            })
+    };
+    pill::view(
+        p,
+        status,
+        elapsed_text(view),
+        pause,
+        open_live_timer(s, view),
+    )
+}
+
+fn resume_capsule(
+    s: &State,
+    p: Palette,
+    view: &meeting_state::MeetingView,
+    elsewhere: Option<&meeting_state::MeetingView>,
+    id: String,
+) -> El {
+    let another_records = elsewhere.is_some_and(|other| {
+        matches!(
+            other.state,
+            meeting_state::MeetingState::Recording | meeting_state::MeetingState::Starting
+        )
+    });
+    let resume = pill::logo(p, true, RecordingStatus::Paused);
+    let resume = if another_records {
+        resume
+            .help_row("Another meeting is recording")
+            .button_disabled(true)
+    } else {
+        let rendered_id = id.clone();
+        resume
+            .button_disabled(view.busy)
+            .on_press(move |s: &mut State| {
+                s.meeting_resume_for(Some(rendered_id.as_str()));
+            })
+    };
+    pill::view(
+        p,
+        RecordingStatus::Paused,
+        elapsed_text(view),
+        resume,
+        open_live_timer(s, view),
+    )
+}
+
+fn held_capsule(s: &State, p: Palette, view: &meeting_state::MeetingView) -> El {
+    let status = control_status(s, view);
+    pill::view(
+        p,
+        status,
+        elapsed_text(view),
+        pill::held_logo(p, status),
+        open_live_timer(s, view),
+    )
+}
+
+fn start_capsule(p: Palette) -> El {
+    pill::logo_only(
+        pill::start_logo(p).on_press(|s: &mut State| s.new_meeting()),
+        p,
+    )
+}
+
+fn elsewhere_capsule(p: Palette, view: &meeting_state::MeetingView, id: String) -> El {
+    use crate::ui::widgets::pressable;
+    let starting = view.state == meeting_state::MeetingState::Starting;
+    let status = if starting {
+        RecordingStatus::Starting
+    } else {
+        RecordingStatus::Recording
+    };
+    let elapsed = if starting {
+        "Starting".into()
+    } else {
+        elapsed_text(view)
+    };
+    let open_id = id.clone();
+    pressable(pill::view(
+        p,
+        status,
+        elapsed,
+        pill::held_logo(p, status),
+        false,
+    ))
+    .key("recording-elsewhere-pill")
+    .label("Open the active meeting")
+    .help("Open the active meeting")
+    .help_above()
+    .focus_ring(2.0, 2.0, p.accent)
+    .on_press(move |s: &mut State, tx: &mut rune::Tx| {
+        let owns_live = s
+            .live
+            .as_ref()
+            .and_then(|live| live.session.as_ref())
+            .is_some_and(|session| session.id == open_id);
+        if owns_live {
+            s.open_live();
+        } else {
+            s.select(&open_id, tx);
+        }
+    })
+}
+
+fn foreign_stop_shown(s: &State, shown: &meeting_state::MeetingView) -> bool {
+    if !s.on_live()
+        || matches!(
+            shown.state,
+            meeting_state::MeetingState::Recording | meeting_state::MeetingState::Starting
+        )
+        || (!s.hex_recording() && !s.native_recording_active())
+    {
+        return false;
+    }
+    if let Some(active) = crate::ui::hex::recording_id(s).filter(|id| !id.is_empty()) {
+        return !matches!(
+            meeting_parts::owner(&core::state_dir(), &active),
+            Ok(Some(_))
+        );
+    }
+    !s.live
+        .as_ref()
+        .is_some_and(|live| live.session.is_some() && live.owns_observation(s))
+}
+
 pub(in crate::ui) fn parts_control(s: &State, p: Palette) -> Option<El> {
     use crate::ui::{
         icons,
         widgets::{ButtonRole, icon_button},
     };
-    let m = session(s);
-    if s.on_live()
-        && s.live
-            .as_ref()
-            .is_some_and(|live| live.phase == super::Phase::Making)
-    {
-        return None;
-    }
-    let pending_start = m.as_ref().is_some_and(|m| m.pending_start_ms.is_some());
-    let owned_live = s.live.as_ref().is_some_and(|live| {
-        live.session.as_ref().is_some_and(|sess| {
-            sess.phase == SavedPhase::Recording && sess.pending_start_ms.is_none()
-        }) && live.owns_observation(s)
-    });
-    let recording = (is_recording(s, &m) && !pending_start) || owned_live;
-    let show_actions = !pending_start
-        || m.as_ref()
-            .is_some_and(|m| m.phase == SavedPhase::Paused && !m.parts.is_empty());
-    let status = RecordingStatus::for_live(s, s.live.as_ref());
-    let awaiting_owner = pending_start && s.hex_recording();
-    let busy = s.hex_record_busy() || pending_start;
-    let compact_pane = s.app_w.get() - crate::ui::nav::width(s) < 600.0;
-    let generate_shown = !s.on_live()
-        && m.as_ref()
-            .is_some_and(|meeting| meeting.phase != SavedPhase::Ended && !meeting.parts.is_empty())
-        && !recording
-        && show_actions;
-    let shown_part = m
-        .as_ref()
-        .and_then(|meeting| meeting.parts.last())
-        .or_else(|| {
-            s.live
-                .as_ref()
-                .and_then(|live| live.session.as_ref())
-                .and_then(|sess| sess.parts.last())
-        });
-    let foreign_stop = s.hex_recording()
-        && !recording
-        && !(compact_pane && generate_shown)
-        && ((status != RecordingStatus::Starting
-            && (shown_part.is_some_and(|part| {
-                crate::ui::hex::recording_id(s).as_deref() != Some(part.id.as_str())
-            }) || (m.is_none()
-                && s.live.as_ref().is_some_and(|live| live.session.is_some())
-                && crate::ui::hex::recording_id(s).is_some())))
-            || (m.is_some() && shown_part.is_none()));
-    let active_id = owned_live
-        .then(|| {
-            s.live
-                .as_ref()
-                .and_then(|live| live.session.as_ref())
-                .map(|sess| sess.id.clone())
-        })
-        .flatten();
-    let active_elapsed = active_id
-        .as_ref()
-        .filter(|id| m.as_ref().is_none_or(|meeting| &meeting.id != *id))
-        .map(|_| {
-            let live = s.live.as_ref().unwrap();
-            stamp(recording_elapsed_secs(live, live.session.as_ref().unwrap()))
-        });
-    let elapsed = || {
-        if let Some(text) = &active_elapsed {
-            return text.clone();
-        }
-        m.as_ref().map_or_else(
-            || {
-                s.live
-                    .as_ref()
-                    .filter(|live| live.phase == Phase::Recording)
-                    .map(|live| {
-                        stamp(
-                            live.wall_now()
-                                .signed_duration_since(live.wall_start)
-                                .num_seconds()
-                                .max(0) as u64,
-                        )
-                    })
-                    .or_else(|| hex::recording_clock(s))
-                    .unwrap_or_else(|| "—".into())
-            },
-            |meeting| {
-                stamp(s.live.as_ref().map_or(meeting.elapsed_ms() / 1000, |live| {
-                    recording_elapsed_secs(live, meeting)
-                }))
-            },
-        )
-    };
-    let live = s.on_live();
-    let icons_only = recording || m.as_ref().is_some_and(|m| m.phase == SavedPhase::Paused);
-    let compact = s.app_w.get() - crate::ui::nav::width(s) < 600.0;
+    let (shown, elsewhere) = meeting_views(s);
+    let controls = meeting_state::controls(&shown, elsewhere.as_ref());
+    let foreign_stop = foreign_stop_shown(s, &shown);
     let mut control = row()
         .key("meeting-recording-control")
         .items_center()
-        .gap(if icons_only { 8.0 } else { 2.0 })
-        .mr(if icons_only && compact { 8.0 } else { 0.0 });
-    let button = |name, key, glyph| {
-        if icons_only || compact {
-            icon_button(glyph, name, key, ButtonRole::Ghost, p)
-                .size(DOCK_BUTTON, DOCK_BUTTON)
-                .help_above()
-        } else {
-            quiet_button(name, key, p).h(DOCK_BUTTON)
-        }
-    };
-    if !recording
-        && !foreign_stop
-        && !live
-        && status != RecordingStatus::Starting
-        && m.as_ref()
-            .is_none_or(|m| m.phase == SavedPhase::Ended && m.parts.is_empty())
-    {
-        return None;
-    }
-    if status == RecordingStatus::Starting && !awaiting_owner {
-        control = control.child(pill::view(
-            p,
-            status,
-            "Starting".to_owned(),
-            pill::held_logo(p, status),
-            !live,
-        ));
-    } else if recording {
-        let meeting_id = active_id
-            .clone()
-            .or_else(|| m.as_ref().map(|meeting| meeting.id.clone()))
-            .or_else(|| {
-                s.live
+        .gap(8.0);
+    let mut visible = false;
+    for item in controls {
+        match item {
+            meeting_state::Control::StartingPill => {
+                let status = control_status(s, &shown);
+                control = control.child(pill::view(
+                    p,
+                    status,
+                    "Starting".into(),
+                    pill::held_logo(p, status),
+                    false,
+                ));
+                visible = true;
+            }
+            meeting_state::Control::Pause(id) => {
+                control = control.child(pause_capsule(s, p, &shown, id));
+                visible = true;
+            }
+            meeting_state::Control::Resume(id) => {
+                control = control.child(resume_capsule(s, p, &shown, elsewhere.as_ref(), id));
+                visible = true;
+            }
+            meeting_state::Control::Held => {
+                if shown.state == meeting_state::MeetingState::Idle {
+                    if s.on_live() && !foreign_stop {
+                        control = control.child(start_capsule(p));
+                        visible = true;
+                    }
+                } else {
+                    control = control.child(held_capsule(s, p, &shown));
+                    visible = true;
+                }
+            }
+            meeting_state::Control::OpenElsewhere(id) => {
+                if let Some(other) = elsewhere
                     .as_ref()
-                    .and_then(|live| live.session.as_ref())
-                    .filter(|sess| sess.phase == SavedPhase::Recording)
-                    .map(|sess| sess.id.clone())
-            });
-        let wire_id = crate::ui::hex::recording_id(s);
-        let start_ms = crate::ui::hex::recording_start_ms(s);
-        let pause = pill::logo(p, false, status);
-        let unavailable = if s.native_backend_owns() {
-            super::super::hex::stop_blocked(s)
-        } else {
-            super::super::hex::stop_blocked(s).filter(|_| !s.hex_running() && !s.hex_recording())
-        };
-        let pause = if s.native_paused() {
-            let resume_id = meeting_id.clone();
-            pill::logo(p, true, RecordingStatus::Paused)
-                .button_disabled(busy)
-                .on_press(move |s: &mut State| s.meeting_resume_for(resume_id.as_deref()))
-        } else if let Some(reason) = unavailable {
-            pause.help_row(reason).disabled(true).dim(0.5)
-        } else if meeting_id.is_none() {
-            pause
-                .button_disabled(busy)
-                .on_press(|s: &mut State| s.meeting_pause())
-        } else {
-            pause.button_disabled(busy).on_press(move |s: &mut State| {
-                s.meeting_pause_for(meeting_id.as_deref(), wire_id.clone(), start_ms);
-            })
-        };
-        control = control.child(pill::view(p, status, elapsed(), pause, !live));
-    } else if show_actions
-        && m.as_ref()
-            .is_some_and(|m| m.phase != SavedPhase::Ended || !m.parts.is_empty())
-    {
-        let ended_in_hex = m.as_ref().is_some_and(|m| {
-            m.phase == SavedPhase::Ended && m.terminal_reason == Some(TerminalReason::EndedInHex)
-        });
-        let resume = if awaiting_owner || ended_in_hex {
-            pill::held_logo(p, status)
-        } else {
-            pill::logo(p, true, RecordingStatus::Paused)
-                .button_disabled(busy)
-                .on_press(|s: &mut State| s.meeting_resume())
-        };
-        control = control.child(pill::view(p, status, elapsed(), resume, !live));
+                    .filter(|other| other.id.as_deref() == Some(id.as_str()))
+                {
+                    control = control.child(elsewhere_capsule(p, other, id));
+                    visible = true;
+                }
+            }
+            meeting_state::Control::Generate(_)
+            | meeting_state::Control::Update(_)
+            | meeting_state::Control::WritingNotes => {}
+        }
     }
     if foreign_stop {
         let wire_id = crate::ui::hex::recording_id(s);
         let start_ms = crate::ui::hex::recording_start_ms(s);
-        let stop = button("Stop", "hex-stop", &icons::STOP);
+        let compact = s.app_w.get() - crate::ui::nav::width(s) < 600.0;
+        let stop = if compact {
+            icon_button(&icons::STOP, "Stop", "hex-stop", ButtonRole::Ghost, p)
+                .size(DOCK_BUTTON, DOCK_BUTTON)
+                .help_above()
+        } else {
+            quiet_button("Stop", "hex-stop", p).h(DOCK_BUTTON)
+        };
         let stop = if super::super::hex::stop_blocked(s).is_some() {
-            stop.button_disabled(true).dim(0.5)
+            stop.button_disabled(true)
         } else {
             stop.on_press(move |s: &mut State| {
                 s.hex_stop_observed(wire_id.clone(), start_ms);
             })
         };
         control = control.child(stop);
+        visible = true;
     }
-    if let Some(m) = m
-        && !live
-        && m.phase != SavedPhase::Ended
-        && !m.parts.is_empty()
-        && !recording
-        && show_actions
-    {
-        control = control.child(if awaiting_owner {
-            el().size(DOCK_BUTTON, DOCK_BUTTON)
-        } else {
-            button(
-                if m.stale() {
-                    "Update notes"
-                } else {
-                    "Generate notes"
-                },
-                "meeting-generate",
-                &icons::FILE_TEXT,
-            )
-            .button_disabled(busy)
-            .on_press(|s: &mut State| s.meeting_generate())
-        });
-    }
-    Some(control)
+    visible.then_some(control)
+}
+
+fn next_step(s: &State) -> Option<(meeting_state::MeetingView, meeting_state::Control)> {
+    let (shown, elsewhere) = meeting_views(s);
+    meeting_state::controls(&shown, elsewhere.as_ref())
+        .into_iter()
+        .find_map(|control| match control {
+            meeting_state::Control::Generate(_) | meeting_state::Control::Update(_) => {
+                Some((shown.clone(), control))
+            }
+            _ => None,
+        })
 }
 
 /// The meeting whose next step the pill offers, ignoring where Ask leaves room
-/// for it: never off the live page, while Saving notes, while recording, or
-/// while a start is still awaiting its owner in Hex.
-fn generate_meeting_eligible(s: &State) -> Option<meeting_parts::Meeting> {
-    if !s.on_live() {
-        return None;
-    }
-    if s.live
-        .as_ref()
-        .is_some_and(|live| live.phase == super::Phase::Making)
-    {
-        return None;
-    }
-    let m = session(s)?;
-    let pending_start = m.pending_start_ms.is_some();
-    let recording = is_recording(s, &Some(m.clone())) && !pending_start;
-    let show_actions = !pending_start || (m.phase == SavedPhase::Paused && !m.parts.is_empty());
-    if m.phase == SavedPhase::Ended || m.parts.is_empty() || recording || !show_actions {
-        return None;
-    }
-    if pending_start && s.hex_recording() {
-        return None;
-    }
-    Some(m)
+/// for it.
+fn generate_meeting_eligible(
+    s: &State,
+) -> Option<(meeting_state::MeetingView, meeting_state::Control)> {
+    next_step(s)
 }
 
 /// The meeting whose next step the floating pill offers, when that pill should
 /// float: never while the Ask card, its answer thread, an Ask models alert or
 /// the fallback notice covers the space above the bar (a hidden Ask does not).
-fn generate_meeting(s: &State) -> Option<meeting_parts::Meeting> {
+fn generate_meeting(s: &State) -> Option<(meeting_state::MeetingView, meeting_state::Control)> {
     let above_dock = !s.ask_hidden
         && (crate::ui::ask::card_open(s)
             || s.runner_error.is_some()
@@ -472,53 +507,55 @@ fn generate_meeting(s: &State) -> Option<meeting_parts::Meeting> {
 
 /// Whether the next-step pill floats above the Ask bar on the live page.
 pub(in crate::ui) fn generate_pill_shown(s: &State) -> bool {
-    generate_meeting(s).is_some()
+    s.on_live() && generate_meeting(s).is_some()
 }
 
 /// The next-step pill floating above the Ask bar on the live page.
 pub(in crate::ui) fn generate_pill(s: &State, p: Palette) -> Option<El> {
-    let m = generate_meeting(s)?;
-    Some(generate_button(s, p, &m))
+    let (m, control) = generate_meeting(s)?;
+    Some(generate_button(p, &m, &control))
 }
 
 /// The next-step pill drawn inside the Ask stack, above the thread and every
-/// other panel the dock draws, when the floating pill is suppressed: Generate
-/// stays reachable in every Ask state without covering any of them. A hidden
-/// Ask mounts no stack, and the floating pill already covers that case.
+/// other panel the dock draws. On the live page it yields to the floating pill;
+/// saved pages have no floating mount, so the stack always carries it.
 pub(in crate::ui) fn generate_pill_in_stack(s: &State, p: Palette) -> Option<El> {
-    if s.ask_hidden || generate_meeting(s).is_some() {
+    if s.ask_hidden || (s.on_live() && generate_meeting(s).is_some()) {
         return None;
     }
-    let m = generate_meeting_eligible(s)?;
-    Some(generate_button(s, p, &m))
+    let (m, control) = generate_meeting_eligible(s)?;
+    Some(generate_button(p, &m, &control))
 }
 
-fn generate_button(s: &State, p: Palette, m: &meeting_parts::Meeting) -> El {
+fn generate_button(
+    p: Palette,
+    view: &meeting_state::MeetingView,
+    control: &meeting_state::Control,
+) -> El {
     use crate::ui::{icons, widgets::pressable};
-    let pending_start = m.pending_start_ms.is_some();
-    let busy = s.hex_record_busy() || pending_start;
-    let label = if m.stale() {
-        "Update notes"
-    } else {
-        "Generate notes"
+    let (label, id) = match control {
+        meeting_state::Control::Generate(id) => ("Generate notes", id),
+        meeting_state::Control::Update(id) => ("Update notes", id),
+        _ => unreachable!("next-step control"),
     };
     let ink = p.soft;
+    let rendered_id = id.clone();
     pressable(
-        row()
-            .h(32.0)
-            .px(14.0)
-            .gap(6.0)
-            .center()
-            .radius(16.0)
-            .fill(p.card)
-            .border(1.0, p.line)
-            .shadow(4.0, 18.0, p.shadow)
-            .child(
+        crate::ui::kit::live_pill::next_step_pill(
+            [
                 icons::draw(&icons::SUMMARY, icons::INLINE, ink)
                     .key("meeting-generate-icon")
                     .a11y_hidden(),
-            )
-            .child(icons::styled(label, roles::CONTROL.bold().style(), ink).max_lines(1)),
+                icons::styled(label, roles::CONTROL.bold().style(), ink).max_lines(1),
+            ],
+            p,
+        )
+        .px(14.0)
+        .gap(6.0)
+        .center()
+        .fill(p.card)
+        .border(1.0, p.line)
+        .shadow(4.0, 18.0, p.shadow),
     )
     .key("meeting-generate")
     .label(label)
@@ -526,11 +563,24 @@ fn generate_button(s: &State, p: Palette, m: &meeting_parts::Meeting) -> El {
     .hover(p.button_hover)
     .press(p.button_pressed)
     .focus_ring(2.0, 2.0, p.accent)
-    .button_disabled(busy)
-    .on_press(|s: &mut State| s.meeting_generate())
+    .button_disabled(view.busy)
+    .on_press(move |s: &mut State| s.meeting_generate_for(&rendered_id))
 }
 
 pub(in crate::ui) fn status(s: &State, p: Palette) -> Option<El> {
+    let (shown, elsewhere) = meeting_views(s);
+    let controls = meeting_state::controls(&shown, elsewhere.as_ref());
+    if controls
+        .iter()
+        .any(|control| matches!(control, meeting_state::Control::WritingNotes))
+    {
+        return Some(
+            roles::SMALL
+                .wrap("Writing notes", p.soft)
+                .key("meeting-writing-notes")
+                .role("status"),
+        );
+    }
     let m = session(s)?;
     if m.phase == SavedPhase::Ended {
         return (s.on_live() && m.terminal_reason == Some(TerminalReason::EndedInHex)).then(|| {
@@ -539,25 +589,20 @@ pub(in crate::ui) fn status(s: &State, p: Palette) -> Option<El> {
                 .key("meeting-ended-in-hex")
         });
     }
-    if m.phase == SavedPhase::Recording {
+    if !matches!(
+        shown.state,
+        meeting_state::MeetingState::Paused | meeting_state::MeetingState::NotesReady { .. }
+    ) {
         return None;
     }
-    let state = s
-        .live
-        .as_ref()
-        .filter(|live| {
-            live.session
-                .as_ref()
-                .is_some_and(|session| session.id == m.id)
-        })
-        .map_or(RecordingStatus::Paused, |live| {
-            RecordingStatus::for_live(s, Some(live))
-        })
-        .label();
+    let elapsed = shown
+        .elapsed
+        .map(|elapsed| elapsed.as_secs())
+        .unwrap_or_else(|| m.elapsed_ms() / 1000);
     let mut c = col().gap(8.0).child(
         roles::META
             .line(
-                format!("{state} \u{00b7} {} recorded", stamp(m.elapsed_ms() / 1000)),
+                format!("Paused \u{00b7} {} recorded", stamp(elapsed)),
                 p.soft,
             )
             .key("meeting-recorded-time"),
@@ -572,7 +617,11 @@ pub(in crate::ui) fn status(s: &State, p: Palette) -> Option<El> {
     } else if s.hex_finishing_failed(&m.id) {
         c = c.child(super::finishing_failed_notice(s, p));
     }
-    if m.stale() {
+    if matches!(
+        shown.state,
+        meeting_state::MeetingState::NotesReady { stale: true }
+    ) || m.stale()
+    {
         c = c.child(
             roles::SMALL
                 .wrap("New audio since these notes", p.soft)

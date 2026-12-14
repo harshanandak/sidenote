@@ -5368,6 +5368,13 @@ fn core_spec() -> AppSpec<State> {
             ("meeting-parts-writing", |s| live::parts_scene(s, "writing")),
             ("meeting-parts-done", |s| live::parts_scene(s, "done")),
             ("meeting-parts-stale", |s| live::parts_scene(s, "stale")),
+            ("meeting-state-idle", |s| live::parts_pre_recording(s)),
+            ("isolation-a-recording-b-paused", |s| {
+                live::parts_isolation(s, "recording", "paused")
+            }),
+            ("isolation-a-generating-b-ended", |s| {
+                live::parts_isolation(s, "writing", "ended")
+            }),
             ("live-recording", |s| scene_live(s, "", &[])),
             ("live-starting", |s| {
                 hex::scene(s, false);

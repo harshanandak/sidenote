@@ -999,11 +999,7 @@ impl State {
             return;
         }
         self.pause_meeting(false, |s| {
-            if rendered_id.is_none() {
-                s.hex_pause_observed(wire_id, start_ms);
-            } else {
-                s.hex.error = Some("This meeting is not the live recording.");
-            }
+            s.hex_pause_observed(wire_id, start_ms);
         });
     }
     fn pause_meeting(&mut self, generate_notes: bool, fallback: impl FnOnce(&mut Self)) {
@@ -1095,20 +1091,41 @@ impl State {
         if self.updates.applying || self.hex_stop_pending() {
             return;
         }
-        if self.live.is_none()
-            || rendered_id
-                != self
-                    .live
-                    .as_ref()
-                    .and_then(|live| live.session.as_ref())
-                    .map(|m| m.id.as_str())
+        let Some(rendered_id) = rendered_id else {
+            self.meeting_resume();
+            return;
+        };
+        if self
+            .selected
+            .as_deref()
+            .is_some_and(|selected| selected != rendered_id)
         {
             self.hex.error = Some("This meeting is not the live recording.");
             return;
         }
-        if self.native_backend_owns() && self.native_paused() && self.native_matches_live_session()
-        {
-            self.native_resume_recording();
+        if super::meeting_state::elsewhere(self, Some(rendered_id)).is_some_and(|other| {
+            matches!(
+                other.state,
+                super::meeting_state::MeetingState::Recording
+                    | super::meeting_state::MeetingState::Starting
+            )
+        }) {
+            self.hex.error = Some("Another meeting is recording.");
+            return;
+        }
+        let target = self
+            .live
+            .as_ref()
+            .and_then(|live| live.session.as_ref())
+            .filter(|meeting| meeting.id == rendered_id)
+            .cloned()
+            .or_else(|| {
+                meeting_parts::read(&core::state_dir(), rendered_id)
+                    .ok()
+                    .flatten()
+            });
+        if target.is_none() {
+            self.hex.error = Some("This meeting is not the live recording.");
             return;
         }
         self.meeting_resume();
@@ -1171,6 +1188,52 @@ impl State {
         self.generate_live_notes();
     }
 
+    /// Generate notes for the meeting whose control was rendered. Unlike
+    /// `meeting_generate`, this never re-targets the live session or pauses the
+    /// active recorder: a paused or ended meeting's already finished parts are
+    /// enough for the notes input, and notes jobs are keyed by meeting id.
+    pub(in crate::ui) fn meeting_generate_for(&mut self, rendered_id: &str) {
+        if self.hex_stop_pending() || self.updates.applying {
+            return;
+        }
+        let root = core::state_dir();
+        let meeting = self
+            .live
+            .as_ref()
+            .and_then(|live| live.session.as_ref())
+            .filter(|session| session.id == rendered_id)
+            .cloned()
+            .or_else(|| meeting_parts::read(&root, rendered_id).ok().flatten());
+        let Some(meeting) = meeting else {
+            self.hex.error = Some("This meeting is no longer available.");
+            return;
+        };
+        if meeting.pending_start_ms.is_some() || meeting.parts.is_empty() {
+            self.hex.notes_error = Some((
+                rendered_id.into(),
+                "Wait for the recorder to finish all parts, then Generate notes again.",
+            ));
+            return;
+        }
+        if meeting.phase == SavedPhase::Recording {
+            let part = Self::session_recording_id(&meeting);
+            let owns_paused_native = self.native_paused()
+                && part
+                    .as_deref()
+                    .is_some_and(|part| self.native_active_recording_id().as_deref() == Some(part));
+            if owns_paused_native && let Some(part) = part {
+                self.hex_submit_scoped_stop(part, true);
+            } else {
+                self.hex.notes_error = Some((
+                    rendered_id.into(),
+                    "Pause the meeting before generating notes.",
+                ));
+            }
+            return;
+        }
+        self.generate_meeting_notes(meeting, true);
+    }
+
     fn track_notes_request(&mut self, pending: &std::sync::Weak<()>) {
         self.live_notes_requests
             .retain(|request| request.strong_count() > 0);
@@ -1196,7 +1259,8 @@ impl State {
         }
         let root = core::state_dir();
         let id = prepared.id.clone();
-        let preparation = if prepared.phase != SavedPhase::Ended {
+        let unprepared = prepared.requested_parts != prepared.parts.len();
+        let preparation = if prepared.phase != SavedPhase::Ended || unprepared {
             prepared.prepare_notes(&root, &core::meetings_dir())
         } else if retry {
             // Retry submitting input that this request already prepared.
