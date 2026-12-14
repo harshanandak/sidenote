@@ -1869,14 +1869,11 @@ mod listener_tests {
         };
         state.listener_probed(Some(down()), None);
         assert!(state.updates.heal_armed(), "a down probe arms the heal");
-        // Make the armed heal due, so the tick below fires it.
         state.updates.listener_heal_due = Some(
             std::time::Instant::now()
                 .checked_sub(std::time::Duration::from_secs(1))
                 .expect("one second ago"),
         );
-        // An installed build whose window is hidden: Sidenote normally runs
-        // hidden in the tray, so the probe and its heal must keep running.
         LISTENER_INSTALLED_FOR_TESTS.set(Some(true));
         hex::TEST_WINDOW_SHOWN.set(Some(false));
         let mut tx = rune::Tx::default();

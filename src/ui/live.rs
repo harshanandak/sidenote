@@ -1081,8 +1081,6 @@ impl State {
             return;
         }
         let recording = self.hex_recording() || self.native_recording_active();
-        // A native `RecorderStatus::Recording` confirms the start just as a
-        // fresh Hex status does, without needing the Hex ConfirmedStartId cap.
         let confirmed = self.hex_confirmed_recording() || self.native_confirmed_recording();
         let running = self.hex_running() || self.native_recording_active();
         let busy = self.hex_record_busy();

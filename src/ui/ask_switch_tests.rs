@@ -87,7 +87,6 @@ fn a_finished_message_rebuilds_when_its_text_is_edited() {
         shown(&rt, "Ship the beta on Friday."),
         "finished answer shown"
     );
-    // Same length, different words: a length-keyed memo would go stale here.
     rt.update(|s, _| {
         s.saved.messages[1].text = "Ship the beta on Monday!".into();
     });

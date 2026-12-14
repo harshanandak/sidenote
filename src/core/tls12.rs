@@ -66,8 +66,6 @@ impl<In: Transport> Connector<In> for Tls12 {
         let stream = match connector()?.connect(host, captured) {
             Ok(stream) => stream,
             Err(error) => {
-                // A transport failure (a timeout, a reset) says more than
-                // the TLS error it caused.
                 if let Some(first) = take(&first) {
                     return Err(first);
                 }

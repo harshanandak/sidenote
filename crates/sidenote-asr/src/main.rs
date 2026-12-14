@@ -138,9 +138,6 @@ impl Worker {
         };
         match result {
             Ok(transcript) if transcript.salvaged => {
-                // The response carries the mark so the app records a
-                // salvaged (incomplete) decode in its manifest warnings;
-                // the worker log notes it too.
                 eprintln!(
                     "sidenote-asr: request {id} returned a salvaged partial transcript; \
                      it is incomplete by contract"

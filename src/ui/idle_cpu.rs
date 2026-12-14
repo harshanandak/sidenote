@@ -455,12 +455,10 @@ fn idle_cpu_hidden_window_live_ask_does_not_repaint() {
     rt.settle_all();
     rt.frame(0.0);
     drain_background_workers(&mut rt);
-    // A live Ask on the current scope, as its ticker thread leaves it.
     let key = rt.state.ask_key();
     let mut run = AskRun::stand_in("Codex", &["Reading the meeting..."], 3);
     run.live = true;
     rt.state.asks.insert(key, run);
-    // Shown window: the elapsed line repaints on the next frame.
     hex::TEST_WINDOW_SHOWN.set(None);
     let before = rt.stats.commits;
     rt.frame(1.0);
@@ -468,7 +466,6 @@ fn idle_cpu_hidden_window_live_ask_does_not_repaint() {
         rt.stats.commits > before,
         "a visible live Ask did not repaint"
     );
-    // Hidden window: the same live Ask requests no frames and rebuilds nothing.
     hex::TEST_WINDOW_SHOWN.set(Some(false));
     for _ in 0..10 {
         let settled = rt.stats.commits;
@@ -573,8 +570,6 @@ fn idle_cpu_motion_gate_main_scenes() {
             ),
         ],
         &[
-            // Expanding the brief mounts its rows in one frame, by design:
-            // the cards below step down once, with no height animation.
             AllowRow::new(
                 "jerk",
                 "home-cards",
@@ -582,8 +577,6 @@ fn idle_cpu_motion_gate_main_scenes() {
                 "the brief expands instantly by design",
             )
             .max(1),
-            // Focusing Ask springs the card's fill in (the SNAP open spring),
-            // which the flash rule reads as a drift-and-snap.
             AllowRow::new(
                 "flash",
                 "ask-wrap",
@@ -591,8 +584,6 @@ fn idle_cpu_motion_gate_main_scenes() {
                 "the Ask card springs its fill in on focus, by design",
             )
             .max(1),
-            // Typing fades the prompt chips out and the chip row slides;
-            // the more-prompts chip's step changes once mid-fade.
             AllowRow::new(
                 "jerk",
                 "ask-more-prompts",

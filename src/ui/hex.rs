@@ -1479,8 +1479,6 @@ impl State {
                                 live.generate_after_pause = true;
                             }
                             self.hex_check_stop();
-                            // The native stop completion is applied here, so
-                            // only now may the retained recorder be released.
                             self.release_native_recorder();
                         } else {
                             self.hex_spawn(|e| Msg::ObservedStatus(sample_status(|| e.status())));
@@ -1526,10 +1524,6 @@ impl State {
                         });
                         if let Action::Stop(recording, _) = action {
                             self.hex_stop_failed(recording, &e, checked, applied);
-                            // Retain the native recorder while its recording
-                            // is still active so a repeated Stop reaches the
-                            // same backend; release it only on a terminal
-                            // outcome with nothing left recording.
                             if !self.native_recording_active() {
                                 self.release_native_recorder();
                             }
@@ -1920,9 +1914,6 @@ impl State {
 
     fn hex_record_dispatch_failed(&mut self, command: RecordCommand) {
         let native_confirmed = self.native_confirmed_recording();
-        // Mirror `hex_done`: release the retained recorder only when no native
-        // recording is active, so a failed Stop (or a Start that may have
-        // landed) keeps the backend a retry must reach instead of orphaning it.
         if !self.native_recording_active() {
             self.release_native_recorder();
         }
@@ -1977,8 +1968,6 @@ impl State {
     /// Hex status sample does. An idle snapshot after an active one ends the
     /// watcher with the recording that fed it.
     pub(super) fn apply_native_live(&mut self, mut live: NativeLive) {
-        // A snapshot queued before its recorder was released (or superseded by
-        // a newer watcher) must not resurrect cleared native state.
         if self.hex.native_recorder.is_none()
             || live.generation != self.hex.native_watcher_generation
         {
@@ -2474,9 +2463,6 @@ impl State {
             });
             guard.finish(completion);
         }) {
-            // Keep the retained native recorder until the stop completion is
-            // applied in `hex_done`, so a failed stop can be retried against
-            // the same backend instance.
             self.hex.notes_stop_recording = generate_notes.then_some(recording);
         }
     }

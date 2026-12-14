@@ -863,8 +863,6 @@ mod tests {
 
     #[test]
     fn a_salvaged_wire_response_maps_to_a_salvaged_transcript() {
-        // The mark must survive onto Transcript so session.rs's manifest
-        // warning path (transcript.salvaged) fires in production.
         let transcript =
             transcript_from_wire(1_000, "partial".to_owned(), Vec::new(), None, None, true);
         assert!(transcript.salvaged);

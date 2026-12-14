@@ -310,9 +310,6 @@ impl OfflineGgufSession {
                         ParakeetVocabularyOptions {
                             boost: Some(VOCABULARY_BOOST_NATS),
                             sounds_like: Vec::new(),
-                            // transcribe.cpp 0.6.0 adds contextual terms (indices
-                            // corroborated by foreground context); the protocol
-                            // carries plain terms, so none are corroborated.
                             contextual_terms: Vec::new(),
                         },
                     )),
@@ -416,9 +413,6 @@ impl OfflineGgufSession {
                 },
             };
             timed.salvaged |= part_salvaged;
-            // A stock phrase ("Thank you.", "Okay.") decoded from a piece
-            // the detector heard nothing in is invented speech for
-            // silence (Hex #3575); drop the whole part.
             if unheard && sidenote_recorder::silence_phrase::is_silence_phrase(&transcript.text) {
                 continue;
             }
@@ -1155,18 +1149,14 @@ mod tests {
 
     #[test]
     fn a_last_word_the_detector_misses_is_still_decoded() {
-        // The pause the cut sat in, then a short soft word, then the tail:
-        // the level hears it even though the detector did not.
         let mut seed = 5;
         let mut tail = noise(300, -60.0, &mut seed);
         tail.extend(noise(250, -30.0, &mut seed));
         tail.extend(noise(200, -60.0, &mut seed));
         assert!(speech_level(&tail));
         assert!(worth_decoding(true, &tail));
-        // Room noise alone the detector hears nothing in stays skipped.
         assert!(!speech_level(&noise(800, -60.0, &mut seed)));
         assert!(!worth_decoding(true, &noise(800, -60.0, &mut seed)));
-        // A piece the detector did hear always goes to the decoder.
         assert!(worth_decoding(false, &noise(800, -60.0, &mut seed)));
     }
 

@@ -149,8 +149,6 @@ fn suppress_microphone_utterances(
             spoken.len() >= SENTENCE_WORDS,
         ) {
             dropped_utterances += 1;
-            // Bleed can run straight into the user's own sentence; a sentence
-            // the signal shows is local survives its echoing neighbours.
             for (index, entry) in utterance {
                 let words = tokens(&entry.text);
                 dropped[index] = signal(entry.start_ms, entry.end_ms) != Some(Signal::Local)
@@ -193,7 +191,6 @@ fn verbatim_echo(
     }
     let start = start_ms.saturating_sub(ECHO_WINDOW_MS);
     let mut first = remote.partition_point(|item| item.start_ms < start);
-    // A long remote turn can start before the window and still end inside it.
     while first > 0 && remote[first - 1].max_end_ms > start {
         first -= 1;
     }
@@ -201,8 +198,6 @@ fn verbatim_echo(
         .iter()
         .take_while(|item| item.start_ms < end_ms + ECHO_WINDOW_MS)
         .any(|item| {
-            // Echo follows the remote speech; the margins absorb the two
-            // tracks' independent chunk boundaries.
             if item.end_ms <= start || item.start_ms > start_ms + LEAD_MS {
                 return false;
             }
@@ -357,8 +352,6 @@ mod tests {
 
     #[test]
     fn a_trailing_fragment_of_a_remote_turn_is_echo() {
-        // Real Slack huddle bleed: the microphone re-hears the end of the
-        // remote sentence as its own turn.
         let entries = vec![
             entry(
                 Source::System,
@@ -404,14 +397,12 @@ mod tests {
                 4_000,
                 "Please send the revised release checklist tomorrow.",
             ),
-            // Same moment, different words: double-talk.
             entry(
                 Source::Microphone,
                 1_050,
                 3_800,
                 "Wait, which checklist are we sending?",
             ),
-            // The user starts first and keeps their own words.
             entry(
                 Source::Microphone,
                 1_200,
@@ -441,8 +432,6 @@ mod tests {
             entry(Source::Microphone, 11_000, 11_400, "Right."),
             entry(Source::Microphone, 12_600, 13_000, "Yeah."),
         ];
-        // Bleed means the signal itself says the microphone heard the
-        // call, so only a signal that finds local speech is tested here.
         for signal in [Some(Signal::Local), None] {
             let (kept, count) = suppress_echo(entries.clone(), move |_, _| signal);
             assert_eq!(count, 0, "{signal:?}");

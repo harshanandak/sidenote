@@ -171,9 +171,6 @@ pub fn spawn_watcher(
                     }
                     sent_idle = true;
                 }
-                // Back off only once idle has held for a few polls, so a
-                // recording that starts right after an idle spell is still
-                // picked up at the caller's poll rate first.
                 if matches!(shown, LiveStatus::Idle) {
                     idle_polls = idle_polls.saturating_add(1);
                 } else {
@@ -249,7 +246,6 @@ mod tests {
             poll_delay(Duration::from_millis(250), false),
             Duration::from_millis(250)
         );
-        // A slower caller poll is never shortened.
         assert_eq!(
             poll_delay(Duration::from_secs(5), true),
             Duration::from_secs(5)

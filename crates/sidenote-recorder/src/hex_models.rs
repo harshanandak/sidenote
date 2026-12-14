@@ -634,8 +634,6 @@ mod tests {
 
     #[test]
     fn a_removed_catalog_model_in_the_hex_folder_is_left_alone() {
-        // SenseVoice Small left the catalog; a file already in Hex's shared
-        // folder is not an error, never matches, and is never touched.
         let contents = b"orphaned sensevoice weights".to_vec();
         let (_root, dir, _path) = hex_dir(&contents);
         let orphan = dir.join("SenseVoiceSmall-Q8_0.gguf");
