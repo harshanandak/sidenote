@@ -976,6 +976,9 @@ pub fn run() -> ! {
                 WaitResult::FallbackPoll => {
                     let pass = crate::core::idle_pass::Span::begin("listener_pass");
                     run_full_listener_pass();
+                    if next_due.is_some_and(|due| Instant::now() >= due) {
+                        start_listener_workers();
+                    }
                     drop(pass);
                 }
                 WaitResult::Change(pending) => {
@@ -998,6 +1001,9 @@ pub fn run() -> ! {
                             ));
                         }
                     } else if pending.queues {
+                        start_listener_workers();
+                    }
+                    if next_due.is_some_and(|due| Instant::now() >= due) {
                         start_listener_workers();
                     }
                     drop(pass);

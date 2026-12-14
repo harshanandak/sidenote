@@ -581,7 +581,7 @@ fn dispatch_completions_ids(
     log: fn(&str),
 ) -> DeferredOutcome {
     let mut busy = BTreeSet::new();
-    let deferred = match source {
+    let mut deferred = match source {
         Ok(source) => match source.drain_ids(ids, |meeting| {
             let outcome = crate::listener::completion::handoff(meeting.id())?;
             if outcome == crate::listener::completion::Acceptance::DeferredBusy {
@@ -589,18 +589,25 @@ fn dispatch_completions_ids(
             }
             outcome.acknowledge()
         }) {
-            Ok(deferred) => deferred,
+            Ok((deferred, retry)) => (deferred, retry),
             Err(error) => {
                 log(&format!("recording source: {error:?}"));
-                BTreeMap::new()
+                (BTreeMap::new(), BTreeSet::new())
             }
         },
         Err(error) => {
             log(&format!("recording source: {error:?}"));
-            BTreeMap::new()
+            (BTreeMap::new(), BTreeSet::new())
         }
     };
-    DeferredOutcome { deferred, busy }
+    for id in deferred.1 {
+        busy.insert(id.clone());
+        deferred.0.entry(id).or_default();
+    }
+    DeferredOutcome {
+        deferred: deferred.0,
+        busy,
+    }
 }
 
 fn watch_tick_once(

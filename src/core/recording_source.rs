@@ -92,6 +92,8 @@ fn valid_id(id: &str) -> bool {
 
 /// Completed inputs and an optional full listing, including incomplete inputs, for receipt retention.
 pub type CatchUp = (Vec<CompletedMeeting>, Option<BTreeSet<String>>);
+/// Targeted discovery result: completed meetings, removed IDs, and transient capture failures to retry.
+pub type TargetedCatchUp = (Vec<CompletedMeeting>, BTreeSet<String>, BTreeSet<String>);
 
 /// Adapters subscribe before catch-up here. Poll must replay unacknowledged IDs;
 /// neither a timestamp high-water mark nor a transient event stream is sufficient.
@@ -110,12 +112,12 @@ pub trait Source {
     ) -> Result<CatchUp, Error> {
         self.catch_up()
     }
-    /// Targeted catch-up for a specific set of dirty meeting IDs; returns `(completed, removed)`.
+    /// Targeted catch-up for a specific set of dirty meeting IDs; returns `(completed, removed, retry)`.
     fn catch_up_ids(
         &mut self,
         _ids: &BTreeSet<String>,
         delivered: &BTreeMap<String, String>,
-    ) -> Result<(Vec<CompletedMeeting>, BTreeSet<String>), Error> {
+    ) -> Result<TargetedCatchUp, Error> {
         let (meetings, retained) = self.catch_up_excluding(delivered)?;
         let removed = retained
             .map(|present| {
@@ -126,7 +128,7 @@ pub trait Source {
                     .collect()
             })
             .unwrap_or_default();
-        Ok((meetings, removed))
+        Ok((meetings, removed, BTreeSet::new()))
     }
     fn stop(&mut self) {}
 }
@@ -215,12 +217,12 @@ impl<S: Source> Session<S> {
         &mut self,
         ids: &BTreeSet<String>,
         mut enqueue: impl FnMut(&CompletedMeeting) -> io::Result<()>,
-    ) -> Result<BTreeMap<String, String>, Error> {
+    ) -> Result<(BTreeMap<String, String>, BTreeSet<String>), Error> {
         if self.stopped {
             return Err(Error::Stopped);
         }
         if ids.is_empty() {
-            return Ok(BTreeMap::new());
+            return Ok((BTreeMap::new(), BTreeSet::new()));
         }
         let _lock = store_io::lock(&self.cursor.with_extension("lock"))
             .map_err(|e| Error::Cursor(e.kind()))?;
@@ -228,7 +230,7 @@ impl<S: Source> Session<S> {
             let _read = super::idle_pass::Span::begin("cursor_reads");
             store_io::read(&self.cursor).map_err(|e| Error::Cursor(e.kind()))?
         };
-        let (meetings, removed) = self.source.catch_up_ids(ids, &cursor.revisions)?;
+        let (meetings, removed, retry) = self.source.catch_up_ids(ids, &cursor.revisions)?;
         let mut pruned = false;
         for id in &removed {
             pruned |= cursor.delivered.remove(id);
@@ -237,7 +239,8 @@ impl<S: Source> Session<S> {
         if pruned {
             store_io::write(&self.cursor, &cursor).map_err(|e| Error::Cursor(e.kind()))?;
         }
-        self.deliver_meetings(&mut cursor, meetings, &mut enqueue)
+        let deferred = self.deliver_meetings(&mut cursor, meetings, &mut enqueue)?;
+        Ok((deferred, retry))
     }
 
     fn deliver_meetings(
