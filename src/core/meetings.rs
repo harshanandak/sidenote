@@ -1122,6 +1122,43 @@ pub(super) fn scan_in_mode(root: &Path, pending: bool) -> (Vec<Meeting>, Vec<Str
     scan_in_filtered(&state, root, pending, &suppressed, None)
 }
 
+fn load_scan_folder(
+    state: &Path,
+    folder: &Path,
+    pending: bool,
+    track_skipped: bool,
+) -> (Option<Meeting>, Option<String>, usize) {
+    let id = folder.file_name().unwrap_or_default().to_string_lossy();
+    if super::recording_guard::hidden(state, folder, &id) {
+        return (None, None, 0);
+    }
+    let saved = match saved_meeting(folder) {
+        Ok(saved) => saved,
+        Err(_) => {
+            super::file_reads::not_refreshed(folder);
+            return (None, Some(format!("Could not read meeting {id}")), 0);
+        }
+    };
+    let loaded = if saved {
+        Meeting::load_inner(folder, false, None, pending.then_some(state)).map(Some)
+    } else if pending {
+        scan_pending(folder, None, Some(state))
+    } else {
+        return (None, None, 0);
+    };
+    match loaded {
+        Ok(m) => (m, None, 0),
+        Err(error) => {
+            super::file_reads::not_refreshed(folder);
+            if track_skipped && error.is::<InvalidSummary>() {
+                (None, None, 1)
+            } else {
+                (None, Some(format!("Could not read meeting {id}")), 0)
+            }
+        }
+    }
+}
+
 fn scan_in_filtered(
     state: &Path,
     root: &Path,
@@ -1131,6 +1168,7 @@ fn scan_in_filtered(
 ) -> (Vec<Meeting>, Vec<String>) {
     let mut meetings = Vec::new();
     let mut errors = Vec::new();
+    let mut folders = Vec::new();
     match super::file_reads::dir_iter(root) {
         Ok(entries) => {
             for entry in entries.take(super::file_reads::ENTRIES_MAX) {
@@ -1143,44 +1181,70 @@ fn scan_in_filtered(
                     }
                 };
                 let id = folder.file_name().unwrap_or_default().to_string_lossy();
-                if suppressed.contains(id.as_ref())
-                    || super::recording_guard::hidden(state, &folder, &id)
-                {
-                    continue;
-                }
-                let saved = match saved_meeting(&folder) {
-                    Ok(saved) => saved,
-                    Err(_) => {
-                        super::file_reads::not_refreshed(&folder);
-                        errors.push(format!("Could not read meeting {id}"));
-                        continue;
-                    }
-                };
-                let loaded = if saved {
-                    Meeting::load_inner(&folder, false, None, pending.then_some(state)).map(Some)
-                } else if pending {
-                    scan_pending(&folder, None, Some(state))
-                } else {
-                    continue;
-                };
-                match loaded {
-                    Ok(Some(m)) => meetings.push(m),
-                    Ok(None) => {}
-                    Err(error) => {
-                        super::file_reads::not_refreshed(&folder);
-                        if let Some(count) = skipped.as_deref_mut()
-                            && error.is::<InvalidSummary>()
-                        {
-                            *count += 1;
-                        } else {
-                            errors.push(format!("Could not read meeting {id}"));
-                        }
-                    }
+                if !suppressed.contains(id.as_ref()) {
+                    folders.push(folder);
                 }
             }
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(_) => errors.push("Could not read the meetings folder".into()),
+    }
+    let track_skipped = skipped.is_some();
+    if super::file_reads::refreshing() && folders.len() > 8 {
+        let workers = std::thread::available_parallelism()
+            .map_or(4, |n| n.get().clamp(2, 6))
+            .min(folders.len());
+        let chunk_size = folders.len().div_ceil(workers);
+        let chunks: Vec<_> = std::thread::scope(|s| {
+            let handles: Vec<_> = folders
+                .chunks(chunk_size)
+                .map(|chunk| {
+                    s.spawn(move || {
+                        let scope = super::file_reads::Scope::begin();
+                        let mut part_meetings = Vec::with_capacity(chunk.len());
+                        let mut part_errors = Vec::new();
+                        let mut part_skipped = 0usize;
+                        for folder in chunk {
+                            let (meeting, error, skip) =
+                                load_scan_folder(state, folder, pending, track_skipped);
+                            if let Some(meeting) = meeting {
+                                part_meetings.push(meeting);
+                            }
+                            if let Some(error) = error {
+                                part_errors.push(error);
+                            }
+                            part_skipped += skip;
+                        }
+                        (part_meetings, part_errors, part_skipped, scope.take_cache())
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|handle| handle.join().unwrap())
+                .collect()
+        });
+        for (part_meetings, part_errors, part_skipped, cache) in chunks {
+            meetings.extend(part_meetings);
+            errors.extend(part_errors);
+            if let Some(count) = skipped.as_deref_mut() {
+                *count += part_skipped;
+            }
+            super::file_reads::merge_cache(cache);
+        }
+    } else {
+        for folder in &folders {
+            let (meeting, error, skip) = load_scan_folder(state, folder, pending, track_skipped);
+            if let Some(meeting) = meeting {
+                meetings.push(meeting);
+            }
+            if let Some(error) = error {
+                errors.push(error);
+            }
+            if let Some(count) = skipped.as_deref_mut() {
+                *count += skip;
+            }
+        }
     }
     meetings.sort_by(|a, b| b.started.cmp(&a.started).then(b.id.cmp(&a.id)));
     (meetings, errors)
@@ -1847,5 +1911,56 @@ mod recycle_tests {
             fs::read(source.join("transcript.ndjson")).unwrap(),
             b"synthetic"
         );
+    }
+
+    #[test]
+    fn parallel_scan_inside_refresh_scope_matches_sequential_and_merges_file_reads() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("state");
+        let meetings_dir = dir.path().join("meetings");
+        fs::create_dir_all(&state).unwrap();
+        fs::create_dir_all(&meetings_dir).unwrap();
+        for i in 0..12 {
+            let id = format!("1700000000000-{i}");
+            let folder = meetings_dir.join(&id);
+            fs::create_dir_all(&folder).unwrap();
+            fs::write(
+                folder.join("manifest.json"),
+                serde_json::json!({
+                    "created_at_ms": 1_700_000_000_000i64 + i * 60_000,
+                    "status": "complete",
+                    "duration_ms": null
+                })
+                .to_string(),
+            )
+            .unwrap();
+            fs::write(
+                folder.join("english-summary.json"),
+                serde_json::json!({"title": format!("Meeting {i}")}).to_string(),
+            )
+            .unwrap();
+            fs::write(
+                folder.join("tasks.json"),
+                serde_json::json!({"tasks": [{"i": 0, "project": format!("Project {i}")}]})
+                    .to_string(),
+            )
+            .unwrap();
+        }
+        let suppressed = std::collections::BTreeSet::new();
+        let (seq, seq_err) =
+            super::scan_in_filtered(&state, &meetings_dir, true, &suppressed, None);
+        assert!(seq_err.is_empty(), "{seq_err:?}");
+        let scope = super::super::file_reads::Scope::begin();
+        let (par, par_err) =
+            super::scan_in_filtered(&state, &meetings_dir, true, &suppressed, None);
+        assert!(par_err.is_empty(), "{par_err:?}");
+        let pipe = super::super::load_pipeline(&par);
+        assert_eq!(seq.len(), 12);
+        assert_eq!(par.len(), 12);
+        assert_eq!(pipe.len(), 12);
+        let seq_ids: Vec<_> = seq.iter().map(|m| m.id.as_str()).collect();
+        let par_ids: Vec<_> = par.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(seq_ids, par_ids);
+        assert!(scope.stats().reads >= 24);
     }
 }

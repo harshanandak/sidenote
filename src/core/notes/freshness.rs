@@ -78,9 +78,22 @@ pub(in crate::core) fn observe(
 ) -> NotesFreshness {
     let english_transcript = (|| {
         let state = state.filter(|_| super::queue::valid_id(id))?;
+        let receipt_file = receipt_path(state, id);
+        if file_reads::refreshing() {
+            let expected = format!("{id}.json");
+            let present = file_reads::entries(&state.join("local/notes-receipts-v1"))
+                .ok()?
+                .iter()
+                .any(|entry| entry.file_name().to_str() == Some(expected.as_str()));
+            if !present {
+                return None;
+            }
+        } else if !receipt_file.try_exists().ok()? {
+            return None;
+        }
         let claim = Snapshot::open_file(&folder.join(&meeting_job::contract().lock_file)).ok()?;
         claim.try_lock_shared().ok()?;
-        let raw = Snapshot::read_file(&receipt_path(state, id), 4096).ok()?;
+        let raw = Snapshot::read_file(&receipt_file, 4096).ok()?;
         let [receipt, _]: [Option<Receipt>; 2] = serde_json::from_slice(&raw).ok()?;
         let receipt = receipt?;
         blake3::Hash::from_hex(receipt.revision.strip_prefix("t1:")?).ok()?;

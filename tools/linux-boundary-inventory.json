@@ -229,7 +229,7 @@
 
   "src/core/meeting_watch.rs": "d91a4ab8737a331c29a1c4bdf9e7698cceaa508d2b2ac02dfd7b40481741893c",
 
-  "src/core/meetings.rs": "3a9d30c2309b2c533fd1abd6343f35fdb35c37a176874dbbd6aae639551ca740",
+  "src/core/meetings.rs": "3e3f2768f674836567964064e2572437707df612cc41d7a66ae9691ee6735f19",
 
   "src/core/meetings/paused_delete_tests.rs": "042150a0ac662b1b349a1c0fd1f239b11fe83c785377b4e693715970d9724a9a",
 
@@ -249,7 +249,7 @@
 
   "src/core/notes/external_baselines.rs": "1b269582e3eb74ce59bfe1a246e305061d8e90acee0283d0db4819d310ac3459",
 
-  "src/core/notes/freshness.rs": "9404c7c83cf50563ebe1b65543f315d66cec4792da9d1d80ff791fda548be7ad",
+  "src/core/notes/freshness.rs": "7e78c6e292e3d9c21eca9ad44690516b825de3ae2322f4ac4fc4187aedca1001",
 
   "src/core/notes/joined.rs": "0356178fd105b0f629a721813770c829a546f7edf3b0d359582db7e73850a6d1",
 
@@ -307,7 +307,7 @@
 
   "src/core/provider/local_models.rs": "3b5b587c87173ae4af6ff298a9215126cb228c2cef0fb97ffcd168a61b8b865f",
 
-  "src/core/recording_guard.rs": "5d30689412333308edc807a8217b0db8c762058383232486c4599e2b004b0e9a",
+  "src/core/recording_guard.rs": "6b781dc9de94ac030b86c3663002c5800fadf0a9b2f0df2f9b99c1fd58b09158",
 
   "src/core/recording_source.rs": "ea2ffff73a7a2c0b703940fe09307bde30d9d5adcbcb5ca0419b01d16ae58a2c",
 
@@ -373,7 +373,7 @@
 
   "src/core/sync_state.rs": "a3737563ed4a2ae70a8251927bd59fdb221b7f5a08c24a9749a12edf02994758",
 
-  "src/core/tasks.rs": "64821db877439c22b63a0cc35a0989662325cafe7e3cd96ba15c8dec11db929d",
+  "src/core/tasks.rs": "c58059a65dc60c9cb36b067613f3a4e1ce5072de3226103339eeb53ffe9d37f1",
 
   "src/core/tasks_board.rs": "8f5a42ca8e567a2dcec60d7be25e46447de4a18cf3ced72a9c8f7a2919b89b0e",
 
@@ -545,7 +545,7 @@
 
   "src/ui/memory/settled.rs": "9f1d05838bbb0703de1759b3ab6ee253993b93abeb3bdb70c2930072a2f5ebcc",
 
-  "src/ui/mod.rs": "32d6578dcff6bc56acab4ee26112c89174dca7c5f38f3ab89460a4142928f6a9",
+  "src/ui/mod.rs": "b35f228ea146ec4174e11c63e24de5ca55275aa8203bc839c0df4fb0e720e106",
 
   "src/ui/models.rs": "e232d9c92e1a25e6fe822a69ff9d6782c29b3dfb41865ad73afdb3159f3e0425",
 

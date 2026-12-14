@@ -90,6 +90,9 @@ impl Models {
     pub fn has_local_files(&self, id: &str) -> bool {
         self.installed.contains(id) || self.partial.contains(id)
     }
+    pub fn is_busy(&self) -> bool {
+        !self.jobs.is_empty() || !self.pack_queue.is_empty()
+    }
     /// Whether `id` is actually installed (complete, receipt-backed), not merely partial.
     pub fn is_installed(&self, id: &str) -> bool {
         self.installed.contains(id)
