@@ -44,6 +44,7 @@ impl Radius {
     pub const NOTICE: f32 = 14.0;
     pub const SHEET: f32 = 18.0;
     pub const ICON_BUTTON: f32 = 16.0;
+    pub const NEXT_STEP: f32 = 15.0;
     pub const LIVE_PILL: f32 = 16.0;
     pub const ASK: f32 = 24.0;
     pub const SEGMENTED: f32 = 9.0;
@@ -68,6 +69,7 @@ impl Size {
     pub const CHIP: f32 = 26.0;
     pub const SEGMENT_COMPACT: f32 = 26.0;
     pub const LIVE_PILL: f32 = 32.0;
+    pub const NEXT_STEP: f32 = 30.0;
     pub const SWITCH_W: f32 = 34.0;
     pub const SWITCH_H: f32 = 20.0;
     pub const SWITCH_KNOB: f32 = 16.0;
@@ -222,9 +224,10 @@ mod tests {
                 Radius::BUTTON,
                 Radius::NOTICE,
                 Radius::SHEET,
+                Radius::NEXT_STEP,
                 Radius::LIVE_PILL,
             ),
-            (8.0, 12.0, 12.0, 13.0, 14.0, 14.0, 18.0, 16.0)
+            (8.0, 12.0, 12.0, 13.0, 14.0, 14.0, 18.0, 15.0, 16.0)
         );
         assert_eq!(
             (
@@ -260,6 +263,7 @@ mod tests {
                 Size::CHIP,
                 Size::SEGMENT_COMPACT,
                 Size::LIVE_PILL,
+                Size::NEXT_STEP,
                 Size::SWITCH_W,
                 Size::SWITCH_H,
                 Size::SWITCH_KNOB,
@@ -267,7 +271,7 @@ mod tests {
                 Size::SEARCH_W,
                 Size::DIALOG_W,
             ),
-            (26.0, 26.0, 32.0, 34.0, 20.0, 16.0, 20.0, 230.0, 340.0)
+            (26.0, 26.0, 32.0, 30.0, 34.0, 20.0, 16.0, 20.0, 230.0, 340.0)
         );
         let up = Elevation::float_up(hex("#112233").unwrap(), hex("#00000066").unwrap());
         assert_eq!(
