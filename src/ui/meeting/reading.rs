@@ -387,7 +387,10 @@ fn header(
         status: status_chip(s, k, m, p, layer),
     }
     .build(p)
-    .children(crate::ui::live::parts_status(s, p))
+    .children(
+        crate::ui::live::parts_status(s, p)
+            .map(|status| status.mb(crate::ui::kit::tokens::Space::X16)),
+    )
     .children(project::form(s, k, &m.id, p))
 }
 
@@ -510,6 +513,9 @@ fn narrative(
         );
     }
     if (!m.has_summary() && draft.is_none()) || !summary_has_content(summary, !steps.is_empty()) {
+        if notes_status::job_in_progress(s, m) {
+            return body;
+        }
         return body.child(notes_status::meeting_banner(s, m, p).unwrap_or_else(|| {
             roles::READ
                 .wrap("No summary is available for this meeting.", p.soft)
@@ -641,7 +647,12 @@ fn narrative(
     }
     body
         // The rows have no gap of their own (column gap 0), so a bordered banner needs its own room.
-        .children(notes_status::meeting_banner(s, m, p).map(|banner| banner.mt(16.0)))
+        // In-progress jobs are announced by the header status line, not repeated here.
+        .children(
+            notes_status::meeting_banner(s, m, p)
+                .filter(|_| !notes_status::job_in_progress(s, m))
+                .map(|banner| banner.mt(16.0)),
+        )
         .children(crate::ui::notes_status::provenance(m, p))
 }
 
@@ -1906,8 +1917,29 @@ mod tests {
                 shown(&rt, "meeting-notes-state-text", expected);
             } else {
                 section_absent(&rt, "meeting-notes-state-text");
-                let banner = text_under(&rt, "notes-state-banner");
-                assert!(banner.iter().any(|text| text == expected));
+                assert_eq!(
+                    element(&rt, "meeting-writing-notes").text.as_deref(),
+                    Some(expected)
+                );
+                let texts: Vec<_> = rt
+                    .elements()
+                    .into_iter()
+                    .filter_map(|element| element.text)
+                    .collect();
+                assert_eq!(
+                    texts.iter().filter(|text| *text == expected).count(),
+                    1,
+                    "{expected} must appear once"
+                );
+                for other in ["Waiting for the transcript", "Writing notes"] {
+                    if other != expected {
+                        assert!(
+                            !texts.iter().any(|text| text == other),
+                            "{other} must not repeat the header status"
+                        );
+                    }
+                }
+                section_absent(&rt, "notes-state-banner");
             }
             if expected == "Summary failed" {
                 let banner = text_under(&rt, "notes-state-banner");
@@ -2021,6 +2053,56 @@ mod tests {
         section_absent(&rt, "meeting-notes-state-text");
         let banner = text_under(&rt, "notes-state-banner");
         assert!(banner.iter().any(|text| text == "Preparing notes…"));
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn queued_and_running_notes_show_one_header_status_line() {
+        if reading_test_in_parent("queued_and_running_notes_show_one_header_status_line") {
+            return;
+        }
+        let id = header_fixture(106, false, true, Some("routed"));
+        let mut rt = reading_page(&id, 1320.0, None);
+        for (record, expected, other) in [
+            (
+                r#"{"state":"queued","message":"waiting for transcript revision"}"#,
+                "Waiting for the transcript",
+                "Writing notes",
+            ),
+            (
+                r#"{"state":"running"}"#,
+                "Writing notes",
+                "Waiting for the transcript",
+            ),
+        ] {
+            rt.update(|s, _| {
+                let job: crate::ui::notes_status::Job = serde_json::from_str(record).unwrap();
+                s.ai_notes.jobs.insert(id.clone(), job);
+            });
+            rt.settle_all();
+            rt.frame(0.0);
+            let header = element(&rt, "meeting-writing-notes");
+            assert_eq!(header.text.as_deref(), Some(expected));
+            let texts: Vec<_> = rt
+                .elements()
+                .into_iter()
+                .filter_map(|element| element.text)
+                .collect();
+            assert_eq!(
+                texts.iter().filter(|text| *text == expected).count(),
+                1,
+                "{expected} must appear once"
+            );
+            assert!(
+                !texts.iter().any(|text| text == other),
+                "{other} must not repeat the header status"
+            );
+            section_absent(&rt, "notes-state-banner");
+            assert_eq!(
+                element(&rt, "sec-context").rect[1] - (header.rect[1] + header.rect[3]),
+                crate::ui::kit::tokens::Space::X16
+            );
+        }
         isolated_process::acknowledge_pass();
     }
 

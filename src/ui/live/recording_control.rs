@@ -10,6 +10,7 @@ use sidenote::core::{
     self,
     live::{RECOVERY_START_TOLERANCE_MS, STOP_START_TOLERANCE_MS},
     meeting_parts::{self, Phase as SavedPhase, TerminalReason},
+    notes::JobState,
 };
 
 #[path = "pill.rs"]
@@ -597,9 +598,15 @@ pub(in crate::ui) fn status(s: &State, p: Palette) -> Option<El> {
         .iter()
         .any(|control| matches!(control, meeting_state::Control::WritingNotes))
     {
+        let label = shown
+            .id
+            .as_deref()
+            .and_then(|id| s.ai_notes.jobs.get(id))
+            .map(crate::ui::notes_status::job_label)
+            .unwrap_or_else(|| crate::ui::notes_status::label(&JobState::Running));
         return Some(
             roles::SMALL
-                .wrap("Writing notes", p.soft)
+                .wrap(label, p.soft)
                 .key("meeting-writing-notes")
                 .role("status"),
         );

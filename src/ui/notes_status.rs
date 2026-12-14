@@ -142,7 +142,7 @@ pub fn visible_copy(
     Some((job_label(job), summary_message(job, selected)))
 }
 
-fn job_label(job: &Job) -> &'static str {
+pub(in crate::ui) fn job_label(job: &Job) -> &'static str {
     if job.waiting_for_transcript() {
         "Waiting for the transcript"
     } else {
@@ -360,6 +360,13 @@ pub(super) fn multipart_banner(
         return banner_with(s, id, s.ai_notes.jobs.get(id)?, p, true);
     }
     phase_banner(s, id, phase, p)
+}
+
+/// Whether this meeting's notes job is still queued or running. The saved
+/// meeting page announces that once in its header status line, so its narrative
+/// banner must not repeat it; failed jobs keep theirs for their action.
+pub(in crate::ui) fn job_in_progress(s: &State, m: &Meeting) -> bool {
+    job(s, m).is_some_and(|job| matches!(job.state, JobState::Queued | JobState::Running))
 }
 
 pub fn meeting_banner(s: &State, m: &Meeting, p: Palette) -> Option<El> {
