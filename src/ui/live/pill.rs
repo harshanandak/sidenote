@@ -1,8 +1,8 @@
 use super::{El, Palette, RecordingStatus, State, roles};
 use crate::ui::widgets::{ASK_HEIGHT, ButtonRole, button};
-use rune::{Icon, el, icon, row, text};
+use rune::{Icon, el, icon, text};
 
-const HEIGHT: f32 = 32.0;
+const HEIGHT: f32 = crate::ui::kit::tokens::Size::LIVE_PILL;
 /// Height of the recording capsule: the Ask bar's height, so the capsule
 /// and the bar share one baseline and one top edge.
 pub(super) const CAPSULE_HEIGHT: f32 = ASK_HEIGHT;
@@ -99,16 +99,9 @@ pub(super) fn view(
     } else {
         (natural_width, style)
     };
-    row()
-        .key("recording-logo-pill")
-        .h(CAPSULE_HEIGHT)
-        .w(width)
-        .radius(CAPSULE_HEIGHT / 2.0)
-        .fill(p.chip)
-        .items_center()
-        .gap(TIMER_START - HEIGHT)
-        .child(logo)
-        .child(
+    crate::ui::kit::live_pill::live_capsule(
+        [
+            logo,
             text(elapsed)
                 .key("recording-pill-time")
                 .font(style)
@@ -133,7 +126,12 @@ pub(super) fn view(
                     }
                 })
                 .preserve_focus_on_press(true),
-        )
+        ],
+        p,
+    )
+    .key("recording-logo-pill")
+    .w(width)
+    .gap(TIMER_START - HEIGHT)
 }
 
 #[cfg(test)]

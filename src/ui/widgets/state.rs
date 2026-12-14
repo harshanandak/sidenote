@@ -1,20 +1,12 @@
 //! Shared states for page content and short progress messages.
 use super::{BannerKind, banner};
 use crate::ui::{State, icons, roles, theme};
-use rune::{El, col, row};
+use rune::{El, row};
 use rune_kit::Spinner;
 use theme::Palette;
 
 pub(in crate::ui) fn empty_state(title: &str, body: &str, action: Option<El>, p: Palette) -> El {
-    col()
-        .w_full()
-        .min_w(0.0)
-        .items_start()
-        .pt(40.0)
-        .gap(4.0)
-        .child(roles::COMPACT_SECTION.wrap(title, p.ink).w_full())
-        .child(roles::SMALL.wrap(body, p.soft).w_full())
-        .children(action.map(|action| action.mt(4.0)))
+    crate::ui::kit::empty_state::empty_state(title, body, action, p)
 }
 
 pub(in crate::ui) fn loading_state(label: &str, s: &State, p: Palette) -> El {
@@ -41,8 +33,9 @@ pub(in crate::ui) fn error_state(title: &str, body: &str, retry: Option<El>, p: 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::kit::tokens::Space;
     use crate::ui::widgets::quiet_button;
-    use rune::{Env, Runtime, accesskit::Role};
+    use rune::{Env, Runtime, accesskit::Role, col};
 
     #[test]
     fn empty_state_has_title_body_and_optional_action() {
@@ -73,8 +66,12 @@ mod tests {
             };
             let [x, y, _, h] = rect("No meetings yet");
             assert_eq!(h, 20.0);
-            let [body_x, body_y, ..] = rect("Summaries will appear here.");
-            assert_eq!((x, y, body_x, body_y - (y + h)), (0.0, 40.0, 0.0, 4.0));
+            let [body_x, body_y, _, body_h] = rect("Summaries will appear here.");
+            assert_eq!(body_h, 19.0);
+            assert_eq!(
+                (x, y, body_x, body_y - (y + h)),
+                (0.0, Space::X26, 0.0, Space::X6)
+            );
             assert_eq!(rt.find("open-meetings").is_some(), has_action);
         }
     }
