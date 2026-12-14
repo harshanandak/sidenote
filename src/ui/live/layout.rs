@@ -485,6 +485,7 @@ mod tests {
         );
         assert!(rt.find("recording-open").is_none());
         assert!(rt.find("recording-pill-wave").is_none());
+        assert!(rt.find("meeting-resume").is_none());
     });
 
     facts_fixture!(timeout_keeps_a_waveform_on_the_pause_action, |rt| {

@@ -58,6 +58,8 @@ fn confirm(api: &Fixture, state: &mut State, id: &'static str) {
         report(api, state, "recording", Some(id));
     }
     assert_recording(state, id);
+    state.live.as_mut().unwrap().began -=
+        crate::ui::live::START_WAIT + std::time::Duration::from_secs(1);
 }
 
 fn record(id: &str) -> Option<Meeting> {
