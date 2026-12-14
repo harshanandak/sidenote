@@ -145,7 +145,7 @@ pub fn eligibility(root: &Path, meetings: &Path, id: &str) -> io::Result<Eligibi
         let _lock = store_io::lock(&path.with_extension("lock"))?;
         let mut state: State = store_io::read(&path)?;
         state.short = false;
-        state.input_revision = revision.clone();
+        state.input_revision = None;
         store_io::write(&path, &state)?;
     }
     let classification = classify_input(&meetings.join(id));
@@ -594,6 +594,40 @@ mod tests {
         assert_eq!(
             eligibility(&root, &meetings, ID).unwrap(),
             Eligibility::Short
+        );
+        assert_eq!(crate::core::meeting_router::inputs::body_reads(), reads);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn stale_short_clear_does_not_create_an_eligible_receipt() {
+        let root = fixture();
+        let meetings = root.join("meetings");
+        write(&root, serde_json::json!(2000), &"Synthetic ".repeat(25));
+        assert_eq!(
+            eligibility(&root, &meetings, ID).unwrap(),
+            Eligibility::Short
+        );
+        write(&root, serde_json::Value::Null, &"Unfinished ".repeat(31));
+        assert_eq!(
+            eligibility(&root, &meetings, ID).unwrap(),
+            Eligibility::Unknown
+        );
+        let revision = crate::core::recording_source::revision::input(&meetings.join(ID)).unwrap();
+        assert_eq!(receipt_at(&root, ID, &revision), None);
+        assert_eq!(
+            eligibility(&root, &meetings, ID).unwrap(),
+            Eligibility::Unknown
+        );
+        write(&root, serde_json::json!(60000), &"Different ".repeat(31));
+        assert_eq!(
+            eligibility(&root, &meetings, ID).unwrap(),
+            Eligibility::Eligible
+        );
+        let reads = super::super::meeting_router::inputs::body_reads();
+        assert_eq!(
+            eligibility(&root, &meetings, ID).unwrap(),
+            Eligibility::Eligible
         );
         assert_eq!(crate::core::meeting_router::inputs::body_reads(), reads);
         fs::remove_dir_all(root).unwrap();
