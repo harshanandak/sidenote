@@ -727,8 +727,6 @@ fn native_confirmed_start_binds_without_the_hex_cap() {
         Some("1765262400000-7"),
         "a native AcceptedConfirmed id binds without the Hex cap"
     );
-    // The shared test storage must not keep this pending record: a later
-    // test's sync scan would restore it as a live start.
     let record_dir = root.join("local/meeting-parts");
     let _ = std::fs::remove_file(record_dir.join(format!("{meeting_id}.json")));
     let _ = std::fs::remove_file(record_dir.join(format!("{meeting_id}.lock")));

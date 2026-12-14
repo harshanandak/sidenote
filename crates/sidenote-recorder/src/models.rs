@@ -420,12 +420,7 @@ pub const MODELS: &[ModelDefinition] = &[
     ModelDefinition {
         id: TranscriptionModelId::CohereTranscribe2,
         name: "Cohere Transcribe 2",
-        // Measured at 93x on Apple M5 Ultra Metal (Q8_0, word timestamps, 8.6 s
-        // English clip). Upstream reports 9.41x on Ryzen 7 PRO 4750U Vulkan
-        // (~1.17x Cohere v1's 7.58-8.46x on the same rig).
         realtime: "~93x",
-        // LibriSpeech test-clean Q8_0, transcribe.cpp's published conversion
-        // benchmark (FLEURS 14-language mean 4.31%, en 3.27%).
         word_error_rate: Some(1.37),
         streams: false,
         runtime: ModelRuntime::Gguf(&COHERE_2_ARTIFACT),
@@ -436,12 +431,7 @@ pub const MODELS: &[ModelDefinition] = &[
     ModelDefinition {
         id: TranscriptionModelId::CohereTranscribe2Nano,
         name: "Cohere Transcribe 2 Nano",
-        // Measured at 110x on Apple M5 Ultra Metal (Q8_0, word timestamps, 8.6 s
-        // English clip). Upstream reports 31.34x on Ryzen 7 PRO 4750U Vulkan
-        // (~3.3x Cohere 2.0's 9.41x on the same rig).
         realtime: "~110x",
-        // LibriSpeech test-clean Q8_0, transcribe.cpp's published conversion
-        // benchmark (FLEURS 14-language mean 5.67%, en 4.05%).
         word_error_rate: Some(1.59),
         streams: false,
         runtime: ModelRuntime::Gguf(&COHERE_2_NANO_ARTIFACT),
@@ -715,14 +705,10 @@ mod tests {
                 "apple_speech",
             ]
         );
-        // Orphan tolerance: a saved sense_voice_small selection is unknown to
-        // this build, so a loader falls back to its default instead of
-        // failing; it must not parse back into a catalog model.
         assert_eq!(
             "sense_voice_small".parse::<TranscriptionModelId>(),
             Err("unknown transcription model: sense_voice_small".to_owned())
         );
-        // And neither zh nor ja routing recommends it any more.
         for language in ["zh", "ja"] {
             assert!(
                 choices_for_runtime(language)
@@ -803,8 +789,6 @@ mod tests {
                 "{language}"
             );
         }
-        // Japanese stays on Whisper, and Cohere v1 stays in the catalog with
-        // its wire name, so saved selections keep working.
         assert_eq!(
             badges("ja"),
             [(
@@ -834,7 +818,6 @@ mod tests {
             };
             assert_eq!(artifact.architecture, "cohere_v2");
         }
-        // Cohere v1 keeps its earlier behaviour: no detection, English for auto.
         let v1 = definition(TranscriptionModelId::CohereTranscribe);
         assert!(!v1.supports_language_detection);
         assert_eq!(v1.language_for("auto"), "en");

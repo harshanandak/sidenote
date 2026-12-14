@@ -2706,12 +2706,6 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
             changed = true;
         }
     }
-    // The elapsed seconds of a running Ask redraw once a second, woken by its
-    // ticker -- but only while that Ask's thread is on screen. A hidden or
-    // minimized window, a folded-away Ask bar, or a live run belonging to
-    // another scope must not repaint a thread nobody can see; showing the
-    // window or the thread attributes the elapsed time on that frame, as the
-    // Hex pause does (`hex::window_shown` is false while iconic).
     if !headless && hex::window_shown() && !s.ask_hidden {
         match s.asks.get(&s.ask_key()).filter(|run| run.live) {
             Some(run) => {
@@ -4556,7 +4550,6 @@ fn core_spec() -> AppSpec<State> {
             // The meeting page with each tab, the transcript panel with a search hit, and the
             // "..." menu. All read the invented meetings in tools/ui-fixtures/screens.
             ("screens-summary", scene_screens),
-            // Tooling-only hot-view fixtures for frame-profile measurement (tools/perf).
             ("perf-home", scene_perf_home),
             ("perf-ask", scene_perf_ask),
             ("perf-meeting", scene_perf_meeting),

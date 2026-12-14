@@ -86,12 +86,9 @@ mod tests {
     #[test]
     fn only_the_seam_after_a_question_mark_is_decoded_again() {
         let asked = pieces(&["Can you check whether the backup finished?"]);
-        // The question and the tail after it decode as one clip.
         assert_eq!(seam_windows(&asked, true), vec![0..2]);
-        // The recording's own last piece may end in a real question.
         assert!(seam_windows(&asked, false).is_empty());
 
-        // An early question leaves every later chunk cached.
         let early = pieces(&["Did it work?", "Then send the log.", "And close it."]);
         assert_eq!(seam_windows(&early, true), vec![0..2]);
         assert_eq!(seam_windows(&early, false), vec![0..2]);
@@ -99,7 +96,6 @@ mod tests {
         let middle = pieces(&["make exports faster?", "for files like this."]);
         assert_eq!(seam_windows(&middle, false), vec![0..2]);
 
-        // Consecutive questions merge into one run; separate ones stay apart.
         let chained = pieces(&["One?", "Two?", "three.", "Four.", "Five？", "six."]);
         assert_eq!(seam_windows(&chained, false), vec![0..3, 4..6]);
         let to_tail = pieces(&["One.", "Two?", "Three?"]);

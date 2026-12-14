@@ -709,10 +709,6 @@ impl NativeRecorder {
                 retryable: true,
             });
         }
-        // A failed intermediate `transcribing` write is superseded by this
-        // final write: it must not force a `Failed` status or error result
-        // when the final manifest lands, so a settled stop reports the same
-        // success to its first and repeated callers.
         if let Some(message) = &transcribing_write_error {
             manifest.extra.insert(
                 "transcribing_manifest_error".to_owned(),
@@ -893,16 +889,11 @@ impl NativeRecorder {
             }
         }
         entries.sort_by_key(|entry| (entry.start_ms, source_order(entry.source)));
-        // Signal-level bleed plus word-level echo (Hex #3699): a
-        // microphone utterance repeating remote speech in order is echo
-        // even when the envelope hears local speech.
         let (kept, suppressed) =
             crate::echo_words::suppress_echo(entries, |start, end| envelope.assess(start, end));
         let kept: Vec<TranscriptEntry> = kept
             .into_iter()
             .filter(|entry| {
-                // A call app's spoken start announcement is nobody's
-                // speech (the live path drops it too).
                 !crate::announcements::is_call_announcement(
                     entry.source,
                     entry.start_ms,
@@ -921,9 +912,6 @@ impl NativeRecorder {
             );
         }
         if !transcription_warnings.is_empty() {
-            // Hex's manifest `warnings`, carried in `extra` here: skipped or
-            // salvaged chunks are recorded, never presented as a clean
-            // complete transcript, and never fail the meeting on their own.
             manifest.extra.insert(
                 "transcription_warnings".to_owned(),
                 serde_json::Value::Array(
@@ -2123,11 +2111,6 @@ fn run_transcription(
         if fatal_error.is_some() || runs[index].stopped {
             continue;
         }
-        // A held chunk ending in "?" is re-decoded together with this
-        // chunk when it is the next piece of the same track (Hex #3724:
-        // only the seam, never the whole recording again). If the seam
-        // decode fails, the held entry is published as first read and
-        // this chunk is decoded on its own below.
         if let Some(held_chunk) = held.take() {
             let mut seam_consumed = false;
             if held_chunk.source == job.source && crate::pause_seams::asks_at_seam(&held_chunk.text)
@@ -2183,9 +2166,6 @@ fn run_transcription(
                         }
                         seam_consumed = true;
                     }
-                    // An empty seam decode consumed nothing: fall through
-                    // so the held chunk is published as first read and the
-                    // current chunk is decoded on its own below.
                 }
             }
             if seam_consumed {
@@ -2235,8 +2215,6 @@ fn run_transcription(
                 let message = error.to_string();
                 note_error(&mut first_error, message.clone());
                 if fatal_transcribe_error(&error) {
-                    // Fatal: Hex's Chunked::Unavailable. No later chunk can
-                    // succeed on a missing model or a dead worker.
                     note_error(&mut fatal_error, message);
                     continue;
                 }
@@ -2251,10 +2229,6 @@ fn run_transcription(
             Ok(Ok(transcript)) => {
                 runs[index].consecutive_failures = 0;
                 let text = transcript.text.trim().to_owned();
-                // A quiet piece (no frame at speech level) whose whole
-                // decode is a stock phrase is the recognizer inventing
-                // speech for silence (Hex #3575); drop it. The ASR worker
-                // applies the same drop against its loaded detector.
                 let unheard = !speech_level(&job.samples);
                 let text = crate::silence_phrase::drop_silence_phrase(unheard, text);
                 if text.is_empty() {
@@ -2273,8 +2247,6 @@ fn run_transcription(
                 }
                 decoded_speech += 1;
                 if crate::pause_seams::asks_at_seam(&text) {
-                    // Withhold until the next chunk shows whether the
-                    // question mark is real (Hex #3724 seam re-decode).
                     held = Some(HeldChunk {
                         source: job.source,
                         start_ms: job.start_ms,
@@ -2331,10 +2303,6 @@ fn run_transcription(
             ));
         }
     }
-    // Fatal failures and all-speech-chunk failures fail the meeting's
-    // transcription; isolated skipped chunks only warn. A decode that
-    // returned empty text (silence) is not decoded speech, so a run whose
-    // every speech chunk failed still fails here.
     let dropped_error = if let Some(fatal) = fatal_error {
         Some(fatal)
     } else if attempted > 0 && decoded_speech == 0 && total_failed > 0 {
@@ -3605,8 +3573,6 @@ mod tests {
         });
         recorder.stop(&id).unwrap();
         let manifest = read_manifest(&folder);
-        // One chunk decoded before the panics: the bad chunks are skipped
-        // with a warning (Hex #3662), not a failed meeting.
         assert_eq!(manifest.status, MeetingStatus::Complete);
         assert!(manifest.error.is_none(), "{:?}", manifest.error);
         let live = manifest.extra["live_transcription_error"].as_str().unwrap();

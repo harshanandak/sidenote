@@ -114,9 +114,9 @@ pub const COHERE_ARTIFACT: GgufArtifact = GgufArtifact {
     architecture: "cohere_asr",
     variant: "cohere-transcribe-03-2026",
 };
-// Cohere Transcribe 2.0 (2.15B, Apache-2.0) and 2.0 Nano (0.45B, Apache-2.0),
-// converted to GGUF and quantized to Q8_0 by handy-computer:
-// 2.0 holds 1,112 F32 + 667 Q8_0 tensors; Nano holds 580 F32 + 335 Q8_0 tensors.
+/// Cohere Transcribe 2.0 (2.15B, Apache-2.0) and 2.0 Nano (0.45B, Apache-2.0),
+/// converted to GGUF and quantized to Q8_0 by handy-computer:
+/// 2.0 holds 1,112 F32 + 667 Q8_0 tensors; Nano holds 580 F32 + 335 Q8_0 tensors.
 pub const COHERE_2_ARTIFACT: GgufArtifact = GgufArtifact {
     filename: "cohere-transcribe-2.0-Q8_0.gguf",
     revision: "c5ee570b152bafdede71a08da15a10526d889209",

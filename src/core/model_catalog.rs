@@ -305,10 +305,6 @@ impl ModelStore {
         }
         // No proxy from the environment: an HTTPS_PROXY with a user and password would be sent
         // as Proxy-Authorization, possibly over plain HTTP. Nothing secret leaves this request.
-        // On Windows the agent caps HTTPS at TLS 1.2 (see `download_agent`).
-        // One agent serves every piece of every file in this install, so
-        // ureq keeps its connections alive per host (Hex #3746); a failure
-        // rebuilds it, dropping the pooled connections.
         let mut source = HttpPieceSource {
             agent: new_download_agent(),
             url: "",
@@ -491,10 +487,6 @@ fn download_pieces(
             }
         };
         check()?;
-        // A 200 for a ranged request means the server (or a proxy)
-        // ignored `Range`: the body starts at byte 0, so stream it whole
-        // in this one pass instead of capping it at this piece and
-        // re-requesting a range the server will ignore again.
         let mut range_ignored = false;
         if response.status == 200 {
             offset = 0;
@@ -529,9 +521,6 @@ fn download_pieces(
         let mut buffer = [0; 64 * 1024];
         let mut last = Instant::now();
         // The per-read timeout restarts on every byte, so a server trickling one byte at a
-        // time never trips it. After a minute in one piece, require a floor rate; the
-        // .part resumes. Reads stop at this piece's end for a ranged (206)
-        // piece; a range-ignored (200) body is streamed whole to `total`.
         let piece_end = if range_ignored {
             total
         } else {
@@ -582,17 +571,12 @@ fn download_pieces(
         output.sync_all()?;
         drop(output);
         if range_ignored && offset < total {
-            // The whole-body pass ended short: re-requesting would get
-            // the same short 200 forever, so fail here instead. The
-            // `.part` holds a prefix from byte 0, which a later ranged
-            // resume can continue from if the server honours ranges.
             return Err(store_io::invalid(
                 "Server ignored the download range and sent a short body. \
                  Try again later; it will resume.",
             ));
         }
         if offset == start_offset {
-            // The piece moved nothing; retrying the same range would spin.
             failures += 1;
             if failures >= PIECE_ATTEMPTS {
                 return Err(io::Error::new(
@@ -605,8 +589,6 @@ fn download_pieces(
             sleep(Duration::from_secs(2));
             continue;
         }
-        // The piece completed and advanced the offset: only now does the
-        // consecutive-failure counter reset.
         failures = 0;
         size = next_piece_size(size, piece_started.elapsed());
     }
@@ -847,8 +829,6 @@ mod integrity_tests {
             .expect("a transcribe-cpp catalog model")
             .id;
         let base = tempfile::tempdir().unwrap();
-        // ModelStore::new(state) roots at <state>/models; pretend that root
-        // is Hex's shared models folder.
         let hex_models = base.path().join("models");
         let dir = hex_models.join(id);
         fs::create_dir_all(&dir).unwrap();
@@ -862,7 +842,6 @@ mod integrity_tests {
             "removing inside Hex's dir must be refused"
         );
         assert_eq!(fs::read(&shared).unwrap(), bytes, "shared file changed");
-        // No lock file or other trace was created in the shared dir either.
         assert_eq!(
             fs::read_dir(&hex_models)
                 .unwrap()
@@ -872,10 +851,8 @@ mod integrity_tests {
             vec![std::ffi::OsString::from(id)]
         );
 
-        // The same remove against Sidenote-owned paths (no Hex dirs) works.
         store.remove_with_hex_dirs(id, &[]).unwrap();
         assert!(!dir.exists());
-        // And a Hex-managed catalog model is refused outright.
         let hex_id = catalog()
             .iter()
             .find(|m| m.runtime == Runtime::Hex)
@@ -969,9 +946,6 @@ mod integrity_tests {
 
     #[test]
     fn a_range_ignoring_server_is_streamed_whole_in_one_pass() {
-        // Total exceeds one (first) piece, and the download resumes
-        // mid-file: the old capped-piece handling looped forever
-        // re-reading the first piece.
         let total = FIRST_PIECE + 100_000;
         let root = tempfile::tempdir().unwrap();
         let part = root.path().join("synthetic.bin.part");

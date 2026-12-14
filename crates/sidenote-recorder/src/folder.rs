@@ -408,7 +408,6 @@ mod tests {
         let decoded: MeetingManifest = serde_json::from_str(old).unwrap();
         assert!(decoded.tags.is_empty());
         assert!(!decoded.extra.contains_key("tags"));
-        // Untanged manifests serialize without the field, as before.
         let rewritten = serde_json::to_string(&decoded).unwrap();
         let value: serde_json::Value = serde_json::from_str(&rewritten).unwrap();
         assert!(value.get("tags").is_none());

@@ -617,7 +617,6 @@ mod tests {
             );
             assert!(refused.contains("on this computer"), "{refused}");
         }
-        // The hint names only what is missing (upstream's cases).
         assert_eq!(k_quant_hint(true, false, true), "");
         assert_eq!(
             k_quant_hint(false, true, false),
@@ -631,9 +630,6 @@ mod tests {
 
     #[test]
     fn a_local_sensevoice_file_still_profiles_after_the_catalog_drop() {
-        // SenseVoice Small left the downloadable catalog for its upstream
-        // licence, but the sensevoice import architecture stays: an existing
-        // local GGUF still profiles as a found file, with no catalog match.
         let bytes = gguf(
             &[
                 ("general.architecture", "sensevoice"),

@@ -1255,12 +1255,6 @@ fn summary_sections(s: &State, m: &Meeting, p: Palette, mut body: El) -> El {
         return body;
     }
 
-    // The pure summary content is memoized in two segments around the Tasks
-    // section: it rebuilds only when the summary fingerprint, the
-    // back-highlight target (`s.back`, read by every point row), the palette
-    // or the font epoch changes. The Tasks section between the segments and
-    // the Memory footer after them stay live -- they read task ticks, notes
-    // jobs and settled memory, not the summary.
     let key = (
         summary_fingerprint(m, summary),
         s.back.as_deref(),
