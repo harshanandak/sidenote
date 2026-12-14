@@ -1,6 +1,8 @@
 //! Embeds assets/icon/meetings.ico in sidenote.exe as its Windows icon (resource ID 1, the
 //! one Explorer, the taskbar and the Start menu use). Calls the GNU toolchain's windres, which
-//! build.ps1 puts on PATH next to `as` and `gcc`. Also sets the Windows main-thread stack.
+//! build.ps1 puts on PATH next to `as` and `gcc`. Also reserves 8 MB for the Windows main
+//! thread, as Linux does: Rune 43cf6115 overflows the 1 MB default on the headless scene path
+//! in debug builds.
 use std::{env, path::PathBuf, process::Command};
 
 fn main() {
@@ -9,8 +11,6 @@ fn main() {
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
-    // Windows reserves 1 MB for the main thread; Linux gives 8 MB. Rune 43cf6115 frames
-    // overflow 1 MB on the headless scene path in debug builds, so match Linux.
     if env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
         println!("cargo:rustc-link-arg-bins=/STACK:8388608");
     } else {
