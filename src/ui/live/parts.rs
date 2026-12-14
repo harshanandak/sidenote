@@ -1225,20 +1225,19 @@ impl State {
             ));
             return;
         }
+        if let Some(active) = hex::recording_id(self).filter(|id| !id.is_empty())
+            && (self.hex_recording() || self.native_recording_active())
+            && (meeting.pending_start_id.as_deref() == Some(active.as_str())
+                || meeting.parts.iter().any(|part| part.id == active))
+        {
+            self.hex_submit_scoped_stop(active, true);
+            return;
+        }
         if meeting.phase == SavedPhase::Recording {
-            let part = Self::session_recording_id(&meeting);
-            let owns_paused_native = self.native_paused()
-                && part
-                    .as_deref()
-                    .is_some_and(|part| self.native_active_recording_id().as_deref() == Some(part));
-            if owns_paused_native && let Some(part) = part {
-                self.hex_submit_scoped_stop(part, true);
-            } else {
-                self.hex.notes_error = Some((
-                    rendered_id.into(),
-                    "Pause the meeting before generating notes.",
-                ));
-            }
+            self.hex.notes_error = Some((
+                rendered_id.into(),
+                "Pause the meeting before generating notes.",
+            ));
             return;
         }
         self.generate_meeting_notes(meeting, true);

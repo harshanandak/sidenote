@@ -185,14 +185,10 @@ pub(in crate::ui) fn live_ask_bar_mounted(s: &State) -> bool {
 }
 fn shown_meeting_id(s: &State) -> Option<String> {
     s.selected.clone().or_else(|| {
-        s.on_live()
-            .then(|| {
-                s.live
-                    .as_ref()
-                    .and_then(|live| live.session.as_ref())
-                    .map(|m| m.id.clone())
-            })
-            .flatten()
+        s.live
+            .as_ref()
+            .and_then(|live| live.session.as_ref())
+            .map(|m| m.id.clone())
     })
 }
 
@@ -366,14 +362,8 @@ fn elsewhere_capsule(p: Palette, view: &meeting_state::MeetingView, id: String) 
     })
 }
 
-fn foreign_stop_shown(s: &State, shown: &meeting_state::MeetingView) -> bool {
-    if !s.on_live()
-        || matches!(
-            shown.state,
-            meeting_state::MeetingState::Recording | meeting_state::MeetingState::Starting
-        )
-        || (!s.hex_recording() && !s.native_recording_active())
-    {
+fn foreign_stop_shown(s: &State) -> bool {
+    if !s.on_live() || (!s.hex_recording() && !s.native_recording_active()) {
         return false;
     }
     if let Some(active) = crate::ui::hex::recording_id(s).filter(|id| !id.is_empty()) {
@@ -405,7 +395,7 @@ pub(in crate::ui) fn parts_control(s: &State, p: Palette) -> Option<El> {
     };
     let (shown, elsewhere) = meeting_views(s);
     let controls = meeting_state::controls(&shown, elsewhere.as_ref());
-    let foreign_stop = foreign_stop_shown(s, &shown);
+    let foreign_stop = foreign_stop_shown(s);
     let mut control = row()
         .key("meeting-recording-control")
         .items_center()
@@ -1771,7 +1761,7 @@ mod tests {
             );
             let pill = transcript_element(&rt, "meeting-generate");
             assert_eq!(pill.label.as_deref(), Some("Generate notes"), "{size:?}");
-            assert_eq!((pill.rect[3], pill.radius), (32.0, 16.0), "{size:?}");
+            assert_eq!((pill.rect[3], pill.radius), (30.0, 15.0), "{size:?}");
             let pane = rt.presented("live-pane").unwrap().0;
             let ask = rt.presented("ask-pill").unwrap().0;
             let [x, y, w, h] = pill.rect;

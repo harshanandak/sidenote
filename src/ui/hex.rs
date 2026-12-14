@@ -2799,8 +2799,8 @@ pub(super) fn part_elapsed_ms(s: &State) -> Option<u64> {
         return Some(elapsed);
     }
     s.hex
-        .recording()?
-        .elapsed_seconds
+        .recording()
+        .and_then(|r| elapsed(s, r))
         .map(|s| s.saturating_mul(1000))
 }
 

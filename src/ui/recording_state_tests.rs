@@ -324,14 +324,18 @@ fn recording_clock_stays_visible_on_the_live_page() {
     rt.frame(0.2);
     assert!(
         rt.find("recording-logo-pill").is_some(),
-        "the owned recording keeps its Ask pill on another meeting"
+        "the active recording keeps its Ask pill on another meeting"
     );
-    assert_eq!(&element(&rt, "meeting-pause").rect[2..], &[32.0, 48.0]);
+    let elsewhere = element(&rt, "recording-elsewhere-pill");
+    assert_eq!(elsewhere.label.as_deref(), Some("Open the active meeting"));
+    assert_eq!(elsewhere.rect[3], 48.0);
+    assert!(rt.find("meeting-pause").is_none());
+    assert!(rt.find("meeting-resume").is_none());
     assert!(rt.find("hex-pause").is_none());
     assert!(rt.find("hex-stop").is_none());
 
-    rt.update(|s, _| s.open_live());
-    rt.frame(0.2);
+    tap(&mut rt, "recording-elsewhere-pill");
+    assert!(rt.state.on_live());
     assert!(rt.find("meeting-pause").is_some());
     assert!(
         rt.find("recording-open").is_none(),
@@ -489,13 +493,19 @@ Checking the recording\u{2026}"
         s.load_saved();
     });
     rt.frame(0.2);
-    let managed = element(&rt, "meeting-pause");
-    assert!(managed.label.as_deref().unwrap().starts_with("Pause"));
+    let elsewhere = element(&rt, "recording-elsewhere-pill");
+    assert_eq!(elsewhere.label.as_deref(), Some("Open the active meeting"));
+    assert!(rt.find("meeting-pause").is_none());
     assert!(rt.find("hex-stop").is_none());
     assert!(rt.find("hex-pause").is_none());
     assert!(rt.find("recording-pill-mark").is_some());
+    tap(&mut rt, "recording-elsewhere-pill");
+    assert!(rt.state.on_live());
 
     rt.update(|s, _| {
+        s.selected = Some(OTHER.into());
+        s.live_open = false;
+        s.load_saved();
         let Some(Ok(status)) = &mut s.hex.status else {
             unreachable!()
         };
@@ -503,11 +513,9 @@ Checking the recording\u{2026}"
     });
     rt.frame(0.2);
     assert!(rt.find("hex-pause").is_none());
-    let stop = element(&rt, "hex-stop");
-    let stop_name = stop.label.unwrap();
-    assert!(stop_name.starts_with("Stop"), "{stop_name}");
-    assert!(!stop_name.contains("Pause"), "{stop_name}");
-    assert!(rt.find("meeting-pause").is_none() && rt.find("recording-pill-mark").is_none());
+    assert!(rt.find("hex-stop").is_none());
+    assert!(rt.find("meeting-pause").is_none());
+    assert!(rt.find("recording-elsewhere-pill").is_some());
     hex_records(&mut rt);
     rt.update(|s, _| {
         s.selected = Some(MEETING.into());

@@ -107,11 +107,6 @@ fn owns_recorder_snapshot(s: &State, m: &Meeting, live: Option<&Live>) -> bool {
     live.is_some_and(|live| live.owns_observation(s))
 }
 
-fn snapshot_names_another_meeting(s: &State, m: &Meeting, live: Option<&Live>) -> bool {
-    hex::recording_id(s).filter(|id| !id.is_empty()).is_some()
-        && !owns_recorder_snapshot(s, m, live)
-}
-
 fn elapsed_for(
     s: &State,
     m: Option<&Meeting>,
@@ -185,12 +180,11 @@ pub(in crate::ui) fn derive(s: &State, id: Option<&str>) -> MeetingView {
     let phase_recording =
         m.phase == SavedPhase::Recording || live.is_some_and(|live| live.phase == Phase::Recording);
     let recorder_active = s.hex_recording() || s.native_recording_active();
-    let unresolved = !recorder_active
+    let snapshot = recorder_active && owns;
+    let unresolved = !snapshot
         && m.phase == SavedPhase::Recording
         && live.is_some_and(|live| live.phase == Phase::Recording);
-    let recording = (unresolved || (recorder_active && owns && phase_recording))
-        && !native_paused
-        && !snapshot_names_another_meeting(s, &m, live);
+    let recording = (unresolved || (snapshot && phase_recording)) && !native_paused;
     let paused = (m.phase == SavedPhase::Paused && !m.parts.is_empty()) || native_paused;
     let ended = m.phase == SavedPhase::Ended;
     let stale = m.stale();

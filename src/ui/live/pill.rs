@@ -124,39 +124,34 @@ pub(super) fn view(
     } else {
         (natural_width, style)
     };
-    crate::ui::kit::live_pill::live_capsule(
-        [
-            logo,
-            text(elapsed)
-                .key("recording-pill-time")
-                .font(style)
-                .color(match status {
-                    RecordingStatus::Recording => p.ink,
-                    RecordingStatus::Unknown => p.warn,
-                    _ => p.soft,
-                })
-                .label(if open_live {
-                    "Open the live meeting"
-                } else {
-                    ""
-                })
-                .help(if open_live {
-                    "Open the live meeting"
-                } else {
-                    ""
-                })
-                .on_press(move |s: &mut State| {
-                    if open_live {
-                        s.open_live();
-                    }
-                })
-                .preserve_focus_on_press(true),
-        ],
-        p,
-    )
-    .key("recording-logo-pill")
-    .w(width)
-    .gap(TIMER_START - HEIGHT)
+    let time = text(elapsed)
+        .key("recording-pill-time")
+        .font(style)
+        .color(match status {
+            RecordingStatus::Recording => p.ink,
+            RecordingStatus::Unknown => p.warn,
+            _ => p.soft,
+        })
+        .label(if open_live {
+            "Open the live meeting"
+        } else {
+            ""
+        })
+        .help(if open_live {
+            "Open the live meeting"
+        } else {
+            ""
+        })
+        .preserve_focus_on_press(true);
+    let time = if open_live {
+        time.on_press(|s: &mut State| s.open_live())
+    } else {
+        time
+    };
+    crate::ui::kit::live_pill::live_capsule([logo, time], p)
+        .key("recording-logo-pill")
+        .w(width)
+        .gap(TIMER_START - HEIGHT)
 }
 
 #[cfg(test)]
