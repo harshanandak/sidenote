@@ -378,6 +378,17 @@ fn foreign_stop_shown(s: &State, shown: &meeting_state::MeetingView) -> bool {
         return false;
     }
     if let Some(active) = crate::ui::hex::recording_id(s).filter(|id| !id.is_empty()) {
+        let live_owns = s
+            .live
+            .as_ref()
+            .and_then(|live| live.session.as_ref())
+            .is_some_and(|m| {
+                m.pending_start_id.as_deref() == Some(active.as_str())
+                    || m.parts.iter().any(|part| part.id == active)
+            });
+        if live_owns {
+            return false;
+        }
         return !matches!(
             meeting_parts::owner(&core::state_dir(), &active),
             Ok(Some(_))
@@ -441,6 +452,12 @@ pub(in crate::ui) fn parts_control(s: &State, p: Palette) -> Option<El> {
                     control = control.child(elsewhere_capsule(p, other, id));
                     visible = true;
                 }
+            }
+            item @ (meeting_state::Control::Generate(_) | meeting_state::Control::Update(_))
+                if s.ask_hidden && !s.on_live() =>
+            {
+                control = control.child(generate_button(p, &shown, &item));
+                visible = true;
             }
             meeting_state::Control::Generate(_)
             | meeting_state::Control::Update(_)
