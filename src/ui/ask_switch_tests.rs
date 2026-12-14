@@ -1435,7 +1435,6 @@ fn meeting_tasks_cards_keep_every_fact() {
     let late = element(&rt, "meeting-late-count");
     assert_eq!(late.text.as_deref(), Some("1 late"));
     assert_eq!(late.text_color, Some(p.warn));
-    // The 32 pt hit target extends 8 pt outside the visible 16 pt checkbox.
     let row = |i: usize| element(&rt, &format!("meeting-task-{i}")).rect;
     for i in 0..3 {
         let tick = rail_checkbox(&rt, i).rect;
@@ -1446,8 +1445,12 @@ fn meeting_tasks_cards_keep_every_fact() {
             .find(|e| e.path.starts_with(&path) && e.key.as_deref() == Some("title"))
             .unwrap()
             .rect;
-        assert_eq!((tick[2], tick[3]), (32.0, 32.0), "check target {i}");
-        assert_eq!(tick[0] - row(i)[0], -8.0, "tick {i}");
+        assert_eq!((tick[2], tick[3]), (24.0, 32.0), "check target {i}");
+        assert!(
+            tick[0] + tick[2] <= title[0],
+            "tick {i} stops before the title"
+        );
+        assert_eq!(tick[0] - row(i)[0], 0.0, "tick {i}");
         assert_eq!(
             (title[0] - row(i)[0], title[1] - row(i)[1]),
             (24.0, 0.0),
@@ -1512,7 +1515,7 @@ fn meeting_tasks_column_fits_a_narrow_window() {
         let tick = rail_checkbox(&rt, i).rect;
         assert_eq!(
             (tick[0], tick[2], tick[3]),
-            (row[0] - 8.0, 32.0, 32.0),
+            (row[0], 24.0, 32.0),
             "tick {i}"
         );
     }
@@ -5935,7 +5938,7 @@ fn meeting_grid_is_a_44_strip_620_notes_36_gap_and_290_tasks() {
     assert_eq!(tasks[0] - (main[0] + main[2]), 48.0, "gap");
     let pane = rect(&rt, "meeting-pane");
     let left = pane[0] + (pane[2] - 976.0) / 2.0;
-    assert_eq!((grid[0], grid[2]), (left, 976.0), "grid {grid:?}");
+    assert_eq!((grid[0], grid[2]), (left - 32.0, 1008.0), "grid {grid:?}");
     let head = rect(&rt, "meeting-header");
     assert_eq!((head[0], head[2]), (left, 640.0), "header");
     assert_eq!(head[0], main[0], "title and notes align");
@@ -5991,25 +5994,26 @@ fn ctrl_backslash(rt: &mut Runtime<State>) {
 fn assert_centred_grid(rt: &Runtime<State>, grid_left: f32, area_centre: f32) {
     let pane = presented_rect(rt, "meeting-pane");
     let grid = presented_rect(rt, "meeting-grid");
-    assert_eq!(grid[2], 976.0, "grid width");
+    assert_eq!(grid[2], 1008.0, "grid width");
     assert!((grid[0] - grid_left).abs() <= 0.5, "grid left {grid:?}");
+    let centred = grid[0] + 32.0 + 976.0 / 2.0;
     assert!(
-        (grid[0] + grid[2] / 2.0 - area_centre).abs() <= 0.5,
+        (centred - area_centre).abs() <= 0.5,
         "grid centred {grid:?}"
     );
     assert!(
-        (grid[0] + grid[2] / 2.0 - (pane[0] + pane[2] / 2.0)).abs() <= 0.5,
+        (centred - (pane[0] + pane[2] / 2.0)).abs() <= 0.5,
         "grid centred in the pane {grid:?} in {pane:?}"
     );
     let strip = presented_rect(rt, "meeting-grid-strip");
     let main = presented_rect(rt, "meeting-main");
     let tasks = presented_rect(rt, "meeting-tasks-column");
-    assert_eq!((strip[0], strip[2]), (grid[0] - 32.0, 32.0), "strip");
-    assert_eq!((main[0], main[2]), (grid[0], 640.0), "notes column");
+    assert_eq!((strip[0], strip[2]), (grid[0], 32.0), "strip");
+    assert_eq!((main[0], main[2]), (grid[0] + 32.0, 640.0), "notes column");
     assert_eq!(tasks[0] - (main[0] + main[2]), 48.0, "gap");
     assert_eq!(
         (tasks[0] + tasks[2], tasks[2]),
-        (grid[0] + 976.0, 288.0),
+        (grid[0] + 1008.0, 288.0),
         "tasks column"
     );
     let head = presented_rect(rt, "meeting-header");
@@ -6032,7 +6036,7 @@ fn meeting_grid_is_centred_in_the_area_beside_the_sidebar() {
         rt.settle_all();
         rt.frame(0.0);
         // Open: the free area runs 205 to 1334.
-        assert_centred_grid(&rt, 281.5, 769.5);
+        assert_centred_grid(&rt, 249.5, 769.5);
         let grid_open = presented_rect(&rt, "meeting-grid")[0];
         let title_open = presented_rect(&rt, "meeting-title");
         // A real tap folds the sidebar; the grid recentres in the window.
@@ -6040,7 +6044,7 @@ fn meeting_grid_is_centred_in_the_area_beside_the_sidebar() {
         settle_ask_bar(&mut rt);
         rt.frame(0.25);
         settle_ask_bar(&mut rt);
-        assert_centred_grid(&rt, 179.0, 667.0);
+        assert_centred_grid(&rt, 147.0, 667.0);
         let grid_closed = presented_rect(&rt, "meeting-grid")[0];
         let title_closed = presented_rect(&rt, "meeting-title");
         assert_eq!(
@@ -6057,12 +6061,12 @@ fn meeting_grid_is_centred_in_the_area_beside_the_sidebar() {
         settle_ask_bar(&mut rt);
         rt.frame(0.25);
         settle_ask_bar(&mut rt);
-        assert_centred_grid(&rt, 281.5, 769.5);
+        assert_centred_grid(&rt, 249.5, 769.5);
         // Ctrl+\ twice: the same two positions.
         ctrl_backslash(&mut rt);
-        assert_centred_grid(&rt, 179.0, 667.0);
+        assert_centred_grid(&rt, 147.0, 667.0);
         ctrl_backslash(&mut rt);
-        assert_centred_grid(&rt, 281.5, 769.5);
+        assert_centred_grid(&rt, 249.5, 769.5);
     }
 }
 
@@ -6085,12 +6089,12 @@ fn meeting_grid_stays_centred_through_the_breakpoints() {
             rt.frame(0.0);
             let pane = presented_rect(&rt, "meeting-pane");
             let grid = presented_rect(&rt, "meeting-grid");
-            assert_eq!(grid[2], 976.0, "wide at {width}");
+            assert_eq!(grid[2], 1008.0, "wide at {width}");
             assert!(
-                (grid[0] + grid[2] / 2.0 - (pane[0] + pane[2] / 2.0)).abs() <= 0.5,
+                (grid[0] + 32.0 + 976.0 / 2.0 - (pane[0] + pane[2] / 2.0)).abs() <= 0.5,
                 "centred at {width}: {grid:?} in {pane:?}"
             );
-            let margin = (grid[0] - pane[0]).min(pane[0] + pane[2] - (grid[0] + grid[2]));
+            let margin = pane[0] + pane[2] - (grid[0] + grid[2]);
             assert_eq!(margin, (width - 976.0) / 2.0, "margin at {width}");
             assert!(
                 rt.find("meeting-tasks-column").is_some(),
@@ -6103,9 +6107,9 @@ fn meeting_grid_stays_centred_through_the_breakpoints() {
         let pane = presented_rect(&rt, "meeting-pane");
         let grid = presented_rect(&rt, "meeting-grid");
         let main = presented_rect(&rt, "meeting-main");
-        assert_eq!((grid[2], main[2]), (640.0, 640.0), "stacked grid");
+        assert_eq!((grid[2], main[2]), (672.0, 640.0), "stacked grid");
         assert!(
-            (grid[0] + grid[2] / 2.0 - (pane[0] + pane[2] / 2.0)).abs() <= 0.5,
+            (main[0] + main[2] / 2.0 - (pane[0] + pane[2] / 2.0)).abs() <= 0.5,
             "stacked grid centred {grid:?} in {pane:?}"
         );
         let head = presented_rect(&rt, "meeting-header");
@@ -6119,12 +6123,12 @@ fn meeting_grid_stays_centred_through_the_breakpoints() {
         rt.frame(0.0);
         let pane = presented_rect(&rt, "meeting-pane");
         let grid = presented_rect(&rt, "meeting-grid");
-        assert_eq!(grid[2], 976.0, "wide at 1245 open");
+        assert_eq!(grid[2], 1008.0, "wide at 1245 open");
         assert!(
-            (grid[0] + grid[2] / 2.0 - (pane[0] + pane[2] / 2.0)).abs() <= 0.5,
+            (grid[0] + 32.0 + 976.0 / 2.0 - (pane[0] + pane[2] / 2.0)).abs() <= 0.5,
             "centred at 1245 open: {grid:?} in {pane:?}"
         );
-        let margin = (grid[0] - pane[0]).min(pane[0] + pane[2] - (grid[0] + grid[2]));
+        let margin = pane[0] + pane[2] - (grid[0] + grid[2]);
         assert_eq!(margin, 32.0, "margin at 1245 open");
         assert!(rt.find("meeting-tasks-column").is_some());
         rt.set_viewport((1244.0, 900.0), 1.0);
@@ -6132,9 +6136,10 @@ fn meeting_grid_stays_centred_through_the_breakpoints() {
         rt.frame(0.0);
         let pane = presented_rect(&rt, "meeting-pane");
         let grid = presented_rect(&rt, "meeting-grid");
-        assert_eq!(grid[2], 640.0, "stacked grid at 1244 open");
+        let main = presented_rect(&rt, "meeting-main");
+        assert_eq!(grid[2], 672.0, "stacked grid at 1244 open");
         assert!(
-            (grid[0] + grid[2] / 2.0 - (pane[0] + pane[2] / 2.0)).abs() <= 0.5,
+            (main[0] + main[2] / 2.0 - (pane[0] + pane[2] / 2.0)).abs() <= 0.5,
             "stacked grid centred at 1244 open: {grid:?} in {pane:?}"
         );
         assert!(rt.find("meeting-tasks-column").is_none());
@@ -6894,7 +6899,7 @@ fn meeting_grid_keeps_its_strip_and_column_below_its_width_with_the_tasks_stacke
         r(&rt, "meeting-grid-strip"),
         r(&rt, "meeting-main"),
     );
-    assert_eq!((grid[2], strip[2], main[2]), (640.0, 32.0, 640.0));
+    assert_eq!((grid[2], strip[2], main[2]), (672.0, 32.0, 640.0));
     assert_eq!(
         strip[0] + strip[2],
         main[0],
@@ -6902,8 +6907,8 @@ fn meeting_grid_keeps_its_strip_and_column_below_its_width_with_the_tasks_stacke
     );
     // Centred in the page beside the sidebar.
     let (left, right) = (
-        grid[0] - nav::width(&rt.state),
-        1024.0 - (grid[0] + grid[2]),
+        main[0] - nav::width(&rt.state),
+        1024.0 - (main[0] + main[2]),
     );
     assert_eq!(left, right, "centred in the page");
     // The header, the notes and the tasks all start on the notes edge, and the menu ends on the
