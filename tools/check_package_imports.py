@@ -17,7 +17,7 @@ WINDOWS_DLLS = frozenset("""
     advapi32.dll bcrypt.dll bcryptprimitives.dll combase.dll comctl32.dll comdlg32.dll
     crypt32.dll dbghelp.dll dwmapi.dll dwrite.dll dxgi.dll gdi32.dll imm32.dll
     iphlpapi.dll kernel32.dll mmdevapi.dll msvcrt.dll ntdll.dll ole32.dll oleaut32.dll
-    propsys.dll psapi.dll secur32.dll setupapi.dll shell32.dll uiautomationcore.dll user32.dll
+    propsys.dll psapi.dll secur32.dll setupapi.dll shell32.dll shlwapi.dll uiautomationcore.dll user32.dll
     userenv.dll uxtheme.dll winhttp.dll ws2_32.dll
 """.split())
 # Driver-provided loaders allowed only as delay-load imports, never hard imports.
