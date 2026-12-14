@@ -408,10 +408,16 @@ pub(in crate::ui) fn parts_control(s: &State, p: Palette) -> Option<El> {
     let (shown, elsewhere) = meeting_views(s);
     let controls = meeting_state::controls(&shown, elsewhere.as_ref());
     let foreign_stop = foreign_stop_shown(s, &shown);
+    let icons_only = matches!(
+        shown.state,
+        meeting_state::MeetingState::Recording | meeting_state::MeetingState::Paused
+    );
+    let compact = s.app_w.get() - crate::ui::nav::width(s) < 600.0;
     let mut control = row()
         .key("meeting-recording-control")
         .items_center()
-        .gap(8.0);
+        .gap(8.0)
+        .mr(if icons_only && compact { 8.0 } else { 0.0 });
     let mut visible = false;
     for item in controls {
         match item {
@@ -468,7 +474,6 @@ pub(in crate::ui) fn parts_control(s: &State, p: Palette) -> Option<El> {
     if foreign_stop {
         let wire_id = crate::ui::hex::recording_id(s);
         let start_ms = crate::ui::hex::recording_start_ms(s);
-        let compact = s.app_w.get() - crate::ui::nav::width(s) < 600.0;
         let stop = if compact {
             icon_button(&icons::STOP, "Stop", "hex-stop", ButtonRole::Ghost, p)
                 .size(DOCK_BUTTON, DOCK_BUTTON)
