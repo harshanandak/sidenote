@@ -687,7 +687,11 @@ pub fn home(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
                             .w_full()
                             .items_start()
                             .gap(crate::ui::kit::tokens::Space::X8)
-                            .mt(if first { crate::ui::kit::tokens::Space::X6 } else { crate::ui::kit::tokens::Space::X0 })
+                            .mt(if first {
+                                crate::ui::kit::tokens::Space::X6
+                            } else {
+                                crate::ui::kit::tokens::Space::X0
+                            })
                             .child(day_column)
                             .child(body.grow(1.0).min_w(0.0))
                     },
