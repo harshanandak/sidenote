@@ -2804,6 +2804,15 @@ pub(super) fn part_elapsed_ms(s: &State) -> Option<u64> {
         .map(|s| s.saturating_mul(1000))
 }
 
+/// The elapsed time of the running recording, as `12:34`.
+#[cfg(test)]
+pub fn recording_clock(s: &State) -> Option<String> {
+    if let Some(elapsed) = s.native_live_snapshot().and_then(|live| live.elapsed_ms()) {
+        return Some(clock(elapsed / 1000));
+    }
+    s.hex.recording().and_then(|r| elapsed(s, r)).map(clock)
+}
+
 /// When the running recording began, by the wall clock. The flag is true when Hex gave the start
 /// itself, and false when it is worked back from the elapsed seconds (which can drift a little).
 pub fn recording_start(s: &State) -> Option<(chrono::DateTime<chrono::Local>, bool)> {
