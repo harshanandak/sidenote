@@ -2097,6 +2097,24 @@ mod tests {
                 crate::ui::kit::tokens::Space::X16
             );
         }
+        for record in [
+            r#"{"state":"done","fallback":false,"tasks_failed":false}"#,
+            r#"{"state":"backend_error","exit":1}"#,
+        ] {
+            rt.update(|s, _| {
+                let job: crate::ui::notes_status::Job = serde_json::from_str(record).unwrap();
+                s.ai_notes.jobs.insert(id.clone(), job);
+                s.pending_notes_submissions
+                    .insert(id.clone(), (std::sync::Arc::new(()), 0));
+            });
+            rt.settle_all();
+            rt.frame(0.0);
+            assert_eq!(
+                element(&rt, "meeting-writing-notes").text.as_deref(),
+                Some("Writing notes"),
+                "a pending resubmission must not show the old job {record}"
+            );
+        }
         isolated_process::acknowledge_pass();
     }
 

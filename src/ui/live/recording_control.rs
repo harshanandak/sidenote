@@ -602,6 +602,7 @@ pub(in crate::ui) fn status(s: &State, p: Palette) -> Option<El> {
             .id
             .as_deref()
             .and_then(|id| s.ai_notes.jobs.get(id))
+            .filter(|job| matches!(job.state, JobState::Queued | JobState::Running))
             .map(crate::ui::notes_status::job_label)
             .unwrap_or_else(|| crate::ui::notes_status::label(&JobState::Running));
         return Some(
