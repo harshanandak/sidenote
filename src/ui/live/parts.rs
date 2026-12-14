@@ -1113,6 +1113,15 @@ impl State {
             self.hex.error = Some("Another meeting is recording.");
             return;
         }
+        let live_id = self
+            .live
+            .as_ref()
+            .and_then(|live| live.session.as_ref())
+            .map(|meeting| meeting.id.as_str());
+        if self.selected.is_none() && live_id.is_some_and(|id| id != rendered_id) {
+            self.hex.error = Some("This meeting is not the live recording.");
+            return;
+        }
         let target = self
             .live
             .as_ref()

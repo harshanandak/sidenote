@@ -258,11 +258,11 @@ fn pause_capsule(s: &State, p: Palette, view: &meeting_state::MeetingView, id: S
     let pause = if let Some(reason) = unavailable {
         pause.help_row(reason).button_disabled(true)
     } else {
-        let rendered_id = id.clone();
+        let rendered_id = (!id.is_empty()).then(|| id.clone());
         pause
             .button_disabled(view.busy)
             .on_press(move |s: &mut State| {
-                s.meeting_pause_for(Some(rendered_id.as_str()), wire_id.clone(), start_ms);
+                s.meeting_pause_for(rendered_id.as_deref(), wire_id.clone(), start_ms);
             })
     };
     pill::view(
