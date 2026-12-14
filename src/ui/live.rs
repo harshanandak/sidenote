@@ -3488,17 +3488,22 @@ mod writer_tests {
 #[cfg(test)]
 #[path = "live/layout.rs"]
 mod layout;
+#[path = "live/meeting_state.rs"]
+mod meeting_state;
 #[path = "live/parts.rs"]
 mod parts;
 pub(super) use parts::PART_FINISHING_WAIT;
 #[path = "live/parts_scene.rs"]
 mod parts_scene;
-pub(super) use parts_scene::scene_over as parts_scene_over;
+pub(super) use parts_scene::{
+    isolation as parts_isolation, pre_recording as parts_pre_recording,
+    scene_over as parts_scene_over,
+};
 #[path = "live/recording_control.rs"]
 mod recording_control;
-pub(super) use parts_scene::scene as parts_scene;
 #[cfg(test)]
-pub(super) use recording_control::recording_elapsed_secs;
+pub(super) use meeting_state::recording_elapsed_secs;
+pub(super) use parts_scene::scene as parts_scene;
 pub(super) use recording_control::{
     RecordingStatus, generate_pill, generate_pill_in_stack, generate_pill_shown,
     live_ask_bar_mounted, parts_control, recording_note, status as parts_status,

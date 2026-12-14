@@ -121,6 +121,47 @@ Confirm volume by Friday.",
     }
 }
 
+/// The live page before its first recording: a real live page with no meeting
+/// session yet, so the capsule offers Start rather than a meeting action.
+pub(in crate::ui) fn pre_recording(s: &mut State) {
+    hex::scene(s, false);
+    s.live = Some(Live::scene(Phase::Paused, None));
+    s.live_open = true;
+}
+
+/// Meeting B open while meeting A keeps its own active recording or notes job.
+/// The scenes use two distinct part records because the control table is the
+/// isolation regression in visual form.
+pub(in crate::ui) fn isolation(s: &mut State, active: &str, shown: &str) {
+    if s.meetings.is_empty() {
+        crate::ui::notes_scene::meeting(s, "done");
+        s.selected = None;
+    }
+    scene(s, active);
+    let root = sidenote::core::state_dir();
+    let b_id = "1800002000000-2";
+    let mut saved = Meeting::begin(&root, b_id, 1800002000000).unwrap();
+    saved.parts[0].duration_ms = 754000;
+    saved.phase = if shown == "ended" {
+        SavedPhase::Ended
+    } else {
+        SavedPhase::Paused
+    };
+    saved.save(&root).unwrap();
+    let mut page = s
+        .meetings
+        .first()
+        .expect("isolation fixture meeting")
+        .clone();
+    page.id = b_id.into();
+    page.title = "Design review".into();
+    page.diary_title = page.title.clone();
+    page.notes = "Check whether the launch date can move.".into();
+    s.meetings.push(page);
+    s.selected = Some(b_id.into());
+    s.live_open = false;
+}
+
 /// The screens fixture's meeting open on its own page while it records, or after a pause. The
 /// session lives in memory only, so nothing is written.
 pub(in crate::ui) fn scene_over(s: &mut State, recording: bool) {

@@ -287,7 +287,8 @@ fn list_delete_after_switch_keeps_the_other_paused_meeting() {
     assert_eq!(live.phase, live::Phase::Paused);
     assert_eq!(rt.state.live_notes.text, other_notes);
     assert!(rt.state.on_live());
-    assert!(rt.find("meeting-resume").is_some());
+    assert!(rt.find("meeting-resume").is_none());
+    assert!(rt.find("meeting-generate").is_none());
 
     rt.update(|s, _| s.restore_deleted(&transaction));
     wait_recycle(&mut rt);

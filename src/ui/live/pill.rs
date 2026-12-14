@@ -67,12 +67,13 @@ pub(super) fn held_logo(p: Palette, status: RecordingStatus) -> El {
     el().size(HEIGHT, HEIGHT).child(mark(p, status, HEIGHT))
 }
 
-pub(super) fn logo(p: Palette, paused: bool, status: RecordingStatus) -> El {
-    let (key, label, help) = if paused {
-        ("meeting-resume", "Resume recording", "Resume")
-    } else {
-        ("meeting-pause", "Pause recording", "Pause")
-    };
+fn logo_button(
+    p: Palette,
+    key: &'static str,
+    label: &'static str,
+    help: &'static str,
+    status: RecordingStatus,
+) -> El {
     button("", key, ButtonRole::Ghost, p)
         .size(HEIGHT, CAPSULE_HEIGHT)
         .radius(HEIGHT / 2.0)
@@ -83,13 +84,49 @@ pub(super) fn logo(p: Palette, paused: bool, status: RecordingStatus) -> El {
         .child(mark(p, status, CAPSULE_HEIGHT))
 }
 
+pub(super) fn logo(p: Palette, paused: bool, status: RecordingStatus) -> El {
+    if paused {
+        logo_button(p, "meeting-resume", "Resume recording", "Resume", status)
+    } else {
+        logo_button(p, "meeting-pause", "Pause recording", "Pause", status)
+    }
+}
+
+/// The pre-recording capsule: the same mark, flat and without a timer.
+pub(super) fn start_logo(p: Palette) -> El {
+    logo_button(
+        p,
+        "meeting-start",
+        "Start recording",
+        "Start recording",
+        RecordingStatus::Paused,
+    )
+}
+
+/// A capsule containing only its logo control.
+pub(super) fn logo_only(logo: El, p: Palette) -> El {
+    crate::ui::kit::live_pill::live_capsule([logo], p).key("recording-logo-pill")
+}
+
+/// What a press on the capsule's clock does.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum TimeTap {
+    /// Opens the live meeting.
+    OpenLive,
+    /// Swallows the press so the focused Ask draft keeps focus.
+    KeepFocus,
+    /// Leaves the press to an enclosing pressable.
+    PassThrough,
+}
+
 pub(super) fn view(
     p: Palette,
     status: RecordingStatus,
     elapsed: String,
     logo: El,
-    open_live: bool,
+    tap: TimeTap,
 ) -> El {
+    let open_live = tap == TimeTap::OpenLive;
     let style = roles::CONTROL.bold().style().lh(16.0).tracking(0.0);
     let (text_width, _) = rune::text::measure(&elapsed, &[], style, None);
     let natural_width = TIMER_START + text_width + TRAILING;
@@ -99,39 +136,34 @@ pub(super) fn view(
     } else {
         (natural_width, style)
     };
-    crate::ui::kit::live_pill::live_capsule(
-        [
-            logo,
-            text(elapsed)
-                .key("recording-pill-time")
-                .font(style)
-                .color(match status {
-                    RecordingStatus::Recording => p.ink,
-                    RecordingStatus::Unknown => p.warn,
-                    _ => p.soft,
-                })
-                .label(if open_live {
-                    "Open the live meeting"
-                } else {
-                    ""
-                })
-                .help(if open_live {
-                    "Open the live meeting"
-                } else {
-                    ""
-                })
-                .on_press(move |s: &mut State| {
-                    if open_live {
-                        s.open_live();
-                    }
-                })
-                .preserve_focus_on_press(true),
-        ],
-        p,
-    )
-    .key("recording-logo-pill")
-    .w(width)
-    .gap(TIMER_START - HEIGHT)
+    let time = text(elapsed)
+        .key("recording-pill-time")
+        .font(style)
+        .color(match status {
+            RecordingStatus::Recording => p.ink,
+            RecordingStatus::Unknown => p.warn,
+            _ => p.soft,
+        })
+        .label(if open_live {
+            "Open the live meeting"
+        } else {
+            ""
+        })
+        .help(if open_live {
+            "Open the live meeting"
+        } else {
+            ""
+        })
+        .preserve_focus_on_press(true);
+    let time = match tap {
+        TimeTap::OpenLive => time.on_press(|s: &mut State| s.open_live()),
+        TimeTap::KeepFocus => time.on_press(|_: &mut State| {}),
+        TimeTap::PassThrough => time,
+    };
+    crate::ui::kit::live_pill::live_capsule([logo, time], p)
+        .key("recording-logo-pill")
+        .w(width)
+        .gap(TIMER_START - HEIGHT)
 }
 
 #[cfg(test)]

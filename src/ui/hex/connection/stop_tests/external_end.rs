@@ -327,7 +327,7 @@ fn assert_reopens(api: &Fixture, id: &str, notes: &str) {
     assert!(!shows("Writing notes"));
     assert!(rt.find("dock-recording-dot").is_none());
     assert!(rt.find("recording-live-dot").is_none());
-    assert!(rt.find("meeting-generate").is_none());
+    assert!(rt.find("meeting-generate").is_some());
     assert!(rt.state.parts_select());
     rt.state.live_notes = rune::TextEdit::new("Unsaved draft");
     let unsaved = "Save your meeting notes before installing.";

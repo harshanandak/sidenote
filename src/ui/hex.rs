@@ -2799,12 +2799,13 @@ pub(super) fn part_elapsed_ms(s: &State) -> Option<u64> {
         return Some(elapsed);
     }
     s.hex
-        .recording()?
-        .elapsed_seconds
+        .recording()
+        .and_then(|r| elapsed(s, r))
         .map(|s| s.saturating_mul(1000))
 }
 
 /// The elapsed time of the running recording, as `12:34`.
+#[cfg(test)]
 pub fn recording_clock(s: &State) -> Option<String> {
     if let Some(elapsed) = s.native_live_snapshot().and_then(|live| live.elapsed_ms()) {
         return Some(clock(elapsed / 1000));

@@ -4100,7 +4100,8 @@ fn ask_card_fits_on_a_saved_paused_meeting_while_another_records() {
     settle_ask_bar(&mut rt);
     focus_ask_card(&mut rt);
     let field = rect_of(&rt, "ask-field");
-    assert!(inside(rect_of(&rt, "meeting-generate"), field));
+    let generate = rect_of(&rt, "meeting-generate");
+    assert!(bottom(generate) <= rect_of(&rt, "ask-wrap")[1] + 0.5);
     assert!(inside(rect_of(&rt, "ask-send"), field));
 }
 
@@ -8062,7 +8063,7 @@ fn live_transcript_tab_surface_sits_below_header_at_short_heights() {
                     let [x, y, w, h] = generate.rect;
                     let pane = rect_of(&rt, "live-pane");
                     assert_eq!(generate.label.as_deref(), Some("Generate notes"));
-                    assert_eq!((h, generate.radius), (32.0, 16.0));
+                    assert_eq!((h, generate.radius), (30.0, 15.0));
                     assert!(
                         (pane[1] + pane[3] - y - h - 78.0).abs() <= 1.0,
                         "generate pill at {width}: {generate:?} pane {pane:?}"

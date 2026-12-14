@@ -3190,14 +3190,24 @@ mod tests {
             let pill = element(&rt, "ask-pill").rect;
             assert_eq!((left, w), (pill[0], pill[2]));
             assert!(top + h <= pill[1]);
-            for key in ["meeting-resume", "meeting-generate"] {
-                let [x, y, button_w, button_h] = element(&rt, key).rect;
-                assert!(x >= left && x + button_w <= left + w, "{key} at {width}");
-                assert!(
-                    y >= pill[1] && y + button_h <= pill[1] + pill[3],
-                    "{key} at {width}"
-                );
-            }
+            let [x, y, button_w, button_h] = element(&rt, "meeting-resume").rect;
+            assert!(
+                x >= left && x + button_w <= left + w,
+                "meeting-resume at {width}"
+            );
+            assert!(
+                y >= pill[1] && y + button_h <= pill[1] + pill[3],
+                "meeting-resume at {width}"
+            );
+            let [x, y, button_w, button_h] = element(&rt, "meeting-generate").rect;
+            assert!(
+                x >= left && x + button_w <= left + w,
+                "meeting-generate at {width}"
+            );
+            assert!(
+                y + button_h <= pill[1],
+                "meeting-generate floats above the bar at {width}"
+            );
             let notes = element(&rt, "segment0");
             let [_, y, _, h] = notes.rect;
             assert_eq!(notes.visible, notes.rect);
@@ -3210,8 +3220,10 @@ mod tests {
                 session.as_mut().unwrap().phase = meeting_parts::Phase::Ended;
             });
             rt.frame(0.0);
-            assert!(element(&rt, "meeting-resume").focusable);
-            section_absent(&rt, "meeting-generate");
+            section_absent(&rt, "meeting-resume");
+            let generate = element(&rt, "meeting-generate").rect;
+            assert!(generate[0] >= left && generate[0] + generate[2] <= left + w);
+            assert!(generate[1] + generate[3] <= pill[1]);
         }
         isolated_process::acknowledge_pass();
     }
