@@ -234,9 +234,7 @@ fn elapsed_text(view: &meeting_state::MeetingView) -> String {
 fn open_live_timer(s: &State, view: &meeting_state::MeetingView) -> pill::TimeTap {
     let open = !s.on_live()
         && s.live.as_ref().is_some_and(|live| {
-            live.session
-                .as_ref()
-                .is_some_and(|session| Some(&session.id) == view.id.as_ref())
+            live.session.as_ref().map(|session| &session.id) == view.id.as_ref()
         });
     if open {
         pill::TimeTap::OpenLive
@@ -368,11 +366,14 @@ fn elsewhere_capsule(p: Palette, view: &meeting_state::MeetingView, id: String) 
 }
 
 fn foreign_stop_shown(s: &State, shown: &meeting_state::MeetingView) -> bool {
+    let adopted = s
+        .live
+        .as_ref()
+        .and_then(|live| live.session.as_ref())
+        .is_some_and(|m| !m.parts.is_empty());
     if !s.on_live()
-        || matches!(
-            shown.state,
-            meeting_state::MeetingState::Recording | meeting_state::MeetingState::Starting
-        )
+        || shown.state == meeting_state::MeetingState::Recording
+        || (shown.state == meeting_state::MeetingState::Starting && adopted)
         || (!s.hex_recording() && !s.native_recording_active())
     {
         return false;
