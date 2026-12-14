@@ -1511,6 +1511,33 @@ mod tests {
             .collect()
     }
 
+    /// An in-progress job is announced once, by the header status line.
+    fn assert_one_header_status(rt: &Runtime<State>, expected: &str) {
+        assert_eq!(
+            element(rt, "meeting-writing-notes").text.as_deref(),
+            Some(expected)
+        );
+        let texts: Vec<_> = rt
+            .elements()
+            .into_iter()
+            .filter_map(|element| element.text)
+            .collect();
+        assert_eq!(
+            texts.iter().filter(|text| *text == expected).count(),
+            1,
+            "{expected} must appear once"
+        );
+        for other in ["Waiting for the transcript", "Writing notes"] {
+            if other != expected {
+                assert!(
+                    !texts.iter().any(|text| text == other),
+                    "{other} must not repeat the header status"
+                );
+            }
+        }
+        section_absent(rt, "notes-state-banner");
+    }
+
     fn reading_page(id: &str, width: f32, session: Option<live::Live>) -> Runtime<State> {
         reading_page_at(Some(id), (width, 600.0), session)
     }
@@ -1917,29 +1944,7 @@ mod tests {
                 shown(&rt, "meeting-notes-state-text", expected);
             } else {
                 section_absent(&rt, "meeting-notes-state-text");
-                assert_eq!(
-                    element(&rt, "meeting-writing-notes").text.as_deref(),
-                    Some(expected)
-                );
-                let texts: Vec<_> = rt
-                    .elements()
-                    .into_iter()
-                    .filter_map(|element| element.text)
-                    .collect();
-                assert_eq!(
-                    texts.iter().filter(|text| *text == expected).count(),
-                    1,
-                    "{expected} must appear once"
-                );
-                for other in ["Waiting for the transcript", "Writing notes"] {
-                    if other != expected {
-                        assert!(
-                            !texts.iter().any(|text| text == other),
-                            "{other} must not repeat the header status"
-                        );
-                    }
-                }
-                section_absent(&rt, "notes-state-banner");
+                assert_one_header_status(&rt, expected);
             }
             if expected == "Summary failed" {
                 let banner = text_under(&rt, "notes-state-banner");
@@ -2063,17 +2068,12 @@ mod tests {
         }
         let id = header_fixture(106, false, true, Some("routed"));
         let mut rt = reading_page(&id, 1320.0, None);
-        for (record, expected, other) in [
+        for (record, expected) in [
             (
                 r#"{"state":"queued","message":"waiting for transcript revision"}"#,
                 "Waiting for the transcript",
-                "Writing notes",
             ),
-            (
-                r#"{"state":"running"}"#,
-                "Writing notes",
-                "Waiting for the transcript",
-            ),
+            (r#"{"state":"running"}"#, "Writing notes"),
         ] {
             rt.update(|s, _| {
                 let job: crate::ui::notes_status::Job = serde_json::from_str(record).unwrap();
@@ -2081,23 +2081,8 @@ mod tests {
             });
             rt.settle_all();
             rt.frame(0.0);
+            assert_one_header_status(&rt, expected);
             let header = element(&rt, "meeting-writing-notes");
-            assert_eq!(header.text.as_deref(), Some(expected));
-            let texts: Vec<_> = rt
-                .elements()
-                .into_iter()
-                .filter_map(|element| element.text)
-                .collect();
-            assert_eq!(
-                texts.iter().filter(|text| *text == expected).count(),
-                1,
-                "{expected} must appear once"
-            );
-            assert!(
-                !texts.iter().any(|text| text == other),
-                "{other} must not repeat the header status"
-            );
-            section_absent(&rt, "notes-state-banner");
             assert_eq!(
                 element(&rt, "sec-context").rect[1] - (header.rect[1] + header.rect[3]),
                 crate::ui::kit::tokens::Space::X16
