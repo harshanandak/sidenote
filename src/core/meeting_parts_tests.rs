@@ -2158,3 +2158,40 @@ fn confirmed_start_id_persists_with_the_pending_start_and_clears_with_it() {
     assert_eq!(stored.pending_start_ms, Some(500));
     assert_eq!(stored.pending_start_id.as_deref(), Some("500-1"));
 }
+
+#[test]
+fn held_ids_and_pending_share_one_scan() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let ended = Meeting {
+        id: "200-1".into(),
+        parts: vec![Part {
+            id: "200-2".into(),
+            started_ms: 200,
+            duration_ms: 0,
+        }],
+        phase: Phase::Ended,
+        terminal_reason: Some(TerminalReason::EndedInHex),
+        notes_parts: 1,
+        pending_start_ms: None,
+        pending_start_id: None,
+        requested_parts: 1,
+    };
+    ended.save(root).unwrap();
+    let pending = Meeting {
+        id: "300-1".into(),
+        parts: vec![],
+        phase: Phase::Paused,
+        terminal_reason: None,
+        notes_parts: 0,
+        pending_start_ms: Some(300),
+        pending_start_id: None,
+        requested_parts: 0,
+    };
+    pending.save(root).unwrap();
+    let (held, pending) = held_ids_and_pending(root).unwrap();
+    assert!(held.contains("200-2"));
+    assert!(pending);
+    assert_eq!(held_ids(root).unwrap(), held);
+    assert_eq!(any_pending(root).unwrap(), pending);
+}

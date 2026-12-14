@@ -298,12 +298,13 @@ fn script_folders(
     meeting_id: Option<&str>,
 ) -> io::Result<Vec<PathBuf>> {
     let is_inputs = meetings == crate::core::meeting_parts::inputs(state);
-    let held_ids = (!is_inputs)
-        .then(|| crate::core::meeting_parts::held_ids(state).ok())
-        .flatten();
-    let any_pending = held_ids
-        .as_ref()
-        .map(|_| crate::core::meeting_parts::any_pending(state).unwrap_or(true));
+    let (held_ids, any_pending) = match (!is_inputs)
+        .then(|| crate::core::meeting_parts::held_ids_and_pending(state).ok())
+        .flatten()
+    {
+        Some((ids, pending)) => (Some(ids), Some(pending)),
+        None => (None, None),
+    };
     let mut folders = Vec::new();
     for entry in fs::read_dir(meetings)?.flatten() {
         let folder = entry.path();
@@ -358,10 +359,11 @@ fn catch_up_routing_in(
     mut enqueue: impl FnMut(&str) -> io::Result<()>,
 ) -> io::Result<()> {
     let mut entries = fs::read_dir(meetings).at(Stage::CatchUpMeetings)?;
-    let held_ids = crate::core::meeting_parts::held_ids(state).ok();
-    let any_pending = held_ids
-        .as_ref()
-        .map(|_| crate::core::meeting_parts::any_pending(state).unwrap_or(true));
+    let (held_ids, any_pending) = match crate::core::meeting_parts::held_ids_and_pending(state).ok()
+    {
+        Some((ids, pending)) => (Some(ids), Some(pending)),
+        None => (None, None),
+    };
     for entry in entries.by_ref() {
         let entry = entry.at(Stage::CatchUpMeetings)?;
         let id = entry.file_name().to_string_lossy().into_owned();

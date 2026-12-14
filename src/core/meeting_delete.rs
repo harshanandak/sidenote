@@ -6,6 +6,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs, io,
     path::{Component, Path, PathBuf},
+    sync::Mutex,
 };
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -548,12 +549,33 @@ fn suppression_path(state: &Path) -> PathBuf {
     state.join("local/deleted-meeting-ids.json")
 }
 
+static SUPPRESSION_CACHE: Mutex<Option<(PathBuf, Option<String>, Suppression)>> = Mutex::new(None);
+/// Every claim reads the suppression set; a metadata stamp proves the cached
+/// parse still matches the file, and any stamp failure rereads it.
 fn read_suppression(state: &Path) -> io::Result<Suppression> {
     let path = suppression_path(state);
-    decode_suppression(super::meeting_router::inputs::Snapshot::read_file(
+    let stamp = match super::recording_source::revision::file(&path) {
+        Ok(stamp) => Some(Some(stamp)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Some(None),
+        Err(_) => None,
+    };
+    if let Some(stamp) = &stamp
+        && let Some((cached_path, cached_stamp, cached)) =
+            &*SUPPRESSION_CACHE.lock().unwrap_or_else(|e| e.into_inner())
+        && *cached_path == path
+        && cached_stamp == stamp
+    {
+        return Ok(cached.clone());
+    }
+    let result = decode_suppression(super::meeting_router::inputs::Snapshot::read_file(
         &path,
         file_reads::SUMMARY_MAX,
-    ))
+    ));
+    if let (Ok(cached), Some(stamp)) = (&result, stamp) {
+        *SUPPRESSION_CACHE.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some((path, stamp, cached.clone()));
+    }
+    result
 }
 
 fn decode_suppression(bytes: io::Result<Vec<u8>>) -> io::Result<Suppression> {
@@ -1290,6 +1312,24 @@ mod tests {
         drop(held);
         assert!(!lock_busy(&path).unwrap());
         drop(inherited);
+    }
+
+    #[test]
+    fn suppression_cache_follows_file_changes() {
+        use super::{claim_write, fs, suppressed_ids};
+
+        let root = tempfile::tempdir().unwrap();
+        let state = root.path().join("state");
+        fs::create_dir_all(state.join("local")).unwrap();
+        assert!(claim_write(&state, "100-1").unwrap().is_some());
+        assert!(suppressed_ids(&state).unwrap().is_empty());
+        let path = state.join("local/deleted-meeting-ids.json");
+        fs::write(&path, br#"{"100-1":"txn"}"#).unwrap();
+        assert!(claim_write(&state, "100-1").unwrap().is_none());
+        assert_eq!(suppressed_ids(&state).unwrap().len(), 1);
+        fs::remove_file(&path).unwrap();
+        assert!(claim_write(&state, "100-1").unwrap().is_some());
+        assert!(suppressed_ids(&state).unwrap().is_empty());
     }
 
     #[cfg(target_os = "linux")]

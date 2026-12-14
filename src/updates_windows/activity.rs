@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     fs::{self, File},
-    io,
+    io::{self, Write},
     path::{Path, PathBuf},
     process,
     sync::{
@@ -228,6 +228,8 @@ fn maintain(dir: PathBuf, rx: mpsc::Receiver<Event>, unlink: impl Fn(&Path) -> i
             Ok(Event::Stage(id, kind, stage)) => {
                 if let Some((owner, record)) = live.get_mut(&id)
                     && owner.strong_count() != 0
+                    && (std::mem::discriminant(&record.kind) != std::mem::discriminant(&kind)
+                        || record.stage != stage)
                 {
                     record.kind = kind;
                     record.stage = stage;
@@ -260,7 +262,7 @@ fn write(path: &Path, record: &Record) -> io::Result<()> {
     let dir = path.parent().unwrap();
     fs::create_dir_all(dir)?;
     let mut temporary = tempfile::NamedTempFile::new_in(dir)?;
-    serde_json::to_writer(&mut temporary, record)?;
+    temporary.write_all(&serde_json::to_vec(record)?)?;
     temporary.persist(path)?;
     Ok(())
 }

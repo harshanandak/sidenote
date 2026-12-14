@@ -588,7 +588,6 @@ pub(crate) fn enqueue_request(
     settings: &NotesSettings,
     confirmed_regeneration: bool,
 ) -> io::Result<Admission> {
-    let _update_activity = crate::updates::activity(crate::updates::ActivityKind::NotesEnqueue)?;
     let Some(_recycle) = core::meeting_delete::claim_write(root, id)? else {
         return Ok(Admission::Skipped);
     };
@@ -619,6 +618,7 @@ pub(crate) fn enqueue_request(
     {
         return Ok(Admission::Skipped);
     }
+    let _update_activity = crate::updates::activity(crate::updates::ActivityKind::NotesEnqueue)?;
     let source = core::meeting_parts::source(root, meetings, id);
     let meetings = source.as_path();
     let revision = core::recording_source::revision::input(&meetings.join(id))?;
@@ -1715,6 +1715,7 @@ pub fn catch_up(mut activity: Option<&mut crate::updates::ActivityGuard>) -> io:
     #[cfg(windows)]
     let root_meta = fs::metadata(core::meetings_dir())?;
     let mut failure = None;
+    let mut staged_enqueue = false;
     for entry in fs::read_dir(core::meetings_dir()).at(Stage::CatchUpMeetings)? {
         let entry = entry.at(Stage::CatchUpMeetings)?;
         let id = entry.file_name().to_string_lossy().into_owned();
@@ -1740,7 +1741,10 @@ pub fn catch_up(mut activity: Option<&mut crate::updates::ActivityGuard>) -> io:
             continue;
         }
         if valid_id(&id) {
-            stage("enqueue");
+            if !staged_enqueue {
+                stage("enqueue");
+                staged_enqueue = true;
+            }
             let queued = enqueue_in(
                 &core::state_dir(),
                 &core::meetings_dir(),
@@ -1749,7 +1753,6 @@ pub fn catch_up(mut activity: Option<&mut crate::updates::ActivityGuard>) -> io:
                 &settings,
             )
             .at(Stage::CatchUpEnqueue);
-            stage("meeting scan");
             if let Err(error) = queued {
                 failure.get_or_insert(error);
             }

@@ -106,6 +106,9 @@ fn classify_reader(raw: &[u8], reader: &mut impl BufRead) -> Option<Eligibility>
     })
 }
 /// The shared enqueue and worker-claim gate. UNKNOWN is retried without starting work.
+/// A receipt recorded at the folder's current input revision already carries
+/// the classification for exactly these inputs, so it answers without
+/// rereading the transcript; any other receipt falls through to classifying.
 pub fn eligibility(root: &Path, meetings: &Path, id: &str) -> io::Result<Eligibility> {
     if !valid_id(id) {
         return Err(store_io::invalid("Invalid meeting id"));
@@ -123,6 +126,13 @@ pub fn eligibility(root: &Path, meetings: &Path, id: &str) -> io::Result<Eligibi
         return Ok(Eligibility::Unknown);
     }
     let state: State = store_io::read(&path)?;
+    if revision.is_some() && state.input_revision == revision {
+        return Ok(if state.kept || !state.short {
+            Eligibility::Eligible
+        } else {
+            Eligibility::Short
+        });
+    }
     if super::paths::read_only() && state.input_revision != revision {
         let result = classify(&meetings.join(id));
         return Ok(if state.kept && result != Eligibility::Unknown {
@@ -147,7 +157,7 @@ pub fn eligibility(root: &Path, meetings: &Path, id: &str) -> io::Result<Eligibi
         None,
         true,
     )?;
-    if result == Eligibility::Short
+    if result != Eligibility::Unknown
         && state.input_revision != revision
         && !super::paths::read_only()
     {
@@ -280,6 +290,19 @@ pub fn receipt(root: &Path, id: &str) -> Eligibility {
         Ok(s) if s.short => Eligibility::Short,
         _ => Eligibility::Unknown,
     }
+}
+/// The receipt's decision when it was recorded at exactly this revision;
+/// any other receipt answers nothing, so callers fall back to classifying.
+pub(crate) fn receipt_at(root: &Path, id: &str, revision: &str) -> Option<Eligibility> {
+    if !valid_id(id) {
+        return None;
+    }
+    let state: State = store_io::read(&state_path(root, id)).ok()?;
+    (state.input_revision.as_deref() == Some(revision)).then_some(if state.kept || !state.short {
+        Eligibility::Eligible
+    } else {
+        Eligibility::Short
+    })
 }
 /// Read-only visibility also detects older short recordings before a listener has caught up.
 pub fn hidden(root: &Path, folder: &Path, id: &str) -> bool {
@@ -538,6 +561,41 @@ mod tests {
                 Eligibility::Eligible
             );
         }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn classified_decisions_are_reused_at_the_same_revision() {
+        let root = fixture();
+        let meetings = root.join("meetings");
+        write(&root, serde_json::json!(60000), &"Synthetic ".repeat(25));
+        assert_eq!(
+            eligibility(&root, &meetings, ID).unwrap(),
+            Eligibility::Eligible
+        );
+        let reads = super::super::meeting_router::inputs::body_reads();
+        assert_eq!(
+            eligibility(&root, &meetings, ID).unwrap(),
+            Eligibility::Eligible
+        );
+        assert_eq!(crate::core::meeting_router::inputs::body_reads(), reads);
+        write(&root, serde_json::json!(60000), &"Different ".repeat(31));
+        assert_eq!(
+            eligibility(&root, &meetings, ID).unwrap(),
+            Eligibility::Eligible
+        );
+        assert!(crate::core::meeting_router::inputs::body_reads() > reads);
+        write(&root, serde_json::json!(2000), &"Synthetic ".repeat(25));
+        assert_eq!(
+            eligibility(&root, &meetings, ID).unwrap(),
+            Eligibility::Short
+        );
+        let reads = super::super::meeting_router::inputs::body_reads();
+        assert_eq!(
+            eligibility(&root, &meetings, ID).unwrap(),
+            Eligibility::Short
+        );
+        assert_eq!(crate::core::meeting_router::inputs::body_reads(), reads);
         fs::remove_dir_all(root).unwrap();
     }
 
