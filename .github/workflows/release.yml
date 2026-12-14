@@ -125,7 +125,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Could not list shipped releases.' }
           $releases | Set-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'sidenote-shipped-releases.jsonl')
           ./tools/release_ci.ps1 -ValidateOnly -ManualLatestSource selected-ci-source
-      - name: Validate the frozen Latest context and check whether Latest already publishes it
+      - name: Validate the frozen Latest context and, for Latest runs, check whether Latest already publishes it
         id: published
         env:
           GH_TOKEN: ${{ github.token }}
@@ -141,7 +141,8 @@ jobs:
           RELEASE_TAG: ${{ steps.manual.outputs.tag }}
         run: |
           bash tools/release_publish.sh --validate-manual-context
-          bash tools/release_publish.sh --check-published
+          # Live release state must not fail unrelated PR proofs; only Latest selection uses the answer.
+          if [[ $GITHUB_EVENT_NAME != pull_request ]]; then bash tools/release_publish.sh --check-published; fi
 
   # Latest builds only from the schedule or a dispatch, from the newest verified green main push.
   latest-select:
