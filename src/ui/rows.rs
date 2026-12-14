@@ -116,12 +116,13 @@ fn tick(task: &Task<'_>, mark: El, large_target: bool, p: Palette) -> El {
     let done = matches!(task.status, Status::Done);
     let verb = if done { "open" } else { "done" };
     let side = if large_target { 32.0 } else { 24.0 };
-    let target = el().size(side, side).items_center();
+    let width = 16.0 + (side - 16.0) / 2.0;
+    let target = el().size(width, side).items_center();
     let target = target.role("checkbox").checked(done).focusable(false);
     let target = target.label(format!("Mark {} {verb}", task.row.title));
     let target = target.on_press(move |s: &mut State| toggle(s)).child(mark);
-    el().size(side, 19.0)
-        .mr(16.0 - side)
+    el().size(width, 19.0)
+        .mr(16.0 - width)
         .child(target.absolute(0.0, (19.0 - side) / 2.0))
 }
 

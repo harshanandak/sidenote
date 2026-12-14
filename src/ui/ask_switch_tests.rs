@@ -1445,7 +1445,11 @@ fn meeting_tasks_cards_keep_every_fact() {
             .find(|e| e.path.starts_with(&path) && e.key.as_deref() == Some("title"))
             .unwrap()
             .rect;
-        assert_eq!((tick[2], tick[3]), (32.0, 32.0), "check target {i}");
+        assert_eq!((tick[2], tick[3]), (24.0, 32.0), "check target {i}");
+        assert!(
+            tick[0] + tick[2] <= title[0],
+            "tick {i} stops before the title"
+        );
         assert_eq!(tick[0] - row(i)[0], 0.0, "tick {i}");
         assert_eq!(
             (title[0] - row(i)[0], title[1] - row(i)[1]),
@@ -1511,7 +1515,7 @@ fn meeting_tasks_column_fits_a_narrow_window() {
         let tick = rail_checkbox(&rt, i).rect;
         assert_eq!(
             (tick[0], tick[2], tick[3]),
-            (row[0], 32.0, 32.0),
+            (row[0], 24.0, 32.0),
             "tick {i}"
         );
     }
