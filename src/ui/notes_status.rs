@@ -362,9 +362,6 @@ pub(super) fn multipart_banner(
     phase_banner(s, id, phase, p)
 }
 
-/// Whether this meeting's notes job is still queued or running. The saved
-/// meeting page announces that once in its header status line, so its narrative
-/// banner must not repeat it; failed jobs keep theirs for their action.
 pub(in crate::ui) fn job_in_progress(s: &State, m: &Meeting) -> bool {
     job(s, m).is_some_and(|job| matches!(job.state, JobState::Queued | JobState::Running))
 }

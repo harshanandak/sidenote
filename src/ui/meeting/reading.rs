@@ -647,7 +647,6 @@ fn narrative(
     }
     body
         // The rows have no gap of their own (column gap 0), so a bordered banner needs its own room.
-        // In-progress jobs are announced by the header status line, not repeated here.
         .children(
             notes_status::meeting_banner(s, m, p)
                 .filter(|_| !notes_status::job_in_progress(s, m))
@@ -1511,7 +1510,6 @@ mod tests {
             .collect()
     }
 
-    /// An in-progress job is announced once, by the header status line.
     fn assert_one_header_status(rt: &Runtime<State>, expected: &str) {
         assert_eq!(
             element(rt, "meeting-writing-notes").text.as_deref(),
