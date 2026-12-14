@@ -1213,7 +1213,6 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
         dock
     });
     let head = header(s, k, m, side, p, layer, chip);
-    // The strip sits in the grid beside the notes; the header stays on the notes edge.
     let head = if strip {
         head.ml(WIDE_GUTTER).w(READING_COLUMN)
     } else {
@@ -1240,7 +1239,6 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
         } else {
             WIDE_GUTTER + READING_COLUMN
         };
-        // Half-gutter margins keep the centred notes and rail where they were.
         body = body
             .w(width)
             .min_w(width)

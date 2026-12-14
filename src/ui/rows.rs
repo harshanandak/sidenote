@@ -120,8 +120,6 @@ fn tick(task: &Task<'_>, mark: El, large_target: bool, p: Palette) -> El {
     let target = target.role("checkbox").checked(done).focusable(false);
     let target = target.label(format!("Mark {} {verb}", task.row.title));
     let target = target.on_press(move |s: &mut State| toggle(s)).child(mark);
-    // The slot is the hit target: the mark keeps its left-edge place and the
-    // negative right margin keeps the text where a 16 pt slot put it.
     el().size(side, 19.0)
         .mr(16.0 - side)
         .child(target.absolute(0.0, (19.0 - side) / 2.0))

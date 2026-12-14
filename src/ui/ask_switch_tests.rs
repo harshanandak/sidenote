@@ -1435,7 +1435,6 @@ fn meeting_tasks_cards_keep_every_fact() {
     let late = element(&rt, "meeting-late-count");
     assert_eq!(late.text.as_deref(), Some("1 late"));
     assert_eq!(late.text_color, Some(p.warn));
-    // The 32 pt hit target fills its slot at the row edge, around the visible 16 pt checkbox.
     let row = |i: usize| element(&rt, &format!("meeting-task-{i}")).rect;
     for i in 0..3 {
         let tick = rail_checkbox(&rt, i).rect;
@@ -5993,7 +5992,6 @@ fn assert_centred_grid(rt: &Runtime<State>, grid_left: f32, area_centre: f32) {
     let grid = presented_rect(rt, "meeting-grid");
     assert_eq!(grid[2], 1008.0, "grid width");
     assert!((grid[0] - grid_left).abs() <= 0.5, "grid left {grid:?}");
-    // The grid carries the strip; the notes and rail after it stay centred.
     let centred = grid[0] + 32.0 + 976.0 / 2.0;
     assert!(
         (centred - area_centre).abs() <= 0.5,
