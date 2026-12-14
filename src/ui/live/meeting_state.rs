@@ -55,9 +55,6 @@ pub(in crate::ui) fn recording_elapsed_secs(live: &Live, m: &meeting_parts::Meet
     let now_ms = live.wall_now().timestamp_millis();
     let evidenced = live.transcript_evidence_recent();
     match m.parts.last() {
-        // Only a fresh part runs on the wall clock, and only while live words prove the
-        // recording: a part with a saved duration may have been resumed under the same id,
-        // and an idle poll or a recovered part keeps the stored clock until Hex reports.
         Some(part) if part.duration_ms == 0 && part.started_ms > 0 && evidenced => {
             let running_ms = now_ms.saturating_sub(part.started_ms).max(0) as u64;
             stored.saturating_add(running_ms) / 1000
@@ -200,11 +197,6 @@ pub(in crate::ui) fn derive(s: &State, id: Option<&str>) -> MeetingView {
     let notes_ready =
         (paused || ended) && (counted_ready || m.notes_ready(&core::state_dir()).unwrap_or(false));
 
-    // Paused and Ended mean "before notes are ready". The record keeps those
-    // phases after notes land, so the notes facts decide the terminal projection.
-    // The brief's precedence list puts NotesReady after them, which would make
-    // NotesReady unreachable for any meeting with parts; the control table and
-    // benchmark require the notes projection, so it wins here.
     let state = if m.pending_start_ms.is_some()
         || (live_matches
             && live.is_some_and(|live| live.phase == Phase::Starting && !live.start_failed))
@@ -490,8 +482,6 @@ mod tests {
         save(&starting);
         assert_eq!(derive(&s, Some(&starting.id)).state, MeetingState::Starting);
 
-        // Notes evidence outranks the recording lifecycle for the user-facing
-        // state: Paused and Ended are the pre-notes projections of those phases.
         let mut fresh = meeting(
             "910006-1",
             SavedPhase::Ended,
@@ -525,7 +515,6 @@ mod tests {
             MeetingState::NotesReady { stale: true }
         );
 
-        // A queued or running notes job wins over every recorder lifecycle fact.
         let mut generating = starting.clone();
         generating.id = "910008-1".into();
         save(&generating);
@@ -609,7 +598,6 @@ mod tests {
             }
         }
 
-        // The active meeting never renders as elsewhere on its own page.
         let shown = view(Some("a"), MeetingState::Paused);
         let other = view(Some("a"), MeetingState::Recording);
         assert_eq!(
