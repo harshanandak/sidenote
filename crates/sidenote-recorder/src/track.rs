@@ -340,8 +340,6 @@ mod tests {
             assert_eq!(manifest.sample_rate, Some(16_000));
             assert_eq!(manifest.samples, 0);
             let bytes = std::fs::read(&path).unwrap();
-            // Format 1 (PCM), not 0xFFFE with a front-left mask, and not
-            // format 3 (IEEE float): the same format TrackWriter writes.
             assert_eq!(&bytes[12..20], b"fmt \x10\0\0\0", "{name}");
             assert_eq!(u16::from_le_bytes([bytes[20], bytes[21]]), 1, "{name}");
             assert_eq!(u16::from_le_bytes([bytes[22], bytes[23]]), 1, "{name}");

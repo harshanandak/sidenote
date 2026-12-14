@@ -174,9 +174,6 @@ fn message_shell(s: &State, i: usize, m: &Message, p: Palette, body: El) -> El {
 /// stays unmemoized so it keeps updating live.
 fn saved_message(s: &State, k: &Kit, i: usize, m: &Message, p: Palette, citations: u64) -> El {
     let label = (m.role != "user").then(|| answer_label(s, m)).flatten();
-    // The memo id is the message's own element key: a memo replaces its
-    // built root's key with the memo id, and the thread's scroll and back
-    // navigation look messages up by `msg_key`.
     let key = s.msg_key(i);
     rune::memo::memo(
         key.clone(),
@@ -651,8 +648,6 @@ fn thread(s: &State, k: &Kit, id: &str, p: Palette) -> Option<El> {
     if hidden {
         return Some(panel);
     }
-    // What the home-scope citations in finished answers resolve against. One
-    // fingerprint for the whole thread, keyed into every saved message.
     let citations = {
         let mut hash = super::theme::Fnv::new();
         for meeting in &s.meetings {

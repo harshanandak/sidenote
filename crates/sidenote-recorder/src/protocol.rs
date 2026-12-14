@@ -261,7 +261,6 @@ mod tests {
 
     #[test]
     fn transcript_without_salvaged_field_still_deserializes() {
-        // An old worker omits `salvaged`; it must default to false.
         let old: Response = serde_json::from_str(
             r#"{"type":"transcript","id":7,"text":"hi","words":[],"confidence":null,"language":null}"#,
         )

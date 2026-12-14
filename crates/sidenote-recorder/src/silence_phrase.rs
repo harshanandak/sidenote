@@ -76,12 +76,10 @@ mod tests {
     fn a_stock_phrase_from_a_piece_the_detector_heard_nothing_in_is_dropped() {
         assert_eq!(drop_silence_phrase(true, " Thank you.".into()), "");
         assert_eq!(drop_silence_phrase(true, "Okay.".into()), "");
-        // A soft last word the detector missed is still kept.
         assert_eq!(
             drop_silence_phrase(true, "they can't be".into()),
             "they can't be"
         );
-        // Heard speech keeps even a stock phrase.
         assert_eq!(drop_silence_phrase(false, "Okay.".into()), "Okay.");
     }
 }

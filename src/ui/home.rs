@@ -570,18 +570,9 @@ fn content(s: &State, p: Palette, wide: bool, now: DateTime<Local>) -> El {
             p,
         )
     } else {
-        // The derived cards (brief items, task sections, tiles) rebuild only
-        // when an input they read changes: the wide layout, expansion, day,
-        // owner (and its team resolution), feature switches, the day summary,
-        // how many meetings are recent, the tasks revisions, every fingerprint
-        // above, the areas snapshot state the projects tile reads, whether a
-        // daily check can be opened, the palette and the font epoch. The
-        // recent count covers a meeting crossing into the window as `now`
-        // passes its start, so the key needs no clock finer than the day.
         let (meetings_fp, tasks_fp, teams_fp, nav_fp) = home_fingerprints(s);
         rune::memo::memo(
             "home-cards",
-            // Nested tuples: `Hash` stops at arity 12.
             (
                 (
                     wide,
@@ -846,7 +837,6 @@ mod tests {
         };
         assert!(shown(&rt, "Alpha decision one"), "brief point shown");
         assert!(shown(&rt, "confirm-venue-token-one"), "task title shown");
-        // Same-length edits on both inputs: the memoized cards must rebuild.
         rt.update(|s, _| {
             s.meetings[0].summary.topics[0].points[0].text = "Alpha decision two".into();
             s.tasks.all[0].title = "confirm-venue-token-two".into();

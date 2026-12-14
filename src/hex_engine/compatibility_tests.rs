@@ -112,7 +112,6 @@ fn a_recording_status_carries_started_at_ms_when_reported() {
         None
     );
 
-    // The serde default itself: an old-shaped Recording JSON parses.
     let old: Recording =
         serde_json::from_str(r#"{"id":"1","title":null,"since":null,"elapsed_seconds":3}"#)
             .unwrap();

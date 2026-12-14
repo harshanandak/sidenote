@@ -186,8 +186,6 @@ mod tests {
 
     #[test]
     fn a_speaker_name_that_draws_nothing_is_no_name() {
-        // A name of only invisible formatting, joiners or variation
-        // selectors never renders: the heading falls back to the track.
         for shown in ["\u{200D}", "\u{200C}", "\u{FE0F}", "\u{200D}\u{FE0F}"] {
             assert_eq!(clean_name(shown), None, "{shown:?}");
             assert!(draws_nothing(shown), "{shown:?}");

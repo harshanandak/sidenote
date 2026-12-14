@@ -532,7 +532,6 @@ pub mod tests {
                 .unsupported_tensor_types_with(TensorTypes::WITH_K_QUANTS)
                 .is_empty()
         );
-        // The gate itself: on this (non-macOS) build only the CPU engine runs them.
         if cfg!(target_os = "macos") {
             assert!(k_quants_run_on_cpu_engine(false));
         } else {
