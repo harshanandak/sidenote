@@ -509,6 +509,9 @@ mod tests {
         );
         stale.notes_parts = 1;
         save(&stale);
+        assert_eq!(derive(&s, Some(&stale.id)).state, MeetingState::Paused);
+        stale.phase = SavedPhase::Ended;
+        save(&stale);
         assert_eq!(
             derive(&s, Some(&stale.id)).state,
             MeetingState::NotesReady { stale: true }
