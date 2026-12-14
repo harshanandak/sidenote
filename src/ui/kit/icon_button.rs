@@ -29,12 +29,7 @@ pub fn back_button(key: &str, label: impl Into<String>, p: Palette) -> El {
         .help(label)
         .focusable(true)
         .cursor(Cursor::Pointer);
-    let button = button::stateful_shell(base, ControlState::Rest, &paint, Radius::ICON_BUTTON, p);
-    if key.is_empty() {
-        button
-    } else {
-        button.key(key)
-    }
+    button::stateful_shell(base, ControlState::Rest, &paint, Radius::ICON_BUTTON, p).key(key)
 }
 
 pub(crate) fn icon_button_with_state(

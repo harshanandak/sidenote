@@ -27,7 +27,6 @@ pub(in crate::ui) struct NoteFrame<'a> {
 impl NoteFrame<'_> {
     pub(in crate::ui) fn build(self, p: Palette) -> El {
         let key = |part| format!("{}-{part}", self.key_prefix);
-        let back = self.back.mt(1.0);
         let action = if self.align_action_to_top {
             self.title_action
         } else {
@@ -38,7 +37,7 @@ impl NoteFrame<'_> {
             .w_full()
             .gap(8.0)
             .items_start()
-            .child(back)
+            .child(self.back.mt(1.0))
             .child(
                 text(self.title)
                     .font(title_style())
