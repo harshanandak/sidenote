@@ -94,6 +94,8 @@ pub struct MicrophoneCapture {
     stopped: bool,
     /// Whether the device already reported a failure.
     failed: bool,
+    /// A message read while draining that could not join the returned packet.
+    held: Option<Message>,
 }
 
 impl MicrophoneCapture {
@@ -174,6 +176,7 @@ impl MicrophoneCapture {
             running: Some(running),
             stopped: false,
             failed: false,
+            held: None,
         })
     }
 
@@ -232,8 +235,26 @@ impl AudioSource for MicrophoneCapture {
         if self.stopped || self.failed {
             return SourceEvent::Ended;
         }
-        match self.receiver.recv_timeout(timeout) {
-            Ok(Message::Packet(packet)) => SourceEvent::Packet(packet),
+        let first = match self.held.take() {
+            Some(message) => Ok(message),
+            None => self.receiver.recv_timeout(timeout),
+        };
+        match first {
+            Ok(Message::Packet(mut packet)) => {
+                while let Ok(next) = self.receiver.try_recv() {
+                    match next {
+                        Message::Packet(more) if more.sample_rate == packet.sample_rate => {
+                            packet.samples.extend(more.samples);
+                            packet.arrival_us = more.arrival_us;
+                        }
+                        other => {
+                            self.held = Some(other);
+                            break;
+                        }
+                    }
+                }
+                SourceEvent::Packet(packet)
+            }
             Ok(Message::Failed(message)) => {
                 self.failed = true;
                 self.shutdown_running();
