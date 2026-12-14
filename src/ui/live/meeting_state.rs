@@ -240,9 +240,6 @@ pub(in crate::ui) fn elsewhere(s: &State, shown: Option<&str>) -> Option<Meeting
     {
         ids.insert(id);
     }
-    if let Ok(meetings) = meeting_parts::list(&core::state_dir()) {
-        ids.extend(meetings.into_iter().map(|m| m.id));
-    }
     ids.extend(
         s.ai_notes
             .jobs
