@@ -104,12 +104,11 @@ fn mode_preview(key: &str, preview: Palette, selected: bool, page: Palette) -> E
     col()
         .w_full()
         .a11y_hidden()
+        .child(thumbnail)
         .children(selected.then(|| {
             el().key(format!("{key}-selection"))
-                .pin(Some(-4.0), Some(-4.0), Some(-4.0), Some(-4.0))
-                .radius(12.0)
-                .fill(page.card)
+                .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                .radius(8.0)
                 .border(2.0, page.accent)
         }))
-        .child(thumbnail)
 }
