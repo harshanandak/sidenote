@@ -4416,7 +4416,7 @@ pub(super) mod notes_stop_tests {
         {
             let live = state.live.as_mut().unwrap();
             live.phase = Phase::Recording;
-            live.began -= super::live::START_WAIT + Duration::from_secs(1);
+            live.began -= crate::ui::live::START_WAIT + Duration::from_secs(1);
             let meeting = live.session.as_mut().unwrap();
             meeting.phase = core::meeting_parts::Phase::Recording;
             meeting.save(&core::state_dir()).unwrap();
@@ -4454,7 +4454,7 @@ pub(super) mod notes_stop_tests {
         assert_eq!(saved_meeting().phase, core::meeting_parts::Phase::Recording);
         assert_eq!(saved_meeting().terminal_reason, None);
 
-        state.live.as_mut().unwrap().began -= super::live::START_WAIT + Duration::from_secs(1);
+        state.live.as_mut().unwrap().began -= crate::ui::live::START_WAIT + Duration::from_secs(1);
         state.hex_apply(Msg::ObservedStatus(sample_status(|| Ok(status(false)))));
         assert_eq!(state.live.as_ref().unwrap().phase, Phase::Paused);
         assert_eq!(saved_meeting().phase, core::meeting_parts::Phase::Ended);
