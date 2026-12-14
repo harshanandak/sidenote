@@ -1,4 +1,6 @@
-use super::meeting_state::{self, recording_elapsed_secs};
+use super::meeting_state;
+#[cfg(test)]
+use super::meeting_state::recording_elapsed_secs;
 use super::*;
 use crate::ui::{
     ask::DOCK_BUTTON,

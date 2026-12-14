@@ -587,13 +587,13 @@ mod tests {
         ];
         for (shown_id, shown_state, base) in shown_states {
             for elsewhere_state in &elsewhere_states {
-                let other = elsewhere_state.clone().map(|state| view(Some("a"), state));
+                let other = elsewhere_state.map(|state| view(Some("a"), state));
                 let mut expected = base.clone();
                 if other.is_some() {
                     expected.push(Control::OpenElsewhere("a".into()));
                 }
                 assert_eq!(
-                    controls(&view(shown_id, shown_state.clone()), other.as_ref()),
+                    controls(&view(shown_id, shown_state), other.as_ref()),
                     expected,
                     "shown {shown_state:?} x elsewhere {elsewhere_state:?}"
                 );

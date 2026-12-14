@@ -977,6 +977,7 @@ impl State {
         true
     }
 
+    #[cfg(test)]
     pub(in crate::ui) fn meeting_pause(&mut self) {
         self.pause_meeting(false, |s| s.hex_submit_stop(hex::recording_id(s), false));
     }
