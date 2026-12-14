@@ -1119,12 +1119,6 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
         }
         (Some(doc), marks, chip)
     };
-    let strip_mark = strip.then(|| {
-        marks
-            .unwrap_or_else(el)
-            .key("meeting-grid-strip")
-            .w(WIDE_GUTTER)
-    });
     let mut main = col()
         .key("meeting-main")
         .w_full()
@@ -1221,7 +1215,12 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
     let main = row()
         .w_full()
         .grow(1.0)
-        .children(strip_mark)
+        .children(strip.then(|| {
+            marks
+                .unwrap_or_else(el)
+                .key("meeting-grid-strip")
+                .w(WIDE_GUTTER)
+        }))
         .child(if strip { main.w(READING_COLUMN) } else { main });
     let notes = col().min_w(0.0).min_h(0.0).child(head).child(main);
     let mut body = row().key("meeting-grid").w_full().min_w(0.0);
