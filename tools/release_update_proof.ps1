@@ -104,6 +104,8 @@ function Assert-PackageExecutable($Fixture, $Release) {
     try {
         $entry = @($archive.Entries | Where-Object FullName -CMatch '\Alib/[^/]+/sidenote\.exe\z')
         if ($entry.Count -ne 1) { throw 'Expected one Sidenote executable in the full package.' }
+        $worker = @($archive.Entries | Where-Object FullName -CMatch '\Alib/[^/]+/sidenote-asr\.exe\z')
+        if ($worker.Count -ne 1) { throw 'Expected one sidenote-asr.exe worker in the full package.' }
         $stream = $entry[0].Open()
         try { $hash = (Get-FileHash -InputStream $stream).Hash }
         finally { $stream.Dispose() }
@@ -855,7 +857,7 @@ try {
         throw 'The update did not retain the previous pipeline generation.'
     }
     $current = Split-Path -Parent $fixture.Exe
-    foreach ($file in @('sidenote-sync-worker.exe', 'onnxruntime.dll', 'onnxruntime_providers_shared.dll',
+    foreach ($file in @('sidenote-asr.exe', 'sidenote-sync-worker.exe', 'onnxruntime.dll', 'onnxruntime_providers_shared.dll',
         'ONNXRuntime-LICENSE.txt', 'ONNXRuntime-ThirdPartyNotices.txt', 'LICENSE', 'THIRD_PARTY.md',
         'DEPENDENCY_NOTICES.md', 'DEPENDENCY_NOTICE_COVERAGE.json', 'assets/fonts/Inter-LICENSE.txt',
         'assets/fonts/Fraunces-LICENSE.txt', 'assets/fonts/Figtree-LICENSE.txt', 'assets/fonts/NotoSansDevanagari-LICENSE.txt',

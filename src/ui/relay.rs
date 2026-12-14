@@ -145,8 +145,54 @@ fn field_name(field: &str) -> String {
         .unwrap_or_default()
 }
 
+#[cfg(test)]
+thread_local! {
+    static RELAY_REFRESH_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(super) fn relay_refresh_calls() -> usize {
+    RELAY_REFRESH_CALLS.with(|calls| calls.get())
+}
+
 impl State {
+    pub(super) fn apply_relay_read(&mut self, read: super::refresh::RelayRead) -> bool {
+        if self.relay_ui.fixture {
+            return false;
+        }
+        let mut changed = false;
+        if let Some(settings) = read.settings {
+            changed |= self.hex.shell.relay != settings;
+            self.hex.shell.relay = settings;
+        }
+        if !read.enabled {
+            changed |= !self.relay_ui.peers.is_empty() || !self.relay_ui.conflicts.is_empty();
+            self.relay_ui.peers.clear();
+            self.relay_ui.conflicts.clear();
+            return changed;
+        }
+        if let Some(status) = read.operational {
+            changed |= self.relay_ui.operational != status;
+            self.relay_ui.operational = status;
+        }
+        if let Some(peers) = read.peers {
+            changed |= self.relay_ui.peers != peers;
+            self.relay_ui.peers = peers;
+        }
+        if let Some(conflicts) = read.conflicts {
+            changed |= self.relay_ui.conflicts != conflicts;
+            self.relay_ui.conflicts = conflicts;
+        }
+        if let Some(records) = read.resolutions {
+            changed |= self.relay_ui.resolutions != records;
+            self.relay_ui.resolutions = records;
+        }
+        changed
+    }
+
     pub fn relay_refresh(&mut self) {
+        #[cfg(test)]
+        RELAY_REFRESH_CALLS.with(|calls| calls.set(calls.get() + 1));
         if self.relay_ui.fixture {
             return;
         }

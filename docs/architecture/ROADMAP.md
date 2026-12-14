@@ -256,7 +256,7 @@ transcription. H3/H7 integration and runtime accuracy, cost and memory qualifica
   - In CI: one sentence translates on the CPU runner.
 
 **M10. Settings > Pipeline** (3 days)
-- **Deps:** M1, M4. **Files:** `src/ui/settings_pipeline.rs`, a small entry in `src/ui/nav.rs`, `tools/render_ui.ps1` scenes.
+- **Deps:** M1, M4. **Files:** `src/ui/settings_pipeline.rs`, a small entry in `src/ui/nav.rs`, `tools/render_settings_build.py` scenes.
 - **Accept:**
   - Renders in dark and light at phone width.
   - Eight step rows, the language chips and "Use recommended".

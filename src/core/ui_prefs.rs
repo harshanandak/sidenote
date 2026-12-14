@@ -107,6 +107,18 @@ where
     Ok(thinking.unwrap_or_else(super::ask_options::meeting_thinking_default))
 }
 
+fn default_recorder_system_audio() -> bool {
+    true
+}
+
+fn deserialize_recorder_system_audio<'de, D>(deserializer: D) -> Result<bool, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value: Option<bool> = deserialize_or_default(deserializer)?;
+    Ok(value.unwrap_or(true))
+}
+
 fn deserialize_meeting_agent<'de, D>(deserializer: D) -> Result<String, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -186,6 +198,16 @@ pub struct UiPrefs {
     pub ask_meeting_agent: String,
     #[serde(deserialize_with = "deserialize_or_default")]
     pub ask_meeting_model: Option<String>,
+    /// Microphone endpoint ID for the built-in recorder; `None` is the system default.
+    #[serde(deserialize_with = "deserialize_or_default")]
+    pub recorder_microphone: Option<String>,
+    /// Whether the built-in recorder also captures system audio. Missing means yes,
+    /// matching a meeting's two tracks; Hex ignores this setting entirely.
+    #[serde(
+        default = "default_recorder_system_audio",
+        deserialize_with = "deserialize_recorder_system_audio"
+    )]
+    pub recorder_system_audio: bool,
 }
 
 impl Default for UiPrefs {
@@ -221,6 +243,8 @@ impl Default for UiPrefs {
             ask_models: Default::default(),
             ask_meeting_agent: super::ask_options::meeting_agent_default(),
             ask_meeting_model: None,
+            recorder_microphone: None,
+            recorder_system_audio: true,
         }
     }
 }
@@ -325,6 +349,8 @@ impl UiPrefs {
             "custom_accent",
             "memory_layout",
             "sidebar_mode",
+            "recorder_microphone",
+            "recorder_system_audio",
         ] {
             if let Some(value) = latest.get(key) {
                 saved[key] = value.clone();
@@ -351,6 +377,17 @@ impl UiPrefs {
 
     pub fn save_sidebar_mode(root: &Path, mode: SidebarMode) -> std::io::Result<()> {
         Self::save_preference(root, "sidebar_mode", mode)
+    }
+
+    pub fn save_recorder_microphone(
+        root: &Path,
+        microphone: Option<String>,
+    ) -> std::io::Result<()> {
+        Self::save_preference(root, "recorder_microphone", microphone)
+    }
+
+    pub fn save_recorder_system_audio(root: &Path, system_audio: bool) -> std::io::Result<()> {
+        Self::save_preference(root, "recorder_system_audio", system_audio)
     }
 
     fn save_preference(root: &Path, key: &str, value: impl Serialize) -> std::io::Result<()> {
@@ -842,5 +879,57 @@ mod tests {
         assert_eq!(round_trip, prefs);
         assert!(round_trip.show_full_titles && round_trip.task_titles_notice_seen);
         assert_eq!(round_trip.sidebar_collapsed, Some(false));
+    }
+    #[test]
+    fn recorder_preferences_default_and_round_trip() {
+        let mut prefs: UiPrefs = serde_json::from_str(r#"{"show_full_titles":true}"#).unwrap();
+        assert_eq!(prefs.recorder_microphone, None);
+        assert!(prefs.recorder_system_audio);
+        prefs.recorder_microphone = Some("mic-1".into());
+        prefs.recorder_system_audio = false;
+        let text = serde_json::to_string(&prefs).unwrap();
+        assert!(text.contains(r#""recorder_microphone":"mic-1""#), "{text}");
+        assert!(text.contains(r#""recorder_system_audio":false"#), "{text}");
+        let restored: UiPrefs = serde_json::from_str(&text).unwrap();
+        assert_eq!(restored, prefs);
+        let unknown: UiPrefs = serde_json::from_str(r#"{"recorder_system_audio":"x"}"#).unwrap();
+        assert!(unknown.recorder_system_audio);
+    }
+    #[test]
+    fn a_saved_recorder_choice_from_an_older_version_is_ignored() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let old = serde_json::json!({
+            "recorder_choice": "native",
+            "recorder_microphone": "mic-4",
+            "recorder_system_audio": false,
+            "show_full_titles": true
+        });
+        store_io::write(&path(root), &old).unwrap();
+        let prefs = UiPrefs::load(root);
+        assert_eq!(prefs.recorder_microphone.as_deref(), Some("mic-4"));
+        assert!(!prefs.recorder_system_audio);
+        assert!(prefs.show_full_titles);
+        let future: UiPrefs =
+            serde_json::from_str(r#"{"recorder_choice":"future","show_full_titles":true}"#)
+                .unwrap();
+        assert!(future.show_full_titles);
+        UiPrefs::save_recorder_microphone(root, Some("mic-5".into())).unwrap();
+        let prefs = UiPrefs::load(root);
+        assert_eq!(prefs.recorder_microphone.as_deref(), Some("mic-5"));
+        assert!(!prefs.recorder_system_audio);
+    }
+    #[test]
+    fn recorder_preferences_save_by_key_beside_other_settings() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        UiPrefs::save_recorder_microphone(root, Some("mic-9".into())).unwrap();
+        UiPrefs::save_recorder_system_audio(root, false).unwrap();
+        let prefs = UiPrefs::load(root);
+        assert_eq!(prefs.recorder_microphone.as_deref(), Some("mic-9"));
+        assert!(!prefs.recorder_system_audio);
+        let saved: serde_json::Value = store_io::read(&path(root)).unwrap();
+        assert_eq!(saved["recorder_microphone"], "mic-9");
+        assert_eq!(saved["recorder_system_audio"], false);
     }
 }

@@ -36,7 +36,7 @@ pub(in crate::ui) fn scene(s: &mut State, state: &str) {
         parts: vec![meeting_parts::Part {
             id: id.clone(),
             started_ms: 1800000000000,
-            duration_ms: 724000,
+            duration_ms: 754000,
         }],
         ..Default::default()
     };
@@ -145,7 +145,7 @@ pub(in crate::ui) fn scene_over(s: &mut State, recording: bool) {
         parts: vec![meeting_parts::Part {
             id: id.into(),
             started_ms: 1793955600000,
-            duration_ms: 724000,
+            duration_ms: 754000,
         }],
         ..Default::default()
     });

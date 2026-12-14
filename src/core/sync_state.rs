@@ -253,12 +253,21 @@ fn read_view(root: &Path, store: &str, own: &str) -> io::Result<View> {
                 .ok_or_else(|| invalid("Store byte limit exceeded"))?;
         }
     }
+    let store_hash = hash(store.as_bytes());
+    let refreshing = super::file_reads::refreshing();
     for owner in entries(&root.join("state"))? {
         let name = owner.file_name().to_string_lossy().into_owned();
         if !device::valid_id(&name) || !super::file_reads::directory(&owner.path()) {
             continue;
         }
-        for entry in entries(&owner.path().join(hash(store.as_bytes())))? {
+        if refreshing
+            && !entries(&owner.path())?
+                .iter()
+                .any(|entry| entry.file_name().to_str() == Some(store_hash.as_str()))
+        {
+            continue;
+        }
+        for entry in entries(&owner.path().join(&store_hash))? {
             if entry.path().extension().is_none_or(|e| e != "json") {
                 continue;
             }
@@ -759,12 +768,21 @@ pub(super) fn manual_journal_files(root: &Path) -> io::Result<BTreeMap<String, V
     let store = "task-overrides.json";
     let mut files = BTreeMap::new();
     let mut paths = Vec::new();
+    let store_hash = hash(store.as_bytes());
+    let refreshing = super::file_reads::refreshing();
     for owner in entries(&root.join("state"))? {
         let name = owner.file_name().to_string_lossy().into_owned();
         if !device::valid_id(&name) || !super::file_reads::directory(&owner.path()) {
             continue;
         }
-        for entry in entries(&owner.path().join(hash(store.as_bytes())))? {
+        if refreshing
+            && !entries(&owner.path())?
+                .iter()
+                .any(|entry| entry.file_name().to_str() == Some(store_hash.as_str()))
+        {
+            continue;
+        }
+        for entry in entries(&owner.path().join(&store_hash))? {
             if entry.path().extension().is_some_and(|ext| ext == "json") {
                 let journal = read_journal(&entry.path(), &name, Some(store))?;
                 if journal
@@ -885,12 +903,17 @@ pub(super) fn update<T: Serialize + DeserializeOwned + Default>(
     fence_local_mutation();
     Ok(value)
 }
+/// Saves only a real change: a no-op write publishes nothing and must not fence,
+/// or startup housekeeping that re-saves unchanged state invalidates in-flight snapshots.
 pub(super) fn save_changes<T: Serialize>(
     root: &Path,
     store: &str,
     before: &T,
     after: &T,
 ) -> io::Result<()> {
+    if serde_json::to_value(before)? == serde_json::to_value(after)? {
+        return Ok(());
+    }
     let mut session = Session::open(root, store)?;
     session.diff(
         flatten(store, serde_json::to_value(before)?)?,
@@ -1008,10 +1031,21 @@ fn legacy_sources(root: &Path, store: &str) -> io::Result<Vec<PathBuf>> {
         main.file_stem().unwrap_or_default().to_string_lossy()
     );
     let mut paths = Vec::new();
-    if main.try_exists()? {
+    let parent_entries = entries(parent)?;
+    if super::file_reads::refreshing() {
+        let main_name = main.file_name();
+        if main_name.is_some_and(|expected| {
+            parent_entries
+                .iter()
+                .any(|entry| entry.file_name() == expected)
+        }) && main.try_exists()?
+        {
+            paths.push(main.clone());
+        }
+    } else if main.try_exists()? {
         paths.push(main.clone());
     }
-    for entry in entries(parent)? {
+    for entry in parent_entries {
         let name = entry.file_name();
         if name.to_string_lossy().starts_with(&prefix)
             && entry.path().extension() == main.extension()

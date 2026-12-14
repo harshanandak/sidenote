@@ -968,26 +968,49 @@ fn projects(r: &DailyCheck) -> Vec<String> {
 
 // ---- prose with citations --------------------------------------------------------------------
 
+/// The link handler keeps Rune's Markdown subtree cache off this call, so
+/// the result is memoized by hand on the source, its origin, the body size,
+/// the palette and font epochs, and a fingerprint of the meetings its
+/// citations resolve against.
 pub fn prose(s: &State, k: &Kit, p: Palette, md: &str, origin: &str, size: f32) -> El {
+    let mut citations = super::theme::Fnv::new();
+    for meeting in &s.meetings {
+        citations.text(&meeting.id);
+        citations.text(&meeting.title);
+    }
     let origin = origin.to_string();
-    Markdown::new(link_citations(md, &s.meetings))
-        .style(
-            MarkdownStyle::from_kit(k)
-                .text(p.ink)
-                .muted(p.soft)
-                .link(p.ink)
-                .body_font(if size >= roles::READ.size {
-                    roles::READ.style()
-                } else {
-                    roles::SMALL.style()
-                }),
-        )
-        .on_link_tx(move |s: &mut State, url, tx| {
-            if let Some(target) = url.strip_prefix("cite:") {
-                s.open_check_citation(target, origin.clone(), tx);
-            }
-        })
-        .build(k)
+    let origin_for_closure = origin.clone();
+    rune::memo::memo(
+        format!("check-prose-{origin}"),
+        (
+            md,
+            origin.as_str(),
+            size.to_bits(),
+            citations.finish(),
+            super::theme::palette_epoch(&p),
+            rune::text::font_epoch(),
+        ),
+        || {
+            Markdown::new(link_citations(md, &s.meetings))
+                .style(
+                    MarkdownStyle::from_kit(k)
+                        .text(p.ink)
+                        .muted(p.soft)
+                        .link(p.ink)
+                        .body_font(if size >= roles::READ.size {
+                            roles::READ.style()
+                        } else {
+                            roles::SMALL.style()
+                        }),
+                )
+                .on_link_tx(move |s: &mut State, url, tx| {
+                    if let Some(target) = url.strip_prefix("cite:") {
+                        s.open_check_citation(target, origin_for_closure.clone(), tx);
+                    }
+                })
+                .build(k)
+        },
+    )
 }
 
 fn bullet(p: Palette) -> El {
@@ -2123,7 +2146,7 @@ pub fn source_rows<'a>(
                                         meeting.title,
                                         cite_time(stamp)
                                     ))
-                                    .on_press_tx(move |s: &mut State, tx| {
+                                    .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                                         s.open_check_citation(&target, time_key.clone(), tx)
                                     }),
                             );
@@ -2185,7 +2208,7 @@ pub fn source_row(s: &State, e: &str, key: String, p: Palette) -> El {
             .py(1.0)
             .radius(5.0)
             .hover(p.chip)
-            .on_press_tx(move |s: &mut State, tx| {
+            .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                 s.open_check_citation(&target, origin.clone(), tx)
             });
     }
@@ -2212,7 +2235,7 @@ pub fn copy_row(s: &State, value: &str, key: String, p: Palette) -> El {
         .child(
             quiet_button(if copied { "Copied" } else { "Copy" }, &key, p)
                 .label(format!("Copy {value}"))
-                .on_press_tx(move |s: &mut State, tx| {
+                .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                     tx.copy(v.clone());
                     s.check.copied = Some(v.clone());
                 }),
@@ -2308,13 +2331,13 @@ fn snooze_pick_row(s: &State, k: &Kit, p: Palette) -> El {
             .child(
                 button("Snooze", "snooze-go", true, p).on_press(|s: &mut State| s.snooze_commit()),
             )
-            .child(
-                button("Cancel", "snooze-cancel", false, p).on_press_tx(|s: &mut State, tx| {
+            .child(button("Cancel", "snooze-cancel", false, p).on_press(
+                |s: &mut State, tx: &mut rune::Tx| {
                     s.check.snooze_pick = false;
                     s.check.snooze_date = TextEdit::default();
                     tx.blur();
-                }),
-            ),
+                },
+            )),
     );
     if let Some(e) = &c.snooze_error {
         out = out.child(roles::SMALL.medium().wrap(e, p.warn).role("alert"));

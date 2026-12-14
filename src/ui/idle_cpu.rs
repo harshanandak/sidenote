@@ -62,6 +62,29 @@ fn isolated_test() -> bool {
     true
 }
 
+#[cfg(test)]
+fn background_busy(s: &State) -> bool {
+    s.asks.values().any(|r| r.live)
+        || (s.ai_notes.pending.is_some() && !s.ai_notes.scene)
+        || s.edit_busy
+        || s.memory.refresh_pending
+        || s.areas.refresh_pending
+        || s.areas.pending.is_some()
+}
+
+#[cfg(test)]
+fn drain_background_workers(rt: &mut Runtime<State>) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while background_busy(&rt.state) && std::time::Instant::now() < deadline {
+        rt.frame(0.0);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(
+        !background_busy(&rt.state),
+        "background workers did not drain"
+    );
+}
+
 fn runtime() -> Runtime<State> {
     #[cfg(test)]
     crate::test_paths::isolate();
@@ -94,7 +117,7 @@ fn runtime() -> Runtime<State> {
         view,
         DEFAULT_SIZE,
         Env::default(),
-        TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+        TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
     );
     rt.poll = Some(poll);
     rt
@@ -135,6 +158,19 @@ fn idle_cpu_simulated_thirty_seconds() {
     assert!(wakeups <= 30, "idle UI keeps waking");
 }
 
+fn request_scan(rt: &Runtime<State>, receive: &Receiver<()>) {
+    let handle = rt.state.scan_tx.clone().unwrap();
+    let before = handle.completed_scans();
+    while receive.try_recv().is_ok() {}
+    handle.request(rt.state.refresh_options());
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while handle.completed_scans() == before {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        assert!(!remaining.is_zero(), "scan did not finish");
+        receive.recv_timeout(remaining).unwrap();
+    }
+}
+
 #[cfg_attr(test, test)]
 fn idle_cpu_unchanged_refresh_does_not_rebuild() {
     #[cfg(test)]
@@ -145,8 +181,7 @@ fn idle_cpu_unchanged_refresh_does_not_rebuild() {
     let before = rt.stats.commits;
     let handle = rt.state.scan_tx.as_ref().unwrap();
     // A real scan request, with no filesystem mutation.
-    handle.request(rt.state.refresh_options());
-    receive.recv_timeout(Duration::from_secs(30)).unwrap();
+    request_scan(&rt, &receive);
     assert!(handle.unchanged_snapshot_ready(), "fixture was not idle");
     rt.frame(1.0);
     assert_eq!(
@@ -175,8 +210,7 @@ fn refreshed_runtime() -> (Runtime<State>, Receiver<()>) {
     // real scans before measuring an unchanged one; never fabricate a refresh result.
     for scans in 1..=4 {
         let handle = rt.state.scan_tx.as_ref().unwrap();
-        handle.request(rt.state.refresh_options());
-        receive.recv_timeout(Duration::from_secs(30)).unwrap();
+        request_scan(&rt, &receive);
         let unchanged = handle.unchanged_snapshot_ready();
         rt.frame(0.1);
         if unchanged {
@@ -202,20 +236,7 @@ fn idle_cpu_delayed_empty_poll_sleeps() {
     // arriving mid-frame would make the poll non-empty and legitimately reschedule via
     // apply_pending's waker, which is what flaked under CPU load.
     // Same in-flight set apply_pending waits on for a headless render.
-    let busy = |s: &State| {
-        s.asks.values().any(|r| r.live)
-            || (s.ai_notes.pending.is_some() && !s.ai_notes.scene)
-            || s.edit_busy
-            || s.memory.refresh_pending
-            || s.areas.refresh_pending
-            || s.areas.pending.is_some()
-    };
-    let deadline = std::time::Instant::now() + Duration::from_secs(30);
-    while busy(&rt.state) && std::time::Instant::now() < deadline {
-        rt.frame(0.0);
-        std::thread::sleep(Duration::from_millis(1));
-    }
-    assert!(!busy(&rt.state), "background workers did not drain");
+    drain_background_workers(&mut rt);
     let wakes = Arc::new(AtomicUsize::new(0));
     let count = wakes.clone();
     rt.state.waker = Some(Arc::new(move || {
@@ -422,4 +443,154 @@ fn idle_cpu_hex_state_changes_reach_the_view() {
     stop.store(true, Ordering::Relaxed);
     let _ = TcpStream::connect(address);
     worker.join().unwrap();
+}
+
+#[cfg_attr(test, test)]
+fn idle_cpu_hidden_window_live_ask_does_not_repaint() {
+    #[cfg(test)]
+    if isolated_test() {
+        return;
+    }
+    let mut rt = runtime();
+    rt.settle_all();
+    rt.frame(0.0);
+    drain_background_workers(&mut rt);
+    let key = rt.state.ask_key();
+    let mut run = AskRun::stand_in("Codex", &["Reading the meeting..."], 3);
+    run.live = true;
+    rt.state.asks.insert(key, run);
+    hex::TEST_WINDOW_SHOWN.set(None);
+    let before = rt.stats.commits;
+    rt.frame(1.0);
+    assert!(
+        rt.stats.commits > before,
+        "a visible live Ask did not repaint"
+    );
+    hex::TEST_WINDOW_SHOWN.set(Some(false));
+    for _ in 0..10 {
+        let settled = rt.stats.commits;
+        rt.frame(1.0);
+        if rt.stats.commits == settled {
+            break;
+        }
+    }
+    let before = rt.stats.commits;
+    let mut repaint_requests = 0;
+    for _ in 0..5 {
+        repaint_requests += usize::from(rt.frame(1.0));
+    }
+    hex::TEST_WINDOW_SHOWN.set(None);
+    assert_eq!(
+        repaint_requests, 0,
+        "a hidden window kept requesting frames for a live Ask"
+    );
+    assert_eq!(
+        rt.stats.commits, before,
+        "a hidden window kept rebuilding for a live Ask"
+    );
+}
+
+/// A runtime on one of the tooling perf scenes (`tools/perf`), for the
+/// motion gate cells below.
+#[cfg(test)]
+fn motion_runtime(setup: fn(&mut State)) -> Runtime<State> {
+    crate::test_paths::isolate();
+    let mut state = State::new();
+    setup(&mut state);
+    let mut rt = Runtime::with_text(
+        state,
+        view,
+        DEFAULT_SIZE,
+        Env::default(),
+        TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+    );
+    rt.poll = Some(poll);
+    rt
+}
+
+#[cfg(test)]
+fn motion_home_expand() -> rune::motion_gate::Recording {
+    use rune::motion_gate::Run;
+    let mut run = Run::new(motion_runtime(scene_perf_home), 60.0);
+    run.idle(0.5);
+    run.step();
+    run.act("expand the brief", |rt| Run::tap(rt, "home-brief-more"));
+    run.play(2.0);
+    run.rec
+}
+
+#[cfg(test)]
+fn motion_ask_type() -> rune::motion_gate::Recording {
+    use rune::motion_gate::Run;
+    let mut run = Run::new(motion_runtime(scene_perf_ask), 60.0);
+    run.idle(0.5);
+    run.step();
+    run.act("focus the Ask input", |rt| Run::tap(rt, "ask-input"));
+    run.act("type a character", |rt| {
+        rt.key(rune::Key::Text("x".into()).into())
+    });
+    run.play(1.0);
+    run.rec
+}
+
+#[cfg(test)]
+fn motion_meeting_scroll() -> rune::motion_gate::Recording {
+    use rune::motion_gate::Run;
+    let mut run = Run::new(motion_runtime(scene_perf_meeting), 60.0);
+    run.idle(0.5);
+    run.step();
+    run.act("scroll to the tasks", |rt| {
+        rt.update(|_, tx| tx.scroll_key_to("sec-todo", 12.0));
+    });
+    run.play(1.5);
+    run.rec
+}
+
+/// Rune's motion gate over the main scenes this lane touches: expanding the
+/// Home brief, typing in Ask over a long thread, and scrolling a large
+/// meeting summary. Findings that are the interaction itself (an input
+/// landing outside an `act`) fail the gate; anything allowed here names why.
+#[cfg_attr(test, test)]
+fn idle_cpu_motion_gate_main_scenes() {
+    #[cfg(test)]
+    if isolated_test() {
+        return;
+    }
+    use rune::motion_gate::{AllowRow, Job};
+    rune::motion_gate::gate_rows(
+        vec![
+            (
+                "home-brief-expand".into(),
+                Box::new(motion_home_expand) as Job,
+            ),
+            ("ask-type".into(), Box::new(motion_ask_type) as Job),
+            (
+                "meeting-scroll".into(),
+                Box::new(motion_meeting_scroll) as Job,
+            ),
+        ],
+        &[
+            AllowRow::new(
+                "jerk",
+                "home-cards",
+                "home-brief-expand",
+                "the brief expands instantly by design",
+            )
+            .max(1),
+            AllowRow::new(
+                "flash",
+                "ask-wrap",
+                "ask-type",
+                "the Ask card springs its fill in on focus, by design",
+            )
+            .max(1),
+            AllowRow::new(
+                "jerk",
+                "ask-more-prompts",
+                "ask-type",
+                "the prompt chip row slides as typing begins, by design",
+            )
+            .max(1),
+        ],
+    );
 }

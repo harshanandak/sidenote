@@ -14,6 +14,32 @@ use windows_sys::Win32::System::LibraryLoader::{
 };
 
 static RUNTIME: OnceLock<std::result::Result<(), String>> = OnceLock::new();
+
+/// Whether the ONNX Runtime shared library has actually been loaded in this
+/// process. Loading is lazy: only IndicConformer ASR and Anuvani language ID
+/// call [`initialize`], on first use — never startup, never VAD.
+pub fn runtime_loaded() -> bool {
+    RUNTIME.get().is_some_and(|result| result.is_ok())
+}
+
+/// Whether `library` is absent, so the ONNX features must report a
+/// needs-download state instead of failing opaquely. Never loads anything.
+pub fn runtime_needs_download(library: &Path) -> bool {
+    #[cfg(any(windows, target_os = "linux"))]
+    {
+        library.is_absolute() && !library.is_file()
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = library;
+        true
+    }
+}
+
+#[cfg(windows)]
+const NEEDS_DOWNLOAD_WINDOWS: &str = "ONNX Runtime needs download: onnxruntime.dll is missing beside the app; install the optional runtime pack to enable IndicConformer and Anuvani language ID";
+#[cfg(target_os = "linux")]
+const NEEDS_DOWNLOAD_LINUX: &str = "ONNX Runtime needs download: libonnxruntime.so is missing; install the optional runtime pack to enable IndicConformer and Anuvani language ID";
 /// ONNX Runtime from sherpa-onnx v2.0.1 win-x64 shared MD no-TTS, API 22.
 #[cfg(windows)]
 pub const RUNTIME_SHA256: &str = "422d776ab0e3218260f7f628fcb84606aaa5c21116f720c8619a6da5e0b2e0f9";
@@ -59,7 +85,10 @@ fn provisioning_review_load_uses_the_resolved_path() {
 
 #[cfg(windows)]
 pub(crate) fn verify_runtime(dll: &Path) -> Result<(PathBuf, Vec<fs::File>)> {
-    if !dll.is_absolute() || !dll.is_file() {
+    if dll.is_absolute() && !dll.is_file() {
+        return Err(NEEDS_DOWNLOAD_WINDOWS.into());
+    }
+    if !dll.is_absolute() {
         return Err("Choose an absolute path to the ONNX Runtime DLL".into());
     }
     let (path, mut pins) = pin_runtime_path(dll)?;
@@ -87,6 +116,18 @@ pub(crate) fn verify_runtime(dll: &Path) -> Result<(PathBuf, Vec<fs::File>)> {
     }
     pins.push(verified);
     Ok((path, pins))
+}
+
+/// Whether the pinned runtime file is present and hash-verified, without
+/// loading it. Lets status probes report readiness while staying lazy.
+#[cfg(windows)]
+pub fn runtime_file_ok(dll: &Path) -> bool {
+    verify_runtime(dll).is_ok()
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+pub fn runtime_file_ok(_library: &Path) -> bool {
+    false
 }
 
 #[cfg(windows)]
@@ -456,8 +497,39 @@ impl SpeechEngine for IndicConformer {
 }
 
 #[cfg(target_os = "linux")]
-pub fn initialize(library: &Path) -> Result<()> {
+/// Whether the pinned runtime file is present and hash-verified, without
+/// loading it. Lets status probes report readiness while staying lazy.
+#[cfg(target_os = "linux")]
+pub fn runtime_file_ok(library: &Path) -> bool {
     if !library.is_absolute() || !library.is_file() {
+        return false;
+    }
+    let file = match fs::File::open(library) {
+        Ok(file) => file,
+        Err(_) => return false,
+    };
+    let mut bytes = Vec::new();
+    if file
+        .take(RUNTIME_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .is_err()
+    {
+        return false;
+    }
+    bytes.len() as u64 == RUNTIME_BYTES
+        && Sha256::digest(&bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+            == RUNTIME_SHA256
+}
+
+#[cfg(target_os = "linux")]
+pub fn initialize(library: &Path) -> Result<()> {
+    if library.is_absolute() && !library.is_file() {
+        return Err(NEEDS_DOWNLOAD_LINUX.into());
+    }
+    if !library.is_absolute() {
         return Err("Choose an absolute path to libonnxruntime.so".into());
     }
     // One bounded read feeds both the hash and the sealed copy, so later edits of the file change nothing.

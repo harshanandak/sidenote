@@ -64,7 +64,7 @@ fn long_transcript_mounts_only_the_viewport_and_overscan() {
                 view,
                 (width, 820.0),
                 Env::new(false, scale),
-                TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+                TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
             );
             BUILDS.set(0);
             let start = Instant::now();

@@ -306,10 +306,12 @@ fn person_menu(s: &State, person: &Person, k: &Kit, p: Palette, layer: &mut Vec<
         }));
     }
     if let Some(email) = email {
-        menu = menu.child(item("Copy email").on_press_tx(move |s: &mut State, tx| {
-            s.more_menu = None;
-            tx.copy(email.clone());
-        }));
+        menu = menu.child(
+            item("Copy email").on_press(move |s: &mut State, tx: &mut rune::Tx| {
+                s.more_menu = None;
+                tx.copy(email.clone());
+            }),
+        );
     }
     if person.manual_side {
         let name = person.name.clone();
@@ -409,7 +411,7 @@ pub fn person_row(
             .key(format!("person-open-{id}"))
             .label(format!("Open {}", person.name))
             .button_disabled(s.people.team_editor_visible())
-            .on_press_tx(open_person.clone())
+            .on_press(open_person.clone())
             .on_key(plain_enter(open_person.clone()))
     } else {
         name
@@ -477,7 +479,7 @@ pub fn person_row(
     let menu = person_menu(s, person, k, p, layer);
     let mut line = cards::row_shell().key(format!("person-{id}"));
     if on_people_page && !s.people.team_editor_visible() {
-        line = line.on_press_tx(open_person).focusable(false);
+        line = line.on_press(open_person).focusable(false);
     }
     if on_people_page && !compact {
         let count = person.open;
@@ -696,7 +698,7 @@ fn section(
     let group = row_button(label, "people-grouping", ButtonRole::Ghost, p)
         .fill(p.chip)
         .checked(grouped)
-        .on_press_tx(toggle)
+        .on_press(toggle)
         .on_key(plain_enter(toggle));
     let controls = row()
         .w_full()
@@ -870,7 +872,7 @@ fn section(
                     )
                     .h(30.0)
                     .button_disabled(s.edit_busy)
-                    .on_press_tx(expand.clone())
+                    .on_press(expand.clone())
                     .on_key(plain_enter(expand)),
                 );
             }
@@ -962,7 +964,7 @@ mod tests {
             s.people.search = TextEdit::new("Jamie");
             s.open_people_tab(1);
         });
-        let mut text = rune::text::TextSystem::new(theme::fonts(), (theme::SANS, "Inter"));
+        let mut text = rune::text::TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable"));
         let (full_width, line) = text.measure("Suggested: Our team", roles::META.style(), 1.0);
         for window in [1320.0, COLUMN + 2.0 * SIDE_GUTTER] {
             rt.set_viewport((window, 900.0), 1.0);

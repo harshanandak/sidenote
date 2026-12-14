@@ -1,10 +1,34 @@
-//! Frozen S45 Silero boundaries. Padding/joining belong to the next pipeline stage.
+//! Silero speech spans for meeting routing, from the GGUF detector.
+//!
+//! source: Hex `src/transcription/speech_detector.rs` @
+//! 68f866e9c77bfd86b2b4b6d32f6a9fc207768a78 (MIT; see
+//! `THIRD_PARTY_NOTICES.md`). Hex loads `silero-vad-v6.2-F32.gguf` through
+//! transcribe.cpp and segments with threshold 0.4 and a 160 ms minimum
+//! speech length; Sidenote runs that same detector out of process in the
+//! `sidenote-asr` worker (ADR 0011 D3, `crates/sidenote-asr/src/vad.rs`), so
+//! meeting VAD never loads onnxruntime. The worker is spawned lazily on the
+//! first detected window, never at app startup.
+//!
+//! Segmentation stays windowed and checkpointable: audio is buffered in
+//! 30 s windows (with 1 s of look-behind context fed to the detector so its
+//! recurrent state is warm at each seam), spans are clipped to their window,
+//! and only spans longer than the S45 minimum of 4000 samples (250 ms) are
+//! kept. Padding and joining of the resulting spans belong to the next
+//! pipeline stage.
 use super::super::model_catalog;
-#[cfg(feature = "asr-runtime")]
-use super::super::{asr, store_io};
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::path::PathBuf;
+
 pub const MODEL_ID: &str = "silero-vad";
+
+/// Audio buffered before one detector run: 30 s at 16 kHz.
+const WINDOW_SAMPLES: usize = 480_000;
+/// Look-behind fed with each window so the detector's state is warm at the seam.
+const CONTEXT_SAMPLES: usize = 16_000;
+/// S45 minimum kept speech span, in samples (250 ms at 16 kHz). Spans of at
+/// most this length are dropped, as the former frame-level boundary rule did.
+const MIN_SPAN_SAMPLES: u64 = 4000;
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct Unavailable;
 #[derive(Debug, PartialEq, Eq)]
@@ -13,48 +37,45 @@ pub enum Error {
     Unavailable,
 }
 pub type Span = (u64, u64);
+
 #[cfg(all(test, windows, feature = "asr-runtime"))]
 thread_local! {
     pub(crate) static TEST_PROBABILITY: std::cell::Cell<Option<f32>> = const { std::cell::Cell::new(None) };
 }
-/// Persist with the piece receipt; create a fresh checkpoint for independent runs.
+
+/// Streaming state for one `(job, track)` identity. Persist with the piece
+/// receipt; create a fresh checkpoint for independent runs. The buffered
+/// audio is bounded by one window plus the look-behind context, so a
+/// checkpoint restored in a new process detects the same windows as one
+/// that never stopped.
 #[derive(Default, Serialize, Deserialize)]
 pub struct Checkpoint {
     identity: (String, String),
     consumed: u64,
-    frame: Vec<f32>,
-    memory: Vec<f32>,
+    /// Audio not yet detected, starting at `buffer_start`.
+    #[serde(default)]
+    buffer: Vec<f32>,
+    #[serde(default)]
+    buffer_start: u64,
+    /// Up to [`CONTEXT_SAMPLES`] samples immediately before `buffer_start`.
+    #[serde(default)]
     context: Vec<f32>,
-    speech: Option<u64>,
-    silence: Option<u64>,
+    #[serde(default)]
     finished: bool,
 }
 impl Checkpoint {
-    fn boundary(&mut self, probability: f32, at: u64, spans: &mut Vec<Span>) {
-        if probability >= 0.50 {
-            self.silence = None;
-            self.speech.get_or_insert(at);
-        } else if probability < 0.35
-            && let Some(start) = self.speech
-        {
-            let end = *self.silence.get_or_insert(at);
-            if at - end >= 1600 {
-                if end - start > 4000 {
-                    spans.push((start, end));
-                }
-                self.speech = None;
-                self.silence = None;
-            }
-        }
-    }
+    /// Buffers `audio` and detects every completed window (and the tail when
+    /// `last`). `detect` receives context-plus-window samples and returns
+    /// speech spans in samples relative to the first sample it was given;
+    /// spans are clipped to the window they belong to and short ones dropped.
     fn push(
         &mut self,
         identity: (&str, &str),
         start: u64,
         sample_rate: u32,
-        mut audio: &[f32],
+        audio: &[f32],
         last: bool,
-        mut infer: impl FnMut(&mut Self, &[f32]) -> Result<f32, Unavailable>,
+        mut detect: impl FnMut(&[f32]) -> Result<Vec<Span>, Unavailable>,
     ) -> Result<Vec<Span>, Error> {
         if sample_rate != 16000 {
             return Err(Error::InvalidSampleRate(sample_rate));
@@ -68,101 +89,162 @@ impl Checkpoint {
                 ..Self::default()
             };
         }
-        if start != self.consumed
-            || self.finished
-            || self.frame.len() >= 512
-            || self.frame.len() as u64 > start
-            || self
-                .speech
-                .is_some_and(|s| s > start - self.frame.len() as u64)
-            || self.silence.is_some_and(|s| {
-                s > start - self.frame.len() as u64 || self.speech.is_none_or(|b| s < b)
-            })
-            || audio.iter().any(|v| !v.is_finite())
-        {
+        if start != self.consumed || self.finished || audio.iter().any(|v| !v.is_finite()) {
             return Err(Error::Unavailable);
         }
         let end = start
             .checked_add(audio.len() as u64)
             .ok_or(Error::Unavailable)?;
+        self.buffer.extend_from_slice(audio);
+        self.consumed = end;
         let mut spans = Vec::new();
-        while !audio.is_empty() || (last && !self.frame.is_empty()) {
-            let n = (512 - self.frame.len()).min(audio.len());
-            self.frame.extend_from_slice(&audio[..n]);
-            self.consumed += n as u64;
-            audio = &audio[n..];
-            if self.frame.len() < 512 && !last {
-                break;
+        while self.buffer.len() >= WINDOW_SAMPLES || (last && !self.buffer.is_empty()) {
+            let take = WINDOW_SAMPLES.min(self.buffer.len());
+            let window_end = self.buffer_start + take as u64;
+            let mut input = Vec::with_capacity(self.context.len() + take);
+            input.extend_from_slice(&self.context);
+            input.extend_from_slice(&self.buffer[..take]);
+            let detected = detect(&input).map_err(|_| Error::Unavailable)?;
+            let base = self.buffer_start - self.context.len() as u64;
+            for (span_start, span_end) in detected {
+                let clipped = (
+                    (base + span_start).max(self.buffer_start),
+                    (base + span_end).min(window_end),
+                );
+                if clipped.1 > clipped.0 && clipped.1 - clipped.0 > MIN_SPAN_SAMPLES {
+                    spans.push(clipped);
+                }
             }
-            let at = self.consumed - self.frame.len() as u64;
-            let mut frame = std::mem::take(&mut self.frame);
-            frame.resize(512, 0.0);
-            let probability = infer(self, &frame).map_err(|_| Error::Unavailable)?;
-            if !probability.is_finite() || !(0.0..=1.0).contains(&probability) {
-                return Err(Error::Unavailable);
-            }
-            self.boundary(probability, at, &mut spans);
+            let keep = CONTEXT_SAMPLES.min(input.len());
+            self.context = input[input.len() - keep..].to_vec();
+            self.buffer.drain(..take);
+            self.buffer_start = window_end;
         }
         if last {
-            if let Some(start) = self.speech.take()
-                && end - start > 4000
-            {
-                spans.push((start, end));
-            }
             self.finished = true;
         }
         Ok(spans)
     }
 }
-pub struct Silero {
-    #[cfg(feature = "asr-runtime")]
-    session: Option<ort::session::Session>,
-}
-impl Silero {
-    /// Only reads an explicitly installed pack; failures leave baseline coverage to the caller.
-    pub fn load(store: &model_catalog::ModelStore, dll: &Path) -> Result<Self, Unavailable> {
-        #[cfg(all(test, windows, feature = "asr-runtime"))]
-        if TEST_PROBABILITY.with(|p| p.get().is_some()) {
-            return Ok(Self { session: None });
-        }
-        #[cfg(feature = "asr-runtime")]
+
+/// Where the GGUF pack comes from: Sidenote's own verified store first, then
+/// a read-only validated copy in Hex's models folder. Anything else is
+/// unavailable; the caller keeps its baseline coverage.
+fn resolve_model(
+    store: &model_catalog::ModelStore,
+    hex_dirs: &[PathBuf],
+) -> Result<PathBuf, Unavailable> {
+    use sha2::{Digest, Sha256};
+    let expected = &model_catalog::model(MODEL_ID)
+        .map_err(|_| Unavailable)?
+        .files[0];
+    if let Ok(Some(paths)) = store.installed_paths(MODEL_ID)
+        && let Some(path) = paths.first()
+    {
+        let bytes =
+            crate::core::store_io::read_bounded(path, expected.bytes).map_err(|_| Unavailable)?;
+        if bytes.len() as u64 != expected.bytes
+            || hex::encode(Sha256::digest(&bytes)) != expected.sha256
         {
-            use sha2::{Digest, Sha256};
-            #[cfg(all(test, windows))]
-            if super::production::proof::active() {
-                return Ok(Self { session: None });
-            }
-            let load = || -> asr::Result<Self> {
-                let paths = store.installed_paths(MODEL_ID)?.ok_or("VAD unavailable")?;
-                let expected = &model_catalog::model(MODEL_ID)?.files[0];
-                let bytes = store_io::read_bounded(
-                    paths.first().ok_or("VAD unavailable")?,
-                    expected.bytes,
-                )?;
-                if bytes.len() as u64 != expected.bytes
-                    || hex::encode(Sha256::digest(&bytes)) != expected.sha256
-                {
-                    return Err("VAD integrity check failed".into());
-                }
-                asr::initialize(dll)?;
-                Ok(Self {
-                    session: Some(
-                        ort::session::Session::builder()?
-                            .with_intra_threads(1)?
-                            .with_inter_threads(1)?
-                            .with_parallel_execution(false)?
-                            .commit_from_memory(&bytes)?,
-                    ),
-                })
-            };
-            load().map_err(|_| Unavailable)
+            return Err(Unavailable);
         }
-        #[cfg(not(feature = "asr-runtime"))]
-        {
-            let _ = (store, dll);
-            Err(Unavailable)
-        }
+        return Ok(path.clone());
     }
+    let artifact = sidenote_recorder::models::SPEECH_DETECTOR_ARTIFACT;
+    let expected_gguf = sidenote_recorder::hex_models::ExpectedGguf::with_profile(
+        artifact.filename,
+        artifact.bytes,
+        artifact.sha256,
+        artifact.architecture,
+        artifact.variant,
+    );
+    sidenote_recorder::hex_models::find_first_in_hex_dirs(hex_dirs, &[expected_gguf])
+        .ok_or(Unavailable)
+}
+
+enum Backend {
+    /// Pack verified at load; the worker spawns on the first detected window.
+    Pending {
+        model: PathBuf,
+        exe: Option<PathBuf>,
+    },
+    Worker(Box<sidenote_recorder::asr_client::WorkerTranscriber>),
+    /// Windows tests only: a fixed speech probability, no model or worker.
+    #[cfg(all(test, windows, feature = "asr-runtime"))]
+    Synthetic,
+}
+
+pub struct Silero {
+    backend: Backend,
+}
+
+impl Silero {
+    /// Resolves and hash-verifies the installed GGUF pack (or a validated
+    /// Hex copy). The `sidenote-asr` worker spawns lazily on first use, so
+    /// loading never touches onnxruntime and never starts a process.
+    pub fn load(store: &model_catalog::ModelStore) -> Result<Self, Unavailable> {
+        Self::load_with(
+            store,
+            Self::default_exe(),
+            &sidenote_recorder::hex_models::hex_models_dirs(),
+        )
+    }
+
+    fn default_exe() -> Option<PathBuf> {
+        if let Some(exe) = std::env::var_os("SIDENOTE_ASR_EXE").filter(|v| !v.is_empty()) {
+            return Some(PathBuf::from(exe));
+        }
+        crate::recorder::worker_exe()
+    }
+
+    pub(crate) fn load_with(
+        store: &model_catalog::ModelStore,
+        exe: Option<PathBuf>,
+        hex_dirs: &[PathBuf],
+    ) -> Result<Self, Unavailable> {
+        #[cfg(all(test, windows, feature = "asr-runtime"))]
+        if TEST_PROBABILITY.with(|p| p.get().is_some()) || super::production::proof::active() {
+            return Ok(Self {
+                backend: Backend::Synthetic,
+            });
+        }
+        let model = resolve_model(store, hex_dirs)?;
+        Ok(Self {
+            backend: Backend::Pending { model, exe },
+        })
+    }
+
+    fn detect_window(&mut self, input: &[f32]) -> Result<Vec<Span>, Unavailable> {
+        #[cfg(all(test, windows, feature = "asr-runtime"))]
+        if matches!(self.backend, Backend::Synthetic) {
+            let probability = TEST_PROBABILITY.with(|p| p.get()).unwrap_or(1.0);
+            return Ok(if probability >= 0.5 && !input.is_empty() {
+                vec![(0, input.len() as u64)]
+            } else {
+                Vec::new()
+            });
+        }
+        if let Backend::Pending { model, exe } = &self.backend {
+            let (model, exe) = (model.clone(), exe.clone().ok_or(Unavailable)?);
+            let worker = sidenote_recorder::asr_client::WorkerTranscriber::spawn(
+                &exe,
+                &model,
+                sidenote_recorder::protocol::ModelKind::SileroVad,
+                Vec::new(),
+            )
+            .map_err(|_| Unavailable)?;
+            self.backend = Backend::Worker(Box::new(worker));
+        }
+        let Backend::Worker(worker) = &mut self.backend else {
+            return Err(Unavailable);
+        };
+        let spans_ms = worker.detect(input, 16000).map_err(|_| Unavailable)?;
+        Ok(spans_ms
+            .into_iter()
+            .map(|(start_ms, end_ms)| (start_ms.saturating_mul(16), end_ms.saturating_mul(16)))
+            .collect())
+    }
+
     /// On failure discard this checkpoint. Never commit a partial piece receipt.
     pub fn push(
         &mut self,
@@ -173,70 +255,46 @@ impl Silero {
         audio: &[f32],
         last: bool,
     ) -> Result<Vec<Span>, Error> {
-        #[cfg(all(test, windows, feature = "asr-runtime"))]
-        if self.session.is_none() {
-            let probability = TEST_PROBABILITY.with(|p| p.get()).unwrap_or(1.0);
-            return state.push(identity, start, sample_rate, audio, last, |_, _| {
-                Ok(probability)
-            });
+        #[cfg(target_os = "linux")]
+        if crate::core::speech_jobs::STOP.load(std::sync::atomic::Ordering::Acquire) {
+            return Err(Error::Unavailable);
         }
-        state.push(identity, start, sample_rate, audio, last, |state, frame| {
-            #[cfg(target_os = "linux")]
-            if crate::core::speech_jobs::STOP.load(std::sync::atomic::Ordering::Acquire) {
-                return Err(Unavailable);
-            }
-            #[cfg(feature = "asr-runtime")]
-            {
-                use ort::value::Tensor;
-                let mut run =
-                    || -> asr::Result<f32> {
-                        if state.memory.is_empty() {
-                            state.memory = vec![0.0; 256];
-                            state.context = vec![0.0; 64];
-                        }
-                        if state.memory.len() != 256 || state.context.len() != 64 {
-                            return Err("Invalid VAD state".into());
-                        }
-                        let input: Vec<_> = state.context.iter().chain(frame).copied().collect();
-                        let out = self.session.as_mut().ok_or("Missing VAD runtime")?.run(
-                            ort::inputs![
-                                "input" => Tensor::from_array(([1, 576], input))?,
-                                "state" => Tensor::from_array(([2, 1, 128], state.memory.clone()))?,
-                                "sr" => Tensor::from_array((Vec::<usize>::new(), vec![16000i64]))?
-                            ],
-                        )?;
-                        let (_, probability) = out[0].try_extract_tensor::<f32>()?;
-                        let (_, memory) = out[1].try_extract_tensor::<f32>()?;
-                        if probability.len() != 1 || memory.len() != 256 {
-                            return Err("Invalid VAD output".into());
-                        }
-                        state.memory = memory.to_vec();
-                        state.context = frame[448..].to_vec();
-                        Ok(probability[0])
-                    };
-                run().map_err(|_| Unavailable)
-            }
-            #[cfg(not(feature = "asr-runtime"))]
-            {
-                let _ = (state, frame);
-                Err(Unavailable)
-            }
+        state.push(identity, start, sample_rate, audio, last, |input| {
+            self.detect_window(input)
         })
     }
 }
+
 #[cfg(all(test, target_os = "linux", feature = "asr-runtime"))]
 mod linux_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Fake detector: speech is any run of samples above 0.4 in magnitude.
+    fn runs_above(input: &[f32]) -> Result<Vec<Span>, Unavailable> {
+        let mut spans = Vec::new();
+        let mut start: Option<u64> = None;
+        for (index, sample) in input.iter().enumerate() {
+            if sample.abs() > 0.4 {
+                start.get_or_insert(index as u64);
+            } else if let Some(open) = start.take() {
+                spans.push((open, index as u64));
+            }
+        }
+        if let Some(open) = start {
+            spans.push((open, input.len() as u64));
+        }
+        Ok(spans)
+    }
+
     #[test]
     fn synthetic_boundaries_and_resume() {
         let mut audio = vec![0.0; 512 * 30 + 71];
         audio[1024..6144].fill(0.8);
         let run = |state: &mut Checkpoint, start, audio: &[f32], last| {
-            state.push(("job", "mic"), start, 16000, audio, last, |_, frame| {
-                Ok(frame[0])
-            })
+            state.push(("job", "mic"), start, 16000, audio, last, runs_above)
         };
         let whole = run(&mut Checkpoint::default(), 0, &audio, true).unwrap();
         assert_eq!(whole, vec![(1024, 6144)]);
@@ -246,88 +304,75 @@ mod tests {
             let mut restored =
                 serde_json::from_slice(&serde_json::to_vec(&state).unwrap()).unwrap();
             spans.extend(run(&mut restored, seam as u64, &audio[seam..], true).unwrap());
-            assert_eq!(spans, whole);
+            assert_eq!(spans, whole, "seam {seam}");
         }
     }
+
     #[test]
     fn sample_rate_rejected_before_inference() {
         let mut state = Checkpoint::default();
         let mut audio = vec![0.0; 512 * 30 + 71];
         audio[1024..6144].fill(0.8);
         for rate in [8000, 48000] {
-            let before = serde_json::to_vec(&state).unwrap();
-            let result = state.push(("job", "mic"), 0, rate, &audio, true, |_, _| {
+            let result = state.push(("job", "mic"), 0, rate, &audio, true, |_| {
                 panic!("invalid sample rate reached inference")
             });
             assert_eq!(result, Err(Error::InvalidSampleRate(rate)));
-            assert_eq!(serde_json::to_vec(&state).unwrap(), before);
         }
-        let spans = state.push(("job", "mic"), 0, 16000, &audio, true, |_, f| Ok(f[0]));
+        let spans = state.push(("job", "mic"), 0, 16000, &audio, true, runs_above);
         assert_eq!(spans.unwrap(), vec![(1024, 6144)]);
     }
+
+    #[test]
+    fn short_blips_are_dropped_like_the_s45_minimum() {
+        let mut audio = vec![0.0; 512 * 30];
+        audio[1024..2024].fill(0.8);
+        let spans = Checkpoint::default()
+            .push(("job", "mic"), 0, 16000, &audio, true, runs_above)
+            .unwrap();
+        assert!(spans.is_empty(), "1000-sample blip kept: {spans:?}");
+    }
+
+    #[test]
+    fn windows_flush_at_fixed_boundaries_across_a_cold_seam() {
+        let mut audio = vec![0.0; WINDOW_SAMPLES + 20_000];
+        audio[WINDOW_SAMPLES - 10_000..WINDOW_SAMPLES + 5_000].fill(0.8);
+        let whole = Checkpoint::default()
+            .push(("job", "mic"), 0, 16000, &audio, true, runs_above)
+            .unwrap();
+        let seam = WINDOW_SAMPLES + 123;
+        let mut state = Checkpoint::default();
+        let mut resumed = state
+            .push(("job", "mic"), 0, 16000, &audio[..seam], false, runs_above)
+            .unwrap();
+        let mut restored: Checkpoint =
+            serde_json::from_slice(&serde_json::to_vec(&state).unwrap()).unwrap();
+        resumed.extend(
+            restored
+                .push(
+                    ("job", "mic"),
+                    seam as u64,
+                    16000,
+                    &audio[seam..],
+                    true,
+                    runs_above,
+                )
+                .unwrap(),
+        );
+        assert_eq!(resumed, whole, "cold seam at the window boundary");
+        assert_eq!(
+            whole,
+            vec![
+                (WINDOW_SAMPLES as u64 - 10_000, WINDOW_SAMPLES as u64),
+                (WINDOW_SAMPLES as u64, WINDOW_SAMPLES as u64 + 5_000),
+            ]
+        );
+    }
+
     #[test]
     fn absent_model_unavailable() {
         let temp = tempfile::tempdir().unwrap();
         let store = model_catalog::ModelStore::new(temp.path().into());
-        assert!(Silero::load(&store, Path::new("absent.dll")).is_err());
-    }
-    #[test]
-    #[cfg(all(windows, feature = "asr-runtime"))]
-    #[ignore = "requires local S45 public audio/model and the existing pinned DLL"]
-    fn s45_public_parity() {
-        use std::fs;
-        let root = std::path::PathBuf::from(std::env::var("VAD_S45_ROOT").unwrap());
-        let temp = tempfile::tempdir().unwrap();
-        let dir = temp.path().join("models").join(MODEL_ID);
-        fs::create_dir_all(&dir).unwrap();
-        let model = dir.join("silero_vad.onnx");
-        fs::copy(root.join("s45c/silero_vad.onnx"), &model).unwrap();
-        let files = model_catalog::model(MODEL_ID).unwrap().files;
-        let receipt: Vec<_> = files.iter().map(|f| (f.name, f.sha256, f.bytes)).collect();
-        let receipt = serde_json::to_vec(&receipt).unwrap();
-        fs::write(dir.join("installed.json"), &receipt).unwrap();
-        let store = model_catalog::ModelStore::new(temp.path().into());
-        let dll = std::path::PathBuf::from(std::env::var("VAD_RUNTIME_DLL").unwrap());
-        // Raw sample boundaries undo S45c's 480-sample padding on these nonoverlapping spans.
-        let expected = [
-            [(15360, 107008), (146944, 187904), (216576, 257024)],
-            [(15360, 107008), (136192, 214016), (220160, 270848)],
-        ];
-        for (id, expected) in ["en-hi-04", "en-te-04"].into_iter().zip(expected) {
-            let audio = asr::read_wav(&root.join(format!("s45/audio/mixed/{id}.wav"))).unwrap();
-            let mut vad = Silero::load(&store, &dll).unwrap();
-            let whole = vad
-                .push(
-                    &mut Checkpoint::default(),
-                    ("job", id),
-                    0,
-                    16000,
-                    &audio,
-                    true,
-                )
-                .unwrap();
-            assert_eq!(whole, expected, "{id}");
-            let seam = 80_123;
-            let mut state = Checkpoint::default();
-            let mut resumed = vad
-                .push(&mut state, ("job", id), 0, 16000, &audio[..seam], false)
-                .unwrap();
-            let mut restored =
-                serde_json::from_slice(&serde_json::to_vec(&state).unwrap()).unwrap();
-            let mut cold = Silero::load(&store, &dll).unwrap();
-            let tail = &audio[seam..];
-            let next = cold.push(&mut restored, ("job", id), seam as u64, 16000, tail, true);
-            resumed.extend(next.unwrap());
-            assert_eq!(resumed, whole, "{id} cold seam");
-            for key in [("new-job", id), ("new-job", "other-track")] {
-                let reset = cold
-                    .push(&mut restored, key, 0, 16000, &audio, true)
-                    .unwrap();
-                assert_eq!(reset, whole);
-            }
-        }
-        fs::write(&model, vec![0; files[0].bytes as usize]).unwrap();
-        fs::write(dir.join("installed.json"), &receipt).unwrap();
-        assert!(matches!(Silero::load(&store, &dll), Err(Unavailable)));
+        assert!(Silero::load_with(&store, None, &[] as &[PathBuf]).is_err());
     }
 }

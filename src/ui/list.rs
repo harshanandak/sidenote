@@ -1,7 +1,7 @@
 //! The home page: every summarised meeting in one calm column, grouped by day, with the
 //! sidebar's project and device filters narrowing it.
 use super::{
-    ListItem, State, ask,
+    ListGroup, ListItem, State, ask,
     nav::Filter,
     project, roles,
     theme::{PAGE_TITLE, Palette, display},
@@ -344,7 +344,7 @@ fn home_row(
         .label(&m.title)
         .grow(1.0)
         .min_w(0.0)
-        .on_press_tx(move |s: &mut State, tx| s.select(&id, tx));
+        .on_press(move |s: &mut State, tx: &mut rune::Tx| s.select(&id, tx));
     // The row action ("Try again", "Choose an agent", "Turn on Meeting summary",
     // "Use first 4 hours"). Same key, label and press in both layouts; only its
     // placement changes.
@@ -386,7 +386,7 @@ fn home_row(
                 &format!("notes-list-action-{id}"),
                 p,
             )
-            .on_press_tx(move |s: &mut State, tx| {
+            .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                 if setup {
                     s.open_ai_notes();
                 } else if needs_page {
@@ -516,8 +516,82 @@ fn week_rail(meetings: usize, minutes: u64, open: usize, p: Palette) -> El {
         )
 }
 
+/// The `i`-th row of the flattened day groups: its group, item, position in
+/// the whole list (the keyboard cursor's index) and whether it opens its day.
+fn flat_item(s: &State, i: usize) -> Option<(&ListGroup, &ListItem, usize, bool)> {
+    let mut position = 0;
+    for group in &s.groups {
+        if i < position + group.items.len() {
+            let within = i - position;
+            return Some((group, &group.items[within], position + within, within == 0));
+        }
+        position += group.items.len();
+    }
+    None
+}
+
+/// Row identities for [`El::virtual_rows_version`]: the day-group order, each
+/// row's meeting index, id and title, the search text the hits are cut from,
+/// the layout width class, the palette and the font epoch. Unchanged across
+/// steady and scroll-only commits, so Rune skips its per-row key calls there.
+fn meetings_version(s: &State, narrow: bool, p: Palette) -> (u64, u64, u64) {
+    use chrono::Datelike as _;
+    let mut hash = super::theme::Fnv::new();
+    hash.value(u64::from(narrow));
+    hash.text(&s.search.text);
+    hash.value(match s.meetings_view {
+        MeetingsView::All => 0,
+        MeetingsView::WithTasks => 1,
+        MeetingsView::WithDecisions => 2,
+    });
+    for group in &s.groups {
+        match group.date {
+            Some(date) => {
+                hash.value(1);
+                hash.value(i64::from(date.num_days_from_ce()) as u64);
+            }
+            None => hash.value(0),
+        }
+        for item in &group.items {
+            hash.value(item.index as u64);
+            if let Some(m) = s.meetings.get(item.index) {
+                hash.text(&m.id);
+                hash.text(&m.title);
+            }
+            hash.value(u64::from(item.hit.is_some()));
+        }
+    }
+    (
+        hash.finish(),
+        super::theme::palette_epoch(&p),
+        rune::text::font_epoch(),
+    )
+}
+
+/// Builds the open row menu's surface into the view's layer. The trigger is
+/// built by the virtual row; the surface it returns here is discarded, only
+/// the layer entries `more::menu` pushes matter. Only one row menu can be
+/// open, and its surface is anchored to its trigger by key, so the view
+/// builds it into the real layer while the virtual rows build their
+/// triggers; a layout-time build cannot reach the layer, so it uses a
+/// scratch layer that is discarded.
+fn row_surface(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) {
+    let Some(id) = s
+        .more_menu
+        .as_deref()
+        .and_then(|menu| menu.strip_prefix("more-row-"))
+    else {
+        return;
+    };
+    if let Some(m) = s.meetings.iter().find(|m| m.id == id) {
+        let _ = super::more::menu(s, k, m, "row", p, layer);
+    }
+}
+
 /// The home page: saved and pending meetings, newest day first, with the Ask bar floating over
-/// it. Ask here covers all of them.
+/// it. Ask here covers all of them. The day label sits in the gutter beside
+/// its day's first row, so flattened rows keep the grouped layout while only
+/// rows in the mounted window are built.
 pub fn home(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -> El {
     if s.filter == Filter::Short {
         return short_recordings(s, p, narrow);
@@ -560,38 +634,71 @@ pub fn home(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
         .children(super::project_merge::panel(s, k, p, layer))
         .children(super::area::project_tools(s, k, p, layer))
         .child(toolbar(s, k, p, layer));
-    let mut position = 0;
     let today = chrono::Local::now().date_naive();
+    let total = s.row_count();
     let mut list_col = col().min_w(0.0).mt(10.0);
-    for group in &s.groups {
-        let (day, date) = core::day_column(group.date, today);
-        let key = group
-            .date
-            .map_or_else(|| "unknown".into(), |d| d.to_string());
-        let day_column = col()
-            .key(format!("day-{key}"))
-            // Wide enough for "Wednesday" at the group heading size.
-            .w(76.0)
-            .pt(10.0)
-            .child(roles::GROUP.wrap(day, p.ink))
-            .children((!date.is_empty()).then(|| roles::META.line(date, p.faint)));
-        let mut rows = col().grow(1.0).min_w(0.0).gap(2.0);
-        for item in &group.items {
-            rows = rows.child(home_row(s, k, item, position, narrow, p, layer));
-            position += 1;
-        }
-        list_col = list_col.child(
-            row()
-                .key(format!("meeting-day-{key}"))
-                .items_start()
-                .gap(8.0)
-                .mt(6.0)
-                .child(day_column)
-                .child(rows),
-        );
-    }
-    if position == 0 {
+    if total == 0 {
         list_col = list_col.child(list_empty_state(s, p));
+    } else {
+        let version = meetings_version(s, narrow, p);
+        let kit = k.clone();
+        list_col = list_col.child(
+            col()
+                .key("meetings-rows")
+                .w_full()
+                .gap(2.0)
+                .growth(rune::GrowthSpec::default())
+                .virtual_rows(
+                    total,
+                    88.0,
+                    move |s: &State, i| {
+                        flat_item(s, i).map_or_else(
+                            || format!("meeting-row-missing-{i}").into(),
+                            |(_, item, _, _)| {
+                                let id = &s.meetings[item.index].id;
+                                format!("meeting-row-{id}").into()
+                            },
+                        )
+                    },
+                    move |s: &State, i| {
+                        let Some((group, item, position, first)) = flat_item(s, i) else {
+                            return col();
+                        };
+                        let day_column = if first {
+                            let (day, date) = core::day_column(group.date, today);
+                            let key = group
+                                .date
+                                .map_or_else(|| "unknown".into(), |d| d.to_string());
+                            col()
+                                .key(format!("day-{key}"))
+                                // Wide enough for "Wednesday" at the group heading size.
+                                .w(76.0)
+                                .pt(10.0)
+                                .child(roles::GROUP.wrap(day, p.ink))
+                                .children(
+                                    (!date.is_empty()).then(|| roles::META.line(date, p.faint)),
+                                )
+                        } else {
+                            el().w(76.0)
+                        };
+                        let mut scratch = Vec::new();
+                        let body = home_row(s, &kit, item, position, narrow, p, &mut scratch);
+                        row()
+                            .w_full()
+                            .items_start()
+                            .gap(crate::ui::kit::tokens::Space::X8)
+                            .mt(if first {
+                                crate::ui::kit::tokens::Space::X6
+                            } else {
+                                crate::ui::kit::tokens::Space::X0
+                            })
+                            .child(day_column)
+                            .child(body.grow(1.0).min_w(0.0))
+                    },
+                )
+                .virtual_rows_version(version),
+        );
+        row_surface(s, k, p, layer);
     }
     // Notes only shows its rail beside the list.
     let rail = shell_is_wide().then(|| {
@@ -750,7 +857,7 @@ fn view_tab(s: &State, label: &str, key: &str, view: MeetingsView, p: Palette) -
         } else {
             rune::Color::TRANSPARENT
         })
-        .on_press_tx(move |s: &mut State, tx| {
+        .on_press(move |s: &mut State, tx: &mut rune::Tx| {
             s.set_meetings_view(view);
             // A clicked tab gives focus back to the page, so the arrows and Enter drive the list.
             if !tx.by_keys() {
@@ -889,6 +996,21 @@ mod tests {
     }
 
     #[test]
+    fn meetings_version_changes_with_the_width_class() {
+        let state = home_state(solo_meeting());
+        let p = super::super::theme::palette(false);
+        assert_eq!(
+            meetings_version(&state, false, p),
+            meetings_version(&state, false, p)
+        );
+        assert_ne!(
+            meetings_version(&state, false, p),
+            meetings_version(&state, true, p),
+            "resizing across the breakpoint reused the other width's rows"
+        );
+    }
+
+    #[test]
     fn meeting_row_uses_the_singular_for_one_task() {
         let mut meeting = fixture();
         assert!(!meeting.summary.todo.is_empty());
@@ -952,6 +1074,7 @@ mod tests {
             started: None,
             minutes: None,
             export_path: None,
+            tags: Vec::new(),
             search: title.to_lowercase(),
         }
     }
@@ -1743,6 +1866,18 @@ mod tests {
         rt.pointer_move(x, y);
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
+        settle(rt);
+    }
+
+    fn settle(rt: &mut rune::Runtime<State>) {
+        rt.settle_all();
+        rt.frame(0.0);
+        for _ in 0..200 {
+            if !rt.elements().iter().any(|e| e.exiting) {
+                break;
+            }
+            rt.frame(0.05);
+        }
         rt.settle_all();
         rt.frame(0.0);
     }

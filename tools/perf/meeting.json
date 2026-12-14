@@ -1,0 +1,1290 @@
+[
+ {
+  "t": 0.5,
+  "type": "mark",
+  "name": "idle"
+ },
+ {
+  "t": 0.6,
+  "type": "tap",
+  "key": "ask-input"
+ },
+ {
+  "t": 0.7,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 0.74,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 0.78,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 0.82,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 0.86,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 0.9,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 0.94,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 0.98,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 1.0,
+  "type": "wheel",
+  "dy": 240.0,
+  "key": "meeting-scroll"
+ },
+ {
+  "t": 1.02,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 1.06,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 1.1,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 1.14,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 1.18,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 1.22,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 1.26,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 1.3,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 1.34,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 1.38,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 1.42,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 1.46,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 1.5,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 1.5,
+  "type": "wheel",
+  "dy": -240.0,
+  "key": "meeting-scroll"
+ },
+ {
+  "t": 1.54,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 1.58,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 1.62,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 1.66,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 1.7,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 1.74,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 1.78,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 1.82,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 1.86,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 1.9,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 1.94,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 1.98,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 2.0,
+  "type": "wheel",
+  "dy": 240.0,
+  "key": "meeting-scroll"
+ },
+ {
+  "t": 2.02,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 2.06,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 2.1,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 2.14,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 2.18,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 2.22,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 2.26,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 2.3,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 2.34,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 2.38,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 2.42,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 2.46,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 2.5,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 2.5,
+  "type": "wheel",
+  "dy": -240.0,
+  "key": "meeting-scroll"
+ },
+ {
+  "t": 2.54,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 2.58,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 2.62,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 2.66,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 2.7,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 2.74,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 2.78,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 2.82,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 2.86,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 2.9,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 2.94,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 2.98,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 3.0,
+  "type": "wheel",
+  "dy": 240.0,
+  "key": "meeting-scroll"
+ },
+ {
+  "t": 3.02,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 3.06,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 3.1,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 3.14,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 3.18,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 3.22,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 3.26,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 3.3,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 3.34,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 3.38,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 3.42,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 3.46,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 3.5,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 3.5,
+  "type": "wheel",
+  "dy": -240.0,
+  "key": "meeting-scroll"
+ },
+ {
+  "t": 3.54,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 3.58,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 3.62,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 3.66,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 3.7,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 3.74,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 3.78,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 3.82,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 3.86,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 3.9,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 3.94,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 3.98,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 4.0,
+  "type": "wheel",
+  "dy": 240.0,
+  "key": "meeting-scroll"
+ },
+ {
+  "t": 4.02,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 4.06,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 4.1,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 4.14,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 4.18,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 4.22,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 4.26,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 4.3,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 4.34,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 4.38,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 4.42,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 4.46,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 4.5,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 4.5,
+  "type": "wheel",
+  "dy": -240.0,
+  "key": "meeting-scroll"
+ },
+ {
+  "t": 4.54,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 4.58,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 4.62,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 4.66,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 4.7,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 4.74,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 4.78,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 4.82,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 4.86,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 4.9,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 4.94,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 4.98,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 5.0,
+  "type": "wheel",
+  "dy": 240.0,
+  "key": "meeting-scroll"
+ },
+ {
+  "t": 5.02,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 5.06,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 5.1,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 5.14,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 5.18,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 5.22,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 5.26,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 5.3,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 5.34,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 5.38,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 5.42,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 5.46,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 5.5,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 5.5,
+  "type": "wheel",
+  "dy": -240.0,
+  "key": "meeting-scroll"
+ },
+ {
+  "t": 5.54,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 5.58,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 5.62,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 5.66,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 5.7,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 5.74,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 5.78,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 5.82,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 5.86,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 5.9,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 5.94,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 5.98,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 6.0,
+  "type": "wheel",
+  "dy": 240.0,
+  "key": "meeting-scroll"
+ },
+ {
+  "t": 6.02,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 6.06,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 6.1,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 6.14,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 6.18,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 6.22,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 6.26,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 6.3,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 6.34,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 6.38,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 6.42,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 6.46,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 6.5,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 6.5,
+  "type": "wheel",
+  "dy": -240.0,
+  "key": "meeting-scroll"
+ },
+ {
+  "t": 6.54,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 6.58,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 6.62,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 6.66,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 6.7,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 6.74,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 6.78,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 6.82,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 6.86,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 6.9,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 6.94,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 6.98,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 7.0,
+  "type": "wheel",
+  "dy": 240.0,
+  "key": "meeting-scroll"
+ },
+ {
+  "t": 7.02,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 7.06,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 7.1,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 7.14,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 7.18,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 7.22,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 7.26,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 7.3,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 7.34,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 7.38,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 7.42,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 7.46,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 7.5,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 7.5,
+  "type": "wheel",
+  "dy": -240.0,
+  "key": "meeting-scroll"
+ },
+ {
+  "t": 7.54,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 7.58,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 7.62,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 7.66,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 7.7,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 7.74,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 7.78,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 7.82,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 7.86,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 7.9,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 7.94,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 7.98,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 8.0,
+  "type": "wheel",
+  "dy": 240.0,
+  "key": "meeting-scroll"
+ },
+ {
+  "t": 8.02,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 8.06,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 8.1,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 8.14,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 8.18,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 8.22,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 8.26,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 8.3,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 8.34,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 8.38,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 8.42,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 8.46,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 8.5,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 8.5,
+  "type": "wheel",
+  "dy": -240.0,
+  "key": "meeting-scroll"
+ },
+ {
+  "t": 8.54,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 8.58,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 8.62,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 8.66,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 8.7,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 8.74,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 8.78,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 8.82,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 8.86,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 8.9,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 8.94,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 8.98,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 9.0,
+  "type": "wheel",
+  "dy": 240.0,
+  "key": "meeting-scroll"
+ },
+ {
+  "t": 9.02,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 9.06,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 9.1,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 9.14,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 9.18,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 9.22,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 9.26,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 9.3,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 9.34,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 9.38,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 9.42,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 9.46,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 9.5,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 9.5,
+  "type": "wheel",
+  "dy": -240.0,
+  "key": "meeting-scroll"
+ },
+ {
+  "t": 9.54,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 9.58,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 9.62,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 9.66,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 9.7,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 9.74,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 9.78,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 9.82,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 9.86,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 9.9,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 9.94,
+  "type": "key",
+  "name": "Backspace"
+ },
+ {
+  "t": 9.98,
+  "type": "type",
+  "text": "x"
+ },
+ {
+  "t": 10.5,
+  "type": "mark",
+  "name": "end"
+ }
+]

@@ -188,9 +188,25 @@ impl Drop for FinishUpdate {
         }
     }
 }
+#[cfg(test)]
+thread_local! {
+    /// What tests answer for `updates::installed` in `listener_tick`, so the
+    /// tick can be driven on a build that is not installed.
+    pub(in crate::ui) static LISTENER_INSTALLED_FOR_TESTS: std::cell::Cell<Option<bool>> =
+        const { std::cell::Cell::new(None) };
+}
+
+fn listener_installed() -> bool {
+    #[cfg(test)]
+    if let Some(installed) = LISTENER_INSTALLED_FOR_TESTS.get() {
+        return installed;
+    }
+    updates::installed()
+}
+
 impl State {
     pub fn listener_tick(&mut self, tx: &mut rune::Tx) {
-        if !updates::installed() || self.updates.scene || rune::tooling::headless_run().is_some() {
+        if !listener_installed() || self.updates.scene || rune::tooling::headless_run().is_some() {
             return;
         }
         let interval = std::time::Duration::from_secs(5);
@@ -524,7 +540,7 @@ impl State {
         if self.updates.applying || self.updates.startup_update {
             Some("Sidenote is getting the update ready to install.")
         } else if self.hex_record_busy() || self.hex_start_unresolved(None) {
-            Some("Waiting for the Hex recording command.")
+            Some("Waiting for the recording command.")
         } else if self.hex_recording() {
             Some("Stop the recording before installing.")
         } else if let Some(reason) = self.live_install_blocker() {
@@ -1368,10 +1384,15 @@ mod listener_tests {
         // Missing Hex opens setup and queues a summary load on Windows startup.
         let detect = hex::SKIP_INSTALL_DETECT.replace(true);
         let mut state = State::new();
+        state.hex.parts_restore_checked = true;
         state.hex_apply(hex::Msg::ObservedStatus(sample_status(|| {
             Err(HexError::HexNotRunning)
         })));
         hex::SKIP_INSTALL_DETECT.set(detect);
+        assert!(
+            state.live.is_none(),
+            "no meeting was restored into the update fixture"
+        );
         state.updates.status.phase = Phase::Available;
         let mut rt = rune::Runtime::new(
             state,
@@ -1836,6 +1857,53 @@ mod listener_tests {
     }
 
     #[test]
+    fn hidden_window_listener_tick_still_schedules_wake_and_arms_heal() {
+        crate::test_paths::isolate();
+        let mut state = State::new();
+        state.updates.scene = false;
+        state.updates.status.phase = Phase::Idle;
+        let down = || updates::ListenerStatus {
+            ready: false,
+            preparing: false,
+            error: Some("Synthetic listener down".into()),
+        };
+        state.listener_probed(Some(down()), None);
+        assert!(state.updates.heal_armed(), "a down probe arms the heal");
+        state.updates.listener_heal_due = Some(
+            std::time::Instant::now()
+                .checked_sub(std::time::Duration::from_secs(1))
+                .expect("one second ago"),
+        );
+        LISTENER_INSTALLED_FOR_TESTS.set(Some(true));
+        hex::TEST_WINDOW_SHOWN.set(Some(false));
+        let mut tx = rune::Tx::default();
+        state.listener_tick(&mut tx);
+        LISTENER_INSTALLED_FOR_TESTS.set(None);
+        hex::TEST_WINDOW_SHOWN.set(None);
+
+        let mut expected = rune::Tx::default();
+        expected.wake_after(std::time::Duration::from_secs(5));
+        assert_eq!(
+            format!("{tx:?}"),
+            format!("{expected:?}"),
+            "a hidden window keeps the 5 s listener cadence"
+        );
+        assert!(
+            state.updates.listener_probe_busy,
+            "a hidden window launches a listener probe"
+        );
+        assert_eq!(
+            state.updates.listener_heal_attempts, 1,
+            "a hidden window fires the due heal when the listener is down"
+        );
+        assert!(
+            state.updates.heal_armed() && state.updates.listener_heal_due.is_some(),
+            "the heal re-arms its next backoff"
+        );
+        while state.events_rx.try_recv().is_ok() {}
+    }
+
+    #[test]
     fn heal_in_progress_and_exhausted_copy() {
         crate::test_paths::isolate();
         let mut state = State::new();
@@ -1945,7 +2013,10 @@ pub(super) mod install_tests {
     fn failed_start_and_retained_meeting_page_allow_install_when_safe() {
         let mut rt = ready_card();
         rt.state.live = Some(Live::scene(LivePhase::Starting, None));
-        assert_install(&mut rt, "Waiting for Hex to start recording.");
+        assert_install(
+            &mut rt,
+            "Waiting for the built-in recorder to start recording.",
+        );
         let failed = hex::Msg::Done(hex::Action::Start, Err(HexError::HexNotRunning));
         rt.state.hex_apply(failed);
         assert!(rt.state.live.is_none());

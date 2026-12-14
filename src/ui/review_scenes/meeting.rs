@@ -58,6 +58,7 @@ fn saved_meeting(s: &mut State, raw: &'static str) {
             .map(|date| date.with_timezone(&chrono::Local)),
         minutes: Some(22),
         export_path: None,
+        tags: Vec::new(),
         search: String::new(),
     });
     hex::scene(s, false);
@@ -120,7 +121,7 @@ mod tests {
                 view,
                 (width, height),
                 Env::new(case["theme"] == "dark", point(&case["scale"])),
-                TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+                TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
             );
             rt.set_system_reduced_motion(true);
             let settle = |rt: &mut Runtime<State>| {
@@ -223,7 +224,7 @@ mod tests {
             view,
             (1320.0, 820.0),
             Env::default(),
-            TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+            TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
         );
         rt.settle_all();
         rt.frame(0.0);

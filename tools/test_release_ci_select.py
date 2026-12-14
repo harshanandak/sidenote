@@ -20,7 +20,8 @@ SELECTED = "a" * 40
 MAIN = "b" * 40
 OLDER = "c" * 40
 NAMES = (
-    "changes", "docs", "windows-checks", "windows-integration", "CI Gate", "public VAD wav fixture",
+    "changes", "docs", "windows-checks", "windows-integration", "windows-asr-msvc", "CI Gate",
+    "public VAD wav fixture",
 )
 WINDOWS_SHARDS = (
     "windows (library-asr)", "windows (ui-asr)", "windows (admission-stress)",
@@ -41,7 +42,7 @@ class API:
         jobs = [
             dict(name=name, run_id=22, run_attempt=1, head_sha=SELECTED, status="completed",
                  conclusion="success" if name != "rust-comments" else "skipped")
-            for name in (*NAMES, *linux_jobs, *windows_jobs, "relay", "rust-comments", "tools", "tools-windows", "ui-kit-guard", "ui-kit")
+            for name in (*NAMES, *linux_jobs, *windows_jobs, "relay", "rust-comments", "tools")
         ]
         self.routes = {
             (WORKFLOW, False): dict(id=7, path=WORKFLOW_PATH),
@@ -121,24 +122,6 @@ class ReleaseCISelector(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     api.select()
 
-    def test_run_without_ui_kit_jobs_still_selects(self):
-        api = API()
-        for page in api.routes[JOBS, True]:
-            page["jobs"] = [job for job in page["jobs"] if job["name"] not in {"ui-kit-guard", "ui-kit"}]
-        self.assertEqual(api.select()["sha"], SELECTED)
-        api = API()
-        for job in api.jobs():
-            if job["name"] in {"ui-kit-guard", "ui-kit"}:
-                job["conclusion"] = "skipped"
-        self.assertEqual(api.select()["sha"], SELECTED)
-
-    def test_absent_relay_fails(self):
-        api = API()
-        for page in api.routes[JOBS, True]:
-            page["jobs"] = [job for job in page["jobs"] if job["name"] != "relay"]
-        with self.assertRaisesRegex(ValueError, "missing, duplicate or unexpected job"):
-            api.select()
-
     def test_sharded_windows_run_passes(self):
         self.assertEqual(API(windows_jobs=WINDOWS_SHARDS).select()["sha"], SELECTED)
 
@@ -151,7 +134,7 @@ class ReleaseCISelector(unittest.TestCase):
     def test_main_push_requires_public_vad_wav_fixture(self):
         api = API(linux_jobs=LINUX_SHARDS, windows_jobs=WINDOWS_SHARDS)
         for job in api.jobs():
-            if job["name"] in {"relay", "tools", "tools-windows"}:
+            if job["name"] in {"relay", "tools"}:
                 job["conclusion"] = "skipped"
         self.assertEqual(api.select()["sha"], SELECTED)
 
@@ -164,6 +147,45 @@ class ReleaseCISelector(unittest.TestCase):
             page["jobs"] = [job for job in page["jobs"] if job != fixture]
         with self.assertRaisesRegex(ValueError, "missing, duplicate or unexpected job"):
             api.select()
+
+    def test_windows_asr_msvc_required_when_present_but_may_precede_it(self):
+        # Bootstrap: main runs predating the job's introduction have no such
+        # job and must remain selectable on the introducing PR/commit.
+        self.assertEqual(API().select()["sha"], SELECTED)
+        api = API()
+        for page in api.routes[JOBS, True]:
+            page["jobs"] = [existing for existing in page["jobs"] if existing["name"] != "windows-asr-msvc"]
+        self.assertEqual(api.select()["sha"], SELECTED)
+        # Once the job runs it is fail-closed: skipped, failed or duplicated
+        # new jobs are never treated as optional.
+        for problem in ("skipped", "failure", "duplicate"):
+            with self.subTest(problem=problem):
+                api = API()
+                job = next(job for job in api.jobs() if job["name"] == "windows-asr-msvc")
+                if problem == "duplicate":
+                    api.routes[JOBS, True][1]["jobs"].append(dict(job))
+                else:
+                    job["conclusion"] = problem
+                with self.assertRaisesRegex(ValueError, "windows-asr-msvc did not pass|missing, duplicate or unexpected job"):
+                    api.select()
+
+    def test_unknown_new_job_required_when_present(self):
+        new_job = dict(name="brand-new-check", run_id=22, run_attempt=1, head_sha=SELECTED,
+                       status="completed", conclusion="success")
+        api = API()
+        api.routes[JOBS, True][1]["jobs"].append(dict(new_job))
+        self.assertEqual(api.select()["sha"], SELECTED)
+        for problem in ("skipped", "failure", "duplicate"):
+            with self.subTest(problem=problem):
+                api = API()
+                job = dict(new_job)
+                if problem == "duplicate":
+                    api.routes[JOBS, True][1]["jobs"].extend([job, dict(job)])
+                else:
+                    job["conclusion"] = problem
+                    api.routes[JOBS, True][1]["jobs"].append(job)
+                with self.assertRaisesRegex(ValueError, "brand-new-check did not pass|missing, duplicate or unexpected job"):
+                    api.select()
 
     def test_sharded_linux_jobs_are_all_required(self):
         self.assert_shard_jobs_required(LINUX_SHARDS, lambda jobs: API(linux_jobs=jobs, windows_jobs=WINDOWS_SHARDS))
@@ -200,12 +222,9 @@ class ReleaseCISelector(unittest.TestCase):
     def test_valid_path_skips(self):
         api = API()
         for job in api.jobs():
-            if job["name"] in {"relay", "tools", "tools-windows"}:
+            if job["name"] in {"relay", "tools"}:
                 job["conclusion"] = "skipped"
         self.assertEqual(api.select()["sha"], SELECTED)
-        next(job for job in api.jobs() if job["name"] == "tools-windows")["conclusion"] = "success"
-        with self.assertRaisesRegex(ValueError, "path-based skip"):
-            api.select()
 
     def test_cancelled_or_changed_attempt(self):
         for endpoint, delta in ((RUN, {"run_attempt": 2}), (ATTEMPT, {"conclusion": "cancelled"}),

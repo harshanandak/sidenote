@@ -181,7 +181,7 @@ impl HelpHint {
         .min_w(24.0)
         .radius(8.0)
         .hover_group_shared(key)
-        .on_press_tx(move |_: &mut State, tx| tx.focus(key, true))
+        .on_press(move |_: &mut State, tx: &mut rune::Tx| tx.focus(key, true))
     }
 }
 
@@ -395,10 +395,7 @@ pub fn banner(title: &str, body: impl Into<String>, kind: BannerKind, p: Palette
     let mark = match kind {
         BannerKind::Problem => super::icons::draw(&super::icons::WARNING, 16.0, ink),
         BannerKind::Info => roles::NAME.wrap("i", p.soft),
-        BannerKind::Working => rune_kit::Spinner::new()
-            .size(16.0)
-            .color(p.ink)
-            .build(&super::theme::kit(&p)),
+        BannerKind::Working => dot(6.0, ink),
     };
     super::kit::notice::notice_surface(
         if problem {
@@ -506,7 +503,7 @@ pub fn stamp(at: &[String], origin: &str, p: Palette) -> Option<El> {
             .py(1.0)
             .radius(4.0)
             .hover(p.chip)
-            .on_press_tx(move |s: &mut State, tx| s.jump(&first, origin.clone(), tx)),
+            .on_press(move |s: &mut State, tx: &mut rune::Tx| s.jump(&first, origin.clone(), tx)),
     )
 }
 
@@ -627,6 +624,7 @@ pub fn notice_bar(note: &str, p: Palette) -> El {
 
 /// A small rounded label on a tint: a status, a kind of change.
 pub fn badge(s: impl Into<String>, ink: Color, bg: Option<Color>) -> El {
+    let s: String = s.into();
     let b = text(s)
         .font(roles::META.bold().style())
         .color(ink)
@@ -667,7 +665,7 @@ pub fn panel_top(title: &str, back: &str, overlay: bool, close: fn(&mut State), 
         ButtonRole::Ghost,
         p,
     )
-    .on_press_tx(move |s: &mut State, tx| {
+    .on_press(move |s: &mut State, tx: &mut rune::Tx| {
         close(s);
         tx.blur();
     });
@@ -686,7 +684,7 @@ pub fn panel_top(title: &str, back: &str, overlay: bool, close: fn(&mut State), 
                 .py(4.0)
                 .radius(8.0)
                 .hover(p.chip)
-                .on_press_tx(move |s: &mut State, tx| {
+                .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                     close(s);
                     tx.blur();
                 }),

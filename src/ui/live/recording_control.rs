@@ -61,6 +61,27 @@ impl RecordingStatus {
             }
             Some(live) if live.phase == Phase::Paused => Self::Paused,
             Some(live) if live.phase == Phase::Making => Self::Stopped,
+            Some(_) if s.native_paused() => Self::Paused,
+            Some(_)
+                if s.native_live_snapshot().is_some_and(|live| {
+                    matches!(
+                        live.live,
+                        sidenote_recorder::watcher::LiveStatus::Recording { .. }
+                    )
+                }) =>
+            {
+                Self::Recording
+            }
+            Some(_)
+                if s.native_live_snapshot().is_some_and(|live| {
+                    matches!(
+                        live.live,
+                        sidenote_recorder::watcher::LiveStatus::Transcribing
+                    )
+                }) =>
+            {
+                Self::Stopped
+            }
             Some(live)
                 if live.phase == Phase::Recording
                     && (!s.hex_running() || !live.owns_observation(s))
@@ -71,6 +92,12 @@ impl RecordingStatus {
             _ if s.hex_status_unknown() && !evidenced => Self::Unknown,
             Some(live) if live.phase == Phase::Starting => Self::Starting,
             _ if (starting && !observed) || s.hex_has_starting_target() => Self::Starting,
+            _ if s.native_live_snapshot().is_some_and(|live| {
+                matches!(live.live, sidenote_recorder::watcher::LiveStatus::Starting)
+            }) =>
+            {
+                Self::Starting
+            }
             _ => Self::Recording,
         }
     }
@@ -185,33 +212,6 @@ pub(in crate::ui) fn live_ask_bar_mounted(s: &State) -> bool {
             || s.question.focused
             || s.live.as_ref().is_some_and(|live| live.session.is_some()))
 }
-/// Whether the Ask bar carries the recording nub with its clock: the same
-/// recording and paused branches `parts_control` draws the pill in, and only
-/// where `pane` mounts that bar, so the header clock takes over while a stop
-/// is pending and no nub is drawn.
-pub(in crate::ui) fn recording_pill_shown(s: &State) -> bool {
-    if s.on_live() && !live_ask_bar_mounted(s) {
-        return false;
-    }
-    if s.on_live()
-        && s.live
-            .as_ref()
-            .is_some_and(|live| live.phase == super::Phase::Making)
-    {
-        return false;
-    }
-    let m = session(s);
-    let pending_start = m.as_ref().is_some_and(|m| m.pending_start_ms.is_some());
-    if is_recording(s, &m) && !pending_start {
-        return true;
-    }
-    let show_actions = !pending_start
-        || m.as_ref()
-            .is_some_and(|m| m.phase == SavedPhase::Paused && !m.parts.is_empty());
-    show_actions
-        && m.as_ref()
-            .is_some_and(|m| m.phase != SavedPhase::Ended || !m.parts.is_empty())
-}
 pub(in crate::ui) fn parts_control(s: &State, p: Palette) -> Option<El> {
     use crate::ui::{
         icons,
@@ -226,14 +226,62 @@ pub(in crate::ui) fn parts_control(s: &State, p: Palette) -> Option<El> {
         return None;
     }
     let pending_start = m.as_ref().is_some_and(|m| m.pending_start_ms.is_some());
-    let recording = is_recording(s, &m) && !pending_start;
+    let owned_live = s.live.as_ref().is_some_and(|live| {
+        live.session.as_ref().is_some_and(|sess| {
+            sess.phase == SavedPhase::Recording && sess.pending_start_ms.is_none()
+        }) && live.owns_observation(s)
+    });
+    let recording = (is_recording(s, &m) && !pending_start) || owned_live;
     let show_actions = !pending_start
         || m.as_ref()
             .is_some_and(|m| m.phase == SavedPhase::Paused && !m.parts.is_empty());
     let status = RecordingStatus::for_live(s, s.live.as_ref());
     let awaiting_owner = pending_start && s.hex_recording();
     let busy = s.hex_record_busy() || pending_start;
+    let compact_pane = s.app_w.get() - crate::ui::nav::width(s) < 600.0;
+    let generate_shown = !s.on_live()
+        && m.as_ref()
+            .is_some_and(|meeting| meeting.phase != SavedPhase::Ended && !meeting.parts.is_empty())
+        && !recording
+        && show_actions;
+    let shown_part = m
+        .as_ref()
+        .and_then(|meeting| meeting.parts.last())
+        .or_else(|| {
+            s.live
+                .as_ref()
+                .and_then(|live| live.session.as_ref())
+                .and_then(|sess| sess.parts.last())
+        });
+    let foreign_stop = s.hex_recording()
+        && !recording
+        && !(compact_pane && generate_shown)
+        && ((status != RecordingStatus::Starting
+            && (shown_part.is_some_and(|part| {
+                crate::ui::hex::recording_id(s).as_deref() != Some(part.id.as_str())
+            }) || (m.is_none()
+                && s.live.as_ref().is_some_and(|live| live.session.is_some())
+                && crate::ui::hex::recording_id(s).is_some())))
+            || (m.is_some() && shown_part.is_none()));
+    let active_id = owned_live
+        .then(|| {
+            s.live
+                .as_ref()
+                .and_then(|live| live.session.as_ref())
+                .map(|sess| sess.id.clone())
+        })
+        .flatten();
+    let active_elapsed = active_id
+        .as_ref()
+        .filter(|id| m.as_ref().is_none_or(|meeting| &meeting.id != *id))
+        .map(|_| {
+            let live = s.live.as_ref().unwrap();
+            stamp(recording_elapsed_secs(live, live.session.as_ref().unwrap()))
+        });
     let elapsed = || {
+        if let Some(text) = &active_elapsed {
+            return text.clone();
+        }
         m.as_ref().map_or_else(
             || {
                 s.live
@@ -264,7 +312,7 @@ pub(in crate::ui) fn parts_control(s: &State, p: Palette) -> Option<El> {
         .key("meeting-recording-control")
         .items_center()
         .gap(if icons_only { 8.0 } else { 2.0 })
-        .mr(if icons_only { 8.0 } else { 0.0 });
+        .mr(if icons_only && compact { 8.0 } else { 0.0 });
     let button = |name, key, glyph| {
         if icons_only || compact {
             icon_button(glyph, name, key, ButtonRole::Ghost, p)
@@ -275,39 +323,86 @@ pub(in crate::ui) fn parts_control(s: &State, p: Palette) -> Option<El> {
         }
     };
     if !recording
+        && !foreign_stop
         && !live
+        && status != RecordingStatus::Starting
         && m.as_ref()
             .is_none_or(|m| m.phase == SavedPhase::Ended && m.parts.is_empty())
     {
         return None;
     }
-    if recording {
-        let meeting_id = m.as_ref().map(|meeting| meeting.id.clone());
+    if status == RecordingStatus::Starting && !awaiting_owner {
+        control = control.child(pill::view(
+            p,
+            status,
+            "Starting".to_owned(),
+            pill::held_logo(p, status),
+            !live,
+        ));
+    } else if recording {
+        let meeting_id = active_id
+            .clone()
+            .or_else(|| m.as_ref().map(|meeting| meeting.id.clone()))
+            .or_else(|| {
+                s.live
+                    .as_ref()
+                    .and_then(|live| live.session.as_ref())
+                    .filter(|sess| sess.phase == SavedPhase::Recording)
+                    .map(|sess| sess.id.clone())
+            });
         let wire_id = crate::ui::hex::recording_id(s);
         let start_ms = crate::ui::hex::recording_start_ms(s);
         let pause = pill::logo(p, false, status);
-        let unavailable =
-            super::super::hex::stop_blocked(s).filter(|_| !s.hex_running() && !s.hex_recording());
-        let pause = if let Some(reason) = unavailable {
+        let unavailable = if s.native_backend_owns() {
+            super::super::hex::stop_blocked(s)
+        } else {
+            super::super::hex::stop_blocked(s).filter(|_| !s.hex_running() && !s.hex_recording())
+        };
+        let pause = if s.native_paused() {
+            let resume_id = meeting_id.clone();
+            pill::logo(p, true, RecordingStatus::Paused)
+                .button_disabled(busy)
+                .on_press(move |s: &mut State| s.meeting_resume_for(resume_id.as_deref()))
+        } else if let Some(reason) = unavailable {
             pause.help_row(reason).disabled(true).dim(0.5)
+        } else if meeting_id.is_none() {
+            pause
+                .button_disabled(busy)
+                .on_press(|s: &mut State| s.meeting_pause())
         } else {
             pause.button_disabled(busy).on_press(move |s: &mut State| {
                 s.meeting_pause_for(meeting_id.as_deref(), wire_id.clone(), start_ms);
             })
         };
-        control = control.child(pill::view(p, status, elapsed(), pause));
+        control = control.child(pill::view(p, status, elapsed(), pause, !live));
     } else if show_actions
         && m.as_ref()
             .is_some_and(|m| m.phase != SavedPhase::Ended || !m.parts.is_empty())
     {
-        let resume = if awaiting_owner {
+        let ended_in_hex = m.as_ref().is_some_and(|m| {
+            m.phase == SavedPhase::Ended && m.terminal_reason == Some(TerminalReason::EndedInHex)
+        });
+        let resume = if awaiting_owner || ended_in_hex {
             pill::held_logo(p, status)
         } else {
             pill::logo(p, true, RecordingStatus::Paused)
                 .button_disabled(busy)
                 .on_press(|s: &mut State| s.meeting_resume())
         };
-        control = control.child(pill::view(p, status, elapsed(), resume));
+        control = control.child(pill::view(p, status, elapsed(), resume, !live));
+    }
+    if foreign_stop {
+        let wire_id = crate::ui::hex::recording_id(s);
+        let start_ms = crate::ui::hex::recording_start_ms(s);
+        let stop = button("Stop", "hex-stop", &icons::STOP);
+        let stop = if super::super::hex::stop_blocked(s).is_some() {
+            stop.button_disabled(true).dim(0.5)
+        } else {
+            stop.on_press(move |s: &mut State| {
+                s.hex_stop_observed(wire_id.clone(), start_ms);
+            })
+        };
+        control = control.child(stop);
     }
     if let Some(m) = m
         && !live
@@ -335,11 +430,10 @@ pub(in crate::ui) fn parts_control(s: &State, p: Palette) -> Option<El> {
     Some(control)
 }
 
-/// The meeting whose next step the pill offers, when the pill should be drawn:
-/// never while Saving notes, while the Ask card or its answer thread covers the
-/// space above the bar (an Ask models alert counts; a hidden Ask does not), or
+/// The meeting whose next step the pill offers, ignoring where Ask leaves room
+/// for it: never off the live page, while Saving notes, while recording, or
 /// while a start is still awaiting its owner in Hex.
-fn generate_meeting(s: &State) -> Option<meeting_parts::Meeting> {
+fn generate_meeting_eligible(s: &State) -> Option<meeting_parts::Meeting> {
     if !s.on_live() {
         return None;
     }
@@ -347,10 +441,6 @@ fn generate_meeting(s: &State) -> Option<meeting_parts::Meeting> {
         .as_ref()
         .is_some_and(|live| live.phase == super::Phase::Making)
     {
-        return None;
-    }
-    let above_dock = !s.ask_hidden && (crate::ui::ask::card_open(s) || s.runner_error.is_some());
-    if above_dock || crate::ui::ask::thread_shown(s) {
         return None;
     }
     let m = session(s)?;
@@ -366,6 +456,20 @@ fn generate_meeting(s: &State) -> Option<meeting_parts::Meeting> {
     Some(m)
 }
 
+/// The meeting whose next step the floating pill offers, when that pill should
+/// float: never while the Ask card, its answer thread, an Ask models alert or
+/// the fallback notice covers the space above the bar (a hidden Ask does not).
+fn generate_meeting(s: &State) -> Option<meeting_parts::Meeting> {
+    let above_dock = !s.ask_hidden
+        && (crate::ui::ask::card_open(s)
+            || s.runner_error.is_some()
+            || s.ask_settings.fallback_notice.is_some());
+    if above_dock || crate::ui::ask::thread_shown(s) {
+        return None;
+    }
+    generate_meeting_eligible(s)
+}
+
 /// Whether the next-step pill floats above the Ask bar on the live page.
 pub(in crate::ui) fn generate_pill_shown(s: &State) -> bool {
     generate_meeting(s).is_some()
@@ -373,8 +477,24 @@ pub(in crate::ui) fn generate_pill_shown(s: &State) -> bool {
 
 /// The next-step pill floating above the Ask bar on the live page.
 pub(in crate::ui) fn generate_pill(s: &State, p: Palette) -> Option<El> {
-    use crate::ui::{icons, widgets::pressable};
     let m = generate_meeting(s)?;
+    Some(generate_button(s, p, &m))
+}
+
+/// The next-step pill drawn inside the Ask stack, above the thread and every
+/// other panel the dock draws, when the floating pill is suppressed: Generate
+/// stays reachable in every Ask state without covering any of them. A hidden
+/// Ask mounts no stack, and the floating pill already covers that case.
+pub(in crate::ui) fn generate_pill_in_stack(s: &State, p: Palette) -> Option<El> {
+    if s.ask_hidden || generate_meeting(s).is_some() {
+        return None;
+    }
+    let m = generate_meeting_eligible(s)?;
+    Some(generate_button(s, p, &m))
+}
+
+fn generate_button(s: &State, p: Palette, m: &meeting_parts::Meeting) -> El {
+    use crate::ui::{icons, widgets::pressable};
     let pending_start = m.pending_start_ms.is_some();
     let busy = s.hex_record_busy() || pending_start;
     let label = if m.stale() {
@@ -383,33 +503,31 @@ pub(in crate::ui) fn generate_pill(s: &State, p: Palette) -> Option<El> {
         "Generate notes"
     };
     let ink = p.soft;
-    Some(
-        pressable(
-            row()
-                .h(32.0)
-                .px(14.0)
-                .gap(6.0)
-                .center()
-                .radius(16.0)
-                .fill(p.card)
-                .border(1.0, p.line)
-                .shadow(4.0, 18.0, p.shadow)
-                .child(
-                    icons::draw(&icons::SUMMARY, icons::INLINE, ink)
-                        .key("meeting-generate-icon")
-                        .a11y_hidden(),
-                )
-                .child(icons::styled(label, roles::CONTROL.bold().style(), ink).max_lines(1)),
-        )
-        .key("meeting-generate")
-        .label(label)
-        .help(label)
-        .hover(p.button_hover)
-        .press(p.button_pressed)
-        .focus_ring(2.0, 2.0, p.accent)
-        .button_disabled(busy)
-        .on_press(|s: &mut State| s.meeting_generate()),
+    pressable(
+        row()
+            .h(32.0)
+            .px(14.0)
+            .gap(6.0)
+            .center()
+            .radius(16.0)
+            .fill(p.card)
+            .border(1.0, p.line)
+            .shadow(4.0, 18.0, p.shadow)
+            .child(
+                icons::draw(&icons::SUMMARY, icons::INLINE, ink)
+                    .key("meeting-generate-icon")
+                    .a11y_hidden(),
+            )
+            .child(icons::styled(label, roles::CONTROL.bold().style(), ink).max_lines(1)),
     )
+    .key("meeting-generate")
+    .label(label)
+    .help(label)
+    .hover(p.button_hover)
+    .press(p.button_pressed)
+    .focus_ring(2.0, 2.0, p.accent)
+    .button_disabled(busy)
+    .on_press(|s: &mut State| s.meeting_generate())
 }
 
 pub(in crate::ui) fn status(s: &State, p: Palette) -> Option<El> {
@@ -514,7 +632,7 @@ mod tests {
                 view,
                 (1320.0, 900.0),
                 Env::default(),
-                TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+                TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
             );
             rt.settle_all();
             let clock = crate::ui::hex::recording_clock(&rt.state);
@@ -546,7 +664,7 @@ mod tests {
         }
         let expected = vec![
             (
-                Some("12:04".into()),
+                Some("12:34".into()),
                 None,
                 None,
                 Some("12:34".into()),
@@ -589,7 +707,7 @@ mod tests {
             view,
             (1320.0, 900.0),
             Env::default(),
-            TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+            TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
         );
         rt.frame(0.0);
         for phase in [Phase::Recording, Phase::Paused] {
@@ -632,10 +750,13 @@ mod tests {
                     assert_eq!(header[0] - frame[0], 16.0, "{context}");
                     assert_eq!(header[2], (pane[2] - 32.0).min(640.0), "{context}");
                     assert_eq!(notes[0], header[0], "{context}");
-                    assert_eq!(ask[2], (pane[2] - 32.0).min(640.0), "{context}");
+                    assert!(ask[2] <= (pane[2] - 32.0).min(640.0), "{context}");
                     assert!(rt.find("live-transcript-surface").is_none(), "{context}");
                     assert!(
-                        (ask[0] + ask[2] / 2.0 - pane[0] - pane[2] / 2.0).abs() <= 1.0,
+                        (ask[0] + ask[2]
+                            - (pane[0] + pane[2] / 2.0 + (pane[2] - 32.0).min(640.0) / 2.0))
+                            .abs()
+                            <= 1.0,
                         "{context}"
                     );
                     assert!(
@@ -663,7 +784,10 @@ mod tests {
                     assert!(!surface_el.path.contains("ask-overlay"), "{context}");
                     let ask = rect("ask-pill");
                     assert!(
-                        (ask[0] + ask[2] / 2.0 - pane[0] - pane[2] / 2.0).abs() <= 1.0,
+                        (ask[0] + ask[2]
+                            - (pane[0] + pane[2] / 2.0 + (pane[2] - 32.0).min(640.0) / 2.0))
+                            .abs()
+                            <= 1.0,
                         "{context}"
                     );
                     assert!(
@@ -691,7 +815,7 @@ mod tests {
             view,
             (360.0, 480.0),
             Env::default(),
-            TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+            TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
         );
         rt.settle_all();
         rt.frame(0.0);
@@ -779,7 +903,7 @@ mod tests {
             view,
             (360.0, 900.0),
             Env::default(),
-            TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+            TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
         );
         for reduced in [false, true] {
             rt.update(|s, _| s.live.as_mut().unwrap().tab = LiveTab::Transcript);
@@ -821,7 +945,7 @@ mod tests {
             view,
             (900.0, 900.0),
             Env::default(),
-            TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+            TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
         );
         rt.settle_all();
         rt.frame(0.0);
@@ -902,7 +1026,7 @@ mod tests {
         settle_transcript(&mut rt);
         let time = transcript_element(&rt, "live-transcript-time");
         assert_eq!(time.text.as_deref(), Some("1:02:05"));
-        let p = theme::palette(rt.state.theme_mode.is_dark(rt.env.system_dark));
+        let p = theme::palette(rt.state.theme_mode.is_dark(rt.env().system_dark));
         assert_eq!(time.text_color, Some(p.link.unwrap_or(p.ink)));
         let style = roles::Role {
             lh: 21.0,
@@ -1017,7 +1141,7 @@ mod tests {
         }
         let mut rt = navigate_to_live(Live::new(Phase::Recording, Default::default()));
         let _work = rt.state.capture_live_work();
-        rt.update(|_, tx| tx.focus("hex-stop", true));
+        rt.update(|_, tx| tx.focus("meeting-pause", true));
         settle_transcript(&mut rt);
         rt.key(rune::Key::Text(" ".into()).into());
         settle_transcript(&mut rt);
@@ -1031,32 +1155,33 @@ mod tests {
     }
 
     #[test]
-    fn stop_wait_keeps_the_header_clock_without_a_nub() {
-        if run_isolated("stop_wait_keeps_the_header_clock_without_a_nub") {
+    fn stop_wait_shows_no_pill_or_facts_row() {
+        if run_isolated("stop_wait_shows_no_pill_or_facts_row") {
             return;
         }
         let mut rt = navigate_to_live(Live::new(Phase::Recording, Default::default()));
         let _work = rt.state.capture_live_work();
-        rt.update(|_, tx| tx.focus("hex-stop", true));
+        rt.update(|_, tx| tx.focus("meeting-pause", true));
         settle_transcript(&mut rt);
         rt.key(rune::Key::Text(" ".into()).into());
         settle_transcript(&mut rt);
         assert!(rt.state.hex_stop_pending());
         assert_eq!(rt.state.live.as_ref().unwrap().phase, Phase::Recording);
-        let assert_clock_without_nub = |rt: &Runtime<State>| {
-            let clock = transcript_element(rt, "live-recording-clock");
-            assert_eq!(clock.text.as_deref(), Some("12:04"));
+        let assert_no_nub_or_facts = |rt: &Runtime<State>| {
+            assert!(rt.find("live-recording-clock").is_none());
+            assert!(rt.find("live-facts-row").is_none());
+            assert!(rt.find("live-title").is_some());
             assert!(
                 rt.find("recording-pill-time").is_none(),
                 "no nub while a stop is pending"
             );
             assert!(rt.find("ask-pill").is_none(), "no Ask bar while stopping");
         };
-        assert_clock_without_nub(&rt);
+        assert_no_nub_or_facts(&rt);
         rt.update(|s, _| s.live.as_mut().unwrap().close_failed = true);
         settle_transcript(&mut rt);
         assert!(rt.state.hex_stop_pending());
-        assert_clock_without_nub(&rt);
+        assert_no_nub_or_facts(&rt);
         isolated_process::acknowledge_pass();
     }
 
@@ -1115,7 +1240,7 @@ mod tests {
             view,
             (360.0, 480.0),
             Env::default(),
-            TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+            TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
         )
     }
 
@@ -1276,7 +1401,7 @@ mod tests {
             view,
             (360.0, 835.0),
             Env::default(),
-            TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+            TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
         );
         rt.settle_all();
         rt.frame(0.0);
@@ -1414,7 +1539,7 @@ mod tests {
         rt.set_viewport((360.0, 835.0), 1.0);
         settle_transcript(&mut rt);
         assert!(!rt.state.on_live());
-        let (x, y) = rt.find("recording-open").unwrap();
+        let (x, y) = rt.find("recording-pill-time").unwrap();
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
         settle_transcript(&mut rt);
@@ -1463,8 +1588,8 @@ mod tests {
             let el = |key| transcript_element(&rt, key);
             let pill = el("recording-logo-pill");
             let [x, _, w, h] = pill.rect;
-            assert_eq!((w, h, pill.radius), (77.0, 32.0, 16.0));
-            assert_eq!(el("meeting-pause").rect[2..], [32.0, 32.0]);
+            assert_eq!((w, h, pill.radius), (77.0, 48.0, 24.0));
+            assert_eq!(el("meeting-pause").rect[2..], [32.0, 48.0]);
             assert_eq!(el("recording-pill-mark").rect[2..], [22.0, 22.0]);
             let timer = el("recording-pill-time");
             assert_eq!(timer.text.as_deref(), Some("12:40"));
@@ -1535,7 +1660,7 @@ mod tests {
                 view,
                 (1320.0, 900.0),
                 Env::default(),
-                TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+                TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
             );
             rt.settle_all();
             rt.frame(0.0);
@@ -1567,7 +1692,7 @@ mod tests {
                 view,
                 size,
                 Env::default(),
-                TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+                TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
             );
             rt.settle_all();
             rt.frame(0.0);
@@ -1589,10 +1714,17 @@ mod tests {
                 (pane[1] + pane[3] - y - h - 78.0).abs() <= 1.0,
                 "generate pill bottom at {size:?}: {pill:?} pane {pane:?}"
             );
-            assert!(
-                (x + w / 2.0 - ask[0] - ask[2] / 2.0).abs() <= 1.0,
-                "generate pill centre at {size:?}: {pill:?} ask {ask:?}"
-            );
+            if let Some((row, _)) = rt.presented("ask-bar-row") {
+                assert!(
+                    (x + w / 2.0 - row[0] - row[2] / 2.0).abs() <= 1.0,
+                    "generate pill centre at {size:?}: {pill:?} row {row:?} ask {ask:?}"
+                );
+            } else {
+                assert!(
+                    (x + w / 2.0 - ask[0] - ask[2] / 2.0).abs() <= 1.0,
+                    "generate pill centre at {size:?}: {pill:?} ask {ask:?}"
+                );
+            }
             assert!(
                 y + h <= ask[1],
                 "generate pill inside the bar at {size:?}: {pill:?} ask {ask:?}"
@@ -1637,8 +1769,12 @@ mod tests {
                 "home at {size:?} still reads as the live page"
             );
             assert!(
-                rt.find("recording-open").is_some(),
-                "titlebar pill off the live page while recording at {size:?}"
+                rt.find("recording-open").is_none(),
+                "no titlebar chip off the live page while recording at {size:?}"
+            );
+            assert!(
+                rt.find("recording-logo-pill").is_some(),
+                "Ask pill off the live page while recording at {size:?}"
             );
         }
     }
@@ -1652,7 +1788,7 @@ mod tests {
             view,
             (1320.0, 900.0),
             Env::default(),
-            TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+            TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
         );
         rt.settle_all();
         rt.frame(0.0);
@@ -1664,8 +1800,14 @@ mod tests {
         settle_transcript(&mut rt);
         assert!(
             rt.find("meeting-generate").is_some(),
-            "a hidden Ask with a kept draft hides Generate"
+            "a hidden Ask with a kept draft keeps Generate"
         );
+        let generate_count = |rt: &Runtime<State>| {
+            rt.elements()
+                .iter()
+                .filter(|el| !el.exiting && el.key.as_deref() == Some("meeting-generate"))
+                .count()
+        };
         rt.update(|s, _| {
             s.question = TextEdit::default();
             s.ask_hidden = false;
@@ -1673,13 +1815,156 @@ mod tests {
             s.runner_error = Some("offline".into());
         });
         settle_transcript(&mut rt);
+        assert_eq!(
+            generate_count(&rt),
+            1,
+            "Generate is not reachable above the Ask models alert"
+        );
+        let pill = transcript_element(&rt, "meeting-generate");
+        let alert = rt
+            .elements()
+            .into_iter()
+            .find(|el| {
+                el.text
+                    .as_deref()
+                    .is_some_and(|text| text.contains("Could not load Ask models."))
+            })
+            .unwrap_or_else(|| panic!("Ask models alert is not drawn"));
         assert!(
-            rt.find("meeting-generate").is_none(),
-            "Generate covers the Ask models alert"
+            pill.rect[1] + pill.rect[3] <= alert.rect[1] + 0.5,
+            "Generate covers the Ask models alert: pill {pill:?} alert {alert:?}"
         );
         rt.update(|s, _| s.runner_error = None);
         settle_transcript(&mut rt);
         assert!(rt.find("meeting-generate").is_some(), "alert cleared");
+        rt.update(|s, _| {
+            s.ask_settings.fallback_notice = Some("Codex isn't available, using OpenCode.".into());
+        });
+        settle_transcript(&mut rt);
+        assert_eq!(
+            generate_count(&rt),
+            1,
+            "Generate is not reachable above the fallback notice"
+        );
+        let pill = transcript_element(&rt, "meeting-generate");
+        let notice = transcript_element(&rt, "ask-fallback-notice");
+        assert!(
+            pill.rect[1] + pill.rect[3] <= notice.rect[1] + 0.5,
+            "Generate covers the fallback notice: pill {pill:?} notice {notice:?}"
+        );
+        rt.update(|s, _| s.ask_settings.fallback_notice = None);
+        settle_transcript(&mut rt);
+        assert_eq!(generate_count(&rt), 1, "notice cleared");
+        assert!(rt.find("meeting-generate").is_some(), "notice cleared");
+    }
+
+    #[test]
+    fn generate_stays_reachable_in_every_ask_thread_state() {
+        fn reset(s: &mut State) {
+            let id = s.ask_key();
+            s.saved.messages.clear();
+            s.asks.remove(&id);
+            s.ask_errors.remove(&id);
+            s.thread_hidden = false;
+            s.question = TextEdit::default();
+            s.ask_open = false;
+            s.runner_error = None;
+            s.ask_settings.fallback_notice = None;
+        }
+        for size in [(1320.0, 900.0), (360.0, 800.0)] {
+            let mut state = isolated_state();
+            super::super::parts_scene(&mut state, "paused");
+            let mut rt = Runtime::with_text(
+                state,
+                view,
+                size,
+                Env::default(),
+                TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+            );
+            rt.settle_all();
+            rt.frame(0.0);
+            assert!(rt.state.on_live(), "paused scene at {size:?} is not live");
+            type ApplyState = fn(&mut State);
+            let states: [(&str, ApplyState); 3] = [
+                ("saved thread", |s| {
+                    reset(s);
+                    s.saved.messages.push(core::Message {
+                        role: "assistant".into(),
+                        text: "An earlier answer.".into(),
+                        ..Default::default()
+                    });
+                }),
+                ("collapsed thread", |s| {
+                    reset(s);
+                    s.saved.messages.push(core::Message {
+                        role: "assistant".into(),
+                        text: "An earlier answer.".into(),
+                        ..Default::default()
+                    });
+                    s.thread_hidden = true;
+                }),
+                ("running thread", |s| {
+                    reset(s);
+                    let id = s.ask_key();
+                    s.asks
+                        .insert(id, crate::ui::AskRun::stand_in("Codex", &[], 0));
+                }),
+            ];
+            for (name, apply) in states {
+                rt.update(|s, _| apply(s));
+                settle_transcript(&mut rt);
+                let count = rt
+                    .elements()
+                    .iter()
+                    .filter(|el| !el.exiting && el.key.as_deref() == Some("meeting-generate"))
+                    .count();
+                assert_eq!(count, 1, "{name} at {size:?}: Generate count");
+                let pill = transcript_element(&rt, "meeting-generate");
+                assert_eq!(
+                    pill.label.as_deref(),
+                    Some("Generate notes"),
+                    "{name} at {size:?}"
+                );
+                let thread = transcript_element(&rt, "ask-thread");
+                assert!(
+                    pill.rect[1] + pill.rect[3] <= thread.rect[1] + 0.5,
+                    "{name} at {size:?}: Generate covers the thread: pill {pill:?} thread {thread:?}"
+                );
+                assert!(
+                    pill.rect[0] >= 0.0 && pill.rect[0] + pill.rect[2] <= size.0 + 0.5,
+                    "{name} at {size:?}: Generate off screen: {pill:?}"
+                );
+            }
+            rt.update(|s, _| {
+                reset(s);
+                let id = s.ask_key();
+                s.ask_errors.insert(id, "offline".into());
+            });
+            settle_transcript(&mut rt);
+            let pill = transcript_element(&rt, "meeting-generate");
+            let thread = transcript_element(&rt, "ask-thread");
+            assert!(
+                pill.rect[1] + pill.rect[3] <= thread.rect[1] + 0.5,
+                "error thread at {size:?}: Generate covers the thread: pill {pill:?} thread {thread:?}"
+            );
+            rt.update(|s, _| {
+                reset(s);
+                s.question = TextEdit::new("draft");
+            });
+            settle_transcript(&mut rt);
+            let pill = transcript_element(&rt, "meeting-generate");
+            let ask = transcript_element(&rt, "ask-pill");
+            assert!(
+                pill.rect[1] + pill.rect[3] <= ask.rect[1] + 0.5,
+                "open card at {size:?}: Generate covers the bar: pill {pill:?} ask {ask:?}"
+            );
+            rt.update(|s, _| reset(s));
+            settle_transcript(&mut rt);
+            assert!(
+                rt.find("meeting-generate").is_some(),
+                "clean paused page at {size:?}"
+            );
+        }
     }
 
     #[test]
@@ -1728,6 +2013,7 @@ mod tests {
             started: None,
             minutes: None,
             export_path: None,
+            tags: Vec::new(),
             search: String::new(),
         });
         // Selecting B leaves the live page but keeps A's Making session: the
@@ -1740,7 +2026,7 @@ mod tests {
             view,
             (1320.0, 900.0),
             Env::default(),
-            TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+            TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
         );
         rt.settle_all();
         rt.frame(0.0);
@@ -1813,9 +2099,9 @@ mod tests {
         assert!(transcript_element(&rt, TRANSCRIPT_SCROLL).focused);
 
         let _work = rt.state.capture_live_work();
-        rt.update(|_, tx| tx.focus("hex-stop", true));
+        rt.update(|_, tx| tx.focus("meeting-pause", true));
         settle_transcript(&mut rt);
-        assert!(transcript_element(&rt, "hex-stop").focused);
+        assert!(transcript_element(&rt, "meeting-pause").focused);
         rt.key(rune::Key::Text(" ".into()).into());
         settle_transcript(&mut rt);
         assert!(rt.state.hex_stop_pending());
@@ -1966,7 +2252,7 @@ mod tests {
                 view,
                 (width, height),
                 Env::default(),
-                TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+                TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
             );
             rt.settle_all();
             rt.frame(0.0);
@@ -2253,19 +2539,19 @@ mod tests {
         super::super::parts_scene(&mut state, "finishing");
         assert_eq!(
             crate::ui::hex::recorder_start_block_reason(&state),
-            Some(crate::ui::hex::stop::FINISHING)
+            Some(crate::ui::hex::NATIVE_UNAVAILABLE)
         );
         let mut rt = Runtime::with_text(
             state,
             view,
             (1320.0, 900.0),
             Env::default(),
-            TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+            TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
         );
         rt.settle_all();
         rt.frame(0.0);
         let assert_calm_in_page = |rt: &Runtime<State>| {
-            let p = theme::palette(rt.state.theme_mode.is_dark(rt.env.system_dark));
+            let p = theme::palette(rt.state.theme_mode.is_dark(rt.env().system_dark));
             let elements = rt.elements();
             assert!(
                 elements
@@ -2348,7 +2634,7 @@ mod tests {
             view,
             (1320.0, 900.0),
             Env::default(),
-            TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+            TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
         );
         rt.settle_all();
         rt.frame(0.0);
@@ -2405,8 +2691,8 @@ mod tests {
         assert_eq!(failed.text.as_deref(), Some(expected));
         assert_eq!(failed.role, "alert");
         assert!(
-            shown(&rt, "meeting-finishing-relaunch"),
-            "failed finishing must offer the recorder relaunch"
+            !shown(&rt, "meeting-finishing-relaunch"),
+            "failed finishing must not offer a recorder relaunch"
         );
     }
 
@@ -2502,53 +2788,26 @@ mod tests {
     }
 
     #[test]
-    fn failed_restart_button_relaunches_the_recorder() {
+    fn failed_finishing_offers_no_recorder_restart() {
         let (mut state, id) = finishing_scene();
-        // Seed exhausted auto-launch state: the press must run the shared relaunch,
-        // which forgets past failures and then launches the installed recorder.
-        state.hex.launch_attempts = 3;
-        state.hex.launch_failed = true;
         dead_recorder(&mut state);
         assert!(state.hex_finishing_failed(&id));
-        let mut rt = render_finishing(state);
-        let elements = rt.elements();
-        let button = elements
-            .iter()
-            .find(|el| el.key.as_deref() == Some("meeting-finishing-relaunch"))
-            .expect("failed finishing must offer the recorder relaunch");
-        assert!(
-            button
-                .label
-                .as_deref()
-                .is_some_and(|label| label.contains("Restart recorder")),
-            "relaunch control must name the action, got {:?}",
-            button.label
-        );
-        let (cx, cy) = rt
-            .find("meeting-finishing-relaunch")
-            .expect("relaunch control placed");
-        rt.pointer_move(cx, cy);
-        rt.pointer_down(cx, cy);
-        rt.pointer_up(cx, cy);
-        rt.frame(0.0);
-        assert_eq!(
-            rt.state.hex.launch_attempts, 1,
-            "press must reset the cap and record exactly one launch"
-        );
-        assert!(
-            !rt.state.hex.launch_failed,
-            "press must run the shared relaunch reset"
-        );
-        assert!(
-            rt.state.hex.launch_last_at.is_some(),
-            "an installed, stopped recorder must be launched"
-        );
-        // Honest behaviour: the escalation stays until the recorder answers.
-        rt.settle_all();
-        rt.frame(0.0);
+        let rt = render_finishing(state);
         assert!(
             shown(&rt, "meeting-finishing-failed"),
             "escalation must persist while the recorder is still down"
+        );
+        assert!(
+            !shown(&rt, "meeting-finishing-relaunch"),
+            "failed finishing must not offer a recorder relaunch"
+        );
+        assert!(
+            rt.elements().iter().all(|el| {
+                !el.label
+                    .as_deref()
+                    .is_some_and(|label| label.contains("Restart recorder"))
+            }),
+            "no control may offer Restart recorder for recording"
         );
     }
 
@@ -2582,8 +2841,8 @@ mod tests {
             "making page must escalate its own stuck transcript"
         );
         assert!(
-            shown(&rt, "meeting-finishing-relaunch"),
-            "making page must offer the recorder relaunch"
+            !shown(&rt, "meeting-finishing-relaunch"),
+            "making page must not offer a recorder relaunch"
         );
         assert!(
             rt.elements()

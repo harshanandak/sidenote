@@ -14,11 +14,7 @@ pub(super) fn native_setup(root: &std::path::Path) {
         let dir = root.join("models").join(id);
         fs::create_dir_all(&dir).unwrap();
         for file in model.files {
-            let name = if id == "silero-vad" {
-                "silero_vad_catalogue.onnx"
-            } else {
-                file.name
-            };
+            let name = file.name;
             let bytes = fs::read(repo.join(source).join(name)).unwrap();
             assert_eq!(digest(&bytes), file.sha256);
             assert_eq!(bytes.len() as u64, file.bytes);

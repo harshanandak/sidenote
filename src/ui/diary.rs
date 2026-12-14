@@ -340,7 +340,9 @@ fn meeting_row(m: &core::Meeting, origin: String, p: Palette) -> El {
     .px(8.0)
     .radius(6.0)
     .hover(p.chip)
-    .on_press_tx(move |s: &mut State, tx| s.open_check_citation(&id, origin.clone(), tx))
+    .on_press(move |s: &mut State, tx: &mut rune::Tx| {
+        s.open_check_citation(&id, origin.clone(), tx)
+    })
 }
 
 /// A row inside a section, lined up with the section's name.
@@ -448,7 +450,7 @@ fn memory_rows(d: &Day, p: Palette) -> El {
             .label("Open this memory claim")
             .radius(6.0)
             .hover(p.chip)
-            .on_press_tx(move |s: &mut State, tx| {
+            .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                 s.check.diary_selected = Some(date);
                 s.diary_route(&core::diary::Route::Memory(id.clone()), tx);
             }),
@@ -574,7 +576,7 @@ fn entry(s: &State, _k: &Kit, d: &Day, _newest_check: bool, p: Palette) -> El {
                             .key(format!("diary-decision-{}-{n}", d.date))
                             .label("Open decision in Meeting summary")
                             .hover(p.chip)
-                            .on_press_tx(move |s: &mut State, tx| {
+                            .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                                 s.open_check_citation(&id, origin.clone(), tx)
                             }),
                     );
@@ -1177,7 +1179,7 @@ fn source_row(
             false
         }
     })
-    .on_press_tx(move |s: &mut State, tx| s.diary_route(&route, tx))
+    .on_press(move |s: &mut State, tx: &mut rune::Tx| s.diary_route(&route, tx))
 }
 fn rail_heading(name: &str, count: usize, action: El, p: Palette) -> El {
     col()
@@ -1609,7 +1611,7 @@ mod tests {
             ui::view,
             (1320.0, 900.0),
             Env::default(),
-            TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+            TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
         );
         rt.on_key = Some(ui::on_key);
         rt.poll = Some(ui::poll);

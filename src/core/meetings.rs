@@ -194,6 +194,9 @@ pub struct Manifest {
     pub created_at_ms: Option<i64>,
     pub duration_ms: Option<f64>,
     pub export_path: Option<String>,
+    /// The user's tags on the recording (Hex meeting tags); absent on
+    /// recordings written before tags existed.
+    pub tags: Vec<String>,
     speakers: serde_json::Value,
 }
 /// quick-title.json, written seconds after Stop by hex-meeting-quick-title.ps1 while the notes are
@@ -293,6 +296,9 @@ pub struct Meeting {
     pub started: Option<DateTime<Local>>,
     pub minutes: Option<u64>,
     pub export_path: Option<String>,
+    /// The user's tags on this recording, from its manifest, normalized.
+    /// Empty for recordings written before tags existed.
+    pub tags: Vec<String>,
     pub search: String,
 }
 fn diary_title(manifest: Option<&str>, source: Option<&str>, summary: &str) -> String {
@@ -354,31 +360,74 @@ pub(super) fn milliseconds(stamp: &str) -> Option<u64> {
 pub fn short(stamp: &str) -> &str {
     stamp.strip_prefix("00:").unwrap_or(stamp)
 }
-/// "Speaker A: text" or "(English): text", the labels an imported transcript can start with.
-static UNTIMED_LABEL: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^(?:(Speaker [A-Za-z0-9]+)|\(([^)]{1,30})\)):(?: (.*))?$").unwrap()
-});
-/// A trailing language tag such as "(Hindi+English)".
-static LANGUAGE_TAIL: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\s*\(([A-Za-z]+(?:\+[A-Za-z]+)*)\)$").unwrap());
+static DIGIT_RUN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\d+$").unwrap());
+fn digits(text: &str) -> Option<u64> {
+    if text.is_empty() {
+        return None;
+    }
+    if text.bytes().all(|b| b.is_ascii_digit()) {
+        return Some(text.parse().unwrap_or(0));
+    }
+    DIGIT_RUN.is_match(text).then_some(0)
+}
+
+fn parse_timed_line(raw: &str) -> Option<Line> {
+    let rest = raw.trim().strip_prefix('[')?;
+    let close = rest.find("] ")?;
+    let stamp = &rest[..close];
+    let rest = &rest[close + 2..];
+    let mut parts = stamp.split(':');
+    let hours = parts.next()?;
+    let minutes = parts.next()?;
+    let seconds_part = parts.next()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    let (seconds_part, fraction) = seconds_part
+        .split_once('.')
+        .map_or((seconds_part, None), |(whole, fraction)| {
+            (whole, Some(fraction))
+        });
+    if let Some(fraction) = fraction
+        && digits(fraction).is_none()
+    {
+        return None;
+    }
+    let hours = digits(hours)?;
+    let minutes = digits(minutes)?;
+    let seconds_value = digits(seconds_part)?;
+    let (who, rest) = rest.split_once(' ')?;
+    if who.is_empty() || who.chars().any(char::is_whitespace) {
+        return None;
+    }
+    let rest = rest.strip_prefix('(')?;
+    let language_end = rest.find(')')?;
+    let language = &rest[..language_end];
+    let text = rest[language_end + 1..].strip_prefix(':')?.trim();
+    let at = format!("{hours:02}:{minutes:02}:{seconds_value:02}");
+    let timed_seconds = if minutes < 60 && seconds_value < 60 {
+        hours
+            .checked_mul(3600)
+            .and_then(|hours| hours.checked_add(minutes * 60))
+            .and_then(|total| total.checked_add(seconds_value))
+            .unwrap_or(0)
+    } else {
+        0
+    };
+    Some(Line {
+        seconds: Some(timed_seconds),
+        at,
+        who: who.replace('_', " "),
+        language: language.into(),
+        text: text.into(),
+    })
+}
 
 pub fn parse_transcript(raw: &str) -> Vec<Line> {
     let mut lines: Vec<Line> = Vec::new();
     for raw in raw.lines() {
-        if let Some(c) = LINE.captures(raw.trim()) {
-            let at = format!(
-                "{:02}:{:02}:{:02}",
-                c[1].parse::<u64>().unwrap_or(0),
-                c[2].parse::<u64>().unwrap_or(0),
-                c[3].parse::<u64>().unwrap_or(0)
-            );
-            lines.push(Line {
-                seconds: Some(seconds(&at).unwrap_or(0)),
-                at,
-                who: c[5].replace('_', " "),
-                language: c[6].into(),
-                text: c[7].trim().into(),
-            });
+        if let Some(line) = parse_timed_line(raw) {
+            lines.push(line);
         } else if !raw.trim().is_empty()
             && !raw.starts_with('#')
             && let Some(last) = lines.last_mut()
@@ -393,6 +442,54 @@ pub fn parse_transcript(raw: &str) -> Vec<Line> {
     lines
 }
 
+fn untimed_label(line: &str) -> Option<(String, String, String)> {
+    let (who, language, rest) = if let Some(rest) = line.strip_prefix("Speaker ") {
+        let colon = rest.find(':')?;
+        let tag = &rest[..colon];
+        if tag.is_empty() || !tag.bytes().all(|b| b.is_ascii_alphanumeric()) {
+            return None;
+        }
+        let text = &rest[colon + 1..];
+        let text = if text.is_empty() {
+            text
+        } else {
+            text.strip_prefix(' ')?
+        };
+        (&line[.."Speaker ".len() + colon], "", text)
+    } else {
+        let rest = line.strip_prefix('(')?;
+        let close = rest.find(')')?;
+        let language = &rest[..close];
+        if !(1..=30).contains(&language.chars().count()) {
+            return None;
+        }
+        let rest = rest[close + 1..].strip_prefix(':')?;
+        let rest = if rest.is_empty() {
+            rest
+        } else {
+            rest.strip_prefix(' ')?
+        };
+        ("", language, rest)
+    };
+    Some((who.into(), language.into(), rest.trim().into()))
+}
+
+fn language_tail(text: &str) -> Option<(&str, &str)> {
+    if !text.ends_with(')') {
+        return None;
+    }
+    let open = text[..text.len() - 1].rfind('(')?;
+    let tag = &text[open + 1..text.len() - 1];
+    if tag.is_empty()
+        || tag
+            .split('+')
+            .any(|part| part.is_empty() || !part.bytes().all(|b| b.is_ascii_alphabetic()))
+    {
+        return None;
+    }
+    Some((text[..open].trim_end(), tag))
+}
+
 /// A transcript with no times. When any line names a speaker, an unlabelled line continues the
 /// one before it; when none does, every non-empty line is its own.
 fn parse_untimed(raw: &str) -> Vec<Line> {
@@ -401,15 +498,11 @@ fn parse_untimed(raw: &str) -> Vec<Line> {
         .map(str::trim)
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
         .collect();
-    let labelled = body.iter().any(|l| UNTIMED_LABEL.is_match(l));
+    let labelled = body.iter().any(|l| untimed_label(l).is_some());
     let mut lines: Vec<Line> = Vec::new();
     for l in body {
-        let (who, mut language, text) = match UNTIMED_LABEL.captures(l) {
-            Some(c) => (
-                c.get(1).map_or("", |m| m.as_str()).to_string(),
-                c.get(2).map_or("", |m| m.as_str()).to_string(),
-                c.get(3).map_or("", |m| m.as_str()).trim().to_string(),
-            ),
+        let (who, mut language, text) = match untimed_label(l) {
+            Some(parsed) => parsed,
             None if labelled => {
                 if let Some(last) = lines.last_mut() {
                     last.text.push(' ');
@@ -421,9 +514,9 @@ fn parse_untimed(raw: &str) -> Vec<Line> {
             None => (String::new(), String::new(), l.to_string()),
         };
         let mut text = text;
-        if let Some(c) = LANGUAGE_TAIL.captures(&text) {
-            language = c[1].to_string();
-            text.truncate(c.get(0).map_or(text.len(), |m| m.start()));
+        if let Some((before, tail)) = language_tail(&text) {
+            language = tail.to_string();
+            text.truncate(before.len());
         }
         if text.is_empty() {
             continue;
@@ -646,6 +739,7 @@ impl Meeting {
             started,
             minutes,
             export_path: manifest.export_path,
+            tags: sidenote_recorder::tags::normalize(manifest.tags),
             search,
         })
     }
@@ -1028,6 +1122,43 @@ pub(super) fn scan_in_mode(root: &Path, pending: bool) -> (Vec<Meeting>, Vec<Str
     scan_in_filtered(&state, root, pending, &suppressed, None)
 }
 
+fn load_scan_folder(
+    state: &Path,
+    folder: &Path,
+    pending: bool,
+    track_skipped: bool,
+) -> (Option<Meeting>, Option<String>, usize) {
+    let id = folder.file_name().unwrap_or_default().to_string_lossy();
+    if super::recording_guard::hidden(state, folder, &id) {
+        return (None, None, 0);
+    }
+    let saved = match saved_meeting(folder) {
+        Ok(saved) => saved,
+        Err(_) => {
+            super::file_reads::not_refreshed(folder);
+            return (None, Some(format!("Could not read meeting {id}")), 0);
+        }
+    };
+    let loaded = if saved {
+        Meeting::load_inner(folder, false, None, pending.then_some(state)).map(Some)
+    } else if pending {
+        scan_pending(folder, None, Some(state))
+    } else {
+        return (None, None, 0);
+    };
+    match loaded {
+        Ok(m) => (m, None, 0),
+        Err(error) => {
+            super::file_reads::not_refreshed(folder);
+            if track_skipped && error.is::<InvalidSummary>() {
+                (None, None, 1)
+            } else {
+                (None, Some(format!("Could not read meeting {id}")), 0)
+            }
+        }
+    }
+}
+
 fn scan_in_filtered(
     state: &Path,
     root: &Path,
@@ -1037,6 +1168,7 @@ fn scan_in_filtered(
 ) -> (Vec<Meeting>, Vec<String>) {
     let mut meetings = Vec::new();
     let mut errors = Vec::new();
+    let mut folders = Vec::new();
     match super::file_reads::dir_iter(root) {
         Ok(entries) => {
             for entry in entries.take(super::file_reads::ENTRIES_MAX) {
@@ -1049,44 +1181,70 @@ fn scan_in_filtered(
                     }
                 };
                 let id = folder.file_name().unwrap_or_default().to_string_lossy();
-                if suppressed.contains(id.as_ref())
-                    || super::recording_guard::hidden(state, &folder, &id)
-                {
-                    continue;
-                }
-                let saved = match saved_meeting(&folder) {
-                    Ok(saved) => saved,
-                    Err(_) => {
-                        super::file_reads::not_refreshed(&folder);
-                        errors.push(format!("Could not read meeting {id}"));
-                        continue;
-                    }
-                };
-                let loaded = if saved {
-                    Meeting::load_inner(&folder, false, None, pending.then_some(state)).map(Some)
-                } else if pending {
-                    scan_pending(&folder, None, Some(state))
-                } else {
-                    continue;
-                };
-                match loaded {
-                    Ok(Some(m)) => meetings.push(m),
-                    Ok(None) => {}
-                    Err(error) => {
-                        super::file_reads::not_refreshed(&folder);
-                        if let Some(count) = skipped.as_deref_mut()
-                            && error.is::<InvalidSummary>()
-                        {
-                            *count += 1;
-                        } else {
-                            errors.push(format!("Could not read meeting {id}"));
-                        }
-                    }
+                if !suppressed.contains(id.as_ref()) {
+                    folders.push(folder);
                 }
             }
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(_) => errors.push("Could not read the meetings folder".into()),
+    }
+    let track_skipped = skipped.is_some();
+    if super::file_reads::refreshing() && folders.len() > 8 {
+        let workers = std::thread::available_parallelism()
+            .map_or(4, |n| n.get().clamp(2, 6))
+            .min(folders.len());
+        let chunk_size = folders.len().div_ceil(workers);
+        let chunks: Vec<_> = std::thread::scope(|s| {
+            let handles: Vec<_> = folders
+                .chunks(chunk_size)
+                .map(|chunk| {
+                    s.spawn(move || {
+                        let scope = super::file_reads::Scope::begin();
+                        let mut part_meetings = Vec::with_capacity(chunk.len());
+                        let mut part_errors = Vec::new();
+                        let mut part_skipped = 0usize;
+                        for folder in chunk {
+                            let (meeting, error, skip) =
+                                load_scan_folder(state, folder, pending, track_skipped);
+                            if let Some(meeting) = meeting {
+                                part_meetings.push(meeting);
+                            }
+                            if let Some(error) = error {
+                                part_errors.push(error);
+                            }
+                            part_skipped += skip;
+                        }
+                        (part_meetings, part_errors, part_skipped, scope.take_cache())
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|handle| handle.join().unwrap())
+                .collect()
+        });
+        for (part_meetings, part_errors, part_skipped, cache) in chunks {
+            meetings.extend(part_meetings);
+            errors.extend(part_errors);
+            if let Some(count) = skipped.as_deref_mut() {
+                *count += part_skipped;
+            }
+            super::file_reads::merge_cache(cache);
+        }
+    } else {
+        for folder in &folders {
+            let (meeting, error, skip) = load_scan_folder(state, folder, pending, track_skipped);
+            if let Some(meeting) = meeting {
+                meetings.push(meeting);
+            }
+            if let Some(error) = error {
+                errors.push(error);
+            }
+            if let Some(count) = skipped.as_deref_mut() {
+                *count += skip;
+            }
+        }
     }
     meetings.sort_by(|a, b| b.started.cmp(&a.started).then(b.id.cmp(&a.id)));
     (meetings, errors)
@@ -1174,6 +1332,115 @@ fn original_speaker_rename_changes_catalog_revision_without_english_transcript()
     let after = load("Bob");
     assert!(before.transcript_raw.is_empty() && after.transcript_raw.is_empty());
     assert_ne!(before.routed_revision, after.routed_revision);
+}
+
+#[cfg(test)]
+mod transcript_parse_tests {
+    use super::*;
+
+    fn tuples(lines: Vec<Line>) -> Vec<(String, Option<u64>, String, String, String)> {
+        lines
+            .into_iter()
+            .map(|line| (line.at, line.seconds, line.who, line.language, line.text))
+            .collect()
+    }
+
+    fn regex_reference(raw: &str) -> Vec<Line> {
+        let timed =
+            Regex::new(r"^\[(\d+):(\d+):(\d+)(?:\.(\d+))?\] (\S+) \(([^)]*)\): ?(.*)$").unwrap();
+        let untimed_label =
+            Regex::new(r"^(?:(Speaker [A-Za-z0-9]+)|\(([^)]{1,30})\)):(?: (.*))?$").unwrap();
+        let language_tail = Regex::new(r"\s*\(([A-Za-z]+(?:\+[A-Za-z]+)*)\)$").unwrap();
+        let mut lines = Vec::new();
+        for raw in raw.lines() {
+            if let Some(c) = timed.captures(raw.trim()) {
+                let at = format!(
+                    "{:02}:{:02}:{:02}",
+                    c[1].parse::<u64>().unwrap_or(0),
+                    c[2].parse::<u64>().unwrap_or(0),
+                    c[3].parse::<u64>().unwrap_or(0)
+                );
+                lines.push(Line {
+                    seconds: Some(seconds(&at).unwrap_or(0)),
+                    at,
+                    who: c[5].replace('_', " "),
+                    language: c[6].into(),
+                    text: c[7].trim().into(),
+                });
+            } else if !raw.trim().is_empty()
+                && !raw.starts_with('#')
+                && let Some(last) = lines.last_mut()
+            {
+                last.text.push(' ');
+                last.text.push_str(raw.trim());
+            }
+        }
+        if !lines.is_empty() {
+            return lines;
+        }
+        let body: Vec<&str> = raw
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .collect();
+        let labelled = body.iter().any(|l| untimed_label.is_match(l));
+        for l in body {
+            let (who, mut language, text) = match untimed_label.captures(l) {
+                Some(c) => (
+                    c.get(1).map_or("", |m| m.as_str()).to_string(),
+                    c.get(2).map_or("", |m| m.as_str()).to_string(),
+                    c.get(3).map_or("", |m| m.as_str()).trim().to_string(),
+                ),
+                None if labelled => {
+                    if let Some(last) = lines.last_mut() {
+                        last.text.push(' ');
+                        last.text.push_str(l);
+                        continue;
+                    }
+                    (String::new(), String::new(), l.to_string())
+                }
+                None => (String::new(), String::new(), l.to_string()),
+            };
+            let mut text = text;
+            if let Some(c) = language_tail.captures(&text) {
+                language = c[1].to_string();
+                text.truncate(c.get(0).map_or(text.len(), |m| m.start()));
+            }
+            if !text.is_empty() {
+                lines.push(Line {
+                    at: String::new(),
+                    seconds: None,
+                    who,
+                    language,
+                    text,
+                });
+            }
+        }
+        lines
+    }
+
+    #[test]
+    fn manual_parser_matches_the_former_regex_edges() {
+        for raw in [
+            "[00:00:01.250] Mira_Fennick (English): Hello\ncontinued here\n# a comment\n[01:02:03] You ():  spaced text  \n",
+            "[1:2:3] You (English): unpadded\n[00:61:99] Them (English): invalid clock\n",
+            "[00:00:01] Asha Rao (English): not a timed speaker label\nplain continuation\n",
+            "Speaker A: First\ncontinued\n(English): Second line   (Hindi+English)\nplain\n",
+            "First line\nSecond line (English)\nThird line noise (not-a-language?)\n",
+            "(Hindi): मूल पाठ\nSpeaker 9: Speaker text\nmore\n",
+            "  # heading\n\nSpeaker A:\nnext\n",
+            "[00:00:01x] You (English): malformed\n[00:00:02.] You (English): malformed fraction\nplain\n",
+            "Speaker A:no space\n(English):no space either\nSpeaker A: spaced\ncontinued\n",
+            "[٩:٠٠:٠١] You (English): unicode digits\nplain\n",
+            "[00:00:02.٥٥] You (English): unicode fraction\nplain\n",
+        ] {
+            assert_eq!(
+                tuples(parse_transcript(raw)),
+                tuples(regex_reference(raw)),
+                "{raw:?}"
+            );
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1644,5 +1911,56 @@ mod recycle_tests {
             fs::read(source.join("transcript.ndjson")).unwrap(),
             b"synthetic"
         );
+    }
+
+    #[test]
+    fn parallel_scan_inside_refresh_scope_matches_sequential_and_merges_file_reads() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("state");
+        let meetings_dir = dir.path().join("meetings");
+        fs::create_dir_all(&state).unwrap();
+        fs::create_dir_all(&meetings_dir).unwrap();
+        for i in 0..12 {
+            let id = format!("1700000000000-{i}");
+            let folder = meetings_dir.join(&id);
+            fs::create_dir_all(&folder).unwrap();
+            fs::write(
+                folder.join("manifest.json"),
+                serde_json::json!({
+                    "created_at_ms": 1_700_000_000_000i64 + i * 60_000,
+                    "status": "complete",
+                    "duration_ms": null
+                })
+                .to_string(),
+            )
+            .unwrap();
+            fs::write(
+                folder.join("english-summary.json"),
+                serde_json::json!({"title": format!("Meeting {i}")}).to_string(),
+            )
+            .unwrap();
+            fs::write(
+                folder.join("tasks.json"),
+                serde_json::json!({"tasks": [{"i": 0, "project": format!("Project {i}")}]})
+                    .to_string(),
+            )
+            .unwrap();
+        }
+        let suppressed = std::collections::BTreeSet::new();
+        let (seq, seq_err) =
+            super::scan_in_filtered(&state, &meetings_dir, true, &suppressed, None);
+        assert!(seq_err.is_empty(), "{seq_err:?}");
+        let scope = super::super::file_reads::Scope::begin();
+        let (par, par_err) =
+            super::scan_in_filtered(&state, &meetings_dir, true, &suppressed, None);
+        assert!(par_err.is_empty(), "{par_err:?}");
+        let pipe = super::super::load_pipeline(&par);
+        assert_eq!(seq.len(), 12);
+        assert_eq!(par.len(), 12);
+        assert_eq!(pipe.len(), 12);
+        let seq_ids: Vec<_> = seq.iter().map(|m| m.id.as_str()).collect();
+        let par_ids: Vec<_> = par.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(seq_ids, par_ids);
+        assert!(scope.stats().reads >= 24);
     }
 }

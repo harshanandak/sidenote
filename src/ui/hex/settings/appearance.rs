@@ -45,7 +45,7 @@ pub(super) fn mode_picker(s: &State, p: Palette) -> El {
                         .gap(6.0)
                         .child(mode_preview(key, preview, selected, p))
                         .child(roles::CONTROL.line(label, p.ink).key("label").a11y_hidden())
-                        .on_press(move |s| select_mode(s, mode))
+                        .on_press(move |s: &mut State| select_mode(s, mode))
                         .on_key(move |s, event, tx| {
                             if event.key != Key::Enter || event.mods != Mods::default() {
                                 return false;

@@ -145,7 +145,7 @@ fn rows(s: &State, history: Vec<&settle::Row>, p: Palette) -> El {
                             pressable(roles::META.line(source, p.faint))
                                 .key(format!("settle-source-{i}"))
                                 .self_start()
-                                .on_press_tx(move |s: &mut State, tx| {
+                                .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                                     s.open_check_citation(&target, from.clone(), tx)
                                 }),
                         ),

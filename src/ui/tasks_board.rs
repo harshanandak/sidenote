@@ -574,7 +574,7 @@ fn card(
             .key(format!("tsource-{id}-{index}"))
             .label(format!("Open meeting: {}", t.meeting_title))
             .min_w(0.0)
-            .on_press_tx(move |s: &mut State, tx| match &stamp {
+            .on_press(move |s: &mut State, tx: &mut rune::Tx| match &stamp {
                 Some(stamp) => s.open_meeting_at(&id, index, stamp, tx),
                 None => s.open_meeting(&id, tx),
             })
@@ -1216,7 +1216,7 @@ mod tests {
         assert!(rt.instances.iter().any(|instance| {
             instance.radii == [10.0; 4]
                 && instance.params[0] == 1.0
-                && instance.border == p.line.premul(1.0)
+                && instance.border == p.line.premul_srgb(1.0)
         }));
     }
 

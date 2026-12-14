@@ -1,12 +1,14 @@
 use crate::core::failure::{AtStage, Stage};
 use serde::Deserialize;
 use std::{
+    collections::BTreeSet,
     fs::{self, OpenOptions},
     io::{self, BufRead, BufReader, Read, Write},
     net::{SocketAddr, TcpStream},
     path::PathBuf,
     process::Command,
-    time::Duration,
+    sync::Arc,
+    time::{Duration, Instant},
 };
 
 #[cfg(any(windows, test))]
@@ -149,6 +151,34 @@ pub(crate) fn pipeline(meeting_id: Option<&str>) -> io::Result<()> {
         .unwrap_or(hex);
     pipeline_in(&root, &source, meeting_id)
 }
+fn pipeline_ids(ids: &BTreeSet<String>) -> io::Result<()> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let Some(settings) = crate::core::store_io::defer_busy(crate::core::notes::settings())
+        .at(Stage::CatchUpSettings)?
+    else {
+        return Ok(());
+    };
+    match settings.engine() {
+        crate::core::notes::Engine::App => {
+            let mut activity =
+                crate::updates::activity(crate::updates::ActivityKind::ListenerPipeline)
+                    .at(Stage::CatchUpActivity)?;
+            crate::core::notes::queue::catch_up_ids(ids, activity.as_mut())
+        }
+        crate::core::notes::Engine::Scripts(_) => {
+            let mut failure = None;
+            for id in ids {
+                if let Err(error) = pipeline(Some(id)) {
+                    failure.get_or_insert(error);
+                }
+            }
+            failure.map_or(Ok(()), Err)
+        }
+        crate::core::notes::Engine::Off => Ok(()),
+    }
+}
 /// App submissions carry a queue receipt. Successful script dispatch returns None.
 pub fn generate_meeting(id: &str) -> io::Result<Option<crate::core::notes::Submission>> {
     if crate::core::notes::settings()?.engine() == crate::core::notes::Engine::App {
@@ -290,48 +320,127 @@ fn script_result(result: io::Result<std::process::ExitStatus>) -> io::Result<()>
     }
 }
 
+/// Held/pending state is scanned once for the corpus; holders and pending
+/// claims still take the full held_in path per folder.
 fn script_folders(
     state: &std::path::Path,
     meetings: &std::path::Path,
     meeting_id: Option<&str>,
 ) -> io::Result<Vec<PathBuf>> {
-    Ok(fs::read_dir(meetings)?
+    let is_inputs = meetings == crate::core::meeting_parts::inputs(state);
+    let (held_ids, any_pending) = match (!is_inputs)
+        .then(|| crate::core::meeting_parts::held_ids_and_pending(state).ok())
         .flatten()
-        .map(|entry| entry.path())
-        .filter(|folder| {
-            folder
-                .file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|id| {
-                    meeting_id.is_none_or(|requested| requested == id)
-                        && (meetings == crate::core::meeting_parts::inputs(state)
-                            || !crate::core::meeting_parts::held_in(state, meetings, id)
-                                .unwrap_or(true))
-                        && crate::core::recording_guard::eligibility(state, meetings, id)
-                            .is_ok_and(|e| e == crate::core::recording_guard::Eligibility::Eligible)
-                })
-                && !folder.join("english-summary.json").is_file()
-        })
-        .collect())
+    {
+        Some((ids, pending)) => (Some(ids), Some(pending)),
+        None => (None, None),
+    };
+    let mut folders = Vec::new();
+    for entry in fs::read_dir(meetings)?.flatten() {
+        let folder = entry.path();
+        let Some(id) = folder.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if !meeting_id.is_none_or(|requested| requested == id) {
+            continue;
+        }
+        let held = if is_inputs {
+            false
+        } else if held_ids.as_ref().is_some() {
+            match (held_ids.as_ref().unwrap().contains(id), any_pending) {
+                (true, _) => true,
+                (false, Some(false)) => false,
+                _ => crate::core::meeting_parts::held_in(state, meetings, id).unwrap_or(true),
+            }
+        } else {
+            crate::core::meeting_parts::held_in(state, meetings, id).unwrap_or(true)
+        };
+        if held {
+            continue;
+        }
+        if folder.join("english-summary.json").is_file() {
+            continue;
+        }
+        if !crate::core::recording_guard::eligibility(state, meetings, id)
+            .is_ok_and(|e| e == crate::core::recording_guard::Eligibility::Eligible)
+        {
+            continue;
+        }
+        folders.push(folder);
+    }
+    Ok(folders)
 }
 pub(crate) fn catch_up_routing_automatic(meetings: &std::path::Path) -> io::Result<()> {
     catch_up_routing(meetings, |id| {
         crate::core::meeting_router::jobs::enqueue_automatic(id).map_err(io::Error::other)
     })
 }
+fn catch_up_routing_ids(
+    state: &std::path::Path,
+    meetings: &std::path::Path,
+    ids: &BTreeSet<String>,
+    mut enqueue: impl FnMut(&str) -> io::Result<()>,
+) -> io::Result<()> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let (held_ids, any_pending) = match crate::core::meeting_parts::held_ids_and_pending(state).ok()
+    {
+        Some((ids, pending)) => (Some(ids), Some(pending)),
+        None => (None, None),
+    };
+    for id in ids {
+        if !id.is_empty()
+            && id.bytes().any(|b| b.is_ascii_digit())
+            && id.bytes().all(|b| b.is_ascii_digit() || b == b'-')
+            && meetings.join(id).exists()
+        {
+            let held = match (&held_ids, any_pending) {
+                (Some(ids), _) if ids.contains(id) => true,
+                (Some(_), Some(false)) => false,
+                _ => crate::core::meeting_parts::held_in(state, meetings, id)?,
+            };
+            if !held {
+                enqueue(id).at(Stage::CatchUpRouting)?;
+            }
+        }
+    }
+    Ok(())
+}
 fn catch_up_routing(
+    meetings: &std::path::Path,
+    enqueue: impl FnMut(&str) -> io::Result<()>,
+) -> io::Result<()> {
+    catch_up_routing_in(&crate::core::state_dir(), meetings, enqueue)
+}
+/// One parts scan for the corpus; on failure the per-folder check (and its
+/// error propagation) is kept.
+fn catch_up_routing_in(
+    state: &std::path::Path,
     meetings: &std::path::Path,
     mut enqueue: impl FnMut(&str) -> io::Result<()>,
 ) -> io::Result<()> {
-    for entry in fs::read_dir(meetings).at(Stage::CatchUpMeetings)? {
+    let mut entries = fs::read_dir(meetings).at(Stage::CatchUpMeetings)?;
+    let (held_ids, any_pending) = match crate::core::meeting_parts::held_ids_and_pending(state).ok()
+    {
+        Some((ids, pending)) => (Some(ids), Some(pending)),
+        None => (None, None),
+    };
+    for entry in entries.by_ref() {
         let entry = entry.at(Stage::CatchUpMeetings)?;
         let id = entry.file_name().to_string_lossy().into_owned();
         if !id.is_empty()
             && id.bytes().any(|b| b.is_ascii_digit())
             && id.bytes().all(|b| b.is_ascii_digit() || b == b'-')
-            && !crate::core::meeting_parts::held(&crate::core::state_dir(), &id)?
         {
-            enqueue(&id).at(Stage::CatchUpRouting)?;
+            let held = match (&held_ids, any_pending) {
+                (Some(ids), _) if ids.contains(&id) => true,
+                (Some(_), Some(false)) => false,
+                _ => crate::core::meeting_parts::held_in(state, meetings, &id)?,
+            };
+            if !held {
+                enqueue(&id).at(Stage::CatchUpRouting)?;
+            }
         }
     }
     Ok(())
@@ -387,17 +496,38 @@ fn script_command(
     })
 }
 #[cfg(windows)]
+static SCRIPT_PROBE: std::sync::OnceLock<std::sync::Mutex<Option<(PathBuf, String, bool)>>> =
+    std::sync::OnceLock::new();
+/// The probe spawns PowerShell; an unchanged script file keeps its answer.
+#[cfg(windows)]
+fn script_accepts_folders(script: &std::path::Path) -> bool {
+    let fingerprint = crate::core::recording_source::revision::file(script).ok();
+    let cache = SCRIPT_PROBE.get_or_init(|| std::sync::Mutex::new(None));
+    if let Some(fingerprint) = &fingerprint
+        && let Some((path, cached, filtered)) = &*cache.lock().unwrap()
+        && path.as_path() == script
+        && cached == fingerprint
+    {
+        return *filtered;
+    }
+    let filtered = crate::platform::windows_powershell()
+        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-NonInteractive", "-Command",
+            "$ErrorActionPreference='Stop'; if ((Get-Command -Name $env:SIDENOTE_NOTES_SCRIPT).Parameters.ContainsKey('MeetingFolders')) { exit 0 }; exit 1"])
+        .env("SIDENOTE_NOTES_SCRIPT", script)
+        .output().is_ok_and(|output| output.status.success());
+    if let Some(fingerprint) = fingerprint {
+        *cache.lock().unwrap() = Some((script.to_owned(), fingerprint, filtered));
+    }
+    filtered
+}
+#[cfg(windows)]
 fn script_command_with_environment(
     script: &std::path::Path,
     folders: &[PathBuf],
     report: impl FnOnce(&str),
     refresh: impl FnOnce(&mut Command) -> io::Result<()>,
 ) -> io::Result<(Command, bool)> {
-    let filtered = crate::platform::windows_powershell()
-        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-NonInteractive", "-Command",
-            "$ErrorActionPreference='Stop'; if ((Get-Command -Name $env:SIDENOTE_NOTES_SCRIPT).Parameters.ContainsKey('MeetingFolders')) { exit 0 }; exit 1"])
-        .env("SIDENOTE_NOTES_SCRIPT", script)
-        .output().is_ok_and(|output| output.status.success());
+    let filtered = script_accepts_folders(script);
     let mut command = crate::platform::windows_powershell();
     if filtered {
         command.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-NonInteractive", "-Command",
@@ -474,7 +604,7 @@ impl Read for Body {
         Ok(n)
     }
 }
-fn listen(finished: &std::sync::mpsc::Sender<String>) -> Result<(), Problem> {
+fn listen(corpus: &crate::core::corpus_watch::CorpusWatch) -> Result<(), Problem> {
     let path = crate::core::meetings_dir()
         .parent()
         .ok_or(Problem::Value)?
@@ -491,7 +621,7 @@ fn listen(finished: &std::sync::mpsc::Sender<String>) -> Result<(), Problem> {
         crate::hex_engine::meeting_event,
         |id| {
             log(&format!("meeting finished {id}"));
-            let _ = finished.send(id.to_owned());
+            corpus.notify_finished(id);
             #[cfg(not(windows))]
             {
                 let (state, meetings) = (crate::core::state_dir(), crate::core::meetings_dir());
@@ -502,6 +632,7 @@ fn listen(finished: &std::sync::mpsc::Sender<String>) -> Result<(), Problem> {
             if connected {
                 log("connected");
                 crate::hex_engine::meeting_event();
+                corpus.notify_full();
             }
             continue_after_pipeline(catch_up(), log);
         },
@@ -768,6 +899,38 @@ fn listener_startup() -> (Option<fs::File>, bool) {
     (instance, isolated)
 }
 
+fn start_listener_workers() {
+    let _ = crate::core::meeting_router::jobs::start_worker();
+    if let Err(error) = crate::core::notes::queue::start_worker() {
+        log(&format!(
+            "notes worker: {}",
+            Stage::NotesWorkerSpawn.error(error)
+        ));
+    }
+}
+
+fn next_retry_instant(state: &std::path::Path) -> Option<Instant> {
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let notes_due = crate::core::notes::queue::next_retry_at(state, now_ms);
+    let router_due = crate::core::meeting_router::jobs::next_retry_at(state, now_ms);
+    let earliest = [notes_due, router_due].into_iter().flatten().min()?;
+    let delay_ms = u64::try_from(earliest.saturating_sub(now_ms).max(0)).unwrap_or(0);
+    Instant::now().checked_add(Duration::from_millis(delay_ms))
+}
+
+fn run_full_listener_pass() {
+    start_listener_workers();
+    if crate::core::meeting_router::jobs::configured() {
+        let _ = catch_up_routing_automatic(&crate::core::meetings_dir());
+    }
+    if let Err(error) = pipeline(None) {
+        log(&format!(
+            "catch-up: {}",
+            Stage::CatchUpMeetings.error(error)
+        ));
+    }
+}
+
 pub fn run() -> ! {
     let (_instance, isolated) = listener_startup();
     if isolated {
@@ -780,40 +943,77 @@ pub fn run() -> ! {
         }
     }
     status::start();
-    // The watcher scans completed meetings even when the event API is unavailable.
-    let finished = crate::core::meeting_watch::start(log);
+    let state = crate::core::state_dir();
+    let meetings = crate::core::meetings_dir();
+    let corpus = crate::core::corpus_watch::CorpusWatch::start(state.clone(), meetings.clone());
+    let _watcher = crate::core::meeting_watch::start_with_watch(log, corpus.clone());
+    let subscription = corpus.subscribe();
     if let Err(error) = catch_up() {
         log(&format!(
             "startup catch-up: {}",
             Stage::CatchUpRouting.error(error)
         ));
     }
-    std::thread::spawn(|| {
+    start_listener_workers();
+    std::thread::spawn(move || {
+        use crate::core::corpus_watch::{DEBOUNCE_MAX, DEBOUNCE_QUIET, FALLBACK_POLL, WaitResult};
         loop {
-            let pass = crate::core::idle_pass::Span::begin("listener_pass");
-            let _ = crate::core::meeting_router::jobs::start_worker();
-            if let Err(error) = crate::core::notes::queue::start_worker() {
-                log(&format!(
-                    "notes worker: {}",
-                    Stage::NotesWorkerSpawn.error(error)
-                ));
+            let next_due = next_retry_instant(&state);
+            match subscription.wait_next(
+                DEBOUNCE_QUIET,
+                DEBOUNCE_MAX,
+                next_due,
+                FALLBACK_POLL,
+                crate::updates::listener_stopping,
+            ) {
+                WaitResult::Stopped => return,
+                WaitResult::Finished(_) => {}
+                WaitResult::TimerDue => {
+                    let pass = crate::core::idle_pass::Span::begin("listener_pass");
+                    start_listener_workers();
+                    drop(pass);
+                }
+                WaitResult::FallbackPoll => {
+                    let pass = crate::core::idle_pass::Span::begin("listener_pass");
+                    run_full_listener_pass();
+                    if next_due.is_some_and(|due| Instant::now() >= due) {
+                        start_listener_workers();
+                    }
+                    drop(pass);
+                }
+                WaitResult::Change(pending) => {
+                    let pass = crate::core::idle_pass::Span::begin("listener_pass");
+                    if pending.full {
+                        run_full_listener_pass();
+                    } else if !pending.meetings.is_empty() {
+                        start_listener_workers();
+                        if crate::core::meeting_router::jobs::configured() {
+                            let _ =
+                                catch_up_routing_ids(&state, &meetings, &pending.meetings, |id| {
+                                    crate::core::meeting_router::jobs::enqueue_automatic(id)
+                                        .map_err(io::Error::other)
+                                });
+                        }
+                        if let Err(error) = pipeline_ids(&pending.meetings) {
+                            log(&format!(
+                                "catch-up: {}",
+                                Stage::CatchUpMeetings.error(error)
+                            ));
+                        }
+                    } else if pending.queues {
+                        start_listener_workers();
+                    }
+                    if next_due.is_some_and(|due| Instant::now() >= due) {
+                        start_listener_workers();
+                    }
+                    drop(pass);
+                }
             }
-            if crate::core::meeting_router::jobs::configured() {
-                let _ = catch_up_routing_automatic(&crate::core::meetings_dir());
-            }
-            if let Err(error) = pipeline(None) {
-                log(&format!(
-                    "catch-up: {}",
-                    Stage::CatchUpMeetings.error(error)
-                ));
-            }
-            drop(pass);
-            std::thread::sleep(Duration::from_secs(30));
         }
     });
     let mut last = String::new();
     loop {
-        let problem = match listen(&finished) {
+        let problem = match listen(&corpus) {
             Ok(()) => "stream ended".into(),
             Err(e) => e.message(),
         };
@@ -835,10 +1035,12 @@ fn script_command(
 }
 
 pub(crate) struct Background {
+    corpus: Arc<crate::core::corpus_watch::CorpusWatch>,
     handles: Vec<std::thread::JoinHandle<()>>,
 }
 impl Drop for Background {
     fn drop(&mut self) {
+        self.corpus.wake_subscribers();
         for handle in self.handles.drain(..) {
             let _ = handle.join();
         }
@@ -846,11 +1048,16 @@ impl Drop for Background {
 }
 pub(crate) fn service_background() -> Background {
     let status = status::start();
-    let (finished, watcher) = crate::core::meeting_watch::start_managed(log);
+    let corpus = crate::core::corpus_watch::CorpusWatch::start(
+        crate::core::state_dir(),
+        crate::core::meetings_dir(),
+    );
+    let watcher = crate::core::meeting_watch::start_with_watch(log, corpus.clone());
+    let events_corpus = corpus.clone();
     let events = std::thread::spawn(move || {
         let mut last = String::new();
         while !crate::service::stopping() {
-            let problem = match listen(&finished) {
+            let problem = match listen(&events_corpus) {
                 Ok(()) => "stream ended".into(),
                 Err(error) => error.message(),
             };
@@ -862,6 +1069,7 @@ pub(crate) fn service_background() -> Background {
         }
     });
     Background {
+        corpus,
         handles: vec![events, watcher, status],
     }
 }
@@ -965,6 +1173,57 @@ mod pipeline_tests {
             .unwrap();
         }
     }
+    #[cfg(target_os = "linux")]
+    fn idle_fixture(root: &std::path::Path, count: usize) -> (PathBuf, PathBuf) {
+        let state = root.join("state");
+        let meetings = root.join("meetings");
+        fs::create_dir_all(&state).unwrap();
+        for n in 0..count {
+            let folder = meetings.join(format!("1700000000000-{n}"));
+            fs::create_dir_all(&folder).unwrap();
+            fs::write(
+                folder.join("manifest.json"),
+                br#"{"status":"complete","duration_ms":30000}"#,
+            )
+            .unwrap();
+            fs::write(
+                folder.join("transcript.ndjson"),
+                serde_json::json!({"text":vec!["word";30].join(" ")}).to_string(),
+            )
+            .unwrap();
+        }
+        (state, meetings)
+    }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn catch_up_routing_skips_a_meeting_with_a_pending_claim() {
+        let root = tempfile::tempdir().unwrap();
+        let (state, meetings) = idle_fixture(root.path(), 0);
+        crate::core::meeting_parts::Meeting::pending(&state, 200).unwrap();
+        let folder = meetings.join("200-2");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(
+            folder.join("manifest.json"),
+            br#"{"status":"complete","duration_ms":30000,"created_at_ms":200}"#,
+        )
+        .unwrap();
+        fs::write(
+            folder.join("transcript.ndjson"),
+            serde_json::json!({"text":vec!["word";30].join(" ")}).to_string(),
+        )
+        .unwrap();
+        let mut queued = Vec::new();
+        catch_up_routing_in(&state, &meetings, |id| {
+            queued.push(id.to_owned());
+            Ok(())
+        })
+        .unwrap();
+        assert!(
+            queued.is_empty(),
+            "a meeting with a pending claim was auto-routed: {queued:?}"
+        );
+    }
+
     #[cfg(windows)]
     fn script_command(
         script: &std::path::Path,
@@ -1095,6 +1354,34 @@ mod pipeline_tests {
             script_folders(&root, &meetings, Some("1793946600000-1"))
                 .unwrap()
                 .is_empty()
+        );
+    }
+    #[test]
+    fn script_folders_skip_classification_for_summarised_folders() {
+        let root = std::env::temp_dir().join(format!(
+            "rec-guard-summary-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap()
+        ));
+        let meetings = root.join("meetings");
+        let folder = meetings.join("1793946600000-2");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(
+            folder.join("manifest.json"),
+            br#"{"status":"complete","duration_ms":1000}"#,
+        )
+        .unwrap();
+        fs::write(
+            folder.join("transcript.ndjson"),
+            b"{\"text\":\"one two\"}\n",
+        )
+        .unwrap();
+        fs::write(folder.join("english-summary.json"), b"{}").unwrap();
+        assert!(script_folders(&root, &meetings, None).unwrap().is_empty());
+        assert!(
+            !root
+                .join("local/recording-guard/1793946600000-2.json")
+                .exists()
         );
     }
     fn script_fixture() -> PathBuf {
@@ -1247,6 +1534,97 @@ ConvertTo-Json -InputObject $kept | Set-Content -LiteralPath $env:REC_GUARD_OUTP
             continue_after_pipeline(result, |message| messages.push(message.to_owned()));
         }
         assert_eq!(messages, ["catch-up: CATCH_UP_ENQUEUE (Other)"]);
+    }
+    #[test]
+    fn notes_next_retry_at_tracks_only_future_backoffs() {
+        let root = tempfile::tempdir().unwrap();
+        let jobs_dir = root.path().join("local/notes-jobs");
+        fs::create_dir_all(&jobs_dir).unwrap();
+        let now_ms = 1_000_000i64;
+        fs::write(
+            jobs_dir.join("100-1.json"),
+            serde_json::json!({
+                "stage": "pipeline",
+                "state": "done",
+                "attempts": 1,
+                "next_try_at": null,
+                "helper": null,
+                "model": "",
+                "instructions": "default",
+                "updated_at": now_ms,
+                "message": "done",
+                "request": null
+            })
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(
+            jobs_dir.join("100-2.json"),
+            serde_json::json!({
+                "stage": "pipeline",
+                "state": "queued",
+                "attempts": 0,
+                "next_try_at": null,
+                "helper": null,
+                "model": "",
+                "instructions": "default",
+                "updated_at": now_ms,
+                "message": "queued",
+                "request": null
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert_eq!(
+            crate::core::notes::queue::next_retry_at(root.path(), now_ms),
+            None
+        );
+        fs::write(
+            jobs_dir.join("100-3.json"),
+            serde_json::json!({
+                "stage": "pipeline",
+                "state": "backend_error",
+                "error": "busy",
+                "next_try_ms": now_ms + 45_000,
+                "attempts": 1,
+                "next_try_at": now_ms + 45_000,
+                "helper": null,
+                "model": "",
+                "instructions": "default",
+                "updated_at": now_ms,
+                "message": "retrying",
+                "request": null
+            })
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(
+            jobs_dir.join("100-4.json"),
+            serde_json::json!({
+                "stage": "pipeline",
+                "state": "backend_error",
+                "error": "busy",
+                "next_try_ms": now_ms + 15_000,
+                "attempts": 1,
+                "next_try_at": now_ms + 15_000,
+                "helper": null,
+                "model": "",
+                "instructions": "default",
+                "updated_at": now_ms,
+                "message": "retrying",
+                "request": null
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert_eq!(
+            crate::core::notes::queue::next_retry_at(root.path(), now_ms),
+            Some(now_ms + 15_000)
+        );
+        assert_eq!(
+            crate::core::notes::queue::next_retry_at(root.path(), now_ms + 50_000),
+            None
+        );
     }
 }
 

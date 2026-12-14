@@ -2593,7 +2593,7 @@ fn group_header(s: &State, k: &Kit, g: &TaskGroup, n: usize, p: Palette) -> El {
                 super::widgets::quiet_button("Open", &format!("tgroup-open-{n}"), p)
                     .label(format!("Open the meeting {}", g.label))
                     .mr(6.0)
-                    .on_press_tx(move |s: &mut State, tx| s.open_meeting(&id, tx)),
+                    .on_press(move |s: &mut State, tx: &mut rune::Tx| s.open_meeting(&id, tx)),
             );
         }
         _ => {}
@@ -3259,7 +3259,7 @@ fn advanced_meta(s: &State, t: &TaskItem, p: Palette) -> El {
             .label(format!("Open the meeting {}", m.title))
             .radius(5.0)
             .hover(p.chip)
-            .on_press_tx(move |s: &mut State, tx| s.open_meeting(&id, tx)),
+            .on_press(move |s: &mut State, tx: &mut rune::Tx| s.open_meeting(&id, tx)),
             p,
         ));
     } else {
@@ -3375,7 +3375,9 @@ fn source_section(s: &State, t: &TaskItem, p: Palette) -> El {
                 .ml(-4.0)
                 .radius(5.0)
                 .hover(p.chip)
-                .on_press_tx(move |s: &mut State, tx| s.open_meeting_at(&id, index, &stamp, tx)),
+                .on_press(move |s: &mut State, tx: &mut rune::Tx| {
+                    s.open_meeting_at(&id, index, &stamp, tx)
+                }),
         );
     }
     if let Some(d) = &source.decision {
@@ -3666,7 +3668,7 @@ fn source_link(s: &State, t: &TaskItem, p: Palette) -> El {
         )
         .key("task-source-link")
         .label(format!("Open source meeting: {}", m.title))
-        .on_press_tx(move |s: &mut State, tx| s.open_meeting(&id, tx)),
+        .on_press(move |s: &mut State, tx: &mut rune::Tx| s.open_meeting(&id, tx)),
     )
 }
 
@@ -3773,12 +3775,12 @@ fn add_panel(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> (El, El) {
         .gap(8.0)
         .items_center()
         .child(button("Add task", "add-save", true, p).on_press(|s: &mut State| s.commit_add()))
-        .child(
-            button("Cancel", "add-cancel", false, p).on_press_tx(|s: &mut State, tx| {
+        .child(button("Cancel", "add-cancel", false, p).on_press(
+            |s: &mut State, tx: &mut rune::Tx| {
                 s.close_panel();
                 tx.blur();
-            }),
-        )
+            },
+        ))
         .child(
             roles::META
                 .wrap("Enter adds, Escape cancels", p.faint)
@@ -5381,6 +5383,9 @@ mod tests {
         let before = task_element(&rt, title);
         let row_before = task_element(&rt, "trow-manual/handmade-0");
         rt.key(rune::Key::Text(" ".into()).into());
+        rt.settle_all();
+        rt.frame(0.0);
+        rt.frame(0.25);
         rt.settle_all();
         rt.frame(0.0);
         let focused = task_element(&rt, title);

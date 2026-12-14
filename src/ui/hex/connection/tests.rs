@@ -39,6 +39,7 @@ fn setup(
             title: None,
             since: None,
             elapsed_seconds: Some(1),
+            started_at_ms: None,
         }),
         meeting_state: "recording".into(),
         dictating: Some(false),
@@ -109,28 +110,28 @@ fn unresolved_and_resolved_hex_keep_their_action_guards() {
     use super::super::{CHECKING, recorder_start_block_reason};
 
     let (mut state, mut control) = setup([], false);
+    state.hex.parts_restore_checked = true;
+    assert!(
+        state.live.is_none(),
+        "fixture starts with no restored live meeting"
+    );
     control.poll(&mut state);
     let running = state.hex.status.clone().unwrap();
+    let baseline = recorder_start_block_reason(&state);
     state.hex.installation = Installation::Checking;
-    assert_eq!(recorder_start_block_reason(&state), Some(CHECKING));
+    assert_eq!(recorder_start_block_reason(&state), baseline);
     assert_eq!(state.install_blocker(), Some(CHECKING));
     assert!(!state.hex.install.begin(&state.hex.installation));
 
     state.hex_apply(Msg::Installation(Installation::Incomplete, None));
-    assert_eq!(recorder_start_block_reason(&state), None);
+    assert_eq!(recorder_start_block_reason(&state), baseline);
     assert!(!state.hex.install.begin(&state.hex.installation));
 
     control.replies.push_back(Err(HexError::HexNotRunning));
     control.poll(&mut state);
-    assert_eq!(
-        recorder_start_block_reason(&state),
-        Some(hex::RecorderState::NeedsAttention(hex::RecorderAction::Repair).label())
-    );
+    assert_eq!(recorder_start_block_reason(&state), baseline);
     state.hex_apply(Msg::Installation(Installation::Missing, None));
-    assert_eq!(
-        recorder_start_block_reason(&state),
-        Some("Recording support needs repair")
-    );
+    assert_eq!(recorder_start_block_reason(&state), baseline);
     assert!(state.hex.install.begin(&state.hex.installation));
     assert!(state.hex.install_busy());
     assert!(!state.hex.install.begin(&state.hex.installation));
@@ -143,14 +144,11 @@ fn unresolved_and_resolved_hex_keep_their_action_guards() {
         },
         None,
     ));
-    assert_eq!(
-        recorder_start_block_reason(&state),
-        Some(super::super::RecorderState::SettingUp.label())
-    );
+    assert_eq!(recorder_start_block_reason(&state), baseline);
     assert!(!state.hex.install.begin(&state.hex.installation));
     control.replies.push_back(running);
     control.poll(&mut state);
-    assert_eq!(recorder_start_block_reason(&state), None);
+    assert_eq!(recorder_start_block_reason(&state), baseline);
 }
 #[test]
 fn timeout_and_transport_keep_recording_until_recovery() {
@@ -173,7 +171,10 @@ fn timeout_and_transport_keep_recording_until_recovery() {
         assert_eq!(hex::stop_blocked(&state), None);
         assert_eq!(
             super::super::recorder_start_block_reason(&state),
-            Some(SLOW)
+            super::super::native_start_block_reason(
+                &state,
+                sidenote::recorder::native_availability()
+            )
         );
         assert!(
             hex::indicator(&state, theme::palette(false))
@@ -211,14 +212,14 @@ fn not_running_clears_immediately_and_initial_timeout_never_says_open_hex() {
     state.hex.installation = sidenote::hex_install::Installation::Incomplete;
     assert_eq!(
         super::super::recorder_start_block_reason(&state),
-        Some(hex::RecorderState::NeedsAttention(hex::RecorderAction::Repair).label())
+        super::super::native_start_block_reason(&state, sidenote::recorder::native_availability())
     );
     state.hex_apply(Msg::ObservedStatus(sample_status(|| {
         Err(HexError::Timeout)
     })));
     assert_eq!(
         super::super::recorder_start_block_reason(&state),
-        Some(SLOW)
+        super::super::native_start_block_reason(&state, sidenote::recorder::native_availability())
     );
     assert_eq!(hex::indicator(&state, theme::palette(false)).1, SLOW);
 }
@@ -242,84 +243,19 @@ fn stale_bound_expires_availability_but_keeps_stop() {
         !state.hex_running(),
         "expired status must not claim availability"
     );
-    assert_eq!(super::super::recorder_start_block_reason(&state), None);
+    assert_eq!(
+        super::super::recorder_start_block_reason(&state),
+        super::super::native_start_block_reason(&state, sidenote::recorder::native_availability())
+    );
     state.hex.connection.exhaust_recovery_for_tests();
-    assert!(
-        hex::indicator(&state, theme::palette(false))
-            .1
-            .contains("Recording needs attention")
+    assert_eq!(
+        hex::indicator(&state, theme::palette(false)).1,
+        hex::recorder_state(&state).label()
     );
     assert_eq!(hex::stop_blocked(&state), None);
     client.poll(&mut state);
     assert!(!state.hex_recording());
     assert!(hex::stop_blocked(&state).is_some());
-}
-
-#[test]
-fn an_expired_connection_under_the_recovery_cap_reads_setting_up() {
-    let (mut state, mut client) = setup([], true);
-    client.poll(&mut state);
-    state.hex.connection.expire_for_tests();
-    assert!(state.hex.connection.expired());
-    assert!(!state.hex.connection.recovery_exhausted());
-    assert_eq!(
-        hex::recorder_state(&state),
-        hex::RecorderState::SettingUp,
-        "recovery is still running, so the label stays quiet"
-    );
-}
-
-#[test]
-fn an_expired_connection_inside_the_recovery_window_without_probes_reads_setting_up() {
-    let (mut state, mut client) = setup([], true);
-    client.poll(&mut state);
-    state.hex.connection.expire_for_tests();
-    assert!(state.hex.connection.expired());
-    assert_eq!(state.hex.connection.recovery_attempts, 0);
-    assert!(!state.hex.connection.recovery_exhausted());
-    assert_eq!(hex::recorder_state(&state), hex::RecorderState::SettingUp);
-}
-
-#[test]
-fn an_expired_connection_past_the_recovery_window_without_probes_reads_needs_attention() {
-    let (mut state, mut client) = setup([], true);
-    client.poll(&mut state);
-    let at = Instant::now() - STALE_LIMIT - RECOVERY_WINDOW - Duration::from_secs(1);
-    state.hex.connection.good_at = Some(at);
-    state.hex.connection.sampled_at = Some(at);
-    assert!(state.hex.connection.expired());
-    assert_eq!(state.hex.connection.recovery_attempts, 0);
-    assert!(state.hex.connection.recovery_exhausted());
-    assert_eq!(
-        hex::recorder_state(&state),
-        hex::RecorderState::NeedsAttention(hex::RecorderAction::Fix)
-    );
-}
-
-#[test]
-fn an_exhausted_expiry_reads_needs_attention() {
-    let (mut state, mut client) = setup([], true);
-    client.poll(&mut state);
-    state.hex.connection.expire_for_tests();
-    let now = Instant::now();
-    for _ in 1..RECOVERY_ATTEMPTS {
-        state.hex.connection.finish_recovery(now);
-    }
-    assert_eq!(
-        hex::recorder_state(&state),
-        hex::RecorderState::SettingUp,
-        "one attempt short of the cap still reads as setting up"
-    );
-    state.hex.connection.finish_recovery(now);
-    assert!(state.hex.connection.recovery_exhausted());
-    assert_eq!(
-        hex::recorder_state(&state),
-        hex::RecorderState::NeedsAttention(hex::RecorderAction::Fix)
-    );
-    assert!(
-        !state.hex.connection.recovering,
-        "exhaustion only changes the label, not the recovery"
-    );
 }
 
 #[test]
@@ -334,10 +270,9 @@ fn an_accepted_sample_resets_the_recovery_count() {
     for _ in 0..RECOVERY_ATTEMPTS {
         connection.finish_recovery(now);
     }
-    assert!(connection.recovery_exhausted());
+    assert_eq!(connection.recovery_attempts, RECOVERY_ATTEMPTS);
     connection.apply(&None, &Ok(good), now);
     assert_eq!(connection.recovery_attempts, 0);
-    assert!(!connection.recovery_exhausted());
 }
 
 #[test]
@@ -346,7 +281,7 @@ fn an_accepted_sample_clears_recovery_window_exhaustion() {
     let Some(Ok(good)) = client.replies.pop_front() else {
         unreachable!("setup queues one good reply first")
     };
-    let start = Instant::now() - STALE_LIMIT - RECOVERY_WINDOW - Duration::from_secs(2);
+    let start = Instant::now() - STALE_LIMIT - Duration::from_secs(62);
     let mut connection = Connection::default();
     connection.apply(&None, &Ok(good.clone()), start);
     connection.apply(
@@ -356,10 +291,9 @@ fn an_accepted_sample_clears_recovery_window_exhaustion() {
     );
     assert!(connection.expired());
     assert_eq!(connection.recovery_attempts, 0);
-    assert!(connection.recovery_exhausted());
     connection.apply(&None, &Ok(good), Instant::now());
     assert_eq!(connection.recovery_attempts, 0);
-    assert!(!connection.recovery_exhausted());
+    assert!(!connection.expired());
 }
 
 #[test]
@@ -369,10 +303,9 @@ fn a_backoff_reset_clears_the_recovery_count() {
     for _ in 0..RECOVERY_ATTEMPTS {
         connection.finish_recovery(now);
     }
-    assert!(connection.recovery_exhausted());
+    assert_eq!(connection.recovery_attempts, RECOVERY_ATTEMPTS);
     connection.reset_recovery_backoff();
     assert_eq!(connection.recovery_attempts, 0);
-    assert!(!connection.recovery_exhausted());
 }
 
 #[test]
@@ -489,78 +422,6 @@ fn a_paused_tick_schedules_a_window_recheck() {
 }
 
 #[test]
-#[cfg(windows)]
-fn unknown_status_does_not_offer_to_open_an_installed_hex() {
-    fn setup_view(state: &State, _: &mut rune::Cx<State>) -> rune::El {
-        hex::setup::card(state, theme::palette(false)).unwrap_or_else(rune::el)
-    }
-
-    struct RestoreInstallDetect(bool);
-    impl Drop for RestoreInstallDetect {
-        fn drop(&mut self) {
-            hex::SKIP_INSTALL_DETECT.set(self.0);
-        }
-    }
-    let _restore = RestoreInstallDetect(hex::SKIP_INSTALL_DETECT.replace(true));
-    let (mut state, mut client) = setup([], false);
-    state.hex.installation = sidenote::hex_install::Installation::Installed {
-        version: "0.0.0-dev-1085".into(),
-        exe: "fixture/hex.exe".into(),
-    };
-    client.replies[0].as_mut().unwrap().version = "0.0.0-dev-1083".into();
-    state.hex.caps_version = Some("0.0.0-dev-1083".into());
-    client.poll(&mut state);
-    assert!(state.hex_running(), "an update waiting does not stop Hex");
-    assert!(hex::setup::card(&state, theme::palette(false)).is_none());
-    let good = state.hex.status.as_ref().unwrap().as_ref().unwrap().clone();
-    state.hex_status_at(Ok(good), Instant::now() - Duration::from_secs(11));
-    assert!(state.hex_status_unknown());
-    assert!(hex::setup::card(&state, theme::palette(false)).is_none());
-    let mut runtime = rune::Runtime::new(state, setup_view, (640.0, 480.0), rune::Env::default());
-    runtime.state.hex.install = sidenote::hex_install::State::Complete;
-    for error in [
-        HexError::Timeout,
-        HexError::Failed {
-            code: None,
-            stderr_summary: "synthetic",
-        },
-    ] {
-        runtime
-            .state
-            .hex_apply(Msg::ObservedStatus(sample_status(|| Err(error))));
-        runtime.invalidate();
-        runtime.frame(0.0);
-        assert!(
-            runtime
-                .elements()
-                .iter()
-                .all(|element| element.key.as_deref() != Some("hex-setup-open"))
-        );
-    }
-    runtime.state.hex.install = sidenote::hex_install::State::Idle;
-    runtime
-        .state
-        .hex_apply(Msg::ObservedStatus(sample_status(|| {
-            Err(HexError::HexNotRunning)
-        })));
-    runtime.invalidate();
-    runtime.frame(0.0);
-    assert!(
-        runtime
-            .elements()
-            .iter()
-            .all(|element| element.key.as_deref() != Some("hex-setup-open"))
-    );
-    assert!(runtime.elements().iter().any(|element| {
-        element.key.as_deref() == Some("hex-install-progress")
-            && element
-                .text
-                .as_deref()
-                .is_some_and(|text| text.contains("Starting the recorder"))
-    }));
-}
-
-#[test]
 fn focus_trigger_requests_an_immediate_probe_while_not_running() {
     crate::test_paths::isolate();
     let (mut state, mut client) = setup([Err(HexError::HexNotRunning)], false);
@@ -633,4 +494,976 @@ fn recorder_ready_duplicate_entry_keeps_the_pending_action_sequence() {
     assert!(connection.begin_action());
     assert_ne!(connection.action, pending);
     connection.finish_action();
+}
+
+/// A backend stub reporting one fixed status, for native routing tests.
+struct StubBackend {
+    status: sidenote_recorder::RecorderStatus,
+}
+
+impl sidenote_recorder::RecorderBackend for StubBackend {
+    fn kind(&self) -> sidenote_recorder::BackendKind {
+        sidenote_recorder::BackendKind::Native
+    }
+
+    fn availability(&self) -> sidenote_recorder::Availability {
+        sidenote_recorder::Availability::Ready
+    }
+
+    fn start(
+        &self,
+        _request: &sidenote_recorder::StartRequest,
+    ) -> Result<sidenote_recorder::RecordingId, sidenote_recorder::RecorderError> {
+        Err(sidenote_recorder::RecorderError::Busy)
+    }
+
+    fn stop(
+        &self,
+        _id: &sidenote_recorder::RecordingId,
+    ) -> Result<sidenote_recorder::StopReport, sidenote_recorder::RecorderError> {
+        Err(sidenote_recorder::RecorderError::NotRecording)
+    }
+
+    fn status(
+        &self,
+    ) -> Result<sidenote_recorder::RecorderStatus, sidenote_recorder::RecorderError> {
+        Ok(self.status.clone())
+    }
+
+    fn levels(
+        &self,
+    ) -> Result<Option<sidenote_recorder::Levels>, sidenote_recorder::RecorderError> {
+        Ok(None)
+    }
+}
+
+fn native_id() -> sidenote_recorder::RecordingId {
+    sidenote_recorder::RecordingId::new("1765262400000-7").unwrap()
+}
+
+#[test]
+fn native_start_gate_ignores_hex_and_keys_off_availability() {
+    let (mut state, mut client) = setup([], false);
+    client.poll(&mut state);
+    state.hex.caps = Some(Capabilities::default());
+    state.hex.installation = Installation::Missing;
+    state.hex.status = Some(Err(HexError::HexNotRunning));
+    assert_eq!(
+        super::super::native_start_block_reason(&state, sidenote_recorder::Availability::Ready),
+        None,
+        "a ready native backend starts with Hex down and no capabilities"
+    );
+    assert_eq!(
+        super::super::native_start_block_reason(
+            &state,
+            sidenote_recorder::Availability::Unavailable("no worker".into())
+        ),
+        Some(super::super::NATIVE_UNAVAILABLE)
+    );
+    assert_ne!(
+        super::super::recorder_start_block_reason(&state),
+        Some(super::super::CHECKING),
+        "Hex status gates must not leak into the native reason"
+    );
+}
+
+struct StartRecordingStub {
+    status: std::sync::Mutex<sidenote_recorder::RecorderStatus>,
+    starts: std::sync::Mutex<Vec<String>>,
+}
+
+impl sidenote_recorder::RecorderBackend for StartRecordingStub {
+    fn kind(&self) -> sidenote_recorder::BackendKind {
+        sidenote_recorder::BackendKind::Native
+    }
+
+    fn availability(&self) -> sidenote_recorder::Availability {
+        sidenote_recorder::Availability::Ready
+    }
+
+    fn start(
+        &self,
+        request: &sidenote_recorder::StartRequest,
+    ) -> Result<sidenote_recorder::RecordingId, sidenote_recorder::RecorderError> {
+        self.starts
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .push(format!(
+                "{}:{}",
+                request.microphone.as_deref().unwrap_or("default"),
+                request.system_audio
+            ));
+        let id = native_id();
+        *self
+            .status
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) =
+            sidenote_recorder::RecorderStatus::Recording {
+                id: id.clone(),
+                started_at_ms: 1_765_262_400_000,
+            };
+        Ok(id)
+    }
+
+    fn stop(
+        &self,
+        _id: &sidenote_recorder::RecordingId,
+    ) -> Result<sidenote_recorder::StopReport, sidenote_recorder::RecorderError> {
+        Err(sidenote_recorder::RecorderError::NotRecording)
+    }
+
+    fn status(
+        &self,
+    ) -> Result<sidenote_recorder::RecorderStatus, sidenote_recorder::RecorderError> {
+        Ok(self
+            .status
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone())
+    }
+
+    fn levels(
+        &self,
+    ) -> Result<Option<sidenote_recorder::Levels>, sidenote_recorder::RecorderError> {
+        Ok(None)
+    }
+}
+
+#[test]
+fn start_uses_the_native_backend() {
+    crate::test_paths::isolate();
+    let (mut state, _client) = setup([], false);
+    let stub = std::sync::Arc::new(StartRecordingStub {
+        status: std::sync::Mutex::new(sidenote_recorder::RecorderStatus::Idle),
+        starts: std::sync::Mutex::new(Vec::new()),
+    });
+    state.hex.native_recorder = Some(stub.clone());
+    state.live = Some(crate::ui::live::Live::scene(
+        crate::ui::live::Phase::Starting,
+        None,
+    ));
+    state.hex_record_start();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while state.hex_record_busy() {
+        let left = deadline.saturating_duration_since(Instant::now());
+        assert!(!left.is_zero(), "native start never completed");
+        let event = state.events_rx.recv_timeout(left).unwrap();
+        state.apply_event(event);
+    }
+    assert_eq!(
+        stub.starts
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .len(),
+        1,
+        "start must reach the retained native backend, not Hex"
+    );
+    assert_eq!(
+        state.recorder_backend().kind(),
+        sidenote_recorder::BackendKind::Native
+    );
+    state.release_native_recorder();
+}
+
+#[test]
+fn native_stop_and_status_route_to_the_backend_owning_the_recording() {
+    let (mut state, mut client) = setup([], false);
+    client.poll(&mut state);
+    state.hex.native_recorder = Some(std::sync::Arc::new(StubBackend {
+        status: sidenote_recorder::RecorderStatus::Recording {
+            id: native_id(),
+            started_at_ms: 1_765_262_400_000,
+        },
+    }));
+    assert_eq!(hex::stop_blocked(&state), None);
+    assert!(matches!(
+        state.recorder_status(),
+        Ok(sidenote_recorder::RecorderStatus::Recording { .. })
+    ));
+    assert!(state.native_confirmed_recording());
+    assert_eq!(
+        super::super::native_start_block_reason(&state, sidenote_recorder::Availability::Ready),
+        Some("Already recording")
+    );
+
+    state.hex.native_recorder = Some(std::sync::Arc::new(StubBackend {
+        status: sidenote_recorder::RecorderStatus::Idle,
+    }));
+    assert_eq!(
+        hex::stop_blocked(&state),
+        Some("No built-in recording is active.")
+    );
+}
+
+#[test]
+fn native_confirmed_start_binds_without_the_hex_cap() {
+    crate::test_paths::isolate();
+    let (mut state, mut client) = setup([], false);
+    client.poll(&mut state);
+    state.hex.caps = Some(Capabilities::default());
+    assert!(!state.hex.can(Feature::ConfirmedStartId));
+    let root = sidenote::core::state_dir();
+    let meeting = sidenote::core::meeting_parts::Meeting::pending(
+        &root,
+        chrono::Utc::now().timestamp_millis(),
+    )
+    .unwrap();
+    let meeting_id = meeting.id.clone();
+    let mut live = crate::ui::live::Live::scene(crate::ui::live::Phase::Starting, None);
+    live.session = Some(meeting);
+    let recording = live.recording_id;
+    state.live = Some(live);
+    let command = super::super::StartCommand {
+        sequence: 1,
+        action: None,
+        recording: Some(recording),
+        meeting: Some(meeting_id.clone()),
+        retired: false,
+    };
+    state.hex_bind_confirmed_start(&command, "1765262400000-7");
+    let session = state.live.as_ref().unwrap().session.as_ref().unwrap();
+    assert_eq!(
+        session.pending_start_id.as_deref(),
+        Some("1765262400000-7"),
+        "a native AcceptedConfirmed id binds without the Hex cap"
+    );
+    let record_dir = root.join("local/meeting-parts");
+    let _ = std::fs::remove_file(record_dir.join(format!("{meeting_id}.json")));
+    let _ = std::fs::remove_file(record_dir.join(format!("{meeting_id}.lock")));
+    let _ = std::fs::remove_dir_all(root.join("local/meeting-inputs").join(&meeting_id));
+}
+
+#[test]
+fn native_stop_completion_releases_the_recorder_only_when_applied() {
+    let (mut state, _client) = setup([], false);
+    state.hex.native_recorder = Some(std::sync::Arc::new(StubBackend {
+        status: sidenote_recorder::RecorderStatus::Recording {
+            id: native_id(),
+            started_at_ms: 1_765_262_400_000,
+        },
+    }));
+    let started = Instant::now();
+    state.hex_begin_stop(0, started, true);
+    assert!(
+        state.hex.native_recorder.is_some(),
+        "queueing a stop must not release the retained recorder"
+    );
+    state.hex_done(
+        super::super::Action::Stop(0, super::super::StopReply::boxed(started, None)),
+        Ok(()),
+    );
+    assert!(
+        state.hex.native_recorder.is_none(),
+        "an applied successful stop releases the retained recorder"
+    );
+}
+
+#[test]
+fn native_failed_stop_retains_the_recorder_for_a_retry() {
+    crate::test_paths::isolate();
+    let (mut state, _client) = setup([], false);
+    state.hex.native_recorder = Some(std::sync::Arc::new(StubBackend {
+        status: sidenote_recorder::RecorderStatus::Finishing(native_id()),
+    }));
+    let started = Instant::now();
+    state.hex_begin_stop(0, started, true);
+    state.hex_done(
+        super::super::Action::Stop(0, super::super::StopReply::boxed(started, None)),
+        Err(HexError::Failed {
+            code: Some("native-unavailable".into()),
+            stderr_summary: "Built-in recorder could not stop.",
+        }),
+    );
+    assert!(
+        state.hex.native_recorder.is_some(),
+        "a failed stop against a still-finishing backend keeps the same recorder for retry"
+    );
+}
+
+#[test]
+fn native_recording_confirms_the_live_start_without_hex_status() {
+    crate::test_paths::isolate();
+    let (mut state, _client) = setup([], false);
+    state.hex.native_recorder = Some(std::sync::Arc::new(StubBackend {
+        status: sidenote_recorder::RecorderStatus::Recording {
+            id: native_id(),
+            started_at_ms: 1_765_262_400_000,
+        },
+    }));
+    state.live = Some(crate::ui::live::Live::scene(
+        crate::ui::live::Phase::Starting,
+        None,
+    ));
+    state.live_sync();
+    assert_eq!(
+        state.live.as_ref().unwrap().phase,
+        crate::ui::live::Phase::Recording,
+        "backend RecorderStatus::Recording counts as start confirmation"
+    );
+}
+
+/// A native backend stub whose pause and resume are scoped to the active id,
+/// recording every call so the UI wiring can prove the id it sent.
+struct NativeControlStub {
+    status: std::sync::Mutex<sidenote_recorder::RecorderStatus>,
+    paused: std::sync::Mutex<bool>,
+    calls: std::sync::Mutex<Vec<(bool, String)>>,
+    stop_calls: std::sync::Mutex<Vec<String>>,
+}
+
+impl NativeControlStub {
+    fn active_id(&self) -> Option<String> {
+        match &*self
+            .status
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+        {
+            sidenote_recorder::RecorderStatus::Starting(id)
+            | sidenote_recorder::RecorderStatus::Finishing(id) => Some(id.as_str().to_owned()),
+            sidenote_recorder::RecorderStatus::Recording { id, .. } => Some(id.as_str().to_owned()),
+            sidenote_recorder::RecorderStatus::Idle => None,
+        }
+    }
+
+    fn set_status(&self, status: sidenote_recorder::RecorderStatus) {
+        *self
+            .status
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = status;
+    }
+
+    fn calls(&self) -> Vec<(bool, String)> {
+        self.calls
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()
+    }
+
+    fn stop_calls(&self) -> Vec<String> {
+        self.stop_calls
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()
+    }
+}
+
+impl sidenote_recorder::RecorderBackend for NativeControlStub {
+    fn kind(&self) -> sidenote_recorder::BackendKind {
+        sidenote_recorder::BackendKind::Native
+    }
+
+    fn availability(&self) -> sidenote_recorder::Availability {
+        sidenote_recorder::Availability::Ready
+    }
+
+    fn start(
+        &self,
+        _request: &sidenote_recorder::StartRequest,
+    ) -> Result<sidenote_recorder::RecordingId, sidenote_recorder::RecorderError> {
+        Err(sidenote_recorder::RecorderError::Busy)
+    }
+
+    fn stop(
+        &self,
+        id: &sidenote_recorder::RecordingId,
+    ) -> Result<sidenote_recorder::StopReport, sidenote_recorder::RecorderError> {
+        self.stop_calls
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .push(id.as_str().to_owned());
+        Err(sidenote_recorder::RecorderError::NotRecording)
+    }
+
+    fn pause(
+        &self,
+        id: &sidenote_recorder::RecordingId,
+    ) -> Result<(), sidenote_recorder::RecorderError> {
+        if self.active_id().as_deref() != Some(id.as_str()) {
+            return Err(sidenote_recorder::RecorderError::NotRecording);
+        }
+        self.calls
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .push((true, id.as_str().to_owned()));
+        *self
+            .paused
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = true;
+        Ok(())
+    }
+
+    fn resume(
+        &self,
+        id: &sidenote_recorder::RecordingId,
+    ) -> Result<(), sidenote_recorder::RecorderError> {
+        if self.active_id().as_deref() != Some(id.as_str()) {
+            return Err(sidenote_recorder::RecorderError::NotRecording);
+        }
+        self.calls
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .push((false, id.as_str().to_owned()));
+        *self
+            .paused
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = false;
+        Ok(())
+    }
+
+    fn is_paused(&self, id: &sidenote_recorder::RecordingId) -> bool {
+        self.active_id().as_deref() == Some(id.as_str())
+            && *self
+                .paused
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+    }
+
+    fn status(
+        &self,
+    ) -> Result<sidenote_recorder::RecorderStatus, sidenote_recorder::RecorderError> {
+        Ok(self
+            .status
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone())
+    }
+
+    fn levels(
+        &self,
+    ) -> Result<Option<sidenote_recorder::Levels>, sidenote_recorder::RecorderError> {
+        Ok(Some(sidenote_recorder::Levels {
+            microphone: 0.5,
+            system: 0.25,
+        }))
+    }
+}
+
+fn native_control_stub(
+    status: sidenote_recorder::RecorderStatus,
+) -> std::sync::Arc<NativeControlStub> {
+    std::sync::Arc::new(NativeControlStub {
+        status: std::sync::Mutex::new(status),
+        paused: std::sync::Mutex::new(false),
+        calls: std::sync::Mutex::new(Vec::new()),
+        stop_calls: std::sync::Mutex::new(Vec::new()),
+    })
+}
+
+#[test]
+fn native_watcher_publishes_live_status_without_hex() {
+    use sidenote_recorder::watcher::LiveStatus;
+    crate::test_paths::isolate();
+    let started_at_ms = (std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis()
+        - 65_000) as u64;
+    let stub = native_control_stub(sidenote_recorder::RecorderStatus::Recording {
+        id: native_id(),
+        started_at_ms,
+    });
+    let (mut state, _client) = setup([], false);
+    state.hex.status = Some(Err(HexError::HexNotRunning));
+    state.hex.native_recorder = Some(stub.clone());
+    state.live = Some(crate::ui::live::Live::scene(
+        crate::ui::live::Phase::Starting,
+        None,
+    ));
+    state.start_native_watcher();
+    assert!(
+        state.hex.native_watcher.is_some(),
+        "starting a native recording starts its watcher"
+    );
+
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while Instant::now() < deadline {
+        if matches!(
+            state.native_live_snapshot().map(|live| live.live),
+            Some(LiveStatus::Recording { .. })
+        ) {
+            break;
+        }
+        if let Ok(event) = state.events_rx.recv_timeout(Duration::from_millis(100)) {
+            state.apply_event(event);
+        }
+    }
+    let snapshot = state.native_live_snapshot().expect("watcher snapshot");
+    assert!(matches!(snapshot.live, LiveStatus::Recording { .. }));
+    assert_eq!(
+        hex::recording_id(&state).as_deref(),
+        Some("1765262400000-7")
+    );
+    let clock = hex::recording_clock(&state).expect("native recording clock");
+    assert!(
+        clock == "1:05" || clock == "1:04",
+        "the clock reads the backend start, got {clock}"
+    );
+    assert_eq!(
+        snapshot.levels,
+        Some(sidenote_recorder::Levels {
+            microphone: 0.5,
+            system: 0.25,
+        })
+    );
+    assert!(
+        hex::short_status(&state, theme::palette(false))
+            .1
+            .contains("Recording 1:0"),
+        "the indicator shows the native recording"
+    );
+
+    stub.set_status(sidenote_recorder::RecorderStatus::Finishing(native_id()));
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while Instant::now() < deadline {
+        if matches!(
+            state.native_live_snapshot().map(|live| live.live),
+            Some(LiveStatus::Transcribing)
+        ) {
+            break;
+        }
+        if let Ok(event) = state.events_rx.recv_timeout(Duration::from_millis(100)) {
+            state.apply_event(event);
+        }
+    }
+    assert!(matches!(
+        state.native_live_snapshot().map(|live| live.live),
+        Some(LiveStatus::Transcribing)
+    ));
+    assert_eq!(
+        hex::short_status(&state, theme::palette(false)).1,
+        "Transcribing"
+    );
+
+    stub.set_status(sidenote_recorder::RecorderStatus::Idle);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while Instant::now() < deadline
+        && !matches!(
+            state.hex.native_live.as_ref().map(|live| &live.live),
+            Some(LiveStatus::Idle)
+        )
+    {
+        if let Ok(event) = state.events_rx.recv_timeout(Duration::from_millis(100)) {
+            state.apply_event(event);
+        }
+    }
+    assert!(
+        matches!(
+            state.hex.native_live.as_ref().map(|live| &live.live),
+            Some(LiveStatus::Idle)
+        ),
+        "the watcher publishes the idle transition through the UI event channel"
+    );
+    state.release_native_recorder();
+    assert!(
+        state.hex.native_watcher.is_none() && state.hex.native_recorder.is_none(),
+        "release stops and joins the watcher, leaving no thread behind"
+    );
+}
+
+#[test]
+fn native_pause_and_resume_are_scoped_to_the_recording_id() {
+    crate::test_paths::isolate();
+    let stub = native_control_stub(sidenote_recorder::RecorderStatus::Recording {
+        id: native_id(),
+        started_at_ms: 1_765_262_400_000,
+    });
+    let (mut state, _client) = setup([], false);
+    state.hex.native_recorder = Some(stub.clone());
+    state.live = Some(crate::ui::live::Live::scene(
+        crate::ui::live::Phase::Recording,
+        None,
+    ));
+
+    state.native_pause_recording();
+    assert_eq!(stub.calls(), vec![(true, "1765262400000-7".to_owned())]);
+    assert!(state.native_paused());
+    assert_eq!(
+        crate::ui::live::RecordingStatus::for_live(&state, state.live.as_ref()),
+        crate::ui::live::RecordingStatus::Paused,
+        "a backend-paused capture shows Paused without Hex"
+    );
+
+    use sidenote_recorder::RecorderBackend as _;
+    let other = sidenote_recorder::RecordingId::new("1765262400000-9").unwrap();
+    assert!(matches!(
+        stub.pause(&other),
+        Err(sidenote_recorder::RecorderError::NotRecording)
+    ));
+    assert_eq!(stub.calls().len(), 1, "the wrong id reached no pause");
+
+    state.meeting_resume();
+    assert_eq!(
+        stub.calls(),
+        vec![
+            (true, "1765262400000-7".to_owned()),
+            (false, "1765262400000-7".to_owned()),
+        ]
+    );
+    assert!(!state.native_paused());
+
+    state.meeting_pause();
+    assert_eq!(
+        stub.calls().last(),
+        Some(&(true, "1765262400000-7".to_owned())),
+        "the Pause button pauses capture instead of stopping the part"
+    );
+
+    state.release_native_recorder();
+    assert!(state.hex.native_recorder.is_none());
+    assert!(
+        state.hex.native_watcher.is_none(),
+        "no watcher outlives the released recorder"
+    );
+    assert!(
+        !state.native_recording_active() && !state.native_confirmed_recording(),
+        "a stale snapshot after release does not count as an active recording"
+    );
+}
+
+#[test]
+fn native_parts_sync_retries_adoption_once_the_manifest_lands() {
+    crate::test_paths::isolate();
+    let (mut state, _client) = setup([], false);
+    state.hex.native_recorder = Some(native_control_stub(
+        sidenote_recorder::RecorderStatus::Recording {
+            id: native_id(),
+            started_at_ms: 1_765_262_400_000,
+        },
+    ));
+    let root = sidenote::core::state_dir();
+    let hex_dir = sidenote::core::meetings_dir();
+    let meeting =
+        sidenote::core::meeting_parts::Meeting::pending(&root, 1_765_262_400_000).unwrap();
+    let meeting_id = meeting.id.clone();
+    state.selected = Some(meeting_id.clone());
+    assert!(state.parts_select());
+    state.parts_confirm_start("1765262400000-7");
+    let session = state.live.as_ref().unwrap().session.as_ref().unwrap();
+    assert!(
+        session.pending_start_ms.is_some(),
+        "the immediate adoption misses before the manifest lands"
+    );
+    assert_eq!(session.pending_start_id.as_deref(), Some("1765262400000-7"));
+
+    let part_dir = hex_dir.join("1765262400000-7");
+    std::fs::create_dir_all(&part_dir).unwrap();
+    std::fs::write(
+        part_dir.join("manifest.json"),
+        r#"{"id":"1765262400000-7","created_at_ms":1765262400000,"status":"recording","duration_ms":0}"#,
+    )
+    .unwrap();
+    state.parts_sync();
+
+    let live = state.live.as_ref().unwrap();
+    let session = live.session.as_ref().unwrap();
+    let adopted = (
+        session.pending_start_ms,
+        session.parts.last().map(|part| part.id.clone()),
+        live.phase,
+    );
+    let record_dir = root.join("local/meeting-parts");
+    let _ = std::fs::remove_file(record_dir.join(format!("{meeting_id}.json")));
+    let _ = std::fs::remove_file(record_dir.join(format!("{meeting_id}.lock")));
+    let _ = std::fs::remove_dir_all(root.join("local/meeting-inputs").join(&meeting_id));
+    let _ = std::fs::remove_dir_all(&part_dir);
+    assert_eq!(adopted.0, None);
+    assert_eq!(adopted.1.as_deref(), Some("1765262400000-7"));
+    assert_eq!(adopted.2, crate::ui::live::Phase::Recording);
+}
+
+#[test]
+fn native_resume_for_another_meeting_does_not_resume_the_active_recording() {
+    crate::test_paths::isolate();
+    let stub = native_control_stub(sidenote_recorder::RecorderStatus::Recording {
+        id: native_id(),
+        started_at_ms: 1_765_262_400_000,
+    });
+    *stub
+        .paused
+        .lock()
+        .unwrap_or_else(|error| error.into_inner()) = true;
+    let (mut state, _client) = setup([], false);
+    state.hex.native_recorder = Some(stub.clone());
+    let root = sidenote::core::state_dir();
+    let other = sidenote::core::meeting_parts::Meeting {
+        id: "1765262402000-8".to_owned(),
+        phase: sidenote::core::meeting_parts::Phase::Paused,
+        parts: vec![sidenote::core::meeting_parts::Part {
+            id: "1765262401000-8".to_owned(),
+            started_ms: 1_765_262_401_000,
+            duration_ms: 1_000,
+        }],
+        ..Default::default()
+    };
+    other.save(&root).unwrap();
+    let active = sidenote::core::meeting_parts::Meeting {
+        id: "1765262400000-10".to_owned(),
+        phase: sidenote::core::meeting_parts::Phase::Recording,
+        parts: vec![sidenote::core::meeting_parts::Part {
+            id: "1765262400000-7".to_owned(),
+            started_ms: 1_765_262_400_000,
+            duration_ms: 1_000,
+        }],
+        ..Default::default()
+    };
+    let mut live = crate::ui::live::Live::scene(crate::ui::live::Phase::Paused, None);
+    live.session = Some(active);
+    state.live = Some(live);
+    state.selected = Some(other.id.clone());
+
+    state.meeting_resume();
+
+    assert!(
+        stub.calls().is_empty(),
+        "resuming the saved meeting must not resume the active recording"
+    );
+    assert_eq!(state.hex.error, Some("Already recording"));
+    assert!(
+        *stub
+            .paused
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+    );
+
+    let record_dir = root.join("local/meeting-parts");
+    let _ = std::fs::remove_file(record_dir.join(format!("{}.json", other.id)));
+    let _ = std::fs::remove_file(record_dir.join(format!("{}.lock", other.id)));
+    let _ = std::fs::remove_dir_all(root.join("local/meeting-inputs").join(&other.id));
+}
+
+#[test]
+fn native_generate_for_another_meeting_does_not_stop_the_active_recording() {
+    crate::test_paths::isolate();
+    let stub = native_control_stub(sidenote_recorder::RecorderStatus::Recording {
+        id: native_id(),
+        started_at_ms: 1_765_262_400_000,
+    });
+    let (mut state, _client) = setup([], false);
+    state.hex.native_recorder = Some(stub.clone());
+    let other = sidenote::core::meeting_parts::Meeting {
+        id: "1765262403000-9".to_owned(),
+        phase: sidenote::core::meeting_parts::Phase::Paused,
+        parts: vec![sidenote::core::meeting_parts::Part {
+            id: "1765262401000-8".to_owned(),
+            started_ms: 1_765_262_401_000,
+            duration_ms: 1_000,
+        }],
+        ..Default::default()
+    };
+    let mut live = crate::ui::live::Live::scene(crate::ui::live::Phase::Paused, None);
+    live.session = Some(other.clone());
+    state.live = Some(live);
+    state.selected = Some(other.id.clone());
+
+    state.meeting_generate();
+
+    assert!(
+        stub.stop_calls().is_empty(),
+        "generating notes for the saved meeting must not stop the active recording"
+    );
+    assert!(!state.hex_record_busy());
+    assert_eq!(
+        state.hex.error,
+        Some("Wait for the recorder to finish all parts, then Generate notes again.")
+    );
+
+    let root = sidenote::core::state_dir();
+    let record_dir = root.join("local/meeting-parts");
+    let _ = std::fs::remove_file(record_dir.join(format!("{}.json", other.id)));
+    let _ = std::fs::remove_file(record_dir.join(format!("{}.lock", other.id)));
+    let _ = std::fs::remove_dir_all(root.join("local/meeting-inputs").join(&other.id));
+}
+
+#[test]
+fn failed_stop_dispatch_keeps_recorder_for_retry() {
+    crate::test_paths::isolate();
+    let stub = native_control_stub(sidenote_recorder::RecorderStatus::Recording {
+        id: native_id(),
+        started_at_ms: 1_765_262_400_000,
+    });
+    let (mut state, _client) = setup([], false);
+    state.hex.native_recorder = Some(stub.clone());
+
+    state.apply_event(crate::ui::Event::Hex(Msg::RecordDispatchFailed(
+        hex::RecordCommand::Stop(7),
+    )));
+
+    assert!(
+        state.hex.native_recorder.is_some() && state.native_recording_active(),
+        "a failed Stop dispatch must not release a running native recorder"
+    );
+    let _ = state.recorder_backend().stop(&native_id());
+    assert_eq!(
+        stub.stop_calls(),
+        vec!["1765262400000-7".to_owned()],
+        "the retry reaches the same retained backend"
+    );
+}
+
+#[test]
+fn stale_native_generation_after_release_is_ignored() {
+    crate::test_paths::isolate();
+    let stub = native_control_stub(sidenote_recorder::RecorderStatus::Recording {
+        id: native_id(),
+        started_at_ms: 1_765_262_400_000,
+    });
+    let (mut state, _client) = setup([], false);
+    state.hex.native_recorder = Some(stub.clone());
+    state.live = Some(crate::ui::live::Live::scene(
+        crate::ui::live::Phase::Starting,
+        None,
+    ));
+    state.start_native_watcher();
+    let generation = state.hex.native_watcher_generation;
+    assert_ne!(generation, 0, "starting a watcher bumps its generation");
+    let mut stale = state.native_live_snapshot().expect("native snapshot");
+    stale.generation = generation;
+
+    state.release_native_recorder();
+    assert!(state.hex.native_recorder.is_none());
+    state.apply_native_live(stale.clone());
+    assert!(
+        state.hex.native_live.is_none(),
+        "a snapshot from before release is ignored"
+    );
+
+    state.hex.native_recorder = Some(stub.clone());
+    state.start_native_watcher();
+    assert_ne!(state.hex.native_watcher_generation, generation);
+    state.apply_native_live(stale);
+    assert!(
+        state.hex.native_live.is_none(),
+        "a snapshot from an old generation is ignored under a new watcher"
+    );
+    state.release_native_recorder();
+}
+
+#[test]
+fn resumed_pending_start_routes_pause_and_resume_to_native_backend() {
+    crate::test_paths::isolate();
+    let stub = native_control_stub(sidenote_recorder::RecorderStatus::Recording {
+        id: native_id(),
+        started_at_ms: 1_765_262_400_000,
+    });
+    *stub
+        .paused
+        .lock()
+        .unwrap_or_else(|error| error.into_inner()) = true;
+    let (mut state, _client) = setup([], false);
+    state.hex.native_recorder = Some(stub.clone());
+    let meeting = sidenote::core::meeting_parts::Meeting {
+        id: "1765262400000-10".to_owned(),
+        phase: sidenote::core::meeting_parts::Phase::Paused,
+        parts: vec![sidenote::core::meeting_parts::Part {
+            id: "1765262399000-1".to_owned(),
+            started_ms: 1_765_262_399_000,
+            duration_ms: 1_000,
+        }],
+        pending_start_ms: Some(1_765_262_401_000),
+        pending_start_id: Some("1765262400000-7".to_owned()),
+        ..Default::default()
+    };
+    let meeting_id = meeting.id.clone();
+    let mut live = crate::ui::live::Live::scene(crate::ui::live::Phase::Paused, None);
+    live.session = Some(meeting);
+    state.live = Some(live);
+    state.selected = Some(meeting_id);
+
+    state.meeting_resume();
+    assert_eq!(
+        stub.calls(),
+        vec![(false, "1765262400000-7".to_owned())],
+        "resume targets the confirmed pending part, not the last saved part"
+    );
+
+    state.meeting_pause();
+    assert_eq!(
+        stub.calls().last(),
+        Some(&(true, "1765262400000-7".to_owned())),
+        "pause targets the confirmed pending part, not the last saved part"
+    );
+    state.release_native_recorder();
+}
+
+#[test]
+fn resume_starts_built_in_recording_with_hex_absent() {
+    crate::test_paths::isolate();
+    let (mut state, _client) = setup([], false);
+    let stub = std::sync::Arc::new(StartRecordingStub {
+        status: std::sync::Mutex::new(sidenote_recorder::RecorderStatus::Idle),
+        starts: std::sync::Mutex::new(Vec::new()),
+    });
+    state.hex.native_recorder = Some(stub.clone());
+    state.hex.status = Some(Err(HexError::HexNotRunning));
+    state.hex.connection.expire_for_tests();
+    let root = sidenote::core::state_dir();
+    let mut meeting =
+        sidenote::core::meeting_parts::Meeting::begin(&root, "1765262400000-11", 1_765_262_400_000)
+            .unwrap();
+    meeting.pause(&root).unwrap();
+    let meeting_id = meeting.id.clone();
+    let mut live = crate::ui::live::Live::scene(crate::ui::live::Phase::Paused, None);
+    live.session = Some(meeting);
+    state.live = Some(live);
+    state.selected = Some(meeting_id);
+    sidenote::recorder::set_native_ready_for_tests(Some(true));
+    state.meeting_resume();
+    sidenote::recorder::set_native_ready_for_tests(None);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while state.hex_record_busy() {
+        let left = deadline.saturating_duration_since(Instant::now());
+        assert!(!left.is_zero(), "resume start never completed");
+        let event = state.events_rx.recv_timeout(left).unwrap();
+        state.apply_event(event);
+    }
+    assert_eq!(
+        stub.starts
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .len(),
+        1,
+        "resume must start the built-in recorder with Hex absent"
+    );
+    assert!(
+        state
+            .live
+            .as_ref()
+            .and_then(|live| live.session.as_ref())
+            .is_some_and(|session| session.pending_start_ms.is_some()),
+        "resume must admit the pending start"
+    );
+    state.release_native_recorder();
+}
+
+#[test]
+fn live_output_is_unchanged_without_a_native_recording() {
+    let (mut state, mut client) = setup([], true);
+    client.poll(&mut state);
+    assert!(state.native_live_snapshot().is_none());
+    assert!(state.hex.native_watcher.is_none());
+    let palette = theme::palette(false);
+    assert_eq!(
+        (
+            hex::recording_id(&state),
+            hex::recording_clock(&state),
+            hex::recording_start_ms(&state),
+            hex::part_elapsed_ms(&state),
+            hex::short_status(&state, palette),
+            hex::stop_blocked(&state),
+            state.hex_status_unknown(),
+            state.hex_recording(),
+            crate::ui::live::RecordingStatus::for_live(&state, None),
+        ),
+        (
+            Some("100-1".to_owned()),
+            Some("0:01".to_owned()),
+            None,
+            Some(1000),
+            (palette.warn, "Recording 0:01".to_owned()),
+            None,
+            false,
+            true,
+            crate::ui::live::RecordingStatus::Recording,
+        )
+    );
 }

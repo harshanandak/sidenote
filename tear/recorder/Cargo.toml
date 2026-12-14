@@ -1,0 +1,20 @@
+[package]
+name = "sidenote-tear-recorder"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "Tear model tests driving the real sidenote-recorder NativeRecorder"
+
+# Its own workspace: kept out of the product build and the root workspace.
+[workspace]
+
+[dependencies]
+tear-host = { git = "https://github.com/anomalyco/tear", rev = "ab8703c1ab15d3626a98dd42e90226ad270f20b1" }
+sidenote-recorder = { path = "../../crates/sidenote-recorder" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+hound = "3.5"
+tempfile = "3"
+
+[dev-dependencies]
+tear-pbt = { git = "https://github.com/anomalyco/tear", rev = "ab8703c1ab15d3626a98dd42e90226ad270f20b1" }

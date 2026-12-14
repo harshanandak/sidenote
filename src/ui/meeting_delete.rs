@@ -658,7 +658,7 @@ pub(super) fn saved_menu_row(s: &State, id: &str, trigger: &str, p: Palette) -> 
         row.disabled(true).focusable(false).layer_opacity(0.5)
     } else {
         let (id, trigger) = (id.to_owned(), trigger.to_owned());
-        row.on_press_tx(move |s: &mut State, tx| s.delete_saved(&id, &trigger, tx))
+        row.on_press(move |s: &mut State, tx: &mut rune::Tx| s.delete_saved(&id, &trigger, tx))
     }
 }
 
@@ -849,7 +849,7 @@ mod tests {
             view,
             (1334.0, 900.0),
             Env::default(),
-            TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+            TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
         );
         rt.settle_all();
         rt.frame(0.0);
@@ -909,6 +909,18 @@ mod tests {
         rt.pointer_move(x, y);
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
+        settle(rt);
+    }
+
+    pub(super) fn settle(rt: &mut Runtime<State>) {
+        rt.settle_all();
+        rt.frame(0.0);
+        for _ in 0..200 {
+            if !rt.elements().iter().any(|e| e.exiting) {
+                break;
+            }
+            rt.frame(0.05);
+        }
         rt.settle_all();
         rt.frame(0.0);
     }

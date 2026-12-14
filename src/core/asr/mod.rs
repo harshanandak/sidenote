@@ -11,7 +11,10 @@ pub use onnx::runtime_version;
 #[cfg(all(windows, feature = "asr-runtime"))]
 pub(crate) use onnx::verify_runtime;
 #[cfg(feature = "asr-runtime")]
-pub use onnx::{Anuvani, IndicConformer, IndicError, initialize};
+pub use onnx::{
+    Anuvani, IndicConformer, IndicError, initialize, runtime_file_ok, runtime_loaded,
+    runtime_needs_download,
+};
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 pub const SAMPLE_RATE: u32 = 16000;

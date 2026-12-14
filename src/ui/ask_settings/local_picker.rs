@@ -133,14 +133,14 @@ pub(in crate::ui) fn rows(s: &State, p: Palette) -> Vec<El> {
     let retry_label = if busy { "Checking…" } else { "Try again" };
     let retry_button = widgets::button(retry_label, FOCUS_KEY, ButtonRole::Secondary, p)
         .button_disabled(busy)
-        .on_press_tx(retry);
+        .on_press(retry);
     let auto = widgets::button(
         "Use Auto",
         "ask-model-picker-use-auto",
         ButtonRole::Secondary,
         p,
     )
-    .on_press_tx(|s: &mut State, tx| {
+    .on_press(|s: &mut State, tx: &mut rune::Tx| {
         s.choose_ask_default();
         tx.focus_when_shown("ask-input", tx.by_keys());
     });

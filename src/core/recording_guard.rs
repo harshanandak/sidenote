@@ -50,11 +50,37 @@ fn classify(folder: &Path) -> Eligibility {
 }
 fn classify_input(folder: &Path) -> io::Result<Eligibility> {
     let _stage = super::idle_pass::Span::begin("eligibility");
-    let input = super::meeting_router::inputs::Snapshot::capture(folder)?;
+    let Some((manifest, transcript)) =
+        super::meeting_router::inputs::Snapshot::capture_eligibility(folder)?
+    else {
+        return Ok(Eligibility::Unknown);
+    };
     Ok(
-        classify_reader(&input.manifest, &mut io::Cursor::new(&input.transcript))
+        classify_reader(&manifest, &mut io::Cursor::new(&transcript))
             .unwrap_or(Eligibility::Unknown),
     )
+}
+pub(crate) fn manifest_needs_transcript(raw: &[u8]) -> bool {
+    let Ok(manifest) = serde_json::from_slice::<serde_json::Value>(
+        raw.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(raw),
+    ) else {
+        return false;
+    };
+    manifest["status"] == "complete"
+        && manifest["duration_ms"]
+            .as_f64()
+            .is_some_and(|d| d.is_finite() && d >= 0.0)
+}
+fn cache_unknown(path: PathBuf, key: (String, String)) {
+    let mut cache = UNKNOWN.lock().unwrap();
+    if cache.len() >= super::file_reads::ENTRIES_MAX {
+        cache.clear();
+    }
+    cache.insert(path, key);
+}
+fn is_cached_unknown(path: &Path, key: &Option<(String, String)>) -> bool {
+    key.as_ref()
+        .is_some_and(|key| UNKNOWN.lock().unwrap().get(path) == Some(key))
 }
 fn classify_reader(raw: &[u8], reader: &mut impl BufRead) -> Option<Eligibility> {
     let manifest: serde_json::Value =
@@ -106,6 +132,9 @@ fn classify_reader(raw: &[u8], reader: &mut impl BufRead) -> Option<Eligibility>
     })
 }
 /// The shared enqueue and worker-claim gate. UNKNOWN is retried without starting work.
+/// A receipt recorded at the folder's current input revision already carries
+/// the classification for exactly these inputs, so it answers without
+/// rereading the transcript; any other receipt falls through to classifying.
 pub fn eligibility(root: &Path, meetings: &Path, id: &str) -> io::Result<Eligibility> {
     if !valid_id(id) {
         return Err(store_io::invalid("Invalid meeting id"));
@@ -123,6 +152,13 @@ pub fn eligibility(root: &Path, meetings: &Path, id: &str) -> io::Result<Eligibi
         return Ok(Eligibility::Unknown);
     }
     let state: State = store_io::read(&path)?;
+    if revision.is_some() && state.input_revision == revision {
+        return Ok(if state.kept || !state.short {
+            Eligibility::Eligible
+        } else {
+            Eligibility::Short
+        });
+    }
     if super::paths::read_only() && state.input_revision != revision {
         let result = classify(&meetings.join(id));
         return Ok(if state.kept && result != Eligibility::Unknown {
@@ -135,7 +171,7 @@ pub fn eligibility(root: &Path, meetings: &Path, id: &str) -> io::Result<Eligibi
         let _lock = store_io::lock(&path.with_extension("lock"))?;
         let mut state: State = store_io::read(&path)?;
         state.short = false;
-        state.input_revision = revision.clone();
+        state.input_revision = None;
         store_io::write(&path, &state)?;
     }
     let classification = classify_input(&meetings.join(id));
@@ -147,7 +183,7 @@ pub fn eligibility(root: &Path, meetings: &Path, id: &str) -> io::Result<Eligibi
         None,
         true,
     )?;
-    if result == Eligibility::Short
+    if result != Eligibility::Unknown
         && state.input_revision != revision
         && !super::paths::read_only()
     {
@@ -160,11 +196,7 @@ pub fn eligibility(root: &Path, meetings: &Path, id: &str) -> io::Result<Eligibi
         && result == Eligibility::Unknown
         && let Some(key) = unknown_key
     {
-        let mut cache = UNKNOWN.lock().unwrap();
-        if cache.len() >= super::file_reads::ENTRIES_MAX {
-            cache.clear();
-        }
-        cache.insert(path, key);
+        cache_unknown(path, key);
     }
     Ok(result)
 }
@@ -281,15 +313,64 @@ pub fn receipt(root: &Path, id: &str) -> Eligibility {
         _ => Eligibility::Unknown,
     }
 }
+/// The receipt's decision when it was recorded at exactly this revision;
+/// any other receipt answers nothing, so callers fall back to classifying.
+pub(crate) fn receipt_at(root: &Path, id: &str, revision: &str) -> Option<Eligibility> {
+    if !valid_id(id) {
+        return None;
+    }
+    let state: State = store_io::read(&state_path(root, id)).ok()?;
+    (state.input_revision.as_deref() == Some(revision)).then_some(if state.kept || !state.short {
+        Eligibility::Eligible
+    } else {
+        Eligibility::Short
+    })
+}
 /// Read-only visibility also detects older short recordings before a listener has caught up.
 pub fn hidden(root: &Path, folder: &Path, id: &str) -> bool {
     if !valid_id(id) {
         return false;
     }
-    match store_io::read::<State>(&state_path(root, id)) {
-        Ok(s) if s.kept => false,
-        Ok(s) => s.short || classify(folder) == Eligibility::Short,
-        Err(_) => true,
+    let path = state_path(root, id);
+    let Ok(state) = store_io::read::<State>(&path) else {
+        return true;
+    };
+    if state.kept {
+        return false;
+    }
+    if state.short {
+        return true;
+    }
+    if let Some(cached) = super::file_reads::cached_eligibility(folder) {
+        return cached == Eligibility::Short;
+    }
+    let rev = revision::input(folder).ok();
+    if rev.is_some() && state.input_revision == rev {
+        super::file_reads::cache_eligibility(folder, Eligibility::Eligible);
+        return false;
+    }
+    let unknown_key = rev.zip(revision::file(&path).ok());
+    if is_cached_unknown(&path, &unknown_key) {
+        super::file_reads::cache_eligibility(folder, Eligibility::Unknown);
+        return false;
+    }
+    match classify_input(folder) {
+        Ok(Eligibility::Short) => {
+            super::file_reads::cache_eligibility(folder, Eligibility::Short);
+            true
+        }
+        Ok(Eligibility::Unknown) => {
+            if let Some(key) = unknown_key {
+                cache_unknown(path, key);
+            }
+            super::file_reads::cache_eligibility(folder, Eligibility::Unknown);
+            false
+        }
+        Ok(Eligibility::Eligible) => {
+            super::file_reads::cache_eligibility(folder, Eligibility::Eligible);
+            false
+        }
+        Err(_) => false,
     }
 }
 static CITATION: LazyLock<Regex> =
@@ -324,7 +405,32 @@ pub struct ShortRecording {
     pub date: String,
     pub length: String,
 }
+fn format_short_recording(id: String, raw: &[u8]) -> io::Result<ShortRecording> {
+    let m: serde_json::Value =
+        serde_json::from_slice(raw.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(raw))?;
+    let date = m["created_at_ms"]
+        .as_i64()
+        .and_then(chrono::DateTime::from_timestamp_millis)
+        .map(|d| {
+            d.with_timezone(&chrono::Local)
+                .format("%d %b %Y, %H:%M")
+                .to_string()
+        })
+        .unwrap_or_else(|| "Date unknown".into());
+    let length = m["duration_ms"]
+        .as_f64()
+        .filter(|d| d.is_finite() && *d >= 0.0)
+        .map(|d| format!("{} seconds", (d / 1000.0).floor() as u64))
+        .unwrap_or_else(|| "Length unknown".into());
+    Ok(ShortRecording { id, date, length })
+}
 pub fn short_recordings(root: &Path, meetings: &Path) -> io::Result<Vec<ShortRecording>> {
+    let read_only = super::paths::read_only();
+    let suppressed = if read_only {
+        Some(super::meeting_delete::suppressed_ids(root)?)
+    } else {
+        None
+    };
     let mut recordings = Vec::new();
     for entry in fs::read_dir(meetings)? {
         let entry = entry?;
@@ -332,32 +438,79 @@ pub fn short_recordings(root: &Path, meetings: &Path) -> io::Result<Vec<ShortRec
         if !valid_id(&id) {
             continue;
         }
-        let Ok(input) = super::meeting_router::inputs::Snapshot::capture(&entry.path()) else {
-            continue;
-        };
-        if eligibility_captured(root, &id, &input.manifest, &input.transcript, None)?
-            != Eligibility::Short
-        {
+        if suppressed.as_ref().is_some_and(|ids| ids.contains(&id)) {
             continue;
         }
-        let raw = input.manifest;
-        let m: serde_json::Value =
-            serde_json::from_slice(raw.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&raw))?;
-        let date = m["created_at_ms"]
-            .as_i64()
-            .and_then(chrono::DateTime::from_timestamp_millis)
-            .map(|d| {
-                d.with_timezone(&chrono::Local)
-                    .format("%d %b %Y, %H:%M")
-                    .to_string()
-            })
-            .unwrap_or_else(|| "Date unknown".into());
-        let length = m["duration_ms"]
-            .as_f64()
-            .filter(|d| d.is_finite() && *d >= 0.0)
-            .map(|d| format!("{} seconds", (d / 1000.0).floor() as u64))
-            .unwrap_or_else(|| "Length unknown".into());
-        recordings.push(ShortRecording { id, date, length });
+        let folder = entry.path();
+        let path = state_path(root, &id);
+        let state: State = store_io::read(&path)?;
+        if state.kept {
+            continue;
+        }
+        if read_only && let Some(cached) = super::file_reads::cached_eligibility(&folder) {
+            if cached != Eligibility::Short {
+                continue;
+            }
+            let Ok(bytes) = super::file_reads::read(&folder.join("manifest.json"), 1024 * 1024)
+            else {
+                continue;
+            };
+            recordings.push(format_short_recording(id, &bytes)?);
+            continue;
+        }
+        let rev = revision::input(&folder).ok();
+        let unknown_key = rev.clone().zip(revision::file(&path).ok());
+        let raw = if rev.is_some() && state.input_revision == rev {
+            if !state.short {
+                continue;
+            }
+            if !read_only && super::meeting_delete::claim_write(root, &id)?.is_none() {
+                continue;
+            }
+            let Ok(bytes) = super::file_reads::read(&folder.join("manifest.json"), 1024 * 1024)
+            else {
+                continue;
+            };
+            bytes.to_vec()
+        } else {
+            if !state.short && is_cached_unknown(&path, &unknown_key) {
+                continue;
+            }
+            let Ok(captured) =
+                super::meeting_router::inputs::Snapshot::capture_eligibility(&folder)
+            else {
+                continue;
+            };
+            let Some((manifest, transcript)) = captured else {
+                if !state.short
+                    && let Some(key) = unknown_key
+                {
+                    cache_unknown(path, key);
+                }
+                continue;
+            };
+            let result = if read_only {
+                if state.short {
+                    Eligibility::Short
+                } else {
+                    classify_reader(&manifest, &mut io::Cursor::new(&transcript))
+                        .unwrap_or(Eligibility::Unknown)
+                }
+            } else {
+                eligibility_captured(root, &id, &manifest, &transcript, None)?
+            };
+            if result == Eligibility::Unknown
+                && !state.short
+                && let Some(key) = unknown_key
+            {
+                cache_unknown(path, key);
+            }
+            if result != Eligibility::Short {
+                continue;
+            }
+            manifest
+        };
+        recordings.push(format_short_recording(id, &raw)?);
     }
     recordings.sort_by(|a, b| b.id.cmp(&a.id));
     Ok(recordings)
@@ -538,6 +691,75 @@ mod tests {
                 Eligibility::Eligible
             );
         }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn classified_decisions_are_reused_at_the_same_revision() {
+        let root = fixture();
+        let meetings = root.join("meetings");
+        write(&root, serde_json::json!(60000), &"Synthetic ".repeat(25));
+        assert_eq!(
+            eligibility(&root, &meetings, ID).unwrap(),
+            Eligibility::Eligible
+        );
+        let reads = super::super::meeting_router::inputs::body_reads();
+        assert_eq!(
+            eligibility(&root, &meetings, ID).unwrap(),
+            Eligibility::Eligible
+        );
+        assert_eq!(crate::core::meeting_router::inputs::body_reads(), reads);
+        write(&root, serde_json::json!(60000), &"Different ".repeat(31));
+        assert_eq!(
+            eligibility(&root, &meetings, ID).unwrap(),
+            Eligibility::Eligible
+        );
+        assert!(crate::core::meeting_router::inputs::body_reads() > reads);
+        write(&root, serde_json::json!(2000), &"Synthetic ".repeat(25));
+        assert_eq!(
+            eligibility(&root, &meetings, ID).unwrap(),
+            Eligibility::Short
+        );
+        let reads = super::super::meeting_router::inputs::body_reads();
+        assert_eq!(
+            eligibility(&root, &meetings, ID).unwrap(),
+            Eligibility::Short
+        );
+        assert_eq!(crate::core::meeting_router::inputs::body_reads(), reads);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn stale_short_clear_does_not_create_an_eligible_receipt() {
+        let root = fixture();
+        let meetings = root.join("meetings");
+        write(&root, serde_json::json!(2000), &"Synthetic ".repeat(25));
+        assert_eq!(
+            eligibility(&root, &meetings, ID).unwrap(),
+            Eligibility::Short
+        );
+        write(&root, serde_json::Value::Null, &"Unfinished ".repeat(31));
+        assert_eq!(
+            eligibility(&root, &meetings, ID).unwrap(),
+            Eligibility::Unknown
+        );
+        let revision = crate::core::recording_source::revision::input(&meetings.join(ID)).unwrap();
+        assert_eq!(receipt_at(&root, ID, &revision), None);
+        assert_eq!(
+            eligibility(&root, &meetings, ID).unwrap(),
+            Eligibility::Unknown
+        );
+        write(&root, serde_json::json!(60000), &"Different ".repeat(31));
+        assert_eq!(
+            eligibility(&root, &meetings, ID).unwrap(),
+            Eligibility::Eligible
+        );
+        let reads = super::super::meeting_router::inputs::body_reads();
+        assert_eq!(
+            eligibility(&root, &meetings, ID).unwrap(),
+            Eligibility::Eligible
+        );
+        assert_eq!(crate::core::meeting_router::inputs::body_reads(), reads);
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -766,5 +988,38 @@ mod tests {
             fs::read(meetings.join(ID).join("transcript.ndjson")).unwrap(),
             before
         );
+    }
+    #[test]
+    fn hidden_and_short_recordings_reuse_receipt_revision_and_refresh_scope() {
+        let root = fixture();
+        let meetings = root.join("meetings");
+        write(&root, 60_000.into(), &"word ".repeat(30));
+        let folder = meetings.join(ID);
+        fs::write(folder.join("audio-evidence.json"), "not valid json").unwrap();
+        assert_eq!(
+            eligibility(&root, &meetings, ID).unwrap(),
+            Eligibility::Eligible
+        );
+        let before = super::super::meeting_router::inputs::body_reads();
+        assert!(!hidden(&root, &folder, ID));
+        assert!(short_recordings(&root, &meetings).unwrap().is_empty());
+        assert_eq!(super::super::meeting_router::inputs::body_reads(), before);
+
+        let missing_duration = meetings.join("1700000000000-2");
+        fs::create_dir_all(&missing_duration).unwrap();
+        fs::write(
+            missing_duration.join("manifest.json"),
+            r#"{"status":"complete","duration_ms":null}"#,
+        )
+        .unwrap();
+        let scope = super::super::file_reads::Scope::begin();
+        assert!(!hidden(&root, &missing_duration, "1700000000000-2"));
+        let after_hidden = super::super::meeting_router::inputs::body_reads();
+        assert!(short_recordings(&root, &meetings).unwrap().is_empty());
+        assert_eq!(
+            super::super::meeting_router::inputs::body_reads(),
+            after_hidden
+        );
+        drop(scope);
     }
 }

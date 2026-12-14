@@ -215,7 +215,11 @@ impl State {
 /// The sidebar's width including its divider, for pages that size themselves from the window.
 pub fn width(s: &State) -> f32 {
     if s.narrow.get() || !s.sidebar_open.get() {
-        if s.hex_recording() { RAIL + 1.0 } else { 0.0 }
+        if s.hex_recording() || s.native_recording_active() {
+            RAIL + 1.0
+        } else {
+            0.0
+        }
     } else {
         WIDE + 1.0
     }
@@ -328,7 +332,7 @@ pub(super) fn toggle(s: &State, p: Palette) -> El {
         super::widgets::ButtonRole::Ghost,
         p,
     )
-    .on_press_tx(press_toggle)
+    .on_press(press_toggle)
 }
 
 /// A place or a tool: what it is called, where it goes and the one signal it may carry.
@@ -506,7 +510,7 @@ fn search_field(p: Palette) -> El {
 
 /// The sidebar. `wide` is the open sidebar; otherwise the rail of icons.
 pub fn sidebar(s: &State, p: Palette, page: Palette, wide: bool, layer: &mut Vec<El>) -> El {
-    if !wide && !s.hex_recording() {
+    if !wide && !s.hex_recording() && !s.native_recording_active() {
         return el().w(0.0).h_full();
     }
     let (places, peers) = places(s, p);
@@ -542,7 +546,7 @@ pub fn sidebar(s: &State, p: Palette, page: Palette, wide: bool, layer: &mut Vec
         .w_full()
         .pb(if wide { PROFILE_BOTTOM } else { PAD })
         .child(profile(s, p, page, wide, layer));
-    if !wide && s.hex_recording() {
+    if !wide && (s.hex_recording() || s.native_recording_active()) {
         footer = footer.items_center().child(
             pressable(
                 col()
@@ -632,7 +636,7 @@ pub(super) fn collapse(p: Palette) -> El {
         super::widgets::ButtonRole::Ghost,
         p,
     )
-    .on_press_tx(press_toggle)
+    .on_press(press_toggle)
 }
 
 /// The sidebar scene with every project shown.
@@ -654,17 +658,6 @@ pub(super) fn shown_live(s: &State) -> Option<&super::live::Live> {
     (s.on_live() || selected).then_some(live)
 }
 
-fn meeting_shows_pause(s: &State) -> bool {
-    let Some(live) = shown_live(s) else {
-        return false;
-    };
-    let recording = live
-        .session
-        .as_ref()
-        .filter(|session| session.phase == core::meeting_parts::Phase::Recording);
-    (s.on_live() && live.phase == super::live::Phase::Recording) || recording.is_some()
-}
-
 pub(super) fn recording_status(s: &State) -> super::live::RecordingStatus {
     use super::live::RecordingStatus::{self, *};
     match RecordingStatus::for_live(s, shown_live(s)) {
@@ -675,20 +668,9 @@ pub(super) fn recording_status(s: &State) -> super::live::RecordingStatus {
     }
 }
 
-/// Whether the live page's own bar already shows Pause for a Hex recording that
-/// is this page's owned session, so the titlebar needs no second Stop for it.
-fn live_bar_owns_recording(s: &State) -> bool {
-    shown_live(s).is_some_and(|live| {
-        let Some(session) = live.session.as_ref() else {
-            return false;
-        };
-        session.phase == core::meeting_parts::Phase::Recording
-            && session.pending_start_ms.is_none()
-            && session.parts.last().is_some()
-            && live.owns_observation(s)
-    })
-}
-
+/// The trailing titlebar actions. There is no recording chip here any more:
+/// the recording pill sits beside the Ask bar on every page (issue 1175,
+/// rule 3), so a second chip next to New meeting would repeat the state.
 pub(super) fn actions(s: &State, p: Palette, narrow: bool) -> (Option<El>, Option<El>) {
     if s.annotations.open {
         return (
@@ -698,18 +680,7 @@ pub(super) fn actions(s: &State, p: Palette, narrow: bool) -> (Option<El>, Optio
                 .then(|| super::annotations::new_button(s, p, narrow)),
         );
     }
-    if s.on_live() && (!s.hex_recording() || live_bar_owns_recording(s)) {
-        return (None, None);
-    }
-    if recording_status(s) == super::live::RecordingStatus::Paused {
-        return (recording_pill(s, p, narrow), None);
-    }
-    let recording = s.hex_recording();
-    let pending = s.pending_recording_start();
-    let pill = ((recording || pending) && (s.on_live() || !meeting_shows_pause(s)))
-        .then(|| recording_pill(s, p, narrow))
-        .flatten();
-    (pill, None)
+    (None, None)
 }
 
 pub(super) fn shows_titlebar_new(s: &State) -> bool {
@@ -800,7 +771,7 @@ fn start_meeting_control<'a>(
         let trigger = control
             .label(format!("{name} ({error})"))
             .help(error)
-            .disabled(true)
+            .aria_disabled(true)
             .focusable(true);
         return (trigger, Some((error, true)));
     } else {
@@ -822,7 +793,7 @@ fn start_meeting_control<'a>(
             } else {
                 0.5
             })
-            .disabled(true)
+            .aria_disabled(true)
             .focusable(true)
             .on_hover_change(|s: &mut State, inside, _| {
                 if inside {
@@ -833,6 +804,7 @@ fn start_meeting_control<'a>(
     (control, blocked.map(|reason| (reason, false)))
 }
 
+#[cfg(test)]
 pub(super) fn recording_clock(s: &State) -> Option<String> {
     s.live
         .as_ref()
@@ -854,6 +826,7 @@ pub(super) fn recording_clock(s: &State) -> Option<String> {
         .or_else(|| hex::recording_clock(s))
 }
 
+#[cfg(test)]
 pub(super) fn recording_words(s: &State, narrow: bool) -> String {
     let status = recording_status(s);
     if status == super::live::RecordingStatus::Unknown {
@@ -883,161 +856,14 @@ fn sentence_then(label: &str, action: &str) -> String {
     format!("{label}{end} {action}")
 }
 
-pub(super) fn live_recording_dot(size: f32, p: Palette) -> El {
-    dot(size, p.danger).looping(rune_motion::LoopSpec::opacity(1.8, 0.0, 0.55, 1.0))
-}
-
-fn owns_live_recording(s: &State, id: &str) -> bool {
-    s.live
-        .as_ref()
-        .and_then(|live| live.session.as_ref())
-        .filter(|session| session.phase == core::meeting_parts::Phase::Recording)
-        .and_then(|session| session.parts.last())
-        .is_some_and(|part| part.id == id)
-}
-
-/// The pill never draws an empty open button: on the live page a state with no dot and no
-/// clock keeps only its Pause or Stop, and with neither the pill is not drawn. A page whose
-/// status line already shows the same recording state gets no repeated dot or clock. On the
-/// live page the titlebar pill is drawn only while its bar cannot stop the recording itself
-/// (awaiting the owner, or another meeting recording); `actions` suppresses it otherwise.
-fn recording_pill(s: &State, p: Palette, narrow: bool) -> Option<El> {
-    let words = recording_words(s, narrow);
-    use super::live::RecordingStatus;
-    let status = recording_status(s);
-    // The pill never reaches the caption buttons: its title takes what the header leaves.
-    let (lead, trail, _) = s.chrome.get();
-    let reserve = if !s.sidebar_docked() && !s.sidebar_is_open() {
-        150.0
+#[cfg(test)]
+pub(super) fn live_recording_dot(size: f32, reduced: bool, p: Palette) -> El {
+    let dot = dot(size, p.danger);
+    if reduced {
+        dot
     } else {
-        130.0
-    };
-    let start = if narrow { 28.0 } else { NEW_MEETING_WIDE };
-    let room =
-        (s.app_w.get() - 13.0_f32.max(lead) - 8.0_f32.max(trail) - reserve - start - 6.0).max(0.0);
-    let title = s
-        .hex
-        .status
-        .as_ref()
-        .and_then(|r| r.as_ref().ok())
-        .and_then(|state| state.recording.as_ref())
-        .and_then(|r| r.title.as_deref());
-    let shown =
-        shown_live(s).is_some_and(|live| RecordingStatus::for_live(s, Some(live)) == status);
-    let display = if shown {
-        String::new()
-    } else if s.on_live() {
-        (status == RecordingStatus::Recording)
-            .then(|| recording_clock(s))
-            .flatten()
-            .unwrap_or_default()
-    } else {
-        match (status, title.filter(|t| !t.trim().is_empty())) {
-            (RecordingStatus::Recording, Some(title)) if narrow => title.to_owned(),
-            (RecordingStatus::Recording, Some(title)) => format!("{title} \u{b7} {words}"),
-            (RecordingStatus::Unknown, _) if narrow => "Unknown".into(),
-            _ => words.clone(),
-        }
-    };
-    let label_words = if s.on_live() {
-        display.clone()
-    } else {
-        words.clone()
-    };
-    let label = if label_words.is_empty() {
-        "Open the live meeting".into()
-    } else {
-        sentence_then(&label_words, "Open the live meeting")
-    };
-    let dot = if shown {
-        None
-    } else {
-        match status {
-            RecordingStatus::Recording => {
-                Some(live_recording_dot(8.0, p).key("recording-live-dot"))
-            }
-            RecordingStatus::Unknown => Some(dot(8.0, p.warn).key("recording-live-dot")),
-            _ => None,
-        }
-    };
-    let open = (dot.is_some() || !display.is_empty()).then(|| {
-        super::widgets::button("", "recording-open", super::widgets::ButtonRole::Ghost, p)
-            .h(26.0)
-            .px(8.0)
-            .gap(0.0)
-            .child(row().gap(6.0).items_center().children(dot).children(
-                (!display.is_empty()).then(|| {
-                    roles::CONTROL
-                        .line(display, p.soft)
-                        .truncate()
-                        .max_w((if narrow { 70.0_f32 } else { 230.0 }).min(room))
-                }),
-            ))
-            .label(label)
-            .help("Open the live meeting")
-            .on_press(|s: &mut State| s.open_live())
-    });
-    let expected_id = hex::recording_id(s);
-    let start_ms = hex::recording_start_ms(s);
-    let pause = expected_id
-        .as_deref()
-        .is_some_and(|id| owns_live_recording(s, id));
-    let current_session = s
-        .live
-        .as_ref()
-        .and_then(|l| l.session.as_ref())
-        .is_some_and(|m| s.selected.as_ref() == Some(&m.id));
-    if s.hex_has_starting_target()
-        || !s.hex_recording()
-        || ((s.on_live() || current_session) && pause)
-    {
-        return open.map(|open| open.fill(p.card).radius(13.0));
+        dot.looping(rune_motion::LoopSpec::opacity(1.8, 0.0, 0.55, 1.0))
     }
-    let (glyph, name, key, label) = if pause {
-        (
-            &icons::CIRCLE_PAUSE,
-            "Pause",
-            "hex-pause",
-            "Pause recording",
-        )
-    } else {
-        (&icons::STOP, "Stop", "hex-stop", "Stop recording")
-    };
-    let action =
-        super::widgets::icon_button(glyph, label, key, super::widgets::ButtonRole::Ghost, p)
-            .size(24.0, 24.0)
-            .px(4.0);
-    let action = match hex::stop_blocked(s) {
-        Some(reason) => action
-            .label(format!("{name} ({reason})"))
-            .help(reason)
-            .disabled(true)
-            .dim(0.5),
-        None if pause => action.on_press(move |s: &mut State| {
-            if expected_id
-                .as_deref()
-                .is_some_and(|id| owns_live_recording(s, id))
-                && hex::recording_id(s) == expected_id
-            {
-                s.meeting_pause();
-            }
-        }),
-        None => action.on_press_tx(move |s: &mut State, tx| {
-            s.hex_stop_observed(expected_id.clone(), start_ms);
-            if s.on_live() && s.hex_stop_pending() && tx.focused() == Some("hex-stop") {
-                tx.focus("live-title", tx.focus_visible());
-            }
-        }),
-    };
-    let pill = row()
-        .key("recording-pill")
-        .radius(14.0)
-        .fill(p.card)
-        .border(1.0, p.line)
-        .items_center()
-        .children(open)
-        .child(action);
-    Some(pill)
 }
 
 fn logo(p: Palette) -> El {
@@ -1107,7 +933,8 @@ fn profile(s: &State, p: Palette, page: Palette, wide: bool, layer: &mut Vec<El>
     let attention = update_ready
         || (helper_issue && idle_status)
         || !(idle_status || matches!(status.as_str(), "Recording" | "Dictating"))
-            && !s.hex_recording();
+            && !s.hex_recording()
+            && !s.native_recording_active();
     let avatar = |p: Palette, size, dot_size| {
         let mut avatar = profile_avatar(name, p, size);
         if attention {
@@ -1195,6 +1022,7 @@ fn profile(s: &State, p: Palette, page: Palette, wide: bool, layer: &mut Vec<El>
             let recorder = hex::recorder_state(s);
             let turn_on =
                 recorder == hex::RecorderState::NeedsAttention(hex::RecorderAction::TurnOn);
+            let recording_settings = matches!(recorder, hex::RecorderState::NeedsAttention(_));
             let summary_issue = helper_issue && idle_status;
             let name = match recorder {
                 hex::RecorderState::NeedsAttention(
@@ -1217,6 +1045,8 @@ fn profile(s: &State, p: Palette, page: Palette, wide: bool, layer: &mut Vec<El>
                     s.open_hex();
                     s.hex.section = if summary_issue {
                         hex::Section::Connect
+                    } else if recording_settings {
+                        hex::Section::Meetings
                     } else {
                         hex::Section::Dictation
                     };
@@ -1315,11 +1145,42 @@ mod tests {
             crate::ui::view,
             (width, 900.0),
             Env::default(),
-            TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+            TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
         );
         rt.settle_all();
         rt.frame(0.0);
         rt
+    }
+
+    #[test]
+    fn recording_dot_is_static_and_idle_under_reduced_motion() {
+        for reduced in [false, true] {
+            let p = crate::ui::theme::palette(false);
+            fn dot_view(
+                s: &(bool, crate::ui::theme::Palette),
+                _: &mut rune::Cx<(bool, crate::ui::theme::Palette)>,
+            ) -> El {
+                live_recording_dot(8.0, s.0, s.1).key("recording-dot")
+            }
+            let mut rt = Runtime::new((reduced, p), dot_view, (120.0, 80.0), Env::default());
+            rt.frame(0.0);
+            if reduced {
+                for _ in 0..30 {
+                    assert!(
+                        !rt.frame(1.0 / 60.0),
+                        "reduced recording dot keeps requesting frames"
+                    );
+                }
+                assert_eq!(rt.presented("recording-dot").unwrap().1, 1.0);
+            } else {
+                for _ in 0..120 {
+                    assert!(
+                        rt.frame(1.0 / 60.0),
+                        "recording dot loop stopped while recording"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
@@ -1351,17 +1212,17 @@ mod tests {
             );
         } else {
             assert_eq!(
+                hex::recorder_state(&rt.state),
+                hex::RecorderState::SettingUp
+            );
+            assert_eq!(
                 hex::short_status(&rt.state, palette),
                 (palette.faint, hex::RecorderState::SettingUp.label().into())
             );
         }
 
         tap(&mut rt, TITLEBAR_NEW_MEETING);
-        let reason = if cfg!(windows) {
-            "Checking the meeting listener"
-        } else {
-            "Recording is not available on Linux yet."
-        };
+        let reason = "Checking the meeting listener";
         start_notice(&rt, reason);
         assert!(!rt.state.hex_record_busy());
         assert!(!rt.state.on_live());
@@ -1422,11 +1283,7 @@ mod tests {
     fn blocked_titlebar_new_meeting_shows_reason_in_popover() {
         use crate::ui::theme;
 
-        let reason = if cfg!(target_os = "linux") {
-            "Recording is not available on Linux yet."
-        } else {
-            "Checking the meeting listener"
-        };
+        let reason = "Checking the meeting listener";
         let label = format!("New meeting ({reason})");
         for width in [360.0, 1334.0] {
             let mut rt = new_meeting_runtime(width, true);
@@ -1448,7 +1305,7 @@ mod tests {
                 settle(&mut rt);
                 let unavailable = "Recording is unavailable. Restart Sidenote to retry.";
                 let detail = start_notice(&rt, unavailable);
-                let mut ts = TextSystem::new(theme::fonts(), (theme::SANS, "Inter"));
+                let mut ts = TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable"));
                 let full = ts.layout_rich(
                     unavailable,
                     &[],
@@ -1468,11 +1325,16 @@ mod tests {
         use sidenote::hex_engine::{HexError, sample_status};
         let mut rt = new_meeting_runtime(1334.0, false);
         rt.update(|s, _| {
+            s.hex.parts_restore_checked = true;
             s.hex_apply(hex::Msg::ObservedStatus(sample_status(|| {
                 Err(HexError::HexNotRunning)
             })));
         });
         settle(&mut rt);
+        assert!(
+            rt.state.live.is_none(),
+            "no meeting was restored into the fixture"
+        );
         assert_eq!(
             rt.state.hex.connection.trigger_probe_at(),
             None,
@@ -1528,13 +1390,13 @@ mod tests {
     #[test]
     fn blocked_titlebar_new_meeting_shows_hex_reason_at_360() {
         let mut rt = new_meeting_runtime(360.0, false);
-        let reason = hex::CHECKING;
+        let reason = hex::NATIVE_UNAVAILABLE;
         let button = el(&rt, TITLEBAR_NEW_MEETING);
         assert_eq!(
             button.label.as_deref(),
-            Some("New meeting (Setting up recording\u{2026})")
+            Some(format!("New meeting ({reason})").as_str())
         );
-        assert_eq!(button.help.as_deref(), Some("Setting up recording\u{2026}"));
+        assert_eq!(button.help.as_deref(), Some(reason));
         assert!(button.focusable);
         assert!(button.rect[0] >= 0.0 && button.rect[0] + button.rect[2] <= 360.0);
         tap(&mut rt, TITLEBAR_NEW_MEETING);
@@ -1742,8 +1604,7 @@ mod tests {
         let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
-        rt.settle_all();
-        rt.frame(0.0);
+        settle(rt);
     }
 
     fn el(rt: &rune::Runtime<State>, key: &str) -> rune::ElementInfo {
@@ -1760,6 +1621,14 @@ mod tests {
     }
 
     fn settle(rt: &mut rune::Runtime<State>) {
+        rt.settle_all();
+        rt.frame(0.0);
+        for _ in 0..200 {
+            if !rt.elements().iter().any(|e| e.exiting) {
+                break;
+            }
+            rt.frame(0.05);
+        }
         rt.settle_all();
         rt.frame(0.0);
     }
@@ -1988,7 +1857,10 @@ mod tests {
 
     #[test]
     fn titlebar_new_meeting_is_reachable_with_sidebar_open_and_closed() {
-        let mut ts = TextSystem::new(crate::ui::theme::fonts(), (crate::ui::theme::SANS, "Inter"));
+        let mut ts = TextSystem::new(
+            crate::ui::theme::fonts(),
+            (crate::ui::theme::SANS, "Inter Variable"),
+        );
         let want = ts
             .measure("New meeting", roles::CONTROL.bold().style(), 1.0)
             .0;
@@ -2087,6 +1959,7 @@ mod tests {
             let (x, y) = (header.rect[0] + header.rect[2] / 2.0, 24.0);
             rt.pointer_move(x, y);
             rt.pointer_down(x, y);
+            rt.pointer_move(x + 9.0, y);
             let action = rt.take_titlebar_action();
             assert_eq!(action, Some(rune::TitlebarAction::Drag), "{name}");
             rt.pointer_up(x, y);
@@ -2100,6 +1973,7 @@ mod tests {
             let [x, y, w, _] = el(&rt, sidebar).rect;
             let (x, y) = (x + w / 2.0, y + 24.0);
             rt.pointer_down(x, y);
+            rt.pointer_move(x + 9.0, y);
             assert_eq!(
                 rt.take_titlebar_action(),
                 Some(rune::TitlebarAction::Drag),
@@ -2331,6 +2205,7 @@ mod tests {
             started: None,
             minutes: None,
             export_path: None,
+            tags: Vec::new(),
             search: title.to_lowercase(),
         }
     }
@@ -2361,7 +2236,10 @@ mod tests {
             crate::ui::view,
             (width, height),
             Env::default(),
-            TextSystem::new(crate::ui::theme::fonts(), (crate::ui::theme::SANS, "Inter")),
+            TextSystem::new(
+                crate::ui::theme::fonts(),
+                (crate::ui::theme::SANS, "Inter Variable"),
+            ),
         );
         rt.on_key = Some(crate::ui::on_key);
         rt.set_system_dark(dark);
@@ -2379,7 +2257,10 @@ mod tests {
         settle(rt);
     }
     fn assert_full_identity(rt: &rune::Runtime<State>, width: f32) {
-        let mut ts = TextSystem::new(crate::ui::theme::fonts(), (crate::ui::theme::SANS, "Inter"));
+        let mut ts = TextSystem::new(
+            crate::ui::theme::fonts(),
+            (crate::ui::theme::SANS, "Inter Variable"),
+        );
         let want = ts.measure("Sidenote", roles::WORDMARK.style(), 1.0).0;
         assert_eq!(count(rt, "nav-workspace"), 1);
         let workspace = el(rt, "nav-workspace");
@@ -2608,6 +2489,7 @@ mod tests {
                             title: None,
                             since: None,
                             elapsed_seconds: Some(60),
+                            started_at_ms: None,
                         }),
                         meeting_state: "recording".into(),
                         dictating: Some(false),
@@ -2765,6 +2647,7 @@ mod tests {
 
     #[test]
     fn profile_summary_item_opens_the_connect_section() {
+        sidenote::recorder::set_native_ready_for_tests(Some(true));
         let mut rt = profile_recorder_fixture(true);
         assert_eq!(hex::recorder_state(&rt.state), hex::RecorderState::Ready);
         assert_eq!(
@@ -2772,37 +2655,29 @@ mod tests {
             Some("Meeting summary needs attention. Fix")
         );
         tap(&mut rt, "profile-fix");
-        assert!(rt.state.on_hex());
-        assert_eq!(rt.state.hex.section, hex::Section::Connect);
+        let section = rt.state.hex.section;
+        let on_hex = rt.state.on_hex();
+        sidenote::recorder::set_native_ready_for_tests(None);
+        assert!(on_hex);
+        assert_eq!(section, hex::Section::Connect);
     }
 
     #[test]
-    fn profile_turn_on_item_names_and_starts_the_action() {
-        let mut rt = profile_recorder_fixture(false);
-        assert_eq!(
-            hex::recorder_state(&rt.state),
-            hex::RecorderState::NeedsAttention(hex::RecorderAction::TurnOn)
-        );
-        assert_eq!(
-            el(&rt, "profile-fix").label.as_deref(),
-            Some("Turn on meeting recording")
-        );
-        rt.state.hex.section = hex::Section::Connect;
+    fn profile_native_fix_item_opens_the_recording_settings() {
+        let mut rt = profile_recorder_fixture(true);
+        rt.state.ai_notes.error = None;
+        settle(&mut rt);
+        let want = if cfg!(target_os = "linux") {
+            hex::RecorderState::NeedsAttention(hex::RecorderAction::Unavailable)
+        } else {
+            hex::RecorderState::NeedsAttention(hex::RecorderAction::Fix)
+        };
+        assert_eq!(hex::recorder_state(&rt.state), want);
+        assert!(!want.label().contains("Hex"), "{}", want.label());
+        assert!(!want.guidance().contains("Hex"), "{}", want.guidance());
         tap(&mut rt, "profile-fix");
-        assert_eq!(
-            hex::recorder_state(&rt.state),
-            hex::RecorderState::SettingUp
-        );
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        loop {
-            let left = deadline.saturating_duration_since(std::time::Instant::now());
-            let event = rt.state.events_rx.recv_timeout(left).unwrap();
-            if matches!(event, crate::ui::Event::Hex(hex::Msg::Meetings(_))) {
-                break;
-            }
-        }
         assert!(rt.state.on_hex());
-        assert_eq!(rt.state.hex.section, hex::Section::Dictation);
+        assert_eq!(rt.state.hex.section, hex::Section::Meetings);
     }
 
     #[test]
@@ -3003,6 +2878,7 @@ mod tests {
                 let (x, y) = (150.0, 24.0);
                 rt.pointer_move(x, y);
                 rt.pointer_down(x, y);
+                rt.pointer_move(x + 9.0, y);
                 assert_eq!(
                     rt.take_titlebar_action(),
                     Some(rune::TitlebarAction::Drag),
@@ -3086,7 +2962,7 @@ mod tests {
                 .find(|e| e.focus_visible)
                 .expect("a focused element");
             assert_eq!(field.key.as_deref(), Some("nav-search"), "dark={dark}");
-            let ring = crate::ui::theme::palette(dark).accent.premul(1.0);
+            let ring = crate::ui::theme::palette(dark).accent.premul_srgb(1.0);
             let inside = |rect: [f32; 4]| {
                 rect[0] >= field.rect[0] - 1.0
                     && rect[1] >= field.rect[1] - 1.0

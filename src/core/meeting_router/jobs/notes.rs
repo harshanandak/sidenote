@@ -215,7 +215,7 @@ fn dev40_setup_required_keeps_the_capture_and_shows_the_count() {
     config.save(root).unwrap();
     let capture =
         br#"{"source":"system","text":"Synthetic baseline survives.","start_ms":0,"end_ms":3000}"#;
-    let partial = root.join("models/silero-vad/silero-vad.onnx.part");
+    let partial = root.join("models/silero-vad/silero-vad-v6.2-F32.gguf.part");
     std::fs::create_dir_all(partial.parent().unwrap()).unwrap();
     std::fs::write(partial, b"partial download").unwrap();
     let ready = store.incomplete_cpu_language_pack_count();

@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     fs::{self, OpenOptions},
-    io::{self, Read, Write},
+    io::{self, BufWriter, Read, Write},
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -338,6 +338,9 @@ impl Collector {
         if let Some(worker) = self.uploader.take() {
             let _ = worker.join();
         }
+        if folders(&self.root).is_empty() {
+            return true;
+        }
         let evidence = self.root.clone();
         let data = evidence
             .parent()
@@ -665,9 +668,10 @@ fn low_energy_cut(audio: &[f32], left: usize, right: usize) -> usize {
     best.0
 }
 fn append(path: &Path, value: &impl Serialize) -> io::Result<()> {
-    let mut file = OpenOptions::new().create(true).append(true).open(path)?;
+    let mut file = BufWriter::new(OpenOptions::new().create(true).append(true).open(path)?);
     serde_json::to_writer(&mut file, value)?;
-    file.write_all(b"\n")
+    file.write_all(b"\n")?;
+    file.flush()
 }
 fn sample_lag(source: &Path, dest: &Path, elapsed: Option<u64>) -> io::Result<()> {
     let mut file = match shared_read(&source.join("transcript.rolling.ndjson")) {

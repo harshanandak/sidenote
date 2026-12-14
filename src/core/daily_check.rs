@@ -25,7 +25,7 @@ const DEFAULT_RUNNER: &str = "Codex Sol";
 #[path = "background_tests.rs"]
 mod background_tests;
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FindingKind {
     ProjectMismatch,
@@ -39,14 +39,14 @@ pub enum FindingKind {
     StoryGap,
     Other,
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Severity {
     High,
     Medium,
     Low,
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ActionKind {
     SetProject,
@@ -55,7 +55,7 @@ pub enum ActionKind {
     MarkDone,
     Note,
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct CheckAction {
     pub kind: ActionKind,
@@ -66,7 +66,7 @@ pub struct CheckAction {
     pub expected_task: String,
     pub value: Value,
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Finding {
     #[serde(default)]
@@ -106,7 +106,7 @@ fn optional_action<'de, D: serde::Deserializer<'de>>(
     let value = Value::deserialize(deserializer)?;
     Ok(serde_json::from_value(value).ok())
 }
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct CheckContent {
     pub findings: Vec<Finding>,
@@ -137,7 +137,7 @@ pub struct CheckContent {
     #[serde(default)]
     pub resolutions: Vec<Resolution>,
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct DailyCheck {
     #[serde(default = "legacy_version")]
     pub schema_version: u32,
@@ -156,7 +156,7 @@ pub struct DailyCheck {
 fn legacy_version() -> u32 {
     1
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct KbSnapshot {
     pub revision: String,
     pub captured_at: String,

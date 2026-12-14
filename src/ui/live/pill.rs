@@ -1,8 +1,11 @@
 use super::{El, Palette, RecordingStatus, State, roles};
-use crate::ui::widgets::{ButtonRole, button};
+use crate::ui::widgets::{ASK_HEIGHT, ButtonRole, button};
 use rune::{Icon, el, icon, text};
 
 const HEIGHT: f32 = crate::ui::kit::tokens::Size::LIVE_PILL;
+/// Height of the recording capsule: the Ask bar's height, so the capsule
+/// and the bar share one baseline and one top edge.
+pub(super) const CAPSULE_HEIGHT: f32 = ASK_HEIGHT;
 const MARK_SIZE: f32 = 22.0;
 const LEADING: f32 = 8.0;
 const TRAILING: f32 = 10.0;
@@ -33,7 +36,7 @@ static TIP: Icon = Icon {
         fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>"#,
 };
 
-fn mark(p: Palette, status: RecordingStatus) -> El {
+fn mark(p: Palette, status: RecordingStatus, height: f32) -> El {
     let wave = matches!(
         status,
         RecordingStatus::Recording | RecordingStatus::Unknown
@@ -57,11 +60,11 @@ fn mark(p: Palette, status: RecordingStatus) -> El {
                 .color(p.warn.alpha(if wave { 1.0 } else { 0.6 }))
                 .absolute(0.0, 0.0),
         )
-        .absolute(LEADING, (HEIGHT - MARK_SIZE) / 2.0)
+        .absolute(LEADING, (height - MARK_SIZE) / 2.0)
 }
 
 pub(super) fn held_logo(p: Palette, status: RecordingStatus) -> El {
-    el().size(HEIGHT, HEIGHT).child(mark(p, status))
+    el().size(HEIGHT, HEIGHT).child(mark(p, status, HEIGHT))
 }
 
 pub(super) fn logo(p: Palette, paused: bool, status: RecordingStatus) -> El {
@@ -71,16 +74,22 @@ pub(super) fn logo(p: Palette, paused: bool, status: RecordingStatus) -> El {
         ("meeting-pause", "Pause recording", "Pause")
     };
     button("", key, ButtonRole::Ghost, p)
-        .size(HEIGHT, HEIGHT)
+        .size(HEIGHT, CAPSULE_HEIGHT)
         .radius(HEIGHT / 2.0)
         .px(0.0)
         .label(label)
         .help(help)
         .help_above()
-        .child(mark(p, status))
+        .child(mark(p, status, CAPSULE_HEIGHT))
 }
 
-pub(super) fn view(p: Palette, status: RecordingStatus, elapsed: String, logo: El) -> El {
+pub(super) fn view(
+    p: Palette,
+    status: RecordingStatus,
+    elapsed: String,
+    logo: El,
+    open_live: bool,
+) -> El {
     let style = roles::CONTROL.bold().style().lh(16.0).tracking(0.0);
     let (text_width, _) = rune::text::measure(&elapsed, &[], style, None);
     let natural_width = TIMER_START + text_width + TRAILING;
@@ -90,7 +99,7 @@ pub(super) fn view(p: Palette, status: RecordingStatus, elapsed: String, logo: E
     } else {
         (natural_width, style)
     };
-    crate::ui::kit::live_pill::live_pill(
+    crate::ui::kit::live_pill::live_capsule(
         [
             logo,
             text(elapsed)
@@ -101,7 +110,21 @@ pub(super) fn view(p: Palette, status: RecordingStatus, elapsed: String, logo: E
                     RecordingStatus::Unknown => p.warn,
                     _ => p.soft,
                 })
-                .on_press(|_: &mut State| {})
+                .label(if open_live {
+                    "Open the live meeting"
+                } else {
+                    ""
+                })
+                .help(if open_live {
+                    "Open the live meeting"
+                } else {
+                    ""
+                })
+                .on_press(move |s: &mut State| {
+                    if open_live {
+                        s.open_live();
+                    }
+                })
                 .preserve_focus_on_press(true),
         ],
         p,

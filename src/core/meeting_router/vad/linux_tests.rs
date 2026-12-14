@@ -1,10 +1,13 @@
-//! `Silero::load` and `Silero::push` on Linux over the public 60 s `test_silero_vad.wav`, with the
-//! pinned runtime and the catalogue's pinned Silero pack. Fetched files are hash checked; a mismatch fails.
+//! `Silero::load` and `Silero::push` on Linux over the public 60 s `test_silero_vad.wav`,
+//! through the GGUF detector in the `sidenote-asr` worker. Fetched files are hash
+//! checked; a mismatch fails. The parity test compares the GGUF spans against the
+//! spans recorded from the former ONNX detector on the same clip, within a
+//! tolerance, and needs a built worker (`SIDENOTE_ASR_EXE`).
 use super::*;
-use crate::core::asr::fixtures::{library, silero_store, test_wav};
+use crate::core::asr::fixtures::{silero_store, test_wav};
 use std::fs;
 
-/// Spans (sample offsets) from the first Linux run of this clip with the pinned pack and runtime.
+/// Spans (sample offsets) from the pinned ONNX Silero pack on this clip.
 const EXPECTED: &[Span] = &[
     (512, 32256),
     (43008, 74752),
@@ -27,13 +30,55 @@ const EXPECTED: &[Span] = &[
     (920576, 952832),
 ];
 
+fn worker_exe() -> PathBuf {
+    PathBuf::from(
+        std::env::var("SIDENOTE_ASR_EXE").expect("SIDENOTE_ASR_EXE names the built worker"),
+    )
+}
+
+/// Coverage parity within `tolerance` samples: the GGUF detector may merge
+/// spans the ONNX boundary rule split at a brief dip (and window seams may
+/// split one span in two), so compare covered speech rather than identity.
+fn assert_parity(actual: &[Span], expected: &[Span], tolerance: u64) {
+    fn covered(span: Span, others: &[Span]) -> u64 {
+        let mut total = 0;
+        let mut cursor = span.0;
+        for &(start, end) in others {
+            let start = start.max(span.0);
+            let end = end.min(span.1);
+            if end > start.max(cursor) {
+                total += end - start.max(cursor);
+                cursor = end;
+            }
+        }
+        total
+    }
+    for want in expected {
+        let allowance = ((want.1 - want.0) / 4).min(tolerance);
+        let got = covered(*want, actual);
+        assert!(
+            want.1 - want.0 - got <= allowance,
+            "ONNX span {want:?} only {got} samples covered (allowance {allowance})\nactual: {actual:?}"
+        );
+    }
+    for got_span in actual {
+        let allowance = ((got_span.1 - got_span.0) / 4).min(tolerance);
+        let got = covered(*got_span, expected);
+        assert!(
+            got_span.1 - got_span.0 - got <= allowance,
+            "GGUF span {got_span:?} only {got} samples covered (allowance {allowance})\nexpected: {expected:?}"
+        );
+    }
+}
+
 #[test]
-fn push_over_public_wav_gives_spans_and_resumes_across_a_cold_session() {
-    let library = library();
+#[ignore = "requires SIDENOTE_ASR_EXE (built sidenote-asr worker); runs GGUF VAD vs stored ONNX spans"]
+fn gguf_push_over_public_wav_matches_onnx_spans_and_resumes_across_a_cold_session() {
     let (_temp, store) = silero_store();
     let audio = test_wav();
     assert_eq!(audio.len(), 960_000);
-    let mut vad = Silero::load(&store, &library).expect("Silero::load on Linux");
+    let exe = worker_exe();
+    let mut vad = Silero::load_with(&store, Some(exe.clone()), &[]).expect("Silero::load on Linux");
     let id = ("job", "wav");
     let whole = vad
         .push(&mut Checkpoint::default(), id, 0, 16000, &audio, true)
@@ -41,7 +86,7 @@ fn push_over_public_wav_gives_spans_and_resumes_across_a_cold_session() {
     eprintln!("spans {whole:?}");
     assert!(whole.windows(2).all(|w| w[0].1 <= w[1].0));
     assert!(whole.iter().all(|s| s.1 - s.0 > 4000 && s.1 <= 960_000));
-    assert_eq!(whole, EXPECTED);
+    assert_parity(&whole, EXPECTED, 16_000);
 
     let seam = 480_123;
     let mut state = Checkpoint::default();
@@ -49,7 +94,7 @@ fn push_over_public_wav_gives_spans_and_resumes_across_a_cold_session() {
         .push(&mut state, id, 0, 16000, &audio[..seam], false)
         .unwrap();
     let mut restored = serde_json::from_slice(&serde_json::to_vec(&state).unwrap()).unwrap();
-    let mut cold = Silero::load(&store, &library).unwrap();
+    let mut cold = Silero::load_with(&store, Some(exe.clone()), &[]).unwrap();
     let tail = cold.push(&mut restored, id, seam as u64, 16000, &audio[seam..], true);
     resumed.extend(tail.unwrap());
     assert_eq!(resumed, whole, "cold seam");
@@ -63,21 +108,17 @@ fn push_over_public_wav_gives_spans_and_resumes_across_a_cold_session() {
 
 #[test]
 fn a_changed_pack_is_refused() {
-    let library = library();
     let (temp, store) = silero_store();
     assert!(
-        Silero::load(&store, &library).is_ok(),
-        "the intact pack loads"
+        Silero::load_with(&store, None, &[]).is_ok(),
+        "the intact pack loads (worker spawns lazily)"
     );
     let dir = temp.path().join("models/silero-vad");
-    let model = dir.join("silero_vad.onnx");
+    let model = dir.join(model_catalog::model(MODEL_ID).unwrap().files[0].name);
     let size = fs::metadata(&model).unwrap().len();
     fs::write(&model, vec![0; size as usize]).unwrap();
-    // The receipt is rewritten so it is newer than the changed file; only the hash check can refuse.
-    fs::write(
-        dir.join("installed.json"),
-        fs::read(dir.join("installed.json")).unwrap(),
-    )
-    .unwrap();
-    assert!(matches!(Silero::load(&store, &library), Err(Unavailable)));
+    assert!(matches!(
+        Silero::load_with(&store, None, &[]),
+        Err(Unavailable)
+    ));
 }

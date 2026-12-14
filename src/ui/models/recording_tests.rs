@@ -18,6 +18,7 @@ pub(super) fn engine(meeting_state: &str, recording: bool) -> EngineState {
             title: None,
             since: None,
             elapsed_seconds: Some(5),
+            started_at_ms: None,
         }),
         meeting_state: meeting_state.into(),
         dictating: Some(false),

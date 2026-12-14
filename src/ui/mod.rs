@@ -14,6 +14,8 @@ mod ask_switch_tests;
 mod cards;
 mod check;
 mod cloud_ask;
+#[cfg(test)]
+mod commit_bench_tests;
 mod companies;
 mod diary;
 mod edit_worker;
@@ -39,6 +41,7 @@ mod nav;
 mod notes_scene;
 mod notes_status;
 mod people;
+mod perf;
 mod project;
 mod project_merge;
 mod prompt_library;
@@ -70,7 +73,10 @@ use sidenote::response_time::{self, Action as TimedAction, Operation};
 use std::{
     cell::Cell,
     collections::{HashMap, HashSet},
-    sync::mpsc::{self, Receiver, Sender},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, Sender},
+    },
     time::{Duration, Instant},
 };
 
@@ -137,7 +143,18 @@ fn default_runner(
     })
 }
 
+pub struct DeferredInit {
+    runners: Vec<Runner>,
+    runner_error: Option<String>,
+    runner_found: HashSet<String>,
+    default_runner: Option<String>,
+    models: models::Models,
+    annotations: Option<Result<Option<core::annotations::generation::Options>, ()>>,
+    check: Option<check::Refresh>,
+}
+
 pub enum Event {
+    DeferredInit(Box<DeferredInit>),
     CloudModels(Result<Vec<String>, String>),
     RelayPair {
         generation: u64,
@@ -350,6 +367,7 @@ pub struct State {
     /// The Ask bar is open: its box has focus. It follows `question.focused` one commit late, from
     /// `poll`, because a click into a field is a settle commit and those land without motion.
     pub ask_open: bool,
+    ask_open_pending: Option<bool>,
     ask_scroll: ask::DockScroll,
     pub runner_open: bool,
     pub ask_settings: ask_settings::AskSettings,
@@ -362,6 +380,9 @@ pub struct State {
     pub asks: HashMap<String, AskRun>,
     pub ask_errors: HashMap<String, String>,
     pub generation: u64,
+    launch_preview: Option<u64>,
+    launch_deferred_done: bool,
+    launch_guard: core::launch_snapshot::GenerationGuard,
     /// The sidebar is open (else a rail of icons). The view folds it once for a narrow window,
     /// so both are cells.
     pub sidebar_open: Cell<bool>,
@@ -445,7 +466,168 @@ pub struct State {
     pub poll_budget_started: Option<Sender<()>>,
 }
 
+fn stub_meetings(snapshot: &core::launch_snapshot::Snapshot) -> Vec<Meeting> {
+    snapshot
+        .rows
+        .iter()
+        .map(|row| Meeting {
+            folder: std::path::PathBuf::from(&row.folder),
+            device: row.device.clone(),
+            id: row.id.clone(),
+            title: row.title.clone(),
+            diary_title: String::new(),
+            summary: core::Summary {
+                title: row.title.clone(),
+                ..Default::default()
+            },
+            summary_raw: String::new(),
+            draft_raw: String::new(),
+            transcript_raw: String::new(),
+            routed: None,
+            routed_revision: String::new(),
+            summary_language: None,
+            notes_freshness: Default::default(),
+            notes: String::new(),
+            lines: Default::default(),
+            started: row
+                .started_ms
+                .and_then(chrono::DateTime::from_timestamp_millis)
+                .map(|at| at.with_timezone(&chrono::Local)),
+            minutes: row.minutes,
+            export_path: None,
+            tags: row.tags.clone(),
+            search: row.title.to_lowercase(),
+        })
+        .collect()
+}
+
 impl State {
+    fn capture_launch_snapshot(&mut self) {
+        if self.launch_preview.is_some() {
+            return;
+        }
+        let existing = core::launch_snapshot::Snapshot::load_default()
+            .map(|s| s.generation)
+            .unwrap_or(0);
+        let generation = existing.max(self.launch_guard.current()) + 1;
+        if !self.launch_guard.admit(generation) {
+            return;
+        }
+        let (width, height) = if self.app_w.get() >= 360.0 && self.app_h.get() >= 480.0 {
+            (self.app_w.get(), self.app_h.get())
+        } else {
+            DEFAULT_SIZE
+        };
+        let theme_mode = match self.theme_mode {
+            core::ThemeMode::Light => "light",
+            core::ThemeMode::Dark => "dark",
+            core::ThemeMode::System => "system",
+        };
+        let snapshot = core::launch_snapshot::capture(
+            &self.meetings,
+            &self.nav.meeting_project,
+            generation,
+            width,
+            height,
+            theme_mode,
+            Some(!self.sidebar_open.get()),
+        );
+        let _ = snapshot.write_to(&core::launch_snapshot::default_path());
+    }
+
+    fn load_deferred_init(
+        root: &std::path::Path,
+        config: &core::Config,
+        load_annotations: bool,
+        load_check: bool,
+        check_date: Option<chrono::NaiveDate>,
+    ) -> DeferredInit {
+        let (runners, runner_error) = match ask_runners(core::list_runners()) {
+            Ok(r) => (r, None),
+            Err(e) => (Vec::new(), Some(e)),
+        };
+        let runner_found = found_runners(&runners);
+        let default_runner = default_runner(
+            &runners,
+            &runner_found,
+            core::last_used_runner().ok().flatten(),
+        );
+        let models = models::Models::load(root, config);
+        let annotations = load_annotations
+            .then(|| core::annotations::generation::load_options(root).map_err(|_| ()));
+        let check = load_check.then(|| check::CheckState::read_refresh(check_date));
+        DeferredInit {
+            runners,
+            runner_error,
+            runner_found,
+            default_runner,
+            models,
+            annotations,
+            check,
+        }
+    }
+
+    fn apply_deferred_init(&mut self, init: DeferredInit) {
+        if self.runners.is_empty() && self.runner_error.is_none() {
+            if self.runner.is_none() {
+                self.runner = init.default_runner;
+            }
+            self.runner_found = init.runner_found;
+            self.runners = init.runners;
+            self.runner_error = init.runner_error;
+        }
+        if !self.models.is_busy() {
+            self.models = init.models;
+        }
+        if self.config.features.annotations
+            && !self.annotation_options_loaded()
+            && let Some(result) = init.annotations
+        {
+            self.apply_annotation_options(result);
+        }
+        if self.config.features.enabled(core::Feature::DailyCheck)
+            && self.check.report.is_none()
+            && let Some(check) = init.check
+        {
+            self.check.apply_refresh(check);
+        }
+        startup::observe(startup::DEFERRED_INIT_END, Instant::now());
+    }
+
+    fn launch_deferred_init(&mut self) {
+        if self.launch_deferred_done {
+            return;
+        }
+        self.launch_deferred_done = true;
+        startup::observe(startup::DEFERRED_INIT_BEGIN, Instant::now());
+        let root = self.store.root.clone();
+        let config = self.config.clone();
+        let load_annotations = self.config.features.annotations;
+        let load_check =
+            self.config.features.enabled(core::Feature::DailyCheck) && self.check.report.is_none();
+        let check_date = self.check.date;
+        if let Some(waker) = self.waker.clone() {
+            let tx = self.events_tx.clone();
+            let _ = std::thread::Builder::new()
+                .name("deferred-init".into())
+                .spawn(move || {
+                    let init = Self::load_deferred_init(
+                        &root,
+                        &config,
+                        load_annotations,
+                        load_check,
+                        check_date,
+                    );
+                    let _ = tx.send(Event::DeferredInit(Box::new(init)));
+                    waker();
+                });
+        } else {
+            let init =
+                Self::load_deferred_init(&root, &config, load_annotations, load_check, check_date);
+            self.apply_deferred_init(init);
+        }
+    }
+
     pub fn toggle_feature(&mut self, feature: core::Feature) {
         let result = core::Config::load_in(&self.store.root).and_then(|mut config| {
             config.features.toggle(feature);
@@ -540,24 +722,48 @@ impl State {
     }
 
     fn new_in(store: Option<StateStore>, delete_enabled: bool) -> Self {
+        Self::new_in_preview(store, delete_enabled, None)
+    }
+
+    fn new_in_preview(
+        store: Option<StateStore>,
+        delete_enabled: bool,
+        preview: Option<core::launch_snapshot::Snapshot>,
+    ) -> Self {
         #[cfg(test)]
         crate::test_paths::isolate();
+        let previewing = preview.is_some();
         let settle_recovery_error = core::settle::Store::default().recover().err();
         let delete_recovery_failed =
             delete_enabled && meeting_delete::maintain(&core::state_dir()).is_err();
-        let (meetings, scan_errors) = core::scan();
+        let (meetings, scan_errors) = match &preview {
+            Some(snapshot) => (stub_meetings(snapshot), Vec::new()),
+            None => core::scan(),
+        };
         let (events_tx, events_rx) = mpsc::channel();
         let store = store.unwrap_or_default();
-        let (runners, runner_error) = match ask_runners(core::list_runners()) {
-            Ok(r) => (r, None),
-            Err(e) => (Vec::new(), Some(e)),
+        let (runners, runner_error) = if previewing {
+            (Vec::new(), None)
+        } else {
+            match ask_runners(core::list_runners()) {
+                Ok(r) => (r, None),
+                Err(e) => (Vec::new(), Some(e)),
+            }
         };
-        let runner_found = found_runners(&runners);
-        let runner = default_runner(
-            &runners,
-            &runner_found,
-            core::last_used_runner().ok().flatten(),
-        );
+        let runner_found = if previewing {
+            HashSet::new()
+        } else {
+            found_runners(&runners)
+        };
+        let runner = if previewing {
+            None
+        } else {
+            default_runner(
+                &runners,
+                &runner_found,
+                core::last_used_runner().ok().flatten(),
+            )
+        };
         let (config, feature_error) = match core::Config::load_in(&store.root) {
             Ok(config) => (config, None),
             Err(error) => (
@@ -588,18 +794,23 @@ impl State {
             people,
             companies,
             updates: updates::Updates::default(),
-            models: models::Models::load(&store.root, &config),
+            models: if previewing {
+                models::Models::default()
+            } else {
+                models::Models::load(&store.root, &config)
+            },
             config,
             feature_error,
             selected: None,
             meetings,
             scan_errors,
             delete_recovery_failed,
-            short_recordings: core::recording_guard::short_recordings(
-                &core::state_dir(),
-                &core::meetings_dir(),
-            )
-            .unwrap_or_default(),
+            short_recordings: if previewing {
+                Vec::new()
+            } else {
+                core::recording_guard::short_recordings(&core::state_dir(), &core::meetings_dir())
+                    .unwrap_or_default()
+            },
             search: TextEdit::new(""),
             groups: Vec::new(),
             cursor: 0,
@@ -628,6 +839,7 @@ impl State {
             runner_found,
             agents_rechecked: false,
             ask_open: false,
+            ask_open_pending: None,
             ask_scroll: ask::DockScroll::default(),
             runner_open: false,
             ask_settings: ask_settings::AskSettings::new(&prefs),
@@ -636,6 +848,11 @@ impl State {
             asks: HashMap::new(),
             ask_errors: HashMap::new(),
             generation: 0,
+            launch_preview: preview.as_ref().map(|s| s.generation),
+            launch_deferred_done: !previewing,
+            launch_guard: core::launch_snapshot::GenerationGuard::new(
+                preview.as_ref().map_or(0, |s| s.generation),
+            ),
             sidebar_open: Cell::new(!prefs.sidebar_collapsed.unwrap_or(false)),
             sidebar_sized: Cell::new(false),
             drawer_open: Cell::new(false),
@@ -690,7 +907,7 @@ impl State {
             #[cfg(test)]
             poll_budget_started: None,
         };
-        if s.config.features.annotations {
+        if !previewing && s.config.features.annotations {
             s.load_annotation_options();
         }
         let device_name = if rune::tooling::headless_run().is_some() {
@@ -701,6 +918,8 @@ impl State {
                 .unwrap_or_default()
         };
         s.hex.shell.device_name = TextEdit::new(&device_name);
+        s.hex.recorder_microphone = prefs.recorder_microphone.clone();
+        s.hex.recorder_system_audio = prefs.recorder_system_audio;
         match core::relay_preview::Settings::load(&s.store.root) {
             Ok(settings) => {
                 s.hex.shell.relay_address = TextEdit::new(&settings.address);
@@ -715,7 +934,7 @@ impl State {
         s.refresh_list();
         s.load_saved();
         s.refresh_ask_model_input();
-        if s.config.features.enabled(core::Feature::DailyCheck) {
+        if !previewing && s.config.features.enabled(core::Feature::DailyCheck) {
             s.check.refresh();
         }
         if s.config.features.memory {
@@ -918,6 +1137,9 @@ impl State {
     }
 
     pub fn select(&mut self, id: &str, tx: &mut Tx) {
+        if self.launch_preview.is_some() {
+            return;
+        }
         self.hex.setup_on_missing = false;
         self.leave_delete_view();
         let timing = Operation::new(TimedAction::Meeting);
@@ -1740,6 +1962,7 @@ impl State {
 
     fn apply_event(&mut self, event: Event) {
         match event {
+            Event::DeferredInit(init) => self.apply_deferred_init(*init),
             Event::CloudModels(result) => {
                 self.ask_settings.connection.catalogue_busy = false;
                 match result {
@@ -1816,10 +2039,53 @@ impl State {
                 }
             }
             Event::Refreshed(result) => {
-                if self.edit_busy
-                    || result.generation != core::mutation_generation()
-                    || result.options != self.refresh_options()
-                {
+                observe_refreshed(RefreshedStage::Begin);
+                let generation = core::mutation_generation();
+                let current_options = self.refresh_options();
+                let resolved_check_date = result
+                    .data
+                    .as_ref()
+                    .and_then(|data| data.check.as_ref())
+                    .map(|check| check.date);
+                let options_match = result.options == current_options
+                    || (result.options.check_date.is_none()
+                        && result.options.same_without_check_date(current_options)
+                        && resolved_check_date == Some(current_options.check_date));
+                if !options_match {
+                    log_refreshed_rejected(
+                        "options",
+                        &REFRESHED_REJECTED_OPTIONS,
+                        self.edit_busy,
+                        result.generation,
+                        generation,
+                        options_match,
+                    );
+                    self.request_refresh();
+                    return;
+                }
+                if result.generation != generation {
+                    log_refreshed_rejected(
+                        "generation",
+                        &REFRESHED_REJECTED_GENERATION,
+                        self.edit_busy,
+                        result.generation,
+                        generation,
+                        options_match,
+                    );
+                    if let Some(handle) = &self.scan_tx {
+                        handle.invalidate();
+                    }
+                    return;
+                }
+                if self.edit_busy {
+                    log_refreshed_rejected(
+                        "edit_busy",
+                        &REFRESHED_REJECTED_EDIT_BUSY,
+                        self.edit_busy,
+                        result.generation,
+                        generation,
+                        options_match,
+                    );
                     if let Some(handle) = &self.scan_tx {
                         handle.invalidate();
                     }
@@ -1841,7 +2107,6 @@ impl State {
                     overrides,
                     cutoff,
                     saved,
-                    memory,
                     profile,
                     check,
                     notes_jobs,
@@ -1853,25 +2118,13 @@ impl State {
                     handle.invalidate();
                 }
                 self.cancel_missing_summary(known, &meetings, &retained);
-                for meeting in &meetings {
-                    if meeting.has_summary()
-                        && meeting
-                            .folder
-                            .parent()
-                            .is_some_and(|p| p == core::meetings_dir())
-                    {
-                        core::notes::draft::discard_final(
-                            &self.store.root,
-                            &meeting.folder,
-                            &meeting.id,
-                        );
-                    }
-                }
                 let mut content_changed = !same_catalog(&self.meetings, &meetings);
+                observe_refreshed(RefreshedStage::Catalog);
                 if content_changed {
                     let previous = std::mem::replace(&mut self.meetings, meetings);
                     self.brief_expanded = false;
                     self.rebuild_nav();
+                    observe_refreshed(RefreshedStage::Replace);
                     // An open meeting that has gone away returns to the home list.
                     if self.selected.is_some() && self.current().is_none() {
                         ask::close_model_picker(self);
@@ -1887,6 +2140,7 @@ impl State {
                     }
                     self.refresh_list();
                 }
+                observe_refreshed(RefreshedStage::List);
                 self.acknowledge_floating_draft();
                 if let Some(recordings) = short_recordings {
                     self.short_recordings = recordings;
@@ -1923,15 +2177,16 @@ impl State {
                 if result.options.people {
                     content_changed |= self.companies.apply_catalog_read(companies);
                 }
+                observe_refreshed(RefreshedStage::Profile);
                 if let Some(projects) = projects {
-                    content_changed |= different(&self.tasks.projects, &projects);
+                    content_changed |= self.tasks.projects != projects;
                     if !self.memory.refresh_pending {
                         content_changed |= self.memory.replace_projects(projects.clone());
                     }
                     self.tasks.projects = projects;
                 }
                 if let Some(overrides) = overrides {
-                    content_changed |= different(&self.tasks.overrides, &overrides);
+                    content_changed |= self.tasks.overrides != overrides;
                     self.tasks.overrides = overrides;
                 }
                 if let Some(cutoff) = cutoff {
@@ -1950,14 +2205,8 @@ impl State {
                     content_changed |= self.saved != *saved;
                     self.saved = saved.clone();
                 }
-                if let Some(view) = memory
-                    && !self.memory.refresh_pending
-                {
-                    let file = &view.file;
-                    content_changed |= different(&self.memory.events, &file.events)
-                        || self.memory.migrated != file.migration.is_some();
-                    content_changed |= self.memory.apply_file(view);
-                }
+                observe_refreshed(RefreshedStage::Projects);
+                observe_refreshed(RefreshedStage::Memory);
                 let mut pipeline = pipeline;
                 for (id, old) in &self.tasks.pipeline {
                     if !pipeline.contains_key(id)
@@ -1971,19 +2220,30 @@ impl State {
                         pipeline.insert(id.clone(), old.clone());
                     }
                 }
-                content_changed |= different(&self.tasks.pipeline, &pipeline);
+                content_changed |= self.tasks.pipeline != pipeline;
                 self.tasks.pipeline = pipeline;
-                self.rebuild_tasks();
+                observe_refreshed(RefreshedStage::Pipeline);
+                observe_refreshed(RefreshedStage::Relay);
+                self.refresh_areas();
                 self.live_scanned();
                 if let Some(check) = check {
-                    content_changed |= different(&self.check.report, &check.report)
+                    content_changed |= self.check.report != check.report
                         || self.check.dates != check.dates
                         || self.check.done_on != check.done_on
                         || self.check.day_summaries != check.day_summaries;
                     self.check.apply_refresh(check);
                 }
                 self.last_updated = refresh::updated_at(self.last_updated, shared, content_changed);
+                observe_refreshed(RefreshedStage::Tasks);
                 startup::observe(startup::DATA_LOADED, Instant::now());
+                let was_preview = self.launch_preview.take();
+                if was_preview.is_some() {
+                    observe_refreshed(RefreshedStage::PreviewCleared);
+                }
+                if was_preview.is_some() || content_changed {
+                    self.capture_launch_snapshot();
+                }
+                observe_refreshed(RefreshedStage::Snapshot);
             }
             Event::Progress {
                 id,
@@ -2105,7 +2365,62 @@ impl State {
             people: self.config.features.people,
             memory: self.config.features.memory,
             check: self.config.features.enabled(core::Feature::DailyCheck),
+            relay_enabled: self.hex.shell.relay.enabled,
         }
+    }
+    fn apply_relay_result(&mut self, result: refresh::RelayResult) -> bool {
+        if !result
+            .options
+            .same_without_check_date(self.refresh_options())
+        {
+            self.request_refresh();
+            return false;
+        }
+        if result.generation != core::mutation_generation() {
+            if let Some(handle) = &self.scan_tx {
+                handle.invalidate();
+            }
+            return false;
+        }
+        self.apply_relay_read(result.read)
+    }
+    fn apply_memory_result(&mut self, result: refresh::MemoryResult) -> bool {
+        if !result
+            .options
+            .same_without_check_date(self.refresh_options())
+        {
+            self.request_refresh();
+            return false;
+        }
+        if result.generation != core::mutation_generation() {
+            if let Some(handle) = &self.scan_tx {
+                handle.invalidate();
+            }
+            return false;
+        }
+        let mut changed = false;
+        let memory_error = result.error.is_some();
+        if let Some(error) = result.error
+            && !self.scan_errors.contains(&error)
+        {
+            self.scan_errors.push(error);
+            changed = true;
+        }
+        let Some(view) = result.view else {
+            return changed;
+        };
+        if self.memory.refresh_pending {
+            if memory_error || !self.memory.matches_view(&view) {
+                self.refresh_memory(false);
+            }
+            return changed;
+        }
+        let file = &view.file;
+        changed |=
+            self.memory.events != file.events || self.memory.migrated != file.migration.is_some();
+        changed |= self.memory.apply_file(view);
+        self.last_updated = refresh::updated_at(self.last_updated, result.shared, changed);
+        changed
     }
     pub fn request_refresh(&self) {
         if let Some(handle) = &self.scan_tx {
@@ -2115,9 +2430,73 @@ impl State {
     }
 }
 
-fn different<T: serde::Serialize, U: serde::Serialize>(a: &T, b: &U) -> bool {
-    serde_json::to_value(a).ok() != serde_json::to_value(b).ok()
+static REFRESHED_REJECTED_OPTIONS: AtomicBool = AtomicBool::new(false);
+static REFRESHED_REJECTED_GENERATION: AtomicBool = AtomicBool::new(false);
+static REFRESHED_REJECTED_EDIT_BUSY: AtomicBool = AtomicBool::new(false);
+
+/// One startup-log line per guard, so a rejected snapshot names its guard
+/// without the rejection loop spamming the log.
+fn log_refreshed_rejected(
+    guard: &'static str,
+    logged: &AtomicBool,
+    edit_busy: bool,
+    result_generation: u64,
+    generation: u64,
+    options_match: bool,
+) {
+    if logged.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    sidenote::listener::log_process(&format!(
+        "startup refresh rejected guard={guard} edit_busy={edit_busy} \
+         result_generation={result_generation} generation={generation} options_match={options_match}"
+    ));
 }
+
+#[derive(Clone, Copy)]
+enum RefreshedStage {
+    Begin,
+    Catalog,
+    Replace,
+    List,
+    Profile,
+    Projects,
+    Memory,
+    Pipeline,
+    Relay,
+    Tasks,
+    PreviewCleared,
+    Snapshot,
+}
+
+impl RefreshedStage {
+    fn stage(self) -> startup::Stage {
+        match self {
+            Self::Begin => startup::REFRESHED_HANDLER_BEGIN,
+            Self::Catalog => startup::REFRESHED_HANDLER_CATALOG,
+            Self::Replace => startup::REFRESHED_HANDLER_REPLACE,
+            Self::List => startup::REFRESHED_HANDLER_LIST,
+            Self::Profile => startup::REFRESHED_HANDLER_PROFILE,
+            Self::Projects => startup::REFRESHED_HANDLER_PROJECTS,
+            Self::Memory => startup::REFRESHED_HANDLER_MEMORY,
+            Self::Pipeline => startup::REFRESHED_HANDLER_PIPELINE,
+            Self::Relay => startup::REFRESHED_HANDLER_RELAY,
+            Self::Tasks => startup::REFRESHED_HANDLER_TASKS,
+            Self::PreviewCleared => startup::PREVIEW_CLEARED,
+            Self::Snapshot => startup::REFRESHED_HANDLER_SNAPSHOT,
+        }
+    }
+}
+
+fn observe_refreshed(part: RefreshedStage) {
+    let at = Instant::now();
+    if matches!(part, RefreshedStage::PreviewCleared) {
+        startup::preview_cleared(at);
+    } else {
+        startup::observe(part.stage(), at);
+    }
+}
+
 fn same_catalog(a: &[Meeting], b: &[Meeting]) -> bool {
     a.len() == b.len()
         && a.iter().zip(b).all(|(x, y)| {
@@ -2153,6 +2532,15 @@ fn setup(s: &mut State, waker: Waker) {
     startup::probe::mark(startup::probe::Stage::SetupComplete, Instant::now);
 }
 
+fn first_frame_launch(s: &mut State) {
+    first_frame_launch_with(s, State::launch_deferred_init);
+}
+
+fn first_frame_launch_with(s: &mut State, deferred_init: impl FnOnce(&mut State)) {
+    s.request_refresh();
+    deferred_init(s);
+}
+
 fn apply_pending(s: &mut State, headless: bool, tx: &mut Tx) -> (bool, usize) {
     let apply = |s: &mut State, event, tx: &mut Tx| {
         if let Event::Progress {
@@ -2181,12 +2569,18 @@ fn apply_pending(s: &mut State, headless: bool, tx: &mut Tx) -> (bool, usize) {
     if let Some(started) = &s.poll_budget_started {
         let _ = started.send(());
     }
-    if !s.edit_busy
-        && let Some(snapshot) = s.scan_tx.as_ref().and_then(|h| h.take())
-    {
-        changed |= snapshot.data.is_some();
-        s.apply_event(Event::Refreshed(snapshot));
-        recording_timing::observe_ui(s);
+    if !s.edit_busy {
+        if let Some(snapshot) = s.scan_tx.as_ref().and_then(|h| h.take()) {
+            changed |= snapshot.data.is_some();
+            s.apply_event(Event::Refreshed(snapshot));
+            recording_timing::observe_ui(s);
+        }
+        if let Some(relay) = s.scan_tx.as_ref().and_then(|h| h.take_relay()) {
+            changed |= s.apply_relay_result(relay);
+        }
+        if let Some(memory) = s.scan_tx.as_ref().and_then(|h| h.take_memory()) {
+            changed |= s.apply_memory_result(memory);
+        }
     }
     let mut events = 0;
     for _ in 0..8 {
@@ -2282,6 +2676,14 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     s.footer_minute = minute;
     changed |= ask::poll_runner_refresh(s, tx);
     let ask_open = ask::focus_open(s, tx);
+    let ask_open =
+        if ask_open != s.ask_open && tx.input_waiting() && s.ask_open_pending != Some(ask_open) {
+            s.ask_open_pending = Some(ask_open);
+            s.ask_open
+        } else {
+            s.ask_open_pending = None;
+            ask_open
+        };
     changed |= ask::poll_scroll(s, tx);
     if s.ask_open != ask_open {
         if s.question.focused {
@@ -2304,9 +2706,18 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
             changed = true;
         }
     }
-    // The elapsed seconds of a running Ask redraw once a second, woken by its ticker.
-    if !headless && s.asks.values().any(|r| r.live) {
-        changed = true;
+    if !headless && hex::window_shown() && !s.ask_hidden {
+        match s.asks.get(&s.ask_key()).filter(|run| run.live) {
+            Some(run) => {
+                let secs = run.started.elapsed().as_secs();
+                tx.wake_after(std::time::Duration::from_secs(1));
+                if secs != s.ask_settings.shown_seconds.get() {
+                    s.ask_settings.shown_seconds.set(secs);
+                    changed = true;
+                }
+            }
+            None => s.ask_settings.shown_seconds.set(0),
+        }
     }
     changed |= s.reconcile_failed_notes(Instant::now(), tx);
     changed |= s.live_tick_tx(tx);
@@ -2358,7 +2769,14 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     changed
 }
 
+/// A launch preview is inert (see `view`); app-level shortcuts must not
+/// bypass it either (Ctrl+K finder, Ctrl+, settings, arrows and Enter), so
+/// they are swallowed while a preview is present.
 fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
+    if s.launch_preview.is_some() {
+        return true;
+    }
+    startup::input(Instant::now());
     if s.ask_settings.runner_picker_dismissed {
         return true;
     }
@@ -2628,6 +3046,10 @@ fn window_focus(s: &mut State, focused: bool, _: &mut Tx) {
     s.hex_visibility(focused || hex::window_shown());
 }
 
+/// The launch preview stands in for data that has not loaded yet, so its
+/// stub rows must not be pressed, focused, scrolled or dropped on: while it
+/// is present the root is inert, passing every input through without
+/// running a handler inside.
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let dark = s.theme_mode.is_dark(cx.system_dark());
     let p = theme::palette(dark);
@@ -2831,6 +3253,11 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                 )),
         );
     }
+    let main = if on_hex && narrow_drawer_open(s) {
+        main.inert()
+    } else {
+        main
+    };
     let main = main.child(content);
     let mut app = col().key("app").w_full().h_full().fill(p.bg);
     let open = s.sidebar_is_open();
@@ -2903,6 +3330,11 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     meeting_delete::overlay(s, p, &mut layer);
     layer.extend(updates::notice(s, p));
     let root = rune_kit::root(app, layer).on_window_focus(window_focus);
+    let root = if s.launch_preview.is_some() {
+        root.inert()
+    } else {
+        root
+    };
     startup::probe::mark(startup::probe::Stage::ViewBuilt, Instant::now);
     root
 }
@@ -3320,17 +3752,263 @@ fn scene_screens_home(s: &mut State) {
     scene_agents(s, ALL_AGENTS);
 }
 
+/// One synthetic meeting for the perf scenes below.
+fn perf_meeting(
+    id: String,
+    title: String,
+    started: chrono::DateTime<chrono::Local>,
+    summary: core::Summary,
+) -> Meeting {
+    Meeting {
+        folder: std::path::PathBuf::from(format!("synthetic/{id}")),
+        device: None,
+        title: title.clone(),
+        diary_title: String::new(),
+        summary,
+        summary_raw: "{}".into(),
+        draft_raw: String::new(),
+        transcript_raw: String::new(),
+        routed: None,
+        routed_revision: String::new(),
+        summary_language: None,
+        notes_freshness: Default::default(),
+        notes: String::new(),
+        lines: Default::default(),
+        started: Some(started),
+        minutes: Some(45),
+        export_path: None,
+        tags: Vec::new(),
+        search: title.to_lowercase(),
+        id,
+    }
+}
+
+/// Tooling-only perf fixtures (see `tools/perf`): hot state synthesized in
+/// memory so frame-profile runs measure the real views -- Home with many
+/// recent meetings and tasks, an Ask thread with many finished messages, and
+/// a saved meeting with a large summary -- without a prepared data folder.
+/// These run only as headless `--scene`s, never on a release path.
+fn perf_home_meetings() -> Vec<Meeting> {
+    let now = chrono::Local::now();
+    (0..60)
+        .map(|i| {
+            let title = format!("Perf planning meeting {i}");
+            perf_meeting(
+                format!("1794000000000-{}", i + 1),
+                title.clone(),
+                now - chrono::Duration::minutes(i * 20),
+                core::Summary {
+                    title,
+                    topics: vec![core::Topic {
+                        title: "Plan".into(),
+                        points: (0..5)
+                            .map(|pi| core::Point {
+                                kind: if pi % 2 == 0 { "decided" } else { "open" }.into(),
+                                text: format!(
+                                    "Meeting {i} point {pi}: we agreed to confirm the \
+                                     supplier booking and the launch checklist before Friday."
+                                ),
+                                who: (pi % 2 == 0).then(|| "Casey".into()),
+                                at: vec!["12:34".into()],
+                            })
+                            .collect(),
+                    }],
+                    todo: (0..4)
+                        .map(|j| core::Todo {
+                            task: format!(
+                                "Confirm the venue booking for session {i}-{j} with the supplier"
+                            ),
+                            owner: Some("Casey".into()),
+                            ..Default::default()
+                        })
+                        .collect(),
+                    to_settle: vec![core::Unsettled {
+                        question: format!("Meeting {i}: who signs off the final budget?"),
+                        waits_on: Some("Alex".into()),
+                    }],
+                    ..Default::default()
+                },
+            )
+        })
+        .collect()
+}
+
+fn scene_perf_home(s: &mut State) {
+    scene_screens_home(s);
+    s.go_home();
+    s.config.features.tasks = true;
+    s.config.features.projects = false;
+    s.ai_notes.settings = Some(core::notes::NotesSettings {
+        your_name: "Casey".into(),
+        ..Default::default()
+    });
+    s.meetings = perf_home_meetings();
+    s.tasks.all = core::build_tasks(
+        &s.meetings,
+        &Default::default(),
+        &Default::default(),
+        &Default::default(),
+        &Default::default(),
+    );
+    let today = chrono::Local::now().date_naive();
+    for (n, task) in s.tasks.all.iter_mut().enumerate() {
+        if n % 2 == 0 {
+            task.mine = Some(true);
+        }
+        if task.owner.is_none() {
+            task.owner = Some("Casey".into());
+        }
+        if n % 3 == 0 {
+            task.due_date = Some(today - chrono::Duration::days(2));
+        }
+    }
+    s.tasks.items = s.tasks.all.clone();
+    s.tasks.items_changed();
+}
+
+fn scene_perf_ask(s: &mut State) {
+    scene_perf_home(s);
+    for i in 0..15 {
+        s.saved.messages.push(Message {
+            role: "user".into(),
+            text: format!(
+                "Question {i}: what did we decide about the [[1794000000000-1]] launch \
+                 plan, and what was said at [12:34]?"
+            ),
+            ..Default::default()
+        });
+        s.saved.messages.push(Message {
+            role: "assistant".into(),
+            text: format!(
+                "## Answer {i}\n\nWe decided to **ship the beta** after the supplier \
+                 confirms the venue. The checklist is in [[1794000000000-2]].\n\n\
+                 - First follow-up for customer {i}: book the demo room before Friday.\n\
+                 - Second follow-up: send the pricing page copy on Thursday.\n\n\
+                 The timestamp [12:34] covers the budget discussion in detail."
+            ),
+            runner: Some("Codex".into()),
+            model: Some("gpt-perf-1".into()),
+            ..Default::default()
+        });
+    }
+}
+
+fn scene_perf_meeting(s: &mut State) {
+    hex::scene(s, false);
+    scene_agents(s, ALL_AGENTS);
+    let summary = core::Summary {
+        title: "Perf large summary meeting".into(),
+        context: vec![
+            "The team reviewed the launch plan, the supplier booking and the \
+             customer follow-ups in one long session."
+                .into(),
+            "Budget, staffing and the Friday deadline were the open constraints \
+             throughout the discussion."
+                .into(),
+        ],
+        topics: (0..10)
+            .map(|ti| core::Topic {
+                title: format!("Discussion topic {ti}"),
+                points: (0..12)
+                    .map(|pi| core::Point {
+                        kind: if pi % 3 == 0 {
+                            "decided"
+                        } else if pi % 3 == 1 {
+                            "open"
+                        } else {
+                            "fact"
+                        }
+                        .into(),
+                        text: format!(
+                            "Topic {ti} point {pi}: the group confirmed the supplier \
+                             delivery window and agreed the checklist owner would \
+                             report back before the next session."
+                        ),
+                        who: (pi % 2 == 0).then(|| format!("Speaker {}", pi % 4)),
+                        at: vec!["12:34".into()],
+                    })
+                    .collect(),
+            })
+            .collect(),
+        todo: (0..60)
+            .map(|ti| core::Todo {
+                task: format!("Follow up on setup item {ti} with the supplier"),
+                owner: Some("Casey".into()),
+                ..Default::default()
+            })
+            .collect(),
+        to_settle: (0..40)
+            .map(|qi| core::Unsettled {
+                question: format!("Open question {qi}: who owns the final sign-off?"),
+                waits_on: Some("Alex".into()),
+            })
+            .collect(),
+        verify: (0..30)
+            .map(|vi| format!("Check before acting on item {vi} against the contract."))
+            .collect(),
+        ..Default::default()
+    };
+    let meeting = perf_meeting(
+        "1794000000009-1".into(),
+        "Perf large summary meeting".into(),
+        chrono::Local::now(),
+        summary,
+    );
+    s.meetings = vec![meeting];
+    s.selected = Some("1794000000009-1".into());
+    s.meeting_ui.tabs = true;
+    s.meeting_tab = meeting::Tab::Summary;
+    s.load_saved();
+}
+
 pub fn spec() -> AppSpec<State> {
     let mut spec = core_spec();
     spec.scenes = review_scenes::all(spec.scenes);
     spec
 }
 
+fn launch_snapshot_cached() -> Option<core::launch_snapshot::Snapshot> {
+    static SNAPSHOT: std::sync::OnceLock<Option<core::launch_snapshot::Snapshot>> =
+        std::sync::OnceLock::new();
+    SNAPSHOT
+        .get_or_init(|| {
+            if cfg!(test)
+                || rune::tooling::headless_run().is_some()
+                || startup::probe::active()
+                || isolated()
+            {
+                None
+            } else {
+                core::launch_snapshot::Snapshot::load_default()
+            }
+        })
+        .clone()
+}
+
+fn launch_window_size() -> (f32, f32) {
+    launch_snapshot_cached()
+        .and_then(|s| s.window_size())
+        .unwrap_or(DEFAULT_SIZE)
+}
+
+fn launch_init() -> State {
+    if let Some(snapshot) = launch_snapshot_cached() {
+        return State::new_in_preview(
+            None,
+            core::Config::default()
+                .features
+                .enabled(core::Feature::Delete),
+            Some(snapshot),
+        );
+    }
+    State::new()
+}
+
 fn core_spec() -> AppSpec<State> {
     AppSpec {
         min_size: Some((360.0, 480.0)),
         fonts: theme::fonts(),
-        families: (theme::SANS, "Inter"),
+        families: (theme::SANS, "Inter Variable"),
         setup: Some(setup),
         poll: Some(poll),
         on_key: Some(on_key),
@@ -3872,6 +4550,9 @@ fn core_spec() -> AppSpec<State> {
             // The meeting page with each tab, the transcript panel with a search hit, and the
             // "..." menu. All read the invented meetings in tools/ui-fixtures/screens.
             ("screens-summary", scene_screens),
+            ("perf-home", scene_perf_home),
+            ("perf-ask", scene_perf_ask),
+            ("perf-meeting", scene_perf_meeting),
             // The same meeting while it records, and after a pause.
             ("screens-recording", |s| live::parts_scene_over(s, true)),
             ("screens-paused", |s| live::parts_scene_over(s, false)),
@@ -4694,6 +5375,26 @@ fn core_spec() -> AppSpec<State> {
                 s.live = Some(live::Live::scene(live::Phase::Starting, None));
                 s.live_open = true;
             }),
+            ("live-ended", |s| {
+                live::parts_scene(s, "paused");
+                scene_agents(s, ALL_AGENTS);
+                let mut saved = s.live.as_ref().unwrap().session.clone().unwrap();
+                saved.phase = sidenote::core::meeting_parts::Phase::Ended;
+                saved.terminal_reason =
+                    Some(sidenote::core::meeting_parts::TerminalReason::EndedInHex);
+                s.hex.status = None;
+                s.apply_hex_recording_end(saved);
+            }),
+            ("home-recording", |s| {
+                live::parts_scene(s, "recording");
+                scene_agents(s, ALL_AGENTS);
+                s.go_home();
+            }),
+            ("settings-while-recording", |s| {
+                live::parts_scene(s, "recording");
+                scene_agents(s, ALL_AGENTS);
+                s.open_hex();
+            }),
             ("live-notes-typed", |s| scene_live(s, SCENE_NOTES, &[])),
             ("live-panel", |s| scene_live(s, SCENE_NOTES, SCENE_LINES)),
             ("live-transcript-tab", |s| {
@@ -5070,7 +5771,7 @@ fn core_spec() -> AppSpec<State> {
                 s.tasks.inputs.owner.focused = true;
             }),
         ],
-        ..AppSpec::new("Sidenote", DEFAULT_SIZE, State::new, view)
+        ..AppSpec::new("Sidenote", launch_window_size(), launch_init, view)
     }
 }
 
@@ -5121,8 +5822,21 @@ pub fn run() {
             confirmation_drawn = updates::acknowledge_drawn_confirmation(rt);
         }
     });
+    let perf = std::sync::Arc::new(std::sync::Mutex::new(perf::Perf::start()));
+    let perf_frames = perf.clone();
     let mut first_frame = false;
+    let mut input_seen = None;
     app = app.on_frame_encoded(move |f| {
+        let input = rune::last_input();
+        if input != input_seen {
+            input_seen = input;
+            if let Some(at) = input {
+                startup::input(at);
+            }
+        }
+        if let Ok(mut perf) = perf_frames.lock() {
+            perf.record(f);
+        }
         if f.outcome() == rune::FrameOutcome::Drawn {
             sidenote::response_time::frame(f.at());
         }
@@ -5131,12 +5845,7 @@ pub fn run() {
             startup::probe::mark(startup::probe::Stage::Encoded, || f.at());
             startup::observe(startup::FIRST_PAINT, f.at());
             refresh::first_frame();
-            refresh_handle.update(|s, _| {
-                if let Some(handle) = &s.scan_tx {
-                    handle.invalidate();
-                    handle.request(s.refresh_options());
-                }
-            });
+            refresh_handle.update(|s, _| first_frame_launch(s));
             if let Some(path) = &trace {
                 let micros = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
@@ -5146,6 +5855,419 @@ pub fn run() {
         }
     });
     window::configure(app).run();
+    if let Ok(mut perf) = perf.lock() {
+        perf.shutdown();
+    }
+}
+
+#[cfg(test)]
+mod launch_snapshot_tests {
+    use super::*;
+
+    #[test]
+    fn launch_preview_renders_snapshot_rows_and_first_commit_is_bounded() {
+        crate::test_paths::isolate();
+        let snapshot = core::launch_snapshot::Snapshot {
+            version: core::launch_snapshot::VERSION,
+            generation: 11,
+            window_width: DEFAULT_SIZE.0,
+            window_height: DEFAULT_SIZE.1,
+            theme_mode: "system".into(),
+            sidebar_collapsed: None,
+            rows: (0..40)
+                .map(|i| core::launch_snapshot::Row {
+                    id: format!("1700000000000-{i}"),
+                    title: format!("Preview meeting {i}"),
+                    folder: format!("synthetic/{i}"),
+                    started_ms: Some(1_700_000_000_000 + i64::from(i) * 60_000),
+                    minutes: Some(30),
+                    project: None,
+                    device: None,
+                    tags: Vec::new(),
+                })
+                .collect(),
+        };
+        let now_ms = chrono::Local::now().timestamp_millis();
+        let mut snapshot = snapshot;
+        for (i, row) in snapshot.rows.iter_mut().enumerate() {
+            row.started_ms = Some(now_ms - i64::try_from(i).unwrap() * 60_000);
+        }
+        let started = Instant::now();
+        let preview_state = State::new_in_preview(None, true, Some(snapshot.clone()));
+        assert_eq!(preview_state.launch_preview, Some(11));
+        assert_eq!(preview_state.meetings.len(), 40);
+        let mut rt = rune::Runtime::new(
+            preview_state,
+            view,
+            snapshot.window_size().unwrap(),
+            rune::Env::default(),
+        );
+        rt.frame(0.0);
+        let preview_ms = started.elapsed().as_millis();
+        let texts: Vec<String> = rt
+            .elements()
+            .iter()
+            .filter_map(|e| e.text.as_deref().map(str::to_string))
+            .collect();
+        assert!(
+            texts.iter().any(|t| t == "40")
+                && texts.iter().any(|t| t.contains("meetings since yesterday")),
+            "snapshot counts must render on the first frame, texts: {texts:?}"
+        );
+        rt.state.go_meetings();
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(
+            rt.elements().iter().any(|e| e
+                .text
+                .as_deref()
+                .is_some_and(|t| t.contains("Preview meeting 0"))),
+            "snapshot rows must render in the meetings list"
+        );
+        preview_ms_configured(rt.state.launch_guard.current());
+        fn preview_ms_configured(current: u64) {
+            assert_eq!(
+                current, 11,
+                "a preview state must not advance the capture generation"
+            );
+        }
+
+        assert!(
+            preview_ms < 5_000,
+            "preview first commit took {preview_ms}ms"
+        );
+    }
+
+    fn empty_preview(generation: u64) -> core::launch_snapshot::Snapshot {
+        core::launch_snapshot::Snapshot {
+            version: core::launch_snapshot::VERSION,
+            generation,
+            window_width: DEFAULT_SIZE.0,
+            window_height: DEFAULT_SIZE.1,
+            theme_mode: "system".into(),
+            sidebar_collapsed: None,
+            rows: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn first_refresh_request_precedes_deferred_init() {
+        crate::test_paths::isolate();
+        let (ready_send, ready) = mpsc::channel();
+        let handle = refresh::start_when(
+            std::sync::Arc::new(|| {}),
+            refresh::Options::default(),
+            move || {
+                let _ = ready_send.send(());
+                false
+            },
+        );
+        ready
+            .recv_timeout(Duration::from_secs(10))
+            .expect("refresh worker did not make its initial readiness check");
+        let mut state = State::new_in_preview(None, true, Some(empty_preview(30)));
+        state.scan_tx = Some(handle);
+        let (probe_send, probe) = mpsc::channel();
+
+        first_frame_launch_with(&mut state, move |_| {
+            let requested = ready.recv_timeout(Duration::from_secs(5)).is_ok();
+            probe_send.send(requested).unwrap();
+        });
+
+        assert!(
+            probe.recv_timeout(Duration::from_secs(10)).unwrap(),
+            "deferred init began before the first refresh request"
+        );
+    }
+
+    const CORPUS_MEETINGS: usize = 185;
+    const CORPUS_PREFIX: &str = "1790000000000";
+
+    fn corpus_folder(i: usize) -> std::path::PathBuf {
+        core::meetings_dir().join(format!("{CORPUS_PREFIX}-{i}"))
+    }
+
+    /// Writes a realistic corpus: one saved meeting folder per day, each with a
+    /// manifest, a summary with topics and tasks, a ~45-minute transcript and
+    /// notes, so a full scan reads and parses what a real library costs.
+    fn write_corpus() -> Vec<std::path::PathBuf> {
+        use std::fmt::Write as _;
+        let now_ms = chrono::Local::now().timestamp_millis();
+        let speakers = ["Maya", "You", "Alex", "Priya"];
+        let sentences = [
+            "We agreed to reserve the workshop room for the next planning session and send the agenda by Friday.",
+            "The budget line for tooling needs a second quote before procurement can approve the purchase.",
+            "Action from last week is still open, so we reassign it and set a date to check again.",
+            "Customer feedback points at onboarding, and the team wants a smaller first step shipped soon.",
+            "Risk noted: the vendor timeline slips if the data export arrives after the freeze.",
+            "Decision: keep the current stack, revisit the migration question next quarter with numbers.",
+            "Follow-up needed with finance on the invoice schedule and the remaining headcount plan.",
+            "Prototype results look promising, but load testing has to cover the peak-hour case first.",
+        ];
+        (0..CORPUS_MEETINGS)
+            .map(|i| {
+                let folder = corpus_folder(i);
+                std::fs::create_dir_all(&folder).unwrap();
+                let started_ms = now_ms - i64::try_from(i).unwrap() * 86_400_000 - 3_600_000;
+                let title = format!("Corpus meeting {i}: quarterly planning review");
+                let manifest = serde_json::json!({
+                    "status": "complete",
+                    "title": title,
+                    "title_source": "user",
+                    "created_at_ms": started_ms,
+                    "duration_ms": 2_700_000.0,
+                    "tags": ["work", "planning"],
+                    "speakers": [],
+                });
+                std::fs::write(
+                    folder.join("manifest.json"),
+                    serde_json::to_string(&manifest).unwrap(),
+                )
+                .unwrap();
+                let topics: Vec<_> = (0..6)
+                    .map(|t| {
+                        serde_json::json!({
+                            "title": format!("Topic {} for meeting {i}", t + 1),
+                            "points": (0..4).map(|p| serde_json::json!({
+                                "type": "note",
+                                "text": format!("{} Point {} discussed the plan, the risks and the next step in detail.", sentences[(i + t + p) % sentences.len()], p + 1),
+                                "who": speakers[(i + p) % speakers.len()],
+                                "at": [],
+                            })).collect::<Vec<_>>(),
+                        })
+                    })
+                    .collect();
+                let todo: Vec<_> = (0..6)
+                    .map(|t| {
+                        serde_json::json!({
+                            "id": format!("corpus-{i}-task-{t}"),
+                            "task": sentences[(i + t) % sentences.len()],
+                            "title": format!("Task {} for meeting {i}", t + 1),
+                            "status": "todo",
+                        })
+                    })
+                    .collect();
+                let summary = serde_json::json!({
+                    "schema": 1,
+                    "title": title,
+                    "kind": "meeting",
+                    "people": speakers,
+                    "context": [
+                        format!("Regular planning cadence for corpus meeting {i}."),
+                        "Budget and roadmap season.",
+                    ],
+                    "topics": topics,
+                    "todo": todo,
+                    "to_settle": [{"question": "Confirm the venue booking for next month.", "waits_on": null}],
+                    "verify": ["Check the figures in the appendix before circulating."],
+                });
+                std::fs::write(
+                    folder.join("english-summary.json"),
+                    serde_json::to_string(&summary).unwrap(),
+                )
+                .unwrap();
+                let mut transcript = String::with_capacity(90_000);
+                for line in 0..600_u64 {
+                    let secs = line * 4 + (i as u64 % 3);
+                    let _ = writeln!(
+                        transcript,
+                        "[{:02}:{:02}:{:02}.500] {} (English): {}",
+                        secs / 3600,
+                        (secs % 3600) / 60,
+                        secs % 60,
+                        speakers[(line as usize + i) % speakers.len()],
+                        sentences[(line as usize + i) % sentences.len()],
+                    );
+                }
+                std::fs::write(folder.join("english-transcript.md"), transcript).unwrap();
+                let mut notes = String::with_capacity(4_000);
+                for n in 0..40 {
+                    let _ = writeln!(
+                        notes,
+                        "- Note {}: {}",
+                        n + 1,
+                        sentences[(n + i) % sentences.len()]
+                    );
+                }
+                std::fs::write(folder.join("notes.md"), notes).unwrap();
+                folder
+            })
+            .collect()
+    }
+
+    fn first_commit_us(preview: Option<core::launch_snapshot::Snapshot>) -> u128 {
+        let started = Instant::now();
+        let state = match preview {
+            Some(snapshot) => State::new_in_preview(None, true, Some(snapshot)),
+            None => State::new(),
+        };
+        let mut rt = rune::Runtime::new(state, view, DEFAULT_SIZE, rune::Env::default());
+        rt.frame(0.0);
+        started.elapsed().as_micros()
+    }
+
+    fn median(mut samples: Vec<u128>) -> u128 {
+        samples.sort_unstable();
+        samples[samples.len() / 2]
+    }
+
+    /// UI-init to first committed frame, snapshot vs full constructor, on a
+    /// realistic 185-meeting corpus. Warmup runs absorb first-Runtime costs
+    /// (fonts, layout caches) on both sides; run order alternates so drift
+    /// cannot favour one side. Prints both medians for the launch record.
+    #[test]
+    fn launch_snapshot_first_commit_on_realistic_corpus() {
+        if super::isolated_process::run(
+            "SIDENOTE_LAUNCH_CORPUS_TEST",
+            std::thread::current().name().unwrap(),
+            |_| {},
+        ) {
+            return;
+        }
+        crate::test_paths::isolate();
+        let folders = write_corpus();
+        let (all, _) = core::scan();
+        let ours: Vec<Meeting> = all
+            .into_iter()
+            .filter(|m| m.id.starts_with(CORPUS_PREFIX))
+            .collect();
+        let scanned = ours.len();
+        let snapshot = core::launch_snapshot::capture(
+            &ours,
+            &HashMap::new(),
+            1,
+            DEFAULT_SIZE.0,
+            DEFAULT_SIZE.1,
+            "system",
+            None,
+        );
+        drop(ours);
+
+        first_commit_us(Some(snapshot.clone()));
+        first_commit_us(None);
+
+        let mut with_runs = Vec::new();
+        let mut without_runs = Vec::new();
+        for run in 0..5 {
+            if run % 2 == 0 {
+                with_runs.push(first_commit_us(Some(snapshot.clone())));
+                without_runs.push(first_commit_us(None));
+            } else {
+                without_runs.push(first_commit_us(None));
+                with_runs.push(first_commit_us(Some(snapshot.clone())));
+            }
+        }
+        let with_median = median(with_runs.clone());
+        let without_median = median(without_runs.clone());
+        println!(
+            "launch_corpus_first_commit_us corpus_meetings={scanned} with_snapshot_median={with_median} without_snapshot_median={without_median} with_runs={with_runs:?} without_runs={without_runs:?}"
+        );
+        for folder in &folders {
+            let _ = std::fs::remove_dir_all(folder);
+        }
+        assert_eq!(scanned, CORPUS_MEETINGS, "corpus must scan completely");
+        assert!(
+            with_median < 5_000_000,
+            "preview first commit took {with_median}us"
+        );
+        assert!(
+            with_median < without_median,
+            "snapshot first commit median {with_median}us must beat full constructor {without_median}us on the realistic corpus"
+        );
+        super::isolated_process::acknowledge_pass();
+    }
+
+    /// The preview root is inert and app shortcuts are swallowed, so no press,
+    /// key or programmatic selection can act on stub rows. Delete, context
+    /// menus and drag targets live inside the same tree (and Home has no
+    /// context-menu or drag handlers), so this covers them too.
+    #[test]
+    fn launch_preview_is_inert_to_clicks_keys_and_selection() {
+        crate::test_paths::isolate();
+        let now_ms = chrono::Local::now().timestamp_millis();
+        let snapshot = core::launch_snapshot::Snapshot {
+            version: core::launch_snapshot::VERSION,
+            generation: 12,
+            window_width: DEFAULT_SIZE.0,
+            window_height: DEFAULT_SIZE.1,
+            theme_mode: "system".into(),
+            sidebar_collapsed: None,
+            rows: (0..3)
+                .map(|i| core::launch_snapshot::Row {
+                    id: format!("1700000000012-{i}"),
+                    title: format!("Preview meeting {i}"),
+                    folder: format!("synthetic/{i}"),
+                    started_ms: Some(now_ms - i64::from(i) * 3_600_000),
+                    minutes: Some(30),
+                    project: None,
+                    device: None,
+                    tags: Vec::new(),
+                })
+                .collect(),
+        };
+        let mut rt = rune::Runtime::new(
+            State::new_in_preview(None, true, Some(snapshot)),
+            view,
+            DEFAULT_SIZE,
+            rune::Env::default(),
+        );
+        rt.on_key = Some(on_key);
+        rt.frame(0.0);
+        assert!(
+            !rt.elements().is_empty() && rt.elements().iter().all(|e| e.inert),
+            "every element of the launch preview must be inert"
+        );
+        let sidebar_before = rt.state.sidebar_open.get();
+        let click = |rt: &mut rune::Runtime<State>, keys: &[&str]| {
+            let key = keys
+                .iter()
+                .find(|key| rt.find(key).is_some())
+                .unwrap_or_else(|| panic!("Missing any of {keys:?}"));
+            let (x, y) = rt.find(key).unwrap();
+            rt.pointer_move(x, y);
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.settle_all();
+            rt.frame(0.0);
+        };
+        click(&mut rt, &["sidebar-toggle", "nav-collapse"]);
+        click(&mut rt, &["nav-meetings"]);
+        assert_eq!(rt.state.sidebar_open.get(), sidebar_before);
+        assert!(rt.state.page() == nav::Page::Home);
+        assert!(rt.state.selected.is_none());
+
+        for key in [rune::Key::Down, rune::Key::Enter] {
+            rt.key(key.into());
+            rt.frame(0.0);
+        }
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Text("k".into()),
+            mods: rune::Mods {
+                ctrl: true,
+                ..Default::default()
+            },
+        });
+        rt.frame(0.0);
+        assert!(
+            rt.state.selected.is_none(),
+            "Enter must not open a stub row"
+        );
+        assert_eq!(
+            rt.state.cursor, 0,
+            "arrows must not move the preview cursor"
+        );
+        assert!(rt.state.finder.is_none(), "Ctrl+K must not open the finder");
+
+        rt.update(|s, tx| s.select("1700000000012-0", tx));
+        assert!(
+            rt.state.selected.is_none(),
+            "select stays guarded behind the inert tree"
+        );
+        assert!(
+            rt.elements().iter().all(|e| e.inert),
+            "the preview stays inert until real data replaces it"
+        );
+    }
 }
 
 #[cfg(test)]

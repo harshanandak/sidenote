@@ -2,6 +2,7 @@
 
 from pathlib import Path
 import runpy
+import tomllib
 import unittest
 
 
@@ -126,6 +127,23 @@ class InventoryContract(unittest.TestCase):
                          [("unit::shared", "ok"), ("unit::ignored", "ignored")])
         self.assertEqual(outcomes("test src/lib.rs - example (line 3) ... ok\n"),
                          [("src/lib.rs - example (line 3)", "ok")])
+
+    def test_stable_doctests_cover_every_workspace_lib(self):
+        # The stable-asr shard runs `cargo test --workspace`, so Cargo emits a
+        # doctest suite for every lib target among the workspace
+        # default-members. run() must expect each one by crate name, or the
+        # doctest harness record for a missing crate (sidenote_recorder)
+        # fails with "suite has no matching Cargo artifact" after all tests
+        # pass.
+        root = Path(__file__).resolve().parent.parent
+        workspace = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]
+        expected = set()
+        for member in workspace["default-members"]:
+            directory = root / member
+            if (directory / "src/lib.rs").is_file():
+                package = tomllib.loads((directory / "Cargo.toml").read_text(encoding="utf-8"))
+                expected.add(package["package"]["name"].replace("-", "_"))
+        self.assertEqual(MODULE["DOCTESTS"]["stable"], expected)
 
     def test_windows_shards_complete(self):
         verify_shards(shard_reports("windows"), "windows")

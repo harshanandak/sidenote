@@ -37,7 +37,7 @@ pub fn menu_items(_s: &State, m: &Meeting, menu: El, p: Palette) -> El {
             .disabled(!has_transcript)
             .focusable(has_transcript)
             .layer_opacity(if has_transcript { 1.0 } else { 0.5 })
-            .on_press_tx(move |s: &mut State, tx| s.copy_transcript(&id, tx)),
+            .on_press(move |s: &mut State, tx: &mut rune::Tx| s.copy_transcript(&id, tx)),
     )
     .child(widgets::menu_row("Write an email", p, None, None, None).on_press(|s: &mut State| {
         s.more_menu = None;
@@ -270,7 +270,7 @@ pub(super) fn status_chip(
     .hover(p.chip)
     .focus_ring(2.0, 1.0, p.accent)
     .on_key(status_key)
-    .on_press_tx(toggle_status);
+    .on_press(toggle_status);
     let close_on_escape = |s: &mut State, e: &KeyEvent, tx: &mut Tx| {
         if e.key != Key::Escape || !s.meeting_ui.status_open {
             return false;
@@ -444,7 +444,7 @@ fn point(s: &State, pt: &Point, origin: String, timed: bool, p: Palette) -> El {
             .hover(p.chip)
             .focus_ring(2.0, 1.0, p.accent)
             .group_opacity(0.0, 1.0)
-            .on_press_tx(move |s: &mut State, tx| {
+            .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                 s.jump(&time, back.clone(), tx);
             });
         // On a phone the hidden pill would still take its width from the text, so it floats over
@@ -768,9 +768,15 @@ fn rail_task(s: &State, t: &TaskItem, width: f32, p: Palette) -> El {
         toggle: Some(toggle),
     };
     let id = t.meeting_id.clone();
-    rows::task_row(task, rows::Density::MeetingRail, width, false, p)
-        .key(format!("meeting-task-{index}"))
-        .on_press(move |s: &mut State| open_rail_task(s, &id, index))
+    rows::task_row(
+        task,
+        rows::Density::MeetingRail,
+        width,
+        s.ask_settings.reduced_motion.get(),
+        p,
+    )
+    .key(format!("meeting-task-{index}"))
+    .on_press(move |s: &mut State| open_rail_task(s, &id, index))
 }
 
 fn rail_list(s: &State, list: El, tasks: &[&TaskItem], width: f32, p: Palette) -> El {
@@ -1102,7 +1108,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
         (None, None, None)
     } else {
         let mut visit = s.meeting_ui.sections.borrow_mut();
-        visit.sync(m, s.meeting_tab, strip);
+        visit.sync(m, s.meeting_tab, strip, s.ask_settings.reduced_motion.get());
         let mut sections = Vec::new();
         let mut doc = narrative(s, m, p, &visit, &mut sections);
         visit.retain(&sections);
@@ -1515,7 +1521,7 @@ mod tests {
             view,
             size,
             Env::default(),
-            TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+            TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
         );
         rt.settle_all();
         rt.frame(0.0);
@@ -2838,8 +2844,21 @@ mod tests {
     fn press_visible(rt: &mut Runtime<State>, key: &str) {
         let [x, y, w, h] = element(rt, key).visible;
         assert!(w > 0.0 && h > 0.0, "{key} must be visible");
+        rt.pointer_move(x + w / 2.0, y + h / 2.0);
         rt.pointer_down(x + w / 2.0, y + h / 2.0);
         rt.pointer_up(x + w / 2.0, y + h / 2.0);
+        settle_reading(rt);
+    }
+
+    fn settle_reading(rt: &mut Runtime<State>) {
+        rt.settle_all();
+        rt.frame(0.0);
+        for _ in 0..200 {
+            if !rt.elements().iter().any(|e| e.exiting) {
+                break;
+            }
+            rt.frame(0.05);
+        }
         rt.settle_all();
         rt.frame(0.0);
     }

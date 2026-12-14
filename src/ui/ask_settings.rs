@@ -50,6 +50,7 @@ pub struct AskSettings {
     #[cfg(test)]
     pub(super) omit_codex_model: Option<usize>,
     pub reduced_motion: Cell<bool>,
+    pub(super) shown_seconds: Cell<u64>,
     pub details_open: Option<String>,
     pub retry_questions: HashMap<String, core::Message>,
     pub saved_all: bool,
@@ -102,6 +103,7 @@ impl AskSettings {
             #[cfg(test)]
             omit_codex_model: None,
             reduced_motion: Cell::default(),
+            shown_seconds: Cell::default(),
             details_open: None,
             retry_questions: HashMap::new(),
             saved_all: false,
@@ -170,7 +172,12 @@ impl State {
         self.load_saved();
     }
     pub fn ask_live_meeting(&self) -> bool {
-        self.hex_recording() || self.ask_settings.recording
+        self.hex_recording()
+            || self.ask_settings.recording
+            || self.pending_recording_start()
+            || self.live.as_ref().is_some_and(|live| {
+                live.phase == super::live::Phase::Starting && !live.start_failed
+            })
     }
     pub fn ask_runner_name(&self) -> Option<&str> {
         if self.ask_settings.connection.settings.enabled {

@@ -95,7 +95,7 @@ fn retired_start_does_not_block_next_recording_after_idle() {
     let sequence = retired_start_waiting_for_reply(&mut state);
     state.hex_apply(Msg::StartDone(sequence, StartOutcome::Unchanged));
     assert!(state.hex.start_command.is_none());
-    assert!(state.hex_start_needs_recheck());
+    assert!(state.hex.start_recheck_after.is_some());
 
     let polls = script(
         &api,
@@ -110,7 +110,7 @@ fn retired_start_does_not_block_next_recording_after_idle() {
         }),
         Some(2)
     );
-    assert!(!state.hex_start_needs_recheck());
+    assert!(!state.hex.start_recheck_after.is_some());
 }
 
 #[test]
@@ -121,17 +121,17 @@ fn retired_start_late_recording_is_not_adopted_before_idle() {
     let (api, mut state, _) = Fixture::start_idle();
     let sequence = retired_start_waiting_for_reply(&mut state);
     script(&api, &mut state, &[("idle", 0, None)]);
-    assert!(state.hex_start_needs_recheck());
+    assert!(state.hex.start_recheck_after.is_some());
     let early_idle = command_status_sample(&state);
     let sent = early_idle.0;
     state.hex_apply(Msg::StartDone(sequence, StartOutcome::Accepted));
     state.hex_apply(Msg::ObservedStatus(early_idle));
     assert_eq!(state.hex.last_status_request, Some(sent));
-    assert!(state.hex_start_needs_recheck());
+    assert!(state.hex.start_recheck_after.is_some());
 
     state.hex.pending_recovery_in_flight = true;
     script(&api, &mut state, &[("idle", 0, None)]);
-    assert!(state.hex_start_needs_recheck());
+    assert!(state.hex.start_recheck_after.is_some());
     state.hex.pending_recovery_in_flight = false;
 
     let polls = script(
@@ -140,7 +140,7 @@ fn retired_start_late_recording_is_not_adopted_before_idle() {
         &[("transcribing", 0, None), ("recording", 1, None)],
     );
     assert!(state.hex_fresh_recording());
-    assert!(state.hex_start_needs_recheck());
+    assert!(state.hex.start_recheck_after.is_some());
     assert!(polls.iter().all(|poll| poll.live.is_none()));
 }
 
@@ -169,7 +169,10 @@ fn hex_stop_ends_owned_part_on_first_stopping_sample() {
         ("recording", 2, None),
         ("stopping", 3, None),
     ];
-    let polls = script(&api, &mut state, &steps);
+    let mut polls = script(&api, &mut state, &steps[..2]);
+    state.live.as_mut().unwrap().began -=
+        crate::ui::live::START_WAIT + std::time::Duration::from_secs(1);
+    polls.extend(script(&api, &mut state, &steps[2..]));
     assert_eq!(polls[2].session, Some(SessionPhase::Recording));
     let ended = polls_until(&polls, |poll| poll.session == Some(SessionPhase::Ended));
     assert_eq!(ended, Some(4));
@@ -258,6 +261,8 @@ fn start_after_hex_ended_meeting_adopts_next_recording_within_one_poll() {
         ],
     );
     state.open_live();
+    state.live.as_mut().unwrap().began -=
+        crate::ui::live::START_WAIT + std::time::Duration::from_secs(1);
     let old_live = state.live.as_ref().unwrap().recording_id;
     let root = core::state_dir();
     let part = "300-3";

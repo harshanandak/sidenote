@@ -202,7 +202,7 @@ fn counts(m: &Meeting, p: Palette) -> El {
                 .px(4.0)
                 .radius(5.0)
                 .hover(p.chip)
-                .on_press_tx(move |_s: &mut State, tx| tx.scroll_key_to(target, 12.0))
+                .on_press(move |_s: &mut State, tx: &mut rune::Tx| tx.scroll_key_to(target, 12.0))
         };
         r = r.child(part);
     }
@@ -370,7 +370,7 @@ fn tab_row(s: &State, k: &Kit, m: &Meeting, p: Palette, layer: &mut Vec<El>) -> 
             tab == Tab::Summary,
             p,
         )
-        .on_press_tx(|s: &mut State, tx| {
+        .on_press(|s: &mut State, tx: &mut rune::Tx| {
             s.set_meeting_tab(Tab::Summary);
             tx.blur();
         }),
@@ -384,7 +384,7 @@ fn tab_row(s: &State, k: &Kit, m: &Meeting, p: Palette, layer: &mut Vec<El>) -> 
                 tab == Tab::Notes,
                 p,
             )
-            .on_press_tx(|s: &mut State, tx| {
+            .on_press(|s: &mut State, tx: &mut rune::Tx| {
                 s.set_meeting_tab(Tab::Notes);
                 tx.blur();
             }),
@@ -400,7 +400,7 @@ fn tab_row(s: &State, k: &Kit, m: &Meeting, p: Palette, layer: &mut Vec<El>) -> 
                 p,
             )
             .help("Open the transcript (T)")
-            .on_press_tx(|s: &mut State, tx| {
+            .on_press(|s: &mut State, tx: &mut rune::Tx| {
                 s.set_meeting_tab(Tab::Transcript);
                 tx.blur();
             }),
@@ -636,6 +636,9 @@ impl TranscriptWindow {
     }
 }
 
+/// A mounted row rebuilds only when something it reads changes: the prepared
+/// window it came from, its spot in it, the search highlight, the layout
+/// switches, the measured time column, the palette and fonts.
 fn transcript_rows(s: &State, m: &Meeting, p: Palette) -> (El, Rc<TranscriptWindow>) {
     let filter = if s.meeting_ui.tabs {
         s.transcript_filter.text.trim().to_lowercase()
@@ -687,6 +690,7 @@ fn transcript_rows(s: &State, m: &Meeting, p: Palette) -> (El, Rc<TranscriptWind
     };
     if !window.rows.is_empty() {
         let keys = Rc::clone(&window);
+        let row_keys = Rc::clone(&window);
         let data = Rc::clone(&window);
         let anchor = Rc::clone(&window);
         let id = m.id.clone();
@@ -708,24 +712,53 @@ fn transcript_rows(s: &State, m: &Meeting, p: Palette) -> (El, Rc<TranscriptWind
                         virtual_transcript_tests::BUILDS.with(|n| n.set(n.get() + 1));
                         let (index, gap) = data.rows[i];
                         let para = &data.prepared.paragraphs[index];
-                        let builder = TranscriptRowBuilder {
-                            lines: &data.prepared.lines,
-                            speaker_order: Cow::Borrowed(&data.speaker_order),
-                            filter: &data.filter,
-                            original,
-                            tabs,
-                            phone,
-                            has_time,
-                            has_routed,
-                            highlight,
-                            columns: (time_width, data.prepared.has_speaker),
-                            palette: p,
-                        };
-                        let [marker, line] = builder.build(para, gap, !gap);
-                        marker.or(line).unwrap()
+                        rune::memo::memo(
+                            row_keys.row_key(i),
+                            (
+                                (
+                                    Rc::as_ptr(&data) as usize,
+                                    index,
+                                    gap,
+                                    highlight,
+                                    original,
+                                    tabs,
+                                ),
+                                (
+                                    phone,
+                                    has_time,
+                                    has_routed,
+                                    time_width.map_or(0, f32::to_bits),
+                                    epoch,
+                                    super::theme::palette_epoch(&p),
+                                ),
+                            ),
+                            || {
+                                let builder = TranscriptRowBuilder {
+                                    lines: &data.prepared.lines,
+                                    speaker_order: Cow::Borrowed(&data.speaker_order),
+                                    filter: &data.filter,
+                                    original,
+                                    tabs,
+                                    phone,
+                                    has_time,
+                                    has_routed,
+                                    highlight,
+                                    columns: (time_width, data.prepared.has_speaker),
+                                    palette: p,
+                                };
+                                let [marker, line] = builder.build(para, gap, !gap);
+                                marker.or(line).unwrap()
+                            },
+                        )
                     },
                 )
-                .virtual_rows_version((Rc::as_ptr(&window), tabs, page_w(s).to_bits(), epoch))
+                .virtual_rows_version((
+                    Rc::as_ptr(&window),
+                    tabs,
+                    page_w(s).to_bits(),
+                    epoch,
+                    super::theme::palette_epoch(&p),
+                ))
                 .on_visible_rows(move |s: &mut State, visible| {
                     if !visible.is_empty() {
                         s.meeting_ui.transcript_anchor =
@@ -1017,7 +1050,7 @@ fn transcript_panel(
         .py(8.0)
         .child(
             quiet_button("Copy transcript", "transcript-copy", p)
-                .on_press_tx(move |s: &mut State, tx| s.copy_transcript(&id, tx)),
+                .on_press(move |s: &mut State, tx: &mut rune::Tx| s.copy_transcript(&id, tx)),
         )
         .child(el().grow(1.0))
         .children(s.meeting_ui.tabs.then(|| {
@@ -1045,7 +1078,7 @@ fn transcript_panel(
                 "back-to-summary",
                 p,
             )
-            .on_press_tx(|s: &mut State, tx| s.go_back(tx))
+            .on_press(|s: &mut State, tx: &mut rune::Tx| s.go_back(tx))
         });
         if let Some(back) = back {
             frame = frame.child(
@@ -1127,6 +1160,76 @@ pub(super) fn draft_summary(m: &Meeting) -> Option<core::Summary> {
 
 const DRAFT_NOTICE: &str = "Draft notes";
 
+/// Everything the pure summary content renders, hashed: the meeting id, both
+/// raw payloads and the parsed summary in full (context, topics and points,
+/// todos, open questions, verify lines), so an edited summary rebuilds
+/// however the edit arrived -- there is no summary revision counter to key on.
+fn summary_fingerprint(m: &Meeting, summary: &core::Summary) -> u64 {
+    use super::theme::Fnv;
+    let mut hash = Fnv::new();
+    hash.text(&m.id);
+    hash.text(&m.summary_raw);
+    hash.text(&m.draft_raw);
+    hash.value(u64::from(summary.schema));
+    hash.text(&summary.title);
+    hash.text(&summary.kind);
+    for person in &summary.people {
+        hash.text(person);
+    }
+    for line in &summary.context {
+        hash.text(line);
+    }
+    for topic in &summary.topics {
+        hash.text(&topic.title);
+        for point in &topic.points {
+            hash.text(&point.kind);
+            hash.text(&point.text);
+            hash.text(point.who.as_deref().unwrap_or_default());
+            for at in &point.at {
+                hash.text(at);
+            }
+        }
+    }
+    for todo in &summary.todo {
+        for span in &todo.span {
+            hash.text(span);
+        }
+        hash.text(&todo.task);
+        hash.text(&todo.id);
+        hash.text(&todo.title);
+        hash.text(&todo.description);
+        hash.text(&todo.status);
+        match &todo.waiting_on {
+            Some(waiting) => {
+                hash.value(1);
+                hash.text(waiting.task_id.as_deref().unwrap_or_default());
+                hash.text(waiting.text.as_deref().unwrap_or_default());
+            }
+            None => hash.value(0),
+        }
+        for subtask in &todo.subtasks {
+            hash.text(&subtask.id);
+            hash.text(&subtask.title);
+            hash.value(u64::from(subtask.done));
+        }
+        hash.text(todo.team.as_deref().unwrap_or_default());
+        hash.text(todo.owner.as_deref().unwrap_or_default());
+        hash.text(todo.due.as_deref().unwrap_or_default());
+        hash.value(u64::from(todo.due_default));
+        for at in &todo.at {
+            hash.text(at);
+        }
+    }
+    for settle in &summary.to_settle {
+        hash.text(&settle.question);
+        hash.text(settle.waits_on.as_deref().unwrap_or_default());
+    }
+    for line in &summary.verify {
+        hash.text(line);
+    }
+    hash.finish()
+}
+
 fn summary_sections(s: &State, m: &Meeting, p: Palette, mut body: El) -> El {
     let draft = draft_summary(m);
     let is_draft = draft.is_some();
@@ -1152,55 +1255,65 @@ fn summary_sections(s: &State, m: &Meeting, p: Palette, mut body: El) -> El {
         return body;
     }
 
-    let decided: Vec<&Point> = summary
-        .topics
-        .iter()
-        .flat_map(|t| &t.points)
-        .filter(|pt| pt.kind == "decided")
-        .collect();
-    if !is_draft {
-        body = body.child(counts(m, p));
-    }
-
-    if !summary.context.is_empty() {
-        body = body.child(heading("Context", None, "sec-context", p));
-        body = body.child(points(
-            summary
-                .context
-                .iter()
-                .enumerate()
-                .map(|(i, c)| {
-                    point_row(
-                        &plain_point("fact", c, None),
-                        format!("ctx-{i}"),
-                        None,
-                        false,
-                        p,
-                    )
-                })
-                .collect(),
-        ));
-    }
-
-    if !decided.is_empty() {
-        body = body.child(heading(
-            "Decisions",
-            Some(decided.len()),
-            "sec-decisions",
-            p,
-        ));
-        body = body.child(points(
-            decided
-                .iter()
-                .enumerate()
-                .map(|(i, pt)| {
-                    let key = format!("dec-{i}");
-                    let from = s.back.as_deref() == Some(key.as_str());
-                    point_row(pt, key, Some(i + 1), from, p)
-                })
-                .collect(),
-        ));
-    }
+    let key = (
+        summary_fingerprint(m, summary),
+        s.back.as_deref(),
+        super::theme::palette_epoch(&p),
+        rune::text::font_epoch(),
+        is_draft,
+    );
+    let before = rune::memo::memo(format!("summary-before-{}", m.id), key, || {
+        let mut a = col().w_full();
+        let decided: Vec<&Point> = summary
+            .topics
+            .iter()
+            .flat_map(|t| &t.points)
+            .filter(|pt| pt.kind == "decided")
+            .collect();
+        if !is_draft {
+            a = a.child(counts(m, p));
+        }
+        if !summary.context.is_empty() {
+            a = a.child(heading("Context", None, "sec-context", p));
+            a = a.child(points(
+                summary
+                    .context
+                    .iter()
+                    .enumerate()
+                    .map(|(i, c)| {
+                        point_row(
+                            &plain_point("fact", c, None),
+                            format!("ctx-{i}"),
+                            None,
+                            false,
+                            p,
+                        )
+                    })
+                    .collect(),
+            ));
+        }
+        if !decided.is_empty() {
+            a = a.child(heading(
+                "Decisions",
+                Some(decided.len()),
+                "sec-decisions",
+                p,
+            ));
+            a = a.child(points(
+                decided
+                    .iter()
+                    .enumerate()
+                    .map(|(i, pt)| {
+                        let key = format!("dec-{i}");
+                        let from = s.back.as_deref() == Some(key.as_str());
+                        point_row(pt, key, Some(i + 1), from, p)
+                    })
+                    .collect(),
+            ));
+        }
+        a
+    });
+    body = body.child(before);
 
     if !is_draft && !summary.todo.is_empty() {
         body = body
@@ -1214,56 +1327,59 @@ fn summary_sections(s: &State, m: &Meeting, p: Palette, mut body: El) -> El {
             .child(notice);
     }
 
-    if !summary.to_settle.is_empty() {
-        body = body.child(heading(
-            "Still to settle",
-            Some(summary.to_settle.len()),
-            "sec-settle",
-            p,
-        ));
-        body = body.child(points(
-            summary
-                .to_settle
-                .iter()
-                .enumerate()
-                .map(|(i, q)| {
-                    let pt = plain_point(
-                        "open",
-                        &q.question,
-                        q.waits_on.as_ref().map(|w| format!("Waiting on: {w}")),
-                    );
-                    point_row(&pt, format!("settle-{i}"), None, false, p)
-                })
-                .collect(),
-        ));
-    }
-
-    if !summary.topics.is_empty() {
-        body = body.child(spaced_caps("Discussion", p).key("sec-discussion").mt(40.0));
-    }
-    for (ti, t) in summary.topics.iter().enumerate() {
-        body = body.child(topic(s, ti, &t.title, &t.points, p));
-    }
-
-    if !summary.verify.is_empty() {
-        body = body.child(heading("Check before acting", None, "sec-verify", p));
-        body = body.child(points(
-            summary
-                .verify
-                .iter()
-                .enumerate()
-                .map(|(i, v)| {
-                    point_row(
-                        &plain_point("concern", v, None),
-                        format!("verify-{i}"),
-                        None,
-                        false,
-                        p,
-                    )
-                })
-                .collect(),
-        ));
-    }
+    let after = rune::memo::memo(format!("summary-after-{}", m.id), key, || {
+        let mut b = col().w_full();
+        if !summary.to_settle.is_empty() {
+            b = b.child(heading(
+                "Still to settle",
+                Some(summary.to_settle.len()),
+                "sec-settle",
+                p,
+            ));
+            b = b.child(points(
+                summary
+                    .to_settle
+                    .iter()
+                    .enumerate()
+                    .map(|(i, q)| {
+                        let pt = plain_point(
+                            "open",
+                            &q.question,
+                            q.waits_on.as_ref().map(|w| format!("Waiting on: {w}")),
+                        );
+                        point_row(&pt, format!("settle-{i}"), None, false, p)
+                    })
+                    .collect(),
+            ));
+        }
+        if !summary.topics.is_empty() {
+            b = b.child(spaced_caps("Discussion", p).key("sec-discussion").mt(40.0));
+        }
+        for (ti, t) in summary.topics.iter().enumerate() {
+            b = b.child(topic(s, ti, &t.title, &t.points, p));
+        }
+        if !summary.verify.is_empty() {
+            b = b.child(heading("Check before acting", None, "sec-verify", p));
+            b = b.child(points(
+                summary
+                    .verify
+                    .iter()
+                    .enumerate()
+                    .map(|(i, v)| {
+                        point_row(
+                            &plain_point("concern", v, None),
+                            format!("verify-{i}"),
+                            None,
+                            false,
+                            p,
+                        )
+                    })
+                    .collect(),
+            ));
+        }
+        b
+    });
+    body = body.child(after);
     if is_draft {
         body
     } else {
@@ -1344,7 +1460,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
             k,
             p,
             layer,
-            None,
+            super::live::parts_control(s, p),
             ask::ReadingPlacement {
                 gutter: SIDE_GUTTER,
                 yield_thread: false,
@@ -1392,7 +1508,85 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
 
 #[cfg(test)]
 mod tests {
-    use super::find_all;
+    use super::core::{Summary, Topic};
+    use super::{Meeting, Point, State, find_all, summary_sections};
+    use rune::{Env, Runtime};
+
+    #[test]
+    fn summary_sections_rebuild_when_the_summary_is_edited() {
+        crate::test_paths::isolate();
+        let meeting = |text: &str| Meeting {
+            folder: std::path::PathBuf::from("synthetic/perf-summary"),
+            device: None,
+            id: "1800000000000-1".into(),
+            title: "Workshop".into(),
+            diary_title: String::new(),
+            summary: Summary {
+                title: "Workshop".into(),
+                topics: vec![Topic {
+                    title: "Plan".into(),
+                    points: vec![Point {
+                        kind: "decided".into(),
+                        text: text.into(),
+                        who: None,
+                        at: vec!["12:34".into()],
+                    }],
+                }],
+                ..Default::default()
+            },
+            summary_raw: "{}".into(),
+            draft_raw: String::new(),
+            transcript_raw: String::new(),
+            routed: None,
+            routed_revision: String::new(),
+            summary_language: None,
+            notes_freshness: Default::default(),
+            notes: String::new(),
+            lines: Default::default(),
+            started: None,
+            minutes: None,
+            export_path: None,
+            tags: Vec::new(),
+            search: "workshop".into(),
+        };
+        let mut state = State::new();
+        state.meetings = vec![meeting("Ship the beta on Friday.")];
+        state.selected = Some("1800000000000-1".into());
+        let mut rt = Runtime::new(
+            state,
+            |s, _| {
+                let m = s.current().expect("selected meeting");
+                let p = super::super::theme::palette(false);
+                summary_sections(s, m, p, rune::el().w_full())
+            },
+            (900.0, 800.0),
+            Env::default(),
+        );
+        rt.settle_all();
+        rt.frame(0.0);
+        let shown = |rt: &Runtime<State>, text: &str| {
+            rt.elements()
+                .iter()
+                .any(|e| e.text.as_deref() == Some(text))
+        };
+        assert!(
+            shown(&rt, "Ship the beta on Friday."),
+            "decided point shown"
+        );
+        rt.update(|s, _| {
+            s.meetings[0].summary.topics[0].points[0].text = "Ship the beta on Monday!".into();
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(
+            shown(&rt, "Ship the beta on Monday!"),
+            "edited decided point replaces the memoized one"
+        );
+        assert!(
+            !shown(&rt, "Ship the beta on Friday."),
+            "the stale memoized point is gone"
+        );
+    }
 
     #[test]
     fn matches_ignore_case_and_return_byte_ranges() {

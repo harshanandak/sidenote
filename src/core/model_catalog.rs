@@ -22,12 +22,15 @@ pub const CPU_LANGUAGE_PACKS: [&str; 4] = [
 pub enum Runtime {
     Hex,
     SherpaOnnx,
+    /// GGUF models run by the built-in recorder's `sidenote-asr` worker (transcribe.cpp, ADR 0011 D3).
+    TranscribeCpp,
 }
 impl Runtime {
     pub fn name(self) -> &'static str {
         match self {
             Self::Hex => "hex",
             Self::SherpaOnnx => "sherpa-onnx",
+            Self::TranscribeCpp => "transcribe-cpp",
         }
     }
 }
@@ -65,6 +68,34 @@ pub struct Model {
 
 /// Slowest sustained download accepted after the first minute (16 KB/s, about 128 kbit/s).
 const MIN_BYTES_PER_SEC: u64 = 16 * 1024;
+/// Bytes asked for by the first ranged piece of a file, and by the next
+/// after a failure (Hex #3746, adapted from hex 97e0a979f).
+const FIRST_PIECE: u64 = 8 << 20;
+/// The most asked for in one ranged piece.
+const MAX_PIECE: u64 = 64 << 20;
+/// A piece that arrives this quickly doubles the next one.
+const GROW_UNDER: Duration = Duration::from_secs(60);
+/// Consecutive piece failures tolerated before the install gives up; the
+/// `.part` file resumes on the next attempt.
+const PIECE_ATTEMPTS: u32 = 3;
+
+/// The next piece size after one that took `elapsed`: doubled (to at most
+/// [`MAX_PIECE`]) while pieces arrive within [`GROW_UNDER`], unchanged
+/// after a slow one. Pieces share one kept-alive connection per install, so
+/// growing them avoids restarting TCP slow start every 8 MiB (Hex #3746).
+fn next_piece_size(size: u64, elapsed: Duration) -> u64 {
+    if elapsed < GROW_UNDER {
+        (size * 2).min(MAX_PIECE)
+    } else {
+        size
+    }
+}
+
+/// The inclusive end of the ranged piece starting at `offset`: `size`
+/// bytes capped at the file's last byte. Callers guarantee `offset < total`.
+fn piece_end_inclusive(offset: u64, size: u64, total: u64) -> u64 {
+    (offset + size).min(total) - 1
+}
 
 // Small defaults. Hindi IndicConformer and Anuvani are measured (ADR 0009 (b), 2026-11-09:
 // 12.8 WER on Hindi; 1% of Hindi and 5% of mixed clips missed). The other IndicConformer
@@ -215,14 +246,27 @@ impl ModelStore {
         Ok(bytes)
     }
     /// Removes only this catalogue id, serialized against installs in every app process.
+    /// Downloaded Sidenote-owned catalog models are deleted; Hex-managed
+    /// models are refused, and a store rooted (by mistake or config) inside
+    /// Hex's shared models folder is refused too, so a remove can never
+    /// delete files from the shared Hex GGUF dir (hex 6f7f9f7e2, adapted).
     pub fn remove(&self, id: &str) -> io::Result<()> {
+        self.remove_with_hex_dirs(id, &sidenote_recorder::hex_models::hex_models_dirs())
+    }
+
+    fn remove_with_hex_dirs(&self, id: &str, hex_dirs: &[PathBuf]) -> io::Result<()> {
         let m = model(id)?;
         if m.runtime == Runtime::Hex {
             return Err(store_io::invalid("Hex manages this model"));
         }
         reject_link(&self.root)?;
-        let _lock = self.lock(m)?;
         let dir = self.dir(m);
+        if path_is_in_hex_models(&dir, hex_dirs) {
+            return Err(store_io::invalid(
+                "Refusing to remove a model inside Hex's shared models folder",
+            ));
+        }
+        let _lock = self.lock(m)?;
         reject_link(&dir)?;
         match fs::remove_dir_all(dir) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -261,17 +305,11 @@ impl ModelStore {
         }
         // No proxy from the environment: an HTTPS_PROXY with a user and password would be sent
         // as Proxy-Authorization, possibly over plain HTTP. Nothing secret leaves this request.
-        let agent = ureq::Agent::config_builder()
-            .proxy(None)
-            .https_only(true)
-            .max_redirects(0)
-            .timeout_resolve(Some(Duration::from_secs(3)))
-            .http_status_as_error(false)
-            .timeout_connect(Some(Duration::from_secs(15)))
-            .timeout_per_read(Some(Duration::from_secs(3)))
-            .timeout_recv_response(Some(Duration::from_secs(20)))
-            .build()
-            .new_agent();
+        let mut source = HttpPieceSource {
+            agent: new_download_agent(),
+            url: "",
+            check,
+        };
         let mut completed = 0;
         for f in m.files {
             check()?;
@@ -291,88 +329,22 @@ impl ModelStore {
                 fs::remove_file(&part)?;
                 offset = 0;
             }
-            if offset < f.bytes {
-                let mut response = request(&agent, f.url, offset, check)?;
-                check()?;
-                if response.status() == 200 {
-                    offset = 0;
-                } else if response.status() == 206 {
-                    let expected = format!("bytes {offset}-");
-                    let range = response
-                        .headers()
-                        .get("content-range")
-                        .and_then(|v| v.to_str().ok())
-                        .unwrap_or("");
-                    if !range.starts_with(&expected) || !range.ends_with(&format!("/{}", f.bytes)) {
-                        return Err(store_io::invalid("Server returned an invalid resume range"));
-                    }
-                } else {
-                    return Err(io::Error::other(format!(
-                        "Download failed (HTTP {})",
-                        response.status().as_u16()
-                    )));
-                }
-                if response
-                    .headers()
-                    .get("content-length")
-                    .and_then(|v| v.to_str().ok())
-                    .and_then(|v| v.parse::<u64>().ok())
-                    .is_some_and(|len| len > f.bytes - offset)
-                {
-                    return Err(store_io::invalid("Download exceeds catalogue size"));
-                }
-                check()?;
-                let mut output = OpenOptions::new()
-                    .create(true)
-                    .write(true)
-                    .truncate(offset == 0)
-                    .append(offset > 0)
-                    .open(&part)?;
-                let mut reader = response.body_mut().as_reader();
-                let mut buffer = [0; 64 * 1024];
-                let mut last = Instant::now();
-                // The per-read timeout restarts on every byte, so a server trickling one byte at a
-                // time never trips it. After a minute, require a floor rate; the .part resumes.
-                let started = Instant::now();
-                let start_offset = offset;
-                progress(Progress {
-                    downloaded: completed + offset,
-                    total: m.bytes(),
-                    phase: Phase::Downloading,
-                });
-                loop {
-                    let n = read_download_chunk(&mut reader, &mut buffer, check)?;
-                    if n == 0 {
-                        break;
-                    }
-                    if n as u64 > f.bytes - offset {
-                        drop(output);
-                        fs::remove_file(&part)?;
-                        return Err(store_io::invalid("Download exceeds catalogue size"));
-                    }
-                    output.write_all(&buffer[..n])?;
-                    offset += n as u64;
-                    let secs = started.elapsed().as_secs();
-                    if secs >= 60 && offset - start_offset < secs * MIN_BYTES_PER_SEC {
-                        check()?;
-                        output.sync_all()?;
-                        return Err(io::Error::new(
-                            io::ErrorKind::TimedOut,
-                            "The download is too slow. Try again later; it will resume.",
-                        ));
-                    }
-                    if last.elapsed() >= Duration::from_millis(150) {
-                        progress(Progress {
-                            downloaded: completed + offset,
-                            total: m.bytes(),
-                            phase: Phase::Downloading,
-                        });
-                        last = Instant::now();
-                    }
-                }
-                check()?;
-                output.sync_all()?;
-            }
+            source.url = f.url;
+            offset = download_pieces(
+                &mut source,
+                &part,
+                f.bytes,
+                offset,
+                check,
+                &mut |downloaded| {
+                    progress(Progress {
+                        downloaded: completed + downloaded,
+                        total: m.bytes(),
+                        phase: Phase::Downloading,
+                    })
+                },
+                &mut |wait| std::thread::sleep(wait),
+            )?;
             progress(Progress {
                 downloaded: completed + offset,
                 total: m.bytes(),
@@ -407,6 +379,246 @@ impl ModelStore {
 pub fn installed_model_paths(id: &str) -> io::Result<Option<Vec<PathBuf>>> {
     ModelStore::default().installed_paths(id)
 }
+
+/// One ranged piece response: HTTP status, the `Content-Range` /
+/// `Content-Length` headers, and the body reader.
+struct PieceResponse {
+    status: u16,
+    content_range: String,
+    content_length: Option<u64>,
+    reader: Box<dyn Read>,
+}
+
+/// Source of ranged download pieces. Production uses [`HttpPieceSource`];
+/// tests substitute a scripted fake so the retry cap and range handling
+/// can be exercised without a server.
+trait PieceSource {
+    fn fetch(&mut self, offset: u64, range_end: u64) -> io::Result<PieceResponse>;
+    /// Drops pooled connections after a failure (a fresh agent).
+    fn reset(&mut self);
+}
+
+struct HttpPieceSource<'a> {
+    agent: ureq::Agent,
+    url: &'a str,
+    check: &'a (dyn Fn() -> io::Result<()> + 'a),
+}
+
+impl PieceSource for HttpPieceSource<'_> {
+    fn fetch(&mut self, offset: u64, range_end: u64) -> io::Result<PieceResponse> {
+        let response = request(&self.agent, self.url, offset, Some(range_end), self.check)?;
+        let status = response.status().as_u16();
+        let content_range = response
+            .headers()
+            .get("content-range")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_owned();
+        let content_length = response
+            .headers()
+            .get("content-length")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.parse::<u64>().ok());
+        Ok(PieceResponse {
+            status,
+            content_range,
+            content_length,
+            reader: Box::new(response.into_body().into_reader()),
+        })
+    }
+
+    fn reset(&mut self) {
+        self.agent = new_download_agent();
+    }
+}
+
+fn new_download_agent() -> ureq::Agent {
+    download_agent(
+        ureq::Agent::config_builder()
+            .proxy(None)
+            .https_only(true)
+            .max_redirects(0)
+            .timeout_resolve(Some(Duration::from_secs(3)))
+            .http_status_as_error(false)
+            .timeout_connect(Some(Duration::from_secs(15)))
+            .timeout_per_read(Some(Duration::from_secs(3)))
+            .timeout_recv_response(Some(Duration::from_secs(20)))
+            .build(),
+    )
+}
+
+/// Downloads `total` bytes into `part` in ranged pieces starting at
+/// `initial_offset`, returning the final offset. Pieces start at
+/// FIRST_PIECE and double (to MAX_PIECE) while each arrives within
+/// GROW_UNDER; a failure starts over at FIRST_PIECE on a fresh source.
+/// The consecutive-failure counter resets only when a piece completes
+/// having actually advanced the offset, so a server that accepts every
+/// request and then resets mid-body still trips the cap.
+fn download_pieces(
+    source: &mut dyn PieceSource,
+    part: &Path,
+    total: u64,
+    initial_offset: u64,
+    check: &impl Fn() -> io::Result<()>,
+    progress: &mut dyn FnMut(u64),
+    sleep: &mut dyn FnMut(Duration),
+) -> io::Result<u64> {
+    let mut offset = initial_offset;
+    let mut size = FIRST_PIECE;
+    let mut failures = 0;
+    while offset < total {
+        check()?;
+        let range_end = piece_end_inclusive(offset, size, total);
+        let piece_started = Instant::now();
+        let response = match source.fetch(offset, range_end) {
+            Ok(response) => response,
+            Err(error) => {
+                if error.kind() == io::ErrorKind::Interrupted {
+                    return Err(error);
+                }
+                failures += 1;
+                if failures >= PIECE_ATTEMPTS {
+                    return Err(error);
+                }
+                source.reset();
+                size = FIRST_PIECE;
+                sleep(Duration::from_secs(2));
+                continue;
+            }
+        };
+        check()?;
+        let mut range_ignored = false;
+        if response.status == 200 {
+            offset = 0;
+            range_ignored = true;
+        } else if response.status == 206 {
+            let expected = format!("bytes {offset}-");
+            if !response.content_range.starts_with(&expected)
+                || !response.content_range.ends_with(&format!("/{total}"))
+            {
+                return Err(store_io::invalid("Server returned an invalid resume range"));
+            }
+        } else {
+            return Err(io::Error::other(format!(
+                "Download failed (HTTP {})",
+                response.status
+            )));
+        }
+        if response
+            .content_length
+            .is_some_and(|len| len > total - offset)
+        {
+            return Err(store_io::invalid("Download exceeds catalogue size"));
+        }
+        check()?;
+        let mut output = OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(offset == 0)
+            .append(offset > 0)
+            .open(part)?;
+        let mut reader = response.reader;
+        let mut buffer = [0; 64 * 1024];
+        let mut last = Instant::now();
+        // The per-read timeout restarts on every byte, so a server trickling one byte at a
+        let piece_end = if range_ignored {
+            total
+        } else {
+            piece_end_inclusive(offset, size, total) + 1
+        };
+        let start_offset = offset;
+        progress(offset);
+        let read_result = (|| -> io::Result<()> {
+            while offset < piece_end {
+                let n = read_download_chunk(&mut reader, &mut buffer, check)?;
+                if n == 0 {
+                    break;
+                }
+                let take = (n as u64).min(piece_end - offset) as usize;
+                output.write_all(&buffer[..take])?;
+                offset += take as u64;
+                let secs = piece_started.elapsed().as_secs();
+                if secs >= 60 && offset - start_offset < secs * MIN_BYTES_PER_SEC {
+                    check()?;
+                    return Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "The download is too slow. Try again later; it will resume.",
+                    ));
+                }
+                if last.elapsed() >= Duration::from_millis(150) {
+                    progress(offset);
+                    last = Instant::now();
+                }
+            }
+            Ok(())
+        })();
+        if let Err(error) = read_result {
+            output.sync_all()?;
+            if error.kind() == io::ErrorKind::Interrupted || error.kind() == io::ErrorKind::TimedOut
+            {
+                return Err(error);
+            }
+            failures += 1;
+            if failures >= PIECE_ATTEMPTS {
+                return Err(error);
+            }
+            source.reset();
+            size = FIRST_PIECE;
+            sleep(Duration::from_secs(2));
+            continue;
+        }
+        check()?;
+        output.sync_all()?;
+        drop(output);
+        if range_ignored && offset < total {
+            return Err(store_io::invalid(
+                "Server ignored the download range and sent a short body. \
+                 Try again later; it will resume.",
+            ));
+        }
+        if offset == start_offset {
+            failures += 1;
+            if failures >= PIECE_ATTEMPTS {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "The download made no progress. Try again later; it will resume.",
+                ));
+            }
+            source.reset();
+            size = FIRST_PIECE;
+            sleep(Duration::from_secs(2));
+            continue;
+        }
+        failures = 0;
+        size = next_piece_size(size, piece_started.elapsed());
+    }
+    Ok(offset)
+}
+/// The agent model downloads use. On Windows its HTTPS stops at TLS 1.2:
+/// through some managed proxies, TLS 1.3 connections failed mid-download
+/// while TLS 1.2 succeeded (Hex #3593, ported in `core::tls12`). Elsewhere
+/// ureq's own connections and TLS are used unchanged.
+fn download_agent(config: ureq::config::Config) -> ureq::Agent {
+    #[cfg(windows)]
+    {
+        crate::core::tls12::agent(config)
+    }
+    #[cfg(not(windows))]
+    {
+        config.new_agent()
+    }
+}
+/// Whether `path` is inside one of Hex's shared models folders, comparing
+/// canonicalized paths where they exist (so a symlinked spelling of the
+/// shared dir still matches) and lexical ones otherwise.
+fn path_is_in_hex_models(path: &Path, hex_dirs: &[PathBuf]) -> bool {
+    fn normalized(path: &Path) -> PathBuf {
+        fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+    }
+    let path = normalized(path);
+    hex_dirs.iter().any(|dir| path.starts_with(normalized(dir)))
+}
+
 fn reject_link(path: &Path) -> io::Result<()> {
     if fs::symlink_metadata(path).is_ok_and(|m| crate::platform::linked(&m)) {
         return Err(store_io::invalid(
@@ -482,7 +694,8 @@ fn request(
     agent: &ureq::Agent,
     source: &str,
     offset: u64,
-    check: &impl Fn() -> io::Result<()>,
+    end: Option<u64>,
+    check: &dyn Fn() -> io::Result<()>,
 ) -> io::Result<ureq::http::Response<ureq::Body>> {
     let mut url = url::Url::parse(source).map_err(|_| store_io::invalid("Invalid model URL"))?;
     for _ in 0..8 {
@@ -493,8 +706,11 @@ fn request(
         let mut req = agent
             .get(url.as_str())
             .header("Accept-Encoding", "identity");
-        if offset > 0 {
-            req = req.header("Range", &format!("bytes={offset}-"));
+        if offset > 0 || end.is_some() {
+            req = match end {
+                Some(end) => req.header("Range", &format!("bytes={offset}-{end}")),
+                None => req.header("Range", &format!("bytes={offset}-")),
+            };
         }
         // Do not surface HTTP errors containing signed CDN URLs in the UI or logs.
         let response = req.call();
@@ -580,6 +796,205 @@ mod integrity_tests {
             assert!(!allowed(&url::Url::parse(value).unwrap()));
         }
     }
+    /// Growing pieces (hex 97e0a979f, #3746): fast pieces double up to the
+    /// cap, slow ones hold, and ranges cap at the file's last byte.
+    #[test]
+    fn pieces_grow_while_fast_and_cap_at_the_file_end() {
+        assert_eq!(
+            next_piece_size(FIRST_PIECE, Duration::from_secs(59)),
+            16 << 20
+        );
+        assert_eq!(
+            next_piece_size(FIRST_PIECE, Duration::from_secs(60)),
+            FIRST_PIECE
+        );
+        assert_eq!(
+            next_piece_size(MAX_PIECE, Duration::from_secs(1)),
+            MAX_PIECE
+        );
+        assert_eq!(next_piece_size(48 << 20, Duration::from_secs(1)), MAX_PIECE);
+        assert_eq!(piece_end_inclusive(0, FIRST_PIECE, 100), 99);
+        assert_eq!(piece_end_inclusive(90, FIRST_PIECE, 100), 99);
+        assert_eq!(piece_end_inclusive(10, 5, 100), 14);
+    }
+
+    /// Model remove (hex 6f7f9f7e2): a downloaded Sidenote-owned catalog
+    /// model deletes, but a store rooted inside the shared Hex models dir
+    /// is refused and the shared file stays byte-identical.
+    #[test]
+    fn remove_refuses_the_shared_hex_models_dir_and_leaves_it_untouched() {
+        let id = catalog()
+            .iter()
+            .find(|m| m.runtime == Runtime::TranscribeCpp)
+            .expect("a transcribe-cpp catalog model")
+            .id;
+        let base = tempfile::tempdir().unwrap();
+        let hex_models = base.path().join("models");
+        let dir = hex_models.join(id);
+        fs::create_dir_all(&dir).unwrap();
+        let shared = dir.join("model.gguf");
+        let bytes = b"SHARED HEX WEIGHTS DO NOT DELETE";
+        fs::write(&shared, bytes).unwrap();
+        let store = ModelStore::new(base.path().to_path_buf());
+        let refused = store.remove_with_hex_dirs(id, std::slice::from_ref(&hex_models));
+        assert!(
+            refused.is_err(),
+            "removing inside Hex's dir must be refused"
+        );
+        assert_eq!(fs::read(&shared).unwrap(), bytes, "shared file changed");
+        assert_eq!(
+            fs::read_dir(&hex_models)
+                .unwrap()
+                .flatten()
+                .map(|e| e.file_name())
+                .collect::<Vec<_>>(),
+            vec![std::ffi::OsString::from(id)]
+        );
+
+        store.remove_with_hex_dirs(id, &[]).unwrap();
+        assert!(!dir.exists());
+        let hex_id = catalog()
+            .iter()
+            .find(|m| m.runtime == Runtime::Hex)
+            .expect("a hex catalog model")
+            .id;
+        assert!(store.remove_with_hex_dirs(hex_id, &[]).is_err());
+    }
+
+    /// A reader that yields a few bytes then resets, like a connection
+    /// dropped mid-body.
+    struct ResetReader {
+        left: usize,
+    }
+    impl Read for ResetReader {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            if self.left == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::ConnectionReset,
+                    "connection reset mid-body",
+                ));
+            }
+            let n = self.left.min(buffer.len());
+            buffer[..n].fill(7);
+            self.left -= n;
+            Ok(n)
+        }
+    }
+
+    /// A source that accepts every ranged request (206, valid range) and
+    /// then resets mid-body on every piece.
+    struct AlwaysResets {
+        fetches: u32,
+        total: u64,
+    }
+    impl PieceSource for AlwaysResets {
+        fn fetch(&mut self, offset: u64, range_end: u64) -> io::Result<PieceResponse> {
+            self.fetches += 1;
+            Ok(PieceResponse {
+                status: 206,
+                content_range: format!("bytes {offset}-{range_end}/{}", self.total),
+                content_length: Some(range_end - offset + 1),
+                reader: Box::new(ResetReader { left: 10 }),
+            })
+        }
+        fn reset(&mut self) {}
+    }
+
+    #[test]
+    fn a_server_always_resetting_mid_body_trips_the_retry_cap() {
+        let root = tempfile::tempdir().unwrap();
+        let part = root.path().join("synthetic.bin.part");
+        let mut source = AlwaysResets {
+            fetches: 0,
+            total: 1_000_000,
+        };
+        let check = || Ok(());
+        let result = download_pieces(
+            &mut source,
+            &part,
+            1_000_000,
+            0,
+            &check,
+            &mut |_| {},
+            &mut |_| {},
+        );
+        assert!(result.is_err(), "must fail after the cap, got {result:?}");
+        assert_eq!(
+            source.fetches, PIECE_ATTEMPTS,
+            "the cap trips after PIECE_ATTEMPTS consecutive mid-body resets"
+        );
+    }
+
+    /// A server/proxy that strips `Range`: every request, whatever the
+    /// offset, gets a 200 with the whole body from byte 0.
+    struct RangeIgnoring {
+        fetches: u32,
+        body: Vec<u8>,
+    }
+    impl PieceSource for RangeIgnoring {
+        fn fetch(&mut self, _offset: u64, _range_end: u64) -> io::Result<PieceResponse> {
+            self.fetches += 1;
+            Ok(PieceResponse {
+                status: 200,
+                content_range: String::new(),
+                content_length: Some(self.body.len() as u64),
+                reader: Box::new(io::Cursor::new(self.body.clone())),
+            })
+        }
+        fn reset(&mut self) {}
+    }
+
+    #[test]
+    fn a_range_ignoring_server_is_streamed_whole_in_one_pass() {
+        let total = FIRST_PIECE + 100_000;
+        let root = tempfile::tempdir().unwrap();
+        let part = root.path().join("synthetic.bin.part");
+        let mut source = RangeIgnoring {
+            fetches: 0,
+            body: vec![7; total as usize],
+        };
+        let check = || Ok(());
+        let result = download_pieces(
+            &mut source,
+            &part,
+            total,
+            FIRST_PIECE,
+            &check,
+            &mut |_| {},
+            &mut |_| {},
+        );
+        assert_eq!(result.unwrap(), total);
+        assert_eq!(source.fetches, 1, "one whole-body pass, no re-requests");
+        assert_eq!(fs::metadata(&part).unwrap().len(), total);
+    }
+
+    #[test]
+    fn a_range_ignoring_server_with_a_short_body_fails_instead_of_looping() {
+        let total = FIRST_PIECE + 100_000;
+        let root = tempfile::tempdir().unwrap();
+        let part = root.path().join("synthetic.bin.part");
+        let mut source = RangeIgnoring {
+            fetches: 0,
+            body: vec![7; 10],
+        };
+        let check = || Ok(());
+        let result = download_pieces(
+            &mut source,
+            &part,
+            total,
+            FIRST_PIECE,
+            &check,
+            &mut |_| {},
+            &mut |_| {},
+        );
+        let error = result.unwrap_err();
+        assert!(
+            error.to_string().contains("ignored the download range"),
+            "{error}"
+        );
+        assert_eq!(source.fetches, 1, "must terminate, not re-request forever");
+    }
+
     #[test]
     fn verification_rejects_same_size_corruption_truncation_and_cancellation() {
         let root = tempfile::tempdir().unwrap();

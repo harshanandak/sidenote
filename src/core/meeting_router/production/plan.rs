@@ -116,8 +116,7 @@ fn produce_plan(
     let store = model_catalog::ModelStore::new(config.pipeline.model_state_dir.clone());
     let started = Instant::now();
     remaining(deadline)?;
-    let mut vad =
-        vad::Silero::load(&store, &config.pipeline.runtime_dll).map_err(|_| "VAD unavailable")?;
+    let mut vad = vad::Silero::load(&store).map_err(|_| "VAD unavailable")?;
     let mut tracks = Vec::new();
     for track in &manifest.tracks {
         let path = folder.join(format!("{}.wav", track.track));

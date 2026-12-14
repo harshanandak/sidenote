@@ -126,6 +126,14 @@ fn does_not_follow_redirect() {
 }
 
 #[test]
+fn needs_download_runtime_is_unavailable() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = consented(&dir.path().join("host.dpapi"));
+    let reply = r#"{"api":1,"role":"server","asr":{"state":"needs-download","reason":"runtime-needs-download","loaded":false,"runtime_version":null,"languages":[],"models":[]}}"#;
+    assert_eq!(fake_probe(&host, 200, reply), Some(Status::Unavailable));
+}
+
+#[test]
 fn rejects_unknown_runtime_state() {
     let dir = tempfile::tempdir().unwrap();
     let host = consented(&dir.path().join("host.dpapi"));

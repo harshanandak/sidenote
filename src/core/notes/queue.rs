@@ -559,6 +559,27 @@ pub(crate) fn enqueue_in(
     enqueue_request(root, meetings, id, mode, settings, false).map(|_| ())
 }
 
+/// Metadata-only twin of the unchanged-job answer in `enqueue_request`.
+/// A job already recorded at the folder's current input revision needs no
+/// eligibility classification, which rereads the whole transcript. Any
+/// failure to prove that here falls through to the full admission path.
+fn unchanged_existing(root: &Path, meetings: &Path, id: &str) -> Option<Admission> {
+    let source = core::meeting_parts::source(root, meetings, id);
+    let folder = source.join(id);
+    let revision = core::recording_source::revision::input(&folder).ok()?;
+    let job = read(root, id).ok()??;
+    let unchanged = job.input_revision.as_ref() == Some(&revision)
+        && (!matches!(job.state, JobState::Done { .. })
+            || folder.join("english-summary.json").is_file());
+    if !unchanged {
+        return None;
+    }
+    match current_binding(root, id, job.input_revision.as_deref()) {
+        Ok(_) => Some(Admission::Existing(job.generation)),
+        Err(_) => None,
+    }
+}
+
 pub(crate) fn enqueue_request(
     root: &Path,
     meetings: &Path,
@@ -567,7 +588,6 @@ pub(crate) fn enqueue_request(
     settings: &NotesSettings,
     confirmed_regeneration: bool,
 ) -> io::Result<Admission> {
-    let _update_activity = crate::updates::activity(crate::updates::ActivityKind::NotesEnqueue)?;
     let Some(_recycle) = core::meeting_delete::claim_write(root, id)? else {
         return Ok(Admission::Skipped);
     };
@@ -588,11 +608,17 @@ pub(crate) fn enqueue_request(
         return Ok(Admission::Skipped);
     }
     if mode.is_none()
+        && let Some(admission) = unchanged_existing(root, meetings, id)
+    {
+        return Ok(admission);
+    }
+    if mode.is_none()
         && core::recording_guard::eligibility(root, meetings, id)?
             != core::recording_guard::Eligibility::Eligible
     {
         return Ok(Admission::Skipped);
     }
+    let _update_activity = crate::updates::activity(crate::updates::ActivityKind::NotesEnqueue)?;
     let source = core::meeting_parts::source(root, meetings, id);
     let meetings = source.as_path();
     let revision = core::recording_source::revision::input(&meetings.join(id))?;
@@ -1689,6 +1715,7 @@ pub fn catch_up(mut activity: Option<&mut crate::updates::ActivityGuard>) -> io:
     #[cfg(windows)]
     let root_meta = fs::metadata(core::meetings_dir())?;
     let mut failure = None;
+    let mut staged_enqueue = false;
     for entry in fs::read_dir(core::meetings_dir()).at(Stage::CatchUpMeetings)? {
         let entry = entry.at(Stage::CatchUpMeetings)?;
         let id = entry.file_name().to_string_lossy().into_owned();
@@ -1714,7 +1741,10 @@ pub fn catch_up(mut activity: Option<&mut crate::updates::ActivityGuard>) -> io:
             continue;
         }
         if valid_id(&id) {
-            stage("enqueue");
+            if !staged_enqueue {
+                stage("enqueue");
+                staged_enqueue = true;
+            }
             let queued = enqueue_in(
                 &core::state_dir(),
                 &core::meetings_dir(),
@@ -1723,7 +1753,6 @@ pub fn catch_up(mut activity: Option<&mut crate::updates::ActivityGuard>) -> io:
                 &settings,
             )
             .at(Stage::CatchUpEnqueue);
-            stage("meeting scan");
             if let Err(error) = queued {
                 failure.get_or_insert(error);
             }
@@ -1731,6 +1760,127 @@ pub fn catch_up(mut activity: Option<&mut crate::updates::ActivityGuard>) -> io:
     }
     start_worker_with(stage)?;
     failure.map_or(Ok(()), Err)
+}
+/// Runs notes catch-up only for the specified dirty meeting IDs without scanning the corpus.
+pub(crate) fn catch_up_ids(
+    ids: &std::collections::BTreeSet<String>,
+    mut activity: Option<&mut crate::updates::ActivityGuard>,
+) -> io::Result<()> {
+    let _stage = core::idle_pass::Span::begin("notes_catch_up");
+    if let Some(activity) = activity.as_mut() {
+        activity.notes_catch_up();
+    }
+    let stage = |stage: &str| {
+        if let Some(activity) = activity.as_ref() {
+            activity.stage(stage);
+        }
+    };
+    if ids.is_empty() {
+        return Ok(());
+    }
+    stage("settings read");
+    let Some(settings) = store_io::defer_busy(super::settings()).at(Stage::NotesSettingsRead)?
+    else {
+        return Ok(());
+    };
+    if settings.engine() != Engine::App {
+        return Ok(());
+    }
+    stage("meeting scan");
+    let root = core::state_dir();
+    let meetings = core::meetings_dir();
+    #[cfg(windows)]
+    let delivered = core::recording_source::delivered(&root.join("local/recording-source.json"))
+        .unwrap_or_default();
+    #[cfg(windows)]
+    let root_meta = if meetings.exists() {
+        store_io::reject_reparse(&meetings)?;
+        Some(fs::metadata(&meetings)?)
+    } else {
+        None
+    };
+    let mut failure = None;
+    let mut staged_enqueue = false;
+    for id in ids {
+        if !valid_id(id) {
+            continue;
+        }
+        let source = core::meeting_parts::source(&root, &meetings, id);
+        let folder = source.join(id);
+        let Ok(directory_meta) = fs::symlink_metadata(&folder) else {
+            continue;
+        };
+        #[cfg(windows)]
+        if source == meetings
+            && root_meta.as_ref().is_some_and(|meta| {
+                core::recording_source::revision::input_with_metadata(
+                    &folder,
+                    meta,
+                    &directory_meta,
+                )
+                .is_ok_and(|revision| delivered.get(id) == Some(&revision))
+            })
+            && ((directory_meta.is_dir()
+                && !crate::platform::linked(&directory_meta)
+                && meeting_job::preserve_summary(&folder, false))
+                || core::recording_guard::receipt(&root, id)
+                    == core::recording_guard::Eligibility::Short)
+        {
+            continue;
+        }
+        #[cfg(not(windows))]
+        let _ = directory_meta;
+        if !staged_enqueue {
+            stage("enqueue");
+            staged_enqueue = true;
+        }
+        let queued = enqueue_in(&root, &source, id, None, &settings).at(Stage::CatchUpEnqueue);
+        if let Err(error) = queued {
+            failure.get_or_insert(error);
+        }
+    }
+    start_worker_with(stage)?;
+    failure.map_or(Ok(()), Err)
+}
+/// Earliest future retry timestamp in epoch milliseconds among pending notes jobs.
+pub(crate) fn next_retry_at(root: &Path, time: i64) -> Option<i64> {
+    if store_io::reject_reparse(&jobs(root)).is_err() {
+        return None;
+    }
+    let suppressed = core::meeting_delete::suppressed_ids(root).ok()?;
+    let entries = fs::read_dir(jobs(root)).ok()?;
+    let mut earliest: Option<i64> = None;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().is_none_or(|s| s != "json") {
+            continue;
+        }
+        let Some(id) = path.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if !valid_id(id) || suppressed.contains(id) {
+            continue;
+        }
+        let Ok(Some(job)) = scheduled_job(root, id) else {
+            continue;
+        };
+        let due = match job.state {
+            JobState::BackendError {
+                next_try_ms: Some(at),
+                ..
+            } if at > time => Some(at),
+            JobState::Queued | JobState::Running | JobState::InputBlocked
+                if job.message == WAITING_FOR_TRANSCRIPT =>
+            {
+                job.next_try_at.filter(|&at| at > time)
+            }
+            _ => None,
+        };
+        if let Some(at) = due {
+            earliest = Some(earliest.map_or(at, |prev| prev.min(at)));
+        }
+    }
+    earliest
 }
 pub fn start_worker() -> io::Result<()> {
     start_worker_with(|_| {})

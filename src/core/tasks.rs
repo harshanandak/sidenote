@@ -40,7 +40,7 @@ fn read_json<T: Default + DeserializeOwned>(path: &Path) -> io::Result<T> {
 
 // ---- the pipeline's tasks.json -------------------------------------------------------------
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct TaskTag {
     /// Index into the meeting's `todo` list.
     pub i: usize,
@@ -51,7 +51,7 @@ pub struct TaskTag {
     #[serde(default)]
     pub mine: Option<bool>,
 }
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct TasksFile {
     pub meeting_project: Option<String>,
@@ -61,6 +61,41 @@ pub struct TasksFile {
 pub type Pipeline = HashMap<String, TasksFile>;
 
 pub fn load_pipeline(meetings: &[Meeting]) -> Pipeline {
+    if super::file_reads::refreshing() && meetings.len() > 8 {
+        let workers = std::thread::available_parallelism()
+            .map_or(4, |n| n.get().clamp(2, 6))
+            .min(meetings.len());
+        let chunk_size = meetings.len().div_ceil(workers);
+        let chunks: Vec<_> = std::thread::scope(|s| {
+            let handles: Vec<_> = meetings
+                .chunks(chunk_size)
+                .map(|chunk| {
+                    s.spawn(move || {
+                        let scope = super::file_reads::Scope::begin();
+                        let items: Vec<_> = chunk
+                            .iter()
+                            .filter_map(|m| {
+                                let file =
+                                    read_json::<TasksFile>(&m.folder.join("tasks.json")).ok()?;
+                                Some((m.id.clone(), file))
+                            })
+                            .collect();
+                        (items, scope.take_cache())
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|handle| handle.join().unwrap())
+                .collect()
+        });
+        let mut out = HashMap::with_capacity(meetings.len());
+        for (items, cache) in chunks {
+            out.extend(items);
+            super::file_reads::merge_cache(cache);
+        }
+        return out;
+    }
     meetings
         .iter()
         .filter_map(|m| {
@@ -82,7 +117,7 @@ pub fn load_pipeline_in(root: &Path, meetings: &[Meeting]) -> Pipeline {
 // ---- projects.json -------------------------------------------------------------------------
 
 /// `projects.json` in the selected state folder. Unknown keys survive a write.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Projects {
     pub projects: Vec<String>,
@@ -290,7 +325,7 @@ impl ManualTask {
     }
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Overrides {
     /// Meeting id, then to-do index.

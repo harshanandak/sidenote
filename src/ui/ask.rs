@@ -16,11 +16,10 @@ use super::{
 };
 use regex::{Captures, Regex};
 use rune::{
-    Align, Anim, Curve, Easing, El, Key, KeyEvent, Shadow, Side, Spring, SpringPair, Transition,
-    Tx, col, el, row,
+    Align, Anim, El, Key, KeyEvent, Shadow, Side, Spring, SpringPair, Transition, Tx, col, el, row,
 };
 use rune_kit::{Kit, Markdown, MarkdownStyle, TextInput};
-use rune_motion::tokens::{SNAP, pair};
+use rune_motion::tokens::{CSS_ENTER, SNAP, pair};
 use sidenote::core::{
     self, Meeting, Message, ask::SUGGESTIONS, ask_all, ask_options::Thinking, runners::discovery,
 };
@@ -106,7 +105,6 @@ pub(super) fn link_citations(answer: &str, meetings: &[Meeting]) -> String {
 
 fn message(s: &State, k: &Kit, i: usize, m: &Message, p: Palette) -> El {
     let key = s.msg_key(i);
-    let from = s.back.as_deref() == Some(key.as_str());
     let user = m.role == "user";
     let body = if user {
         roles::TITLE.wrap(&m.text, p.ink)
@@ -134,6 +132,15 @@ fn message(s: &State, k: &Kit, i: usize, m: &Message, p: Palette) -> El {
         })
         .build(k)
     };
+    message_shell(s, i, m, p, body)
+}
+
+/// The question/answer block shell around a built body: key, back-highlight,
+/// entry transition, the stopped marker and the answer label.
+fn message_shell(s: &State, i: usize, m: &Message, p: Palette, body: El) -> El {
+    let key = s.msg_key(i);
+    let from = s.back.as_deref() == Some(key.as_str());
+    let user = m.role == "user";
     // A question and its answer read as one block; the hairline goes above each question.
     col()
         .key(key)
@@ -146,7 +153,7 @@ fn message(s: &State, k: &Kit, i: usize, m: &Message, p: Palette) -> El {
         .transition(if user {
             slide(8.0, pair::GLIDE)
         } else {
-            Transition::opacity()
+            Transition::opacity().springs(pair::SNAP)
         })
         .child(body)
         .children((!user && m.stopped).then(|| roles::META.wrap("Stopped", p.faint).mt(4.0)))
@@ -156,6 +163,164 @@ fn message(s: &State, k: &Kit, i: usize, m: &Message, p: Palette) -> El {
                 .key(format!("answer-model-{i}"))
                 .mt(4.0)
         }))
+}
+
+/// A finished saved message, reused across rebuilds until anything `message`
+/// reads changes: its whole text (so a same-length edit still rebuilds), role,
+/// stopped marker, the answer label (runner, model and fallback as resolved
+/// against the current runners), the back-highlight target, its element key,
+/// the citation modes plus a fingerprint of the meetings citations resolve
+/// against, the palette and the font epoch. The streaming reply in `thread`
+/// stays unmemoized so it keeps updating live.
+fn saved_message(s: &State, k: &Kit, i: usize, m: &Message, p: Palette, citations: u64) -> El {
+    let label = (m.role != "user").then(|| answer_label(s, m)).flatten();
+    let key = s.msg_key(i);
+    rune::memo::memo(
+        key.clone(),
+        (
+            key,
+            m.role.as_str(),
+            m.text.as_str(),
+            m.stopped,
+            label.as_deref(),
+            s.back.as_deref(),
+            s.ask_meeting_id().is_some(),
+            s.ask_current_live(),
+            citations,
+            super::theme::palette_epoch(&p),
+            rune::text::font_epoch(),
+        ),
+        || message(s, k, i, m, p),
+    )
+}
+
+/// The byte offset where the settled head of a streaming reply ends and its
+/// still-arriving tail begins: the last paragraph break, when neither side is
+/// part of a construct that continues across it (an open code fence, a quote
+/// or table row, or a list whose numbering a separate document would reset).
+/// The head then parses and builds once per completed paragraph (memoized
+/// below, and by Rune's parse cache) instead of on every token.
+fn stream_split(text: &str) -> Option<usize> {
+    let at = text.rfind("\n\n")? + 2;
+    if at >= text.len() {
+        return None;
+    }
+    let (head, tail) = text.split_at(at);
+    if head.matches("```").count() % 2 == 1 {
+        return None;
+    }
+    let first = tail.trim_start();
+    if first.starts_with('>') || first.starts_with('|') {
+        return None;
+    }
+    if matches!(first.split_whitespace().next(), Some("-" | "*" | "+")) {
+        return None;
+    }
+    if let Some(marker) = first.split(|c: char| c.is_whitespace()).next()
+        && marker.len() > 1
+        && marker.ends_with('.')
+        && marker[..marker.len() - 1]
+            .chars()
+            .all(|c| c.is_ascii_digit())
+    {
+        return None;
+    }
+    let last = head.trim_end_matches('\n').lines().last().unwrap_or("");
+    let last = last.trim_start();
+    if last.starts_with('|') || last.starts_with('>') {
+        return None;
+    }
+    Some(at)
+}
+
+/// The reply still streaming in, as a `message_shell` block. Finished
+/// paragraphs are one memoized Markdown (keyed on their whole text, the
+/// citation scope and fingerprint, the palette and the font epoch); only the
+/// tail paragraph rebuilds per token. Without a safe split the whole reply
+/// builds as before.
+fn streaming_message(s: &State, k: &Kit, p: Palette, run: &super::AskRun, citations: u64) -> El {
+    let i = s.saved.messages.len();
+    let key = s.msg_key(i);
+    let origin = key.clone();
+    let all = s.ask_meeting_id().is_none() && !s.ask_current_live();
+    let style = |k: &Kit| {
+        MarkdownStyle::from_kit(k)
+            .text(p.ink)
+            .muted(p.soft)
+            .link(p.ink)
+            .body_font(roles::READ.style())
+    };
+    let body = match stream_split(&run.text) {
+        Some(at) => {
+            let (head, tail) = run.text.split_at(at);
+            let origin_done = origin.clone();
+            let done = rune::memo::memo(
+                format!("{key}-settled"),
+                (
+                    head,
+                    all,
+                    citations,
+                    super::theme::palette_epoch(&p),
+                    rune::text::font_epoch(),
+                ),
+                || {
+                    Markdown::new(if all {
+                        link_citations(head, &s.meetings)
+                    } else {
+                        linkify(head)
+                    })
+                    .style(style(k))
+                    .on_link_tx(move |s: &mut State, url, tx| {
+                        if let Some(stamp) = url.strip_prefix("stamp:") {
+                            s.jump(stamp, origin_done.clone(), tx);
+                        } else if let Some(target) = url.strip_prefix("cite:") {
+                            s.open_citation(target, origin_done.clone(), tx);
+                        }
+                    })
+                    .build(k)
+                },
+            );
+            let live = Markdown::new(if all {
+                link_citations(tail, &s.meetings)
+            } else {
+                linkify(tail)
+            })
+            .style(style(k))
+            .on_link_tx(move |s: &mut State, url, tx| {
+                if let Some(stamp) = url.strip_prefix("stamp:") {
+                    s.jump(stamp, origin.clone(), tx);
+                } else if let Some(target) = url.strip_prefix("cite:") {
+                    s.open_citation(target, origin.clone(), tx);
+                }
+            })
+            .build(k);
+            col().w_full().child(done).child(live)
+        }
+        None => Markdown::new(if all {
+            link_citations(&run.text, &s.meetings)
+        } else {
+            linkify(&run.text)
+        })
+        .style(style(k))
+        .on_link_tx(move |s: &mut State, url, tx| {
+            if let Some(stamp) = url.strip_prefix("stamp:") {
+                s.jump(stamp, origin.clone(), tx);
+            } else if let Some(target) = url.strip_prefix("cite:") {
+                s.open_citation(target, origin.clone(), tx);
+            }
+        })
+        .build(k),
+    };
+    let label = Message {
+        role: "assistant".into(),
+        text: String::new(),
+        runner: Some(run.runner.clone()),
+        model: run.reported_model.clone(),
+        requested_model: run.requested_model.clone(),
+        fallback: run.fell_back,
+        ..Default::default()
+    };
+    message_shell(s, i, &label, p, body).role("status")
 }
 
 /// Show the provider and the reported model when available. Older messages can lack both.
@@ -193,7 +358,7 @@ fn motion_policy(s: &State) -> AskMotion {
     }
     AskMotion {
         card: pair::SNAP.enter,
-        chip_fade: Curve::tween(0.12, Easing::ENTER).into(),
+        chip_fade: CSS_ENTER.into(),
         chip_delay: 0.06,
         paint: pair::SNAP.exit,
     }
@@ -254,8 +419,13 @@ pub(super) fn focus_open(s: &mut State, tx: &mut Tx) -> bool {
     }
     if open != s.ask_open {
         // Focus is reported by a later poll, after the input event that caused it.
-        tx.animated();
-        let spring = if s.ask_settings.reduced_motion.get() {
+        let reduced = s.ask_settings.reduced_motion.get();
+        if reduced {
+            tx.instant();
+        } else {
+            tx.animated();
+        }
+        let spring = if reduced {
             Spring::NONE
         } else if open {
             pair::SNAP.enter
@@ -366,6 +536,46 @@ pub(super) fn raised(e: El, p: Palette) -> El {
         .shadow(8.0, 28.0, p.shadow)
 }
 
+/// What follows the saved messages in a thread: the running reply (or its
+/// progress placeholder), the unanswered notice, an error card and the
+/// endpoint details, each when present.
+fn thread_tail(s: &State, k: &Kit, id: &str, p: Palette, citations: u64) -> Vec<El> {
+    let mut out = Vec::new();
+    if let Some(run) = s.asks.get(id) {
+        out.push(if run.text.is_empty() {
+            progress(run, s, p)
+        } else {
+            streaming_message(s, k, p, run, citations)
+        });
+    }
+    let unanswered = !s.asks.contains_key(id)
+        && !s.ask_errors.contains_key(id)
+        && s.saved.messages.last().is_some_and(|m| m.role == "user");
+    if unanswered {
+        out.push(
+            roles::META
+                .wrap(
+                    "No answer was saved for this question. Ask it again to retry.",
+                    p.faint,
+                )
+                .px(crate::ui::kit::tokens::Space::X8)
+                .pb(crate::ui::kit::tokens::Space::X14),
+        );
+    }
+    if let Some(e) = s.ask_errors.get(id) {
+        out.push(answer_error(s, id, e, p));
+    }
+    if let Some(details) = endpoint_details(s, id, p) {
+        out.push(details);
+    }
+    out
+}
+
+/// Long threads virtualize saved messages, with the running reply, an error
+/// and the endpoint details in one tail row. Short threads keep a plain
+/// column so every element stays mounted (the endpoint recovery strip is
+/// found and measured offscreen) and scroll anchoring inside a tall message
+/// stays exact, which estimated virtual row heights miss at this Rune pin.
 fn thread(s: &State, k: &Kit, id: &str, p: Palette) -> Option<El> {
     let run = s.asks.get(id);
     let error = s.ask_errors.get(id);
@@ -438,59 +648,77 @@ fn thread(s: &State, k: &Kit, id: &str, p: Palette) -> Option<El> {
     if hidden {
         return Some(panel);
     }
-    let mut messages = col()
-        .w_full()
-        .px(10.0)
-        .py(2.0)
-        .growth(rune::GrowthSpec::default());
-    for (i, m) in s.saved.messages.iter().enumerate() {
-        if i > 0 && m.role == "user" {
-            messages = messages.child(hairline(p));
+    let citations = {
+        let mut hash = super::theme::Fnv::new();
+        for meeting in &s.meetings {
+            hash.text(&meeting.id);
+            hash.text(&meeting.title);
         }
-        messages = messages.child(message(s, k, i, m, p));
-    }
-    if let Some(run) = run {
-        if run.text.is_empty() {
-            messages = messages.child(progress(run, s, p));
-        } else {
-            messages = messages.child(
-                message(
-                    s,
-                    k,
-                    s.saved.messages.len(),
-                    &Message {
-                        role: "assistant".into(),
-                        text: run.text.clone(),
-                        runner: Some(run.runner.clone()),
-                        model: run.reported_model.clone(),
-                        requested_model: run.requested_model.clone(),
-                        fallback: run.fell_back,
-                        ..Default::default()
-                    },
-                    p,
-                )
-                .role("status"),
-            );
-        }
-    }
-    let unanswered = run.is_none()
-        && error.is_none()
-        && s.saved.messages.last().is_some_and(|m| m.role == "user");
-    if unanswered {
-        messages = messages.child(
-            roles::META
-                .wrap(
-                    "No answer was saved for this question. Ask it again to retry.",
-                    p.faint,
-                )
-                .px(8.0)
-                .pb(14.0),
+        hash.finish()
+    };
+    let saved_count = s.saved.messages.len();
+    let messages = if saved_count > 32 {
+        let unanswered = run.is_none()
+            && error.is_none()
+            && s.saved.messages.last().is_some_and(|m| m.role == "user");
+        let has_tail = run.is_some()
+            || error.is_some()
+            || unanswered
+            || s.ask_settings.connection.labels.contains_key(id);
+        let version = (
+            saved_count,
+            has_tail,
+            citations,
+            s.ask_meeting_id().is_some(),
+            s.ask_current_live(),
+            super::theme::palette_epoch(&p),
+            rune::text::font_epoch(),
         );
-    }
-    if let Some(e) = error {
-        messages = messages.child(answer_error(s, id, e, p));
-    }
-    messages = messages.children(endpoint_details(s, id, p));
+        let kit = k.clone();
+        let tail_id = id.to_string();
+        col()
+            .w_full()
+            .px(crate::ui::kit::tokens::Space::X10)
+            .py(crate::ui::kit::tokens::Space::X2)
+            .growth(rune::GrowthSpec::default())
+            .virtual_rows(
+                saved_count + usize::from(has_tail),
+                120.0,
+                move |s: &State, i| {
+                    if i < saved_count {
+                        std::borrow::Cow::Owned(s.msg_key(i))
+                    } else {
+                        std::borrow::Cow::Borrowed("ask-thread-tail")
+                    }
+                },
+                move |s: &State, i| {
+                    if i >= saved_count {
+                        return col()
+                            .w_full()
+                            .children(thread_tail(s, &kit, &tail_id, p, citations));
+                    }
+                    let m = &s.saved.messages[i];
+                    col()
+                        .w_full()
+                        .children((i > 0 && m.role == "user").then(|| hairline(p)))
+                        .child(saved_message(s, &kit, i, m, p, citations))
+                },
+            )
+            .virtual_rows_version(version)
+    } else {
+        let mut short = col()
+            .w_full()
+            .px(crate::ui::kit::tokens::Space::X10)
+            .py(crate::ui::kit::tokens::Space::X2)
+            .growth(rune::GrowthSpec::default());
+        for (i, m) in s.saved.messages.iter().enumerate() {
+            if i > 0 && m.role == "user" {
+                short = short.child(hairline(p));
+            }
+            short = short.child(saved_message(s, k, i, m, p, citations));
+        }
+        short.children(thread_tail(s, k, id, p, citations))
+    };
     // Leave room for the document and any open transcript above the dock.
     let max_h = if s.on_live() {
         (s.pane_h.get() * 0.5).clamp(180.0, 460.0)
@@ -536,7 +764,7 @@ fn answer_error(s: &State, id: &str, error: &str, p: Palette) -> El {
             let question = question.clone();
             button("Try again", "ask-retry", ButtonRole::Secondary, p)
                 .button_disabled(!s.question.text.is_empty() && s.question.text != question.text)
-                .on_press_tx(move |s: &mut State, tx| {
+                .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                     s.send_question(&question.text, question.id.as_deref());
                     keep_question_focus(s, tx);
                 })
@@ -548,7 +776,7 @@ fn answer_error(s: &State, id: &str, error: &str, p: Palette) -> El {
             ButtonRole::Secondary,
             p,
         )
-        .on_press_tx(|s: &mut State, tx| {
+        .on_press(|s: &mut State, tx: &mut rune::Tx| {
             if s.ask_settings.connection.settings.enabled {
                 s.open_connection_settings();
             } else {
@@ -818,7 +1046,7 @@ fn mount_ask_menus(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>, shown: u
             layer,
             runner_choice(s, p),
             (PICKER_KEY, "Ask model", "ask-wrap", 8.0),
-            close_model_picker,
+            close_model_picker_keep_refresh,
         );
     } else if s.ask_settings.scope_open && !no_agent && (card_open(s) || s.on_live()) {
         let placement = if prompts_open(s) {
@@ -890,7 +1118,7 @@ fn options_choices(s: &State, p: Palette, shown: usize) -> AskMenu {
                     .key("ask-options-scope")
                     .h(42.0)
                     .autofocus()
-                    .on_press_tx(open(Scope, scope_item)),
+                    .on_press(open(Scope, scope_item)),
             );
             let model = ask_menu_row("Model", p, Some(&picker_label(s)))
                 .key("ask-options-model")
@@ -899,7 +1127,7 @@ fn options_choices(s: &State, p: Palette, shown: usize) -> AskMenu {
             menu.item(if connected && s.asks.contains_key(&s.ask_key()) {
                 ask_menu_disabled(model)
             } else {
-                model.on_press_tx(move |s: &mut State, tx| {
+                model.on_press(move |s: &mut State, tx: &mut rune::Tx| {
                     s.ask_settings.scope_open = false;
                     if connected && !local_picker::configured(s) {
                         s.open_connection_settings();
@@ -912,7 +1140,7 @@ fn options_choices(s: &State, p: Palette, shown: usize) -> AskMenu {
                 ask_menu_row("Mode", p, Some("Read only"))
                     .key("ask-options-mode")
                     .h(42.0)
-                    .on_press_tx(open(Mode, "ask-options-read-only")),
+                    .on_press(open(Mode, "ask-options-read-only")),
             );
         }
     }
@@ -924,7 +1152,7 @@ fn prompt_choices(s: &State, p: Palette, shown: usize, menu: &mut AskMenu) {
         menu.item(
             ask_menu_row(prompt, p, None)
                 .key(format!("{OPTIONS_KEY}-prompt-{prompt}"))
-                .on_press_tx(move |s: &mut State, tx| {
+                .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                     s.ask_settings.scope_open = false;
                     submit(s, prompt, tx);
                 }),
@@ -970,6 +1198,14 @@ fn scope_choices(s: &State, p: Palette, menu: &mut AskMenu) {
 pub(super) fn close_model_picker(s: &mut State) {
     s.ask_settings.local_picker.invalidate();
     discard_runner_refresh(s);
+    s.runner_open = false;
+}
+
+/// Escape/outside-click dismissal of the picker menu: close without discarding
+/// a pending discovery, so its result still applies on the next poll
+/// (poll_runner_refresh takes a finished result before discarding).
+fn close_model_picker_keep_refresh(s: &mut State) {
+    s.ask_settings.local_picker.invalidate();
     s.runner_open = false;
 }
 
@@ -1045,9 +1281,6 @@ fn start_runner_refresh(s: &mut State, tx: &mut Tx) {
 
 pub(super) fn poll_runner_refresh(s: &mut State, tx: &mut Tx) -> bool {
     let visible = checking_runners(s) && !local_picker::configured(s);
-    if !visible {
-        discard_runner_refresh(s);
-    }
     let defer = visible && tx.input_waiting();
     if defer {
         // Let queued input reach the picker before its focused row can disappear.
@@ -1059,8 +1292,16 @@ pub(super) fn poll_runner_refresh(s: &mut State, tx: &mut Tx) -> bool {
             start_runner_refresh(s, tx);
             return true;
         }
-        None => return false,
+        None => {
+            if !visible {
+                discard_runner_refresh(s);
+            }
+            return false;
+        }
     };
+    if !visible && result.is_err() {
+        return false;
+    }
     s.apply_runner_discovery(result);
     if let PickerPage::Models(agent) = s.ask_settings.picker_page
         && tx.focused() == Some(PICKER_RECOVERY)
@@ -1125,7 +1366,7 @@ fn options_button(s: &State, k: &Kit, p: Palette, icon_only: bool, layer: &mut V
             .inert()
             .dim(0.0),
     )
-    .on_press_tx(toggle)
+    .on_press(toggle)
     .on_key(move |s, event, tx| {
         if event.key != Key::Enter || event.mods != rune::Mods::default() {
             return false;
@@ -1312,7 +1553,7 @@ fn picker_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 fn picker_press(row: El, key: Key, press: impl Fn(&mut State, &mut Tx) + Clone + 'static) -> El {
-    row.on_press_tx(press.clone()).on_key(move |s, e, tx| {
+    row.on_press(press.clone()).on_key(move |s, e, tx| {
         if e.key != key || e.mods != rune::Mods::default() {
             return false;
         }
@@ -1409,7 +1650,7 @@ fn runner_choice(s: &State, p: Palette) -> AskMenu {
                     .hover(fill)
                     .focus_fill(fill)
                     .key(effort_key(level))
-                    .on_press_tx(move |s: &mut State, tx| {
+                    .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                         if checking_runners(s) || s.runner_error.is_some() {
                             return;
                         }
@@ -1491,7 +1732,7 @@ fn runner_choice(s: &State, p: Palette) -> AskMenu {
             ask_menu_row("Try again", p, None)
                 .key(PICKER_RECOVERY)
                 .autofocus()
-                .on_press_tx(move |s: &mut State, tx| {
+                .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                     start_runner_refresh(s, tx);
                     open_picker_models(s, tx, agent, 0);
                 }),
@@ -1526,12 +1767,14 @@ fn missing_agents(s: &State) -> Vec<&'static str> {
 fn picker_back_row(label: &str, p: Palette) -> El {
     ask_menu_row(label, p, None)
         .key(format!("{PICKER_KEY}-back"))
-        .on_press_tx(|s: &mut State, tx| {
+        .on_press(|s: &mut State, tx: &mut rune::Tx| {
             picker_back(s, tx);
         })
 }
 
 pub(super) const DOCK_BUTTON: f32 = 32.0;
+/// Gap between the floating recording capsule and the Ask bar beside it.
+const CAPSULE_GAP: f32 = crate::ui::kit::tokens::Space::X12;
 pub(super) const FADE_CLEAR: f32 = 190.0;
 
 fn scope_text(s: &State) -> &'static str {
@@ -1625,7 +1868,7 @@ fn focus_layer_button(e: El, p: Palette, choose: fn(&mut State, &mut Tx)) -> El 
         .focus_ring(1.0, -1.0, p.accent)
         .preserve_focus_on_press(true)
         .help_above()
-        .on_press_tx(choose)
+        .on_press(choose)
         .on_key(move |s, e, tx| {
             if e.key != Key::Enter || e.mods != rune::Mods::default() {
                 return false;
@@ -1704,7 +1947,7 @@ fn quick_chips(s: &State, p: Palette, reading: bool, motion: AskMotion, height: 
     let chips = prompt_list(s).into_iter().take(quick_chip_count(s, reading)).enumerate().map(|(index, prompt)| {
         chip(row().items_center().child(roles::CONTROL.line(prompt, p.ink)))
             .key(format!("ask-quick-{index}")).label(format!("Ask: {prompt}"))
-            .fill(p.sel).on_press_tx(move |s: &mut State, tx| submit(s, prompt, tx))
+            .fill(p.sel).on_press(move |s: &mut State, tx: &mut rune::Tx| submit(s, prompt, tx))
     });
     row().key("ask-chip-row").w_full()
         .h(height)
@@ -1783,7 +2026,7 @@ fn action(s: &State, p: Palette, pending: bool, empty: bool) -> El {
             .transition(replace)
             .opacity_motion(SNAP)
             .dim(if stopping { 0.5 } else { 1.0 })
-            .on_press_tx(|s: &mut State, tx| {
+            .on_press(|s: &mut State, tx: &mut rune::Tx| {
                 s.stop_ask();
                 keep_question_focus(s, tx);
             }),
@@ -1816,7 +2059,7 @@ fn action(s: &State, p: Palette, pending: bool, empty: bool) -> El {
     if empty {
         slot.child(send.disabled(true).inert())
     } else {
-        slot.child(send.on_press_tx(|s: &mut State, tx| {
+        slot.child(send.on_press(|s: &mut State, tx: &mut rune::Tx| {
             let q = s.question.text.clone();
             submit(s, &q, tx);
         }))
@@ -1832,13 +2075,18 @@ fn hidden_bar(s: &State, p: Palette, lead: Option<El>, gutter: f32, bottom_inset
         .help("Show Ask (Ctrl+J)")
         .help_above()
         .preserve_focus_on_press(true)
-        .on_press_tx(|s: &mut State, tx| s.toggle_ask_hidden(tx));
+        .on_press(|s: &mut State, tx: &mut rune::Tx| s.toggle_ask_hidden(tx));
+    let capsule_gap = if lead.is_some() && s.app_w.get() - super::nav::width(s) >= 600.0 {
+        CAPSULE_GAP
+    } else {
+        crate::ui::kit::tokens::Space::X8
+    };
     let bar = row()
         .key("ask-hidden-bar")
         .w_full()
         .items_center()
         .justify_end()
-        .gap(8.0)
+        .gap(capsule_gap)
         .children(lead)
         .child(show);
     let stack = col()
@@ -1851,7 +2099,36 @@ fn hidden_bar(s: &State, p: Palette, lead: Option<El>, gutter: f32, bottom_inset
     place(s, stack, bottom_inset)
 }
 
+/// The recording pill alone, pinned to the bottom corner where the Ask bar
+/// sits, for pages that mount no Ask bar (Settings).
+pub(super) fn recording_dock(s: &State, p: Palette) -> Option<El> {
+    let lead = super::live::parts_control(s, p)?;
+    let bar = row()
+        .key("ask-bar-row")
+        .w_full()
+        .items_center()
+        .justify_end()
+        .child(lead);
+    let stack = col()
+        .key("ask-stack")
+        .w_full()
+        .items_end()
+        .px(16.0)
+        .child(bar);
+    Some(
+        col()
+            .key("ask-overlay")
+            .pin(Some(0.0), None, Some(0.0), Some(0.0))
+            .items_center()
+            .pb(SAVED_MEETING_ASK_INSET)
+            .child(stack.min_h(0.0).shrink()),
+    )
+}
+
 /// Pinned to the bottom of the meeting pane or the home page, over what is behind it.
+/// The recording pill rides beside the bar on every page (issue 1175, rule 3),
+/// gated on a live session, a selected meeting or the recorder running so idle
+/// pages neither build it nor read a meeting file for it.
 pub fn overlay(
     s: &State,
     k: &Kit,
@@ -1859,7 +2136,9 @@ pub fn overlay(
     scroll: impl Into<Option<&'static str>>,
     layer: &mut Vec<El>,
 ) -> El {
-    overlay_at(s, k, p, layer, None, None, (None, scroll.into()))
+    let lead = (s.live.is_some() || s.selected.is_some() || s.hex_recording())
+        .then(|| super::live::parts_control(s, p));
+    overlay_at(s, k, p, layer, lead.flatten(), None, (None, scroll.into()))
 }
 
 /// The bar with room for more: `lead` sits beside the pill, and
@@ -1893,6 +2172,24 @@ pub(super) fn reading_overlay(
 ) -> El {
     let scroll = placement.scroll;
     overlay_at(s, k, p, layer, lead, None, (Some(placement), Some(scroll)))
+}
+
+/// Places `lead` in its own capsule beside `bar` at wider widths, bottoms
+/// aligned, or returns `bar` alone when `lead` rides inside the bar.
+fn with_capsule(lead: Option<El>, bar: El, outside: bool, width: f32, bottom_pad: f32) -> El {
+    if outside {
+        row()
+            .key("ask-bar-row")
+            .w_full()
+            .max_w(width)
+            .self_center()
+            .gap(CAPSULE_GAP)
+            .items_end()
+            .children(lead.map(|lead| lead.pb(bottom_pad)))
+            .child(bar.grow(1.0).min_w(0.0))
+    } else {
+        bar
+    }
 }
 
 fn overlay_at(
@@ -1986,7 +2283,7 @@ fn overlay_at(
                     super::widgets::ButtonRole::Primary,
                     p,
                 )
-                .on_press_tx(|s: &mut State, tx| s.go_back(tx)),
+                .on_press(|s: &mut State, tx: &mut rune::Tx| s.go_back(tx)),
             ),
         );
     }
@@ -2044,6 +2341,7 @@ fn overlay_at(
         80.0
     };
     let compact_lead = open && compact && lead.is_some();
+    let capsule_outside = lead.is_some() && !compact;
     let (left, right, gap) = if compact_lead {
         (3.0, 3.0, 1.0)
     } else if compact && !open {
@@ -2083,17 +2381,31 @@ fn overlay_at(
         .w_full()
         .motion(motion.card)
         .child(chips);
-    let wrap = col()
-        .key("ask-wrap")
+    let wrap = if capsule_outside {
+        col()
+            .key("ask-wrap")
+            .px(layer_pad)
+            .pb(layer_bottom_pad)
+            .radius(wrap_radius)
+            .motion(motion.card)
+            .child(top_slot)
+    } else {
+        col()
+            .key("ask-wrap")
+            .w_full()
+            .max_w(ask_width + 2.0 * layer_pad)
+            .self_center()
+            .px(layer_pad)
+            .pb(layer_bottom_pad)
+            .radius(wrap_radius)
+            .motion(motion.card)
+            .child(top_slot)
+    };
+    let pill = col()
+        .key("ask-pill")
         .w_full()
-        .max_w(ask_width + 2.0 * layer_pad)
-        .self_center()
-        .px(layer_pad)
-        .pb(layer_bottom_pad)
-        .radius(wrap_radius)
-        .motion(motion.card)
-        .child(top_slot);
-    let pill = col().key("ask-pill").w_full().radius(ASK_HEIGHT / 2.0);
+        .radius(crate::ui::kit::tokens::Radius::ASK)
+        .pixel_snap(false);
     // The focus surface extends below the field without moving the field.
     let dock = col()
         .key("ask-controls")
@@ -2111,7 +2423,11 @@ fn overlay_at(
     };
     mount_ask_menus(s, k, p, layer, shown_quick_chips(s, pending, reading_dock));
     if no_agent {
-        let field = field.children(lead);
+        let (field, capsule_lead) = if capsule_outside {
+            (field, lead)
+        } else {
+            (field.children(lead), None)
+        };
         let field = if super::ai_notes::setup_visible(s) && !s.ai_notes.ask_setup_open {
             field.child(
                 super::widgets::action("Ask anything", p)
@@ -2136,7 +2452,14 @@ fn overlay_at(
                 )
         };
         let pill = raised(pill.child(field), p);
-        let dock = dock.child(wrap.child(pill));
+        let bar = with_capsule(
+            capsule_lead,
+            wrap.child(pill),
+            capsule_outside,
+            ask_width + 2.0 * layer_pad,
+            layer_bottom_pad,
+        );
+        let dock = dock.child(bar);
         return place(s, stack.child(dock), bottom_inset);
     }
     let input = TextInput::new(&s.question)
@@ -2210,8 +2533,12 @@ fn overlay_at(
     } else {
         pill.focus_within_ring(1.5, -1.5, p.accent)
     };
+    let (field, capsule_lead) = if capsule_outside {
+        (field, lead)
+    } else {
+        (field.children(lead), None)
+    };
     let field = field
-        .children(lead)
         .child(input)
         .children(show_mic.then(|| microphone(p)))
         .children(show_options.then(|| options_button(s, k, p, options_icon_only, layer)))
@@ -2224,9 +2551,16 @@ fn overlay_at(
     let wrap = wrap
         .fill(if open { fill } else { rune::Color::TRANSPARENT })
         .shadow(y, blur, p.shadow)
-        .on_press_tx(|_: &mut State, tx| tx.focus("ask-input", false))
+        .on_press(|_: &mut State, tx: &mut rune::Tx| tx.focus("ask-input", false))
         .child(pill);
-    place(s, stack.child(dock.child(wrap)), bottom_inset)
+    let bar = with_capsule(
+        capsule_lead,
+        wrap,
+        capsule_outside,
+        ask_width + 2.0 * layer_pad,
+        layer_bottom_pad,
+    );
+    place(s, stack.child(dock.child(bar)), bottom_inset)
 }
 
 fn place(s: &State, stack: El, bottom_inset: f32) -> El {
@@ -2347,5 +2681,36 @@ mod meeting_agent_tests {
         run.starting_codex = false;
         run.turn_started = true;
         assert!(status(&run).0.starts_with("Thinking,"));
+    }
+}
+
+#[cfg(test)]
+mod stream_split_tests {
+    use super::stream_split;
+
+    #[test]
+    fn splits_before_the_last_paragraph() {
+        let text = "First para.\n\nSecond para.\n\nThird still arriving";
+        assert_eq!(
+            stream_split(text),
+            Some(text.len() - "Third still arriving".len())
+        );
+    }
+
+    #[test]
+    fn refuses_constructs_that_continue_across_the_break() {
+        assert_eq!(stream_split("```\ncode\n\nmore code"), None);
+        assert_eq!(stream_split("Intro.\n\n> quoted tail"), None);
+        assert_eq!(stream_split("Intro.\n\n| a | b |"), None);
+        assert_eq!(stream_split("Intro.\n\n- item tail"), None);
+        assert_eq!(stream_split("Intro.\n\n3. third item"), None);
+        assert_eq!(stream_split("| a |\n|---|\n| 1 |\n\ntail text"), None);
+    }
+
+    #[test]
+    fn refuses_no_break_and_empty_tail() {
+        assert_eq!(stream_split("only one paragraph"), None);
+        assert_eq!(stream_split("para.\n\n"), None);
+        assert_eq!(stream_split(""), None);
     }
 }

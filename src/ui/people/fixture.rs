@@ -58,7 +58,10 @@ pub(super) fn fixture(width: f32, height: f32) -> rune::Runtime<State> {
         crate::ui::view,
         (width, height),
         rune::Env::default(),
-        rune::text::TextSystem::new(crate::ui::theme::fonts(), (crate::ui::theme::SANS, "Inter")),
+        rune::text::TextSystem::new(
+            crate::ui::theme::fonts(),
+            (crate::ui::theme::SANS, "Inter Variable"),
+        ),
     );
     rt.settle_all();
     rt.frame(0.0);
@@ -70,8 +73,20 @@ pub(super) fn tap(rt: &mut rune::Runtime<State>, key: &str) {
     rt.pointer_move(x, y);
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
+    settle(rt);
+}
+
+pub(super) fn settle(rt: &mut rune::Runtime<State>) {
     rt.settle_all();
     rt.frame(0.2);
+    for _ in 0..200 {
+        if !rt.elements().iter().any(|e| e.exiting) {
+            break;
+        }
+        rt.frame(0.05);
+    }
+    rt.settle_all();
+    rt.frame(0.0);
 }
 
 #[test]
@@ -219,8 +234,7 @@ fn find_reveals_people_search_and_preserves_a_covering_team_draft() {
 
     let find = |rt: &mut rune::Runtime<State>| {
         rt.key(rune::Key::Command('f').into());
-        rt.settle_all();
-        rt.frame(0.0);
+        settle(rt);
         assert!(rt.find("people-panel").is_none());
         assert!(focused(rt, "people-search"));
     };

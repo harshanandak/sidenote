@@ -115,12 +115,13 @@ fn transcript_row_trees_preserve_source_order_and_metadata() {
         started: None,
         minutes: None,
         export_path: None,
+        tags: Vec::new(),
         search: String::new(),
     }];
     state.meeting_ui.tabs = true;
     state.highlight = Some(2);
     let palette = theme::palette(false);
-    let fonts = || TextSystem::new(theme::fonts(), (theme::SANS, "Inter"));
+    let fonts = || TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable"));
     let size = (390.0, 820.0);
     state.app_w.set(size.0);
     let mut rt = Runtime::with_text(state, full, size, Env::default(), fonts());

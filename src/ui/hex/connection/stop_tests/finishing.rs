@@ -154,11 +154,11 @@ fn acknowledged_stop_saves_the_original_part_and_intent() {
         assert_eq!(state.hex_stop_pending(), omit_id);
         assert_eq!(
             recorder_start_block_reason(&state),
-            Some(if omit_id {
-                WAIT_FOR_STOP
+            if omit_id {
+                Some(WAIT_FOR_STOP)
             } else {
-                stop::FINISHING
-            })
+                native_start_block_reason(&state, sidenote::recorder::native_availability())
+            }
         );
         let saved = receipt();
         if omit_id {

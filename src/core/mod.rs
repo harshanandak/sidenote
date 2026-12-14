@@ -13,6 +13,7 @@ pub use channel::{CHANNEL, Channel};
 pub mod asr;
 pub mod check_state;
 pub mod config;
+pub(crate) mod corpus_watch;
 pub mod engine_settings;
 pub mod export;
 pub(crate) mod failure;
@@ -22,6 +23,7 @@ pub(crate) mod hex_pin;
 pub mod home_rows;
 pub(crate) mod idle_pass;
 pub mod knowledge_scope;
+pub mod launch_snapshot;
 pub mod lid;
 pub mod meeting_completion;
 pub mod meeting_delete;
@@ -60,6 +62,8 @@ pub mod settle;
 pub mod speech_jobs;
 #[cfg(target_os = "linux")]
 pub mod speech_sessions;
+#[cfg(windows)]
+pub(crate) mod tls12;
 pub use paths::{configure_paths, is_proof_path};
 pub mod agent_tools;
 mod device;

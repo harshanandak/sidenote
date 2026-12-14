@@ -20,7 +20,12 @@ on:
       - tools/release_version.ps1
       - tools/install_release.ps1
       - tools/install_recovery_check.ps1
+      - tools/release_recorder_check.ps1
+      - src/recorder.rs
+      - crates/sidenote-recorder/**
       - tools/pack_release.ps1
+      - tools/test_pack_release_asr.py
+      - crates/sidenote-asr/**
       - src/main.rs
       - src/install_hooks_tests.rs
       - src/updates.rs
@@ -32,7 +37,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Versioned tag required for release builds or proofs, optional for Hex preparation
+        description: Versioned tag required for release builds or proofs
         type: string
         required: false
       channel:
@@ -44,11 +49,6 @@ on:
         description: Prove the published tag instead of building a release artifact
         type: boolean
         default: false
-      hex_qualification:
-        description: Hex qualification mode (full is reserved and currently refused)
-        type: choice
-        options: [none, prepare, full]
-        default: none
 
 env:
   RELEASE_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
@@ -63,55 +63,6 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' && !((github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'release-proof') }}
 
 jobs:
-  reject-hex-qualification:
-    name: Reject an unsupported Hex qualification dispatch
-    if: >-
-      github.event_name == 'workflow_dispatch' && inputs.hex_qualification != 'none' &&
-      (inputs.hex_qualification != 'prepare' || inputs.prove_published ||
-       github.ref != 'refs/heads/main' || !github.ref_protected)
-    runs-on: ubuntu-latest
-    timeout-minutes: 2
-    permissions: {}
-    steps:
-      - run: |
-          echo 'Hex preparation requires a protected main dispatch with prepare selected and published proof disabled.' >&2
-          exit 1
-
-  hex-qualification-prepare:
-    name: Prepare and observe the pinned Hex installer
-    if: >-
-      github.event_name == 'workflow_dispatch' && inputs.hex_qualification == 'prepare' &&
-      !inputs.prove_published && github.ref == 'refs/heads/main' && github.ref_protected
-    runs-on: windows-latest
-    timeout-minutes: 45
-    permissions:
-      contents: read
-    steps:
-      - name: Require the exact protected main ref
-        shell: pwsh
-        run: |
-          # Actions compares strings without case sensitivity.
-          if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
-              $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or $env:GITHUB_REF -cne 'refs/heads/main' -or
-              $env:GITHUB_REF_PROTECTED -cne 'true') {
-            [Console]::Error.WriteLine('Hex preparation requires a protected main dispatch.')
-            exit 1
-          }
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
-        id: python
-        with:
-          python-version: '3.11'
-          architecture: x64
-      - name: Run Hex installer preparation
-        shell: pwsh
-        env:
-          HEX_PREPARE_PYTHON: ${{ steps.python.outputs.python-path }}
-        run: pwsh -NoProfile -NonInteractive -File tools/qualify_hex_prepare.ps1 -PythonExe "$env:HEX_PREPARE_PYTHON"
-
   select-green-ci:
     name: Dry-run green main CI selection
     if: >-
@@ -207,7 +158,6 @@ jobs:
     needs: latest-candidate
     if: >-
       !cancelled() &&
-      (github.event_name != 'workflow_dispatch' || inputs.hex_qualification == 'none') &&
       (github.event_name != 'push' || !github.event.deleted) && !inputs.prove_published &&
       (github.event_name != 'pull_request' ||
        !((github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'release-proof')) &&
@@ -286,6 +236,48 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Velopack CLI installation failed.' }
           @($toolPath, $gnuBin) | Add-Content -LiteralPath $env:GITHUB_PATH -Encoding utf8
           "RUST_GNU_BIN=$gnuBin" | Add-Content -LiteralPath $env:GITHUB_ENV -Encoding utf8
+      # sidenote-asr is built for MSVC (static CRT, delay-loaded Vulkan loader);
+      # tools/pack_release.ps1 copies it beside sidenote.exe when SIDENOTE_ASR_EXE
+      # is set. Steps adapted from hex-upstream
+      # .github/workflows/build-desktop.yml (MIT). Releases stay parked: this
+      # only bundles the worker into packages the existing flow already builds.
+      - &asr-msvc-toolchain
+        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
+        with:
+          toolchain: stable
+          targets: x86_64-pc-windows-msvc
+      - &asr-vulkan-sdk
+        name: Install the Vulkan SDK
+        uses: humbletim/install-vulkan-sdk@30ba978f977e81b72d091fc8888feb1fb26f9aff # v1.2
+        with:
+          version: 1.4.309.0
+          cache: true
+      - &asr-spirv-headers
+        name: Install SPIRV-Headers for the Vulkan backend
+        shell: pwsh
+        run: |
+          vcpkg install spirv-headers:x64-windows
+          if ($LASTEXITCODE -ne 0) { throw "vcpkg install spirv-headers failed" }
+          $prefix = "$env:VCPKG_INSTALLATION_ROOT/installed/x64-windows" -replace '\\','/'
+          $combined = if ($env:CMAKE_PREFIX_PATH) { "$prefix;$env:CMAKE_PREFIX_PATH" } else { $prefix }
+          Add-Content $env:GITHUB_ENV "CMAKE_PREFIX_PATH=$combined"
+      - &asr-msvc-build
+        name: Build and bundle sidenote-asr.exe beside sidenote.exe
+        shell: pwsh
+        env:
+          RUSTUP_TOOLCHAIN: stable-x86_64-pc-windows-msvc
+        run: |
+          Push-Location crates/sidenote-asr
+          try {
+            & cargo build --release --locked --target x86_64-pc-windows-msvc
+            if ($LASTEXITCODE -ne 0) { throw 'sidenote-asr MSVC build failed.' }
+          } finally { Pop-Location }
+          $exe = Join-Path $PWD 'crates/sidenote-asr/target/x86_64-pc-windows-msvc/release/sidenote-asr.exe'
+          if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw "Built sidenote-asr.exe was not found at $exe" }
+          $stage = Join-Path $env:RUNNER_TEMP 'sidenote-asr'
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item -LiteralPath $exe -Destination (Join-Path $stage 'sidenote-asr.exe') -Force
+          "SIDENOTE_ASR_EXE=$(Join-Path $stage 'sidenote-asr.exe')" | Add-Content -LiteralPath $env:GITHUB_ENV -Encoding utf8
       - name: Build and validate Windows packages
         id: package
         shell: pwsh
@@ -351,6 +343,10 @@ jobs:
       - *msys2
       - *dotnet
       - *velopack
+      - *asr-msvc-toolchain
+      - *asr-vulkan-sdk
+      - *asr-spirv-headers
+      - *asr-msvc-build
       - name: Prove installed updates against an isolated feed
         shell: pwsh
         env:
@@ -373,7 +369,6 @@ jobs:
     needs: package
     if: >-
       ${{ !cancelled() &&
-      (github.event_name != 'workflow_dispatch' || inputs.hex_qualification == 'none') &&
       (inputs.prove_published ||
       (github.event_name != 'workflow_dispatch' && needs.package.result == 'success' &&
       (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'release-proof')))) }}
@@ -421,6 +416,10 @@ jobs:
       - *msys2
       - *dotnet
       - *velopack
+      - *asr-msvc-toolchain
+      - *asr-vulkan-sdk
+      - *asr-spirv-headers
+      - *asr-msvc-build
       - name: Prove install and update
         id: prove
         shell: pwsh
@@ -444,12 +443,40 @@ jobs:
         shell: pwsh
         run: python -I tools/check_package_imports.py (Join-Path $env:RUNNER_TEMP 'sidenote-release')
 
+  recorder-no-hex:
+    name: Prove packaged recorder records built-in with no Hex
+    needs: package
+    if: >-
+      !cancelled() && needs.package.result == 'success' && !inputs.prove_published
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      RELEASE_TAG: ${{ needs.package.outputs.tag }}
+    steps:
+      - *checkout
+      - name: Require the uploaded artifact ID
+        if: '!needs.package.outputs.artifact-id'
+        shell: pwsh
+        run: throw 'Packaging did not return an artifact ID.'
+      - name: Download the uploaded packages
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          artifact-ids: ${{ needs.package.outputs.artifact-id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/sidenote-release
+      - name: Prove packaged recorder with no Hex installed
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -File tools/release_recorder_check.ps1 -SelfTest
+          if ($LASTEXITCODE -ne 0) { throw 'Recorder check self-test failed.' }
+          ./tools/release_recorder_check.ps1 -PackageDirectory (Join-Path $env:RUNNER_TEMP 'sidenote-release') -ExpectedTag $env:RELEASE_TAG
+
   publish-dry-run:
     name: Dry-run Windows release publish
     if: >-
       !cancelled() && needs.package.result == 'success' &&
       (github.event_name == 'pull_request' ||
-       (github.event_name == 'workflow_dispatch' && inputs.hex_qualification == 'none'))
+       github.event_name == 'workflow_dispatch')
     needs: package
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -486,9 +513,10 @@ jobs:
       (github.event_name == 'push' || github.event_name == 'workflow_run') &&
       needs.package.result == 'success' &&
       needs.exact-package-proof.result == 'success' &&
+      needs.recorder-no-hex.result == 'success' &&
       needs.exact-package-proof.outputs.artifact-id != '' &&
       needs.exact-package-proof.outputs.artifact-id == needs.package.outputs.artifact-id
-    needs: [package, exact-package-proof]
+    needs: [package, exact-package-proof, recorder-no-hex]
     concurrency:
       group: ${{ github.event_name == 'workflow_run' && 'release-publish-latest' || 'release-publish' }}
       cancel-in-progress: false

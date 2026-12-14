@@ -66,6 +66,7 @@ impl Role {
 
     /// Wrapping text in this role.
     pub fn wrap(self, s: impl Into<String>, ink: Color) -> El {
+        let s: String = s.into();
         text(s).font(self.style()).color(ink).wrap()
     }
 
@@ -76,6 +77,7 @@ impl Role {
 
     /// One line that ends in an ellipsis when it does not fit.
     pub fn line(self, s: impl Into<String>, ink: Color) -> El {
+        let s: String = s.into();
         text(s).font(self.style()).color(ink).truncate().min_w(0.0)
     }
 }

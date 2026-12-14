@@ -54,6 +54,7 @@ fn page(lines: Vec<core::Line>, size: (f32, f32), dark: bool) -> Runtime<State> 
         started: None,
         minutes: None,
         export_path: None,
+        tags: Vec::new(),
         search: String::new(),
     }];
     state.selected = Some(ID.into());
@@ -63,7 +64,7 @@ fn page(lines: Vec<core::Line>, size: (f32, f32), dark: bool) -> Runtime<State> 
         view,
         size,
         Env::default(),
-        TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+        TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
     );
     rt.set_system_dark(dark);
     rt.settle_all();
@@ -151,6 +152,40 @@ fn desktop_transcript_aligns_time_speaker_and_text_columns() {
 }
 
 #[test]
+fn transcript_rows_recolor_when_the_system_theme_changes() {
+    if isolated() {
+        return;
+    }
+    let lines = vec![
+        line(Some(12), "You", "Print the map."),
+        line(Some(15), "You", "Add the route."),
+    ];
+    let mut rt = page(lines, (1320.0, 820.0), false);
+    assert_eq!(
+        element(&rt, "line-0/transcript-words").text_color,
+        Some(theme::palette(false).body)
+    );
+    super::virtual_transcript_tests::KEYS.with(|keys| keys.set(0));
+    rt.update(|s, _| s.theme_mode = core::ThemeMode::Dark);
+    rt.frame(0.0);
+    assert!(
+        super::virtual_transcript_tests::KEYS.with(|keys| keys.get()) > 0,
+        "the palette change did not invalidate the transcript row version"
+    );
+    let mut frames = 0;
+    while rt.frame(1.0 / 60.0) {
+        frames += 1;
+        assert!(frames < 120, "transcript theme transition did not settle");
+    }
+    assert_eq!(
+        element(&rt, "line-0/transcript-words").text_color,
+        Some(theme::palette(true).body),
+        "mounted transcript rows kept the previous theme's colors"
+    );
+    isolated_process::acknowledge_pass();
+}
+
+#[test]
 fn desktop_untimed_transcript_starts_at_the_row_edge() {
     if isolated() {
         return;
@@ -226,11 +261,9 @@ fn source_jump_still_targets_the_grouped_transcript_paragraph() {
         })
         .collect();
     let mut rt = page(lines, (1320.0, 820.0), false);
-    let after_break = "After the break. Choose the blue route.";
     for (key, expected) in [
         ("meeting-gap-23", "Recording resumed"),
         ("line-22/transcript-words", "Before the break."),
-        ("line-23/transcript-words", after_break),
     ] {
         assert_eq!(element(&rt, key).text.as_deref(), Some(expected));
     }
@@ -239,6 +272,10 @@ fn source_jump_still_targets_the_grouped_transcript_paragraph() {
     rt.update(|s, tx| s.jump("0:24", "meeting-source".into(), tx));
     rt.settle_all();
     rt.frame(0.0);
+    assert_eq!(
+        element(&rt, "line-23/transcript-words").text.as_deref(),
+        Some("After the break.")
+    );
     assert_eq!(rt.state.highlight, Some(24));
     assert_eq!(element(&rt, "line-24").fill, theme::palette(false).hit);
     let target = element(&rt, "line-24/transcript-words");

@@ -107,7 +107,7 @@ conflict chooser in both themes at 1280x800. The first four are synthetic UI
 states. The conflict scene uses a real local Automerge conflict; a Rune script
 clicks a version and checks that the chooser becomes a saved-choice record.
 Run `python tools/check-relay-renders.py <frames> <chooser-proof>` after rendering
-those scenes with `tools/render_ui.ps1`; only conflict proof scenes need Trees.
+those scenes with `tools/render_settings_build.py`; only conflict proof scenes need Trees.
 Never dump pairing invitation or confirmation accessibility trees into logs.
 
 Run fmt, strict workspace clippy and locked workspace tests with and without

@@ -26,8 +26,14 @@ pub(super) fn owns_recording(state: &State) -> bool {
 }
 
 /// The status pipeline checks ordering and records freshness using the request time.
-pub(super) fn reconcile_accepted_status(state: &mut State, _sent: Instant) {
+pub(super) fn reconcile_accepted_status(state: &mut State, sent: Instant) {
     if state.hex_status_unknown() || state.hex_record_busy() || state.hex_start_unresolved(None) {
+        return;
+    }
+    let Some(live) = state.live.as_ref() else {
+        return;
+    };
+    if sent < live.began + super::live::START_WAIT {
         return;
     }
     let (Some((id, part)), Some(Ok(status))) = (confirmed_part(state), &state.hex.status) else {

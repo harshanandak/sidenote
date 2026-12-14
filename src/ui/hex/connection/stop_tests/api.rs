@@ -76,6 +76,100 @@ fn legacy_caps() -> Capabilities {
     ])
 }
 
+/// A built-in recorder stand-in for tests that start through New meeting:
+/// start succeeds with id `100-1` and reports Recording until stopped.
+#[cfg(windows)]
+pub(super) struct FakeNative {
+    status: Mutex<sidenote_recorder::RecorderStatus>,
+    starts: Mutex<usize>,
+}
+
+#[cfg(windows)]
+impl FakeNative {
+    pub(super) fn starts(&self) -> usize {
+        *self
+            .starts
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+    }
+}
+
+#[cfg(windows)]
+impl sidenote_recorder::RecorderBackend for FakeNative {
+    fn kind(&self) -> sidenote_recorder::BackendKind {
+        sidenote_recorder::BackendKind::Native
+    }
+
+    fn availability(&self) -> sidenote_recorder::Availability {
+        sidenote_recorder::Availability::Ready
+    }
+
+    fn start(
+        &self,
+        _request: &sidenote_recorder::StartRequest,
+    ) -> Result<sidenote_recorder::RecordingId, sidenote_recorder::RecorderError> {
+        *self
+            .starts
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) += 1;
+        let id = sidenote_recorder::RecordingId::new("100-1").unwrap();
+        *self
+            .status
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) =
+            sidenote_recorder::RecorderStatus::Recording {
+                id: id.clone(),
+                started_at_ms: 1_700_000_000_000,
+            };
+        Ok(id)
+    }
+
+    fn stop(
+        &self,
+        id: &sidenote_recorder::RecordingId,
+    ) -> Result<sidenote_recorder::StopReport, sidenote_recorder::RecorderError> {
+        *self
+            .status
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = sidenote_recorder::RecorderStatus::Idle;
+        Ok(sidenote_recorder::StopReport {
+            id: id.clone(),
+            duration_ms: Some(1000),
+        })
+    }
+
+    fn status(
+        &self,
+    ) -> Result<sidenote_recorder::RecorderStatus, sidenote_recorder::RecorderError> {
+        Ok(self
+            .status
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone())
+    }
+
+    fn levels(
+        &self,
+    ) -> Result<Option<sidenote_recorder::Levels>, sidenote_recorder::RecorderError> {
+        Ok(None)
+    }
+}
+
+#[cfg(windows)]
+impl Fixture {
+    /// Retains the fake built-in recorder and marks built-in readiness Ready,
+    /// so New meeting starts through the fake instead of the Hex API.
+    pub fn use_fake_native(state: &mut State) -> Arc<FakeNative> {
+        sidenote::recorder::set_native_ready_for_tests(Some(true));
+        let fake = Arc::new(FakeNative {
+            status: Mutex::new(sidenote_recorder::RecorderStatus::Idle),
+            starts: Mutex::new(0),
+        });
+        state.hex.native_recorder = Some(fake.clone());
+        fake
+    }
+}
+
 impl Fixture {
     pub fn start() -> (Self, State, Instant) {
         Self::with_recording(Some("100-1"))

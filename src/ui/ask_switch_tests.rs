@@ -54,6 +54,55 @@ fn home_ask(size: (f32, f32), dark: bool) -> Runtime<State> {
 }
 
 #[test]
+fn a_finished_message_rebuilds_when_its_text_is_edited() {
+    if in_parent("a_finished_message_rebuilds_when_its_text_is_edited") {
+        return;
+    }
+    crate::test_paths::isolate();
+    let mut rt = home_ask(DEFAULT_SIZE, false);
+    let shown = |rt: &Runtime<State>, text: &str| {
+        rt.elements()
+            .iter()
+            .any(|e| e.text.as_deref() == Some(text))
+    };
+    rt.update(|s, _| {
+        s.saved.messages = vec![
+            Message {
+                role: "user".into(),
+                text: "What did we decide?".into(),
+                ..Default::default()
+            },
+            Message {
+                role: "assistant".into(),
+                text: "Ship the beta on Friday.".into(),
+                runner: Some("Codex".into()),
+                model: Some("gpt-test-1".into()),
+                ..Default::default()
+            },
+        ];
+    });
+    rt.settle_all();
+    rt.frame(0.0);
+    assert!(
+        shown(&rt, "Ship the beta on Friday."),
+        "finished answer shown"
+    );
+    rt.update(|s, _| {
+        s.saved.messages[1].text = "Ship the beta on Monday!".into();
+    });
+    rt.settle_all();
+    rt.frame(0.0);
+    assert!(
+        shown(&rt, "Ship the beta on Monday!"),
+        "edited answer replaces the memoized one"
+    );
+    assert!(
+        !shown(&rt, "Ship the beta on Friday."),
+        "the stale memoized answer is gone"
+    );
+}
+
+#[test]
 fn ask_option_menu_opens_with_enter_from_the_trigger() {
     let mut rt = home_ask(DEFAULT_SIZE, false);
     focus_ask_card(&mut rt);
@@ -184,9 +233,9 @@ fn ask_option_menu_keyboard_focus_has_contrast_in_both_themes() {
         assert!(
             rt.instances
                 .iter()
-                .any(|i| on_row(i.rect) && i.fill == p.sel.premul(1.0))
+                .any(|i| on_row(i.rect) && i.fill == p.sel.premul_srgb(1.0))
         );
-        let focus_ring = p.accent.premul(1.0);
+        let focus_ring = p.accent.premul_srgb(1.0);
         assert!(
             rt.instances
                 .iter()
@@ -725,7 +774,7 @@ fn page_with_env(size: (f32, f32), env: Env, stored: impl FnOnce()) -> Runtime<S
         view,
         size,
         env,
-        TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+        TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
     );
     rt.state.selected = Some(MEETING.into());
     rt.state.load_saved();
@@ -796,7 +845,7 @@ fn kb_copy_rows_keep_mono_for_paths_and_commands() {
         fixture,
         (640.0, 240.0),
         Env::default(),
-        TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+        TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
     );
     rt.frame(0.0);
     let elements = rt.elements();
@@ -853,7 +902,7 @@ fn point_timestamp_uses_its_own_figures_and_stays_clickable() {
         fixture,
         (480.0, 240.0),
         Env::default(),
-        TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+        TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
     );
     rt.frame(0.0);
     let elements = rt.elements();
@@ -1342,9 +1391,12 @@ fn tasks_page(size: (f32, f32), notes: bool) -> Runtime<State> {
 }
 
 fn element<S: 'static>(rt: &Runtime<S>, key: &str) -> rune::ElementInfo {
-    rt.elements()
-        .into_iter()
-        .find(|e| e.key.as_deref() == Some(key))
+    let elements = rt.elements();
+    elements
+        .iter()
+        .find(|e| e.key.as_deref() == Some(key) && !e.exiting)
+        .or_else(|| elements.iter().find(|e| e.key.as_deref() == Some(key)))
+        .cloned()
         .unwrap_or_else(|| panic!("missing {key}"))
 }
 
@@ -1404,7 +1456,7 @@ fn meeting_tasks_cards_keep_every_fact() {
         assert_eq!(row(i)[2], 288.0, "row width {i}");
     }
     // Only the late task's due date uses warning colour.
-    let warn = p.warn.premul(1.0);
+    let warn = p.warn.premul_srgb(1.0);
     let has_warn = |i: usize| {
         let r = row(i);
         rt.instances.iter().any(|inst| {
@@ -2239,8 +2291,29 @@ fn ask_follows_the_open_meeting_and_only_shows_a_prompt_in_an_empty_editor() {
         let [pill_x, pill_y, _, pill_h] = rect_of(&rt, "ask-pill");
         let [input_x, _, input_w, _] = rect_of(&rt, "ask-input");
         assert!(input_w >= 90.0, "{size:?}: Ask input is squeezed");
-        assert!(pause_x >= pill_x && pause_x + pause_w <= input_x);
-        assert!(pause_y >= pill_y && pause_y + pause_h <= pill_y + pill_h);
+        if rt.find("ask-bar-row").is_some() {
+            let capsule = rect_of(&rt, "recording-logo-pill");
+            assert!(
+                inside([pause_x, pause_y, pause_w, pause_h], capsule),
+                "{size:?}: pause {pause_x},{pause_y},{pause_w},{pause_h} outside capsule {capsule:?}"
+            );
+            let wrap = rect_of(&rt, "ask-wrap");
+            assert!(
+                (capsule[0] + capsule[2] + 12.0 - wrap[0]).abs() <= 1.0,
+                "{size:?}: capsule {capsule:?} not 12px left of wrap {wrap:?} (pill x={pill_x})"
+            );
+            assert!(
+                (pause_y + pause_h - (pill_y + pill_h)).abs() <= 1.0,
+                "{size:?}: pause bottom not aligned with pill bottom"
+            );
+            assert!(
+                (capsule[1] - pill_y).abs() <= 1.0 && (capsule[3] - pill_h).abs() <= 1.0,
+                "{size:?}: capsule {capsule:?} not the pill's height and top"
+            );
+        } else {
+            assert!(pause_x >= pill_x && pause_x + pause_w <= input_x);
+            assert!(pause_y >= pill_y && pause_y + pause_h <= pill_y + pill_h);
+        }
         rt.update(|s, _| {
             s.asks
                 .insert(s.ask_key(), AskRun::stand_in("Codex", &[], 0));
@@ -2570,7 +2643,7 @@ fn reduced_motion_opens_the_ask_panel_without_moving_the_bottom_edge() {
         },
         DEFAULT_SIZE,
         Env::default(),
-        TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+        TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
     );
     rt.frame(0.0);
     rt.settle_all();
@@ -3246,6 +3319,14 @@ fn settle_ask_bar(rt: &mut Runtime<State>) {
     rt.frame(0.0);
     rt.settle_all();
     rt.frame(0.0);
+    for _ in 0..200 {
+        if !rt.elements().iter().any(|e| e.exiting) {
+            break;
+        }
+        rt.frame(0.05);
+    }
+    rt.settle_all();
+    rt.frame(0.0);
 }
 
 fn on_ask_bar_pages(name: &str, check: impl Fn(&mut Runtime<State>, theme::Palette)) {
@@ -3285,7 +3366,7 @@ fn assert_ask_bar_edge(
 ) {
     let paint = ask_bar_paint(rt, "ask-pill");
     let width = if ring.a == 0.0 { 0.0 } else { 1.0 };
-    let edge = (paint.rect, width, ring.premul(1.0));
+    let edge = (paint.rect, width, ring.premul_srgb(1.0));
     let matches = |i: &rune::render::Instance| (i.rect, i.params[0], i.border) == edge;
     assert!(rt.instances.iter().any(matches));
     assert_eq!(paint.radii[0], 24.0);
@@ -3306,7 +3387,7 @@ fn poll_ask_bar(rt: &mut Runtime<State>) {
 
 fn assert_ask_button_paint(rt: &Runtime<State>, key: &str, fill: rune::Color, ink: rune::Color) {
     let paint = ask_bar_paint(rt, key);
-    assert_eq!(paint.fill, fill.premul(1.0));
+    assert_eq!(paint.fill, fill.premul_srgb(1.0));
     let [x, y, w, h] = paint.rect;
     let glyph = rt
         .instances
@@ -3320,7 +3401,7 @@ fn assert_ask_button_paint(rt: &Runtime<State>, key: &str, fill: rune::Color, in
                 && gy + gh <= y + h
         })
         .unwrap_or_else(|| panic!("missing icon for {key}"));
-    assert_eq!(glyph.fill, ink.premul(1.0));
+    assert_eq!(glyph.fill, ink.premul_srgb(1.0));
 }
 
 fn begin_ask_bar_run(rt: &mut Runtime<State>) {
@@ -3346,7 +3427,7 @@ fn progress_ask_bar(rt: &mut Runtime<State>, event: AskProgress) {
 fn ask_bar_idle_state_on_home_and_tasks() {
     on_ask_bar_pages("ask_bar_idle_state_on_home_and_tasks", |rt, p| {
         assert_ask_bar_edge(rt, rune::Color::TRANSPARENT, (2.0, 12.0), p);
-        assert_eq!(ask_bar_paint(rt, "ask-pill").fill, p.card.premul(1.0));
+        assert_eq!(ask_bar_paint(rt, "ask-pill").fill, p.card.premul_srgb(1.0));
         assert_eq!(rect_of(rt, "ask-pill")[3], 48.0);
         assert_eq!(rect_of(rt, "ask-send")[3], 32.0);
         assert!(element(rt, "ask-send").inert);
@@ -3361,12 +3442,15 @@ fn ask_bar_hover_fills_the_pill_with_chip() {
         let y = rect_of(rt, "ask-pill")[1] + 3.0;
         rt.pointer_move(x, y);
         settle_ask_bar(rt);
-        assert_eq!(ask_bar_paint(rt, "ask-pill").fill, p.chip.premul(1.0));
+        assert_eq!(ask_bar_paint(rt, "ask-pill").fill, p.chip.premul_srgb(1.0));
         tap(rt, "ask-input");
         poll_ask_bar(rt);
         rt.pointer_move(x, y);
         settle_ask_bar(rt);
-        assert_eq!(ask_bar_paint(rt, "ask-pill").fill, p.raised.premul(1.0));
+        assert_eq!(
+            ask_bar_paint(rt, "ask-pill").fill,
+            p.raised.premul_srgb(1.0)
+        );
     });
 }
 
@@ -3374,7 +3458,7 @@ fn ask_bar_hover_fills_the_pill_with_chip() {
 fn ask_bar_blur_does_not_flash_hover() {
     on_ask_bar_pages("ask_bar_blur_does_not_flash_hover", |rt, p| {
         tap(rt, "ask-input");
-        assert_eq!(ask_bar_paint(rt, "ask-pill").fill, p.chip.premul(1.0));
+        assert_eq!(ask_bar_paint(rt, "ask-pill").fill, p.chip.premul_srgb(1.0));
         poll_ask_bar(rt);
         rt.pointer_move(0.0, 0.0);
         rt.frame(0.0);
@@ -3383,8 +3467,8 @@ fn ask_bar_blur_does_not_flash_hover() {
         rt.frame(0.0);
         rt.update_if(|s, tx| poll(s, 0.0, tx));
         assert!(!rt.state.ask_open);
-        let card = p.card.premul(1.0);
-        let hover = p.chip.premul(1.0);
+        let card = p.card.premul_srgb(1.0);
+        let hover = p.chip.premul_srgb(1.0);
         let mut distance = f32::MAX;
         for dt in [0.0, 0.016, 0.016, 0.016] {
             rt.frame(dt);
@@ -3419,7 +3503,10 @@ fn ask_bar_live_pause_focus_suppresses_hover() {
     rt.frame(0.0);
     poll_ask_bar(&mut rt);
     assert!(element(&rt, "meeting-pause").focused);
-    assert_eq!(ask_bar_paint(&rt, "ask-pill").fill, p.raised.premul(1.0));
+    assert_eq!(
+        ask_bar_paint(&rt, "ask-pill").fill,
+        p.raised.premul_srgb(1.0)
+    );
 }
 
 fn ask_card_pages() -> impl Iterator<Item = (Runtime<State>, theme::Palette)> {
@@ -3446,6 +3533,34 @@ fn focus_ask_card(rt: &mut Runtime<State>) {
     poll_ask_bar(rt);
     assert!(rt.state.question.focused);
 }
+#[test]
+fn tapping_the_focused_ask_editor_keeps_focus() {
+    if in_parent("tapping_the_focused_ask_editor_keeps_focus") {
+        return;
+    }
+    let mut rt = page();
+    rt.poll = Some(poll);
+    focus_ask_card(&mut rt);
+    rt.key(rune::Key::Text("hello world".into()).into());
+    rt.frame(0.2);
+    assert!(rt.state.question.focused);
+    tap(&mut rt, "ask-input");
+    assert!(
+        rt.state.question.focused && ask_editor(&rt).focused,
+        "tapping the focused editor kept its focus"
+    );
+    poll_ask_bar(&mut rt);
+    assert!(
+        rt.state.question.focused && ask_editor(&rt).focused,
+        "the editor stayed focused after poll"
+    );
+    tap(&mut rt, "ask-input");
+    assert!(
+        rt.state.question.focused && ask_editor(&rt).focused,
+        "a second tap kept the editor's focus"
+    );
+}
+
 fn ask_cell(size: (f32, f32), dark: bool, open: fn(&mut State)) -> Runtime<State> {
     let mut rt = ask_page_fixture(size);
     rt.set_system_dark(dark);
@@ -3874,13 +3989,37 @@ fn ask_card_keeps_recording_controls_and_the_live_transcript_rule() {
                     );
                 } else {
                     assert!(rt.state.ask_open);
-                    assert!(
-                        rt.find("meeting-generate").is_none(),
-                        "{phase}: generate pill shown while the card is open"
-                    );
+                    if phase == "recording" {
+                        assert!(
+                            rt.find("meeting-generate").is_none(),
+                            "{phase}: generate pill shown while recording"
+                        );
+                    } else {
+                        assert!(
+                            rt.find("meeting-generate").is_some(),
+                            "{phase}: generate pill hidden while the card is open"
+                        );
+                        let pill = rect_of(&rt, "meeting-generate");
+                        let card = rect_of(&rt, "ask-pill");
+                        assert!(
+                            pill[1] + pill[3] <= card[1] + 0.5,
+                            "{phase}: generate pill covers the open card: {pill:?} vs {card:?}"
+                        );
+                    }
                     let lead = rect_of(&rt, key);
-                    assert!(inside(lead, field));
-                    assert!(lead[0] + lead[2] <= rect_of(&rt, "ask-input")[0]);
+                    if rt.find("ask-bar-row").is_some() {
+                        assert!(
+                            inside(lead, rect_of(&rt, "recording-logo-pill")),
+                            "{phase}: {key} {lead:?} outside its capsule"
+                        );
+                        assert!(
+                            lead[0] + lead[2] <= rect_of(&rt, "ask-pill")[0],
+                            "{phase}: {key} {lead:?} not left of the pill"
+                        );
+                    } else {
+                        assert!(inside(lead, field));
+                        assert!(lead[0] + lead[2] <= rect_of(&rt, "ask-input")[0]);
+                    }
                 }
                 assert!(inside(rect_of(&rt, "ask-send"), field));
                 let input = rect_of(&rt, "ask-input");
@@ -4474,7 +4613,7 @@ fn ask_motion_chips_fade_after_60ms() {
     if in_parent("ask_motion_chips_fade_after_60ms") { return; }
     for (mut rt, _) in ask_card_pages() {
         press_ask_input_for_motion(&mut rt);
-        let fades = motion_frames_at(&mut rt, &[0.0, 0.016, 0.06, 0.064, 0.128, 0.18, 0.2], |rt| {
+        let fades = motion_frames_at(&mut rt, &[0.0, 0.016, 0.06, 0.064, 0.128, 0.22, 0.26], |rt| {
             rt.presented("ask-quick-0").map(|(_, opacity)| opacity)
         });
         for opacity in fades[..3].iter().flatten() {
@@ -4483,9 +4622,53 @@ fn ask_motion_chips_fade_after_60ms() {
         for opacity in &fades[3..5] {
             assert!(opacity.is_some_and(|opacity| opacity > 0.0 && opacity < 1.0), "fading after the delay: {fades:?}");
         }
-        assert!(fades[5].is_some_and(|opacity| opacity >= 0.999), "landed by 180 ms: {fades:?}");
-        assert_eq!(fades[6], Some(1.0), "resting at 200 ms");
+        assert!(fades[5].is_some_and(|opacity| opacity >= 0.999), "landed by 220 ms: {fades:?}");
+        assert_eq!(fades[6], Some(1.0), "resting at 260 ms");
         settle_ask_bar(&mut rt);
+        assert_eq!(rt.presented("ask-quick-0").unwrap().1, 1.0);
+    }
+}
+
+#[rustfmt::skip]
+#[test]
+fn ask_motion_idle_frames_stop_after_settle() {
+    if in_parent("ask_motion_idle_frames_stop_after_settle") { return; }
+    for (mut rt, _) in ask_card_pages() {
+        press_ask_input_for_motion(&mut rt);
+        let mut frames = 0;
+        while rt.frame(1.0 / 60.0) {
+            frames += 1;
+            assert!(frames < 120, "ask card still animating after {frames} frames");
+        }
+        assert!(frames > 0, "the card animated before settling");
+        let rested = presented_rect(&rt, "ask-wrap");
+        for _ in 0..30 {
+            assert!(!rt.frame(1.0 / 60.0), "idle ask card keeps requesting frames");
+        }
+        assert_eq!(presented_rect(&rt, "ask-wrap"), rested);
+        assert_eq!(rt.presented("ask-quick-0").unwrap().1, 1.0);
+    }
+}
+
+#[rustfmt::skip]
+#[test]
+fn ask_motion_reduced_idle_frames_stop_at_once() {
+    if in_parent("ask_motion_reduced_idle_frames_stop_at_once") { return; }
+    for (mut rt, _) in ask_card_pages() {
+        rt.set_system_reduced_motion(true);
+        settle_ask_bar(&mut rt);
+        press_ask_input_for_motion(&mut rt);
+        rt.frame(0.0);
+        assert_eq!(rt.presented("ask-quick-0").unwrap().1, 1.0, "reduced chips land at once");
+        let mut frames = 0;
+        while rt.frame(1.0 / 60.0) {
+            frames += 1;
+            assert!(frames < 120, "reduced ask card still animating after {frames} frames");
+        }
+        assert_eq!(frames, 0, "reduced-motion frames must stop at once");
+        for _ in 0..30 {
+            assert!(!rt.frame(1.0 / 60.0), "reduced ask card keeps requesting frames");
+        }
         assert_eq!(rt.presented("ask-quick-0").unwrap().1, 1.0);
     }
 }
@@ -5029,7 +5212,7 @@ fn ask_focus_and_ask_menus_leave_page_paint_unchanged() {
             rt.instances.push(rune::render::Instance {
                 rect: [0.0, 0.0, size.0, size.1],
                 radii: [0.0; 4],
-                fill: opaque.premul(1.0),
+                fill: opaque.premul_srgb(1.0),
                 border: [0.0; 4],
                 params: [0.0, rune::render::KIND_RECT, 0.0, 0.0],
                 uv: [0.0; 4],
@@ -5216,8 +5399,9 @@ fn ask_on_every_page_shows_prompts_only_on_focus() {
                 mods: rune::Mods::default(),
             });
         }
-        rt.settle_all();
-        rt.frame(0.0);
+        settle_ask_bar(&mut rt);
+        rt.frame(0.25);
+        settle_ask_bar(&mut rt);
         assert_eq!(rt.state.question.text, "n/jkx");
         assert!(rt.state.finder.is_none());
         assert!(rt.state.tasks.panel.is_none());
@@ -5797,8 +5981,9 @@ fn ctrl_backslash(rt: &mut Runtime<State>) {
             ..Default::default()
         },
     });
-    rt.settle_all();
-    rt.frame(0.0);
+    settle_ask_bar(rt);
+    rt.frame(0.25);
+    settle_ask_bar(rt);
 }
 
 /// The centred wide grid with the header above the notes.
@@ -5851,8 +6036,9 @@ fn meeting_grid_is_centred_in_the_area_beside_the_sidebar() {
         let title_open = presented_rect(&rt, "meeting-title");
         // A real tap folds the sidebar; the grid recentres in the window.
         tap(&mut rt, "nav-collapse");
-        rt.settle_all();
-        rt.frame(0.0);
+        settle_ask_bar(&mut rt);
+        rt.frame(0.25);
+        settle_ask_bar(&mut rt);
         assert_centred_grid(&rt, 179.0, 667.0);
         let grid_closed = presented_rect(&rt, "meeting-grid")[0];
         let title_closed = presented_rect(&rt, "meeting-title");
@@ -5867,8 +6053,9 @@ fn meeting_grid_is_centred_in_the_area_beside_the_sidebar() {
         );
         // A real tap brings the sidebar back; the grid returns with it.
         tap(&mut rt, "sidebar-toggle");
-        rt.settle_all();
-        rt.frame(0.0);
+        settle_ask_bar(&mut rt);
+        rt.frame(0.25);
+        settle_ask_bar(&mut rt);
         assert_centred_grid(&rt, 281.5, 769.5);
         // Ctrl+\ twice: the same two positions.
         ctrl_backslash(&mut rt);
@@ -6515,6 +6702,7 @@ pub(super) fn hex_engine_recording() -> sidenote::hex_engine::EngineState {
             title: None,
             since: None,
             elapsed_seconds: Some(724),
+            started_at_ms: None,
         }),
         meeting_state: "recording".into(),
         dictating: Some(false),
@@ -7676,7 +7864,24 @@ fn live_resting_ask_bar_orders_controls_and_sizes_the_options_chip() {
     });
     settle_ask_bar(&mut rt);
     assert!(rt.state.on_live() && !rt.state.ask_open);
-    assert_eq!(rect_of(&rt, "ask-pill")[2..], [640.0, 48.0]);
+    let pill = rect_of(&rt, "ask-pill");
+    assert_eq!(pill[3], 48.0);
+    let row = rect_of(&rt, "ask-bar-row");
+    assert_eq!(row[2], 640.0, "capsule plus 12px gap plus pill");
+    let capsule = rect_of(&rt, "recording-logo-pill");
+    assert_eq!(capsule[3], 48.0, "recording capsule height");
+    assert!(
+        (capsule[0] + capsule[2] + 12.0 - pill[0]).abs() <= 1.0,
+        "capsule {capsule:?} not 12px left of pill {pill:?}"
+    );
+    assert!(
+        (capsule[1] + capsule[3] - (pill[1] + pill[3])).abs() <= 1.0,
+        "capsule {capsule:?} bottom not aligned with pill {pill:?}"
+    );
+    assert_eq!(element(&rt, "recording-logo-pill").fill, {
+        let p = theme::palette(Env::default().system_dark);
+        p.chip
+    });
     assert!(rt.find("ask-mic").is_none(), "voice input is unavailable");
     for (before, after) in [
         ("recording-logo-pill", "ask-input"),
@@ -7825,17 +8030,31 @@ fn live_transcript_tab_surface_sits_below_header_at_short_heights() {
                     .iter()
                     .filter(|e| e.role == "button" && e.path.starts_with(&controls));
                 assert!(buttons.filter_map(|e| e.key.as_deref()).eq(keys.clone()));
+                let capsule_outside = rt.find("ask-bar-row").is_some();
                 let mut right = idle_pill[0] - 8.0;
                 for key in keys {
                     let [x, y, w, h] = rect_of(&rt, key);
-                    assert_eq!((w, h), (32.0, 32.0), "{key} at {width}");
-                    assert!(x - right >= 8.0, "{key} at {width}");
+                    assert_eq!((w, h), (32.0, 48.0), "{key} at {width}");
+                    if !capsule_outside {
+                        assert!(x - right >= 8.0, "{key} at {width}");
+                    }
                     assert!(y >= idle_pill[1] && y + h <= idle_pill[1] + idle_pill[3]);
                     right = x + w;
                     if key == action {
                         let pill = rect_of(&rt, "recording-logo-pill");
                         assert!(inside([x, y, w, h], pill));
                         right = pill[0] + pill[2];
+                        if capsule_outside {
+                            assert_eq!(pill[3], 48.0, "{key} capsule height at {width}");
+                            assert!(
+                                (pill[0] + pill[2] + 12.0 - idle_pill[0]).abs() <= 1.0,
+                                "{key} capsule {pill:?} not 12px left of pill {idle_pill:?} at {width}"
+                            );
+                            assert!(
+                                (pill[1] + pill[3] - (idle_pill[1] + idle_pill[3])).abs() <= 1.0,
+                                "{key} capsule {pill:?} bottom not aligned with pill {idle_pill:?} at {width}"
+                            );
+                        }
                     }
                 }
                 if paused {
@@ -7848,10 +8067,18 @@ fn live_transcript_tab_surface_sits_below_header_at_short_heights() {
                         (pane[1] + pane[3] - y - h - 78.0).abs() <= 1.0,
                         "generate pill at {width}: {generate:?} pane {pane:?}"
                     );
-                    assert!(
-                        (x + w / 2.0 - idle_pill[0] - idle_pill[2] / 2.0).abs() <= 1.0,
-                        "generate pill centre at {width}"
-                    );
+                    if capsule_outside {
+                        let row = rect_of(&rt, "ask-bar-row");
+                        assert!(
+                            (x + w / 2.0 - row[0] - row[2] / 2.0).abs() <= 1.0,
+                            "generate pill centre at {width}: {x}+{w} vs row {row:?}"
+                        );
+                    } else {
+                        assert!(
+                            (x + w / 2.0 - idle_pill[0] - idle_pill[2] / 2.0).abs() <= 1.0,
+                            "generate pill centre at {width}"
+                        );
+                    }
                     assert!(
                         y + h <= idle_pill[1],
                         "generate pill overlaps the bar at {width}"
@@ -7988,7 +8215,11 @@ fn live_transcript_tab_surface_sits_below_header_at_short_heights() {
     });
     rt.settle_all();
     rt.frame(0.0);
-    let [_, y, _, height] = rect_of(&rt, "hex-stop");
+    assert!(
+        rt.find("recording-open").is_none(),
+        "no titlebar chip on Home"
+    );
+    let [_, y, _, height] = rect_of(&rt, "meeting-pause");
     assert!(height > 0.0 && y >= 0.0 && y + height <= 600.0);
 }
 
@@ -8578,8 +8809,7 @@ fn ask_hidden_ctrl_j(rt: &mut Runtime<State>) {
             ..Default::default()
         },
     });
-    rt.settle_all();
-    rt.frame(0.0);
+    settle_ask_bar(rt);
 }
 
 fn ask_hidden_seed_thread(s: &mut State) {
@@ -8753,6 +8983,45 @@ fn ask_hidden_ctrl_j_from_ask_controls_and_menus_matches_the_input() {
     settle_ask_bar(&mut rt);
     assert!(rt.find("ask-model-picker-menu").is_some());
     assert_ctrl_j_tucks_and_restores(&mut rt);
+}
+
+#[test]
+fn ask_input_stays_in_viewport_at_1280x800_with_a_long_thread() {
+    if in_parent("ask_input_stays_in_viewport_at_1280x800_with_a_long_thread") {
+        return;
+    }
+    let mut rt = ask_page_fixture((1280.0, 800.0));
+    rt.update(|s, _| {
+        s.go_home();
+        s.saved.messages = (0..40)
+            .map(|i| Message {
+                role: if i % 2 == 0 { "user" } else { "assistant" }.into(),
+                text: format!(
+                    "Message {i}: the beta ships on Friday and the team agreed to hold the review."
+                ),
+                ..Default::default()
+            })
+            .collect();
+        s.store.save(&s.ask_key(), &s.saved).unwrap();
+    });
+    settle_ask_bar(&mut rt);
+    let assert_in_viewport = |rt: &Runtime<State>| {
+        let [x, y, w, h] = rect_of(rt, "ask-input");
+        assert!(
+            x >= 0.0 && y >= 0.0 && x + w <= 1280.0 && y + h <= 800.0,
+            "ask-input rect [{x}, {y}, {w}, {h}] inside 1280x800"
+        );
+    };
+    assert_in_viewport(&rt);
+    focus_ask_card(&mut rt);
+    assert_in_viewport(&rt);
+    ask_hidden_ctrl_j(&mut rt);
+    assert_ask_tucked(&rt);
+    ask_hidden_ctrl_j(&mut rt);
+    assert_ask_shown(&rt);
+    assert_in_viewport(&rt);
+    focus_ask_card(&mut rt);
+    assert_in_viewport(&rt);
 }
 
 #[test]

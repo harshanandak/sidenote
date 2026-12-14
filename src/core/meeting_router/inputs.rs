@@ -359,6 +359,9 @@ pub(crate) struct Snapshot {
     pub transcript: Vec<u8>,
     pub windows: serde_json::Value,
 }
+fn stamp_key(directory: &fs::File, files: &[(&'static str, &String)]) -> io::Result<String> {
+    Ok(format!("{}:{:?}", stamp(directory, true)?, files))
+}
 impl Snapshot {
     pub(crate) fn stamp(file: &fs::File) -> io::Result<String> {
         let stamp = stamp(file, false)?;
@@ -426,6 +429,32 @@ impl Snapshot {
     pub fn capture(folder: &Path) -> io::Result<Self> {
         Self::capture_directory(Directory::open(folder)?)
     }
+    pub(crate) fn capture_eligibility(folder: &Path) -> io::Result<Option<(Vec<u8>, Vec<u8>)>> {
+        let mut snapshot = Self {
+            directory: Directory::open(folder)?,
+            files: Vec::new(),
+            manifest: Vec::new(),
+            transcript: Vec::new(),
+            windows: serde_json::Value::Null,
+        };
+        snapshot
+            .add("manifest.json", 1024 * 1024)?
+            .ok_or_else(invalid)?;
+        let manifest = snapshot.bytes(0)?;
+        if !crate::core::recording_guard::manifest_needs_transcript(&manifest) {
+            return Ok(None);
+        }
+        if snapshot
+            .add("hex-original/transcript.ndjson", JSON_MAX)?
+            .is_none()
+        {
+            snapshot
+                .add("transcript.ndjson", JSON_MAX)?
+                .ok_or_else(invalid)?;
+        }
+        let transcript = snapshot.bytes(1)?;
+        Ok(Some((manifest, transcript)))
+    }
     fn capture_directory(directory: Directory) -> io::Result<Self> {
         let mut snapshot = Self {
             directory,
@@ -488,14 +517,57 @@ impl Snapshot {
         Ok(bytes)
     }
     pub fn revision(&self) -> io::Result<String> {
-        Ok(format!(
-            "{}:{:?}",
-            stamp(&self.directory.base, true)?,
-            self.files
-                .iter()
-                .map(|f| (f.name, &f.stamp))
-                .collect::<Vec<_>>()
-        ))
+        let files: Vec<_> = self.files.iter().map(|f| (f.name, &f.stamp)).collect();
+        stamp_key(&self.directory.base, &files)
+    }
+    pub(crate) fn stamps_key(folder: &Path) -> io::Result<String> {
+        fn collect(directory: &mut Directory) -> io::Result<Vec<(&'static str, String)>> {
+            fn push(
+                directory: &mut Directory,
+                owned: &mut Vec<(&'static str, String)>,
+                name: &'static str,
+                cap: u64,
+            ) -> io::Result<bool> {
+                let Some(file) = directory.file(name)? else {
+                    return Ok(false);
+                };
+                if file.metadata()?.len() > cap {
+                    return Err(invalid());
+                }
+                owned.push((name, stamp(&file, false)?));
+                Ok(true)
+            }
+            let mut owned: Vec<(&'static str, String)> = Vec::new();
+            if !push(directory, &mut owned, "manifest.json", 1024 * 1024)? {
+                return Err(invalid());
+            }
+            if !push(
+                directory,
+                &mut owned,
+                "hex-original/transcript.ndjson",
+                JSON_MAX,
+            )? && !push(directory, &mut owned, "transcript.ndjson", JSON_MAX)?
+            {
+                return Err(invalid());
+            }
+            push(directory, &mut owned, "audio-evidence.json", JSON_MAX)?;
+            for name in ["system.wav", "microphone.wav"] {
+                push(directory, &mut owned, name, AUDIO_MAX)?;
+            }
+            Ok(owned)
+        }
+        let mut directory = Directory::open(folder)?;
+        let first = collect(&mut directory)?;
+        #[cfg(all(test, target_os = "linux"))]
+        if let Some(hook) = AFTER_FILE_READ.take() {
+            hook(folder);
+        }
+        let second = collect(&mut directory)?;
+        if first != second {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        let files: Vec<_> = first.iter().map(|(name, stamp)| (*name, stamp)).collect();
+        stamp_key(&directory.base, &files)
     }
     pub(crate) fn wav_header(
         &mut self,
@@ -625,6 +697,22 @@ mod tests {
             Snapshot::read_file(&path, 1).unwrap_err().kind(),
             io::ErrorKind::InvalidData
         );
+    }
+    #[test]
+    fn stamps_key_defers_when_a_file_changes_between_stamp_passes() {
+        let (_root, folder) = fixture();
+        AFTER_FILE_READ.set(Some(|path| {
+            fs::write(
+                path.join("transcript.ndjson"),
+                br#"{"text":"replacement synthetic words here"}"#,
+            )
+            .unwrap();
+        }));
+        assert_eq!(
+            Snapshot::stamps_key(&folder).unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        assert!(Snapshot::stamps_key(&folder).is_ok());
     }
     fn fixture() -> (tempfile::TempDir, std::path::PathBuf) {
         let root = tempfile::tempdir().unwrap();

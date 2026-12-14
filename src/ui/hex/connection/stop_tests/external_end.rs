@@ -17,7 +17,6 @@ fn is_parent() -> bool {
 
 fn isolate_poll(state: &mut State) {
     ui::updates::settings_fixture(state);
-    state.hex.shell.labs_loading = true;
 }
 
 fn fixture() -> (Fixture, State) {
@@ -59,6 +58,8 @@ fn confirm(api: &Fixture, state: &mut State, id: &'static str) {
         report(api, state, "recording", Some(id));
     }
     assert_recording(state, id);
+    state.live.as_mut().unwrap().began -=
+        crate::ui::live::START_WAIT + std::time::Duration::from_secs(1);
 }
 
 fn record(id: &str) -> Option<Meeting> {
@@ -225,6 +226,7 @@ fn local_pause_and_in_flight_resume_keep_their_own_outcomes() {
     paused.pending_start_ms = Some(since);
     paused.save(&core::state_dir()).unwrap();
     state.live.as_mut().unwrap().session = Some(paused);
+    state.live.as_mut().unwrap().began = Instant::now();
     state.hex.start_observation = Some(StartObservation {
         requested_at: Instant::now(),
         recording_seen: false,

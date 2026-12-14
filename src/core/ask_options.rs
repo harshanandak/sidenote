@@ -311,13 +311,6 @@ fn recent_meeting_for(
         }
         let bytes = file_reads::read(&folder.join("manifest.json"), 1024 * 1024).ok()?;
         let m: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
-        if super::recording_guard::hidden(
-            &super::state_dir(),
-            &folder,
-            &entry.file_name().to_string_lossy(),
-        ) {
-            return None;
-        }
         if start_ms.is_some_and(|start| {
             m["created_at_ms"]
                 .as_i64()
@@ -334,16 +327,20 @@ fn recent_meeting_for(
                 .filter(|d| d.is_finite() && *d >= 0.0)?;
             Some(m["created_at_ms"].as_i64()?.saturating_add(duration as i64))
         })?;
-        in_meeting(false, Some(end), now_ms).then(|| {
-            (
-                end,
-                LiveSource {
-                    hint: Some(entry.file_name().to_string_lossy().into_owned()),
-                    start_ms: m["created_at_ms"].as_i64(),
-                    explicit_only: false,
-                },
-            )
-        })
+        if !in_meeting(false, Some(end), now_ms) {
+            return None;
+        }
+        if super::recording_guard::hidden(&state, &folder, &entry.file_name().to_string_lossy()) {
+            return None;
+        }
+        Some((
+            end,
+            LiveSource {
+                hint: Some(entry.file_name().to_string_lossy().into_owned()),
+                start_ms: m["created_at_ms"].as_i64(),
+                explicit_only: false,
+            },
+        ))
     });
     if start_ms.is_some() {
         let only = meetings.next()?;

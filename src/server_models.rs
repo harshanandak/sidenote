@@ -1,8 +1,15 @@
 //! Explicit file acquisition, never inference or an implicit startup download.
 use crate::core::{
     self,
-    model_catalog::{self, ModelStore, Runtime},
+    model_catalog::{self, Model, ModelStore, Role, Runtime},
 };
+
+fn server_model(model: &Model) -> bool {
+    model.runtime == Runtime::SherpaOnnx
+        || (model.id == "silero-vad"
+            && model.role == Role::VoiceActivity
+            && model.runtime == Runtime::TranscribeCpp)
+}
 use std::{ffi::OsString, io, path::Path, sync::atomic::AtomicBool};
 
 /// Runtime named in the status line. The pin is reported without loading anything; the version
@@ -48,7 +55,7 @@ fn execute(args: &[OsString]) -> io::Result<()> {
         .transpose()?;
     if operation == "list" {
         let runtime = runtime_status(None)?;
-        let rows: Vec<_> = model_catalog::catalog().iter().filter(|m| m.runtime == Runtime::SherpaOnnx).map(|m| {
+        let rows: Vec<_> = model_catalog::catalog().iter().filter(|m| server_model(m)).map(|m| {
             serde_json::json!({"id":m.id,"bytes":m.bytes(),"license":m.licence,"runtime":runtime})
         }).collect();
         println!("{}", serde_json::to_string(&rows)?);
@@ -61,7 +68,7 @@ fn execute(args: &[OsString]) -> io::Result<()> {
         .get(position + 2)
         .and_then(|a| a.to_str())
         .ok_or(io::ErrorKind::InvalidInput)?;
-    if model_catalog::model(id)?.runtime != Runtime::SherpaOnnx {
+    if !server_model(model_catalog::model(id)?) {
         return Err(io::ErrorKind::Unsupported.into());
     }
     // umask applies to partial files too. Private ancestor validation fails closed.
@@ -96,6 +103,15 @@ pub fn cli(args: &[OsString]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn list_and_fetch_include_silero_vad() {
+        assert!(server_model(model_catalog::model("silero-vad").unwrap()));
+        assert!(server_model(
+            model_catalog::model("indicconformer-hi-ctc").unwrap()
+        ));
+        assert!(!server_model(model_catalog::model("parakeet_v2").unwrap()));
+    }
     #[test]
     fn unknown_operations_models_and_hex_models_fail_before_network() {
         for tail in [

@@ -452,6 +452,30 @@ impl MemState {
         }
     }
 
+    pub(super) fn matches_view(&self, view: &MemoryView) -> bool {
+        self.history == view.history
+            && self.comments_not_used == view.comments_not_used
+            && self.migrated == view.file.migration.is_some()
+            && self.accepted_at.as_deref()
+                == view
+                    .file
+                    .migration
+                    .as_ref()
+                    .map(|migration| migration.accepted_at.as_str())
+            && self.records == view.file.records
+            && self.events == view.file.events
+            && self.proposals.iter().eq(view
+                .file
+                .proposals
+                .iter()
+                .filter(|p| p.status == sidenote::core::memory::ProposalStatus::Pending))
+    }
+
+    #[cfg(test)]
+    pub(super) fn queued_refresh(&self) -> Option<bool> {
+        self.refresh_again
+    }
+
     pub(super) fn apply_file(&mut self, view: MemoryView) -> bool {
         let changed = !self.snapshot_loaded
             || self.history != view.history
@@ -498,7 +522,7 @@ impl MemState {
     }
 
     pub(super) fn replace_projects(&mut self, projects: sidenote::core::Projects) -> bool {
-        let changed = super::different(&self.projects, &projects);
+        let changed = self.projects != projects;
         self.projects = projects;
         if changed {
             self.invalidate_filter_counts();
@@ -2095,7 +2119,9 @@ fn record_panel(s: &State, k: &Kit, r: &MemoryRecord, overlay: bool, p: Palette)
                 super::widgets::notice_action("Try again", p)
                     .key("mem-save-retry")
                     .self_start()
-                    .on_press_tx(move |s: &mut State, tx| s.retry_record(&retry_id, tx)),
+                    .on_press(move |s: &mut State, tx: &mut rune::Tx| {
+                        s.retry_record(&retry_id, tx)
+                    }),
             );
     }
 
@@ -2144,8 +2170,8 @@ fn record_panel(s: &State, k: &Kit, r: &MemoryRecord, overlay: bool, p: Palette)
                         button("Save", "mem-edit-save", true, p)
                             .on_press(|s: &mut State| s.memory_edit_save()),
                     )
-                    .child(button("Cancel", "mem-edit-cancel", false, p).on_press_tx(
-                        |s: &mut State, tx| {
+                    .child(button("Cancel", "mem-edit-cancel", false, p).on_press(
+                        |s: &mut State, tx: &mut rune::Tx| {
                             s.cancel_memory_edit();
                             tx.blur();
                         },
@@ -2767,7 +2793,7 @@ mod refresh_tests {
             super::super::view,
             (width, 900.0),
             Env::default(),
-            TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+            TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
         );
         rt.settle_all();
         rt.frame(0.0);
@@ -3234,6 +3260,7 @@ mod refresh_tests {
                 started: None,
                 minutes: None,
                 export_path: None,
+                tags: Vec::new(),
                 search: String::new(),
             }];
             let rt = render_memory_page(state, width);

@@ -9,7 +9,8 @@ use sidenote::core::{
 
 const NOTES_FAILURE_RECHECK: Duration = Duration::from_millis(250);
 const RECOVERY_SAVE_ERROR: &str = "Could not restore the recording.";
-pub(in crate::ui) const PART_FINISHING_WAIT: &str = "Wait for Hex to finish the stopped part.";
+pub(in crate::ui) const PART_FINISHING_WAIT: &str =
+    "Wait for the recorder to finish the stopped part.";
 
 fn restore_candidates(root: &Path) -> std::io::Result<(Vec<Meeting>, bool)> {
     let skipped = meeting_parts::restore_skips(root);
@@ -246,19 +247,22 @@ impl State {
                 }
                 Err(_) => {
                     self.hex.parts_restore_checked = false;
-                    self.hex.error =
-                        Some(if self.live.is_some() && self.hex_confirmed_recording() {
+                    self.hex.error = Some(
+                        if self.live.is_some()
+                            && (self.hex_confirmed_recording() || self.native_confirmed_recording())
+                        {
                             "Could not save meeting parts. Pause is unavailable."
                         } else {
                             "Could not read meeting parts."
-                        });
+                        },
+                    );
                     return;
                 }
             }
         }
         let elapsed = hex::part_elapsed_ms(self);
         let active_id = hint.clone();
-        let confirmed = self.hex_confirmed_recording();
+        let confirmed = self.hex_confirmed_recording() || self.native_confirmed_recording();
         let attach_pending = self.hex_can_attach_pending();
         let start = hex::recording_start(self).map(|(at, _)| at.timestamp_millis());
         let adopting = confirmed
@@ -918,6 +922,61 @@ impl State {
         self.request_refresh();
         true
     }
+
+    /// The recording id a meeting session owns: while a Start is pending, the
+    /// part its confirmed id named (a resumed meeting still lists its earlier
+    /// part last), else its last part or the pending id.
+    fn session_recording_id(meeting: &Meeting) -> Option<String> {
+        if meeting.pending_start_ms.is_some()
+            && let Some(id) = &meeting.pending_start_id
+        {
+            return Some(id.clone());
+        }
+        meeting
+            .parts
+            .last()
+            .map(|part| part.id.clone())
+            .or_else(|| meeting.pending_start_id.clone())
+    }
+
+    /// Whether the active built-in recording is the live session's recording.
+    /// A live page with no session yet owns the active recording, as it did
+    /// before sessions were scoped.
+    fn native_matches_live_session(&self) -> bool {
+        let Some(session) = self.live.as_ref().and_then(|live| live.session.as_ref()) else {
+            return true;
+        };
+        let Some(session_id) = Self::session_recording_id(session) else {
+            return false;
+        };
+        self.native_active_recording_id().as_deref() == Some(session_id.as_str())
+    }
+
+    /// Whether the active built-in recording is the recording Resume would
+    /// target: the selected meeting when it differs from the live session,
+    /// else the live session, else the live page that owns the recording.
+    fn native_matches_resume_target(&self) -> bool {
+        let live_session = self.live.as_ref().and_then(|live| live.session.as_ref());
+        if self
+            .selected
+            .as_ref()
+            .is_some_and(|selected| live_session.is_none_or(|m| &m.id != selected))
+        {
+            let saved = self
+                .selected
+                .as_ref()
+                .and_then(|selected| meeting_parts::read(&core::state_dir(), selected).ok())
+                .flatten()
+                .and_then(|m| Self::session_recording_id(&m));
+            return saved.is_some() && self.native_active_recording_id() == saved;
+        }
+        if let Some(m) = live_session {
+            return Self::session_recording_id(m).is_some()
+                && self.native_active_recording_id() == Self::session_recording_id(m);
+        }
+        true
+    }
+
     pub(in crate::ui) fn meeting_pause(&mut self) {
         self.pause_meeting(false, |s| s.hex_submit_stop(hex::recording_id(s), false));
     }
@@ -949,6 +1008,14 @@ impl State {
     }
     fn pause_meeting(&mut self, generate_notes: bool, fallback: impl FnOnce(&mut Self)) {
         if self.hex_stop_pending() {
+            return;
+        }
+        if !generate_notes
+            && self.native_backend_owns()
+            && self.native_recording_active()
+            && self.native_matches_live_session()
+        {
+            self.native_pause_recording();
             return;
         }
         // Try to persist ownership before Stop can produce a completion event.
@@ -1024,12 +1091,35 @@ impl State {
         self.live = Some(live);
         true
     }
+    pub(in crate::ui) fn meeting_resume_for(&mut self, rendered_id: Option<&str>) {
+        if self.updates.applying || self.hex_stop_pending() {
+            return;
+        }
+        if self.live.is_none()
+            || rendered_id
+                != self
+                    .live
+                    .as_ref()
+                    .and_then(|live| live.session.as_ref())
+                    .map(|m| m.id.as_str())
+        {
+            self.hex.error = Some("This meeting is not the live recording.");
+            return;
+        }
+        if self.native_backend_owns() && self.native_paused() && self.native_matches_live_session()
+        {
+            self.native_resume_recording();
+            return;
+        }
+        self.meeting_resume();
+    }
     pub(in crate::ui) fn meeting_resume(&mut self) {
         if self.updates.applying || self.hex_stop_pending() {
             return;
         }
-        if self.hex_status_unknown() || self.hex_start_needs_recheck() {
-            self.hex_recheck_resume();
+        if self.native_backend_owns() && self.native_paused() && self.native_matches_resume_target()
+        {
+            self.native_resume_recording();
             return;
         }
         if let Some(reason) = hex::start_blocked(self) {
@@ -1072,7 +1162,9 @@ impl State {
         if !self.parts_select() {
             return;
         }
-        if self.hex_recording() {
+        if self.hex_recording()
+            || (self.native_recording_active() && self.native_matches_live_session())
+        {
             self.pause_meeting(true, |s| s.hex_submit_stop(hex::recording_id(s), true));
             return;
         }
@@ -1173,7 +1265,7 @@ impl State {
                 let message = if error.kind() == std::io::ErrorKind::WouldBlock {
                     "Notes are still being written. Update them when they finish."
                 } else {
-                    "Wait for Hex to finish all parts, then Generate notes again."
+                    "Wait for the recorder to finish all parts, then Generate notes again."
                 };
                 if owns_live {
                     self.hex.error = Some(message);

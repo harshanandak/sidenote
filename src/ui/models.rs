@@ -1,7 +1,7 @@
 use super::{Event, State, hex, roles, theme::Palette, widgets::pressable};
 use rune::{El, col, row};
 use rune_kit::{Kit, TextInput};
-use sidenote::core::model_catalog::{self, ModelStore, Phase, Progress, Runtime, SizeTier};
+use sidenote::core::model_catalog::{self, ModelStore, Phase, Progress, Role, Runtime, SizeTier};
 #[cfg(not(test))]
 use sidenote::hex_engine::HexEngine;
 use sidenote::hex_engine::{EngineState, HexError};
@@ -56,6 +56,8 @@ pub struct Models {
     store: ModelStore,
     languages: Vec<String>,
     installed: HashSet<&'static str>,
+    /// Catalog GGUF ids available read-only in Hex's models folder; removing one never touches Hex's folder.
+    hex_gguf: HashSet<&'static str>,
     partial: HashSet<&'static str>,
     progress: HashMap<&'static str, Progress>,
     errors: HashMap<&'static str, String>,
@@ -77,9 +79,46 @@ const LANGUAGES: &[(&str, &str)] = &[
     ("te", "Telugu"),
     ("mr", "Marathi"),
 ];
+fn hex_gguf_speech_models() -> HashSet<&'static str> {
+    sidenote::recorder::hex_gguf_models()
+        .into_iter()
+        .map(|(id, _)| id)
+        .filter(|id| model_catalog::model(id).is_ok_and(|m| m.role == Role::Asr))
+        .collect()
+}
 impl Models {
     pub fn has_local_files(&self, id: &str) -> bool {
         self.installed.contains(id) || self.partial.contains(id)
+    }
+    pub fn is_busy(&self) -> bool {
+        !self.jobs.is_empty() || !self.pack_queue.is_empty()
+    }
+    /// Whether `id` is actually installed (complete, receipt-backed), not merely partial.
+    pub fn is_installed(&self, id: &str) -> bool {
+        self.installed.contains(id)
+    }
+    /// Whether only a partial (`.part`) download is present for `id`.
+    pub fn has_partial(&self, id: &str) -> bool {
+        !self.is_installed(id) && self.partial.contains(id)
+    }
+    /// Whether any GGUF (TranscribeCpp) speech model is installed in Sidenote's own store.
+    pub fn any_gguf_installed_own(&self) -> bool {
+        model_catalog::catalog()
+            .iter()
+            .filter(|m| m.runtime == Runtime::TranscribeCpp && m.role == Role::Asr)
+            .any(|m| self.installed.contains(m.id))
+    }
+    /// Whether any catalog GGUF speech model can be resolved: Sidenote's own store first, then Hex's models folder read-only.
+    pub fn any_gguf_installed(&self) -> bool {
+        self.any_gguf_installed_own()
+            || self
+                .hex_gguf
+                .iter()
+                .any(|id| model_catalog::model(id).is_ok_and(|m| m.role == Role::Asr))
+    }
+    /// Whether a GGUF speech model is available only through Hex's models folder, read-only in place.
+    pub fn gguf_shared_from_hex(&self) -> bool {
+        self.any_gguf_installed() && !self.any_gguf_installed_own()
     }
     pub fn load(root: &Path, config: &sidenote::core::Config) -> Self {
         let (languages, preference_error) = match model_catalog::load_meeting_languages(root) {
@@ -107,10 +146,12 @@ impl Models {
             .filter(|m| !installed.contains(m.id) && store.stored_bytes(m.id).unwrap_or(0) > 0)
             .map(|m| m.id)
             .collect();
+        let hex_gguf = hex_gguf_speech_models();
         Self {
             store,
             languages,
             installed,
+            hex_gguf,
             partial,
             preference_error,
             progress: HashMap::new(),
@@ -155,6 +196,7 @@ impl Models {
                 } else {
                     self.partial.remove(id);
                 }
+                self.hex_gguf = hex_gguf_speech_models();
                 match result {
                     Ok(()) => {
                         self.errors.remove(id);
@@ -189,16 +231,28 @@ impl Models {
         );
         let worker = thread::spawn(move || {
             let progress = |p| notify(Msg::Progress(id, p));
+            let transcribe_cpp =
+                model_catalog::model(id).is_ok_and(|model| model.runtime == Runtime::TranscribeCpp);
+            if transcribe_cpp && sidenote_recorder::idle_sleep::held() {
+                notify(Msg::Finished(
+                    id,
+                    Err(std::io::Error::other(RECORDING_LINE)),
+                ));
+                return;
+            }
             let result = match action {
                 Action::Remove => store.remove(id),
                 Action::Install => {
-                    #[cfg(test)]
-                    let status = status_fixture.map_or(Err(HexError::HexNotRunning), |read| read());
-                    #[cfg(not(test))]
-                    let status = HexEngine::new().status_for_command();
-                    if let Err(error) = recording_check(status) {
-                        notify(Msg::Finished(id, Err(error)));
-                        return;
+                    if !transcribe_cpp {
+                        #[cfg(test)]
+                        let status =
+                            status_fixture.map_or(Err(HexError::HexNotRunning), |read| read());
+                        #[cfg(not(test))]
+                        let status = HexEngine::new().status_for_command();
+                        if let Err(error) = recording_check(status) {
+                            notify(Msg::Finished(id, Err(error)));
+                            return;
+                        }
                     }
                     #[cfg(test)]
                     if let Some(fixture) = install_fixture {
@@ -302,8 +356,14 @@ impl State {
         self.models.preference_error = None;
         self.hex.shell.saved = Some(std::time::Instant::now() + std::time::Duration::from_secs(2));
     }
-    fn model_download(&mut self, id: &'static str, remove: bool) {
+    pub(super) fn model_download(&mut self, id: &'static str, remove: bool) {
         if cpu_language_pack(id) && !self.config.features.indic_engine {
+            return;
+        }
+        if model_catalog::model(id).is_ok_and(|model| model.runtime == Runtime::TranscribeCpp)
+            && self.native_recording_active()
+        {
+            self.models.errors.insert(id, RECORDING_LINE.to_owned());
             return;
         }
         if self.models.pack_queue.is_empty() || !cpu_language_pack(id) {
@@ -769,8 +829,10 @@ fn catalog_view(s: &State, p: Palette, routing: El, advanced: bool) -> El {
             if m.runtime == Runtime::Hex {
                 return false;
             }
-            // Downloaded models stay listed so they can be removed after a language is dropped.
-            if cpu_language || models.installed.contains(m.id) || models.progress.contains_key(m.id)
+            if cpu_language
+                || m.runtime == Runtime::TranscribeCpp
+                || models.installed.contains(m.id)
+                || models.progress.contains_key(m.id)
             {
                 return true;
             }
@@ -997,6 +1059,7 @@ pub fn scene(s: &mut State, name: &str) {
         languages: vec!["en".into(), "hi".into()],
         scene: true,
         installed: HashSet::new(),
+        hex_gguf: HashSet::new(),
         partial: HashSet::new(),
         progress: HashMap::new(),
         errors: HashMap::new(),
@@ -1030,5 +1093,39 @@ pub fn scene(s: &mut State, name: &str) {
             );
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vad_only_install_is_not_a_speech_gguf() {
+        let mut models = Models::default();
+        models.installed.insert("silero-vad");
+        assert!(
+            !models.any_gguf_installed_own(),
+            "the VAD model counted as an installed speech GGUF"
+        );
+        models.installed.insert("parakeet_v2");
+        assert!(models.any_gguf_installed_own());
+    }
+
+    #[test]
+    fn vad_only_hex_install_is_not_a_speech_gguf() {
+        let mut models = Models::default();
+        models.hex_gguf.insert("silero-vad");
+        assert!(
+            !models.any_gguf_installed(),
+            "a VAD-only Hex folder counted as an installed speech GGUF"
+        );
+        assert!(
+            !models.gguf_shared_from_hex(),
+            "a VAD-only Hex folder counted as a Hex-shared speech GGUF"
+        );
+        models.hex_gguf.insert("parakeet_v2");
+        assert!(models.any_gguf_installed());
+        assert!(models.gguf_shared_from_hex());
     }
 }
