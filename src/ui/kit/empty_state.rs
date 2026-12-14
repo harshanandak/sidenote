@@ -9,6 +9,8 @@ pub fn empty_state(
     action: Option<El>,
     p: Palette,
 ) -> El {
+    let title: String = title.into();
+    let body: String = body.into();
     col()
         .w_full()
         .min_w(0.0)
