@@ -4,11 +4,12 @@ set -euo pipefail
 [[ ${DRY_RUN:-} == 0 || ${DRY_RUN:-} == 1 ]] || { echo 'DRY_RUN must be exactly 0 or 1.' >&2; exit 1; }
 event=${GITHUB_EVENT_NAME:-}
 intent=${RELEASE_INTENT:-}
-if [[ $intent == manual-latest && $DRY_RUN != 1 ]]; then
-    echo 'Manual Latest only supports dry runs.' >&2
+latest_run=false
+if [[ $intent == manual-latest && ( $event == schedule || $event == workflow_dispatch ) ]]; then latest_run=true; fi
+[[ $DRY_RUN != 0 || $event == push || $latest_run == true ]] || {
+    echo 'DRY_RUN=0 requires a tag push or a scheduled or dispatched Latest run.' >&2
     exit 1
-fi
-[[ $DRY_RUN != 0 || $event == push || $event == workflow_run ]] || { echo 'DRY_RUN=0 requires a tag push or a main CI completion.' >&2; exit 1; }
+}
 
 tag=${RELEASE_TAG:?Set RELEASE_TAG}
 repo=${GITHUB_REPOSITORY:?Set GITHUB_REPOSITORY}
@@ -18,8 +19,8 @@ dev='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-dev\.(0|[1-9][0-9]*)$'
 latest="${dev%$}\\.main\\.([1-9][0-9]*)\$"
 if [[ $intent == manual-latest ]]; then
     positive='^[1-9][0-9]*$'
-    if ! [[ $event == pull_request || ( $event == workflow_dispatch && ${GITHUB_REF:-} == refs/heads/main ) ]]; then
-        echo 'Manual Latest requires a PR dry run or dispatch on main.' >&2
+    if ! [[ $event == pull_request || ( $latest_run == true && ${GITHUB_REF:-} == refs/heads/main ) ]]; then
+        echo 'Manual Latest requires a PR dry run or a scheduled or dispatched run on main.' >&2
         exit 1
     fi
     if ! [[ ${RELEASE_CI_RUN_ID:-} =~ $positive && ${RELEASE_CI_ATTEMPT:-} =~ $positive &&
@@ -44,11 +45,6 @@ if [[ $intent == manual-latest ]]; then
 elif [[ -n $intent ]]; then
     echo 'Unexpected release intent.' >&2
     exit 1
-elif [[ $event == workflow_run && $tag =~ $latest ]]; then
-    channel=latest
-elif [[ $event == workflow_run ]]; then
-    echo 'A main CI completion requires a Latest build identity.' >&2
-    exit 1
 elif [[ $tag =~ $stable ]]; then
     channel=stable
 elif [[ $tag =~ $dev ]]; then
@@ -61,6 +57,49 @@ fi
 if [[ ${1:-} == --validate-manual-context ]]; then
     [[ $intent == manual-latest ]] || { echo 'Expected manual Latest intent.' >&2; exit 1; }
     printf 'Validated %s from CI run %s attempt %s (%s).\n' "$tag" "$RELEASE_CI_RUN_ID" "$RELEASE_CI_ATTEMPT" "$sha"
+    exit 0
+fi
+
+published_feed_version='select(length == 1) | .[0] |
+    [.Assets | arrays[] | select(.Type == "Full")] | select(length == 1) | .[0] |
+    select(.PackageId == "sidenote" and (.Version | type) == "string") |
+    select(.FileName == ("sidenote-" + .Version + "-latest-full.nupkg")) | .Version'
+
+if [[ ${1:-} == --check-published ]]; then
+    # Mirrors the identical-tag branch of the publish below, so a skipped build is one the publish would not use.
+    [[ $intent == manual-latest ]] || { echo 'Expected manual Latest intent.' >&2; exit 1; }
+    needed=true
+    ref_object=$(gh api "repos/$repo/git/matching-refs/tags/latest-main" |
+        jq -er '[.[] | select(.ref == "refs/tags/latest-main") | .object | "\(.sha) \(.type)"] |
+            if length == 0 then "missing" elif length == 1 then .[0] else error("ambiguous") end') ||
+        { echo 'Failed to look up the latest-main tag.' >&2; exit 1; }
+    read -r ref_sha ref_type <<< "$ref_object"
+    if [[ $ref_type == tag ]]; then
+        ref_sha=$(gh api "repos/$repo/git/tags/$ref_sha" --jq .object.sha) ||
+            { echo 'Failed to dereference the latest-main tag.' >&2; exit 1; }
+    fi
+    if [[ $ref_object == missing ]]; then
+        reason='latest-main does not exist yet'
+    elif [[ $ref_sha != "$sha" ]]; then
+        reason="latest-main is at $ref_sha"
+    else
+        published_name=$(gh release view latest-main --repo "$repo" --json isDraft,name,assets |
+            jq -er 'select(.isDraft == false and any(.assets[]; .name == "releases.latest.json")) | .name') || {
+            echo "latest-main is at $sha, but its release is not a published Latest feed; repair it before publishing." >&2
+            exit 1
+        }
+        feed_version=$(gh release download latest-main --repo "$repo" --pattern releases.latest.json --output - |
+            jq -ers "$published_feed_version") ||
+            { echo 'Could not identify the published Latest package version.' >&2; exit 1; }
+        if [[ $feed_version == "$RELEASE_VERSION" && $published_name != "Sidenote latest $tag" ]]; then
+            reason="the publish of $tag at $sha was interrupted"
+        else
+            needed=false
+            reason="latest-main already publishes $sha as v$feed_version"
+        fi
+    fi
+    echo "Latest build needed: $needed ($reason)."
+    if [[ -n ${GITHUB_OUTPUT:-} ]]; then echo "needed=$needed" >> "$GITHUB_OUTPUT"; fi
     exit 0
 fi
 asset_dir=${ASSET_DIR:?Set ASSET_DIR}
@@ -196,10 +235,7 @@ retained_latest_version() {
 published_latest_version() {
     read_or_fail 'Failed to download the published Latest feed.' gh release download latest-main \
         --repo "$repo" --pattern releases.latest.json --output - |
-        jq -ers 'select(length == 1) | .[0] |
-            [.Assets | arrays[] | select(.Type == "Full")] | select(length == 1) | .[0] |
-            select(.PackageId == "sidenote" and (.Version | type) == "string") |
-            select(.FileName == ("sidenote-" + .Version + "-latest-full.nupkg")) | .Version' || {
+        jq -ers "$published_feed_version" || {
         echo 'Could not identify the published Latest package version.' >&2
         return 1
     }
