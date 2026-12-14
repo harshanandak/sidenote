@@ -2804,7 +2804,6 @@ pub(super) fn part_elapsed_ms(s: &State) -> Option<u64> {
         .map(|s| s.saturating_mul(1000))
 }
 
-
 /// When the running recording began, by the wall clock. The flag is true when Hex gave the start
 /// itself, and false when it is worked back from the elapsed seconds (which can drift a little).
 pub fn recording_start(s: &State) -> Option<(chrono::DateTime<chrono::Local>, bool)> {
