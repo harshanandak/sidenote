@@ -204,6 +204,8 @@ pub(in crate::ui) fn derive(s: &State, id: Option<&str>) -> MeetingView {
         MeetingState::Starting
     } else if recording {
         MeetingState::Recording
+    } else if paused && stale {
+        MeetingState::Paused
     } else if stale || notes_ready {
         MeetingState::NotesReady { stale }
     } else if paused {
