@@ -1218,15 +1218,11 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
     } else {
         head
     };
-    let main = if strip {
-        row()
-            .w_full()
-            .grow(1.0)
-            .children(strip_mark)
-            .child(main.w(READING_COLUMN))
-    } else {
-        main
-    };
+    let main = row()
+        .w_full()
+        .grow(1.0)
+        .children(strip_mark)
+        .child(if strip { main.w(READING_COLUMN) } else { main });
     let notes = col().min_w(0.0).min_h(0.0).child(head).child(main);
     let mut body = row().key("meeting-grid").w_full().min_w(0.0);
     let rail_visible = wide_rail_shown(s, m);
