@@ -288,7 +288,7 @@ def render(job, allow_missing_scene=False, *, flow_at=None, video=None, picture_
   need={'engine-unused','engine-worker-threads-input','engine-transcription-save','engine-model-te-input','engine-model-hi-value','engine-notes-writer-status','engine-notes-writer-change','engine-notes-model-status','engine-step-models-save','engine-step-tasks-switch','engine-step-comparison-switch','engine-import-button','engine-prompt-notes-input','engine-prompt-notes-reset','engine-prompt-translation-reset'}
   assert 'engine-model-hi-input' not in keys,'A routed language must be read only'
   text=[n.get('text','') for n in tree['elements']]
-  assert text.count('These saved choices do not affect the built-in engine yet.')==1
+  assert text.count('You can save these choices for later. The built-in engine does not use them yet.')==1
   assert not any('Default value' in t or ' ? valid' in t or ' ? not set' in t for t in text)
   paths={n.get('key'):n.get('path','') for n in tree['elements']}
   rects={n.get('key'):n.get('rect') for n in tree['elements']}
@@ -778,6 +778,15 @@ def review_jobs(jobs, *, exact=False):
     yield (name,scene,width,theme,height,events)
 
 
+def render_outcome(job,allow_missing_scene=False,picture_phase=None):
+ try:
+  return render(job,allow_missing_scene,picture_phase=picture_phase),None
+ except Exception as error:
+  detail=' '.join(str(error).split())
+  message=type(error).__name__+((': '+detail) if detail else '')
+  return None,(job[0],message)
+
+
 def render_contract(screen, output, *, validate_only=False):
  contract=load_contract(FRAME_CONTRACTS[screen])
  if validate_only:
@@ -936,17 +945,21 @@ def main():
   with tempfile.TemporaryDirectory(prefix='sidenote-review-render-') as state:
    STATE=Path(state)
    with ThreadPoolExecutor(max_workers=2) as pool:
-    paths=list(pool.map(lambda job: render(job,args.allow_missing_scenes,picture_phase=args.picker_phase),jobs))
-  if args.allow_missing_scenes:
-   missing={job[0] for job,path in zip(jobs,paths) if path is None}
-   if any(path and job[0] in missing for job,path in zip(jobs,paths)):
-    raise RuntimeError('Base scene availability differed across picture variants')
-   (OUT/'missing-scenes.txt').write_text(','.join(sorted(missing)),encoding='utf-8')
-   for name in sorted(missing):
-    print(f'{name}: new in this PR, no before')
-   paths=[path for path in paths if path is not None]
+    outcomes=list(pool.map(lambda job: render_outcome(job,args.allow_missing_scenes,picture_phase=args.picker_phase),jobs))
  else:
-  with ThreadPoolExecutor(max_workers=2) as pool:paths=list(pool.map(render,jobs))
+  with ThreadPoolExecutor(max_workers=2) as pool:outcomes=list(pool.map(render_outcome,jobs))
+ paths=[path for path,_ in outcomes]
+ failures=[failure for _,failure in outcomes if failure]
+ (OUT/'failures.txt').write_text(''.join(f'{name}: {message}\n' for name,message in failures),encoding='utf-8')
+ if args.review_pictures and args.allow_missing_scenes:
+  missing={job[0] for job,(path,failure) in zip(jobs,outcomes) if path is None and failure is None}
+  if any(path and job[0] in missing for job,(path,_) in zip(jobs,outcomes)):
+   raise RuntimeError('Base scene availability differed across picture variants')
+  (OUT/'missing-scenes.txt').write_text(','.join(sorted(missing)),encoding='utf-8')
+  for name in sorted(missing):
+   print(f'{name}: new in this PR, no before')
+ paths=[path for path in paths if path is not None]
+ if failures:parser.exit(1)
  for name in ('updates','hex-dictation','meetings-recording'):
   source=OUT/f'settings-{name}-1280-dark.png'
   if source.exists():shutil.copyfile(source,OUT/f'{name}-1280-dark.png')
