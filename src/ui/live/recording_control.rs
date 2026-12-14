@@ -1026,7 +1026,7 @@ mod tests {
         settle_transcript(&mut rt);
         let time = transcript_element(&rt, "live-transcript-time");
         assert_eq!(time.text.as_deref(), Some("1:02:05"));
-        let p = theme::palette(rt.state.theme_mode.is_dark(rt.env.system_dark));
+        let p = theme::palette(rt.state.theme_mode.is_dark(rt.env().system_dark));
         assert_eq!(time.text_color, Some(p.link.unwrap_or(p.ink)));
         let style = roles::Role {
             lh: 21.0,
@@ -2551,7 +2551,7 @@ mod tests {
         rt.settle_all();
         rt.frame(0.0);
         let assert_calm_in_page = |rt: &Runtime<State>| {
-            let p = theme::palette(rt.state.theme_mode.is_dark(rt.env.system_dark));
+            let p = theme::palette(rt.state.theme_mode.is_dark(rt.env().system_dark));
             let elements = rt.elements();
             assert!(
                 elements

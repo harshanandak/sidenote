@@ -956,7 +956,7 @@ fn step_details(c: &Capture, index: usize, frame: &Keyframe, p: Palette, filmstr
                 .key(format!("annotation-step-time-{step}"))
                 .role("link")
                 .label(format!("Transcript at {timestamp}"))
-                .on_press_tx(move |s: &mut State, tx| {
+                .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                     s.annotations.transcript = true;
                     tx.scroll_to_y("annotations-pane", 0.0);
                     tx.scroll_key_to(

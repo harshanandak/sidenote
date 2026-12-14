@@ -2146,7 +2146,7 @@ pub fn source_rows<'a>(
                                         meeting.title,
                                         cite_time(stamp)
                                     ))
-                                    .on_press_tx(move |s: &mut State, tx| {
+                                    .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                                         s.open_check_citation(&target, time_key.clone(), tx)
                                     }),
                             );
@@ -2208,7 +2208,7 @@ pub fn source_row(s: &State, e: &str, key: String, p: Palette) -> El {
             .py(1.0)
             .radius(5.0)
             .hover(p.chip)
-            .on_press_tx(move |s: &mut State, tx| {
+            .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                 s.open_check_citation(&target, origin.clone(), tx)
             });
     }
@@ -2235,7 +2235,7 @@ pub fn copy_row(s: &State, value: &str, key: String, p: Palette) -> El {
         .child(
             quiet_button(if copied { "Copied" } else { "Copy" }, &key, p)
                 .label(format!("Copy {value}"))
-                .on_press_tx(move |s: &mut State, tx| {
+                .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                     tx.copy(v.clone());
                     s.check.copied = Some(v.clone());
                 }),
@@ -2331,13 +2331,13 @@ fn snooze_pick_row(s: &State, k: &Kit, p: Palette) -> El {
             .child(
                 button("Snooze", "snooze-go", true, p).on_press(|s: &mut State| s.snooze_commit()),
             )
-            .child(
-                button("Cancel", "snooze-cancel", false, p).on_press_tx(|s: &mut State, tx| {
+            .child(button("Cancel", "snooze-cancel", false, p).on_press(
+                |s: &mut State, tx: &mut rune::Tx| {
                     s.check.snooze_pick = false;
                     s.check.snooze_date = TextEdit::default();
                     tx.blur();
-                }),
-            ),
+                },
+            )),
     );
     if let Some(e) = &c.snooze_error {
         out = out.child(roles::SMALL.medium().wrap(e, p.warn).role("alert"));

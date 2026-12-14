@@ -185,7 +185,7 @@ pub fn menu(s: &State, k: &Kit, m: &Meeting, scope: &str, p: Palette, layer: &mu
                 .focusable(enabled)
                 .disabled(!enabled)
                 .layer_opacity(if enabled { 1.0 } else { 0.5 })
-                .on_press_tx(move |s: &mut State, tx| s.copy_part_of(&id, part, tx))
+                .on_press(move |s: &mut State, tx: &mut rune::Tx| s.copy_part_of(&id, part, tx))
         };
         let folder_id = m.id.clone();
         let export_id = m.id.clone();
@@ -193,7 +193,7 @@ pub fn menu(s: &State, k: &Kit, m: &Meeting, scope: &str, p: Palette, layer: &mu
             .on_press(move |s: &mut State| s.open_meeting_folder(&folder_id));
         let export = |label: &str, detail: Option<&str>| {
             menu_row(label, p, detail, None, None)
-                .on_press_tx(move |s: &mut State, tx| s.export_meeting(&export_id, tx))
+                .on_press(move |s: &mut State, tx: &mut rune::Tx| s.export_meeting(&export_id, tx))
         };
         let summary = col().child(copy("Copy summary", Part::Notes, true));
         let menu = if scope == "meeting" {

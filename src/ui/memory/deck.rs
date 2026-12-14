@@ -59,7 +59,7 @@ pub(super) fn body(s: &State, lay: Lay, width: f32, p: Palette) -> El {
                 note(pp) == id,
                 p,
             )
-            .on_press_tx(move |s: &mut State, tx| {
+            .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                 if !s.memory.editing && !s.block_comment_change(None) {
                     s.memory.cancel_comment();
                     s.close_record();
@@ -190,7 +190,7 @@ fn card(s: &State, pp: &PendingProposal, next: &str, p: Palette) -> El {
                         p,
                     )
                     .button_disabled(action == "a" && unapplied_comment(pp))
-                    .on_press_tx(move |s: &mut State, tx| handle(s, action, tx))
+                    .on_press(move |s: &mut State, tx: &mut rune::Tx| handle(s, action, tx))
                 })),
         )
 }

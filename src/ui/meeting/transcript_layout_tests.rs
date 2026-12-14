@@ -261,11 +261,9 @@ fn source_jump_still_targets_the_grouped_transcript_paragraph() {
         })
         .collect();
     let mut rt = page(lines, (1320.0, 820.0), false);
-    let after_break = "After the break. Choose the blue route.";
     for (key, expected) in [
         ("meeting-gap-23", "Recording resumed"),
         ("line-22/transcript-words", "Before the break."),
-        ("line-23/transcript-words", after_break),
     ] {
         assert_eq!(element(&rt, key).text.as_deref(), Some(expected));
     }
@@ -274,6 +272,10 @@ fn source_jump_still_targets_the_grouped_transcript_paragraph() {
     rt.update(|s, tx| s.jump("0:24", "meeting-source".into(), tx));
     rt.settle_all();
     rt.frame(0.0);
+    assert_eq!(
+        element(&rt, "line-23/transcript-words").text.as_deref(),
+        Some("After the break.")
+    );
     assert_eq!(rt.state.highlight, Some(24));
     assert_eq!(element(&rt, "line-24").fill, theme::palette(false).hit);
     let target = element(&rt, "line-24/transcript-words");

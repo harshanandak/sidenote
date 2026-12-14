@@ -554,8 +554,9 @@ fn recent(s: &State, p: Palette) -> El {
             let record = e.record_id.clone();
             let at = e.at.clone();
             line = line.child(
-                button("Undo", format!("memory-undo-{i}"), false, p)
-                    .on_press_tx(move |s: &mut State, tx| s.memory_undo(&record, &at, tx)),
+                button("Undo", format!("memory-undo-{i}"), false, p).on_press(
+                    move |s: &mut State, tx: &mut rune::Tx| s.memory_undo(&record, &at, tx),
+                ),
             );
         }
         card = card.child(line);

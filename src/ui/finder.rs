@@ -415,7 +415,7 @@ fn result_row(i: usize, e: &Entry, active: bool, p: Palette) -> El {
         .key(format!("finder-row-{i}"))
         .label(e.title.clone())
         .hover(p.chip)
-        .on_press_tx(move |s: &mut State, tx| s.finder_run(i, tx))
+        .on_press(move |s: &mut State, tx: &mut rune::Tx| s.finder_run(i, tx))
 }
 
 fn hint(cap: &str, words: &str, p: Palette) -> El {

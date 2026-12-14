@@ -393,7 +393,7 @@ pub fn section(s: &State, k: &Kit, p: Palette) -> El {
                         p,
                     )
                     .button_disabled(s.edit_busy)
-                    .on_press_tx(|s: &mut State, tx| open_or_resume(s, None, tx)),
+                    .on_press(|s: &mut State, tx: &mut rune::Tx| open_or_resume(s, None, tx)),
                 ),
         );
     let mut panel = cards::panel(p);
@@ -447,7 +447,7 @@ pub fn section(s: &State, k: &Kit, p: Palette) -> El {
                         p,
                     )
                     .button_disabled(s.edit_busy)
-                    .on_press_tx(move |s: &mut State, tx| {
+                    .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                         if opened {
                             cancel(s)
                         } else {

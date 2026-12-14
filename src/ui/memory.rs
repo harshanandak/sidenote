@@ -2119,7 +2119,9 @@ fn record_panel(s: &State, k: &Kit, r: &MemoryRecord, overlay: bool, p: Palette)
                 super::widgets::notice_action("Try again", p)
                     .key("mem-save-retry")
                     .self_start()
-                    .on_press_tx(move |s: &mut State, tx| s.retry_record(&retry_id, tx)),
+                    .on_press(move |s: &mut State, tx: &mut rune::Tx| {
+                        s.retry_record(&retry_id, tx)
+                    }),
             );
     }
 
@@ -2168,8 +2170,8 @@ fn record_panel(s: &State, k: &Kit, r: &MemoryRecord, overlay: bool, p: Palette)
                         button("Save", "mem-edit-save", true, p)
                             .on_press(|s: &mut State| s.memory_edit_save()),
                     )
-                    .child(button("Cancel", "mem-edit-cancel", false, p).on_press_tx(
-                        |s: &mut State, tx| {
+                    .child(button("Cancel", "mem-edit-cancel", false, p).on_press(
+                        |s: &mut State, tx: &mut rune::Tx| {
                             s.cancel_memory_edit();
                             tx.blur();
                         },

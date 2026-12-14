@@ -234,9 +234,9 @@ fn ask_option_menu_keyboard_focus_has_contrast_in_both_themes() {
         assert!(
             rt.instances
                 .iter()
-                .any(|i| on_row(i.rect) && i.fill == p.sel.premul(1.0))
+                .any(|i| on_row(i.rect) && i.fill == p.sel.premul_srgb(1.0))
         );
-        let focus_ring = p.accent.premul(1.0);
+        let focus_ring = p.accent.premul_srgb(1.0);
         assert!(
             rt.instances
                 .iter()
@@ -1392,9 +1392,12 @@ fn tasks_page(size: (f32, f32), notes: bool) -> Runtime<State> {
 }
 
 fn element<S: 'static>(rt: &Runtime<S>, key: &str) -> rune::ElementInfo {
-    rt.elements()
-        .into_iter()
-        .find(|e| e.key.as_deref() == Some(key))
+    let elements = rt.elements();
+    elements
+        .iter()
+        .find(|e| e.key.as_deref() == Some(key) && !e.exiting)
+        .or_else(|| elements.iter().find(|e| e.key.as_deref() == Some(key)))
+        .cloned()
         .unwrap_or_else(|| panic!("missing {key}"))
 }
 
@@ -1454,7 +1457,7 @@ fn meeting_tasks_cards_keep_every_fact() {
         assert_eq!(row(i)[2], 304.0, "row width {i}");
     }
     // Only the late task's due date uses warning colour.
-    let warn = p.warn.premul(1.0);
+    let warn = p.warn.premul_srgb(1.0);
     let has_warn = |i: usize| {
         let r = row(i);
         rt.instances.iter().any(|inst| {
@@ -3317,6 +3320,14 @@ fn settle_ask_bar(rt: &mut Runtime<State>) {
     rt.frame(0.0);
     rt.settle_all();
     rt.frame(0.0);
+    for _ in 0..200 {
+        if !rt.elements().iter().any(|e| e.exiting) {
+            break;
+        }
+        rt.frame(0.05);
+    }
+    rt.settle_all();
+    rt.frame(0.0);
 }
 
 fn on_ask_bar_pages(name: &str, check: impl Fn(&mut Runtime<State>, theme::Palette)) {
@@ -3356,7 +3367,7 @@ fn assert_ask_bar_edge(
 ) {
     let paint = ask_bar_paint(rt, "ask-pill");
     let width = if ring.a == 0.0 { 0.0 } else { 1.0 };
-    let edge = (paint.rect, width, ring.premul(1.0));
+    let edge = (paint.rect, width, ring.premul_srgb(1.0));
     let matches = |i: &rune::render::Instance| (i.rect, i.params[0], i.border) == edge;
     assert!(rt.instances.iter().any(matches));
     assert_eq!(paint.radii[0], 24.0);
@@ -3377,7 +3388,7 @@ fn poll_ask_bar(rt: &mut Runtime<State>) {
 
 fn assert_ask_button_paint(rt: &Runtime<State>, key: &str, fill: rune::Color, ink: rune::Color) {
     let paint = ask_bar_paint(rt, key);
-    assert_eq!(paint.fill, fill.premul(1.0));
+    assert_eq!(paint.fill, fill.premul_srgb(1.0));
     let [x, y, w, h] = paint.rect;
     let glyph = rt
         .instances
@@ -3391,7 +3402,7 @@ fn assert_ask_button_paint(rt: &Runtime<State>, key: &str, fill: rune::Color, in
                 && gy + gh <= y + h
         })
         .unwrap_or_else(|| panic!("missing icon for {key}"));
-    assert_eq!(glyph.fill, ink.premul(1.0));
+    assert_eq!(glyph.fill, ink.premul_srgb(1.0));
 }
 
 fn begin_ask_bar_run(rt: &mut Runtime<State>) {
@@ -3417,7 +3428,7 @@ fn progress_ask_bar(rt: &mut Runtime<State>, event: AskProgress) {
 fn ask_bar_idle_state_on_home_and_tasks() {
     on_ask_bar_pages("ask_bar_idle_state_on_home_and_tasks", |rt, p| {
         assert_ask_bar_edge(rt, rune::Color::TRANSPARENT, (2.0, 12.0), p);
-        assert_eq!(ask_bar_paint(rt, "ask-pill").fill, p.card.premul(1.0));
+        assert_eq!(ask_bar_paint(rt, "ask-pill").fill, p.card.premul_srgb(1.0));
         assert_eq!(rect_of(rt, "ask-pill")[3], 48.0);
         assert_eq!(rect_of(rt, "ask-send")[3], 32.0);
         assert!(element(rt, "ask-send").inert);
@@ -3432,12 +3443,15 @@ fn ask_bar_hover_fills_the_pill_with_chip() {
         let y = rect_of(rt, "ask-pill")[1] + 3.0;
         rt.pointer_move(x, y);
         settle_ask_bar(rt);
-        assert_eq!(ask_bar_paint(rt, "ask-pill").fill, p.chip.premul(1.0));
+        assert_eq!(ask_bar_paint(rt, "ask-pill").fill, p.chip.premul_srgb(1.0));
         tap(rt, "ask-input");
         poll_ask_bar(rt);
         rt.pointer_move(x, y);
         settle_ask_bar(rt);
-        assert_eq!(ask_bar_paint(rt, "ask-pill").fill, p.raised.premul(1.0));
+        assert_eq!(
+            ask_bar_paint(rt, "ask-pill").fill,
+            p.raised.premul_srgb(1.0)
+        );
     });
 }
 
@@ -3445,7 +3459,7 @@ fn ask_bar_hover_fills_the_pill_with_chip() {
 fn ask_bar_blur_does_not_flash_hover() {
     on_ask_bar_pages("ask_bar_blur_does_not_flash_hover", |rt, p| {
         tap(rt, "ask-input");
-        assert_eq!(ask_bar_paint(rt, "ask-pill").fill, p.chip.premul(1.0));
+        assert_eq!(ask_bar_paint(rt, "ask-pill").fill, p.chip.premul_srgb(1.0));
         poll_ask_bar(rt);
         rt.pointer_move(0.0, 0.0);
         rt.frame(0.0);
@@ -3454,8 +3468,8 @@ fn ask_bar_blur_does_not_flash_hover() {
         rt.frame(0.0);
         rt.update_if(|s, tx| poll(s, 0.0, tx));
         assert!(!rt.state.ask_open);
-        let card = p.card.premul(1.0);
-        let hover = p.chip.premul(1.0);
+        let card = p.card.premul_srgb(1.0);
+        let hover = p.chip.premul_srgb(1.0);
         let mut distance = f32::MAX;
         for dt in [0.0, 0.016, 0.016, 0.016] {
             rt.frame(dt);
@@ -3490,7 +3504,10 @@ fn ask_bar_live_pause_focus_suppresses_hover() {
     rt.frame(0.0);
     poll_ask_bar(&mut rt);
     assert!(element(&rt, "meeting-pause").focused);
-    assert_eq!(ask_bar_paint(&rt, "ask-pill").fill, p.raised.premul(1.0));
+    assert_eq!(
+        ask_bar_paint(&rt, "ask-pill").fill,
+        p.raised.premul_srgb(1.0)
+    );
 }
 
 fn ask_card_pages() -> impl Iterator<Item = (Runtime<State>, theme::Palette)> {
@@ -3517,6 +3534,34 @@ fn focus_ask_card(rt: &mut Runtime<State>) {
     poll_ask_bar(rt);
     assert!(rt.state.question.focused);
 }
+#[test]
+fn tapping_the_focused_ask_editor_keeps_focus() {
+    if in_parent("tapping_the_focused_ask_editor_keeps_focus") {
+        return;
+    }
+    let mut rt = page();
+    rt.poll = Some(poll);
+    focus_ask_card(&mut rt);
+    rt.key(rune::Key::Text("hello world".into()).into());
+    rt.frame(0.2);
+    assert!(rt.state.question.focused);
+    tap(&mut rt, "ask-input");
+    assert!(
+        rt.state.question.focused && ask_editor(&rt).focused,
+        "tapping the focused editor kept its focus"
+    );
+    poll_ask_bar(&mut rt);
+    assert!(
+        rt.state.question.focused && ask_editor(&rt).focused,
+        "the editor stayed focused after poll"
+    );
+    tap(&mut rt, "ask-input");
+    assert!(
+        rt.state.question.focused && ask_editor(&rt).focused,
+        "a second tap kept the editor's focus"
+    );
+}
+
 fn ask_cell(size: (f32, f32), dark: bool, open: fn(&mut State)) -> Runtime<State> {
     let mut rt = ask_page_fixture(size);
     rt.set_system_dark(dark);
@@ -5168,7 +5213,7 @@ fn ask_focus_and_ask_menus_leave_page_paint_unchanged() {
             rt.instances.push(rune::render::Instance {
                 rect: [0.0, 0.0, size.0, size.1],
                 radii: [0.0; 4],
-                fill: opaque.premul(1.0),
+                fill: opaque.premul_srgb(1.0),
                 border: [0.0; 4],
                 params: [0.0, rune::render::KIND_RECT, 0.0, 0.0],
                 uv: [0.0; 4],
@@ -5355,8 +5400,9 @@ fn ask_on_every_page_shows_prompts_only_on_focus() {
                 mods: rune::Mods::default(),
             });
         }
-        rt.settle_all();
-        rt.frame(0.0);
+        settle_ask_bar(&mut rt);
+        rt.frame(0.25);
+        settle_ask_bar(&mut rt);
         assert_eq!(rt.state.question.text, "n/jkx");
         assert!(rt.state.finder.is_none());
         assert!(rt.state.tasks.panel.is_none());
@@ -5936,8 +5982,9 @@ fn ctrl_backslash(rt: &mut Runtime<State>) {
             ..Default::default()
         },
     });
-    rt.settle_all();
-    rt.frame(0.0);
+    settle_ask_bar(rt);
+    rt.frame(0.25);
+    settle_ask_bar(rt);
 }
 
 /// The centred wide grid with the header above the notes.
@@ -5990,8 +6037,9 @@ fn meeting_grid_is_centred_in_the_area_beside_the_sidebar() {
         let title_open = presented_rect(&rt, "meeting-title");
         // A real tap folds the sidebar; the grid recentres in the window.
         tap(&mut rt, "nav-collapse");
-        rt.settle_all();
-        rt.frame(0.0);
+        settle_ask_bar(&mut rt);
+        rt.frame(0.25);
+        settle_ask_bar(&mut rt);
         assert_centred_grid(&rt, 171.0, 667.0);
         let grid_closed = presented_rect(&rt, "meeting-grid")[0];
         let title_closed = presented_rect(&rt, "meeting-title");
@@ -6006,8 +6054,9 @@ fn meeting_grid_is_centred_in_the_area_beside_the_sidebar() {
         );
         // A real tap brings the sidebar back; the grid returns with it.
         tap(&mut rt, "sidebar-toggle");
-        rt.settle_all();
-        rt.frame(0.0);
+        settle_ask_bar(&mut rt);
+        rt.frame(0.25);
+        settle_ask_bar(&mut rt);
         assert_centred_grid(&rt, 273.5, 769.5);
         // Ctrl+\ twice: the same two positions.
         ctrl_backslash(&mut rt);
@@ -8764,8 +8813,7 @@ fn ask_hidden_ctrl_j(rt: &mut Runtime<State>) {
             ..Default::default()
         },
     });
-    rt.settle_all();
-    rt.frame(0.0);
+    settle_ask_bar(rt);
 }
 
 fn ask_hidden_seed_thread(s: &mut State) {
@@ -8939,6 +8987,45 @@ fn ask_hidden_ctrl_j_from_ask_controls_and_menus_matches_the_input() {
     settle_ask_bar(&mut rt);
     assert!(rt.find("ask-model-picker-menu").is_some());
     assert_ctrl_j_tucks_and_restores(&mut rt);
+}
+
+#[test]
+fn ask_input_stays_in_viewport_at_1280x800_with_a_long_thread() {
+    if in_parent("ask_input_stays_in_viewport_at_1280x800_with_a_long_thread") {
+        return;
+    }
+    let mut rt = ask_page_fixture((1280.0, 800.0));
+    rt.update(|s, _| {
+        s.go_home();
+        s.saved.messages = (0..40)
+            .map(|i| Message {
+                role: if i % 2 == 0 { "user" } else { "assistant" }.into(),
+                text: format!(
+                    "Message {i}: the beta ships on Friday and the team agreed to hold the review."
+                ),
+                ..Default::default()
+            })
+            .collect();
+        s.store.save(&s.ask_key(), &s.saved).unwrap();
+    });
+    settle_ask_bar(&mut rt);
+    let assert_in_viewport = |rt: &Runtime<State>| {
+        let [x, y, w, h] = rect_of(rt, "ask-input");
+        assert!(
+            x >= 0.0 && y >= 0.0 && x + w <= 1280.0 && y + h <= 800.0,
+            "ask-input rect [{x}, {y}, {w}, {h}] inside 1280x800"
+        );
+    };
+    assert_in_viewport(&rt);
+    focus_ask_card(&mut rt);
+    assert_in_viewport(&rt);
+    ask_hidden_ctrl_j(&mut rt);
+    assert_ask_tucked(&rt);
+    ask_hidden_ctrl_j(&mut rt);
+    assert_ask_shown(&rt);
+    assert_in_viewport(&rt);
+    focus_ask_card(&mut rt);
+    assert_in_viewport(&rt);
 }
 
 #[test]
