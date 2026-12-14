@@ -61,6 +61,41 @@ pub struct TasksFile {
 pub type Pipeline = HashMap<String, TasksFile>;
 
 pub fn load_pipeline(meetings: &[Meeting]) -> Pipeline {
+    if super::file_reads::refreshing() && meetings.len() > 8 {
+        let workers = std::thread::available_parallelism()
+            .map_or(4, |n| n.get().clamp(2, 6))
+            .min(meetings.len());
+        let chunk_size = meetings.len().div_ceil(workers);
+        let chunks: Vec<_> = std::thread::scope(|s| {
+            let handles: Vec<_> = meetings
+                .chunks(chunk_size)
+                .map(|chunk| {
+                    s.spawn(move || {
+                        let scope = super::file_reads::Scope::begin();
+                        let items: Vec<_> = chunk
+                            .iter()
+                            .filter_map(|m| {
+                                let file =
+                                    read_json::<TasksFile>(&m.folder.join("tasks.json")).ok()?;
+                                Some((m.id.clone(), file))
+                            })
+                            .collect();
+                        (items, scope.take_cache())
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|handle| handle.join().unwrap())
+                .collect()
+        });
+        let mut out = HashMap::with_capacity(meetings.len());
+        for (items, cache) in chunks {
+            out.extend(items);
+            super::file_reads::merge_cache(cache);
+        }
+        return out;
+    }
     meetings
         .iter()
         .filter_map(|m| {

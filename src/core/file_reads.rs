@@ -1,7 +1,7 @@
 //! Capped regular-file reads; a refresh shares bytes instead of reading a file repeatedly.
 use std::{
     cell::RefCell,
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs, io,
     path::{Path, PathBuf},
     sync::Arc,
@@ -19,9 +19,11 @@ pub struct Stats {
     pub temporary: bool,
 }
 #[derive(Default)]
-struct Cache {
+pub(crate) struct Cache {
     files: HashMap<PathBuf, Result<Arc<[u8]>, io::ErrorKind>>,
     dirs: HashMap<PathBuf, Vec<Arc<fs::DirEntry>>>,
+    reparse_ok: HashSet<PathBuf>,
+    eligibility: HashMap<PathBuf, super::recording_guard::Eligibility>,
     stats: Stats,
     failed: Vec<PathBuf>,
 }
@@ -35,6 +37,11 @@ impl Scope {
         });
         Self(Default::default())
     }
+    pub(crate) fn take_cache(self) -> Cache {
+        let taken = CACHE.with(|c| c.borrow_mut().take()).unwrap_or_default();
+        std::mem::forget(self);
+        taken
+    }
     pub fn failed(&self) -> Vec<PathBuf> {
         CACHE.with(|c| {
             c.borrow()
@@ -46,6 +53,54 @@ impl Scope {
     pub fn stats(&self) -> Stats {
         CACHE.with(|c| c.borrow().as_ref().map(|c| c.stats).unwrap_or_default())
     }
+}
+pub(crate) fn merge_cache(child: Cache) {
+    CACHE.with(|c| {
+        if let Some(parent) = c.borrow_mut().as_mut() {
+            parent.files.extend(child.files);
+            parent.dirs.extend(child.dirs);
+            parent.reparse_ok.extend(child.reparse_ok);
+            parent.eligibility.extend(child.eligibility);
+            parent.stats.reads += child.stats.reads;
+            parent.stats.bytes += child.stats.bytes;
+            parent.stats.skipped += child.stats.skipped;
+            parent.stats.entries += child.stats.entries;
+            parent.stats.temporary |= child.stats.temporary;
+            for path in child.failed {
+                if !parent.failed.iter().any(|p| p == &path) {
+                    parent.failed.push(path);
+                }
+            }
+        }
+    });
+}
+pub(crate) fn reparse_checked(path: &Path) -> bool {
+    CACHE.with(|c| {
+        c.borrow()
+            .as_ref()
+            .is_some_and(|c| c.reparse_ok.contains(path))
+    })
+}
+pub(crate) fn mark_reparse_ok(path: &Path) {
+    CACHE.with(|c| {
+        if let Some(c) = c.borrow_mut().as_mut() {
+            c.reparse_ok.insert(path.into());
+        }
+    });
+}
+pub(crate) fn cached_eligibility(folder: &Path) -> Option<super::recording_guard::Eligibility> {
+    CACHE.with(|c| {
+        c.borrow()
+            .as_ref()
+            .and_then(|c| c.eligibility.get(folder).copied())
+    })
+}
+pub(crate) fn cache_eligibility(folder: &Path, value: super::recording_guard::Eligibility) {
+    CACHE.with(|c| {
+        if let Some(c) = c.borrow_mut().as_mut() {
+            c.eligibility.insert(folder.into(), value);
+        }
+    });
 }
 impl Drop for Scope {
     fn drop(&mut self) {
@@ -88,11 +143,18 @@ pub fn directory(path: &Path) -> bool {
 }
 pub fn checked_metadata(path: &Path) -> io::Result<fs::Metadata> {
     for parent in path.ancestors().skip(1) {
-        if fs::symlink_metadata(parent).is_ok_and(|m| crate::platform::linked(&m)) {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "Reparse directory",
-            ));
+        if reparse_checked(parent) {
+            continue;
+        }
+        match fs::symlink_metadata(parent) {
+            Ok(m) if crate::platform::linked(&m) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "Reparse directory",
+                ));
+            }
+            Ok(_) => mark_reparse_ok(parent),
+            Err(_) => {}
         }
     }
     let m = fs::symlink_metadata(path)?;

@@ -571,11 +571,14 @@ pub(crate) fn retry_sharing_violation<T>(
 }
 pub(super) fn reject_reparse(path: &Path) -> io::Result<()> {
     for part in path.ancestors() {
+        if super::file_reads::reparse_checked(part) {
+            continue;
+        }
         match fs::symlink_metadata(part) {
             Ok(meta) if crate::platform::linked(&meta) => {
                 return Err(invalid("Linked state paths are not supported"));
             }
-            Ok(_) => {}
+            Ok(_) => super::file_reads::mark_reparse_ok(part),
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => return Err(e),
         }

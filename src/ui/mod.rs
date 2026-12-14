@@ -142,7 +142,18 @@ fn default_runner(
     })
 }
 
+pub struct DeferredInit {
+    runners: Vec<Runner>,
+    runner_error: Option<String>,
+    runner_found: HashSet<String>,
+    default_runner: Option<String>,
+    models: models::Models,
+    annotations: Option<Result<Option<core::annotations::generation::Options>, ()>>,
+    check: Option<check::Refresh>,
+}
+
 pub enum Event {
+    DeferredInit(Box<DeferredInit>),
     CloudModels(Result<Vec<String>, String>),
     RelayPair {
         generation: u64,
@@ -523,29 +534,97 @@ impl State {
         let _ = snapshot.write_to(&core::launch_snapshot::default_path());
     }
 
+    fn load_deferred_init(
+        root: &std::path::Path,
+        config: &core::Config,
+        load_annotations: bool,
+        load_check: bool,
+        check_date: Option<chrono::NaiveDate>,
+    ) -> DeferredInit {
+        let (runners, runner_error) = match ask_runners(core::list_runners()) {
+            Ok(r) => (r, None),
+            Err(e) => (Vec::new(), Some(e)),
+        };
+        let runner_found = found_runners(&runners);
+        let default_runner = default_runner(
+            &runners,
+            &runner_found,
+            core::last_used_runner().ok().flatten(),
+        );
+        let models = models::Models::load(root, config);
+        let annotations = load_annotations
+            .then(|| core::annotations::generation::load_options(root).map_err(|_| ()));
+        let check = load_check.then(|| check::CheckState::read_refresh(check_date));
+        DeferredInit {
+            runners,
+            runner_error,
+            runner_found,
+            default_runner,
+            models,
+            annotations,
+            check,
+        }
+    }
+
+    fn apply_deferred_init(&mut self, init: DeferredInit) {
+        if self.runners.is_empty() && self.runner_error.is_none() {
+            if self.runner.is_none() {
+                self.runner = init.default_runner;
+            }
+            self.runner_found = init.runner_found;
+            self.runners = init.runners;
+            self.runner_error = init.runner_error;
+        }
+        if !self.models.is_busy() {
+            self.models = init.models;
+        }
+        if self.config.features.annotations
+            && !self.annotation_options_loaded()
+            && let Some(result) = init.annotations
+        {
+            self.apply_annotation_options(result);
+        }
+        if self.config.features.enabled(core::Feature::DailyCheck)
+            && self.check.report.is_none()
+            && let Some(check) = init.check
+        {
+            self.check.apply_refresh(check);
+        }
+        startup::observe(startup::DEFERRED_INIT_END, Instant::now());
+    }
+
     fn launch_deferred_init(&mut self) {
         if self.launch_deferred_done {
             return;
         }
         self.launch_deferred_done = true;
         startup::observe(startup::DEFERRED_INIT_BEGIN, Instant::now());
-        let (runners, runner_error) = match ask_runners(core::list_runners()) {
-            Ok(r) => (r, None),
-            Err(e) => (Vec::new(), Some(e)),
-        };
-        let found = found_runners(&runners);
-        self.runner = default_runner(&runners, &found, core::last_used_runner().ok().flatten());
-        self.runner_found = found;
-        self.runners = runners;
-        self.runner_error = runner_error;
-        self.models = models::Models::load(&self.store.root, &self.config);
-        if self.config.features.annotations {
-            self.load_annotation_options();
+        let root = self.store.root.clone();
+        let config = self.config.clone();
+        let load_annotations = self.config.features.annotations;
+        let load_check =
+            self.config.features.enabled(core::Feature::DailyCheck) && self.check.report.is_none();
+        let check_date = self.check.date;
+        if let Some(waker) = self.waker.clone() {
+            let tx = self.events_tx.clone();
+            let _ = std::thread::Builder::new()
+                .name("deferred-init".into())
+                .spawn(move || {
+                    let init = Self::load_deferred_init(
+                        &root,
+                        &config,
+                        load_annotations,
+                        load_check,
+                        check_date,
+                    );
+                    let _ = tx.send(Event::DeferredInit(Box::new(init)));
+                    waker();
+                });
+        } else {
+            let init =
+                Self::load_deferred_init(&root, &config, load_annotations, load_check, check_date);
+            self.apply_deferred_init(init);
         }
-        if self.config.features.enabled(core::Feature::DailyCheck) && self.check.report.is_none() {
-            self.check.refresh();
-        }
-        startup::observe(startup::DEFERRED_INIT_END, Instant::now());
     }
 
     pub fn toggle_feature(&mut self, feature: core::Feature) {
@@ -1882,6 +1961,7 @@ impl State {
 
     fn apply_event(&mut self, event: Event) {
         match event {
+            Event::DeferredInit(init) => self.apply_deferred_init(*init),
             Event::CloudModels(result) => {
                 self.ask_settings.connection.catalogue_busy = false;
                 match result {

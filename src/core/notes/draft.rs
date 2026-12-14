@@ -17,12 +17,17 @@ fn path(root: &Path, id: &str) -> PathBuf {
 }
 
 pub fn discard_final(root: &Path, folder: &Path, id: &str) {
-    if super::queue::valid_id(id)
-        && !core::paths::read_only()
-        && let Ok(Some(_claim)) = core::meeting_delete::claim_write(root, id)
+    if !super::queue::valid_id(id) || core::paths::read_only() {
+        return;
+    }
+    let draft = path(root, id);
+    if !draft.try_exists().unwrap_or(true) {
+        return;
+    }
+    if let Ok(Some(_claim)) = core::meeting_delete::claim_write(root, id)
         && folder.join("english-summary.json").is_file()
     {
-        let _ = fs::remove_file(path(root, id));
+        let _ = fs::remove_file(draft);
     }
 }
 
@@ -267,5 +272,17 @@ mod recycle_tests {
         assert!(!outcome.exists());
         storage.restore(&id).unwrap();
         assert_eq!(fs::read(outcome).unwrap(), b"original");
+    }
+
+    #[test]
+    fn discard_final_skips_delete_claim_when_no_draft_exists() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("state");
+        let folder = dir.path().join("meetings/100-1");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("english-summary.json"), r#"{"title":"Done"}"#).unwrap();
+        discard_final(&root, &folder, "100-1");
+        assert!(!root.join("local/delete-claims").exists());
     }
 }

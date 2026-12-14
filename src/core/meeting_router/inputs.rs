@@ -429,6 +429,32 @@ impl Snapshot {
     pub fn capture(folder: &Path) -> io::Result<Self> {
         Self::capture_directory(Directory::open(folder)?)
     }
+    pub(crate) fn capture_eligibility(folder: &Path) -> io::Result<Option<(Vec<u8>, Vec<u8>)>> {
+        let mut snapshot = Self {
+            directory: Directory::open(folder)?,
+            files: Vec::new(),
+            manifest: Vec::new(),
+            transcript: Vec::new(),
+            windows: serde_json::Value::Null,
+        };
+        snapshot
+            .add("manifest.json", 1024 * 1024)?
+            .ok_or_else(invalid)?;
+        let manifest = snapshot.bytes(0)?;
+        if !crate::core::recording_guard::manifest_needs_transcript(&manifest) {
+            return Ok(None);
+        }
+        if snapshot
+            .add("hex-original/transcript.ndjson", JSON_MAX)?
+            .is_none()
+        {
+            snapshot
+                .add("transcript.ndjson", JSON_MAX)?
+                .ok_or_else(invalid)?;
+        }
+        let transcript = snapshot.bytes(1)?;
+        Ok(Some((manifest, transcript)))
+    }
     fn capture_directory(directory: Directory) -> io::Result<Self> {
         let mut snapshot = Self {
             directory,
