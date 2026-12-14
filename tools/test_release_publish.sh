@@ -8,7 +8,20 @@ touch "$tmp/assets"/{sidenote-0.1.1-dev.2.main.135-latest-full.nupkg,sidenote-la
 (cd "$tmp/assets" && sha256sum -- * > SHA256SUMS)
 export RUNNER_TEMP="$tmp" ASSET_DIR="$tmp/assets" DRY_RUN=1
 export RELEASE_TAG=v0.1.1-dev.2.main.135 RELEASE_SHA=0123456789abcdef0123456789abcdef01234567
-export GITHUB_EVENT_NAME=workflow_run GITHUB_REPOSITORY=fixture/sidenote
+export GITHUB_EVENT_NAME=schedule GITHUB_REF=refs/heads/main GITHUB_REPOSITORY=fixture/sidenote
+export publisher="$(dirname "$0")/release_publish.sh"
+
+publish() {
+    # Latest publishes carry the frozen CI selection; derive it from the case's tag unless the case sets an intent.
+    if [[ -z ${RELEASE_INTENT+x} ]]; then
+        local version=${RELEASE_TAG#v}
+        export RELEASE_INTENT=manual-latest RELEASE_VERSION=${RELEASE_VERSION-$version} \
+            RELEASE_LATEST_BASE=${RELEASE_LATEST_BASE-${version%.main.*}} RELEASE_CI_RUN_NUMBER=${RELEASE_CI_RUN_NUMBER-${version##*.main.}} \
+            RELEASE_CI_SHA=${RELEASE_CI_SHA-$RELEASE_SHA} RELEASE_CI_RUN_ID=${RELEASE_CI_RUN_ID-2864} RELEASE_CI_ATTEMPT=${RELEASE_CI_ATTEMPT-1}
+    fi
+    bash "$publisher" "$@"
+}
+export -f publish
 
 respond() {
     if [[ $1 == error ]]; then
@@ -211,7 +224,18 @@ curl() {
     esac
 }
 
+check_gh() {
+    case "$*" in
+        'api repos/fixture/sidenote/git/matching-refs/tags/latest-main') respond "$CHECK_REFS" ;;
+        'api repos/fixture/sidenote/git/tags/'*' --jq .object.sha') respond "$CHECK_TAG_TARGET" ;;
+        'release view latest-main --repo fixture/sidenote --json isDraft,name,assets') respond "$CHECK_RELEASE" ;;
+        'release download latest-main --repo fixture/sidenote --pattern releases.latest.json --output -') respond "$CHECK_FEED" ;;
+        *) echo "Unexpected GitHub call: $*" >&2; return 1 ;;
+    esac
+}
+
 gh() {
+    if [[ ${GH_MOCK:-} == check ]]; then check_gh "$@"; return; fi
     case "$1 $2" in
         'api repos/fixture/sidenote/releases/tags/latest-main'|'api repos/fixture/sidenote/git/ref/tags/latest-main'|'api repos/fixture/sidenote/git/tags/'*)
             [[ $# == 2 ]] || return 1
@@ -371,7 +395,7 @@ gh() {
         *) echo "Unexpected GitHub call: $*" >&2; return 1 ;;
     esac
 }
-export -f gh curl respond asset_inventory mock_upload after_write
+export -f gh check_gh curl respond asset_inventory mock_upload after_write
 timeout() {
     if [[ ${SNAPSHOT_HANG:-0} == 1 && $1 == -k && $2 == 1s && $3 == 25s ]]; then
         shift 3
@@ -406,7 +430,7 @@ run_case() {
     local status=0 output writes
     shift 4
     output=$(MAIN_STATUS=$1 TAG_RESPONSE=$2 LATEST_STATUS=$3 RELEASE_STATE=$4 PUBLISHED_VERSION=${5:-0.1.1-dev.2.main.122} \
-        bash "$(dirname "$0")/release_publish.sh" 2>&1) || status=$?
+        publish 2>&1) || status=$?
     writes=$(awk '/^Would run:/ {
         if ($4 == "release") print $5
         else if ($4 == "api" && $5 == "-X") print $6
@@ -421,7 +445,7 @@ run_case() {
 
 run_manual_context_case() {
     local name=$1 expected_exit=$2 expected_output=$3 status=0 output
-    output=$(bash "$(dirname "$0")/release_publish.sh" --validate-manual-context 2>&1) || status=$?
+    output=$(bash "$publisher" --validate-manual-context 2>&1) || status=$?
     if [[ $status != "$expected_exit" || $output != "$expected_output" ]]; then
         printf '%s failed (exit %s):\n%s\n' "$name" "$status" "$output" >&2
         exit 1
@@ -432,7 +456,7 @@ run_manual_context_case() {
 run_case 'main advanced after the candidate' 0 'Would run:' upload,upload,upload,PATCH,edit ahead exact ahead exists
 (
     export GITHUB_EVENT_NAME=workflow_dispatch GITHUB_REF=refs/heads/main GITHUB_RUN_NUMBER=999
-    run_case 'manual-dispatch-without-intent' 1 'Unexpected release tag' '' ahead exact ahead exists
+    RELEASE_INTENT= run_case 'manual-dispatch-without-intent' 1 'Unexpected release tag' '' ahead exact ahead exists
 
     export RELEASE_INTENT=manual-latest RELEASE_LATEST_BASE=0.1.1-dev.2
     export RELEASE_CI_RUN_ID=2864 RELEASE_CI_ATTEMPT=2 RELEASE_CI_RUN_NUMBER=135 RELEASE_CI_SHA="$RELEASE_SHA"
@@ -457,9 +481,78 @@ run_case 'main advanced after the candidate' 0 'Would run:' upload,upload,upload
     RELEASE_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa run_case 'manual-source-mismatch' \
         1 'source does not match' '' ahead exact ahead exists
     RELEASE_TAG=v0.1.1-dev.2.main.999 run_case 'manual-tag-mismatch' 1 'tag does not match' '' ahead exact ahead exists
-    GITHUB_REF=refs/heads/topic run_case 'manual-dispatch-off-main' 1 'dispatch on main' '' ahead exact ahead exists
-    DRY_RUN=0 run_case 'manual-live-publish-refused' 1 'only supports dry runs' '' ahead exact ahead exists
+    GITHUB_REF=refs/heads/topic run_case 'manual-dispatch-off-main' 1 'dispatched run on main' '' ahead exact ahead exists
+    GITHUB_EVENT_NAME=pull_request DRY_RUN=0 run_case 'manual-pr-live-publish-refused' 1 \
+        'requires a tag push or a scheduled or dispatched Latest run' '' ahead exact ahead exists
+    DRY_RUN=0 run_case 'manual-dispatch-live-publish-reaches-the-rollback-baseline' 1 \
+        'Could not verify the previous Latest rollback baseline' '' ahead exact ahead exists
 )
+(
+    export GITHUB_EVENT_NAME=workflow_run
+    RELEASE_INTENT= run_case 'main CI completion no longer previews Latest' 1 'Unexpected release tag' '' ahead exact ahead exists
+    RELEASE_INTENT= DRY_RUN=0 run_case 'main CI completion no longer publishes Latest' 1 \
+        'requires a tag push or a scheduled or dispatched Latest run' '' ahead exact ahead exists
+    RELEASE_INTENT=manual-latest RELEASE_VERSION=0.1.1-dev.2.main.135 RELEASE_LATEST_BASE=0.1.1-dev.2 \
+        RELEASE_CI_RUN_ID=2864 RELEASE_CI_ATTEMPT=1 RELEASE_CI_RUN_NUMBER=135 RELEASE_CI_SHA="$RELEASE_SHA" \
+        run_case 'main CI completion cannot carry a manual Latest' 1 'scheduled or dispatched run on main' '' ahead exact ahead exists
+)
+RELEASE_INTENT= DRY_RUN=0 run_case 'scheduled publish requires the frozen Latest intent' 1 \
+    'requires a tag push or a scheduled or dispatched Latest run' '' ahead exact ahead exists
+GITHUB_REF=refs/heads/topic run_case 'scheduled Latest off main is refused' 1 'scheduled or dispatched run on main' '' ahead exact ahead exists
+RELEASE_VERSION=0.1.1-dev.2.main.999 run_case 'scheduled Latest checks the frozen version' 1 'does not match the frozen CI identity' '' ahead exact ahead exists
+
+run_check_case() {
+    local name=$1 expected_exit=$2 expected_output=$3 expected_needed=$4 status=0 output
+    : > "$tmp/check-output"
+    output=$(GH_MOCK=check CHECK_REFS=$5 CHECK_RELEASE=${6:-error} CHECK_FEED=${7:-error} CHECK_TAG_TARGET=${8:-error} \
+        GITHUB_OUTPUT="$tmp/check-output" publish --check-published 2>&1) || status=$?
+    if [[ $status != "$expected_exit" || $output != *"$expected_output"* ||
+        $(<"$tmp/check-output") != "${expected_needed:+needed=$expected_needed}" ]]; then
+        printf '%s failed (exit %s):\n%s\n' "$name" "$status" "$output" >&2
+        exit 1
+    fi
+    echo "Passed: $name"
+}
+
+check_ref() {
+    jq -cn --arg ref "$1" --arg sha "$2" --arg type "${3:-commit}" '[{ref: $ref, object: {sha: $sha, type: $type}}]'
+}
+check_release() {
+    jq -cn --argjson draft "$1" --arg name "$2" --arg asset "${3:-releases.latest.json}" \
+        '{isDraft: $draft, name: $name, assets: [{name: $asset}]}'
+}
+check_feed() {
+    printf '{"Assets":[{"Type":"Full","PackageId":"sidenote","Version":"%s","FileName":"sidenote-%s-latest-full.nupkg"}]}\n' "$1" "$1"
+}
+older_sha=abcdef0123456789abcdef0123456789abcdef01
+head_ref=$(check_ref refs/tags/latest-main "$RELEASE_SHA")
+proved_release=$(check_release false "Sidenote latest $RELEASE_TAG")
+proved_feed=$(check_feed "${RELEASE_TAG#v}")
+run_check_case 'check: first Latest needs a build' 0 'latest-main does not exist yet' true '[]'
+run_check_case 'check: a prefixed tag is not latest-main' 0 'latest-main does not exist yet' true \
+    "$(check_ref refs/tags/latest-main-old "$RELEASE_SHA")"
+run_check_case 'check: an older published commit needs a build' 0 "latest-main is at $older_sha" true \
+    "$(check_ref refs/tags/latest-main "$older_sha")"
+run_check_case 'check: the selected commit is already published' 0 "already publishes $RELEASE_SHA as $RELEASE_TAG" false \
+    "$head_ref" "$proved_release" "$proved_feed"
+run_check_case 'check: an annotated tag resolves to the published commit' 0 'already publishes' false \
+    "$(check_ref refs/tags/latest-main 1111111111111111111111111111111111111111 tag)" "$proved_release" "$proved_feed" "$RELEASE_SHA"
+run_check_case 'check: the same commit under an older identity is not rebuilt' 0 'as v0.1.0-dev.3.main.916' false \
+    "$head_ref" "$(check_release false 'Sidenote latest v0.1.0-dev.3.main.916')" "$(check_feed 0.1.0-dev.3.main.916)"
+run_check_case 'check: an interrupted publish of this identity is finished' 0 'was interrupted' true \
+    "$head_ref" "$(check_release false 'Sidenote latest v0.1.1-dev.2.main.122')" "$proved_feed"
+run_check_case 'check: a draft release at the selected commit fails closed' 1 'not a published Latest feed' '' \
+    "$head_ref" "$(check_release true "Sidenote latest $RELEASE_TAG")" "$proved_feed"
+run_check_case 'check: a release without a feed fails closed' 1 'not a published Latest feed' '' \
+    "$head_ref" "$(check_release false "Sidenote latest $RELEASE_TAG" SHA256SUMS)" "$proved_feed"
+run_check_case 'check: a missing release fails closed' 1 'not a published Latest feed' '' "$head_ref"
+run_check_case 'check: an unreadable feed fails closed' 1 'Could not identify the published Latest package version' '' \
+    "$head_ref" "$proved_release" '{"Assets":[]}'
+run_check_case 'check: a tag lookup failure fails closed' 1 'Failed to look up the latest-main tag' '' error
+run_check_case 'check: a malformed tag lookup fails closed' 1 'Failed to look up the latest-main tag' '' '{"ref":"refs/tags/latest-main"}'
+run_check_case 'check: an unreadable annotated tag fails closed' 1 'Failed to dereference the latest-main tag' '' \
+    "$(check_ref refs/tags/latest-main 1111111111111111111111111111111111111111 tag)"
+RELEASE_INTENT= RELEASE_TAG=v0.1.0 run_check_case 'check: requires the frozen Latest intent' 1 'Expected manual Latest intent' '' '[]'
 run_case 'published Dev version is higher despite a lower main number' 0 'older than published Latest' '' ahead exact ahead exists 0.1.1-dev.3.main.1
 run_case 'published core version is higher despite a lower Dev number' 0 'older than published Latest' '' ahead exact ahead exists 0.1.2-dev.0.main.1
 run_case 'higher version on the same commit skips' 0 'identical relative to latest-main' '' ahead exact identical complete
@@ -540,7 +633,7 @@ run_recovery_case() {
     : > "$log"
     output=$(MAIN_STATUS=ahead TAG_RESPONSE=exact LATEST_STATUS=ahead RELEASE_STATE=exists DRY_RUN=0 \
         ASSET_DIR="$tmp/proved" REMOTE_ASSETS="$remote" REMOTE_STATE="$state" WRITE_LOG="$log" FAIL_FEED_UPLOAD=1 \
-        bash "$(dirname "$0")/release_publish.sh" 2>&1) || status=$?
+        publish 2>&1) || status=$?
     if [[ $status != 1 || $output != *'Simulated failed feed upload after deletion'* ||
         $(<"$log") != "upload $full"$'\n'"$rolling_uploads" ||
         -e $remote/releases.latest.json || ! -f $remote/$full ]]; then
@@ -562,7 +655,7 @@ run_recovery_case() {
             output=$(MAIN_STATUS=ahead TAG_RESPONSE=exact LATEST_STATUS=ahead RELEASE_STATE=exists DRY_RUN=0 \
                 ASSET_DIR="$candidate" RELEASE_TAG="$candidate_tag" RELEASE_SHA="$candidate_sha" \
                 REMOTE_ASSETS="$remote" REMOTE_STATE="$state" WRITE_LOG="$log" FAIL_CHECKSUM_UPLOAD=1 \
-                bash "$(dirname "$0")/release_publish.sh" 2>&1) || status=$?
+                publish 2>&1) || status=$?
             if [[ $status != 1 || $output != *'Simulated failed checksum upload after deletion'* ||
                 $(<"$log") != $'upload sidenote-latest-Setup.exe\nupload SHA256SUMS' ||
                 -e $remote/SHA256SUMS || -e $remote/releases.latest.json ||
@@ -578,7 +671,7 @@ run_recovery_case() {
     output=$(MAIN_STATUS=ahead TAG_RESPONSE=exact LATEST_STATUS=ahead RELEASE_STATE=exists DRY_RUN=0 \
         ASSET_DIR="$candidate" RELEASE_TAG="$candidate_tag" RELEASE_SHA="$candidate_sha" \
         REMOTE_ASSETS="$remote" REMOTE_STATE="$state" WRITE_LOG="$log" \
-        bash "$(dirname "$0")/release_publish.sh" 2>&1) || status=$?
+        publish 2>&1) || status=$?
     if [[ $status != "$expected_exit" || $output != *"$expected_output"* || $(<"$log") != "$expected_writes" ]]; then
         printf '%s failed (exit %s):\n%s\n' "$name" "$status" "$output" >&2
         cat "$log" >&2
@@ -621,7 +714,7 @@ run_retention_attempt() {
     : > "$log"
     output=$(MAIN_STATUS=ahead TAG_RESPONSE=exact LATEST_STATUS=ahead RELEASE_STATE=exists DRY_RUN=0 \
         ASSET_DIR="$tmp/proved" REMOTE_ASSETS="$remote" REMOTE_STATE="$state" WRITE_LOG="$log" \
-        env "$@" bash "$(dirname "$0")/release_publish.sh" 2>&1) || status=$?
+        env "$@" bash -c publish 2>&1) || status=$?
     if [[ $status != "$expected_exit" || $output != *"$expected_output"* || $(<"$log") != "$expected_writes" ||
         ( ${expected_ref_headers+x} && $(grep -i '^x-' <<< "$output") != "$expected_ref_headers" ) ||
         ( $output == *'Previous Latest generation restored and verified.'* && $expected_output != *'Previous Latest generation restored and verified.'* ) ||

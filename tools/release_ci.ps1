@@ -56,9 +56,19 @@ function Resolve-ManualLatestIdentity {
     [pscustomobject]@{ Tag = "v$version"; Version = $version; Base = $base; Sha = $SourceSha }
 }
 
+function Resolve-FrozenLatestIdentity {
+    param([string]$RunId, [string]$Attempt, [string]$RunNumber, [string]$SelectedSha, [string]$SourceSha,
+        [string]$Base, [string]$Version, [string]$Tag)
+
+    $manual = Resolve-ManualLatestIdentity $RunId $Attempt $RunNumber $SelectedSha $SourceSha @("v$Base")
+    if ($manual.Base -cne $Base -or $manual.Version -cne $Version -or $manual.Tag -cne $Tag) {
+        throw 'Manual Latest identity does not match the frozen CI selection.'
+    }
+    [pscustomobject]@{ Tag = $manual.Tag; Version = $manual.Version; Channel = 'latest' }
+}
+
 function Resolve-ReleaseIdentity {
-    param([string]$Manifest, [string]$EventName, [string]$Ref,
-        [string]$RequestedTag, [string]$RequestedChannel, [string]$RunNumber, [string[]]$ShippedTags)
+    param([string]$Manifest, [string]$EventName, [string]$Ref, [string]$RequestedTag, [string]$RequestedChannel)
 
     $package = [regex]::Match($Manifest, '(?ms)^\[package\][ \t]*\r?\n(.*?)(?=^\[|\z)').Groups[1].Value
     $version = [regex]::Match($package, '(?m)^version = "([^"]+)"\r?$').Groups[1].Value
@@ -72,15 +82,6 @@ function Resolve-ReleaseIdentity {
     $tag = "v$version"
 
     switch -CaseSensitive ($EventName) {
-        'workflow_run' {
-            if ($Ref -cne 'refs/heads/main' -or $RunNumber -cnotmatch '\A[1-9][0-9]*\z') {
-                throw 'Expected a main workflow run with a positive run number.'
-            }
-            $base = Resolve-LatestBase $ShippedTags
-            $version = "$base.main.$RunNumber"
-            $tag = "v$version"
-            $channel = 'latest'
-        }
         'push' {
             if ($Ref -cne "refs/tags/$tag") { throw "Release tag must match Cargo.toml version ($tag)." }
         }
@@ -94,7 +95,7 @@ function Resolve-ReleaseIdentity {
         'pull_request' {
             if ($Ref -cnotmatch '\Arefs/pull/[1-9][0-9]*/merge\z') { throw 'Expected a PR merge ref for the packaging proof.' }
         }
-        default { throw 'Expected a tag push, main workflow run, manual dry run, or pull request.' }
+        default { throw 'Expected a tag push, manual dry run, or pull request.' }
     }
 
     [pscustomobject]@{ Tag = $tag; Version = $version; Channel = $channel }
@@ -196,28 +197,46 @@ function Invoke-SelfTest {
     }
     Assert-Rejected 'Release tag must match' { Resolve-ReleaseIdentity $stable push 'refs/tags/v0.1.1' }
     Assert-Rejected 'Release tag must match' { Resolve-ReleaseIdentity $dev push 'refs/tags/dev' }
-    $nextDev = $stable.Replace('0.1.0', '0.1.1-dev.3')
-    $latest = Resolve-ReleaseIdentity $nextDev workflow_run 'refs/heads/main' -RunNumber 7 -ShippedTags @(
+    $sha = 'a' * 40
+    $latest = Resolve-ManualLatestIdentity 123 1 7 $sha $sha @(
         'v0.1.1-dev.1', 'v0.1.1-dev.2', 'latest-main', 'v0.1.0', 'v0.1.0-dev.12')
-    $stableLatest = Resolve-ReleaseIdentity $stable workflow_run 'refs/heads/main' -RunNumber 19 -ShippedTags @(
-        'v0.1.0-dev.12', 'v0.1.0', 'v0.0.12')
-    $devLatest = Resolve-ReleaseIdentity $nextDev workflow_run 'refs/heads/main' -RunNumber 20 -ShippedTags @(
-        'v0.1.0', 'v0.1.1-dev.1')
-    $doubleDigit = Resolve-ReleaseIdentity $nextDev workflow_run 'refs/heads/main' -RunNumber 21 -ShippedTags @(
-        'v0.1.1-dev.12', 'v0.1.1-dev.2')
-    if ($latest.Channel -cne 'latest' -or $latest.Tag -cne 'v0.1.1-dev.2.main.7' -or $latest.Version -cne '0.1.1-dev.2.main.7' -or
+    $stableLatest = Resolve-ManualLatestIdentity 123 1 19 $sha $sha @('v0.1.0-dev.12', 'v0.1.0', 'v0.0.12')
+    $devLatest = Resolve-ManualLatestIdentity 123 1 20 $sha $sha @('v0.1.0', 'v0.1.1-dev.1')
+    $doubleDigit = Resolve-ManualLatestIdentity 123 1 21 $sha $sha @('v0.1.1-dev.12', 'v0.1.1-dev.2')
+    if ($latest.Tag -cne 'v0.1.1-dev.2.main.7' -or $latest.Version -cne '0.1.1-dev.2.main.7' -or
         $stableLatest.Version -cne '0.1.1-dev.0.main.19' -or $devLatest.Version -cne '0.1.1-dev.1.main.20' -or
         $doubleDigit.Version -cne '0.1.1-dev.12.main.21') {
-        throw 'Latest must use the highest shipped version, even when Cargo.toml has moved ahead.'
+        throw 'Latest must use the highest shipped version.'
     }
     if ([semver]$stableLatest.Version -le [semver]'0.1.0' -or [semver]$stableLatest.Version -ge [semver]'0.1.1-dev.1' -or
         [semver]$stableLatest.Version -ge [semver]$devLatest.Version) {
         throw 'A Stable-based Latest must sort below the next Dev release and its Latest builds.'
     }
-    Assert-Rejected 'Expected a main workflow run' { Resolve-ReleaseIdentity $dev workflow_run 'refs/heads/topic' -RunNumber 7 }
-    Assert-Rejected 'Expected a main workflow run' { Resolve-ReleaseIdentity $dev workflow_run 'refs/heads/main' -RunNumber '07' }
-    Assert-Rejected 'Latest requires a shipped' { Resolve-ReleaseIdentity $stable workflow_run 'refs/heads/main' -RunNumber 7 }
-    $sha = 'a' * 40
+    Assert-Rejected 'Expected a tag push' { Resolve-ReleaseIdentity $dev workflow_run 'refs/heads/main' }
+    Assert-Rejected 'Expected a tag push' { Resolve-ReleaseIdentity $dev schedule 'refs/heads/main' }
+    Assert-Rejected 'Latest requires a shipped' { Resolve-ManualLatestIdentity 123 1 7 $sha $sha @() }
+    foreach ($frozen in @($latest, $stableLatest, $doubleDigit)) {
+        $replayed = Resolve-FrozenLatestIdentity 123 1 ($frozen.Version -replace '\A.*\.main\.', '') $sha $sha `
+            $frozen.Base $frozen.Version $frozen.Tag
+        if ($replayed.Tag -cne $frozen.Tag -or $replayed.Version -cne $frozen.Version -or $replayed.Channel -cne 'latest') {
+            throw 'Packaging must replay the frozen Latest identity from the selection job.'
+        }
+    }
+    Assert-Rejected 'does not match the frozen CI selection' {
+        Resolve-FrozenLatestIdentity 123 1 7 $sha $sha '0.1.1-dev.2' '0.1.1-dev.2.main.8' 'v0.1.1-dev.2.main.8'
+    }
+    Assert-Rejected 'does not match the frozen CI selection' {
+        Resolve-FrozenLatestIdentity 123 1 7 $sha $sha '0.1.1-dev.2' '0.1.1-dev.2.main.7' 'v0.1.1-dev.2.main.70'
+    }
+    Assert-Rejected 'does not match the frozen CI selection' {
+        Resolve-FrozenLatestIdentity 123 1 7 $sha $sha '0.1.0' '0.1.0.main.7' 'v0.1.0.main.7'
+    }
+    Assert-Rejected 'Latest requires a shipped' {
+        Resolve-FrozenLatestIdentity 123 1 7 $sha $sha '' '.main.7' 'v.main.7'
+    }
+    Assert-Rejected 'source does not match' {
+        Resolve-FrozenLatestIdentity 123 1 7 $sha ('b' * 40) '0.1.1-dev.2' '0.1.1-dev.2.main.7' 'v0.1.1-dev.2.main.7'
+    }
     $manual = Resolve-ManualLatestIdentity 123 2 7 $sha $sha @('v0.1.1-dev.2', 'v0.1.0')
     if ($manual.Tag -cne 'v0.1.1-dev.2.main.7' -or $manual.Version -cne '0.1.1-dev.2.main.7' -or
         $manual.Base -cne '0.1.1-dev.2' -or $manual.Sha -cne $sha) {
@@ -250,10 +269,9 @@ function Invoke-SelfTest {
         '{"tag_name":"v0.9.0","draft":false,"prerelease":true}',
         '{"tag_name":"v0.8.0","draft":false,"prerelease":false}',
         '{"tag_name":"v0.8.0-dev.2","draft":false,"prerelease":true}')
-    $mainFromListing = Resolve-ReleaseIdentity $stable workflow_run 'refs/heads/main' -RunNumber 7 -ShippedTags $shipped
     $manualFromListing = Resolve-ManualLatestIdentity 123 2 7 $sha $sha $shipped
-    if ($mainFromListing.Version -cne '0.8.1-dev.0.main.7' -or $manualFromListing.Version -cne '0.8.1-dev.0.main.7') {
-        throw 'Both Latest paths must use the shipped Stable release instead of a newer draft or Stable-shaped prerelease.'
+    if ($manualFromListing.Version -cne '0.8.1-dev.0.main.7') {
+        throw 'Latest must use the shipped Stable release instead of a newer draft or Stable-shaped prerelease.'
     }
     if ('v0.8.0-dev.2' -cnotin $shipped) { throw 'A published Dev prerelease must remain eligible for Latest.' }
 
@@ -261,7 +279,7 @@ function Invoke-SelfTest {
     try {
         $previousEvent, $previousTemp = $env:GITHUB_EVENT_NAME, $env:RUNNER_TEMP
         try {
-            $env:GITHUB_EVENT_NAME = 'workflow_run'
+            $env:GITHUB_EVENT_NAME = 'schedule'
             $env:RUNNER_TEMP = $temp.FullName
             & $PSCommandPath -LoadHelpers
         } finally {
@@ -371,11 +389,15 @@ if ($ManualLatestSource) {
 }
 
 $root = Split-Path -Parent $PSScriptRoot
-$manifest = Get-Content -LiteralPath (Join-Path $root 'Cargo.toml') -Raw
-$shippedTags = if ($env:GITHUB_EVENT_NAME -ceq 'workflow_run') {
-    Get-ShippedReleaseTags (Get-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'sidenote-shipped-releases.jsonl'))
+$build = if ($env:RELEASE_INTENT -ceq 'manual-latest') {
+    $sourceSha = git -C $root rev-parse --verify HEAD
+    if ($LASTEXITCODE -ne 0) { throw 'Could not resolve the Latest checkout.' }
+    Resolve-FrozenLatestIdentity $env:RELEASE_CI_RUN_ID $env:RELEASE_CI_ATTEMPT $env:RELEASE_CI_RUN_NUMBER `
+        $env:RELEASE_CI_SHA $sourceSha $env:RELEASE_LATEST_BASE $env:RELEASE_VERSION $env:RELEASE_TAG
+} else {
+    $manifest = Get-Content -LiteralPath (Join-Path $root 'Cargo.toml') -Raw
+    Resolve-ReleaseIdentity $manifest $env:GITHUB_EVENT_NAME $env:GITHUB_REF $env:RELEASE_TAG $env:RELEASE_CHANNEL
 }
-$build = Resolve-ReleaseIdentity $manifest $env:GITHUB_EVENT_NAME $env:GITHUB_REF $env:RELEASE_TAG $env:RELEASE_CHANNEL $env:GITHUB_RUN_NUMBER $shippedTags
 Write-Output "Validated $($build.Tag) for the $($build.Channel) channel."
 if ($env:GITHUB_OUTPUT) {
     "tag=$($build.Tag)" | Add-Content -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8
