@@ -561,8 +561,8 @@ fn thread_tail(s: &State, k: &Kit, id: &str, p: Palette, citations: u64) -> Vec<
                     "No answer was saved for this question. Ask it again to retry.",
                     p.faint,
                 )
-                .px(8.0)
-                .pb(14.0),
+                .px(crate::ui::kit::tokens::Space::X8)
+                .pb(crate::ui::kit::tokens::Space::X14),
         );
     }
     if let Some(e) = s.ask_errors.get(id) {
@@ -683,8 +683,8 @@ fn thread(s: &State, k: &Kit, id: &str, p: Palette) -> Option<El> {
         let tail_id = id.to_string();
         col()
             .w_full()
-            .px(10.0)
-            .py(2.0)
+            .px(crate::ui::kit::tokens::Space::X10)
+            .py(crate::ui::kit::tokens::Space::X2)
             .growth(rune::GrowthSpec::default())
             .virtual_rows(
                 saved_count + usize::from(has_tail),
@@ -713,8 +713,8 @@ fn thread(s: &State, k: &Kit, id: &str, p: Palette) -> Option<El> {
     } else {
         let mut short = col()
             .w_full()
-            .px(10.0)
-            .py(2.0)
+            .px(crate::ui::kit::tokens::Space::X10)
+            .py(crate::ui::kit::tokens::Space::X2)
             .growth(rune::GrowthSpec::default());
         for (i, m) in s.saved.messages.iter().enumerate() {
             if i > 0 && m.role == "user" {
@@ -1779,7 +1779,7 @@ fn picker_back_row(label: &str, p: Palette) -> El {
 
 pub(super) const DOCK_BUTTON: f32 = 32.0;
 /// Gap between the floating recording capsule and the Ask bar beside it.
-const CAPSULE_GAP: f32 = 12.0;
+const CAPSULE_GAP: f32 = crate::ui::kit::tokens::Space::X12;
 pub(super) const FADE_CLEAR: f32 = 190.0;
 
 fn scope_text(s: &State) -> &'static str {
@@ -2084,7 +2084,7 @@ fn hidden_bar(s: &State, p: Palette, lead: Option<El>, gutter: f32, bottom_inset
     let capsule_gap = if lead.is_some() && s.app_w.get() - super::nav::width(s) >= 600.0 {
         CAPSULE_GAP
     } else {
-        8.0
+        crate::ui::kit::tokens::Space::X8
     };
     let bar = row()
         .key("ask-hidden-bar")
@@ -2409,7 +2409,7 @@ fn overlay_at(
     let pill = col()
         .key("ask-pill")
         .w_full()
-        .radius(ASK_HEIGHT / 2.0)
+        .radius(crate::ui::kit::tokens::Radius::ASK)
         .pixel_snap(false);
     // The focus surface extends below the field without moving the field.
     let dock = col()

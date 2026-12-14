@@ -1013,7 +1013,10 @@ mod tests {
         };
         let [title, body] = ["No matching people", "Try a different search."].map(rect);
         assert_eq!(title[3], 20.0);
-        assert_eq!(body[1] - (title[1] + title[3]), 4.0);
+        assert_eq!(
+            body[1] - (title[1] + title[3]),
+            crate::ui::kit::tokens::Space::X6
+        );
         rect("Could not update People");
         rect("The fixture edit could not be saved.");
         rect("Saving changes...");

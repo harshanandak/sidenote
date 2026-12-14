@@ -28,6 +28,7 @@ mod idle_cpu;
 #[cfg(test)]
 #[path = "../../tests/common/isolated_process.rs"]
 mod isolated_process;
+pub(crate) mod kit;
 mod list;
 mod live;
 mod mcp_connect;

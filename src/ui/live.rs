@@ -2082,51 +2082,46 @@ fn live_tab_row(s: &State, k: &Kit, p: Palette) -> El {
         .label("Live view")
         .children(LABELS.into_iter().enumerate().map(|(index, name)| {
             let on = index == selected;
-            row()
-                .key(KEYS[index].to_owned())
-                .role("radio")
-                .label(if index == 1 && transcript_error {
-                    "Transcript, has an error"
-                } else {
-                    name
-                })
-                .position_in_set(index + 1, 2)
-                .focusable(true)
-                .focus_selected(on)
-                .focus_ring(2.0, 1.0, p.accent)
-                .h(24.0)
-                .px(12.0)
-                .gap(6.0)
-                .center()
-                .radius(7.0)
-                .fill(p.card.alpha(if on { 1.0 } else { 0.0 }))
-                .shadow(1.0, 2.0, p.shadow.alpha(if on { p.shadow.a } else { 0.0 }))
-                .token_motion(k.motion.control)
-                .hover(p.button_hover)
-                .on_press(move |s: &mut State| {
-                    if let Some(live) = s.live.as_mut() {
-                        live.tab = if index == 0 {
-                            LiveTab::Notes
-                        } else {
-                            LiveTab::Transcript
-                        };
-                    }
-                })
-                .child(
-                    (if on {
-                        roles::CONTROL.bold()
+            let label = (if on {
+                roles::CONTROL.bold()
+            } else {
+                roles::CONTROL
+            })
+            .line(name, if on { p.ink } else { p.soft })
+            .key(format!("live-view-label-{index}"))
+            .a11y_hidden();
+            let trailing = (index == 1 && transcript_error).then(|| {
+                dot(6.0, p.warn)
+                    .key("live-transcript-error-dot")
+                    .a11y_hidden()
+            });
+            crate::ui::kit::segmented::segment(
+                label,
+                trailing,
+                on,
+                crate::ui::kit::segmented::SegmentedVariant::Regular,
+                p,
+            )
+            .key(KEYS[index].to_owned())
+            .label(if index == 1 && transcript_error {
+                "Transcript, has an error"
+            } else {
+                name
+            })
+            .position_in_set(index + 1, 2)
+            .focus_selected(on)
+            .focus_ring(2.0, 1.0, p.accent)
+            .token_motion(k.motion.control)
+            .hover(p.button_hover)
+            .on_press(move |s: &mut State| {
+                if let Some(live) = s.live.as_mut() {
+                    live.tab = if index == 0 {
+                        LiveTab::Notes
                     } else {
-                        roles::CONTROL
-                    })
-                    .line(name, if on { p.ink } else { p.soft })
-                    .key(format!("live-view-label-{index}"))
-                    .a11y_hidden(),
-                )
-                .children((index == 1 && transcript_error).then(|| {
-                    dot(6.0, p.warn)
-                        .key("live-transcript-error-dot")
-                        .a11y_hidden()
-                }))
+                        LiveTab::Transcript
+                    };
+                }
+            })
         }))
 }
 

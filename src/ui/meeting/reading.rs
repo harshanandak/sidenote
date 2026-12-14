@@ -371,8 +371,10 @@ fn header(
         title_action: menu,
         align_action_to_top: super::phone(s),
         back_overhang: (!super::phone(s) && (super::strip(s) || side >= 30.0)).then_some(
-            if super::strip(s) {
-                38.0
+            if super::wide(s) {
+                ((super::page_w(s) - super::WIDE_WIDTH) / 2.0 + super::WIDE_GUTTER).min(38.0)
+            } else if super::strip(s) {
+                ((super::page_w(s) - READING_COLUMN) / 2.0).min(38.0)
             } else {
                 side.min(38.0)
             },
@@ -1352,10 +1354,10 @@ mod tests {
             assert_isolated_catalog(&rt, &[&id]);
             rt.set_system_dark(dark);
             for (width, open, margin, measure, rail) in [
-                (1320.0, true, 61.5, 640.0, true),
-                (1320.0, false, 164.0, 640.0, true),
+                (1320.0, true, 69.5, 640.0, true),
+                (1320.0, false, 172.0, 640.0, true),
                 (1100.0, true, 127.5, 640.0, false),
-                (1100.0, false, 54.0, 640.0, true),
+                (1100.0, false, 62.0, 640.0, true),
                 (900.0, true, 27.5, 640.0, false),
                 (900.0, false, 130.0, 640.0, false),
                 (390.0, false, 16.0, 358.0, false),
@@ -1676,7 +1678,7 @@ mod tests {
                         assert_eq!(super::super::wide(&rt.state), wide);
                         if wide {
                             let rail = rect("meeting-rail-scroll");
-                            assert_eq!(rail[2], 304.0);
+                            assert_eq!(rail[2], 288.0);
                             assert_eq!(rail[1], 54.0);
                             if id == &short {
                                 assert_eq!((title[3], facts[3], scroll[1]), (32.0, 20.0, 162.0));
@@ -1990,7 +1992,7 @@ mod tests {
                     if width == 1320.0 {
                         let pane = rect("meeting-pane");
                         let [x, y, w, _] = rect("meeting-rail-scroll");
-                        assert_eq!((x, y, w), (row_x + 688.0, pane[1] + 6.0, 304.0));
+                        assert_eq!((x, y, w), (row_x + 688.0, pane[1] + 6.0, 288.0));
                     } else {
                         section_absent(&rt, "meeting-rail-scroll");
                         let point = rect("meeting-point-pt-0-0");
@@ -2080,7 +2082,7 @@ mod tests {
                     let section = element(&rt, "meeting-questions-card");
                     assert_eq!(section.fill, rune::Color::TRANSPARENT);
                     assert_eq!(rail[1] - pane[1], 6.0, "{tab}, sidebar open {open}");
-                    assert_eq!((rail[0] - x - w, rail[2]), (48.0, 304.0));
+                    assert_eq!((rail[0] - x - w, rail[2]), (48.0, 288.0));
                     assert_eq!(y - pane[1], 0.0);
                     let back = element(&rt, "meeting-back");
                     assert_eq!(back.rect, [x - 38.0, y + 1.0, 30.0, 30.0]);

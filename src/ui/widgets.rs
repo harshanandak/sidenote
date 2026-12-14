@@ -85,7 +85,7 @@ pub fn menu_surface(
     (key, trigger, side, align, width): (&str, &str, Side, Align, f32),
     close: fn(&mut State),
 ) {
-    let rows = rune_kit::popover::fit_scroll(rows.padding(4.0));
+    let rows = rune_kit::popover::fit_scroll(rows);
     let scroll = rune_kit::scroll_bar(k, &format!("{key}-scroll-area"), "scroll", rows)
         .w_full()
         .shrink()
@@ -94,10 +94,9 @@ pub fn menu_surface(
         if align == Align::End { 1.0 } else { 0.0 },
         if side == Side::Top { 1.0 } else { 0.0 },
     );
-    let frame = col()
+    let frame = super::kit::menu::menu_surface(p)
         .key(format!("{key}-menu"))
         .w(width.clamp(220.0, 300.0))
-        .min_h(0.0)
         .role("menu")
         .label(if key == "profile-menu" {
             "Profile menu"
@@ -105,9 +104,6 @@ pub fn menu_surface(
             "Actions"
         })
         .focus_group()
-        .radius(10.0)
-        .fill(p.raised)
-        .border(1.0, p.line)
         .child(scroll)
         .anchored_fit(trigger, side, align, 6.0)
         .transition(Transition::scale_anchor(0.96, origin).springs(rune_motion::tokens::pair::SNAP))
@@ -115,14 +111,11 @@ pub fn menu_surface(
         .focus_return(trigger)
         .modal(true, close);
     layer.push(rune_kit::scrim(format!("{key}-scrim"), close));
-    layer.push(
-        k.shadow_layers(&k.elevation.floating)
-            .fold(frame, El::box_shadow),
-    );
+    layer.push(frame);
 }
 
 pub fn menu_separator(p: Palette) -> El {
-    el().h(1.0).my(4.0).mx(-4.0).fill(p.line).a11y_hidden()
+    super::kit::menu::menu_separator(p)
 }
 
 pub fn menu_row(
@@ -142,37 +135,7 @@ pub(super) fn menu_row_base(
     icon: Option<&'static Icon>,
     shortcut: Option<&str>,
 ) -> El {
-    let name = name.into();
-    let mut text = col()
-        .grow(1.0)
-        .shrink()
-        .gap(1.0)
-        .a11y_hidden()
-        .child(roles::NAV.line(name.clone(), p.ink).key("label"));
-    let mut entry = row()
-        .role("menuitem")
-        .label(name)
-        .radius(6.0)
-        .px(8.0)
-        .gap(10.0)
-        .items_center()
-        .focusable(true)
-        .no_focus_ring()
-        .children(icon.map(|glyph| icons::draw(glyph, 16.0, p.soft).a11y_hidden()));
-    if let Some(detail) = detail {
-        let description = roles::META.wrap(detail, p.faint).min_w(0.0);
-        text = text.child(description.key("description"));
-        entry = entry.description(detail).min_h(40.0).py(5.0);
-    } else {
-        entry = entry.h(30.0);
-    }
-    entry = entry.child(text);
-    if let Some(shortcut) = shortcut {
-        entry = entry
-            .shortcut_hint(shortcut)
-            .child(roles::META.line(shortcut, p.faint).a11y_hidden());
-    }
-    entry
+    super::kit::menu::menu_item(name, detail, icon, shortcut, false, p)
 }
 
 #[derive(Clone, Copy)]
@@ -312,13 +275,21 @@ pub fn button(name: impl Into<String>, key: &str, role: ButtonRole, p: Palette) 
 }
 
 pub fn row_button(name: impl Into<String>, key: &str, role: ButtonRole, p: Palette) -> El {
-    button(name, key, role, p).h(28.0).px(10.0).radius(7.0)
+    button(name, key, role, p)
 }
 
 pub fn row_action(name: impl Into<String>, key: &str, p: Palette) -> El {
     let name = name.into();
     let role = button_role(&name, false);
     row_button(name, key, role, p)
+}
+
+fn kit_button_variant(role: ButtonRole) -> super::kit::button::ButtonVariant {
+    match role {
+        ButtonRole::Primary => super::kit::button::ButtonVariant::Primary,
+        ButtonRole::Secondary | ButtonRole::Ghost => super::kit::button::ButtonVariant::Neutral,
+        ButtonRole::Destructive => super::kit::button::ButtonVariant::Danger,
+    }
 }
 
 fn button_state(
@@ -328,61 +299,12 @@ fn button_state(
     state: rune_kit::State,
     p: Palette,
 ) -> El {
-    let accessible_name = name.clone();
-    let ink = match role {
-        ButtonRole::Primary => p.button_ink,
-        ButtonRole::Destructive => p.danger,
-        _ => p.soft,
-    };
-    let fill = match role {
-        ButtonRole::Primary => p.button_fill,
-        ButtonRole::Secondary => p.card,
-        _ => Color::TRANSPARENT,
-    };
-    let (hover, pressed) = if matches!(role, ButtonRole::Primary) {
-        (p.button_primary_hover, p.button_primary_pressed)
-    } else {
-        (p.button_hover, p.button_pressed)
-    };
-    let mut b = pressable(
-        row()
-            .h(32.0)
-            .px(12.0)
-            .gap(6.0)
-            .center()
-            .radius(8.0)
-            .fill(fill)
-            .child(super::icons::styled(name, roles::CONTROL.bold().style(), ink).max_lines(1)),
-    )
-    .label(accessible_name)
-    .hover(hover)
-    .press(pressed)
-    .focus_ring(2.0, 2.0, p.accent);
+    let mut button =
+        super::kit::button::button_with_state(name, kit_button_variant(role), state, p);
     if !key.is_empty() {
-        b = b.key(key);
+        button = button.key(key);
     }
-    match role {
-        ButtonRole::Secondary => b = b.border(1.0, p.button_border).shadow(1.0, 0.0, p.shadow),
-        ButtonRole::Destructive => b = b.border(1.0, p.danger_border),
-        _ => {}
-    }
-    let overlay = match state {
-        rune_kit::State::Hover => Some(hover),
-        rune_kit::State::Pressed => Some(pressed),
-        _ => None,
-    };
-    if let Some(overlay) = overlay {
-        b = b.child(
-            el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-                .fill(overlay)
-                .radius(8.0),
-        );
-    }
-    match state {
-        rune_kit::State::Disabled => b.disabled(true).inert().dim(0.5),
-        rune_kit::State::Focus => b.outline(2.0, 2.0, p.accent),
-        _ => b,
-    }
+    button
 }
 
 pub fn icon_button(
@@ -392,28 +314,21 @@ pub fn icon_button(
     role: ButtonRole,
     p: Palette,
 ) -> El {
-    let ink = match role {
-        ButtonRole::Primary => p.button_ink,
-        ButtonRole::Destructive => p.danger,
-        _ => p.soft,
-    };
-    button("", key, role, p)
-        .w(32.0)
-        .px(8.0)
-        .gap(0.0)
-        .label(label)
-        .help(label)
-        .child(super::icons::draw(icon, 16.0, ink))
+    let mut button = super::kit::icon_button::icon_button(icon, label, kit_button_variant(role), p);
+    if !key.is_empty() {
+        button = button.key(key);
+    }
+    button
 }
 
 pub fn action(name: impl Into<String>, p: Palette) -> El {
     let name = name.into();
     let role = button_role(&name, false);
-    button(name, "", role, p).h(28.0)
+    button(name, "", role, p)
 }
 
 pub fn quiet_button(s: &str, key: &str, p: Palette) -> El {
-    button(s, key, ButtonRole::Ghost, p).h(28.0)
+    button(s, key, ButtonRole::Ghost, p)
 }
 
 pub fn button_sheet(p: Palette) -> El {
@@ -482,23 +397,24 @@ pub fn banner(title: &str, body: impl Into<String>, kind: BannerKind, p: Palette
         BannerKind::Info => roles::NAME.wrap("i", p.soft),
         BannerKind::Working => dot(6.0, ink),
     };
-    col()
-        .w_full()
-        .min_w(0.0)
-        .padding(16.0)
-        .gap(12.0)
-        .radius(10.0)
-        .fill(if problem { p.warnbg } else { p.card })
-        .border(1.0, if problem { p.warn } else { p.line })
-        .role(if problem { "alert" } else { "status" })
-        .child(
-            row()
-                .gap(10.0)
-                .items_center()
-                .child(mark)
-                .child(roles::NAME.wrap(title, ink).grow(1.0).min_w(0.0)),
-        )
-        .child(roles::SMALL.wrap(body, p.ink))
+    super::kit::notice::notice_surface(
+        if problem {
+            super::kit::notice::NoticeVariant::Problem
+        } else {
+            super::kit::notice::NoticeVariant::Info
+        },
+        p,
+    )
+    .gap(super::kit::tokens::Space::X12)
+    .role(if problem { "alert" } else { "status" })
+    .child(
+        row()
+            .gap(10.0)
+            .items_center()
+            .child(mark)
+            .child(roles::NAME.wrap(title, ink).grow(1.0).min_w(0.0)),
+    )
+    .child(roles::SMALL.wrap(body, p.ink))
 }
 
 pub fn notice_action(name: &str, p: Palette) -> El {

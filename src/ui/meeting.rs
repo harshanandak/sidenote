@@ -95,7 +95,7 @@ pub fn wide(s: &State) -> bool {
     page_w(s) >= WIDE_WIDTH
 }
 
-/// Show desktop section marks when a 44 px gutter fits on both sides of the reading column.
+/// Show desktop section marks when the wide gutter fits on both sides of the reading column.
 pub fn strip(s: &State) -> bool {
     page_w(s) >= READING_COLUMN + 2.0 * WIDE_GUTTER
 }

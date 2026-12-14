@@ -11,7 +11,7 @@ const PANE_WIDTH: f32 = 372.0;
 const SPLIT_WIDTH: f32 = 780.0;
 pub(in crate::ui) const ORDINARY_ASK_WIDTH: f32 = 640.0;
 const ASK_WIDTH: f32 = ORDINARY_ASK_WIDTH;
-pub(in crate::ui) const ASK_HEIGHT: f32 = 48.0;
+pub(in crate::ui) const ASK_HEIGHT: f32 = crate::ui::kit::tokens::Size::ASK;
 const ASK_GUTTER: f32 = 16.0;
 const ASK_BOTTOM: f32 = 20.0;
 

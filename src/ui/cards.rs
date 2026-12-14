@@ -3,15 +3,7 @@ use super::{icons, roles, theme::Palette};
 use rune::{El, Icon, col, row};
 
 pub fn panel(p: Palette) -> El {
-    col()
-        .w_full()
-        .min_w(0.0)
-        .padding(1.0)
-        .radius(12.0)
-        .clip_rounded(12.0)
-        .fill(p.card)
-        .border(1.0, p.line)
-        .shadow(1.0, 2.0, p.shadow)
+    super::kit::card::surface(p).padding(1.0)
 }
 
 pub fn icon_tile(icon: &'static Icon, p: Palette) -> El {
@@ -25,23 +17,11 @@ pub fn icon_tile(icon: &'static Icon, p: Palette) -> El {
 }
 
 pub fn row_shell() -> El {
-    row().w_full().items_center().gaps(12.0, 10.0).padding(14.0)
+    super::kit::list_row::shell(super::kit::list_row::ListRowVariant::Tall)
 }
 
-const ROW_PADDING: f32 = 16.0;
-const ROW_GAP: f32 = 12.0;
-
-pub fn settings_row(has_help: bool) -> El {
-    row()
-        .w_full()
-        .items_center()
-        .flex_wrap()
-        .gap(ROW_GAP)
-        .px(ROW_PADDING)
-        .py(11.0)
-        // Old minimums were 44 without help and 56 with help; the 11px vertical
-        // rhythm and the taller controls lift them to 52 and 64.
-        .min_h(if has_help { 64.0 } else { 52.0 })
+pub fn settings_row(_has_help: bool) -> El {
+    super::kit::settings_row::shell()
 }
 
 pub fn settings_copy(name: &str, p: Palette) -> El {
@@ -106,6 +86,7 @@ pub fn fold_control(title: &str, key: &str, open: bool, p: Palette) -> El {
 #[cfg(test)]
 mod soft_card_tests {
     use super::*;
+    use crate::ui::kit::tokens::{Elevation, Radius, Size, Space};
     use rune::{Cx, text::TextSystem};
 
     fn text_system() -> TextSystem {
@@ -124,7 +105,13 @@ mod soft_card_tests {
                     settings_row(false)
                         .key("soft-row")
                         .child(settings_copy("Keep audio", p).key("soft-row-text"))
-                        .child(rune::el().w(120.0).h(30.0).fill(p.card)),
+                        .child(
+                            rune::el()
+                                .key("soft-row-control")
+                                .w(120.0)
+                                .h(30.0)
+                                .fill(p.card),
+                        ),
                 )
                 .child(
                     settings_row(true)
@@ -134,7 +121,13 @@ mod soft_card_tests {
                                 .child(roles::META.wrap("Helper line", p.soft))
                                 .key("soft-row-help-text"),
                         )
-                        .child(rune::el().w(120.0).h(30.0).fill(p.card)),
+                        .child(
+                            rune::el()
+                                .key("soft-row-help-control")
+                                .w(120.0)
+                                .h(30.0)
+                                .fill(p.card),
+                        ),
                 ),
         )
     }
@@ -155,8 +148,26 @@ mod soft_card_tests {
             .iter()
             .find(|e| e.key.as_deref() == Some("soft-card"))
             .expect("soft card");
-        assert_eq!(card.radius, 12.0);
+        assert_eq!(card.radius, Radius::CARD);
         assert_eq!(card.fill, p.card);
+        let [drop, ring] = Elevation::card(p.line, p.shadow);
+        assert_eq!(
+            (drop.y, drop.blur, drop.spread, drop.color),
+            (Elevation::CARD_Y, Elevation::CARD_BLUR, 0.0, p.shadow)
+        );
+        assert_eq!(
+            (ring.blur, ring.spread, ring.color),
+            (0.0, Elevation::RING_SPREAD, p.line)
+        );
+        let card_src = include_str!("kit/card.rs");
+        assert!(
+            card_src.contains(".clip_rounded(Radius::CARD)"),
+            "soft card clips"
+        );
+        assert!(
+            card_src.contains("Elevation::card(p.line, p.shadow)"),
+            "soft card uses the token ring and small shadow"
+        );
         let src = include_str!("cards.rs");
         let start = src.find("pub fn panel").expect("panel fn");
         let rest = &src[start..];
@@ -165,14 +176,9 @@ mod soft_card_tests {
             .map(|i| start + i)
             .unwrap_or(src.len());
         let panel_fn = &src[start..end];
-        assert!(panel_fn.contains(".clip_rounded(12.0)"), "soft card clips");
         assert!(
-            panel_fn.contains(".border(1.0, p.line)"),
-            "soft card has the approved one-pixel line ring"
-        );
-        assert!(
-            panel_fn.contains(".shadow(1.0, 2.0, p.shadow)"),
-            "soft card has the approved small shadow"
+            panel_fn.contains("super::kit::card::surface(p)"),
+            "panel is a card primitive wrapper"
         );
         // No element is keyed as a divider or tile; the helpers are gone (see below).
         assert!(
@@ -182,24 +188,33 @@ mod soft_card_tests {
                 .is_some_and(|k| k.contains("divider") || k.contains("tile"))),
             "divider or tile key remains"
         );
-        for (key, text_key, want_h) in [
-            // Old minimums were 44 without help and 56 with help; the 11px vertical
-            // rhythm lifts them to 52 and 64.
-            ("soft-row", "soft-row-text", 52.0),
-            ("soft-row-help", "soft-row-help-text", 64.0),
+        for (key, text_key, control_key) in [
+            ("soft-row", "soft-row-text", "soft-row-control"),
+            (
+                "soft-row-help",
+                "soft-row-help-text",
+                "soft-row-help-control",
+            ),
         ] {
             let row = nodes
                 .iter()
                 .find(|e| e.key.as_deref() == Some(key))
                 .unwrap_or_else(|| panic!("missing {key}"));
-            assert_eq!(row.rect[3], want_h, "{key} height");
             let text = nodes
                 .iter()
                 .find(|e| e.key.as_deref() == Some(text_key))
                 .unwrap_or_else(|| panic!("missing {text_key}"));
-            // Old text offset with a 28px tile, 14px sides and a 12px gap was 54;
-            // without the tile the text starts at the 16px side padding.
-            assert!((text.rect[0] - row.rect[0] - 16.0).abs() < 0.5, "{key} x");
+            let control = nodes
+                .iter()
+                .find(|e| e.key.as_deref() == Some(control_key))
+                .unwrap_or_else(|| panic!("missing {control_key}"));
+            let content_h = text.rect[3].max(control.rect[3]);
+            let want_h = (content_h + 2.0 * Space::X9).max(Size::SETTINGS_ROW);
+            assert_eq!(row.rect[3], want_h, "{key} height");
+            assert!(
+                (text.rect[0] - row.rect[0] - Space::X16).abs() < 0.5,
+                "{key} x"
+            );
         }
     }
 }
