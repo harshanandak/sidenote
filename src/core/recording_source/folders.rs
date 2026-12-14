@@ -128,6 +128,86 @@ impl Source for Discovery {
         completed.sort_by(|a, b| a.id().cmp(b.id()));
         Ok((completed, Some(ids)))
     }
+
+    fn catch_up_ids(
+        &mut self,
+        ids: &BTreeSet<String>,
+        delivered: &BTreeMap<String, String>,
+    ) -> Result<(Vec<CompletedMeeting>, BTreeSet<String>), Error> {
+        let _stage = crate::core::idle_pass::Span::begin("source_discovery");
+        let suppressed = self
+            .state
+            .as_deref()
+            .map(crate::core::meeting_delete::suppressed_ids)
+            .transpose()
+            .map_err(|e| Error::Input(e.kind()))?
+            .unwrap_or_default();
+        let root_meta = match std::fs::symlink_metadata(&self.root) {
+            Ok(meta) if meta.is_dir() && !crate::platform::linked(&meta) => meta,
+            Ok(_) => return Err(Error::Input(io::ErrorKind::InvalidInput)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(Error::Offline),
+            Err(e) => return Err(Error::Input(e.kind())),
+        };
+        let mut completed = Vec::new();
+        let mut removed = BTreeSet::new();
+        for id in ids {
+            if !super::valid_id(id) {
+                continue;
+            }
+            let folder = self.root.join(id);
+            let dir_meta = match std::fs::symlink_metadata(&folder) {
+                Ok(meta) => meta,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    self.validated.remove(id);
+                    removed.insert(id.clone());
+                    continue;
+                }
+                Err(_) => continue,
+            };
+            if suppressed.contains(id) {
+                continue;
+            }
+            let Ok(before) = revision::input_with_metadata(&folder, &root_meta, &dir_meta) else {
+                continue;
+            };
+            if delivered.get(id) == Some(&before) {
+                continue;
+            }
+            let Ok(key) = revision::validation(&folder, &before) else {
+                continue;
+            };
+            let cached = self
+                .validated
+                .get(id)
+                .filter(|(revision, _)| revision == &key)
+                .map(|(_, valid)| *valid);
+            let valid = match cached {
+                Some(valid) => valid,
+                None => match CompletedMeeting::capture(&self.root, id) {
+                    Ok(_) => true,
+                    Err(Error::InvalidInput | Error::Incomplete) => false,
+                    Err(Error::Input(_)) => continue,
+                    Err(error) => return Err(error),
+                },
+            };
+            if cached.is_some()
+                || (revision::input_with_root(&folder, &root_meta)
+                    .is_ok_and(|after| after == before)
+                    && revision::validation(&folder, &before).is_ok_and(|after| after == key))
+            {
+                if self.validated.len() < crate::core::file_reads::ENTRIES_MAX
+                    || self.validated.contains_key(id)
+                {
+                    self.validated.insert(id.clone(), (key, valid));
+                }
+                if valid {
+                    completed.push(CompletedMeeting(id.clone(), before));
+                }
+            }
+        }
+        completed.sort_by(|a, b| a.id().cmp(b.id()));
+        Ok((completed, removed))
+    }
 }
 
 #[cfg(test)]
@@ -366,6 +446,63 @@ mod tests {
             .unwrap();
         assert_eq!(fs::read(pending).unwrap(), before);
         fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn targeted_drain_ids_delivers_only_dirty_meetings_and_fails_closed_on_suppression() {
+        let root = tempfile::tempdir().unwrap();
+        let meetings = root.path().join("meetings");
+        let state = root.path().join("state");
+        fs::create_dir_all(&state).unwrap();
+        for id in ["100-1", "100-2"] {
+            let folder = meetings.join(id);
+            fs::create_dir_all(&folder).unwrap();
+            fs::write(folder.join("manifest.json"), br#"{"status":"complete"}"#).unwrap();
+            fs::write(
+                folder.join("transcript.ndjson"),
+                br#"{"text":"Synthetic words"}"#,
+            )
+            .unwrap();
+        }
+        let cursor = state.join("cursor.json");
+        let mut session = Session::open(
+            Discovery::configured(meetings.clone()).suppress_in(state.clone()),
+            cursor.clone(),
+        )
+        .unwrap();
+        let mut delivered = Vec::new();
+        let dirty = BTreeSet::from(["100-1".to_owned()]);
+        let deferred = session
+            .drain_ids(&dirty, |m| {
+                delivered.push(m.id().to_owned());
+                Ok(())
+            })
+            .unwrap();
+        assert!(deferred.is_empty());
+        assert_eq!(delivered, ["100-1"]);
+
+        fs::remove_dir_all(meetings.join("100-1")).unwrap();
+        session
+            .drain_ids(&dirty, |_| {
+                panic!("deleted meeting should not be delivered")
+            })
+            .unwrap();
+        let saved: serde_json::Value = crate::core::store_io::read(&cursor).unwrap();
+        assert_eq!(saved["delivered"], serde_json::json!([]));
+
+        fs::create_dir_all(state.join("local")).unwrap();
+        fs::write(
+            state.join("local/deleted-meeting-ids.json"),
+            b"corrupt suppression json",
+        )
+        .unwrap();
+        let dirty_two = BTreeSet::from(["100-2".to_owned()]);
+        assert!(matches!(
+            session.drain_ids(&dirty_two, |_| panic!(
+                "corrupt suppression must fail closed"
+            )),
+            Err(Error::Input(_))
+        ));
     }
 }
 

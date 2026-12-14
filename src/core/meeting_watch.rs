@@ -6,7 +6,7 @@ use std::{
     fs::{self, File},
     io::{self, BufRead, BufReader, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
-    sync::mpsc::{self, Sender},
+    sync::Arc,
     time::{Duration, Instant},
 };
 #[cfg(windows)]
@@ -529,32 +529,98 @@ impl Watch {
     }
 }
 
-pub(crate) fn start(log: fn(&str)) -> Sender<String> {
-    start_managed(log).0
-}
 #[cfg(windows)]
-fn dispatch_completions(
+const DEFERRED_RETRY_DELAY: Duration = Duration::from_secs(5);
+
+#[cfg(windows)]
+fn dispatch_completions_full(
     source: &mut Result<
         super::recording_source::Session<super::recording_source::folders::Discovery>,
         super::recording_source::Error,
     >,
     log: fn(&str),
-) {
-    let result = match source {
-        Ok(source) => source
-            .drain(|meeting| crate::listener::completion::handoff(meeting.id())?.acknowledge()),
+) -> BTreeMap<String, String> {
+    match source {
+        Ok(source) => match source.drain_tracking_deferred(|meeting| {
+            crate::listener::completion::handoff(meeting.id())?.acknowledge()
+        }) {
+            Ok(deferred) => deferred,
+            Err(error) => {
+                log(&format!("recording source: {error:?}"));
+                BTreeMap::new()
+            }
+        },
         Err(error) => {
             log(&format!("recording source: {error:?}"));
-            return;
+            BTreeMap::new()
         }
-    };
-    if let Err(error) = result {
-        log(&format!("recording source: {error:?}"));
     }
 }
-pub(crate) fn start_managed(log: fn(&str)) -> (Sender<String>, std::thread::JoinHandle<()>) {
-    let (send, receive) = mpsc::channel::<String>();
-    let worker = std::thread::spawn(move || {
+
+#[cfg(windows)]
+fn dispatch_completions_ids(
+    source: &mut Result<
+        super::recording_source::Session<super::recording_source::folders::Discovery>,
+        super::recording_source::Error,
+    >,
+    ids: &BTreeSet<String>,
+    log: fn(&str),
+) -> BTreeMap<String, String> {
+    match source {
+        Ok(source) => match source.drain_ids(ids, |meeting| {
+            crate::listener::completion::handoff(meeting.id())?.acknowledge()
+        }) {
+            Ok(deferred) => deferred,
+            Err(error) => {
+                log(&format!("recording source: {error:?}"));
+                BTreeMap::new()
+            }
+        },
+        Err(error) => {
+            log(&format!("recording source: {error:?}"));
+            BTreeMap::new()
+        }
+    }
+}
+
+fn watch_tick_once(
+    watch: &mut Watch,
+    engine: &crate::hex_engine::HexEngine,
+    state: &Path,
+    meetings: &Path,
+    elapsed: Duration,
+    log: fn(&str),
+) -> bool {
+    let labs = super::store_io::defer_busy(super::config::Config::load_in(state));
+    if let Ok(Some(config)) = &labs {
+        let labs = &config.labs;
+        let active = labs.stop_forgotten_recordings || labs.measure_recording_files;
+        let status = active.then(|| engine.status().ok()).flatten();
+        watch.explicit_only = status.is_some() && engine.confirmed_start();
+        watch.tick(
+            labs,
+            status.as_ref(),
+            (state, meetings),
+            elapsed,
+            |id| engine.stop_forgotten(id).is_ok(),
+            log,
+        );
+        active
+    } else {
+        if labs.is_err() {
+            watch.timer.baseline = None;
+        }
+        false
+    }
+}
+
+pub(crate) fn start_with_watch(
+    log: fn(&str),
+    corpus: Arc<super::corpus_watch::CorpusWatch>,
+) -> std::thread::JoinHandle<()> {
+    let subscription = corpus.subscribe();
+    std::thread::spawn(move || {
+        use super::corpus_watch::{DEBOUNCE_MAX, DEBOUNCE_QUIET, FALLBACK_POLL, WaitResult};
         let mut watch = Watch::default();
         let engine = crate::hex_engine::HexEngine::new();
         let start = Instant::now();
@@ -566,50 +632,148 @@ pub(crate) fn start_managed(log: fn(&str)) -> (Sender<String>, std::thread::Join
                 .suppress_in(state.clone()),
             state.join("local/recording-source.json"),
         );
+        #[cfg(windows)]
+        let mut deferred_parked: BTreeMap<String, String> = BTreeMap::new();
+
+        let pass = super::idle_pass::Span::begin("watch_pass");
+        let mut labs_active =
+            watch_tick_once(&mut watch, &engine, &state, &meetings, start.elapsed(), log);
+        #[cfg(windows)]
+        let mut deferred_pending = dispatch_completions_full(&mut source, log);
+        #[cfg(windows)]
+        let mut deferred_due =
+            (!deferred_pending.is_empty()).then(|| Instant::now() + DEFERRED_RETRY_DELAY);
+        drop(pass);
+        let mut next_labs_tick = labs_active.then(|| Instant::now() + Duration::from_secs(30));
+
         loop {
-            let pass = super::idle_pass::Span::begin("watch_pass");
-            let labs = super::store_io::defer_busy(super::config::Config::load_in(&state));
-            if let Ok(Some(config)) = &labs {
-                let labs = &config.labs;
-                let status = (labs.stop_forgotten_recordings || labs.measure_recording_files)
-                    .then(|| engine.status().ok())
-                    .flatten();
-                watch.explicit_only = status.is_some() && engine.confirmed_start();
-                watch.tick(
-                    labs,
-                    status.as_ref(),
-                    (&state, &meetings),
-                    start.elapsed(),
-                    |id| engine.stop_forgotten(id).is_ok(),
-                    log,
-                );
-            } else if labs.is_err() {
-                watch.timer.baseline = None;
-            }
             #[cfg(windows)]
-            dispatch_completions(&mut source, log);
-            drop(pass);
-            let deadline = Instant::now() + Duration::from_secs(30);
-            loop {
-                match receive.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-                    Ok(id) => {
-                        watch.finished(&id, &state);
-                        #[cfg(windows)]
-                        dispatch_completions(&mut source, log);
+            let next_due = [next_labs_tick, deferred_due].into_iter().flatten().min();
+            #[cfg(not(windows))]
+            let next_due = next_labs_tick;
+            match subscription.wait_next(
+                DEBOUNCE_QUIET,
+                DEBOUNCE_MAX,
+                next_due,
+                FALLBACK_POLL,
+                crate::updates::listener_stopping,
+            ) {
+                WaitResult::Stopped => return,
+                WaitResult::Finished(ids) => {
+                    let pass = super::idle_pass::Span::begin("watch_pass");
+                    for id in &ids {
+                        watch.finished(id, &state);
                     }
-                    Err(mpsc::RecvTimeoutError::Timeout) => break,
-                    Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                    #[cfg(windows)]
+                    {
+                        let mut dirty = BTreeSet::new();
+                        for id in ids {
+                            deferred_parked.remove(&id);
+                            dirty.insert(id);
+                        }
+                        for (id, rev) in dispatch_completions_ids(&mut source, &dirty, log) {
+                            deferred_pending.insert(id, rev);
+                        }
+                        if !deferred_pending.is_empty() && deferred_due.is_none() {
+                            deferred_due = Some(Instant::now() + DEFERRED_RETRY_DELAY);
+                        }
+                    }
+                    drop(pass);
                 }
-                if Instant::now() >= deadline {
-                    break;
+                WaitResult::Change(pending) => {
+                    let pass = super::idle_pass::Span::begin("watch_pass");
+                    if pending.full {
+                        labs_active = watch_tick_once(
+                            &mut watch,
+                            &engine,
+                            &state,
+                            &meetings,
+                            start.elapsed(),
+                            log,
+                        );
+                        next_labs_tick =
+                            labs_active.then(|| Instant::now() + Duration::from_secs(30));
+                        #[cfg(windows)]
+                        {
+                            deferred_parked.clear();
+                            deferred_pending = dispatch_completions_full(&mut source, log);
+                            deferred_due = (!deferred_pending.is_empty())
+                                .then(|| Instant::now() + DEFERRED_RETRY_DELAY);
+                        }
+                    }
+                    #[cfg(windows)]
+                    if !pending.full && !pending.meetings.is_empty() {
+                        for id in &pending.meetings {
+                            deferred_parked.remove(id);
+                            deferred_pending.remove(id);
+                        }
+                        for (id, rev) in
+                            dispatch_completions_ids(&mut source, &pending.meetings, log)
+                        {
+                            deferred_pending.insert(id, rev);
+                        }
+                        deferred_due = (!deferred_pending.is_empty())
+                            .then(|| Instant::now() + DEFERRED_RETRY_DELAY);
+                    }
+                    drop(pass);
                 }
-            }
-            if crate::updates::listener_stopping() {
-                return;
+                WaitResult::TimerDue => {
+                    let now = Instant::now();
+                    let pass = super::idle_pass::Span::begin("watch_pass");
+                    if next_labs_tick.is_some_and(|due| now >= due) {
+                        labs_active = watch_tick_once(
+                            &mut watch,
+                            &engine,
+                            &state,
+                            &meetings,
+                            start.elapsed(),
+                            log,
+                        );
+                        next_labs_tick =
+                            labs_active.then(|| Instant::now() + Duration::from_secs(30));
+                    }
+                    #[cfg(windows)]
+                    if deferred_due.is_some_and(|due| now >= due) {
+                        let previous = std::mem::take(&mut deferred_pending);
+                        let ids: BTreeSet<String> = previous.keys().cloned().collect();
+                        let still_deferred = dispatch_completions_ids(&mut source, &ids, log);
+                        for (id, rev) in still_deferred {
+                            if previous.get(&id) == Some(&rev)
+                                || deferred_parked.get(&id) == Some(&rev)
+                            {
+                                deferred_parked.insert(id, rev);
+                            } else {
+                                deferred_pending.insert(id, rev);
+                            }
+                        }
+                        deferred_due = (!deferred_pending.is_empty())
+                            .then(|| Instant::now() + DEFERRED_RETRY_DELAY);
+                    }
+                    drop(pass);
+                }
+                WaitResult::FallbackPoll => {
+                    let pass = super::idle_pass::Span::begin("watch_pass");
+                    labs_active = watch_tick_once(
+                        &mut watch,
+                        &engine,
+                        &state,
+                        &meetings,
+                        start.elapsed(),
+                        log,
+                    );
+                    next_labs_tick = labs_active.then(|| Instant::now() + Duration::from_secs(30));
+                    #[cfg(windows)]
+                    {
+                        deferred_parked.clear();
+                        deferred_pending = dispatch_completions_full(&mut source, log);
+                        deferred_due = (!deferred_pending.is_empty())
+                            .then(|| Instant::now() + DEFERRED_RETRY_DELAY);
+                    }
+                    drop(pass);
+                }
             }
         }
-    });
-    (send, worker)
+    })
 }
 
 #[cfg(test)]

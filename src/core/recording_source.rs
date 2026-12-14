@@ -110,6 +110,24 @@ pub trait Source {
     ) -> Result<CatchUp, Error> {
         self.catch_up()
     }
+    /// Targeted catch-up for a specific set of dirty meeting IDs; returns `(completed, removed)`.
+    fn catch_up_ids(
+        &mut self,
+        _ids: &BTreeSet<String>,
+        delivered: &BTreeMap<String, String>,
+    ) -> Result<(Vec<CompletedMeeting>, BTreeSet<String>), Error> {
+        let (meetings, retained) = self.catch_up_excluding(delivered)?;
+        let removed = retained
+            .map(|present| {
+                delivered
+                    .keys()
+                    .filter(|id| !present.contains(*id))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        Ok((meetings, removed))
+    }
     fn stop(&mut self) {}
 }
 
@@ -162,8 +180,15 @@ impl<S: Source> Session<S> {
 
     pub fn drain(
         &mut self,
-        mut enqueue: impl FnMut(&CompletedMeeting) -> io::Result<()>,
+        enqueue: impl FnMut(&CompletedMeeting) -> io::Result<()>,
     ) -> Result<(), Error> {
+        self.drain_tracking_deferred(enqueue).map(|_| ())
+    }
+
+    pub(crate) fn drain_tracking_deferred(
+        &mut self,
+        mut enqueue: impl FnMut(&CompletedMeeting) -> io::Result<()>,
+    ) -> Result<BTreeMap<String, String>, Error> {
         if self.stopped {
             return Err(Error::Stopped);
         }
@@ -182,20 +207,63 @@ impl<S: Source> Session<S> {
                 store_io::write(&self.cursor, &cursor).map_err(|e| Error::Cursor(e.kind()))?;
             }
         }
+        self.deliver_meetings(&mut cursor, meetings, &mut enqueue)
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn drain_ids(
+        &mut self,
+        ids: &BTreeSet<String>,
+        mut enqueue: impl FnMut(&CompletedMeeting) -> io::Result<()>,
+    ) -> Result<BTreeMap<String, String>, Error> {
+        if self.stopped {
+            return Err(Error::Stopped);
+        }
+        if ids.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let _lock = store_io::lock(&self.cursor.with_extension("lock"))
+            .map_err(|e| Error::Cursor(e.kind()))?;
+        let mut cursor: Cursor = {
+            let _read = super::idle_pass::Span::begin("cursor_reads");
+            store_io::read(&self.cursor).map_err(|e| Error::Cursor(e.kind()))?
+        };
+        let (meetings, removed) = self.source.catch_up_ids(ids, &cursor.revisions)?;
+        let mut pruned = false;
+        for id in &removed {
+            pruned |= cursor.delivered.remove(id);
+            pruned |= cursor.revisions.remove(id).is_some();
+        }
+        if pruned {
+            store_io::write(&self.cursor, &cursor).map_err(|e| Error::Cursor(e.kind()))?;
+        }
+        self.deliver_meetings(&mut cursor, meetings, &mut enqueue)
+    }
+
+    fn deliver_meetings(
+        &self,
+        cursor: &mut Cursor,
+        meetings: Vec<CompletedMeeting>,
+        enqueue: &mut impl FnMut(&CompletedMeeting) -> io::Result<()>,
+    ) -> Result<BTreeMap<String, String>, Error> {
+        let mut deferred = BTreeMap::new();
         for meeting in meetings {
             if cursor.revisions.get(meeting.id()) == Some(&meeting.1) {
                 continue;
             }
             match enqueue(&meeting) {
                 Ok(()) => {}
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => continue,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    deferred.insert(meeting.0, meeting.1);
+                    continue;
+                }
                 Err(e) => return Err(Error::Dispatch(e.kind())),
             }
             cursor.revisions.insert(meeting.0.clone(), meeting.1);
             cursor.delivered.insert(meeting.0);
-            store_io::write(&self.cursor, &cursor).map_err(|e| Error::Cursor(e.kind()))?;
+            store_io::write(&self.cursor, cursor).map_err(|e| Error::Cursor(e.kind()))?;
         }
-        Ok(())
+        Ok(deferred)
     }
 
     pub fn stop(&mut self) {
