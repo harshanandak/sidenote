@@ -775,8 +775,8 @@ pub(crate) fn start_with_watch(
                             deferred_pending.insert(id, rev);
                         }
                         deferred_delay = DEFERRED_RETRY_DELAY;
-                        deferred_due =
-                            (!deferred_pending.is_empty()).then(|| Instant::now() + deferred_delay);
+                        deferred_due = (deferred_full_retry || !deferred_pending.is_empty())
+                            .then(|| Instant::now() + deferred_delay);
                     }
                     drop(pass);
                 }
