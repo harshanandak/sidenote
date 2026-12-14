@@ -1500,6 +1500,38 @@ fn retry_ready(root: &Path, pending: &Pending) -> bool {
                     .is_some_and(|t| t > chrono::Utc::now().timestamp_millis())
         })
 }
+pub(crate) fn next_retry_at(root: &Path, now_ms: i64) -> Option<i64> {
+    if !configured_at(root).ok()? {
+        return None;
+    }
+    let entries = fs::read_dir(queue(root)).ok()?;
+    let mut earliest: Option<i64> = None;
+    for entry in entries.flatten() {
+        if entry.path().extension().is_none_or(|x| x != "json") {
+            continue;
+        }
+        let Some(pending) = fs::read(entry.path())
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Pending>(&b).ok())
+        else {
+            continue;
+        };
+        let receipt = root
+            .join("local/router-work")
+            .join(&pending.id)
+            .join("attempt.json");
+        let retry_at = fs::read(receipt)
+            .ok()
+            .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+            .filter(|v| v["generation"].as_u64().map(u128::from) == Some(pending.generation))
+            .and_then(|v| v["retry_after_ms"].as_i64())
+            .filter(|&at| at > now_ms);
+        if let Some(at) = retry_at {
+            earliest = Some(earliest.map_or(at, |prev| prev.min(at)));
+        }
+    }
+    earliest
+}
 pub fn start_worker() -> io::Result<()> {
     if !configured()
         || !fs::read_dir(queue(&super::super::state_dir())).is_ok_and(|entries| {

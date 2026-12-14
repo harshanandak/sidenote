@@ -13,6 +13,7 @@ pub use channel::{CHANNEL, Channel};
 pub mod asr;
 pub mod check_state;
 pub mod config;
+pub(crate) mod corpus_watch;
 pub mod engine_settings;
 pub mod export;
 pub(crate) mod failure;

@@ -338,6 +338,9 @@ impl Collector {
         if let Some(worker) = self.uploader.take() {
             let _ = worker.join();
         }
+        if folders(&self.root).is_empty() {
+            return true;
+        }
         let evidence = self.root.clone();
         let data = evidence
             .parent()
