@@ -185,9 +185,10 @@ pub(in crate::ui) fn derive(s: &State, id: Option<&str>) -> MeetingView {
     let phase_recording =
         m.phase == SavedPhase::Recording || live.is_some_and(|live| live.phase == Phase::Recording);
     let recorder_active = s.hex_recording() || s.native_recording_active();
-    let recording = recorder_active
-        && owns
-        && phase_recording
+    let unresolved = !recorder_active
+        && m.phase == SavedPhase::Recording
+        && live.is_some_and(|live| live.phase == Phase::Recording);
+    let recording = (unresolved || (recorder_active && owns && phase_recording))
         && !native_paused
         && !snapshot_names_another_meeting(s, &m, live);
     let paused = (m.phase == SavedPhase::Paused && !m.parts.is_empty()) || native_paused;
