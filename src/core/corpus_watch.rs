@@ -45,6 +45,10 @@ impl WatchRoots {
         self.state.join("local/router-queue")
     }
 
+    fn router_work(&self) -> PathBuf {
+        self.state.join("local/router-work")
+    }
+
     fn transcripts(&self) -> PathBuf {
         self.state.join("local/transcripts")
     }
@@ -130,6 +134,13 @@ fn root_is_lost(kind: &EventKind, is_first_path: bool) -> bool {
     ) || (is_first_path && matches!(kind, EventKind::Modify(ModifyKind::Name(RenameMode::Both))))
 }
 
+fn is_dir_lifecycle(kind: &EventKind) -> bool {
+    matches!(
+        kind,
+        EventKind::Create(_) | EventKind::Remove(_) | EventKind::Modify(ModifyKind::Name(_))
+    )
+}
+
 fn ignored_scratch_file(path: &Path) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
@@ -150,7 +161,7 @@ fn classify_meeting_path(rel: &Path, kind: &EventKind) -> Option<String> {
         return None;
     }
     if components.next().is_none() {
-        return Some(id.to_owned());
+        return is_dir_lifecycle(kind).then(|| id.to_owned());
     }
     if ignored_scratch_file(rel) {
         return None;
@@ -170,16 +181,21 @@ fn classify_meeting_path(rel: &Path, kind: &EventKind) -> Option<String> {
     Some(id.to_owned())
 }
 
-fn classify_state_path(rel: &Path, pending: &mut Pending) {
+fn classify_state_path(rel: &Path, kind: &EventKind, pending: &mut Pending) {
     if ignored_scratch_file(rel) {
         return;
     }
     if rel == Path::new("config.json")
         || rel == Path::new("meeting-languages.json")
         || rel == Path::new("local/deleted-meeting-ids.json")
-        || rel == Path::new("local/meeting-parts")
     {
         pending.merge(Pending::full());
+        return;
+    }
+    if rel == Path::new("local/meeting-parts") {
+        if is_dir_lifecycle(kind) {
+            pending.merge(Pending::full());
+        }
         return;
     }
     if let Ok(rest) = rel.strip_prefix("local/meeting-parts") {
@@ -194,10 +210,26 @@ fn classify_state_path(rel: &Path, pending: &mut Pending) {
     }
     if rel == Path::new("local/notes-jobs")
         || rel == Path::new("local/router-queue")
+        || rel == Path::new("local/router-work")
         || rel == Path::new("local/transcripts")
-        || rel.starts_with("local/transcripts")
     {
+        if is_dir_lifecycle(kind) {
+            pending.add_queues();
+        }
+        return;
+    }
+    if rel.starts_with("local/transcripts") {
         pending.add_queues();
+        return;
+    }
+    if let Ok(rest) = rel.strip_prefix("local/router-work") {
+        if rest
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name == "attempt.json")
+        {
+            pending.add_queues();
+        }
         return;
     }
     for queue_dir in ["local/notes-jobs", "local/router-queue"] {
@@ -222,13 +254,16 @@ pub(crate) fn classify_event(event: &Event, roots: &WatchRoots) -> Option<Pendin
         return Some(Pending::full());
     }
     let local = roots.local();
+    let dir_lifecycle = is_dir_lifecycle(&event.kind);
     let mut pending = Pending::default();
     for path in &event.paths {
         if roots.meetings.starts_with(path)
             || roots.state.starts_with(path)
             || local.starts_with(path)
         {
-            pending.merge(Pending::full());
+            if dir_lifecycle {
+                pending.merge(Pending::full());
+            }
             continue;
         }
         if let Ok(rel) = path.strip_prefix(&roots.meetings) {
@@ -238,7 +273,7 @@ pub(crate) fn classify_event(event: &Event, roots: &WatchRoots) -> Option<Pendin
             continue;
         }
         if let Ok(rel) = path.strip_prefix(&roots.state) {
-            classify_state_path(rel, &mut pending);
+            classify_state_path(rel, &event.kind, &mut pending);
         }
     }
     (!pending.is_empty()).then_some(pending)
@@ -255,12 +290,16 @@ fn event_needs_resync(event: &Event, roots: &WatchRoots) -> (bool, bool) {
         roots.meeting_parts(),
         roots.notes_jobs(),
         roots.router_queue(),
+        roots.router_work(),
         roots.transcripts(),
     ];
     let mut resync = false;
     let mut reset = false;
     for (index, path) in event.paths.iter().enumerate() {
-        if tracked_dirs.iter().any(|dir| dir == path) {
+        if tracked_dirs
+            .iter()
+            .any(|dir| dir == path || dir.starts_with(path))
+        {
             if root_is_lost(&event.kind, index == 0) {
                 resync = true;
                 reset = true;
@@ -284,7 +323,11 @@ struct Registry {
 impl Registry {
     fn sync(&mut self, watcher: &mut impl Watcher, roots: &WatchRoots) -> bool {
         let mut degraded = false;
-        let recursive_targets = [roots.meetings.clone(), roots.transcripts()];
+        let recursive_targets = [
+            roots.meetings.clone(),
+            roots.router_work(),
+            roots.transcripts(),
+        ];
         for target in &recursive_targets {
             if super::file_reads::directory(target) {
                 if self.recursive.insert(target.clone())
@@ -693,7 +736,7 @@ mod tests {
             "/state/local/auto-stop/100-1.json",
             "/state/local/probe/100-1.json",
             "/state/local/evidence/100-1/session.json",
-            "/state/local/router-work/100-1/attempt.json",
+            "/state/local/router-work/100-1/job.json",
             "/state/local/launch-snapshot.bin",
             "/state/local/notes-jobs/100-1.lock",
             "/state/local/router-queue/100-1.lock",
@@ -759,11 +802,25 @@ mod tests {
         let pending = classify_event(&job, &r).unwrap();
         assert!(!pending.full && pending.meetings.is_empty() && pending.queues);
 
+        let retry_receipt = event(
+            EventKind::Modify(ModifyKind::Data(DataChange::Content)),
+            &["/state/local/router-work/100-1/attempt.json"],
+        );
+        let pending = classify_event(&retry_receipt, &r).unwrap();
+        assert!(!pending.full && pending.meetings.is_empty() && pending.queues);
+
+        let ancestor_roots =
+            WatchRoots::new(PathBuf::from("/state"), PathBuf::from("/data/hex/meetings"));
+        let ancestor_create = event(EventKind::Create(CreateKind::Folder), &["/data/hex"]);
+        assert_eq!(
+            event_needs_resync(&ancestor_create, &ancestor_roots),
+            (true, false)
+        );
+
         for full_path in [
             "/state/config.json",
             "/state/meeting-languages.json",
             "/state/local/deleted-meeting-ids.json",
-            "/meetings",
         ] {
             let ev = event(
                 EventKind::Modify(ModifyKind::Data(DataChange::Any)),
@@ -772,6 +829,26 @@ mod tests {
             assert!(
                 classify_event(&ev, &r).is_some_and(|p| p.full),
                 "{full_path} did not trigger full rescan"
+            );
+        }
+
+        let created_meetings = event(EventKind::Create(CreateKind::Folder), &["/meetings"]);
+        assert!(classify_event(&created_meetings, &r).is_some_and(|p| p.full));
+
+        for dir_mtime in [
+            "/state",
+            "/state/local",
+            "/state/local/meeting-parts",
+            "/state/local/notes-jobs",
+            "/state/local/router-queue",
+            "/state/local/router-work",
+            "/meetings",
+            "/meetings/100-1",
+        ] {
+            let ev = event(EventKind::Modify(ModifyKind::Any), &[dir_mtime]);
+            assert!(
+                classify_event(&ev, &r).is_none(),
+                "directory mtime Modify(Any) unexpectedly triggered pass: {dir_mtime}"
             );
         }
 

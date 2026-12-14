@@ -155,8 +155,6 @@ fn pipeline_ids(ids: &BTreeSet<String>) -> io::Result<()> {
     if ids.is_empty() {
         return Ok(());
     }
-    let mut activity = crate::updates::activity(crate::updates::ActivityKind::ListenerPipeline)
-        .at(Stage::CatchUpActivity)?;
     let Some(settings) = crate::core::store_io::defer_busy(crate::core::notes::settings())
         .at(Stage::CatchUpSettings)?
     else {
@@ -164,10 +162,12 @@ fn pipeline_ids(ids: &BTreeSet<String>) -> io::Result<()> {
     };
     match settings.engine() {
         crate::core::notes::Engine::App => {
+            let mut activity =
+                crate::updates::activity(crate::updates::ActivityKind::ListenerPipeline)
+                    .at(Stage::CatchUpActivity)?;
             crate::core::notes::queue::catch_up_ids(ids, activity.as_mut())
         }
         crate::core::notes::Engine::Scripts(_) => {
-            drop(activity);
             let mut failure = None;
             for id in ids {
                 if let Err(error) = pipeline(Some(id)) {

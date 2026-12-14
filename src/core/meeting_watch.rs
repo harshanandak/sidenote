@@ -531,6 +531,14 @@ impl Watch {
 
 #[cfg(windows)]
 const DEFERRED_RETRY_DELAY: Duration = Duration::from_secs(5);
+#[cfg(windows)]
+const DEFERRED_BUSY_MAX_DELAY: Duration = Duration::from_secs(30);
+
+#[cfg(windows)]
+struct DeferredOutcome {
+    deferred: BTreeMap<String, String>,
+    busy: BTreeSet<String>,
+}
 
 #[cfg(windows)]
 fn dispatch_completions_full(
@@ -539,10 +547,15 @@ fn dispatch_completions_full(
         super::recording_source::Error,
     >,
     log: fn(&str),
-) -> BTreeMap<String, String> {
-    match source {
+) -> DeferredOutcome {
+    let mut busy = BTreeSet::new();
+    let deferred = match source {
         Ok(source) => match source.drain_tracking_deferred(|meeting| {
-            crate::listener::completion::handoff(meeting.id())?.acknowledge()
+            let outcome = crate::listener::completion::handoff(meeting.id())?;
+            if outcome == crate::listener::completion::Acceptance::DeferredBusy {
+                busy.insert(meeting.id().to_owned());
+            }
+            outcome.acknowledge()
         }) {
             Ok(deferred) => deferred,
             Err(error) => {
@@ -554,7 +567,8 @@ fn dispatch_completions_full(
             log(&format!("recording source: {error:?}"));
             BTreeMap::new()
         }
-    }
+    };
+    DeferredOutcome { deferred, busy }
 }
 
 #[cfg(windows)]
@@ -565,10 +579,15 @@ fn dispatch_completions_ids(
     >,
     ids: &BTreeSet<String>,
     log: fn(&str),
-) -> BTreeMap<String, String> {
-    match source {
+) -> DeferredOutcome {
+    let mut busy = BTreeSet::new();
+    let deferred = match source {
         Ok(source) => match source.drain_ids(ids, |meeting| {
-            crate::listener::completion::handoff(meeting.id())?.acknowledge()
+            let outcome = crate::listener::completion::handoff(meeting.id())?;
+            if outcome == crate::listener::completion::Acceptance::DeferredBusy {
+                busy.insert(meeting.id().to_owned());
+            }
+            outcome.acknowledge()
         }) {
             Ok(deferred) => deferred,
             Err(error) => {
@@ -580,7 +599,8 @@ fn dispatch_completions_ids(
             log(&format!("recording source: {error:?}"));
             BTreeMap::new()
         }
-    }
+    };
+    DeferredOutcome { deferred, busy }
 }
 
 fn watch_tick_once(
@@ -634,15 +654,17 @@ pub(crate) fn start_with_watch(
         );
         #[cfg(windows)]
         let mut deferred_parked: BTreeMap<String, String> = BTreeMap::new();
+        #[cfg(windows)]
+        let mut deferred_delay = DEFERRED_RETRY_DELAY;
 
         let pass = super::idle_pass::Span::begin("watch_pass");
         let mut labs_active =
             watch_tick_once(&mut watch, &engine, &state, &meetings, start.elapsed(), log);
         #[cfg(windows)]
-        let mut deferred_pending = dispatch_completions_full(&mut source, log);
+        let mut deferred_pending = dispatch_completions_full(&mut source, log).deferred;
         #[cfg(windows)]
         let mut deferred_due =
-            (!deferred_pending.is_empty()).then(|| Instant::now() + DEFERRED_RETRY_DELAY);
+            (!deferred_pending.is_empty()).then(|| Instant::now() + deferred_delay);
         drop(pass);
         let mut next_labs_tick = labs_active.then(|| Instant::now() + Duration::from_secs(30));
 
@@ -671,11 +693,13 @@ pub(crate) fn start_with_watch(
                             deferred_parked.remove(&id);
                             dirty.insert(id);
                         }
-                        for (id, rev) in dispatch_completions_ids(&mut source, &dirty, log) {
+                        for (id, rev) in dispatch_completions_ids(&mut source, &dirty, log).deferred
+                        {
                             deferred_pending.insert(id, rev);
                         }
                         if !deferred_pending.is_empty() && deferred_due.is_none() {
-                            deferred_due = Some(Instant::now() + DEFERRED_RETRY_DELAY);
+                            deferred_delay = DEFERRED_RETRY_DELAY;
+                            deferred_due = Some(Instant::now() + deferred_delay);
                         }
                     }
                     drop(pass);
@@ -696,9 +720,10 @@ pub(crate) fn start_with_watch(
                         #[cfg(windows)]
                         {
                             deferred_parked.clear();
-                            deferred_pending = dispatch_completions_full(&mut source, log);
+                            deferred_delay = DEFERRED_RETRY_DELAY;
+                            deferred_pending = dispatch_completions_full(&mut source, log).deferred;
                             deferred_due = (!deferred_pending.is_empty())
-                                .then(|| Instant::now() + DEFERRED_RETRY_DELAY);
+                                .then(|| Instant::now() + deferred_delay);
                         }
                     }
                     #[cfg(windows)]
@@ -708,12 +733,13 @@ pub(crate) fn start_with_watch(
                             deferred_pending.remove(id);
                         }
                         for (id, rev) in
-                            dispatch_completions_ids(&mut source, &pending.meetings, log)
+                            dispatch_completions_ids(&mut source, &pending.meetings, log).deferred
                         {
                             deferred_pending.insert(id, rev);
                         }
-                        deferred_due = (!deferred_pending.is_empty())
-                            .then(|| Instant::now() + DEFERRED_RETRY_DELAY);
+                        deferred_delay = DEFERRED_RETRY_DELAY;
+                        deferred_due =
+                            (!deferred_pending.is_empty()).then(|| Instant::now() + deferred_delay);
                     }
                     drop(pass);
                 }
@@ -736,9 +762,11 @@ pub(crate) fn start_with_watch(
                     if deferred_due.is_some_and(|due| now >= due) {
                         let previous = std::mem::take(&mut deferred_pending);
                         let ids: BTreeSet<String> = previous.keys().cloned().collect();
-                        let still_deferred = dispatch_completions_ids(&mut source, &ids, log);
-                        for (id, rev) in still_deferred {
-                            if previous.get(&id) == Some(&rev)
+                        let outcome = dispatch_completions_ids(&mut source, &ids, log);
+                        for (id, rev) in outcome.deferred {
+                            if outcome.busy.contains(&id) {
+                                deferred_pending.insert(id, rev);
+                            } else if previous.get(&id) == Some(&rev)
                                 || deferred_parked.get(&id) == Some(&rev)
                             {
                                 deferred_parked.insert(id, rev);
@@ -746,8 +774,15 @@ pub(crate) fn start_with_watch(
                                 deferred_pending.insert(id, rev);
                             }
                         }
-                        deferred_due = (!deferred_pending.is_empty())
-                            .then(|| Instant::now() + DEFERRED_RETRY_DELAY);
+                        if deferred_pending.is_empty() {
+                            deferred_delay = DEFERRED_RETRY_DELAY;
+                            deferred_due = None;
+                        } else {
+                            deferred_delay = deferred_delay
+                                .saturating_mul(2)
+                                .min(DEFERRED_BUSY_MAX_DELAY);
+                            deferred_due = Some(Instant::now() + deferred_delay);
+                        }
                     }
                     drop(pass);
                 }
@@ -765,9 +800,10 @@ pub(crate) fn start_with_watch(
                     #[cfg(windows)]
                     {
                         deferred_parked.clear();
-                        deferred_pending = dispatch_completions_full(&mut source, log);
-                        deferred_due = (!deferred_pending.is_empty())
-                            .then(|| Instant::now() + DEFERRED_RETRY_DELAY);
+                        deferred_delay = DEFERRED_RETRY_DELAY;
+                        deferred_pending = dispatch_completions_full(&mut source, log).deferred;
+                        deferred_due =
+                            (!deferred_pending.is_empty()).then(|| Instant::now() + deferred_delay);
                     }
                     drop(pass);
                 }

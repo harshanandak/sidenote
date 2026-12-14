@@ -13,11 +13,12 @@ pub(crate) enum Acceptance {
     Accepted,
     AlreadyAccepted,
     Deferred,
+    DeferredBusy,
 }
 impl Acceptance {
     pub(crate) fn acknowledge(self) -> io::Result<()> {
         match self {
-            Self::Deferred => Err(io::ErrorKind::WouldBlock.into()),
+            Self::Deferred | Self::DeferredBusy => Err(io::ErrorKind::WouldBlock.into()),
             _ => Ok(()),
         }
     }
@@ -55,7 +56,7 @@ pub(crate) fn handoff_in(
     }
     let Some(held) = store_io::defer_busy(core::meeting_parts::held_in(state, meetings, id))?
     else {
-        return Ok(Acceptance::Deferred);
+        return Ok(Acceptance::DeferredBusy);
     };
     if held {
         return Ok(Acceptance::AlreadyAccepted);
@@ -65,7 +66,7 @@ pub(crate) fn handoff_in(
         return Ok(Acceptance::Deferred);
     }
     let Some(config) = store_io::defer_busy(config())? else {
-        return Ok(Acceptance::Deferred);
+        return Ok(Acceptance::DeferredBusy);
     };
     if eligibility == Eligibility::Short {
         return Ok(Acceptance::AlreadyAccepted);
@@ -86,12 +87,15 @@ pub(crate) fn handoff_in(
     if accepted()? {
         return Ok(Acceptance::AlreadyAccepted);
     }
+    if settings.engine() == Engine::Off {
+        return Ok(Acceptance::Deferred);
+    }
     let result = dispatch();
     if accepted()? {
         return Ok(Acceptance::Accepted);
     }
     store_io::defer_busy(result)?;
-    Ok(Acceptance::Deferred)
+    Ok(Acceptance::DeferredBusy)
 }
 
 #[cfg(test)]
@@ -263,7 +267,7 @@ mod tests {
                 "busy settings dispatched"
             ))
             .unwrap(),
-            Acceptance::Deferred
+            Acceptance::DeferredBusy
         );
         drop(settings_lock);
         let path = f.root.path().join("local/notes-script.lock");
@@ -274,7 +278,7 @@ mod tests {
                 result => result.map(drop),
             })
             .unwrap(),
-            Acceptance::Deferred
+            Acceptance::DeferredBusy
         );
         drop(held);
         let cursor = f.root.path().join("source.json");
