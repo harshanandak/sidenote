@@ -1119,19 +1119,18 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
         }
         (Some(doc), marks, chip)
     };
+    let strip_mark = strip.then(|| {
+        marks
+            .unwrap_or_else(el)
+            .key("meeting-grid-strip")
+            .w(WIDE_GUTTER)
+    });
     let mut main = col()
         .key("meeting-main")
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .min_w(0.0)
-        .children(strip.then(|| {
-            marks
-                .unwrap_or_else(el)
-                .key("meeting-grid-strip")
-                .w(WIDE_GUTTER)
-                .pin(Some(-WIDE_GUTTER), Some(0.0), None, Some(0.0))
-        }));
+        .min_w(0.0);
     let notes_frame = col()
         .key("meeting-scroll-frame")
         .w_full()
@@ -1214,20 +1213,44 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
         dock
     });
     let head = header(s, k, m, side, p, layer, chip);
+    // The strip sits in the grid beside the notes; the header stays on the notes edge.
+    let head = if strip {
+        head.ml(WIDE_GUTTER).w(READING_COLUMN)
+    } else {
+        head
+    };
+    let main = if strip {
+        row()
+            .key("meeting-main-row")
+            .w_full()
+            .grow(1.0)
+            .min_h(crate::ui::kit::tokens::Space::X0)
+            .min_w(crate::ui::kit::tokens::Space::X0)
+            .children(strip_mark)
+            .child(main.w(READING_COLUMN))
+    } else {
+        main
+    };
     let notes = col().min_w(0.0).min_h(0.0).child(head).child(main);
     let mut body = row().key("meeting-grid").w_full().min_w(0.0);
     let rail_visible = wide_rail_shown(s, m);
     let notes = if strip {
         let width = if rail_visible {
-            READING_COLUMN + RAIL_GAP + RAIL
+            WIDE_GUTTER + READING_COLUMN + RAIL_GAP + RAIL
         } else {
-            READING_COLUMN
+            WIDE_GUTTER + READING_COLUMN
         };
-        body = body.w(width).min_w(width).max_w(width);
+        // Half-gutter margins keep the centred notes and rail where they were.
+        body = body
+            .w(width)
+            .min_w(width)
+            .max_w(width)
+            .ml(-WIDE_GUTTER / 2.0)
+            .mr(WIDE_GUTTER / 2.0);
         notes
-            .w(READING_COLUMN)
-            .min_w(READING_COLUMN)
-            .max_w(READING_COLUMN)
+            .w(WIDE_GUTTER + READING_COLUMN)
+            .min_w(WIDE_GUTTER + READING_COLUMN)
+            .max_w(WIDE_GUTTER + READING_COLUMN)
     } else {
         notes.grow(1.0)
     };

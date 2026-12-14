@@ -235,8 +235,11 @@ mod tests {
                 .0
         };
         let (pane, grid) = (rect("meeting-pane"), rect("meeting-grid"));
-        assert_eq!(grid[2], 640.0);
-        let (left, right) = (grid[0] - pane[0], pane[0] + pane[2] - grid[0] - grid[2]);
+        assert_eq!(grid[2], 672.0);
+        let (left, right) = (
+            grid[0] + 32.0 - pane[0],
+            pane[0] + pane[2] - grid[0] - grid[2],
+        );
         assert!(
             (left - right).abs() <= 1.0,
             "pane margins {left} and {right}"

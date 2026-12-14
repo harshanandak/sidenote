@@ -102,9 +102,8 @@ fn glyph(icon: &'static Icon, ink: Color) -> El {
 }
 
 fn tick(task: &Task<'_>, mark: El, large_target: bool, p: Palette) -> El {
-    let slot = el().size(16.0, 19.0);
     let Some(toggle) = task.toggle.clone() else {
-        return slot.child(mark.mt(1.5));
+        return el().size(16.0, 19.0).child(mark.mt(1.5));
     };
     let group = el().size(16.0, 16.0).hover_group().motion(Spring::NONE);
     let mark = if matches!(task.status, Status::Open) {
@@ -117,11 +116,15 @@ fn tick(task: &Task<'_>, mark: El, large_target: bool, p: Palette) -> El {
     let done = matches!(task.status, Status::Done);
     let verb = if done { "open" } else { "done" };
     let side = if large_target { 32.0 } else { 24.0 };
-    let target = el().size(side, side).items_center().justify_center();
+    let target = el().size(side, side).items_center().justify_start();
     let target = target.role("checkbox").checked(done).focusable(false);
     let target = target.label(format!("Mark {} {verb}", task.row.title));
     let target = target.on_press(move |s: &mut State| toggle(s)).child(mark);
-    slot.child(target.absolute((16.0 - side) / 2.0, (19.0 - side) / 2.0))
+    // The slot is the hit target: the mark keeps its left-edge place and the
+    // negative right margin keeps the text where a 16 pt slot put it.
+    el().size(side, 19.0)
+        .mr(16.0 - side)
+        .child(target.absolute(0.0, (19.0 - side) / 2.0))
 }
 
 type Meta<'a> = (&'a str, Color, f32);
