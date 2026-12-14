@@ -1134,14 +1134,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .min_w(0.0)
-        .children(strip.then(|| {
-            marks
-                .unwrap_or_else(el)
-                .key("meeting-grid-strip")
-                .w(WIDE_GUTTER)
-                .pin(Some(-WIDE_GUTTER), Some(0.0), None, Some(0.0))
-        }));
+        .min_w(0.0);
     let notes_frame = col()
         .key("meeting-scroll-frame")
         .w_full()
@@ -1224,20 +1217,38 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
         dock
     });
     let head = header(s, k, m, side, p, layer, chip);
+    let head = if strip {
+        head.ml(WIDE_GUTTER).w(READING_COLUMN)
+    } else {
+        head
+    };
+    let main = row()
+        .w_full()
+        .grow(1.0)
+        .children(strip.then(|| {
+            marks
+                .unwrap_or_else(el)
+                .key("meeting-grid-strip")
+                .w(WIDE_GUTTER)
+        }))
+        .child(if strip { main.w(READING_COLUMN) } else { main });
     let notes = col().min_w(0.0).min_h(0.0).child(head).child(main);
     let mut body = row().key("meeting-grid").w_full().min_w(0.0);
     let rail_visible = wide_rail_shown(s, m);
     let notes = if strip {
+        let column = WIDE_GUTTER + READING_COLUMN;
         let width = if rail_visible {
-            READING_COLUMN + RAIL_GAP + RAIL
+            column + RAIL_GAP + RAIL
         } else {
-            READING_COLUMN
+            column
         };
-        body = body.w(width).min_w(width).max_w(width);
-        notes
-            .w(READING_COLUMN)
-            .min_w(READING_COLUMN)
-            .max_w(READING_COLUMN)
+        body = body
+            .w(width)
+            .min_w(width)
+            .max_w(width)
+            .ml(-WIDE_GUTTER / 2.0)
+            .mr(WIDE_GUTTER / 2.0);
+        notes.w(column).min_w(column).max_w(column)
     } else {
         notes.grow(1.0)
     };
