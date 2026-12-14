@@ -7,7 +7,7 @@ use super::{
     roles,
     theme::Palette,
     widgets::{
-        ButtonRole, dot, icon_button, label, link, page_shell, quiet_button, screen_header,
+        dot, label, link, page_shell, quiet_button, screen_header,
         state::{empty_state, error_state},
     },
 };
@@ -2309,19 +2309,10 @@ fn live_header(s: &State, title: &str, more: Option<El>, status: Option<El>, p: 
     NoteFrame {
         key_prefix: "live",
         title,
-        back: icon_button(
-            &icons::CHEVRON_LEFT,
-            "Back to Notes",
-            "live-back",
-            ButtonRole::Ghost,
-            p,
-        )
-        .size(30.0, 30.0)
-        .px(0.0)
-        .on_press(State::leave_live),
+        back: crate::ui::kit::icon_button::back_button("live-back", "Back to Notes", p)
+            .on_press(State::leave_live),
         title_action: more.unwrap_or_else(el),
         align_action_to_top: meeting::phone(s),
-        back_overhang: (!meeting::phone(s)).then_some(38.0),
         reading_rhythm: true,
         gutter: 0.0,
         facts: Vec::new(),

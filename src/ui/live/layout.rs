@@ -866,7 +866,7 @@ mod tests {
         }
     );
 
-    facts_fixture!(note_frame_hangs_back_in_the_gutter_on_desktop, |rt| {
+    facts_fixture!(note_frame_keeps_back_inside_the_title_row, |rt| {
         for (size, desktop) in [((1320.0, 820.0), true), ((390.0, 780.0), false)] {
             rt.set_viewport(size, 1.0);
             rt.update(|s, _| {
@@ -884,16 +884,12 @@ mod tests {
                 let row = element(&rt, "live-title-row").rect;
                 let back = element(&rt, "live-back").rect;
                 let title = element(&rt, "live-title").rect;
-                let back_x = if desktop { row[0] - 38.0 } else { row[0] };
-                assert_eq!(back, [back_x, row[1] + 1.0, 30.0, 30.0], "{scene} {size:?}");
-                if desktop {
-                    assert_eq!(title[0], row[0], "{scene}: title shares the column edge");
-                } else {
-                    assert!(
-                        title[0] > back[0] + 30.0,
-                        "{scene} {size:?}: {title:?} vs {back:?}"
-                    );
-                }
+                assert_eq!(back, [row[0], row[1] + 1.0, 30.0, 30.0], "{scene} {size:?}");
+                assert_eq!(
+                    title[0],
+                    row[0] + 38.0,
+                    "{scene}: title sits beside Back inside the row"
+                );
             }
         }
     });
@@ -1162,13 +1158,13 @@ mod tests {
             let title = element(&rt, "live-title").rect;
             assert_eq!(
                 back[0],
-                frame[0] + 16.0 - 38.0,
-                "back arrow hangs in the gutter left of the column"
+                frame[0] + 16.0,
+                "back button sits inside the title row at the column edge"
             );
             assert_eq!(
                 title[0],
-                frame[0] + 16.0,
-                "title shares the column edge with the notes body"
+                frame[0] + 16.0 + 38.0,
+                "title sits beside Back inside the column"
             );
             assert_eq!(
                 element(&rt, "recording-pill-time").text.as_deref(),

@@ -334,13 +334,7 @@ fn header(
     sections: Option<El>,
 ) -> El {
     let menu = more::menu(s, k, m, "meeting", p, layer);
-    let back = widgets::button("", "meeting-back", widgets::ButtonRole::Ghost, p)
-        .size(30.0, 30.0)
-        .px(0.0)
-        .gap(0.0)
-        .label("Back to Notes")
-        .help("Back to Notes")
-        .child(icons::draw(&icons::CHEVRON_LEFT, 18.0, p.soft).a11y_hidden())
+    let back = crate::ui::kit::icon_button::back_button("meeting-back", "Back to Notes", p)
         .on_press(State::go_meetings)
         .on_key(|s: &mut State, event, tx| {
             if event.key != Key::Enter || event.mods != rune::Mods::default() {
@@ -370,15 +364,6 @@ fn header(
         back,
         title_action: menu,
         align_action_to_top: super::phone(s),
-        back_overhang: (!super::phone(s) && (super::strip(s) || side >= 30.0)).then_some(
-            if super::wide(s) {
-                ((super::page_w(s) - super::WIDE_WIDTH) / 2.0 + super::WIDE_GUTTER).min(38.0)
-            } else if super::strip(s) {
-                ((super::page_w(s) - READING_COLUMN) / 2.0).min(38.0)
-            } else {
-                side.min(38.0)
-            },
-        ),
         reading_rhythm: true,
         gutter: side,
         facts: facts_items,
@@ -1965,12 +1950,7 @@ mod tests {
                     assert_eq!(title.help.as_deref(), Some(name));
                     assert_eq!(title.rect[3], height, "{width}: {name}");
                     let back = element(&rt, "meeting-back");
-                    let in_gutter = width == 1320.0 || (width == 820.0 && !sidebar_open);
-                    let (back_x, title_x) = if in_gutter {
-                        (row_x - 38.0, row_x)
-                    } else {
-                        (row_x, row_x + 38.0)
-                    };
+                    let (back_x, title_x) = (row_x, row_x + 38.0);
                     assert_eq!(back.rect, [back_x, row_y + 1.0, 30.0, 30.0]);
                     assert_eq!(back.visible, back.rect);
                     assert_eq!(back.label.as_deref(), Some("Back to Notes"));
@@ -2085,8 +2065,8 @@ mod tests {
                     assert_eq!((rail[0] - x - w, rail[2]), (48.0, 288.0));
                     assert_eq!(y - pane[1], 0.0);
                     let back = element(&rt, "meeting-back");
-                    assert_eq!(back.rect, [x - 38.0, y + 1.0, 30.0, 30.0]);
-                    assert_eq!(element(&rt, "meeting-title").rect[0], x);
+                    assert_eq!(back.rect, [x, y + 1.0, 30.0, 30.0]);
+                    assert_eq!(element(&rt, "meeting-title").rect[0], x + 38.0);
                     assert_eq!(back.visible, back.rect);
                 }
                 press_visible(&mut rt, "meeting-back");

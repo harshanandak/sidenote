@@ -26,9 +26,9 @@
         {"basis": "layout", "compare": ["ask-field", "bottom", "meeting-pane", "bottom", -20]}, {"basis": "layout", "compare": ["meeting-scroll", "top", "meeting-header", "bottom", 0]},
         {"basis": "layout", "compare": ["meeting-scroll", "bottom", "meeting-bottom-bar", "top", 0]}, {"basis": "layout", "compare": ["meeting-scroll", "left", "meeting-header", "left", 0]},
         {"basis": "layout", "compare": ["meeting-scroll", "right", "meeting-header", "right", 0]}, {"basis": "layout", "compare": ["meeting-pane", "left", "sidebar-divider", "right", 0]},
-        {"basis": "layout", "compare": ["meeting-title", "left", "ask-field", "left", 0]}, {"basis": "layout", "compare": ["meeting-rail-scroll", "left", "ask-field", "right", 48]},
+        {"basis": "layout", "compare": ["meeting-title", "left", "ask-field", "left", 38]}, {"basis": "layout", "compare": ["meeting-rail-scroll", "left", "ask-field", "right", 48]},
         {"basis": "layout", "compare": ["meeting-rail-scroll", "width", "meeting-actions", "width", 0]}, {"basis": "layout", "compare": ["meeting-pane", "right", "meeting-rail-scroll", "right", 62]},
-        {"basis": "layout", "compare": ["meeting-rail-scroll", "top", "meeting-pane", "top", 6]}, {"basis": "layout", "compare": ["meeting-back", "left", "meeting-pane", "left", 24]}
+        {"basis": "layout", "compare": ["meeting-rail-scroll", "top", "meeting-pane", "top", 6]}, {"basis": "layout", "compare": ["meeting-back", "left", "meeting-pane", "left", 62]}
       ]
     },
     {
@@ -53,9 +53,9 @@
         {"basis": "layout", "compare": ["ask-field", "bottom", "meeting-pane", "bottom", -20]}, {"basis": "layout", "compare": ["meeting-scroll", "top", "meeting-header", "bottom", 0]},
         {"basis": "layout", "compare": ["meeting-scroll", "bottom", "meeting-bottom-bar", "top", 0]}, {"basis": "layout", "compare": ["meeting-scroll", "left", "meeting-header", "left", 0]},
         {"basis": "layout", "compare": ["meeting-scroll", "right", "meeting-header", "right", 0]}, {"basis": "layout", "compare": ["meeting-pane", "left", "sidebar-divider", "right", 0]},
-        {"basis": "layout", "compare": ["meeting-title", "left", "ask-field", "left", 0]}, {"basis": "layout", "compare": ["meeting-rail-scroll", "left", "ask-field", "right", 48]},
+        {"basis": "layout", "compare": ["meeting-title", "left", "ask-field", "left", 38]}, {"basis": "layout", "compare": ["meeting-rail-scroll", "left", "ask-field", "right", 48]},
         {"basis": "layout", "compare": ["meeting-rail-scroll", "width", "meeting-actions", "width", 0]}, {"basis": "layout", "compare": ["meeting-pane", "right", "meeting-rail-scroll", "right", 62]},
-        {"basis": "layout", "compare": ["meeting-rail-scroll", "top", "meeting-pane", "top", 6]}, {"basis": "layout", "compare": ["meeting-back", "left", "meeting-pane", "left", 24]}
+        {"basis": "layout", "compare": ["meeting-rail-scroll", "top", "meeting-pane", "top", 6]}, {"basis": "layout", "compare": ["meeting-back", "left", "meeting-pane", "left", 62]}
       ]
     },
     {
@@ -80,9 +80,9 @@
         {"basis": "layout", "compare": ["ask-field", "bottom", "meeting-pane", "bottom", -20]}, {"basis": "layout", "compare": ["meeting-scroll", "top", "meeting-header", "bottom", 0]},
         {"basis": "layout", "compare": ["meeting-scroll", "bottom", "meeting-bottom-bar", "top", 0]}, {"basis": "layout", "compare": ["meeting-scroll", "left", "meeting-header", "left", 0]},
         {"basis": "layout", "compare": ["meeting-scroll", "right", "meeting-header", "right", 0]}, {"basis": "layout", "compare": ["meeting-pane", "left", "sidebar-divider", "right", 0]},
-        {"basis": "layout", "compare": ["meeting-title", "left", "ask-field", "left", 0]}, {"basis": "layout", "compare": ["meeting-rail-scroll", "left", "ask-field", "right", 48]},
+        {"basis": "layout", "compare": ["meeting-title", "left", "ask-field", "left", 38]}, {"basis": "layout", "compare": ["meeting-rail-scroll", "left", "ask-field", "right", 48]},
         {"basis": "layout", "compare": ["meeting-rail-scroll", "width", "meeting-actions", "width", 0]}, {"basis": "layout", "compare": ["meeting-pane", "right", "meeting-rail-scroll", "right", 62]},
-        {"basis": "layout", "compare": ["meeting-rail-scroll", "top", "meeting-pane", "top", 6]}, {"basis": "layout", "compare": ["meeting-back", "left", "meeting-pane", "left", 24]}
+        {"basis": "layout", "compare": ["meeting-rail-scroll", "top", "meeting-pane", "top", 6]}, {"basis": "layout", "compare": ["meeting-back", "left", "meeting-pane", "left", 62]}
       ]
     },
     {
@@ -107,9 +107,9 @@
         {"basis": "layout", "compare": ["ask-field", "bottom", "meeting-pane", "bottom", -20]}, {"basis": "layout", "compare": ["meeting-scroll", "top", "meeting-header", "bottom", 0]},
         {"basis": "layout", "compare": ["meeting-scroll", "bottom", "meeting-bottom-bar", "top", 0]}, {"basis": "layout", "compare": ["meeting-scroll", "left", "meeting-header", "left", 0]},
         {"basis": "layout", "compare": ["meeting-scroll", "right", "meeting-header", "right", 0]}, {"basis": "layout", "compare": ["meeting-pane", "left", "sidebar-divider", "right", 0]},
-        {"basis": "layout", "compare": ["meeting-title", "left", "ask-field", "left", 0]}, {"basis": "layout", "compare": ["meeting-rail-scroll", "left", "ask-field", "right", 48]},
+        {"basis": "layout", "compare": ["meeting-title", "left", "ask-field", "left", 38]}, {"basis": "layout", "compare": ["meeting-rail-scroll", "left", "ask-field", "right", 48]},
         {"basis": "layout", "compare": ["meeting-rail-scroll", "width", "meeting-actions", "width", 0]}, {"basis": "layout", "compare": ["meeting-pane", "right", "meeting-rail-scroll", "right", 62]},
-        {"basis": "layout", "compare": ["meeting-rail-scroll", "top", "meeting-pane", "top", 6]}, {"basis": "layout", "compare": ["meeting-back", "left", "meeting-pane", "left", 24]}
+        {"basis": "layout", "compare": ["meeting-rail-scroll", "top", "meeting-pane", "top", 6]}, {"basis": "layout", "compare": ["meeting-back", "left", "meeting-pane", "left", 62]}
       ]
     },
     {
