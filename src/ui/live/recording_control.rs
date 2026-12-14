@@ -249,9 +249,6 @@ fn pause_capsule(s: &State, p: Palette, view: &meeting_state::MeetingView, id: S
     let wire_id = crate::ui::hex::recording_id(s);
     let start_ms = crate::ui::hex::recording_start_ms(s);
     let pause = pill::logo(p, false, status);
-    // The built-in backend is exempt from the Hex-derived filter: its
-    // stop availability keys off its own recorder status, so an active
-    // native recording never disables Pause for a missing Hex.
     let unavailable = if s.native_backend_owns() {
         super::super::hex::stop_blocked(s)
     } else {
