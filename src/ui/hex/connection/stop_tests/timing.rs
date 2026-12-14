@@ -169,7 +169,10 @@ fn hex_stop_ends_owned_part_on_first_stopping_sample() {
         ("recording", 2, None),
         ("stopping", 3, None),
     ];
-    let polls = script(&api, &mut state, &steps);
+    let mut polls = script(&api, &mut state, &steps[..2]);
+    state.live.as_mut().unwrap().began -=
+        crate::ui::live::START_WAIT + std::time::Duration::from_secs(1);
+    polls.extend(script(&api, &mut state, &steps[2..]));
     assert_eq!(polls[2].session, Some(SessionPhase::Recording));
     let ended = polls_until(&polls, |poll| poll.session == Some(SessionPhase::Ended));
     assert_eq!(ended, Some(4));
@@ -258,6 +261,8 @@ fn start_after_hex_ended_meeting_adopts_next_recording_within_one_poll() {
         ],
     );
     state.open_live();
+    state.live.as_mut().unwrap().began -=
+        crate::ui::live::START_WAIT + std::time::Duration::from_secs(1);
     let old_live = state.live.as_ref().unwrap().recording_id;
     let root = core::state_dir();
     let part = "300-3";

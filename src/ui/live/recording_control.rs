@@ -382,7 +382,10 @@ pub(in crate::ui) fn parts_control(s: &State, p: Palette) -> Option<El> {
         && m.as_ref()
             .is_some_and(|m| m.phase != SavedPhase::Ended || !m.parts.is_empty())
     {
-        let resume = if awaiting_owner {
+        let ended_in_hex = m.as_ref().is_some_and(|m| {
+            m.phase == SavedPhase::Ended && m.terminal_reason == Some(TerminalReason::EndedInHex)
+        });
+        let resume = if awaiting_owner || ended_in_hex {
             pill::held_logo(p, status)
         } else {
             pill::logo(p, true, RecordingStatus::Paused)

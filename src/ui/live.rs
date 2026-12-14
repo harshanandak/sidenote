@@ -89,7 +89,7 @@ impl NoteWriter {
 type SaveResult = (String, Result<Option<PathBuf>, String>);
 
 /// How long a start may take before the page gives up waiting for Hex to say it is recording.
-const START_WAIT: Duration = Duration::from_secs(25);
+pub(super) const START_WAIT: Duration = Duration::from_secs(25);
 /// After this long without a new meeting, the page says the notes are slow.
 const MAKING_SLOW: Duration = Duration::from_secs(10 * 60);
 /// How often the new meeting's folder is checked for its quick title after Stop.
@@ -341,7 +341,7 @@ pub struct Live {
     known: HashSet<String>,
     source_lost: bool,
     source_seen: bool,
-    began: Instant,
+    pub(super) began: Instant,
     stopped: Option<Instant>,
     /// When the meeting began, for the heading. `exact` is false until Hex gives the real start.
     wall_start: DateTime<Local>,
