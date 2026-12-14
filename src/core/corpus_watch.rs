@@ -379,9 +379,7 @@ impl Registry {
                 && watcher.watch(&dir, RecursiveMode::NonRecursive).is_err()
             {
                 self.non_recursive.remove(&dir);
-                if dir == roots.state || dir == roots.local() {
-                    degraded = true;
-                }
+                degraded = true;
             }
         }
         degraded

@@ -592,12 +592,12 @@ fn dispatch_completions_ids(
             Ok((deferred, retry)) => (deferred, retry),
             Err(error) => {
                 log(&format!("recording source: {error:?}"));
-                (BTreeMap::new(), BTreeSet::new())
+                (BTreeMap::new(), ids.clone())
             }
         },
         Err(error) => {
             log(&format!("recording source: {error:?}"));
-            (BTreeMap::new(), BTreeSet::new())
+            (BTreeMap::new(), ids.clone())
         }
     };
     for id in deferred.1 {
