@@ -231,13 +231,18 @@ fn elapsed_text(view: &meeting_state::MeetingView) -> String {
         .unwrap_or_else(|| "—".into())
 }
 
-fn open_live_timer(s: &State, view: &meeting_state::MeetingView) -> bool {
-    !s.on_live()
+fn open_live_timer(s: &State, view: &meeting_state::MeetingView) -> pill::TimeTap {
+    let open = !s.on_live()
         && s.live.as_ref().is_some_and(|live| {
             live.session
                 .as_ref()
                 .is_some_and(|session| Some(&session.id) == view.id.as_ref())
-        })
+        });
+    if open {
+        pill::TimeTap::OpenLive
+    } else {
+        pill::TimeTap::KeepFocus
+    }
 }
 
 fn pause_capsule(s: &State, p: Palette, view: &meeting_state::MeetingView, id: String) -> El {
@@ -336,13 +341,13 @@ fn elsewhere_capsule(p: Palette, view: &meeting_state::MeetingView, id: String) 
         elapsed_text(view)
     };
     let open_id = id.clone();
-    pressable(pill::view(
+    pressable(row().child(pill::view(
         p,
         status,
         elapsed,
         pill::held_logo(p, status),
-        false,
-    ))
+        pill::TimeTap::PassThrough,
+    )))
     .key("recording-elsewhere-pill")
     .label("Open the active meeting")
     .help("Open the active meeting")
@@ -362,8 +367,14 @@ fn elsewhere_capsule(p: Palette, view: &meeting_state::MeetingView, id: String) 
     })
 }
 
-fn foreign_stop_shown(s: &State) -> bool {
-    if !s.on_live() || (!s.hex_recording() && !s.native_recording_active()) {
+fn foreign_stop_shown(s: &State, shown: &meeting_state::MeetingView) -> bool {
+    if !s.on_live()
+        || matches!(
+            shown.state,
+            meeting_state::MeetingState::Recording | meeting_state::MeetingState::Starting
+        )
+        || (!s.hex_recording() && !s.native_recording_active())
+    {
         return false;
     }
     if let Some(active) = crate::ui::hex::recording_id(s).filter(|id| !id.is_empty()) {
@@ -395,7 +406,7 @@ pub(in crate::ui) fn parts_control(s: &State, p: Palette) -> Option<El> {
     };
     let (shown, elsewhere) = meeting_views(s);
     let controls = meeting_state::controls(&shown, elsewhere.as_ref());
-    let foreign_stop = foreign_stop_shown(s);
+    let foreign_stop = foreign_stop_shown(s, &shown);
     let mut control = row()
         .key("meeting-recording-control")
         .items_center()
@@ -410,7 +421,7 @@ pub(in crate::ui) fn parts_control(s: &State, p: Palette) -> Option<El> {
                     status,
                     "Starting".into(),
                     pill::held_logo(p, status),
-                    false,
+                    open_live_timer(s, &shown),
                 ));
                 visible = true;
             }

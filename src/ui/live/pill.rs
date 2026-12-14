@@ -108,13 +108,25 @@ pub(super) fn logo_only(logo: El, p: Palette) -> El {
     crate::ui::kit::live_pill::live_capsule([logo], p).key("recording-logo-pill")
 }
 
+/// What a press on the capsule's clock does.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum TimeTap {
+    /// Opens the live meeting.
+    OpenLive,
+    /// Swallows the press so the focused Ask draft keeps focus.
+    KeepFocus,
+    /// Leaves the press to an enclosing pressable.
+    PassThrough,
+}
+
 pub(super) fn view(
     p: Palette,
     status: RecordingStatus,
     elapsed: String,
     logo: El,
-    open_live: bool,
+    tap: TimeTap,
 ) -> El {
+    let open_live = tap == TimeTap::OpenLive;
     let style = roles::CONTROL.bold().style().lh(16.0).tracking(0.0);
     let (text_width, _) = rune::text::measure(&elapsed, &[], style, None);
     let natural_width = TIMER_START + text_width + TRAILING;
@@ -143,10 +155,10 @@ pub(super) fn view(
             ""
         })
         .preserve_focus_on_press(true);
-    let time = if open_live {
-        time.on_press(|s: &mut State| s.open_live())
-    } else {
-        time
+    let time = match tap {
+        TimeTap::OpenLive => time.on_press(|s: &mut State| s.open_live()),
+        TimeTap::KeepFocus => time.on_press(|_: &mut State| {}),
+        TimeTap::PassThrough => time,
     };
     crate::ui::kit::live_pill::live_capsule([logo, time], p)
         .key("recording-logo-pill")
