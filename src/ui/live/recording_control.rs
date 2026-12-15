@@ -205,6 +205,16 @@ fn meeting_views(
     (shown, other)
 }
 
+fn generate_control_blocked(s: &State, control: &meeting_state::Control) -> bool {
+    let meeting_state::Control::Generate(id) = control else {
+        return false;
+    };
+    let Some(saved) = s.meetings.iter().find(|m| &m.id == id) else {
+        return false;
+    };
+    saved.device.is_some() || crate::ui::meeting::reading::summary_pane_generates(s, saved)
+}
+
 fn control_status(s: &State, view: &meeting_state::MeetingView) -> RecordingStatus {
     match view.state {
         meeting_state::MeetingState::Starting => RecordingStatus::Starting,
@@ -464,8 +474,10 @@ pub(in crate::ui) fn parts_control(s: &State, p: Palette) -> Option<El> {
             item @ (meeting_state::Control::Generate(_) | meeting_state::Control::Update(_))
                 if s.ask_hidden && !s.on_live() =>
             {
-                control = control.child(generate_button(p, &shown, &item));
-                visible = true;
+                if !generate_control_blocked(s, &item) {
+                    control = control.child(generate_button(p, &shown, &item));
+                    visible = true;
+                }
             }
             meeting_state::Control::Generate(_)
             | meeting_state::Control::Update(_)
@@ -499,11 +511,16 @@ fn next_step(s: &State) -> Option<(meeting_state::MeetingView, meeting_state::Co
     let (shown, elsewhere) = meeting_views(s);
     meeting_state::controls(&shown, elsewhere.as_ref())
         .into_iter()
-        .find_map(|control| match control {
-            meeting_state::Control::Generate(_) | meeting_state::Control::Update(_) => {
+        .find_map(|control| {
+            if matches!(
+                control,
+                meeting_state::Control::Generate(_) | meeting_state::Control::Update(_)
+            ) && !generate_control_blocked(s, &control)
+            {
                 Some((shown.clone(), control))
+            } else {
+                None
             }
-            _ => None,
         })
 }
 

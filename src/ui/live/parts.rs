@@ -1207,15 +1207,30 @@ impl State {
             return;
         }
         let root = core::state_dir();
-        let meeting = self
+        let live_session = self
             .live
             .as_ref()
             .and_then(|live| live.session.as_ref())
             .filter(|session| session.id == rendered_id)
-            .cloned()
-            .or_else(|| meeting_parts::read(&root, rendered_id).ok().flatten());
+            .cloned();
+        let meeting = match live_session {
+            Some(meeting) => Some(meeting),
+            None => match meeting_parts::read(&root, rendered_id) {
+                Ok(parts) => parts,
+                Err(_) => {
+                    self.hex.error = Some("This meeting is no longer available.");
+                    return;
+                }
+            },
+        };
         let Some(meeting) = meeting else {
-            self.hex.error = Some("This meeting is no longer available.");
+            if let Some(saved) = self.meetings.iter().find(|m| m.id == rendered_id) {
+                if saved.device.is_none() {
+                    self.request_notes(rendered_id.into(), core::notes::Request::MakeNotes);
+                }
+            } else {
+                self.hex.error = Some("This meeting is no longer available.");
+            }
             return;
         };
         if meeting.pending_start_ms.is_some() || meeting.parts.is_empty() {

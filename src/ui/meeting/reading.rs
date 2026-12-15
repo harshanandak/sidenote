@@ -482,6 +482,32 @@ fn decisions_first(points: &[Point]) -> Vec<(usize, &Point)> {
     blocks.into_iter().flatten().collect()
 }
 
+fn empty_summary_generate_offered(s: &State, m: &Meeting) -> bool {
+    if s.selected.as_deref() != Some(m.id.as_str())
+        || s.meeting_tab != Tab::Summary
+        || s.meeting_ui.tabs
+        || m.device.is_some()
+        || m.lines.is_empty()
+        || s.ai_notes.pending.is_some()
+        || s.notes_request_problem().is_some()
+        || notes_status::job_in_progress(s, m)
+    {
+        return false;
+    }
+    let draft = draft_summary(m);
+    let summary = draft.as_ref().unwrap_or(&m.summary);
+    let has_steps = next_steps(s, m).next().is_some();
+    (!m.has_summary() && draft.is_none()) || !summary_has_content(summary, has_steps)
+}
+
+/// Whether the open Summary tab already shows a button that writes this meeting's
+/// summary. A banner replaces the empty summary, and some banners have no such button.
+pub(in crate::ui) fn summary_pane_generates(s: &State, m: &Meeting) -> bool {
+    empty_summary_generate_offered(s, m)
+        && notes_status::meeting_banner(s, m, crate::ui::theme::palette(false))
+            .is_none_or(|banner| banner.generates)
+}
+
 fn empty_summary(s: &State, m: &Meeting, p: Palette) -> El {
     if let Some(device) = &m.device {
         return crate::ui::kit::empty_state::empty_state(
@@ -493,8 +519,7 @@ fn empty_summary(s: &State, m: &Meeting, p: Palette) -> El {
         .key("meeting-empty-summary");
     }
     let id = m.id.clone();
-    let can_generate =
-        !m.lines.is_empty() && s.ai_notes.pending.is_none() && s.notes_request_problem().is_none();
+    let can_generate = empty_summary_generate_offered(s, m);
     let action = if can_generate {
         crate::ui::kit::button::button(
             "Generate notes",
@@ -502,7 +527,7 @@ fn empty_summary(s: &State, m: &Meeting, p: Palette) -> El {
             p,
         )
         .key("meeting-empty-summary-generate")
-        .on_press(move |s: &mut State| s.request_notes(id.clone(), core::notes::Request::MakeNotes))
+        .on_press(move |s: &mut State| s.meeting_generate_for(&id))
     } else {
         crate::ui::kit::button::button(
             "Choose an AI tool",
@@ -1671,6 +1696,34 @@ mod tests {
         id
     }
 
+    fn title_only_generate_fixture(index: u64) -> String {
+        let id = header_fixture(index, false, false, None);
+        let root = core::state_dir();
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(
+            core::meetings_dir().join(&id).join("english-summary.json"),
+            r#"{"title":"Library open house"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("config.json"),
+            r#"{"version":1,"features":{"indic_engine":false},"notes":{"engine":"app","helper":"claude","auto":false,"enabled_at_ms":1}}"#,
+        )
+        .unwrap();
+        id
+    }
+
+    fn configure_claude(rt: &mut Runtime<State>) {
+        rt.update(|s, _| {
+            s.ai_notes.settings = Some(core::notes::NotesSettings {
+                helper: Some(core::notes::Helper::Claude),
+                enabled_at_ms: Some(1),
+                ..Default::default()
+            });
+        });
+        settle_reading(rt);
+    }
+
     fn header_list(
         size: (f32, f32),
         dark: bool,
@@ -2059,30 +2112,11 @@ mod tests {
         ) {
             return;
         }
-        let id = header_fixture(43, false, false, None);
+        let id = title_only_generate_fixture(43);
         let root = core::state_dir();
-        std::fs::create_dir_all(&root).unwrap();
-        std::fs::write(
-            core::meetings_dir().join(&id).join("english-summary.json"),
-            r#"{"title":"Library open house"}"#,
-        )
-        .unwrap();
-        std::fs::write(
-            root.join("config.json"),
-            r#"{"version":1,"features":{"indic_engine":false},"notes":{"engine":"app","helper":"claude","auto":false,"enabled_at_ms":1}}"#,
-        )
-        .unwrap();
         let mut rt = reading_page_at(Some(&id), (1334.0, 900.0), None);
         assert_isolated_catalog(&rt, &[&id]);
-        rt.update(|s, _| {
-            s.ai_notes.settings = Some(core::notes::NotesSettings {
-                helper: Some(core::notes::Helper::Claude),
-                enabled_at_ms: Some(1),
-                ..Default::default()
-            });
-        });
-        rt.settle_all();
-        rt.frame(0.0);
+        configure_claude(&mut rt);
         let set_device = |rt: &mut Runtime<State>, device: Option<&str>| {
             rt.update(|s, _| {
                 for m in s.meetings.iter_mut().filter(|m| m.id == id) {
@@ -2115,6 +2149,199 @@ mod tests {
             rt.state.ai_notes.pending,
             rt.state.ai_notes.error
         );
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn pill_generate_falls_back_to_a_saved_transcript_without_parts() {
+        if reading_test_in_parent("pill_generate_falls_back_to_a_saved_transcript_without_parts") {
+            return;
+        }
+        let id = title_only_generate_fixture(44);
+        let root = core::state_dir();
+        assert!(meeting_parts::read(&root, &id).unwrap().is_none());
+        let mut rt = reading_page_at(Some(&id), (1334.0, 900.0), None);
+        assert_isolated_catalog(&rt, &[&id]);
+        configure_claude(&mut rt);
+        let job = root.join("local/notes-jobs").join(format!("{id}.json"));
+        let set_device = |rt: &mut Runtime<State>, device: Option<&str>| {
+            rt.update(|s, _| {
+                for m in s.meetings.iter_mut().filter(|m| m.id == id) {
+                    m.device = device.map(Into::into);
+                }
+            });
+        };
+        set_device(&mut rt, Some("Pixel 9"));
+        rt.update(|s, _| s.meeting_generate_for(&id));
+        settle_reading(&mut rt);
+        assert!(
+            !job.exists(),
+            "peer meetings must not queue notes generation"
+        );
+        assert!(rt.state.hex.error.is_none());
+
+        set_device(&mut rt, None);
+        rt.update(|s, _| s.meeting_generate_for(&id));
+        settle_reading(&mut rt);
+        assert!(rt.state.hex.error.is_none());
+        assert!(
+            job.is_file(),
+            "Generate notes did not queue for {id}: pending={:?} error={:?}",
+            rt.state.ai_notes.pending,
+            rt.state.ai_notes.error
+        );
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn empty_summary_generate_acts_on_its_own_meeting_while_another_records() {
+        if reading_test_in_parent(
+            "empty_summary_generate_acts_on_its_own_meeting_while_another_records",
+        ) {
+            return;
+        }
+        const OTHER: &str = "1800000000999-9";
+        let id = title_only_generate_fixture(46);
+        let part = |id: String| meeting_parts::Part {
+            id,
+            started_ms: 1,
+            duration_ms: 60_000,
+        };
+        meeting_parts::Meeting {
+            id: id.clone(),
+            phase: meeting_parts::Phase::Paused,
+            parts: vec![part(format!("{id}-1"))],
+            ..Default::default()
+        }
+        .save(&core::state_dir())
+        .unwrap();
+        let mut live = live::Live::scene(live::Phase::Recording, None);
+        live.session = Some(meeting_parts::Meeting {
+            id: OTHER.into(),
+            phase: meeting_parts::Phase::Recording,
+            parts: vec![part(OTHER.into())],
+            ..Default::default()
+        });
+        let mut rt = reading_page_at(Some(&id), (1334.0, 900.0), Some(live));
+        configure_claude(&mut rt);
+        press_visible(&mut rt, "meeting-empty-summary-generate");
+        let session = rt.state.live.as_ref().and_then(|l| l.session.as_ref());
+        assert_eq!(
+            session.map(|m| m.id.as_str()),
+            Some(OTHER),
+            "Generate must not retarget the live recording"
+        );
+        assert_eq!(
+            rt.state.hex.notes_error.as_ref().map(|(id, _)| id.as_str()),
+            Some(id.as_str()),
+            "Generate must act on the shown meeting"
+        );
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn empty_summary_shows_exactly_one_generate_action() {
+        if reading_test_in_parent("empty_summary_shows_exactly_one_generate_action") {
+            return;
+        }
+        let id = title_only_generate_fixture(45);
+        let root = core::state_dir();
+        meeting_parts::Meeting {
+            id: id.clone(),
+            phase: meeting_parts::Phase::Ended,
+            parts: vec![meeting_parts::Part {
+                id: format!("{id}-1"),
+                started_ms: 1,
+                duration_ms: 60_000,
+            }],
+            ..Default::default()
+        }
+        .save(&root)
+        .unwrap();
+        let mut rt = reading_page_at(Some(&id), (1334.0, 900.0), None);
+        assert_isolated_catalog(&rt, &[&id]);
+        configure_claude(&mut rt);
+        let generate_action_count = |rt: &Runtime<State>| {
+            rt.elements()
+                .iter()
+                .filter(|el| {
+                    !el.exiting
+                        && matches!(
+                            el.key.as_deref(),
+                            Some("meeting-empty-summary-generate")
+                                | Some("meeting-generate")
+                                | Some("notes-state-make")
+                        )
+                })
+                .count()
+        };
+        assert_eq!(
+            element(&rt, "meeting-empty-summary-generate")
+                .label
+                .as_deref(),
+            Some("Generate notes")
+        );
+        assert_eq!(
+            generate_action_count(&rt),
+            1,
+            "Ask dock duplicates Generate"
+        );
+        section_absent(&rt, "meeting-generate");
+
+        rt.update(|s, _| s.ask_hidden = true);
+        settle_reading(&mut rt);
+        assert_eq!(
+            element(&rt, "meeting-empty-summary-generate")
+                .label
+                .as_deref(),
+            Some("Generate notes")
+        );
+        assert_eq!(
+            generate_action_count(&rt),
+            1,
+            "hidden Ask control duplicates Generate"
+        );
+        section_absent(&rt, "meeting-generate");
+
+        rt.update(|s, _| s.set_meeting_tab(Tab::Notes));
+        settle_reading(&mut rt);
+        section_absent(&rt, "meeting-empty-summary-generate");
+        assert_eq!(
+            element(&rt, "meeting-generate").label.as_deref(),
+            Some("Generate notes")
+        );
+        assert_eq!(
+            generate_action_count(&rt),
+            1,
+            "Generate pill missing on the empty Your notes tab"
+        );
+
+        rt.update(|s, _| s.set_meeting_tab(Tab::Summary));
+        for (record, banner_retries) in [
+            (r#"{"state":"input_blocked"}"#, false),
+            (r#"{"state":"empty"}"#, false),
+            (r#"{"state":"timed_out"}"#, true),
+            (r#"{"state":"backend_error","exit":1}"#, true),
+        ] {
+            rt.update(|s, _| {
+                let job: crate::ui::notes_status::Job = serde_json::from_str(record).unwrap();
+                s.ai_notes.jobs.insert(id.clone(), job);
+            });
+            rt.settle_all();
+            rt.frame(0.0);
+            element(&rt, "notes-state-banner");
+            let shown = |key: &str| {
+                rt.elements()
+                    .iter()
+                    .any(|el| !el.exiting && el.key.as_deref() == Some(key))
+            };
+            assert_eq!(shown("notes-state-retry"), banner_retries, "{record}");
+            assert_eq!(
+                shown("meeting-generate"),
+                !banner_retries,
+                "the Summary tab needs exactly one way to write notes for {record}"
+            );
+        }
         isolated_process::acknowledge_pass();
     }
 

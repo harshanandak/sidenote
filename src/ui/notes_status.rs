@@ -369,6 +369,24 @@ pub(in crate::ui) fn job_in_progress(s: &State, m: &Meeting) -> bool {
 pub(in crate::ui) struct MeetingBanner {
     pub element: El,
     pub error: bool,
+    /// Whether the banner has a button that writes this meeting's summary.
+    pub generates: bool,
+}
+
+fn job_banner_generates(job: &Job) -> bool {
+    match job.state {
+        JobState::NeedsClick | JobState::TooLong { .. } => true,
+        JobState::HelperMissing
+        | JobState::BackendError { .. }
+        | JobState::HelperAuth { .. }
+        | JobState::HelperLimit { .. }
+        | JobState::TimedOut
+        | JobState::BadOutput
+        | JobState::ContextTooLong { .. } => {
+            !matches!(job.retry_request(), Request::SortAgain | Request::RedoTasks)
+        }
+        _ => false,
+    }
 }
 
 pub(in crate::ui) fn meeting_banner(s: &State, m: &Meeting, p: Palette) -> Option<MeetingBanner> {
@@ -376,12 +394,17 @@ pub(in crate::ui) fn meeting_banner(s: &State, m: &Meeting, p: Palette) -> Optio
         Phase::Job | Phase::Idle => {
             let job = local_job(s, m)?;
             let error = is_failure(&job.state);
-            banner_with(s, &m.id, &job, p, false).map(|element| MeetingBanner { element, error })
+            banner_with(s, &m.id, &job, p, false).map(|element| MeetingBanner {
+                element,
+                error,
+                generates: job_banner_generates(&job),
+            })
         }
         Phase::Draft => None,
         phase => phase_banner(s, &m.id, phase, p).map(|element| MeetingBanner {
             element,
             error: false,
+            generates: phase == Phase::Requested && s.notes_request_problem().is_none(),
         }),
     }
 }
