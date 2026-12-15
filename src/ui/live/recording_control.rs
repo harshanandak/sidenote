@@ -473,7 +473,7 @@ pub(in crate::ui) fn parts_control(s: &State, p: Palette) -> Option<El> {
                 }
             }
             meeting_state::Control::WritingNotes => {
-                if shown.elapsed.is_some_and(|elapsed| elapsed.as_secs() > 0) {
+                if shown.elapsed.is_some_and(|elapsed| !elapsed.is_zero()) {
                     control = control.child(writing_capsule(s, p, &shown));
                     visible = true;
                 }
