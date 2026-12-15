@@ -620,6 +620,10 @@ impl MemState {
 
     /// The ids of the rows on screen, in order.
     pub fn shown_ids(&self) -> Vec<String> {
+        self.shown_ids_in(&[])
+    }
+
+    pub(super) fn shown_ids_in(&self, meetings: &[sidenote::core::Meeting]) -> Vec<String> {
         if !self.migrated {
             return match (self.before, &self.preview) {
                 (Before::Candidates, Some(v)) => {
@@ -628,11 +632,12 @@ impl MemState {
                 _ => Vec::new(),
             };
         }
-        let mut waiting: Vec<_> = layout::proposals(self, self.kind).collect();
-        if layout::pending_only(self.tab) {
-            // Keyboard order is the deck's order.
-            waiting.sort_by_key(|pp| deck::note(pp));
-        }
+        let waiting: Vec<_> = layout::proposals(self, self.kind).collect();
+        let waiting = if layout::pending_only(self.tab) {
+            deck::ordered(waiting, meetings)
+        } else {
+            waiting
+        };
         let mut ids: Vec<_> = waiting.iter().map(|pp| pp.proposal.id.clone()).collect();
         if !layout::pending_only(self.tab) {
             ids.extend(
@@ -860,7 +865,7 @@ impl State {
             .memory
             .cursor
             .as_ref()
-            .is_some_and(|id| !self.memory.shown_ids().contains(id))
+            .is_some_and(|id| !self.memory.shown_ids_in(&self.meetings).contains(id))
         {
             self.close_record();
             self.memory.cursor = None;
@@ -1917,6 +1922,7 @@ fn legacy_text(s: &State, k: &Kit, p: Palette) -> El {
 
 // ---- the panel -----------------------------------------------------------------------------
 
+/// A source row's hover fill reaches past its text, so each row shifts left to line up its text.
 fn source_block(s: &State, sources: &[MemorySource], key: &str, p: Palette) -> El {
     let mut c = col()
         .w_full()
@@ -1925,7 +1931,7 @@ fn source_block(s: &State, sources: &[MemorySource], key: &str, p: Palette) -> E
     if sources.is_empty() {
         c = c.child(roles::META.wrap("No source recorded.", p.faint));
     }
-    c = c.children(source_rows(
+    let rows = source_rows(
         s,
         sources.iter().filter_map(|src| match src {
             MemorySource::Meeting { reference } => Some(reference.as_str()),
@@ -1933,7 +1939,8 @@ fn source_block(s: &State, sources: &[MemorySource], key: &str, p: Palette) -> E
         }),
         &format!("{key}-src"),
         p,
-    ));
+    );
+    c = c.children(rows.into_iter().map(|row| row.mx(-Space::X4)));
     for (n, src) in sources.iter().enumerate() {
         match src {
             MemorySource::Meeting { .. } => {}
@@ -2716,7 +2723,7 @@ fn move_cursor(s: &mut State, delta: isize, tx: &mut Tx) {
     if s.block_comment_change(None) {
         return;
     }
-    let ids = s.memory.shown_ids();
+    let ids = s.memory.shown_ids_in(&s.meetings);
     if ids.is_empty() {
         return;
     }
@@ -3708,9 +3715,11 @@ mod refresh_tests {
         let rt = render_memory_page(state, 1320.0);
         for text in [
             "Waiting, by note",
-            "note-a (2)",
+            "note-a",
+            "2",
+            "note-a  1 of 2",
             "First synthetic fact",
-            "Add",
+            "Decision",
             "Synthetic proposal.",
         ] {
             assert!(has_text(&rt, text), "Missing {text}");
@@ -3719,10 +3728,200 @@ mod refresh_tests {
         let card = page_rect(&rt, "memory-deck-card");
         let note_a = page_rect(&rt, "memory-deck-note-note-a");
         let note_b = page_rect(&rt, "memory-deck-note-note-b");
-        assert_eq!(queue[2], 180.0);
-        assert_eq!(card[0] - (queue[0] + queue[2]), 12.0);
+        assert_eq!((queue[2], card[2]), (244.0, 640.0));
+        assert!(card[0] >= queue[0] + queue[2] + 12.0);
         assert!(note_a[1] < note_b[1]);
         assert!(deck_shows(&rt, "First synthetic fact"));
+    }
+
+    fn synthetic_meeting(id: &str, title: &str, started: &str) -> sidenote::core::Meeting {
+        sidenote::core::Meeting {
+            folder: Default::default(),
+            device: None,
+            id: id.into(),
+            title: title.into(),
+            diary_title: String::new(),
+            summary: Default::default(),
+            summary_raw: String::new(),
+            draft_raw: String::new(),
+            transcript_raw: String::new(),
+            routed: None,
+            routed_revision: String::new(),
+            summary_language: None,
+            notes_freshness: Default::default(),
+            notes: String::new(),
+            lines: Default::default(),
+            started: DateTime::parse_from_rfc3339(started)
+                .ok()
+                .map(|at| at.with_timezone(&Local)),
+            minutes: None,
+            export_path: None,
+            tags: Vec::new(),
+            search: String::new(),
+        }
+    }
+
+    fn noted_proposal(id: &str, note: &str, text: &str) -> PendingProposal {
+        let mut pp = sample_proposal();
+        pp.proposal.id = id.into();
+        pp.proposal.text = text.into();
+        if !note.is_empty() {
+            pp.proposal.sources = vec![MemorySource::Meeting {
+                reference: format!("[[{note}]]"),
+            }];
+        }
+        pp
+    }
+
+    #[test]
+    fn pending_deck_orders_notes_by_date_and_keyboard_follows_the_queue() {
+        let mut state = memory_page_state(true);
+        state.memory.tab = Tab::Review;
+        state.meetings = vec![
+            synthetic_meeting("note-old", "Old note", "2026-11-01T10:00:00Z"),
+            synthetic_meeting("note-new", "New note", "2026-11-26T10:00:00Z"),
+        ];
+        state.memory.proposals = vec![
+            noted_proposal("old-1", "note-old", "Old first"),
+            noted_proposal("new-1", "note-new", "New first"),
+            noted_proposal("old-2", "note-old", "Old second"),
+            noted_proposal("new-2", "note-new", "New second"),
+        ];
+        let mut rt = render_memory_page(state, 1320.0);
+        rt.on_key = Some(super::super::on_key);
+        let new_row = page_rect(&rt, "memory-deck-note-note-new");
+        let old_row = page_rect(&rt, "memory-deck-note-note-old");
+        assert!(new_row[1] < old_row[1]);
+        assert!(deck_shows(&rt, "New first"));
+        assert!(has_text(&rt, "New note  1 of 2"));
+        memory_key(&mut rt, Key::Text("j".into()));
+        assert_eq!(rt.state.memory.cursor.as_deref(), Some("new-2"));
+        assert!(deck_shows(&rt, "New second"));
+        assert!(has_text(&rt, "New note  2 of 2"));
+        memory_key(&mut rt, Key::Text("j".into()));
+        assert_eq!(rt.state.memory.cursor.as_deref(), Some("old-1"));
+        assert!(has_text(&rt, "Old note  1 of 2"));
+        assert!(has_text(&rt, "Next up: 1 more from this note"));
+        memory_key(&mut rt, Key::Text("k".into()));
+        assert_eq!(rt.state.memory.cursor.as_deref(), Some("new-2"));
+    }
+
+    #[test]
+    fn review_deck_uses_choice_labels_and_warn_comparison() {
+        let mut state = memory_page_state(true);
+        state.memory.tab = Tab::Conflicts;
+        let mut remembered = synthetic_record("remembered", RecordType::Decision, "Workshop");
+        remembered.text = Some("the old wording".into());
+        state.memory.records = vec![remembered];
+        let mut conflict = noted_proposal("conflict", "note-a", "the new wording");
+        conflict.proposal.op = ProposalOp::Supersede;
+        conflict.proposal.target_id = Some("remembered".into());
+        conflict.proposal.target_updated_at = Some("2026-11-01T00:00:00Z".into());
+        state.memory.proposals = vec![conflict];
+        let rt = render_memory_page(state, 1320.0);
+        for text in [
+            "Keep current",
+            "Use the new one",
+            "Disagrees",
+            "Remembered the old wording  →  Said later the new wording",
+        ] {
+            assert!(deck_shows(&rt, text), "Missing {text}");
+        }
+        let row = rt
+            .elements()
+            .into_iter()
+            .find(|el| el.key.as_deref() == Some("memory-deck-conflicts"))
+            .expect("conflicts row");
+        assert!(
+            row.fill == super::super::theme::palette(false).sel
+                || row.fill == super::super::theme::palette(true).sel
+        );
+    }
+
+    #[test]
+    fn deck_marks_an_untimed_source_unclear() {
+        let mut state = memory_page_state(true);
+        state.memory.tab = Tab::Review;
+        state.meetings = vec![synthetic_meeting(
+            "note-a",
+            "Note title",
+            "2026-11-26T10:00:00Z",
+        )];
+        state.memory.proposals = vec![noted_proposal("sample", "note-a", "Untimed fact")];
+        let rt = render_memory_page(state, 1320.0);
+        assert!(deck_shows(&rt, "Unclear source"));
+        assert!(deck_shows(&rt, "Note title · 26 Nov"));
+    }
+
+    #[test]
+    fn deck_names_the_kb_revision_behind_a_suggestion() {
+        let mut state = memory_page_state(true);
+        state.memory.tab = Tab::Review;
+        let mut pp = noted_proposal("sample", "note-a", "Documented fact");
+        pp.proposal.sources.push(MemorySource::Kb {
+            path: "guides/plan.md".into(),
+            revision: Some("0123456789abcdef".into()),
+        });
+        state.memory.proposals = vec![pp];
+        let rt = render_memory_page(state, 1320.0);
+        assert!(deck_shows(&rt, "KB revision 0123456"));
+    }
+
+    #[test]
+    fn deck_sheet_count_follows_waiting_items() {
+        for (items, first, second) in [(1, false, false), (2, true, false), (3, true, true)] {
+            let mut state = memory_page_state(true);
+            state.memory.tab = Tab::Review;
+            state.memory.proposals = (0..items)
+                .map(|n| noted_proposal(&format!("item-{n}"), "note-a", "Synthetic fact"))
+                .collect();
+            let rt = render_memory_page(state, 1320.0);
+            assert_eq!(
+                rt.find("memory-deck-sheet-1").is_some(),
+                first,
+                "{items} items"
+            );
+            assert_eq!(
+                rt.find("memory-deck-sheet-2").is_some(),
+                second,
+                "{items} items"
+            );
+            if items == 3 {
+                let card = page_rect(&rt, "memory-deck-card");
+                let first_rect = page_rect(&rt, "memory-deck-sheet-1");
+                let second_rect = page_rect(&rt, "memory-deck-sheet-2");
+                assert_eq!(first_rect[1] + first_rect[3] - card[1] - card[3], 12.0);
+                assert_eq!(second_rect[1] + second_rect[3] - card[1] - card[3], 24.0);
+                assert_eq!(first_rect[0] - card[0], 16.0);
+                assert_eq!(second_rect[0] - card[0], 32.0);
+            }
+        }
+    }
+
+    #[test]
+    fn narrow_deck_stays_inside_the_page() {
+        let mut state = memory_page_state(true);
+        state.memory.tab = Tab::Review;
+        state.memory.proposals = vec![
+            noted_proposal("sample", "note-a", "Narrow synthetic fact"),
+            noted_proposal("other", "note-b", "Another narrow synthetic fact"),
+        ];
+        let rt = render_memory_page(state, 360.0);
+        let card = page_rect(&rt, "memory-deck-card");
+        let queue = page_rect(&rt, "memory-deck-queue");
+        assert!(card[1] < queue[1]);
+        for el in rt
+            .elements()
+            .iter()
+            .filter(|el| el.path.split('/').any(|key| key.starts_with("memory-deck")))
+        {
+            assert!(el.rect[2] <= 360.0, "{} width {}", el.path, el.rect[2]);
+            assert!(
+                el.rect[0] >= 0.0 && el.rect[0] + el.rect[2] <= 360.0,
+                "{}",
+                el.path
+            );
+        }
     }
 
     fn pending_page() -> Runtime<State> {
