@@ -519,7 +519,7 @@ fn empty_summary(s: &State, m: &Meeting, p: Palette) -> El {
             p,
         )
         .key("meeting-empty-summary-generate")
-        .on_press(move |s: &mut State| s.request_notes(id.clone(), core::notes::Request::MakeNotes))
+        .on_press(move |s: &mut State| s.meeting_generate_for(&id))
     } else {
         crate::ui::kit::button::button(
             "Choose an AI tool",
@@ -2175,6 +2175,53 @@ mod tests {
             "Generate notes did not queue for {id}: pending={:?} error={:?}",
             rt.state.ai_notes.pending,
             rt.state.ai_notes.error
+        );
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn empty_summary_generate_acts_on_its_own_meeting_while_another_records() {
+        if reading_test_in_parent(
+            "empty_summary_generate_acts_on_its_own_meeting_while_another_records",
+        ) {
+            return;
+        }
+        const OTHER: &str = "1800000000999-9";
+        let id = title_only_generate_fixture(46);
+        let part = |id: String| meeting_parts::Part {
+            id,
+            started_ms: 1,
+            duration_ms: 60_000,
+        };
+        meeting_parts::Meeting {
+            id: id.clone(),
+            phase: meeting_parts::Phase::Paused,
+            parts: vec![part(format!("{id}-1"))],
+            ..Default::default()
+        }
+        .save(&core::state_dir())
+        .unwrap();
+        let mut live = live::Live::scene(live::Phase::Recording, None);
+        live.session = Some(meeting_parts::Meeting {
+            id: OTHER.into(),
+            phase: meeting_parts::Phase::Recording,
+            parts: vec![part(OTHER.into())],
+            ..Default::default()
+        });
+        let mut rt = reading_page_at(Some(&id), (1334.0, 900.0), Some(live));
+        configure_claude(&mut rt);
+        press_visible(&mut rt, "meeting-empty-summary-generate");
+        let session = rt.state.live.as_ref().and_then(|l| l.session.as_ref());
+        assert_eq!(
+            session.map(|m| m.id.as_str()),
+            Some(OTHER),
+            "Generate must not retarget the live recording"
+        );
+        // The fixture part has no Hex transcript, so the shown meeting reports why it must wait.
+        assert_eq!(
+            rt.state.hex.notes_error.as_ref().map(|(id, _)| id.as_str()),
+            Some(id.as_str()),
+            "Generate must act on the shown meeting"
         );
         isolated_process::acknowledge_pass();
     }
