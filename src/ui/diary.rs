@@ -979,6 +979,7 @@ impl State {
         self.memory.kind = None;
         self.memory.project = None;
         self.memory.meeting = None;
+        self.memory.person = None;
         self.memory.search = rune::TextEdit::default();
         let mut tabs = self.memory.proposals.iter().map(proposal_tab);
         self.memory.tab = match tabs.next() {
