@@ -335,6 +335,10 @@ fn held_capsule(s: &State, p: Palette, view: &meeting_state::MeetingView) -> El 
     )
 }
 
+fn writing_capsule(s: &State, p: Palette, view: &meeting_state::MeetingView) -> El {
+    held_capsule(s, p, view).label(format!("Recorded {}, writing notes", elapsed_text(view)))
+}
+
 fn start_capsule(p: Palette) -> El {
     pill::logo_only(
         pill::start_logo(p).on_press(|s: &mut State| s.new_meeting()),
@@ -468,6 +472,12 @@ pub(in crate::ui) fn parts_control(s: &State, p: Palette) -> Option<El> {
                     visible = true;
                 }
             }
+            meeting_state::Control::WritingNotes => {
+                if shown.elapsed.is_some_and(|elapsed| !elapsed.is_zero()) {
+                    control = control.child(writing_capsule(s, p, &shown));
+                    visible = true;
+                }
+            }
             meeting_state::Control::OpenElsewhere(id) => {
                 if let Some(other) = elsewhere
                     .as_ref()
@@ -485,9 +495,7 @@ pub(in crate::ui) fn parts_control(s: &State, p: Palette) -> Option<El> {
                     visible = true;
                 }
             }
-            meeting_state::Control::Generate(_)
-            | meeting_state::Control::Update(_)
-            | meeting_state::Control::WritingNotes => {}
+            meeting_state::Control::Generate(_) | meeting_state::Control::Update(_) => {}
         }
     }
     if foreign_stop {
@@ -1915,8 +1923,26 @@ mod tests {
                 rt.find("live-title").is_some(),
                 "{scene}: the live page is not mounted"
             );
-            for key in ["recording-pill-time", "meeting-resume", "meeting-generate"] {
+            for key in ["meeting-resume", "meeting-generate"] {
                 assert_eq!(rt.find(key).is_none(), hidden, "{scene}: {key}");
+            }
+            let time = transcript_element(&rt, "recording-pill-time");
+            assert_eq!(
+                time.text.as_deref(),
+                Some("12:34"),
+                "{scene}: recorded time stays in the capsule"
+            );
+            if hidden {
+                let capsule = transcript_element(&rt, "recording-logo-pill");
+                assert_eq!(
+                    capsule.label.as_deref(),
+                    Some("Recorded 12:34, writing notes"),
+                    "{scene}: capsule name"
+                );
+                assert!(
+                    rt.find("meeting-writing-notes").is_some(),
+                    "{scene}: status line stays"
+                );
             }
         }
         isolated_process::acknowledge_pass();
@@ -2293,6 +2319,295 @@ mod tests {
         for key in ["meeting-resume", "meeting-generate"] {
             assert!(rt.find(key).is_some(), "{key} hidden on B's page");
         }
+        let elsewhere = transcript_element(&rt, "recording-elsewhere-pill");
+        assert_eq!(
+            rt.elements()
+                .iter()
+                .filter(|el| !el.exiting && el.key.as_deref() == Some("recording-elsewhere-pill"))
+                .count(),
+            1,
+            "A appears once as OpenElsewhere on B's page"
+        );
+        let elsewhere_time = rt
+            .elements()
+            .into_iter()
+            .find(|el| {
+                !el.exiting
+                    && el.key.as_deref() == Some("recording-pill-time")
+                    && el.path.starts_with(&elsewhere.path)
+            })
+            .expect("A's time inside the OpenElsewhere capsule");
+        assert_eq!(
+            elsewhere_time.text.as_deref(),
+            Some("12:34"),
+            "A's recorded time rides the OpenElsewhere capsule"
+        );
+        assert!(
+            rt.elements()
+                .iter()
+                .all(|el| el.label.as_deref() != Some("Recorded 12:34, writing notes")),
+            "no writing capsule for A on B's page"
+        );
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn writing_notes_capsule_holds_position_from_paused_through_queued_and_running() {
+        if run_isolated(
+            "writing_notes_capsule_holds_position_from_paused_through_queued_and_running",
+        ) {
+            return;
+        }
+        for size in [(1320.0, 900.0), (360.0, 900.0)] {
+            let mut state = isolated_state();
+            super::super::parts_scene(&mut state, "paused");
+            assert!(
+                state.on_live(),
+                "paused scene at {size:?} is not the live page"
+            );
+            let id = state
+                .live
+                .as_ref()
+                .unwrap()
+                .session
+                .as_ref()
+                .unwrap()
+                .id
+                .clone();
+            let mut rt = Runtime::with_text(
+                state,
+                view,
+                size,
+                Env::default(),
+                TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+            );
+            rt.settle_all();
+            rt.frame(0.0);
+            let snapshot = |rt: &Runtime<State>| {
+                let capsule = transcript_element(rt, "recording-logo-pill");
+                let time = transcript_element(rt, "recording-pill-time");
+                let ask = transcript_element(rt, "ask-pill");
+                assert_eq!(
+                    rt.elements()
+                        .iter()
+                        .filter(|el| {
+                            !el.exiting && el.key.as_deref() == Some("recording-logo-pill")
+                        })
+                        .count(),
+                    1,
+                    "capsule count at {size:?}"
+                );
+                (
+                    capsule.rect,
+                    capsule.label.clone(),
+                    time.text.clone(),
+                    ask.rect[0],
+                )
+            };
+            let (rect0, _, text0, ask0) = snapshot(&rt);
+            assert_eq!(
+                text0.as_deref(),
+                Some("12:34"),
+                "paused capsule at {size:?}"
+            );
+            rt.update(|s, _| {
+                s.pending_notes_submissions
+                    .insert(id.clone(), (std::sync::Arc::new(()), 1));
+            });
+            settle_transcript(&mut rt);
+            let (rect1, label1, text1, ask1) = snapshot(&rt);
+            assert!(
+                (rect1[0] - rect0[0]).abs() <= 0.5
+                    && (rect1[1] - rect0[1]).abs() <= 0.5
+                    && (rect1[2] - rect0[2]).abs() <= 0.5
+                    && (rect1[3] - rect0[3]).abs() <= 0.5,
+                "queued capsule moved at {size:?}: {rect1:?} vs {rect0:?}"
+            );
+            assert_eq!(text1, text0, "queued capsule text at {size:?}");
+            assert!(
+                (ask1 - ask0).abs() <= 0.5,
+                "queued Ask pill moved at {size:?}: {ask1} vs {ask0}"
+            );
+            assert_eq!(
+                label1.as_deref(),
+                Some("Recorded 12:34, writing notes"),
+                "queued capsule name at {size:?}"
+            );
+            assert!(
+                rt.find("meeting-resume").is_none(),
+                "resume while queued at {size:?}"
+            );
+            assert!(
+                rt.find("meeting-generate").is_none(),
+                "generate while queued at {size:?}"
+            );
+            assert!(
+                rt.find("meeting-writing-notes").is_some(),
+                "status line while queued at {size:?}"
+            );
+            rt.update(|s, _| {
+                s.pending_notes_submissions.remove(&id);
+                s.ai_notes.jobs.insert(
+                    id.clone(),
+                    crate::ui::notes_status::Job {
+                        state: sidenote::core::notes::JobState::Running,
+                        helper: Some(sidenote::core::notes::Helper::Claude),
+                        updated_at: chrono::Utc::now().timestamp_millis(),
+                        ..crate::ui::notes_status::Job::queued()
+                    },
+                );
+            });
+            settle_transcript(&mut rt);
+            let (rect2, label2, text2, ask2) = snapshot(&rt);
+            assert!(
+                (rect2[0] - rect0[0]).abs() <= 0.5
+                    && (rect2[1] - rect0[1]).abs() <= 0.5
+                    && (rect2[2] - rect0[2]).abs() <= 0.5
+                    && (rect2[3] - rect0[3]).abs() <= 0.5,
+                "running capsule moved at {size:?}: {rect2:?} vs {rect0:?}"
+            );
+            assert_eq!(text2, text0, "running capsule text at {size:?}");
+            assert!(
+                (ask2 - ask0).abs() <= 0.5,
+                "running Ask pill moved at {size:?}: {ask2} vs {ask0}"
+            );
+            assert_eq!(
+                label2.as_deref(),
+                Some("Recorded 12:34, writing notes"),
+                "running capsule name at {size:?}"
+            );
+            assert!(
+                rt.find("meeting-resume").is_none(),
+                "resume while running at {size:?}"
+            );
+            assert!(
+                rt.find("meeting-generate").is_none(),
+                "generate while running at {size:?}"
+            );
+            assert!(
+                rt.find("meeting-writing-notes").is_some(),
+                "status line while running at {size:?}"
+            );
+        }
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn writing_notes_without_recorded_time_draws_no_capsule() {
+        if run_isolated("writing_notes_without_recorded_time_draws_no_capsule") {
+            return;
+        }
+        let mut state = isolated_state();
+        super::super::parts_scene(&mut state, "writing");
+        state.live.as_mut().unwrap().session.as_mut().unwrap().parts[0].duration_ms = 0;
+        let mut rt = Runtime::with_text(
+            state,
+            view,
+            (1320.0, 900.0),
+            Env::default(),
+            TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+        );
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(rt.state.on_live(), "the live page is not mounted");
+        assert!(
+            rt.find("live-title").is_some(),
+            "the live page is not mounted"
+        );
+        assert!(
+            rt.find("recording-logo-pill").is_none(),
+            "no capsule without a recorded time"
+        );
+        assert!(
+            rt.find("recording-pill-time").is_none(),
+            "no capsule time without a recorded time"
+        );
+        assert!(
+            rt.find("meeting-writing-notes").is_some(),
+            "status line stays without a recorded time"
+        );
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn writing_notes_capsule_shows_on_its_own_saved_page() {
+        if run_isolated("writing_notes_capsule_shows_on_its_own_saved_page") {
+            return;
+        }
+        let mut state = isolated_state();
+        super::super::parts_scene(&mut state, "writing");
+        let session = state.live.as_ref().unwrap().session.clone().unwrap();
+        let id = session.id.clone();
+        session.save(&core::state_dir()).unwrap();
+        if !state.meetings.iter().any(|m| m.id == id) {
+            state.meetings.push(core::Meeting {
+                id: id.clone(),
+                folder: core::meetings_dir().join(&id),
+                device: None,
+                title: "Supplier review".into(),
+                diary_title: String::new(),
+                summary: Default::default(),
+                summary_raw: String::new(),
+                draft_raw: String::new(),
+                transcript_raw: String::new(),
+                routed: None,
+                routed_revision: String::new(),
+                summary_language: None,
+                notes_freshness: Default::default(),
+                notes: String::new(),
+                lines: Default::default(),
+                started: None,
+                minutes: None,
+                export_path: None,
+                tags: Vec::new(),
+                search: String::new(),
+            });
+        }
+        state.select(&id, &mut rune::Tx::default());
+        assert!(!state.on_live());
+        let mut rt = Runtime::with_text(
+            state,
+            view,
+            (1320.0, 900.0),
+            Env::default(),
+            TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+        );
+        rt.settle_all();
+        rt.frame(0.0);
+        assert_eq!(rt.state.selected.as_deref(), Some(id.as_str()));
+        assert!(
+            rt.find("meeting-title").is_some(),
+            "the saved page is not mounted"
+        );
+        let capsule = transcript_element(&rt, "recording-logo-pill");
+        assert_eq!(
+            capsule.label.as_deref(),
+            Some("Recorded 12:34, writing notes"),
+            "capsule name on its own saved page"
+        );
+        assert_eq!(
+            transcript_element(&rt, "recording-pill-time")
+                .text
+                .as_deref(),
+            Some("12:34"),
+            "capsule time on its own saved page"
+        );
+        assert_eq!(
+            rt.elements()
+                .iter()
+                .filter(|el| !el.exiting && el.key.as_deref() == Some("recording-logo-pill"))
+                .count(),
+            1,
+            "exactly one capsule on its own saved page"
+        );
+        assert!(
+            rt.find("recording-elsewhere-pill").is_none(),
+            "no OpenElsewhere capsule for its own meeting"
+        );
+        assert!(
+            rt.find("meeting-resume").is_none(),
+            "no resume while writing on its own saved page"
+        );
         isolated_process::acknowledge_pass();
     }
 

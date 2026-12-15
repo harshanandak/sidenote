@@ -5,14 +5,15 @@ use crate::ui::{
         ask_pill::ask_pill,
         chip::{ChipVariant, chip as kit_chip},
         list_row::{ListRowState, ListRowVariant, list_row},
-        tokens::Space,
+        tokens::{Elevation, Radius, Size, Space},
     },
-    nav, roles, teams,
+    nav, roles, tasks, teams,
     theme::Palette,
     widgets::{
         ButtonDisabled, ButtonRole, button, chip, pane_edge, pane_layout, pressable, spaced_caps,
     },
 };
+use chrono::{Datelike, NaiveDate};
 use rune::{Color, El, TextEdit, Tx, col, row};
 use rune_kit::Kit;
 use sidenote::core::{
@@ -81,17 +82,36 @@ fn recurring_meeting(history: &[&Meeting]) -> Option<String> {
     })
 }
 
+pub(super) fn short_day(date: NaiveDate, today: NaiveDate) -> String {
+    match (today - date).num_days() {
+        0 => "Today".to_string(),
+        1 => "Yesterday".to_string(),
+        2..=7 => date.format("%a %-d").to_string(),
+        _ if date.year() == today.year() => date.format("%-d %b").to_string(),
+        _ => date.format("%-d %b %Y").to_string(),
+    }
+}
+
 fn property(label: &str, value: String, p: Palette) -> El {
-    list_row(
-        [
-            roles::META.wrap(label, p.faint).w(78.0),
-            roles::SMALL.medium().wrap(value, p.ink),
-        ],
-        ListRowVariant::Regular,
-        ListRowState::Rest,
+    property_row(
+        label,
+        roles::SMALL
+            .medium()
+            .wrap(value, p.ink)
+            .min_w(0.0)
+            .grow(1.0),
         p,
     )
-    .px(Space::X0)
+}
+
+fn property_row(label: &str, value: El, p: Palette) -> El {
+    row()
+        .w_full()
+        .min_h(Size::CONTROL)
+        .gap(Space::X10)
+        .items_center()
+        .child(roles::META.wrap(label, p.faint).w(78.0))
+        .child(value.min_w(0.0))
 }
 
 #[derive(Default)]
@@ -111,9 +131,16 @@ fn history_section(
     rows: impl ExactSizeIterator<Item = El>,
     p: Palette,
 ) -> Option<El> {
-    let (title, noun, control, initial, slot) = match history {
-        History::Tasks => ("Open tasks", "tasks", "person-more-tasks", 2, 0),
-        History::Meetings => ("Recent meetings", "meetings", "person-more-meetings", 4, 1),
+    let (title, noun, control, initial, slot, above) = match history {
+        History::Tasks => ("Open tasks", "tasks", "person-more-tasks", 2, 0, Space::X18),
+        History::Meetings => (
+            "Recent meetings",
+            "meetings",
+            "person-more-meetings",
+            4,
+            1,
+            Space::X14,
+        ),
     };
     let total = rows.len();
     let visible = shown[slot].max(initial);
@@ -123,6 +150,11 @@ fn history_section(
         let (label, next) = if more == 0 {
             (format!("Show fewer {noun}"), initial)
         } else {
+            let noun = if more == 1 {
+                noun.trim_end_matches('s')
+            } else {
+                noun
+            };
             (format!("Show {more} more {noun}"), visible + more)
         };
         let show = move |s: &mut State, tx: &mut Tx| {
@@ -139,14 +171,21 @@ fn history_section(
             .on_key(plain_enter(show))
     });
     let heading = row()
-        .gap(6.0)
+        .gap(Space::X6)
         .items_center()
+        .mt(above)
+        .mb(Space::X4)
         .child(spaced_caps(title, p))
         .child(roles::META.line(total.to_string(), p.faint))
         .role("heading");
     let preview = rows.take(visible).enumerate();
     let rows = std::iter::once(heading).chain(preview.map(|(i, row)| row.key(row_key(i))));
-    (total > 0).then(|| col().w_full().gap(7.0).children(rows.chain(control_button)))
+    (total > 0).then(|| {
+        col()
+            .w_full()
+            .gap(Space::X0)
+            .children(rows.chain(control_button))
+    })
 }
 
 fn wrap(role: roles::Role, text: impl Into<String>, ink: Color) -> El {
@@ -177,33 +216,66 @@ fn task_row(task: &TaskItem, p: Palette) -> El {
             .child(roles::META.line("·", p.faint))
             .child(roles::META.line(task.meeting_title.clone(), p.soft));
     }
-    list_row(
-        [
-            icons::draw(mark, 16.0, status_ink),
-            col()
-                .min_w(0.0)
-                .grow(1.0)
-                .gap(2.0)
-                .child(wrap(roles::SMALL.medium(), &task.title, p.ink))
-                .child(meta),
-        ],
-        ListRowVariant::Tall,
-        ListRowState::Rest,
-        p,
+    let id = task.meeting_id.clone();
+    let index = task.index;
+    let open = move |s: &mut State, _tx: &mut Tx| {
+        s.go_home();
+        s.view = tasks::View::Tasks;
+        s.open_task(&id, index);
+    };
+    pressable(
+        list_row(
+            [
+                icons::draw(mark, 16.0, status_ink),
+                col()
+                    .min_w(0.0)
+                    .grow(1.0)
+                    .gap(2.0)
+                    .child(wrap(roles::SMALL.medium(), &task.title, p.ink))
+                    .child(meta),
+            ],
+            ListRowVariant::Tall,
+            ListRowState::Rest,
+            p,
+        )
+        .px(Space::X0),
     )
-    .px(Space::X0)
+    .label(format!("Open the task: {}", task.title))
+    .focus_ring(1.0, 0.0, p.line)
+    .hover(p.chip)
+    .focus_fill(p.chip)
+    .on_press(open.clone())
+    .on_key(plain_enter(open))
 }
 
-fn meeting_row(meeting: &Meeting, p: Palette) -> El {
-    let date = meeting.started.map(|d| d.format("%a %-d").to_string());
-    let title = wrap(roles::SMALL, &meeting.diary_title, p.ink);
-    row()
-        .w_full()
-        .min_h(30.0)
-        .gap(8.0)
-        .items_center()
-        .children(date.map(|date| roles::META.wrap(date, p.soft).w(56.0)))
-        .child(title.min_w(0.0).grow(1.0))
+fn meeting_row(meeting: &Meeting, today: NaiveDate, p: Palette) -> El {
+    let id = meeting.id.clone();
+    let full = meeting.diary_title.clone();
+    let open = move |s: &mut State, tx: &mut Tx| s.select(&id, tx);
+    let date = meeting.started.map(|d| short_day(d.date_naive(), today));
+    pressable(
+        row()
+            .min_h(Size::NAV)
+            .gap(Space::X8)
+            .items_center()
+            .px(Space::X10)
+            .mx(-Space::X10)
+            .radius(Radius::ROW)
+            .children(date.map(|date| roles::META.line(date, p.soft).w(56.0)))
+            .child(
+                roles::SMALL
+                    .line(full.clone(), p.ink)
+                    .help(full.clone())
+                    .min_w(0.0)
+                    .grow(1.0),
+            ),
+    )
+    .label(format!("Open {full}"))
+    .focus_ring(1.0, 0.0, p.line)
+    .hover(p.chip)
+    .focus_fill(p.chip)
+    .on_press(open.clone())
+    .on_key(plain_enter(open))
 }
 
 fn focus_ask_input(_: &mut State, tx: &mut Tx) {
@@ -243,11 +315,14 @@ fn person_card(s: &State, person: &Person, k: &Kit, p: Palette, shown: [usize; 2
         .iter()
         .filter(|task| {
             let owner = task.owner.as_deref();
-            !task.done && owner.is_some_and(|owner| key(&teams.owner_name(owner)) == id)
+            s.config.features.tasks
+                && !task.done
+                && owner.is_some_and(|owner| key(&teams.owner_name(owner)) == id)
         })
         .collect();
+    let today = chrono::Local::now().date_naive();
     let meetings = match person.last_seen {
-        Some(date) => format!("{}, last on {}", person.meetings, date.format("%a %-d")),
+        Some(date) => format!("{}, last seen {}", person.meetings, short_day(date, today)),
         None => person.meetings.to_string(),
     };
     let side = match person.side {
@@ -260,18 +335,41 @@ fn person_card(s: &State, person: &Person, k: &Kit, p: Palette, shown: [usize; 2
         Some(side.into()),
         recurring_meeting(&history),
     ];
+    let recurring = chips[2].clone();
     let chips = chips
         .into_iter()
+        .take(2)
         .flatten()
-        .map(|text| chip(text, p).wrap_anywhere().shrink().min_w(0.0));
+        .map(|text| chip(text, p).wrap_anywhere().shrink().min_w(0.0))
+        .chain(recurring.map(|text| {
+            row()
+                .gap(Space::X4)
+                .items_center()
+                .px(Space::X10)
+                .py(Space::X2)
+                .radius(Radius::PILL)
+                .border(Elevation::RING_SPREAD, p.line)
+                .child(icons::draw(&icons::DIARY, 12.0, p.soft))
+                .child(wrap(roles::META, text, p.soft).shrink().min_w(0.0))
+                .shrink()
+                .min_w(0.0)
+        }));
     let name = person.name.clone();
     let company_label = format!("Choose company for {name}");
     let edit_company = move |s: &mut State, _: &mut Tx| s.edit_person_company(&name);
+    let (company_text, company_palette) = match company_name(s, person) {
+        Some(company) => (company.to_string(), p),
+        None => {
+            let mut faint = p;
+            faint.ink = p.faint;
+            ("No company".to_string(), faint)
+        }
+    };
     let company = button(
-        company_name(s, person).unwrap_or("No company"),
+        company_text,
         "person-card-company",
         ButtonRole::Ghost,
-        p,
+        company_palette,
     )
     .label(company_label)
     .button_disabled(s.company_edit_blocked())
@@ -280,7 +378,9 @@ fn person_card(s: &State, person: &Person, k: &Kit, p: Palette, shown: [usize; 2
     let title = wrap(roles::TITLE.bold(), &person.name, p.ink).w_full();
     let address = email.map(|email| wrap(roles::META, email, p.soft).key("person-email-address"));
     let task_rows = tasks.into_iter().map(|task| task_row(task, p));
-    let meeting_rows = history.into_iter().map(|meeting| meeting_row(meeting, p));
+    let meeting_rows = history
+        .into_iter()
+        .map(|meeting| meeting_row(meeting, today, p));
     let first = person
         .name
         .split_whitespace()
@@ -329,13 +429,28 @@ fn person_card(s: &State, person: &Person, k: &Kit, p: Palette, shown: [usize; 2
                 ),
         )
         .child(row().w_full().gap(6.0).flex_wrap().children(chips))
-        .child(company)
-        .children(
-            (s.companies.person.as_deref() == Some(&person.name))
-                .then(|| companies::person_editor(s, k, p, companies::company_notice(s, p))),
+        .child(
+            col()
+                .w_full()
+                .gap(Space::X0)
+                .child(property_row("Company", company, p))
+                .children(
+                    (s.companies.person.as_deref() == Some(&person.name)).then(|| {
+                        companies::person_editor(s, k, p, companies::company_notice(s, p))
+                    }),
+                )
+                .child(property("Meetings", meetings, p))
+                .children(
+                    s.config
+                        .features
+                        .tasks
+                        .then(|| property("Open tasks", person.open.to_string(), p)),
+                )
+                .children(
+                    (!person.aliases.is_empty())
+                        .then(|| property("Also known as", person.aliases.join(", "), p)),
+                ),
         )
-        .child(property("Meetings", meetings, p))
-        .child(property("Open tasks", person.open.to_string(), p))
         .child(
             col().w_full().gap(6.0).mt(14.0).child(ask_field).child(
                 row()
