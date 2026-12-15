@@ -1,5 +1,8 @@
+use super::icons;
+use super::kit::button::{ButtonVariant, button as kit_button};
+use super::kit::tokens::{Radius, Space};
 use super::widgets::ButtonDisabled;
-use super::{Event, State, area, roles, tasks::button, theme::Palette};
+use super::{Event, State, roles, theme::Palette};
 use rune::{El, col, row};
 use sidenote::core::mcp_connect::{self, Agent, Client, Status};
 
@@ -59,10 +62,34 @@ impl State {
         });
     }
 }
-/// A line under a row, indented to the row's content edge (the rows pad 14). The text may hold a
-/// long path, so it gets break points; they are for display only and never reach a copy.
+/// A kit push button under its element key.
+fn push_button(label: &str, key: &str, variant: ButtonVariant, p: Palette) -> El {
+    kit_button(label, variant, p).key(key)
+}
+/// A line under a row, indented to the settings row inset. The text may hold a long path, so it
+/// gets break points; they are for display only and never reach a copy.
 fn note(line: El) -> El {
-    col().w_full().min_w(0.0).px(14.0).child(line)
+    col().w_full().min_w(0.0).px(Space::X16).child(line)
+}
+/// The paste guidance under a row, sharing the row inset: the file path on its own line, then the
+/// instruction, then the empty-file line. Padding top and bottom are equal, so the space above
+/// the note and below it to the divider match.
+fn paste_notes(agent: &Agent, p: Palette) -> El {
+    let path = agent.path.display().to_string();
+    let instruction = agent.paste_note().replace(&format!(" of {path}"), "");
+    col()
+        .w_full()
+        .min_w(0.0)
+        .px(Space::X16)
+        .py(Space::X8)
+        .gap(Space::X4)
+        .child(roles::SMALL.wrap(breakable(&path), p.soft))
+        .child(
+            roles::SMALL
+                .wrap(breakable(&instruction), p.soft)
+                .role("status"),
+        )
+        .child(roles::META.wrap(agent.empty_file_note(), p.soft))
 }
 fn breakable(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 16);
@@ -78,15 +105,15 @@ fn breakable(text: &str) -> String {
     out
 }
 pub fn section(s: &State, p: Palette) -> El {
-    let mut body = col().w_full().gap(8.0)
-        .child(roles::SMALL.wrap("Connected apps can read your meetings, typed notes, tasks and memory through this connection, and send what they read to their AI provider.",p.soft).padding(14.0));
+    let mut body = col().w_full().gap(Space::X8)
+        .child(roles::SMALL.wrap("Connected apps can read your meetings, typed notes, tasks and memory through this connection, and send what they read to their AI provider.",p.soft).px(Space::X16).py(Space::X14));
     let exe = match std::env::current_exe() {
         Ok(exe) => exe,
         Err(_) => {
-            return body.child(roles::SMALL.wrap(
+            return body.child(note(roles::SMALL.wrap(
                 "Could not find this executable. Reopen Sidenote and try again.",
                 p.warn,
-            ));
+            )));
         }
     };
     let busy = s.connection.busy;
@@ -102,25 +129,28 @@ pub fn section(s: &State, p: Palette) -> El {
         if agent.status == Status::NotInstalled && !s.connection.show_all {
             continue;
         }
-        let label = match agent.status {
-            Status::Added => "Added ✓",
-            Status::NotAdded => "Add",
-            Status::NotInstalled => "Not installed",
-        };
-        // An app without its own CLI is never edited by Sidenote: the owner pastes the config.
+        let open = s.connection.show_details && s.connection.client == client;
+        let chevron = icons::draw(
+            if open {
+                &icons::CHEVRON_DOWN
+            } else {
+                &icons::CHEVRON_RIGHT
+            },
+            icons::INLINE,
+            p.soft,
+        )
+        .a11y_hidden();
         let paste = agent.status == Status::NotAdded && !client.adds_by_cli();
-        let action = if paste {
+        let mut control = row().items_center().flex_wrap().gap(Space::X8);
+        if paste {
             let text = agent.paste_config(&exe);
             let folder = agent.path.parent().map(std::path::Path::to_path_buf);
-            row()
-                .items_center()
-                .flex_wrap()
-                .gap(8.0)
+            control = control
                 .child(
-                    button(
+                    push_button(
                         "Copy config",
-                        format!("connect-{}-copy", client.name()),
-                        false,
+                        &format!("connect-{}-copy", client.name()),
+                        ButtonVariant::Neutral,
                         p,
                     )
                     .on_press(move |s: &mut State, tx: &mut rune::Tx| {
@@ -129,10 +159,10 @@ pub fn section(s: &State, p: Palette) -> El {
                     }),
                 )
                 .child(
-                    button(
+                    push_button(
                         "Open config folder",
-                        format!("connect-{}-folder", client.name()),
-                        false,
+                        &format!("connect-{}-folder", client.name()),
+                        ButtonVariant::Neutral,
                         p,
                     )
                     .on_press(move |s: &mut State| {
@@ -146,28 +176,43 @@ pub fn section(s: &State, p: Palette) -> El {
                             s.notice = Some("Could not open the config folder.".into());
                         }
                     }),
-                )
+                );
+        } else if agent.status == Status::Added {
+            control =
+                control.child(icons::draw(&icons::CHECK, icons::INLINE, p.soft).a11y_hidden());
         } else {
-            let mut action = button(label, format!("connect-{}-add", client.name()), false, p)
-                .button_disabled(busy || agent.status != Status::NotAdded);
+            let label = match agent.status {
+                Status::NotAdded => "Add",
+                _ => "Not installed",
+            };
+            let mut action = push_button(
+                label,
+                &format!("connect-{}-add", client.name()),
+                ButtonVariant::Neutral,
+                p,
+            )
+            .button_disabled(busy || agent.status != Status::NotAdded);
             if !busy && agent.status == Status::NotAdded {
                 action = action.on_press(move |s: &mut State| {
                     s.connection.client = client;
                     s.connect_agents(true, Some(client));
                 });
             }
-            action
-        };
+            control = control.child(action);
+        }
+        control = control.child(chevron);
         body = body.child(
             super::hex::settings::setting_row(
                 s,
                 &format!("connect-{}", client.name()),
                 client.name(),
-                &format!("{} · Select to see the config", agent.status.text()),
-                action,
+                agent.status.text(),
+                control,
                 false,
                 p,
             )
+            .label(format!("Show config for {}", client.name()))
+            .expanded(open)
             .on_press(move |s: &mut State| {
                 s.connection.client = client;
                 s.connection.show_details = true;
@@ -182,13 +227,7 @@ pub fn section(s: &State, p: Palette) -> El {
             ));
         } else {
             if paste {
-                body = body
-                    .child(note(
-                        roles::SMALL
-                            .wrap(breakable(&agent.paste_note()), p.soft)
-                            .role("status"),
-                    ))
-                    .child(note(roles::META.wrap(agent.empty_file_note(), p.soft)));
+                body = body.child(paste_notes(agent, p));
             }
             if let Some(detail) = &agent.detail {
                 body = body.child(note(
@@ -198,64 +237,83 @@ pub fn section(s: &State, p: Palette) -> El {
         }
         body = body.child(super::widgets::hairline(p));
     }
-    body = body
-        .child(
-            button(
-                if busy {
-                    "Checking..."
-                } else {
-                    "Add to all installed"
-                },
-                "connect-all",
-                true,
-                p,
+    let add_all = push_button(
+        if busy {
+            "Checking..."
+        } else {
+            "Add to all installed"
+        },
+        "connect-all",
+        ButtonVariant::Primary,
+        p,
+    )
+    .button_disabled(
+        busy || !s
+            .connection
+            .agents
+            .iter()
+            .any(|a| a.status == Status::NotAdded && a.client.adds_by_cli()),
+    )
+    .on_press(|s: &mut State| s.connect_agents(true, None));
+    let recheck = push_button("Recheck", "connect-recheck", ButtonVariant::Neutral, p)
+        .button_disabled(busy)
+        .on_press(|s: &mut State| s.connect_agents(false, None));
+    let show_more = push_button(
+        if s.connection.show_all {
+            "Hide other apps"
+        } else {
+            "Show all"
+        },
+        "connect-more",
+        ButtonVariant::Ghost,
+        p,
+    )
+    .on_press(|s: &mut State| s.connection.show_all = !s.connection.show_all);
+    body = body.child(
+        col()
+            .w_full()
+            .min_w(0.0)
+            .px(Space::X16)
+            .pt(Space::X8)
+            .pb(Space::X9)
+            .gap(Space::X8)
+            .child(
+                row()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(Space::X8)
+                    .child(add_all)
+                    .child(recheck)
+                    .child(show_more),
             )
-            .button_disabled(
-                busy || !s
-                    .connection
-                    .agents
-                    .iter()
-                    .any(|a| a.status == Status::NotAdded && a.client.adds_by_cli()),
-            )
-            .on_press(|s: &mut State| s.connect_agents(true, None)),
-        )
-        .child(roles::META.wrap(
-            "Add to all installed adds Claude Code and Codex through their own commands. Other apps need a paste.",
-            p.soft,
-        ))
-        .child(
-            button("Recheck", "connect-recheck", false, p)
-                .button_disabled(busy)
-                .on_press(|s: &mut State| s.connect_agents(false, None)),
-        )
-        .child(
-            button(
-                if s.connection.show_all {
-                    "Hide other apps"
-                } else {
-                    "Show all"
-                },
-                "connect-more",
-                false,
-                p,
-            )
-            .on_press(|s: &mut State| s.connection.show_all = !s.connection.show_all),
-        );
+            .child(roles::META.wrap(
+                "Add to all installed adds Claude Code and Codex through their own commands. Other apps need a paste.",
+                p.soft,
+            )),
+    );
     if !s.connection.show_details {
         return body;
     }
-    body = body.child(roles::META.wrap("Feature switches change what Sidenote shows. They do not limit what connected apps can read through meetings.",p.soft));
+    let mut details = col()
+        .w_full()
+        .min_w(0.0)
+        .px(Space::X16)
+        .pb(Space::X9)
+        .gap(Space::X8)
+        .child(roles::META.wrap("Feature switches change what Sidenote shows. They do not limit what connected apps can read through meetings.",p.soft));
     let client = s.connection.client;
     let Some(agent) = s.connection.agents.iter().find(|a| a.client == client) else {
-        return body;
+        return body.child(details);
     };
     let config = agent.paste_config(&exe);
-    body = body.child(roles::NAME.wrap(client.name(), p.ink));
-    body.child(roles::META.wrap(format!("Config file: {}", agent.path.display()), p.soft))
+    details = details
+        .child(roles::NAME.wrap(client.name(), p.ink))
+        .child(roles::META.wrap(format!("Config file: {}", agent.path.display()), p.soft))
         .child(roles::SMALL.wrap(if matches!(client, Client::ClaudeCode) { "Or run this command in PowerShell:" } else if client.adds_by_cli() { "Merge this into your config, keeping the other entries:" } else { "The entry that Copy config copies:" }, p.soft))
-        .child(col().w_full().px(12.0).py(12.0).radius(8.0).fill(p.chip).child(roles::SMALL.wrap(config.clone(), p.ink)))
-        .child(area::button(if matches!(client, Client::ClaudeCode) { "Copy command" } else { "Copy config" }, "connect-copy", p).on_press(move |s: &mut State, tx: &mut rune::Tx| { tx.copy(config.clone()); s.show_toast("Copied", tx); }))
-        .child(roles::META.wrap(if matches!(client, Client::ClaudeCode) { "Restart its MCP session after setup. The button uses Claude Code to manage its own config." } else { "Restart or reconnect your AI app after pasting. Sidenote does not edit this app's config." }, p.soft))
+        .child(col().w_full().px(Space::X12).py(Space::X12).radius(Radius::ROW).fill(p.chip).child(roles::SMALL.wrap(config.clone(), p.ink)))
+        .child(push_button(if matches!(client, Client::ClaudeCode) { "Copy command" } else { "Copy config" }, "connect-copy", ButtonVariant::Neutral, p).on_press(move |s: &mut State, tx: &mut rune::Tx| { tx.copy(config.clone()); s.show_toast("Copied", tx); }))
+        .child(roles::META.wrap(if matches!(client, Client::ClaudeCode) { "Restart its MCP session after setup. The button uses Claude Code to manage its own config." } else { "Restart or reconnect your AI app after pasting. Sidenote does not edit this app's config." }, p.soft));
+    body.child(details)
 }
 
 /// Render fixtures never inspect or write the owner's client configurations.
@@ -291,7 +349,70 @@ pub fn scene(s: &mut State, name: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::breakable;
+    use super::super::hex::settings::Page;
+    use super::*;
+
+    /// The synthetic mixed fixture rendered at one width, without discovering real client configs.
+    fn connected_runtime(width: f32) -> rune::Runtime<State> {
+        crate::test_paths::isolate();
+        let mut state = State::new();
+        state.open_hex();
+        state.connection.busy = true;
+        super::super::hex::settings::navigate(&mut state, Page::ConnectedApps, 0);
+        state.connection.agents = Client::ALL
+            .into_iter()
+            .enumerate()
+            .map(|(i, client)| Agent {
+                client,
+                path: state
+                    .store
+                    .root
+                    .join("fake-agents")
+                    .join(client.name())
+                    .join("config.json"),
+                cli: None,
+                status: if i == 4 {
+                    Status::NotInstalled
+                } else if i == 0 {
+                    Status::Added
+                } else {
+                    Status::NotAdded
+                },
+                detail: None,
+            })
+            .collect();
+        state.connection.busy = false;
+        let mut rt = rune::Runtime::with_text(
+            state,
+            crate::ui::view,
+            (width, 1600.0),
+            rune::Env::default(),
+            rune::text::TextSystem::new(
+                crate::ui::theme::fonts(),
+                (crate::ui::theme::SANS, "Inter Variable"),
+            ),
+        );
+        rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(0.0);
+        rt
+    }
+    fn by_key<'a>(elements: &'a [rune::ElementInfo], key: &str) -> &'a rune::ElementInfo {
+        elements
+            .iter()
+            .find(|e| e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("missing {key}"))
+    }
+    fn by_text<'a>(elements: &'a [rune::ElementInfo], text: &str) -> &'a rune::ElementInfo {
+        elements
+            .iter()
+            .find(|e| e.text.as_deref() == Some(text))
+            .unwrap_or_else(|| panic!("missing text {text}"))
+    }
+    /// The x where an element's glyphs start, inside its own padding.
+    fn text_left(e: &rune::ElementInfo) -> f32 {
+        e.rect[0] + e.inset[0]
+    }
     #[test]
     fn a_long_unbroken_path_gets_break_points_and_the_text_is_unchanged() {
         let path = format!("E:\\{}\\{}", "A".repeat(120), "b".repeat(50));
@@ -301,6 +422,130 @@ mod tests {
             shown
                 .split(['\u{200b}', ' '])
                 .all(|part| part.chars().count() <= 20)
+        );
+    }
+    #[test]
+    fn connected_apps_share_one_left_edge_and_keep_the_footer_inside_the_card() {
+        if sidenote::core::CHANNEL == sidenote::core::Channel::Stable {
+            return;
+        }
+        for width in [1320.0, 360.0] {
+            let rt = connected_runtime(width);
+            let elements = rt.elements();
+            let card = by_key(&elements, "mcp-connect");
+            let intro = elements
+                .iter()
+                .find(|e| {
+                    e.text
+                        .as_deref()
+                        .is_some_and(|t| t.starts_with("Connected apps can read your meetings"))
+                })
+                .expect("intro");
+            let left = text_left(intro);
+            let mut aligned: Vec<&rune::ElementInfo> =
+                ["Claude Code", "Claude Desktop", "Codex", "Cursor"]
+                    .into_iter()
+                    .map(|name| by_text(&elements, name))
+                    .collect();
+            aligned.push(
+                elements
+                    .iter()
+                    .find(|e| {
+                        e.text
+                            .as_deref()
+                            .is_some_and(|t| t.starts_with("Paste this inside"))
+                    })
+                    .expect("paste instruction"),
+            );
+            aligned.push(
+                elements
+                    .iter()
+                    .find(|e| e.text.as_deref().is_some_and(|t| t.contains("fake-agents")))
+                    .expect("paste path"),
+            );
+            let help = elements
+                .iter()
+                .find(|e| {
+                    e.text
+                        .as_deref()
+                        .is_some_and(|t| t.starts_with("Add to all installed adds"))
+                })
+                .expect("footer help");
+            aligned.push(help);
+            for e in &aligned {
+                assert!(
+                    (text_left(e) - left).abs() <= 0.5,
+                    "{:?} left edge {} vs intro {left} at {width}",
+                    e.text,
+                    text_left(e)
+                );
+                assert!(
+                    e.rect[0] >= card.rect[0] - 0.5
+                        && e.rect[0] + e.rect[2] <= card.rect[0] + card.rect[2] + 0.5,
+                    "{:?} escapes the card at {width}",
+                    e.text
+                );
+            }
+            let add_all = by_key(&elements, "connect-all");
+            assert!(
+                (add_all.rect[0] - left).abs() <= 0.5,
+                "footer left edge {} vs intro {left} at {width}",
+                add_all.rect[0]
+            );
+            let inner_left = card.rect[0] + Space::X16;
+            let inner_right = card.rect[0] + card.rect[2] - Space::X16;
+            for key in ["connect-all", "connect-recheck", "connect-more"] {
+                let e = by_key(&elements, key);
+                assert!(
+                    e.rect[0] >= inner_left - 0.5 && e.rect[0] + e.rect[2] <= inner_right + 0.5,
+                    "{key} escapes the card padding at {width}"
+                );
+            }
+            assert!(
+                help.rect[0] >= inner_left - 0.5
+                    && help.rect[0] + help.rect[2] <= inner_right + 0.5,
+                "footer help escapes the card padding at {width}"
+            );
+        }
+    }
+    #[test]
+    fn an_added_app_shows_its_status_once_without_a_disabled_button() {
+        if sidenote::core::CHANNEL == sidenote::core::Channel::Stable {
+            return;
+        }
+        let rt = connected_runtime(1320.0);
+        let elements = rt.elements();
+        assert_eq!(
+            elements
+                .iter()
+                .filter(|e| e.text.as_deref() == Some("Added"))
+                .count(),
+            1
+        );
+        assert!(
+            elements
+                .iter()
+                .all(|e| e.key.as_deref() != Some("connect-Claude Code-add"))
+        );
+        assert!(
+            elements
+                .iter()
+                .all(|e| e.text.as_deref() != Some("Added \u{2713}"))
+        );
+        let row = by_key(&elements, "connect-Claude Code");
+        assert_eq!(row.expanded, Some(false));
+        let names = format!(
+            "{} {}",
+            row.label.as_deref().unwrap_or_default(),
+            row.accessible_name.as_deref().unwrap_or_default()
+        );
+        assert!(names.contains("Show config for Claude Code"), "{names}");
+        assert!(
+            elements
+                .iter()
+                .filter(|e| e.path.contains("connect-Claude Code"))
+                .all(|e| !e.disabled),
+            "the added row has a disabled control"
         );
     }
 }
