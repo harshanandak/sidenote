@@ -3706,6 +3706,20 @@ mod refresh_tests {
     }
 
     #[test]
+    fn deck_names_the_kb_revision_behind_a_suggestion() {
+        let mut state = memory_page_state(true);
+        state.memory.tab = Tab::Review;
+        let mut pp = noted_proposal("sample", "note-a", "Documented fact");
+        pp.proposal.sources.push(MemorySource::Kb {
+            path: "guides/plan.md".into(),
+            revision: Some("0123456789abcdef".into()),
+        });
+        state.memory.proposals = vec![pp];
+        let rt = render_memory_page(state, 1320.0);
+        assert!(deck_shows(&rt, "KB revision 0123456"));
+    }
+
+    #[test]
     fn deck_sheet_count_follows_waiting_items() {
         for (items, first, second) in [(1, false, false), (2, true, false), (3, true, true)] {
             let mut state = memory_page_state(true);

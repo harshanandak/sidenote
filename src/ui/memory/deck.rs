@@ -507,12 +507,7 @@ fn card(s: &State, pp: &PendingProposal, next: &str, p: Palette) -> El {
         )
         .child(spaced_caps("Why this is suggested", p))
         .child(roles::SMALL.wrap(&pr.rationale, p.ink))
-        .children(source_rows(
-            s,
-            pr.sources.iter().map(|source| source.reference()),
-            &format!("memory-deck-{}-src", pr.id),
-            p,
-        ))
+        .child(source_block(s, &pr.sources, "memory-deck", p))
         .child(spaced_caps("Compared with what is remembered", p))
         .child(compared_block(s, pp, p))
         .children(warning(s, pr).map(|text| roles::SMALL.medium().wrap(text, p.warn)))
