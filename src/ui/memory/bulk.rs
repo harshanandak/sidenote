@@ -328,9 +328,7 @@ impl State {
             return;
         }
         let undo = std::mem::take(&mut self.memory.last_decision);
-        self.spawn_worker(move |store| {
-            crate::ui::Event::MemoryBulkUndone(run_undo(&store, &undo))
-        });
+        self.spawn_worker(move |store| crate::ui::Event::MemoryBulkUndone(run_undo(&store, &undo)));
     }
 
     pub fn bulk_finished(&mut self, mut done: BulkDone) {
@@ -387,7 +385,7 @@ mod tests {
             "first_seen": null, "last_confirmed": null, "status": "active",
             "basis": "source_supported", "supersedes": null,
             "updated_at": SAVED_AT, "source_fingerprint": "synthetic"
-        })
+        }))
         .unwrap()
     }
 
