@@ -1,10 +1,18 @@
 //! Compact manual teams and their guarded editor.
 use super::{
-    State, cards, icons, people::TeamEditor, roles, tasks::button, theme::Palette,
+    State, cards, icons,
+    kit::{
+        button::{ButtonVariant, button as kit_button},
+        tokens::Space,
+    },
+    people::TeamEditor,
+    roles,
+    tasks::button,
+    theme::Palette,
     widgets::hairline,
 };
 use crate::ui::widgets::ButtonDisabled;
-use rune::{El, Key, KeyEvent, TextEdit, Tx, col, row};
+use rune::{El, Key, KeyEvent, TextEdit, Tx, col, el, row};
 use rune_kit::{Kit, TextInput};
 use sidenote::core;
 
@@ -195,17 +203,30 @@ pub(super) fn editor(s: &State, k: &Kit, p: Palette) -> El {
                 .teams_notice
                 .as_ref()
                 .filter(|_| s.page() == super::nav::Page::People)
-                .map(|message| roles::SMALL.wrap(message, p.warn).role("status")),
+                .map(|message| {
+                    roles::SMALL
+                        .wrap(message, p.warn)
+                        .role("status")
+                        .key("team-editor-notice")
+                }),
         )
-        .child(roles::NAME.wrap(
-            if editor.original.is_some() {
-                "Edit team"
-            } else {
-                "Add team"
-            },
-            p.ink,
-        ))
-        .child(roles::CONTROL.wrap("Team name", p.soft))
+        .child(
+            roles::NAME
+                .wrap(
+                    if editor.original.is_some() {
+                        "Edit team"
+                    } else {
+                        "Add team"
+                    },
+                    p.ink,
+                )
+                .key("team-editor-heading"),
+        )
+        .child(
+            roles::CONTROL
+                .wrap("Team name", p.soft)
+                .key("team-name-label"),
+        )
         .child(
             TextInput::new(&s.tasks.team_name)
                 .placeholder("Example: Design")
@@ -218,7 +239,11 @@ pub(super) fn editor(s: &State, k: &Kit, p: Palette) -> El {
                 .key("team-name")
                 .w_full(),
         )
-        .child(roles::CONTROL.wrap("Members", p.soft));
+        .child(
+            roles::CONTROL
+                .wrap("Members", p.soft)
+                .key("team-members-label"),
+        );
     let people = core::people::roster(
         &s.meetings,
         &s.tasks.teams,
@@ -301,20 +326,47 @@ pub(super) fn editor(s: &State, k: &Kit, p: Palette) -> El {
             }),
     );
     if editor.advanced {
-        out=out.child(roles::CONTROL.wrap("Other names for the same person",p.soft))
-            .child(roles::META.wrap("For example, Alex C = Alex Chen. Separate pairs with commas. Each name on the right must be a member.",p.soft))
-            .child(TextInput::new(&s.tasks.team_aliases).placeholder("Alex C = Alex Chen").on_edit(|s:&mut State| &mut s.tasks.team_aliases)
-                .on_key(form_key).on_submit(|s:&mut State,_|save(s)).disabled(s.edit_busy).height(36.0).build(k).key("team-aliases").w_full());
+        out = out
+            .child(
+                roles::CONTROL
+                    .wrap("Other names for the same person", p.soft)
+                    .key("team-aliases-label"),
+            )
+            .child(
+                roles::META
+                    .wrap(
+                        "For example, Alex C = Alex Chen. Separate pairs with commas. Each name on the right must be a member.",
+                        p.soft,
+                    )
+                    .key("team-aliases-help"),
+            )
+            .child(
+                TextInput::new(&s.tasks.team_aliases)
+                    .placeholder("Alex C = Alex Chen")
+                    .on_edit(|s: &mut State| &mut s.tasks.team_aliases)
+                    .on_key(form_key)
+                    .on_submit(|s: &mut State, _| save(s))
+                    .disabled(s.edit_busy)
+                    .height(36.0)
+                    .build(k)
+                    .key("team-aliases")
+                    .w_full(),
+            );
         if let Some(original) = &editor.original {
             if editor.remove_confirm {
                 let original = original.clone();
                 out = out
-                    .child(roles::SMALL.wrap(
-                        "Remove this team and its member list? Meeting summaries and tasks will stay.",
-                        p.warn,
-                    ))
+                    .child(
+                        roles::SMALL
+                            .wrap(
+                                "Remove this team and its member list? Meeting summaries and tasks will stay.",
+                                p.warn,
+                            )
+                            .key("team-remove-warning"),
+                    )
                     .child(
                         row()
+                            .key("team-remove-confirm-row")
                             .gap(8.0)
                             .child(button("Keep team", "team-keep", true, p).on_press(
                                 |s: &mut State| {
@@ -335,33 +387,39 @@ pub(super) fn editor(s: &State, k: &Kit, p: Palette) -> El {
                                     }),
                             ),
                     );
-            } else {
-                out = out.child(
-                    button("Remove team", "team-remove", false, p)
-                        .button_disabled(s.edit_busy)
-                        .on_press(|s: &mut State| {
-                            if let Some(e) = &mut s.people.team_editor {
-                                e.remove_confirm = true;
-                            }
-                        }),
-                );
             }
         }
     }
-    out.child(
-        row()
-            .gap(8.0)
-            .child(
-                button("Save team", "team-save", true, p)
-                    .button_disabled(s.edit_busy)
-                    .on_press(save),
-            )
-            .child(
-                button("Cancel", "team-cancel", false, p)
-                    .button_disabled(s.edit_busy)
-                    .on_press(cancel),
-            ),
-    )
+    let mut footer = row()
+        .key("team-editor-footer")
+        .w_full()
+        .flex_wrap()
+        .gap(Space::X8)
+        .child(
+            kit_button("Save team", ButtonVariant::Primary, p)
+                .key("team-save")
+                .button_disabled(s.edit_busy)
+                .on_press(save),
+        )
+        .child(
+            kit_button("Cancel", ButtonVariant::Neutral, p)
+                .key("team-cancel")
+                .button_disabled(s.edit_busy)
+                .on_press(cancel),
+        );
+    if editor.advanced && editor.original.is_some() && !editor.remove_confirm {
+        footer = footer.child(el().grow(1.0)).child(
+            kit_button("Remove team", ButtonVariant::Danger, p)
+                .key("team-remove")
+                .button_disabled(s.edit_busy)
+                .on_press(|s: &mut State| {
+                    if let Some(e) = &mut s.people.team_editor {
+                        e.remove_confirm = true;
+                    }
+                }),
+        );
+    }
+    out.child(footer)
 }
 pub fn section(s: &State, k: &Kit, p: Palette) -> El {
     let inline = s.page() != super::nav::Page::People;
@@ -382,18 +440,11 @@ pub fn section(s: &State, k: &Kit, p: Palette) -> El {
                 .justify_between()
                 .child(roles::GROUP.wrap("Teams", p.soft))
                 .child(
-                    super::tasks::value_button(
-                        row()
-                            .gap(6.0)
-                            .items_center()
-                            .child(icons::draw(&icons::PLUS, 16.0, p.soft))
-                            .child(roles::CONTROL.wrap("Add team", p.soft)),
-                        "team-add",
-                        "Add team".into(),
-                        p,
-                    )
-                    .button_disabled(s.edit_busy)
-                    .on_press(|s: &mut State, tx: &mut rune::Tx| open_or_resume(s, None, tx)),
+                    kit_button("+ Add team", ButtonVariant::Neutral, p)
+                        .key("team-add")
+                        .label("Add team")
+                        .button_disabled(s.edit_busy)
+                        .on_press(|s: &mut State, tx: &mut rune::Tx| open_or_resume(s, None, tx)),
                 ),
         );
     let mut panel = cards::panel(p);
@@ -426,26 +477,22 @@ pub fn section(s: &State, k: &Kit, p: Palette) -> El {
                     p,
                 ))
                 .child(
-                    super::tasks::value_button(
-                        row()
-                            .gap(6.0)
-                            .items_center()
-                            .child(icons::draw(
-                                if opened {
-                                    &icons::CHEVRON_DOWN
-                                } else {
-                                    &icons::CHEVRON_RIGHT
-                                },
-                                16.0,
-                                p.soft,
-                            ))
-                            .child(
-                                roles::CONTROL.wrap(if opened { "Close" } else { "Open" }, p.soft),
-                            ),
-                        &format!("team-edit-{i}"),
-                        format!("{} {}", if opened { "Close" } else { "Open" }, team.name),
+                    kit_button(
+                        if opened {
+                            "\u{25be} Close"
+                        } else {
+                            "\u{203a} Open"
+                        },
+                        ButtonVariant::Neutral,
                         p,
                     )
+                    .key(format!("team-edit-{i}"))
+                    .label(format!(
+                        "{} {}",
+                        if opened { "Close" } else { "Open" },
+                        team.name
+                    ))
+                    .self_center()
                     .button_disabled(s.edit_busy)
                     .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                         if opened {
