@@ -1597,6 +1597,16 @@ mod tests {
                         &mut reference,
                     );
                 }
+                rt.update(|s, _| {
+                    s.live.as_mut().unwrap().saving = live::Saving::Failed("disk full".into());
+                });
+                settle_reading(&mut rt);
+                let [alert, body] =
+                    ["live-save-failed", "live-making"].map(|key| element(&rt, key).rect[0]);
+                assert!(
+                    close(alert, body),
+                    "{context}: alert {alert} != body {body}"
+                );
             }
         }
         isolated_process::acknowledge_pass();

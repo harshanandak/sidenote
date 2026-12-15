@@ -2672,7 +2672,8 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
         && let Some(live) = &s.live
         && let Saving::Failed(error) = &live.saving
     {
-        doc = doc.child(roles::SMALL.wrap(error, p.warn).role("alert"));
+        let alert = roles::SMALL.wrap(error, p.warn).role("alert");
+        doc = doc.child(meeting_frame.wrap(alert.key("live-save-failed"), "live-alert-grid"));
     }
     doc = doc.child(body);
     let mut pane = col()
