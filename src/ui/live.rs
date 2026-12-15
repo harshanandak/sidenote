@@ -1025,15 +1025,6 @@ impl State {
         }
     }
 
-    /// Ends a wait that has no source identity without claiming any meeting.
-    pub fn finish_no_id_wait(&mut self) {
-        if self.live_close() {
-            self.live = None;
-            self.live_open = false;
-            self.go_meetings();
-        }
-    }
-
     pub(super) fn start_confirmation_left(&self) -> Option<Duration> {
         self.start_confirmation_left_at(Instant::now())
     }

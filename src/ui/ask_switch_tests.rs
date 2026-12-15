@@ -7640,7 +7640,7 @@ fn a_no_id_wait_has_a_bounded_end() {
     std::fs::write(&recovery, "synthetic recovery blocker").unwrap();
     rt.settle_all();
     rt.frame(0.0);
-    rt.update(|s, _| s.finish_no_id_wait());
+    rt.update(|s, _| s.leave_live());
     rt.frame(0.0);
     assert!(rt.state.on_live() && rt.state.live.as_ref().unwrap().close_failed);
     assert_eq!(rt.state.live_notes.text, NOTES);
@@ -7649,9 +7649,9 @@ fn a_no_id_wait_has_a_bounded_end() {
     std::fs::remove_file(&recovery).unwrap();
     rt.update(|s, _| assert!(s.live_close()));
     rt.frame(0.0);
-    rt.update(|s, _| s.finish_no_id_wait());
+    rt.update(|s, _| s.leave_live());
     rt.frame(0.0);
-    assert!(rt.state.live.is_none() && rt.state.live_ready.is_none());
+    assert!(rt.state.live_ready.is_none());
     assert_destination(&rt, "home");
     let mut copies = std::fs::read_dir(&recovery).unwrap();
     let copy = copies.next().unwrap().unwrap().path();

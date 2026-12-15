@@ -1950,17 +1950,7 @@ mod tests {
 
     #[test]
     fn paused_live_page_shows_the_paused_status_text() {
-        let mut state = isolated_state();
-        super::super::parts_scene(&mut state, "paused");
-        let mut rt = Runtime::with_text(
-            state,
-            view,
-            (1320.0, 900.0),
-            Env::default(),
-            TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
-        );
-        rt.settle_all();
-        rt.frame(0.0);
+        let rt = render_live_scene("paused");
         assert!(rt.state.on_live(), "the live page is not mounted");
         let status = transcript_element(&rt, "meeting-recorded-time");
         let text = status.text.as_deref().unwrap_or_default();
@@ -1972,17 +1962,7 @@ mod tests {
 
     #[test]
     fn failed_notes_page_shows_try_again_without_the_generate_pill() {
-        let mut state = isolated_state();
-        super::super::parts_scene(&mut state, "failed");
-        let mut rt = Runtime::with_text(
-            state,
-            view,
-            (1320.0, 900.0),
-            Env::default(),
-            TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
-        );
-        rt.settle_all();
-        rt.frame(0.0);
+        let rt = render_live_scene("failed");
         assert!(rt.state.on_live(), "the live page is not mounted");
         let retry = transcript_element(&rt, "notes-state-retry");
         assert_eq!(retry.label.as_deref(), Some("Try again"));
@@ -2760,6 +2740,12 @@ mod tests {
             .id
             .clone();
         (state, id)
+    }
+
+    fn render_live_scene(scene: &str) -> Runtime<State> {
+        let mut state = isolated_state();
+        super::super::parts_scene(&mut state, scene);
+        render_finishing(state)
     }
 
     fn render_finishing(state: State) -> Runtime<State> {
