@@ -370,6 +370,20 @@ impl TasksState {
             })
     }
 
+    /// Other pages link to tasks the cutoff hides here, so opening one shows the cleared tasks.
+    fn reveal_cleared(&mut self, id: &str, index: usize) {
+        if self.item(id, index).is_none()
+            && self
+                .all
+                .iter()
+                .any(|t| t.meeting_id == id && t.index == index)
+        {
+            self.show_cleared = true;
+            self.items = self.all.clone();
+            self.items_changed();
+        }
+    }
+
     fn task_by_key(&self, key: &TickKey) -> Option<&TaskItem> {
         let snapshot = if self.all.is_empty() {
             &self.items
@@ -1168,6 +1182,7 @@ impl State {
         if !self.flush_title(false) {
             return false;
         }
+        self.tasks.reveal_cleared(id, index);
         let Some(title) = self.tasks.item(id, index).map(|t| t.task.clone()) else {
             if self.areas.refresh_pending {
                 self.areas.open_task_after_refresh = Some((id.into(), index));
