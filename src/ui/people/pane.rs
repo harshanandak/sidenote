@@ -150,6 +150,11 @@ fn history_section(
         let (label, next) = if more == 0 {
             (format!("Show fewer {noun}"), initial)
         } else {
+            let noun = if more == 1 {
+                noun.trim_end_matches('s')
+            } else {
+                noun
+            };
             (format!("Show {more} more {noun}"), visible + more)
         };
         let show = move |s: &mut State, tx: &mut Tx| {
