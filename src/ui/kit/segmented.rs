@@ -33,7 +33,7 @@ fn look(variant: SegmentedVariant) -> SegmentLook {
             item_height: Size::CONTROL - 2.0 * Space::X2,
             font_size: 12.0,
             font_lh: 24.0,
-            selected_fill: |p| p.card,
+            selected_fill: |p| p.segment_on,
         },
         SegmentedVariant::Compact => SegmentLook {
             height: Size::SEGMENT_COMPACT,
@@ -44,7 +44,7 @@ fn look(variant: SegmentedVariant) -> SegmentLook {
             item_height: Size::SEGMENT_COMPACT - 2.0 * Space::X2,
             font_size: 11.5,
             font_lh: 22.0,
-            selected_fill: |p| p.bg,
+            selected_fill: |p| if p.is_dark() { p.segment_on } else { p.bg },
         },
     }
 }
@@ -194,6 +194,55 @@ mod tests {
                 .expect("track");
             assert_eq!(element.radius, radius, "{variant:?}");
             assert_eq!(element.fill, p.chip, "{variant:?}");
+        }
+    }
+
+    fn ratio(a: rune::Color, b: rune::Color) -> f32 {
+        let (hi, lo) = (
+            a.luminance().max(b.luminance()),
+            a.luminance().min(b.luminance()),
+        );
+        (hi + 0.05) / (lo + 0.05)
+    }
+
+    fn rendered_fills(p: Palette, variant: SegmentedVariant) -> (rune::Color, rune::Color) {
+        let view = match variant {
+            SegmentedVariant::Regular => regular as fn(&Palette, &mut Cx<Palette>) -> El,
+            SegmentedVariant::Compact => compact as fn(&Palette, &mut Cx<Palette>) -> El,
+        };
+        let mut rt = Runtime::with_text(p, view, (320.0, 120.0), Env::default(), text_system());
+        rt.frame(0.0);
+        let fill = |key: &str| {
+            rt.elements()
+                .into_iter()
+                .find(|e| e.key.as_deref() == Some(key))
+                .expect(key)
+                .fill
+        };
+        (fill("track"), fill("segment-on"))
+    }
+
+    #[test]
+    fn dark_selected_fill_clears_the_track_and_light_fills_are_unchanged() {
+        let dark = theme::palette(true);
+        for variant in [SegmentedVariant::Regular, SegmentedVariant::Compact] {
+            let (track_fill, selected) = rendered_fills(dark, variant);
+            assert_eq!(track_fill, dark.chip, "{variant:?}");
+            assert_eq!(selected, dark.segment_on, "{variant:?}");
+            let contrast = ratio(selected, track_fill);
+            assert!(contrast >= 1.35, "{variant:?}: {contrast:.2}:1");
+            assert!(
+                ratio(dark.ink, selected) >= 4.5,
+                "{variant:?} selected label"
+            );
+        }
+        let light = theme::palette(false);
+        for (variant, expected) in [
+            (SegmentedVariant::Regular, light.card),
+            (SegmentedVariant::Compact, light.bg),
+        ] {
+            let (_, selected) = rendered_fills(light, variant);
+            assert_eq!(selected, expected, "{variant:?}");
         }
     }
 }
