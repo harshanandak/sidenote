@@ -3113,6 +3113,46 @@ fn named_folder(s: &State, k: &Kit, p: Palette) -> El {
     }
     out
 }
+fn recorder_notice(s: &State, p: Palette) -> Option<El> {
+    let recorder = super::recorder_state(s);
+    if recorder == super::RecorderState::Ready {
+        return None;
+    }
+    if recorder == super::RecorderState::SettingUp && s.hex.recording().is_some() {
+        return None;
+    }
+    if !s.hex.connection.expired() && s.hex.connection.slow(&s.hex.status) {
+        return None;
+    }
+    let turn_on = recorder == super::RecorderState::NeedsAttention(super::RecorderAction::TurnOn);
+    let action = recorder.action_label().map(|label| {
+        crate::ui::widgets::action(label, p)
+            .key("meetings-recorder-notice-action")
+            .on_press(move |s: &mut State| {
+                if turn_on {
+                    s.enable_hex_meetings();
+                }
+                navigate(s, Page::Meetings, 0);
+            })
+    });
+    let variant = if matches!(recorder, super::RecorderState::NeedsAttention(_)) {
+        crate::ui::kit::notice::NoticeVariant::Problem
+    } else {
+        crate::ui::kit::notice::NoticeVariant::Info
+    };
+    Some(
+        crate::ui::kit::notice::notice(
+            None,
+            recorder.label(),
+            Some(recorder.guidance()),
+            action,
+            variant,
+            p,
+        )
+        .key("meetings-recorder-notice")
+        .mt(crate::ui::kit::tokens::Space::X12),
+    )
+}
 pub fn pane(
     s: &State,
     k: &Kit,
@@ -3145,10 +3185,16 @@ pub fn pane(
                 .role("status")
                 .key("settings-hex-check"),
         );
-    } else if let Some(note_) = page_note
-        .as_deref()
-        .filter(|_| matches!(page, Page::Appearance | Page::Meetings))
-    {
+    } else if page == Page::Meetings {
+        match recorder_notice(s, p) {
+            Some(notice) => doc = doc.child(notice),
+            None => {
+                if let Some(note_) = page_note.as_deref() {
+                    doc = doc.child(note(note_, p).wrap_anywhere());
+                }
+            }
+        }
+    } else if let Some(note_) = page_note.as_deref().filter(|_| page == Page::Appearance) {
         doc = doc.child(note(note_, p).wrap_anywhere());
     }
     if let Some(problem) = s.hex.settings_note {

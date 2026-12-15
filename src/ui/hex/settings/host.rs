@@ -1,5 +1,13 @@
-use super::{State, card as settings_card, roles};
-use crate::ui::{theme::Palette, widgets::action};
+use super::{DRAWER_AT, State, card as settings_card, roles, row_field_kit};
+use crate::ui::{
+    cards::{settings_copy, settings_row},
+    kit::{
+        segmented::{SegmentedVariant, segment, segment_label, segmented_track},
+        tokens::Space,
+    },
+    theme::Palette,
+    widgets::action,
+};
 use rune::{El, TextEdit, Waker, col, row};
 use rune_kit::{Kit, TextInput};
 use sidenote::core::speech_host::{self, Host, Monitor, Status, WorkMode};
@@ -142,43 +150,97 @@ pub(super) fn card(s: &State, k: &Kit, p: Palette) -> El {
         Some(recipient) => format!("{status} ({recipient})"),
         None => status.into(),
     };
-    let mut work = row().gap(8.0).flex_wrap();
-    for (mode, label) in [
-        (WorkMode::Auto, "Auto"),
-        (WorkMode::HostOnly, "Host only"),
-        (WorkMode::ThisDevice, "This device"),
-    ] {
-        let label = if form.mode == mode {
-            format!("{label} (selected)")
-        } else {
-            label.into()
-        };
-        work = work.child(action(&label, p).on_press(move |s: &mut State| {
-            if let Some(wake) = s.waker.clone() {
-                let form = &mut s.hex.shell.speech_host;
-                form.error = form.mode(mode, wake).err();
-            }
-        }));
+    let narrow = s.app_w.get() < DRAWER_AT;
+    let mut segments = Vec::new();
+    for (index, (mode, label, key)) in [
+        (WorkMode::Auto, "Auto", "speech-host-mode-auto"),
+        (WorkMode::HostOnly, "Host only", "speech-host-mode-host"),
+        (
+            WorkMode::ThisDevice,
+            "This device",
+            "speech-host-mode-device",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let selected = form.mode == mode;
+        segments.push(
+            segment(
+                segment_label(label, selected, SegmentedVariant::Regular, p),
+                None,
+                selected,
+                SegmentedVariant::Regular,
+                p,
+            )
+            .key(key)
+            .label(label)
+            .position_in_set(index + 1, 3)
+            .focus_selected(selected)
+            .focus_ring(2.0, 1.0, p.accent)
+            .hover(p.button_hover)
+            .on_press(move |s: &mut State| {
+                if let Some(wake) = s.waker.clone() {
+                    let form = &mut s.hex.shell.speech_host;
+                    form.error = form.mode(mode, wake).err();
+                }
+            }),
+        );
     }
-    let mut body = col()
-        .padding(14.0)
-        .gap(8.0)
-        .child(roles::SMALL.wrap("Do the work on", p.soft))
-        .child(work)
-        .child(roles::SMALL.wrap(
-            if form.mode == WorkMode::ThisDevice { "Speech runs on this device".into() } else { status },
-            color,
-        ).role("status"))
-        .child(TextInput::new(&form.url)
-            .label("Speech host URL")
-            .placeholder("https://host.example")
-            .on_edit(|s: &mut State| &mut s.hex.shell.speech_host.url)
-            .build(k).key("speech-host-url"))
-        .child(TextInput::new(&form.token)
-            .secure()
-            .label("Device token")
-            .on_edit(|s: &mut State| &mut s.hex.shell.speech_host.token)
-            .build(k).key("speech-host-token"))
+    let work = segmented_track(segments, SegmentedVariant::Regular, p)
+        .key("speech-host-mode")
+        .label("Do the work on");
+    let mode_row = settings_row(true)
+        .key("speech-host-mode-row")
+        .child(settings_copy("Do the work on", p))
+        .child(work);
+    let status_line = if form.mode == WorkMode::ThisDevice {
+        "Speech runs on this device".to_string()
+    } else {
+        status
+    };
+    let url_input = TextInput::new(&form.url)
+        .label("Host address")
+        .placeholder("https://host.example")
+        .on_edit(|s: &mut State| &mut s.hex.shell.speech_host.url)
+        .build(&row_field_kit(k, p))
+        .key("speech-host-url");
+    let url_input = if narrow {
+        url_input.w_full().min_w(Space::X0)
+    } else {
+        url_input.w(220.0)
+    };
+    let host_row = settings_row(true)
+        .key("speech-host-address-row")
+        .child(
+            settings_copy("Host address", p).child(
+                roles::META
+                    .wrap(status_line, color)
+                    .role("status")
+                    .key("speech-host-status"),
+            ),
+        )
+        .child(url_input);
+    let token_input = TextInput::new(&form.token)
+        .secure()
+        .label("Device token")
+        .on_edit(|s: &mut State| &mut s.hex.shell.speech_host.token)
+        .build(&row_field_kit(k, p))
+        .key("speech-host-token");
+    let token_input = if narrow {
+        token_input.w_full().min_w(Space::X0)
+    } else {
+        token_input.w(220.0)
+    };
+    let token_row = settings_row(true)
+        .key("speech-host-token-row")
+        .child(settings_copy("Device token", p))
+        .child(token_input);
+    let mut footer = col()
+        .w_full()
+        .px(Space::X16)
+        .pb(Space::X14)
+        .gap(Space::X8)
         .child(roles::SMALL.wrap(
             if form.mode == WorkMode::ThisDevice {
                 "This device sends no audio or status checks to the speech host."
@@ -189,7 +251,7 @@ pub(super) fn card(s: &State, k: &Kit, p: Palette) -> El {
             },
             p.soft,
         ))
-        .child(row().gap(8.0).flex_wrap()
+        .child(row().gap(Space::X8).flex_wrap()
             .child(action("Allow status checks", p).key("speech-host-save").on_press(|s: &mut State| {
                 if let Some(wake) = s.waker.clone() {
                     let form = &mut s.hex.shell.speech_host;
@@ -211,11 +273,17 @@ pub(super) fn card(s: &State, k: &Kit, p: Palette) -> El {
                 }
             })));
     if !form.progress.is_empty() {
-        body = body.child(roles::SMALL.wrap(&form.progress, p.soft).role("status"));
+        footer = footer.child(roles::SMALL.wrap(&form.progress, p.soft).role("status"));
     }
     if let Some(error) = &form.error {
-        body = body.child(roles::SMALL.wrap(error, p.warn).role("alert"));
+        footer = footer.child(roles::SMALL.wrap(error, p.warn).role("alert"));
     }
+    let body = col()
+        .w_full()
+        .child(mode_row)
+        .child(host_row)
+        .child(token_row)
+        .child(footer);
     settings_card("Speech host", body, p)
 }
 
@@ -236,5 +304,70 @@ mod tests {
         form.save_record(&dir.path().join("host.dpapi"), false)
             .unwrap();
         assert!(form.token.text.is_empty() && form.token.focused);
+    }
+
+    #[test]
+    fn speech_host_mode_exposes_selected_state_visible_labels_and_a_masked_token() {
+        crate::test_paths::isolate();
+        let mut s = State::new();
+        s.open_hex();
+        super::super::navigate(&mut s, super::super::Page::Meetings, 3);
+        s.hex.shell.speech_host.loaded = true;
+        s.hex.shell.speech_host.token = TextEdit::new("synthetic-token");
+        s.hex.shell.speech_host.token.set_secure(true);
+        let mut rt = super::super::tests::settings_runtime(s, (1320.0, 1600.0));
+        rt.settle_all();
+        rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(0.0);
+        let elements = rt.elements();
+        let by_key = |key: &str| {
+            elements
+                .iter()
+                .find(|element| element.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("missing {key}"))
+                .clone()
+        };
+        for (key, label, selected) in [
+            ("speech-host-mode-auto", "Auto", true),
+            ("speech-host-mode-host", "Host only", false),
+            ("speech-host-mode-device", "This device", false),
+        ] {
+            let segment = by_key(key);
+            assert_eq!(segment.role, "radio", "{key}");
+            assert_eq!(segment.label.as_deref(), Some(label), "{key}");
+            assert_eq!(segment.item_selected, selected, "{key}");
+        }
+        for label in ["Host address", "Device token"] {
+            assert!(
+                elements
+                    .iter()
+                    .any(|element| element.text.as_deref() == Some(label)),
+                "visible label {label}"
+            );
+        }
+        let url = by_key("speech-host-url");
+        assert_eq!(url.label.as_deref(), Some("Host address"));
+        let token = by_key("speech-host-token");
+        assert_eq!(token.label.as_deref(), Some("Device token"));
+        let inside = format!("{}/", token.path);
+        assert!(
+            !elements.iter().any(|element| {
+                element.path.starts_with(&inside)
+                    && element
+                        .text
+                        .as_deref()
+                        .is_some_and(|text| text.contains("synthetic-token"))
+            }),
+            "the token is shown masked"
+        );
+        assert!(rt.state.hex.shell.speech_host.token.is_secure());
+        assert!(
+            !elements.iter().any(|element| element
+                .text
+                .as_deref()
+                .is_some_and(|text| text.contains("(selected)"))),
+            "no option is marked in its text"
+        );
     }
 }
