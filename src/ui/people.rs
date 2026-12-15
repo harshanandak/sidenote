@@ -27,6 +27,10 @@ use std::path::Path;
 mod fixture;
 mod pane;
 
+#[cfg(all(test, feature = "tear-model"))]
+#[path = "people/tear_model_tests.rs"]
+mod tear_model_tests;
+
 use pane::short_day;
 pub(super) use pane::{close_detail, reveal_search, view as pane};
 
