@@ -769,29 +769,23 @@ pub(in crate::ui) fn live_status_line(s: &State, p: Palette) -> El {
                     _ => "Recording".to_owned(),
                 };
                 Some(
-                    roles::META
-                        .line(label, p.soft)
+                    roles::SMALL
+                        .wrap(label, p.soft)
                         .key("live-status-text")
                         .role("status"),
                 )
             }
             meeting_state::MeetingState::Paused => Some(
-                roles::META
-                    .line(with_time("Paused"), p.soft)
+                roles::SMALL
+                    .wrap(with_time("Paused"), p.soft)
                     .key("meeting-recorded-time"),
             ),
-            meeting_state::MeetingState::Ended => {
-                let label = id
-                    .and_then(|id| s.ai_notes.jobs.get(id))
-                    .map(crate::ui::notes_status::job_label)
-                    .unwrap_or("Recording stopped");
-                Some(
-                    roles::META
-                        .line(with_time(label), p.soft)
-                        .key("live-status-text")
-                        .role("status"),
-                )
-            }
+            meeting_state::MeetingState::Ended => Some(
+                roles::SMALL
+                    .wrap(with_time("Recording stopped"), p.soft)
+                    .key("live-status-text")
+                    .role("status"),
+            ),
             _ => None,
         }
     };

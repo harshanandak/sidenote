@@ -1375,8 +1375,8 @@ mod tests {
                             "failed at {size:?}: pill duplicates the banner action"
                         );
                     }
-                    let ask_text = rt
-                        .elements()
+                    let elements = rt.elements();
+                    let ask_text = elements
                         .iter()
                         .find(|e| !e.exiting && e.text.as_deref() == Some("No AI tool found"))
                         .unwrap_or_else(|| {

@@ -2344,7 +2344,13 @@ fn overlay_at(
     let compact_lead = open && compact && lead.is_some();
     let capsule_outside = lead.is_some() && !compact;
     let (left, right, gap) = if no_agent {
-        (Space::X16, Space::X8, Space::X8)
+        let capsule_inside = compact && lead.is_some();
+        let left = if capsule_inside {
+            Space::X8
+        } else {
+            Space::X16
+        };
+        (left, Space::X8, Space::X8)
     } else if compact_lead {
         (3.0, 3.0, 1.0)
     } else if compact && !open {

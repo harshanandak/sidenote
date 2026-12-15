@@ -2587,17 +2587,15 @@ fn making_view(s: &State, p: Palette, narrow: bool) -> El {
     framed(s, c)
 }
 
-/// The user's own notes as plain paragraphs, with no card around them.
+/// The user's own notes as plain text, with the same line spacing as the editor.
 fn plain_notes(notes: &str, p: Palette) -> El {
-    let mut body = col().w_full().gap(Space::X6);
-    for line in notes.lines() {
-        body = body.child(if line.trim().is_empty() {
-            el().h(Space::X6)
+    col().w_full().children(notes.lines().map(|line| {
+        if line.trim().is_empty() {
+            el().h(roles::READ.lh)
         } else {
             roles::READ.wrap(line, p.body)
-        });
-    }
-    body
+        }
+    }))
 }
 
 /// The user's own notes as paragraphs in a quiet card, with a small caption. Shared with the
