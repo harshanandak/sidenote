@@ -227,6 +227,9 @@ pub(super) fn chips(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
             }),
         );
     }
+    if m.person.is_some() {
+        any = true;
+    }
     if m.meeting.is_some() {
         any = true;
         active = active.child(
@@ -254,6 +257,9 @@ pub(super) fn chips(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
                         m.scope = Scope::Active;
                         m.project = None;
                         m.meeting = None;
+                        m.person = None;
+                        m.person_menu = false;
+                        m.person_query = TextEdit::default();
                     }) {
                         s.write_memory_filters(clear_kind);
                     }

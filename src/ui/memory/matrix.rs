@@ -74,6 +74,7 @@ pub(super) struct CachedMatrix {
     scope: Scope,
     project: Option<String>,
     meeting: Option<String>,
+    person: Option<String>,
     diary_claim_only: bool,
     today: NaiveDate,
     counts: Counts,
@@ -87,6 +88,7 @@ impl CachedMatrix {
             && self.scope == m.scope
             && self.project == m.project
             && self.meeting == m.meeting
+            && self.person == m.person
             && self.diary_claim_only == m.diary_claim_only
             && self.today == m.today
     }
@@ -141,6 +143,7 @@ fn counts_for(m: &MemState) -> Counts {
             scope: m.scope,
             project: m.project.clone(),
             meeting: m.meeting.clone(),
+            person: m.person.clone(),
             diary_claim_only: m.diary_claim_only,
             today: m.today,
             counts: counts.clone(),
@@ -383,7 +386,7 @@ fn handle_key(s: &mut State, event: &KeyEvent, tx: &mut Tx, include_enter: bool)
         (
             m.panel,
             m.typing(),
-            layout::effective_layout(m.layout_choice, m.tab),
+            layout::effective_layout(m.layout_choice, m.tab, m.person.is_some()),
         )
     };
     if panel
@@ -836,14 +839,22 @@ mod tests {
         open_cell(&mut state, "note-a", RecordType::Decision, false);
         assert_eq!(state.memory.layout_choice, layout::LayoutChoice::List);
         assert_eq!(
-            layout::effective_layout(state.memory.layout_choice, state.memory.tab),
+            layout::effective_layout(
+                state.memory.layout_choice,
+                state.memory.tab,
+                state.memory.person.is_some()
+            ),
             layout::EffectiveLayout::List
         );
         assert_eq!(state.memory.kind, Some(RecordType::Decision));
         assert_eq!(state.memory.meeting.as_deref(), Some("note-a"));
         state.memory.tab = Tab::Review;
         assert_eq!(
-            layout::effective_layout(state.memory.layout_choice, state.memory.tab),
+            layout::effective_layout(
+                state.memory.layout_choice,
+                state.memory.tab,
+                state.memory.person.is_some()
+            ),
             layout::EffectiveLayout::List
         );
     }
@@ -928,7 +939,11 @@ mod tests {
         press(&mut rt, "memory-layout-Deck");
         press(&mut rt, "memory-view-All");
         assert_eq!(
-            layout::effective_layout(rt.state.memory.layout_choice, rt.state.memory.tab),
+            layout::effective_layout(
+                rt.state.memory.layout_choice,
+                rt.state.memory.tab,
+                rt.state.memory.person.is_some()
+            ),
             layout::EffectiveLayout::Deck
         );
         assert!(rt.find("mprop-p-b1").is_some());
