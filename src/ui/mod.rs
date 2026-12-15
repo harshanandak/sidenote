@@ -164,8 +164,8 @@ pub enum Event {
         redo: bool,
         result: Result<core::settle::Entry, String>,
     },
-    MemoryBulkDone(Box<memory::bulk::BulkDone>),
-    MemoryBulkUndone(Box<memory::bulk::UndoDone>),
+    MemoryBulkDone(memory::bulk::BulkDone),
+    MemoryBulkUndone(memory::bulk::UndoDone),
     Annotations(annotations::Msg),
     AiNotes {
         generation: u64,

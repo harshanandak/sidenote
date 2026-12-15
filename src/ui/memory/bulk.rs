@@ -311,12 +311,12 @@ impl State {
                 .load()
                 .map(|file| undo_for(&file.events, &ids))
                 .unwrap_or_default();
-            crate::ui::Event::MemoryBulkDone(Box::new(BulkDone {
+            crate::ui::Event::MemoryBulkDone(BulkDone {
                 accept,
                 ok,
                 failed,
                 undo,
-            }))
+            })
         });
     }
 
@@ -329,11 +329,11 @@ impl State {
         }
         let undo = std::mem::take(&mut self.memory.last_decision);
         self.spawn_worker(move |store| {
-            crate::ui::Event::MemoryBulkUndone(Box::new(run_undo(&store, &undo)))
+            crate::ui::Event::MemoryBulkUndone(run_undo(&store, &undo))
         });
     }
 
-    pub fn bulk_finished(&mut self, mut done: Box<BulkDone>) {
+    pub fn bulk_finished(&mut self, mut done: BulkDone) {
         self.memory.bulk_busy = false;
         for (id, error) in &done.failed {
             self.memory.errors.insert(id.clone(), error.clone());
@@ -352,7 +352,7 @@ impl State {
         self.refresh_memory(false);
     }
 
-    pub fn bulk_undo_finished(&mut self, mut done: Box<UndoDone>) {
+    pub fn bulk_undo_finished(&mut self, mut done: UndoDone) {
         self.memory.bulk_busy = false;
         let left = done.remaining.len();
         let text = match &done.reason {
@@ -387,7 +387,7 @@ mod tests {
             "first_seen": null, "last_confirmed": null, "status": "active",
             "basis": "source_supported", "supersedes": null,
             "updated_at": SAVED_AT, "source_fingerprint": "synthetic"
-        }))
+        })
         .unwrap()
     }
 
