@@ -672,6 +672,7 @@ fn manage_actions(s: &State, p: Palette) -> El {
             s.people.teams_open = !teams_open;
         });
     row()
+        .key("people-actions")
         .items_center()
         .gap(Space::X12)
         .flex_wrap()
@@ -734,7 +735,7 @@ fn list(
             } else {
                 title_stack.w(COLUMN)
             })
-            .children((width >= 780.0).then(|| rune::el().grow(1.0)))
+            .children((width >= 780.0).then(|| rune::el().key("people-head-space").grow(1.0)))
             .child(manage_actions(s, p))
     };
     let doc = col()
