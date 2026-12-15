@@ -742,17 +742,35 @@ fn list(
         .pt(22.0)
         .pb(32.0)
         .child(head.mb(Space::X14))
-        .child(section(s, k, p, compact, people, card_edit, layer));
+        .child(section(
+            s,
+            k,
+            p,
+            people,
+            Frame {
+                compact,
+                card_edit,
+                actions: None,
+            },
+            layer,
+        ));
     super::ask::page_scroll(s, wide_page_shell(width < 780.0, doc, p), "people-scroll")
 }
 
 pub(super) fn content(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
     let compact = s.app_w.get() - nav::width(s) < 900.0;
-    col()
-        .w_full()
-        .gap(Space::X12)
-        .child(manage_actions(s, p))
-        .child(section(s, k, p, compact, &roster(s), false, layer))
+    section(
+        s,
+        k,
+        p,
+        &roster(s),
+        Frame {
+            compact,
+            card_edit: false,
+            actions: Some(manage_actions(s, p).mt(Space::X12)),
+        },
+        layer,
+    )
 }
 
 fn roster(s: &State) -> Vec<Person> {
@@ -765,15 +783,26 @@ fn roster(s: &State) -> Vec<Person> {
     )
 }
 
+/// Layout choices for the People section. `actions` sits under the controls, Settings only.
+struct Frame {
+    compact: bool,
+    card_edit: bool,
+    actions: Option<El>,
+}
+
 fn section(
     s: &State,
     k: &Kit,
     p: Palette,
-    compact: bool,
     people: &[Person],
-    card_edit: bool,
+    frame: Frame,
     layer: &mut Vec<El>,
 ) -> El {
+    let Frame {
+        compact,
+        card_edit,
+        actions,
+    } = frame;
     s.people.opener_visible.set(false);
     let tab = s.people.tab;
     let query = s.people.search.text.to_lowercase();
@@ -864,6 +893,9 @@ fn section(
                 .w(170.0),
         );
     let mut out = col().key("people-roster").w_full().child(controls);
+    if let Some(actions) = actions {
+        out = out.child(actions);
+    }
     if let Some(message) = &s.people.notice {
         out = out.child(error_state("Could not update People", message, None, p).mt(Space::X12));
     }
