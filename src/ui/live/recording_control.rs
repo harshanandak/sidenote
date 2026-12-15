@@ -216,18 +216,9 @@ fn generate_control_blocked(s: &State, control: &meeting_state::Control) -> bool
         return true;
     }
     s.on_live()
-        && s.live
-            .as_ref()
-            .and_then(|live| live.session.as_ref())
-            .is_some_and(|session| {
-                session.id == *id
-                    && crate::ui::notes_status::multipart_meeting_banner(
-                        s,
-                        session,
-                        crate::ui::theme::palette(false),
-                    )
-                    .is_some_and(|banner| banner.generates)
-            })
+        && session(s).is_some_and(|session| session.id == *id)
+        && super::live_banner(s, crate::ui::theme::palette(false))
+            .is_some_and(|banner| banner.generates)
 }
 
 fn control_status(s: &State, view: &meeting_state::MeetingView) -> RecordingStatus {

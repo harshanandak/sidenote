@@ -1397,6 +1397,31 @@ mod tests {
                         "{scene} at {size:?}: ask text at {ask_left}, bound {bound}"
                     );
                 }
+
+                rt.update(|s, _| {
+                    let live = s.live.as_mut().unwrap();
+                    live.phase = Phase::Paused;
+                    live.session.as_mut().unwrap().phase = SavedPhase::Paused;
+                });
+                settle(&mut rt);
+                assert!(rt.find("live-notes-banner").is_none());
+                assert!(
+                    rt.find("meeting-generate").is_some(),
+                    "paused at {size:?}: no way to generate notes"
+                );
+
+                rt.update(|s, _| hex::stop::scene(s, false));
+                settle(&mut rt);
+                assert!(rt.find("live-stop-progress").is_some());
+                let (tabs0, notes0) = baseline.unwrap();
+                for (key, expected) in [("live-view", tabs0), ("live-notes", notes0)] {
+                    let y = element(&rt, key).rect[1];
+                    assert!(
+                        (y - expected).abs() <= 0.5,
+                        "stopping at {size:?}: {key} y {y} vs recording {expected}"
+                    );
+                }
+                rt.update(|s, _| s.hex = Default::default());
             }
         }
     );

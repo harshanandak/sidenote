@@ -2027,17 +2027,24 @@ fn ask_fade(p: Palette) -> El {
 /// the built-in recorder's readiness message when it cannot start. Shared by
 /// the live, meeting and making pages.
 pub(super) fn finishing_failed_notice(_s: &State, p: Palette) -> El {
-    let notice = col().gap(8.0).child(
-        roles::SMALL
-            .wrap(hex::stop::FINISHING_FAILED, p.warn)
-            .key("meeting-finishing-failed")
-            .role("alert"),
-    );
+    col()
+        .gap(8.0)
+        .child(
+            roles::SMALL
+                .wrap(hex::stop::FINISHING_FAILED, p.warn)
+                .key("meeting-finishing-failed")
+                .role("alert"),
+        )
+        .children(recorder_problem(p))
+}
+
+/// Why the recorder cannot run now, when it cannot.
+fn recorder_problem(p: Palette) -> Option<El> {
     match sidenote::recorder::native_availability() {
-        sidenote_recorder::Availability::Ready => notice,
+        sidenote_recorder::Availability::Ready => None,
         sidenote_recorder::Availability::NeedsSetup(message)
         | sidenote_recorder::Availability::Unavailable(message) => {
-            notice.child(roles::SMALL.wrap(message, p.soft))
+            Some(roles::SMALL.wrap(message, p.soft))
         }
     }
 }
@@ -2125,6 +2132,14 @@ fn live_tab_row(s: &State, k: &Kit, p: Palette) -> El {
         }))
 }
 
+/// The problem banner the live page mounts under the notes once the recording is over.
+/// Progress stays in the status line.
+pub(super) fn live_banner(s: &State, p: Palette) -> Option<super::notes_status::MeetingBanner> {
+    let live = s.live.as_ref().filter(|live| live.phase == Phase::Making)?;
+    super::notes_status::multipart_banner(s, live.session.as_ref()?, p)
+        .filter(|banner| !banner.progress)
+}
+
 /// The notes editor: plain text, several lines, under the "Meeting at HH:MM" heading.
 fn notes_view(s: &State, k: &Kit, p: Palette, narrow: bool, more: Option<El>) -> El {
     let saving = s.live.as_ref().map(|l| l.saving.clone());
@@ -2134,9 +2149,18 @@ fn notes_view(s: &State, k: &Kit, p: Palette, narrow: bool, more: Option<El>) ->
     let viewport_h = rune::memo::layout_with("live-scroll", |rect| rect[3]);
     let document_top = rune::memo::layout_with("live", |rect| rect[1]);
     let notes_top = rune::memo::layout_with("live-notes", |rect| rect[1]);
+    let banner = live_banner(s, p);
+    let banner_h = if banner.is_some() {
+        rune::memo::layout_with("live-notes-banner", |rect| rect[3]).unwrap_or(0.0)
+            + Space::X16
+            + Space::X8
+    } else {
+        0.0
+    };
     let notes_h = match (viewport_h, document_top, notes_top) {
         (Some(viewport_h), Some(document_top), Some(notes_top)) => {
-            (viewport_h - (notes_top - document_top) - live_page_bottom(s)).max(notes_min_h)
+            (viewport_h - (notes_top - document_top) - live_page_bottom(s) - banner_h)
+                .max(notes_min_h)
         }
         _ => notes_min_h,
     };
@@ -2260,12 +2284,19 @@ fn notes_view(s: &State, k: &Kit, p: Palette, narrow: bool, more: Option<El>) ->
     if transcript_open {
         c = c.child(live_transcript(s, s.live.as_ref().unwrap(), p).mt(Space::X8));
     }
-    if making_static
-        && let Some(session) = s.live.as_ref().and_then(|live| live.session.as_ref())
-        && let Some(banner) = super::notes_status::multipart_meeting_banner(s, session, p)
-            .filter(|banner| !banner.progress)
+    c = c.children(banner.map(|banner| {
+        col()
+            .key("live-notes-banner")
+            .w_full()
+            .mt(Space::X16)
+            .child(banner.element)
+    }));
+    if s.live
+        .as_ref()
+        .and_then(|live| live.session.as_ref())
+        .is_some_and(|session| s.hex_finishing_failed(&session.id))
     {
-        c = c.child(banner.element.w_full().mt(Space::X16));
+        c = c.children(recorder_problem(p).map(|problem| problem.mt(Space::X16)));
     }
     framed(s, c)
 }
@@ -2592,7 +2623,8 @@ pub fn your_notes(notes: &str, p: Palette) -> El {
         .child(body)
 }
 
-fn stopping_view(s: &State, p: Palette, timed_out: bool) -> El {
+fn stopping_view(s: &State, k: &Kit, p: Palette, narrow: bool) -> El {
+    let timed_out = s.hex_stop_unconfirmed();
     let abandon = timed_out && s.hex_stop_wait_abandonable();
     let status = if abandon {
         hex::stop::STOP_WAIT_MESSAGE
@@ -2601,16 +2633,32 @@ fn stopping_view(s: &State, p: Palette, timed_out: bool) -> El {
     } else {
         hex::stop::FINISHING
     };
+    let body = match &s.live {
+        Some(live) if live.tab == LiveTab::Transcript => live_transcript(s, live, p).mt(Space::X8),
+        _ => plain_notes(&s.live_notes.text, p).key("live-notes"),
+    };
     framed(
         s,
         col()
             .key("live-stop-progress")
             .focus_return("live-title")
             .w_full()
-            .gap(16.0)
-            .child(live_header(s, &heading(s), None, None, p))
-            .child(roles::SECTION.wrap(status, p.ink).role("status"))
-            .child(roles::SMALL.wrap("You can leave this page", p.soft))
+            .items_start()
+            .gap(Space::X8)
+            .child(live_header(
+                s,
+                &heading(s),
+                None,
+                Some(roles::SMALL.wrap(status, p.soft).role("status")),
+                p,
+            ))
+            .child(live_tab_row(s, k, p).mt(if narrow { Space::X4 } else { Space::X8 }))
+            .child(body)
+            .child(
+                roles::SMALL
+                    .wrap("You can leave this page", p.soft)
+                    .mt(Space::X16),
+            )
             .children(abandon.then(|| {
                 quiet_button(hex::stop::STOP_WAIT_ACTION, "live-stop-abandon", p)
                     .self_start()
@@ -2622,10 +2670,7 @@ fn stopping_view(s: &State, p: Palette, timed_out: bool) -> El {
                     .self_start()
                     .px(0.0)
                     .on_press(|s: &mut State| s.hex_recheck_stop())
-            }))
-            .children(
-                (!s.live_notes.text.trim().is_empty()).then(|| your_notes(&s.live_notes.text, p)),
-            ),
+            })),
     )
 }
 
@@ -2635,7 +2680,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
     let body = if s.live.as_ref().is_some_and(|l| l.close_failed) {
         notes_view(s, k, p, narrow, None)
     } else if stopping {
-        stopping_view(s, p, s.hex_stop_unconfirmed())
+        stopping_view(s, k, p, narrow)
     } else if phase == Phase::Making
         && !s.live_notes.focused
         && s.live.as_ref().is_some_and(|live| live.session.is_none())
@@ -2645,17 +2690,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
         let more = s
             .paused_delete_id()
             .filter(|_| s.delete_available())
-            .map(|id| super::more::live_delete_menu(s, k, id, p, layer))
-            .or_else(|| {
-                let id = s.live.as_ref().and_then(|live| {
-                    (live.phase == Phase::Making)
-                        .then(|| live.session.as_ref())
-                        .flatten()
-                        .map(|session| session.id.clone())
-                })?;
-                s.delete_available()
-                    .then(|| super::more::live_delete_menu(s, k, &id, p, layer))
-            });
+            .map(|id| super::more::live_delete_menu(s, k, id, p, layer));
         notes_view(s, k, p, narrow, more)
     };
     let meeting_frame = meeting::MeetingFrame::new(s);
@@ -2806,6 +2841,7 @@ mod writer_tests {
                 super::super::theme::palette(false),
             )
             .unwrap()
+            .element
         }
         let submission = Arc::new(());
         let mut state = State::new();
@@ -2868,7 +2904,8 @@ mod writer_tests {
     #[test]
     fn stopping_and_no_id_making_views_have_no_meetings_text_link() {
         fn stopping(s: &State, _: &mut rune::Cx<State>) -> El {
-            stopping_view(s, super::super::theme::palette(false), false)
+            let p = super::super::theme::palette(false);
+            stopping_view(s, &super::super::theme::kit(&p), p, true)
         }
         fn no_id(s: &State, _: &mut rune::Cx<State>) -> El {
             making_view(s, super::super::theme::palette(false), true)

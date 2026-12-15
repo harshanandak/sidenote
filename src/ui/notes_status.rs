@@ -352,14 +352,6 @@ pub(super) fn multipart_banner(
     s: &State,
     session: &core::meeting_parts::Meeting,
     p: Palette,
-) -> Option<El> {
-    multipart_meeting_banner(s, session, p).map(|banner| banner.element)
-}
-
-pub(in crate::ui) fn multipart_meeting_banner(
-    s: &State,
-    session: &core::meeting_parts::Meeting,
-    p: Palette,
 ) -> Option<MeetingBanner> {
     let id = &session.id;
     let meeting = s.meetings.iter().find(|m| m.id == *id);
@@ -823,7 +815,9 @@ mod tests {
                 requested_parts: 1,
                 ..Default::default()
             };
-            multipart_banner(s, &session, super::super::theme::palette(false)).unwrap()
+            multipart_banner(s, &session, super::super::theme::palette(false))
+                .unwrap()
+                .element
         }
         let mut state = State::new();
         state.ai_notes.settings = Some(core::notes::NotesSettings {
@@ -1257,7 +1251,9 @@ mod tests {
                 requested_parts: 1,
                 ..Default::default()
             };
-            multipart_banner(s, &session, super::super::theme::palette(false)).unwrap()
+            multipart_banner(s, &session, super::super::theme::palette(false))
+                .unwrap()
+                .element
         }
         fn meeting_view(s: &State, _: &mut rune::Cx<State>) -> El {
             let m = s.meetings.iter().find(|m| m.id == ID).unwrap();
