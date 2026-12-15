@@ -2223,7 +2223,6 @@ mod tests {
             Some(OTHER),
             "Generate must not retarget the live recording"
         );
-        // The fixture part has no Hex transcript, so the shown meeting reports why it must wait.
         assert_eq!(
             rt.state.hex.notes_error.as_ref().map(|(id, _)| id.as_str()),
             Some(id.as_str()),
