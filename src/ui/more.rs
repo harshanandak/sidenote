@@ -73,6 +73,7 @@ impl State {
         {
             self.toast = None;
             self.delete_ui.undo = None;
+            self.memory.settle_toast_action = None;
             self.memory.bulk_toast_action = false;
             return true;
         }

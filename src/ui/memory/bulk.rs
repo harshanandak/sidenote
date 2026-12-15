@@ -98,9 +98,10 @@ fn decided(items: &[PendingProposal], failed: &[(String, String)]) -> Vec<String
         .collect()
 }
 
+/// Our decisions, oldest first. The store does not keep its events in time order.
 fn undo_for(events: &[MemoryEvent], ids: &[String]) -> Vec<(String, String)> {
     let wanted: BTreeSet<&str> = ids.iter().map(String::as_str).collect();
-    events
+    let mut found: Vec<(String, String)> = events
         .iter()
         .filter(|e| e.undone_at.is_none() && e.undo.is_some())
         .filter(|e| {
@@ -109,7 +110,9 @@ fn undo_for(events: &[MemoryEvent], ids: &[String]) -> Vec<(String, String)> {
                 .is_some_and(|id| wanted.contains(id))
         })
         .map(|e| (e.record_id.clone(), e.at.clone()))
-        .collect()
+        .collect();
+    found.sort_by_key(|(_, at)| DateTime::parse_from_rfc3339(at).ok());
+    found
 }
 
 fn run_undo(store: &MemoryStore, undo: &[(String, String)]) -> UndoDone {
