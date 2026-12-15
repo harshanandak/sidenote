@@ -153,6 +153,15 @@ fn ask(rt: &mut Runtime<State>, id: &str) {
     tap(rt, "delete-meeting");
 }
 
+fn making_with_job(rt: &mut Runtime<State>, id: &str, state: sidenote::core::notes::JobState) {
+    let mut job = sidenote::core::notes::StatusDetail::queued();
+    job.state = state;
+    rt.state.ai_notes.jobs.insert(id.to_owned(), job);
+    rt.update(|s, _| s.live.as_mut().unwrap().phase = live::Phase::Making);
+    rt.settle_all();
+    rt.frame(0.0);
+}
+
 #[test]
 fn paused_page_saves_before_recycle_and_undo_restores_session() {
     if in_parent("paused_page_saves_before_recycle_and_undo_restores_session") {
@@ -296,4 +305,53 @@ fn list_delete_after_switch_keeps_the_other_paused_meeting() {
         fs::read_to_string(inputs.join(&meeting.id).join("notes.md")).unwrap(),
         DRAFT
     );
+}
+
+#[test]
+fn failed_making_page_shows_delete_menu_and_delete_closes_live_page() {
+    if in_parent("failed_making_page_shows_delete_menu_and_delete_closes_live_page") {
+        return;
+    }
+    let (mut rt, meeting) = paused();
+    let id = meeting.id.clone();
+    making_with_job(
+        &mut rt,
+        &id,
+        sidenote::core::notes::JobState::BackendError {
+            next_try_ms: None,
+            exit: None,
+        },
+    );
+    assert_eq!(rt.state.paused_delete_id(), Some(id.as_str()));
+    assert!(rt.find(&format!("more-live-{id}-button")).is_some());
+
+    ask(&mut rt, &id);
+    let idle = hex_status("idle", PART);
+    tap(&mut rt, "delete-confirm");
+    wait_recycle(&mut rt);
+    idle.join().unwrap();
+
+    assert!(rt.state.live.is_none());
+    assert!(!rt.state.on_live());
+    assert!(rt.state.live_notes.text.is_empty());
+    assert!(rt.find("live").is_none());
+    assert!(rt.find(&format!("more-live-{id}-button")).is_none());
+    assert!(
+        meeting_parts::read(&core::state_dir(), &id)
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn making_page_hides_delete_menu_while_notes_are_being_written() {
+    if in_parent("making_page_hides_delete_menu_while_notes_are_being_written") {
+        return;
+    }
+    let (mut rt, meeting) = paused();
+    let id = meeting.id.clone();
+    making_with_job(&mut rt, &id, sidenote::core::notes::JobState::Running);
+    assert_eq!(rt.state.paused_delete_id(), None);
+    assert!(rt.find(&format!("more-live-{id}-button")).is_none());
+    assert!(rt.state.on_live());
 }
