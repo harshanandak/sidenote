@@ -440,9 +440,8 @@ pub fn section(s: &State, k: &Kit, p: Palette) -> El {
                 .justify_between()
                 .child(roles::GROUP.wrap("Teams", p.soft))
                 .child(
-                    kit_button("+ Add team", ButtonVariant::Neutral, p)
+                    kit_button("Add team", ButtonVariant::Neutral, p)
                         .key("team-add")
-                        .label("Add team")
                         .button_disabled(s.edit_busy)
                         .on_press(|s: &mut State, tx: &mut rune::Tx| open_or_resume(s, None, tx)),
                 ),
@@ -467,6 +466,11 @@ pub fn section(s: &State, k: &Kit, p: Palette) -> El {
             .and_then(|e| e.original.as_ref())
             .is_some_and(|t| t.name == team.name)
             && (inline || !s.people.team_editor_hidden);
+        let (action, chevron) = if opened {
+            ("Close", &icons::CHEVRON_DOWN)
+        } else {
+            ("Open", &icons::CHEVRON_RIGHT)
+        };
         panel = panel.child(
             cards::row_shell()
                 .key(format!("team-row-{i}"))
@@ -477,30 +481,19 @@ pub fn section(s: &State, k: &Kit, p: Palette) -> El {
                     p,
                 ))
                 .child(
-                    kit_button(
-                        if opened {
-                            "\u{25be} Close"
-                        } else {
-                            "\u{203a} Open"
-                        },
-                        ButtonVariant::Neutral,
-                        p,
-                    )
-                    .key(format!("team-edit-{i}"))
-                    .label(format!(
-                        "{} {}",
-                        if opened { "Close" } else { "Open" },
-                        team.name
-                    ))
-                    .self_center()
-                    .button_disabled(s.edit_busy)
-                    .on_press(move |s: &mut State, tx: &mut rune::Tx| {
-                        if opened {
-                            cancel(s)
-                        } else {
-                            open_or_resume(s, Some(original.clone()), tx)
-                        }
-                    }),
+                    kit_button(action, ButtonVariant::Neutral, p)
+                        .child(icons::draw(chevron, icons::INLINE, p.soft).a11y_hidden())
+                        .key(format!("team-edit-{i}"))
+                        .label(format!("{action} {}", team.name))
+                        .self_center()
+                        .button_disabled(s.edit_busy)
+                        .on_press(move |s: &mut State, tx: &mut rune::Tx| {
+                            if opened {
+                                cancel(s)
+                            } else {
+                                open_or_resume(s, Some(original.clone()), tx)
+                            }
+                        }),
                 ),
         );
         if inline && opened {

@@ -300,15 +300,11 @@ fn person_card(s: &State, person: &Person, k: &Kit, p: Palette, shown: [usize; 2
     .on_key(plain_enter(focus_ask_input));
     let prompt = |label: String| {
         let ask = prefill_ask(label.clone());
-        pressable(
-            kit_chip(label.clone(), ChipVariant::Quiet, p)
-                .gap(Space::X6)
-                .child(icons::draw(&icons::PROMPTS, 12.0, p.soft)),
-        )
-        .key(format!("person-prompt-{}", label.to_lowercase()))
-        .label(label)
-        .on_press(ask.clone())
-        .on_key(plain_enter(ask))
+        pressable(kit_chip(label.clone(), ChipVariant::Quiet, p))
+            .key(format!("person-prompt-{}", label.to_lowercase()))
+            .label(label)
+            .on_press(ask.clone())
+            .on_key(plain_enter(ask))
     };
     col()
         .key("person-card")

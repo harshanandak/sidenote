@@ -1,4 +1,4 @@
-use super::super::fixture::{fixture, tap};
+use super::super::fixture::{fixture, focused, tap};
 use crate::ui::{self, State, isolated_process};
 use rune::{ElementInfo, Key, Runtime, TextEdit};
 use serde_json::json;
@@ -46,17 +46,6 @@ fn seed(s: &mut State, name: &str, label: &str, titles: &[&str], email: &str) {
     t.all = core::build_tasks(meetings, &t.pipeline, &t.projects, &t.overrides, &t.checked);
     s.companies.data = Companies::link(&s.store.root, "P Nair", None, Some(email.into())).unwrap();
     s.go_home();
-}
-
-fn focused_key(rt: &Runtime<State>, key: &str) -> bool {
-    let elements = rt.elements();
-    let Some(target) = elements.iter().find(|el| el.key.as_deref() == Some(key)) else {
-        return false;
-    };
-    let prefix = format!("{}/", target.path);
-    elements
-        .iter()
-        .any(|el| el.focused && (el.path == target.path || el.path.starts_with(&prefix)))
 }
 
 fn settle(rt: &mut Runtime<State>) {
@@ -253,7 +242,7 @@ fn team_editor_advanced_toggle_keeps_name_focus_and_text() {
         tx.focus("team-name", true);
     });
     settle(&mut rt);
-    assert!(focused_key(&rt, "team-name"));
+    assert!(focused(&rt, "team-name"));
     for advanced in [true, false] {
         rt.update(|s, _| {
             if let Some(editor) = &mut s.people.team_editor {
@@ -262,7 +251,7 @@ fn team_editor_advanced_toggle_keeps_name_focus_and_text() {
         });
         settle(&mut rt);
         assert_eq!(rt.state.tasks.team_name.text, "Draft team");
-        assert!(focused_key(&rt, "team-name"), "advanced={advanced}");
+        assert!(focused(&rt, "team-name"), "advanced={advanced}");
     }
 }
 
