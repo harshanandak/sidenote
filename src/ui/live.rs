@@ -1878,7 +1878,16 @@ fn transcript_section(s: &State, live: &Live, p: Palette) -> El {
             .key("live-panel-note"),
         )
     } else if feed.lines.is_empty() {
-        let message = if live.phase == Phase::Paused {
+        let stopped = live.phase == Phase::Making || s.hex_stop_pending();
+        let message = if stopped {
+            empty_state(
+                "No live transcript",
+                "No words arrived while recording.",
+                None,
+                p,
+            )
+            .pt(0.0)
+        } else if live.phase == Phase::Paused {
             empty_state(
                 "No transcript yet",
                 "Words appear here while recording.",
@@ -1916,7 +1925,7 @@ fn transcript_section(s: &State, live: &Live, p: Palette) -> El {
             .py(6.0)
             .gap(8.0)
             .child(message.key("live-panel-note").role("status"))
-            .children((live.began.elapsed() > NO_FEED_AFTER && !live.scene).then(|| {
+            .children((!stopped && live.began.elapsed() > NO_FEED_AFTER && !live.scene).then(|| {
                 roles::META
                     .wrap(
                         "No words have arrived yet. The full transcript still appears after you stop.",

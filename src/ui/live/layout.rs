@@ -1421,6 +1421,20 @@ mod tests {
                         "stopping at {size:?}: {key} y {y} vs recording {expected}"
                     );
                 }
+                rt.update(|s, _| {
+                    let live = s.live.as_mut().unwrap();
+                    live.feed.lock().unwrap().lines.clear();
+                    live.tab = LiveTab::Transcript;
+                });
+                settle(&mut rt);
+                assert!(rt.find("live-tx-empty").is_some());
+                assert!(
+                    !rt.elements().iter().any(|e| e
+                        .text
+                        .as_deref()
+                        .is_some_and(|text| text.starts_with("Listening"))),
+                    "a stopped recording still says it is listening at {size:?}"
+                );
                 rt.update(|s, _| s.hex = Default::default());
             }
         }
