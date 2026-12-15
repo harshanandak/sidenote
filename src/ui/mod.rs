@@ -3706,9 +3706,39 @@ fn scene_memory(s: &mut State) {
 /// The Memory page with the panel on the first row of the current list.
 fn scene_memory_panel(s: &mut State) {
     scene_memory(s);
-    if let Some(id) = s.memory.shown_ids().first().cloned() {
+    if let Some(id) = s.memory.shown_ids_in(&s.meetings).first().cloned() {
         s.open_record(&id);
     }
+}
+
+/// The busy Memory ledger on the Pending view.
+fn scene_memory_pending(s: &mut State) {
+    scene_memory(s);
+    s.set_memory_view(memory::Tab::Review);
+}
+
+/// The busy Memory ledger on the Review view.
+fn scene_memory_review_view(s: &mut State) {
+    scene_memory(s);
+    s.set_memory_view(memory::Tab::Conflicts);
+}
+
+/// The busy Memory ledger on the All view.
+fn scene_memory_all(s: &mut State) {
+    scene_memory(s);
+    s.set_memory_view(memory::Tab::All);
+}
+
+/// The busy Memory ledger on the Accepted view.
+fn scene_memory_accepted(s: &mut State) {
+    scene_memory(s);
+    s.set_memory_view(memory::Tab::Accepted);
+}
+
+/// The Memory page with no facts at all.
+fn scene_memory_empty(s: &mut State) {
+    scene_memory(s);
+    s.set_memory_view(memory::Tab::All);
 }
 
 fn scene_hex(s: &mut State, section: hex::Section, open_groups: bool) {
@@ -5530,10 +5560,15 @@ fn core_spec() -> AppSpec<State> {
             ("memory", scene_memory),
             ("memory-settled", memory::settled::scene),
             ("memory-panel", scene_memory_panel),
+            ("memory-pending", scene_memory_pending),
+            ("memory-review-view", scene_memory_review_view),
+            ("memory-all", scene_memory_all),
+            ("memory-accepted", scene_memory_accepted),
+            ("memory-empty", scene_memory_empty),
             ("memory-review", |s| {
                 scene_memory(s);
                 s.memory.tab = memory::Tab::Review;
-                if let Some(id) = s.memory.shown_ids().first().cloned() {
+                if let Some(id) = s.memory.shown_ids_in(&s.meetings).first().cloned() {
                     s.open_record(&id);
                 }
             }),
@@ -5544,7 +5579,7 @@ fn core_spec() -> AppSpec<State> {
             ("memory-skim", |s| {
                 scene_memory(s);
                 s.memory.before = memory::Before::Candidates;
-                if let Some(id) = s.memory.shown_ids().get(2).cloned() {
+                if let Some(id) = s.memory.shown_ids_in(&s.meetings).get(2).cloned() {
                     s.open_record(&id);
                 }
             }),

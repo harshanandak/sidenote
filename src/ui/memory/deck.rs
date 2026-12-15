@@ -1,5 +1,10 @@
 use super::*;
-use crate::ui::{cards, widgets::ButtonDisabled};
+use crate::ui::{
+    icons,
+    kit::tokens::{Elevation, Radius, Size, Space},
+    theme::display,
+    widgets::{ButtonDisabled, keycap},
+};
 
 const ACTIONS: [(&str, &str); 4] = [
     ("Dismiss", "d"),
@@ -8,18 +13,137 @@ const ACTIONS: [(&str, &str); 4] = [
     ("Accept", "a"),
 ];
 
+const QUEUE_WIDTH: f32 = 244.0;
+const CARD_MAX: f32 = 640.0;
+const QUEUE_ROW_H: f32 = 34.0;
+const X24: f32 = 24.0;
+const SHEET_ONE_OPACITY: f32 = 0.85;
+const SHEET_TWO_OPACITY: f32 = 0.55;
+const STACKED_LAYOUT: f32 = 760.0;
+
+pub(super) fn meeting_parts(reference: &str) -> Option<(&str, Option<&str>)> {
+    let reference = reference.strip_prefix("[[")?.strip_suffix("]]")?;
+    Some(match reference.split_once('@') {
+        Some((id, at)) => (id, Some(at)),
+        None => (reference, None),
+    })
+}
+
+fn first_meeting(sources: &[MemorySource]) -> Option<(&str, Option<&str>)> {
+    sources.iter().find_map(|source| {
+        let MemorySource::Meeting { reference } = source else {
+            return None;
+        };
+        meeting_parts(reference)
+    })
+}
+
+fn meeting_source(pp: &PendingProposal) -> Option<(&str, Option<&str>)> {
+    first_meeting(&pp.proposal.sources)
+}
+
+pub(super) fn first_meeting_id(sources: &[MemorySource]) -> &str {
+    first_meeting(sources).map_or("", |(id, _)| id)
+}
+
 pub(super) fn note(pp: &PendingProposal) -> &str {
-    pp.proposal
-        .sources
+    first_meeting_id(&pp.proposal.sources)
+}
+
+pub(super) fn meeting_at(meetings: &[sidenote::core::Meeting], id: &str) -> Option<i64> {
+    meetings
         .iter()
-        .find_map(|source| {
-            let MemorySource::Meeting { reference } = source else {
-                return None;
-            };
-            let reference = reference.strip_prefix("[[")?.strip_suffix("]]")?;
-            Some(reference.split_once('@').map_or(reference, |(id, _)| id))
-        })
+        .find(|meeting| meeting.id == id)
+        .and_then(|meeting| meeting.started)
+        .map(|at| at.timestamp_millis())
+}
+
+pub(super) fn ordered<'a>(
+    waiting: impl IntoIterator<Item = &'a PendingProposal>,
+    meetings: &[sidenote::core::Meeting],
+) -> Vec<&'a PendingProposal> {
+    let mut ordered: Vec<_> = waiting.into_iter().collect();
+    ordered.sort_by_cached_key(|&pp| {
+        let id = note(pp);
+        (std::cmp::Reverse(meeting_at(meetings, id)), id)
+    });
+    ordered
+}
+
+fn note_title(s: &State, id: &str) -> String {
+    note_title_in(&s.meetings, id)
+}
+
+pub(super) fn note_title_in(meetings: &[sidenote::core::Meeting], id: &str) -> String {
+    if id.is_empty() {
+        "No meeting source".into()
+    } else {
+        meetings
+            .iter()
+            .find(|meeting| meeting.id == id)
+            .map_or(id, |meeting| meeting.title.as_str())
+            .into()
+    }
+}
+
+pub(super) fn note_date(meetings: &[sidenote::core::Meeting], id: &str) -> String {
+    meetings
+        .iter()
+        .find(|meeting| meeting.id == id)
+        .and_then(|meeting| meeting.started)
+        .map(|started| started.format("%-d %b").to_string())
         .unwrap_or_default()
+}
+
+fn conflicts_count(m: &MemState) -> usize {
+    let query = m.search.text.trim().to_lowercase();
+    m.shown_proposals(m.kind)
+        .filter(|pp| {
+            let pr = &pp.proposal;
+            proposal_tab(pp) == Tab::Conflicts
+                && m.project
+                    .as_ref()
+                    .is_none_or(|p| pr.project.as_ref() == Some(p))
+                && (query.is_empty()
+                    || pr.text.to_lowercase().contains(&query)
+                    || pr.rationale.to_lowercase().contains(&query))
+        })
+        .count()
+}
+
+fn queue_row(
+    title: String,
+    count: usize,
+    key: String,
+    selected: bool,
+    urgent: bool,
+    p: Palette,
+) -> El {
+    let (role, ink) = if urgent {
+        (roles::NAV.bold(), p.warn)
+    } else {
+        (roles::NAV.medium(), p.ink)
+    };
+    let mut shell = row()
+        .w_full()
+        .h(QUEUE_ROW_H)
+        .px(Space::X8)
+        .gap(Space::X6)
+        .items_center()
+        .radius(Radius::ROW)
+        .hover(p.hit);
+    if selected {
+        shell = shell.fill(p.sel);
+    }
+    if urgent {
+        shell = shell.child(icons::draw(&icons::FLAG, icons::INLINE, ink));
+    }
+    pressable(
+        shell
+            .child(role.line(title, ink).grow(1.0).min_w(0.0))
+            .child(roles::META.line(count.to_string(), p.faint)),
+    )
+    .key(key)
 }
 
 pub(super) fn body(s: &State, lay: Lay, width: f32, p: Palette) -> El {
@@ -27,36 +151,61 @@ pub(super) fn body(s: &State, lay: Lay, width: f32, p: Palette) -> El {
     if !layout::pending_only(m.tab) {
         return proposal_list(s, lay, p);
     }
-    let mut waiting: Vec<_> = layout::proposals(m, m.kind).collect();
+    let waiting = ordered(layout::proposals(m, m.kind), &s.meetings);
     if waiting.is_empty() {
         return proposal_list(s, lay, p);
     }
-    waiting.sort_by_key(|pp| note(pp));
     let index = waiting
         .iter()
         .position(|pp| Some(&pp.proposal.id) == m.cursor.as_ref())
         .unwrap_or(0);
     let pp = waiting[index];
     let next = waiting[(index + 1) % waiting.len()];
-    let queue = col()
+    let current_note = note(pp);
+    let in_note: Vec<_> = waiting
+        .iter()
+        .copied()
+        .filter(|item| note(item) == current_note)
+        .collect();
+    let position = in_note
+        .iter()
+        .position(|item| item.proposal.id == pp.proposal.id)
+        .unwrap_or(0)
+        + 1;
+    let total = in_note.len();
+
+    let conflicts = conflicts_count(m);
+    let mut queue = col()
         .key("memory-deck-queue")
-        .gap(4.0)
-        .child(roles::NAME.wrap("Waiting, by note", p.ink))
-        .children(waiting.chunk_by(|a, b| note(a) == note(b)).map(|group| {
-            let id = note(group[0]);
-            let title = if id.is_empty() {
-                "No meeting source"
-            } else {
-                s.meetings
-                    .iter()
-                    .find(|meeting| meeting.id == id)
-                    .map_or(id, |meeting| meeting.title.as_str())
-            };
-            let first = group[0].proposal.id.clone();
-            button(
-                format!("{title} ({})", group.len()),
+        .gap(Space::X4)
+        .child(roles::NAME.wrap("Waiting, by note", p.ink));
+    if conflicts > 0 {
+        queue = queue.child(
+            queue_row(
+                "Needs a choice".into(),
+                conflicts,
+                "memory-deck-conflicts".into(),
+                m.tab == Tab::Conflicts,
+                true,
+                p,
+            )
+            .on_press(move |s: &mut State, tx: &mut rune::Tx| {
+                s.set_memory_view(Tab::Conflicts);
+                tx.focus_when_shown("memory-deck-card", tx.focus_visible());
+            }),
+        );
+    }
+    for group in waiting.chunk_by(|a, b| note(a) == note(b)) {
+        let id = note(group[0]);
+        let title = note_title(s, id);
+        let first = group[0].proposal.id.clone();
+        queue = queue.child(
+            queue_row(
+                title,
+                group.len(),
                 format!("memory-deck-note-{id}"),
-                note(pp) == id,
+                m.tab == Tab::Review && current_note == id,
+                false,
                 p,
             )
             .on_press(move |s: &mut State, tx: &mut rune::Tx| {
@@ -66,17 +215,118 @@ pub(super) fn body(s: &State, lay: Lay, width: f32, p: Palette) -> El {
                     s.memory.cursor = Some(first.clone());
                     tx.focus_when_shown("memory-deck-card", tx.focus_visible());
                 }
-            })
-        }));
-    let card = card(s, pp, &next.proposal.id, p);
-    let content = if width < 520.0 {
-        col().child(card).child(queue)
+            }),
+        );
+    }
+
+    let note_name = note_title(s, current_note);
+    let heading = col()
+        .w_full()
+        .gap(Space::X6)
+        .child(
+            roles::META
+                .line(format!("{note_name}  {position} of {total}"), p.faint)
+                .key("memory-deck-position"),
+        )
+        .child(
+            row()
+                .w_full()
+                .h(Space::X4)
+                .radius(Space::X2)
+                .fill(p.chip)
+                .child(
+                    el().w_frac(position as f32 / total as f32)
+                        .h_full()
+                        .radius(Space::X2)
+                        .fill(p.soft),
+                ),
+        );
+    let sheets = (waiting.len() - 1).min(2);
+    let mut stack = col().w_full().pb(X24);
+    if sheets == 2 {
+        stack = stack.child(sheet(
+            Space::X32,
+            X24,
+            Space::X0,
+            SHEET_TWO_OPACITY,
+            "memory-deck-sheet-2",
+            p,
+        ));
+    }
+    if sheets >= 1 {
+        stack = stack.child(sheet(
+            Space::X16,
+            Space::X12,
+            Space::X12,
+            SHEET_ONE_OPACITY,
+            "memory-deck-sheet-1",
+            p,
+        ));
+    }
+    stack = stack.child(card(s, pp, &next.proposal.id, p));
+
+    let mut column = col()
+        .w_full()
+        .max_w(CARD_MAX)
+        .gap(Space::X10)
+        .child(heading)
+        .child(stack);
+    if let Some(next_up) = next_up(s, &waiting, index) {
+        column = column.child(
+            row()
+                .w_full()
+                .center()
+                .child(roles::META.wrap(next_up, p.faint).key("memory-deck-next")),
+        );
+    }
+
+    if width < STACKED_LAYOUT {
+        col()
+            .w_full()
+            .mt(Space::X10)
+            .gap(Space::X12)
+            .child(column)
+            .child(queue.w_full())
     } else {
         row()
-            .child(queue.w(180.0).min_w(180.0))
-            .child(card.w(0.0).grow(1.0))
-    };
-    content.w_full().mt(10.0).gap(12.0)
+            .w_full()
+            .mt(Space::X10)
+            .gap(Space::X12)
+            .child(queue.w(QUEUE_WIDTH).min_w(QUEUE_WIDTH))
+            .child(
+                col()
+                    .w(0.0)
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .items_center()
+                    .child(column),
+            )
+    }
+}
+
+fn sheet(inset: f32, top: f32, bottom: f32, opacity: f32, key: &str, p: Palette) -> El {
+    el().key(key)
+        .pin(Some(inset), Some(top), Some(inset), Some(bottom))
+        .radius(Radius::DECK)
+        .fill(p.raised)
+        .border(Elevation::RING_SPREAD, p.line)
+        .opacity(opacity)
+        .inert()
+        .a11y_hidden()
+}
+
+fn next_up(s: &State, waiting: &[&PendingProposal], index: usize) -> Option<String> {
+    let current = note(waiting[index]);
+    let more = waiting[index + 1..]
+        .iter()
+        .filter(|pp| note(pp) == current)
+        .count();
+    if more > 0 {
+        return Some(format!("Next up: {} more from this note", more));
+    }
+    waiting[index + 1..]
+        .first()
+        .map(|pp| format!("Next up: {}", note_title(s, note(pp))))
 }
 
 fn diff_block(s: &State, pp: &PendingProposal, p: Palette) -> El {
@@ -112,15 +362,99 @@ fn diff_block(s: &State, pp: &PendingProposal, p: Palette) -> El {
     before_after_block(before, after, p)
 }
 
-fn warning(s: &State, pr: &sidenote::core::memory::MemoryProposal) -> Option<&'static str> {
-    let target = pr.target_id.as_deref().and_then(|id| s.memory.record(id));
-    if pr.op != ProposalOp::Add && target.is_none() {
-        Some("The claim this refers to is gone or no longer active. Accepting will refuse.")
-    } else if target.is_some_and(|t| !pr.matches_target_version(t)) {
-        Some("This claim changed after the check suggested it. Accepting will refuse.")
-    } else {
-        None
+fn compared_block(s: &State, pp: &PendingProposal, p: Palette) -> El {
+    let pr = &pp.proposal;
+    match pr.op {
+        ProposalOp::Add => roles::SMALL
+            .wrap("Nothing remembered is linked to this.", p.soft)
+            .w_full(),
+        ProposalOp::Supersede => {
+            let old = pr
+                .target_id
+                .as_deref()
+                .and_then(|id| s.memory.record(id))
+                .and_then(|r| r.text.as_deref());
+            let new = pp.revision_text().unwrap_or(&pr.text);
+            let comparison = match old {
+                Some(old) => format!("Remembered {old}  →  Said later {new}"),
+                None => format!("Said later {new}"),
+            };
+            col()
+                .w_full()
+                .px(Space::X12)
+                .py(Space::X10)
+                .radius(Radius::ROW)
+                .fill(p.warnbg)
+                .child(roles::SMALL.wrap(comparison, p.ink).selectable(true))
+        }
+        ProposalOp::Confirm | ProposalOp::Retire => diff_block(s, pp, p),
     }
+}
+
+fn source_line(s: &State, pp: &PendingProposal) -> (String, bool) {
+    let Some((id, at)) = meeting_source(pp) else {
+        return ("No meeting source".into(), false);
+    };
+    let mut parts = vec![note_title(s, id)];
+    if let Some(date) = s
+        .meetings
+        .iter()
+        .find(|meeting| meeting.id == id)
+        .and_then(|meeting| meeting.started)
+        .map(|started| started.format("%-d %b").to_string())
+    {
+        parts.push(date);
+    }
+    if let Some(at) = at {
+        parts.push(at.to_string());
+    }
+    (parts.join(" · "), at.is_some())
+}
+
+fn action_button(
+    name: &str,
+    cap: &str,
+    key: &str,
+    primary: bool,
+    disabled: bool,
+    p: Palette,
+    handle: impl Fn(&mut State, &mut Tx) + Clone + 'static,
+) -> El {
+    use crate::ui::kit::button::{ButtonVariant, paint, stateful_shell};
+    let variant = if primary {
+        ButtonVariant::Primary
+    } else {
+        ButtonVariant::Neutral
+    };
+    let paint = paint(variant, p);
+    let base = row()
+        .h(Size::CONTROL)
+        .px(Space::X12)
+        .gap(Space::X6)
+        .center()
+        .radius(Radius::BUTTON)
+        .child(icons::styled(name, roles::CONTROL.medium().style(), paint.ink).max_lines(1))
+        .child(if primary {
+            keycap(cap.to_uppercase(), p)
+                .color(paint.ink)
+                .border(1.0, paint.ink)
+        } else {
+            keycap(cap.to_uppercase(), p)
+        })
+        .role("button")
+        .label(format!("{name} {}", cap.to_uppercase()))
+        .focusable(true)
+        .cursor(rune::Cursor::Pointer);
+    stateful_shell(
+        base,
+        crate::ui::kit::ControlState::Rest,
+        &paint,
+        Radius::BUTTON,
+        p,
+    )
+    .key(key)
+    .button_disabled(disabled)
+    .on_press(move |s: &mut State, tx: &mut rune::Tx| handle(s, tx))
 }
 
 fn card(s: &State, pp: &PendingProposal, next: &str, p: Palette) -> El {
@@ -129,11 +463,27 @@ fn card(s: &State, pp: &PendingProposal, next: &str, p: Palette) -> El {
     let next = Rc::<str>::from(next);
     let handle = move |s: &mut State, action: &str, tx: &mut Tx| act(s, &shown, &next, action, tx);
     let keys = handle.clone();
-    cards::panel(p)
+    let review = s.memory.tab == Tab::Conflicts;
+    let (source, clear_source) = source_line(s, pp);
+    let source_status = if pr.op == ProposalOp::Supersede {
+        roles::META.bold().wrap("Disagrees", p.warn)
+    } else if clear_source {
+        roles::META.bold().wrap("Clear source", p.ok)
+    } else {
+        roles::META.wrap("Unclear source", p.faint)
+    };
+    let shell = col()
         .key("memory-deck-card")
-        .px(16.0)
-        .py(12.0)
-        .gap(12.0)
+        .w_full()
+        .min_w(0.0)
+        .pt(Space::X20)
+        .px(X24)
+        .pb(Space::X18)
+        .gap(Space::X12)
+        .radius(Radius::DECK)
+        .fill(p.raised)
+        .border(Elevation::RING_SPREAD, p.line)
+        .box_shadow(Elevation::float_drop(p.shadow))
         .focusable(true)
         .role("group")
         .label("Pending proposal")
@@ -161,38 +511,84 @@ fn card(s: &State, pp: &PendingProposal, next: &str, p: Palette) -> El {
         })
         .child(
             row()
+                .w_full()
                 .flex_wrap()
-                .gaps(6.0, 6.0)
-                .child(badge(op_name(pr.op), p.ink, Some(p.chip)))
-                .child(badge(kind_one(pr.record_type), p.soft, Some(p.chip))),
+                .gaps(Space::X8, Space::X6)
+                .items_center()
+                .child(badge(kind_one(pr.record_type), p.soft, Some(p.chip)))
+                .child(roles::META.line(source, p.faint).grow(1.0).min_w(0.0))
+                .child(source_status),
         )
-        .child(diff_block(s, pp, p))
-        .child(spaced_caps("Why the check suggests it", p))
-        .child(roles::SMALL.wrap(&pr.rationale, p.ink))
-        .children(warning(s, pr).map(|text| roles::SMALL.medium().wrap(text, p.warn)))
+        .child(
+            text(pp.revision_text().unwrap_or(&pr.text))
+                .font(display(25.0).lh(33.0))
+                .color(p.ink)
+                .wrap()
+                .selectable(true),
+        )
+        .child(titled(
+            "Why this is suggested",
+            roles::SMALL.wrap(&pr.rationale, p.ink),
+            p,
+        ))
         .child(source_block(s, &pr.sources, "memory-deck", p))
+        .child(titled(
+            "Compared with what is remembered",
+            compared_block(s, pp, p),
+            p,
+        ))
+        .children(warning(s, pr).map(|text| roles::SMALL.medium().wrap(text, p.warn)))
         .children(
             s.memory
                 .errors
                 .get(&pr.id)
                 .map(|error| roles::SMALL.wrap(error, p.warn).role("alert")),
         )
-        .child(
-            row()
-                .flex_wrap()
-                .gap(8.0)
-                .children(ACTIONS.map(|(name, action)| {
-                    let handle = handle.clone();
-                    button(
-                        format!("{name} {}", action.to_uppercase()),
-                        format!("memory-deck-{name}"),
-                        action == "a",
-                        p,
-                    )
-                    .button_disabled(action == "a" && unapplied_comment(pp))
-                    .on_press(move |s: &mut State, tx: &mut rune::Tx| handle(s, action, tx))
-                })),
-        )
+        .child(hairline(p));
+    let actions = row().w_full().flex_wrap().gap(Space::X8).items_center();
+    let mut actions = actions;
+    for (name, action) in ACTIONS {
+        let visible = match (review, name) {
+            (true, "Dismiss") => "Keep current",
+            (true, "Accept") => "Use the new one",
+            _ => name,
+        };
+        let handle = handle.clone();
+        let action_button = action_button(
+            visible,
+            action,
+            &format!("memory-deck-{name}"),
+            action == "a",
+            action == "a" && unapplied_comment(pp),
+            p,
+            move |s, tx| handle(s, action, tx),
+        );
+        actions = actions.child(action_button);
+        if name == "Edit" {
+            actions = actions.child(el().grow(1.0).min_w(Space::X8));
+        }
+    }
+    shell.child(actions)
+}
+
+/// A small heading with its text close under it, spaced like the Sources block.
+fn titled(heading: &str, body: El, p: Palette) -> El {
+    col()
+        .w_full()
+        .gap(Space::X4)
+        .child(spaced_caps(heading, p))
+        .child(body)
+}
+
+fn warning(s: &State, pr: &sidenote::core::memory::MemoryProposal) -> Option<&'static str> {
+    let target = pr.target_id.as_deref().and_then(|id| s.memory.record(id));
+    if pr.op != ProposalOp::Add && target.is_none() {
+        Some("The claim this refers to is gone or no longer active. Accepting will refuse.")
+    } else if target.is_some_and(|t| !pr.matches_target_version(t)) {
+        Some("This claim changed after the check suggested it. Accepting will refuse.")
+    } else {
+        None
+    }
 }
 
 fn act(s: &mut State, pp: &PendingProposal, next: &str, action: &str, tx: &mut Tx) {
