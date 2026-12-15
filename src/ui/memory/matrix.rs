@@ -15,9 +15,6 @@ const COMPACT_AT: f32 = 700.0;
 const PROJECT_AT: f32 = 800.0;
 const MIX_BASE: f32 = 0.15;
 const MIX_SPREAD: f32 = 0.30;
-/// Dark pages lighten faster as the fill mixes in, so a smaller range keeps the numbers readable.
-const MIX_SPREAD_DARK: f32 = 0.10;
-const MIX_BASE_DARK: f32 = 0.04;
 
 type Counts = HashMap<String, [CellCounts; 6]>;
 
@@ -435,23 +432,20 @@ pub(super) fn page_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     handled
 }
 
+/// The page colour with a share of the button fill. Mixed in Oklab, because linear light turns the olive grey.
+pub(super) fn heat(p: Palette, share: f32) -> rune::Color {
+    let (page, fill) = (p.bg.to_oklab(), p.button_fill.to_oklab());
+    rune::Color::from_oklab(std::array::from_fn(|i| {
+        page[i] + (fill[i] - page[i]) * share
+    }))
+}
+
 fn cell_fill(cell: CellCounts, max_waiting: usize, p: Palette) -> rune::Color {
     if cell.waiting == 0 {
         return p.chip;
     }
     let share = cell.waiting as f32 / max_waiting.max(1) as f32;
-    let (base, spread) = if p.bg.g < p.ink.g {
-        (MIX_BASE_DARK, MIX_SPREAD_DARK)
-    } else {
-        (MIX_BASE, MIX_SPREAD)
-    };
-    let mix = base + spread * share.min(1.0);
-    rune::Color {
-        r: p.bg.r * (1.0 - mix) + p.button_fill.r * mix,
-        g: p.bg.g * (1.0 - mix) + p.button_fill.g * mix,
-        b: p.bg.b * (1.0 - mix) + p.button_fill.b * mix,
-        ..p.bg
-    }
+    heat(p, MIX_BASE + MIX_SPREAD * share.min(1.0))
 }
 
 fn cell_el(
@@ -608,14 +602,17 @@ pub(super) fn body(s: &State, width: f32, p: Palette) -> El {
         .gap(Space::X12)
         .items_center()
         .mt(Space::X10)
-        .child(
+        .children((data.total_disagrees > 0).then(|| {
             row()
                 .gap(Space::X6)
                 .items_center()
                 .child(dot(Space::X7, p.warn))
-                .child(roles::META.line("disagrees with something remembered", p.faint)),
-        )
-        .child(roles::META.line("Stronger colour means more waiting", p.faint));
+                .child(roles::META.line("disagrees with something remembered", p.faint))
+        }))
+        .children(
+            (data.max_waiting > 0)
+                .then(|| roles::META.line("Stronger colour means more waiting", p.faint)),
+        );
     col()
         .key("memory-matrix")
         .w_full()
