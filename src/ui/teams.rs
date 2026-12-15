@@ -352,10 +352,11 @@ pub(super) fn editor(s: &State, k: &Kit, p: Palette) -> El {
                     .key("team-aliases")
                     .w_full(),
             );
-        if let Some(original) = &editor.original {
-            if editor.remove_confirm {
-                let original = original.clone();
-                out = out
+        if let Some(original) = &editor.original
+            && editor.remove_confirm
+        {
+            let original = original.clone();
+            out = out
                     .child(
                         roles::SMALL
                             .wrap(
@@ -387,7 +388,6 @@ pub(super) fn editor(s: &State, k: &Kit, p: Palette) -> El {
                                     }),
                             ),
                     );
-            }
         }
     }
     let mut footer = row()
