@@ -394,7 +394,11 @@ pub(super) fn comment_editor(
                     .height(36.0)
                     .build(k)
                     .key("memory-comment-input")
-                    .focus_return("memory-pane")
+                    .focus_return(if layout::pending_only(s.memory.tab) {
+                        "memory-deck-card"
+                    } else {
+                        "memory-pane"
+                    })
                     .w_full(),
             )
             .child(
