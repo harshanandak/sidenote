@@ -60,6 +60,17 @@ pub struct Palette {
     pub button_pressed: Color,
     pub button_primary_hover: Color,
     pub button_primary_pressed: Color,
+    /// The selected segment fill. Light is the card surface; dark sits above the chip track.
+    pub segment_on: Color,
+    /// The text-field edge. Light is the strong border; dark clears the card and chip fills.
+    pub field_line: Color,
+}
+
+impl Palette {
+    /// Dark palettes put light ink on dark surfaces.
+    pub(super) fn is_dark(self) -> bool {
+        self.ink.luminance() > self.card.luminance()
+    }
 }
 
 fn hex(value: &str) -> Color {
@@ -137,6 +148,8 @@ pub(super) fn palette_epoch(p: &Palette) -> u64 {
         p.button_pressed,
         p.button_primary_hover,
         p.button_primary_pressed,
+        p.segment_on,
+        p.field_line,
     ] {
         for part in [color.r, color.g, color.b, color.a] {
             hash.value(u64::from(part.to_bits()));
@@ -197,7 +210,14 @@ struct MeaningTokens {
     search_highlight: Color,
     shadow: Color,
     scrim: Color,
+    segment_on: Color,
+    field_line: Color,
 }
+
+/// The dark selected-segment fill: lighter than every preset's chip track.
+const SEGMENT_ON_DARK: &str = "#5f6459";
+/// The dark field edge: clears the card fill and every preset's chip by 1.8:1 or more.
+const FIELD_LINE_DARK: &str = "#6a7061";
 
 mod classic {
     use super::{MeaningTokens, SurfaceTokens, TextTokens, hex};
@@ -309,6 +329,8 @@ mod classic {
             search_highlight: pick(AMBER_100, AMBER_900),
             shadow: pick(GREY_900_1F, BLACK_66),
             scrim: pick(GREY_900_73, BLACK_B3),
+            segment_on: pick(GREY_0, super::SEGMENT_ON_DARK),
+            field_line: pick(GREY_200, super::FIELD_LINE_DARK),
         }
     }
 }
@@ -391,6 +413,8 @@ fn olive(dark: bool) -> MeaningTokens {
         warning_fill: pick("#f8ead2", "#2e2414"),
         shadow: pick("#2f3a281f", "#00000066"),
         scrim: pick("#1f211873", "#000000b3"),
+        segment_on: pick("#fffdf8", SEGMENT_ON_DARK),
+        field_line: pick("#d8ceb9", FIELD_LINE_DARK),
         ..base
     }
 }
@@ -436,6 +460,8 @@ fn lime(dark: bool) -> MeaningTokens {
         warning_fill: pick("#f8ead2", "#2e2414"),
         shadow: pick("#14160f1f", "#00000066"),
         scrim: pick("#14160f73", "#000000b3"),
+        segment_on: pick("#ffffff", SEGMENT_ON_DARK),
+        field_line: pick("#d6dbc8", FIELD_LINE_DARK),
         ..base
     }
 }
@@ -481,6 +507,8 @@ fn rose_clay(dark: bool) -> MeaningTokens {
         warning_fill: pick("#f8ead2", "#2e2414"),
         shadow: pick("#2a17191f", "#00000066"),
         scrim: pick("#2a171973", "#000000b3"),
+        segment_on: pick("#fffbfa", SEGMENT_ON_DARK),
+        field_line: pick("#e5cfc9", FIELD_LINE_DARK),
         ..base
     }
 }
@@ -697,6 +725,8 @@ fn component_palette(tokens: &MeaningTokens) -> Palette {
         button_pressed: tokens.quiet_pressed_overlay,
         button_primary_hover: tokens.accent_hover_overlay,
         button_primary_pressed: tokens.accent_pressed_overlay,
+        segment_on: tokens.segment_on,
+        field_line: tokens.field_line,
     }
 }
 
@@ -730,6 +760,11 @@ pub fn kit(p: &Palette) -> Kit {
     kit.c.text_accent = p.link.unwrap_or(p.ink);
     kit.c.knob = Color::WHITE;
     kit.c.text_faint = p.faint;
+    if p.is_dark() {
+        kit.c.border_base = p.field_line;
+        let look = rune_kit::SwitchLook::flat(&kit);
+        kit.metrics.switch_look = Some(look);
+    }
     kit.ty.ui = super::roles::CONTROL.style();
     kit.ty.small = super::roles::META.style();
     kit
@@ -917,6 +952,8 @@ mod token_tests {
                     "#00000029",
                     "#ffffff24",
                 ),
+                ("segment_on", p.segment_on, "#ffffff", "#5f6459"),
+                ("field_line", p.field_line, "#dcd9d2", "#6a7061"),
             ] {
                 assert_eq!(
                     actual,
@@ -978,6 +1015,8 @@ mod token_tests {
                     p.button_primary_pressed,
                     olive.button_primary_pressed,
                 ),
+                ("segment_on", p.segment_on, olive.segment_on),
+                ("field_line", p.field_line, olive.field_line),
             ] {
                 assert_eq!(actual, expected, "{name}, dark={dark}");
             }
@@ -1083,6 +1122,53 @@ mod preset_role_tests {
             );
             assert_eq!(p.sidebar.line, hex("#3f4337"));
             assert_eq!(p.page.button_border, hex("#3f4337"));
+        }
+    }
+
+    #[test]
+    fn dark_segment_field_and_switch_edges_clear_their_targets() {
+        for preset in PRESETS {
+            let p = preset_palettes(preset, None, true).page;
+            let segment = ratio(p.segment_on, p.chip);
+            assert!(
+                segment >= 1.35,
+                "{preset:?} segment vs track: {segment:.2}:1"
+            );
+            assert!(
+                p.segment_on.luminance() > p.chip.luminance(),
+                "{preset:?} segment is not raised over its track"
+            );
+            let label = ratio(p.ink, p.segment_on);
+            assert!(label >= 4.5, "{preset:?} label on segment: {label:.2}:1");
+            for (name, fill) in [("card", p.card), ("chip", p.chip)] {
+                let edge = ratio(p.field_line, fill);
+                assert!(edge >= 1.8, "{preset:?} field edge vs {name}: {edge:.2}:1");
+            }
+            let knob = ratio(p.switch_knob, p.switch_on);
+            assert!(knob >= 3.0, "{preset:?} knob vs on-track: {knob:.2}:1");
+            let k = kit(&p);
+            assert_eq!(k.c.border_base, p.field_line, "{preset:?}");
+            let look = k.metrics.switch_look.expect("dark flat switch look");
+            assert!(!look.knob_depth && !look.sheen, "{preset:?}");
+        }
+    }
+
+    #[test]
+    fn light_segment_and_field_values_are_unchanged() {
+        use ThemePreset::{Lime, Olive, RoseClay};
+
+        for (preset, card, field) in [
+            (Olive, "#fffdf8", "#d8ceb9"),
+            (Lime, "#ffffff", "#d6dbc8"),
+            (RoseClay, "#fffbfa", "#e5cfc9"),
+        ] {
+            let p = preset_palettes(preset, None, false).page;
+            assert_eq!(p.segment_on, hex(card), "{preset:?}");
+            assert_eq!(p.segment_on, p.card, "{preset:?}");
+            assert_eq!(p.field_line, hex(field), "{preset:?}");
+            assert_eq!(p.field_line, p.button_border, "{preset:?}");
+            let k = kit(&p);
+            assert!(k.metrics.switch_look.is_none(), "{preset:?}");
         }
     }
 
