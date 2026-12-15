@@ -164,8 +164,7 @@ pub(super) fn toolbar(
                         }
                         match event.key {
                             Key::Enter if !tx.key_repeat() => s.set_memory_view(choice),
-                            Key::Down => move_cursor(s, 1, tx),
-                            Key::Up => move_cursor(s, -1, tx),
+                            Key::Down | Key::Up => return on_key(s, event, tx),
                             _ => return false,
                         }
                         true
