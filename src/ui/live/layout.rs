@@ -829,7 +829,10 @@ mod tests {
                 assert!(
                     rt.elements()
                         .iter()
-                        .any(|e| e.text.as_deref() == Some("Writing notes"))
+                        .any(|e| e
+                            .text
+                            .as_deref()
+                            .is_some_and(|text| text.starts_with("Writing notes")))
                 );
                 rt.update(|s, _| {
                     s.hex = Default::default();

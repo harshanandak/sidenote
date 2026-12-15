@@ -198,8 +198,9 @@ pub fn section(s: &State, p: Palette) -> El {
         )
         .a11y_hidden();
         let paste = agent.status == Status::NotAdded && !client.adds_by_cli();
+        let phone = s.app_w.get() < super::hex::settings::DRAWER_AT;
         let mut control = row().items_center().flex_wrap().gap(Space::X8);
-        if s.app_w.get() < super::hex::settings::DRAWER_AT {
+        if phone {
             control = control.w_full();
         }
         if paste {
@@ -260,7 +261,10 @@ pub fn section(s: &State, p: Palette) -> El {
             }
             control = control.child(action);
         }
-        control = control.child(el().grow(1.0)).child(chevron);
+        if phone {
+            control = control.child(el().grow(1.0));
+        }
+        control = control.child(chevron);
         body = body.child(
             super::hex::settings::setting_row(
                 s,
