@@ -212,7 +212,7 @@ fn generate_control_blocked(s: &State, control: &meeting_state::Control) -> bool
     let Some(saved) = s.meetings.iter().find(|m| &m.id == id) else {
         return false;
     };
-    saved.device.is_some() || crate::ui::meeting::reading::empty_summary_generate_offered(s, saved)
+    saved.device.is_some() || crate::ui::meeting::reading::summary_pane_generates(s, saved)
 }
 
 fn control_status(s: &State, view: &meeting_state::MeetingView) -> RecordingStatus {

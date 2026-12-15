@@ -482,7 +482,7 @@ fn decisions_first(points: &[Point]) -> Vec<(usize, &Point)> {
     blocks.into_iter().flatten().collect()
 }
 
-pub(in crate::ui) fn empty_summary_generate_offered(s: &State, m: &Meeting) -> bool {
+fn empty_summary_generate_offered(s: &State, m: &Meeting) -> bool {
     if s.selected.as_deref() != Some(m.id.as_str())
         || s.meeting_tab != Tab::Summary
         || s.meeting_ui.tabs
@@ -498,6 +498,14 @@ pub(in crate::ui) fn empty_summary_generate_offered(s: &State, m: &Meeting) -> b
     let summary = draft.as_ref().unwrap_or(&m.summary);
     let has_steps = next_steps(s, m).next().is_some();
     (!m.has_summary() && draft.is_none()) || !summary_has_content(summary, has_steps)
+}
+
+/// Whether the open Summary tab already shows a button that writes this meeting's
+/// summary. A banner replaces the empty summary, and some banners have no such button.
+pub(in crate::ui) fn summary_pane_generates(s: &State, m: &Meeting) -> bool {
+    empty_summary_generate_offered(s, m)
+        && notes_status::meeting_banner(s, m, crate::ui::theme::palette(false))
+            .is_none_or(|banner| banner.generates)
 }
 
 fn empty_summary(s: &State, m: &Meeting, p: Palette) -> El {
@@ -2307,6 +2315,33 @@ mod tests {
             1,
             "Generate pill missing on the empty Your notes tab"
         );
+
+        rt.update(|s, _| s.set_meeting_tab(Tab::Summary));
+        for (record, banner_retries) in [
+            (r#"{"state":"input_blocked"}"#, false),
+            (r#"{"state":"empty"}"#, false),
+            (r#"{"state":"timed_out"}"#, true),
+            (r#"{"state":"backend_error","exit":1}"#, true),
+        ] {
+            rt.update(|s, _| {
+                let job: crate::ui::notes_status::Job = serde_json::from_str(record).unwrap();
+                s.ai_notes.jobs.insert(id.clone(), job);
+            });
+            rt.settle_all();
+            rt.frame(0.0);
+            element(&rt, "notes-state-banner");
+            let shown = |key: &str| {
+                rt.elements()
+                    .iter()
+                    .any(|el| !el.exiting && el.key.as_deref() == Some(key))
+            };
+            assert_eq!(shown("notes-state-retry"), banner_retries, "{record}");
+            assert_eq!(
+                shown("meeting-generate"),
+                !banner_retries,
+                "the Summary tab needs exactly one way to write notes for {record}"
+            );
+        }
         isolated_process::acknowledge_pass();
     }
 
