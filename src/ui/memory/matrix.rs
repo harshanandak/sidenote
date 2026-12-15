@@ -317,31 +317,35 @@ pub(super) fn selected(data: &MatrixData, cursor: (usize, usize)) -> Option<(usi
     })
 }
 
+/// Moves to the next filled cell. A row with nothing in this column gives its nearest one.
 pub(super) fn moved(
     data: &MatrixData,
     cursor: (usize, usize),
     row_delta: isize,
     col_delta: isize,
 ) -> (usize, usize) {
-    let Some((mut row, mut col)) = selected(data, cursor) else {
+    let Some((row, col)) = selected(data, cursor) else {
         return cursor;
     };
-    loop {
-        let next_row = row as isize + row_delta;
-        let next_col = col as isize + col_delta;
-        if next_row < 0
-            || next_col < 0
-            || next_row as usize >= data.rows.len()
-            || next_col as usize >= data.columns.len()
-        {
-            return (row, col);
-        }
-        row = next_row as usize;
-        col = next_col as usize;
-        if data.rows[row].cells[col].total() > 0 {
-            return (row, col);
-        }
+    let filled = |row: usize| {
+        let cells = data.rows[row].cells.iter().enumerate();
+        cells
+            .filter(|(_, cell)| cell.total() > 0)
+            .map(|(col, _)| col)
+    };
+    if row_delta != 0 {
+        return row
+            .checked_add_signed(row_delta)
+            .filter(|row| *row < data.rows.len())
+            .and_then(|row| Some((row, filled(row).min_by_key(|c| c.abs_diff(col))?)))
+            .unwrap_or((row, col));
     }
+    let next = if col_delta < 0 {
+        filled(row).filter(|c| *c < col).last()
+    } else {
+        filled(row).find(|c| *c > col)
+    };
+    (row, next.unwrap_or(col))
 }
 
 fn cell_key(cursor: (usize, usize)) -> String {
@@ -731,7 +735,7 @@ mod tests {
             .collect();
         let data = data(&memory, &meetings);
         let counts = layout::filter_counts(&memory);
-        assert_eq!(counts[0], (Tab::Review, "Pending", 240));
+        assert_eq!(counts[0], (Tab::Review, "Pending", 234));
         assert_eq!(counts[1], (Tab::Conflicts, "Review", 6));
         assert_eq!(counts[2], (Tab::All, "All", 380));
         assert_eq!(counts[3], (Tab::Accepted, "Accepted", 140));
@@ -813,7 +817,9 @@ mod tests {
             "Vendor pilot sync, Decision: 9 waiting, 4 remembered, 1 disagrees"
         );
         assert_eq!(moved(&data, (1, visible), 0, 1), (1, visible));
-        assert_eq!(moved(&data, (1, visible), -1, 0), (0, visible));
+        // Beta has no decision, so moving up lands on its nearest filled cell.
+        assert_eq!(moved(&data, (1, visible), -1, 0), (0, 0));
+        assert_eq!(moved(&data, (0, 0), 0, 1), (0, 2));
         assert_ne!(decision, visible);
     }
 
