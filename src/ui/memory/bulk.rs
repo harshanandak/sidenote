@@ -693,4 +693,262 @@ mod tests {
         assert_eq!(rt.state.memory.last_decision.len(), 1);
         assert!(rt.state.memory.bulk_ask.is_none());
     }
+
+    #[cfg(feature = "tear-model")]
+    mod tear_model {
+        use super::*;
+        use std::collections::BTreeSet;
+        use tear_pbt::prelude::*;
+
+        #[derive(Clone, Copy, Debug)]
+        enum Act {
+            Accept(u32),
+            Dismiss(u32),
+            AcceptPair(u32),
+            DismissPair(u32),
+            Undo,
+            EmptyAccept,
+            AskDismiss,
+            ConfirmAsk,
+            CancelAsk,
+            RefreshAsk,
+        }
+
+        struct Fx {
+            _root: tempfile::TempDir,
+            store: MemoryStore,
+            shown: Vec<PendingProposal>,
+            mem: MemState,
+            last_decided: Vec<String>,
+        }
+
+        fn fx() -> Fx {
+            let root = tempfile::tempdir().unwrap();
+            let store = write_store(root.path());
+            let shown: Vec<PendingProposal> = store.load().unwrap().proposals[..3].to_vec();
+            let mem = MemState {
+                proposals: shown.clone(),
+                ..Default::default()
+            };
+            Fx {
+                _root: root,
+                store,
+                shown,
+                mem,
+                last_decided: Vec::new(),
+            }
+        }
+
+        fn status_of(rows: &[(String, ProposalStatus)], id: &str) -> ProposalStatus {
+            rows.iter()
+                .find(|(row_id, _)| row_id == id)
+                .map(|(_, status)| *status)
+                .unwrap_or_else(|| panic!("missing proposal {id}"))
+        }
+
+        fn reload(fx: &mut Fx) {
+            fx.mem.proposals = fx.store.load().unwrap().proposals;
+        }
+
+        fn batch(fx: &mut Fx, accept: bool, items: &[PendingProposal], step: usize) {
+            let before = statuses(&fx.store);
+            let (ok, failed) = run_batch(&fx.store, accept, items);
+            let after = statuses(&fx.store);
+            prop_assert_eq!(ok + failed.len(), items.len(), "batch-count step {step}");
+            let selected: BTreeSet<String> =
+                items.iter().map(|pp| pp.proposal.id.clone()).collect();
+            for (id, status) in &before {
+                if !selected.contains(id) {
+                    prop_assert_eq!(
+                        status_of(&after, id),
+                        *status,
+                        "outside-selection-untouched step {step}: {id}"
+                    );
+                }
+            }
+            for (id, _) in &failed {
+                prop_assert_eq!(
+                    status_of(&after, id),
+                    status_of(&before, id),
+                    "failed-item-unchanged step {step}: {id}"
+                );
+            }
+            let ids = decided(items, &failed);
+            for (id, _) in &failed {
+                prop_assert!(
+                    !ids.contains(id),
+                    "decided-excludes-failed step {step}: {id}"
+                );
+            }
+            let changed: Vec<String> = ids
+                .iter()
+                .filter(|id| {
+                    status_of(&before, id) == ProposalStatus::Pending
+                        && status_of(&after, id) != ProposalStatus::Pending
+                })
+                .cloned()
+                .collect();
+            prop_assert_eq!(&changed, &ids, "decided-changed step {step}");
+            let undo = undo_for(&fx.store.load().unwrap().events, &ids);
+            prop_assert_eq!(undo.len(), ids.len(), "undo-count step {step}");
+            if !undo.is_empty() {
+                let count = undo.len();
+                prop_assert_eq!(count, changed.len(), "undo-matches-batch step {step}");
+                fx.mem.last_decision = undo;
+                fx.last_decided = changed;
+            }
+            reload(fx);
+        }
+
+        fn undo(fx: &mut Fx, step: usize) {
+            let before = statuses(&fx.store);
+            let had = std::mem::take(&mut fx.mem.last_decision);
+            let expected = if had.is_empty() {
+                Vec::new()
+            } else {
+                fx.last_decided.clone()
+            };
+            let done = run_undo(&fx.store, &had);
+            let after = statuses(&fx.store);
+            prop_assert_eq!(done.restored, had.len(), "undo-restored-count step {step}");
+            prop_assert!(
+                done.reason.is_none(),
+                "undo-succeeds step {step}: {:?}",
+                done.reason
+            );
+            let restored: BTreeSet<String> = after
+                .iter()
+                .filter(|(id, status)| {
+                    *status == ProposalStatus::Pending
+                        && status_of(&before, id) != ProposalStatus::Pending
+                })
+                .map(|(id, _)| id.clone())
+                .collect();
+            let wanted: BTreeSet<String> = expected.iter().cloned().collect();
+            prop_assert_eq!(&restored, &wanted, "undo-restores-exactly step {step}");
+            for (id, status) in &before {
+                if !wanted.contains(id) {
+                    prop_assert_eq!(
+                        status_of(&after, id),
+                        *status,
+                        "undo-outside-batch-untouched step {step}: {id}"
+                    );
+                }
+            }
+            fx.mem.last_decision = done.remaining.clone();
+            if done.remaining.is_empty() {
+                fx.last_decided.clear();
+            }
+            reload(fx);
+        }
+
+        fn apply(fx: &mut Fx, act: Act, step: usize) {
+            match act {
+                Act::Accept(i) => batch(fx, true, &[fx.shown[i as usize % 3].clone()], step),
+                Act::Dismiss(i) => batch(fx, false, &[fx.shown[i as usize % 3].clone()], step),
+                Act::AcceptPair(i) => {
+                    let at = i as usize % 3;
+                    let items = vec![fx.shown[at].clone(), fx.shown[(at + 1) % 3].clone()];
+                    batch(fx, true, &items, step);
+                }
+                Act::DismissPair(i) => {
+                    let at = i as usize % 3;
+                    let items = vec![fx.shown[at].clone(), fx.shown[(at + 1) % 3].clone()];
+                    batch(fx, false, &items, step);
+                }
+                Act::Undo => undo(fx, step),
+                Act::EmptyAccept => {
+                    let before = statuses(&fx.store);
+                    let (ok, failed) = run_batch(&fx.store, true, &[]);
+                    prop_assert_eq!((ok, failed.len()), (0, 0), "empty-batch step {step}");
+                    prop_assert_eq!(statuses(&fx.store), before, "empty-untouched step {step}");
+                }
+                Act::AskDismiss => {
+                    let before = statuses(&fx.store);
+                    let items = fx.shown[..2].to_vec();
+                    let outcome = begin_state(
+                        &mut fx.mem,
+                        Request {
+                            accept: false,
+                            items,
+                            label: "Synthetic note".into(),
+                            staying: 0,
+                            from_key: false,
+                        },
+                    );
+                    prop_assert!(outcome.is_none(), "ask-not-launched step {step}");
+                    prop_assert!(fx.mem.bulk_ask.is_some(), "ask-shown step {step}");
+                    prop_assert_eq!(statuses(&fx.store), before, "ask-untouched step {step}");
+                }
+                Act::ConfirmAsk => {
+                    if let Some(ask) = fx.mem.bulk_ask.take() {
+                        let items = ask.items.clone();
+                        batch(fx, ask.accept, &items, step);
+                    }
+                }
+                Act::CancelAsk => {
+                    let before = statuses(&fx.store);
+                    fx.mem.bulk_ask = None;
+                    prop_assert_eq!(statuses(&fx.store), before, "cancel-untouched step {step}");
+                }
+                Act::RefreshAsk => {
+                    reload(fx);
+                    drop_stale_ask(&mut fx.mem);
+                }
+            }
+        }
+
+        fn check(fx: &Fx, step: usize) {
+            let rows = statuses(&fx.store);
+            prop_assert_eq!(rows.len(), 26, "proposal-count step {step}");
+            let mut ids: Vec<String> = rows.iter().map(|(id, _)| id.clone()).collect();
+            ids.sort();
+            let expected: Vec<String> = (0..26).map(|i| format!("p{i}")).collect();
+            let mut wanted = expected.clone();
+            wanted.sort();
+            prop_assert_eq!(ids, wanted, "proposal-ids step {step}");
+            prop_assert_eq!(
+                fx.mem.last_decision.len(),
+                fx.last_decided.len(),
+                "last-decision-size step {step}"
+            );
+            if let Some(ask) = &fx.mem.bulk_ask {
+                prop_assert_eq!(ask.items.len(), 2, "ask-size step {step}");
+            }
+        }
+
+        #[test]
+        fn memory_bulk_tear_model() {
+            let act = r#gen::one_of([
+                r#gen::u32_range(0..=2).map(Act::Accept),
+                r#gen::u32_range(0..=2).map(Act::Dismiss),
+                r#gen::u32_range(0..=2).map(Act::AcceptPair),
+                r#gen::u32_range(0..=2).map(Act::DismissPair),
+                r#gen::constant(Act::Undo),
+                r#gen::constant(Act::EmptyAccept),
+                r#gen::constant(Act::AskDismiss),
+                r#gen::constant(Act::ConfirmAsk),
+                r#gen::constant(Act::CancelAsk),
+                r#gen::constant(Act::RefreshAsk),
+            ]);
+            let sequences = r#gen::vec(act, 0..=12);
+            property(sequences, |cx, acts| {
+                cx.collect(match acts.len() {
+                    0..=4 => "short",
+                    5..=9 => "medium",
+                    _ => "long",
+                });
+                let mut fx = fx();
+                check(&fx, 0);
+                for (index, act) in acts.iter().enumerate() {
+                    apply(&mut fx, *act, index + 1);
+                    check(&fx, index + 1);
+                }
+            })
+            .seed(42)
+            .runs(48)
+            .max_shrink_trials(400)
+            .check();
+        }
+    }
 }
