@@ -1161,8 +1161,6 @@ fn native_parts_sync_retries_adoption_once_the_manifest_lands() {
 
     let live = state.live.as_ref().unwrap();
     let session = live.session.as_ref().unwrap();
-    // Surface why adoption declined before cleanup removes the evidence;
-    // adopt_part itself collapses the rejection to false.
     let rejection =
         session.adoption_rejection_reason(&root, &hex_dir, Some("1765262400000-7"), true);
     let adopted = (

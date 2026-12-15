@@ -10,9 +10,6 @@ struct Paths {
 }
 static PATHS: OnceLock<Paths> = OnceLock::new();
 thread_local! {static READ_ONLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };}
-// Test seam: a test thread may point state/meetings/peers at its own temporary
-// root so parallel filesystem-mutating tests never scan each other's records.
-// Only the calling thread sees the override; production code never sets it.
 thread_local! {
     static TEST_SCOPED: std::cell::RefCell<Option<TestScopedPaths>> =
         const { std::cell::RefCell::new(None) };

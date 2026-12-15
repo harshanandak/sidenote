@@ -9,7 +9,7 @@ use std::{path::PathBuf, sync::OnceLock};
 /// test; its state, meetings and peers folders start empty and are removed
 /// on drop. The override is thread-local, so keep the filesystem work this
 /// scopes on the test thread itself.
-#[allow(dead_code)] // Not every target including this module scopes its tests.
+#[allow(dead_code)]
 pub struct Scoped {
     _root: tempfile::TempDir,
     previous: Option<sidenote::core::TestScopedPaths>,
@@ -21,7 +21,7 @@ impl Drop for Scoped {
     }
 }
 
-#[allow(dead_code)] // Not every target including this module scopes its tests.
+#[allow(dead_code)]
 pub fn scoped() -> Scoped {
     isolate();
     let project = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
