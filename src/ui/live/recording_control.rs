@@ -834,7 +834,6 @@ mod tests {
                     };
                     let pane = rect("live-pane");
                     let header = rect("screen-header");
-                    let frame = rect("page-frame");
                     let ask = rect("ask-pill");
                     let notes = rect("live-notes");
                     let context = format!("{phase:?} at {width}x{height} with sidebar open={open}");
@@ -844,30 +843,47 @@ mod tests {
                         "{context}"
                     );
                     assert_eq!(pane[2], width - nav::width(&rt.state), "{context}");
-                    let lead = if pane[2] >= 600.0 { 38.0 } else { 0.0 };
-                    assert_eq!(
-                        header[0] - frame[0],
-                        if lead > 0.0 { 0.0 } else { 16.0 },
-                        "{context}"
-                    );
-                    assert_eq!(
-                        header[2],
-                        if lead > 0.0 {
-                            (pane[2] - 16.0).min(678.0)
-                        } else {
-                            (pane[2] - 32.0).min(640.0)
-                        },
-                        "{context}"
-                    );
-                    assert_eq!(notes[0], header[0] + lead, "{context}");
+                    let pane_w = pane[2];
+                    let wide = pane_w >= 1040.0;
+                    let strip = pane_w >= 704.0;
+                    let side = if strip {
+                        0.0
+                    } else {
+                        16.0f32.max((pane_w - 640.0) / 2.0)
+                    };
+                    let column_w = if strip {
+                        640.0
+                    } else {
+                        (pane_w - 2.0 * side).max(0.0)
+                    };
+                    let lead = if pane_w < 600.0 || (!strip && side < 30.0) {
+                        0.0
+                    } else if wide {
+                        ((pane_w - 1040.0) / 2.0 + 32.0).min(38.0)
+                    } else if strip {
+                        ((pane_w - 640.0) / 2.0).min(38.0)
+                    } else {
+                        side.min(38.0)
+                    };
+                    let rail_slot = if wide { 336.0 } else { 0.0 };
+                    let body_x = if strip {
+                        pane[0] + (pane_w - 640.0 - rail_slot) / 2.0
+                    } else {
+                        pane[0] + side
+                    };
+                    assert_eq!(header[0], body_x - lead, "{context}");
+                    assert_eq!(header[2], column_w + lead, "{context}");
+                    assert_eq!(notes[0], body_x, "{context}");
+                    assert_eq!(notes[2], column_w, "{context}");
                     assert!(ask[2] <= (pane[2] - 32.0).min(640.0), "{context}");
                     assert!(rt.find("live-transcript-surface").is_none(), "{context}");
                     assert!(
                         (ask[0] + ask[2]
-                            - (pane[0] + pane[2] / 2.0 + (pane[2] - 32.0).min(640.0) / 2.0))
+                            - (pane[0] + pane[2] / 2.0 + (pane[2] - 32.0).min(640.0) / 2.0
+                                - rail_slot / 2.0))
                             .abs()
                             <= 1.0,
-                        "{context}"
+                        "{context}: ask {ask:?} pane {pane:?}"
                     );
                     assert!(
                         (pane[1] + pane[3] - ask[1] - ask[3] - 20.0).abs() <= 1.0,
@@ -895,10 +911,11 @@ mod tests {
                     let ask = rect("ask-pill");
                     assert!(
                         (ask[0] + ask[2]
-                            - (pane[0] + pane[2] / 2.0 + (pane[2] - 32.0).min(640.0) / 2.0))
+                            - (pane[0] + pane[2] / 2.0 + (pane[2] - 32.0).min(640.0) / 2.0
+                                - rail_slot / 2.0))
                             .abs()
                             <= 1.0,
-                        "{context}"
+                        "{context}: ask {ask:?} pane {pane:?}"
                     );
                     assert!(
                         (pane[1] + pane[3] - ask[1] - ask[3] - 20.0).abs() <= 1.0,
