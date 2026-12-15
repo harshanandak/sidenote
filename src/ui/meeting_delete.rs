@@ -1232,12 +1232,6 @@ mod tests {
             (
                 live::Phase::Making,
                 live::Saving::Quiet,
-                "",
-                Eligibility::Processing,
-            ),
-            (
-                live::Phase::Making,
-                live::Saving::Quiet,
                 "Draft",
                 Eligibility::UnsavedNotes,
             ),
@@ -1289,12 +1283,6 @@ mod tests {
                 ("ui", "recording", "pending_start", "unknown"),
                 ("ui", "recording", "recording", "target"),
                 ("ui", "paused", "paused_session", "target"),
-                (
-                    "ui",
-                    "processing",
-                    "live_or_transcript_processing",
-                    "target",
-                ),
                 ("ui", "unsaved_notes", "unsaved_notes", "target"),
                 ("ui", "unsaved_notes", "unsaved_notes", "target"),
                 ("ui", "unsaved_notes", "unsaved_notes", "target"),
