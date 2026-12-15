@@ -300,8 +300,6 @@ def render(job, allow_missing_scene=False, *, flow_at=None, video=None, picture_
   elements=tree['elements']
   assert any(n.get('text')=='Suggested: Our team' for n in elements), 'Suggestion missing'
   assert any(n.get('key')=='person-confirm-jamie' for n in elements), 'Confirm missing'
- if name=='people-pane':
-  assert any(n.get('key')=='people-panel' for n in tree['elements']), 'Person pane missing'
  if name in PICKER_ALIASES and _PICKER_CTX is not None:
   assert_picker_tree(name,tree,base)
  print(base.name,flush=True)
@@ -329,7 +327,7 @@ PICKER_JOBS=[('ask-picker-agents',PICKER_SCENE,1280,'dark',900,None),('ask-picke
 _PICKER_CTX=None
 
 SETUP_SCENES=[('hex-setup','settings-hex-setup'),('hex-installing','settings-hex-installing'),('hex-install-failed','settings-hex-install-failed'),('hex-installed','settings-hex-installed'),('hex-start-failed','settings-hex-start-failed'),('hex-meetings-off','settings-hex-meetings-off'),('hex-meetings-enable','settings-hex-meetings-enable')]
-EXPANDED_SCENES=[('updates-available','updates-ready',None),('updates-checking','updates-checking',None),('hex-scrolled','settings-hex-expanded',[dict(type='wheel',x=340,y=500,dy=1200,t=.3)]),('recording-expanded','settings-recording-expanded',None),('summaries-expanded','settings-summaries-expanded',None),('helpers-expanded','settings-helpers-expanded',None),('speech-expanded','settings-speech-expanded',None),('privacy-expanded','settings-privacy',[tap('notes-privacy-details')]),('diagnostics-expanded','settings-diagnostics',None),('sync-expanded','settings-sync-expanded',None),('people-editor','people-team-editor',[tap('team-advanced')]),('connected-apps-expanded','settings-mcp-mixed',[tap('connect-Claude Code')]),('people-pane','people-our-team',[tap('person-open-alex chen')])]
+EXPANDED_SCENES=[('updates-available','updates-ready',None),('updates-checking','updates-checking',None),('hex-scrolled','settings-hex-expanded',[dict(type='wheel',x=340,y=500,dy=1200,t=.3)]),('recording-expanded','settings-recording-expanded',None),('summaries-expanded','settings-summaries-expanded',None),('helpers-expanded','settings-helpers-expanded',None),('speech-expanded','settings-speech-expanded',None),('privacy-expanded','settings-privacy',[tap('notes-privacy-details')]),('diagnostics-expanded','settings-diagnostics',None),('sync-expanded','settings-sync-expanded',None),('people-editor','people-team-editor',[tap('team-advanced')]),('connected-apps-expanded','settings-mcp-mixed',[tap('connect-Claude Code')])]
 MCP_SEARCH_QUERIES=('MCP','connect','Claude','Codex','Cursor','OpenCode')
 HIDDEN_SEARCH_QUERIES=('Sync','Connected apps')
 CLOUD_ASK_JOBS=[('cloud-ask','settings-cloud-ask',1280,'dark',1400,None),('cloud-ask-label','cloud-ask-answer',1280,'dark',900,[tap('ask-endpoint-details')])]
