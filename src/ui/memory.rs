@@ -1778,8 +1778,9 @@ fn list_column(
         return settled::all(s, p, narrow);
     }
     // Before layout is available, use the cap and gutters of the rail-free page shell.
-    let width = rune::memo::layout_with("memory-top", |rect| rect[2].min(COLUMN))
+    let page_width = rune::memo::layout_with("memory-top", |rect| rect[2])
         .unwrap_or((list_w - 2.0 * 16.0).clamp(0.0, COLUMN));
+    let width = page_width.min(COLUMN);
     let lay = Lay {
         compact: narrow || width < 700.0,
         project: width >= 800.0,
@@ -1862,7 +1863,12 @@ fn list_column(
         doc = doc
             .child(head)
             .child(layout::toolbar(s, k, p, layer, &counts, narrow).mb(Space::X6));
-        doc = doc.child(deck::body(s, lay, width, p));
+        let deck_width = if layout::pending_only(m.tab) {
+            page_width
+        } else {
+            width
+        };
+        doc = doc.child(deck::body(s, lay, deck_width, p));
         if !layout::pending_only(m.tab) {
             doc = doc.child(col().w_full().max_w(COLUMN).child(record_list(s, width, p)));
         }
@@ -3296,7 +3302,7 @@ mod refresh_tests {
     fn memory_wraps_an_unbroken_source_meeting_title() {
         const MEETING_ID: &str = "synthetic-workshop";
         let title = "W".repeat(64);
-        for (width, column_width) in [(360.0, 328.0), (1320.0, 734.0)] {
+        for (width, column_width, lines) in [(360.0, 328.0, 4.0), (1320.0, 734.0, 2.0)] {
             let mut state = memory_page_state(true);
             state.memory.meeting = Some(MEETING_ID.into());
             state.meetings = vec![sidenote::core::Meeting {
@@ -3326,8 +3332,7 @@ mod refresh_tests {
             let meta = page_rect(&rt, "memory-meeting");
             assert_eq!(header[2], column_width);
             assert!(meta[0] + meta[2] <= header[0] + header[2], "at {width}px");
-            assert_eq!(meta[3] % roles::META.lh, 0.0, "at {width}px");
-            assert!(meta[3] >= roles::META.lh, "at {width}px");
+            assert_eq!(meta[3], lines * roles::META.lh, "at {width}px");
         }
     }
 
