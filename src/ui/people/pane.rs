@@ -250,7 +250,6 @@ fn meeting_row(meeting: &Meeting, today: NaiveDate, p: Palette) -> El {
     let date = meeting.started.map(|d| short_day(d.date_naive(), today));
     pressable(
         row()
-            .w_full()
             .min_h(Size::NAV)
             .gap(Space::X8)
             .items_center()
@@ -344,8 +343,7 @@ fn person_card(s: &State, person: &Person, k: &Kit, p: Palette, shown: [usize; 2
                 .radius(Radius::PILL)
                 .border(Elevation::RING_SPREAD, p.line)
                 .child(icons::draw(&icons::DIARY, 12.0, p.soft))
-                .child(wrap(roles::META, text, p.soft).min_w(0.0))
-                .wrap_anywhere()
+                .child(wrap(roles::META, text, p.soft).shrink().min_w(0.0))
                 .shrink()
                 .min_w(0.0)
         }));

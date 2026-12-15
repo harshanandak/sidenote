@@ -227,6 +227,16 @@ fn person_history() {
         );
         let offset = row[1] - viewport[1];
         assert!(offset.abs() <= 0.5, "row top offset {offset}");
+        let heading = pane(&rt)
+            .into_iter()
+            .find(|el| el.text.as_deref() == Some("RECENT MEETINGS"))
+            .unwrap()
+            .rect;
+        assert_eq!(row[0], heading[0] - 10.0);
+        assert!(
+            row[0] + row[2] > x + w - 28.0,
+            "row stops short of the pane edge: {row:?}"
+        );
     }
     rt.update(|s, _| {
         s.companies.data = Companies::link(&s.store.root, &name, None, Some("".into())).unwrap();
@@ -399,10 +409,8 @@ fn person_pane_meeting_row_opens_by_space() {
 #[test]
 fn person_pane_alias_row_present_and_absent() {
     let mut rt = priya_runtime();
-    let texts: Vec<_> = pane(&rt)
-        .iter()
-        .filter_map(|el| el.text.as_deref())
-        .collect();
+    let card = pane(&rt);
+    let texts: Vec<_> = card.iter().filter_map(|el| el.text.as_deref()).collect();
     assert!(texts.contains(&"Also known as"));
     assert!(texts.contains(&"P Nair"), "{texts:?}");
     rt.update(|s, _| {
@@ -412,10 +420,8 @@ fn person_pane_alias_row_present_and_absent() {
         .unwrap();
     });
     settle(&mut rt);
-    let texts: Vec<_> = pane(&rt)
-        .iter()
-        .filter_map(|el| el.text.as_deref())
-        .collect();
+    let card = pane(&rt);
+    let texts: Vec<_> = card.iter().filter_map(|el| el.text.as_deref()).collect();
     assert!(!texts.contains(&"Also known as"), "{texts:?}");
 }
 
