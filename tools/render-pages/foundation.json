@@ -27,6 +27,11 @@
   ["people-our-team", "people-our-team", 900],
   ["memory", "memory", 900],
   ["memory-panel", "memory-panel", 900],
+  ["memory-pending", "memory-pending", 900],
+  ["memory-review-view", "memory-review-view", 900],
+  ["memory-all", "memory-all", 900],
+  ["memory-accepted", "memory-accepted", 900],
+  ["memory-empty", "memory-empty", 900],
   ["annotations-list", "annotations-list", 900],
   ["settings-appearance", "settings-appearance", 900],
   ["sidebar-meetings", "sidebar-meetings", 900]

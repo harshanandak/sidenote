@@ -92,7 +92,13 @@ def render(job, allow_missing_scene=False, *, flow_at=None, video=None, picture_
  (state/'config.json').write_text(json.dumps(dict(version=1,features=features)),encoding='utf-8')
  (state/'projects.json').write_text(json.dumps(dict(projects=['Northwind Atlas','Northwind Field Guide'],aliases={})),encoding='utf-8')
  meetings=prepare(state)
- if scene in ('memory','memory-panel'):
+ if scene in ('memory-pending','memory-review-view','memory-all','memory-accepted'):
+  from prepare_memory_fixture import prepare_busy
+  meetings=prepare_busy(state,now=datetime(2026,11,10,12,tzinfo=timezone.utc))
+ elif scene=='memory-empty':
+  from prepare_memory_fixture import prepare as prepare_memory
+  meetings=prepare_memory(state,empty=True,now=datetime(2026,11,10,12,tzinfo=timezone.utc))
+ elif scene in ('memory','memory-panel'):
   from prepare_memory_fixture import prepare as prepare_memory
   meetings=prepare_memory(state,now=datetime(2026,11,10,12,tzinfo=timezone.utc))
  if scene.startswith('screens-') or scene in ('meeting-reading-review','tasks-panel','tasks-advanced'):
