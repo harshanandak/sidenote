@@ -327,7 +327,7 @@ PICKER_JOBS=[('ask-picker-agents',PICKER_SCENE,1280,'dark',900,None),('ask-picke
 _PICKER_CTX=None
 
 SETUP_SCENES=[('hex-setup','settings-hex-setup'),('hex-installing','settings-hex-installing'),('hex-install-failed','settings-hex-install-failed'),('hex-installed','settings-hex-installed'),('hex-start-failed','settings-hex-start-failed'),('hex-meetings-off','settings-hex-meetings-off'),('hex-meetings-enable','settings-hex-meetings-enable')]
-EXPANDED_SCENES=[('updates-available','updates-ready',None),('updates-checking','updates-checking',None),('hex-scrolled','settings-hex-expanded',[dict(type='wheel',x=340,y=500,dy=1200,t=.3)]),('recording-expanded','settings-recording-expanded',None),('summaries-expanded','settings-summaries-expanded',None),('helpers-expanded','settings-helpers-expanded',None),('speech-expanded','settings-speech-expanded',None),('privacy-expanded','settings-privacy',[tap('notes-privacy-details')]),('diagnostics-expanded','settings-diagnostics',None),('sync-expanded','settings-sync-expanded',None),('people-editor','people-team-editor',[tap('team-advanced')])]
+EXPANDED_SCENES=[('updates-available','updates-ready',None),('updates-checking','updates-checking',None),('hex-scrolled','settings-hex-expanded',[dict(type='wheel',x=340,y=500,dy=1200,t=.3)]),('recording-expanded','settings-recording-expanded',None),('summaries-expanded','settings-summaries-expanded',None),('helpers-expanded','settings-helpers-expanded',None),('speech-expanded','settings-speech-expanded',None),('privacy-expanded','settings-privacy',[tap('notes-privacy-details')]),('diagnostics-expanded','settings-diagnostics',None),('sync-expanded','settings-sync-expanded',None),('people-editor','people-team-editor',[tap('team-advanced')]),('connected-apps-expanded','settings-mcp-mixed',[tap('connect-Claude Code')])]
 MCP_SEARCH_QUERIES=('MCP','connect','Claude','Codex','Cursor','OpenCode')
 HIDDEN_SEARCH_QUERIES=('Sync','Connected apps')
 CLOUD_ASK_JOBS=[('cloud-ask','settings-cloud-ask',1280,'dark',1400,None),('cloud-ask-label','cloud-ask-answer',1280,'dark',900,[tap('ask-endpoint-details')])]
@@ -896,7 +896,7 @@ def main():
     # The narrow Engine tab is longer than the wide one; the render checks that nothing is cut off.
     jobs.append((name,scene,width,theme,7600 if width==390 and scene.startswith('settings-engine') else height,None))
    for name,scene,events in EXPANDED_SCENES:
-    if args.channel=='stable' and name=='sync-expanded':continue
+    if args.channel=='stable' and name in ('sync-expanded','connected-apps-expanded'):continue
     jobs.append((name,scene,width,theme,2200 if 'expanded' in name or 'editor' in name else 900,events))
  jobs.extend(EXTRA_PICTURE_JOBS)
  mcp_scene='settings-general' if args.channel=='stable' else 'settings-mcp-mixed'
