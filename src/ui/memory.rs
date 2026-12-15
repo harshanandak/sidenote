@@ -3285,9 +3285,11 @@ mod refresh_tests {
             }
             let rt = render_memory_page(state, width);
             assert_eq!(rt.find("memory-panel").is_some(), panel_open);
+            let frame = page_rect(&rt, "page-frame")[2];
+            let gutters = if frame >= 780.0 { 64.0 } else { 32.0 };
             assert_eq!(
                 page_rect(&rt, "screen-header")[2],
-                page_rect(&rt, "page-frame")[2] - 64.0 - 230.0 - 12.0
+                frame - gutters - 230.0 - 12.0
             );
             page_rect(&rt, "mprop-sample")[3]
         });
