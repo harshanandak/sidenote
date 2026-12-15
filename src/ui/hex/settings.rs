@@ -22,12 +22,6 @@ pub struct Settings {
     pub navigation_open: bool,
     /// The settings list is folded away in a window wide enough to show it.
     pub nav_hidden: bool,
-    jump_active: usize,
-    jump_requested: Option<usize>,
-    jump_origin: f32,
-    jump_positions: BTreeMap<usize, f32>,
-    jump_offset: std::rc::Rc<std::cell::Cell<f32>>,
-    jump_max: std::rc::Rc<std::cell::Cell<f32>>,
     pub last_tabs: BTreeMap<String, usize>,
     back: Option<ReturnTo>,
     pub advanced: HashSet<&'static str>,
@@ -276,12 +270,6 @@ pub(crate) fn navigate(s: &mut State, page: Page, tab: usize) {
         s.hex_check_settings();
     }
     s.hex.shell.navigation_open = false;
-    s.hex.shell.jump_active = 0;
-    s.hex.shell.jump_requested = None;
-    s.hex.shell.jump_origin = 0.0;
-    s.hex.shell.jump_positions.clear();
-    s.hex.shell.jump_offset.set(0.0);
-    s.hex.shell.jump_max.set(0.0);
     let tab = tab.min(page.tabs().len().saturating_sub(1));
     s.hex.section = page.section(tab);
     s.hex.select_open = None;
@@ -350,43 +338,6 @@ pub fn tick(s: &mut State, _tx: &mut Tx) -> bool {
     if s.on_hex() && recording_settings && !s.hex.shell.recorder_microphones_loaded {
         refresh_recorder_microphones(s);
         changed = true;
-    }
-    if s.on_hex() && !jump_groups(active(s).0, active(s).1).is_empty() {
-        let offset = s.hex.shell.jump_offset.get();
-        let origin = s.hex.shell.jump_origin;
-        let max = s.hex.shell.jump_max.get();
-        let at_bottom = max > 0.0 && offset + 1.0 >= max;
-        // A clamped scroll can leave several headings visible. Keep the clicked section selected.
-        let requested = s
-            .hex
-            .shell
-            .jump_requested
-            .filter(|_| s.pending_scroll.is_some() || max <= 0.0 || at_bottom);
-        s.hex.shell.jump_requested = requested;
-        let selected = if let Some(requested) = requested {
-            requested
-        } else if at_bottom {
-            s.hex
-                .shell
-                .jump_positions
-                .keys()
-                .next_back()
-                .copied()
-                .unwrap_or(0)
-        } else {
-            s.hex
-                .shell
-                .jump_positions
-                .iter()
-                .filter(|(_, y)| **y - origin <= offset + 24.0)
-                .map(|(i, _)| *i)
-                .next_back()
-                .unwrap_or(0)
-        };
-        if selected != s.hex.shell.jump_active {
-            s.hex.shell.jump_active = selected;
-            changed = true;
-        }
     }
     if s.on_hex() {
         let (page, tab) = active(s);
@@ -1628,30 +1579,11 @@ fn path(page: Page, tab: usize) -> String {
         |name| format!("{} / {name}", page.name()),
     )
 }
-pub(in crate::ui) fn tab_bar(
-    s: &State,
-    p: Palette,
-    jumps: bool,
-    page: Page,
-    selected: usize,
-) -> El {
-    let active = if jumps {
-        s.hex.shell.jump_active
-    } else {
-        selected
-    };
-    let names = if jumps {
-        jump_groups(page, selected)
-    } else {
-        page.tabs()
-    };
+pub(in crate::ui) fn tab_bar(s: &State, p: Palette, page: Page, selected: usize) -> El {
+    let names = page.tabs();
     let people = page == Page::People;
     let mut tabs = row()
-        .key(if jumps {
-            "settings-jump-tabs"
-        } else {
-            "settings-tabs"
-        })
+        .key("settings-tabs")
         .role("tablist")
         .label(format!("{} sections", page.name()))
         .w_full()
@@ -1660,10 +1592,10 @@ pub(in crate::ui) fn tab_bar(
         .flex_wrap()
         .focus_group();
     for (tab, name) in names.iter().enumerate() {
-        if !jumps && !tab_visible(s, page, tab) {
+        if !tab_visible(s, page, tab) {
             continue;
         }
-        let selected = tab == active;
+        let selected = tab == selected;
         let ink = if selected { p.ink } else { p.soft };
         tabs = tabs.child(
             pressable(if people {
@@ -1692,28 +1624,12 @@ pub(in crate::ui) fn tab_bar(
                     .focus_ring(1.0, 0.0, p.line)
                     .child(roles::CONTROL.line(*name, ink))
             })
-            .key(format!(
-                "settings-{}-{tab}",
-                if jumps { "jump" } else { "tab" }
-            ))
+            .key(format!("settings-tab-{tab}"))
             .role("tab")
             .focus_selected(selected)
             .label(*name)
             .on_press(move |s: &mut State| {
-                if jumps {
-                    s.hex.shell.jump_requested = Some(tab);
-                    s.hex.shell.jump_active = tab;
-                    if page == Page::Hex && (4..=5).contains(&tab) {
-                        s.hex.open_groups.insert(if tab == 4 {
-                            "hex-compatibility"
-                        } else {
-                            "hex-connection"
-                        });
-                    }
-                    super::super::scene_scroll(s, &format!("settings-group-{tab}"));
-                } else {
-                    navigate(s, page, tab);
-                }
+                navigate(s, page, tab);
             }),
         );
     }
@@ -2427,15 +2343,6 @@ fn sync_page(s: &State, k: &Kit, p: Palette) -> El {
             .child(settings_card("Labs", relay_labs(s, k, p), p).key("relay-labs-card"))
     }
 }
-fn jump_groups(_page: Page, _tab: usize) -> &'static [&'static str] {
-    &[]
-}
-fn hex_group(index: usize, body: El) -> El {
-    body.key(format!("settings-group-{index}"))
-        .on_layout(move |s: &mut State, rect| {
-            s.hex.shell.jump_positions.insert(index, rect[1]);
-        })
-}
 fn hex_fold(title: &str, key: &str, open: bool, p: Palette) -> El {
     crate::ui::cards::fold_control(title, key, open, p).child(icons::draw(
         &icons::HEX_MARK,
@@ -2882,53 +2789,41 @@ fn body(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>, page: Page, tab: us
             )),
         (Page::Meetings, 0) => col()
             .w_full()
-            .child(hex_group(
-                5,
-                settings_card(
-                    "Recording & Audio",
-                    recording_audio(s, k, p, layer),
-                    p,
-                ),
+            .child(settings_card(
+                "Recording & Audio",
+                recording_audio(s, k, p, layer),
+                p,
             ))
-            .child(hex_group(
-                0,
-                settings_card(
-                    "Hex · Meeting recording",
-                    hex_rows(s, k, p, layer, page, tab, false),
-                    p,
-                ),
+            .child(settings_card(
+                "Hex · Meeting recording",
+                hex_rows(s, k, p, layer, page, tab, false),
+                p,
             ))
             .children(s.hex.setting("meetings.providers").map(|st| {
-                hex_group(
-                    1,
-                    settings_card(
-                        "Hex · Call apps",
-                        readable::providers(s, k, st, p, layer),
-                        p,
-                    ),
+                settings_card(
+                    "Hex · Call apps",
+                    readable::providers(s, k, st, p, layer),
+                    p,
                 )
             }))
-            .children(s.config.features.indic_engine.then(|| hex_group(
-                2,
+            .children(s.config.features.indic_engine.then(|| {
                 panel(p)
                     .mt(roles::SECTION_TOP)
-                    .child(super::super::models::language_picker(s, k, p)),
-            )))
-            .child(hex_group(
-                3,
-                settings_card("Hex · Names and terms", vocabulary(s, k, p), p),
+                    .child(super::super::models::language_picker(s, k, p))
+            }))
+            .child(settings_card(
+                "Hex · Names and terms",
+                vocabulary(s, k, p),
+                p,
             ))
-            .child(hex_group(
-                4,
-                advanced(
-                    s,
-                    settings_card(
-                        "Hex · Recording compatibility",
-                        hex_rows(s, k, p, layer, page, tab, true),
-                        p,
-                    ),
+            .child(advanced(
+                s,
+                settings_card(
+                    "Hex · Recording compatibility",
+                    hex_rows(s, k, p, layer, page, tab, true),
                     p,
                 ),
+                p,
             )),
         (Page::Meetings, 1) => col()
             .w_full()
@@ -3165,7 +3060,6 @@ pub fn pane(
     let bottom_clearance = recording_dock.is_some();
     let mut doc = col()
         .key("hex-top")
-        .on_layout(|s: &mut State, rect| s.hex.shell.jump_origin = rect[1])
         .w_full()
         .max_w(pane_width)
         .px(gutter)
@@ -3297,11 +3191,7 @@ pub fn pane(
                             .then(|| ownership(p)),
                     )
                     .children((page == Page::Meetings && tab <= 1).then(|| ownership(p)))
-                    .children((!page.tabs().is_empty()).then(|| tab_bar(s, p, false, page, tab)))
-                    .children(
-                        (!jump_groups(page, tab).is_empty())
-                            .then(|| tab_bar(s, p, true, page, tab)),
-                    )
+                    .children((!page.tabs().is_empty()).then(|| tab_bar(s, p, page, tab)))
                     .pb(4.0),
             ),
         )
@@ -3319,14 +3209,6 @@ pub fn pane(
                 col().w_full().items_center().child(doc),
                 "hex-scroll",
             )
-            .chain_scroll_offset({
-                let offset = s.hex.shell.jump_offset.clone();
-                let max = s.hex.shell.jump_max.clone();
-                move |pos| {
-                    offset.set(pos.offset[1]);
-                    max.set(pos.max[1]);
-                }
-            })
         })
         .children(recording_dock)
 }
@@ -4138,13 +4020,11 @@ pub(super) mod tests {
 
     #[test]
     fn meetings_tab_row_stays_compact_and_hex_ownership_is_scoped_to_hex_rows() {
-        assert!(jump_groups(Page::Meetings, 0).is_empty());
         assert_eq!(
             Page::Meetings.tabs(),
             ["Recording", "Summaries", "Daily check", "Engine"]
         );
         assert_eq!(current(Page::Meetings.section(3)), (Page::Meetings, 3));
-        assert!(jump_groups(Page::Hex, 0).is_empty());
         assert_eq!(ownership_text(), "Settings labeled Hex also change Hex.");
         let fixture: Vec<Setting> = serde_json::from_str(include_str!(
             "../../../tools/ui-fixtures/settings-recording.json"
