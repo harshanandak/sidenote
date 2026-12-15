@@ -67,6 +67,13 @@ pub struct Summary {
     pub verify: Vec<String>,
 }
 impl Summary {
+    /// Whether any notes section besides the to-do list has an entry.
+    pub fn has_sections(&self) -> bool {
+        !self.context.is_empty()
+            || !self.topics.is_empty()
+            || !self.verify.is_empty()
+            || !self.to_settle.is_empty()
+    }
     pub(super) fn texts(&self) -> impl Iterator<Item = &str> {
         std::iter::once(self.title.as_str())
             .chain(std::iter::once(self.kind.as_str()))

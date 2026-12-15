@@ -735,11 +735,7 @@ fn next_steps<'a>(
 }
 
 fn summary_has_content(summary: &core::Summary, has_steps: bool) -> bool {
-    has_steps
-        || !summary.context.is_empty()
-        || !summary.topics.is_empty()
-        || !summary.verify.is_empty()
-        || !summary.to_settle.is_empty()
+    has_steps || summary.has_sections()
 }
 
 fn rail_section(gap: f32) -> El {
@@ -1713,6 +1709,17 @@ mod tests {
         id
     }
 
+    /// A job file alone is not enough: a kept summary also writes one, already done.
+    fn assert_notes_requested(id: &str) {
+        let state = core::notes::status(id);
+        assert!(
+            state
+                .as_ref()
+                .is_some_and(|state| !matches!(state, core::notes::JobState::Done { .. })),
+            "Generate notes kept the blank summary of {id}: {state:?}"
+        );
+    }
+
     fn configure_claude(rt: &mut Runtime<State>) {
         rt.update(|s, _| {
             s.ai_notes.settings = Some(core::notes::NotesSettings {
@@ -2149,6 +2156,7 @@ mod tests {
             rt.state.ai_notes.pending,
             rt.state.ai_notes.error
         );
+        assert_notes_requested(&id);
         isolated_process::acknowledge_pass();
     }
 
@@ -2190,6 +2198,7 @@ mod tests {
             rt.state.ai_notes.pending,
             rt.state.ai_notes.error
         );
+        assert_notes_requested(&id);
         isolated_process::acknowledge_pass();
     }
 

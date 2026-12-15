@@ -691,6 +691,7 @@ pub(crate) fn enqueue_request(
             .is_some_and(|job| job.input_revision.as_ref() != Some(&revision))
             || (previous.is_none() && core::recording_source::input_changed(root, id, &revision)));
     let replace_summary = confirmed_regeneration
+        || (mode.is_some() && !sorting && summary_is_blank(&folder))
         || (core::meeting_parts::read(root, id)?.is_some() && mode.is_some())
         || changed
         || previous
@@ -733,6 +734,18 @@ pub(crate) fn enqueue_request(
     next.generation = Some(generation.clone());
     store_io::write(&job_path(root, id), &next)?;
     Ok(Admission::Queued(generation))
+}
+
+/// A readable summary file with no notes or tasks, such as one that holds only a title.
+/// An unreadable file is not blank, so it stays preserved.
+fn summary_is_blank(folder: &Path) -> bool {
+    text(
+        &folder.join("english-summary.json"),
+        file_reads::SUMMARY_MAX,
+    )
+    .ok()
+    .and_then(|raw| serde_json::from_str::<core::Summary>(&raw).ok())
+    .is_some_and(|summary| !summary.has_sections() && summary.todo.is_empty())
 }
 
 fn failure(root: &Path, id: &str, job: &mut Job, error: Failure) -> io::Result<()> {
