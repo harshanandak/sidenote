@@ -1,4 +1,101 @@
 use super::*;
+use crate::ui::kit::segmented::{SegmentedVariant, segment, segment_label, segmented_track};
+use crate::ui::kit::tokens::Space;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum LayoutChoice {
+    #[default]
+    Auto,
+    Deck,
+    Matrix,
+    List,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum EffectiveLayout {
+    Deck,
+    Matrix,
+    List,
+}
+
+impl EffectiveLayout {
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::Deck => "Deck",
+            Self::Matrix => "Matrix",
+            Self::List => "List",
+        }
+    }
+}
+
+pub(super) fn effective_layout(choice: LayoutChoice, tab: Tab) -> EffectiveLayout {
+    match choice {
+        LayoutChoice::Auto if pending_only(tab) => EffectiveLayout::Deck,
+        LayoutChoice::Auto => EffectiveLayout::Matrix,
+        LayoutChoice::Deck => EffectiveLayout::Deck,
+        LayoutChoice::Matrix => EffectiveLayout::Matrix,
+        LayoutChoice::List => EffectiveLayout::List,
+    }
+}
+
+pub(super) fn layout_control(s: &State, p: Palette) -> El {
+    let m = &s.memory;
+    let pick = effective_layout(m.layout_choice, m.tab);
+    let options = [
+        (LayoutChoice::Auto, "Auto"),
+        (LayoutChoice::Deck, "Deck"),
+        (LayoutChoice::Matrix, "Matrix"),
+        (LayoutChoice::List, "List"),
+    ];
+    let segments = options.iter().enumerate().map(|(index, (choice, name))| {
+        let choice = *choice;
+        let selected = m.layout_choice == choice;
+        let trailing = match choice {
+            LayoutChoice::Auto if selected => {
+                Some(roles::META.line(pick.name(), p.faint).a11y_hidden())
+            }
+            _ if selected => Some(dot(Space::X6, p.warn).a11y_hidden()),
+            _ => None,
+        };
+        segment(
+            segment_label(*name, selected, SegmentedVariant::Compact, p).a11y_hidden(),
+            trailing,
+            selected,
+            SegmentedVariant::Compact,
+            p,
+        )
+        .key(format!("memory-layout-{name}"))
+        .label(if choice == LayoutChoice::Auto {
+            format!("Auto {}", pick.name())
+        } else {
+            (*name).to_string()
+        })
+        .checked(selected)
+        .position_in_set(index + 1, options.len())
+        .focus_selected(selected)
+        .focus_ring(Space::X2, Space::X1, p.accent)
+        .hover(p.button_hover)
+        .on_press(move |s: &mut State| s.set_memory_layout(choice))
+        .on_key(move |s: &mut State, event, tx| {
+            if event.key == Key::Enter && event.mods == rune::Mods::default() && !tx.key_repeat() {
+                s.set_memory_layout(choice);
+                true
+            } else {
+                false
+            }
+        })
+    });
+    row()
+        .key("memory-layout")
+        .gap(Space::X8)
+        .items_center()
+        .child(roles::META.line("Layout", p.faint).a11y_hidden())
+        .child(
+            segmented_track(segments, SegmentedVariant::Compact, p)
+                .key("memory-layout-segments")
+                .label("Layout"),
+        )
+}
 
 pub(super) fn pending_only(tab: Tab) -> bool {
     matches!(tab, Tab::Review | Tab::Conflicts)
@@ -15,7 +112,7 @@ fn all_includes_proposals(m: &MemState) -> bool {
     m.scope == Scope::Active
 }
 
-fn matching_proposals(
+pub(super) fn matching_proposals(
     m: &MemState,
     kind: Option<RecordType>,
     tab: Option<Tab>,
@@ -164,8 +261,7 @@ pub(super) fn toolbar(
                         }
                         match event.key {
                             Key::Enter if !tx.key_repeat() => s.set_memory_view(choice),
-                            Key::Down => move_cursor(s, 1, tx),
-                            Key::Up => move_cursor(s, -1, tx),
+                            Key::Down | Key::Up => return on_key(s, event, tx),
                             _ => return false,
                         }
                         true
@@ -189,7 +285,9 @@ pub(super) fn toolbar(
             button("Saved claims from Diary ×", "memory-clear-diary", false, p)
                 .label("Clear Saved claims from Diary")
                 .on_press(State::clear_diary_claim_scope)
-        }));
+        }))
+        .child(el().grow(1.0).min_w(Space::X0))
+        .child(layout_control(s, p));
     col()
         .w_full()
         .child(row2)
@@ -429,11 +527,13 @@ mod tests {
         check_view(&mut rt, "Accepted", &["saved"]);
         check_view(&mut rt, "All", &["conflict", "sample", "saved"]);
 
+        press(&mut rt, "memory-layout-List");
         press(&mut rt, "memory-collapse-Decision");
         assert_eq!(rt.state.memory.shown_ids(), ["conflict", "sample"]);
         assert_count(&rt, "All", 3);
         assert_count(&rt, "Accepted", 1);
         press(&mut rt, "memory-collapse-Decision");
+        press(&mut rt, "memory-layout-Auto");
 
         click(&mut rt, "mem-search");
         rt.key(Key::Text("SIDE DOOR".into()).into());
