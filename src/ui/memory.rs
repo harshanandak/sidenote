@@ -1797,10 +1797,7 @@ fn list_column(
         (m.snapshot_loaded || !m.records.is_empty() || !m.proposals.is_empty())
             .then(|| landing::count(s, p, &counts))
     });
-    let mut doc = col()
-        .key("memory-top")
-        .pt(if narrow { 8.0 } else { 18.0 })
-        .pb(56.0);
+    let mut doc = col().key("memory-top").pt(22.0).pb(56.0);
     if !m.migrated {
         doc = doc.child(screen_header(
             text("Memory").key("memory-title"),
@@ -1856,9 +1853,11 @@ fn list_column(
                 )
                 .child(landing::search(s, k, p).w(Size::SEARCH_W))
         };
-        doc = doc
-            .child(head)
-            .child(layout::toolbar(s, k, p, layer, &counts, narrow).mb(Space::X6));
+        doc = doc.child(head).child(
+            layout::toolbar(s, k, p, layer, &counts, narrow)
+                .mt(Space::X14)
+                .mb(Space::X6),
+        );
         let deck_width = if layout::pending_only(m.tab) {
             page_width
         } else {
