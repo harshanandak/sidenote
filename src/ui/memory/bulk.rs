@@ -523,8 +523,9 @@ mod tests {
         let shown: Vec<PendingProposal> = store.load().unwrap().proposals;
         let (ok, failed) = run_batch(&store, true, &shown);
         assert_eq!((ok, failed.len()), (26, 0));
+        let sixth = shown[5].proposal.id.as_str();
         store
-            .edit_record("memory-p5", "Tampered synthetic fact")
+            .edit_record(&format!("memory-{sixth}"), "Tampered synthetic fact")
             .unwrap();
         let ids: Vec<String> = shown.iter().map(|pp| pp.proposal.id.clone()).collect();
         let undo = undo_for(&store.load().unwrap().events, &ids);
@@ -544,7 +545,7 @@ mod tests {
             .map(|(id, _)| id.as_str())
             .collect();
         assert_eq!(pending.len(), 20);
-        assert!(!pending.contains(&"p5"));
+        assert!(!pending.contains(&sixth));
     }
 
     #[test]
