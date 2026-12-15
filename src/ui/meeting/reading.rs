@@ -483,7 +483,9 @@ fn decisions_first(points: &[Point]) -> Vec<(usize, &Point)> {
 }
 
 pub(in crate::ui) fn empty_summary_generate_offered(s: &State, m: &Meeting) -> bool {
-    if m.device.is_some()
+    if s.selected.as_deref() != Some(m.id.as_str())
+        || main_tab(s, m) != Tab::Summary
+        || m.device.is_some()
         || m.lines.is_empty()
         || s.ai_notes.pending.is_some()
         || s.notes_request_problem().is_some()
