@@ -2423,6 +2423,14 @@ fn overlay_at(
     };
     mount_ask_menus(s, k, p, layer, shown_quick_chips(s, pending, reading_dock));
     if no_agent {
+        let field = row()
+            .key("ask-field")
+            .h(ASK_HEIGHT)
+            .items_center()
+            .gap(crate::ui::kit::tokens::Space::X8)
+            .pl(crate::ui::kit::tokens::Space::X16)
+            .pr(crate::ui::kit::tokens::Space::X8)
+            .motion(motion.card);
         let (field, capsule_lead) = if capsule_outside {
             (field, lead)
         } else {

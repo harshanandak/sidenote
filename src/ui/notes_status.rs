@@ -549,8 +549,10 @@ fn banner_with(s: &State, id: &str, job: &Job, p: Palette, show_engine: bool) ->
         }
     }
     let mut buttons = row().w_full().flex_wrap().gaps(8.0, 8.0);
+    let mut has_action = false;
     match job.state {
         JobState::NoHelper => {
+            has_action = true;
             buttons = buttons.child(
                 widgets::button(
                     "Choose an AI tool",
@@ -562,6 +564,7 @@ fn banner_with(s: &State, id: &str, job: &Job, p: Palette, show_engine: bool) ->
             )
         }
         JobState::NeedsClick => {
+            has_action = true;
             buttons = buttons.child(request_button(
                 "Generate notes",
                 id,
@@ -575,6 +578,7 @@ fn banner_with(s: &State, id: &str, job: &Job, p: Palette, show_engine: bool) ->
         | JobState::BackendError { .. }
         | JobState::HelperAuth { .. }
         | JobState::HelperLimit { .. } => {
+            has_action = true;
             buttons = buttons
                 .child(request_button(
                     "Try again",
@@ -595,6 +599,7 @@ fn banner_with(s: &State, id: &str, job: &Job, p: Palette, show_engine: bool) ->
                 )
         }
         JobState::TimedOut | JobState::BadOutput | JobState::ContextTooLong { .. } => {
+            has_action = true;
             buttons = buttons.child(request_button(
                 "Try again",
                 id,
@@ -608,6 +613,7 @@ fn banner_with(s: &State, id: &str, job: &Job, p: Palette, show_engine: bool) ->
             }
         }
         JobState::TooLong { .. } => {
+            has_action = true;
             buttons = buttons.child(request_button(
                 "Write summary from the first 4 hours",
                 id,
@@ -618,6 +624,7 @@ fn banner_with(s: &State, id: &str, job: &Job, p: Palette, show_engine: bool) ->
             ))
         }
         JobState::Done { fallback: true, .. } => {
+            has_action = true;
             let id = id.to_string();
             buttons = buttons.child(edit_button(p)).child(
                 button("Dismiss", "notes-state-dismiss", p).on_press(move |s: &mut State| {
@@ -628,6 +635,7 @@ fn banner_with(s: &State, id: &str, job: &Job, p: Palette, show_engine: bool) ->
         _ => {}
     }
     if let JobState::BackendError { exit: Some(_), .. } = job.state {
+        has_action = true;
         let key = id.to_string();
         buttons = buttons.child(
             widgets::button("Details", "notes-error-details", ButtonRole::Secondary, p)
@@ -640,7 +648,10 @@ fn banner_with(s: &State, id: &str, job: &Job, p: Palette, show_engine: bool) ->
                 }),
         );
     }
-    c = c.child(buttons.children(use_codex_button(s, id, job, "notes-use-codex", p)));
+    let codex = use_codex_button(s, id, job, "notes-use-codex", p);
+    if has_action || codex.is_some() {
+        c = c.child(buttons.children(codex));
+    }
     if let JobState::BackendError {
         exit: Some(code), ..
     } = job.state
