@@ -108,6 +108,12 @@ fn person_pane_orders_open_tasks_before_meetings_and_hides_empty_sections() {
     rt.update(|s, _| s.question = TextEdit::new("my draft"));
     tap(&mut rt, "person-prompt-prep my next meeting with priya");
     assert_eq!(rt.state.question.text, "my draft");
+    rt.update(|s, _| s.config.features.tasks = false);
+    settle(&mut rt);
+    assert!(rows(&pane(&rt), "tasks").is_empty());
+    rt.update(|s, _| s.config.features.tasks = true);
+    settle(&mut rt);
+    assert!(!rows(&pane(&rt), "tasks").is_empty());
     rt.update(|s, _| s.tasks.all.clear());
     settle(&mut rt);
     let card = pane(&rt);
@@ -138,10 +144,16 @@ fn person_history() {
     let mut rt = fixture(1320.0, 820.0);
     rt.update(|s, _| seed(s, &name, &team, &titles, &email));
     rt.on_key = Some(ui::on_key);
+    let today = chrono::Local::now().date_naive();
     let meetings: Vec<_> = titles
         .iter()
         .enumerate()
-        .map(|(day, title)| format!("{} {title}", date(day as i64).format("%a %-d")))
+        .map(|(day, title)| {
+            format!(
+                "{} {title}",
+                super::short_day(date(day as i64).date_naive(), today)
+            )
+        })
         .collect();
     let tasks = [
         format!("Draft copy In review · Due Tue 1 Dec · {review}"),
@@ -172,7 +184,10 @@ fn person_history() {
         assert_eq!(w, if width == 390.0 { width } else { 372.0 });
         assert!(y + h <= ay + 0.5 || ax + aw <= x + 0.5);
         let initial = pane(&rt);
-        let last = format!("5, last on {}", date(0).format("%a %-d"));
+        let last = format!(
+            "5, last seen {}",
+            super::short_day(date(0).date_naive(), today)
+        );
         let chip = format!("{review} +2");
         let texts: Vec<_> = initial.iter().filter_map(|el| el.text.as_deref()).collect();
         for text in [
@@ -211,9 +226,25 @@ fn person_history() {
         let viewport = rt.presented("people-detail-scroll").unwrap().0;
         let is_row = |el: &ElementInfo| el.key.as_deref() == Some("person-more-meetings-4");
         let row = pane(&rt).into_iter().find(is_row).unwrap().rect;
-        assert!(row[3] > viewport[3], "fixture row must exceed the viewport");
-        let offset = row[1] - viewport[1];
-        assert!(offset.abs() <= 0.5, "row top offset {offset}");
+        assert!(
+            (row[3] - 30.0).abs() <= 0.5,
+            "meeting row height {}",
+            row[3]
+        );
+        assert!(
+            row[1] >= viewport[1] - 0.5 && row[1] + row[3] <= viewport[1] + viewport[3] + 0.5,
+            "newly shown row is out of view: {row:?} in {viewport:?}"
+        );
+        let heading = pane(&rt)
+            .into_iter()
+            .find(|el| el.text.as_deref() == Some("RECENT MEETINGS"))
+            .unwrap()
+            .rect;
+        assert_eq!(row[0], heading[0] - 10.0);
+        assert!(
+            row[0] + row[2] > x + w - 28.0,
+            "row stops short of the pane edge: {row:?}"
+        );
     }
     rt.update(|s, _| {
         s.companies.data = Companies::link(&s.store.root, &name, None, Some("".into())).unwrap();
@@ -294,4 +325,168 @@ fn team_editor_footer_buttons_are_natural_width_inside_panel() {
         }
     }
     assert_eq!(fills[0], fills[1]);
+}
+
+#[test]
+fn short_day_boundaries() {
+    use chrono::NaiveDate;
+    let today = NaiveDate::from_ymd_opt(2026, 12, 15).unwrap();
+    let days_ago = |days: i64| today - chrono::Duration::days(days);
+    assert_eq!(super::short_day(days_ago(0), today), "Today");
+    assert_eq!(super::short_day(days_ago(1), today), "Yesterday");
+    assert_eq!(super::short_day(days_ago(2), today), "Sun 13");
+    assert_eq!(super::short_day(days_ago(7), today), "Tue 8");
+    assert_eq!(super::short_day(days_ago(8), today), "7 Dec");
+    assert_eq!(
+        super::short_day(NaiveDate::from_ymd_opt(2026, 11, 23).unwrap(), today),
+        "23 Nov"
+    );
+    assert_eq!(
+        super::short_day(NaiveDate::from_ymd_opt(2025, 11, 23).unwrap(), today),
+        "23 Nov 2025"
+    );
+}
+
+fn open_priya_pane(rt: &mut Runtime<State>) {
+    if !rt.state.sidebar_is_open() {
+        tap(rt, "sidebar-toggle");
+    }
+    tap(rt, "nav-people");
+    tap(rt, "person-open-priya nair");
+    settle(rt);
+}
+
+fn priya_runtime() -> Runtime<State> {
+    let titles = ["Kickoff", "Review", "Planning", "Kickoff", "Retro"];
+    let mut rt = fixture(1320.0, 820.0);
+    rt.update(|s, _| {
+        seed(
+            s,
+            "Priya Nair",
+            "Design",
+            &titles,
+            "priya@brightside.example",
+        )
+    });
+    rt.on_key = Some(ui::on_key);
+    settle(&mut rt);
+    open_priya_pane(&mut rt);
+    rt
+}
+
+fn meeting_id(day: i64) -> String {
+    format!("{}-1", date(day).timestamp_millis())
+}
+
+#[test]
+fn person_pane_meeting_row_opens_by_click() {
+    let mut rt = priya_runtime();
+    rt.update(|_, tx| tx.scroll_into_view_in("people-detail-scroll", "person-more-meetings-0"));
+    settle(&mut rt);
+    tap(&mut rt, "person-more-meetings-0");
+    settle(&mut rt);
+    assert_eq!(rt.state.selected.as_deref(), Some(meeting_id(0).as_str()));
+}
+
+#[test]
+fn person_pane_meeting_row_opens_by_enter() {
+    let mut rt = priya_runtime();
+    rt.update(|_, tx| tx.scroll_into_view_in("people-detail-scroll", "person-more-meetings-1"));
+    settle(&mut rt);
+    rt.update(|_, tx| tx.focus("person-more-meetings-1", true));
+    settle(&mut rt);
+    assert!(focused(&rt, "person-more-meetings-1"));
+    rt.key(Key::Enter.into());
+    settle(&mut rt);
+    assert_eq!(rt.state.selected.as_deref(), Some(meeting_id(1).as_str()));
+}
+
+#[test]
+fn person_pane_meeting_row_opens_by_space() {
+    let mut rt = priya_runtime();
+    rt.update(|_, tx| tx.scroll_into_view_in("people-detail-scroll", "person-more-meetings-2"));
+    settle(&mut rt);
+    rt.update(|_, tx| tx.focus("person-more-meetings-2", true));
+    settle(&mut rt);
+    assert!(focused(&rt, "person-more-meetings-2"));
+    rt.key(Key::Text(" ".into()).into());
+    settle(&mut rt);
+    assert_eq!(rt.state.selected.as_deref(), Some(meeting_id(2).as_str()));
+}
+
+#[test]
+fn person_pane_alias_row_present_and_absent() {
+    let mut rt = priya_runtime();
+    let card = pane(&rt);
+    let texts: Vec<_> = card.iter().filter_map(|el| el.text.as_deref()).collect();
+    assert!(texts.contains(&"Also known as"));
+    assert!(texts.contains(&"P Nair"), "{texts:?}");
+    rt.update(|s, _| {
+        s.tasks.teams = serde_json::from_value(json!({"teams":[{
+            "id":"design","name":"Design","members":["Priya Nair","Meetings-4"],"aliases":{}
+        }]}))
+        .unwrap();
+    });
+    settle(&mut rt);
+    let card = pane(&rt);
+    let texts: Vec<_> = card.iter().filter_map(|el| el.text.as_deref()).collect();
+    assert!(!texts.contains(&"Also known as"), "{texts:?}");
+}
+
+#[test]
+fn person_pane_stays_inside_panel_at_360_and_1320() {
+    let name = format!("Priya {}", "N".repeat(100));
+    let titles = [
+        "Review",
+        "Review",
+        "Usability study",
+        "Review",
+        &"W".repeat(200),
+    ];
+    let mut rt = fixture(1320.0, 820.0);
+    rt.update(|s, _| seed(s, &name, "Design", &titles, "priya@brightside.example"));
+    rt.on_key = Some(ui::on_key);
+    settle(&mut rt);
+    if !rt.state.sidebar_is_open() {
+        tap(&mut rt, "sidebar-toggle");
+    }
+    tap(&mut rt, "nav-people");
+    tap(&mut rt, &format!("person-open-{}", name.to_lowercase()));
+    settle(&mut rt);
+    for width in [1320.0, 360.0] {
+        rt.set_viewport((width, 820.0), 1.0);
+        settle(&mut rt);
+        let [x, _, w, _] = rt.presented("people-panel").unwrap().0;
+        for el in pane(&rt).iter().filter(|el| el.text.is_some()) {
+            let [left, _, width, _] = el.rect;
+            assert!(
+                left >= x && left + width <= x + w + 0.5,
+                "{:?} at {width}",
+                el.text
+            );
+        }
+    }
+}
+
+#[test]
+fn person_pane_opens_a_task_the_cutoff_cleared() {
+    let mut rt = priya_runtime();
+    rt.update(|s, _| {
+        s.tasks.items.clear();
+        s.tasks.show_cleared = false;
+    });
+    settle(&mut rt);
+    tap(&mut rt, "person-more-tasks-0");
+    settle(&mut rt);
+    let Some(ui::tasks::Panel::Task((id, index))) = rt.state.tasks.panel.clone() else {
+        panic!("the task panel did not open");
+    };
+    assert!(rt.state.tasks.show_cleared);
+    assert!(
+        rt.state
+            .tasks
+            .items
+            .iter()
+            .any(|t| t.meeting_id == id && t.index == index)
+    );
 }
