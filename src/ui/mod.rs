@@ -3706,7 +3706,7 @@ fn scene_memory(s: &mut State) {
 /// The Memory page with the panel on the first row of the current list.
 fn scene_memory_panel(s: &mut State) {
     scene_memory(s);
-    if let Some(id) = s.memory.shown_ids().first().cloned() {
+    if let Some(id) = s.memory.shown_ids_in(&s.meetings).first().cloned() {
         s.open_record(&id);
     }
 }
@@ -5568,7 +5568,7 @@ fn core_spec() -> AppSpec<State> {
             ("memory-review", |s| {
                 scene_memory(s);
                 s.memory.tab = memory::Tab::Review;
-                if let Some(id) = s.memory.shown_ids().first().cloned() {
+                if let Some(id) = s.memory.shown_ids_in(&s.meetings).first().cloned() {
                     s.open_record(&id);
                 }
             }),
@@ -5579,7 +5579,7 @@ fn core_spec() -> AppSpec<State> {
             ("memory-skim", |s| {
                 scene_memory(s);
                 s.memory.before = memory::Before::Candidates;
-                if let Some(id) = s.memory.shown_ids().get(2).cloned() {
+                if let Some(id) = s.memory.shown_ids_in(&s.meetings).get(2).cloned() {
                     s.open_record(&id);
                 }
             }),

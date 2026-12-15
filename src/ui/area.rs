@@ -544,7 +544,7 @@ impl State {
                     self.tasks.overrides = overrides;
                 }
                 self.tasks.all = snapshot.all_tasks;
-                self.tasks.items = if self.tasks.diary_filter.is_some() {
+                self.tasks.items = if self.tasks.diary_filter.is_some() || self.tasks.show_cleared {
                     self.tasks.all.clone()
                 } else {
                     snapshot.task_items
