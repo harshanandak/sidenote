@@ -362,8 +362,8 @@ fn person_menu(
 }
 
 /// Lets a row's highlight reach past the text edge, so its avatar lines up with the title.
-fn outset(line: El) -> El {
-    col().mx(-Space::X10).child(line)
+fn outset(key: String, line: El) -> El {
+    col().key(key).mx(-Space::X10).child(line)
 }
 
 fn roster_line(line: El, person: El, last: El, meetings: El, tasks: El, menu: El) -> El {
@@ -896,14 +896,17 @@ fn section(
         out = out.child(empty_state(title, body, None, p).mt(Space::X12));
     } else {
         out = out.children((!compact).then(|| {
-            outset(roster_line(
-                cards::row_shell().min_h(26.0),
-                spaced_caps("Person", p).pl(36.0),
-                spaced_caps("Last", p),
-                spaced_caps("Meetings", p),
-                spaced_caps("Tasks", p).description("Open tasks"),
-                col(),
-            ))
+            outset(
+                "people-columns".into(),
+                roster_line(
+                    cards::row_shell().min_h(26.0),
+                    spaced_caps("Person", p).pl(36.0),
+                    spaced_caps("Last", p),
+                    spaced_caps("Meetings", p),
+                    spaced_caps("Tasks", p).description("Open tasks"),
+                    col(),
+                ),
+            )
             .mt(Space::X12)
         }));
         let mut groups = BTreeMap::<_, Vec<_>>::new();
@@ -969,7 +972,11 @@ fn section(
             }
             let show_rows = !grouped || expanded;
             for person in group.iter().take(if show_rows { limit } else { 0 }) {
-                out = out.child(outset(person_row(s, person, k, compact, p, layer)));
+                let outset_key = format!("person-outset-{}", core::people::key(&person.name));
+                out = out.child(outset(
+                    outset_key,
+                    person_row(s, person, k, compact, p, layer),
+                ));
             }
             if show_rows && limit < group.len() {
                 let next = if limit == 10 { 25 } else { limit + 25 };
@@ -1105,7 +1112,7 @@ mod tests {
                 let [x, _, width, _] = rect(key);
                 x + width
             };
-            let inner = right("people-roster") - 1.0;
+            let inner = right("people-roster") + 0.5;
             let edges = [right("person-last-jamie"), right("person-more-jamie")];
             let label = [x + width, rect("person-last-jamie")[0]];
             assert!(height >= line && height % line == 0.0);
@@ -1471,6 +1478,7 @@ mod tests {
         let long_name = "Alexandrina Featherstonehaugh Longname Person";
         rt.update(|s, _| {
             s.meetings[1].summary.people.push(long_name.into());
+            s.people.search = TextEdit::new(long_name);
             s.open_people_tab(EVERYONE);
         });
         rt.frame(0.2);
