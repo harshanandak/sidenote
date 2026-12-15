@@ -360,8 +360,13 @@ fn person_menu(
     trigger
 }
 
+/// Lets a row's highlight reach past the text edge, so its avatar lines up with the title.
+fn outset(line: El) -> El {
+    col().mx(-Space::X10).child(line)
+}
+
 fn roster_line(line: El, person: El, last: El, meetings: El, tasks: El, menu: El) -> El {
-    line.px(Space::X0)
+    line.px(Space::X10)
         .py(0.0)
         .items_center()
         .hover_group()
@@ -888,14 +893,15 @@ fn section(
         out = out.child(empty_state(title, body, None, p).mt(Space::X12));
     } else {
         out = out.children((!compact).then(|| {
-            roster_line(
-                cards::row_shell().min_h(26.0).mt(Space::X12),
+            outset(roster_line(
+                cards::row_shell().min_h(26.0),
                 spaced_caps("Person", p).pl(36.0),
                 spaced_caps("Last", p),
                 spaced_caps("Meetings", p),
                 spaced_caps("Tasks", p).description("Open tasks"),
                 col(),
-            )
+            ))
+            .mt(Space::X12)
         }));
         let mut groups = BTreeMap::<_, Vec<_>>::new();
         for person in filtered {
@@ -960,7 +966,7 @@ fn section(
             }
             let show_rows = !grouped || expanded;
             for person in group.iter().take(if show_rows { limit } else { 0 }) {
-                out = out.child(person_row(s, person, k, compact, p, layer));
+                out = out.child(outset(person_row(s, person, k, compact, p, layer)));
             }
             if show_rows && limit < group.len() {
                 let next = if limit == 10 { 25 } else { limit + 25 };
@@ -1411,7 +1417,8 @@ mod tests {
             .iter()
             .find(|e| e.key.as_deref() == Some("person-delivery person 00"))
             .unwrap();
-        assert_eq!(row.rect[0], title_x);
+        assert_eq!(row.rect[0], title_x - 10.0);
+        assert_eq!(row.rect[2], rect("people-roster")[2] + 20.0);
         let prefix = format!("{}/", row.path);
         let avatar = elements
             .iter()
