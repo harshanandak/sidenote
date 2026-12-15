@@ -828,11 +828,17 @@ impl State {
                 {
                     return Some(Eligibility::UnsavedNotes);
                 }
-                return Some(match live.phase {
-                    Phase::Starting | Phase::Recording => Eligibility::Recording,
-                    Phase::Paused => Eligibility::Paused,
-                    Phase::Making => Eligibility::Processing,
-                });
+                if live.phase == Phase::Making {
+                    if let Some(refusal) = self.making_delete_running(&meeting.id) {
+                        return Some(refusal);
+                    }
+                } else {
+                    return Some(match live.phase {
+                        Phase::Starting | Phase::Recording => Eligibility::Recording,
+                        Phase::Paused => Eligibility::Paused,
+                        Phase::Making => Eligibility::Processing,
+                    });
+                }
             }
         }
         matches!(
@@ -842,10 +848,35 @@ impl State {
         .then_some(Eligibility::Processing)
     }
 
+    /// Why a Making kept page still has work for this meeting, if it does.
+    fn making_delete_running(
+        &self,
+        id: &str,
+    ) -> Option<sidenote::core::meeting_delete::Eligibility> {
+        use sidenote::core::meeting_delete::Eligibility;
+        if self.hex_record_busy() || self.pending_recording_start() {
+            return Some(Eligibility::Recording);
+        }
+        let live = self.live.as_ref()?;
+        if live.pause_save_pending || live.notes_request.strong_count() > 0 {
+            return Some(Eligibility::Processing);
+        }
+        if meeting_state::derive(self, Some(id)).state == meeting_state::MeetingState::Generating {
+            return Some(Eligibility::Processing);
+        }
+        None
+    }
+
     pub(super) fn paused_delete_id(&self) -> Option<&str> {
         let live = self.live.as_ref()?;
         let id = live.session.as_ref()?.id.as_str();
-        (live.phase == Phase::Paused).then_some(id)
+        if live.phase == Phase::Paused {
+            return Some(id);
+        }
+        if live.phase != Phase::Making {
+            return None;
+        }
+        self.making_delete_running(id).is_none().then_some(id)
     }
 
     pub(super) fn flush_paused_notes_for_delete(&mut self, id: &str) -> bool {
@@ -2882,6 +2913,148 @@ mod writer_tests {
         rt.settle_all();
         rt.frame(0.0);
         assert!(!preparing(&rt));
+    }
+
+    #[test]
+    fn making_delete_refusal_follows_running_work() {
+        use sidenote::core::{
+            meeting_delete::Eligibility,
+            notes::{JobState, StatusDetail},
+        };
+        use std::fs;
+
+        crate::test_paths::isolate();
+        crate::ui::hex::SKIP_INSTALL_DETECT.set(true);
+        const ID: &str = "1890000000000-16";
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().join(ID);
+        fs::create_dir(&folder).unwrap();
+        let manifest = |status: &str| {
+            fs::write(
+                folder.join("manifest.json"),
+                format!(
+                    r#"{{"status":"{status}","created_at_ms":1890000000000,"duration_ms":60000}}"#
+                ),
+            )
+            .unwrap();
+        };
+        manifest("complete");
+        fs::write(
+            folder.join("english-summary.json"),
+            r#"{"title":"Synthetic workshop"}"#,
+        )
+        .unwrap();
+        fs::write(folder.join("notes.md"), "").unwrap();
+        let meeting = sidenote::core::Meeting::load_pending(&folder).unwrap();
+        let making = || {
+            let mut state = State::new();
+            state.live = Some(Live::scene(Phase::Making, None).scene_pending(ID));
+            state
+        };
+        let job = |state: JobState| {
+            let mut job = StatusDetail::queued();
+            job.state = state;
+            job
+        };
+
+        assert_eq!(making().live_delete_refusal(&meeting), None, "idle Making");
+
+        let mut state = making();
+        state.ai_notes.jobs.insert(
+            ID.into(),
+            job(JobState::BackendError {
+                next_try_ms: None,
+                exit: None,
+            }),
+        );
+        assert_eq!(
+            state.live_delete_refusal(&meeting),
+            None,
+            "notes job failed"
+        );
+
+        let mut state = making();
+        state.ai_notes.jobs.insert(ID.into(), job(JobState::Queued));
+        assert_eq!(
+            state.live_delete_refusal(&meeting),
+            Some(Eligibility::Processing),
+            "notes job queued"
+        );
+
+        let mut state = making();
+        state
+            .ai_notes
+            .jobs
+            .insert(ID.into(), job(JobState::Running));
+        assert_eq!(
+            state.live_delete_refusal(&meeting),
+            Some(Eligibility::Processing),
+            "notes job running"
+        );
+
+        let mut state = making();
+        state
+            .pending_notes_submissions
+            .insert(ID.into(), (Arc::new(()), 1));
+        assert_eq!(
+            state.live_delete_refusal(&meeting),
+            Some(Eligibility::Processing),
+            "pending notes submission"
+        );
+
+        let request = Arc::new(());
+        let mut state = making();
+        state.live.as_mut().unwrap().notes_request = Arc::downgrade(&request);
+        assert_eq!(
+            state.live_delete_refusal(&meeting),
+            Some(Eligibility::Processing),
+            "live notes request"
+        );
+
+        let mut state = making();
+        state.live.as_mut().unwrap().pause_save_pending = true;
+        assert_eq!(
+            state.live_delete_refusal(&meeting),
+            Some(Eligibility::Processing),
+            "pause save pending"
+        );
+
+        manifest("transcribing");
+        assert_eq!(
+            making().live_delete_refusal(&meeting),
+            Some(Eligibility::Processing),
+            "transcript finishing"
+        );
+        manifest("interrupted");
+        fs::write(folder.join("final.pending"), "").unwrap();
+        assert_eq!(
+            making().live_delete_refusal(&meeting),
+            Some(Eligibility::Processing),
+            "transcript interrupted"
+        );
+        manifest("complete");
+        fs::remove_file(folder.join("final.pending")).unwrap();
+
+        let mut state = making();
+        state.live_notes = TextEdit::new("Draft");
+        assert_eq!(
+            state.live_delete_refusal(&meeting),
+            Some(Eligibility::UnsavedNotes),
+            "unsaved notes"
+        );
+
+        let mut state = making();
+        let mut session = sidenote::core::meeting_parts::Meeting {
+            id: ID.into(),
+            ..Default::default()
+        };
+        session.pending_start_ms = Some(1_890_000_000_000);
+        state.live.as_mut().unwrap().session = Some(session);
+        assert_eq!(
+            state.live_delete_refusal(&meeting),
+            Some(Eligibility::Recording),
+            "pending recording start"
+        );
     }
 
     #[test]
