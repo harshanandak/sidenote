@@ -2097,30 +2097,11 @@ mod tests {
         ) {
             return;
         }
-        let id = header_fixture(43, false, false, None);
+        let id = title_only_generate_fixture(43);
         let root = core::state_dir();
-        std::fs::create_dir_all(&root).unwrap();
-        std::fs::write(
-            core::meetings_dir().join(&id).join("english-summary.json"),
-            r#"{"title":"Library open house"}"#,
-        )
-        .unwrap();
-        std::fs::write(
-            root.join("config.json"),
-            r#"{"version":1,"features":{"indic_engine":false},"notes":{"engine":"app","helper":"claude","auto":false,"enabled_at_ms":1}}"#,
-        )
-        .unwrap();
         let mut rt = reading_page_at(Some(&id), (1334.0, 900.0), None);
         assert_isolated_catalog(&rt, &[&id]);
-        rt.update(|s, _| {
-            s.ai_notes.settings = Some(core::notes::NotesSettings {
-                helper: Some(core::notes::Helper::Claude),
-                enabled_at_ms: Some(1),
-                ..Default::default()
-            });
-        });
-        rt.settle_all();
-        rt.frame(0.0);
+        configure_claude(&mut rt);
         let set_device = |rt: &mut Runtime<State>, device: Option<&str>| {
             rt.update(|s, _| {
                 for m in s.meetings.iter_mut().filter(|m| m.id == id) {
