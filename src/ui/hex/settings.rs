@@ -1,6 +1,6 @@
 //! Settings layout and destinations. Hex keys are routed, never renamed or migrated.
 use super::*;
-use crate::ui::{ai_notes, cards, icons, nav, tasks, widgets::ButtonDisabled};
+use crate::ui::{ai_notes, cards, icons, kit::tokens::Space, nav, tasks, widgets::ButtonDisabled};
 use sidenote::core::{
     CHANNEL, Channel, Feature as AppFeature, TaskGrouping, TasksLayout, UiPrefs, Who,
 };
@@ -1970,7 +1970,8 @@ fn recording_audio(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
         .child(
             roles::SMALL
                 .wrap(note, p.soft)
-                .padding(14.0)
+                .px(Space::X16)
+                .py(Space::X14)
                 .key("recorder-native-note"),
         )
         .child(recorder_gguf_download(s, p))
@@ -2039,7 +2040,7 @@ fn hex_import_card(p: Palette) -> Option<El> {
     if models.is_empty() && !meetings {
         return None;
     }
-    let mut body = col().w_full().padding(14.0).gap(8.0);
+    let mut body = col().w_full().px(Space::X16).py(Space::X14).gap(Space::X8);
     if !models.is_empty() {
         body = body.child(roles::SMALL.wrap("Hex speech models found", p.soft));
         for (id, _) in models {

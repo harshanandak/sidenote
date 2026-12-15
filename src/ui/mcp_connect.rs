@@ -3,7 +3,7 @@ use super::kit::button::{ButtonVariant, button as kit_button};
 use super::kit::tokens::{Radius, Space};
 use super::widgets::ButtonDisabled;
 use super::{Event, State, roles, theme::Palette};
-use rune::{El, col, row};
+use rune::{El, col, el, row};
 use sidenote::core::mcp_connect::{self, Agent, Client, Status};
 
 #[derive(Default)]
@@ -199,6 +199,9 @@ pub fn section(s: &State, p: Palette) -> El {
         .a11y_hidden();
         let paste = agent.status == Status::NotAdded && !client.adds_by_cli();
         let mut control = row().items_center().flex_wrap().gap(Space::X8);
+        if s.app_w.get() < super::hex::settings::DRAWER_AT {
+            control = control.w_full();
+        }
         if paste {
             let text = agent.paste_config(&exe);
             let folder = agent.path.parent().map(std::path::Path::to_path_buf);
@@ -257,7 +260,7 @@ pub fn section(s: &State, p: Palette) -> El {
             }
             control = control.child(action);
         }
-        control = control.child(chevron);
+        control = control.child(el().grow(1.0)).child(chevron);
         body = body.child(
             super::hex::settings::setting_row(
                 s,
