@@ -104,6 +104,63 @@ fn breakable(text: &str) -> String {
     }
     out
 }
+/// The config an open row shows, in the row's own inset.
+fn config_details(agent: &Agent, exe: &std::path::Path, p: Palette) -> El {
+    let client = agent.client;
+    let config = agent.paste_config(exe);
+    let (intro, copy, after) = if matches!(client, Client::ClaudeCode) {
+        (
+            "Or run this command in PowerShell:",
+            "Copy command",
+            "Restart its MCP session after setup. The button uses Claude Code to manage its own config.",
+        )
+    } else {
+        (
+            if client.adds_by_cli() {
+                "Merge this into your config, keeping the other entries:"
+            } else {
+                "The entry that Copy config copies:"
+            },
+            "Copy config",
+            "Restart or reconnect your AI app after pasting. Sidenote does not edit this app's config.",
+        )
+    };
+    col()
+        .w_full()
+        .min_w(0.0)
+        .px(Space::X16)
+        .pb(Space::X8)
+        .gap(Space::X8)
+        .child(roles::META.wrap(
+            breakable(&format!("Config file: {}", agent.path.display())),
+            p.soft,
+        ))
+        .child(roles::SMALL.wrap(intro, p.soft))
+        .child(
+            col()
+                .w_full()
+                .px(Space::X12)
+                .py(Space::X12)
+                .radius(Radius::ROW)
+                .fill(p.chip)
+                .child(roles::SMALL.wrap(config.clone(), p.ink)),
+        )
+        .child(
+            row().child(
+                push_button(copy, "connect-copy", ButtonVariant::Neutral, p).on_press(
+                    move |s: &mut State, tx: &mut rune::Tx| {
+                        tx.copy(config.clone());
+                        s.show_toast("Copied", tx);
+                    },
+                ),
+            ),
+        )
+        .child(roles::META.wrap(after, p.soft))
+        .child(roles::META.wrap(
+            "Feature switches change what Sidenote shows. They do not limit what connected apps can read through meetings.",
+            p.soft,
+        ))
+}
 pub fn section(s: &State, p: Palette) -> El {
     let mut body = col().w_full().gap(Space::X8)
         .child(roles::SMALL.wrap("Connected apps can read your meetings, typed notes, tasks and memory through this connection, and send what they read to their AI provider.",p.soft).px(Space::X16).py(Space::X14));
@@ -215,7 +272,7 @@ pub fn section(s: &State, p: Palette) -> El {
             .expanded(open)
             .on_press(move |s: &mut State| {
                 s.connection.client = client;
-                s.connection.show_details = true;
+                s.connection.show_details = !open;
             }),
         );
         if let Some((_, result)) = s.connection.results.iter().find(|(c, _)| *c == client) {
@@ -234,6 +291,9 @@ pub fn section(s: &State, p: Palette) -> El {
                     roles::SMALL.wrap(breakable(detail), p.warn).role("status"),
                 ));
             }
+        }
+        if open {
+            body = body.child(config_details(agent, &exe, p));
         }
         body = body.child(super::widgets::hairline(p));
     }
@@ -269,7 +329,7 @@ pub fn section(s: &State, p: Palette) -> El {
         p,
     )
     .on_press(|s: &mut State| s.connection.show_all = !s.connection.show_all);
-    body = body.child(
+    body.child(
         col()
             .w_full()
             .min_w(0.0)
@@ -290,30 +350,7 @@ pub fn section(s: &State, p: Palette) -> El {
                 "Add to all installed adds Claude Code and Codex through their own commands. Other apps need a paste.",
                 p.soft,
             )),
-    );
-    if !s.connection.show_details {
-        return body;
-    }
-    let mut details = col()
-        .w_full()
-        .min_w(0.0)
-        .px(Space::X16)
-        .pb(Space::X9)
-        .gap(Space::X8)
-        .child(roles::META.wrap("Feature switches change what Sidenote shows. They do not limit what connected apps can read through meetings.",p.soft));
-    let client = s.connection.client;
-    let Some(agent) = s.connection.agents.iter().find(|a| a.client == client) else {
-        return body.child(details);
-    };
-    let config = agent.paste_config(&exe);
-    details = details
-        .child(roles::NAME.wrap(client.name(), p.ink))
-        .child(roles::META.wrap(format!("Config file: {}", agent.path.display()), p.soft))
-        .child(roles::SMALL.wrap(if matches!(client, Client::ClaudeCode) { "Or run this command in PowerShell:" } else if client.adds_by_cli() { "Merge this into your config, keeping the other entries:" } else { "The entry that Copy config copies:" }, p.soft))
-        .child(col().w_full().px(Space::X12).py(Space::X12).radius(Radius::ROW).fill(p.chip).child(roles::SMALL.wrap(config.clone(), p.ink)))
-        .child(push_button(if matches!(client, Client::ClaudeCode) { "Copy command" } else { "Copy config" }, "connect-copy", ButtonVariant::Neutral, p).on_press(move |s: &mut State, tx: &mut rune::Tx| { tx.copy(config.clone()); s.show_toast("Copied", tx); }))
-        .child(roles::META.wrap(if matches!(client, Client::ClaudeCode) { "Restart its MCP session after setup. The button uses Claude Code to manage its own config." } else { "Restart or reconnect your AI app after pasting. Sidenote does not edit this app's config." }, p.soft));
-    body.child(details)
+    )
 }
 
 /// Render fixtures never inspect or write the owner's client configurations.
@@ -546,6 +583,40 @@ mod tests {
                 .filter(|e| e.path.contains("connect-Claude Code"))
                 .all(|e| !e.disabled),
             "the added row has a disabled control"
+        );
+    }
+    #[test]
+    fn an_open_row_shows_its_config_above_the_next_app_and_closes_again() {
+        if sidenote::core::CHANNEL == sidenote::core::Channel::Stable {
+            return;
+        }
+        let mut rt = connected_runtime(1320.0);
+        let press = |rt: &mut rune::Runtime<State>| {
+            let rect = by_key(&rt.elements(), "connect-Claude Code").rect;
+            let (x, y) = (rect[0] + 40.0, rect[1] + rect[3] / 2.0);
+            rt.pointer_move(x, y);
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.settle_all();
+            rt.frame(0.0);
+        };
+        press(&mut rt);
+        let elements = rt.elements();
+        let open = by_key(&elements, "connect-Claude Code");
+        let copy = by_key(&elements, "connect-copy");
+        let next = by_key(&elements, "connect-Claude Desktop");
+        assert_eq!(open.expanded, Some(true));
+        assert!(copy.rect[1] >= open.rect[1] + open.rect[3] && copy.rect[1] < next.rect[1]);
+        press(&mut rt);
+        let elements = rt.elements();
+        assert_eq!(
+            by_key(&elements, "connect-Claude Code").expanded,
+            Some(false)
+        );
+        assert!(
+            elements
+                .iter()
+                .all(|e| e.key.as_deref() != Some("connect-copy"))
         );
     }
 }
