@@ -353,13 +353,34 @@ pub(super) fn multipart_banner(
     session: &core::meeting_parts::Meeting,
     p: Palette,
 ) -> Option<El> {
+    multipart_meeting_banner(s, session, p).map(|banner| banner.element)
+}
+
+pub(in crate::ui) fn multipart_meeting_banner(
+    s: &State,
+    session: &core::meeting_parts::Meeting,
+    p: Palette,
+) -> Option<MeetingBanner> {
     let id = &session.id;
     let meeting = s.meetings.iter().find(|m| m.id == *id);
     let phase = phase_for(s, id, Some(session), meeting);
     if phase == Phase::Job {
-        return banner_with(s, id, s.ai_notes.jobs.get(id)?, p, true);
+        let job = s.ai_notes.jobs.get(id)?;
+        let error = is_failure(&job.state);
+        let progress = matches!(job.state, JobState::Queued | JobState::Running);
+        return banner_with(s, id, job, p, true).map(|element| MeetingBanner {
+            element,
+            error,
+            generates: job_banner_generates(job),
+            progress,
+        });
     }
-    phase_banner(s, id, phase, p)
+    phase_banner(s, id, phase, p).map(|element| MeetingBanner {
+        element,
+        error: false,
+        generates: phase == Phase::Requested && s.notes_request_problem().is_none(),
+        progress: phase == Phase::Preparing,
+    })
 }
 
 pub(in crate::ui) fn job_in_progress(s: &State, m: &Meeting) -> bool {
@@ -371,6 +392,8 @@ pub(in crate::ui) struct MeetingBanner {
     pub error: bool,
     /// Whether the banner has a button that writes this meeting's summary.
     pub generates: bool,
+    /// Whether the banner is the one-line progress row.
+    pub progress: bool,
 }
 
 fn job_banner_generates(job: &Job) -> bool {
@@ -398,6 +421,7 @@ pub(in crate::ui) fn meeting_banner(s: &State, m: &Meeting, p: Palette) -> Optio
                 element,
                 error,
                 generates: job_banner_generates(&job),
+                progress: matches!(job.state, JobState::Queued | JobState::Running),
             })
         }
         Phase::Draft => None,
@@ -405,6 +429,7 @@ pub(in crate::ui) fn meeting_banner(s: &State, m: &Meeting, p: Palette) -> Optio
             element,
             error: false,
             generates: phase == Phase::Requested && s.notes_request_problem().is_none(),
+            progress: phase == Phase::Preparing,
         }),
     }
 }
