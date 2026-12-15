@@ -240,7 +240,9 @@ fn segment_color(index: usize, p: Palette) -> rune::Color {
 }
 
 fn slug(name: &str) -> String {
-    sidenote::core::people::key(name).replace(' ', "-")
+    sidenote::core::people::key(name)
+        .replace('-', "--")
+        .replace(' ', "-")
 }
 
 fn person_key(rows: &[PersonRow], index: usize) -> String {
@@ -559,16 +561,103 @@ fn pane(s: &State, entry: &PersonRow, p: Palette) -> El {
         let title = deck::note_title_in(&s.meetings, note.as_str());
         let date = deck::note_date(&s.meetings, note.as_str());
         let heading = if date.is_empty() {
-            title
+            title.clone()
         } else {
             format!("{title} \u{b7} {date}")
         };
-        shell = shell.child(group_head(&heading, items.len(), p));
+        let mut head = row().w_full().gap(Space::X8).items_center().child(
+            group_head(&heading, items.len(), p)
+                .grow(1.0)
+                .min_w(Space::X0),
+        );
+        let group_accept: Vec<PendingProposal> = items
+            .iter()
+            .filter_map(|fact| match fact {
+                Fact::Waiting(pp) if bulk::acceptable(m, pp) => Some((*pp).clone()),
+                _ => None,
+            })
+            .collect();
+        if !group_accept.is_empty() {
+            let count = group_accept.len();
+            let waiting_in_group = items.iter().filter(|fact| fact.waiting()).count();
+            let label = title.clone();
+            head = head.child(
+                bulk::action_button(
+                    format!("Accept {count}"),
+                    &format!("memory-ledger-accept-{note}"),
+                    false,
+                    m.bulk_busy,
+                    bulk::Request {
+                        accept: true,
+                        items: group_accept,
+                        label,
+                        staying: waiting_in_group - count,
+                        from_key: false,
+                    },
+                    p,
+                )
+                .label(format!("Accept {count} waiting facts from {title}")),
+            );
+        }
+        shell = shell.child(head);
         shell = shell.child(
             col()
                 .w_full()
                 .children(items.iter().map(|item| fact_row(item, p))),
         );
+    }
+    if !proposals.is_empty() {
+        let dismiss_items: Vec<PendingProposal> =
+            proposals.iter().map(|pp| (*pp).clone()).collect();
+        let dismiss_count = dismiss_items.len();
+        let foot_accept: Vec<PendingProposal> = dismiss_items
+            .iter()
+            .filter(|pp| bulk::acceptable(m, pp))
+            .cloned()
+            .collect();
+        let accept_count = foot_accept.len();
+        let person = entry.name.clone();
+        let mut foot = row().w_full().gap(Space::X8).items_center().flex_wrap();
+        if accept_count > 0 {
+            let label = person.clone();
+            foot = foot.child(
+                bulk::action_button(
+                    format!("Accept {accept_count}"),
+                    "memory-ledger-foot-accept",
+                    true,
+                    m.bulk_busy,
+                    bulk::Request {
+                        accept: true,
+                        items: foot_accept,
+                        label,
+                        staying: dismiss_count - accept_count,
+                        from_key: false,
+                    },
+                    p,
+                )
+                .label(format!("Accept {accept_count} waiting facts for {person}")),
+            );
+        }
+        foot = foot.child(
+            bulk::action_button(
+                format!("Dismiss {dismiss_count}"),
+                "memory-ledger-foot-dismiss",
+                false,
+                m.bulk_busy,
+                bulk::Request {
+                    accept: false,
+                    items: dismiss_items,
+                    label: person.clone(),
+                    staying: 0,
+                    from_key: false,
+                },
+                p,
+            )
+            .label(format!(
+                "Dismiss {dismiss_count} waiting facts for {person}"
+            )),
+        );
+        shell = shell.child(foot);
     }
     if conflicts.is_empty() && groups.is_empty() {
         shell = shell
