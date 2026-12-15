@@ -1940,7 +1940,7 @@ fn source_block(s: &State, sources: &[MemorySource], key: &str, p: Palette) -> E
         p,
     );
     // A row's hover fill reaches 4 px past its text, so the text lines up with the heading.
-    c = c.children(rows.into_iter().map(|row| row.mx(-4.0)));
+    c = c.children(rows.into_iter().map(|row| row.mx(-Space::X4)));
     for (n, src) in sources.iter().enumerate() {
         match src {
             MemorySource::Meeting { .. } => {}
