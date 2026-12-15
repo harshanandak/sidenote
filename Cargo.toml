@@ -54,7 +54,6 @@ semver = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
 regex = { version = "1", default-features = false, features = ["std", "perf", "unicode-case", "unicode-perl"] }
 notify = { version = "=9.0.0", default-features = false, features = ["macos_fsevent"] }
-tear-pbt = { git = "https://github.com/anomalyco/tear", rev = "ab8703c1ab15d3626a98dd42e90226ad270f20b1", optional = true }
 
 [target.'cfg(windows)'.dependencies]
 # The Schannel connector `core::tls12` builds for model downloads, capping
