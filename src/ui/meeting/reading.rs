@@ -484,7 +484,8 @@ fn decisions_first(points: &[Point]) -> Vec<(usize, &Point)> {
 
 pub(in crate::ui) fn empty_summary_generate_offered(s: &State, m: &Meeting) -> bool {
     if s.selected.as_deref() != Some(m.id.as_str())
-        || main_tab(s, m) != Tab::Summary
+        || s.meeting_tab != Tab::Summary
+        || s.meeting_ui.tabs
         || m.device.is_some()
         || m.lines.is_empty()
         || s.ai_notes.pending.is_some()
@@ -2241,6 +2242,19 @@ mod tests {
             "hidden Ask control duplicates Generate"
         );
         section_absent(&rt, "meeting-generate");
+
+        rt.update(|s, _| s.set_meeting_tab(Tab::Notes));
+        settle_reading(&mut rt);
+        section_absent(&rt, "meeting-empty-summary-generate");
+        assert_eq!(
+            element(&rt, "meeting-generate").label.as_deref(),
+            Some("Generate notes")
+        );
+        assert_eq!(
+            generate_action_count(&rt),
+            1,
+            "Generate pill missing on the empty Your notes tab"
+        );
         isolated_process::acknowledge_pass();
     }
 
