@@ -24,6 +24,7 @@ use sidenote::core::memory::{
     RecordType, RevisionRequest,
 };
 use std::{cell::RefCell, collections::HashMap, io, rc::Rc};
+pub(super) mod bulk;
 mod deck;
 mod landing;
 mod layout;
@@ -87,6 +88,11 @@ pub struct MemState {
     pub settle_busy: bool,
     pub settle_toast_action: Option<(String, bool)>,
     pub settle_pending_toast: Option<(String, String, bool)>,
+    pub bulk_busy: bool,
+    pub(super) bulk_ask: Option<bulk::Request>,
+    pub last_decision: Vec<(String, String)>,
+    pub bulk_pending_toast: Option<(String, bool)>,
+    pub bulk_toast_action: bool,
     pub browse: bool,
     diary_claim_only: bool,
     pub person: Option<String>,
@@ -167,6 +173,11 @@ impl Default for MemState {
             settle_busy: false,
             settle_toast_action: None,
             settle_pending_toast: None,
+            bulk_busy: false,
+            bulk_ask: None,
+            last_decision: Vec::new(),
+            bulk_pending_toast: None,
+            bulk_toast_action: false,
             browse: false,
             diary_claim_only: false,
             person: None,
@@ -1150,16 +1161,22 @@ impl State {
     }
 
     fn decide_proposal(&mut self, id: &str, decide: impl FnOnce(&MemoryStore) -> io::Result<()>) {
-        if self.block_comment_change(Some(id)) {
+        if self.memory.bulk_busy || self.block_comment_change(Some(id)) {
             return;
         }
         self.cancel_rewrite(id);
-        let result = decide(&self.memory_store());
-        if !self.memory_done(id, result) {
+        let store = self.memory_store();
+        let result = decide(&store);
+        if self.memory_done(id, result) {
+            bulk::remember(&mut self.memory, &store, id);
+        } else {
             self.refresh_memory(false);
         }
     }
     pub fn memory_undo(&mut self, record: &str, at: &str, tx: &mut Tx) {
+        if self.memory.bulk_busy {
+            return;
+        }
         if let Some(id) = self
             .memory
             .events
@@ -1171,6 +1188,9 @@ impl State {
         }
         let result = MemoryStore::default().undo_event(record, at);
         if self.record_saved(record, RecordWrite::Undo(at.into()), result) {
+            self.memory
+                .last_decision
+                .retain(|(id, when)| !(id == record && when == at));
             self.memory.result = None;
             self.show_toast("Change undone. The previous memory is restored.", tx);
         }
@@ -2817,14 +2837,15 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
                 ),
         );
     }
-    pane.child(list_and_panel(
-        list_column(s, k, p, narrow, list_w, layer),
-        shown,
-        panel_w,
-        overlay,
-        p,
-    ))
-    .child(super::ask::overlay(s, k, p, ask_scroll, layer))
+    pane.children(bulk::bar(s, p))
+        .child(list_and_panel(
+            list_column(s, k, p, narrow, list_w, layer),
+            shown,
+            panel_w,
+            overlay,
+            p,
+        ))
+        .child(super::ask::overlay(s, k, p, ask_scroll, layer))
 }
 
 // ---- the keyboard --------------------------------------------------------------------------
@@ -2872,11 +2893,31 @@ fn move_cursor(s: &mut State, delta: isize, tx: &mut Tx) {
 
 /// The Memory page's keys. Letters only count while no text box has the keyboard.
 pub fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
+    if s.memory.bulk_ask.is_some() {
+        match e.key {
+            Key::Escape => {
+                s.bulk_cancel();
+                return true;
+            }
+            Key::Enter if tx.focused() != Some(bulk::CONFIRM_NO) => {
+                s.bulk_confirm_yes();
+                return true;
+            }
+            _ => {}
+        }
+    }
     if matrix::page_key(s, e, tx) {
         return true;
     }
     if ledger::page_key(s, e, tx) {
         return true;
+    }
+    if let Key::Text(t) = &e.key {
+        let plain = !(e.mods.cmd || e.mods.ctrl || e.mods.alt || e.mods.logo);
+        if plain && (t == "z" || t == "Z") && bulk::keys_ok(&s.memory) {
+            s.memory_undo_last();
+            return true;
+        }
     }
     match &e.key {
         Key::Down => move_cursor(s, 1, tx),

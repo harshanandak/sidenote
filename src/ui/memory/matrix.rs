@@ -407,6 +407,13 @@ fn handle_key(s: &mut State, event: &KeyEvent, tx: &mut Tx, include_enter: bool)
         open_cell(s, &note, kind, folded);
         return true;
     }
+    if event.mods.shift && matches!(&event.key, Key::Text(text) if text == "A") {
+        let row = &data.rows[current.0];
+        if row.folded {
+            return false;
+        }
+        return bulk::shift_a(s, tx, &row.note, None);
+    }
     let (row_delta, col_delta) = match &event.key {
         Key::Left => (0, -1),
         Key::Right => (0, 1),

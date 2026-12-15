@@ -1,0 +1,610 @@
+use super::*;
+use crate::ui::kit::tokens::Radius;
+use crate::ui::widgets::ButtonDisabled;
+use std::collections::BTreeSet;
+
+pub(super) const CONFIRM_YES: &str = "memory-bulk-confirm-yes";
+pub(super) const CONFIRM_NO: &str = "memory-bulk-confirm-no";
+
+pub(super) struct Request {
+    pub(super) accept: bool,
+    pub(super) items: Vec<PendingProposal>,
+    pub(super) label: String,
+    pub(super) staying: usize,
+    pub(super) from_key: bool,
+}
+
+pub(super) struct BulkDone {
+    accept: bool,
+    ok: usize,
+    failed: Vec<(String, String)>,
+    undo: Vec<(String, String)>,
+}
+
+pub(super) struct UndoDone {
+    restored: usize,
+    remaining: Vec<(String, String)>,
+    reason: Option<String>,
+}
+
+pub(super) fn acceptable(m: &MemState, pp: &PendingProposal) -> bool {
+    let pr = &pp.proposal;
+    matches!(pr.op, ProposalOp::Add | ProposalOp::Confirm)
+        && !unapplied_comment(pp)
+        && match &pr.target_id {
+            None => pr.op == ProposalOp::Add,
+            Some(id) => {
+                m.records.iter().find(|r| &r.id == id).is_some_and(|r| {
+                    r.status == RecordStatus::Active && pr.matches_target_version(r)
+                })
+            }
+        }
+}
+
+pub(super) fn keys_ok(m: &MemState) -> bool {
+    !m.bulk_busy && !m.panel && !m.editing && !m.typing() && m.comment_for.is_none()
+}
+
+fn needs_ask(accept: bool, count: usize, from_key: bool) -> bool {
+    (accept && from_key) || (!accept && count > 1)
+}
+
+fn begin_state(m: &mut MemState, req: Request) -> Option<(bool, Vec<PendingProposal>)> {
+    if m.bulk_busy || req.items.is_empty() {
+        return None;
+    }
+    if needs_ask(req.accept, req.items.len(), req.from_key) {
+        m.bulk_ask = Some(req);
+        return None;
+    }
+    Some((req.accept, req.items))
+}
+
+fn message(error: &std::io::Error) -> String {
+    sidenote::core::validation_message(error)
+        .unwrap_or("This proposal changed and needs another look.")
+        .to_string()
+}
+
+fn run_batch(
+    store: &MemoryStore,
+    accept: bool,
+    items: &[PendingProposal],
+) -> (usize, Vec<(String, String)>) {
+    let mut ok = 0;
+    let mut failed = Vec::new();
+    for pp in items {
+        let result = if accept {
+            store.accept_shown(pp, AcceptChoice::Shown)
+        } else {
+            store.reject_proposal(&pp.proposal.id)
+        };
+        match result {
+            Ok(()) => ok += 1,
+            Err(error) => failed.push((pp.proposal.id.clone(), message(&error))),
+        }
+    }
+    (ok, failed)
+}
+
+fn undo_for(events: &[MemoryEvent], ids: &[String]) -> Vec<(String, String)> {
+    let wanted: BTreeSet<&str> = ids.iter().map(String::as_str).collect();
+    events
+        .iter()
+        .filter(|e| e.undone_at.is_none() && e.undo.is_some())
+        .filter(|e| {
+            e.proposal_id
+                .as_deref()
+                .is_some_and(|id| wanted.contains(id))
+        })
+        .map(|e| (e.record_id.clone(), e.at.clone()))
+        .collect()
+}
+
+fn run_undo(store: &MemoryStore, undo: &[(String, String)]) -> UndoDone {
+    for index in (0..undo.len()).rev() {
+        let (record, at) = &undo[index];
+        if let Err(error) = store.undo_event(record, at) {
+            return UndoDone {
+                restored: undo.len() - index - 1,
+                remaining: undo[..=index].to_vec(),
+                reason: Some(message(&error)),
+            };
+        }
+    }
+    UndoDone {
+        restored: undo.len(),
+        remaining: Vec::new(),
+        reason: None,
+    }
+}
+
+pub(super) fn remember(m: &mut MemState, store: &MemoryStore, id: &str) {
+    if let Ok(file) = store.load() {
+        let found = undo_for(&file.events, &[id.to_string()]);
+        if !found.is_empty() {
+            m.last_decision = found;
+        }
+    }
+}
+
+pub(super) fn note_set(
+    s: &State,
+    note: &str,
+    after: Option<&str>,
+) -> (Vec<PendingProposal>, usize, String) {
+    let m = &s.memory;
+    let waiting = deck::ordered(layout::proposals(m, m.kind), &s.meetings);
+    let in_note = waiting.iter().filter(|pp| deck::note(pp) == note).count();
+    let start = match after {
+        None => 0,
+        Some(id) => waiting
+            .iter()
+            .position(|pp| pp.proposal.id == id)
+            .map_or(waiting.len(), |at| at + 1),
+    };
+    let items: Vec<PendingProposal> = waiting[start..]
+        .iter()
+        .filter(|pp| deck::note(pp) == note && acceptable(m, pp))
+        .map(|pp| (*pp).clone())
+        .collect();
+    let staying = in_note - items.len();
+    (
+        items,
+        staying,
+        deck::note_title_in(&s.meetings, note).to_string(),
+    )
+}
+
+pub(super) fn shift_a(s: &mut State, tx: &mut Tx, note: &str, after: Option<&str>) -> bool {
+    if !keys_ok(&s.memory) {
+        return false;
+    }
+    let (items, staying, label) = note_set(s, note, after);
+    if items.is_empty() {
+        return false;
+    }
+    s.bulk_begin(
+        tx,
+        Request {
+            accept: true,
+            items,
+            label,
+            staying,
+            from_key: true,
+        },
+    );
+    true
+}
+
+pub(super) fn action_button(
+    text: String,
+    key: &str,
+    primary: bool,
+    busy: bool,
+    req: Request,
+    p: Palette,
+) -> El {
+    button(text, key, primary, p)
+        .button_disabled(busy)
+        .on_press(move |s: &mut State, tx: &mut Tx| s.bulk_begin(tx, req))
+}
+
+pub(super) fn bar(s: &State, p: Palette) -> Option<El> {
+    let ask = s.memory.bulk_ask.as_ref()?;
+    let verb = if ask.accept { "Accept" } else { "Dismiss" };
+    let mut text = format!(
+        "{verb} {} from {}?",
+        plural(ask.items.len(), "fact", "facts"),
+        ask.label
+    );
+    if ask.staying > 0 {
+        let stays = if ask.staying == 1 {
+            "fact stays"
+        } else {
+            "facts stay"
+        };
+        text.push_str(&format!(" {} {stays} in the queue.", ask.staying));
+    }
+    Some(
+        row()
+            .key("memory-bulk-confirm")
+            .w_full()
+            .gap(Space::X8)
+            .items_center()
+            .flex_wrap()
+            .px(Space::X12)
+            .py(Space::X8)
+            .radius(Radius::ROW)
+            .fill(p.chip)
+            .role("group")
+            .label(text.clone())
+            .child(roles::SMALL.wrap(text, p.ink).grow(1.0).min_w(Space::X0))
+            .child(button("Cancel", CONFIRM_NO, false, p).on_press(|s: &mut State| s.bulk_cancel()))
+            .child(
+                button(format!("{verb} {}", ask.items.len()), CONFIRM_YES, true, p)
+                    .on_press(|s: &mut State| s.bulk_confirm_yes()),
+            )
+            .on_key(|s: &mut State, event: &KeyEvent, tx: &mut Tx| {
+                if tx.key_repeat() {
+                    return false;
+                }
+                if event.key == Key::Escape {
+                    s.bulk_cancel();
+                    return true;
+                }
+                if event.key == Key::Enter && tx.focused() != Some(CONFIRM_NO) {
+                    s.bulk_confirm_yes();
+                    return true;
+                }
+                false
+            }),
+    )
+}
+
+impl State {
+    pub(super) fn bulk_begin(&mut self, tx: &mut Tx, req: Request) {
+        match begin_state(&mut self.memory, req) {
+            Some((accept, items)) => self.bulk_launch(accept, items),
+            None if self.memory.bulk_ask.is_some() => tx.focus_when_shown(CONFIRM_YES, true),
+            None => {}
+        }
+    }
+
+    fn spawn_worker(&mut self, run: impl FnOnce(MemoryStore) -> crate::ui::Event + Send + 'static) {
+        self.memory.bulk_busy = true;
+        let store = self.memory_store();
+        let events = self.events_tx.clone();
+        let waker = self.waker.clone();
+        std::thread::spawn(move || {
+            let _ = events.send(run(store));
+            if let Some(waker) = waker {
+                waker();
+            }
+        });
+    }
+
+    pub(super) fn bulk_confirm_yes(&mut self) {
+        if let Some(ask) = self.memory.bulk_ask.take() {
+            self.bulk_launch(ask.accept, ask.items);
+        }
+    }
+
+    pub(super) fn bulk_cancel(&mut self) {
+        self.memory.bulk_ask = None;
+    }
+
+    fn bulk_launch(&mut self, accept: bool, items: Vec<PendingProposal>) {
+        if self.memory.bulk_busy || items.is_empty() || self.block_comment_change(None) {
+            return;
+        }
+        self.spawn_worker(move |store| {
+            let ids: Vec<String> = items.iter().map(|pp| pp.proposal.id.clone()).collect();
+            let (ok, failed) = run_batch(&store, accept, &items);
+            let undo = store
+                .load()
+                .map(|file| undo_for(&file.events, &ids))
+                .unwrap_or_default();
+            crate::ui::Event::MemoryBulkDone(Box::new(BulkDone {
+                accept,
+                ok,
+                failed,
+                undo,
+            }))
+        });
+    }
+
+    pub fn memory_undo_last(&mut self) {
+        if self.memory.bulk_busy
+            || self.memory.last_decision.is_empty()
+            || self.block_comment_change(None)
+        {
+            return;
+        }
+        let undo = std::mem::take(&mut self.memory.last_decision);
+        self.spawn_worker(move |store| {
+            crate::ui::Event::MemoryBulkUndone(Box::new(run_undo(&store, &undo)))
+        });
+    }
+
+    pub fn bulk_finished(&mut self, mut done: Box<BulkDone>) {
+        self.memory.bulk_busy = false;
+        for (id, error) in &done.failed {
+            self.memory.errors.insert(id.clone(), error.clone());
+        }
+        let verb = if done.accept { "Accepted" } else { "Dismissed" };
+        let mut text = format!("{verb} {}.", done.ok);
+        if !done.failed.is_empty() {
+            text.push_str(&format!(
+                " {} changed and need another look.",
+                done.failed.len()
+            ));
+        }
+        let with_undo = !done.undo.is_empty();
+        self.memory.last_decision = std::mem::take(&mut done.undo);
+        self.memory.bulk_pending_toast = Some((text, with_undo));
+        self.refresh_memory(false);
+    }
+
+    pub fn bulk_undo_finished(&mut self, mut done: Box<UndoDone>) {
+        self.memory.bulk_busy = false;
+        let left = done.remaining.len();
+        let text = match &done.reason {
+            None => format!("Restored {}.", done.restored),
+            Some(reason) => {
+                format!(
+                    "Restored {}. {left} could not be restored: {reason}",
+                    done.restored
+                )
+            }
+        };
+        self.memory.last_decision = std::mem::take(&mut done.remaining);
+        self.memory.bulk_pending_toast = Some((text, left > 0));
+        self.refresh_memory(false);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::{self, theme};
+    use rune::{Env, Runtime, text::TextSystem};
+    use sidenote::core::memory::{MemoryFile, MigrationInfo, ProposalStatus};
+    use std::{fs, path::Path};
+
+    const SAVED_AT: &str = "2026-11-01T00:00:00Z";
+
+    fn record(id: &str) -> MemoryRecord {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "type": "decision", "text": "Synthetic saved fact",
+            "project": "Workshop", "people": [], "sources": [],
+            "first_seen": null, "last_confirmed": null, "status": "active",
+            "basis": "source_supported", "supersedes": null,
+            "updated_at": SAVED_AT, "source_fingerprint": "synthetic"
+        }))
+        .unwrap()
+    }
+
+    fn add(id: &str) -> PendingProposal {
+        let mut pp = sample_proposal();
+        pp.proposal.id = id.to_string();
+        pp.proposal.op = ProposalOp::Add;
+        pp.proposal.target_id = None;
+        pp.proposal.text = format!("Synthetic fact {id}");
+        pp.proposal.sources = Vec::new();
+        pp.comment = None;
+        pp.revision = None;
+        pp
+    }
+
+    fn confirm(id: &str, target: Option<&str>, at: Option<&str>) -> PendingProposal {
+        let mut pp = add(id);
+        pp.proposal.op = ProposalOp::Confirm;
+        pp.proposal.target_id = target.map(str::to_string);
+        pp.proposal.target_updated_at = at.map(str::to_string);
+        pp
+    }
+
+    #[test]
+    fn accept_set_excludes_conflict_commented_and_stale() {
+        let mut memory = MemState {
+            migrated: true,
+            records: vec![record("saved")],
+            ..Default::default()
+        };
+        let mut conflict = confirm("conflict", Some("saved"), Some(SAVED_AT));
+        conflict.proposal.op = ProposalOp::Supersede;
+        let mut commented = add("commented");
+        commented.comment = Some("Wording matters".into());
+        let stale = confirm("stale", Some("saved"), Some("2026-10-01T00:00:00Z"));
+        let missing = confirm("missing", Some("gone"), Some(SAVED_AT));
+        let good_confirm = confirm("confirm", Some("saved"), Some(SAVED_AT));
+        for pp in [
+            add("add"),
+            good_confirm,
+            conflict,
+            commented,
+            stale,
+            missing,
+        ] {
+            memory.proposals.push(pp);
+        }
+        let accepted: Vec<&str> = memory
+            .proposals
+            .iter()
+            .filter(|pp| acceptable(&memory, pp))
+            .map(|pp| pp.proposal.id.as_str())
+            .collect();
+        assert_eq!(accepted, ["add", "confirm"]);
+    }
+
+    fn write_store(root: &Path) -> MemoryStore {
+        let proposals: Vec<PendingProposal> = (0..26).map(|i| add(&format!("p{i}"))).collect();
+        let file = MemoryFile {
+            schema_version: 1,
+            records: Vec::new(),
+            proposals,
+            events: Vec::new(),
+            migration: Some(MigrationInfo {
+                version: 1,
+                source_path: "synthetic".into(),
+                fingerprint: "fixture".into(),
+                accepted_at: SAVED_AT.into(),
+            }),
+        };
+        let dir = root.join("memory");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("records.json"), serde_json::to_vec(&file).unwrap()).unwrap();
+        MemoryStore::new(root.to_path_buf())
+    }
+
+    fn statuses(store: &MemoryStore) -> Vec<(String, ProposalStatus)> {
+        store
+            .load()
+            .unwrap()
+            .proposals
+            .iter()
+            .map(|pp| (pp.proposal.id.clone(), pp.status))
+            .collect()
+    }
+
+    #[test]
+    fn batch_accepts_24_leaves_2_changed_and_undo_restores() {
+        let root = tempfile::tempdir().unwrap();
+        let store = write_store(root.path());
+        let shown: Vec<PendingProposal> = store.load().unwrap().proposals;
+        let mut file = store.load().unwrap();
+        file.proposals[0].proposal.text = "Changed underneath".into();
+        file.proposals[1].proposal.text = "Changed underneath".into();
+        fs::write(
+            root.path().join("memory/records.json"),
+            serde_json::to_vec(&file).unwrap(),
+        )
+        .unwrap();
+        let (ok, failed) = run_batch(&store, true, &shown);
+        assert_eq!(ok, 24);
+        assert_eq!(
+            failed.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(),
+            ["p0", "p1"]
+        );
+        let after = statuses(&store);
+        assert_eq!(
+            after
+                .iter()
+                .filter(|(_, status)| *status == ProposalStatus::Pending)
+                .map(|(id, _)| id.as_str())
+                .collect::<Vec<_>>(),
+            ["p0", "p1"]
+        );
+        let ids: Vec<String> = shown.iter().map(|pp| pp.proposal.id.clone()).collect();
+        let undo = undo_for(&store.load().unwrap().events, &ids);
+        assert_eq!(undo.len(), 24);
+        let done = run_undo(&store, &undo);
+        assert_eq!(done.restored, 24);
+        assert!(done.remaining.is_empty() && done.reason.is_none());
+        assert!(
+            statuses(&store)
+                .iter()
+                .all(|(_, status)| *status == ProposalStatus::Pending)
+        );
+    }
+
+    #[test]
+    fn undo_refused_part_way_keeps_the_rest() {
+        let root = tempfile::tempdir().unwrap();
+        let store = write_store(root.path());
+        let shown: Vec<PendingProposal> = store.load().unwrap().proposals;
+        let (ok, failed) = run_batch(&store, true, &shown);
+        assert_eq!((ok, failed.len()), (26, 0));
+        store
+            .edit_record("memory-p5", "Tampered synthetic fact")
+            .unwrap();
+        let ids: Vec<String> = shown.iter().map(|pp| pp.proposal.id.clone()).collect();
+        let undo = undo_for(&store.load().unwrap().events, &ids);
+        assert_eq!(undo.len(), 26);
+        let done = run_undo(&store, &undo);
+        assert_eq!(done.restored, 20);
+        assert_eq!(done.remaining.len(), 6);
+        assert!(
+            done.reason
+                .as_deref()
+                .is_some_and(|reason| reason.contains("Memory changed"))
+        );
+        let pending: Vec<&str> = statuses(&store)
+            .iter()
+            .filter(|(_, status)| *status == ProposalStatus::Pending)
+            .map(|(id, _)| id.as_str())
+            .collect();
+        assert_eq!(pending.len(), 20);
+        assert!(!pending.contains(&"p5"));
+    }
+
+    #[test]
+    fn dismissal_writes_undo_data() {
+        let root = tempfile::tempdir().unwrap();
+        let store = write_store(root.path());
+        let shown: Vec<PendingProposal> = store.load().unwrap().proposals;
+        let (ok, failed) = run_batch(&store, false, &shown[..1]);
+        assert_eq!((ok, failed.len()), (1, 0));
+        let ids = vec![shown[0].proposal.id.clone()];
+        let undo = undo_for(&store.load().unwrap().events, &ids);
+        assert_eq!(undo.len(), 1);
+        let done = run_undo(&store, &undo);
+        assert_eq!(done.restored, 1);
+        assert_eq!(statuses(&store)[0].1, ProposalStatus::Pending);
+    }
+
+    #[test]
+    fn ask_rules_and_keys_guard() {
+        assert!(needs_ask(true, 1, true));
+        assert!(needs_ask(false, 2, false));
+        assert!(!needs_ask(false, 1, false));
+        assert!(!needs_ask(true, 5, false));
+        let mut memory = MemState {
+            migrated: true,
+            ..Default::default()
+        };
+        let outcome = begin_state(
+            &mut memory,
+            Request {
+                accept: false,
+                items: vec![add("p0"), add("p1")],
+                label: "Synthetic note".into(),
+                staying: 0,
+                from_key: false,
+            },
+        );
+        assert!(outcome.is_none() && memory.bulk_ask.is_some());
+        assert_eq!(memory.bulk_ask.as_ref().unwrap().items.len(), 2);
+        assert!(keys_ok(&memory));
+        let mut typing = MemState {
+            migrated: true,
+            ..Default::default()
+        };
+        typing.search.focused = true;
+        assert!(!keys_ok(&typing));
+        let mut commenting = MemState {
+            migrated: true,
+            comment_for: Some("p0".into()),
+            ..Default::default()
+        };
+        assert!(!keys_ok(&commenting));
+        commenting.bulk_busy = true;
+        assert!(!keys_ok(&commenting));
+    }
+
+    #[test]
+    fn keys_do_nothing_while_typing() {
+        let root = tempfile::tempdir().unwrap();
+        let mut state = State::new();
+        state.go_home();
+        state.sidebar_open.set(true);
+        state.config.features.memory = true;
+        state.memory_open = true;
+        state.store.root = root.path().to_path_buf();
+        state.memory.migrated = true;
+        state.memory.tab = Tab::Review;
+        state.memory.proposals = vec![add("p0"), add("p1"), add("p2")];
+        state.memory.last_decision = vec![("memory-p9".into(), "2026-11-01T00:00:00Z".into())];
+        state.app_w.set(1320.0);
+        let mut rt = Runtime::with_text(
+            state,
+            ui::view,
+            (1320.0, 900.0),
+            Env::default(),
+            TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+        );
+        rt.on_key = Some(ui::on_key);
+        rt.settle_all();
+        rt.frame(0.0);
+        rt.update(|_, tx| tx.focus("mem-search", true));
+        rt.frame(0.0);
+        rt.key(Key::Text("z".into()).into());
+        rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(!rt.state.memory.bulk_busy);
+        assert_eq!(rt.state.memory.last_decision.len(), 1);
+        assert!(rt.state.memory.bulk_ask.is_none());
+    }
+}

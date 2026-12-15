@@ -460,6 +460,7 @@ fn action_button(
 fn card(s: &State, pp: &PendingProposal, next: &str, p: Palette) -> El {
     let pr = &pp.proposal;
     let shown = Rc::new(pp.clone());
+    let shown_key = shown.clone();
     let next = Rc::<str>::from(next);
     let handle = move |s: &mut State, action: &str, tx: &mut Tx| act(s, &shown, &next, action, tx);
     let keys = handle.clone();
@@ -500,6 +501,9 @@ fn card(s: &State, pp: &PendingProposal, next: &str, p: Palette) -> El {
             let Key::Text(key) = &event.key else {
                 return false;
             };
+            if event.mods.shift && key == "A" {
+                return bulk::shift_a(s, tx, deck::note(&shown_key), Some(&shown_key.proposal.id));
+            }
             let Some((_, action)) = ACTIONS
                 .iter()
                 .find(|(_, action)| key.eq_ignore_ascii_case(action))
@@ -568,7 +572,31 @@ fn card(s: &State, pp: &PendingProposal, next: &str, p: Palette) -> El {
             actions = actions.child(el().grow(1.0).min_w(Space::X8));
         }
     }
-    shell.child(actions)
+    let mut shell = shell.child(actions);
+    let (rest, rest_staying, rest_label) = bulk::note_set(s, deck::note(pp), Some(&pp.proposal.id));
+    if rest.len() > 1 {
+        let count = rest.len();
+        shell = shell.child(
+            row().w_full().mt(Space::X8).child(
+                bulk::action_button(
+                    format!("Accept the rest of this note ({count})"),
+                    "memory-deck-accept-rest",
+                    false,
+                    s.memory.bulk_busy,
+                    bulk::Request {
+                        accept: true,
+                        items: rest,
+                        label: rest_label,
+                        staying: rest_staying,
+                        from_key: false,
+                    },
+                    p,
+                )
+                .label("Accept the rest of this note"),
+            ),
+        );
+    }
+    shell
 }
 
 /// A small heading with its text close under it, spaced like the Sources block.
