@@ -38,7 +38,7 @@ pub(super) fn effective_layout(choice: LayoutChoice, tab: Tab) -> EffectiveLayou
     }
 }
 
-pub(super) fn layout_control(s: &State, p: Palette) -> El {
+pub(super) fn layout_control(s: &State, narrow: bool, p: Palette) -> El {
     let m = &s.memory;
     let pick = effective_layout(m.layout_choice, m.tab);
     let options = [
@@ -52,7 +52,7 @@ pub(super) fn layout_control(s: &State, p: Palette) -> El {
         let selected = m.layout_choice == choice;
         let trailing = match choice {
             LayoutChoice::Auto if selected => {
-                Some(roles::META.line(pick.name(), p.faint).a11y_hidden())
+                Some(roles::META.line(pick.name(), p.soft).a11y_hidden())
             }
             _ if selected => Some(dot(Space::X6, p.warn).a11y_hidden()),
             _ => None,
@@ -89,7 +89,7 @@ pub(super) fn layout_control(s: &State, p: Palette) -> El {
         .key("memory-layout")
         .gap(Space::X8)
         .items_center()
-        .child(roles::META.line("Layout", p.faint).a11y_hidden())
+        .children((!narrow).then(|| roles::META.line("Layout", p.faint).a11y_hidden()))
         .child(
             segmented_track(segments, SegmentedVariant::Compact, p)
                 .key("memory-layout-segments")
@@ -287,7 +287,7 @@ pub(super) fn toolbar(
                 .on_press(State::clear_diary_claim_scope)
         }))
         .child(el().grow(1.0).min_w(Space::X0))
-        .child(layout_control(s, p));
+        .child(layout_control(s, narrow, p));
     col()
         .w_full()
         .child(row2)

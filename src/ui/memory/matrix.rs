@@ -4,7 +4,8 @@ use chrono::NaiveDate;
 use std::collections::HashMap;
 
 const NAME_W: f32 = 196.0;
-const CELL_W: f32 = 68.0;
+const CELL_MIN_W: f32 = 68.0;
+const CELL_MAX_W: f32 = 140.0;
 const CELL_H: f32 = 30.0;
 const ALL_W: f32 = 48.0;
 const ROW_H: f32 = 40.0;
@@ -13,7 +14,7 @@ const TOP_NOTES: usize = 8;
 const COMPACT_AT: f32 = 700.0;
 const PROJECT_AT: f32 = 800.0;
 const MIX_BASE: f32 = 0.15;
-const MIX_SPREAD: f32 = 0.37;
+const MIX_SPREAD: f32 = 0.30;
 
 type Counts = HashMap<String, [CellCounts; 6]>;
 
@@ -267,8 +268,11 @@ fn build_from(counts: &Counts, meetings: &[sidenote::core::Meeting]) -> MatrixDa
         total_waiting += row.waiting;
         total_remembered += row.remembered;
         total_disagrees += row.disagrees;
-        for cell in &row.cells {
-            max_waiting = max_waiting.max(cell.waiting);
+        // The folded row adds up many notes and would leave every single note pale.
+        if !row.folded {
+            for cell in &row.cells {
+                max_waiting = max_waiting.max(cell.waiting);
+            }
         }
     }
     MatrixData {
@@ -434,11 +438,8 @@ fn cell_fill(cell: CellCounts, max_waiting: usize, p: Palette) -> rune::Color {
     if cell.waiting == 0 {
         return p.chip;
     }
-    let mix = if max_waiting == 0 {
-        MIX_BASE
-    } else {
-        MIX_BASE + MIX_SPREAD * (cell.waiting as f32 / max_waiting as f32)
-    };
+    let share = cell.waiting as f32 / max_waiting.max(1) as f32;
+    let mix = MIX_BASE + MIX_SPREAD * share.min(1.0);
     rune::Color {
         r: p.bg.r * (1.0 - mix) + p.button_fill.r * mix,
         g: p.bg.g * (1.0 - mix) + p.button_fill.g * mix,
@@ -452,13 +453,14 @@ fn cell_el(
     row_index: usize,
     col_index: usize,
     is_selected: bool,
+    cell_w: f32,
     p: Palette,
 ) -> El {
     let line = &data.rows[row_index];
     let kind = data.columns[col_index];
     let cell = line.cells[col_index];
     if cell.total() == 0 {
-        return el().w(CELL_W).h(CELL_H).radius(Radius::ROW);
+        return el().w(cell_w).h(CELL_H).radius(Radius::ROW);
     }
     let mut content = row()
         .w_full()
@@ -479,7 +481,7 @@ fn cell_el(
         .label(cell_label(line, kind, cell))
         .focusable(false)
         .checked(is_selected)
-        .w(CELL_W)
+        .w(cell_w)
         .h(CELL_H)
         .radius(Radius::ROW)
         .fill(cell_fill(cell, data.max_waiting, p))
@@ -520,11 +522,12 @@ pub(super) fn body(s: &State, width: f32, p: Palette) -> El {
             )
         },
     );
-    let inner_w = NAME_W
-        + ALL_W
-        + CELL_W * data.columns.len() as f32
-        + Space::X6 * (data.columns.len() + 1) as f32
-        + Space::X8 * 2.0;
+    let columns = data.columns.len() as f32;
+    let fixed_w = NAME_W + ALL_W + Space::X6 * (columns + 1.0) + Space::X8 * 2.0;
+    let cell_w = ((width - fixed_w) / columns)
+        .floor()
+        .clamp(CELL_MIN_W, CELL_MAX_W);
+    let inner_w = fixed_w + cell_w * columns;
     let mut header = row()
         .w_full()
         .h(HEADER_H)
@@ -535,7 +538,7 @@ pub(super) fn body(s: &State, width: f32, p: Palette) -> El {
     for (index, kind) in data.columns.iter().enumerate() {
         header = header.child(
             col()
-                .w(CELL_W)
+                .w(cell_w)
                 .items_center()
                 .child(roles::META.medium().line(kind_one(*kind), p.soft))
                 .child(roles::META.line(data.column_totals[index].to_string(), p.faint)),
@@ -579,6 +582,7 @@ pub(super) fn body(s: &State, width: f32, p: Palette) -> El {
                 row_index,
                 col_index,
                 cursor == (row_index, col_index),
+                cell_w,
                 p,
             ));
         }
@@ -605,7 +609,7 @@ pub(super) fn body(s: &State, width: f32, p: Palette) -> El {
                 .child(dot(Space::X7, p.warn))
                 .child(roles::META.line("disagrees with something remembered", p.faint)),
         )
-        .child(roles::META.line("Darker means more waiting", p.faint))
+        .child(roles::META.line("Stronger colour means more waiting", p.faint))
         .child(roles::META.line("Arrow keys move \u{b7} Enter opens", p.faint));
     col()
         .key("memory-matrix")
