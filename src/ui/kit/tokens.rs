@@ -43,6 +43,7 @@ impl Radius {
     pub const BUTTON: f32 = 14.0;
     pub const NOTICE: f32 = 14.0;
     pub const SHEET: f32 = 18.0;
+    pub const DECK: f32 = 20.0;
     pub const ICON_BUTTON: f32 = 16.0;
     pub const NEXT_STEP: f32 = 15.0;
     pub const LIVE_PILL: f32 = 16.0;
