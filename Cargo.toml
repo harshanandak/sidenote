@@ -104,6 +104,7 @@ strip = true
 panic = "unwind"
 
 [dev-dependencies]
+tear-pbt = { git = "https://github.com/anomalyco/tear", rev = "ab8703c1ab15d3626a98dd42e90226ad270f20b1" }
 tokio = { version = "1", features = ["test-util"] }
 pollster = "1"
 tempfile = "3"
