@@ -5004,6 +5004,8 @@ version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
+ "foldhash 0.2.0",
+ "indexmap",
  "itoa",
  "memchr",
  "serde",
@@ -5115,6 +5117,7 @@ dependencies = [
  "sha2 0.11.1",
  "sidenote-recorder",
  "sidenote-sync",
+ "tear-pbt",
  "tempfile",
  "tokio",
  "ureq",
@@ -5484,6 +5487,35 @@ dependencies = [
  "serde",
  "slotmap",
  "smallvec 1.16.4",
+]
+
+[[package]]
+name = "tear-pbt"
+version = "0.1.0"
+source = "git+https://github.com/anomalyco/tear?rev=ab8703c1ab15d3626a98dd42e90226ad270f20b1#ab8703c1ab15d3626a98dd42e90226ad270f20b1"
+dependencies = [
+ "serde_json",
+ "tear-pbt-core",
+ "tear-pbt-macros",
+]
+
+[[package]]
+name = "tear-pbt-core"
+version = "0.1.0"
+source = "git+https://github.com/anomalyco/tear?rev=ab8703c1ab15d3626a98dd42e90226ad270f20b1#ab8703c1ab15d3626a98dd42e90226ad270f20b1"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "tear-pbt-macros"
+version = "0.1.0"
+source = "git+https://github.com/anomalyco/tear?rev=ab8703c1ab15d3626a98dd42e90226ad270f20b1#ab8703c1ab15d3626a98dd42e90226ad270f20b1"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.9",
 ]
 
 [[package]]

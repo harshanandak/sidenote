@@ -769,6 +769,9 @@ mod paused_tests;
 mod immediate_tests;
 
 #[cfg(test)]
+mod tear_model_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::ui::{Event, live, refresh, theme, view};

@@ -107,6 +107,7 @@ panic = "unwind"
 tokio = { version = "1", features = ["test-util"] }
 pollster = "1"
 tempfile = "3"
+tear-pbt = { git = "https://github.com/anomalyco/tear", rev = "ab8703c1ab15d3626a98dd42e90226ad270f20b1" }
 # The font tests read glyph ids from Rune's layout; Rune already pulls in this version.
 parley = { version = "0.12", default-features = false, features = ["std"] }
 
