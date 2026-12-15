@@ -434,6 +434,13 @@ mod tests {
         rt.frame(0.0);
         rt
     }
+    /// The installed fixture apps this platform lists, in page order.
+    fn listed_clients() -> impl Iterator<Item = Client> {
+        Client::ALL
+            .into_iter()
+            .take(4)
+            .filter(|client| client.visible(cfg!(target_os = "linux")))
+    }
     fn by_key<'a>(elements: &'a [rune::ElementInfo], key: &str) -> &'a rune::ElementInfo {
         elements
             .iter()
@@ -479,11 +486,9 @@ mod tests {
                 })
                 .expect("intro");
             let left = text_left(intro);
-            let mut aligned: Vec<&rune::ElementInfo> =
-                ["Claude Code", "Claude Desktop", "Codex", "Cursor"]
-                    .into_iter()
-                    .map(|name| by_text(&elements, name))
-                    .collect();
+            let mut aligned: Vec<&rune::ElementInfo> = listed_clients()
+                .map(|client| by_text(&elements, client.name()))
+                .collect();
             aligned.push(
                 elements
                     .iter()
@@ -604,7 +609,8 @@ mod tests {
         let elements = rt.elements();
         let open = by_key(&elements, "connect-Claude Code");
         let copy = by_key(&elements, "connect-copy");
-        let next = by_key(&elements, "connect-Claude Desktop");
+        let next = listed_clients().nth(1).unwrap();
+        let next = by_key(&elements, &format!("connect-{}", next.name()));
         assert_eq!(open.expanded, Some(true));
         assert!(copy.rect[1] >= open.rect[1] + open.rect[3] && copy.rect[1] < next.rect[1]);
         press(&mut rt);
