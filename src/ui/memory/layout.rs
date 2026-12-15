@@ -1,4 +1,5 @@
 use super::*;
+use crate::ui::kit::tokens::Space;
 
 pub(super) fn pending_only(tab: Tab) -> bool {
     matches!(tab, Tab::Review | Tab::Conflicts)
@@ -135,9 +136,10 @@ pub(super) fn toolbar(
         .label("Show")
         .focus_group()
         .flex_wrap()
-        .gap(crate::ui::kit::tokens::Space::X6)
+        .gap(Space::X6)
         .items_center()
         .min_w(0.0)
+        .max_w_full()
         .children(
             counts
                 .iter()
@@ -151,6 +153,7 @@ pub(super) fn toolbar(
                         selected,
                         p,
                     )
+                    .px(if narrow { Space::X8 } else { Space::X12 })
                     .role("radio")
                     .label(format!("{name} {count}"))
                     .checked(selected)
@@ -171,18 +174,14 @@ pub(super) fn toolbar(
                     })
                 }),
         );
-    let divider = el()
-        .w(crate::ui::kit::tokens::Space::X1)
-        .h(crate::ui::kit::tokens::Space::X16)
-        .fill(p.line)
-        .a11y_hidden();
+    let divider = el().w(Space::X1).h(Space::X16).fill(p.line).a11y_hidden();
     let row2 = row()
         .w_full()
         .flex_wrap()
-        .gap(crate::ui::kit::tokens::Space::X6)
+        .gap(Space::X6)
         .items_center()
         .child(pills)
-        .child(divider)
+        .children((!narrow).then_some(divider))
         .child(landing::chips(s, k, p, layer))
         .children(s.memory.diary_claim_only.then(|| {
             button("Saved claims from Diary ×", "memory-clear-diary", false, p)
