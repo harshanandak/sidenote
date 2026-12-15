@@ -399,10 +399,8 @@ fn person_pane_meeting_row_opens_by_space() {
 #[test]
 fn person_pane_alias_row_present_and_absent() {
     let mut rt = priya_runtime();
-    let texts: Vec<_> = pane(&rt)
-        .iter()
-        .filter_map(|el| el.text.as_deref())
-        .collect();
+    let card = pane(&rt);
+    let texts: Vec<_> = card.iter().filter_map(|el| el.text.as_deref()).collect();
     assert!(texts.contains(&"Also known as"));
     assert!(texts.contains(&"P Nair"), "{texts:?}");
     rt.update(|s, _| {
@@ -412,10 +410,8 @@ fn person_pane_alias_row_present_and_absent() {
         .unwrap();
     });
     settle(&mut rt);
-    let texts: Vec<_> = pane(&rt)
-        .iter()
-        .filter_map(|el| el.text.as_deref())
-        .collect();
+    let card = pane(&rt);
+    let texts: Vec<_> = card.iter().filter_map(|el| el.text.as_deref()).collect();
     assert!(!texts.contains(&"Also known as"), "{texts:?}");
 }
 
