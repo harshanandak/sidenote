@@ -617,18 +617,17 @@ pub(super) fn body(s: &State, width: f32, p: Palette) -> El {
     let m = &s.memory;
     let rows = people(m);
     if rows.is_empty() {
+        let lay = Lay {
+            compact: width < COMPACT_AT,
+            project: width >= PROJECT_AT,
+        };
         return if layout::pending_only(m.tab) {
-            deck::body(
-                s,
-                Lay {
-                    compact: width < COMPACT_AT,
-                    project: width >= PROJECT_AT,
-                },
-                width,
-                p,
-            )
+            deck::body(s, lay, width, p)
         } else {
-            record_list(s, width, p)
+            col()
+                .w_full()
+                .child(proposal_list(s, lay, p))
+                .child(record_list(s, width, p))
         };
     }
     let cursor = selected(&rows, m.ledger_cursor).unwrap_or_default();
@@ -1022,6 +1021,20 @@ mod tests {
         rt.settle_all();
         rt.frame(0.0);
         assert_eq!(rt.state.memory.ledger_cursor, 1);
+    }
+
+    #[test]
+    fn ledger_without_people_still_lists_proposals() {
+        let root = tempfile::tempdir().unwrap();
+        let mut state = page_state(root.path());
+        state.memory.person = None;
+        state.memory.layout_choice = layout::LayoutChoice::Ledger;
+        state.memory.records.clear();
+        for pp in &mut state.memory.proposals {
+            pp.proposal.people.clear();
+        }
+        let rt = render(state, 1320.0);
+        assert!(rt.find("mprop-p-hana").is_some());
     }
 
     #[test]

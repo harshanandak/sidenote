@@ -110,6 +110,7 @@ pub struct MemState {
     filter_count_cache: RefCell<Option<layout::CachedFilterCounts>>,
     layout_choice: layout::LayoutChoice,
     matrix_cursor: (usize, usize),
+    matrix_all_notes: bool,
     matrix_cache: RefCell<Option<matrix::CachedMatrix>>,
     pub events: Vec<MemoryEvent>,
     history: Vec<HistoryRow>,
@@ -188,6 +189,7 @@ impl Default for MemState {
             filter_count_cache: RefCell::new(None),
             layout_choice: layout::LayoutChoice::Auto,
             matrix_cursor: (0, 0),
+            matrix_all_notes: false,
             matrix_cache: RefCell::new(None),
             events: Vec::new(),
             history: Vec::new(),
@@ -587,7 +589,7 @@ impl MemState {
             && self.refresh_error.is_none()
     }
 
-    pub(super) fn layout(&self) -> layout::EffectiveLayout {
+    fn layout(&self) -> layout::EffectiveLayout {
         layout::effective_layout(self.layout_choice, self.tab, self.person.is_some())
     }
 
