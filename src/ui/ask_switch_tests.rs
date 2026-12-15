@@ -7634,13 +7634,13 @@ fn a_no_id_wait_has_a_bounded_end() {
     show_summary_wait(&mut rt, None);
     assert_rendered(&rt, live::NO_ID_COPY, true);
     assert_rendered(&rt, "Writing the summary", false);
-    assert!(rt.find("live-go-meetings").is_some() && rt.find("live-back").is_none());
+    assert!(rt.find("live-go-meetings").is_none() && rt.find("live-back").is_some());
     rt.update(|s, _| s.live_notes = TextEdit::new(NOTES));
     let recovery = core::state_dir().join("unsaved-notes");
     std::fs::write(&recovery, "synthetic recovery blocker").unwrap();
     rt.settle_all();
     rt.frame(0.0);
-    tap(&mut rt, "live-go-meetings");
+    tap(&mut rt, "live-back");
     assert!(rt.state.on_live() && rt.state.live.as_ref().unwrap().close_failed);
     assert_eq!(rt.state.live_notes.text, NOTES);
     assert!(rt.find("live-save-warning").is_some());
@@ -7648,7 +7648,7 @@ fn a_no_id_wait_has_a_bounded_end() {
     std::fs::remove_file(&recovery).unwrap();
     rt.update(|s, _| assert!(s.live_close()));
     rt.frame(0.0);
-    tap(&mut rt, "live-go-meetings");
+    tap(&mut rt, "live-back");
     assert!(rt.state.live.is_none() && rt.state.live_ready.is_none());
     assert_destination(&rt, "home");
     let mut copies = std::fs::read_dir(&recovery).unwrap();

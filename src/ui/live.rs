@@ -7,12 +7,12 @@ use super::{
     roles,
     theme::Palette,
     widgets::{
-        ButtonRole, dot, icon_button, label, link, page_shell, quiet_button, screen_header,
+        ButtonRole, dot, icon_button, label, link, page_shell, quiet_button,
         state::{empty_state, error_state},
     },
 };
 use chrono::{DateTime, Local, TimeZone};
-use rune::{El, ScrollSpec, TextEdit, Transition, Tx, col, el, memo::memo, row, text};
+use rune::{El, ScrollSpec, TextEdit, Transition, Tx, col, el, memo::memo, row};
 use rune_kit::{Kit, Spinner};
 use rune_motion::tokens::pair;
 use sidenote::core::live::{self as feed_io, LiveLine, Read};
@@ -2169,7 +2169,7 @@ fn notes_view(
         .gap(8.0)
         .child(head);
     if let Some(session) = s.live.as_ref().and_then(|live| live.session.as_ref()) {
-        if recording == RecordingStatus::Ended {
+        if matches!(recording, RecordingStatus::Ended | RecordingStatus::Paused) {
             c = c.children(parts_status(s, p));
         } else {
             if s.hex_finishing_transcript(&session.id) {
@@ -2305,20 +2305,48 @@ fn heading(s: &State) -> String {
         .map_or_else(|| "Meeting".into(), Live::heading)
 }
 
+fn live_back(p: Palette) -> El {
+    icon_button(
+        &icons::CHEVRON_LEFT,
+        "Back to Notes",
+        "live-back",
+        ButtonRole::Ghost,
+        p,
+    )
+    .size(30.0, 30.0)
+    .px(0.0)
+    .on_press(State::leave_live)
+}
+
+fn live_no_id_back(p: Palette) -> El {
+    icon_button(
+        &icons::CHEVRON_LEFT,
+        "Back to Notes",
+        "live-back",
+        ButtonRole::Ghost,
+        p,
+    )
+    .size(30.0, 30.0)
+    .px(0.0)
+    .on_press(|s: &mut State| s.finish_no_id_wait())
+}
+
 fn live_header(s: &State, title: &str, more: Option<El>, status: Option<El>, p: Palette) -> El {
+    live_header_with_back(s, title, more, status, p, live_back(p))
+}
+
+fn live_header_with_back(
+    s: &State,
+    title: &str,
+    more: Option<El>,
+    status: Option<El>,
+    p: Palette,
+    back: El,
+) -> El {
     NoteFrame {
         key_prefix: "live",
         title,
-        back: icon_button(
-            &icons::CHEVRON_LEFT,
-            "Back to Notes",
-            "live-back",
-            ButtonRole::Ghost,
-            p,
-        )
-        .size(30.0, 30.0)
-        .px(0.0)
-        .on_press(State::leave_live),
+        back,
         title_action: more.unwrap_or_else(el),
         align_action_to_top: meeting::phone(s),
         back_overhang: (!meeting::phone(s)).then_some(38.0),
@@ -2330,15 +2358,6 @@ fn live_header(s: &State, title: &str, more: Option<El>, status: Option<El>, p: 
         status,
     }
     .build(p)
-}
-
-fn focusable_heading(title: impl Into<String>) -> El {
-    let title: String = title.into();
-    text(title)
-        .key("live-title")
-        .focusable(true)
-        .tab_index(-1)
-        .focus_return("live-title")
 }
 
 fn making_view(s: &State, p: Palette, narrow: bool) -> El {
@@ -2359,22 +2378,20 @@ fn making_view(s: &State, p: Palette, narrow: bool) -> El {
     {
         return col()
             .key("live-no-id")
+            .focus_return("live-title")
             .w_full()
             .items_start()
             .gap(16.0)
-            .child(screen_header(
-                focusable_heading(heading(s)),
+            .child(live_header_with_back(
+                s,
+                &heading(s),
                 None,
-                Vec::new(),
+                None,
                 p,
+                live_no_id_back(p),
             ))
             .child(roles::SECTION.wrap(NO_ID_COPY, p.ink).role("status"))
-            .children((!s.live_notes.text.is_empty()).then(|| your_notes(&s.live_notes.text, p)))
-            .child(
-                link("Go to Meetings", p)
-                    .on_press(|s: &mut State| s.finish_no_id_wait())
-                    .key("live-go-meetings"),
-            );
+            .children((!s.live_notes.text.is_empty()).then(|| your_notes(&s.live_notes.text, p)));
     }
     if let Some(skipped) = summary_skip(s) {
         return col()
@@ -2387,8 +2404,7 @@ fn making_view(s: &State, p: Palette, narrow: bool) -> El {
             .children(
                 (!s.live_notes.text.trim().is_empty())
                     .then(|| your_notes(s.live_notes.text.trim(), p)),
-            )
-            .child(link("Back to meetings", p).on_press(|s: &mut State| s.leave_live()));
+            );
     }
     let transcript = making_transcript(s);
     let finishing = transcript != Transcript::Ready;
@@ -2444,8 +2460,7 @@ fn making_view(s: &State, p: Palette, narrow: bool) -> El {
                             s.toggle_transcript();
                         }
                     },
-                ))
-                .child(link("Back to meetings", p).on_press(|s: &mut State| s.leave_live()));
+                ));
         }
     }
     let slow = s
@@ -2468,8 +2483,7 @@ fn making_view(s: &State, p: Palette, narrow: bool) -> El {
             .child(header())
             .child(roles::READ.wrap(problem, p.ink).role("status"))
             .child(roles::SMALL.wrap("Your recording is saved. Your own notes appear in saved meetings once they are saved.", p.soft))
-            .children((!s.live_notes.text.trim().is_empty()).then(|| your_notes(s.live_notes.text.trim(), p)))
-            .child(link("Back to meetings", p).on_press(|s: &mut State| s.leave_live()));
+            .children((!s.live_notes.text.trim().is_empty()).then(|| your_notes(s.live_notes.text.trim(), p)));
     }
     // The quick title as soon as it exists; until then the time heading, with a small note.
     let quick = s.live.as_ref().and_then(Live::quick_title);
@@ -2554,11 +2568,6 @@ fn making_view(s: &State, p: Palette, narrow: bool) -> El {
                 .mt(10.0),
         );
     }
-    c = c.child(
-        link("Back to meetings", p)
-            .mt(6.0)
-            .on_press(|s: &mut State| s.leave_live()),
-    );
     c
 }
 
@@ -2615,7 +2624,6 @@ fn stopping_view(s: &State, p: Palette, timed_out: bool) -> El {
                 .on_press(|s: &mut State| s.hex_recheck_stop())
         }))
         .children((!s.live_notes.text.trim().is_empty()).then(|| your_notes(&s.live_notes.text, p)))
-        .child(link("Back to meetings", p).on_press(|s: &mut State| s.leave_live()))
 }
 
 pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -> El {
@@ -2834,7 +2842,39 @@ mod writer_tests {
         assert_eq!(transcript_lines, [hex::stop::FINISHING]);
         assert!(text.contains(&"You can leave this page"));
         assert!(text.contains(&"Recording stopped"));
-        assert!(text.contains(&"Back to meetings"));
+        assert!(!text.contains(&"Back to meetings"));
+        assert!(!text.contains(&"Go to Meetings"));
+    }
+
+    #[test]
+    fn stopping_and_no_id_making_views_have_no_meetings_text_link() {
+        fn stopping(s: &State, _: &mut rune::Cx<State>) -> El {
+            stopping_view(s, super::super::theme::palette(false), false)
+        }
+        fn no_id(s: &State, _: &mut rune::Cx<State>) -> El {
+            making_view(s, super::super::theme::palette(false), true)
+        }
+        let texts = |state: State, view: fn(&State, &mut rune::Cx<State>) -> El| {
+            let mut runtime = rune::Runtime::new(state, view, (360.0, 900.0), rune::Env::default());
+            runtime.frame(0.0);
+            runtime
+                .elements()
+                .into_iter()
+                .filter_map(|e| e.text)
+                .collect::<Vec<_>>()
+        };
+        let stopping_text = texts(State::new(), stopping);
+        assert!(
+            stopping_text
+                .iter()
+                .any(|text| text == "You can leave this page")
+        );
+        assert!(!stopping_text.iter().any(|text| text == "Back to meetings"));
+        let mut no_id_state = State::new();
+        no_id_state.live = Some(Live::scene(Phase::Making, None));
+        let no_id_text = texts(no_id_state, no_id);
+        assert!(!no_id_text.iter().any(|text| text == "Go to Meetings"));
+        assert!(!no_id_text.iter().any(|text| text == "Back to meetings"));
     }
 
     #[test]

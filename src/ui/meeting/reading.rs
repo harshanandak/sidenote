@@ -485,6 +485,45 @@ fn decisions_first(points: &[Point]) -> Vec<(usize, &Point)> {
     blocks.into_iter().flatten().collect()
 }
 
+fn empty_summary(s: &State, m: &Meeting, p: Palette) -> El {
+    if let Some(device) = &m.device {
+        return crate::ui::kit::empty_state::empty_state(
+            "No summary yet",
+            format!("This meeting was recorded on {device}. Make its notes there."),
+            None,
+            p,
+        )
+        .key("meeting-empty-summary");
+    }
+    let id = m.id.clone();
+    let can_generate =
+        !m.lines.is_empty() && s.ai_notes.pending.is_none() && s.notes_request_problem().is_none();
+    let action = if can_generate {
+        crate::ui::kit::button::button(
+            "Generate notes",
+            crate::ui::kit::button::ButtonVariant::Primary,
+            p,
+        )
+        .key("meeting-empty-summary-generate")
+        .on_press(move |s: &mut State| s.request_notes(id.clone(), core::notes::Request::MakeNotes))
+    } else {
+        crate::ui::kit::button::button(
+            "Choose an AI tool",
+            crate::ui::kit::button::ButtonVariant::Neutral,
+            p,
+        )
+        .key("meeting-empty-summary-choose-tool")
+        .on_press(|s: &mut State| s.open_ai_notes())
+    };
+    crate::ui::kit::empty_state::empty_state(
+        "No summary yet",
+        "Your transcript is saved. Generate notes when you are ready, or choose an AI tool first.",
+        Some(action),
+        p,
+    )
+    .key("meeting-empty-summary")
+}
+
 fn narrative(
     s: &State,
     m: &Meeting,
@@ -516,11 +555,9 @@ fn narrative(
         if notes_status::job_in_progress(s, m) {
             return body;
         }
-        return body.child(notes_status::meeting_banner(s, m, p).unwrap_or_else(|| {
-            roles::READ
-                .wrap("No summary is available for this meeting.", p.soft)
-                .key("meeting-empty-summary")
-        }));
+        return body.child(
+            notes_status::meeting_banner(s, m, p).unwrap_or_else(|| empty_summary(s, m, p)),
+        );
     }
     let mut first = true;
     let mut heading =
@@ -1824,11 +1861,38 @@ mod tests {
         let shown = |rt: &Runtime<State>, key: &str, expected: &str| {
             assert_eq!(element(rt, key).text.as_deref(), Some(expected));
         };
+        rt.update(|s, _| {
+            s.ai_notes.settings = Some(core::notes::NotesSettings {
+                helper: Some(core::notes::Helper::Claude),
+                enabled_at_ms: Some(1),
+                ..Default::default()
+            });
+        });
+        rt.settle_all();
+        rt.frame(0.0);
         press_visible(&mut rt, &format!("meeting-{title_only}"));
         section_absent(&rt, "meeting-notes-state-text");
         section_absent(&rt, "meeting-next-steps");
         section_absent(&rt, "sec-open-questions");
         element(&rt, "meeting-empty-summary");
+        let generate = element(&rt, "meeting-empty-summary-generate");
+        assert_eq!(generate.label.as_deref(), Some("Generate notes"));
+        assert!(
+            !rt.elements()
+                .iter()
+                .any(|e| e.text.as_deref() == Some("No summary is available for this meeting."))
+        );
+        press_visible(&mut rt, "meeting-back");
+        rt.update(|s, _| {
+            if let Some(settings) = &mut s.ai_notes.settings {
+                settings.helper = None;
+            }
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+        press_visible(&mut rt, &format!("meeting-{title_only}"));
+        let choose = element(&rt, "meeting-empty-summary-choose-tool");
+        assert_eq!(choose.label.as_deref(), Some("Choose an AI tool"));
         press_visible(&mut rt, "meeting-back");
         let open = |rt: &mut Runtime<State>, id: &str| {
             press_visible(rt, &format!("meeting-{id}"));
@@ -1973,6 +2037,72 @@ mod tests {
         section_absent(&rt, "meeting-next-step-1");
         section_absent(&rt, "meeting-task-1");
         press_visible(&mut rt, "meeting-back");
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn empty_summary_generate_queues_notes_for_a_title_only_saved_meeting() {
+        if reading_test_in_parent(
+            "empty_summary_generate_queues_notes_for_a_title_only_saved_meeting",
+        ) {
+            return;
+        }
+        let id = header_fixture(43, false, false, None);
+        let root = core::state_dir();
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(
+            core::meetings_dir().join(&id).join("english-summary.json"),
+            r#"{"title":"Library open house"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("config.json"),
+            r#"{"version":1,"features":{"indic_engine":false},"notes":{"engine":"app","helper":"claude","auto":false,"enabled_at_ms":1}}"#,
+        )
+        .unwrap();
+        let mut rt = reading_page_at(Some(&id), (1334.0, 900.0), None);
+        assert_isolated_catalog(&rt, &[&id]);
+        rt.update(|s, _| {
+            s.ai_notes.settings = Some(core::notes::NotesSettings {
+                helper: Some(core::notes::Helper::Claude),
+                enabled_at_ms: Some(1),
+                ..Default::default()
+            });
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+        let set_device = |rt: &mut Runtime<State>, device: Option<&str>| {
+            rt.update(|s, _| {
+                for m in s.meetings.iter_mut().filter(|m| m.id == id) {
+                    m.device = device.map(Into::into);
+                }
+            });
+            rt.settle_all();
+            rt.frame(0.0);
+        };
+        set_device(&mut rt, Some("Pixel 9"));
+        element(&rt, "meeting-empty-summary");
+        section_absent(&rt, "meeting-empty-summary-generate");
+        section_absent(&rt, "meeting-empty-summary-choose-tool");
+        set_device(&mut rt, None);
+        assert_eq!(
+            element(&rt, "meeting-empty-summary-generate")
+                .label
+                .as_deref(),
+            Some("Generate notes")
+        );
+        press_visible(&mut rt, "meeting-empty-summary-generate");
+        assert_ne!(
+            rt.state.hex.error,
+            Some("This meeting is no longer available.")
+        );
+        let job = root.join("local/notes-jobs").join(format!("{id}.json"));
+        assert!(
+            job.is_file(),
+            "Generate notes did not queue for {id}: pending={:?} error={:?}",
+            rt.state.ai_notes.pending,
+            rt.state.ai_notes.error
+        );
         isolated_process::acknowledge_pass();
     }
 
