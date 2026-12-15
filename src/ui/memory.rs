@@ -49,7 +49,7 @@ pub(super) fn proposal_tab(pp: &PendingProposal) -> Tab {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Scope {
     Active,
     NeedsReview,
