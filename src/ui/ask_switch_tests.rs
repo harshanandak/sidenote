@@ -3069,8 +3069,9 @@ fn the_bar_is_centered(name: &str, size: (f32, f32)) {
     assert_eq!(pane[1] + pane[3] - pill[1] - pill[3], 20.0);
     let left = pill[0] - pane[0];
     let right = pane[0] + pane[2] - (pill[0] + pill[2]);
-    assert!(
-        (left - right).abs() <= 1.0,
+    assert_eq!(
+        right - left,
+        if size == DEFAULT_SIZE { 336.0 } else { 0.0 },
         "pane margins {left} and {right}"
     );
     assert!(pill[2] <= dock[2]);
@@ -3123,8 +3124,8 @@ fn saved_meeting_ask_bounds_match_the_frame_in_reading_and_tabbed_modes() {
             (1320.0, 820.0),
             true,
             [204.0, 48.0, 1116.0, 772.0],
-            [442.0, 752.0, 640.0, 48.0],
-            [438.0, 714.0, 648.0, 90.0],
+            [274.0, 752.0, 640.0, 48.0],
+            [270.0, 714.0, 648.0, 90.0],
         ),
         (
             (390.0, 780.0),

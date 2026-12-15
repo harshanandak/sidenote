@@ -1149,27 +1149,22 @@ mod tests {
                 "recording UI names no Hex"
             );
             let pane = element(&rt, "live-pane").rect;
-            let frame = element(&rt, "page-frame").rect;
-            assert!(
-                (frame[0] + 22.0 + (frame[2] - 22.0) / 2.0 - (pane[0] + pane[2] / 2.0)).abs()
-                    <= 1.0,
-                "content centred when the rail is empty: frame {frame:?} in pane {pane:?}"
-            );
-            assert_eq!(element(&rt, "live-title-row").rect[0], frame[0]);
+            let body_x = pane[0] + (pane[2] - 640.0) / 2.0 - 168.0;
+            assert_eq!(element(&rt, "live-title-row").rect[0], body_x - 38.0);
             assert_eq!(
                 element(&rt, "live-notes").rect[0],
-                frame[0] + 38.0,
+                body_x,
                 "notes share the column edge"
             );
             let back = element(&rt, "live-back").rect;
             let title = element(&rt, "live-title").rect;
             assert_eq!(
-                back[0], frame[0],
+                back[0],
+                body_x - 38.0,
                 "back arrow hangs in the gutter left of the column"
             );
             assert_eq!(
-                title[0],
-                frame[0] + 38.0,
+                title[0], body_x,
                 "title shares the column edge with the notes body"
             );
             assert_eq!(

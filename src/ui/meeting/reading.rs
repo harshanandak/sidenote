@@ -324,21 +324,11 @@ fn people_fact(names: String, p: Palette) -> El {
         .shrink()
 }
 
-fn back_overhang(s: &State, side: f32) -> Option<f32> {
-    (!super::phone(s) && (super::strip(s) || side >= 30.0)).then_some(if super::wide(s) {
-        ((super::page_w(s) - super::WIDE_WIDTH) / 2.0 + super::WIDE_GUTTER).min(38.0)
-    } else if super::strip(s) {
-        ((super::page_w(s) - READING_COLUMN) / 2.0).min(38.0)
-    } else {
-        side.min(38.0)
-    })
-}
-
 fn header(
     s: &State,
     k: &Kit,
     m: &Meeting,
-    side: f32,
+    frame: super::MeetingFrame,
     p: Palette,
     layer: &mut Vec<El>,
     sections: Option<El>,
@@ -374,10 +364,10 @@ fn header(
         title: &m.title,
         back,
         title_action: menu,
-        align_action_to_top: super::phone(s),
-        back_overhang: back_overhang(s, side),
+        align_action_to_top: frame.phone,
+        back_overhang: frame.back_overhang,
         reading_rhythm: true,
-        gutter: side,
+        gutter: frame.side,
         facts: facts_items,
         tabs: view_switch(s, k, m, p),
         sections,
@@ -1087,10 +1077,6 @@ pub fn transcript_height(s: &State) -> f32 {
     (s.pane_h.get() * 0.34).clamp(minimum, 320.0)
 }
 
-pub(super) fn wide_rail_shown(s: &State, m: &Meeting) -> bool {
-    wide(s) && rail_content(s, m).has_content()
-}
-
 pub(in crate::ui) fn stacked_transcript(s: &State) -> bool {
     if s.meeting_ui.tabs || wide(s) {
         return false;
@@ -1157,10 +1143,11 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
     let Some(m) = s.current() else {
         return col();
     };
-    let wide = super::wide(s);
-    let strip = super::strip(s);
-    let side = super::gutter(s);
-    let phone = super::phone(s);
+    let frame = super::MeetingFrame::new(s);
+    let wide = frame.wide;
+    let strip = frame.strip;
+    let side = frame.side;
+    let phone = frame.phone;
     let transcript = s.meeting_tab == Tab::Transcript;
     let yield_thread = transcript
         && transcript_yields_thread(
@@ -1277,8 +1264,8 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
     } else {
         dock
     });
-    let overhang = back_overhang(s, side);
-    let head = header(s, k, m, side, p, layer, chip);
+    let overhang = frame.back_overhang;
+    let head = header(s, k, m, frame, p, layer, chip);
     let head = if strip {
         match overhang {
             Some(overhang) => head.ml(WIDE_GUTTER - overhang).w(READING_COLUMN + overhang),
@@ -1299,26 +1286,18 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
         .child(if strip { main.w(READING_COLUMN) } else { main });
     let notes = col().min_w(0.0).min_h(0.0).child(head).child(main);
     let mut body = row().key("meeting-grid").w_full().min_w(0.0);
-    let rail_visible = wide_rail_shown(s, m);
+    let rail_visible = wide && rail_content(s, m).has_content();
     let notes = if strip {
-        let column = WIDE_GUTTER + READING_COLUMN;
-        let extra = overhang.map_or(0.0, |overhang| (overhang - WIDE_GUTTER).max(0.0));
-        let width = if rail_visible {
-            column + extra + RAIL_GAP + RAIL
-        } else {
-            column + extra
-        };
+        let extra = frame.strip_extra();
+        let width = frame.strip_body_w();
+        let notes_w = frame.strip_notes_w();
         body = body
             .w(width)
             .min_w(width)
             .max_w(width)
             .ml(-WIDE_GUTTER / 2.0 - extra)
             .mr(WIDE_GUTTER / 2.0);
-        notes
-            .w(column + extra)
-            .min_w(column + extra)
-            .max_w(column + extra)
-            .pl(extra)
+        notes.w(notes_w).min_w(notes_w).max_w(notes_w).pl(extra)
     } else {
         notes.grow(1.0)
     };
@@ -1471,6 +1450,162 @@ mod tests {
                 assert_eq!(notes[2], measure, "{width}, sidebar {open}");
                 assert_eq!(notes[0] - pane[0], margin, "{width}, sidebar {open}");
                 assert_eq!(pane[0] + pane[2] - right, margin, "{width}, sidebar {open}");
+            }
+        }
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn live_and_saved_meeting_frames_match_at_each_width() {
+        if reading_test_in_parent("live_and_saved_meeting_frames_match_at_each_width") {
+            return;
+        }
+        let with_rail = header_fixture(120, true, true, Some("routed"));
+        let without_rail = header_fixture(121, false, false, None);
+        let mut rt = reading_page(&with_rail, 1440.0, None);
+        assert_isolated_catalog(&rt, &[&with_rail, &without_rail]);
+        let close = |a: f32, b: f32| (a - b).abs() <= 0.5;
+        for width in [1440.0, 1320.0, 1100.0, 900.0, 640.0, 390.0, 360.0] {
+            for sidebar in [true, false] {
+                rt.set_viewport((width, 900.0), 1.0);
+                let context = format!("{width}, sidebar {sidebar}");
+                let mut reference: Option<([f32; 4], [f32; 4], [f32; 4])> = None;
+                let check =
+                    |rt: &Runtime<State>,
+                     back: &str,
+                     title: &str,
+                     body: &str,
+                     name: &str,
+                     reference: &mut Option<([f32; 4], [f32; 4], [f32; 4])>| {
+                        let body = element(rt, body);
+                        let [left, _, right, _] = body.inset;
+                        let [x, y, w, h] = body.rect;
+                        let rects = (
+                            element(rt, back).rect,
+                            element(rt, title).rect,
+                            [x + left, y, w - left - right, h],
+                        );
+                        match reference {
+                            None => *reference = Some(rects),
+                            Some((want_back, want_title, want_body)) => {
+                                assert!(
+                                    close(rects.0[0], want_back[0])
+                                        && close(rects.0[1], want_back[1]),
+                                    "{context}, {name}: back {:?} != {want_back:?}",
+                                    rects.0
+                                );
+                                assert!(
+                                    close(rects.1[0], want_title[0])
+                                        && close(rects.1[1], want_title[1]),
+                                    "{context}, {name}: title {:?} != {want_title:?}",
+                                    rects.1
+                                );
+                                assert!(
+                                    close(rects.2[0], want_body[0])
+                                        && close(rects.2[2], want_body[2]),
+                                    "{context}, {name}: body {:?} != {want_body:?}",
+                                    rects.2
+                                );
+                            }
+                        }
+                    };
+                for id in [&with_rail, &without_rail] {
+                    rt.update(|s, _| {
+                        s.sidebar_open.set(sidebar);
+                        s.sidebar_sized.set(true);
+                        s.drawer_open.set(false);
+                        s.live = None;
+                        s.live_open = false;
+                        s.ai_notes.jobs.clear();
+                        s.selected = Some(id.to_string());
+                        s.load_saved();
+                    });
+                    settle_reading(&mut rt);
+                    check(
+                        &rt,
+                        "meeting-back",
+                        "meeting-title",
+                        "summary-top",
+                        "saved",
+                        &mut reference,
+                    );
+                }
+                rt.update(|s, _| {
+                    let job: crate::ui::notes_status::Job =
+                        serde_json::from_str(r#"{"state":"running"}"#).unwrap();
+                    s.ai_notes.jobs.insert(with_rail.clone(), job);
+                    s.selected = Some(with_rail.clone());
+                    s.load_saved();
+                });
+                settle_reading(&mut rt);
+                check(
+                    &rt,
+                    "meeting-back",
+                    "meeting-title",
+                    "summary-top",
+                    "saved writing",
+                    &mut reference,
+                );
+                rt.update(|s, _| s.ai_notes.jobs.clear());
+                for (name, phase) in [
+                    ("live recording", live::Phase::Recording),
+                    ("live paused", live::Phase::Paused),
+                ] {
+                    rt.update(|s, _| {
+                        s.sidebar_open.set(sidebar);
+                        s.sidebar_sized.set(true);
+                        s.drawer_open.set(false);
+                        s.selected = None;
+                        s.live =
+                            Some(
+                                live::Live::scene(phase, Some("Library open house"))
+                                    .scene_feed(&[(0, false, "Bring the maps.")]),
+                            );
+                        s.live_open = true;
+                    });
+                    settle_reading(&mut rt);
+                    check(
+                        &rt,
+                        "live-back",
+                        "live-title",
+                        "live-editing",
+                        name,
+                        &mut reference,
+                    );
+                }
+                for (name, status) in [
+                    ("live finishing", "transcribing"),
+                    ("live making", "complete"),
+                ] {
+                    rt.update(|s, _| {
+                        s.sidebar_open.set(sidebar);
+                        s.sidebar_sized.set(true);
+                        s.drawer_open.set(false);
+                        live::scene_making(s, status);
+                        s.selected = None;
+                        s.live_open = true;
+                        s.live_notes.focused = false;
+                    });
+                    settle_reading(&mut rt);
+                    check(
+                        &rt,
+                        "live-back",
+                        "live-title",
+                        "live-making",
+                        name,
+                        &mut reference,
+                    );
+                }
+                rt.update(|s, _| {
+                    s.live.as_mut().unwrap().saving = live::Saving::Failed("disk full".into());
+                });
+                settle_reading(&mut rt);
+                let [alert, body] =
+                    ["live-save-failed", "live-making"].map(|key| element(&rt, key).rect[0]);
+                assert!(
+                    close(alert, body),
+                    "{context}: alert {alert} != body {body}"
+                );
             }
         }
         isolated_process::acknowledge_pass();
