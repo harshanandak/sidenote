@@ -42,7 +42,7 @@ pub(super) fn note(pp: &PendingProposal) -> &str {
     meeting_source(pp).map_or("", |(id, _)| id)
 }
 
-fn meeting_at<'a>(meetings: &'a [sidenote::core::Meeting], id: &str) -> Option<i64> {
+fn meeting_at(meetings: &[sidenote::core::Meeting], id: &str) -> Option<i64> {
     meetings
         .iter()
         .find(|meeting| meeting.id == id)
@@ -95,15 +95,13 @@ fn queue_row(
     count: usize,
     key: String,
     selected: bool,
-    ink: rune::Color,
-    semibold: bool,
-    flag: bool,
+    urgent: bool,
     p: Palette,
 ) -> El {
-    let role = if semibold {
-        roles::NAV.bold()
+    let (role, ink) = if urgent {
+        (roles::NAV.bold(), p.warn)
     } else {
-        roles::NAV.medium()
+        (roles::NAV.medium(), p.ink)
     };
     let mut shell = row()
         .w_full()
@@ -116,7 +114,7 @@ fn queue_row(
     if selected {
         shell = shell.fill(p.sel);
     }
-    if flag {
+    if urgent {
         shell = shell.child(icons::draw(&icons::FLAG, icons::INLINE, ink));
     }
     pressable(
@@ -167,8 +165,6 @@ pub(super) fn body(s: &State, lay: Lay, width: f32, p: Palette) -> El {
                 conflicts,
                 "memory-deck-conflicts".into(),
                 m.tab == Tab::Conflicts,
-                p.warn,
-                true,
                 true,
                 p,
             )
@@ -188,8 +184,6 @@ pub(super) fn body(s: &State, lay: Lay, width: f32, p: Palette) -> El {
                 group.len(),
                 format!("memory-deck-note-{id}"),
                 m.tab == Tab::Review && current_note == id,
-                p.ink,
-                false,
                 false,
                 p,
             )
@@ -223,7 +217,7 @@ pub(super) fn body(s: &State, lay: Lay, width: f32, p: Palette) -> El {
                     el().w_frac(position as f32 / total as f32)
                         .h_full()
                         .radius(Space::X2)
-                        .fill(p.accent),
+                        .fill(p.soft),
                 ),
         );
     let sheets = (waiting.len() - 1).min(2);
@@ -447,7 +441,7 @@ fn card(s: &State, pp: &PendingProposal, next: &str, p: Palette) -> El {
     let source_status = if pr.op == ProposalOp::Supersede {
         roles::META.bold().wrap("Disagrees", p.warn)
     } else if clear_source {
-        roles::META.bold().wrap("Clear source", p.accent)
+        roles::META.bold().wrap("Clear source", p.ok)
     } else {
         roles::META.wrap("Unclear source", p.faint)
     };
