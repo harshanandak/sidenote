@@ -4,10 +4,11 @@
 //! validates only that field and a stored value that is already wrong never blocks another edit.
 //! Status lines say where a value came from and whether it is valid. They never print a value
 //! the status did not come from, so nothing a script import rejected can appear here.
-use super::{Page, group_highlight, navigate, panel, row_field_kit};
+use super::{DRAWER_AT, Page, group_highlight, navigate, panel, row_field_kit};
 use crate::ui::{
     State, ai_notes,
     cards::{settings_copy, settings_row},
+    kit::tokens::Space,
     roles,
     theme::Palette,
     widgets::{ButtonDisabled, action, row_action},
@@ -636,7 +637,7 @@ fn steps_card(s: &State, k: &Kit, p: Palette, statuses: &BTreeMap<String, FieldS
     }
     if let Some(error) = s.hex.shell.engine.error {
         let alert = roles::SMALL.wrap(error, p.warn).role("alert");
-        rows = rows.child(col().w_full().padding(14.0).child(alert));
+        rows = rows.child(col().w_full().px(Space::X16).py(Space::X14).child(alert));
     }
     col()
         .w_full()
@@ -717,7 +718,7 @@ fn prompt_row(
         .key(key)
         .fill(group_highlight(s, key, p))
         .child(copy);
-    let edit = col().w_full().gap(10.0).px(14.0).pb(14.0);
+    let edit = col().w_full().gap(Space::X10).px(Space::X16).pb(Space::X14);
     col()
         .w_full()
         .child(top)
@@ -736,7 +737,7 @@ fn prompts_card(s: &State, k: &Kit, p: Palette, statuses: &BTreeMap<String, Fiel
         engine.bad.iter().any(|f| Field::PROMPTS.contains(f)) || error_is_save_failure(engine)
     }) {
         let alert = roles::SMALL.wrap(error, p.warn).role("alert");
-        rows = rows.child(col().w_full().padding(14.0).child(alert));
+        rows = rows.child(col().w_full().px(Space::X16).py(Space::X14).child(alert));
     }
     col()
         .w_full()
@@ -759,17 +760,29 @@ fn field_row(
     let (name, help, placeholder) = field.text();
     let key = field.key();
     let engine = &s.hex.shell.engine;
+    let config = engine.base.as_ref().unwrap_or(&s.config);
     let mut copy = copy_column(p, key, (name, help), field.status_key(), statuses);
+    if routed(config, field)
+        && !in_use(field.status_key())
+        && let Some(status) = statuses.get(field.status_key())
+    {
+        let (line, warn) = status_text(field.status_key(), status);
+        let color = if warn { p.warn } else { p.soft };
+        copy = copy.child(roles::META.wrap(line, color).key(format!("{key}-status")));
+    }
     if engine.bad.contains(&field) {
         let hint = roles::META.medium().wrap(field.hint(), p.warn);
         copy = copy.child(hint.role("alert"));
     }
     let index = field.index();
     let fallback = TextEdit::default();
-    let config = engine.base.as_ref().unwrap_or(&s.config);
-    let input = if routed(config, field) {
-        let value = roles::CONTROL.wrap(read(config, field), p.ink);
-        value.key(format!("{key}-value")).w(220.0).px(9.0)
+    let narrow = s.app_w.get() < DRAWER_AT;
+    let routed = routed(config, field);
+    let input = if routed {
+        roles::CONTROL
+            .wrap(read(config, field), p.soft)
+            .key(format!("{key}-value"))
+            .wrap_anywhere()
     } else {
         TextInput::new(engine.drafts.get(index).unwrap_or(&fallback))
             .height(30.0)
@@ -778,7 +791,11 @@ fn field_row(
             .on_edit(move |s: &mut State| draft_mut(s, index))
             .build(&row_field_kit(k, p))
             .key(format!("{key}-input"))
-            .w(220.0)
+    };
+    let input = match (narrow, routed) {
+        (true, _) => input.w_full().min_w(Space::X0),
+        (false, true) => input,
+        (false, false) => input.w(220.0),
     };
     settings_row(true)
         .key(key)
@@ -800,7 +817,7 @@ fn group(
         rows = rows.child(field_row(s, k, p, *field, statuses));
     }
     let engine = &s.hex.shell.engine;
-    let mut footer = col().w_full().gap(8.0).padding(14.0);
+    let mut footer = col().w_full().gap(Space::X8).px(Space::X16).py(Space::X14);
     if let Some(error) = engine.error {
         footer = footer.child(roles::SMALL.wrap(error, p.warn).role("alert"));
     }
@@ -888,7 +905,7 @@ fn notes_notices(a: &ai_notes::AiNotes) -> Vec<(&'static str, &'static str, Stri
     out
 }
 fn notes_extras(s: &State, p: Palette, st: &BTreeMap<String, FieldStatus>) -> Vec<El> {
-    let mut lines = col().w_full().gap(4.0).px(14.0).pb(14.0);
+    let mut lines = col().w_full().gap(Space::X4).px(Space::X16).pb(Space::X14);
     let mut any = false;
     if let Some(status) = st.get("notes.model") {
         let (line, warn) = status_text("notes.model", status);
@@ -1406,5 +1423,108 @@ mod tests {
         assert!(apply(&loaded, &[(Field::Threads, "0")]).is_err());
         let after = Config::load_in(root.path()).unwrap();
         assert_eq!(serde_json::to_vec(&after).unwrap(), prior);
+    }
+    #[test]
+    fn engine_cards_share_the_settings_row_inset_at_both_widths() {
+        crate::test_paths::isolate();
+        for width in [1320.0, 360.0] {
+            let mut s = State::new();
+            scene_config(&mut s.config);
+            s.open_hex();
+            navigate(&mut s, Page::Meetings, 3);
+            s.ai_notes.settings = Some(sidenote::core::notes::NotesSettings {
+                helper: Some(sidenote::core::notes::Helper::Claude),
+                model: "claude-sonnet-5-5".into(),
+                ..Default::default()
+            });
+            s.hex.shell.engine.unused_open = true;
+            let mut rt = super::super::tests::settings_runtime(s, (width, 3200.0));
+            rt.settle_all();
+            rt.frame(0.0);
+            rt.settle_all();
+            rt.frame(0.0);
+            let elements = rt.elements();
+            let by_key = |key: &str| {
+                elements
+                    .iter()
+                    .find(|element| element.key.as_deref() == Some(key))
+                    .unwrap_or_else(|| panic!("missing {key} at width {width}"))
+                    .rect
+            };
+            let mut lefts: Vec<(String, f32)> = Vec::new();
+            for row_key in [
+                "engine-notes-writer",
+                "engine-model-en",
+                "engine-model-hi",
+                "engine-model-te",
+                "engine-worker-threads",
+                "engine-translation-model",
+                "engine-step-tasks",
+                "engine-step-title",
+                "engine-step-comparison",
+                "engine-prompt-notes",
+                "engine-prompt-translation",
+            ] {
+                let row = elements
+                    .iter()
+                    .find(|element| element.key.as_deref() == Some(row_key))
+                    .unwrap_or_else(|| panic!("missing row {row_key} at width {width}"));
+                let inside = format!("{}/", row.path);
+                let title = elements
+                    .iter()
+                    .find(|element| element.path.starts_with(&inside) && element.text.is_some())
+                    .unwrap_or_else(|| panic!("row {row_key} has no label at width {width}"));
+                lefts.push((format!("{row_key} label"), title.rect[0]));
+            }
+            for key in [
+                "engine-notes-writer-status",
+                "engine-notes-model-status",
+                "engine-model-hi-status",
+                "engine-transcription-save",
+                "engine-step-models-save",
+                "engine-prompt-notes-save",
+                "engine-prompt-translation-save",
+                "engine-prompt-notes-input",
+                "engine-prompt-translation-input",
+            ] {
+                lefts.push((key.to_string(), by_key(key)[0]));
+            }
+            if width < DRAWER_AT {
+                for (row_key, input_key) in [
+                    ("engine-model-en", "engine-model-en-input"),
+                    ("engine-model-te", "engine-model-te-input"),
+                    ("engine-worker-threads", "engine-worker-threads-input"),
+                    (
+                        "engine-transcription-deadline",
+                        "engine-transcription-deadline-input",
+                    ),
+                    ("engine-request-deadline", "engine-request-deadline-input"),
+                    ("engine-translation-model", "engine-translation-model-input"),
+                    ("engine-title-model", "engine-title-model-input"),
+                    ("engine-tasks-model", "engine-tasks-model-input"),
+                    ("engine-comparison-model", "engine-comparison-model-input"),
+                ] {
+                    let row = by_key(row_key);
+                    let input = by_key(input_key);
+                    lefts.push((input_key.to_string(), input[0]));
+                    assert!(
+                        (input[2] - (row[2] - 2.0 * Space::X16)).abs() <= 0.5,
+                        "{input_key} fills its row at width {width}: {}",
+                        input[2]
+                    );
+                }
+                lefts.push((
+                    "engine-model-hi-value".to_string(),
+                    by_key("engine-model-hi-value")[0],
+                ));
+            }
+            let reference = lefts[0].1;
+            for (what, x) in &lefts {
+                assert!(
+                    (x - reference).abs() <= 0.5,
+                    "{what} shares the row inset at width {width}: {x} vs {reference}"
+                );
+            }
+        }
     }
 }

@@ -1,4 +1,6 @@
 //! People is a projection of the meeting roster, with device-local side corrections.
+use super::kit::segmented::{SegmentedVariant, segment, segment_label, segmented_track};
+use super::kit::tokens::Space;
 use super::widgets::{
     ButtonRole, COLUMN, SIDE_GUTTER, button, page_shell, pressable, row_button, screen_header,
     state::{empty_state, error_state, loading_state},
@@ -27,6 +29,7 @@ const TABLE_ROW_PADDING: f32 = 12.0;
 const TABLE_ROW_GAP: f32 = 8.0;
 const PERSON_MIN: f32 = 138.0;
 const COMPANY_CELL: f32 = 88.0;
+const MEETINGS_CELL: f32 = 64.0;
 const LAST_SEEN_CELL: f32 = 56.0;
 const OPEN_CELL: f32 = 30.0;
 // The saved Our team and External tabs are 0 and 1. The retired import tab was 2.
@@ -339,9 +342,10 @@ fn person_menu(s: &State, person: &Person, k: &Kit, p: Palette, layer: &mut Vec<
 fn roster_line(line: El, person: El, last: El, meetings: El, tasks: El, menu: El) -> El {
     line.px(10.0)
         .py(0.0)
+        .items_center()
         .child(person.grow(1.0).min_w(0.0))
         .child(last.w(80.0))
-        .child(row().w(46.0).justify_end().child(meetings))
+        .child(row().w(MEETINGS_CELL).justify_end().child(meetings))
         .child(row().w(46.0).justify_end().child(tasks))
         .child(menu.w(32.0))
 }
@@ -504,17 +508,20 @@ pub fn person_row(
             .child(identity)
             .child(menu)
             .children((!on_people_page).then(|| side_control(person, k, p)));
+        let meeting_noun = if person.meetings == 1 {
+            "meeting"
+        } else {
+            "meetings"
+        };
+        let mut meta_line = format!("{} {} \u{b7} {}", person.meetings, meeting_noun, date);
+        if person.open > 0 {
+            meta_line.push_str(&format!(" \u{b7} {} open", person.open));
+        }
         line = line.child(
             roles::META
-                .wrap(
-                    format!(
-                        "{} meetings \u{b7} {} \u{b7} {} open",
-                        person.meetings, date, person.open
-                    ),
-                    p.soft,
-                )
+                .wrap(meta_line, p.soft)
                 .w_full()
-                .pl(46.0),
+                .pl(size + Space::X12),
         );
     } else {
         let open = person.open.to_string();
@@ -579,24 +586,34 @@ fn tabs(s: &State, p: Palette, people: &[Person]) -> El {
         (0, "Our team", our_team),
         (1, "External", people.len() - our_team),
     ];
-    row()
-        .key("settings-tabs")
-        .role("tablist")
-        .label("People sections")
-        .focus_group()
-        .gap(2.0)
-        .children(entries.map(|(tab, label, count)| {
+    segmented_track(
+        entries.map(|(tab, label, count)| {
             let selected = s.people.tab == tab;
             let noun = if count == 1 { "person" } else { "people" };
-            row_button(label, &format!("settings-tab-{tab}"), ButtonRole::Ghost, p)
-                .role("tab")
-                .description(format!("{count} {noun}"))
-                .focus_selected(selected)
-                .fill(if selected { p.sel } else { p.bg })
-                .child(roles::COUNT.line(count.to_string(), p.faint))
-                .on_press(move |s: &mut State| s.open_people_tab(tab))
-                .on_key(plain_enter(move |s, _| s.open_people_tab(tab)))
-        }))
+            segment(
+                segment_label(label, selected, SegmentedVariant::Regular, p).a11y_hidden(),
+                Some(roles::COUNT.line(count.to_string(), p.faint).a11y_hidden()),
+                selected,
+                SegmentedVariant::Regular,
+                p,
+            )
+            .key(format!("settings-tab-{tab}"))
+            .role("tab")
+            .label(label)
+            .description(format!("{count} {noun}"))
+            .focus_selected(selected)
+            .focus_ring(2.0, 1.0, p.accent)
+            .hover(p.button_hover)
+            .on_press(move |s: &mut State| s.open_people_tab(tab))
+            .on_key(plain_enter(move |s, _| s.open_people_tab(tab)))
+        }),
+        SegmentedVariant::Regular,
+        p,
+    )
+    .key("settings-tabs")
+    .role("tablist")
+    .label("People sections")
+    .focus_group()
 }
 
 fn list(
@@ -620,10 +637,12 @@ fn list(
     let grouping = ["grouped by team", "ungrouped"][usize::from(s.people.ungrouped)];
     let people_label = if count == 1 { "person" } else { "people" };
     let team_label = if teams == 1 { "team" } else { "teams" };
-    let meta = roles::SMALL.wrap(
-        format!("{count} {people_label} · {teams} {team_label} · {grouping}"),
-        p.soft,
-    );
+    let meta_text = if teams == 0 {
+        format!("{count} {people_label} · {grouping}")
+    } else {
+        format!("{count} {people_label} · {teams} {team_label} · {grouping}")
+    };
+    let meta = roles::SMALL.wrap(meta_text, p.soft);
     let doc = col()
         .pt(22.0)
         .pb(32.0)
@@ -696,7 +715,6 @@ fn section(
     };
     let toggle = |s: &mut State, _: &mut rune::Tx| s.people.ungrouped = !s.people.ungrouped;
     let group = row_button(label, "people-grouping", ButtonRole::Ghost, p)
-        .fill(p.chip)
         .checked(grouped)
         .on_press(toggle)
         .on_key(plain_enter(toggle));
@@ -736,23 +754,25 @@ fn section(
         .key("people-roster")
         .w_full()
         .gap(12.0)
-        .child(controls)
-        .child(
-            col().key("people-import").child(
-                roles::META
-                    .wrap(
-                        "People from older meetings appear when you meet them again.",
-                        p.soft,
-                    )
-                    .key("people-history-note"),
-            ),
-        );
+        .child(controls);
     if let Some(message) = &s.people.notice {
         out = out.child(error_state("Could not update People", message, None, p));
     }
     let teams_open = s.people.teams_open || s.people.team_editor.is_some();
-    let label = if teams_open { "Close teams" } else { "Teams" };
-    let manage_teams = button(label, "people-teams", ButtonRole::Ghost, p)
+    let manage_teams = button("Teams", "people-teams", ButtonRole::Ghost, p)
+        .expanded(teams_open)
+        .child(
+            icons::draw(
+                if teams_open {
+                    &icons::CHEVRON_DOWN
+                } else {
+                    &icons::CHEVRON_RIGHT
+                },
+                icons::INLINE,
+                p.soft,
+            )
+            .a11y_hidden(),
+        )
         .button_disabled(s.edit_busy)
         .on_press(move |s: &mut State| {
             if teams_open {
@@ -767,8 +787,7 @@ fn section(
         .flex_wrap()
         .child(manage_teams)
         .children((tab != 0).then(|| {
-            super::widgets::link("All companies", p)
-                .key("people-companies")
+            button("All companies", "people-companies", ButtonRole::Ghost, p)
                 .on_press(|s: &mut State| s.open_company(None))
         }));
     out = out
@@ -810,7 +829,7 @@ fn section(
                 cards::row_shell().min_h(26.0),
                 caption.line("Person", p.faint).pl(36.0),
                 caption.line("Last", p.faint),
-                caption.line("Mtgs", p.faint),
+                caption.line("Meetings", p.faint),
                 caption.line("Tasks", p.faint).description("Open tasks"),
                 col(),
             )
@@ -878,6 +897,16 @@ fn section(
             }
         }
     }
+    out = out.child(
+        col().key("people-import").child(
+            roles::META
+                .wrap(
+                    "People from older meetings appear when you meet them again.",
+                    p.soft,
+                )
+                .key("people-history-note"),
+        ),
+    );
 
     out
 }
@@ -1127,7 +1156,7 @@ mod tests {
             "42 people · 6 teams · grouped by team",
             "Person",
             "Last",
-            "Mtgs",
+            "Meetings",
             "Tasks",
             "Delivery",
             "Design",
@@ -1280,6 +1309,76 @@ mod tests {
             .find(|e| e.key.as_deref() == Some("person-design person 01"))
             .unwrap();
         assert_eq!(row.rect[3], 36.0);
+    }
+
+    #[test]
+    fn wide_rows_center_cells_on_the_name_block() {
+        let rt = fixture(1320.0, 900.0);
+        let centre = |rect: [f32; 4]| rect[1] + rect[3] / 2.0;
+        for (id, meetings) in [("design person 00", "2"), ("design person 01", "1")] {
+            let row_key = format!("person-{id}");
+            let row = rt.presented(&row_key).unwrap().0;
+            let row_centre = centre(row);
+            for key in [format!("person-last-{id}"), format!("person-more-{id}")] {
+                let cell_centre = centre(rt.presented(&key).unwrap().0);
+                assert!(
+                    (cell_centre - row_centre).abs() <= 1.0,
+                    "{key} centre {cell_centre} row centre {row_centre}"
+                );
+            }
+            let elements = rt.elements();
+            let row_el = elements
+                .iter()
+                .find(|e| e.key.as_deref() == Some(row_key.as_str()))
+                .unwrap();
+            let prefix = format!("{}/", row_el.path);
+            for text in [meetings, "\u{b7}"] {
+                let cell = elements
+                    .iter()
+                    .find(|e| e.path.starts_with(&prefix) && e.text.as_deref() == Some(text))
+                    .unwrap_or_else(|| panic!("missing {text} in {id}"));
+                assert!(
+                    (centre(cell.rect) - row_centre).abs() <= 1.0,
+                    "{text} centre {} row centre {row_centre}",
+                    centre(cell.rect)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn phone_meta_aligns_with_name_and_uses_one_meeting() {
+        let rt = fixture(360.0, 900.0);
+        let elements = rt.elements();
+        let find = |key: &str| {
+            elements
+                .iter()
+                .find(|e| e.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("missing {key}"))
+        };
+        let row = find("person-design person 01");
+        let prefix = format!("{}/", row.path);
+        let meta = elements
+            .iter()
+            .find(|e| {
+                e.path.starts_with(&prefix)
+                    && e.text
+                        .as_deref()
+                        .is_some_and(|text| text.starts_with("1 meeting \u{b7}"))
+            })
+            .expect("phone meta line");
+        assert!(
+            !meta.text.as_deref().unwrap().contains("0 open"),
+            "meta line omits a zero open count: {}",
+            meta.text.as_deref().unwrap()
+        );
+        let name = find("person-open-design person 01");
+        let meta_x = meta.rect[0] + meta.inset[0];
+        let name_x = name.rect[0] + name.inset[0];
+        assert!(
+            (meta_x - name_x).abs() <= 0.5,
+            "meta x {meta_x} name x {name_x}"
+        );
     }
 
     #[test]

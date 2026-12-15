@@ -9,6 +9,7 @@ pub enum ButtonVariant {
     Primary,
     Neutral,
     Danger,
+    Ghost,
 }
 
 pub(crate) struct ButtonPaint {
@@ -23,12 +24,13 @@ pub(crate) fn paint(variant: ButtonVariant, p: Palette) -> ButtonPaint {
     let ink = match variant {
         ButtonVariant::Primary => p.button_ink,
         ButtonVariant::Danger => p.danger,
-        ButtonVariant::Neutral => p.ink,
+        ButtonVariant::Neutral | ButtonVariant::Ghost => p.ink,
     };
     let fill = match variant {
         ButtonVariant::Primary => p.button_fill,
         ButtonVariant::Neutral => p.card,
         ButtonVariant::Danger => p.chip,
+        ButtonVariant::Ghost => Color::TRANSPARENT,
     };
     let (hover, pressed) = if matches!(variant, ButtonVariant::Primary) {
         (p.button_primary_hover, p.button_primary_pressed)
@@ -43,7 +45,7 @@ pub(crate) fn paint(variant: ButtonVariant, p: Palette) -> ButtonPaint {
         border: match variant {
             ButtonVariant::Neutral => Some(p.button_border),
             ButtonVariant::Danger => Some(p.danger_border),
-            ButtonVariant::Primary => None,
+            ButtonVariant::Primary | ButtonVariant::Ghost => None,
         },
     }
 }
