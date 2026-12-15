@@ -368,11 +368,7 @@ pub(super) fn open_cell(s: &mut State, note: &str, kind: RecordType, folded: boo
     }
     s.memory.layout_choice = layout::LayoutChoice::List;
     s.memory.kind = Some(kind);
-    s.memory.meeting = if folded || note.is_empty() {
-        None
-    } else {
-        Some(note.to_owned())
-    };
+    s.memory.meeting = (!folded).then(|| note.to_owned());
     s.reconcile_memory_selection();
     s.write_memory_filters(true);
 }
@@ -430,8 +426,13 @@ fn grid_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     handle_key(s, event, tx, true)
 }
 
+/// Keys pressed elsewhere on the page. Focus follows, so Enter then opens the selected cell.
 pub(super) fn page_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
-    handle_key(s, event, tx, false)
+    let handled = handle_key(s, event, tx, false);
+    if handled {
+        tx.focus("memory-matrix", true);
+    }
+    handled
 }
 
 fn cell_fill(cell: CellCounts, max_waiting: usize, p: Palette) -> rune::Color {
@@ -841,6 +842,8 @@ mod tests {
         );
         assert_eq!(state.memory.kind, Some(RecordType::Decision));
         assert_eq!(state.memory.meeting.as_deref(), Some("note-a"));
+        open_cell(&mut state, "", RecordType::Decision, true);
+        assert_eq!(state.memory.meeting, None);
         state.memory.tab = Tab::Review;
         assert_eq!(
             layout::effective_layout(state.memory.layout_choice, state.memory.tab),
@@ -934,6 +937,42 @@ mod tests {
         assert!(rt.find("mprop-p-b1").is_some());
         assert!(rt.find("mrow-r-b").is_none());
         assert!(rt.find("memory-matrix").is_none());
+    }
+
+    #[test]
+    fn no_source_cell_and_forced_layouts_list_only_what_shows() {
+        let root = tempfile::tempdir().unwrap();
+        let mut state = page_state(root.path());
+        state
+            .memory
+            .records
+            .push(record("r-story".into(), RecordType::Story, "note-a"));
+        open_cell(&mut state, "", RecordType::Story, false);
+        assert_eq!(state.memory.shown_ids(), ["r-none"]);
+        state.memory.kind = None;
+        state.memory.meeting = None;
+        state.memory.layout_choice = layout::LayoutChoice::Deck;
+        assert_eq!(
+            state.memory.shown_ids(),
+            ["p-b1", "p-b2", "p-b3", "p-a1"],
+            "a forced deck shows proposals only"
+        );
+    }
+
+    #[test]
+    fn arrows_from_the_filter_row_move_focus_to_the_matrix() {
+        let root = tempfile::tempdir().unwrap();
+        let mut rt = render(page_state(root.path()), 1320.0);
+        rt.update(|_, tx| tx.focus("memory-view-All", true));
+        rt.frame(0.0);
+        rt.key(Key::Down.into());
+        rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(0.0);
+        rt.key(Key::Enter.into());
+        rt.frame(0.0);
+        assert_eq!(rt.state.memory.layout_choice, layout::LayoutChoice::List);
+        assert_eq!(rt.state.memory.meeting.as_deref(), Some("note-a"));
     }
 
     #[test]
