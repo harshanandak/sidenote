@@ -603,18 +603,6 @@ mod tests {
         );
     }
 
-    // ---- Tear model: post-meeting recording controls (PR #1233/#1235 seam) ----
-    //
-    // Drives the real `State` through generated action sequences over two
-    // meetings and asserts the candidate facts from the issue against the
-    // real projections (`derive`, `elsewhere`, `controls`,
-    // `recording_elapsed_secs` via `derive`). Environment events (recorder
-    // observing start/pause/end, notes jobs) mutate the same saved/live/hex
-    // state the real sync writes; stale presses call the real guard
-    // functions (`meeting_pause_for` / `meeting_resume_for`). A valid press
-    // is confirmed by the recorder, modelled as the matching observed
-    // event, exactly as the recorder tear host separates act and reply.
-
     type Job = sidenote::core::notes::StatusDetail;
 
     #[derive(Clone, Debug, PartialEq, Eq)]
@@ -641,8 +629,6 @@ mod tests {
     fn tear_ids() -> [String; 2] {
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT: AtomicU64 = AtomicU64::new(0);
-        // Unique per case within this test process: `isolate()` shares one
-        // state dir across cases, as the tests above already assume.
         let base = 9_400_000 + NEXT.fetch_add(2, Ordering::Relaxed);
         [format!("{base}-1"), format!("{}-1", base + 1)]
     }
@@ -726,7 +712,7 @@ mod tests {
             other_state,
             MeetingState::Recording | MeetingState::Starting
         ) {
-            return; // recorder refuses: another meeting is recording
+            return;
         }
         let mut m = tear_saved(&id);
         let already = m.phase == SavedPhase::Recording;
@@ -758,9 +744,6 @@ mod tests {
                 if derive(s, Some(&id)).state != MeetingState::Recording {
                     return;
                 }
-                // Stop completion persists the final part duration
-                // (parts.rs:374 `part.duration_ms.max(elapsed)` +
-                // save_progress) before the page shows Paused.
                 let shown_ms = derive(s, Some(&id))
                     .elapsed
                     .map(|e| e.as_millis() as u64)
@@ -781,8 +764,6 @@ mod tests {
             }
             TearAct::EndObserved(i) => {
                 let id = fx.ids[i as usize].clone();
-                // Ended in Hex persists the final part duration the same
-                // way stop completion does.
                 let shown_ms = derive(s, Some(&id))
                     .elapsed
                     .map(|e| e.as_millis() as u64)
@@ -806,10 +787,6 @@ mod tests {
             }
             TearAct::Job(i, kind) => {
                 let id = fx.ids[i as usize].clone();
-                // Notes jobs are only created for a paused/ended meeting
-                // (generate stops the active part first, parts.rs:1243):
-                // a job appearing while this meeting records is not a
-                // reachable environment state.
                 if matches!(
                     derive(s, Some(&id)).state,
                     MeetingState::Recording | MeetingState::Starting
@@ -890,8 +867,6 @@ mod tests {
                 );
                 tear_mark_evidence(s);
             }
-            // Stale presses only: a press naming a meeting that is not the
-            // live/selected one must change nothing but the error line.
             TearAct::PressPause(i) => {
                 let id = fx.ids[i as usize].clone();
                 let live_id = s
@@ -1006,15 +981,12 @@ mod tests {
                     );
                 }
             }
-            // Every non-terminal state offers a way forward (or progress).
             let terminal = matches!(view.state, MeetingState::NotesReady { stale: false });
             assert!(
                 terminal || !controls_now.is_empty() || view.state == MeetingState::Idle,
                 "way-forward step {step}: {id} is {:?} with no controls",
                 view.state
             );
-            // Recorded time: never decreases; frozen at the stored total
-            // while paused/ended, exact stored millis while generating.
             let stored_ms = tear_saved(id).elapsed_ms();
             match view.state {
                 MeetingState::Paused | MeetingState::Ended => {
