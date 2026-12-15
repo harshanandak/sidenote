@@ -186,7 +186,7 @@ fn make_row(
     }
 }
 
-fn build_from(counts: &Counts, meetings: &[sidenote::core::Meeting]) -> MatrixData {
+fn build_from(counts: &Counts, meetings: &[sidenote::core::Meeting], shown: usize) -> MatrixData {
     let columns: Vec<RecordType> = KINDS
         .into_iter()
         .filter(|kind| {
@@ -209,9 +209,9 @@ fn build_from(counts: &Counts, meetings: &[sidenote::core::Meeting]) -> MatrixDa
             (*note).clone(),
         )
     });
-    let top = &dated[..dated.len().min(TOP_NOTES)];
-    let older: &[(&String, &[CellCounts; 6])] = if dated.len() > TOP_NOTES {
-        &dated[TOP_NOTES..]
+    let top = &dated[..dated.len().min(shown)];
+    let older: &[(&String, &[CellCounts; 6])] = if dated.len() > shown {
+        &dated[shown..]
     } else {
         &[]
     };
@@ -292,7 +292,12 @@ fn build_from(counts: &Counts, meetings: &[sidenote::core::Meeting]) -> MatrixDa
 }
 
 pub(super) fn data(m: &MemState, meetings: &[sidenote::core::Meeting]) -> MatrixData {
-    build_from(&counts_for(m), meetings)
+    let shown = if m.matrix_all_notes {
+        usize::MAX
+    } else {
+        TOP_NOTES
+    };
+    build_from(&counts_for(m), meetings, shown)
 }
 
 pub(super) fn cell_label(row: &MatrixRow, kind: RecordType, cell: CellCounts) -> String {
@@ -359,7 +364,7 @@ fn cell_key(cursor: (usize, usize)) -> String {
     format!("memory-matrix-cell:{}:{}", cursor.0, cursor.1)
 }
 
-/// Opens the List layout filtered to one cell's type and note, as shipped without the cell pane.
+/// Opens the List layout filtered to one cell's type and note. A folded row unfolds its notes.
 pub(super) fn open_cell(s: &mut State, note: &str, kind: RecordType, folded: bool) {
     if s.block_comment_change(None) {
         return;
@@ -369,9 +374,13 @@ pub(super) fn open_cell(s: &mut State, note: &str, kind: RecordType, folded: boo
             Some("Your draft is kept. Save or cancel it before opening another claim.".into());
         return;
     }
+    if folded {
+        s.memory.matrix_all_notes = true;
+        return;
+    }
     s.memory.layout_choice = layout::LayoutChoice::List;
     s.memory.kind = Some(kind);
-    s.memory.meeting = (!folded).then(|| note.to_owned());
+    s.memory.meeting = Some(note.to_owned());
     s.reconcile_memory_selection();
     s.write_memory_filters(true);
 }
@@ -748,6 +757,10 @@ mod tests {
         assert_eq!(data.rows[0].title, "Note 19");
         assert!(data.rows[8].folded);
         assert_eq!(data.rows[8].title, "12 older notes");
+        memory.matrix_all_notes = true;
+        let unfolded = super::data(&memory, &meetings);
+        assert_eq!(unfolded.rows.len(), 20);
+        assert_eq!(unfolded.grand_total, data.grand_total);
     }
 
     #[test]
@@ -828,7 +841,8 @@ mod tests {
         assert_eq!(state.memory.kind, Some(RecordType::Decision));
         assert_eq!(state.memory.meeting.as_deref(), Some("note-a"));
         open_cell(&mut state, "", RecordType::Decision, true);
-        assert_eq!(state.memory.meeting, None);
+        assert!(state.memory.matrix_all_notes);
+        assert_eq!(state.memory.meeting.as_deref(), Some("note-a"));
         state.memory.tab = Tab::Review;
         assert_eq!(state.memory.layout(), layout::EffectiveLayout::List);
     }
