@@ -1831,5 +1831,13 @@ mod tests {
         assert!(rt.state.memory.settle_pending_toast.is_none());
         assert!(has_text(&rt, "Memory settled"));
         assert!(rt.find("settle-toast-action").is_some());
+
+        rt.state.memory.bulk_pending_toast = Some(("Accepted 2.".into(), true));
+        rt.frame(0.0);
+        assert!(rt.state.memory.bulk_pending_toast.is_some());
+        rt.state.toast.as_mut().unwrap().1 = Instant::now();
+        rt.frame(0.0);
+        assert!(has_text(&rt, "Accepted 2."));
+        assert!(rt.find("memory-bulk-toast-undo").is_some());
     }
 }
