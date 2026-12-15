@@ -1460,6 +1460,149 @@ mod tests {
     }
 
     #[test]
+    fn live_and_saved_meeting_frames_match_at_each_width() {
+        if reading_test_in_parent("live_and_saved_meeting_frames_match_at_each_width") {
+            return;
+        }
+        let with_rail = header_fixture(120, true, true, Some("routed"));
+        let without_rail = header_fixture(121, false, false, None);
+        let mut rt = reading_page(&with_rail, 1440.0, None);
+        assert_isolated_catalog(&rt, &[&with_rail, &without_rail]);
+        let close = |a: f32, b: f32| (a - b).abs() <= 0.5;
+        for width in [1440.0, 1320.0, 1100.0, 900.0, 640.0, 390.0, 360.0] {
+            for sidebar in [true, false] {
+                rt.set_viewport((width, 900.0), 1.0);
+                let context = format!("{width}, sidebar {sidebar}");
+                let mut reference: Option<([f32; 4], [f32; 4], [f32; 4])> = None;
+                let mut check =
+                    |rt: &Runtime<State>,
+                     back: &str,
+                     title: &str,
+                     body: &str,
+                     name: &str,
+                     reference: &mut Option<([f32; 4], [f32; 4], [f32; 4])>| {
+                        let rects = (
+                            element(rt, back).rect,
+                            element(rt, title).rect,
+                            element(rt, body).rect,
+                        );
+                        match reference {
+                            None => *reference = Some(rects),
+                            Some((want_back, want_title, want_body)) => {
+                                assert!(
+                                    close(rects.0[0], want_back[0])
+                                        && close(rects.0[1], want_back[1]),
+                                    "{context}, {name}: back {:?} != {want_back:?}",
+                                    rects.0
+                                );
+                                assert!(
+                                    close(rects.1[0], want_title[0])
+                                        && close(rects.1[1], want_title[1]),
+                                    "{context}, {name}: title {:?} != {want_title:?}",
+                                    rects.1
+                                );
+                                assert!(
+                                    close(rects.2[0], want_body[0])
+                                        && close(rects.2[2], want_body[2]),
+                                    "{context}, {name}: body {:?} != {want_body:?}",
+                                    rects.2
+                                );
+                            }
+                        }
+                    };
+                for id in [&with_rail, &without_rail] {
+                    rt.update(|s, _| {
+                        s.sidebar_open.set(sidebar);
+                        s.sidebar_sized.set(true);
+                        s.drawer_open.set(false);
+                        s.live = None;
+                        s.live_open = false;
+                        s.ai_notes.jobs.clear();
+                        s.selected = Some(id.to_string());
+                        s.load_saved();
+                    });
+                    settle_reading(&mut rt);
+                    check(
+                        &rt,
+                        "meeting-back",
+                        "meeting-title",
+                        "summary-top",
+                        "saved",
+                        &mut reference,
+                    );
+                }
+                rt.update(|s, _| {
+                    let job: crate::ui::notes_status::Job =
+                        serde_json::from_str(r#"{"state":"running"}"#).unwrap();
+                    s.ai_notes.jobs.insert(with_rail.clone(), job);
+                    s.selected = Some(with_rail.clone());
+                    s.load_saved();
+                });
+                settle_reading(&mut rt);
+                check(
+                    &rt,
+                    "meeting-back",
+                    "meeting-title",
+                    "summary-top",
+                    "saved writing",
+                    &mut reference,
+                );
+                rt.update(|s, _| s.ai_notes.jobs.clear());
+                for (name, phase) in [
+                    ("live recording", live::Phase::Recording),
+                    ("live paused", live::Phase::Paused),
+                ] {
+                    rt.update(|s, _| {
+                        s.sidebar_open.set(sidebar);
+                        s.sidebar_sized.set(true);
+                        s.drawer_open.set(false);
+                        s.selected = None;
+                        s.live =
+                            Some(
+                                live::Live::scene(phase, Some("Library open house"))
+                                    .scene_feed(&[(0, false, "Bring the maps.")]),
+                            );
+                        s.live_open = true;
+                    });
+                    settle_reading(&mut rt);
+                    check(
+                        &rt,
+                        "live-back",
+                        "live-title",
+                        "live-editing",
+                        name,
+                        &mut reference,
+                    );
+                }
+                for (name, status) in [
+                    ("live finishing", "transcribing"),
+                    ("live making", "complete"),
+                ] {
+                    rt.update(|s, _| {
+                        s.sidebar_open.set(sidebar);
+                        s.sidebar_sized.set(true);
+                        s.drawer_open.set(false);
+                        live::scene_making(s, status);
+                        s.selected = None;
+                        s.live_open = true;
+                        s.live_notes.focused = false;
+                    });
+                    settle_reading(&mut rt);
+                    check(
+                        &rt,
+                        "live-back",
+                        "live-title",
+                        "live-making",
+                        name,
+                        &mut reference,
+                    );
+                }
+            }
+        }
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
     fn meeting_sections_use_consistent_24_8_4_spacing() {
         if reading_test_in_parent("meeting_sections_use_consistent_24_8_4_spacing") {
             return;
