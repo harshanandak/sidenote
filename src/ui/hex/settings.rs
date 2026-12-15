@@ -4542,6 +4542,7 @@ pub(super) mod tests {
         super::super::notes_stop_tests::set_listener_ready(&mut s, true);
         s.open_hex();
         navigate(&mut s, Page::Meetings, 3);
+        s.hex.settings_status_pending = false;
         let recorder = super::super::recorder_state(&s);
         let mut rt = settings_runtime(s, (1320.0, 900.0));
         let shown = rt.find("meetings-recorder-notice").is_some();
@@ -4550,6 +4551,7 @@ pub(super) mod tests {
         assert_eq!(action, recorder.action_label().is_some());
         if action {
             tap_key(&mut rt, "meetings-recorder-notice-action");
+            rt.update(|s, _| s.hex.settings_status_pending = false);
             rt.settle_all();
             rt.frame(0.0);
             assert_eq!(active(&rt.state), (Page::Meetings, 0));

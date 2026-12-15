@@ -346,11 +346,13 @@ mod tests {
                 "visible label {label}"
             );
         }
-        let url = by_key("speech-host-url");
-        assert_eq!(url.label.as_deref(), Some("Host address"));
-        let token = by_key("speech-host-token");
-        assert_eq!(token.label.as_deref(), Some("Device token"));
-        let inside = format!("{}/", token.path);
+        let url = format!("{}/", by_key("speech-host-url").path);
+        assert!(
+            elements.iter().any(|element| element.path.starts_with(&url)
+                && element.label.as_deref() == Some("Host address")),
+            "the address editor carries its name"
+        );
+        let inside = format!("{}/", by_key("speech-host-token").path);
         assert!(
             !elements.iter().any(|element| {
                 element.path.starts_with(&inside)

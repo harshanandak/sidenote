@@ -776,24 +776,26 @@ fn field_row(
     }
     let index = field.index();
     let fallback = TextEdit::default();
-    let input = if routed(config, field) {
+    let narrow = s.app_w.get() < DRAWER_AT;
+    let routed = routed(config, field);
+    let input = if routed {
         roles::CONTROL
             .wrap(read(config, field), p.soft)
             .key(format!("{key}-value"))
             .wrap_anywhere()
     } else {
-        let input = TextInput::new(engine.drafts.get(index).unwrap_or(&fallback))
+        TextInput::new(engine.drafts.get(index).unwrap_or(&fallback))
             .height(30.0)
             .label(name)
             .placeholder(placeholder)
             .on_edit(move |s: &mut State| draft_mut(s, index))
             .build(&row_field_kit(k, p))
-            .key(format!("{key}-input"));
-        if s.app_w.get() < DRAWER_AT {
-            input.w_full().min_w(Space::X0)
-        } else {
-            input.w(220.0)
-        }
+            .key(format!("{key}-input"))
+    };
+    let input = match (narrow, routed) {
+        (true, _) => input.w_full().min_w(Space::X0),
+        (false, true) => input,
+        (false, false) => input.w(220.0),
     };
     settings_row(true)
         .key(key)
@@ -1430,6 +1432,11 @@ mod tests {
             scene_config(&mut s.config);
             s.open_hex();
             navigate(&mut s, Page::Meetings, 3);
+            s.ai_notes.settings = Some(sidenote::core::notes::NotesSettings {
+                helper: Some(sidenote::core::notes::Helper::Claude),
+                model: "claude-sonnet-5-5".into(),
+                ..Default::default()
+            });
             s.hex.shell.engine.unused_open = true;
             let mut rt = super::super::tests::settings_runtime(s, (width, 3200.0));
             rt.settle_all();
@@ -1488,7 +1495,7 @@ mod tests {
                     ("engine-model-te", "engine-model-te-input"),
                     ("engine-worker-threads", "engine-worker-threads-input"),
                     (
-                        "engine-translation-deadline",
+                        "engine-transcription-deadline",
                         "engine-transcription-deadline-input",
                     ),
                     ("engine-request-deadline", "engine-request-deadline-input"),
