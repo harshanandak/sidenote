@@ -1587,7 +1587,7 @@ fn search_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         tx.blur();
         return true;
     }
-    false
+    matches!(e.key, Key::Down | Key::Up) && e.mods == rune::Mods::default() && on_key(s, e, tx)
 }
 
 fn state_message(message: El, key: &str) -> El {
