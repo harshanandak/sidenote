@@ -7,8 +7,7 @@ use super::{
     roles,
     theme::Palette,
     widgets::{
-        ButtonRole, COLUMN, SIDE_GUTTER, dot, label, link, page_shell_gutter, quiet_button,
-        screen_header,
+        COLUMN, SIDE_GUTTER, dot, label, link, page_shell_gutter, quiet_button, screen_header,
         state::{empty_state, error_state},
     },
 };

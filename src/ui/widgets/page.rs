@@ -79,7 +79,7 @@ pub(in crate::ui) fn screen_header(
     actions: Vec<El>,
     p: Palette,
 ) -> El {
-    header(title, meta, actions, 4.0, 8.0, 14.0, 0.0, p)
+    header(title, meta, actions, [4.0, 8.0, 14.0], 0.0, p)
 }
 
 /// [`screen_header`] whose box also owns a leading gutter of `gutter` points.
@@ -90,7 +90,7 @@ pub(in crate::ui) fn screen_header_gutter(
     gutter: f32,
     p: Palette,
 ) -> El {
-    header(title, meta, actions, 4.0, 8.0, 14.0, gutter, p)
+    header(title, meta, actions, [4.0, 8.0, 14.0], gutter, p)
 }
 
 pub(in crate::ui) fn reading_screen_header(
@@ -99,7 +99,7 @@ pub(in crate::ui) fn reading_screen_header(
     actions: Vec<El>,
     p: Palette,
 ) -> El {
-    header(title, meta, actions, 4.0, 14.0, 16.0, 0.0, p)
+    header(title, meta, actions, [4.0, 14.0, 16.0], 0.0, p)
 }
 
 /// [`reading_screen_header`] whose box also owns a leading gutter of `gutter` points.
@@ -110,20 +110,18 @@ pub(in crate::ui) fn reading_screen_header_gutter(
     gutter: f32,
     p: Palette,
 ) -> El {
-    header(title, meta, actions, 4.0, 14.0, 16.0, gutter, p)
+    header(title, meta, actions, [4.0, 14.0, 16.0], gutter, p)
 }
 
 pub(in crate::ui) fn home_screen_header(title: El, meta: El, p: Palette) -> El {
-    header(title, Some(meta), Vec::new(), 2.0, 8.0, 16.0, 0.0, p)
+    header(title, Some(meta), Vec::new(), [2.0, 8.0, 16.0], 0.0, p)
 }
 
 fn header(
     title: El,
     meta: Option<El>,
     actions: Vec<El>,
-    meta_gap: f32,
-    action_gap: f32,
-    body_gap: f32,
+    [meta_gap, action_gap, body_gap]: [f32; 3],
     leading: f32,
     p: Palette,
 ) -> El {
