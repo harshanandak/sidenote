@@ -105,6 +105,48 @@ fn preserved_summary_is_existing_until_regeneration_queues_a_new_generation() {
 }
 
 #[test]
+fn explicit_request_replaces_a_blank_summary_and_keeps_an_unreadable_one() {
+    for (saved, queued) in [
+        (r#"{"title":"Library open house"}"#, true),
+        (
+            r#"{"title":"Library open house","context":["Doors open at ten."]}"#,
+            false,
+        ),
+        ("keep existing", false),
+    ] {
+        let root = Temp::new();
+        let folder = meeting(&root.0, PRIVATE);
+        let meetings = folder.parent().unwrap();
+        let settings = settings_fixture();
+        let path = folder.join("english-summary.json");
+        fs::write(&path, saved).unwrap();
+
+        let automatic =
+            queue::enqueue_request(&root.0, meetings, ID, None, &settings, false).unwrap();
+        assert_eq!(automatic, Admission::Existing(None), "{saved}");
+        let admission = queue::enqueue_request(
+            &root.0,
+            meetings,
+            ID,
+            Some(Request::MakeNotes),
+            &settings,
+            false,
+        )
+        .unwrap();
+
+        assert_eq!(matches!(admission, Admission::Queued(_)), queued, "{saved}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), saved);
+        if queued {
+            let mut fake = Fake::new(vec![Ok(summary()), Ok(sorted())]);
+            drain(&root.0, &settings, &mut fake);
+            let notes: crate::core::Summary =
+                serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            assert_eq!(notes.todo.len(), 1);
+        }
+    }
+}
+
+#[test]
 fn rejected_submission_leaves_no_queue_row_and_never_wakes_the_worker() {
     let root = Temp::new();
     let folder = meeting(&root.0, PRIVATE);
