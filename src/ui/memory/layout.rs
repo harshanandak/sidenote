@@ -8,6 +8,7 @@ pub(super) enum LayoutChoice {
     Auto,
     Deck,
     Matrix,
+    Ledger,
     List,
 }
 
@@ -15,6 +16,7 @@ pub(super) enum LayoutChoice {
 pub(super) enum EffectiveLayout {
     Deck,
     Matrix,
+    Ledger,
     List,
 }
 
@@ -23,28 +25,45 @@ impl EffectiveLayout {
         match self {
             Self::Deck => "Deck",
             Self::Matrix => "Matrix",
+            Self::Ledger => "Ledger",
             Self::List => "List",
         }
     }
 }
 
-pub(super) fn effective_layout(choice: LayoutChoice, tab: Tab) -> EffectiveLayout {
+pub(super) fn effective_layout(
+    choice: LayoutChoice,
+    tab: Tab,
+    has_person: bool,
+) -> EffectiveLayout {
     match choice {
+        LayoutChoice::Auto if has_person => EffectiveLayout::Ledger,
         LayoutChoice::Auto if pending_only(tab) => EffectiveLayout::Deck,
         LayoutChoice::Auto => EffectiveLayout::Matrix,
         LayoutChoice::Deck => EffectiveLayout::Deck,
         LayoutChoice::Matrix => EffectiveLayout::Matrix,
+        LayoutChoice::Ledger => EffectiveLayout::Ledger,
         LayoutChoice::List => EffectiveLayout::List,
     }
 }
 
+/// Whether `event` may move the selection of the layout on screen. The search box gives up only
+/// Up and Down; the other text boxes keep every key.
+pub(super) fn takes_page_key(m: &MemState, event: &KeyEvent, shown: EffectiveLayout) -> bool {
+    let from_search = m.search.focused && matches!(event.key, Key::Up | Key::Down);
+    let typing = m.typing() && (!from_search || m.edit.focused || m.comment.focused);
+    let plain = !(event.mods.cmd || event.mods.ctrl || event.mods.alt || event.mods.logo);
+    !m.panel && !typing && plain && m.layout() == shown
+}
+
 pub(super) fn layout_control(s: &State, narrow: bool, p: Palette) -> El {
     let m = &s.memory;
-    let pick = effective_layout(m.layout_choice, m.tab);
+    let pick = m.layout();
     let options = [
         (LayoutChoice::Auto, "Auto"),
         (LayoutChoice::Deck, "Deck"),
         (LayoutChoice::Matrix, "Matrix"),
+        (LayoutChoice::Ledger, "Ledger"),
         (LayoutChoice::List, "List"),
     ];
     let segments = options.iter().enumerate().map(|(index, (choice, name))| {
@@ -117,8 +136,17 @@ pub(super) fn matching_proposals(
     kind: Option<RecordType>,
     tab: Option<Tab>,
 ) -> impl Iterator<Item = &PendingProposal> {
+    matching_proposals_in(m, kind, tab, true)
+}
+
+pub(super) fn matching_proposals_in(
+    m: &MemState,
+    kind: Option<RecordType>,
+    tab: Option<Tab>,
+    use_person: bool,
+) -> impl Iterator<Item = &PendingProposal> {
     let query = m.search.text.trim().to_lowercase();
-    m.shown_proposals(kind).filter(move |pp| {
+    m.shown_proposals_in(kind, use_person).filter(move |pp| {
         let pr = &pp.proposal;
         tab.is_none_or(|tab| match tab {
             Tab::All => all_includes_proposals(m) && !m.diary_claim_only,
@@ -147,6 +175,7 @@ pub(super) struct CachedFilterCounts {
     scope: Scope,
     project: Option<String>,
     meeting: Option<String>,
+    person: Option<String>,
     today: NaiveDate,
     counts: FilterCounts,
 }
@@ -163,6 +192,7 @@ pub(super) fn filter_counts(m: &MemState) -> FilterCounts {
         && cached.scope == m.scope
         && cached.project == m.project
         && cached.meeting == m.meeting
+        && cached.person == m.person
         && cached.today == m.today
     {
         return cached.counts;
@@ -178,6 +208,7 @@ pub(super) fn filter_counts(m: &MemState) -> FilterCounts {
         scope: m.scope,
         project: m.project.clone(),
         meeting: m.meeting.clone(),
+        person: m.person.clone(),
         today: m.today,
         counts,
     });
@@ -278,6 +309,7 @@ pub(super) fn toolbar(
         .items_center()
         .child(pills)
         .children((!narrow).then_some(divider))
+        .child(ledger::person_pill(s, k, p, layer))
         .child(landing::chips(s, k, p, layer))
         .children(s.memory.diary_claim_only.then(|| {
             button("Saved claims from Diary ×", "memory-clear-diary", false, p)
@@ -387,6 +419,7 @@ mod tests {
             settled: Vec::new(),
             mutation_generation: 0,
             projects,
+            teams: Default::default(),
             file: MemoryView {
                 file: MemoryFile {
                     records: records[1..].to_vec(),

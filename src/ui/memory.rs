@@ -27,6 +27,7 @@ use std::{cell::RefCell, collections::HashMap, io, rc::Rc};
 mod deck;
 mod landing;
 mod layout;
+mod ledger;
 mod matrix;
 pub(super) mod settled;
 
@@ -88,6 +89,12 @@ pub struct MemState {
     pub settle_pending_toast: Option<(String, String, bool)>,
     pub browse: bool,
     diary_claim_only: bool,
+    pub person: Option<String>,
+    pub(super) person_menu: bool,
+    person_query: TextEdit,
+    ledger_cursor: usize,
+    ledger_cache: RefCell<Option<ledger::CachedLedger>>,
+    teams: sidenote::core::Teams,
     pub filter_menu: bool,
     filters_loaded: bool,
     collapsed: Vec<RecordType>,
@@ -161,6 +168,12 @@ impl Default for MemState {
             settle_pending_toast: None,
             browse: false,
             diary_claim_only: false,
+            person: None,
+            person_menu: false,
+            person_query: TextEdit::default(),
+            ledger_cursor: 0,
+            ledger_cache: RefCell::new(None),
+            teams: sidenote::core::Teams::default(),
             filter_menu: false,
             filters_loaded: false,
             collapsed: vec![],
@@ -362,6 +375,7 @@ pub struct Snapshot {
     settled: Vec<sidenote::core::settle::Row>,
     mutation_generation: u64,
     projects: sidenote::core::Projects,
+    teams: sidenote::core::Teams,
     file: MemoryView,
     preview: Option<MigrationPreview>,
     legacy: String,
@@ -375,6 +389,9 @@ impl Snapshot {
         // Reconciliation can publish its own mutations before the snapshot read begins.
         let mutation_generation = sidenote::core::mutation_generation();
         let projects = sidenote::core::TaskStore::new(store.root.clone()).load_projects()?;
+        let teams = sidenote::core::TaskStore::new(store.root.clone())
+            .load_teams()
+            .unwrap_or_default();
         let file = MemoryView::read(store)?;
         let (preview, legacy) = if file.file.migration.is_some() {
             (None, String::new())
@@ -388,6 +405,7 @@ impl Snapshot {
             settled,
             mutation_generation,
             projects,
+            teams,
             file,
             preview,
             legacy,
@@ -440,6 +458,7 @@ impl MemState {
         self.today = Local::now().date_naive();
         self.settled = snapshot.settled;
         self.replace_projects(snapshot.projects);
+        self.replace_teams(snapshot.teams);
         self.project = self.project.as_deref().map(|n| self.projects.resolve(n));
         self.apply_file(snapshot.file);
         self.preview = snapshot.preview;
@@ -532,9 +551,28 @@ impl MemState {
         changed
     }
 
+    pub(super) fn replace_teams(&mut self, teams: sidenote::core::Teams) -> bool {
+        let changed = self.teams != teams;
+        self.teams = teams;
+        if changed {
+            self.invalidate_filter_counts();
+        }
+        changed
+    }
+
     fn invalidate_filter_counts(&mut self) {
         *self.filter_count_cache.get_mut() = None;
         *self.matrix_cache.get_mut() = None;
+        *self.ledger_cache.get_mut() = None;
+    }
+
+    pub(super) fn person_matches(&self, people: &[String]) -> bool {
+        self.person.as_ref().is_none_or(|chosen| {
+            let key = sidenote::core::people::key(chosen);
+            people
+                .iter()
+                .any(|name| sidenote::core::people::key(&self.teams.owner_name(name)) == key)
+        })
     }
 
     fn dirty_proposal(&self) -> Option<&PendingProposal> {
@@ -557,9 +595,14 @@ impl MemState {
             && self.refresh_error.is_none()
     }
 
+    pub(super) fn layout(&self) -> layout::EffectiveLayout {
+        layout::effective_layout(self.layout_choice, self.tab, self.person.is_some())
+    }
+
     pub fn typing(&self) -> bool {
         self.edit.focused
             || self.comment.focused
+            || (self.person_menu && self.person_query.focused)
             || (self.search.focused && self.dirty_proposal().is_none())
     }
 
@@ -593,6 +636,10 @@ impl MemState {
     }
 
     fn record_matches_filters(&self, r: &MemoryRecord, query: &str) -> bool {
+        self.record_matches_filters_in(r, query, true)
+    }
+
+    fn record_matches_filters_in(&self, r: &MemoryRecord, query: &str, use_person: bool) -> bool {
         let text = r.text.as_deref().unwrap_or_default();
         r.status != RecordStatus::Forgotten
             && !text.is_empty()
@@ -601,13 +648,23 @@ impl MemState {
                 .project
                 .as_ref()
                 .is_none_or(|p| r.project.as_deref() == Some(p.as_str()))
+            && (!use_person || self.person_matches(&r.people))
             && self.matches_query(r, query)
             && self.matches_meeting(&r.sources)
     }
 
     fn shown_proposals(&self, kind: Option<RecordType>) -> impl Iterator<Item = &PendingProposal> {
+        self.shown_proposals_in(kind, true)
+    }
+
+    fn shown_proposals_in(
+        &self,
+        kind: Option<RecordType>,
+        use_person: bool,
+    ) -> impl Iterator<Item = &PendingProposal> {
         self.proposals.iter().filter(move |pp| {
             kind.is_none_or(|kind| pp.proposal.record_type == kind)
+                && (!use_person || self.person_matches(&pp.proposal.people))
                 && self.matches_meeting(&pp.proposal.sources)
         })
     }
@@ -645,7 +702,7 @@ impl MemState {
             };
         }
         let waiting: Vec<_> = layout::proposals(self, self.kind).collect();
-        let pick = layout::effective_layout(self.layout_choice, self.tab);
+        let pick = self.layout();
         let deck = pick == layout::EffectiveLayout::Deck;
         let waiting = if deck && layout::pending_only(self.tab) {
             deck::ordered(waiting, meetings)
@@ -1893,7 +1950,10 @@ fn list_column(
                 .mt(Space::X14)
                 .mb(Space::X6),
         );
-        match layout::effective_layout(m.layout_choice, m.tab) {
+        match m.layout() {
+            layout::EffectiveLayout::Ledger => {
+                doc = doc.child(ledger::body(s, page_width, p));
+            }
             layout::EffectiveLayout::Deck => {
                 if layout::pending_only(m.tab) {
                     doc = doc.child(deck::body(s, lay, page_width, p));
@@ -1942,8 +2002,7 @@ fn list_column(
     }
     if m.tab == Tab::All
         && m.search.text.trim().is_empty()
-        && (!m.migrated
-            || layout::effective_layout(m.layout_choice, m.tab) == layout::EffectiveLayout::List)
+        && (!m.migrated || m.layout() == layout::EffectiveLayout::List)
     {
         doc = doc.child(landing::history(s, p));
     }
@@ -2789,9 +2848,8 @@ fn move_cursor(s: &mut State, delta: isize, tx: &mut Tx) {
         .cursor
         .as_ref()
         .and_then(|c| ids.iter().position(|i| i == c));
-    let deck = layout::pending_only(s.memory.tab)
-        && layout::effective_layout(s.memory.layout_choice, s.memory.tab)
-            == layout::EffectiveLayout::Deck;
+    let deck =
+        layout::pending_only(s.memory.tab) && s.memory.layout() == layout::EffectiveLayout::Deck;
     let next = match at {
         Some(i) if s.memory.keyboard => {
             (i as isize + delta).clamp(0, ids.len() as isize - 1) as usize
@@ -2823,6 +2881,9 @@ pub fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     if matrix::page_key(s, e, tx) {
         return true;
     }
+    if ledger::page_key(s, e, tx) {
+        return true;
+    }
     match &e.key {
         Key::Down => move_cursor(s, 1, tx),
         Key::Up => move_cursor(s, -1, tx),
@@ -2840,6 +2901,9 @@ pub fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
                 s.memory.ask = None;
             } else if s.memory.panel {
                 s.close_record();
+            } else if s.memory.person_menu {
+                s.memory.person_menu = false;
+                s.memory.person_query = TextEdit::default();
             } else if s.memory.filter_menu {
                 s.memory.filter_menu = false;
             } else if s.memory.project_menu {
@@ -4401,6 +4465,7 @@ mod refresh_tests {
             settled: vec![],
             mutation_generation,
             projects: Default::default(),
+            teams: Default::default(),
             file: Default::default(),
             preview: None,
             legacy: legacy.into(),
