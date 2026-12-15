@@ -602,4 +602,525 @@ mod tests {
             vec![Control::Resume("a".into()), Control::Generate("a".into())]
         );
     }
+
+    #[cfg(feature = "tear-model")]
+    type Job = sidenote::core::notes::StatusDetail;
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    #[cfg(feature = "tear-model")]
+    enum TearAct {
+        Select(u32),
+        Start(u32),
+        PauseObserved(u32),
+        ResumeObserved(u32),
+        EndObserved(u32),
+        Job(u32, u32),
+        Pending(u32, bool),
+        Advance(u32),
+        Adopt(u32, u32),
+        PressPause(u32),
+        PressResume(u32),
+    }
+
+    #[cfg(feature = "tear-model")]
+    struct TearFixture {
+        s: State,
+        ids: [String; 2],
+        last_elapsed: [Option<Duration>; 2],
+    }
+
+    #[cfg(feature = "tear-model")]
+    fn tear_ids() -> [String; 2] {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let base = 9_400_000 + NEXT.fetch_add(2, Ordering::Relaxed);
+        [format!("{base}-1"), format!("{}-1", base + 1)]
+    }
+
+    #[cfg(feature = "tear-model")]
+    fn tear_saved(id: &str) -> Meeting {
+        meeting_parts::read(&core::state_dir(), id)
+            .unwrap()
+            .unwrap_or_else(|| panic!("saved meeting {id}"))
+    }
+
+    #[cfg(feature = "tear-model")]
+    fn tear_set_saved(s: &mut State, m: Meeting) {
+        m.save(&core::state_dir()).unwrap();
+        if let Some(live) = s.live.as_mut()
+            && live
+                .session
+                .as_ref()
+                .is_some_and(|live_m| live_m.id == m.id)
+        {
+            live.session = Some(m);
+        }
+    }
+
+    #[cfg(feature = "tear-model")]
+    fn tear_hex_recording(s: &mut State, part_id: Option<String>) {
+        let mut status = crate::ui::ask_switch_tests::hex_engine_recording();
+        match part_id {
+            Some(id) => {
+                status.recording.as_mut().unwrap().id = Some(id);
+                status.meeting_state = "recording".into();
+            }
+            None => {
+                status.recording = None;
+                status.meeting_state = "paused".into();
+            }
+        }
+        s.hex.status = Some(Ok(status));
+    }
+
+    #[cfg(feature = "tear-model")]
+    fn tear_mark_evidence(s: &mut State) {
+        let live = s.live.as_mut().expect("live fixture");
+        let mut feed = live.feed.lock().unwrap_or_else(|e| e.into_inner());
+        if feed.lines.is_empty() {
+            feed.lines.push(sidenote::core::live::LiveLine {
+                seconds: 1,
+                you: false,
+                speaker: None,
+                text: "An invented transcript line".into(),
+            });
+        }
+        feed.words = 4;
+        feed.last_words = Some(std::time::Instant::now());
+    }
+
+    #[cfg(feature = "tear-model")]
+    fn tear_fixture() -> TearFixture {
+        let mut s = state();
+        let ids = tear_ids();
+        let now_ms = chrono::Local::now().timestamp_millis();
+        let mk = |id: &str, duration_ms: u64| {
+            let mut p = part(id, 1, duration_ms);
+            p.started_ms = now_ms - 60_000;
+            meeting(id, SavedPhase::Paused, vec![p])
+        };
+        save(&mk(&ids[0], 5_000));
+        save(&mk(&ids[1], 7_000));
+        let mut live = Live::new(Phase::Paused, Default::default());
+        live.session = Some(tear_saved(&ids[0]));
+        s.live = Some(live);
+        s.selected = Some(ids[0].clone());
+        tear_hex_recording(&mut s, None);
+        TearFixture {
+            s,
+            ids,
+            last_elapsed: [None, None],
+        }
+    }
+
+    #[cfg(feature = "tear-model")]
+    fn tear_start_observed(fx: &mut TearFixture, i: usize, resume: bool) {
+        let id = fx.ids[i].clone();
+        let other = 1 - i;
+        let other_state = derive(&fx.s, Some(&fx.ids[other].clone())).state;
+        if matches!(
+            other_state,
+            MeetingState::Recording | MeetingState::Starting
+        ) {
+            return;
+        }
+        let mut m = tear_saved(&id);
+        let already = m.phase == SavedPhase::Recording;
+        if already || (resume && m.phase != SavedPhase::Paused) {
+            return;
+        }
+        m.phase = SavedPhase::Recording;
+        m.save(&core::state_dir()).unwrap();
+        let part_id = m.parts.last().map(|p| p.id.clone());
+        {
+            let live = fx.s.live.as_mut().expect("live fixture");
+            live.session = Some(m);
+            live.phase = Phase::Recording;
+            live.stopped = None;
+            if resume {
+                live.adopted_duration = None;
+            }
+        }
+        fx.s.selected = Some(id);
+        tear_hex_recording(&mut fx.s, part_id);
+        tear_mark_evidence(&mut fx.s);
+    }
+
+    #[cfg(feature = "tear-model")]
+    fn tear_apply(fx: &mut TearFixture, act: &TearAct) {
+        let s = &mut fx.s;
+        match *act {
+            TearAct::Select(i) => s.selected = Some(fx.ids[i as usize].clone()),
+            TearAct::Start(i) => tear_start_observed(fx, i as usize, false),
+            TearAct::ResumeObserved(i) => tear_start_observed(fx, i as usize, true),
+            TearAct::PauseObserved(i) => {
+                let id = fx.ids[i as usize].clone();
+                if derive(s, Some(&id)).state != MeetingState::Recording {
+                    return;
+                }
+                let shown_ms = derive(s, Some(&id))
+                    .elapsed
+                    .map(|e| e.as_millis() as u64)
+                    .unwrap_or(0);
+                let mut m = tear_saved(&id);
+                if let Some(part) = m.parts.last_mut() {
+                    part.duration_ms = part.duration_ms.max(shown_ms);
+                }
+                m.phase = SavedPhase::Paused;
+                tear_set_saved(s, m);
+                if let Some(live) = s.live.as_mut()
+                    && live.session.as_ref().is_some_and(|m| m.id == id)
+                {
+                    live.phase = Phase::Paused;
+                    live.stopped = Some(std::time::Instant::now());
+                }
+                tear_hex_recording(s, None);
+            }
+            TearAct::EndObserved(i) => {
+                let id = fx.ids[i as usize].clone();
+                let shown_ms = derive(s, Some(&id))
+                    .elapsed
+                    .map(|e| e.as_millis() as u64)
+                    .unwrap_or(0);
+                let mut m = tear_saved(&id);
+                if m.phase == SavedPhase::Ended {
+                    return;
+                }
+                if let Some(part) = m.parts.last_mut() {
+                    part.duration_ms = part.duration_ms.max(shown_ms);
+                }
+                m.phase = SavedPhase::Ended;
+                tear_set_saved(s, m);
+                if let Some(live) = s.live.as_mut()
+                    && live.session.as_ref().is_some_and(|m| m.id == id)
+                {
+                    live.phase = Phase::Making;
+                    live.stopped = Some(std::time::Instant::now());
+                }
+                tear_hex_recording(s, None);
+            }
+            TearAct::Job(i, kind) => {
+                let id = fx.ids[i as usize].clone();
+                if matches!(
+                    derive(s, Some(&id)).state,
+                    MeetingState::Recording | MeetingState::Starting
+                ) {
+                    return;
+                }
+                let state = match kind {
+                    0 => JobState::Queued,
+                    1 => JobState::Running,
+                    2 => JobState::BackendError {
+                        next_try_ms: None,
+                        exit: None,
+                    },
+                    _ => JobState::Done {
+                        fallback: false,
+                        tasks_failed: false,
+                    },
+                };
+                s.ai_notes.jobs.insert(
+                    id,
+                    Job {
+                        state,
+                        ..Job::queued()
+                    },
+                );
+            }
+            TearAct::Pending(i, on) => {
+                let id = fx.ids[i as usize].clone();
+                if on
+                    && matches!(
+                        derive(s, Some(&id)).state,
+                        MeetingState::Recording | MeetingState::Starting
+                    )
+                {
+                    return;
+                }
+                if on {
+                    s.pending_notes_submissions
+                        .insert(id, (std::sync::Arc::new(()), 1));
+                } else {
+                    s.pending_notes_submissions.remove(&id);
+                }
+            }
+            TearAct::Advance(secs) => {
+                if let Some(live) = s.live.as_mut() {
+                    if let Some(m) = live.session.as_mut()
+                        && let Some(p) = m.parts.last_mut()
+                    {
+                        p.started_ms -= i64::from(secs) * 1000;
+                    }
+                    if let Some(adopted) = live.adopted_duration.as_mut() {
+                        adopted.wall_ms -= i64::from(secs) * 1000;
+                        adopted.at -= Duration::from_secs(u64::from(secs));
+                    }
+                }
+            }
+            TearAct::Adopt(i, extra_secs) => {
+                let id = fx.ids[i as usize].clone();
+                let owns = s.live.as_ref().is_some_and(|live| {
+                    live.phase == Phase::Recording
+                        && live
+                            .session
+                            .as_ref()
+                            .is_some_and(|m| m.id == id && !m.parts.is_empty())
+                });
+                if !owns {
+                    return;
+                }
+                let m = tear_saved(&id);
+                let part_id = m.parts.last().unwrap().id.clone();
+                let total_ms = m.elapsed_ms() + u64::from(extra_secs) * 1000;
+                let live = s.live.as_mut().unwrap();
+                live.adopt_duration(
+                    &part_id,
+                    total_ms,
+                    chrono::Local::now().timestamp_millis(),
+                    std::time::Instant::now(),
+                );
+                tear_mark_evidence(s);
+            }
+            TearAct::PressPause(i) => {
+                let id = fx.ids[i as usize].clone();
+                let live_id = s
+                    .live
+                    .as_ref()
+                    .and_then(|live| live.session.as_ref())
+                    .map(|m| m.id.clone());
+                if live_id.as_deref() != Some(id.as_str()) {
+                    let wire = crate::ui::hex::recording_id(s);
+                    let start = crate::ui::hex::recording_start_ms(s);
+                    s.meeting_pause_for(Some(&id), wire, start);
+                }
+            }
+            TearAct::PressResume(i) => {
+                let id = fx.ids[i as usize].clone();
+                let stale = s.selected.as_deref() != Some(id.as_str());
+                let blocked_elsewhere = elsewhere(s, Some(&id)).is_some_and(|other| {
+                    matches!(
+                        other.state,
+                        MeetingState::Recording | MeetingState::Starting
+                    )
+                });
+                if stale || blocked_elsewhere {
+                    s.meeting_resume_for(Some(&id));
+                }
+            }
+        }
+    }
+
+    #[cfg(feature = "tear-model")]
+    fn tear_snapshot(fx: &TearFixture) -> (MeetingState, MeetingState, SavedPhase, SavedPhase) {
+        (
+            derive(&fx.s, Some(&fx.ids[0])).state,
+            derive(&fx.s, Some(&fx.ids[1])).state,
+            tear_saved(&fx.ids[0]).phase,
+            tear_saved(&fx.ids[1]).phase,
+        )
+    }
+
+    #[cfg(feature = "tear-model")]
+    fn tear_check(fx: &mut TearFixture, step: usize) {
+        let mut recording_count = 0u32;
+        for (i, id) in fx.ids.clone().iter().enumerate() {
+            let view = derive(&fx.s, Some(id));
+            assert_eq!(
+                view.id.as_deref(),
+                Some(id.as_str()),
+                "shown-id step {step}: derive({id}) reported {:?}",
+                view.id
+            );
+            if view.state == MeetingState::Recording {
+                recording_count += 1;
+            }
+            let elsewhere_view = elsewhere(&fx.s, Some(id));
+            let controls_now = controls(&view, elsewhere_view.as_ref());
+            for control in &controls_now {
+                match control {
+                    Control::Pause(x)
+                    | Control::Resume(x)
+                    | Control::Generate(x)
+                    | Control::Update(x) => {
+                        assert_eq!(
+                            x.as_str(),
+                            id.as_str(),
+                            "control-owns-shown step {step}: {control:?} on shown {id} ({:?})",
+                            view.state
+                        );
+                    }
+                    Control::OpenElsewhere(x) => {
+                        assert!(
+                            x != id && fx.ids.contains(x),
+                            "elsewhere-names-other step {step}: {control:?} on shown {id}"
+                        );
+                    }
+                    _ => {}
+                }
+            }
+            let has_pause = controls_now.iter().any(|c| matches!(c, Control::Pause(_)));
+            let has_resume = controls_now.iter().any(|c| matches!(c, Control::Resume(_)));
+            assert!(
+                !(has_pause && has_resume),
+                "pause-resume-exclusive step {step}: {id} {:?}",
+                view.state
+            );
+            if has_pause {
+                assert_eq!(
+                    view.state,
+                    MeetingState::Recording,
+                    "pause-only-while-recording step {step}: {id}"
+                );
+            }
+            let job_active =
+                fx.s.ai_notes
+                    .jobs
+                    .get(id)
+                    .is_some_and(|j| matches!(j.state, JobState::Queued | JobState::Running))
+                    || fx.s.pending_notes_submissions.contains_key(id);
+            for control in &controls_now {
+                if matches!(control, Control::Generate(_) | Control::Update(_)) {
+                    assert!(
+                        !job_active,
+                        "no-generate-while-job-active step {step}: {id} {:?} {control:?}",
+                        view.state
+                    );
+                    assert!(
+                        matches!(
+                            view.state,
+                            MeetingState::Paused
+                                | MeetingState::Ended
+                                | MeetingState::NotesReady { stale: true }
+                        ),
+                        "generate-only-when-stopped step {step}: {id} {:?} {control:?}",
+                        view.state
+                    );
+                }
+            }
+            let terminal = matches!(view.state, MeetingState::NotesReady { stale: false });
+            assert!(
+                terminal || !controls_now.is_empty() || view.state == MeetingState::Idle,
+                "way-forward step {step}: {id} is {:?} with no controls",
+                view.state
+            );
+            let stored_ms = tear_saved(id).elapsed_ms();
+            match view.state {
+                MeetingState::Paused | MeetingState::Ended => {
+                    assert_eq!(
+                        view.elapsed,
+                        Some(Duration::from_secs(stored_ms / 1000)),
+                        "timer-frozen-while-stopped step {step}: {id} {:?}",
+                        view.state
+                    );
+                }
+                MeetingState::Generating | MeetingState::NotesReady { .. } => {
+                    assert_eq!(
+                        view.elapsed,
+                        Some(Duration::from_millis(stored_ms)),
+                        "timer-frozen-while-writing step {step}: {id} {:?}",
+                        view.state
+                    );
+                }
+                MeetingState::Recording => {
+                    assert!(
+                        view.elapsed
+                            .is_some_and(|e| e.as_millis() as u64 >= stored_ms / 1000 * 1000),
+                        "timer-covers-stored step {step}: {id} {:?} stored {stored_ms}ms",
+                        view.elapsed
+                    );
+                }
+                _ => {}
+            }
+            if let Some(elapsed) = view.elapsed
+                && let Some(last) = fx.last_elapsed[i]
+            {
+                assert!(
+                    elapsed >= last,
+                    "timer-never-decreases step {step}: {id} {elapsed:?} < {last:?} ({:?})",
+                    view.state
+                );
+            }
+            if view.elapsed.is_some() {
+                fx.last_elapsed[i] = view.elapsed;
+            }
+        }
+        assert!(
+            recording_count <= 1,
+            "at-most-one-recording step {step}: {recording_count}"
+        );
+    }
+
+    #[cfg(feature = "tear-model")]
+    #[test]
+    fn tear_transition_timer_model() {
+        use tear_pbt::prelude::*;
+        let act = r#gen::one_of([
+            r#gen::u32_range(0..=1).map(TearAct::Select),
+            r#gen::u32_range(0..=1).map(TearAct::Start),
+            r#gen::u32_range(0..=1).map(TearAct::PauseObserved),
+            r#gen::u32_range(0..=1).map(TearAct::ResumeObserved),
+            r#gen::u32_range(0..=1).map(TearAct::EndObserved),
+            r#gen::u32_range(0..=1).map(TearAct::PressPause),
+            r#gen::u32_range(0..=1).map(TearAct::PressResume),
+            r#gen::tuple((r#gen::u32_range(0..=1), r#gen::u32_range(0..=3)))
+                .map(|(i, k)| TearAct::Job(i, k)),
+            r#gen::tuple((r#gen::u32_range(0..=1), r#gen::bool()))
+                .map(|(i, on)| TearAct::Pending(i, on)),
+            r#gen::u32_range(0..=3).map(TearAct::Advance),
+            r#gen::tuple((r#gen::u32_range(0..=1), r#gen::u32_range(0..=2)))
+                .map(|(i, s)| TearAct::Adopt(i, s)),
+        ]);
+        let sequences = r#gen::vec(act, 0..=14);
+        property(sequences, |cx, acts| {
+            cx.collect(match acts.len() {
+                0..=4 => "short",
+                5..=9 => "medium",
+                _ => "long",
+            });
+            let mut fx = tear_fixture();
+            tear_check(&mut fx, 0);
+            for (step, act) in acts.iter().enumerate() {
+                let stale_press = matches!(act, TearAct::PressPause(_) | TearAct::PressResume(_));
+                let before = stale_press.then(|| tear_snapshot(&fx));
+                tear_apply(&mut fx, act);
+                if let Some(before) = before {
+                    let after = tear_snapshot(&fx);
+                    assert_eq!(
+                        after,
+                        before,
+                        "stale-press-changes-nothing step {}: {act:?}",
+                        step + 1
+                    );
+                }
+                tear_check(&mut fx, step + 1);
+            }
+        })
+        .seed(42)
+        .runs(40)
+        .max_shrink_trials(200)
+        .failure_dir("target/tear-failures")
+        .check();
+    }
+
+    #[cfg(feature = "tear-model")]
+    #[test]
+    fn tear_resume_does_not_count_paused_time() {
+        let mut fx = tear_fixture();
+        let id = fx.ids[0].clone();
+        tear_apply(&mut fx, &TearAct::Start(0));
+        tear_apply(&mut fx, &TearAct::Adopt(0, 0));
+        tear_apply(&mut fx, &TearAct::PauseObserved(0));
+        let paused = derive(&fx.s, Some(&id))
+            .elapsed
+            .expect("paused elapsed must be shown");
+        tear_apply(&mut fx, &TearAct::Advance(3));
+        tear_apply(&mut fx, &TearAct::ResumeObserved(0));
+        let resumed_view = derive(&fx.s, Some(&id));
+        assert_eq!(resumed_view.state, MeetingState::Recording);
+        assert_eq!(
+            resumed_view.elapsed,
+            Some(paused),
+            "paused time must not increase the resumed timer"
+        );
+    }
 }
