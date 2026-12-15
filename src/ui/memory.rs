@@ -1802,7 +1802,7 @@ fn list_column(
         (m.snapshot_loaded || !m.records.is_empty() || !m.proposals.is_empty())
             .then(|| landing::count(s, p, &counts))
     });
-    let mut doc = col().key("memory-top").pt(22.0).pb(56.0);
+    let mut doc = col().key("memory-top").pt(Space::X20 + Space::X2).pb(56.0);
     if !m.migrated {
         doc = doc.child(screen_header(
             text("Memory").key("memory-title"),
