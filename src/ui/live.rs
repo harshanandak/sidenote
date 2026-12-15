@@ -32,7 +32,7 @@ use std::{
 
 type Work = Box<dyn FnOnce() + Send>;
 
-pub(super) const NO_ID_COPY: &str = "Recording saved. Its summary will appear in Meetings.";
+pub(super) const NO_ID_COPY: &str = "Recording saved. Its summary will appear in Notes.";
 pub(super) struct NoteWriter {
     tx: mpsc::Sender<Work>,
     stopped: Arc<AtomicBool>,
