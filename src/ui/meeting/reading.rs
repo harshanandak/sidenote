@@ -1481,10 +1481,13 @@ mod tests {
                      body: &str,
                      name: &str,
                      reference: &mut Option<([f32; 4], [f32; 4], [f32; 4])>| {
+                        let body = element(rt, body);
+                        let [left, _, right, _] = body.inset;
+                        let [x, y, w, h] = body.rect;
                         let rects = (
                             element(rt, back).rect,
                             element(rt, title).rect,
-                            element(rt, body).rect,
+                            [x + left, y, w - left - right, h],
                         );
                         match reference {
                             None => *reference = Some(rects),

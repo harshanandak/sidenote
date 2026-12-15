@@ -176,7 +176,10 @@ impl MeetingFrame {
     }
 
     /// Centre `content` on the body column, with the marks gutter and rail slot around it.
+    /// Its box also holds the back button's overhang, as padding.
     pub(super) fn wrap(&self, content: El, key: &'static str) -> El {
+        let overhang = self.back_overhang.unwrap_or(0.0);
+        let content = content.pl(overhang);
         if self.strip {
             let extra = self.strip_extra();
             let notes_w = self.strip_notes_w();
@@ -194,17 +197,16 @@ impl MeetingFrame {
                             .w(notes_w)
                             .min_w(notes_w)
                             .max_w(notes_w)
-                            .pl(extra)
-                            .child(
-                                row()
-                                    .w_full()
-                                    .child(el().w(WIDE_GUTTER))
-                                    .child(content.w(READING_COLUMN)),
-                            ),
+                            .pl((WIDE_GUTTER - overhang).max(0.0))
+                            .child(content.w(READING_COLUMN + overhang)),
                     ),
             )
         } else {
-            col().w_full().px(self.side).child(content)
+            col()
+                .w_full()
+                .pl(self.side - overhang)
+                .pr(self.side)
+                .child(content)
         }
     }
 }
