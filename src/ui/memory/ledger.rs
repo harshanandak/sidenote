@@ -228,22 +228,13 @@ fn bar_width(rows_w: f32, show_disagree: bool) -> f32 {
     (rows_w - fixed).clamp(Space::X0, BAR_MAX_W)
 }
 
-fn mix(p: Palette, share: f32) -> rune::Color {
-    rune::Color {
-        r: p.bg.r * (1.0 - share) + p.button_fill.r * share,
-        g: p.bg.g * (1.0 - share) + p.button_fill.g * share,
-        b: p.bg.b * (1.0 - share) + p.button_fill.b * share,
-        ..p.bg
-    }
-}
-
 fn segment_color(index: usize, p: Palette) -> rune::Color {
     match index {
-        0 => mix(p, 0.8),
-        1 => mix(p, 0.55),
-        2 => mix(p, 0.35),
+        0 => matrix::heat(p, 0.8),
+        1 => matrix::heat(p, 0.55),
+        2 => matrix::heat(p, 0.35),
         3 => p.soft,
-        4 => mix(p, 0.18),
+        4 => matrix::heat(p, 0.18),
         _ => p.mark,
     }
 }
@@ -573,9 +564,11 @@ fn pane(s: &State, entry: &PersonRow, p: Palette) -> El {
             format!("{title} \u{b7} {date}")
         };
         shell = shell.child(group_head(&heading, items.len(), p));
-        for item in items {
-            shell = shell.child(fact_row(item, p));
-        }
+        shell = shell.child(
+            col()
+                .w_full()
+                .children(items.iter().map(|item| fact_row(item, p))),
+        );
     }
     if conflicts.is_empty() && groups.is_empty() {
         shell = shell
