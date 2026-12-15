@@ -487,7 +487,8 @@ fn decisions_first(points: &[Point]) -> Vec<(usize, &Point)> {
 
 fn empty_summary(s: &State, m: &Meeting, p: Palette) -> El {
     let id = m.id.clone();
-    let can_generate = !m.lines.is_empty() && s.notes_request_problem().is_none();
+    let can_generate =
+        !m.lines.is_empty() && s.ai_notes.pending.is_none() && s.notes_request_problem().is_none();
     let action = if can_generate {
         crate::ui::kit::button::button(
             "Generate notes",
@@ -495,7 +496,7 @@ fn empty_summary(s: &State, m: &Meeting, p: Palette) -> El {
             p,
         )
         .key("meeting-empty-summary-generate")
-        .on_press(move |s: &mut State| s.meeting_generate_for(&id))
+        .on_press(move |s: &mut State| s.request_notes(id.clone(), core::notes::Request::MakeNotes))
     } else {
         crate::ui::kit::button::button(
             "Choose an AI tool",
@@ -2027,6 +2028,58 @@ mod tests {
         section_absent(&rt, "meeting-next-step-1");
         section_absent(&rt, "meeting-task-1");
         press_visible(&mut rt, "meeting-back");
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn empty_summary_generate_queues_notes_for_a_title_only_saved_meeting() {
+        if reading_test_in_parent(
+            "empty_summary_generate_queues_notes_for_a_title_only_saved_meeting",
+        ) {
+            return;
+        }
+        let id = header_fixture(43, false, false, None);
+        let root = core::state_dir();
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(
+            core::meetings_dir().join(&id).join("english-summary.json"),
+            r#"{"title":"Library open house"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("config.json"),
+            r#"{"version":1,"features":{"indic_engine":false},"notes":{"engine":"app","helper":"claude","auto":false,"enabled_at_ms":1}}"#,
+        )
+        .unwrap();
+        let mut rt = reading_page_at(Some(&id), (1334.0, 900.0), None);
+        assert_isolated_catalog(&rt, &[&id]);
+        rt.update(|s, _| {
+            s.ai_notes.settings = Some(core::notes::NotesSettings {
+                helper: Some(core::notes::Helper::Claude),
+                enabled_at_ms: Some(1),
+                ..Default::default()
+            });
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+        assert_eq!(
+            element(&rt, "meeting-empty-summary-generate")
+                .label
+                .as_deref(),
+            Some("Generate notes")
+        );
+        press_visible(&mut rt, "meeting-empty-summary-generate");
+        assert_ne!(
+            rt.state.hex.error.as_deref(),
+            Some("This meeting is no longer available.")
+        );
+        let job = root.join("local/notes-jobs").join(format!("{id}.json"));
+        assert!(
+            job.is_file(),
+            "Generate notes did not queue for {id}: pending={:?} error={:?}",
+            rt.state.ai_notes.pending,
+            rt.state.ai_notes.error
+        );
         isolated_process::acknowledge_pass();
     }
 

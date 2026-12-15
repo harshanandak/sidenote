@@ -7,12 +7,12 @@ use super::{
     roles,
     theme::Palette,
     widgets::{
-        ButtonRole, dot, icon_button, label, link, page_shell, quiet_button, screen_header,
+        ButtonRole, dot, icon_button, label, link, page_shell, quiet_button,
         state::{empty_state, error_state},
     },
 };
 use chrono::{DateTime, Local, TimeZone};
-use rune::{El, ScrollSpec, TextEdit, Transition, Tx, col, el, memo::memo, row, text};
+use rune::{El, ScrollSpec, TextEdit, Transition, Tx, col, el, memo::memo, row};
 use rune_kit::{Kit, Spinner};
 use rune_motion::tokens::pair;
 use sidenote::core::live::{self as feed_io, LiveLine, Read};
@@ -1021,6 +1021,15 @@ impl State {
     /// Leaves the live page for the meetings list, keeping a recording going.
     pub fn leave_live(&mut self) {
         if self.live_close() {
+            self.go_meetings();
+        }
+    }
+
+    /// Ends a wait that has no source identity without claiming any meeting.
+    pub fn finish_no_id_wait(&mut self) {
+        if self.live_close() {
+            self.live = None;
+            self.live_open = false;
             self.go_meetings();
         }
     }
@@ -2296,20 +2305,48 @@ fn heading(s: &State) -> String {
         .map_or_else(|| "Meeting".into(), Live::heading)
 }
 
+fn live_back(p: Palette) -> El {
+    icon_button(
+        &icons::CHEVRON_LEFT,
+        "Back to Notes",
+        "live-back",
+        ButtonRole::Ghost,
+        p,
+    )
+    .size(30.0, 30.0)
+    .px(0.0)
+    .on_press(State::leave_live)
+}
+
+fn live_no_id_back(p: Palette) -> El {
+    icon_button(
+        &icons::CHEVRON_LEFT,
+        "Back to Notes",
+        "live-back",
+        ButtonRole::Ghost,
+        p,
+    )
+    .size(30.0, 30.0)
+    .px(0.0)
+    .on_press(|s: &mut State| s.finish_no_id_wait())
+}
+
 fn live_header(s: &State, title: &str, more: Option<El>, status: Option<El>, p: Palette) -> El {
+    live_header_with_back(s, title, more, status, p, live_back(p))
+}
+
+fn live_header_with_back(
+    s: &State,
+    title: &str,
+    more: Option<El>,
+    status: Option<El>,
+    p: Palette,
+    back: El,
+) -> El {
     NoteFrame {
         key_prefix: "live",
         title,
-        back: icon_button(
-            &icons::CHEVRON_LEFT,
-            "Back to Notes",
-            "live-back",
-            ButtonRole::Ghost,
-            p,
-        )
-        .size(30.0, 30.0)
-        .px(0.0)
-        .on_press(State::leave_live),
+        back,
         title_action: more.unwrap_or_else(el),
         align_action_to_top: meeting::phone(s),
         back_overhang: (!meeting::phone(s)).then_some(38.0),
@@ -2321,15 +2358,6 @@ fn live_header(s: &State, title: &str, more: Option<El>, status: Option<El>, p: 
         status,
     }
     .build(p)
-}
-
-fn focusable_heading(title: impl Into<String>) -> El {
-    let title: String = title.into();
-    text(title)
-        .key("live-title")
-        .focusable(true)
-        .tab_index(-1)
-        .focus_return("live-title")
 }
 
 fn making_view(s: &State, p: Palette, narrow: bool) -> El {
@@ -2350,14 +2378,17 @@ fn making_view(s: &State, p: Palette, narrow: bool) -> El {
     {
         return col()
             .key("live-no-id")
+            .focus_return("live-title")
             .w_full()
             .items_start()
             .gap(16.0)
-            .child(screen_header(
-                focusable_heading(heading(s)),
+            .child(live_header_with_back(
+                s,
+                &heading(s),
                 None,
-                Vec::new(),
+                None,
                 p,
+                live_no_id_back(p),
             ))
             .child(roles::SECTION.wrap(NO_ID_COPY, p.ink).role("status"))
             .children((!s.live_notes.text.is_empty()).then(|| your_notes(&s.live_notes.text, p)));
