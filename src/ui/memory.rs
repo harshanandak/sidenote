@@ -389,7 +389,9 @@ impl Snapshot {
         // Reconciliation can publish its own mutations before the snapshot read begins.
         let mutation_generation = sidenote::core::mutation_generation();
         let projects = sidenote::core::TaskStore::new(store.root.clone()).load_projects()?;
-        let teams = sidenote::core::TaskStore::new(store.root.clone()).load_teams()?;
+        let teams = sidenote::core::TaskStore::new(store.root.clone())
+            .load_teams()
+            .unwrap_or_default();
         let file = MemoryView::read(store)?;
         let (preview, legacy) = if file.file.migration.is_some() {
             (None, String::new())
@@ -593,6 +595,10 @@ impl MemState {
             && self.refresh_error.is_none()
     }
 
+    pub(super) fn layout(&self) -> layout::EffectiveLayout {
+        layout::effective_layout(self.layout_choice, self.tab, self.person.is_some())
+    }
+
     pub fn typing(&self) -> bool {
         self.edit.focused
             || self.comment.focused
@@ -663,7 +669,11 @@ impl MemState {
         })
     }
 
+    /// An empty meeting id means facts with no meeting source.
     fn matches_meeting(&self, sources: &[MemorySource]) -> bool {
+        if self.meeting.as_deref() == Some("") {
+            return deck::first_meeting_id(sources).is_empty();
+        }
         self.meeting.as_ref().is_none_or(|id| sources.iter().any(|s| matches!(s,MemorySource::Meeting{reference} if reference == &format!("[[{id}]]") || reference.starts_with(&format!("[[{id}@")))))
     }
     fn matches_query(&self, r: &MemoryRecord, q: &str) -> bool {
@@ -692,13 +702,15 @@ impl MemState {
             };
         }
         let waiting: Vec<_> = layout::proposals(self, self.kind).collect();
-        let waiting = if layout::pending_only(self.tab) {
+        let pick = self.layout();
+        let deck = pick == layout::EffectiveLayout::Deck;
+        let waiting = if deck && layout::pending_only(self.tab) {
             deck::ordered(waiting, meetings)
         } else {
             waiting
         };
         let mut ids: Vec<_> = waiting.iter().map(|pp| pp.proposal.id.clone()).collect();
-        if !layout::pending_only(self.tab) {
+        if !deck && !layout::pending_only(self.tab) {
             ids.extend(
                 self.sorted_records()
                     .iter()
@@ -1861,13 +1873,14 @@ fn list_column(
         project: width >= 800.0,
     };
     let meta = m.meeting.as_ref().map(|id| {
-        let title = s
-            .meetings
-            .iter()
-            .find(|meeting| &meeting.id == id)
-            .map_or(id.as_str(), |meeting| meeting.title.as_str());
+        let title = deck::note_title_in(&s.meetings, id);
+        let from = if id.is_empty() {
+            title
+        } else {
+            format!("From {title}")
+        };
         roles::META
-            .wrap(format!("From {title}"), p.soft)
+            .wrap(from, p.soft)
             .wrap_anywhere()
             .key("memory-meeting")
     });
@@ -1937,7 +1950,7 @@ fn list_column(
                 .mt(Space::X14)
                 .mb(Space::X6),
         );
-        match layout::effective_layout(m.layout_choice, m.tab, m.person.is_some()) {
+        match m.layout() {
             layout::EffectiveLayout::Ledger => {
                 doc = doc.child(ledger::body(s, page_width, p));
             }
@@ -1989,9 +2002,7 @@ fn list_column(
     }
     if m.tab == Tab::All
         && m.search.text.trim().is_empty()
-        && (!m.migrated
-            || layout::effective_layout(m.layout_choice, m.tab, m.person.is_some())
-                == layout::EffectiveLayout::List)
+        && (!m.migrated || m.layout() == layout::EffectiveLayout::List)
     {
         doc = doc.child(landing::history(s, p));
     }
@@ -2837,13 +2848,15 @@ fn move_cursor(s: &mut State, delta: isize, tx: &mut Tx) {
         .cursor
         .as_ref()
         .and_then(|c| ids.iter().position(|i| i == c));
+    let deck =
+        layout::pending_only(s.memory.tab) && s.memory.layout() == layout::EffectiveLayout::Deck;
     let next = match at {
         Some(i) if s.memory.keyboard => {
             (i as isize + delta).clamp(0, ids.len() as isize - 1) as usize
         }
         Some(i) => i,
         None if delta < 0 => ids.len() - 1,
-        None if delta > 0 && layout::pending_only(s.memory.tab) => usize::from(ids.len() > 1),
+        None if delta > 0 && deck => usize::from(ids.len() > 1),
         None => 0,
     };
     s.memory.keyboard = true;

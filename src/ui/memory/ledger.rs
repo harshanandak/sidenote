@@ -6,7 +6,7 @@ use std::collections::{BTreeSet, HashMap};
 
 const ROW_H: f32 = 42.0;
 const BAR_MAX_W: f32 = 210.0;
-const PANE_AT: f32 = 1000.0;
+const PANE_AT: f32 = 860.0;
 const PANE_W: f32 = 372.0;
 const MENU_W: f32 = 260.0;
 const WAIT_W: f32 = 84.0;
@@ -585,22 +585,7 @@ fn pane(s: &State, entry: &PersonRow, p: Palette) -> El {
 }
 
 fn key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
-    let (panel, typing, pick) = {
-        let m = &s.memory;
-        (
-            m.panel,
-            m.typing(),
-            layout::effective_layout(m.layout_choice, m.tab, m.person.is_some()),
-        )
-    };
-    if panel
-        || typing
-        || event.mods.cmd
-        || event.mods.ctrl
-        || event.mods.alt
-        || event.mods.logo
-        || pick != layout::EffectiveLayout::Ledger
-    {
+    if !layout::takes_page_key(&s.memory, event, layout::EffectiveLayout::Ledger) {
         return false;
     }
     let delta = match &event.key {
@@ -621,7 +606,11 @@ fn key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 pub(super) fn page_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
-    key(s, event, tx)
+    let handled = key(s, event, tx);
+    if handled {
+        tx.focus("memory-ledger", true);
+    }
+    handled
 }
 
 pub(super) fn body(s: &State, width: f32, p: Palette) -> El {
@@ -714,7 +703,7 @@ pub(super) fn person_pill(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -
     let m = &s.memory;
     let open = m.person_menu;
     let label = match &m.person {
-        Some(name) => format!("Person: {name} \u{d7}"),
+        Some(name) => format!("Person: {name} \u{25be}"),
         None => "Person \u{25be}".to_string(),
     };
     let a11y = match &m.person {
@@ -1006,6 +995,11 @@ mod tests {
         assert!(rt.find("memory-ledger").is_some());
         assert!(rt.find("memory-ledger-person-hana").is_some());
         assert!(rt.find("memory-ledger-person-priya").is_some());
+        let rect = |key: &str| rt.presented(key).expect("shown").0;
+        assert!(
+            rect("memory-ledger-pane")[0] > rect("memory-ledger-person-hana")[0],
+            "the person's facts sit beside the rows"
+        );
         assert!(rt.find("memory-ledger-use-conflict").is_some());
         assert!(rt.find("memory-ledger-keep-conflict").is_some());
         assert!(has_text(&rt, "Pilot clinics: five"));
@@ -1018,7 +1012,10 @@ mod tests {
         rt.settle_all();
         rt.frame(0.0);
         assert_eq!(rt.state.memory.ledger_cursor, 1);
-        rt.update(|_, tx| tx.focus("mem-search", true));
+        rt.update(|s, tx| {
+            s.memory.ledger_cursor = 0;
+            tx.focus("mem-search", true);
+        });
         rt.frame(0.0);
         rt.key(Key::Down.into());
         rt.frame(0.0);

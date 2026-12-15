@@ -47,9 +47,18 @@ pub(super) fn effective_layout(
     }
 }
 
+/// Whether `event` may move the selection of the layout on screen. The search box gives up only
+/// Up and Down; the other text boxes keep every key.
+pub(super) fn takes_page_key(m: &MemState, event: &KeyEvent, shown: EffectiveLayout) -> bool {
+    let from_search = m.search.focused && matches!(event.key, Key::Up | Key::Down);
+    let typing = m.typing() && (!from_search || m.edit.focused || m.comment.focused);
+    let plain = !(event.mods.cmd || event.mods.ctrl || event.mods.alt || event.mods.logo);
+    !m.panel && !typing && plain && m.layout() == shown
+}
+
 pub(super) fn layout_control(s: &State, narrow: bool, p: Palette) -> El {
     let m = &s.memory;
-    let pick = effective_layout(m.layout_choice, m.tab, m.person.is_some());
+    let pick = m.layout();
     let options = [
         (LayoutChoice::Auto, "Auto"),
         (LayoutChoice::Deck, "Deck"),
