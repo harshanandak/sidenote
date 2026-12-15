@@ -228,22 +228,13 @@ fn bar_width(rows_w: f32, show_disagree: bool) -> f32 {
     (rows_w - fixed).clamp(Space::X0, BAR_MAX_W)
 }
 
-fn mix(p: Palette, share: f32) -> rune::Color {
-    rune::Color {
-        r: p.bg.r * (1.0 - share) + p.button_fill.r * share,
-        g: p.bg.g * (1.0 - share) + p.button_fill.g * share,
-        b: p.bg.b * (1.0 - share) + p.button_fill.b * share,
-        ..p.bg
-    }
-}
-
 fn segment_color(index: usize, p: Palette) -> rune::Color {
     match index {
-        0 => mix(p, 0.8),
-        1 => mix(p, 0.55),
-        2 => mix(p, 0.35),
+        0 => matrix::heat(p, 0.8),
+        1 => matrix::heat(p, 0.55),
+        2 => matrix::heat(p, 0.35),
         3 => p.soft,
-        4 => mix(p, 0.18),
+        4 => matrix::heat(p, 0.18),
         _ => p.mark,
     }
 }
@@ -572,7 +563,11 @@ fn pane(s: &State, entry: &PersonRow, p: Palette) -> El {
         } else {
             format!("{title} \u{b7} {date}")
         };
-        shell = shell.child(group_head(&heading, items.len(), p));
+        let mut head = row().w_full().gap(Space::X8).items_center().child(
+            group_head(&heading, items.len(), p)
+                .grow(1.0)
+                .min_w(Space::X0),
+        );
         let group_accept: Vec<PendingProposal> = items
             .iter()
             .filter_map(|fact| match fact {
@@ -584,7 +579,7 @@ fn pane(s: &State, entry: &PersonRow, p: Palette) -> El {
             let count = group_accept.len();
             let waiting_in_group = items.iter().filter(|fact| fact.waiting()).count();
             let label = title.clone();
-            shell = shell.child(
+            head = head.child(
                 bulk::action_button(
                     format!("Accept {count}"),
                     &format!("memory-ledger-accept-{note}"),
@@ -602,9 +597,12 @@ fn pane(s: &State, entry: &PersonRow, p: Palette) -> El {
                 .label(format!("Accept {count} waiting facts from {title}")),
             );
         }
-        for item in items {
-            shell = shell.child(fact_row(item, p));
-        }
+        shell = shell.child(head);
+        shell = shell.child(
+            col()
+                .w_full()
+                .children(items.iter().map(|item| fact_row(item, p))),
+        );
     }
     if !proposals.is_empty() {
         let dismiss_items: Vec<PendingProposal> =
