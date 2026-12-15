@@ -3725,8 +3725,8 @@ mod refresh_tests {
         let card = page_rect(&rt, "memory-deck-card");
         let note_a = page_rect(&rt, "memory-deck-note-note-a");
         let note_b = page_rect(&rt, "memory-deck-note-note-b");
-        assert_eq!(queue[2], 640.0);
-        assert!(card[1] < queue[1]);
+        assert_eq!((queue[2], card[2]), (244.0, 640.0));
+        assert!(card[0] >= queue[0] + queue[2] + 12.0);
         assert!(note_a[1] < note_b[1]);
         assert!(deck_shows(&rt, "First synthetic fact"));
     }
