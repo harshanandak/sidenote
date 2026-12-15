@@ -218,9 +218,11 @@ fn find_reveals_people_search_and_preserves_a_covering_team_draft() {
     rt.set_tab_visits_controls(false);
     rt.update(|_, tx| tx.focus("people-search", true));
     rt.frame(0.0);
-    rt.key(rune::Key::Tab.into());
-    rt.frame(0.0);
-    assert!(focused(&rt, "person-open-delivery person 00"));
+    for key in ["people-group-id-1", "person-open-delivery person 00"] {
+        rt.key(rune::Key::Tab.into());
+        rt.frame(0.0);
+        assert!(focused(&rt, key), "{key}");
+    }
     rt.key(rune::Key::Enter.into());
     rt.frame(0.0);
     assert!(rt.find("person-card").is_some());
