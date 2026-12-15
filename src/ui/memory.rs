@@ -822,10 +822,6 @@ impl State {
         }
     }
 
-    pub(super) fn clear_memory_pending(&mut self) {
-        self.set_memory_view(Tab::All);
-    }
-
     pub(super) fn set_memory_view(&mut self, tab: Tab) {
         let unchanged = self.memory.tab == tab && !self.memory.diary_claim_only;
         if (unchanged || self.change_memory_filters(|m| m.tab = tab))
