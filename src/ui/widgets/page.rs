@@ -128,13 +128,14 @@ fn header(
     p: Palette,
 ) -> El {
     let title = title.font(display(PAGE_TITLE).lh(32.0)).color(p.ink).wrap();
-    let mut col = col().key("screen-header").pb(body_gap);
-    col = if leading > 0.0 {
-        col.ml(-leading).pl(leading)
+    let mut stack = col().key("screen-header").pb(body_gap);
+    stack = if leading > 0.0 {
+        stack.ml(-leading).pl(leading)
     } else {
-        col.w_full()
+        stack.w_full()
     };
-    col.child(title)
+    stack
+        .child(title)
         .children(meta.map(|meta| meta.mt(meta_gap)))
         .children((!actions.is_empty()).then(|| {
             row()

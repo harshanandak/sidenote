@@ -828,7 +828,11 @@ mod tests {
                     );
                     assert_eq!(pane[2], width - nav::width(&rt.state), "{context}");
                     let lead = if pane[2] >= 600.0 { 38.0 } else { 0.0 };
-                    assert_eq!(header[0] - frame[0], 16.0 - lead / 38.0 * 16.0, "{context}");
+                    assert_eq!(
+                        header[0] - frame[0],
+                        if lead > 0.0 { 0.0 } else { 16.0 },
+                        "{context}"
+                    );
                     assert_eq!(
                         header[2],
                         if lead > 0.0 {

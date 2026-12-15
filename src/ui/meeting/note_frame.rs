@@ -53,18 +53,17 @@ impl NoteFrame<'_> {
         if let Some(overhang) = self.back_overhang {
             title_text = title_text.ml(overhang - (Size::NAV + Space::X8));
         }
-        let mut title_row = row()
+        let mut title = row()
             .key(key("title-row"))
             .gap(8.0)
             .items_start()
             .child(back)
             .child(title_text)
             .child(action);
-        title_row = match self.back_overhang {
-            Some(overhang) => title_row.ml(-overhang),
-            None => title_row.w_full(),
+        title = match self.back_overhang {
+            Some(overhang) => title.ml(-overhang),
+            None => title.w_full(),
         };
-        let title = title_row;
         let facts = (!self.facts.is_empty()).then(|| {
             row()
                 .key(key("facts-row"))

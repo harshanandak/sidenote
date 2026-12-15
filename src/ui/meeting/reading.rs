@@ -1213,9 +1213,10 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
     } else {
         dock
     });
+    let overhang = back_overhang(s, side);
     let head = header(s, k, m, side, p, layer, chip);
     let head = if strip {
-        match back_overhang(s, side) {
+        match overhang {
             Some(overhang) => head.ml(WIDE_GUTTER - overhang).w(READING_COLUMN + overhang),
             None => head.ml(WIDE_GUTTER).w(READING_COLUMN),
         }
@@ -1237,8 +1238,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
     let rail_visible = wide_rail_shown(s, m);
     let notes = if strip {
         let column = WIDE_GUTTER + READING_COLUMN;
-        let extra =
-            back_overhang(s, side).map_or(0.0, |overhang| (overhang - WIDE_GUTTER).max(0.0));
+        let extra = overhang.map_or(0.0, |overhang| (overhang - WIDE_GUTTER).max(0.0));
         let width = if rail_visible {
             column + extra + RAIL_GAP + RAIL
         } else {
