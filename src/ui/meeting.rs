@@ -113,6 +113,101 @@ pub fn gutter(s: &State) -> f32 {
     }
 }
 
+/// The one page frame shared by the live and saved meeting pages.
+pub(super) struct MeetingFrame {
+    pub(super) wide: bool,
+    pub(super) strip: bool,
+    pub(super) phone: bool,
+    pub(super) side: f32,
+    pub(super) back_overhang: Option<f32>,
+}
+
+impl MeetingFrame {
+    pub(super) fn new(s: &State) -> Self {
+        let wide = wide(s);
+        let strip = strip(s);
+        let phone = phone(s);
+        let side = gutter(s);
+        let back_overhang = (!phone && (strip || side >= 30.0)).then_some(if wide {
+            ((page_w(s) - WIDE_WIDTH) / 2.0 + WIDE_GUTTER).min(38.0)
+        } else if strip {
+            ((page_w(s) - READING_COLUMN) / 2.0).min(38.0)
+        } else {
+            side.min(38.0)
+        });
+        Self {
+            wide,
+            strip,
+            phone,
+            side,
+            back_overhang,
+        }
+    }
+
+    /// The rail slot reserved on wide panes, whether or not it holds content.
+    pub(super) fn rail_slot(&self) -> f32 {
+        if self.wide { RAIL_GAP + RAIL } else { 0.0 }
+    }
+
+    /// How far the strip body reaches past the wide gutter for the back button.
+    pub(super) fn strip_extra(&self) -> f32 {
+        self.back_overhang
+            .map_or(0.0, |overhang| (overhang - WIDE_GUTTER).max(0.0))
+    }
+
+    /// The body column width: the reading column on strip panes, the fluid width otherwise.
+    pub(super) fn column_w(&self, s: &State) -> f32 {
+        if self.strip {
+            READING_COLUMN
+        } else {
+            (page_w(s) - 2.0 * self.side).max(0.0)
+        }
+    }
+
+    /// The strip notes column width, including the section-marks gutter.
+    pub(super) fn strip_notes_w(&self) -> f32 {
+        WIDE_GUTTER + READING_COLUMN + self.strip_extra()
+    }
+
+    /// The strip body width, always including the wide rail slot.
+    pub(super) fn strip_body_w(&self) -> f32 {
+        self.strip_notes_w() + self.rail_slot()
+    }
+
+    /// Centre `content` on the body column, with the marks gutter and rail slot around it.
+    pub(super) fn wrap(&self, content: El, key: &'static str) -> El {
+        if self.strip {
+            let extra = self.strip_extra();
+            let notes_w = self.strip_notes_w();
+            let body_w = self.strip_body_w();
+            row().w_full().justify_center().child(
+                row()
+                    .key(key)
+                    .w(body_w)
+                    .min_w(body_w)
+                    .max_w(body_w)
+                    .ml(-WIDE_GUTTER / 2.0 - extra)
+                    .mr(WIDE_GUTTER / 2.0)
+                    .child(
+                        col()
+                            .w(notes_w)
+                            .min_w(notes_w)
+                            .max_w(notes_w)
+                            .pl(extra)
+                            .child(
+                                row()
+                                    .w_full()
+                                    .child(el().w(WIDE_GUTTER))
+                                    .child(content.w(READING_COLUMN)),
+                            ),
+                    ),
+            )
+        } else {
+            col().w_full().px(self.side).child(content)
+        }
+    }
+}
+
 fn chips(s: &State, k: &Kit, m: &Meeting, p: Palette, layer: &mut Vec<El>) -> El {
     let mut r = row().flex_wrap().items_center().gaps(6.0, 6.0);
     let when = m

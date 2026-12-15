@@ -7,7 +7,7 @@ use super::{
     roles,
     theme::Palette,
     widgets::{
-        COLUMN, SIDE_GUTTER, dot, label, link, page_shell_gutter, quiet_button,
+        dot, label, link, quiet_button,
         state::{empty_state, error_state},
     },
 };
@@ -2279,7 +2279,7 @@ fn notes_view(
     if transcript_open {
         c = c.child(live_transcript(s, s.live.as_ref().unwrap(), p).mt(8.0));
     }
-    guttered(s, c)
+    framed(s, c)
 }
 
 fn save_warning(recording: bool, recovered: bool) -> String {
@@ -2305,24 +2305,9 @@ fn heading(s: &State) -> String {
         .map_or_else(|| "Meeting".into(), Live::heading)
 }
 
-fn live_back_gutter(s: &State) -> (f32, f32) {
-    let overhang = if meeting::phone(s) { 0.0 } else { 38.0 };
-    let frame_gutter = (overhang - SIDE_GUTTER).max(0.0);
-    let pane_w = (s.app_w.get() - super::nav::width(s)).max(0.0);
-    let frame_w = pane_w.min(COLUMN + 2.0 * SIDE_GUTTER + frame_gutter);
-    (
-        frame_w - (SIDE_GUTTER + frame_gutter) - SIDE_GUTTER,
-        overhang,
-    )
-}
-
-fn guttered(s: &State, e: El) -> El {
-    let (content_w, overhang) = live_back_gutter(s);
-    if overhang > 0.0 {
-        e.w(content_w + overhang).ml(-overhang).pl(overhang)
-    } else {
-        e
-    }
+/// Centre a live view on the shared meeting frame.
+fn framed(s: &State, e: El) -> El {
+    meeting::MeetingFrame::new(s).wrap(e, "live-grid")
 }
 
 fn live_header(s: &State, title: &str, more: Option<El>, status: Option<El>, p: Palette) -> El {
@@ -2346,14 +2331,14 @@ fn live_header_with_back(
     p: Palette,
     back: El,
 ) -> El {
-    let (content_w, overhang) = live_back_gutter(s);
+    let frame = meeting::MeetingFrame::new(s);
     let head = NoteFrame {
         key_prefix: "live",
         title,
         back,
         title_action: more.unwrap_or_else(el),
-        align_action_to_top: meeting::phone(s),
-        back_overhang: (overhang > 0.0).then_some(overhang),
+        align_action_to_top: frame.phone,
+        back_overhang: frame.back_overhang,
         reading_rhythm: true,
         gutter: 0.0,
         facts: Vec::new(),
@@ -2362,17 +2347,16 @@ fn live_header_with_back(
         status,
     }
     .build(p);
-    if overhang > 0.0 {
-        head.w(content_w + overhang)
-    } else {
-        head
+    match frame.back_overhang {
+        Some(overhang) => head.w(frame.column_w(s) + overhang),
+        None => head,
     }
 }
 
 fn making_view(s: &State, p: Palette, narrow: bool) -> El {
     let header = || live_header(s, &heading(s), None, None, p);
     if let Some(session) = s.live.as_ref().and_then(|live| live.session.as_ref()) {
-        return guttered(
+        return framed(
             s,
             col()
                 .w_full()
@@ -2390,7 +2374,7 @@ fn making_view(s: &State, p: Palette, narrow: bool) -> El {
         .as_ref()
         .is_some_and(|live| live.session.is_none() && live.meeting_id().is_none())
     {
-        return guttered(
+        return framed(
             s,
             col()
                 .key("live-no-id")
@@ -2413,7 +2397,7 @@ fn making_view(s: &State, p: Palette, narrow: bool) -> El {
         );
     }
     if let Some(skipped) = summary_skip(s) {
-        return guttered(
+        return framed(
             s,
             col()
                 .key("live-summary-skipped")
@@ -2464,7 +2448,7 @@ fn making_view(s: &State, p: Palette, narrow: bool) -> El {
         if let Some((id, job)) = job
             && let Some(banner) = super::notes_status::banner_for(s, &id, &job, p)
         {
-            return guttered(
+            return framed(
                 s,
                 col()
                     .key("live-notes-state")
@@ -2504,7 +2488,7 @@ fn making_view(s: &State, p: Palette, narrow: bool) -> El {
         }
     });
     if let Some(problem) = problem {
-        return guttered(
+        return framed(
             s,
             col().key("live-notes-problem").w_full().gap(16.0)
             .child(header())
@@ -2596,7 +2580,7 @@ fn making_view(s: &State, p: Palette, narrow: bool) -> El {
                 .mt(10.0),
         );
     }
-    guttered(s, c)
+    framed(s, c)
 }
 
 /// The user's own notes as paragraphs in a quiet card, with a small caption. Shared with the
@@ -2631,7 +2615,7 @@ fn stopping_view(s: &State, p: Palette, timed_out: bool) -> El {
     } else {
         hex::stop::FINISHING
     };
-    guttered(
+    framed(
         s,
         col()
             .key("live-stop-progress")
@@ -2676,11 +2660,11 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
             .map(|id| super::more::live_delete_menu(s, k, id, p, layer));
         notes_view(s, k, p, narrow, status, more)
     };
+    let meeting_frame = meeting::MeetingFrame::new(s);
     let mut doc = col()
         .key("live")
         .focus_return("meetings-title-more")
         .w_full()
-        .pt(if narrow { 20.0 } else { 40.0 })
         .pb(live_page_bottom(s))
         .items_start()
         .gap(16.0);
@@ -2690,8 +2674,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
     {
         doc = doc.child(roles::SMALL.wrap(error, p.warn).role("alert"));
     }
-    doc = guttered(s, doc.child(body));
-    let frame_gutter = (live_back_gutter(s).1 - SIDE_GUTTER).max(0.0);
+    doc = doc.child(body);
     let mut pane = col()
         .key("live-pane")
         .focus_return("meeting-pane")
@@ -2700,20 +2683,19 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
         .min_h(0.0)
         .w_full()
         .fill(p.bg)
-        .child(ask::page_scroll(
-            s,
-            page_shell_gutter(doc, None, p, frame_gutter),
-            "live-scroll",
-        ));
+        .child(ask::page_scroll(s, doc, "live-scroll"));
     // An external stop can arrive while the user is typing in Ask.
     if live_ask_bar_mounted(s) {
-        pane = pane.child(ask_fade(p)).child(bar(s, k, p, layer));
+        pane = pane
+            .child(ask_fade(p))
+            .child(bar(s, k, p, layer).pr(meeting_frame.rail_slot()));
         if let Some(pill) = generate_pill(s, p) {
             pane = pane.child(
                 col()
                     .key("live-generate-pill")
                     .pin(Some(0.0), None, Some(0.0), Some(0.0))
                     .items_center()
+                    .pr(meeting_frame.rail_slot())
                     .pb(GENERATE_BOTTOM)
                     .child(pill),
             );

@@ -324,21 +324,11 @@ fn people_fact(names: String, p: Palette) -> El {
         .shrink()
 }
 
-fn back_overhang(s: &State, side: f32) -> Option<f32> {
-    (!super::phone(s) && (super::strip(s) || side >= 30.0)).then_some(if super::wide(s) {
-        ((super::page_w(s) - super::WIDE_WIDTH) / 2.0 + super::WIDE_GUTTER).min(38.0)
-    } else if super::strip(s) {
-        ((super::page_w(s) - READING_COLUMN) / 2.0).min(38.0)
-    } else {
-        side.min(38.0)
-    })
-}
-
 fn header(
     s: &State,
     k: &Kit,
     m: &Meeting,
-    side: f32,
+    frame: super::MeetingFrame,
     p: Palette,
     layer: &mut Vec<El>,
     sections: Option<El>,
@@ -374,10 +364,10 @@ fn header(
         title: &m.title,
         back,
         title_action: menu,
-        align_action_to_top: super::phone(s),
-        back_overhang: back_overhang(s, side),
+        align_action_to_top: frame.phone,
+        back_overhang: frame.back_overhang,
         reading_rhythm: true,
-        gutter: side,
+        gutter: frame.side,
         facts: facts_items,
         tabs: view_switch(s, k, m, p),
         sections,
@@ -1157,10 +1147,11 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
     let Some(m) = s.current() else {
         return col();
     };
-    let wide = super::wide(s);
-    let strip = super::strip(s);
-    let side = super::gutter(s);
-    let phone = super::phone(s);
+    let frame = super::MeetingFrame::new(s);
+    let wide = frame.wide;
+    let strip = frame.strip;
+    let side = frame.side;
+    let phone = frame.phone;
     let transcript = s.meeting_tab == Tab::Transcript;
     let yield_thread = transcript
         && transcript_yields_thread(
@@ -1277,8 +1268,8 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
     } else {
         dock
     });
-    let overhang = back_overhang(s, side);
-    let head = header(s, k, m, side, p, layer, chip);
+    let overhang = frame.back_overhang;
+    let head = header(s, k, m, frame, p, layer, chip);
     let head = if strip {
         match overhang {
             Some(overhang) => head.ml(WIDE_GUTTER - overhang).w(READING_COLUMN + overhang),
@@ -1301,24 +1292,16 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
     let mut body = row().key("meeting-grid").w_full().min_w(0.0);
     let rail_visible = wide_rail_shown(s, m);
     let notes = if strip {
-        let column = WIDE_GUTTER + READING_COLUMN;
-        let extra = overhang.map_or(0.0, |overhang| (overhang - WIDE_GUTTER).max(0.0));
-        let width = if rail_visible {
-            column + extra + RAIL_GAP + RAIL
-        } else {
-            column + extra
-        };
+        let extra = frame.strip_extra();
+        let width = frame.strip_body_w();
+        let notes_w = frame.strip_notes_w();
         body = body
             .w(width)
             .min_w(width)
             .max_w(width)
             .ml(-WIDE_GUTTER / 2.0 - extra)
             .mr(WIDE_GUTTER / 2.0);
-        notes
-            .w(column + extra)
-            .min_w(column + extra)
-            .max_w(column + extra)
-            .pl(extra)
+        notes.w(notes_w).min_w(notes_w).max_w(notes_w).pl(extra)
     } else {
         notes.grow(1.0)
     };
