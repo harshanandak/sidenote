@@ -632,6 +632,7 @@ impl sidenote_recorder::RecorderBackend for StartRecordingStub {
 #[test]
 fn start_uses_the_native_backend() {
     crate::test_paths::isolate();
+    let _scoped = crate::test_paths::scoped();
     let (mut state, _client) = setup([], false);
     let stub = std::sync::Arc::new(StartRecordingStub {
         status: std::sync::Mutex::new(sidenote_recorder::RecorderStatus::Idle),
@@ -698,6 +699,7 @@ fn native_stop_and_status_route_to_the_backend_owning_the_recording() {
 #[test]
 fn native_confirmed_start_binds_without_the_hex_cap() {
     crate::test_paths::isolate();
+    let _scoped = crate::test_paths::scoped();
     let (mut state, mut client) = setup([], false);
     client.poll(&mut state);
     state.hex.caps = Some(Capabilities::default());
@@ -783,6 +785,7 @@ fn native_failed_stop_retains_the_recorder_for_a_retry() {
 #[test]
 fn native_recording_confirms_the_live_start_without_hex_status() {
     crate::test_paths::isolate();
+    let _scoped = crate::test_paths::scoped();
     let (mut state, _client) = setup([], false);
     state.hex.native_recorder = Some(std::sync::Arc::new(StubBackend {
         status: sidenote_recorder::RecorderStatus::Recording {
@@ -1063,6 +1066,7 @@ fn native_watcher_publishes_live_status_without_hex() {
 #[test]
 fn native_pause_and_resume_are_scoped_to_the_recording_id() {
     crate::test_paths::isolate();
+    let _scoped = crate::test_paths::scoped();
     let stub = native_control_stub(sidenote_recorder::RecorderStatus::Recording {
         id: native_id(),
         started_at_ms: 1_765_262_400_000,
@@ -1123,6 +1127,7 @@ fn native_pause_and_resume_are_scoped_to_the_recording_id() {
 #[test]
 fn native_parts_sync_retries_adoption_once_the_manifest_lands() {
     crate::test_paths::isolate();
+    let _scoped = crate::test_paths::scoped();
     let (mut state, _client) = setup([], false);
     state.hex.native_recorder = Some(native_control_stub(
         sidenote_recorder::RecorderStatus::Recording {
@@ -1156,6 +1161,10 @@ fn native_parts_sync_retries_adoption_once_the_manifest_lands() {
 
     let live = state.live.as_ref().unwrap();
     let session = live.session.as_ref().unwrap();
+    // Surface why adoption declined before cleanup removes the evidence;
+    // adopt_part itself collapses the rejection to false.
+    let rejection =
+        session.adoption_rejection_reason(&root, &hex_dir, Some("1765262400000-7"), true);
     let adopted = (
         session.pending_start_ms,
         session.parts.last().map(|part| part.id.clone()),
@@ -1166,7 +1175,10 @@ fn native_parts_sync_retries_adoption_once_the_manifest_lands() {
     let _ = std::fs::remove_file(record_dir.join(format!("{meeting_id}.lock")));
     let _ = std::fs::remove_dir_all(root.join("local/meeting-inputs").join(&meeting_id));
     let _ = std::fs::remove_dir_all(&part_dir);
-    assert_eq!(adopted.0, None);
+    assert_eq!(
+        adopted.0, None,
+        "adoption after the manifest lands was rejected: {rejection:?}"
+    );
     assert_eq!(adopted.1.as_deref(), Some("1765262400000-7"));
     assert_eq!(adopted.2, crate::ui::live::Phase::Recording);
 }
@@ -1174,6 +1186,7 @@ fn native_parts_sync_retries_adoption_once_the_manifest_lands() {
 #[test]
 fn native_resume_for_another_meeting_does_not_resume_the_active_recording() {
     crate::test_paths::isolate();
+    let _scoped = crate::test_paths::scoped();
     let stub = native_control_stub(sidenote_recorder::RecorderStatus::Recording {
         id: native_id(),
         started_at_ms: 1_765_262_400_000,
@@ -1234,6 +1247,7 @@ fn native_resume_for_another_meeting_does_not_resume_the_active_recording() {
 #[test]
 fn native_generate_for_another_meeting_does_not_stop_the_active_recording() {
     crate::test_paths::isolate();
+    let _scoped = crate::test_paths::scoped();
     let stub = native_control_stub(sidenote_recorder::RecorderStatus::Recording {
         id: native_id(),
         started_at_ms: 1_765_262_400_000,
@@ -1341,6 +1355,7 @@ fn stale_native_generation_after_release_is_ignored() {
 #[test]
 fn resumed_pending_start_routes_pause_and_resume_to_native_backend() {
     crate::test_paths::isolate();
+    let _scoped = crate::test_paths::scoped();
     let stub = native_control_stub(sidenote_recorder::RecorderStatus::Recording {
         id: native_id(),
         started_at_ms: 1_765_262_400_000,
@@ -1388,6 +1403,7 @@ fn resumed_pending_start_routes_pause_and_resume_to_native_backend() {
 #[test]
 fn resume_starts_built_in_recording_with_hex_absent() {
     crate::test_paths::isolate();
+    let _scoped = crate::test_paths::scoped();
     let (mut state, _client) = setup([], false);
     let stub = std::sync::Arc::new(StartRecordingStub {
         status: std::sync::Mutex::new(sidenote_recorder::RecorderStatus::Idle),

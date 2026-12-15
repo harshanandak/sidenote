@@ -856,6 +856,81 @@ impl Meeting {
         self.adopt_candidate(root, wire, active, candidate)
     }
 
+    /// Why `adopt_part` would decline right now, without adopting.
+    ///
+    /// `adopt_part` collapses every rejection to `Ok(false)`; this read-only
+    /// snapshot names the cause so tests can report it instead of guessing.
+    /// It mirrors the candidate scan and ownership guards; a concurrent
+    /// writer can still change the answer.
+    #[doc(hidden)]
+    pub fn adoption_rejection_reason(
+        &self,
+        root: &Path,
+        hex: &Path,
+        wire: Option<&str>,
+        active: bool,
+    ) -> Option<String> {
+        let Some(since) = self.pending_start_ms else {
+            return Some("no pending start".to_owned());
+        };
+        let (id, at, manifest) = match adoption_candidate(hex, since, &self.parts) {
+            Err(error) => {
+                return Some(format!("adoption scan rejected the manifests: {error}"));
+            }
+            Ok(None) => {
+                return Some("no recording manifest in the pending-start window".to_owned());
+            }
+            Ok(Some(candidate)) => candidate,
+        };
+        if let Some(wire) = wire
+            && wire != id
+        {
+            return Some(format!(
+                "wire recording {wire} does not match candidate {id}"
+            ));
+        }
+        if !active && manifest["status"] != "complete" {
+            return Some(format!(
+                "candidate {id} is {}, not complete",
+                manifest["status"]
+            ));
+        }
+        if active
+            && wire.is_none()
+            && (manifest["status"] != "recording" || manifest["id"].as_str() != Some(id.as_str()))
+        {
+            return Some(format!(
+                "candidate {id} is not a recording manifest naming itself"
+            ));
+        }
+        match owner(root, &id) {
+            Ok(Some(other)) if other.id != self.id => {
+                return Some(format!(
+                    "part {id} is already owned by meeting {}",
+                    other.id
+                ));
+            }
+            Ok(_) => {}
+            Err(error) => return Some(format!("owner lookup for part {id} failed: {error}")),
+        }
+        match pending_at(root, at) {
+            Ok(contenders) => {
+                if let Some(other) = contenders.into_iter().find(|m| m.id != self.id) {
+                    return Some(format!(
+                        "pending meeting {} competes for part {id}",
+                        other.id
+                    ));
+                }
+            }
+            Err(error) => {
+                return Some(format!(
+                    "pending-meeting scan for part {id} failed: {error}"
+                ));
+            }
+        }
+        None
+    }
+
     fn adopt_candidate(
         &mut self,
         root: &Path,
