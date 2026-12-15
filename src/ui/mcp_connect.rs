@@ -602,6 +602,7 @@ mod tests {
             rt.pointer_move(x, y);
             rt.pointer_down(x, y);
             rt.pointer_up(x, y);
+            rt.frame(0.0);
             rt.settle_all();
             rt.frame(0.0);
         };
