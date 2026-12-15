@@ -1931,7 +1931,7 @@ fn source_block(s: &State, sources: &[MemorySource], key: &str, p: Palette) -> E
     if sources.is_empty() {
         c = c.child(roles::META.wrap("No source recorded.", p.faint));
     }
-    c = c.children(source_rows(
+    let rows = source_rows(
         s,
         sources.iter().filter_map(|src| match src {
             MemorySource::Meeting { reference } => Some(reference.as_str()),
@@ -1939,7 +1939,9 @@ fn source_block(s: &State, sources: &[MemorySource], key: &str, p: Palette) -> E
         }),
         &format!("{key}-src"),
         p,
-    ));
+    );
+    // A row's hover fill reaches 4 px past its text, so the text lines up with the heading.
+    c = c.children(rows.into_iter().map(|row| row.mx(-4.0)));
     for (n, src) in sources.iter().enumerate() {
         match src {
             MemorySource::Meeting { .. } => {}
