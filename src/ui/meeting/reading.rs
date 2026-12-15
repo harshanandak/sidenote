@@ -536,9 +536,9 @@ fn narrative(
             crate::ui::live::your_notes(&m.notes, p).key("sec-your-notes")
         });
     }
-    let banner = notes_status::meeting_banner_parts(s, m, p);
+    let banner = notes_status::meeting_banner(s, m, p);
     let error_first = banner.as_ref().is_some_and(|banner| banner.error);
-    let (top_banner, mut bottom_banner) = if error_first {
+    let (top_banner, bottom_banner) = if error_first {
         (banner.map(|banner| banner.element), None)
     } else {
         (None, banner.map(|banner| banner.element))
@@ -560,11 +560,7 @@ fn narrative(
         if notes_status::job_in_progress(s, m) || error_first {
             return body;
         }
-        return body.child(
-            bottom_banner
-                .take()
-                .unwrap_or_else(|| empty_summary(s, m, p)),
-        );
+        return body.child(bottom_banner.unwrap_or_else(|| empty_summary(s, m, p)));
     }
     let mut first = true;
     let mut heading =

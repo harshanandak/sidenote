@@ -371,11 +371,7 @@ pub(in crate::ui) struct MeetingBanner {
     pub error: bool,
 }
 
-pub(in crate::ui) fn meeting_banner_parts(
-    s: &State,
-    m: &Meeting,
-    p: Palette,
-) -> Option<MeetingBanner> {
+pub(in crate::ui) fn meeting_banner(s: &State, m: &Meeting, p: Palette) -> Option<MeetingBanner> {
     match meeting_phase(s, m) {
         Phase::Job | Phase::Idle => {
             let job = local_job(s, m)?;
@@ -388,10 +384,6 @@ pub(in crate::ui) fn meeting_banner_parts(
             error: false,
         }),
     }
-}
-
-pub fn meeting_banner(s: &State, m: &Meeting, p: Palette) -> Option<El> {
-    meeting_banner_parts(s, m, p).map(|banner| banner.element)
 }
 
 pub fn meeting_engine_message(s: &State, m: &Meeting) -> Option<String> {
@@ -1210,7 +1202,9 @@ mod tests {
         }
         fn meeting_view(s: &State, _: &mut rune::Cx<State>) -> El {
             let m = s.meetings.iter().find(|m| m.id == ID).unwrap();
-            meeting_banner(s, m, super::super::theme::palette(false)).unwrap()
+            meeting_banner(s, m, super::super::theme::palette(false))
+                .unwrap()
+                .element
         }
         let configured = || {
             let mut s = State::new();

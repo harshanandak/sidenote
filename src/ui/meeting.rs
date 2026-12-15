@@ -1412,7 +1412,9 @@ fn document(
     if let Some(form) = project::form(s, k, &m.id, p) {
         body = body.child(form);
     }
-    body = body.children(super::notes_status::meeting_banner(s, m, p).map(|b| b.mt(20.0)));
+    body = body.children(
+        super::notes_status::meeting_banner(s, m, p).map(|banner| banner.element.mt(20.0)),
+    );
     body = body.child(tab_row(s, k, m, p, layer).mt(20.0));
     match main_tab(s, m) {
         Tab::Summary => {
