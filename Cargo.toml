@@ -53,6 +53,7 @@ semver = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
 regex = { version = "1", default-features = false, features = ["std", "perf", "unicode-case", "unicode-perl"] }
 notify = { version = "=9.0.0", default-features = false, features = ["macos_fsevent"] }
+tear-pbt = { git = "https://github.com/anomalyco/tear", rev = "ab8703c1ab15d3626a98dd42e90226ad270f20b1", optional = true }
 
 [target.'cfg(windows)'.dependencies]
 # The Schannel connector `core::tls12` builds for model downloads, capping
@@ -89,6 +90,7 @@ default = ["desktop", "ui-kit"]
 desktop = ["dep:rune", "dep:wgpu", "dep:rune-kit", "dep:rune-motion", "dep:rune-theme-opencode", "dep:rune-perf", "dep:procwatch"]
 server = []
 ui-kit = ["desktop"]
+tear-model = ["dep:tear-pbt"]
 
 [profile.dev]
 debug = "line-tables-only"
@@ -104,7 +106,6 @@ strip = true
 panic = "unwind"
 
 [dev-dependencies]
-tear-pbt = { git = "https://github.com/anomalyco/tear", rev = "ab8703c1ab15d3626a98dd42e90226ad270f20b1" }
 tokio = { version = "1", features = ["test-util"] }
 pollster = "1"
 tempfile = "3"

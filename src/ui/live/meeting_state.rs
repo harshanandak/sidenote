@@ -603,9 +603,11 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "tear-model")]
     type Job = sidenote::core::notes::StatusDetail;
 
     #[derive(Clone, Debug, PartialEq, Eq)]
+    #[cfg(feature = "tear-model")]
     enum TearAct {
         Select(u32),
         Start(u32),
@@ -620,12 +622,14 @@ mod tests {
         PressResume(u32),
     }
 
+    #[cfg(feature = "tear-model")]
     struct TearFixture {
         s: State,
         ids: [String; 2],
         last_elapsed: [Option<Duration>; 2],
     }
 
+    #[cfg(feature = "tear-model")]
     fn tear_ids() -> [String; 2] {
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -633,12 +637,14 @@ mod tests {
         [format!("{base}-1"), format!("{}-1", base + 1)]
     }
 
+    #[cfg(feature = "tear-model")]
     fn tear_saved(id: &str) -> Meeting {
         meeting_parts::read(&core::state_dir(), id)
             .unwrap()
             .unwrap_or_else(|| panic!("saved meeting {id}"))
     }
 
+    #[cfg(feature = "tear-model")]
     fn tear_set_saved(s: &mut State, m: Meeting) {
         m.save(&core::state_dir()).unwrap();
         if let Some(live) = s.live.as_mut()
@@ -651,6 +657,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "tear-model")]
     fn tear_hex_recording(s: &mut State, part_id: Option<String>) {
         let mut status = crate::ui::ask_switch_tests::hex_engine_recording();
         match part_id {
@@ -666,6 +673,7 @@ mod tests {
         s.hex.status = Some(Ok(status));
     }
 
+    #[cfg(feature = "tear-model")]
     fn tear_mark_evidence(s: &mut State) {
         let live = s.live.as_mut().expect("live fixture");
         let mut feed = live.feed.lock().unwrap_or_else(|e| e.into_inner());
@@ -681,6 +689,7 @@ mod tests {
         feed.last_words = Some(std::time::Instant::now());
     }
 
+    #[cfg(feature = "tear-model")]
     fn tear_fixture() -> TearFixture {
         let mut s = state();
         let ids = tear_ids();
@@ -704,6 +713,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "tear-model")]
     fn tear_start_observed(fx: &mut TearFixture, i: usize, resume: bool) {
         let id = fx.ids[i].clone();
         let other = 1 - i;
@@ -733,6 +743,7 @@ mod tests {
         tear_mark_evidence(&mut fx.s);
     }
 
+    #[cfg(feature = "tear-model")]
     fn tear_apply(fx: &mut TearFixture, act: &TearAct) {
         let s = &mut fx.s;
         match *act {
@@ -896,6 +907,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "tear-model")]
     fn tear_snapshot(fx: &TearFixture) -> (MeetingState, MeetingState, SavedPhase, SavedPhase) {
         (
             derive(&fx.s, Some(&fx.ids[0])).state,
@@ -905,6 +917,7 @@ mod tests {
         )
     }
 
+    #[cfg(feature = "tear-model")]
     fn tear_check(fx: &mut TearFixture, step: usize) {
         let mut recording_count = 0u32;
         for (i, id) in fx.ids.clone().iter().enumerate() {
@@ -1034,6 +1047,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "tear-model")]
     #[test]
     fn tear_transition_timer_model() {
         use tear_pbt::prelude::*;
