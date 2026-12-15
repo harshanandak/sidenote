@@ -489,7 +489,7 @@ fn empty_summary(s: &State, m: &Meeting, p: Palette) -> El {
     if let Some(device) = &m.device {
         return crate::ui::kit::empty_state::empty_state(
             "No summary yet",
-            &format!("This meeting was recorded on {device}. Make its notes there."),
+            format!("This meeting was recorded on {device}. Make its notes there."),
             None,
             p,
         )
@@ -2093,7 +2093,7 @@ mod tests {
         );
         press_visible(&mut rt, "meeting-empty-summary-generate");
         assert_ne!(
-            rt.state.hex.error.as_deref(),
+            rt.state.hex.error,
             Some("This meeting is no longer available.")
         );
         let job = root.join("local/notes-jobs").join(format!("{id}.json"));
