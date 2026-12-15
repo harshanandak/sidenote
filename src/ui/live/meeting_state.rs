@@ -737,6 +737,9 @@ mod tests {
             live.session = Some(m);
             live.phase = Phase::Recording;
             live.stopped = None;
+            if resume {
+                live.adopted_duration = None;
+            }
         }
         fx.s.selected = Some(id);
         tear_hex_recording(&mut fx.s, part_id);
@@ -1095,6 +1098,29 @@ mod tests {
         .seed(42)
         .runs(40)
         .max_shrink_trials(200)
+        .failure_dir("target/tear-failures")
         .check();
+    }
+
+    #[cfg(feature = "tear-model")]
+    #[test]
+    fn tear_resume_does_not_count_paused_time() {
+        let mut fx = tear_fixture();
+        let id = fx.ids[0].clone();
+        tear_apply(&mut fx, &TearAct::Start(0));
+        tear_apply(&mut fx, &TearAct::Adopt(0, 0));
+        tear_apply(&mut fx, &TearAct::PauseObserved(0));
+        let paused = derive(&fx.s, Some(&id))
+            .elapsed
+            .expect("paused elapsed must be shown");
+        tear_apply(&mut fx, &TearAct::Advance(3));
+        tear_apply(&mut fx, &TearAct::ResumeObserved(0));
+        let resumed_view = derive(&fx.s, Some(&id));
+        assert_eq!(resumed_view.state, MeetingState::Recording);
+        assert_eq!(
+            resumed_view.elapsed,
+            Some(paused),
+            "paused time must not increase the resumed timer"
+        );
     }
 }
