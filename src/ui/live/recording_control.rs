@@ -212,7 +212,22 @@ fn generate_control_blocked(s: &State, control: &meeting_state::Control) -> bool
     let Some(saved) = s.meetings.iter().find(|m| &m.id == id) else {
         return false;
     };
-    saved.device.is_some() || crate::ui::meeting::reading::summary_pane_generates(s, saved)
+    if saved.device.is_some() || crate::ui::meeting::reading::summary_pane_generates(s, saved) {
+        return true;
+    }
+    s.on_live()
+        && s.live
+            .as_ref()
+            .and_then(|live| live.session.as_ref())
+            .is_some_and(|session| {
+                session.id == *id
+                    && crate::ui::notes_status::multipart_meeting_banner(
+                        s,
+                        session,
+                        crate::ui::theme::palette(false),
+                    )
+                    .is_some_and(|banner| banner.generates)
+            })
 }
 
 fn control_status(s: &State, view: &meeting_state::MeetingView) -> RecordingStatus {
