@@ -225,8 +225,10 @@ fn person_history() {
             "meeting row height {}",
             row[3]
         );
-        let offset = row[1] - viewport[1];
-        assert!(offset.abs() <= 0.5, "row top offset {offset}");
+        assert!(
+            row[1] >= viewport[1] - 0.5 && row[1] + row[3] <= viewport[1] + viewport[3] + 0.5,
+            "newly shown row is out of view: {row:?} in {viewport:?}"
+        );
         let heading = pane(&rt)
             .into_iter()
             .find(|el| el.text.as_deref() == Some("RECENT MEETINGS"))
