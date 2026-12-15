@@ -306,6 +306,8 @@ def render(job, allow_missing_scene=False, *, flow_at=None, video=None, picture_
  return os.path.relpath(base.with_suffix('.png'), ROOT)
 
 def tap(key,t=.3):return dict(type='tap',key=key,t=t)
+# Narrow windows keep the settings search in a closed drawer; the shortcut opens it at any width.
+OPEN_SETTINGS_SEARCH=dict(type='key',name='f',cmd=True,t=.2)
 
 # PR 696 pilot: the Ask picker levels as opt-in aliases (B1 agents, B2 models, B3 effort).
 # All three render the long-standing executable scene 'ask-picker', which exists on both
@@ -325,7 +327,7 @@ PICKER_JOBS=[('ask-picker-agents',PICKER_SCENE,1280,'dark',900,None),('ask-picke
 _PICKER_CTX=None
 
 SETUP_SCENES=[('hex-setup','settings-hex-setup'),('hex-installing','settings-hex-installing'),('hex-install-failed','settings-hex-install-failed'),('hex-installed','settings-hex-installed'),('hex-start-failed','settings-hex-start-failed'),('hex-meetings-off','settings-hex-meetings-off'),('hex-meetings-enable','settings-hex-meetings-enable')]
-EXPANDED_SCENES=[('updates-available','updates-ready',None),('updates-checking','updates-checking',None),('hex-scrolled','settings-hex-expanded',[tap('settings-jump-5')]),('recording-expanded','settings-recording-expanded',None),('summaries-expanded','settings-summaries-expanded',None),('helpers-expanded','settings-helpers-expanded',None),('speech-expanded','settings-speech-expanded',None),('privacy-expanded','settings-privacy',[tap('notes-privacy-details')]),('diagnostics-expanded','settings-diagnostics',None),('sync-expanded','settings-sync-expanded',None),('people-editor','people-team-editor',[tap('team-advanced')])]
+EXPANDED_SCENES=[('updates-available','updates-ready',None),('updates-checking','updates-checking',None),('hex-scrolled','settings-hex-expanded',[dict(type='wheel',x=340,y=500,dy=1200,t=.3)]),('recording-expanded','settings-recording-expanded',None),('summaries-expanded','settings-summaries-expanded',None),('helpers-expanded','settings-helpers-expanded',None),('speech-expanded','settings-speech-expanded',None),('privacy-expanded','settings-privacy',[tap('notes-privacy-details')]),('diagnostics-expanded','settings-diagnostics',None),('sync-expanded','settings-sync-expanded',None),('people-editor','people-team-editor',[tap('team-advanced')])]
 MCP_SEARCH_QUERIES=('MCP','connect','Claude','Codex','Cursor','OpenCode')
 HIDDEN_SEARCH_QUERIES=('Sync','Connected apps')
 CLOUD_ASK_JOBS=[('cloud-ask','settings-cloud-ask',1280,'dark',1400,None),('cloud-ask-label','cloud-ask-answer',1280,'dark',900,[tap('ask-endpoint-details')])]
@@ -899,17 +901,17 @@ def main():
  jobs.extend(EXTRA_PICTURE_JOBS)
  mcp_scene='settings-general' if args.channel=='stable' else 'settings-mcp-mixed'
  for query in MCP_SEARCH_QUERIES:
-  jobs.append(('mcp-search-'+query,mcp_scene,1280,'light',1200,[tap('hex-filter',.2),dict(type='type',text=query,t=.4)]))
+  jobs.append(('mcp-search-'+query,mcp_scene,1280,'light',1200,[OPEN_SETTINGS_SEARCH,dict(type='type',text=query,t=.4)]))
  if args.channel=='stable':
   for query in HIDDEN_SEARCH_QUERIES:
    typed=dict(type='type',text=query,t=.4)
-   jobs.append(('hidden-search-'+query,'settings-general',1280,'light',900,[tap('hex-filter',.2),typed]))
+   jobs.append(('hidden-search-'+query,'settings-general',1280,'light',900,[OPEN_SETTINGS_SEARCH,typed]))
    jobs.append(('hidden-finder-'+query,'settings-general',1280,'light',900,[dict(type='key',name='k',cmd=True,t=.2),typed]))
  if args.cloud_ask:
   jobs=CLOUD_ASK_JOBS
  if args.search_keys:
   mapping=LEGACY_SEARCH_MAPPING
-  jobs=[(name,'settings-search',1280,'light',900,[tap('hex-filter',.2),dict(type='type',text=item['key'],t=.4),dict(type='key',name='Enter',t=1.)]) for name,item in zip(LEGACY_SEARCH_NAMES,mapping)]
+  jobs=[(name,'settings-search',1280,'light',900,[OPEN_SETTINGS_SEARCH,dict(type='type',text=item['key'],t=.4),dict(type='key',name='Enter',t=1.)]) for name,item in zip(LEGACY_SEARCH_NAMES,mapping)]
  if args.quick:jobs=[j for j in jobs if j[0] in ('updates','hex-dictation','meetings-recording') and j[2]==1280 and j[3]=='dark']
  if args.only:
   selected={name.strip() for name in args.only.split(',')}
