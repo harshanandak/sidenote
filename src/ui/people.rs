@@ -27,7 +27,8 @@ use std::path::Path;
 mod fixture;
 mod pane;
 
-pub(super) use pane::{close_detail, reveal_search, short_day, view as pane};
+use pane::short_day;
+pub(super) use pane::{close_detail, reveal_search, view as pane};
 
 const UNASSIGNED_KEY: &str = "unassigned";
 const UNASSIGNED_LABEL: &str = "Unassigned (no team)";
