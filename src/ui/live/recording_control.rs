@@ -807,7 +807,7 @@ pub(in crate::ui) fn live_status_line(s: &State, p: Palette) -> El {
     col()
         .key("live-status")
         .w_full()
-        .min_h(roles::META.lh)
+        .min_h(roles::SMALL.lh)
         .children(text)
 }
 
