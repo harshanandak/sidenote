@@ -101,8 +101,8 @@ pub struct MemState {
     pub records: Vec<MemoryRecord>,
     pub proposals: Vec<PendingProposal>,
     filter_count_cache: RefCell<Option<layout::CachedFilterCounts>>,
-    pub layout_choice: layout::LayoutChoice,
-    pub matrix_cursor: (usize, usize),
+    layout_choice: layout::LayoutChoice,
+    matrix_cursor: (usize, usize),
     matrix_cache: RefCell<Option<matrix::CachedMatrix>>,
     pub events: Vec<MemoryEvent>,
     history: Vec<HistoryRow>,
@@ -835,7 +835,7 @@ impl State {
         }
     }
 
-    pub(super) fn set_memory_layout(&mut self, choice: layout::LayoutChoice) {
+    fn set_memory_layout(&mut self, choice: layout::LayoutChoice) {
         if self.memory.layout_choice == choice {
             return;
         }

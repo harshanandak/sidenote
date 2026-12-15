@@ -196,11 +196,8 @@ fn build_from(counts: &Counts, meetings: &[sidenote::core::Meeting]) -> MatrixDa
             counts.values().map(|cells| cells[index].total()).sum()
         })
         .collect();
-    let mut dated: Vec<(&String, &[CellCounts; 6])> = counts
-        .iter()
-        .filter(|(note, _)| !note.is_empty())
-        .map(|(note, cells)| (note, cells))
-        .collect();
+    let mut dated: Vec<(&String, &[CellCounts; 6])> =
+        counts.iter().filter(|(note, _)| !note.is_empty()).collect();
     dated.sort_by_cached_key(|(note, _)| {
         (
             std::cmp::Reverse(deck::meeting_at(meetings, note.as_str())),
@@ -314,14 +311,10 @@ pub(super) fn selected(data: &MatrixData, cursor: (usize, usize)) -> Option<(usi
     if data.rows[row].cells[col].total() > 0 {
         return Some((row, col));
     }
-    for row in 0..data.rows.len() {
-        for col in 0..data.columns.len() {
-            if data.rows[row].cells[col].total() > 0 {
-                return Some((row, col));
-            }
-        }
-    }
-    None
+    data.rows.iter().enumerate().find_map(|(index, row)| {
+        let col = row.cells.iter().position(|cell| cell.total() > 0)?;
+        Some((index, col))
+    })
 }
 
 pub(super) fn moved(
