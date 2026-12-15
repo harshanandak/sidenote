@@ -394,7 +394,6 @@ pub(super) fn comment_editor(
                     .height(36.0)
                     .build(k)
                     .key("memory-comment-input")
-                    // Not the card: the rest of a typed sentence would press its A and D keys.
                     .focus_return("mem-search")
                     .w_full(),
             )
