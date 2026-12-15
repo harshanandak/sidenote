@@ -1952,6 +1952,18 @@ mod tests {
     }
 
     #[test]
+    fn paused_live_page_shows_the_paused_status_text() {
+        let rt = render_live_scene("paused");
+        assert!(rt.state.on_live(), "the live page is not mounted");
+        let status = transcript_element(&rt, "meeting-recorded-time");
+        let text = status.text.as_deref().unwrap_or_default();
+        assert!(
+            text.starts_with("Paused \u{00b7} ") && text.ends_with("recorded"),
+            "paused status: {text:?}"
+        );
+    }
+
+    #[test]
     fn generate_stays_reachable_in_every_ask_thread_state() {
         fn reset(s: &mut State) {
             let id = s.ask_key();
@@ -2719,6 +2731,12 @@ mod tests {
             .id
             .clone();
         (state, id)
+    }
+
+    fn render_live_scene(scene: &str) -> Runtime<State> {
+        let mut state = isolated_state();
+        super::super::parts_scene(&mut state, scene);
+        render_finishing(state)
     }
 
     fn render_finishing(state: State) -> Runtime<State> {
