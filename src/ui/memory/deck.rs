@@ -55,16 +55,9 @@ pub(super) fn ordered<'a>(
     meetings: &[sidenote::core::Meeting],
 ) -> Vec<&'a PendingProposal> {
     let mut ordered: Vec<_> = waiting.into_iter().collect();
-    ordered.sort_by(|a, b| {
-        let a_note = note(a);
-        let b_note = note(b);
-        match (meeting_at(meetings, a_note), meeting_at(meetings, b_note)) {
-            (Some(a), Some(b)) => b.cmp(&a),
-            (Some(_), None) => std::cmp::Ordering::Less,
-            (None, Some(_)) => std::cmp::Ordering::Greater,
-            (None, None) => std::cmp::Ordering::Equal,
-        }
-        .then_with(|| a_note.cmp(b_note))
+    ordered.sort_by_cached_key(|&pp| {
+        let id = note(pp);
+        (std::cmp::Reverse(meeting_at(meetings, id)), id)
     });
     ordered
 }
@@ -365,20 +358,19 @@ fn compared_block(s: &State, pp: &PendingProposal, p: Palette) -> El {
                 .target_id
                 .as_deref()
                 .and_then(|id| s.memory.record(id))
-                .and_then(|r| r.text.clone())
-                .unwrap_or_default();
+                .and_then(|r| r.text.as_deref());
             let new = pp.revision_text().unwrap_or(&pr.text);
+            let comparison = match old {
+                Some(old) => format!("Remembered {old}  →  Said later {new}"),
+                None => format!("Said later {new}"),
+            };
             col()
                 .w_full()
                 .px(Space::X12)
                 .py(Space::X10)
                 .radius(Radius::ROW)
                 .fill(p.warnbg)
-                .child(
-                    roles::SMALL
-                        .wrap(format!("Remembered {old}  →  Said later {new}"), p.ink)
-                        .selectable(true),
-                )
+                .child(roles::SMALL.wrap(comparison, p.ink).selectable(true))
         }
         ProposalOp::Confirm | ProposalOp::Retire => diff_block(s, pp, p),
     }
