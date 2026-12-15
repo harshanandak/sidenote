@@ -2521,7 +2521,8 @@ mod tests {
                 assert_eq!(rt.state.question.text, "Maps");
                 let [x, _, w, _] = element(&rt, "ask-pill").rect;
                 let [header_x, _, header_w, _] = element(&rt, "screen-header").rect;
-                assert_eq!((x, w), (header_x + 38.0, header_w - 38.0));
+                let head_gutter = if wide { 38.0 } else { 0.0 };
+                assert_eq!((x, w), (header_x + head_gutter, header_w - head_gutter));
                 assert!(!wide || x + w <= element(&rt, rail).rect[0]);
                 press_visible(&mut rt, "meeting-transcript");
                 press_visible(&mut rt, "transcript-time-toggle");

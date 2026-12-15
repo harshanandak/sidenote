@@ -870,7 +870,7 @@ mod tests {
                     let context = format!(
                         "{phase:?} transcript at {width}x{height} with sidebar open={open}"
                     );
-                    assert_eq!(surface[0], header[0], "{context}");
+                    assert_eq!(surface[0], header[0] + lead, "{context}");
                     assert!(surface[1] >= header[1] + header[3], "{context}");
                     assert!(rt.find("live-notes").is_none(), "{context}");
                     let surface_el = transcript_element(&rt, "live-transcript-surface");

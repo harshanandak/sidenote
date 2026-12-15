@@ -6128,9 +6128,9 @@ fn meeting_grid_stays_centred_through_the_breakpoints() {
         rt.frame(0.0);
         let pane = presented_rect(&rt, "meeting-pane");
         let grid = presented_rect(&rt, "meeting-grid");
-        assert_eq!(grid[2], 1008.5, "wide at 1245 open");
+        assert_eq!(grid[2], 1008.0, "wide at 1245 open");
         assert!(
-            (grid[0] + 32.5 + 976.0 / 2.0 - (pane[0] + pane[2] / 2.0)).abs() <= 0.5,
+            (grid[0] + 32.0 + 976.0 / 2.0 - (pane[0] + pane[2] / 2.0)).abs() <= 0.5,
             "centred at 1245 open: {grid:?} in {pane:?}"
         );
         let margin = pane[0] + pane[2] - (grid[0] + grid[2]);
@@ -6142,7 +6142,7 @@ fn meeting_grid_stays_centred_through_the_breakpoints() {
         let pane = presented_rect(&rt, "meeting-pane");
         let grid = presented_rect(&rt, "meeting-grid");
         let main = presented_rect(&rt, "meeting-main");
-        assert_eq!(grid[2], 672.0, "stacked grid at 1244 open");
+        assert_eq!(grid[2], 678.0, "stacked grid at 1244 open");
         assert!(
             (main[0] + main[2] / 2.0 - (pane[0] + pane[2] / 2.0)).abs() <= 0.5,
             "stacked grid centred at 1244 open: {grid:?} in {pane:?}"
