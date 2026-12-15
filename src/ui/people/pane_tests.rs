@@ -453,3 +453,26 @@ fn person_pane_stays_inside_panel_at_360_and_1320() {
         }
     }
 }
+
+#[test]
+fn person_pane_opens_a_task_the_cutoff_cleared() {
+    let mut rt = priya_runtime();
+    rt.update(|s, _| {
+        s.tasks.items.clear();
+        s.tasks.show_cleared = false;
+    });
+    settle(&mut rt);
+    tap(&mut rt, "person-more-tasks-0");
+    settle(&mut rt);
+    let Some(ui::tasks::Panel::Task((id, index))) = rt.state.tasks.panel.clone() else {
+        panic!("the task panel did not open");
+    };
+    assert!(rt.state.tasks.show_cleared);
+    assert!(
+        rt.state
+            .tasks
+            .items
+            .iter()
+            .any(|t| t.meeting_id == id && t.index == index)
+    );
+}
