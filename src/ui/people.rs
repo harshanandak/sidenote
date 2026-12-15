@@ -1477,7 +1477,7 @@ mod tests {
         let mut rt = fixture(360.0, 900.0);
         let long_name = "Alexandrina Featherstonehaugh Longname Person";
         rt.update(|s, _| {
-            s.meetings[1].summary.people.push(long_name.into());
+            s.meetings[0].summary.people.push(long_name.into());
             s.people.search = TextEdit::new(long_name);
             s.open_people_tab(EVERYONE);
         });
