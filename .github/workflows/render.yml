@@ -45,7 +45,7 @@ jobs:
       CARGO_BUILD_TARGET: x86_64-pc-windows-gnu
       CARGO_TARGET_DIR: ${{ github.workspace }}/target
       CARGO_PROFILE_DEV_DEBUG: '0'
-      CARGO_CACHE_SCHEMA: v4
+      CARGO_CACHE_SCHEMA: v5
       REPLACE_PR_ARTIFACT: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
     outputs:
       scenes: ${{ steps.request.outputs.scenes }}
@@ -153,7 +153,7 @@ jobs:
             !target/${{ env.CARGO_BUILD_TARGET }}/debug/incremental
             target/debug/*
             !target/debug/incremental
-          key: ${{ env.CARGO_CACHE_SCHEMA }}-${{ runner.os }}-${{ runner.arch }}-windows-latest-${{ env.CARGO_BUILD_TARGET }}-windows-checks-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('source/Cargo.lock', 'source/**/Cargo.toml', 'source/.cargo/config.toml') }}
+          key: ${{ env.CARGO_CACHE_SCHEMA }}-${{ runner.os }}-${{ runner.arch }}-windows-latest-${{ env.CARGO_BUILD_TARGET }}-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('source/Cargo.lock', 'source/**/Cargo.toml', 'source/.cargo/config.toml') }}
       - name: Build base
         working-directory: source
         run: cargo build --locked --features dev -p sidenote --bin sidenote

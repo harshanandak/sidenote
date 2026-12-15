@@ -28,8 +28,11 @@ SAVE = "actions/cache/save"
 UPLOAD = "actions/upload-artifact"
 DOWNLOAD = "actions/download-artifact"
 CARGO_JOBS = {"linux", "windows", "windows-checks", "windows-integration", "ui-kit"}
-RESTORE_ONLY = {"linux", "windows"}
-SHARDED_RESTORE_ONLY = {"linux", "windows"}
+RESTORE_ONLY = {"windows", "windows-integration", "ui-kit"}
+SHARDED_RESTORE_ONLY = {"windows"}
+LINUX_WRITER_JOB = "linux"
+LINUX_WRITER_SHARD = "stable-asr"
+LINUX_SAVE_IF = SAVE_IF + f" && matrix.shard == '{LINUX_WRITER_SHARD}'"
 PATHS = [
     "~/.cargo/registry",
     "~/.cargo/git",
@@ -88,7 +91,6 @@ def key_dimensions(runner_label):
         "${{ runner.arch }}",
         runner_label,
         "${{ env.CARGO_BUILD_TARGET }}",
-        "${{ github.job }}",
         "${{ steps.rust.outputs.cachekey }}",
         "${{ hashFiles('Cargo.lock', '**/Cargo.toml', '.cargo/config.toml') }}",
     ]
@@ -98,8 +100,11 @@ def check_cargo_job(job_id, job):
     restores = action_steps(job, RESTORE)
     saves = action_steps(job, SAVE)
     require(len(restores) == 1, f"{job_id}: expected one Cargo restore")
-    if job_id in RESTORE_ONLY:
-        require(not saves, f"{job_id} shards must be restore-only")
+    if job_id == LINUX_WRITER_JOB:
+        require(len(saves) == 1, f"{job_id}: expected one designated Cargo save")
+    elif job_id in RESTORE_ONLY:
+        suffix = " shards must be restore-only" if job_id in SHARDED_RESTORE_ONLY else " must be restore-only"
+        require(not saves, f"{job_id}{suffix}")
     else:
         require(len(saves) == 1, f"{job_id}: expected one Cargo save")
     restore = restores[0]
@@ -107,11 +112,13 @@ def check_cargo_job(job_id, job):
     for save in saves:
         require(job["steps"].index(restore) < job["steps"].index(save),
                 f"{job_id}: restore must run before save")
-        require(expression(save.get("if", "")) == SAVE_IF,
-                f"{job_id}: cache save must require a successful main push and a miss")
+        expected_save_if = LINUX_SAVE_IF if job_id == LINUX_WRITER_JOB else SAVE_IF
+        suffix = " and the designated writer shard" if job_id == LINUX_WRITER_JOB else ""
+        require(expression(save.get("if", "")) == expected_save_if,
+                f"{job_id}: cache save must require a successful main push and a miss{suffix}")
         require(save.get("with", {}).get("key") == SAVE_KEY, f"{job_id}: save must use the primary restore key")
     require(restore.get("with", {}).get("key") == "-".join(key_dimensions(job["runs-on"])),
-            f"{job_id}: cache key must include schema, runner, target, job, toolchain, manifests and config")
+            f"{job_id}: cache key must include schema, runner, target, toolchain, manifests and config")
     require(job.get("env", {}).get("CARGO_BUILD_TARGET"), f"{job_id}: build target must be set")
     require("CARGO_CACHE_SCHEMA" not in job.get("env", {}), f"{job_id}: cache schema must come from the workflow")
     rust = [step for step in action_steps(job, "dtolnay/rust-toolchain") if step.get("id") == "rust"]
@@ -125,6 +132,27 @@ def check_cargo_job(job_id, job):
                 f"{job_id}: cache lookup must stay within the compatibility key and platform")
         require(not {"CARGO_CACHE_SCHEMA", "CARGO_BUILD_TARGET"}.intersection(step.get("env", {})),
                 f"{job_id}: cache steps must inherit the schema and build target")
+
+
+def cargo_signature(job):
+    rust = next(step for step in action_steps(job, "dtolnay/rust-toolchain") if step.get("id") == "rust")
+    settings = rust.get("with", {})
+    return (job.get("env", {}).get("CARGO_BUILD_TARGET"), settings.get("toolchain"), settings.get("targets"))
+
+
+def check_cargo_producers(jobs):
+    producers = {}
+    for job_id in sorted(CARGO_JOBS):
+        job = jobs[job_id]
+        if action_steps(job, SAVE):
+            key = action_steps(job, RESTORE)[0].get("with", {}).get("key")
+            producers.setdefault(key, []).append(job_id)
+    for job_id in sorted(RESTORE_ONLY | {LINUX_WRITER_JOB}):
+        job = jobs[job_id]
+        key = action_steps(job, RESTORE)[0].get("with", {}).get("key")
+        compatible = [producer for producer in producers.get(key, [])
+                      if cargo_signature(jobs[producer]) == cargo_signature(job)]
+        require(compatible, f"{job_id}: cache key has no compatible cache-writer producer")
 
 
 def check_fixture_job(job):
@@ -229,6 +257,7 @@ def check(workflow):
     require(FIXTURE_JOB in jobs, "expected the VAD wav fixture job")
     check_fixture_job(jobs[FIXTURE_JOB])
     check_linux_fixture(jobs["linux"])
+    check_cargo_producers(jobs)
 
 
 def self_test(workflow):
@@ -238,8 +267,8 @@ def self_test(workflow):
     def pr_cache_write(document):
         action_steps(document["jobs"]["windows-checks"], SAVE)[0]["if"] = "success()"
 
-    def ui_kit_pr_cache_write(document):
-        action_steps(document["jobs"]["ui-kit"], SAVE)[0]["if"] = "success()"
+    def ui_kit_cache_writer(document):
+        add_cache_writer(document, "ui-kit")["if"] = "success()"
 
     def add_cache_writer(document, job_id):
         save = deepcopy(action_steps(document["jobs"]["windows-checks"], SAVE)[0])
@@ -269,9 +298,34 @@ def self_test(workflow):
         else:
             raise ValueError(f"{fixture.__name__}: contract accepted an invalid workflow")
 
+    def linux_writer_without_shard(document):
+        action_steps(document["jobs"][LINUX_WRITER_JOB], SAVE)[0]["if"] = SAVE_IF
+
+    def linux_writer_wrong_shard(document):
+        action_steps(document["jobs"][LINUX_WRITER_JOB], SAVE)[0]["if"] = (
+            SAVE_IF + " && matrix.shard == 'dev-asr'")
+
+    def linux_coverage_cache_writer(document):
+        add_cache_writer(document, "linux-coverage")["with"]["key"] = "shared-linux-cache"
+
+    def writer_key_mismatch(document):
+        job = document["jobs"]["windows-checks"]
+        job["runs-on"] = "windows-2022"
+        action_steps(job, RESTORE)[0]["with"]["key"] = "-".join(key_dimensions("windows-2022"))
+
+    def writer_toolchain_mismatch(document):
+        rust = next(step for step in action_steps(document["jobs"]["windows-checks"], "dtolnay/rust-toolchain")
+                    if step.get("id") == "rust")
+        rust["with"]["toolchain"] = "stable-x86_64-pc-windows-msvc"
+
     valid_workflow()
     rejects(pr_cache_write, "save must require")
-    rejects(ui_kit_pr_cache_write, "save must require")
+    rejects(ui_kit_cache_writer, "ui-kit must be restore-only")
+    rejects(linux_writer_without_shard, "designated writer shard")
+    rejects(linux_writer_wrong_shard, "designated writer shard")
+    rejects(linux_coverage_cache_writer, "unexpected cache action")
+    rejects(writer_key_mismatch, "no compatible cache-writer producer")
+    rejects(writer_toolchain_mismatch, "no compatible cache-writer producer")
     for job_id in sorted(SHARDED_RESTORE_ONLY):
         def second_cache_writer(document):
             add_cache_writer(document, f"{job_id}-coverage")["with"]["key"] = f"shared-{job_id}-cache"
