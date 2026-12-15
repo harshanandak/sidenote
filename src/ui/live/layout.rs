@@ -826,14 +826,11 @@ mod tests {
                     });
                     check(&mut rt, expected, scene);
                 }
-                assert!(
-                    rt.elements()
-                        .iter()
-                        .any(|e| e
-                            .text
-                            .as_deref()
-                            .is_some_and(|text| text.starts_with("Writing notes")))
-                );
+                assert!(rt.elements().iter().any(|e| {
+                    e.text
+                        .as_deref()
+                        .is_some_and(|text| text.starts_with("Writing notes"))
+                }));
                 rt.update(|s, _| {
                     s.hex = Default::default();
                     hex::stop::scene(s, false);
