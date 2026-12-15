@@ -394,15 +394,8 @@ pub(super) fn comment_editor(
                     .height(36.0)
                     .build(k)
                     .key("memory-comment-input")
-                    .focus_return(
-                        if layout::effective_layout(s.memory.layout_choice, s.memory.tab)
-                            == layout::EffectiveLayout::Deck
-                        {
-                            "memory-deck-card"
-                        } else {
-                            "memory-pane"
-                        },
-                    )
+                    // Not the card: the rest of a typed sentence would press its A and D keys.
+                    .focus_return("mem-search")
                     .w_full(),
             )
             .child(
