@@ -2,6 +2,7 @@
 //!
 //! The panel and thread use Rune's shared motion tokens and follow the system's reduced motion setting.
 use super::ask_settings::{AskOptionsSection, PickerGroup, local_picker, picker_groups};
+use super::kit::tokens::Space;
 use super::{
     AskRun, State, icons,
     meeting::{self, COLUMN},
@@ -558,8 +559,8 @@ fn thread_tail(s: &State, k: &Kit, id: &str, p: Palette, citations: u64) -> Vec<
                     "No answer was saved for this question. Ask it again to retry.",
                     p.faint,
                 )
-                .px(crate::ui::kit::tokens::Space::X8)
-                .pb(crate::ui::kit::tokens::Space::X14),
+                .px(Space::X8)
+                .pb(Space::X14),
         );
     }
     if let Some(e) = s.ask_errors.get(id) {
@@ -678,8 +679,8 @@ fn thread(s: &State, k: &Kit, id: &str, p: Palette) -> Option<El> {
         let tail_id = id.to_string();
         col()
             .w_full()
-            .px(crate::ui::kit::tokens::Space::X10)
-            .py(crate::ui::kit::tokens::Space::X2)
+            .px(Space::X10)
+            .py(Space::X2)
             .growth(rune::GrowthSpec::default())
             .virtual_rows(
                 saved_count + usize::from(has_tail),
@@ -708,8 +709,8 @@ fn thread(s: &State, k: &Kit, id: &str, p: Palette) -> Option<El> {
     } else {
         let mut short = col()
             .w_full()
-            .px(crate::ui::kit::tokens::Space::X10)
-            .py(crate::ui::kit::tokens::Space::X2)
+            .px(Space::X10)
+            .py(Space::X2)
             .growth(rune::GrowthSpec::default());
         for (i, m) in s.saved.messages.iter().enumerate() {
             if i > 0 && m.role == "user" {
@@ -1774,7 +1775,7 @@ fn picker_back_row(label: &str, p: Palette) -> El {
 
 pub(super) const DOCK_BUTTON: f32 = 32.0;
 /// Gap between the floating recording capsule and the Ask bar beside it.
-const CAPSULE_GAP: f32 = crate::ui::kit::tokens::Space::X12;
+const CAPSULE_GAP: f32 = Space::X12;
 pub(super) const FADE_CLEAR: f32 = 190.0;
 
 fn scope_text(s: &State) -> &'static str {
@@ -2079,7 +2080,7 @@ fn hidden_bar(s: &State, p: Palette, lead: Option<El>, gutter: f32, bottom_inset
     let capsule_gap = if lead.is_some() && s.app_w.get() - super::nav::width(s) >= 600.0 {
         CAPSULE_GAP
     } else {
-        crate::ui::kit::tokens::Space::X8
+        Space::X8
     };
     let bar = row()
         .key("ask-hidden-bar")
@@ -2342,7 +2343,15 @@ fn overlay_at(
     };
     let compact_lead = open && compact && lead.is_some();
     let capsule_outside = lead.is_some() && !compact;
-    let (left, right, gap) = if compact_lead {
+    let (left, right, gap) = if no_agent {
+        let capsule_inside = compact && lead.is_some();
+        let left = if capsule_inside {
+            Space::X8
+        } else {
+            Space::X16
+        };
+        (left, Space::X8, Space::X8)
+    } else if compact_lead {
         (3.0, 3.0, 1.0)
     } else if compact && !open {
         (8.0, 6.0, 1.0)

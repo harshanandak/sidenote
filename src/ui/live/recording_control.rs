@@ -212,7 +212,13 @@ fn generate_control_blocked(s: &State, control: &meeting_state::Control) -> bool
     let Some(saved) = s.meetings.iter().find(|m| &m.id == id) else {
         return false;
     };
-    saved.device.is_some() || crate::ui::meeting::reading::summary_pane_generates(s, saved)
+    if saved.device.is_some() || crate::ui::meeting::reading::summary_pane_generates(s, saved) {
+        return true;
+    }
+    s.on_live()
+        && session(s).is_some_and(|session| session.id == *id)
+        && super::live_banner(s, crate::ui::theme::palette(false))
+            .is_some_and(|banner| banner.generates)
 }
 
 fn control_status(s: &State, view: &meeting_state::MeetingView) -> RecordingStatus {
@@ -677,6 +683,117 @@ pub(in crate::ui) fn status(s: &State, p: Palette) -> Option<El> {
         );
     }
     Some(c)
+}
+
+/// The live page's one status line: the most recent activity, with the recorded
+/// time after it when known, in a slot that is one line high in every phase.
+pub(in crate::ui) fn live_status_line(s: &State, p: Palette) -> El {
+    let (shown, elsewhere) = meeting_views(s);
+    let controls = meeting_state::controls(&shown, elsewhere.as_ref());
+    let live_session = session(s);
+    let elapsed = shown
+        .elapsed
+        .map(|elapsed| elapsed.as_secs())
+        .or_else(|| live_session.as_ref().map(|m| m.elapsed_ms() / 1000));
+    let with_time = |text: &str| match elapsed {
+        Some(seconds) if seconds > 0 => {
+            format!("{text} \u{b7} {} recorded", stamp(seconds))
+        }
+        _ => text.to_owned(),
+    };
+    let id = shown.id.as_deref();
+    let text = if id.is_some_and(|id| s.hex_finishing_failed(id)) {
+        Some(
+            roles::SMALL
+                .wrap(hex::stop::FINISHING_FAILED, p.warn)
+                .key("meeting-finishing-failed")
+                .role("alert"),
+        )
+    } else if s.on_live()
+        && live_session.as_ref().is_some_and(|m| {
+            m.phase == SavedPhase::Ended && m.terminal_reason == Some(TerminalReason::EndedInHex)
+        })
+    {
+        Some(
+            roles::SMALL
+                .wrap("Recording ended outside Sidenote.", p.soft)
+                .key("meeting-ended-in-hex")
+                .role("status"),
+        )
+    } else if id.is_some_and(|id| s.hex_finishing_transcript(id)) {
+        Some(
+            roles::SMALL
+                .wrap(with_time(hex::stop::FINISHING), p.soft)
+                .key("meeting-finishing-transcript")
+                .role("status"),
+        )
+    } else if controls
+        .iter()
+        .any(|control| matches!(control, meeting_state::Control::WritingNotes))
+    {
+        let label = id
+            .and_then(|id| s.ai_notes.jobs.get(id))
+            .filter(|job| matches!(job.state, JobState::Queued | JobState::Running))
+            .map(crate::ui::notes_status::job_label)
+            .unwrap_or_else(|| {
+                if id.is_some_and(|id| s.pending_notes_submissions.contains_key(id)) {
+                    "Preparing notes\u{2026}"
+                } else {
+                    crate::ui::notes_status::label(&JobState::Running)
+                }
+            });
+        Some(
+            roles::SMALL
+                .wrap(with_time(label), p.soft)
+                .key("meeting-writing-notes")
+                .role("status"),
+        )
+    } else if live_session.as_ref().is_some_and(|m| m.stale())
+        && matches!(
+            shown.state,
+            meeting_state::MeetingState::Paused | meeting_state::MeetingState::NotesReady { .. }
+        )
+    {
+        Some(
+            roles::SMALL
+                .wrap("New audio since these notes", p.soft)
+                .key("meeting-notes-stale"),
+        )
+    } else {
+        match shown.state {
+            meeting_state::MeetingState::Recording => {
+                let label = match elapsed {
+                    Some(seconds) if seconds > 0 => {
+                        format!("Recording \u{b7} {}", stamp(seconds))
+                    }
+                    _ => "Recording".to_owned(),
+                };
+                Some(
+                    roles::SMALL
+                        .wrap(label, p.soft)
+                        .key("live-status-text")
+                        .role("status"),
+                )
+            }
+            meeting_state::MeetingState::Paused => Some(
+                roles::SMALL
+                    .wrap(with_time("Paused"), p.soft)
+                    .key("meeting-recorded-time"),
+            ),
+            meeting_state::MeetingState::Ended => Some(
+                roles::SMALL
+                    .wrap(with_time("Recording stopped"), p.soft)
+                    .key("live-status-text")
+                    .role("status"),
+            ),
+            _ => None,
+        }
+    };
+    col()
+        .key("live-status")
+        .w_full()
+        .min_h(roles::SMALL.lh)
+        .children(text)
 }
 
 #[cfg(test)]
@@ -2706,7 +2823,10 @@ mod tests {
                 .expect("in-page finishing status");
             assert_eq!(status.role, "status");
             let text = status.text.as_deref().unwrap_or("");
-            assert_eq!(text, "Finishing the transcript\u{2026}");
+            assert_eq!(
+                text,
+                "Finishing the transcript\u{2026} \u{b7} 12:34 recorded"
+            );
             assert!(!text.contains("Hex"));
             assert_eq!(status.text_color, Some(p.soft));
             assert_ne!(status.text_color, Some(p.warn));

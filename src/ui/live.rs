@@ -3,6 +3,7 @@
 //! reader and personal-note writer remain independent of the notes engine.
 use super::{
     State, ask, hex, icons,
+    kit::tokens::Space,
     meeting::{self, note_frame::NoteFrame},
     roles,
     theme::Palette,
@@ -1877,7 +1878,16 @@ fn transcript_section(s: &State, live: &Live, p: Palette) -> El {
             .key("live-panel-note"),
         )
     } else if feed.lines.is_empty() {
-        let message = if live.phase == Phase::Paused {
+        let stopped = live.phase == Phase::Making || s.hex_stop_pending();
+        let message = if stopped {
+            empty_state(
+                "No live transcript",
+                "No words arrived while recording.",
+                None,
+                p,
+            )
+            .pt(0.0)
+        } else if live.phase == Phase::Paused {
             empty_state(
                 "No transcript yet",
                 "Words appear here while recording.",
@@ -1915,7 +1925,7 @@ fn transcript_section(s: &State, live: &Live, p: Palette) -> El {
             .py(6.0)
             .gap(8.0)
             .child(message.key("live-panel-note").role("status"))
-            .children((live.began.elapsed() > NO_FEED_AFTER && !live.scene).then(|| {
+            .children((!stopped && live.began.elapsed() > NO_FEED_AFTER && !live.scene).then(|| {
                 roles::META
                     .wrap(
                         "No words have arrived yet. The full transcript still appears after you stop.",
@@ -2026,17 +2036,24 @@ fn ask_fade(p: Palette) -> El {
 /// the built-in recorder's readiness message when it cannot start. Shared by
 /// the live, meeting and making pages.
 pub(super) fn finishing_failed_notice(_s: &State, p: Palette) -> El {
-    let notice = col().gap(8.0).child(
-        roles::SMALL
-            .wrap(hex::stop::FINISHING_FAILED, p.warn)
-            .key("meeting-finishing-failed")
-            .role("alert"),
-    );
+    col()
+        .gap(8.0)
+        .child(
+            roles::SMALL
+                .wrap(hex::stop::FINISHING_FAILED, p.warn)
+                .key("meeting-finishing-failed")
+                .role("alert"),
+        )
+        .children(recorder_problem(p))
+}
+
+/// Why the recorder cannot run now, when it cannot.
+fn recorder_problem(p: Palette) -> Option<El> {
     match sidenote::recorder::native_availability() {
-        sidenote_recorder::Availability::Ready => notice,
+        sidenote_recorder::Availability::Ready => None,
         sidenote_recorder::Availability::NeedsSetup(message)
         | sidenote_recorder::Availability::Unavailable(message) => {
-            notice.child(roles::SMALL.wrap(message, p.soft))
+            Some(roles::SMALL.wrap(message, p.soft))
         }
     }
 }
@@ -2053,12 +2070,13 @@ pub enum LiveTab {
     Transcript,
 }
 
-/// Whether the live page shows the Your notes | Transcript switch: recording or paused,
-/// except the close-failed stop-wait page, which keeps notes only.
+/// Whether the live page shows the Your notes | Transcript switch: in every
+/// phase with a session or a recording, except the close-failed stop-wait
+/// page, which keeps notes only.
 fn tabbed(s: &State) -> bool {
     s.live.as_ref().is_some_and(|live| {
         !(live.close_failed && s.hex_stop_pending())
-            && matches!(live.phase, Phase::Recording | Phase::Paused)
+            && matches!(live.phase, Phase::Recording | Phase::Paused | Phase::Making)
     })
 }
 
@@ -2123,25 +2141,35 @@ fn live_tab_row(s: &State, k: &Kit, p: Palette) -> El {
         }))
 }
 
+/// The problem banner the live page mounts under the notes once the recording is over.
+/// Progress stays in the status line.
+pub(super) fn live_banner(s: &State, p: Palette) -> Option<super::notes_status::MeetingBanner> {
+    let live = s.live.as_ref().filter(|live| live.phase == Phase::Making)?;
+    super::notes_status::multipart_banner(s, live.session.as_ref()?, p)
+        .filter(|banner| !banner.progress)
+}
+
 /// The notes editor: plain text, several lines, under the "Meeting at HH:MM" heading.
-fn notes_view(
-    s: &State,
-    k: &Kit,
-    p: Palette,
-    narrow: bool,
-    recording: RecordingStatus,
-    more: Option<El>,
-) -> El {
+fn notes_view(s: &State, k: &Kit, p: Palette, narrow: bool, more: Option<El>) -> El {
     let saving = s.live.as_ref().map(|l| l.saving.clone());
     let close_failed = s.live.as_ref().is_some_and(|live| live.close_failed);
-    let head = live_header(s, &heading(s), more, None, p);
+    let head = live_header(s, &heading(s), more, Some(live_status_line(s, p)), p);
     let notes_min_h = 2.0 * roles::READ.lh;
     let viewport_h = rune::memo::layout_with("live-scroll", |rect| rect[3]);
     let document_top = rune::memo::layout_with("live", |rect| rect[1]);
     let notes_top = rune::memo::layout_with("live-notes", |rect| rect[1]);
+    let banner = live_banner(s, p);
+    let banner_h = if banner.is_some() {
+        rune::memo::layout_with("live-notes-banner", |rect| rect[3]).unwrap_or(0.0)
+            + Space::X16
+            + Space::X8
+    } else {
+        0.0
+    };
     let notes_h = match (viewport_h, document_top, notes_top) {
         (Some(viewport_h), Some(document_top), Some(notes_top)) => {
-            (viewport_h - (notes_top - document_top) - live_page_bottom(s)).max(notes_min_h)
+            (viewport_h - (notes_top - document_top) - live_page_bottom(s) - banner_h)
+                .max(notes_min_h)
         }
         _ => notes_min_h,
     };
@@ -2168,29 +2196,6 @@ fn notes_view(
         .items_start()
         .gap(8.0)
         .child(head);
-    if let Some(session) = s.live.as_ref().and_then(|live| live.session.as_ref()) {
-        if matches!(recording, RecordingStatus::Ended | RecordingStatus::Paused) {
-            c = c.children(parts_status(s, p));
-        } else {
-            if s.hex_finishing_transcript(&session.id) {
-                c = c.child(
-                    roles::SMALL
-                        .wrap(hex::stop::FINISHING, p.soft)
-                        .key("meeting-finishing-transcript")
-                        .role("status"),
-                );
-            } else if s.hex_finishing_failed(&session.id) {
-                c = c.child(finishing_failed_notice(s, p));
-            }
-            if session.stale() {
-                c = c.child(
-                    roles::SMALL
-                        .wrap("New audio since these notes", p.soft)
-                        .key("meeting-notes-stale"),
-                );
-            }
-        }
-    }
     if close_failed || matches!(&saving, Some(Saving::Failed(_))) {
         let recovered = s
             .live
@@ -2254,7 +2259,7 @@ fn notes_view(
         );
     }
     let tabs = tabbed(s);
-    let top = if narrow { 4.0 } else { 8.0 };
+    let top = if narrow { Space::X4 } else { Space::X8 };
     if tabs {
         c = c.child(live_tab_row(s, k, p).mt(top));
     }
@@ -2262,7 +2267,16 @@ fn notes_view(
         && s.live
             .as_ref()
             .is_some_and(|live| live.tab == LiveTab::Transcript);
-    if !transcript_open {
+    let making_static = s.live.as_ref().is_some_and(|live| {
+        live.phase == Phase::Making && !s.live_notes.focused && live.session.is_some()
+    });
+    if !transcript_open && making_static {
+        c = c.child(
+            plain_notes(&s.live_notes.text, p)
+                .key("live-notes")
+                .mt(if tabs { Space::X0 } else { top }),
+        );
+    } else if !transcript_open {
         c = c.child(
             col()
                 .key("live-notes")
@@ -2272,12 +2286,26 @@ fn notes_view(
                 .scroll(ScrollSpec {
                     stick_bottom: false,
                 })
-                .mt(if tabs { 0.0 } else { top })
+                .mt(if tabs { Space::X0 } else { top })
                 .child(field),
         );
     }
     if transcript_open {
-        c = c.child(live_transcript(s, s.live.as_ref().unwrap(), p).mt(8.0));
+        c = c.child(live_transcript(s, s.live.as_ref().unwrap(), p).mt(Space::X8));
+    }
+    c = c.children(banner.map(|banner| {
+        col()
+            .key("live-notes-banner")
+            .w_full()
+            .mt(Space::X16)
+            .child(banner.element)
+    }));
+    if s.live
+        .as_ref()
+        .and_then(|live| live.session.as_ref())
+        .is_some_and(|session| s.hex_finishing_failed(&session.id))
+    {
+        c = c.children(recorder_problem(p).map(|problem| problem.mt(Space::X16)));
     }
     framed(s, c)
 }
@@ -2355,21 +2383,6 @@ fn live_header_with_back(
 
 fn making_view(s: &State, p: Palette, narrow: bool) -> El {
     let header = || live_header(s, &heading(s), None, None, p);
-    if let Some(session) = s.live.as_ref().and_then(|live| live.session.as_ref()) {
-        return framed(
-            s,
-            col()
-                .w_full()
-                .focus_return("live-title")
-                .gap(16.0)
-                .child(header())
-                .children(super::notes_status::multipart_banner(s, session, p))
-                .children(
-                    (!s.live_notes.text.is_empty()).then(|| your_notes(&s.live_notes.text, p)),
-                ),
-        );
-    }
-
     if s.live
         .as_ref()
         .is_some_and(|live| live.session.is_none() && live.meeting_id().is_none())
@@ -2583,6 +2596,17 @@ fn making_view(s: &State, p: Palette, narrow: bool) -> El {
     framed(s, c)
 }
 
+/// The user's own notes as plain text, with the same line spacing as the editor.
+fn plain_notes(notes: &str, p: Palette) -> El {
+    col().w_full().children(notes.lines().map(|line| {
+        if line.trim().is_empty() {
+            el().h(roles::READ.lh)
+        } else {
+            roles::READ.wrap(line, p.body)
+        }
+    }))
+}
+
 /// The user's own notes as paragraphs in a quiet card, with a small caption. Shared with the
 /// meeting page.
 pub fn your_notes(notes: &str, p: Palette) -> El {
@@ -2606,7 +2630,8 @@ pub fn your_notes(notes: &str, p: Palette) -> El {
         .child(body)
 }
 
-fn stopping_view(s: &State, p: Palette, timed_out: bool) -> El {
+fn stopping_view(s: &State, k: &Kit, p: Palette, narrow: bool) -> El {
+    let timed_out = s.hex_stop_unconfirmed();
     let abandon = timed_out && s.hex_stop_wait_abandonable();
     let status = if abandon {
         hex::stop::STOP_WAIT_MESSAGE
@@ -2615,16 +2640,32 @@ fn stopping_view(s: &State, p: Palette, timed_out: bool) -> El {
     } else {
         hex::stop::FINISHING
     };
+    let body = match &s.live {
+        Some(live) if live.tab == LiveTab::Transcript => live_transcript(s, live, p).mt(Space::X8),
+        _ => plain_notes(&s.live_notes.text, p).key("live-notes"),
+    };
     framed(
         s,
         col()
             .key("live-stop-progress")
             .focus_return("live-title")
             .w_full()
-            .gap(16.0)
-            .child(live_header(s, &heading(s), None, None, p))
-            .child(roles::SECTION.wrap(status, p.ink).role("status"))
-            .child(roles::SMALL.wrap("You can leave this page", p.soft))
+            .items_start()
+            .gap(Space::X8)
+            .child(live_header(
+                s,
+                &heading(s),
+                None,
+                Some(roles::SMALL.wrap(status, p.soft).role("status")),
+                p,
+            ))
+            .child(live_tab_row(s, k, p).mt(if narrow { Space::X4 } else { Space::X8 }))
+            .child(body)
+            .child(
+                roles::SMALL
+                    .wrap("You can leave this page", p.soft)
+                    .mt(Space::X16),
+            )
             .children(abandon.then(|| {
                 quiet_button(hex::stop::STOP_WAIT_ACTION, "live-stop-abandon", p)
                     .self_start()
@@ -2636,29 +2677,28 @@ fn stopping_view(s: &State, p: Palette, timed_out: bool) -> El {
                     .self_start()
                     .px(0.0)
                     .on_press(|s: &mut State| s.hex_recheck_stop())
-            }))
-            .children(
-                (!s.live_notes.text.trim().is_empty()).then(|| your_notes(&s.live_notes.text, p)),
-            ),
+            })),
     )
 }
 
 pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -> El {
     let phase = s.live.as_ref().map_or(Phase::Recording, |l| l.phase);
-    let status = RecordingStatus::for_live(s, s.live.as_ref());
     let stopping = s.hex_stop_pending();
     let body = if s.live.as_ref().is_some_and(|l| l.close_failed) {
-        notes_view(s, k, p, narrow, status, None)
+        notes_view(s, k, p, narrow, None)
     } else if stopping {
-        stopping_view(s, p, s.hex_stop_unconfirmed())
-    } else if phase == Phase::Making && !s.live_notes.focused {
+        stopping_view(s, k, p, narrow)
+    } else if phase == Phase::Making
+        && !s.live_notes.focused
+        && s.live.as_ref().is_some_and(|live| live.session.is_none())
+    {
         making_view(s, p, narrow)
     } else {
         let more = s
             .paused_delete_id()
             .filter(|_| s.delete_available())
             .map(|id| super::more::live_delete_menu(s, k, id, p, layer));
-        notes_view(s, k, p, narrow, status, more)
+        notes_view(s, k, p, narrow, more)
     };
     let meeting_frame = meeting::MeetingFrame::new(s);
     let mut doc = col()
@@ -2808,6 +2848,7 @@ mod writer_tests {
                 super::super::theme::palette(false),
             )
             .unwrap()
+            .element
         }
         let submission = Arc::new(());
         let mut state = State::new();
@@ -2870,7 +2911,8 @@ mod writer_tests {
     #[test]
     fn stopping_and_no_id_making_views_have_no_meetings_text_link() {
         fn stopping(s: &State, _: &mut rune::Cx<State>) -> El {
-            stopping_view(s, super::super::theme::palette(false), false)
+            let p = super::super::theme::palette(false);
+            stopping_view(s, &super::super::theme::kit(&p), p, true)
         }
         fn no_id(s: &State, _: &mut rune::Cx<State>) -> El {
             making_view(s, super::super::theme::palette(false), true)
@@ -3567,5 +3609,5 @@ pub(super) use meeting_state::recording_elapsed_secs;
 pub(super) use parts_scene::scene as parts_scene;
 pub(super) use recording_control::{
     RecordingStatus, generate_pill, generate_pill_in_stack, generate_pill_shown,
-    live_ask_bar_mounted, parts_control, recording_note, status as parts_status,
+    live_ask_bar_mounted, live_status_line, parts_control, recording_note, status as parts_status,
 };

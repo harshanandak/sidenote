@@ -826,11 +826,11 @@ mod tests {
                     });
                     check(&mut rt, expected, scene);
                 }
-                assert!(
-                    rt.elements()
-                        .iter()
-                        .any(|e| e.text.as_deref() == Some("Writing notes"))
-                );
+                assert!(rt.elements().iter().any(|e| {
+                    e.text
+                        .as_deref()
+                        .is_some_and(|text| text.starts_with("Writing notes"))
+                }));
                 rt.update(|s, _| {
                     s.hex = Default::default();
                     hex::stop::scene(s, false);
@@ -1302,4 +1302,141 @@ mod tests {
         assert!(rt.state.on_hex());
         check(&rt, "settings");
     });
+
+    facts_fixture!(
+        post_meeting_states_keep_tabs_notes_and_one_status_line,
+        |rt| {
+            let status_keys = [
+                "live-status-text",
+                "meeting-recorded-time",
+                "meeting-finishing-transcript",
+                "meeting-writing-notes",
+                "meeting-ended-in-hex",
+                "meeting-notes-stale",
+                "meeting-finishing-failed",
+            ];
+            for (size, desktop) in [((1320.0, 820.0), true), ((360.0, 780.0), false)] {
+                rt.set_viewport(size, 1.0);
+                let mut baseline: Option<(f32, f32)> = None;
+                for scene in ["recording", "paused", "finishing", "writing", "failed"] {
+                    rt.update(|s, _| {
+                        s.sidebar_open.set(desktop);
+                        s.drawer_open.set(false);
+                        parts_scene(s, scene);
+                        s.runner_found.clear();
+                        s.agents_rechecked = false;
+                    });
+                    settle(&mut rt);
+                    assert!(
+                        rt.state.on_live(),
+                        "{scene} at {size:?} is not the live page"
+                    );
+                    let tabs_y = element(&rt, "live-view").rect[1];
+                    let notes_y = element(&rt, "live-notes").rect[1];
+                    match baseline {
+                        None => baseline = Some((tabs_y, notes_y)),
+                        Some((tabs0, notes0)) => {
+                            assert!(
+                                (tabs_y - tabs0).abs() <= 0.5,
+                                "{scene} at {size:?}: tabs y {tabs_y} vs recording {tabs0}"
+                            );
+                            assert!(
+                                (notes_y - notes0).abs() <= 0.5,
+                                "{scene} at {size:?}: notes y {notes_y} vs recording {notes0}"
+                            );
+                        }
+                    }
+                    let status_count = rt
+                        .elements()
+                        .iter()
+                        .filter(|e| {
+                            !e.exiting && e.key.as_deref().is_some_and(|k| status_keys.contains(&k))
+                        })
+                        .count();
+                    assert_eq!(status_count, 1, "{scene} at {size:?}");
+                    if scene == "failed" {
+                        let generating = [
+                            "meeting-generate",
+                            "notes-state-make",
+                            "notes-state-retry",
+                            "notes-state-first-part",
+                        ];
+                        let count = rt
+                            .elements()
+                            .iter()
+                            .filter(|e| {
+                                !e.exiting
+                                    && e.key.as_deref().is_some_and(|k| generating.contains(&k))
+                            })
+                            .count();
+                        assert_eq!(count, 1, "{scene} at {size:?}");
+                        assert!(
+                            rt.find("meeting-generate").is_none(),
+                            "failed at {size:?}: pill duplicates the banner action"
+                        );
+                    }
+                    let elements = rt.elements();
+                    let ask_text = elements
+                        .iter()
+                        .find(|e| !e.exiting && e.text.as_deref() == Some("No AI tool found"))
+                        .unwrap_or_else(|| {
+                            panic!("{scene} at {size:?}: no-agent ask text missing")
+                        });
+                    let ask_left = ask_text.rect[0] + ask_text.inset[0];
+                    let pill_left = element(&rt, "ask-pill").rect[0];
+                    let capsule_right = rt
+                        .elements()
+                        .iter()
+                        .find(|e| !e.exiting && e.key.as_deref() == Some("recording-logo-pill"))
+                        .map(|e| e.rect[0] + e.rect[2]);
+                    let bound = capsule_right
+                        .filter(|right| *right <= ask_left)
+                        .map_or(pill_left, |right| right.max(pill_left));
+                    assert!(
+                        ask_left - bound >= 7.5,
+                        "{scene} at {size:?}: ask text at {ask_left}, bound {bound}"
+                    );
+                }
+
+                rt.update(|s, _| {
+                    let live = s.live.as_mut().unwrap();
+                    live.phase = Phase::Paused;
+                    live.session.as_mut().unwrap().phase = SavedPhase::Paused;
+                });
+                settle(&mut rt);
+                assert!(rt.find("live-notes-banner").is_none());
+                assert!(
+                    rt.find("meeting-generate").is_some(),
+                    "paused at {size:?}: no way to generate notes"
+                );
+
+                rt.update(|s, _| hex::stop::scene(s, false));
+                settle(&mut rt);
+                assert!(rt.find("live-stop-progress").is_some());
+                let (tabs0, notes0) = baseline.unwrap();
+                for (key, expected) in [("live-view", tabs0), ("live-notes", notes0)] {
+                    let y = element(&rt, key).rect[1];
+                    assert!(
+                        (y - expected).abs() <= 0.5,
+                        "stopping at {size:?}: {key} y {y} vs recording {expected}"
+                    );
+                }
+                rt.update(|s, _| {
+                    let live = s.live.as_mut().unwrap();
+                    live.feed.lock().unwrap().lines.clear();
+                    live.tab = LiveTab::Transcript;
+                });
+                settle(&mut rt);
+                assert!(rt.find("live-tx-empty").is_some());
+                assert!(
+                    !rt.elements().iter().any(|e| e
+                        .text
+                        .as_deref()
+                        .is_some_and(|text| text.starts_with("Listening"))),
+                    "a stopped recording still says it is listening at {size:?}"
+                );
+                rt.update(|s, _| s.hex = Default::default());
+            }
+        }
+    );
 }

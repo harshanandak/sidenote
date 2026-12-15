@@ -352,14 +352,27 @@ pub(super) fn multipart_banner(
     s: &State,
     session: &core::meeting_parts::Meeting,
     p: Palette,
-) -> Option<El> {
+) -> Option<MeetingBanner> {
     let id = &session.id;
     let meeting = s.meetings.iter().find(|m| m.id == *id);
     let phase = phase_for(s, id, Some(session), meeting);
     if phase == Phase::Job {
-        return banner_with(s, id, s.ai_notes.jobs.get(id)?, p, true);
+        let job = s.ai_notes.jobs.get(id)?;
+        let error = is_failure(&job.state);
+        let progress = matches!(job.state, JobState::Queued | JobState::Running);
+        return banner_with(s, id, job, p, true).map(|element| MeetingBanner {
+            element,
+            error,
+            generates: job_banner_generates(job),
+            progress,
+        });
     }
-    phase_banner(s, id, phase, p)
+    phase_banner(s, id, phase, p).map(|element| MeetingBanner {
+        element,
+        error: false,
+        generates: phase == Phase::Requested && s.notes_request_problem().is_none(),
+        progress: phase == Phase::Preparing,
+    })
 }
 
 pub(in crate::ui) fn job_in_progress(s: &State, m: &Meeting) -> bool {
@@ -371,6 +384,8 @@ pub(in crate::ui) struct MeetingBanner {
     pub error: bool,
     /// Whether the banner has a button that writes this meeting's summary.
     pub generates: bool,
+    /// Whether the banner is the one-line progress row.
+    pub progress: bool,
 }
 
 fn job_banner_generates(job: &Job) -> bool {
@@ -398,6 +413,7 @@ pub(in crate::ui) fn meeting_banner(s: &State, m: &Meeting, p: Palette) -> Optio
                 element,
                 error,
                 generates: job_banner_generates(&job),
+                progress: matches!(job.state, JobState::Queued | JobState::Running),
             })
         }
         Phase::Draft => None,
@@ -405,6 +421,7 @@ pub(in crate::ui) fn meeting_banner(s: &State, m: &Meeting, p: Palette) -> Optio
             element,
             error: false,
             generates: phase == Phase::Requested && s.notes_request_problem().is_none(),
+            progress: phase == Phase::Preparing,
         }),
     }
 }
@@ -524,8 +541,10 @@ fn banner_with(s: &State, id: &str, job: &Job, p: Palette, show_engine: bool) ->
         }
     }
     let mut buttons = row().w_full().flex_wrap().gaps(8.0, 8.0);
+    let mut has_action = false;
     match job.state {
         JobState::NoHelper => {
+            has_action = true;
             buttons = buttons.child(
                 widgets::button(
                     "Choose an AI tool",
@@ -537,6 +556,7 @@ fn banner_with(s: &State, id: &str, job: &Job, p: Palette, show_engine: bool) ->
             )
         }
         JobState::NeedsClick => {
+            has_action = true;
             buttons = buttons.child(request_button(
                 "Generate notes",
                 id,
@@ -550,6 +570,7 @@ fn banner_with(s: &State, id: &str, job: &Job, p: Palette, show_engine: bool) ->
         | JobState::BackendError { .. }
         | JobState::HelperAuth { .. }
         | JobState::HelperLimit { .. } => {
+            has_action = true;
             buttons = buttons
                 .child(request_button(
                     "Try again",
@@ -570,6 +591,7 @@ fn banner_with(s: &State, id: &str, job: &Job, p: Palette, show_engine: bool) ->
                 )
         }
         JobState::TimedOut | JobState::BadOutput | JobState::ContextTooLong { .. } => {
+            has_action = true;
             buttons = buttons.child(request_button(
                 "Try again",
                 id,
@@ -583,6 +605,7 @@ fn banner_with(s: &State, id: &str, job: &Job, p: Palette, show_engine: bool) ->
             }
         }
         JobState::TooLong { .. } => {
+            has_action = true;
             buttons = buttons.child(request_button(
                 "Write summary from the first 4 hours",
                 id,
@@ -593,6 +616,7 @@ fn banner_with(s: &State, id: &str, job: &Job, p: Palette, show_engine: bool) ->
             ))
         }
         JobState::Done { fallback: true, .. } => {
+            has_action = true;
             let id = id.to_string();
             buttons = buttons.child(edit_button(p)).child(
                 button("Dismiss", "notes-state-dismiss", p).on_press(move |s: &mut State| {
@@ -603,6 +627,7 @@ fn banner_with(s: &State, id: &str, job: &Job, p: Palette, show_engine: bool) ->
         _ => {}
     }
     if let JobState::BackendError { exit: Some(_), .. } = job.state {
+        has_action = true;
         let key = id.to_string();
         buttons = buttons.child(
             widgets::button("Details", "notes-error-details", ButtonRole::Secondary, p)
@@ -615,7 +640,10 @@ fn banner_with(s: &State, id: &str, job: &Job, p: Palette, show_engine: bool) ->
                 }),
         );
     }
-    c = c.child(buttons.children(use_codex_button(s, id, job, "notes-use-codex", p)));
+    let codex = use_codex_button(s, id, job, "notes-use-codex", p);
+    if has_action || codex.is_some() {
+        c = c.child(buttons.children(codex));
+    }
     if let JobState::BackendError {
         exit: Some(code), ..
     } = job.state
@@ -787,7 +815,9 @@ mod tests {
                 requested_parts: 1,
                 ..Default::default()
             };
-            multipart_banner(s, &session, super::super::theme::palette(false)).unwrap()
+            multipart_banner(s, &session, super::super::theme::palette(false))
+                .unwrap()
+                .element
         }
         let mut state = State::new();
         state.ai_notes.settings = Some(core::notes::NotesSettings {
@@ -1221,7 +1251,9 @@ mod tests {
                 requested_parts: 1,
                 ..Default::default()
             };
-            multipart_banner(s, &session, super::super::theme::palette(false)).unwrap()
+            multipart_banner(s, &session, super::super::theme::palette(false))
+                .unwrap()
+                .element
         }
         fn meeting_view(s: &State, _: &mut rune::Cx<State>) -> El {
             let m = s.meetings.iter().find(|m| m.id == ID).unwrap();
