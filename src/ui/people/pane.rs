@@ -315,7 +315,9 @@ fn person_card(s: &State, person: &Person, k: &Kit, p: Palette, shown: [usize; 2
         .iter()
         .filter(|task| {
             let owner = task.owner.as_deref();
-            !task.done && owner.is_some_and(|owner| key(&teams.owner_name(owner)) == id)
+            s.config.features.tasks
+                && !task.done
+                && owner.is_some_and(|owner| key(&teams.owner_name(owner)) == id)
         })
         .collect();
     let today = chrono::Local::now().date_naive();
@@ -438,7 +440,12 @@ fn person_card(s: &State, person: &Person, k: &Kit, p: Palette, shown: [usize; 2
                     }),
                 )
                 .child(property("Meetings", meetings, p))
-                .child(property("Open tasks", person.open.to_string(), p))
+                .children(
+                    s.config
+                        .features
+                        .tasks
+                        .then(|| property("Open tasks", person.open.to_string(), p)),
+                )
                 .children(
                     (!person.aliases.is_empty())
                         .then(|| property("Also known as", person.aliases.join(", "), p)),

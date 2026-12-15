@@ -108,6 +108,12 @@ fn person_pane_orders_open_tasks_before_meetings_and_hides_empty_sections() {
     rt.update(|s, _| s.question = TextEdit::new("my draft"));
     tap(&mut rt, "person-prompt-prep my next meeting with priya");
     assert_eq!(rt.state.question.text, "my draft");
+    rt.update(|s, _| s.config.features.tasks = false);
+    settle(&mut rt);
+    assert!(rows(&pane(&rt), "tasks").is_empty());
+    rt.update(|s, _| s.config.features.tasks = true);
+    settle(&mut rt);
+    assert!(!rows(&pane(&rt), "tasks").is_empty());
     rt.update(|s, _| s.tasks.all.clear());
     settle(&mut rt);
     let card = pane(&rt);
