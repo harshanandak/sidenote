@@ -2208,7 +2208,7 @@ mod tests {
             id: id.clone(),
             phase: meeting_parts::Phase::Ended,
             parts: vec![meeting_parts::Part {
-                id: format!("{id}-part"),
+                id: format!("{id}-1"),
                 started_ms: 1,
                 duration_ms: 60_000,
             }],
