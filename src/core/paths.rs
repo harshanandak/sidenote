@@ -10,6 +10,29 @@ struct Paths {
 }
 static PATHS: OnceLock<Paths> = OnceLock::new();
 thread_local! {static READ_ONLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };}
+thread_local! {
+    static TEST_SCOPED: std::cell::RefCell<Option<TestScopedPaths>> =
+        const { std::cell::RefCell::new(None) };
+}
+#[doc(hidden)]
+pub type TestScopedPaths = (Option<PathBuf>, Option<PathBuf>, Option<PathBuf>);
+#[doc(hidden)]
+pub fn set_test_scoped_paths(paths: TestScopedPaths) -> Option<TestScopedPaths> {
+    TEST_SCOPED.with(|scoped| scoped.borrow_mut().replace(paths))
+}
+#[doc(hidden)]
+pub fn restore_test_scoped_paths(previous: Option<TestScopedPaths>) {
+    TEST_SCOPED.with(|scoped| *scoped.borrow_mut() = previous);
+}
+fn test_scoped(slot: usize) -> Option<Option<PathBuf>> {
+    TEST_SCOPED.with(|scoped| {
+        scoped.borrow().as_ref().map(|paths| match slot {
+            0 => paths.0.clone(),
+            1 => paths.1.clone(),
+            _ => paths.2.clone(),
+        })
+    })
+}
 
 #[cfg(any(
     test,
@@ -118,6 +141,9 @@ pub(super) fn read_only() -> bool {
         || PATHS.get().is_some_and(|p| p.read_only)
 }
 pub(super) fn data() -> Option<PathBuf> {
+    if let Some(Some(path)) = test_scoped(0) {
+        return Some(path);
+    }
     #[cfg(test)]
     {
         #[cfg(all(target_os = "linux", feature = "asr-runtime"))]
@@ -136,6 +162,9 @@ pub(super) fn data() -> Option<PathBuf> {
     }
 }
 pub(super) fn meetings() -> Option<PathBuf> {
+    if let Some(Some(path)) = test_scoped(1) {
+        return Some(path);
+    }
     #[cfg(test)]
     {
         Some(crate::test_home().join("meetings"))
@@ -152,6 +181,9 @@ pub(super) fn meetings() -> Option<PathBuf> {
     }
 }
 pub(super) fn peers() -> Option<PathBuf> {
+    if let Some(Some(path)) = test_scoped(2) {
+        return Some(path);
+    }
     #[cfg(test)]
     {
         Some(crate::test_home().join("peers"))

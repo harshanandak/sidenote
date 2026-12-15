@@ -1,5 +1,50 @@
 use std::{path::PathBuf, sync::OnceLock};
 
+/// Per-test temporary root for filesystem-mutating tests.
+///
+/// `isolate()` installs one process-wide root, so tests running in parallel
+/// threads share state and recording folders: one test's leftover manifest or
+/// pending record inside another test's adoption window makes its adoption
+/// scan reject an otherwise valid candidate. Hold a `Scoped` for the whole
+/// test; its state, meetings and peers folders start empty and are removed
+/// on drop. The override is thread-local, so keep the filesystem work this
+/// scopes on the test thread itself.
+#[allow(dead_code)]
+pub struct Scoped {
+    _root: tempfile::TempDir,
+    previous: Option<sidenote::core::TestScopedPaths>,
+}
+
+impl Drop for Scoped {
+    fn drop(&mut self) {
+        sidenote::core::restore_test_scoped_paths(self.previous.take());
+    }
+}
+
+#[allow(dead_code)]
+pub fn scoped() -> Scoped {
+    isolate();
+    let project = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let parent = project.join("target/test-storage");
+    std::fs::create_dir_all(&parent).expect("create isolated test storage");
+    let root = tempfile::tempdir_in(parent).expect("create scoped test home");
+    let state = root.path().join("state");
+    let meetings = root.path().join("meetings");
+    let peers = root.path().join("peers");
+    for folder in [&state, &meetings, &peers] {
+        std::fs::create_dir_all(folder).expect("create scoped test folder");
+    }
+    let previous = sidenote::core::set_test_scoped_paths((
+        Some(state.clone()),
+        Some(meetings.clone()),
+        Some(peers.clone()),
+    ));
+    Scoped {
+        _root: root,
+        previous,
+    }
+}
+
 pub fn isolate() {
     static ROOT: OnceLock<tempfile::TempDir> = OnceLock::new();
     ROOT.get_or_init(|| {

@@ -1361,6 +1361,48 @@ fn completion_waits_when_another_part_is_inside_the_resume_window() {
 }
 
 #[test]
+fn competing_manifest_in_the_window_blocks_adoption_until_it_leaves() {
+    let root = tempfile::tempdir().unwrap();
+    let state = root.path();
+    let hex = state.join("hex");
+    let mut pending = Meeting::pending(state, 100).unwrap();
+    part(&hex, "100-1", 1000, "recording");
+    part(&hex, "110-2", 1000, "recording");
+
+    assert!(
+        !pending
+            .adopt_part(state, &hex, Some("100-1"), true)
+            .unwrap()
+    );
+    let reason = pending
+        .adoption_rejection_reason(state, &hex, Some("100-1"), true)
+        .expect("a competing manifest is a named rejection, not a bare false");
+    assert!(
+        reason.contains("Could not identify the resumed recording"),
+        "{reason}"
+    );
+    assert_eq!(
+        read(state, &pending.id).unwrap().unwrap().pending_start_ms,
+        Some(100)
+    );
+    assert!(owner(state, "100-1").unwrap().is_none());
+
+    fs::remove_dir_all(hex.join("110-2")).unwrap();
+    assert!(
+        pending
+            .adoption_rejection_reason(state, &hex, Some("100-1"), true)
+            .is_none()
+    );
+    assert!(
+        pending
+            .adopt_part(state, &hex, Some("100-1"), true)
+            .unwrap()
+    );
+    assert_eq!(pending.pending_start_ms, None);
+    assert_eq!(pending.parts.last().unwrap().id, "100-1");
+}
+
+#[test]
 fn listener_claim_wins_against_a_stale_external_adoption() {
     let root = tempfile::tempdir().unwrap();
     let state = root.path();
