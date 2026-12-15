@@ -56,6 +56,7 @@ pub(super) struct MatrixData {
     pub(super) total_waiting: usize,
     pub(super) total_remembered: usize,
     pub(super) total_disagrees: usize,
+    /// The busiest cell of a single note. The folded row adds up many and would pale the rest.
     pub(super) max_waiting: usize,
     pub(super) older_notes: usize,
 }
@@ -268,7 +269,6 @@ fn build_from(counts: &Counts, meetings: &[sidenote::core::Meeting]) -> MatrixDa
         total_waiting += row.waiting;
         total_remembered += row.remembered;
         total_disagrees += row.disagrees;
-        // The folded row adds up many notes and would leave every single note pale.
         if !row.folded {
             for cell in &row.cells {
                 max_waiting = max_waiting.max(cell.waiting);
@@ -345,7 +345,7 @@ pub(super) fn moved(
             .unwrap_or((row, col));
     }
     let next = if col_delta < 0 {
-        filled(row).filter(|c| *c < col).last()
+        filled(row).rfind(|c| *c < col)
     } else {
         filled(row).find(|c| *c > col)
     };
@@ -487,8 +487,8 @@ fn cell_el(
         .fill(cell_fill(cell, data.max_waiting, p))
         .on_press(move |s: &mut State| open_cell(s, &note, kind, folded));
     if is_selected {
-        // The grid is one Tab stop, so this cell shows its focus ring.
-        cell = cell.outline(Space::X2, Space::X0, p.accent);
+        let focus_ring = p.accent;
+        cell = cell.outline(Space::X2, Space::X0, focus_ring);
     }
     cell
 }
@@ -821,7 +821,6 @@ mod tests {
             "Vendor pilot sync, Decision: 9 waiting, 4 remembered, 1 disagrees"
         );
         assert_eq!(moved(&data, (1, visible), 0, 1), (1, visible));
-        // Beta has no decision, so moving up lands on its nearest filled cell.
         assert_eq!(moved(&data, (1, visible), -1, 0), (0, 0));
         assert_eq!(moved(&data, (0, 0), 0, 1), (0, 2));
         assert_ne!(decision, visible);
