@@ -1,4 +1,5 @@
 use super::*;
+use crate::ui::kit::tokens::Space;
 
 pub(super) fn pending_only(tab: Tab) -> bool {
     matches!(tab, Tab::Review | Tab::Conflicts)
@@ -42,7 +43,7 @@ thread_local! {
     static FILTER_COUNT_SEARCHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-type FilterCounts = [(Tab, &'static str, usize); 4];
+pub(super) type FilterCounts = [(Tab, &'static str, usize); 4];
 
 pub(super) struct CachedFilterCounts {
     search: String,
@@ -54,7 +55,7 @@ pub(super) struct CachedFilterCounts {
     counts: FilterCounts,
 }
 
-fn filter_counts(m: &MemState) -> FilterCounts {
+pub(super) fn filter_counts(m: &MemState) -> FilterCounts {
     let search = m.search.text.trim();
     // Review status follows the local zone's day boundaries, which can move without any input
     // here, so that scope recounts every time.
@@ -120,34 +121,77 @@ fn compute_filter_counts(m: &MemState, query: &str) -> FilterCounts {
     ]
 }
 
-pub(super) fn toolbar(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
+pub(super) fn toolbar(
+    s: &State,
+    k: &Kit,
+    p: Palette,
+    layer: &mut Vec<El>,
+    counts: &FilterCounts,
+    narrow: bool,
+) -> El {
     let m = &s.memory;
-    let filters = row().w_full().flex_wrap().gap(8.0).items_center().children(
-        filter_counts(m).into_iter().map(|(choice, name, count)| {
-            button(
-                format!("{name} {count}"),
-                format!("memory-view-{name}"),
-                m.tab == choice,
-                p,
-            )
-            .on_press(move |s: &mut State| s.set_memory_view(choice))
-        }),
-    );
-    landing::toolbar(s, k, p, layer)
-        .child(roles::CONTROL.wrap(
-            if pending_only(m.tab) {
-                "Auto · Deck"
-            } else {
-                "Auto · List"
-            },
-            p.soft,
-        ))
-        .child(filters)
+    let pills = row()
+        .key("memory-views")
+        .role("radiogroup")
+        .label("Show")
+        .focus_group()
+        .flex_wrap()
+        .gap(Space::X6)
+        .items_center()
+        .min_w(0.0)
+        .max_w_full()
+        .children(
+            counts
+                .iter()
+                .enumerate()
+                .map(|(index, (choice, name, count))| {
+                    let choice = *choice;
+                    let selected = m.tab == choice;
+                    button(
+                        format!("{name} {count}"),
+                        format!("memory-view-{name}"),
+                        selected,
+                        p,
+                    )
+                    .px(if narrow { Space::X8 } else { Space::X12 })
+                    .role("radio")
+                    .label(format!("{name} {count}"))
+                    .checked(selected)
+                    .position_in_set(index + 1, counts.len())
+                    .focus_selected(selected)
+                    .focus_ring(2.0, 1.0, p.accent)
+                    .on_press(move |s: &mut State| s.set_memory_view(choice))
+                    .on_key(move |s: &mut State, event, tx| {
+                        if event.mods != rune::Mods::default() {
+                            return false;
+                        }
+                        match event.key {
+                            Key::Enter if !tx.key_repeat() => s.set_memory_view(choice),
+                            Key::Down | Key::Up => return on_key(s, event, tx),
+                            _ => return false,
+                        }
+                        true
+                    })
+                }),
+        );
+    let divider = el().w(Space::X1).h(Space::X16).fill(p.line).a11y_hidden();
+    let row2 = row()
+        .w_full()
+        .flex_wrap()
+        .gap(Space::X6)
+        .items_center()
+        .child(pills)
+        .children((!narrow).then_some(divider))
+        .child(landing::chips(s, k, p, layer))
         .children(s.memory.diary_claim_only.then(|| {
             button("Saved claims from Diary ×", "memory-clear-diary", false, p)
                 .label("Clear Saved claims from Diary")
                 .on_press(State::clear_diary_claim_scope)
-        }))
+        }));
+    col()
+        .w_full()
+        .child(row2)
+        .children((!narrow).then(|| landing::key_hints(s, p)))
 }
 
 #[cfg(test)]
@@ -200,7 +244,14 @@ mod tests {
             .take(12)
         {
             state.memory.tab = tab;
-            let _ = toolbar(&state, &kit, palette, &mut Vec::new());
+            let _ = toolbar(
+                &state,
+                &kit,
+                palette,
+                &mut Vec::new(),
+                &filter_counts(&state.memory),
+                false,
+            );
         }
         assert_eq!(FILTER_COUNT_SEARCHES.get(), 1, "12 toolbar rebuilds");
 

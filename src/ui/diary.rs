@@ -1669,7 +1669,7 @@ mod tests {
         assert!(state.on_memory());
         assert_eq!(state.memory.kind, None);
         assert_eq!(state.memory.shown_ids(), ["sample"]);
-        state.clear_memory_pending();
+        state.set_memory_view(Tab::All);
         assert_eq!(state.memory.tab, Tab::All);
         assert_eq!(state.memory.kind, None);
         let mut reopened = State::new();

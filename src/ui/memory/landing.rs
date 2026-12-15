@@ -3,20 +3,35 @@ use super::*;
 use crate::ui::widgets::ButtonDisabled;
 use crate::ui::{cards, icons};
 
-pub(super) fn count(s: &State, p: Palette) -> El {
-    let n = s.memory.proposals.len() + s.memory.comments_not_used.len();
-    roles::SMALL
-        .wrap(
-            if n == 0 {
-                "Nothing needs you right now.".into()
-            } else if n == 1 {
-                "1 thing needs you".into()
-            } else {
-                format!("{n} things need you")
-            },
-            p.soft,
-        )
-        .key("memory-count")
+pub(super) fn count(s: &State, p: Palette, counts: &layout::FilterCounts) -> El {
+    let (pending, review, all, accepted) = (counts[0].2, counts[1].2, counts[2].2, counts[3].2);
+    let waiting = (pending > 0).then(|| format!("{pending} waiting"));
+    let remembered = (accepted > 0).then(|| format!("{accepted} remembered"));
+    let parts: Vec<String> = match s.memory.tab {
+        Tab::Review => vec![
+            waiting,
+            (review > 0).then(|| format!("{review} disagree")),
+            remembered,
+        ],
+        Tab::Conflicts => {
+            vec![(review > 0).then(|| format!("{review} disagree with what is remembered"))]
+        }
+        Tab::All => vec![
+            (all > 0).then(|| plural(all, "fact", "facts")),
+            waiting,
+            remembered,
+        ],
+        Tab::Accepted => vec![remembered],
+    }
+    .into_iter()
+    .flatten()
+    .collect();
+    let text = if parts.is_empty() {
+        "Nothing needs you right now.".to_string()
+    } else {
+        parts.join(" \u{b7} ")
+    };
+    roles::SMALL.line(text, p.soft).key("memory-count")
 }
 
 pub(super) fn search(s: &State, k: &Kit, p: Palette) -> El {
@@ -25,7 +40,7 @@ pub(super) fn search(s: &State, k: &Kit, p: Palette) -> El {
         .plain()
         .leading_icon(&icons::SEARCH)
         .leading_icon_size(icons::ROW)
-        .placeholder("Ask or search what Sidenote remembers")
+        .placeholder("Ask or search memory")
         .on_edit(|s: &mut State| &mut s.memory.search)
         .on_change(|s: &mut State, _| s.clear_diary_claim_scope())
         .on_key(search_key)
@@ -47,154 +62,118 @@ pub(super) fn search(s: &State, k: &Kit, p: Palette) -> El {
         .border(1.0, p.line)
         .radius(8.0)
         .fill(p.card)
-        .grow(1.0)
         .min_w(0.0)
 }
 
-fn filter_chip(
-    s: &State,
-    k: &Kit,
-    p: Palette,
-    layer: &mut Vec<El>,
-    kind: FilterMenu,
-    name: &str,
-    key: &str,
-) -> El {
+pub(super) fn filter_menu(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
     let m = &s.memory;
-    let open = m.filter_menu == Some(kind);
+    let open = m.filter_menu;
     let trigger = crate::ui::widgets::button(
-        format!("{name} \u{25be}"),
-        key,
+        "Filter \u{25be}",
+        "memory-filter",
         crate::ui::widgets::ButtonRole::Secondary,
         p,
     )
     .expanded(open)
     .on_press(move |s: &mut State| {
-        s.memory.filter_menu = if open { None } else { Some(kind) };
+        s.memory.filter_menu = !s.memory.filter_menu;
     });
-    let mut menu = Menu::new(format!("{key}-menu"))
+    let mut menu = Menu::new("memory-filter-menu")
         .trigger(trigger)
         .open(open)
         .placement(Placement::BottomStart)
         .min_width(240.0);
     if open {
-        menu = menu.on_close(|s: &mut State| s.memory.filter_menu = None);
-        match kind {
-            FilterMenu::Type => {
-                for (name, kind) in [("All types", None)]
-                    .into_iter()
-                    .chain(KINDS.into_iter().map(|t| (kind_label(t), Some(t))))
-                {
-                    let count = if layout::pending_only(m.tab) {
-                        layout::proposals(m, kind).count()
-                    } else {
-                        m.records
-                            .iter()
-                            .filter(|r| {
-                                r.status != RecordStatus::Forgotten
-                                    && kind.is_none_or(|t| r.record_type == t)
-                            })
-                            .count()
-                    };
-                    menu = menu.item(
-                        MenuItem::new(format!("{name} ({count})"))
-                            .checked(m.kind == kind)
-                            .on_select(move |s: &mut State| s.set_memory_kind(kind)),
-                    );
-                }
-            }
-            FilterMenu::State => {
-                for (name, scope) in [
-                    ("Active", Scope::Active),
-                    ("Not recently confirmed", Scope::NeedsReview),
-                    ("Retired and superseded", Scope::Retired),
-                ] {
-                    menu = menu.item(
-                        MenuItem::new(name)
-                            .checked(m.tab == Tab::All && m.scope == scope)
-                            .on_select(move |s: &mut State| {
-                                s.apply_memory_filter(|m| {
-                                    m.tab = Tab::All;
-                                    m.scope = scope;
-                                });
-                            }),
-                    );
-                }
-            }
-            FilterMenu::Project => {
-                menu = menu.item(
-                    MenuItem::new("All projects")
-                        .checked(m.project.is_none())
-                        .on_select(|s: &mut State| {
-                            s.apply_memory_filter(|m| m.project = None);
-                        }),
-                );
-                for project in m.projects() {
-                    let count = m
-                        .records
-                        .iter()
-                        .filter(|r| {
-                            r.project.as_ref() == Some(&project)
-                                && r.status != RecordStatus::Forgotten
-                        })
-                        .count();
-                    menu = menu.item(
-                        MenuItem::new(format!("{project} ({count})"))
-                            .checked(m.project.as_ref() == Some(&project))
-                            .on_select(move |s: &mut State| {
-                                s.apply_memory_filter(|m| m.project = Some(project.clone()));
-                            }),
-                    );
-                }
-            }
+        menu = menu
+            .on_close(|s: &mut State| s.memory.filter_menu = false)
+            .group_label("Type");
+        for (name, kind) in [("All types", None)]
+            .into_iter()
+            .chain(KINDS.into_iter().map(|t| (kind_label(t), Some(t))))
+        {
+            let count = if layout::pending_only(m.tab) {
+                layout::proposals(m, kind).count()
+            } else {
+                m.records
+                    .iter()
+                    .filter(|r| {
+                        r.status != RecordStatus::Forgotten
+                            && kind.is_none_or(|t| r.record_type == t)
+                    })
+                    .count()
+            };
+            menu = menu.item(
+                MenuItem::new(format!("{name} ({count})"))
+                    .checked(m.kind == kind)
+                    .on_select(move |s: &mut State| s.set_memory_kind(kind)),
+            );
+        }
+        menu = menu.separator().group_label("State");
+        for (name, scope) in [
+            ("Active", Scope::Active),
+            ("Not recently confirmed", Scope::NeedsReview),
+            ("Retired and superseded", Scope::Retired),
+        ] {
+            menu = menu.item(
+                MenuItem::new(name)
+                    .checked(m.tab == Tab::All && m.scope == scope)
+                    .on_select(move |s: &mut State| {
+                        s.apply_memory_filter(|m| {
+                            m.tab = Tab::All;
+                            m.scope = scope;
+                        });
+                    }),
+            );
+        }
+        menu = menu.separator().group_label("Project");
+        menu = menu.item(
+            MenuItem::new("All projects")
+                .checked(m.project.is_none())
+                .on_select(|s: &mut State| {
+                    s.apply_memory_filter(|m| m.project = None);
+                }),
+        );
+        for project in m.projects() {
+            let count = m
+                .records
+                .iter()
+                .filter(|r| {
+                    r.project.as_ref() == Some(&project) && r.status != RecordStatus::Forgotten
+                })
+                .count();
+            menu = menu.item(
+                MenuItem::new(format!("{project} ({count})"))
+                    .checked(m.project.as_ref() == Some(&project))
+                    .on_select(move |s: &mut State| {
+                        s.apply_memory_filter(|m| m.project = Some(project.clone()));
+                    }),
+            );
         }
     }
     menu.build(k, layer)
 }
 
-pub(super) fn toolbar(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
-    let m = &s.memory;
-    let filters = row()
-        .flex_wrap()
-        .gap(8.0)
+pub(super) fn key_hints(s: &State, p: Palette) -> El {
+    let mut text = "J K move \u{b7} Enter open".to_string();
+    if layout::pending_only(s.memory.tab)
+        && layout::proposals(&s.memory, s.memory.kind).next().is_some()
+    {
+        text.push_str(" \u{b7} S skip \u{b7} E edit \u{b7} A accept \u{b7} D dismiss");
+    }
+    row()
+        .key("memory-key-hints")
+        .h(crate::ui::kit::tokens::Space::X26)
         .items_center()
-        .child(filter_chip(
-            s,
-            k,
-            p,
-            layer,
-            FilterMenu::Type,
-            "Type",
-            "memory-filter-type",
-        ))
-        .child(filter_chip(
-            s,
-            k,
-            p,
-            layer,
-            FilterMenu::State,
-            "State",
-            "memory-filter-state",
-        ))
-        .child(filter_chip(
-            s,
-            k,
-            p,
-            layer,
-            FilterMenu::Project,
-            "Project",
-            "memory-filter-project",
-        ));
-    let mut toolbar = col().w_full().gap(8.0).child(
-        row()
-            .w_full()
-            .flex_wrap()
-            .gap(8.0)
-            .items_center()
-            .child(search(s, k, p).min_w(180.0))
-            .child(filters),
-    );
-    let mut active = row().w_full().flex_wrap().gap(8.0).items_center();
+        .child(roles::META.line(text, p.faint))
+}
+
+pub(super) fn chips(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
+    let m = &s.memory;
+    let mut active = row()
+        .flex_wrap()
+        .gap(crate::ui::kit::tokens::Space::X6)
+        .items_center()
+        .child(filter_menu(s, k, p, layer));
     let mut any = false;
     if let Some(kind) = m.kind {
         any = true;
@@ -209,20 +188,6 @@ pub(super) fn toolbar(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El
             .h(28.0)
             .label(format!("Remove type filter: {label}"))
             .on_press(|s: &mut State| s.set_memory_kind(None)),
-        );
-    }
-    if m.tab == Tab::Review {
-        any = true;
-        active = active.child(
-            crate::ui::widgets::button(
-                "Pending proposals ×",
-                "memory-clear-pending",
-                crate::ui::widgets::ButtonRole::Secondary,
-                p,
-            )
-            .h(28.0)
-            .label("Show saved memory")
-            .on_press(State::clear_memory_pending),
         );
     }
     if m.tab == Tab::All && m.scope != Scope::Active {
@@ -279,7 +244,7 @@ pub(super) fn toolbar(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El
         );
     }
     if any {
-        toolbar = toolbar.child(active.child(
+        active = active.child(
             crate::ui::widgets::quiet_button("Clear all", "memory-clear-all", p).on_press(
                 |s: &mut State| {
                     let clear_kind = s.memory.kind.is_some();
@@ -294,9 +259,9 @@ pub(super) fn toolbar(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El
                     }
                 },
             ),
-        ));
+        );
     }
-    toolbar
+    active
 }
 
 fn sources(s: &State, values: &[MemorySource], prefix: &str, p: Palette) -> El {
@@ -429,7 +394,7 @@ pub(super) fn comment_editor(
                     .height(36.0)
                     .build(k)
                     .key("memory-comment-input")
-                    .focus_return("memory-pane")
+                    .focus_return("mem-search")
                     .w_full(),
             )
             .child(
