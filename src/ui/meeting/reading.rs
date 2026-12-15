@@ -324,6 +324,16 @@ fn people_fact(names: String, p: Palette) -> El {
         .shrink()
 }
 
+fn back_overhang(s: &State, side: f32) -> Option<f32> {
+    (!super::phone(s) && (super::strip(s) || side >= 30.0)).then_some(if super::wide(s) {
+        ((super::page_w(s) - super::WIDE_WIDTH) / 2.0 + super::WIDE_GUTTER).min(38.0)
+    } else if super::strip(s) {
+        ((super::page_w(s) - READING_COLUMN) / 2.0).min(38.0)
+    } else {
+        side.min(38.0)
+    })
+}
+
 fn header(
     s: &State,
     k: &Kit,
@@ -334,13 +344,8 @@ fn header(
     sections: Option<El>,
 ) -> El {
     let menu = more::menu(s, k, m, "meeting", p, layer);
-    let back = widgets::button("", "meeting-back", widgets::ButtonRole::Ghost, p)
-        .size(30.0, 30.0)
-        .px(0.0)
-        .gap(0.0)
-        .label("Back to Notes")
-        .help("Back to Notes")
-        .child(icons::draw(&icons::CHEVRON_LEFT, 18.0, p.soft).a11y_hidden())
+    let back = crate::ui::kit::icon_button::back_button("Back to Notes", p)
+        .key("meeting-back")
         .on_press(State::go_meetings)
         .on_key(|s: &mut State, event, tx| {
             if event.key != Key::Enter || event.mods != rune::Mods::default() {
@@ -370,15 +375,7 @@ fn header(
         back,
         title_action: menu,
         align_action_to_top: super::phone(s),
-        back_overhang: (!super::phone(s) && (super::strip(s) || side >= 30.0)).then_some(
-            if super::wide(s) {
-                ((super::page_w(s) - super::WIDE_WIDTH) / 2.0 + super::WIDE_GUTTER).min(38.0)
-            } else if super::strip(s) {
-                ((super::page_w(s) - READING_COLUMN) / 2.0).min(38.0)
-            } else {
-                side.min(38.0)
-            },
-        ),
+        back_overhang: back_overhang(s, side),
         reading_rhythm: true,
         gutter: side,
         facts: facts_items,
@@ -1218,7 +1215,10 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
     });
     let head = header(s, k, m, side, p, layer, chip);
     let head = if strip {
-        head.ml(WIDE_GUTTER).w(READING_COLUMN)
+        match back_overhang(s, side) {
+            Some(overhang) => head.ml(WIDE_GUTTER - overhang).w(READING_COLUMN + overhang),
+            None => head.ml(WIDE_GUTTER).w(READING_COLUMN),
+        }
     } else {
         head
     };
@@ -1237,18 +1237,24 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
     let rail_visible = wide_rail_shown(s, m);
     let notes = if strip {
         let column = WIDE_GUTTER + READING_COLUMN;
+        let extra =
+            back_overhang(s, side).map_or(0.0, |overhang| (overhang - WIDE_GUTTER).max(0.0));
         let width = if rail_visible {
-            column + RAIL_GAP + RAIL
+            column + extra + RAIL_GAP + RAIL
         } else {
-            column
+            column + extra
         };
         body = body
             .w(width)
             .min_w(width)
             .max_w(width)
-            .ml(-WIDE_GUTTER / 2.0)
+            .ml(-WIDE_GUTTER / 2.0 - extra)
             .mr(WIDE_GUTTER / 2.0);
-        notes.w(column).min_w(column).max_w(column)
+        notes
+            .w(column + extra)
+            .min_w(column + extra)
+            .max_w(column + extra)
+            .pl(extra)
     } else {
         notes.grow(1.0)
     };
@@ -2011,12 +2017,7 @@ mod tests {
                     assert_eq!(title.help.as_deref(), Some(name));
                     assert_eq!(title.rect[3], height, "{width}: {name}");
                     let back = element(&rt, "meeting-back");
-                    let in_gutter = width == 1320.0 || (width == 820.0 && !sidebar_open);
-                    let (back_x, title_x) = if in_gutter {
-                        (row_x - 38.0, row_x)
-                    } else {
-                        (row_x, row_x + 38.0)
-                    };
+                    let (back_x, title_x) = (row_x, row_x + 38.0);
                     assert_eq!(back.rect, [back_x, row_y + 1.0, 30.0, 30.0]);
                     assert_eq!(back.visible, back.rect);
                     assert_eq!(back.label.as_deref(), Some("Back to Notes"));
@@ -2038,7 +2039,7 @@ mod tests {
                     if width == 1320.0 {
                         let pane = rect("meeting-pane");
                         let [x, y, w, _] = rect("meeting-rail-scroll");
-                        assert_eq!((x, y, w), (row_x + 688.0, pane[1] + 6.0, 288.0));
+                        assert_eq!((x, y, w), (row_x + 726.0, pane[1] + 6.0, 288.0));
                     } else {
                         section_absent(&rt, "meeting-rail-scroll");
                         let point = rect("meeting-point-pt-0-0");
@@ -2179,8 +2180,8 @@ mod tests {
                     assert_eq!((rail[0] - x - w, rail[2]), (48.0, 288.0));
                     assert_eq!(y - pane[1], 0.0);
                     let back = element(&rt, "meeting-back");
-                    assert_eq!(back.rect, [x - 38.0, y + 1.0, 30.0, 30.0]);
-                    assert_eq!(element(&rt, "meeting-title").rect[0], x);
+                    assert_eq!(back.rect, [x, y + 1.0, 30.0, 30.0]);
+                    assert_eq!(element(&rt, "meeting-title").rect[0], x + 38.0);
                     assert_eq!(back.visible, back.rect);
                 }
                 press_visible(&mut rt, "meeting-back");
@@ -2520,7 +2521,7 @@ mod tests {
                 assert_eq!(rt.state.question.text, "Maps");
                 let [x, _, w, _] = element(&rt, "ask-pill").rect;
                 let [header_x, _, header_w, _] = element(&rt, "screen-header").rect;
-                assert_eq!((x, w), (header_x, header_w));
+                assert_eq!((x, w), (header_x + 38.0, header_w - 38.0));
                 assert!(!wide || x + w <= element(&rt, rail).rect[0]);
                 press_visible(&mut rt, "meeting-transcript");
                 press_visible(&mut rt, "transcript-time-toggle");

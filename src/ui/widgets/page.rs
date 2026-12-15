@@ -19,7 +19,13 @@ pub(in crate::ui) fn shell_is_wide() -> bool {
 
 /// Reserve room for both desktop gutters before moving the rail beside the body.
 pub(in crate::ui) fn page_shell(body: El, rail: Option<El>, p: Palette) -> El {
+    page_shell_gutter(body, rail, p, 0.0)
+}
+
+/// [`page_shell`] whose stacked frame also owns a left gutter of `gutter` points.
+pub(in crate::ui) fn page_shell_gutter(body: El, rail: Option<El>, p: Palette, gutter: f32) -> El {
     let wide = rail.is_some() && shell_is_wide();
+    let body = if gutter > 0.0 { body } else { body.w_full() };
     let frame = match rail {
         Some(rail) if wide => row()
             .w_full()
@@ -31,10 +37,12 @@ pub(in crate::ui) fn page_shell(body: El, rail: Option<El>, p: Palette) -> El {
             .child(rail.w(RAIL)),
         rail => col()
             .w_full()
-            .max_w(COLUMN + 2.0 * SIDE_GUTTER)
-            .px(SIDE_GUTTER)
+            .max_w(COLUMN + 2.0 * SIDE_GUTTER + gutter)
+            .pl(SIDE_GUTTER + gutter)
+            .pr(SIDE_GUTTER)
+            .ml(-gutter)
             .gap(STACK_GAP)
-            .child(body.w_full())
+            .child(body)
             .children(rail.map(El::w_full)),
     };
     shell(frame, p)
@@ -71,7 +79,18 @@ pub(in crate::ui) fn screen_header(
     actions: Vec<El>,
     p: Palette,
 ) -> El {
-    header(title, meta, actions, 4.0, 8.0, 14.0, p)
+    header(title, meta, actions, 4.0, 8.0, 14.0, 0.0, p)
+}
+
+/// [`screen_header`] whose box also owns a leading gutter of `gutter` points.
+pub(in crate::ui) fn screen_header_gutter(
+    title: El,
+    meta: Option<El>,
+    actions: Vec<El>,
+    gutter: f32,
+    p: Palette,
+) -> El {
+    header(title, meta, actions, 4.0, 8.0, 14.0, gutter, p)
 }
 
 pub(in crate::ui) fn reading_screen_header(
@@ -80,11 +99,22 @@ pub(in crate::ui) fn reading_screen_header(
     actions: Vec<El>,
     p: Palette,
 ) -> El {
-    header(title, meta, actions, 4.0, 14.0, 16.0, p)
+    header(title, meta, actions, 4.0, 14.0, 16.0, 0.0, p)
+}
+
+/// [`reading_screen_header`] whose box also owns a leading gutter of `gutter` points.
+pub(in crate::ui) fn reading_screen_header_gutter(
+    title: El,
+    meta: Option<El>,
+    actions: Vec<El>,
+    gutter: f32,
+    p: Palette,
+) -> El {
+    header(title, meta, actions, 4.0, 14.0, 16.0, gutter, p)
 }
 
 pub(in crate::ui) fn home_screen_header(title: El, meta: El, p: Palette) -> El {
-    header(title, Some(meta), Vec::new(), 2.0, 8.0, 16.0, p)
+    header(title, Some(meta), Vec::new(), 2.0, 8.0, 16.0, 0.0, p)
 }
 
 fn header(
@@ -94,14 +124,17 @@ fn header(
     meta_gap: f32,
     action_gap: f32,
     body_gap: f32,
+    leading: f32,
     p: Palette,
 ) -> El {
     let title = title.font(display(PAGE_TITLE).lh(32.0)).color(p.ink).wrap();
-    col()
-        .key("screen-header")
-        .w_full()
-        .pb(body_gap)
-        .child(title)
+    let mut col = col().key("screen-header").pb(body_gap);
+    col = if leading > 0.0 {
+        col.ml(-leading).pl(leading)
+    } else {
+        col.w_full()
+    };
+    col.child(title)
         .children(meta.map(|meta| meta.mt(meta_gap)))
         .children((!actions.is_empty()).then(|| {
             row()

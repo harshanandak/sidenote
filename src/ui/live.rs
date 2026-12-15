@@ -7,7 +7,8 @@ use super::{
     roles,
     theme::Palette,
     widgets::{
-        ButtonRole, dot, icon_button, label, link, page_shell, quiet_button, screen_header,
+        ButtonRole, COLUMN, SIDE_GUTTER, dot, label, link, page_shell_gutter, quiet_button,
+        screen_header,
         state::{empty_state, error_state},
     },
 };
@@ -2279,7 +2280,7 @@ fn notes_view(
     if transcript_open {
         c = c.child(live_transcript(s, s.live.as_ref().unwrap(), p).mt(8.0));
     }
-    c
+    guttered(s, c)
 }
 
 fn save_warning(recording: bool, recovered: bool) -> String {
@@ -2305,23 +2306,37 @@ fn heading(s: &State) -> String {
         .map_or_else(|| "Meeting".into(), Live::heading)
 }
 
+fn live_back_gutter(s: &State) -> (f32, f32) {
+    let overhang = if meeting::phone(s) { 0.0 } else { 38.0 };
+    let frame_gutter = (overhang - SIDE_GUTTER).max(0.0);
+    let pane_w = (s.app_w.get() - super::nav::width(s)).max(0.0);
+    let frame_w = pane_w.min(COLUMN + 2.0 * SIDE_GUTTER + frame_gutter);
+    (
+        frame_w - (SIDE_GUTTER + frame_gutter) - SIDE_GUTTER,
+        overhang,
+    )
+}
+
+fn guttered(s: &State, e: El) -> El {
+    let (content_w, overhang) = live_back_gutter(s);
+    if overhang > 0.0 {
+        e.w(content_w + overhang).ml(-overhang).pl(overhang)
+    } else {
+        e
+    }
+}
+
 fn live_header(s: &State, title: &str, more: Option<El>, status: Option<El>, p: Palette) -> El {
-    NoteFrame {
+    let (content_w, overhang) = live_back_gutter(s);
+    let head = NoteFrame {
         key_prefix: "live",
         title,
-        back: icon_button(
-            &icons::CHEVRON_LEFT,
-            "Back to Notes",
-            "live-back",
-            ButtonRole::Ghost,
-            p,
-        )
-        .size(30.0, 30.0)
-        .px(0.0)
-        .on_press(State::leave_live),
+        back: crate::ui::kit::icon_button::back_button("Back to Notes", p)
+            .key("live-back")
+            .on_press(State::leave_live),
         title_action: more.unwrap_or_else(el),
         align_action_to_top: meeting::phone(s),
-        back_overhang: (!meeting::phone(s)).then_some(38.0),
+        back_overhang: (overhang > 0.0).then_some(overhang),
         reading_rhythm: true,
         gutter: 0.0,
         facts: Vec::new(),
@@ -2329,7 +2344,12 @@ fn live_header(s: &State, title: &str, more: Option<El>, status: Option<El>, p: 
         sections: None,
         status,
     }
-    .build(p)
+    .build(p);
+    if overhang > 0.0 {
+        head.w(content_w + overhang)
+    } else {
+        head
+    }
 }
 
 fn focusable_heading(title: impl Into<String>) -> El {
@@ -2344,13 +2364,18 @@ fn focusable_heading(title: impl Into<String>) -> El {
 fn making_view(s: &State, p: Palette, narrow: bool) -> El {
     let header = || live_header(s, &heading(s), None, None, p);
     if let Some(session) = s.live.as_ref().and_then(|live| live.session.as_ref()) {
-        return col()
-            .w_full()
-            .focus_return("live-title")
-            .gap(16.0)
-            .child(header())
-            .children(super::notes_status::multipart_banner(s, session, p))
-            .children((!s.live_notes.text.is_empty()).then(|| your_notes(&s.live_notes.text, p)));
+        return guttered(
+            s,
+            col()
+                .w_full()
+                .focus_return("live-title")
+                .gap(16.0)
+                .child(header())
+                .children(super::notes_status::multipart_banner(s, session, p))
+                .children(
+                    (!s.live_notes.text.is_empty()).then(|| your_notes(&s.live_notes.text, p)),
+                ),
+        );
     }
 
     if s.live
@@ -2377,18 +2402,21 @@ fn making_view(s: &State, p: Palette, narrow: bool) -> El {
             );
     }
     if let Some(skipped) = summary_skip(s) {
-        return col()
-            .key("live-summary-skipped")
-            .w_full()
-            .gap(16.0)
-            .child(header())
-            .child(roles::SECTION.wrap(skipped.heading(), p.ink).role("status"))
-            .child(roles::SMALL.wrap(skipped.detail(), p.soft))
-            .children(
-                (!s.live_notes.text.trim().is_empty())
-                    .then(|| your_notes(s.live_notes.text.trim(), p)),
-            )
-            .child(link("Back to meetings", p).on_press(|s: &mut State| s.leave_live()));
+        return guttered(
+            s,
+            col()
+                .key("live-summary-skipped")
+                .w_full()
+                .gap(16.0)
+                .child(header())
+                .child(roles::SECTION.wrap(skipped.heading(), p.ink).role("status"))
+                .child(roles::SMALL.wrap(skipped.detail(), p.soft))
+                .children(
+                    (!s.live_notes.text.trim().is_empty())
+                        .then(|| your_notes(s.live_notes.text.trim(), p)),
+                )
+                .child(link("Back to meetings", p).on_press(|s: &mut State| s.leave_live())),
+        );
     }
     let transcript = making_transcript(s);
     let finishing = transcript != Transcript::Ready;
@@ -2426,26 +2454,29 @@ fn making_view(s: &State, p: Palette, narrow: bool) -> El {
         if let Some((id, job)) = job
             && let Some(banner) = super::notes_status::banner_for(s, &id, &job, p)
         {
-            return col()
-                .key("live-notes-state")
-                .w_full()
-                .gap(16.0)
-                .child(header())
-                .child(banner)
-                .children(
-                    (!s.live_notes.text.trim().is_empty())
-                        .then(|| your_notes(s.live_notes.text.trim(), p)),
-                )
-                .child(link("Open meeting and transcript", p).on_press(
-                    move |s: &mut State, tx: &mut rune::Tx| {
-                        s.leave_live();
-                        if !s.on_live() {
-                            s.select(&id, tx);
-                            s.toggle_transcript();
-                        }
-                    },
-                ))
-                .child(link("Back to meetings", p).on_press(|s: &mut State| s.leave_live()));
+            return guttered(
+                s,
+                col()
+                    .key("live-notes-state")
+                    .w_full()
+                    .gap(16.0)
+                    .child(header())
+                    .child(banner)
+                    .children(
+                        (!s.live_notes.text.trim().is_empty())
+                            .then(|| your_notes(s.live_notes.text.trim(), p)),
+                    )
+                    .child(link("Open meeting and transcript", p).on_press(
+                        move |s: &mut State, tx: &mut rune::Tx| {
+                            s.leave_live();
+                            if !s.on_live() {
+                                s.select(&id, tx);
+                                s.toggle_transcript();
+                            }
+                        },
+                    ))
+                    .child(link("Back to meetings", p).on_press(|s: &mut State| s.leave_live())),
+            );
         }
     }
     let slow = s
@@ -2464,12 +2495,15 @@ fn making_view(s: &State, p: Palette, narrow: bool) -> El {
         }
     });
     if let Some(problem) = problem {
-        return col().key("live-notes-problem").w_full().gap(16.0)
+        return guttered(
+            s,
+            col().key("live-notes-problem").w_full().gap(16.0)
             .child(header())
             .child(roles::READ.wrap(problem, p.ink).role("status"))
             .child(roles::SMALL.wrap("Your recording is saved. Your own notes appear in saved meetings once they are saved.", p.soft))
             .children((!s.live_notes.text.trim().is_empty()).then(|| your_notes(s.live_notes.text.trim(), p)))
-            .child(link("Back to meetings", p).on_press(|s: &mut State| s.leave_live()));
+            .child(link("Back to meetings", p).on_press(|s: &mut State| s.leave_live())),
+        );
     }
     // The quick title as soon as it exists; until then the time heading, with a small note.
     let quick = s.live.as_ref().and_then(Live::quick_title);
@@ -2559,7 +2593,7 @@ fn making_view(s: &State, p: Palette, narrow: bool) -> El {
             .mt(6.0)
             .on_press(|s: &mut State| s.leave_live()),
     );
-    c
+    guttered(s, c)
 }
 
 /// The user's own notes as paragraphs in a quiet card, with a small caption. Shared with the
@@ -2594,28 +2628,33 @@ fn stopping_view(s: &State, p: Palette, timed_out: bool) -> El {
     } else {
         hex::stop::FINISHING
     };
-    col()
-        .key("live-stop-progress")
-        .focus_return("live-title")
-        .w_full()
-        .gap(16.0)
-        .child(live_header(s, &heading(s), None, None, p))
-        .child(roles::SECTION.wrap(status, p.ink).role("status"))
-        .child(roles::SMALL.wrap("You can leave this page", p.soft))
-        .children(abandon.then(|| {
-            quiet_button(hex::stop::STOP_WAIT_ACTION, "live-stop-abandon", p)
-                .self_start()
-                .px(0.0)
-                .on_press(|s: &mut State| s.hex_abandon_stop_wait())
-        }))
-        .children((!abandon && timed_out).then(|| {
-            quiet_button("Check again", "live-stop-recheck", p)
-                .self_start()
-                .px(0.0)
-                .on_press(|s: &mut State| s.hex_recheck_stop())
-        }))
-        .children((!s.live_notes.text.trim().is_empty()).then(|| your_notes(&s.live_notes.text, p)))
-        .child(link("Back to meetings", p).on_press(|s: &mut State| s.leave_live()))
+    guttered(
+        s,
+        col()
+            .key("live-stop-progress")
+            .focus_return("live-title")
+            .w_full()
+            .gap(16.0)
+            .child(live_header(s, &heading(s), None, None, p))
+            .child(roles::SECTION.wrap(status, p.ink).role("status"))
+            .child(roles::SMALL.wrap("You can leave this page", p.soft))
+            .children(abandon.then(|| {
+                quiet_button(hex::stop::STOP_WAIT_ACTION, "live-stop-abandon", p)
+                    .self_start()
+                    .px(0.0)
+                    .on_press(|s: &mut State| s.hex_abandon_stop_wait())
+            }))
+            .children((!abandon && timed_out).then(|| {
+                quiet_button("Check again", "live-stop-recheck", p)
+                    .self_start()
+                    .px(0.0)
+                    .on_press(|s: &mut State| s.hex_recheck_stop())
+            }))
+            .children(
+                (!s.live_notes.text.trim().is_empty()).then(|| your_notes(&s.live_notes.text, p)),
+            )
+            .child(link("Back to meetings", p).on_press(|s: &mut State| s.leave_live())),
+    )
 }
 
 pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -> El {
@@ -2649,7 +2688,8 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
     {
         doc = doc.child(roles::SMALL.wrap(error, p.warn).role("alert"));
     }
-    doc = doc.child(body);
+    doc = guttered(s, doc.child(body));
+    let frame_gutter = (live_back_gutter(s).1 - SIDE_GUTTER).max(0.0);
     let mut pane = col()
         .key("live-pane")
         .focus_return("meeting-pane")
@@ -2658,7 +2698,11 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
         .min_h(0.0)
         .w_full()
         .fill(p.bg)
-        .child(ask::page_scroll(s, page_shell(doc, None, p), "live-scroll"));
+        .child(ask::page_scroll(
+            s,
+            page_shell_gutter(doc, None, p, frame_gutter),
+            "live-scroll",
+        ));
     // An external stop can arrive while the user is typing in Ask.
     if live_ask_bar_mounted(s) {
         pane = pane.child(ask_fade(p)).child(bar(s, k, p, layer));

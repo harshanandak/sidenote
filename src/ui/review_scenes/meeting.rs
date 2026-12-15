@@ -235,9 +235,9 @@ mod tests {
                 .0
         };
         let (pane, grid) = (rect("meeting-pane"), rect("meeting-grid"));
-        assert_eq!(grid[2], 672.0);
+        assert_eq!(grid[2], 678.0);
         let (left, right) = (
-            grid[0] + 32.0 - pane[0],
+            grid[0] + 38.0 - pane[0],
             pane[0] + pane[2] - grid[0] - grid[2],
         );
         assert!(
