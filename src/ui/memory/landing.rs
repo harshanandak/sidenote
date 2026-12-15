@@ -40,7 +40,7 @@ pub(super) fn search(s: &State, k: &Kit, p: Palette) -> El {
         .plain()
         .leading_icon(&icons::SEARCH)
         .leading_icon_size(icons::ROW)
-        .placeholder("Ask or search what Sidenote remembers")
+        .placeholder("Ask or search memory")
         .on_edit(|s: &mut State| &mut s.memory.search)
         .on_change(|s: &mut State, _| s.clear_diary_claim_scope())
         .on_key(search_key)
