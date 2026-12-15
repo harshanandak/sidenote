@@ -1,12 +1,14 @@
 use super::*;
 use crate::ui::kit::tokens::Radius;
 use crate::ui::widgets::ButtonDisabled;
+use sidenote::core::memory::ProposalStatus;
 use std::collections::BTreeSet;
 
 pub(super) const CONFIRM_YES: &str = "memory-bulk-confirm-yes";
 pub(super) const CONFIRM_NO: &str = "memory-bulk-confirm-no";
 
-pub(super) struct Request {
+#[derive(Clone)]
+pub struct Request {
     pub(super) accept: bool,
     pub(super) items: Vec<PendingProposal>,
     pub(super) label: String,
@@ -14,14 +16,14 @@ pub(super) struct Request {
     pub(super) from_key: bool,
 }
 
-pub(super) struct BulkDone {
+pub struct BulkDone {
     accept: bool,
     ok: usize,
     failed: Vec<(String, String)>,
     undo: Vec<(String, String)>,
 }
 
-pub(super) struct UndoDone {
+pub struct UndoDone {
     restored: usize,
     remaining: Vec<(String, String)>,
     reason: Option<String>,
@@ -87,6 +89,15 @@ fn run_batch(
     (ok, failed)
 }
 
+/// The items this batch decided. A failed item may have an older decision that is not ours to undo.
+fn decided(items: &[PendingProposal], failed: &[(String, String)]) -> Vec<String> {
+    items
+        .iter()
+        .map(|pp| pp.proposal.id.clone())
+        .filter(|id| !failed.iter().any(|(other, _)| other == id))
+        .collect()
+}
+
 fn undo_for(events: &[MemoryEvent], ids: &[String]) -> Vec<(String, String)> {
     let wanted: BTreeSet<&str> = ids.iter().map(String::as_str).collect();
     events
@@ -122,9 +133,8 @@ fn run_undo(store: &MemoryStore, undo: &[(String, String)]) -> UndoDone {
 pub(super) fn remember(m: &mut MemState, store: &MemoryStore, id: &str) {
     if let Ok(file) = store.load() {
         let found = undo_for(&file.events, &[id.to_string()]);
-        if !found.is_empty() {
-            m.last_decision = found;
-        }
+        m.last_decision = found;
+        m.bulk_toast_action = false;
     }
 }
 
@@ -187,7 +197,21 @@ pub(super) fn action_button(
 ) -> El {
     button(text, key, primary, p)
         .button_disabled(busy)
-        .on_press(move |s: &mut State, tx: &mut Tx| s.bulk_begin(tx, req))
+        .on_press(move |s: &mut State, tx: &mut Tx| s.bulk_begin(tx, req.clone()))
+}
+
+/// Drops a waiting question once any of its items was decided elsewhere, so its number stays true.
+pub(super) fn drop_stale_ask(m: &mut MemState) {
+    let stale = m.bulk_ask.as_ref().is_some_and(|ask| {
+        ask.items.iter().any(|item| {
+            !m.proposals.iter().any(|pp| {
+                pp.proposal.id == item.proposal.id && pp.status == ProposalStatus::Pending
+            })
+        })
+    });
+    if stale {
+        m.bulk_ask = None;
+    }
 }
 
 pub(super) fn bar(s: &State, p: Palette) -> Option<El> {
@@ -206,40 +230,39 @@ pub(super) fn bar(s: &State, p: Palette) -> Option<El> {
         };
         text.push_str(&format!(" {} {stays} in the queue.", ask.staying));
     }
-    Some(
-        row()
-            .key("memory-bulk-confirm")
-            .w_full()
-            .gap(Space::X8)
-            .items_center()
-            .flex_wrap()
-            .px(Space::X12)
-            .py(Space::X8)
-            .radius(Radius::ROW)
-            .fill(p.chip)
-            .role("group")
-            .label(text.clone())
-            .child(roles::SMALL.wrap(text, p.ink).grow(1.0).min_w(Space::X0))
-            .child(button("Cancel", CONFIRM_NO, false, p).on_press(|s: &mut State| s.bulk_cancel()))
-            .child(
-                button(format!("{verb} {}", ask.items.len()), CONFIRM_YES, true, p)
-                    .on_press(|s: &mut State| s.bulk_confirm_yes()),
-            )
-            .on_key(|s: &mut State, event: &KeyEvent, tx: &mut Tx| {
-                if tx.key_repeat() {
-                    return false;
-                }
-                if event.key == Key::Escape {
-                    s.bulk_cancel();
-                    return true;
-                }
-                if event.key == Key::Enter && tx.focused() != Some(CONFIRM_NO) {
-                    s.bulk_confirm_yes();
-                    return true;
-                }
-                false
-            }),
-    )
+    let bar = row()
+        .key("memory-bulk-confirm")
+        .w_full()
+        .gap(Space::X8)
+        .items_center()
+        .flex_wrap()
+        .px(Space::X12)
+        .py(Space::X8)
+        .radius(Radius::ROW)
+        .fill(p.chip)
+        .role("group")
+        .label(text.clone())
+        .child(roles::SMALL.wrap(text, p.ink).grow(1.0).min_w(Space::X0))
+        .child(button("Cancel", CONFIRM_NO, false, p).on_press(|s: &mut State| s.bulk_cancel()))
+        .child(
+            button(format!("{verb} {}", ask.items.len()), CONFIRM_YES, true, p)
+                .on_press(|s: &mut State| s.bulk_confirm_yes()),
+        )
+        .on_key(|s: &mut State, event: &KeyEvent, tx: &mut Tx| {
+            if tx.key_repeat() {
+                return false;
+            }
+            if event.key == Key::Escape {
+                s.bulk_cancel();
+                return true;
+            }
+            if event.key == Key::Enter && tx.focused() != Some(CONFIRM_NO) {
+                s.bulk_confirm_yes();
+                return true;
+            }
+            false
+        });
+    Some(col().w_full().px(Space::X12).child(bar))
 }
 
 impl State {
@@ -278,9 +301,12 @@ impl State {
         if self.memory.bulk_busy || items.is_empty() || self.block_comment_change(None) {
             return;
         }
+        for pp in &items {
+            self.cancel_rewrite(&pp.proposal.id);
+        }
         self.spawn_worker(move |store| {
-            let ids: Vec<String> = items.iter().map(|pp| pp.proposal.id.clone()).collect();
             let (ok, failed) = run_batch(&store, accept, &items);
+            let ids = decided(&items, &failed);
             let undo = store
                 .load()
                 .map(|file| undo_for(&file.events, &ids))
@@ -349,7 +375,7 @@ mod tests {
     use super::*;
     use crate::ui::{self, theme};
     use rune::{Env, Runtime, text::TextSystem};
-    use sidenote::core::memory::{MemoryFile, MigrationInfo, ProposalStatus};
+    use sidenote::core::memory::{MemoryFile, MigrationInfo};
     use std::{fs, path::Path};
 
     const SAVED_AT: &str = "2026-11-01T00:00:00Z";
@@ -510,13 +536,48 @@ mod tests {
                 .as_deref()
                 .is_some_and(|reason| reason.contains("Memory changed"))
         );
-        let pending: Vec<&str> = statuses(&store)
+        let after = statuses(&store);
+        let pending: Vec<&str> = after
             .iter()
             .filter(|(_, status)| *status == ProposalStatus::Pending)
             .map(|(id, _)| id.as_str())
             .collect();
         assert_eq!(pending.len(), 20);
         assert!(!pending.contains(&"p5"));
+    }
+
+    #[test]
+    fn undo_leaves_an_older_decision_on_a_failed_item() {
+        let root = tempfile::tempdir().unwrap();
+        let store = write_store(root.path());
+        let shown: Vec<PendingProposal> = store.load().unwrap().proposals;
+        store.reject_proposal("p0").unwrap();
+        let (ok, failed) = run_batch(&store, true, &shown[..3]);
+        assert_eq!((ok, failed.len()), (2, 1));
+        let ids = decided(&shown[..3], &failed);
+        let undo = undo_for(&store.load().unwrap().events, &ids);
+        assert_eq!(run_undo(&store, &undo).restored, 2);
+        assert_eq!(statuses(&store)[0], ("p0".into(), ProposalStatus::Rejected));
+    }
+
+    #[test]
+    fn a_question_closes_when_one_of_its_items_is_gone() {
+        let mut memory = MemState {
+            proposals: vec![add("p0"), add("p1")],
+            ..Default::default()
+        };
+        memory.bulk_ask = Some(Request {
+            accept: false,
+            items: memory.proposals.clone(),
+            label: "Synthetic note".into(),
+            staying: 0,
+            from_key: false,
+        });
+        drop_stale_ask(&mut memory);
+        assert!(memory.bulk_ask.is_some());
+        memory.proposals.pop();
+        drop_stale_ask(&mut memory);
+        assert!(memory.bulk_ask.is_none());
     }
 
     #[test]

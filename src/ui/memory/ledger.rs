@@ -568,7 +568,7 @@ fn pane(s: &State, entry: &PersonRow, p: Palette) -> El {
         let title = deck::note_title_in(&s.meetings, note.as_str());
         let date = deck::note_date(&s.meetings, note.as_str());
         let heading = if date.is_empty() {
-            title
+            title.clone()
         } else {
             format!("{title} \u{b7} {date}")
         };
@@ -647,7 +647,7 @@ fn pane(s: &State, entry: &PersonRow, p: Palette) -> El {
                 bulk::Request {
                     accept: false,
                     items: dismiss_items,
-                    label: person,
+                    label: person.clone(),
                     staying: 0,
                     from_key: false,
                 },

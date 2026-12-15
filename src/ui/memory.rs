@@ -815,10 +815,11 @@ impl State {
             self.memory.prepare_after_refresh = false;
             return;
         }
-        if let Some(full) =
+        let again =
             self.memory
-                .finish_refresh(generation, sidenote::core::mutation_generation(), result)
-        {
+                .finish_refresh(generation, sidenote::core::mutation_generation(), result);
+        bulk::drop_stale_ask(&mut self.memory);
+        if let Some(full) = again {
             self.refresh_memory(full);
         } else if self.memory.refresh_error.is_none()
             && std::mem::take(&mut self.memory.prepare_after_refresh)
@@ -856,6 +857,7 @@ impl State {
             self.memory.filters_loaded = true;
         }
         self.memory.browse = false;
+        self.memory.bulk_ask = None;
         self.memory.diary_claim_only = false;
         self.memory.settle_all = false;
         self.memory.settle_meeting = None;
@@ -2893,18 +2895,9 @@ fn move_cursor(s: &mut State, delta: isize, tx: &mut Tx) {
 
 /// The Memory page's keys. Letters only count while no text box has the keyboard.
 pub fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
-    if s.memory.bulk_ask.is_some() {
-        match e.key {
-            Key::Escape => {
-                s.bulk_cancel();
-                return true;
-            }
-            Key::Enter if tx.focused() != Some(bulk::CONFIRM_NO) => {
-                s.bulk_confirm_yes();
-                return true;
-            }
-            _ => {}
-        }
+    if s.memory.bulk_ask.is_some() && e.key == Key::Escape {
+        s.bulk_cancel();
+        return true;
     }
     if matrix::page_key(s, e, tx) {
         return true;
