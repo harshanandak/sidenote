@@ -21,7 +21,7 @@ const SHEET_ONE_OPACITY: f32 = 0.85;
 const SHEET_TWO_OPACITY: f32 = 0.55;
 const STACKED_LAYOUT: f32 = 760.0;
 
-fn meeting_parts(reference: &str) -> Option<(&str, Option<&str>)> {
+pub(super) fn meeting_parts(reference: &str) -> Option<(&str, Option<&str>)> {
     let reference = reference.strip_prefix("[[")?.strip_suffix("]]")?;
     Some(match reference.split_once('@') {
         Some((id, at)) => (id, Some(at)),
@@ -29,8 +29,8 @@ fn meeting_parts(reference: &str) -> Option<(&str, Option<&str>)> {
     })
 }
 
-fn meeting_source(pp: &PendingProposal) -> Option<(&str, Option<&str>)> {
-    pp.proposal.sources.iter().find_map(|source| {
+fn first_meeting(sources: &[MemorySource]) -> Option<(&str, Option<&str>)> {
+    sources.iter().find_map(|source| {
         let MemorySource::Meeting { reference } = source else {
             return None;
         };
@@ -38,11 +38,19 @@ fn meeting_source(pp: &PendingProposal) -> Option<(&str, Option<&str>)> {
     })
 }
 
-pub(super) fn note(pp: &PendingProposal) -> &str {
-    meeting_source(pp).map_or("", |(id, _)| id)
+fn meeting_source(pp: &PendingProposal) -> Option<(&str, Option<&str>)> {
+    first_meeting(&pp.proposal.sources)
 }
 
-fn meeting_at(meetings: &[sidenote::core::Meeting], id: &str) -> Option<i64> {
+pub(super) fn first_meeting_id(sources: &[MemorySource]) -> &str {
+    first_meeting(sources).map_or("", |(id, _)| id)
+}
+
+pub(super) fn note(pp: &PendingProposal) -> &str {
+    first_meeting_id(&pp.proposal.sources)
+}
+
+pub(super) fn meeting_at(meetings: &[sidenote::core::Meeting], id: &str) -> Option<i64> {
     meetings
         .iter()
         .find(|meeting| meeting.id == id)
@@ -63,15 +71,28 @@ pub(super) fn ordered<'a>(
 }
 
 fn note_title(s: &State, id: &str) -> String {
+    note_title_in(&s.meetings, id)
+}
+
+pub(super) fn note_title_in(meetings: &[sidenote::core::Meeting], id: &str) -> String {
     if id.is_empty() {
         "No meeting source".into()
     } else {
-        s.meetings
+        meetings
             .iter()
             .find(|meeting| meeting.id == id)
             .map_or(id, |meeting| meeting.title.as_str())
             .into()
     }
+}
+
+pub(super) fn note_date(meetings: &[sidenote::core::Meeting], id: &str) -> String {
+    meetings
+        .iter()
+        .find(|meeting| meeting.id == id)
+        .and_then(|meeting| meeting.started)
+        .map(|started| started.format("%-d %b").to_string())
+        .unwrap_or_default()
 }
 
 fn conflicts_count(m: &MemState) -> usize {

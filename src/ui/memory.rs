@@ -27,6 +27,7 @@ use std::{cell::RefCell, collections::HashMap, io, rc::Rc};
 mod deck;
 mod landing;
 mod layout;
+mod matrix;
 pub(super) mod settled;
 
 /// A claim not confirmed for this many days is suggested for review. Information only: age
@@ -100,6 +101,9 @@ pub struct MemState {
     pub records: Vec<MemoryRecord>,
     pub proposals: Vec<PendingProposal>,
     filter_count_cache: RefCell<Option<layout::CachedFilterCounts>>,
+    layout_choice: layout::LayoutChoice,
+    matrix_cursor: (usize, usize),
+    matrix_cache: RefCell<Option<matrix::CachedMatrix>>,
     pub events: Vec<MemoryEvent>,
     history: Vec<HistoryRow>,
     comments_not_used: Vec<(String, String)>,
@@ -169,6 +173,9 @@ impl Default for MemState {
             records: Vec::new(),
             proposals: Vec::new(),
             filter_count_cache: RefCell::new(None),
+            layout_choice: layout::LayoutChoice::Auto,
+            matrix_cursor: (0, 0),
+            matrix_cache: RefCell::new(None),
             events: Vec::new(),
             history: Vec::new(),
             comments_not_used: Vec::new(),
@@ -527,6 +534,7 @@ impl MemState {
 
     fn invalidate_filter_counts(&mut self) {
         *self.filter_count_cache.get_mut() = None;
+        *self.matrix_cache.get_mut() = None;
     }
 
     fn dirty_proposal(&self) -> Option<&PendingProposal> {
@@ -604,7 +612,11 @@ impl MemState {
         })
     }
 
+    /// An empty meeting id means facts with no meeting source.
     fn matches_meeting(&self, sources: &[MemorySource]) -> bool {
+        if self.meeting.as_deref() == Some("") {
+            return deck::first_meeting_id(sources).is_empty();
+        }
         self.meeting.as_ref().is_none_or(|id| sources.iter().any(|s| matches!(s,MemorySource::Meeting{reference} if reference == &format!("[[{id}]]") || reference.starts_with(&format!("[[{id}@")))))
     }
     fn matches_query(&self, r: &MemoryRecord, q: &str) -> bool {
@@ -633,13 +645,15 @@ impl MemState {
             };
         }
         let waiting: Vec<_> = layout::proposals(self, self.kind).collect();
-        let waiting = if layout::pending_only(self.tab) {
+        let pick = layout::effective_layout(self.layout_choice, self.tab);
+        let deck = pick == layout::EffectiveLayout::Deck;
+        let waiting = if deck && layout::pending_only(self.tab) {
             deck::ordered(waiting, meetings)
         } else {
             waiting
         };
         let mut ids: Vec<_> = waiting.iter().map(|pp| pp.proposal.id.clone()).collect();
-        if !layout::pending_only(self.tab) {
+        if !deck && !layout::pending_only(self.tab) {
             ids.extend(
                 self.sorted_records()
                     .iter()
@@ -825,6 +839,21 @@ impl State {
             prefs.memory_kind = kind;
             self.save_memory_prefs(prefs);
         }
+    }
+
+    fn set_memory_layout(&mut self, choice: layout::LayoutChoice) {
+        if self.memory.layout_choice == choice {
+            return;
+        }
+        if self.block_comment_change(None) {
+            return;
+        }
+        if self.memory.editing {
+            self.close_record();
+            return;
+        }
+        self.memory.layout_choice = choice;
+        self.reconcile_memory_selection();
     }
 
     pub(super) fn set_memory_view(&mut self, tab: Tab) {
@@ -1787,13 +1816,14 @@ fn list_column(
         project: width >= 800.0,
     };
     let meta = m.meeting.as_ref().map(|id| {
-        let title = s
-            .meetings
-            .iter()
-            .find(|meeting| &meeting.id == id)
-            .map_or(id.as_str(), |meeting| meeting.title.as_str());
+        let title = deck::note_title_in(&s.meetings, id);
+        let from = if id.is_empty() {
+            title
+        } else {
+            format!("From {title}")
+        };
         roles::META
-            .wrap(format!("From {title}"), p.soft)
+            .wrap(from, p.soft)
             .wrap_anywhere()
             .key("memory-meeting")
     });
@@ -1863,31 +1893,58 @@ fn list_column(
                 .mt(Space::X14)
                 .mb(Space::X6),
         );
-        let deck_width = if layout::pending_only(m.tab) {
-            page_width
-        } else {
-            width
-        };
-        doc = doc.child(deck::body(s, lay, deck_width, p));
-        if !layout::pending_only(m.tab) {
-            doc = doc.child(col().w_full().max_w(COLUMN).child(record_list(s, width, p)));
-        }
-        let forgotten = m
-            .records
-            .iter()
-            .filter(|r| r.status == RecordStatus::Forgotten)
-            .count();
-        if forgotten > 0 && !layout::pending_only(m.tab) {
-            doc = doc.child(
-                roles::META.wrap(format!(
-                        "{} forgotten. Their text is gone from memory, and the same sources will not recreate them.",
-                        plural(forgotten, "claim is", "claims are")
-                    ), p.faint)
-                .mt(16.0),
-            );
+        match layout::effective_layout(m.layout_choice, m.tab) {
+            layout::EffectiveLayout::Deck => {
+                if layout::pending_only(m.tab) {
+                    doc = doc.child(deck::body(s, lay, page_width, p));
+                } else if layout::proposals(m, m.kind).next().is_some() {
+                    doc = doc.child(proposal_list(s, lay, p));
+                } else if m.can_show_empty() {
+                    doc = doc.child(if m.proposals.is_empty() {
+                        memory_empty(
+                            "No proposals waiting",
+                            "When the daily check suggests a change to memory, it waits here for you to accept or reject it.",
+                            p,
+                        )
+                    } else {
+                        memory_empty(
+                            "No proposals match these filters",
+                            "Clear a filter to see other pending proposals.",
+                            p,
+                        )
+                    });
+                }
+            }
+            layout::EffectiveLayout::Matrix => {
+                doc = doc.child(matrix::body(s, page_width, p));
+            }
+            layout::EffectiveLayout::List => {
+                doc = doc.child(proposal_list(s, lay, p));
+                if !layout::pending_only(m.tab) {
+                    doc = doc.child(col().w_full().max_w(COLUMN).child(record_list(s, width, p)));
+                    let forgotten = m
+                        .records
+                        .iter()
+                        .filter(|r| r.status == RecordStatus::Forgotten)
+                        .count();
+                    if forgotten > 0 {
+                        doc = doc.child(
+                            roles::META.wrap(format!(
+                                    "{} forgotten. Their text is gone from memory, and the same sources will not recreate them.",
+                                    plural(forgotten, "claim is", "claims are")
+                                ), p.faint)
+                            .mt(16.0),
+                        );
+                    }
+                }
+            }
         }
     }
-    if m.tab == Tab::All && m.search.text.trim().is_empty() {
+    if m.tab == Tab::All
+        && m.search.text.trim().is_empty()
+        && (!m.migrated
+            || layout::effective_layout(m.layout_choice, m.tab) == layout::EffectiveLayout::List)
+    {
         doc = doc.child(landing::history(s, p));
     }
     let shell = if m.migrated {
@@ -2732,13 +2789,16 @@ fn move_cursor(s: &mut State, delta: isize, tx: &mut Tx) {
         .cursor
         .as_ref()
         .and_then(|c| ids.iter().position(|i| i == c));
+    let deck = layout::pending_only(s.memory.tab)
+        && layout::effective_layout(s.memory.layout_choice, s.memory.tab)
+            == layout::EffectiveLayout::Deck;
     let next = match at {
         Some(i) if s.memory.keyboard => {
             (i as isize + delta).clamp(0, ids.len() as isize - 1) as usize
         }
         Some(i) => i,
         None if delta < 0 => ids.len() - 1,
-        None if delta > 0 && layout::pending_only(s.memory.tab) => usize::from(ids.len() > 1),
+        None if delta > 0 && deck => usize::from(ids.len() > 1),
         None => 0,
     };
     s.memory.keyboard = true;
@@ -2760,6 +2820,9 @@ fn move_cursor(s: &mut State, delta: isize, tx: &mut Tx) {
 
 /// The Memory page's keys. Letters only count while no text box has the keyboard.
 pub fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
+    if matrix::page_key(s, e, tx) {
+        return true;
+    }
     match &e.key {
         Key::Down => move_cursor(s, 1, tx),
         Key::Up => move_cursor(s, -1, tx),
@@ -2867,6 +2930,13 @@ mod refresh_tests {
         memory_key(rt, Key::Text(" ".into()));
     }
 
+    fn force_list(rt: &mut Runtime<State>) {
+        rt.update(|s, _| s.memory.layout_choice = layout::LayoutChoice::List);
+        rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(0.0);
+    }
+
     fn has_text(rt: &Runtime<State>, text: &str) -> bool {
         rt.elements()
             .iter()
@@ -2955,6 +3025,7 @@ mod refresh_tests {
                 });
             }
             state.memory.records = vec![record];
+            state.memory.layout_choice = layout::LayoutChoice::List;
             let mut rt = render_memory_page(state, width);
             rt.set_viewport((width, 480.0), 1.0);
             rt.frame(0.0);
@@ -3001,6 +3072,7 @@ mod refresh_tests {
         seed_memory(root.path(), &file);
         let mut rt = open_memory_fixture(root.path());
         assert!(rt.state.on_memory());
+        force_list(&mut rt);
         assert!(rt.find("memory-browse").is_none() && rt.find("memory-breadcrumb").is_none());
         assert!(rt.find(&format!("mrow-{ID}")).is_some());
         assert!(rt.elements().iter().any(|el| {
@@ -3038,6 +3110,7 @@ mod refresh_tests {
         let id = &saved.records[0].id;
         let date = parse_day(&saved.events[0].at).unwrap();
         let mut rt = open_memory_fixture(root.path());
+        force_list(&mut rt);
         for search in [true, false] {
             click_memory_key(&mut rt, "view-check");
             click_memory_key(&mut rt, &format!("diary-fold-{date}:outcomes"));
@@ -3115,7 +3188,7 @@ mod refresh_tests {
     fn memory_renders_pending_failed_empty_and_populated_reads() {
         const ERROR: &str = "Reopen Memory or Diary to try again.";
         for (tab, empty, row_key) in [
-            (Tab::All, "No memory yet", "mrow-sample"),
+            (Tab::All, "No memory yet", "memory-matrix"),
             (Tab::Review, "No proposals waiting", "memory-deck-card"),
         ] {
             let mut state = memory_page_state(true);
@@ -3177,6 +3250,7 @@ mod refresh_tests {
             vec![synthetic_record("other", RecordType::Decision, "Workshop")];
         loaded.file.file.proposals = vec![sample_proposal()];
         state.memory.apply_snapshot(loaded);
+        state.memory.layout_choice = layout::LayoutChoice::List;
         state.memory.search = TextEdit::new("library");
         let generation = state.memory.begin_refresh(false).unwrap();
         let mut rt = render_memory_page(state, 1320.0);
@@ -3285,6 +3359,7 @@ mod refresh_tests {
             let mut state = memory_page_state(true);
             state.sidebar_open.set(sidebar_open);
             state.memory.tab = Tab::All;
+            state.memory.layout_choice = layout::LayoutChoice::List;
             state.memory.proposals = vec![sample_proposal()];
             if panel_open {
                 state.open_record("sample");
@@ -3600,7 +3675,9 @@ mod refresh_tests {
         assert_eq!(launch().state.memory.tab, Tab::All);
 
         press_memory_button(&mut rt, "memory-view-All");
-        assert!(rt.find("mprop-sample").is_some() && rt.find("memory-deck-card").is_none());
+        assert!(rt.find("memory-matrix").is_some() && rt.find("memory-deck-card").is_none());
+        press_memory_button(&mut rt, "memory-layout-List");
+        assert!(rt.find("mprop-sample").is_some());
     }
 
     #[test]
@@ -3982,6 +4059,7 @@ mod refresh_tests {
         file.proposals = vec![sample_proposal()];
         seed_memory(root.path(), &file);
         let mut rt = open_memory_fixture(root.path());
+        force_list(&mut rt);
         assert!(rt.find("mrow-sample").is_some());
         click_memory_key(&mut rt, "nav-home");
         assert!(!rt.state.memory_open);
@@ -4120,6 +4198,7 @@ mod refresh_tests {
         file.proposals.push(sample_proposal());
         seed_memory(root.path(), &file);
         let mut rt = open_memory_fixture(root.path());
+        force_list(&mut rt);
         type_proposal_comment(&mut rt, "sample", "Keep the south entrance");
         click_memory_key(&mut rt, "nav-home");
         assert!(rt.state.page() == super::super::nav::Page::Home);
@@ -4174,6 +4253,7 @@ mod refresh_tests {
         let request = file.proposals[1].revision_request().unwrap();
         assert!(store.save_revision(&request, REVISED).unwrap());
         let mut rt = open_memory_fixture(root);
+        force_list(&mut rt);
         let in_pane = |el: &rune::ElementInfo| {
             !el.exiting && el.path.split('/').any(|key| key == "memory-panel")
         };
