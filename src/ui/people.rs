@@ -736,13 +736,17 @@ fn list(
         .pt(22.0)
         .pb(32.0)
         .child(head.mb(Space::X14))
-        .child(section(s, k, p, compact, people, card_edit, layer, true));
+        .child(section(s, k, p, compact, people, card_edit, layer));
     super::ask::page_scroll(s, wide_page_shell(width < 780.0, doc, p), "people-scroll")
 }
 
 pub(super) fn content(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
     let compact = s.app_w.get() - nav::width(s) < 900.0;
-    section(s, k, p, compact, &roster(s), false, layer, false)
+    col()
+        .w_full()
+        .gap(Space::X12)
+        .child(manage_actions(s, p))
+        .child(section(s, k, p, compact, &roster(s), false, layer))
 }
 
 fn roster(s: &State) -> Vec<Person> {
@@ -763,7 +767,6 @@ fn section(
     people: &[Person],
     card_edit: bool,
     layer: &mut Vec<El>,
-    header_actions: bool,
 ) -> El {
     s.people.opener_visible.set(false);
     let tab = s.people.tab;
@@ -859,7 +862,6 @@ fn section(
         out = out.child(error_state("Could not update People", message, None, p).mt(Space::X12));
     }
     let teams_open = s.people.teams_open || s.people.team_editor.is_some();
-    out = out.children((!header_actions).then(|| manage_actions(s, p).w_full().mt(Space::X12)));
     out = out
         .children(s.edit_busy.then(|| {
             loading_state("Saving changes...", s, p)
