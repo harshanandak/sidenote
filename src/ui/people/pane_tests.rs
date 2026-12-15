@@ -171,7 +171,7 @@ fn person_history() {
             rt.set_full_keyboard_access(false);
             rt.set_tab_visits_controls(false);
             tap(&mut rt, "people-search");
-            for key in [Key::Text("Priya".into()), Key::Tab, Key::Enter] {
+            for key in [Key::Text("Priya".into()), Key::Tab, Key::Tab, Key::Enter] {
                 rt.key(key.into());
                 settle(&mut rt);
             }
