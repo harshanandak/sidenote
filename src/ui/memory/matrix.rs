@@ -15,6 +15,9 @@ const COMPACT_AT: f32 = 700.0;
 const PROJECT_AT: f32 = 800.0;
 const MIX_BASE: f32 = 0.15;
 const MIX_SPREAD: f32 = 0.30;
+/// Dark pages lighten faster as the fill mixes in, so a smaller range keeps the numbers readable.
+const MIX_SPREAD_DARK: f32 = 0.10;
+const MIX_BASE_DARK: f32 = 0.04;
 
 type Counts = HashMap<String, [CellCounts; 6]>;
 
@@ -442,7 +445,12 @@ fn cell_fill(cell: CellCounts, max_waiting: usize, p: Palette) -> rune::Color {
         return p.chip;
     }
     let share = cell.waiting as f32 / max_waiting.max(1) as f32;
-    let mix = MIX_BASE + MIX_SPREAD * share.min(1.0);
+    let (base, spread) = if p.bg.g < p.ink.g {
+        (MIX_BASE_DARK, MIX_SPREAD_DARK)
+    } else {
+        (MIX_BASE, MIX_SPREAD)
+    };
+    let mix = base + spread * share.min(1.0);
     rune::Color {
         r: p.bg.r * (1.0 - mix) + p.button_fill.r * mix,
         g: p.bg.g * (1.0 - mix) + p.button_fill.g * mix,
@@ -612,8 +620,7 @@ pub(super) fn body(s: &State, width: f32, p: Palette) -> El {
                 .child(dot(Space::X7, p.warn))
                 .child(roles::META.line("disagrees with something remembered", p.faint)),
         )
-        .child(roles::META.line("Stronger colour means more waiting", p.faint))
-        .child(roles::META.line("Arrow keys move \u{b7} Enter opens", p.faint));
+        .child(roles::META.line("Stronger colour means more waiting", p.faint));
     col()
         .key("memory-matrix")
         .w_full()
