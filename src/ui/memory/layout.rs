@@ -1,5 +1,120 @@
 use super::*;
+use crate::ui::kit::segmented::{SegmentedVariant, segment, segment_label, segmented_track};
 use crate::ui::kit::tokens::Space;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum LayoutChoice {
+    #[default]
+    Auto,
+    Deck,
+    Matrix,
+    Ledger,
+    List,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum EffectiveLayout {
+    Deck,
+    Matrix,
+    Ledger,
+    List,
+}
+
+impl EffectiveLayout {
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::Deck => "Deck",
+            Self::Matrix => "Matrix",
+            Self::Ledger => "Ledger",
+            Self::List => "List",
+        }
+    }
+}
+
+pub(super) fn effective_layout(
+    choice: LayoutChoice,
+    tab: Tab,
+    has_person: bool,
+) -> EffectiveLayout {
+    match choice {
+        LayoutChoice::Auto if has_person => EffectiveLayout::Ledger,
+        LayoutChoice::Auto if pending_only(tab) => EffectiveLayout::Deck,
+        LayoutChoice::Auto => EffectiveLayout::Matrix,
+        LayoutChoice::Deck => EffectiveLayout::Deck,
+        LayoutChoice::Matrix => EffectiveLayout::Matrix,
+        LayoutChoice::Ledger => EffectiveLayout::Ledger,
+        LayoutChoice::List => EffectiveLayout::List,
+    }
+}
+
+/// Whether `event` may move the selection of the layout on screen. The search box gives up only
+/// Up and Down; the other text boxes keep every key.
+pub(super) fn takes_page_key(m: &MemState, event: &KeyEvent, shown: EffectiveLayout) -> bool {
+    let from_search = m.search.focused && matches!(event.key, Key::Up | Key::Down);
+    let typing = m.typing() && (!from_search || m.edit.focused || m.comment.focused);
+    let plain = !(event.mods.cmd || event.mods.ctrl || event.mods.alt || event.mods.logo);
+    !m.panel && !typing && plain && m.layout() == shown
+}
+
+pub(super) fn layout_control(s: &State, narrow: bool, p: Palette) -> El {
+    let m = &s.memory;
+    let pick = m.layout();
+    let options = [
+        (LayoutChoice::Auto, "Auto"),
+        (LayoutChoice::Deck, "Deck"),
+        (LayoutChoice::Matrix, "Matrix"),
+        (LayoutChoice::Ledger, "Ledger"),
+        (LayoutChoice::List, "List"),
+    ];
+    let segments = options.iter().enumerate().map(|(index, (choice, name))| {
+        let choice = *choice;
+        let selected = m.layout_choice == choice;
+        let trailing = match choice {
+            LayoutChoice::Auto if selected => {
+                Some(roles::META.line(pick.name(), p.soft).a11y_hidden())
+            }
+            _ if selected => Some(dot(Space::X6, p.warn).a11y_hidden()),
+            _ => None,
+        };
+        segment(
+            segment_label(*name, selected, SegmentedVariant::Compact, p).a11y_hidden(),
+            trailing,
+            selected,
+            SegmentedVariant::Compact,
+            p,
+        )
+        .key(format!("memory-layout-{name}"))
+        .label(if choice == LayoutChoice::Auto {
+            format!("Auto {}", pick.name())
+        } else {
+            (*name).to_string()
+        })
+        .checked(selected)
+        .position_in_set(index + 1, options.len())
+        .focus_selected(selected)
+        .focus_ring(Space::X2, Space::X1, p.accent)
+        .hover(p.button_hover)
+        .on_press(move |s: &mut State| s.set_memory_layout(choice))
+        .on_key(move |s: &mut State, event, tx| {
+            if event.key == Key::Enter && event.mods == rune::Mods::default() && !tx.key_repeat() {
+                s.set_memory_layout(choice);
+                true
+            } else {
+                false
+            }
+        })
+    });
+    row()
+        .key("memory-layout")
+        .gap(Space::X8)
+        .items_center()
+        .children((!narrow).then(|| roles::META.line("Layout", p.faint).a11y_hidden()))
+        .child(
+            segmented_track(segments, SegmentedVariant::Compact, p)
+                .key("memory-layout-segments")
+                .label("Layout"),
+        )
+}
 
 pub(super) fn pending_only(tab: Tab) -> bool {
     matches!(tab, Tab::Review | Tab::Conflicts)
@@ -16,13 +131,22 @@ fn all_includes_proposals(m: &MemState) -> bool {
     m.scope == Scope::Active
 }
 
-fn matching_proposals(
+pub(super) fn matching_proposals(
     m: &MemState,
     kind: Option<RecordType>,
     tab: Option<Tab>,
 ) -> impl Iterator<Item = &PendingProposal> {
+    matching_proposals_in(m, kind, tab, true)
+}
+
+pub(super) fn matching_proposals_in(
+    m: &MemState,
+    kind: Option<RecordType>,
+    tab: Option<Tab>,
+    use_person: bool,
+) -> impl Iterator<Item = &PendingProposal> {
     let query = m.search.text.trim().to_lowercase();
-    m.shown_proposals(kind).filter(move |pp| {
+    m.shown_proposals_in(kind, use_person).filter(move |pp| {
         let pr = &pp.proposal;
         tab.is_none_or(|tab| match tab {
             Tab::All => all_includes_proposals(m) && !m.diary_claim_only,
@@ -51,6 +175,7 @@ pub(super) struct CachedFilterCounts {
     scope: Scope,
     project: Option<String>,
     meeting: Option<String>,
+    person: Option<String>,
     today: NaiveDate,
     counts: FilterCounts,
 }
@@ -67,6 +192,7 @@ pub(super) fn filter_counts(m: &MemState) -> FilterCounts {
         && cached.scope == m.scope
         && cached.project == m.project
         && cached.meeting == m.meeting
+        && cached.person == m.person
         && cached.today == m.today
     {
         return cached.counts;
@@ -82,6 +208,7 @@ pub(super) fn filter_counts(m: &MemState) -> FilterCounts {
         scope: m.scope,
         project: m.project.clone(),
         meeting: m.meeting.clone(),
+        person: m.person.clone(),
         today: m.today,
         counts,
     });
@@ -182,12 +309,15 @@ pub(super) fn toolbar(
         .items_center()
         .child(pills)
         .children((!narrow).then_some(divider))
+        .child(ledger::person_pill(s, k, p, layer))
         .child(landing::chips(s, k, p, layer))
         .children(s.memory.diary_claim_only.then(|| {
             button("Saved claims from Diary ×", "memory-clear-diary", false, p)
                 .label("Clear Saved claims from Diary")
                 .on_press(State::clear_diary_claim_scope)
-        }));
+        }))
+        .child(el().grow(1.0).min_w(Space::X0))
+        .child(layout_control(s, narrow, p));
     col()
         .w_full()
         .child(row2)
@@ -289,6 +419,7 @@ mod tests {
             settled: Vec::new(),
             mutation_generation: 0,
             projects,
+            teams: Default::default(),
             file: MemoryView {
                 file: MemoryFile {
                     records: records[1..].to_vec(),
@@ -427,11 +558,13 @@ mod tests {
         check_view(&mut rt, "Accepted", &["saved"]);
         check_view(&mut rt, "All", &["conflict", "sample", "saved"]);
 
+        press(&mut rt, "memory-layout-List");
         press(&mut rt, "memory-collapse-Decision");
         assert_eq!(rt.state.memory.shown_ids(), ["conflict", "sample"]);
         assert_count(&rt, "All", 3);
         assert_count(&rt, "Accepted", 1);
         press(&mut rt, "memory-collapse-Decision");
+        press(&mut rt, "memory-layout-Auto");
 
         click(&mut rt, "mem-search");
         rt.key(Key::Text("SIDE DOOR".into()).into());

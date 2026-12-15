@@ -21,7 +21,7 @@ const SHEET_ONE_OPACITY: f32 = 0.85;
 const SHEET_TWO_OPACITY: f32 = 0.55;
 const STACKED_LAYOUT: f32 = 760.0;
 
-fn meeting_parts(reference: &str) -> Option<(&str, Option<&str>)> {
+pub(super) fn meeting_parts(reference: &str) -> Option<(&str, Option<&str>)> {
     let reference = reference.strip_prefix("[[")?.strip_suffix("]]")?;
     Some(match reference.split_once('@') {
         Some((id, at)) => (id, Some(at)),
@@ -29,8 +29,8 @@ fn meeting_parts(reference: &str) -> Option<(&str, Option<&str>)> {
     })
 }
 
-fn meeting_source(pp: &PendingProposal) -> Option<(&str, Option<&str>)> {
-    pp.proposal.sources.iter().find_map(|source| {
+fn first_meeting(sources: &[MemorySource]) -> Option<(&str, Option<&str>)> {
+    sources.iter().find_map(|source| {
         let MemorySource::Meeting { reference } = source else {
             return None;
         };
@@ -38,11 +38,19 @@ fn meeting_source(pp: &PendingProposal) -> Option<(&str, Option<&str>)> {
     })
 }
 
-pub(super) fn note(pp: &PendingProposal) -> &str {
-    meeting_source(pp).map_or("", |(id, _)| id)
+fn meeting_source(pp: &PendingProposal) -> Option<(&str, Option<&str>)> {
+    first_meeting(&pp.proposal.sources)
 }
 
-fn meeting_at(meetings: &[sidenote::core::Meeting], id: &str) -> Option<i64> {
+pub(super) fn first_meeting_id(sources: &[MemorySource]) -> &str {
+    first_meeting(sources).map_or("", |(id, _)| id)
+}
+
+pub(super) fn note(pp: &PendingProposal) -> &str {
+    first_meeting_id(&pp.proposal.sources)
+}
+
+pub(super) fn meeting_at(meetings: &[sidenote::core::Meeting], id: &str) -> Option<i64> {
     meetings
         .iter()
         .find(|meeting| meeting.id == id)
@@ -63,15 +71,28 @@ pub(super) fn ordered<'a>(
 }
 
 fn note_title(s: &State, id: &str) -> String {
+    note_title_in(&s.meetings, id)
+}
+
+pub(super) fn note_title_in(meetings: &[sidenote::core::Meeting], id: &str) -> String {
     if id.is_empty() {
         "No meeting source".into()
     } else {
-        s.meetings
+        meetings
             .iter()
             .find(|meeting| meeting.id == id)
             .map_or(id, |meeting| meeting.title.as_str())
             .into()
     }
+}
+
+pub(super) fn note_date(meetings: &[sidenote::core::Meeting], id: &str) -> String {
+    meetings
+        .iter()
+        .find(|meeting| meeting.id == id)
+        .and_then(|meeting| meeting.started)
+        .map(|started| started.format("%-d %b").to_string())
+        .unwrap_or_default()
 }
 
 fn conflicts_count(m: &MemState) -> usize {
@@ -439,6 +460,7 @@ fn action_button(
 fn card(s: &State, pp: &PendingProposal, next: &str, p: Palette) -> El {
     let pr = &pp.proposal;
     let shown = Rc::new(pp.clone());
+    let shown_key = shown.clone();
     let next = Rc::<str>::from(next);
     let handle = move |s: &mut State, action: &str, tx: &mut Tx| act(s, &shown, &next, action, tx);
     let keys = handle.clone();
@@ -479,6 +501,9 @@ fn card(s: &State, pp: &PendingProposal, next: &str, p: Palette) -> El {
             let Key::Text(key) = &event.key else {
                 return false;
             };
+            if event.mods.shift && key == "A" {
+                return bulk::shift_a(s, tx, deck::note(&shown_key), Some(&shown_key.proposal.id));
+            }
             let Some((_, action)) = ACTIONS
                 .iter()
                 .find(|(_, action)| key.eq_ignore_ascii_case(action))
@@ -547,7 +572,31 @@ fn card(s: &State, pp: &PendingProposal, next: &str, p: Palette) -> El {
             actions = actions.child(el().grow(1.0).min_w(Space::X8));
         }
     }
-    shell.child(actions)
+    let mut shell = shell.child(actions);
+    let (rest, rest_staying, rest_label) = bulk::note_set(s, deck::note(pp), Some(&pp.proposal.id));
+    if !rest.is_empty() {
+        let count = rest.len();
+        shell = shell.child(
+            row().w_full().mt(Space::X8).child(
+                bulk::action_button(
+                    format!("Accept the rest of this note ({count})"),
+                    "memory-deck-accept-rest",
+                    false,
+                    s.memory.bulk_busy,
+                    bulk::Request {
+                        accept: true,
+                        items: rest,
+                        label: rest_label,
+                        staying: rest_staying,
+                        from_key: false,
+                    },
+                    p,
+                )
+                .label("Accept the rest of this note"),
+            ),
+        );
+    }
+    shell
 }
 
 /// A small heading with its text close under it, spaced like the Sources block.

@@ -47,6 +47,7 @@ rune-motion = { git = "https://github.com/anomalyco/rune", rev = "43cf61152dfef3
 rune-theme-opencode = { git = "https://github.com/anomalyco/rune", rev = "43cf61152dfef33c074ebe063853400f2c7001a5", optional = true }
 rune-perf = { git = "https://github.com/anomalyco/rune", rev = "43cf61152dfef33c074ebe063853400f2c7001a5", optional = true }
 procwatch = { git = "https://github.com/anomalyco/rune", rev = "43cf61152dfef33c074ebe063853400f2c7001a5", optional = true }
+tear-pbt = { git = "https://github.com/anomalyco/tear", rev = "ab8703c1ab15d3626a98dd42e90226ad270f20b1", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 semver = "1"
