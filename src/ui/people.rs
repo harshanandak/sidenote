@@ -39,6 +39,7 @@ const COMPANY_CELL: f32 = 88.0;
 const MEETINGS_CELL: f32 = 64.0;
 const LAST_SEEN_CELL: f32 = 56.0;
 const OPEN_CELL: f32 = 30.0;
+const HEADER_ROW_AT: f32 = 480.0;
 // The saved Our team and External tabs are 0 and 1. The retired import tab was 2.
 const EVERYONE: usize = 3;
 
@@ -717,7 +718,7 @@ fn list(
         .key("screen-header")
         .child(title)
         .child(meta.mt(Space::X4));
-    let head = if width < 780.0 {
+    let head = if width < HEADER_ROW_AT {
         col()
             .w_full()
             .child(title_stack)
@@ -728,8 +729,12 @@ fn list(
             .flex_wrap()
             .gap(Space::X12)
             .items_start()
-            .child(title_stack.w(COLUMN))
-            .child(rune::el().grow(1.0))
+            .child(if width < 780.0 {
+                title_stack.grow(1.0).min_w(Space::X0)
+            } else {
+                title_stack.w(COLUMN)
+            })
+            .children((width >= 780.0).then(|| rune::el().grow(1.0)))
             .child(manage_actions(s, p))
     };
     let doc = col()
