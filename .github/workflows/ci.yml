@@ -16,7 +16,7 @@ concurrency:
 env:
   CARGO_PROFILE_DEV_DEBUG: '0'
   # Bump when build settings or the workload of a cache job change.
-  CARGO_CACHE_SCHEMA: v4
+  CARGO_CACHE_SCHEMA: v5
   VAD_WAV_URL: https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/test_silero_vad.wav
   VAD_WAV_SHA256: 89f17d9c94c4b31eb320f424628bcbc920abaddbee6e2760fd868bfb1d9a2e47
 
@@ -230,7 +230,7 @@ jobs:
             !target/${{ env.CARGO_BUILD_TARGET }}/debug/incremental
             target/debug/*
             !target/debug/incremental
-          key: ${{ env.CARGO_CACHE_SCHEMA }}-${{ runner.os }}-${{ runner.arch }}-${{ (github.event.pull_request.head.repo.fork && 'ubuntu-24.04') || vars.LINUX_RUNNER || 'ubuntu-24.04' }}-${{ env.CARGO_BUILD_TARGET }}-${{ github.job }}-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml', '.cargo/config.toml') }}
+          key: ${{ env.CARGO_CACHE_SCHEMA }}-${{ runner.os }}-${{ runner.arch }}-${{ (github.event.pull_request.head.repo.fork && 'ubuntu-24.04') || vars.LINUX_RUNNER || 'ubuntu-24.04' }}-${{ env.CARGO_BUILD_TARGET }}-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml', '.cargo/config.toml') }}
       - name: Clippy on Stable and Dev ASR test targets
         if: *linux_checks
         run: |
@@ -294,6 +294,17 @@ jobs:
           if-no-files-found: error
           # linux-coverage downloads this in the same run, including failed-job reruns.
           retention-days: 7
+      # The stable-asr shard is the single writer for the shared Linux cache key;
+      # the other shards stay restore-only so they cannot race the save.
+      - uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        if: >-
+          success() && github.event_name == 'push' &&
+          github.ref == 'refs/heads/main' &&
+          steps.cargo-cache.outputs.cache-hit != 'true' &&
+          matrix.shard == 'stable-asr'
+        with:
+          path: *cargo-cache-paths
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
 
   linux-coverage:
     needs: [changes, linux]
@@ -408,7 +419,7 @@ jobs:
         id: cargo-cache
         with:
           path: *cargo-cache-paths
-          key: &windows-cargo-cache-key ${{ env.CARGO_CACHE_SCHEMA }}-${{ runner.os }}-${{ runner.arch }}-windows-latest-${{ env.CARGO_BUILD_TARGET }}-${{ github.job }}-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml', '.cargo/config.toml') }}
+          key: &windows-cargo-cache-key ${{ env.CARGO_CACHE_SCHEMA }}-${{ runner.os }}-${{ runner.arch }}-windows-latest-${{ env.CARGO_BUILD_TARGET }}-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml', '.cargo/config.toml') }}
       - name: Run Windows pipeline tests
         if: matrix.shard == 'baseline-pipeline' && needs.changes.outputs.tools == 'true'
         run: python -I tools/pipeline-tests.py
@@ -752,14 +763,6 @@ jobs:
           if-no-files-found: error
           # Keep the standalone integration inventory for CI diagnosis.
           retention-days: 7
-      - uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
-        if: >-
-          success() && github.event_name == 'push' &&
-          github.ref == 'refs/heads/main' &&
-          steps.cargo-cache.outputs.cache-hit != 'true'
-        with:
-          path: *cargo-cache-paths
-          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
 
   # No actions/cache here: tools/ci_cache_contract.py only allows cache steps in
   # its fixed CARGO_JOBS set, and updating that contract is out of this job's scope.
@@ -875,14 +878,6 @@ jobs:
         run: cargo build --locked --features dev -p sidenote --bin sidenote
       - name: Render kit gallery
         run: python -I src/ui/kit/gallery/check.py --output artifacts/kit
-      - uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
-        if: >-
-          success() && github.event_name == 'push' &&
-          github.ref == 'refs/heads/main' &&
-          steps.cargo-cache.outputs.cache-hit != 'true'
-        with:
-          path: *cargo-cache-paths
-          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
       - name: Upload kit gallery artifacts
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
