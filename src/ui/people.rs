@@ -1315,7 +1315,7 @@ mod tests {
     fn wide_rows_center_cells_on_the_name_block() {
         let rt = fixture(1320.0, 900.0);
         let centre = |rect: [f32; 4]| rect[1] + rect[3] / 2.0;
-        for id in ["design person 00", "design person 01"] {
+        for (id, meetings) in [("design person 00", "2"), ("design person 01", "1")] {
             let row_key = format!("person-{id}");
             let row = rt.presented(&row_key).unwrap().0;
             let row_centre = centre(row);
@@ -1332,7 +1332,7 @@ mod tests {
                 .find(|e| e.key.as_deref() == Some(row_key.as_str()))
                 .unwrap();
             let prefix = format!("{}/", row_el.path);
-            for text in ["1", "\u{b7}"] {
+            for text in [meetings, "\u{b7}"] {
                 let cell = elements
                     .iter()
                     .find(|e| e.path.starts_with(&prefix) && e.text.as_deref() == Some(text))
@@ -1356,7 +1356,7 @@ mod tests {
                 .find(|e| e.key.as_deref() == Some(key))
                 .unwrap_or_else(|| panic!("missing {key}"))
         };
-        let row = find("person-design person 00");
+        let row = find("person-design person 01");
         let prefix = format!("{}/", row.path);
         let meta = elements
             .iter()
@@ -1372,7 +1372,7 @@ mod tests {
             "meta line omits a zero open count: {}",
             meta.text.as_deref().unwrap()
         );
-        let name = find("person-open-design person 00");
+        let name = find("person-open-design person 01");
         let meta_x = meta.rect[0] + meta.inset[0];
         let name_x = name.rect[0] + name.inset[0];
         assert!(
