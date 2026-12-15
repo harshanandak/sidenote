@@ -768,6 +768,9 @@ mod paused_tests;
 #[cfg(test)]
 mod immediate_tests;
 
+#[cfg(all(test, feature = "tear-model"))]
+mod tear_model_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;
