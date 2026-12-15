@@ -90,15 +90,15 @@ impl CachedMatrix {
     }
 }
 
+/// A kind's fixed place in the count arrays. `KINDS` lists every kind.
+fn slot(kind: RecordType) -> usize {
+    KINDS.iter().position(|k| *k == kind).unwrap_or_default()
+}
+
 fn compute_counts(m: &MemState) -> Counts {
     let mut counts: Counts = HashMap::new();
     for pp in layout::matching_proposals(m, m.kind, Some(m.tab)) {
-        let Some(index) = KINDS
-            .iter()
-            .position(|kind| *kind == pp.proposal.record_type)
-        else {
-            continue;
-        };
+        let index = slot(pp.proposal.record_type);
         let cell = &mut counts.entry(deck::note(pp).to_owned()).or_default()[index];
         cell.waiting += 1;
         if pp.proposal.op == ProposalOp::Supersede {
@@ -111,9 +111,7 @@ fn compute_counts(m: &MemState) -> Counts {
             if !(m.record_matches_tab(record, m.tab) && m.record_matches_filters(record, &query)) {
                 continue;
             }
-            let Some(index) = KINDS.iter().position(|kind| *kind == record.record_type) else {
-                continue;
-            };
+            let index = slot(record.record_type);
             counts
                 .entry(deck::first_meeting_id(&record.sources).to_owned())
                 .or_default()[index]
@@ -160,10 +158,7 @@ fn make_row(
     let cells: Vec<CellCounts> = columns
         .iter()
         .map(|kind| {
-            let index = KINDS
-                .iter()
-                .position(|item| item == kind)
-                .unwrap_or_default();
+            let index = slot(*kind);
             counts[index]
         })
         .collect();
@@ -190,20 +185,14 @@ fn build_from(counts: &Counts, meetings: &[sidenote::core::Meeting]) -> MatrixDa
     let columns: Vec<RecordType> = KINDS
         .into_iter()
         .filter(|kind| {
-            let index = KINDS
-                .iter()
-                .position(|item| item == kind)
-                .unwrap_or_default();
+            let index = slot(*kind);
             counts.values().any(|cells| cells[index].total() > 0)
         })
         .collect();
     let column_totals: Vec<usize> = columns
         .iter()
         .map(|kind| {
-            let index = KINDS
-                .iter()
-                .position(|item| item == kind)
-                .unwrap_or_default();
+            let index = slot(*kind);
             counts.values().map(|cells| cells[index].total()).sum()
         })
         .collect();
@@ -454,9 +443,9 @@ fn cell_fill(cell: CellCounts, max_waiting: usize, p: Palette) -> rune::Color {
         MIX_BASE + MIX_SPREAD * (cell.waiting as f32 / max_waiting as f32)
     };
     rune::Color {
-        r: p.bg.r * (1.0 - mix) + p.accent.r * mix,
-        g: p.bg.g * (1.0 - mix) + p.accent.g * mix,
-        b: p.bg.b * (1.0 - mix) + p.accent.b * mix,
+        r: p.bg.r * (1.0 - mix) + p.button_fill.r * mix,
+        g: p.bg.g * (1.0 - mix) + p.button_fill.g * mix,
+        b: p.bg.b * (1.0 - mix) + p.button_fill.b * mix,
         ..p.bg
     }
 }
@@ -499,6 +488,7 @@ fn cell_el(
         .fill(cell_fill(cell, data.max_waiting, p))
         .on_press(move |s: &mut State| open_cell(s, &note, kind, folded));
     if is_selected {
+        // The grid is one Tab stop, so this cell shows its focus ring.
         cell = cell.outline(Space::X2, Space::X0, p.accent);
     }
     cell
@@ -629,7 +619,7 @@ pub(super) fn body(s: &State, width: f32, p: Palette) -> El {
         .label(format!(
             "Memory matrix. Arrow keys move. Enter opens. {selected_label}"
         ))
-        .focus_return("memory-pane")
+        .focus_return("memory-layout-List")
         .on_key(grid_key)
         .child(
             col()

@@ -256,15 +256,15 @@ pub(super) fn toolbar(
                     .focus_ring(2.0, 1.0, p.accent)
                     .on_press(move |s: &mut State| s.set_memory_view(choice))
                     .on_key(move |s: &mut State, event, tx| {
-                        if event.key == Key::Enter
-                            && event.mods == rune::Mods::default()
-                            && !tx.key_repeat()
-                        {
-                            s.set_memory_view(choice);
-                            true
-                        } else {
-                            false
+                        if event.mods != rune::Mods::default() {
+                            return false;
                         }
+                        match event.key {
+                            Key::Enter if !tx.key_repeat() => s.set_memory_view(choice),
+                            Key::Down | Key::Up => return on_key(s, event, tx),
+                            _ => return false,
+                        }
+                        true
                     })
                 }),
         );
