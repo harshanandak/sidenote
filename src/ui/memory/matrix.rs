@@ -457,9 +457,9 @@ fn cell_el(
     is_selected: bool,
     p: Palette,
 ) -> El {
-    let row = &data.rows[row_index];
+    let line = &data.rows[row_index];
     let kind = data.columns[col_index];
-    let cell = row.cells[col_index];
+    let cell = line.cells[col_index];
     if cell.total() == 0 {
         return el().w(CELL_W).h(CELL_H).radius(Radius::ROW);
     }
@@ -475,11 +475,11 @@ fn cell_el(
                 .a11y_hidden(),
         );
     }
-    let note = row.note.clone();
-    let folded = row.folded;
+    let note = line.note.clone();
+    let folded = line.folded;
     let mut cell = pressable(content)
         .key(cell_key((row_index, col_index)))
-        .label(cell_label(row, kind, cell))
+        .label(cell_label(line, kind, cell))
         .focusable(false)
         .checked(is_selected)
         .w(CELL_W)
