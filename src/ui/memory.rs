@@ -1825,7 +1825,7 @@ fn list_column(
         (m.snapshot_loaded || !m.records.is_empty() || !m.proposals.is_empty())
             .then(|| landing::count(s, p, &counts))
     });
-    let mut doc = col().key("memory-top").pt(22.0).pb(56.0);
+    let mut doc = col().key("memory-top").pt(Space::X20 + Space::X2).pb(56.0);
     if !m.migrated {
         doc = doc.child(screen_header(
             text("Memory").key("memory-title"),
@@ -1972,6 +1972,7 @@ fn legacy_text(s: &State, k: &Kit, p: Palette) -> El {
 
 // ---- the panel -----------------------------------------------------------------------------
 
+/// A source row's hover fill reaches past its text, so each row shifts left to line up its text.
 fn source_block(s: &State, sources: &[MemorySource], key: &str, p: Palette) -> El {
     let mut c = col()
         .w_full()
@@ -1989,7 +1990,6 @@ fn source_block(s: &State, sources: &[MemorySource], key: &str, p: Palette) -> E
         &format!("{key}-src"),
         p,
     );
-    // A row's hover fill reaches 4 px past its text, so the text lines up with the heading.
     c = c.children(rows.into_iter().map(|row| row.mx(-Space::X4)));
     for (n, src) in sources.iter().enumerate() {
         match src {
