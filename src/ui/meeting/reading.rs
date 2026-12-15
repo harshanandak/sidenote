@@ -487,7 +487,7 @@ fn decisions_first(points: &[Point]) -> Vec<(usize, &Point)> {
 
 fn empty_summary(s: &State, m: &Meeting, p: Palette) -> El {
     if let Some(device) = &m.device {
-        return empty_state(
+        return crate::ui::kit::empty_state::empty_state(
             "No summary yet",
             &format!("This meeting was recorded on {device}. Make its notes there."),
             None,
