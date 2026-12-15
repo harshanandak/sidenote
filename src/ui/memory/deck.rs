@@ -434,7 +434,13 @@ fn action_button(
         .center()
         .radius(Radius::BUTTON)
         .child(icons::styled(name, roles::CONTROL.medium().style(), paint.ink).max_lines(1))
-        .child(keycap(cap.to_uppercase(), p))
+        .child(if primary {
+            keycap(cap.to_uppercase(), p)
+                .color(paint.ink)
+                .border(1.0, paint.ink)
+        } else {
+            keycap(cap.to_uppercase(), p)
+        })
         .role("button")
         .label(format!("{name} {}", cap.to_uppercase()))
         .focusable(true)
@@ -520,11 +526,17 @@ fn card(s: &State, pp: &PendingProposal, next: &str, p: Palette) -> El {
                 .wrap()
                 .selectable(true),
         )
-        .child(spaced_caps("Why this is suggested", p))
-        .child(roles::SMALL.wrap(&pr.rationale, p.ink))
+        .child(titled(
+            "Why this is suggested",
+            roles::SMALL.wrap(&pr.rationale, p.ink),
+            p,
+        ))
         .child(source_block(s, &pr.sources, "memory-deck", p))
-        .child(spaced_caps("Compared with what is remembered", p))
-        .child(compared_block(s, pp, p))
+        .child(titled(
+            "Compared with what is remembered",
+            compared_block(s, pp, p),
+            p,
+        ))
         .children(warning(s, pr).map(|text| roles::SMALL.medium().wrap(text, p.warn)))
         .children(
             s.memory
@@ -557,6 +569,15 @@ fn card(s: &State, pp: &PendingProposal, next: &str, p: Palette) -> El {
         }
     }
     shell.child(actions)
+}
+
+/// A small heading with its text close under it, spaced like the Sources block.
+fn titled(heading: &str, body: El, p: Palette) -> El {
+    col()
+        .w_full()
+        .gap(Space::X4)
+        .child(spaced_caps(heading, p))
+        .child(body)
 }
 
 fn warning(s: &State, pr: &sidenote::core::memory::MemoryProposal) -> Option<&'static str> {
