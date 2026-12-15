@@ -275,9 +275,6 @@ fn check(case: &Case) {
             );
         }
         PhaseKind::Paused => {
-            // Paused with a session: `live_delete_refusal` returns early,
-            // refusing only recorder work; saved-or-flushed notes are
-            // handled by `flush_paused_notes_for_delete` in `start_delete`.
             prop_assert!(
                 refusal_a.is_some() == (t.peer_a || t.pending_start),
                 "paused-refusal-follows-record-work: refusal={refusal_a:?} pending_start={} peer={}",
@@ -376,9 +373,6 @@ fn apply(case: &mut Case, act: Act) {
             }
         }
         Act::Confirm => {
-            // The paused-page flush writes notes; the Making page (this
-            // task's scope) refuses or recycles without it, so only drive
-            // confirm in Making, as the real Making menu does.
             if case.tracked.phase == PhaseKind::Making {
                 let had_pending = case.state.delete_ui.pending.is_some();
                 let dialog_confirm = matches!(
