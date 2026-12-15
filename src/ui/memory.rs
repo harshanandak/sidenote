@@ -458,7 +458,8 @@ impl MemState {
         self.today = Local::now().date_naive();
         self.settled = snapshot.settled;
         self.replace_projects(snapshot.projects);
-        self.replace_teams(snapshot.teams);
+        self.teams = snapshot.teams;
+        self.invalidate_filter_counts();
         self.project = self.project.as_deref().map(|n| self.projects.resolve(n));
         self.apply_file(snapshot.file);
         self.preview = snapshot.preview;
@@ -545,15 +546,6 @@ impl MemState {
     pub(super) fn replace_projects(&mut self, projects: sidenote::core::Projects) -> bool {
         let changed = self.projects != projects;
         self.projects = projects;
-        if changed {
-            self.invalidate_filter_counts();
-        }
-        changed
-    }
-
-    pub(super) fn replace_teams(&mut self, teams: sidenote::core::Teams) -> bool {
-        let changed = self.teams != teams;
-        self.teams = teams;
         if changed {
             self.invalidate_filter_counts();
         }
