@@ -1582,17 +1582,13 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
             .child(ask(layer, "transcript-scroll"));
     }
     let doc = page_shell(document(s, k, m, narrow, true, p, layer), None, p);
-    let rail_space = if reading::wide_rail_shown(s, m) {
-        RAIL_GAP + RAIL
-    } else {
-        0.0
-    };
+    let rail_slot = MeetingFrame::new(s).rail_slot();
     pane.child(
         row()
             .w_full()
-            .max_w(READING_COLUMN + 2.0 * SIDE_GUTTER + rail_space)
+            .max_w(READING_COLUMN + 2.0 * SIDE_GUTTER + rail_slot)
             .self_center()
-            .pr(rail_space)
+            .pr(rail_slot)
             .grow(1.0)
             .min_h(0.0)
             .child(

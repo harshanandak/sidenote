@@ -1077,10 +1077,6 @@ pub fn transcript_height(s: &State) -> f32 {
     (s.pane_h.get() * 0.34).clamp(minimum, 320.0)
 }
 
-pub(super) fn wide_rail_shown(s: &State, m: &Meeting) -> bool {
-    wide(s) && rail_content(s, m).has_content()
-}
-
 pub(in crate::ui) fn stacked_transcript(s: &State) -> bool {
     if s.meeting_ui.tabs || wide(s) {
         return false;
@@ -1290,7 +1286,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
         .child(if strip { main.w(READING_COLUMN) } else { main });
     let notes = col().min_w(0.0).min_h(0.0).child(head).child(main);
     let mut body = row().key("meeting-grid").w_full().min_w(0.0);
-    let rail_visible = wide_rail_shown(s, m);
+    let rail_visible = wide && rail_content(s, m).has_content();
     let notes = if strip {
         let extra = frame.strip_extra();
         let width = frame.strip_body_w();
