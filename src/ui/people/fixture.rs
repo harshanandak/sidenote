@@ -199,7 +199,7 @@ fn team_add_reuses_the_editor_inside_the_people_pane() {
     assert!(focused(&rt, "team-add"));
 }
 
-fn focused(rt: &rune::Runtime<State>, key: &str) -> bool {
+pub(super) fn focused(rt: &rune::Runtime<State>, key: &str) -> bool {
     let elements = rt.elements();
     let Some(target) = elements.iter().find(|el| el.key.as_deref() == Some(key)) else {
         return false;
