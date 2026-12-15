@@ -1,6 +1,13 @@
 use super::{Side, avatar, company_name, list, plain_enter, roster};
 use crate::ui::{
-    State, ask, companies, icons, nav, roles, teams,
+    State, ask, companies, icons,
+    kit::{
+        ask_pill::ask_pill,
+        chip::{ChipVariant, chip as kit_chip},
+        list_row::{ListRowState, ListRowVariant, list_row},
+        tokens::Space,
+    },
+    nav, roles, teams,
     theme::Palette,
     widgets::{
         ButtonDisabled, ButtonRole, button, chip, pane_edge, pane_layout, pressable, spaced_caps,
@@ -75,13 +82,16 @@ fn recurring_meeting(history: &[&Meeting]) -> Option<String> {
 }
 
 fn property(label: &str, value: String, p: Palette) -> El {
-    row()
-        .w_full()
-        .h(30.0)
-        .gap(10.0)
-        .items_center()
-        .child(roles::META.wrap(label, p.faint).w(78.0))
-        .child(roles::SMALL.medium().wrap(value, p.ink))
+    list_row(
+        [
+            roles::META.wrap(label, p.faint).w(78.0),
+            roles::SMALL.medium().wrap(value, p.ink),
+        ],
+        ListRowVariant::Regular,
+        ListRowState::Rest,
+        p,
+    )
+    .px(Space::X0)
 }
 
 #[derive(Default)]
@@ -167,19 +177,21 @@ fn task_row(task: &TaskItem, p: Palette) -> El {
             .child(roles::META.line("·", p.faint))
             .child(roles::META.line(task.meeting_title.clone(), p.soft));
     }
-    row()
-        .w_full()
-        .gap(10.0)
-        .items_start()
-        .child(icons::draw(mark, 16.0, status_ink))
-        .child(
+    list_row(
+        [
+            icons::draw(mark, 16.0, status_ink),
             col()
                 .min_w(0.0)
                 .grow(1.0)
                 .gap(2.0)
                 .child(wrap(roles::SMALL.medium(), &task.title, p.ink))
                 .child(meta),
-        )
+        ],
+        ListRowVariant::Tall,
+        ListRowState::Rest,
+        p,
+    )
+    .px(Space::X0)
 }
 
 fn meeting_row(meeting: &Meeting, p: Palette) -> El {
@@ -274,39 +286,25 @@ fn person_card(s: &State, person: &Person, k: &Kit, p: Palette, shown: [usize; 2
         .split_whitespace()
         .next()
         .unwrap_or(&person.name);
-    let ask_field = pressable(
-        row()
-            .w_full()
-            .h(36.0)
-            .gap(7.0)
-            .px(12.0)
-            .radius(12.0)
-            .fill(p.chip)
-            .items_center()
-            .child(icons::draw(&icons::SEARCH, 13.0, p.faint))
-            .child(roles::CONTROL.line(format!("Ask about {first}"), p.soft)),
-    )
+    let ask_field = pressable(ask_pill(
+        [
+            icons::draw(&icons::SEARCH, 13.0, p.faint),
+            roles::CONTROL.line(format!("Ask about {first}"), p.soft),
+        ],
+        false,
+        p,
+    ))
     .key(format!("person-ask-{id}"))
     .label(format!("Ask about {}", person.name))
     .on_press(focus_ask_input)
     .on_key(plain_enter(focus_ask_input));
     let prompt = |label: String| {
         let ask = prefill_ask(label.clone());
-        pressable(
-            row()
-                .gap(6.0)
-                .px(9.0)
-                .h(24.0)
-                .radius(12.0)
-                .fill(p.chip)
-                .items_center()
-                .child(icons::draw(&icons::PROMPTS, 12.0, p.soft))
-                .child(roles::CONTROL.line(label.clone(), p.soft)),
-        )
-        .key(format!("person-prompt-{}", label.to_lowercase()))
-        .label(label)
-        .on_press(ask.clone())
-        .on_key(plain_enter(ask))
+        pressable(kit_chip(label.clone(), ChipVariant::Quiet, p))
+            .key(format!("person-prompt-{}", label.to_lowercase()))
+            .label(label)
+            .on_press(ask.clone())
+            .on_key(plain_enter(ask))
     };
     col()
         .key("person-card")
@@ -447,7 +445,7 @@ pub(in crate::ui) fn view(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &
                 rune::memo::layout_with("people-scroll", |rect| rect[3]).unwrap_or_default();
             panel.w_full().h(height).absolute(0.0, 0.0)
         } else {
-            pane_edge(panel, p).w(detail.width)
+            pane_edge(panel, p).w(detail.width).fill(p.card)
         }
     });
     let page = row()
