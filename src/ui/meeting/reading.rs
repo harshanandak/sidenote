@@ -486,6 +486,15 @@ fn decisions_first(points: &[Point]) -> Vec<(usize, &Point)> {
 }
 
 fn empty_summary(s: &State, m: &Meeting, p: Palette) -> El {
+    if let Some(device) = &m.device {
+        return empty_state(
+            "No summary yet",
+            &format!("This meeting was recorded on {device}. Make its notes there."),
+            None,
+            p,
+        )
+        .key("meeting-empty-summary");
+    }
     let id = m.id.clone();
     let can_generate =
         !m.lines.is_empty() && s.ai_notes.pending.is_none() && s.notes_request_problem().is_none();
@@ -2062,6 +2071,20 @@ mod tests {
         });
         rt.settle_all();
         rt.frame(0.0);
+        let set_device = |rt: &mut Runtime<State>, device: Option<&str>| {
+            rt.update(|s, _| {
+                for m in s.meetings.iter_mut().filter(|m| m.id == id) {
+                    m.device = device.map(Into::into);
+                }
+            });
+            rt.settle_all();
+            rt.frame(0.0);
+        };
+        set_device(&mut rt, Some("Pixel 9"));
+        element(&rt, "meeting-empty-summary");
+        section_absent(&rt, "meeting-empty-summary-generate");
+        section_absent(&rt, "meeting-empty-summary-choose-tool");
+        set_device(&mut rt, None);
         assert_eq!(
             element(&rt, "meeting-empty-summary-generate")
                 .label
