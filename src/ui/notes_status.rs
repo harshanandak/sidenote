@@ -366,11 +366,23 @@ pub(in crate::ui) fn job_in_progress(s: &State, m: &Meeting) -> bool {
     job(s, m).is_some_and(|job| matches!(job.state, JobState::Queued | JobState::Running))
 }
 
-pub fn meeting_banner(s: &State, m: &Meeting, p: Palette) -> Option<El> {
+pub(in crate::ui) struct MeetingBanner {
+    pub element: El,
+    pub error: bool,
+}
+
+pub(in crate::ui) fn meeting_banner(s: &State, m: &Meeting, p: Palette) -> Option<MeetingBanner> {
     match meeting_phase(s, m) {
-        Phase::Job | Phase::Idle => banner_with(s, &m.id, &local_job(s, m)?, p, false),
+        Phase::Job | Phase::Idle => {
+            let job = local_job(s, m)?;
+            let error = is_failure(&job.state);
+            banner_with(s, &m.id, &job, p, false).map(|element| MeetingBanner { element, error })
+        }
         Phase::Draft => None,
-        phase => phase_banner(s, &m.id, phase, p),
+        phase => phase_banner(s, &m.id, phase, p).map(|element| MeetingBanner {
+            element,
+            error: false,
+        }),
     }
 }
 
@@ -1190,7 +1202,9 @@ mod tests {
         }
         fn meeting_view(s: &State, _: &mut rune::Cx<State>) -> El {
             let m = s.meetings.iter().find(|m| m.id == ID).unwrap();
-            meeting_banner(s, m, super::super::theme::palette(false)).unwrap()
+            meeting_banner(s, m, super::super::theme::palette(false))
+                .unwrap()
+                .element
         }
         let configured = || {
             let mut s = State::new();
