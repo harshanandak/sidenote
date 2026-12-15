@@ -5,6 +5,7 @@ pub(super) mod state;
 pub(super) use page::{
     home_page_shell, home_screen_header, page_shell, reading_screen_header,
     reading_screen_header_gutter, screen_header, screen_header_gutter, shell_is_wide,
+    wide_page_shell,
 };
 pub(super) use pane::{ASK_HEIGHT, ORDINARY_ASK_WIDTH, pane_edge, pane_layout, pane_open};
 #[cfg(test)]
