@@ -536,6 +536,14 @@ fn narrative(
             crate::ui::live::your_notes(&m.notes, p).key("sec-your-notes")
         });
     }
+    let banner = notes_status::meeting_banner(s, m, p);
+    let error_first = banner.as_ref().is_some_and(|banner| banner.error);
+    let (top_banner, bottom_banner) = if error_first {
+        (banner.map(|banner| banner.element), None)
+    } else {
+        (None, banner.map(|banner| banner.element))
+    };
+    body = body.children(top_banner.map(|banner| banner.mb(crate::ui::kit::tokens::Space::X16)));
     body = body.children(crate::ui::live::recording_note(s, p));
     let draft = draft_summary(m);
     let summary = draft.as_ref().unwrap_or(&m.summary);
@@ -549,12 +557,10 @@ fn narrative(
         );
     }
     if (!m.has_summary() && draft.is_none()) || !summary_has_content(summary, !steps.is_empty()) {
-        if notes_status::job_in_progress(s, m) {
+        if notes_status::job_in_progress(s, m) || error_first {
             return body;
         }
-        return body.child(
-            notes_status::meeting_banner(s, m, p).unwrap_or_else(|| empty_summary(s, m, p)),
-        );
+        return body.child(bottom_banner.unwrap_or_else(|| empty_summary(s, m, p)));
     }
     let mut first = true;
     let mut heading =
@@ -682,7 +688,7 @@ fn narrative(
     body
         // The rows have no gap of their own (column gap 0), so a bordered banner needs its own room.
         .children(
-            notes_status::meeting_banner(s, m, p)
+            bottom_banner
                 .filter(|_| !notes_status::job_in_progress(s, m))
                 .map(|banner| banner.mt(16.0)),
         )
@@ -2246,6 +2252,43 @@ mod tests {
                 "a pending resubmission must not show the old job {record}"
             );
         }
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn refusal_banner_action_precedes_the_summary_narrative() {
+        if reading_test_in_parent("refusal_banner_action_precedes_the_summary_narrative") {
+            return;
+        }
+        let id = header_fixture(107, false, true, Some("routed"));
+        let mut rt = reading_page(&id, 360.0, None);
+        assert_isolated_catalog(&rt, &[&id]);
+        rt.update(|s, _| {
+            s.ai_notes.jobs.insert(
+                id.clone(),
+                crate::ui::notes_status::Job {
+                    state: core::notes::JobState::InputBlocked,
+                    ..crate::ui::notes_status::Job::queued()
+                },
+            );
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+
+        let banner = element(&rt, "notes-state-banner");
+        let copy = text_under(&rt, "notes-state-banner");
+        assert!(
+            copy.iter()
+                .any(|text| text.contains("Restore the original notes receipt")),
+            "missing refusal action copy: {copy:?}"
+        );
+        let narrative = element(&rt, "sec-context");
+        assert!(
+            banner.rect[1] + banner.rect[3] <= narrative.rect[1],
+            "refusal banner {:?} must finish above narrative section {:?}",
+            banner.rect,
+            narrative.rect
+        );
         isolated_process::acknowledge_pass();
     }
 
