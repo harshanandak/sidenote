@@ -378,7 +378,9 @@ fn handle_key(s: &mut State, event: &KeyEvent, tx: &mut Tx, include_enter: bool)
         let m = &s.memory;
         (
             m.panel,
-            m.typing(),
+            m.edit.focused
+                || m.comment.focused
+                || (m.typing() && !matches!(event.key, Key::Up | Key::Down)),
             layout::effective_layout(m.layout_choice, m.tab),
         )
     };
@@ -426,7 +428,7 @@ fn grid_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     handle_key(s, event, tx, true)
 }
 
-/// Keys pressed elsewhere on the page. Focus follows, so Enter then opens the selected cell.
+/// Keys pressed elsewhere on the page, with Up and Down also from the search box. Focus follows, so Enter then opens the selected cell.
 pub(super) fn page_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     let handled = handle_key(s, event, tx, false);
     if handled {
@@ -960,19 +962,39 @@ mod tests {
     }
 
     #[test]
-    fn arrows_from_the_filter_row_move_focus_to_the_matrix() {
+    fn arrows_from_filters_and_search_move_focus_to_the_matrix() {
         let root = tempfile::tempdir().unwrap();
         let mut rt = render(page_state(root.path()), 1320.0);
-        rt.update(|_, tx| tx.focus("memory-view-All", true));
-        rt.frame(0.0);
-        rt.key(Key::Down.into());
-        rt.frame(0.0);
-        rt.settle_all();
-        rt.frame(0.0);
-        rt.key(Key::Enter.into());
-        rt.frame(0.0);
-        assert_eq!(rt.state.memory.layout_choice, layout::LayoutChoice::List);
-        assert_eq!(rt.state.memory.meeting.as_deref(), Some("note-a"));
+        for start in ["memory-view-All", "mem-search"] {
+            rt.update(|s, tx| {
+                s.memory.layout_choice = layout::LayoutChoice::Auto;
+                s.memory.kind = None;
+                s.memory.meeting = None;
+                s.memory.matrix_cursor = (0, 0);
+                tx.focus(start, true);
+            });
+            rt.frame(0.0);
+            rt.settle_all();
+            rt.frame(0.0);
+            rt.key(Key::Down.into());
+            rt.frame(0.0);
+            rt.settle_all();
+            rt.frame(0.0);
+            rt.key(Key::Enter.into());
+            rt.frame(0.0);
+            rt.settle_all();
+            rt.frame(0.0);
+            assert_eq!(
+                rt.state.memory.layout_choice,
+                layout::LayoutChoice::List,
+                "{start}"
+            );
+            assert_eq!(
+                rt.state.memory.meeting.as_deref(),
+                Some("note-a"),
+                "{start}"
+            );
+        }
     }
 
     #[test]
