@@ -1474,7 +1474,7 @@ mod tests {
                 rt.set_viewport((width, 900.0), 1.0);
                 let context = format!("{width}, sidebar {sidebar}");
                 let mut reference: Option<([f32; 4], [f32; 4], [f32; 4])> = None;
-                let mut check =
+                let check =
                     |rt: &Runtime<State>,
                      back: &str,
                      title: &str,

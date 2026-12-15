@@ -114,6 +114,7 @@ pub fn gutter(s: &State) -> f32 {
 }
 
 /// The one page frame shared by the live and saved meeting pages.
+#[derive(Clone, Copy)]
 pub(super) struct MeetingFrame {
     pub(super) wide: bool,
     pub(super) strip: bool,
