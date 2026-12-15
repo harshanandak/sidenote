@@ -3113,45 +3113,36 @@ fn named_folder(s: &State, k: &Kit, p: Palette) -> El {
     }
     out
 }
-fn recorder_notice(s: &State, p: Palette) -> Option<El> {
+/// The recorder's page note as a notice. Its action opens the Recording tab, so that tab shows none.
+fn recorder_notice(s: &State, tab: usize, text: &str, p: Palette) -> El {
+    use super::{RecorderAction, RecorderState};
+    use crate::ui::kit::notice::{NoticeVariant, notice};
     let recorder = super::recorder_state(s);
-    if recorder == super::RecorderState::Ready {
-        return None;
+    if text != recorder.guidance() {
+        return note(text, p).wrap_anywhere();
     }
-    if recorder == super::RecorderState::SettingUp && s.hex.recording().is_some() {
-        return None;
-    }
-    if !s.hex.connection.expired() && s.hex.connection.slow(&s.hex.status) {
-        return None;
-    }
-    let turn_on = recorder == super::RecorderState::NeedsAttention(super::RecorderAction::TurnOn);
-    let action = recorder.action_label().map(|label| {
-        crate::ui::widgets::action(label, p)
-            .key("meetings-recorder-notice-action")
-            .on_press(move |s: &mut State| {
-                if turn_on {
-                    s.enable_hex_meetings();
-                }
-                navigate(s, Page::Meetings, 0);
-            })
-    });
-    let variant = if matches!(recorder, super::RecorderState::NeedsAttention(_)) {
-        crate::ui::kit::notice::NoticeVariant::Problem
-    } else {
-        crate::ui::kit::notice::NoticeVariant::Info
+    let turn_on = recorder == RecorderState::NeedsAttention(RecorderAction::TurnOn);
+    let action = recorder
+        .action_label()
+        .filter(|_| tab != 0 || turn_on)
+        .map(|label| {
+            crate::ui::widgets::action(label, p)
+                .key("meetings-recorder-notice-action")
+                .on_press(move |s: &mut State| {
+                    if turn_on {
+                        s.enable_hex_meetings();
+                    }
+                    navigate(s, Page::Meetings, 0);
+                })
+        });
+    let variant = match recorder {
+        RecorderState::NeedsAttention(_) => NoticeVariant::Problem,
+        RecorderState::Ready | RecorderState::SettingUp => NoticeVariant::Info,
     };
-    Some(
-        crate::ui::kit::notice::notice(
-            None,
-            recorder.label(),
-            Some(recorder.guidance()),
-            action,
-            variant,
-            p,
-        )
+    let body = (text != recorder.label()).then_some(text);
+    notice(None, recorder.label(), body, action, variant, p)
         .key("meetings-recorder-notice")
-        .mt(crate::ui::kit::tokens::Space::X12),
-    )
+        .mt(crate::ui::kit::tokens::Space::X12)
 }
 pub fn pane(
     s: &State,
@@ -3185,17 +3176,12 @@ pub fn pane(
                 .role("status")
                 .key("settings-hex-check"),
         );
-    } else if page == Page::Meetings {
-        match recorder_notice(s, p) {
-            Some(notice) => doc = doc.child(notice),
-            None => {
-                if let Some(note_) = page_note.as_deref() {
-                    doc = doc.child(note(note_, p).wrap_anywhere());
-                }
-            }
+    } else if let Some(text) = page_note.as_deref() {
+        match page {
+            Page::Meetings => doc = doc.child(recorder_notice(s, tab, text, p)),
+            Page::Appearance => doc = doc.child(note(text, p).wrap_anywhere()),
+            _ => {}
         }
-    } else if let Some(note_) = page_note.as_deref().filter(|_| page == Page::Appearance) {
-        doc = doc.child(note(note_, p).wrap_anywhere());
     }
     if let Some(problem) = s.hex.settings_note {
         doc = doc.child(note(problem, p));
@@ -4547,6 +4533,29 @@ pub(super) mod tests {
         rt.settle_all();
         rt.frame(0.0);
         rt
+    }
+
+    #[test]
+    fn the_recorder_notice_opens_the_recording_tab_and_offers_no_action_there() {
+        crate::test_paths::isolate();
+        let mut s = State::new();
+        super::super::notes_stop_tests::set_listener_ready(&mut s, true);
+        s.open_hex();
+        navigate(&mut s, Page::Meetings, 3);
+        let recorder = super::super::recorder_state(&s);
+        let mut rt = settings_runtime(s, (1320.0, 900.0));
+        let shown = rt.find("meetings-recorder-notice").is_some();
+        assert_eq!(shown, recorder != super::super::RecorderState::Ready);
+        let action = rt.find("meetings-recorder-notice-action").is_some();
+        assert_eq!(action, recorder.action_label().is_some());
+        if action {
+            tap_key(&mut rt, "meetings-recorder-notice-action");
+            rt.settle_all();
+            rt.frame(0.0);
+            assert_eq!(active(&rt.state), (Page::Meetings, 0));
+            assert!(rt.find("meetings-recorder-notice").is_some());
+            assert!(rt.find("meetings-recorder-notice-action").is_none());
+        }
     }
 
     fn work_tasks_state(root: Option<&std::path::Path>) -> State {
