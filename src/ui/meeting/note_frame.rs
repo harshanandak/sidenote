@@ -1,8 +1,11 @@
 //! Shared header layout for note reading pages.
 use super::Palette;
 use crate::ui::{
+    kit::tokens::{Size, Space},
     theme::{PAGE_TITLE, display},
-    widgets::{reading_screen_header, screen_header},
+    widgets::{
+        reading_screen_header, reading_screen_header_gutter, screen_header, screen_header_gutter,
+    },
 };
 use rune::{El, col, row, text};
 
@@ -28,38 +31,39 @@ pub(in crate::ui) struct NoteFrame<'a> {
 impl NoteFrame<'_> {
     pub(in crate::ui) fn build(self, p: Palette) -> El {
         let key = |part| format!("{}-{part}", self.key_prefix);
-        let back = if let Some(overhang) = self.back_overhang {
-            self.back.absolute(-overhang, 1.0)
-        } else {
-            self.back.mt(1.0)
-        };
+        let back = self.back.mt(1.0);
         let action = if self.align_action_to_top {
             self.title_action
         } else {
             self.title_action.self_center()
         };
-        let title = row()
+        let mut title_text = text(self.title)
+            .font(title_style())
+            .color(p.ink)
+            .wrap()
+            .wrap_anywhere()
+            .max_lines(2)
+            .key(key("title"))
+            .help(self.title)
+            .focusable(true)
+            .tab_index(-1)
+            .grow(1.0)
+            .shrink()
+            .min_w(0.0);
+        if let Some(overhang) = self.back_overhang {
+            title_text = title_text.ml(overhang - (Size::NAV + Space::X8));
+        }
+        let mut title = row()
             .key(key("title-row"))
-            .w_full()
             .gap(8.0)
             .items_start()
             .child(back)
-            .child(
-                text(self.title)
-                    .font(title_style())
-                    .color(p.ink)
-                    .wrap()
-                    .wrap_anywhere()
-                    .max_lines(2)
-                    .key(key("title"))
-                    .help(self.title)
-                    .focusable(true)
-                    .tab_index(-1)
-                    .grow(1.0)
-                    .shrink()
-                    .min_w(0.0),
-            )
+            .child(title_text)
             .child(action);
+        title = match self.back_overhang {
+            Some(overhang) => title.ml(-overhang),
+            None => title.w_full(),
+        };
         let facts = (!self.facts.is_empty()).then(|| {
             row()
                 .key(key("facts-row"))
@@ -82,16 +86,28 @@ impl NoteFrame<'_> {
             .w_full()
             .child(tabs)
             .child(col().key(key("status-slot")).w_full().children(self.status));
-        let header = if self.reading_rhythm {
-            reading_screen_header(title, facts, vec![controls], p)
-        } else {
-            screen_header(title, facts, vec![controls], p)
+        let header = match (self.reading_rhythm, self.back_overhang) {
+            (true, Some(overhang)) => {
+                reading_screen_header_gutter(title, facts, vec![controls], overhang, p)
+            }
+            (true, None) => reading_screen_header(title, facts, vec![controls], p),
+            (false, Some(overhang)) => {
+                screen_header_gutter(title, facts, vec![controls], overhang, p)
+            }
+            (false, None) => screen_header(title, facts, vec![controls], p),
         };
-        col()
+        let outer_extra = self
+            .back_overhang
+            .map_or(0.0, |overhang| (overhang - self.gutter).max(0.0));
+        let mut outer = col()
             .key(key("header"))
-            .w_full()
-            .px(self.gutter)
-            .child(header)
+            .pl(self.gutter + outer_extra)
+            .pr(self.gutter);
+        outer = match self.back_overhang {
+            Some(_) => outer.ml(-outer_extra),
+            None => outer.w_full(),
+        };
+        outer.child(header)
     }
 }
 
@@ -238,9 +254,14 @@ mod tests {
                 let status_y = view_y + 28.0;
                 let status = [left, status_y, content_width, status_height];
                 let (header_x, header_width) = if desktop {
-                    (left, content_width)
+                    (left - 38.0, content_width + 38.0)
                 } else {
                     (pane[0], pane[2])
+                };
+                let (row_x, row_w) = if desktop {
+                    (left - 38.0, content_width + 38.0)
+                } else {
+                    (left, content_width)
                 };
 
                 for (key, expected) in [
@@ -253,7 +274,7 @@ mod tests {
                             status_y + status_height + 16.0 - 48.0,
                         ],
                     ),
-                    ("meeting-title-row", [left, title_y, content_width, 32.0]),
+                    ("meeting-title-row", [row_x, title_y, row_w, 32.0]),
                     ("meeting-back", [back_x, title_y + 1.0, 30.0, 30.0]),
                     (
                         "meeting-title",

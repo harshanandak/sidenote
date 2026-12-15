@@ -402,7 +402,7 @@ fn ask_pill_is_640_and_centred_on_content_column_at_1320() {
     let pill = element(&rt, "ask-pill").rect;
     let head = element(&rt, "meeting-header").rect;
     assert_eq!((pill[2], pill[3]), (640.0, ASK_HEIGHT));
-    assert_eq!((head[2], pill[0]), (640.0, head[0]));
+    assert_eq!((head[2], pill[0]), (678.0, head[0] + 38.0));
 
     // Meeting (tabbed view)
     rt.update(|s, _| s.meeting_ui.tabs = true);
