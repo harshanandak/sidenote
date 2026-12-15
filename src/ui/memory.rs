@@ -686,7 +686,7 @@ impl MemState {
         self.shown_ids_in(&[])
     }
 
-    fn shown_ids_in(&self, meetings: &[sidenote::core::Meeting]) -> Vec<String> {
+    pub(super) fn shown_ids_in(&self, meetings: &[sidenote::core::Meeting]) -> Vec<String> {
         if !self.migrated {
             return match (self.before, &self.preview) {
                 (Before::Candidates, Some(v)) => {
