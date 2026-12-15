@@ -133,11 +133,15 @@ fn run_undo(store: &MemoryStore, undo: &[(String, String)]) -> UndoDone {
     }
 }
 
+/// Makes `id` the decision Undo acts on. A bulk toast, shown or still queued, loses its own Undo.
 pub(super) fn remember(m: &mut MemState, store: &MemoryStore, id: &str) {
     if let Ok(file) = store.load() {
         let found = undo_for(&file.events, &[id.to_string()]);
         m.last_decision = found;
         m.bulk_toast_action = false;
+        if let Some((_, undo)) = m.bulk_pending_toast.as_mut() {
+            *undo = false;
+        }
     }
 }
 
@@ -546,6 +550,23 @@ mod tests {
             .collect();
         assert_eq!(pending.len(), 20);
         assert!(!pending.contains(&sixth));
+    }
+
+    #[test]
+    fn a_newer_decision_takes_undo_off_a_queued_bulk_toast() {
+        let root = tempfile::tempdir().unwrap();
+        let store = write_store(root.path());
+        let mut memory = MemState {
+            bulk_pending_toast: Some(("Accepted 3.".into(), true)),
+            ..Default::default()
+        };
+        store.reject_proposal("p7").unwrap();
+        remember(&mut memory, &store, "p7");
+        assert_eq!(
+            memory.bulk_pending_toast,
+            Some(("Accepted 3.".to_string(), false))
+        );
+        assert_eq!(memory.last_decision.len(), 1);
     }
 
     #[test]
