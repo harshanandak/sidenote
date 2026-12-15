@@ -1,4 +1,4 @@
-use super::super::fixture::{fixture, tap};
+use super::super::fixture::{fixture, focused, tap};
 use crate::ui::{self, State, isolated_process};
 use rune::{ElementInfo, Key, Runtime, TextEdit};
 use serde_json::json;
@@ -230,4 +230,68 @@ fn person_history() {
     settle(&mut rt);
     assert!(rt.presented("people-panel").is_none());
     isolated_process::acknowledge_pass();
+}
+
+#[test]
+fn team_editor_advanced_toggle_keeps_name_focus_and_text() {
+    let mut rt = fixture(1320.0, 900.0);
+    tap(&mut rt, "people-teams");
+    tap(&mut rt, "team-edit-0");
+    rt.update(|s, tx| {
+        s.tasks.team_name = TextEdit::new("Draft team");
+        tx.focus("team-name", true);
+    });
+    settle(&mut rt);
+    assert!(focused(&rt, "team-name"));
+    for advanced in [true, false] {
+        rt.update(|s, _| {
+            if let Some(editor) = &mut s.people.team_editor {
+                editor.advanced = advanced;
+            }
+        });
+        settle(&mut rt);
+        assert_eq!(rt.state.tasks.team_name.text, "Draft team");
+        assert!(focused(&rt, "team-name"), "advanced={advanced}");
+    }
+}
+
+#[test]
+fn team_editor_footer_buttons_are_natural_width_inside_panel() {
+    let mut rt = fixture(1320.0, 900.0);
+    tap(&mut rt, "people-teams");
+    tap(&mut rt, "team-edit-0");
+    rt.update(|s, _| {
+        if let Some(editor) = &mut s.people.team_editor {
+            editor.advanced = true;
+        }
+    });
+    let mut fills = Vec::new();
+    for width in [1320.0, 360.0] {
+        rt.set_viewport((width, 900.0), 1.0);
+        settle(&mut rt);
+        let panel = rt.presented("people-panel").unwrap().0;
+        fills.push(
+            rt.elements()
+                .iter()
+                .find(|el| el.key.as_deref() == Some("people-panel"))
+                .unwrap()
+                .fill,
+        );
+        for key in ["team-save", "team-cancel", "team-remove"] {
+            let rect = rt
+                .presented(key)
+                .unwrap_or_else(|| panic!("missing {key} at {width}"))
+                .0;
+            assert!(
+                rect[0] >= panel[0] + 14.0 - 0.5
+                    && rect[0] + rect[2] <= panel[0] + panel[2] - 14.0 + 0.5,
+                "{key} at {width}: {rect:?} panel {panel:?}"
+            );
+            assert!(
+                rect[2] > 0.0 && rect[2] < (panel[2] - 28.0) / 2.0,
+                "{key} at {width}: {rect:?} panel {panel:?}"
+            );
+        }
+    }
+    assert_eq!(fills[0], fills[1]);
 }

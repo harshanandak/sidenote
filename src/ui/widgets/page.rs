@@ -19,13 +19,7 @@ pub(in crate::ui) fn shell_is_wide() -> bool {
 
 /// Reserve room for both desktop gutters before moving the rail beside the body.
 pub(in crate::ui) fn page_shell(body: El, rail: Option<El>, p: Palette) -> El {
-    page_shell_gutter(body, rail, p, 0.0)
-}
-
-/// [`page_shell`] whose stacked frame also owns a left gutter of `gutter` points.
-pub(in crate::ui) fn page_shell_gutter(body: El, rail: Option<El>, p: Palette, gutter: f32) -> El {
     let wide = rail.is_some() && shell_is_wide();
-    let body = if gutter > 0.0 { body } else { body.w_full() };
     let frame = match rail {
         Some(rail) if wide => row()
             .w_full()
@@ -33,16 +27,15 @@ pub(in crate::ui) fn page_shell_gutter(body: El, rail: Option<El>, p: Palette, g
             .px(WIDE_GUTTER)
             .gap(RAIL_GAP)
             .items_start()
-            .child(body.w(COLUMN))
+            .child(body.w_full().w(COLUMN))
             .child(rail.w(RAIL)),
         rail => col()
             .w_full()
-            .max_w(COLUMN + 2.0 * SIDE_GUTTER + gutter)
-            .pl(SIDE_GUTTER + gutter)
+            .max_w(COLUMN + 2.0 * SIDE_GUTTER)
+            .pl(SIDE_GUTTER)
             .pr(SIDE_GUTTER)
-            .ml(-gutter)
             .gap(STACK_GAP)
-            .child(body)
+            .child(body.w_full())
             .children(rail.map(El::w_full)),
     };
     shell(frame, p)
