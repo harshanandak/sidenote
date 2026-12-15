@@ -58,6 +58,7 @@ impl State {
         tx: &mut Tx,
     ) {
         self.memory.settle_toast_action = None;
+        self.memory.bulk_toast_action = false;
         self.delete_ui.undo = None;
         self.toast = Some((text.into(), Instant::now() + duration));
         tx.wake_after(duration + Duration::from_millis(60));
@@ -72,6 +73,8 @@ impl State {
         {
             self.toast = None;
             self.delete_ui.undo = None;
+            self.memory.settle_toast_action = None;
+            self.memory.bulk_toast_action = false;
             return true;
         }
         false

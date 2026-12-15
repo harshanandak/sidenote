@@ -74,6 +74,7 @@ pub(super) struct CachedMatrix {
     scope: Scope,
     project: Option<String>,
     meeting: Option<String>,
+    person: Option<String>,
     diary_claim_only: bool,
     today: NaiveDate,
     counts: Counts,
@@ -87,6 +88,7 @@ impl CachedMatrix {
             && self.scope == m.scope
             && self.project == m.project
             && self.meeting == m.meeting
+            && self.person == m.person
             && self.diary_claim_only == m.diary_claim_only
             && self.today == m.today
     }
@@ -141,6 +143,7 @@ fn counts_for(m: &MemState) -> Counts {
             scope: m.scope,
             project: m.project.clone(),
             meeting: m.meeting.clone(),
+            person: m.person.clone(),
             diary_claim_only: m.diary_claim_only,
             today: m.today,
             counts: counts.clone(),
@@ -374,24 +377,7 @@ pub(super) fn open_cell(s: &mut State, note: &str, kind: RecordType, folded: boo
 }
 
 fn handle_key(s: &mut State, event: &KeyEvent, tx: &mut Tx, include_enter: bool) -> bool {
-    let (panel, typing, pick) = {
-        let m = &s.memory;
-        (
-            m.panel,
-            m.edit.focused
-                || m.comment.focused
-                || (m.typing() && !matches!(event.key, Key::Up | Key::Down)),
-            layout::effective_layout(m.layout_choice, m.tab),
-        )
-    };
-    if panel
-        || typing
-        || event.mods.cmd
-        || event.mods.ctrl
-        || event.mods.alt
-        || event.mods.logo
-        || pick != layout::EffectiveLayout::Matrix
-    {
+    if !layout::takes_page_key(&s.memory, event, layout::EffectiveLayout::Matrix) {
         return false;
     }
     let data = data(&s.memory, &s.meetings);
@@ -408,6 +394,13 @@ fn handle_key(s: &mut State, event: &KeyEvent, tx: &mut Tx, include_enter: bool)
         let folded = row.folded;
         open_cell(s, &note, kind, folded);
         return true;
+    }
+    if event.mods.shift && matches!(&event.key, Key::Text(text) if text == "A") {
+        let row = &data.rows[current.0];
+        if row.folded {
+            return false;
+        }
+        return bulk::shift_a(s, tx, &row.note, None);
     }
     let (row_delta, col_delta) = match &event.key {
         Key::Left => (0, -1),
@@ -431,7 +424,7 @@ fn grid_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
 /// Keys pressed elsewhere on the page, with Up and Down also from the search box. Focus follows, so Enter then opens the selected cell.
 pub(super) fn page_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     let handled = handle_key(s, event, tx, false);
-    if handled {
+    if handled && s.memory.bulk_ask.is_none() {
         tx.focus("memory-matrix", true);
     }
     handled
@@ -842,19 +835,13 @@ mod tests {
         state.memory.tab = Tab::All;
         open_cell(&mut state, "note-a", RecordType::Decision, false);
         assert_eq!(state.memory.layout_choice, layout::LayoutChoice::List);
-        assert_eq!(
-            layout::effective_layout(state.memory.layout_choice, state.memory.tab),
-            layout::EffectiveLayout::List
-        );
+        assert_eq!(state.memory.layout(), layout::EffectiveLayout::List);
         assert_eq!(state.memory.kind, Some(RecordType::Decision));
         assert_eq!(state.memory.meeting.as_deref(), Some("note-a"));
         open_cell(&mut state, "", RecordType::Decision, true);
         assert_eq!(state.memory.meeting, None);
         state.memory.tab = Tab::Review;
-        assert_eq!(
-            layout::effective_layout(state.memory.layout_choice, state.memory.tab),
-            layout::EffectiveLayout::List
-        );
+        assert_eq!(state.memory.layout(), layout::EffectiveLayout::List);
     }
 
     fn page_state(root: &std::path::Path) -> State {
@@ -936,10 +923,7 @@ mod tests {
         assert_eq!(rt.state.memory.meeting.as_deref(), Some("note-b"));
         press(&mut rt, "memory-layout-Deck");
         press(&mut rt, "memory-view-All");
-        assert_eq!(
-            layout::effective_layout(rt.state.memory.layout_choice, rt.state.memory.tab),
-            layout::EffectiveLayout::Deck
-        );
+        assert_eq!(rt.state.memory.layout(), layout::EffectiveLayout::Deck);
         assert!(rt.find("mprop-p-b1").is_some());
         assert!(rt.find("mrow-r-b").is_none());
         assert!(rt.find("memory-matrix").is_none());

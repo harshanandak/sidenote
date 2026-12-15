@@ -164,6 +164,8 @@ pub enum Event {
         redo: bool,
         result: Result<core::settle::Entry, String>,
     },
+    MemoryBulkDone(memory::bulk::BulkDone),
+    MemoryBulkUndone(memory::bulk::UndoDone),
     Annotations(annotations::Msg),
     AiNotes {
         generation: u64,
@@ -1975,6 +1977,8 @@ impl State {
             }
             Event::RelayPair { generation, update } => self.relay_update(generation, update),
             Event::Settled { redo, result } => self.settle_finished(redo, result),
+            Event::MemoryBulkDone(done) => self.bulk_finished(done),
+            Event::MemoryBulkUndone(done) => self.bulk_undo_finished(done),
             Event::AiNotes {
                 generation,
                 worker,
@@ -2668,6 +2672,14 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         tx.wake_after(std::time::Duration::from_secs(8));
         changed = true;
     }
+    if s.delete_ui.undo.is_none()
+        && s.memory.settle_toast_action.is_none()
+        && let Some((message, action)) = s.memory.bulk_pending_toast.take()
+    {
+        s.show_toast_for(message, std::time::Duration::from_secs(30), tx);
+        s.memory.bulk_toast_action = action;
+        changed = true;
+    }
     let minute = s
         .last_updated
         .map(|at| at.elapsed().as_secs() / 60)
@@ -3312,13 +3324,21 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     if let Some((text, _)) = &s.toast {
         let action = if let Some(id) = s.delete_ui.undo.as_deref() {
             Some(meeting_delete::undo_button(s, id, p))
-        } else {
+        } else if s.memory.settle_toast_action.is_some() {
             s.memory.settle_toast_action.as_ref().map(|(id, redo)| {
                 let (id, redo) = (id.clone(), *redo);
                 widgets::action(if redo { "Redo" } else { "Undo" }, p)
                     .key("settle-toast-action")
                     .on_press(move |s: &mut State| s.settle_undo(id.clone(), redo))
             })
+        } else if s.memory.bulk_toast_action {
+            Some(
+                widgets::action("Undo", p)
+                    .key("memory-bulk-toast-undo")
+                    .on_press(|s: &mut State| s.memory_undo_last()),
+            )
+        } else {
+            None
         };
         app = app.child(if action.is_some() {
             widgets::toast_with_action(text, action, p)

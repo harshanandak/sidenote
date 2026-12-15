@@ -24,9 +24,11 @@ use sidenote::core::memory::{
     RecordType, RevisionRequest,
 };
 use std::{cell::RefCell, collections::HashMap, io, rc::Rc};
+pub(super) mod bulk;
 mod deck;
 mod landing;
 mod layout;
+mod ledger;
 mod matrix;
 pub(super) mod settled;
 
@@ -86,8 +88,19 @@ pub struct MemState {
     pub settle_busy: bool,
     pub settle_toast_action: Option<(String, bool)>,
     pub settle_pending_toast: Option<(String, String, bool)>,
+    pub bulk_busy: bool,
+    pub(super) bulk_ask: Option<bulk::Request>,
+    pub last_decision: Vec<(String, String)>,
+    pub bulk_pending_toast: Option<(String, bool)>,
+    pub bulk_toast_action: bool,
     pub browse: bool,
     diary_claim_only: bool,
+    pub person: Option<String>,
+    pub(super) person_menu: bool,
+    person_query: TextEdit,
+    ledger_cursor: usize,
+    ledger_cache: RefCell<Option<ledger::CachedLedger>>,
+    teams: sidenote::core::Teams,
     pub filter_menu: bool,
     filters_loaded: bool,
     collapsed: Vec<RecordType>,
@@ -159,8 +172,19 @@ impl Default for MemState {
             settle_busy: false,
             settle_toast_action: None,
             settle_pending_toast: None,
+            bulk_busy: false,
+            bulk_ask: None,
+            last_decision: Vec::new(),
+            bulk_pending_toast: None,
+            bulk_toast_action: false,
             browse: false,
             diary_claim_only: false,
+            person: None,
+            person_menu: false,
+            person_query: TextEdit::default(),
+            ledger_cursor: 0,
+            ledger_cache: RefCell::new(None),
+            teams: sidenote::core::Teams::default(),
             filter_menu: false,
             filters_loaded: false,
             collapsed: vec![],
@@ -362,6 +386,7 @@ pub struct Snapshot {
     settled: Vec<sidenote::core::settle::Row>,
     mutation_generation: u64,
     projects: sidenote::core::Projects,
+    teams: sidenote::core::Teams,
     file: MemoryView,
     preview: Option<MigrationPreview>,
     legacy: String,
@@ -375,6 +400,9 @@ impl Snapshot {
         // Reconciliation can publish its own mutations before the snapshot read begins.
         let mutation_generation = sidenote::core::mutation_generation();
         let projects = sidenote::core::TaskStore::new(store.root.clone()).load_projects()?;
+        let teams = sidenote::core::TaskStore::new(store.root.clone())
+            .load_teams()
+            .unwrap_or_default();
         let file = MemoryView::read(store)?;
         let (preview, legacy) = if file.file.migration.is_some() {
             (None, String::new())
@@ -388,6 +416,7 @@ impl Snapshot {
             settled,
             mutation_generation,
             projects,
+            teams,
             file,
             preview,
             legacy,
@@ -440,6 +469,8 @@ impl MemState {
         self.today = Local::now().date_naive();
         self.settled = snapshot.settled;
         self.replace_projects(snapshot.projects);
+        self.teams = snapshot.teams;
+        self.invalidate_filter_counts();
         self.project = self.project.as_deref().map(|n| self.projects.resolve(n));
         self.apply_file(snapshot.file);
         self.preview = snapshot.preview;
@@ -535,6 +566,16 @@ impl MemState {
     fn invalidate_filter_counts(&mut self) {
         *self.filter_count_cache.get_mut() = None;
         *self.matrix_cache.get_mut() = None;
+        *self.ledger_cache.get_mut() = None;
+    }
+
+    pub(super) fn person_matches(&self, people: &[String]) -> bool {
+        self.person.as_ref().is_none_or(|chosen| {
+            let key = sidenote::core::people::key(chosen);
+            people
+                .iter()
+                .any(|name| sidenote::core::people::key(&self.teams.owner_name(name)) == key)
+        })
     }
 
     fn dirty_proposal(&self) -> Option<&PendingProposal> {
@@ -557,9 +598,14 @@ impl MemState {
             && self.refresh_error.is_none()
     }
 
+    fn layout(&self) -> layout::EffectiveLayout {
+        layout::effective_layout(self.layout_choice, self.tab, self.person.is_some())
+    }
+
     pub fn typing(&self) -> bool {
         self.edit.focused
             || self.comment.focused
+            || (self.person_menu && self.person_query.focused)
             || (self.search.focused && self.dirty_proposal().is_none())
     }
 
@@ -593,6 +639,10 @@ impl MemState {
     }
 
     fn record_matches_filters(&self, r: &MemoryRecord, query: &str) -> bool {
+        self.record_matches_filters_in(r, query, true)
+    }
+
+    fn record_matches_filters_in(&self, r: &MemoryRecord, query: &str, use_person: bool) -> bool {
         let text = r.text.as_deref().unwrap_or_default();
         r.status != RecordStatus::Forgotten
             && !text.is_empty()
@@ -601,13 +651,23 @@ impl MemState {
                 .project
                 .as_ref()
                 .is_none_or(|p| r.project.as_deref() == Some(p.as_str()))
+            && (!use_person || self.person_matches(&r.people))
             && self.matches_query(r, query)
             && self.matches_meeting(&r.sources)
     }
 
     fn shown_proposals(&self, kind: Option<RecordType>) -> impl Iterator<Item = &PendingProposal> {
+        self.shown_proposals_in(kind, true)
+    }
+
+    fn shown_proposals_in(
+        &self,
+        kind: Option<RecordType>,
+        use_person: bool,
+    ) -> impl Iterator<Item = &PendingProposal> {
         self.proposals.iter().filter(move |pp| {
             kind.is_none_or(|kind| pp.proposal.record_type == kind)
+                && (!use_person || self.person_matches(&pp.proposal.people))
                 && self.matches_meeting(&pp.proposal.sources)
         })
     }
@@ -645,7 +705,7 @@ impl MemState {
             };
         }
         let waiting: Vec<_> = layout::proposals(self, self.kind).collect();
-        let pick = layout::effective_layout(self.layout_choice, self.tab);
+        let pick = self.layout();
         let deck = pick == layout::EffectiveLayout::Deck;
         let waiting = if deck && layout::pending_only(self.tab) {
             deck::ordered(waiting, meetings)
@@ -753,10 +813,11 @@ impl State {
             self.memory.prepare_after_refresh = false;
             return;
         }
-        if let Some(full) =
+        let again =
             self.memory
-                .finish_refresh(generation, sidenote::core::mutation_generation(), result)
-        {
+                .finish_refresh(generation, sidenote::core::mutation_generation(), result);
+        bulk::drop_stale_ask(&mut self.memory);
+        if let Some(full) = again {
             self.refresh_memory(full);
         } else if self.memory.refresh_error.is_none()
             && std::mem::take(&mut self.memory.prepare_after_refresh)
@@ -794,6 +855,7 @@ impl State {
             self.memory.filters_loaded = true;
         }
         self.memory.browse = false;
+        self.memory.bulk_ask = None;
         self.memory.diary_claim_only = false;
         self.memory.settle_all = false;
         self.memory.settle_meeting = None;
@@ -1099,16 +1161,22 @@ impl State {
     }
 
     fn decide_proposal(&mut self, id: &str, decide: impl FnOnce(&MemoryStore) -> io::Result<()>) {
-        if self.block_comment_change(Some(id)) {
+        if self.memory.bulk_busy || self.block_comment_change(Some(id)) {
             return;
         }
         self.cancel_rewrite(id);
-        let result = decide(&self.memory_store());
-        if !self.memory_done(id, result) {
+        let store = self.memory_store();
+        let result = decide(&store);
+        if self.memory_done(id, result) {
+            bulk::remember(&mut self.memory, &store, id);
+        } else {
             self.refresh_memory(false);
         }
     }
     pub fn memory_undo(&mut self, record: &str, at: &str, tx: &mut Tx) {
+        if self.memory.bulk_busy {
+            return;
+        }
         if let Some(id) = self
             .memory
             .events
@@ -1120,6 +1188,9 @@ impl State {
         }
         let result = MemoryStore::default().undo_event(record, at);
         if self.record_saved(record, RecordWrite::Undo(at.into()), result) {
+            self.memory
+                .last_decision
+                .retain(|(id, when)| !(id == record && when == at));
             self.memory.result = None;
             self.show_toast("Change undone. The previous memory is restored.", tx);
         }
@@ -1893,7 +1964,10 @@ fn list_column(
                 .mt(Space::X14)
                 .mb(Space::X6),
         );
-        match layout::effective_layout(m.layout_choice, m.tab) {
+        match m.layout() {
+            layout::EffectiveLayout::Ledger => {
+                doc = doc.child(ledger::body(s, page_width, p));
+            }
             layout::EffectiveLayout::Deck => {
                 if layout::pending_only(m.tab) {
                     doc = doc.child(deck::body(s, lay, page_width, p));
@@ -1942,8 +2016,7 @@ fn list_column(
     }
     if m.tab == Tab::All
         && m.search.text.trim().is_empty()
-        && (!m.migrated
-            || layout::effective_layout(m.layout_choice, m.tab) == layout::EffectiveLayout::List)
+        && (!m.migrated || m.layout() == layout::EffectiveLayout::List)
     {
         doc = doc.child(landing::history(s, p));
     }
@@ -2764,14 +2837,15 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
                 ),
         );
     }
-    pane.child(list_and_panel(
-        list_column(s, k, p, narrow, list_w, layer),
-        shown,
-        panel_w,
-        overlay,
-        p,
-    ))
-    .child(super::ask::overlay(s, k, p, ask_scroll, layer))
+    pane.children(bulk::bar(s, p))
+        .child(list_and_panel(
+            list_column(s, k, p, narrow, list_w, layer),
+            shown,
+            panel_w,
+            overlay,
+            p,
+        ))
+        .child(super::ask::overlay(s, k, p, ask_scroll, layer))
 }
 
 // ---- the keyboard --------------------------------------------------------------------------
@@ -2789,9 +2863,8 @@ fn move_cursor(s: &mut State, delta: isize, tx: &mut Tx) {
         .cursor
         .as_ref()
         .and_then(|c| ids.iter().position(|i| i == c));
-    let deck = layout::pending_only(s.memory.tab)
-        && layout::effective_layout(s.memory.layout_choice, s.memory.tab)
-            == layout::EffectiveLayout::Deck;
+    let deck =
+        layout::pending_only(s.memory.tab) && s.memory.layout() == layout::EffectiveLayout::Deck;
     let next = match at {
         Some(i) if s.memory.keyboard => {
             (i as isize + delta).clamp(0, ids.len() as isize - 1) as usize
@@ -2820,8 +2893,22 @@ fn move_cursor(s: &mut State, delta: isize, tx: &mut Tx) {
 
 /// The Memory page's keys. Letters only count while no text box has the keyboard.
 pub fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
+    if s.memory.bulk_ask.is_some() && e.key == Key::Escape {
+        s.bulk_cancel();
+        return true;
+    }
     if matrix::page_key(s, e, tx) {
         return true;
+    }
+    if ledger::page_key(s, e, tx) {
+        return true;
+    }
+    if let Key::Text(t) = &e.key {
+        let plain = !(e.mods.cmd || e.mods.ctrl || e.mods.alt || e.mods.logo);
+        if plain && (t == "z" || t == "Z") && bulk::keys_ok(&s.memory) {
+            s.memory_undo_last();
+            return true;
+        }
     }
     match &e.key {
         Key::Down => move_cursor(s, 1, tx),
@@ -2840,6 +2927,9 @@ pub fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
                 s.memory.ask = None;
             } else if s.memory.panel {
                 s.close_record();
+            } else if s.memory.person_menu {
+                s.memory.person_menu = false;
+                s.memory.person_query = TextEdit::default();
             } else if s.memory.filter_menu {
                 s.memory.filter_menu = false;
             } else if s.memory.project_menu {
@@ -4401,6 +4491,7 @@ mod refresh_tests {
             settled: vec![],
             mutation_generation,
             projects: Default::default(),
+            teams: Default::default(),
             file: Default::default(),
             preview: None,
             legacy: legacy.into(),
