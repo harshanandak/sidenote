@@ -574,7 +574,7 @@ fn card(s: &State, pp: &PendingProposal, next: &str, p: Palette) -> El {
     }
     let mut shell = shell.child(actions);
     let (rest, rest_staying, rest_label) = bulk::note_set(s, deck::note(pp), Some(&pp.proposal.id));
-    if rest.len() > 1 {
+    if !rest.is_empty() {
         let count = rest.len();
         shell = shell.child(
             row().w_full().mt(Space::X8).child(

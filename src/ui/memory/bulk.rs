@@ -352,7 +352,9 @@ impl State {
             ));
         }
         let with_undo = !done.undo.is_empty();
-        self.memory.last_decision = std::mem::take(&mut done.undo);
+        if with_undo {
+            self.memory.last_decision = std::mem::take(&mut done.undo);
+        }
         self.memory.bulk_pending_toast = Some((text, with_undo));
         self.refresh_memory(false);
     }

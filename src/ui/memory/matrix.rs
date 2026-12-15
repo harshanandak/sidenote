@@ -433,7 +433,7 @@ fn grid_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
 /// Keys pressed elsewhere on the page, with Up and Down also from the search box. Focus follows, so Enter then opens the selected cell.
 pub(super) fn page_key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     let handled = handle_key(s, event, tx, false);
-    if handled {
+    if handled && s.memory.bulk_ask.is_none() {
         tx.focus("memory-matrix", true);
     }
     handled

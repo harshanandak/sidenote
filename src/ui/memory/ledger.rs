@@ -240,7 +240,9 @@ fn segment_color(index: usize, p: Palette) -> rune::Color {
 }
 
 fn slug(name: &str) -> String {
-    sidenote::core::people::key(name).replace(' ', "-")
+    sidenote::core::people::key(name)
+        .replace('-', "--")
+        .replace(' ', "-")
 }
 
 fn person_key(rows: &[PersonRow], index: usize) -> String {
