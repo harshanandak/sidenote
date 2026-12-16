@@ -1689,7 +1689,10 @@ struct Pipeline {
     stop: Arc<AtomicBool>,
     dropped_chunks: u64,
     interrupted: Option<String>,
+    /// A reopened stream's audio has not reached the track yet.
     pending_resumed: bool,
+    /// The resampler still holds audio from before the stream was reopened.
+    resampler_stale: bool,
 }
 
 impl Pipeline {
@@ -1722,6 +1725,7 @@ impl Pipeline {
             dropped_chunks: 0,
             interrupted: None,
             pending_resumed: false,
+            resampler_stale: false,
         }
     }
 
@@ -1813,6 +1817,13 @@ impl Pipeline {
             self.padded += gap;
         }
         Ok(())
+    }
+
+    /// Notes that the stream was reopened, so the next audio is not contiguous
+    /// with what the resampler holds.
+    fn note_resumed(&mut self) {
+        self.pending_resumed = true;
+        self.resampler_stale = true;
     }
 
     /// Flushes the resampler tail into the track without closing the chunker.
@@ -1911,23 +1922,24 @@ impl Pipeline {
     ) {
         self.interrupted = None;
         if packet.resumed {
-            self.pending_resumed = true;
+            self.note_resumed();
         }
         self.meter.push(&packet.samples);
         levels.store(self.source, self.meter.level());
+        if self.resampler_stale {
+            self.flush_resampler_into_track(jobs, open, envelope, capture_error);
+            self.input_rate = None;
+            self.resampler_stale = false;
+        }
         if let Some(rate) = self.input_rate
             && rate != packet.sample_rate
         {
-            if !self.pending_resumed {
-                let error = format!(
-                    "{} sample rate changed from {rate} to {}",
-                    self.file, packet.sample_rate
-                );
-                self.fail(error, capture_error, jobs, open, envelope);
-                return;
-            }
-            self.flush_resampler_into_track(jobs, open, envelope, capture_error);
-            self.input_rate = None;
+            let error = format!(
+                "{} sample rate changed from {rate} to {}",
+                self.file, packet.sample_rate
+            );
+            self.fail(error, capture_error, jobs, open, envelope);
+            return;
         }
         self.last_arrival_us = packet.arrival_us;
         if self.input_rate.is_none() {
@@ -2063,7 +2075,7 @@ fn run_capture(
                         levels.store(pipeline.source, 0.0);
                         pipeline.interrupted = None;
                         if packet.resumed {
-                            pipeline.pending_resumed = true;
+                            pipeline.note_resumed();
                         }
                         continue;
                     }
@@ -5698,6 +5710,42 @@ mod tests {
         assert!(!pipeline.pending_resumed);
         let writer = pipeline.writer.as_ref().expect("audio reached the track");
         assert_eq!(writer.manifest().gaps.len(), 1, "{:?}", writer.manifest());
+    }
+
+    #[test]
+    fn a_resume_at_the_same_rate_keeps_the_old_audio_before_the_gap() {
+        let root = tempfile::tempdir().unwrap();
+        let mut pipeline = Pipeline::new(
+            Source::Microphone,
+            None,
+            root.path().join("microphone.wav"),
+            "microphone.wav",
+            Arc::new(AtomicBool::new(false)),
+        );
+        // 110 ms at 48 kHz leaves a tail inside the resampler.
+        assert_eq!(
+            drive_pipeline(
+                &mut pipeline,
+                pipeline_packet(48_000, 5_280, 110_000, false)
+            ),
+            None
+        );
+        let before = pipeline.writer.as_ref().unwrap().manifest().samples;
+        assert!(before < 1_760, "the resampler holds nothing back: {before}");
+        assert_eq!(
+            drive_pipeline(
+                &mut pipeline,
+                pipeline_packet(48_000, 9_600, 1_200_000, true)
+            ),
+            None
+        );
+        let manifest = pipeline.writer.as_ref().unwrap().manifest();
+        assert_eq!(manifest.gaps.len(), 1, "{manifest:?}");
+        assert!(
+            manifest.gaps[0].start_ms >= 110,
+            "the old audio must land before the gap: {manifest:?}"
+        );
+        assert!(!pipeline.resampler_stale);
     }
 
     #[test]

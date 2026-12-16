@@ -213,9 +213,6 @@ impl Supervised {
     }
 
     fn poll_running(&mut self, timeout: Duration) -> SourceEvent {
-        if self.stalled() {
-            return self.interrupt("audio capture stopped delivering audio".to_owned());
-        }
         let Some(inner) = self.inner.as_mut() else {
             return SourceEvent::Timeout;
         };
@@ -231,6 +228,8 @@ impl Supervised {
                 }
                 SourceEvent::Packet(packet)
             }
+            // Checked only once nothing is queued: a capture loop that was busy
+            // for longer than the timeout still has recorded audio to read.
             SourceEvent::Timeout if self.stalled() => {
                 self.interrupt("audio capture stopped delivering audio".to_owned())
             }
@@ -420,6 +419,21 @@ mod tests {
             source.recv(Duration::ZERO),
             SourceEvent::Interrupted("audio capture stopped delivering audio".to_owned())
         );
+    }
+
+    #[test]
+    fn queued_audio_is_read_before_a_stream_counts_as_stalled() {
+        let stopped = Arc::new(AtomicBool::new(false));
+        let initial = ScriptedSource::boxed(vec![packet(100)], Arc::clone(&stopped));
+        let mut source = Supervised::new(
+            initial,
+            || Err(RecorderError::Device("not needed".to_owned())),
+            Some(Duration::from_secs(3)),
+        );
+        source.last_packet = Instant::now() - Duration::from_secs(4);
+        assert_eq!(source.recv(Duration::ZERO), packet(100));
+        assert_eq!(source.recv(Duration::ZERO), SourceEvent::Timeout);
+        assert!(!stopped.load(Ordering::Acquire));
     }
 
     #[test]
