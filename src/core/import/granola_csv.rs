@@ -497,7 +497,9 @@ fn write_meeting(meetings_root: &Path, row: &GranolaRow) -> io::Result<()> {
                 } else {
                     String::new()
                 };
+                let id = format!("granola-task-{}", todo.len() + 1);
                 todo.push(Todo {
+                    id,
                     task: t.trim().into(),
                     status,
                     ..Default::default()
@@ -567,10 +569,10 @@ fn memory_proposal(row: &GranolaRow) -> Option<MemoryProposal> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::{Meeting, export::export_markdown, scan_catalog};
+    use crate::core::{Meeting, StateStore, export::export_markdown, scan_catalog, todo_done};
 
     const CSV: &str = "\u{feff}id,Title,Created At,Enhanced Notes,My Notes,Transcript,Attendees,Tags\r\n\
-grn_001,\"Q4 Launch, \"\"Alpha\"\" Review\",2026-10-15T14:30:00Z,\"## Key Decisions\n- Ship beta to 50 users\n- [ ] Finalize pricing copy\",\"Ask Maya about \"\"beta\"\" metrics\nLine 2\",\"Speaker 1: Welcome everyone.\nSpeaker 2: Ready to launch.\",\"Maya Chen <maya@northwind.io>, Priya Rao; maya chen\",\"launch, Q4\"\r\n\
+grn_001,\"Q4 Launch, \"\"Alpha\"\" Review\",2026-10-15T14:30:00Z,\"## Key Decisions\n- Ship beta to 50 users\n- [ ] Finalize pricing copy\n- [x] Confirm launch slot\",\"Ask Maya about \"\"beta\"\" metrics\nLine 2\",\"Speaker 1: Welcome everyone.\nSpeaker 2: Ready to launch.\",\"Maya Chen <maya@northwind.io>, Priya Rao; maya chen\",\"launch, Q4\"\r\n\
 grn_002,Design Sync,2026-10-16 09:00,\"## UI Polish\n- Tighten sidebar spacing\",\"\",\"\",\"Alex Rivera\",\"design\"\r\n";
 
     #[test]
@@ -683,6 +685,12 @@ doc_99,2026-10-15T14:30:00Z,Granola Doc Export,Summary body,User note,Transcript
         assert_eq!(alpha.summary.people, ["Maya Chen", "Priya Rao"]);
         assert_eq!(alpha.summary.topics[0].title, "Key Decisions");
         assert_eq!(alpha.summary.todo[0].task, "Finalize pricing copy");
+        let completed = &alpha.summary.todo[1];
+        assert!(!completed.id.is_empty() && todo_done(completed, None));
+        let reopened = StateStore::new(state.clone())
+            .set_task_tick_view(&alpha.id, completed.text(), &completed.id, false)
+            .unwrap();
+        assert!(!todo_done(completed, Some(&reopened.value.checked)));
         assert!(alpha.notes.contains("Ask Maya about \"beta\" metrics") && alpha.lines.len() == 2);
         assert!(export_markdown(alpha).contains("tags:\n  - \"granola\""));
         assert_eq!(
