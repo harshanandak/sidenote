@@ -257,7 +257,8 @@ fn parse_playing_applications(objects: &[Value], own_pid: i32) -> Vec<PlayingApp
 }
 
 /// Parses microphone nodes from one `pw-dump` JSON array as `(id, name)`.
-/// The id is the object serial when PipeWire reports one, else the node name.
+/// The id is the node name: the choice is saved, and PipeWire hands out new
+/// object serials every time it starts.
 fn parse_microphone_devices(objects: &[Value]) -> Vec<(String, String)> {
     let mut devices = Vec::new();
     for object in objects {
@@ -274,20 +275,13 @@ fn parse_microphone_devices(objects: &[Value]) -> Vec<(String, String)> {
         if class != Some("Audio/Source") && class != Some("Audio/Source/Virtual") {
             continue;
         }
-        let node_name = string_prop(props, "node.name");
-        if node_name.as_deref().is_some_and(is_sidenote_node_name) {
-            continue;
-        }
-        let id = number_prop(props, "object.serial")
-            .map(|serial| serial.to_string())
-            .or_else(|| string_prop(props, "object.serial"))
-            .or_else(|| node_name.clone());
-        let name = string_prop(props, "node.description")
-            .or_else(|| string_prop(props, "node.nick"))
-            .or(node_name);
-        let (Some(id), Some(name)) = (id, name) else {
+        let Some(id) = string_prop(props, "node.name").filter(|name| !is_sidenote_node_name(name))
+        else {
             continue;
         };
+        let name = string_prop(props, "node.description")
+            .or_else(|| string_prop(props, "node.nick"))
+            .unwrap_or_else(|| id.clone());
         devices.push((id, name));
     }
     devices.sort_by_key(|device| device.1.to_lowercase());
@@ -436,18 +430,18 @@ impl Drop for CaptureProcess {
 /// The stream properties that capture `target` as capture `index`. A targeted
 /// capture must not fall back to the default output: that would silently
 /// widen an app choice to all audio.
-fn system_properties(target: Option<&Target>, index: usize) -> String {
+fn system_properties(target: &Target, index: usize) -> String {
     let node = match target {
-        Some(Target::Node(_)) => format!("{SYSTEM_NODE}-{index}"),
-        Some(Target::Default) | None => SYSTEM_NODE.to_owned(),
+        Target::Node(_) => format!("{SYSTEM_NODE}-{index}"),
+        Target::Default => SYSTEM_NODE.to_owned(),
     };
     let capture_sink = match target {
-        Some(Target::Node(_)) => "",
-        Some(Target::Default) | None => " stream.capture.sink = true",
+        Target::Node(_) => "",
+        Target::Default => " stream.capture.sink = true",
     };
     let mut properties =
         format!("{{{capture_sink} node.name = {node} node.description = \"{SYSTEM_DESCRIPTION}\"");
-    if let Some(Target::Node(target)) = target {
+    if let Target::Node(target) = target {
         properties.push_str(" node.dont-fallback = true node.dont-reconnect = true");
         properties.push_str(&format!(" target.object = \"{target}\""));
     }
@@ -551,7 +545,24 @@ fn spawn_and_read(
     }
 }
 
-/// Reads one capture's raw little-endian `f32` audio until it ends.
+/// The audio in raw little-endian `f32` bytes, and whether it ran to their end.
+///
+/// `pw-record` prints its errors ("stream node 66 error: target not found") to
+/// the same stdout as the audio. Text read as `f32` starts at about 1e22, so
+/// the first value far above full scale ends the audio.
+fn audio_samples(bytes: &[u8]) -> (Vec<f32>, bool) {
+    const NOT_AUDIO: f32 = 1_000.0;
+    let words = bytes.as_chunks::<4>().0;
+    let samples = words
+        .iter()
+        .map(|word| f32::from_le_bytes(*word))
+        .take_while(|sample| sample.abs() < NOT_AUDIO)
+        .collect::<Vec<_>>();
+    let complete = samples.len() == words.len();
+    (samples, complete)
+}
+
+/// Reads one capture's audio until it ends.
 fn read_capture(
     mut stdout: ChildStdout,
     slot: usize,
@@ -567,22 +578,21 @@ fn read_capture(
         };
         carry.extend_from_slice(&bytes[..read]);
         let whole = carry.len() / 4 * 4;
-        let samples = carry[..whole]
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|sample| f32::from_le_bytes(*sample))
-            .collect::<Vec<_>>();
+        let (samples, complete) = audio_samples(&carry[..whole]);
         carry.drain(..whole);
-        if sender
-            .send(CaptureEvent::Audio {
-                slot,
-                generation,
-                samples,
-            })
-            .is_err()
+        if !samples.is_empty()
+            && sender
+                .send(CaptureEvent::Audio {
+                    slot,
+                    generation,
+                    samples,
+                })
+                .is_err()
         {
             return;
+        }
+        if !complete {
+            break;
         }
     }
     let _ = sender.send(CaptureEvent::Closed { slot, generation });
@@ -796,7 +806,7 @@ impl SystemCapture {
         let generation = next_generation();
         let spawned = spawn_capture(
             &self.executable,
-            system_properties(Some(&target), index),
+            system_properties(&target, index),
             index,
             generation,
             self.sender.clone(),
@@ -871,34 +881,14 @@ impl SystemCapture {
         let now = Instant::now();
         for index in 0..self.outputs.len() {
             let due = self.outputs[index].capture.is_none()
-                && self.outputs[index].target.is_some()
                 && self.outputs[index]
                     .retry_at
                     .is_some_and(|retry| retry <= now);
             if !due {
                 continue;
             }
-            let target = self.outputs[index]
-                .target
-                .clone()
-                .expect("due slots have targets");
-            let generation = next_generation();
-            match spawn_capture(
-                &self.executable,
-                system_properties(Some(&target), index),
-                index,
-                generation,
-                self.sender.clone(),
-            ) {
-                Ok(capture) => {
-                    let output = &mut self.outputs[index];
-                    output.capture = Some(capture);
-                    output.generation = generation;
-                    output.retry_at = None;
-                }
-                Err(_) => {
-                    self.outputs[index].retry_at = Some(now + ROUTE_CHECK);
-                }
+            if let Some(target) = self.outputs[index].target.clone() {
+                let _ = self.open_target(target, index);
             }
         }
     }
@@ -1156,13 +1146,13 @@ mod tests {
     }
 
     #[test]
-    fn microphone_devices_use_serials_and_descriptions() {
+    fn microphone_ids_are_node_names_that_survive_a_restart() {
         let graph = [
             node(
                 1,
                 "running",
                 json!({"media.class": "Audio/Source", "object.serial": 55,
-                       "node.name": "alsa_input mic", "node.description": "USB Microphone"}),
+                       "node.name": "alsa_input.usb", "node.description": "USB Microphone"}),
             ),
             node(
                 2,
@@ -1173,17 +1163,25 @@ mod tests {
         ];
         assert_eq!(
             parse_microphone_devices(&graph),
-            vec![("55".to_owned(), "USB Microphone".to_owned())]
+            vec![("alsa_input.usb".to_owned(), "USB Microphone".to_owned())]
         );
     }
 
     #[test]
+    fn an_error_pw_record_prints_is_not_decoded_as_audio() {
+        let mut bytes = [0.25_f32, -1.5].map(f32::to_le_bytes).concat();
+        assert_eq!(audio_samples(&bytes), (vec![0.25, -1.5], true));
+        bytes.extend_from_slice(b"stream node 66 error: target not found\n");
+        assert_eq!(audio_samples(&bytes), (vec![0.25, -1.5], false));
+    }
+
+    #[test]
     fn targeted_properties_do_not_fall_back_but_untargeted_ones_may() {
-        let targeted = system_properties(Some(&Target::Node("77".into())), 3);
+        let targeted = system_properties(&Target::Node("77".into()), 3);
         assert!(targeted.contains("target.object = \"77\""));
         assert!(targeted.contains("node.dont-fallback = true"));
         assert!(!targeted.contains("stream.capture.sink"));
-        let untargeted = system_properties(Some(&Target::Default), 0);
+        let untargeted = system_properties(&Target::Default, 0);
         assert!(untargeted.contains("stream.capture.sink = true"));
         assert!(!untargeted.contains("target.object"));
         assert!(!untargeted.contains("node.dont-fallback"));

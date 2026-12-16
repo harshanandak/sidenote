@@ -1,11 +1,11 @@
 //! Windows per-application audio capture through WASAPI process loopback.
 //!
 //! Adapted from Hex `src/meeting/windows/process_loopback.rs` (MIT); see ADR
-//! 0011. Sidenote simplifies Hex's per-root restart machinery away: if any
-//! root stream fails, or the app's root process set changes, the source
-//! reports `Failed` once and its supervisor reopens the whole source. An app
-//! that is not running yields silence and is picked up when it starts; the
-//! choice never falls back to all computer audio.
+//! 0011. Sidenote simplifies Hex's per-root restart machinery away: when the
+//! app's root processes change, every stream is reopened in place; when a
+//! stream fails, the source reports `Failed` once and its supervisor reopens
+//! it. An app that is not running yields silence and is picked up when it
+//! starts; the choice never falls back to all computer audio.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -166,14 +166,18 @@ impl AudioSource for ProcessLoopbackCapture {
         }
         if self.route_checked.elapsed() >= ROUTE_CHECK {
             self.route_checked = Instant::now();
-            if let Some(roots) = root_processes(&self.id) {
-                if self.roots.is_empty() && !roots.is_empty() {
-                    // An absent application is picked up when it starts.
-                    self.roots = roots;
-                    self.open_roots();
-                } else if roots != self.roots {
-                    return self.fail(format!("the processes belonging to {} changed", self.id));
-                }
+            if let Some(roots) = root_processes(&self.id)
+                && roots != self.roots
+            {
+                // The app started, quit, or restarted. Quitting is not a
+                // failure: the source waits in silence for it to return.
+                self.stop_captures();
+                // The streams are joined, so what they queued, errors from
+                // exited processes included, is all stale.
+                while self.buffers.try_recv().is_ok() {}
+                while self.errors.try_recv().is_ok() {}
+                self.roots = roots;
+                self.open_roots();
             }
         }
         let deadline = Instant::now() + timeout;

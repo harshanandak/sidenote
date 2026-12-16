@@ -8,8 +8,7 @@ use windows::Win32::Media::Audio::{
     IMMDeviceEnumerator, MMDeviceEnumerator, eRender,
 };
 use windows::Win32::System::Com::{
-    CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
-    CoUninitialize,
+    CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
 };
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
@@ -18,14 +17,9 @@ use windows::core::Interface;
 
 use super::audio_source::SourceEntry;
 
-/// One active endpoint and the pids with an active session on it.
-pub(crate) struct EndpointSessions {
-    pub(crate) pids: Vec<u32>,
-}
-
-/// Every active render endpoint and the pids with an active
-/// (`AudioSessionStateActive`) session on it, Sidenote's own pid excluded.
-pub(crate) fn active_endpoint_sessions() -> Result<Vec<EndpointSessions>, String> {
+/// The pids with an active (`AudioSessionStateActive`) session on any active
+/// render endpoint, Sidenote's own pid excluded.
+fn active_session_pids() -> Result<Vec<u32>, String> {
     struct ComGuard(bool);
     impl Drop for ComGuard {
         fn drop(&mut self) {
@@ -42,8 +36,7 @@ pub(crate) fn active_endpoint_sessions() -> Result<Vec<EndpointSessions>, String
     // is an error and leaves the caller's existing apartment untouched.
     let _com = ComGuard(unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok());
     let own_pid = std::process::id();
-    // SAFETY: Plain COM calls on interfaces this function owns. `GetId` hands
-    // back a CoTaskMem string read once and freed once.
+    // SAFETY: Plain COM calls on interfaces this function owns.
     unsafe {
         let enumerator: IMMDeviceEnumerator =
             CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).map_err(|error| {
@@ -55,15 +48,11 @@ pub(crate) fn active_endpoint_sessions() -> Result<Vec<EndpointSessions>, String
         let count = devices
             .GetCount()
             .map_err(|error| format!("could not count audio endpoints: {error}"))?;
-        let mut endpoints = Vec::new();
+        let mut pids = Vec::new();
         for index in 0..count {
             let Ok(device) = devices.Item(index) else {
                 continue;
             };
-            let Ok(id) = device.GetId() else {
-                continue;
-            };
-            CoTaskMemFree(Some(id.as_ptr().cast_const().cast()));
             let Ok(manager) = device.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None) else {
                 continue;
             };
@@ -73,7 +62,6 @@ pub(crate) fn active_endpoint_sessions() -> Result<Vec<EndpointSessions>, String
             let Ok(session_count) = sessions.GetCount() else {
                 continue;
             };
-            let mut pids = Vec::new();
             for session in 0..session_count {
                 let Ok(control) = sessions.GetSession(session) else {
                     continue;
@@ -89,9 +77,8 @@ pub(crate) fn active_endpoint_sessions() -> Result<Vec<EndpointSessions>, String
                     pids.push(pid);
                 }
             }
-            endpoints.push(EndpointSessions { pids });
         }
-        Ok(endpoints)
+        Ok(pids)
     }
 }
 
@@ -288,16 +275,13 @@ fn process_path(pid: u32) -> Option<std::path::PathBuf> {
 /// Teams is listed as `ms-teams.exe` and captured with its whole tree. A
 /// WebView2 helper with no host in the snapshot is not listed at all.
 pub(crate) fn playing_apps() -> Vec<SourceEntry> {
-    let Ok(endpoints) = active_endpoint_sessions() else {
+    let Ok(pids) = active_session_pids() else {
         return Vec::new();
     };
     let mut processes = running_processes().unwrap_or_default();
     let own_pid = std::process::id();
     let mut apps: Vec<SourceEntry> = Vec::new();
-    for pid in endpoints
-        .iter()
-        .flat_map(|endpoint| endpoint.pids.iter().copied())
-    {
+    for pid in pids {
         let app = resolve_application_pid(pid, &mut processes, own_pid);
         if app == own_pid {
             continue;
