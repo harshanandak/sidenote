@@ -736,7 +736,8 @@ pub fn keycap(s: impl Into<String>, p: Palette) -> El {
 /// shortens that to a fade when the system asks for reduced motion.
 ///
 /// `on_toast` is the palette of the opposite theme: the toast's ground is the page's ink, so its
-/// mark and `action` take colours made for that ground.
+/// mark and `action` take colours made for that ground. The kit toast keeps its message on one
+/// line, so a long one is broken here to fit the window.
 pub fn toast(
     text_: &str,
     action: Option<El>,
@@ -744,12 +745,18 @@ pub fn toast(
     p: Palette,
     on_toast: Palette,
 ) -> El {
-    // The kit toast keeps its message on one line, so a long one is broken here to fit.
     const STYLE: rune::TextStyle = rune::TextStyle::new(12.5, 500.0).lh(18.0);
     const MAX_TEXT: f32 = 420.0;
-    // The outer gutters, the toast's padding and gaps, the mark and the action button.
-    let around = 24.0 + 28.0 + 16.0 + 14.0 + if action.is_some() { 84.0 } else { 0.0 };
-    let room = (window_w - around).clamp(80.0, MAX_TEXT);
+    const GUTTERS: f32 = 24.0;
+    const PADDING: f32 = 28.0;
+    const MARK_AND_GAP: f32 = 30.0;
+    const ACTION_AND_GAP: f32 = 84.0;
+    let action_w = if action.is_some() {
+        ACTION_AND_GAP
+    } else {
+        0.0
+    };
+    let room = (window_w - GUTTERS - PADDING - MARK_AND_GAP - action_w).clamp(80.0, MAX_TEXT);
     let message = rune::text::measure_line_metrics(text_, STYLE, Some(room))
         .into_iter()
         .map(|line| text_[line.range].trim_end())

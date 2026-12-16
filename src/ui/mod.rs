@@ -3364,13 +3364,13 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
 }
 
 /// Where a toast floats: at its usual height, or just above whatever the Ask dock draws (its
-/// chips, a thread, a notice) or the live page's Generate pill when those reach higher.
+/// chips, a thread, a notice) or the live page's Generate pill when those reach higher. The
+/// company page scrolls its Ask bar with the text, so it has no dock to clear.
 fn toast_bottom(s: &State, cx: &mut Cx<State>) -> f32 {
     const REST: f32 = 96.0;
     const GAP: f32 = 12.0;
     /// Keeps the toast itself inside the window above a thread that fills it.
     const HEADROOM: f32 = 96.0;
-    // The company page scrolls its Ask bar with the text, so there is no dock to clear.
     if s.companies.open {
         return REST;
     }
