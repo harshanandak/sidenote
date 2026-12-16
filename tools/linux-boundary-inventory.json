@@ -3,6 +3,8 @@
 
   "crates/sidenote-recorder/src/asr_client.rs": "5f519c2159537672484a6c39d2bcfb41123c5b3ff5045793570ee3a90f3bdded",
 
+  "crates/sidenote-recorder/src/capture/supervisor.rs": "ea705a6616ccc580945e85888acc652a729b9a6c0c24dac97339d0ad85160cdf",
+
   "crates/sidenote-recorder/src/capture/wasapi.rs": "042d7dc17e74c81f2cc8d338f87a3362b9df36f9e8be3686da873fedbc974579",
 
   "crates/sidenote-recorder/src/folder.rs": "62cd7b4a3f1a898d7ccc50826cefb2a16311893fe78082c3998e789910185b2d",
