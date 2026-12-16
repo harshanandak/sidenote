@@ -1,11 +1,20 @@
-//! Hooks for reconciling a Sidenote recording that ends in Hex.
+//! Hooks for reconciling a Sidenote recording that ends in Hex, or with its app killed.
 
 use super::State;
 use sidenote::{
     core::{self, meeting_parts},
     hex_engine::PROTOCOL,
 };
-use std::time::Instant;
+use sidenote_recorder::{
+    ASR_SAMPLE_RATE,
+    folder::{MeetingFolder, MeetingManifest, MeetingStatus, TranscriptEntry, coalesce_transcript},
+};
+use std::{
+    fs::{self, File, OpenOptions},
+    io::{self, Read, Seek, Write},
+    path::Path,
+    time::{Instant, UNIX_EPOCH},
+};
 
 const SAVE_ERROR: &str = "Could not save that the recording ended in Hex.";
 
@@ -59,5 +68,168 @@ pub(super) fn reconcile_accepted_status(state: &mut State, sent: Instant) {
         }
         Ok(None) => {}
         Err(_) => state.hex.error = Some(SAVE_ERROR),
+    }
+}
+
+/// Finishes the parts a killed app left open, so a restored meeting can make notes.
+/// Runs before the restore, which reads each part's duration from its manifest.
+pub(super) fn close_lost_parts(state: &State) {
+    let restoring = !state.hex.parts_restore_checked
+        && state
+            .live
+            .as_ref()
+            .is_none_or(|live| live.session.is_none());
+    if !restoring || state.native_recording_active() {
+        return;
+    }
+    let hex = core::meetings_dir();
+    let Ok(meetings) = meeting_parts::list(&core::state_dir()) else {
+        return;
+    };
+    for part in meetings
+        .iter()
+        .filter(|meeting| {
+            meeting.phase != meeting_parts::Phase::Ended || meeting.terminal_reason.is_some()
+        })
+        .flat_map(|meeting| &meeting.parts)
+    {
+        if let Err(error) = close_lost_part(&hex, &part.id) {
+            sidenote::listener::log(&format!("could not close a lost recording: {error}"));
+        }
+    }
+}
+
+/// Leaves a part alone when its manifest or either track was not written by this recorder.
+/// Both tracks are checked before either is changed, and the manifest is written last.
+fn close_lost_part(hex: &Path, id: &str) -> io::Result<()> {
+    let folder = hex.join(id);
+    let Ok(raw) = fs::read(folder.join("manifest.json")) else {
+        return Ok(());
+    };
+    let Ok(mut manifest) = serde_json::from_slice::<MeetingManifest>(&raw) else {
+        return Ok(());
+    };
+    if manifest.id != id || !manifest.status.is_active() || recorder_running(id) {
+        return Ok(());
+    }
+    let mut duration_ms = 0;
+    let mut ended_at_ms = manifest.created_at_ms;
+    let mut tracks = Vec::new();
+    for (name, track) in [
+        ("system.wav", &mut manifest.system),
+        ("microphone.wav", &mut manifest.microphone),
+    ] {
+        match Wav::open(&folder.join(name), track.sample_rate) {
+            Ok(Some(wav)) => tracks.push((wav, track)),
+            Ok(None) => return Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    for (wav, track) in tracks {
+        track.sample_rate = Some(wav.rate);
+        track.samples = wav.samples;
+        duration_ms = duration_ms.max(wav.samples * 1_000 / u64::from(wav.rate));
+        ended_at_ms = ended_at_ms.max(wav.written_ms);
+        wav.finish()?;
+    }
+    let out = MeetingFolder::create(hex, &serde_json::from_slice(&raw)?)?;
+    if !folder.join("transcript.ndjson").exists() {
+        let live = match fs::read_to_string(folder.join("transcript.rolling.ndjson")) {
+            Ok(live) => live,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
+            Err(error) => return Err(error),
+        };
+        let mut entries: Vec<TranscriptEntry> = live
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect();
+        entries.sort_by_key(|entry| entry.start_ms);
+        out.finalize_transcript(&coalesce_transcript(entries))?;
+    }
+    manifest.ended_at_ms = Some(ended_at_ms);
+    manifest.duration_ms = Some(duration_ms);
+    if duration_ms > 0 {
+        manifest.status = MeetingStatus::Complete;
+    } else {
+        manifest.status = MeetingStatus::Failed;
+        manifest.error = Some("no meeting audio was captured".into());
+    }
+    out.write_manifest(&manifest)
+}
+
+/// Recording ids end in the recorder's process id. Windows reuses those quickly, so
+/// there `Wav::open` decides instead, by refusing a track another process is writing.
+fn recorder_running(id: &str) -> bool {
+    !cfg!(windows)
+        && id
+            .rsplit_once('-')
+            .and_then(|(_, pid)| pid.parse().ok())
+            .is_some_and(|pid| {
+                pid != std::process::id() && sidenote::platform::process_running(pid)
+            })
+}
+
+/// A mono 16-bit track whose header sizes were never filled in.
+struct Wav {
+    file: File,
+    rate: u32,
+    samples: u64,
+    written_ms: u64,
+}
+
+impl Wav {
+    const HEADER: u64 = 44;
+
+    /// `None` for a WAV in any other format.
+    fn open(path: &Path, rate: Option<u32>) -> io::Result<Option<Self>> {
+        let mut options = OpenOptions::new();
+        options.read(true).write(true);
+        #[cfg(windows)]
+        std::os::windows::fs::OpenOptionsExt::share_mode(&mut options, 1);
+        let file = options.open(path)?;
+        let info = file.metadata()?;
+        let mut head = Vec::new();
+        (&file).take(Self::HEADER).read_to_end(&mut head)?;
+        let mut rate = rate.unwrap_or(ASR_SAMPLE_RATE);
+        if head.len() as u64 == Self::HEADER && head.starts_with(b"RIFF") {
+            let found = u32::from_le_bytes([head[24], head[25], head[26], head[27]]);
+            if head[8..40] != Self::header(found, 0)[8..40] {
+                return Ok(None);
+            }
+            rate = found;
+        }
+        if rate == 0 {
+            return Ok(None);
+        }
+        let written_ms = info
+            .modified()?
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |at| at.as_millis() as u64);
+        Ok(Some(Self {
+            file,
+            rate,
+            samples: info.len().saturating_sub(Self::HEADER) / 2,
+            written_ms,
+        }))
+    }
+
+    fn header(rate: u32, data: u32) -> [u8; 44] {
+        let mut head =
+            *b"RIFF\0\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\0\0\0\0\0\0\0\0\x02\0\x10\0data\0\0\0\0";
+        head[4..8].copy_from_slice(&data.saturating_add(36).to_le_bytes());
+        head[24..28].copy_from_slice(&rate.to_le_bytes());
+        head[28..32].copy_from_slice(&rate.wrapping_mul(2).to_le_bytes());
+        head[40..].copy_from_slice(&data.to_le_bytes());
+        head
+    }
+
+    fn finish(mut self) -> io::Result<()> {
+        let data = self.samples * 2;
+        self.file.set_len(Self::HEADER + data)?;
+        self.file.rewind()?;
+        let data = u32::try_from(data).unwrap_or(u32::MAX);
+        self.file.write_all(&Self::header(self.rate, data))?;
+        self.file.sync_all()
     }
 }

@@ -1108,6 +1108,7 @@ impl State {
         if matches!(self.live.as_ref(), Some(live) if live.close_failed || live.source_lost) {
             return;
         }
+        super::recording_end::close_lost_parts(self);
         self.parts_sync();
         if self.live.is_none() && !self.hex.parts_restore_checked {
             return;
@@ -1893,7 +1894,11 @@ fn live_transcript(s: &State, live: &Live, p: Palette) -> El {
         .child(transcript_section(s, live, p))
 }
 
+/// Reads everything it needs from `s` before locking the feed: the meeting's state locks it too.
 fn transcript_section(s: &State, live: &Live, p: Palette) -> El {
+    let region_height = transcript_height(s);
+    let meeting_scoped = s.ask_current_live() || s.ask_meeting_id().is_some();
+    let stopped = live.phase == Phase::Making || s.hex_stop_pending();
     let mut feed = live.feed.lock().unwrap_or_else(|e| e.into_inner());
     let (kind, region_label, content) = if let Some(error) = &live.transcript_error {
         (
@@ -1909,7 +1914,6 @@ fn transcript_section(s: &State, live: &Live, p: Palette) -> El {
             .key("live-panel-note"),
         )
     } else if feed.lines.is_empty() {
-        let stopped = live.phase == Phase::Making || s.hex_stop_pending();
         let message = if stopped {
             empty_state(
                 "No live transcript",
@@ -1992,7 +1996,6 @@ fn transcript_section(s: &State, live: &Live, p: Palette) -> El {
             }
         })
     };
-    let region_height = transcript_height(s);
     let sized_body = col()
         .key(TRANSCRIPT_SCROLL)
         .w_full()
@@ -2025,7 +2028,7 @@ fn transcript_section(s: &State, live: &Live, p: Palette) -> El {
         surface
             .child(meeting::transcript_intro(
                 (words, speakers, minutes),
-                s.ask_current_live() || s.ask_meeting_id().is_some(),
+                meeting_scoped,
                 p,
             ))
             .child(body)
@@ -3407,6 +3410,62 @@ mod writer_tests {
         rt.settle_all();
         rt.frame(0.0);
         assert!(rt.find("live-transcript-surface").is_some());
+    }
+
+    /// A real (non-scene) meeting reads its feed for the timer. The tab must not hold it.
+    #[test]
+    fn transcript_tab_opens_while_recording_and_while_paused() {
+        use super::super::view;
+        use sidenote::core::meeting_parts::{Meeting, Part, Phase as Saved};
+        for (phase, saved) in [
+            (Phase::Recording, Saved::Recording),
+            (Phase::Recording, Saved::Paused),
+            (Phase::Paused, Saved::Paused),
+        ] {
+            for words in [false, true] {
+                let (done, opened) = mpsc::channel();
+                thread::spawn(move || {
+                    crate::test_paths::isolate();
+                    let (_root, mut state) = close_fixture();
+                    let live = state.live.as_mut().unwrap();
+                    live.phase = phase;
+                    live.session = Some(Meeting {
+                        id: "1800000000000-1".into(),
+                        phase: saved,
+                        parts: vec![Part {
+                            id: "1800000000000-1".into(),
+                            started_ms: 1_800_000_000_000,
+                            duration_ms: 5_000,
+                        }],
+                        ..Default::default()
+                    });
+                    if words {
+                        let mut feed = live.feed.lock().unwrap();
+                        feed.lines = vec![LiveLine {
+                            seconds: 1,
+                            you: true,
+                            speaker: None,
+                            text: "Invented words".into(),
+                        }];
+                        feed.last_words = Some(Instant::now());
+                    }
+                    state.live_open = true;
+                    let mut rt =
+                        rune::Runtime::new(state, view, (900.0, 700.0), rune::Env::default());
+                    rt.settle_all();
+                    rt.frame(0.0);
+                    rt.click("live-view-transcript");
+                    rt.settle_all();
+                    rt.frame(0.0);
+                    let _ = done.send(rt.find("live-transcript-surface").is_some());
+                });
+                assert_eq!(
+                    opened.recv_timeout(Duration::from_secs(30)),
+                    Ok(true),
+                    "{phase:?} {saved:?} words={words}"
+                );
+            }
+        }
     }
 
     #[test]
