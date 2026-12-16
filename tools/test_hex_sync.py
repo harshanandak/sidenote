@@ -124,6 +124,15 @@ class SyncTests(unittest.TestCase):
         self.commit(self.root, "resync", {"UPSTREAM_MANIFEST.toml": text})
         self.assertEqual(self.sync().plan(sha).kind, SKIP)
 
+    def test_earlier_port_covers_only_its_own_file(self):
+        sha = self.commit(self.hex, "both (#7)", {"src/meeting/echo.rs": ECHO.replace("= 5;", "= 55;"),
+                                                  "src/meeting/capture.rs": CAPTURE.replace("= 4;", "= 44;")})
+        text = MANIFEST.format(base=self.base).replace('echo.rs"]', f'echo.rs"]\nported = ["{sha}"]')
+        self.commit(self.root, "earlier port", {"UPSTREAM_MANIFEST.toml": text})
+        self.assertEqual(quiet(self.sync().apply, "7")[0], 0)
+        self.assertIn("step_4 = 44;", self.local("session.rs"))
+        self.assertIn("line_5 = 5;", self.local("echo.rs"))
+
     def test_edit_to_an_unported_file_keeps_a_pr_from_being_auto(self):
         self.commit(self.hex, "mixer (#5)", {"src/audio/mixer.rs": "a\n"})
         sha = self.commit(self.hex, "both (#7)", {"src/audio/mixer.rs": "c\n",

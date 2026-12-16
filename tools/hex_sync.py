@@ -124,7 +124,7 @@ class Sync:
             for item in entry["upstream"]:
                 path, _, synced = item.partition("@")
                 self.locals.setdefault(path, []).append((entry["local"], synced))
-        self.earlier = {sha for entry in self.manifest["files"] for sha in entry.get("ported", [])}
+        self.earlier = {entry["local"]: entry.get("ported", []) for entry in self.manifest["files"]}
 
     def read(self, local):
         return (self.root / local).read_text(encoding="utf-8").split("\n")
@@ -164,8 +164,10 @@ class Sync:
                        input=blobs.encode(), check=True)
 
     def targets(self, sha, path):
-        """Ported files that came from `path` at a revision that does not contain `sha` yet."""
+        """Ported files that came from `path` and do not contain `sha` yet."""
         for local, synced in self.locals[path]:
+            if sha in self.earlier[local]:
+                continue
             if not synced or subprocess.run(["git", "-C", str(self.hex), "merge-base", "--is-ancestor", sha, synced],
                                             stderr=subprocess.DEVNULL).returncode:
                 yield local
@@ -203,7 +205,7 @@ class Sync:
 
     def decision(self, sha):
         row = self.state["commits"].get(sha)
-        return row["status"] if row else "ported" if sha in self.earlier else None
+        return row["status"] if row else None
 
     def record(self, sha, subject, status, note):
         self.state["commits"][sha] = {"pr": pr_number(subject), "status": status, "note": note}
