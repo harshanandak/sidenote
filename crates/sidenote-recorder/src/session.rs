@@ -1606,7 +1606,7 @@ fn open_system(
         }
         crate::capture::audio_source::SourceChoice::App { id, .. } => {
             crate::capture::process_loopback::ProcessLoopbackCapture::open(id, clock)
-                .map(|capture| Box::new(capture) as Box<dyn AudioSource>)
+                .map(|capture| late_start(Box::new(capture), clock))
         }
     }
 }
@@ -1620,7 +1620,13 @@ fn open_system(
     clock: Instant,
 ) -> Result<Box<dyn AudioSource>, RecorderError> {
     crate::capture::pipewire::SystemCapture::open(choice.clone(), clock)
-        .map(|capture| Box::new(capture) as Box<dyn AudioSource>)
+        .map(|capture| late_start(Box::new(capture), clock))
+}
+
+/// Wraps a source that may start playing long after it opens.
+#[cfg(any(windows, target_os = "linux"))]
+fn late_start(capture: Box<dyn AudioSource>, clock: Instant) -> Box<dyn AudioSource> {
+    Box::new(crate::capture::late_start::LateStart::new(capture, clock))
 }
 
 /// Opens and supervises the real captures for one recording.

@@ -10,6 +10,7 @@ use std::{collections::VecDeque, time::Duration};
 #[cfg(windows)]
 pub mod app_sessions;
 pub mod audio_source;
+pub mod late_start;
 #[cfg(windows)]
 pub mod loopback;
 pub mod mixer;
