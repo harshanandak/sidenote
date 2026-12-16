@@ -347,7 +347,7 @@ fn selected_pill(s: &State, p: Palette) -> Option<El> {
     let dot_color = if pp.proposal.op == ProposalOp::Supersede {
         p.warn
     } else {
-        p.accent
+        p.ok
     };
     let blocked = unapplied_comment(&pp);
     Some(

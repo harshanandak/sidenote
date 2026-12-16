@@ -146,7 +146,7 @@ fn queue_row(
     .key(key)
 }
 
-fn selected_pair<'a>(s: &'a State) -> Option<(Vec<&'a PendingProposal>, usize)> {
+fn selected_pair(s: &State) -> Option<(Vec<&PendingProposal>, usize)> {
     let waiting = ordered(layout::proposals(&s.memory, s.memory.kind), &s.meetings);
     if waiting.is_empty() {
         return None;
