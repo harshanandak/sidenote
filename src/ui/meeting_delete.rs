@@ -12,6 +12,8 @@ const RETENTION: TimeDelta = TimeDelta::days(30);
 const UNDO_FOR: Duration = Duration::from_secs(8);
 const RECYCLE_DIR: &str = "local/deleted-meetings";
 const DELETING: &str = "Deleting…";
+const NO_SPEECH_DISCARDED: &str = "No speech heard. Meeting moved to Deleted notes";
+const NO_SPEECH_KEPT: &str = "No speech heard. The meeting was kept";
 const DELETED: &str = "Meeting deleted";
 const SAVED_DELETED: &str = "Meeting moved to Deleted notes";
 const RESTORING: &str = "Restoring\u{2026}";
@@ -46,6 +48,8 @@ struct Pending {
     label: &'static str,
     target: Option<String>,
     position: Option<Position>,
+    /// Sidenote discarded a recording with no speech; nobody pressed Delete.
+    no_speech: bool,
     result: Option<RecycleResult>,
 }
 
@@ -71,6 +75,8 @@ pub(super) struct DeleteUi {
     pub(super) undo: Option<String>,
     generation: u64,
     pending: Option<Pending>,
+    /// The stopped meeting to discard once its recording has settled.
+    no_speech: Option<String>,
     #[cfg(test)]
     enabled_in_fixture: bool,
 }
@@ -377,6 +383,61 @@ impl State {
         }
     }
 
+    /// Queues the stopped recording for discard when it holds only silence.
+    /// False keeps it, and Stop goes on to write notes as usual.
+    pub(super) fn request_no_speech_discard(&mut self, recording: u64) -> bool {
+        let eligible = self.hex.recorder_discard_no_speech
+            && self.delete_available()
+            && self.live_notes.text.trim().is_empty();
+        let id = self
+            .live
+            .as_ref()
+            .filter(|live| eligible && live.recording_id == recording)
+            .and_then(|live| live.session.as_ref())
+            .filter(|session| session.parts.len() == 1)
+            .map(|session| session.id.clone());
+        let queued = id.is_some();
+        self.delete_ui.no_speech = id;
+        queued
+    }
+
+    /// Moves a queued recording with no speech to Deleted notes once Stop has
+    /// fully settled, with the usual Undo. Notes typed meanwhile keep it.
+    pub(super) fn discard_no_speech(&mut self, tx: &mut Tx) -> bool {
+        let Some(id) = self.delete_ui.no_speech.as_deref() else {
+            return false;
+        };
+        if !self
+            .live
+            .as_ref()
+            .and_then(|live| live.session.as_ref())
+            .is_some_and(|session| session.id == id && session.parts.len() == 1)
+        {
+            self.delete_ui.no_speech = None;
+            return false;
+        }
+        if self.hex_stop_pending()
+            || self.hex_record_busy()
+            || self.hex_has_finishing(id)
+            || self.paused_delete_id() != Some(id)
+            || self.delete_ui.pending.is_some()
+            || self.delete_ui.dialog.is_some()
+            || self.edit_busy
+        {
+            return false;
+        }
+        let meeting = self.delete_target(id).map(Cow::into_owned);
+        self.delete_ui.no_speech = None;
+        let started = self.live_notes.text.trim().is_empty()
+            && meeting.is_some_and(|meeting| self.start_delete(meeting).is_ok());
+        if let Some(pending) = self.delete_ui.pending.as_mut().filter(|_| started) {
+            pending.no_speech = true;
+        } else {
+            self.show_toast(NO_SPEECH_KEPT, tx);
+        }
+        true
+    }
+
     fn start_delete(&mut self, meeting: Meeting) -> Result<(), Cow<'static, str>> {
         if let Some(refusal) = self.delete_refusal(&meeting) {
             return Err(refusal);
@@ -438,6 +499,7 @@ impl State {
             label: if deleting { DELETING } else { RESTORING },
             target,
             position: Some(self.recycle_position()),
+            no_speech: false,
             result: None,
         });
         let events = self.events_tx.clone();
@@ -477,6 +539,7 @@ impl State {
         };
         let result = pending.result.take().unwrap();
         let position = pending.position.take();
+        let no_speech = pending.no_speech;
         let pending_target = pending.target.take();
         self.delete_ui.pending = None;
         let current = position.as_ref() == Some(&self.recycle_position());
@@ -493,7 +556,10 @@ impl State {
                 self.clear_deleted_live(&ids);
                 self.leave_delete_view();
                 self.remove_deleted_from_catalog(current);
-                if current {
+                if no_speech {
+                    self.show_toast_for(NO_SPEECH_DISCARDED, UNDO_FOR, tx);
+                    self.delete_ui.undo = Some(id);
+                } else if current {
                     let message = if saved_page {
                         tx.focus("delete-undo", true);
                         SAVED_DELETED
@@ -503,8 +569,9 @@ impl State {
                     self.show_toast_for(message, UNDO_FOR, tx);
                     self.delete_ui.undo = Some(id);
                 } else if self.delete_ui.undo.take().is_some() {
-                    self.toast
-                        .take_if(|(text, _)| matches!(text.as_str(), DELETED | SAVED_DELETED));
+                    self.toast.take_if(|(text, _)| {
+                        matches!(text.as_str(), DELETED | SAVED_DELETED | NO_SPEECH_DISCARDED)
+                    });
                 }
             }
             RecycleResult::Restored(meeting) => {
@@ -529,7 +596,9 @@ impl State {
                 if refresh {
                     self.remove_deleted_from_catalog(current);
                 }
-                if current && saved_page {
+                if no_speech {
+                    self.show_toast(message, tx);
+                } else if current && saved_page {
                     tx.announce(message.as_ref(), rune::LiveRegion::Assertive);
                     if self.current().is_some() {
                         self.notice = Some(message.into_owned());
