@@ -135,6 +135,7 @@ fn nothing_is_written_into_the_hex_folder() {
     assert_eq!(report.preview.count(Action::AlreadyImported), 2);
     assert!(import(&f.hex, &f.hex.join("copy"), &f.state).is_err());
     assert!(import(&f.hex, &f.meetings, &f.hex.join("state")).is_err());
+    assert!(import(&f.hex, &f.meetings, &f.hex).is_err());
     assert_eq!(tree(&f.hex), before);
 }
 

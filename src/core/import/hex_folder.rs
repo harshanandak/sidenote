@@ -136,13 +136,14 @@ pub fn import(source: &Path, meetings: &Path, state: &Path) -> io::Result<Report
 fn resolve(source: &Path, meetings: &Path, state: &Path) -> io::Result<PathBuf> {
     let nested = source.join("meetings");
     let root = fs::canonicalize(if nested.is_dir() { &nested } else { source })?;
-    for path in [meetings, state] {
+    for (path, may_be_root) in [(meetings, true), (state, false)] {
         let path = std::path::absolute(path)?;
         let existing = path
             .ancestors()
             .find_map(|p| Some((p, fs::canonicalize(p).ok()?)));
-        if existing.is_some_and(|(p, real)| real.starts_with(&root) && (p != path || real != root))
-        {
+        if existing.is_some_and(|(p, real)| {
+            real.starts_with(&root) && !(may_be_root && p == path && real == root)
+        }) {
             return Err(store_io::invalid(
                 "Sidenote's folder is inside the Hex folder",
             ));
