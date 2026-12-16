@@ -395,7 +395,7 @@ impl State {
     }
 
     /// Moves a queued recording with no speech to Deleted notes once Stop has
-    /// fully settled, with the usual Undo.
+    /// fully settled, with the usual Undo. Notes typed meanwhile keep it.
     pub(super) fn discard_no_speech(&mut self, tx: &mut Tx) -> bool {
         let Some(id) = self.delete_ui.no_speech.as_deref() else {
             return false;
@@ -420,7 +420,6 @@ impl State {
         }
         let meeting = self.delete_target(id).map(Cow::into_owned);
         self.delete_ui.no_speech = None;
-        // Notes typed while the recording settled are worth keeping.
         let started = self.live_notes.text.trim().is_empty()
             && meeting.is_some_and(|meeting| self.start_delete(meeting).is_ok());
         if let Some(pending) = self.delete_ui.pending.as_mut().filter(|_| started) {
