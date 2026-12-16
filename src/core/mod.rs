@@ -22,6 +22,7 @@ pub mod growing_wav;
 pub(crate) mod hex_pin;
 pub mod home_rows;
 pub(crate) mod idle_pass;
+pub mod import;
 pub mod knowledge_scope;
 pub mod launch_snapshot;
 pub mod lid;
