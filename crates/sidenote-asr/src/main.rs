@@ -328,7 +328,7 @@ fn run_loop<W>(
                 let Some(response) = handle(worker, request, audio) else {
                     break;
                 };
-                write_frame(output, &response, &[])?;
+                write_frame(&mut *output, &response, &[])?;
             }
             Incoming::Eof => break,
             Incoming::IoError(error) => return Err(error),
