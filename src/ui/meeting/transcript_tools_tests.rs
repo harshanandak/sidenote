@@ -13,6 +13,11 @@ const TRANSCRIPT: &str = concat!(
     r#"{"source":"system","start_ms":120000,"end_ms":121000,"text":"Check the labels."}"#,
     "\n",
 );
+const READABLE: &str = "\
+[00:00:01.000] Them (English): Print the map.
+[00:01:00.000] You (English): Add the route.
+[00:02:00.000] Them (English): Check the labels.
+";
 
 fn isolated() -> bool {
     if isolated_process::run(
@@ -35,6 +40,7 @@ fn page(audio: bool) -> Runtime<State> {
     )
     .unwrap();
     std::fs::write(folder.join("transcript.ndjson"), TRANSCRIPT).unwrap();
+    std::fs::write(folder.join("english-transcript.md"), READABLE).unwrap();
     if audio {
         std::fs::write(folder.join("system.wav"), [0; 64]).unwrap();
     }
@@ -121,8 +127,14 @@ fn a_speaker_is_named_everywhere_here_and_back_again() {
     name(&mut rt, "line-0", "");
     tap(&mut rt, "speaker-reset");
     assert_eq!(speakers(&mut rt)[0], "Them");
-    let saved = std::fs::read_to_string(core::meetings_dir().join(ID).join("transcript.ndjson"));
-    assert_eq!(saved.unwrap(), TRANSCRIPT, "the recording's text is kept");
+    for (file, kept) in [
+        ("transcript.ndjson", TRANSCRIPT),
+        ("english-transcript.md", READABLE),
+    ] {
+        let saved = std::fs::read_to_string(core::meetings_dir().join(ID).join(file));
+        assert_eq!(saved.unwrap(), kept, "naming leaves {file} alone");
+    }
+    isolated_process::acknowledge_pass();
 }
 
 #[test]
@@ -138,6 +150,7 @@ fn another_devices_speakers_are_not_pressable() {
     settle(&mut rt);
     tap(&mut rt, "line-0/transcript-speaker");
     assert!(rt.state.meeting_ui.naming.is_none());
+    isolated_process::acknowledge_pass();
 }
 
 #[test]
@@ -180,6 +193,7 @@ fn the_language_picker_needs_a_choice_and_narrows_as_you_type() {
     rt.key(Key::Escape.into());
     settle(&mut rt);
     assert!(rt.find("transcribe-dialog").is_none());
+    isolated_process::acknowledge_pass();
 }
 
 #[test]
@@ -195,6 +209,7 @@ fn a_meeting_without_its_recording_can_only_restore() {
     tap(&mut rt, &format!("more-meeting-{ID}-button"));
     assert!(rt.find("transcribe-again").is_none());
     assert!(rt.find("transcribe-restore").is_some());
+    isolated_process::acknowledge_pass();
 }
 
 #[test]
@@ -214,4 +229,5 @@ fn speakers_without_times_are_not_pressable() {
     settle(&mut rt);
     tap(&mut rt, "line-0/transcript-speaker");
     assert!(rt.state.meeting_ui.naming.is_none());
+    isolated_process::acknowledge_pass();
 }

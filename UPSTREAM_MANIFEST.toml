@@ -158,6 +158,7 @@ ported = ["3c39a2ef3de40048088335c9e22f86084e57ce4b", "b09efa75e0becc094ecad1067
 [[files]]
 local = "crates/sidenote-recorder/src/session/retranscribe.rs"
 upstream = ["src/meeting/retranscribe.rs@687607537b2811c9ce6b7694671c4d829f2a5245"]
+ported = ["687607537b2811c9ce6b7694671c4d829f2a5245"]
 
 [[files]]
 local = "crates/sidenote-recorder/src/silence_phrase.rs"

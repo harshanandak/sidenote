@@ -132,10 +132,16 @@ impl Labels {
         self.names.retain(|recorded, name| recorded != name);
     }
 
+    /// A line whose speaker still has a name everywhere keeps the recorded label as its own name.
     fn reset(&mut self, shown: &str) {
         self.names.retain(|_, name| name != shown);
         for names in self.lines.values_mut() {
-            names.retain(|_, name| name != shown);
+            names.retain(|recorded, name| {
+                if name == shown && self.names.contains_key(recorded) {
+                    recorded.clone_into(name);
+                }
+                name != shown
+            });
         }
     }
 }
@@ -323,6 +329,17 @@ mod tests {
             f.change("Them", Change::Everywhere("_You_".into()))
                 .is_err()
         );
+    }
+
+    #[test]
+    fn resetting_one_line_does_not_show_the_name_used_elsewhere() {
+        let mut f = Fixture::new();
+        f.change("Them", Change::Everywhere("Asha".into())).unwrap();
+        f.change("Asha", Change::Lines(2..=2, "Ravi".into()))
+            .unwrap();
+        assert_eq!(f.speakers(), ["You", "Ravi", "Asha"]);
+        f.change("Ravi", Change::Reset).unwrap();
+        assert_eq!(f.speakers(), ["You", "Them", "Asha"]);
     }
 
     #[test]

@@ -1077,6 +1077,11 @@ fn scan_catalog_with(
                     if show_linked_text && let Ok(text) = session.view_text(local) {
                         let text = super::speaker_labels::Labels::load(&folder).render(text);
                         m.lines = parse_transcript(&text).into();
+                        let replaced = m.transcript_raw.to_lowercase();
+                        if let Some(kept) = m.search.strip_suffix(&replaced).map(str::len) {
+                            m.search.truncate(kept);
+                        }
+                        m.search.push_str(&text.to_lowercase());
                         m.transcript_raw = text;
                     }
                     meetings.push(m);

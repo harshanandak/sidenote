@@ -200,6 +200,52 @@ fn every_part_of_a_resumed_meeting_is_replaced() {
 }
 
 #[test]
+fn a_failed_swap_keeps_both_transcripts() {
+    let f = Fixture::new();
+    let meeting = f.plain();
+    assert_eq!(f.run(&meeting, "naye shabd"), Ok(true));
+    let folder = &meeting.folder;
+    let (shown, previous) = (text(folder.join(LIVE)), text(folder.join(PREVIOUS)));
+    let recordings = f.recordings();
+    let target = Target::open(f.root.path(), &recordings, &meeting)
+        .ok()
+        .unwrap();
+    let current = target.read().unwrap();
+    let mut broken = current.clone();
+    broken.parts[0].live = Some("half".into());
+    broken.parts.push(PartFiles {
+        id: "100-1/manifest.json".into(),
+        live: Some("no folder to put this in".into()),
+        ..PartFiles::default()
+    });
+    assert_eq!(
+        target.replace(&current, &broken, "failed"),
+        Err("failed".into())
+    );
+    drop(target);
+    assert_eq!(text(folder.join(LIVE)), shown);
+    assert_eq!(text(folder.join(PREVIOUS)), previous);
+    assert!(!folder.join(SWAPPING).exists());
+
+    fs::rename(folder.join(PREVIOUS), folder.join(SWAPPING)).unwrap();
+    assert!(has_previous(&meeting), "a swap that stopped can be undone");
+    f.restore(&meeting).unwrap();
+    assert_eq!(text(folder.join(LIVE)), OLD);
+    assert!(!folder.join(SWAPPING).exists());
+}
+
+#[test]
+fn saving_and_cancelling_exclude_each_other() {
+    let handle = Handle::default();
+    assert!(handle.start_saving());
+    handle.cancel();
+    assert!(!handle.cancelled() && handle.saving());
+    let handle = Handle::default();
+    handle.cancel();
+    assert!(!handle.start_saving() && !handle.saving());
+}
+
+#[test]
 fn a_model_that_obeys_the_language_goes_first() {
     let model = |id, languages| SpeechModel {
         id,

@@ -182,6 +182,9 @@ pub fn retranscribe(
     );
     let stop = Arc::clone(cancel);
     let factory: TranscriberFactory = Box::new(move || {
+        if stop.load(Ordering::Acquire) {
+            return Err(RecorderError::Other("cancelled".to_owned()));
+        }
         let inner = make_transcriber()?;
         Ok(Box::new(Cancelable {
             inner,
@@ -217,7 +220,7 @@ pub fn retranscribe(
             if read.is_err() {
                 break 'tracks;
             }
-            for job in chunks.try_iter() {
+            for job in chunks.try_iter().flat_map(fitting) {
                 waiting
                     .chunks_ms
                     .push_back(job.end_ms.saturating_sub(job.start_ms));
@@ -259,6 +262,29 @@ pub fn retranscribe(
         warnings: outcome.warnings,
         echo_suppressed_utterances,
     })
+}
+
+/// Splits a chunk the worker would refuse, such as a long silence before someone speaks. The
+/// pieces are half its limit, so two joined at a pause still fit.
+fn fitting(job: ChunkJob) -> Vec<ChunkJob> {
+    const LIMIT: usize = crate::protocol::MAX_SAMPLES as usize;
+    if job.samples.len() <= LIMIT {
+        return vec![job];
+    }
+    let mut start = 0;
+    job.samples
+        .chunks(LIMIT / 2)
+        .map(|piece| {
+            let start_ms = job.start_ms + ms_of(start);
+            start += piece.len();
+            ChunkJob {
+                source: job.source,
+                start_ms,
+                end_ms: job.start_ms + ms_of(start),
+                samples: piece.to_vec(),
+            }
+        })
+        .collect()
 }
 
 /// Chunks handed to the pass that it has not taken up yet.
@@ -431,6 +457,29 @@ mod tests {
             .map(|entry| entry.unwrap().file_name())
             .collect();
         assert_eq!(before, after);
+    }
+
+    #[test]
+    fn a_chunk_over_the_workers_limit_is_split_without_losing_audio() {
+        let limit = crate::protocol::MAX_SAMPLES as usize;
+        let job = |samples: usize| ChunkJob {
+            source: Source::Microphone,
+            start_ms: 5_000,
+            end_ms: 5_000 + ms_of(samples),
+            samples: vec![0.0; samples],
+        };
+        assert_eq!(fitting(job(limit)).len(), 1);
+        let pieces = fitting(job(limit + 16_000));
+        assert!(pieces.iter().all(|piece| piece.samples.len() <= limit / 2));
+        let total: usize = pieces.iter().map(|piece| piece.samples.len()).sum();
+        assert_eq!(total, limit + 16_000);
+        assert_eq!(pieces[0].start_ms, 5_000);
+        assert!(
+            pieces
+                .windows(2)
+                .all(|pair| pair[0].end_ms == pair[1].start_ms)
+        );
+        assert_eq!(pieces.last().unwrap().end_ms, 5_000 + ms_of(limit + 16_000));
     }
 
     #[test]

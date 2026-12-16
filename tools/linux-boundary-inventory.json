@@ -343,7 +343,7 @@
 
   "src/core/relay_preview/test_driver.rs": "a25c75c4f3d8898ff5956378ca96817bc9258898172f681f5afe42974e576215",
 
-  "src/core/retranscribe.rs": "819dea094b84b4548d895d95f8fafe9f3afe9792f6e8cd113ac18b6314cc033f",
+  "src/core/retranscribe.rs": "0006453225dac2758a2887ddbca125ca88c03986f7f41ee291fa8e3b4f6b2021",
 
   "src/core/retranscribe_tests.rs": "2bacb49136767f3c7287405f64ea0c216ad5ba814cb62d31880f4fd43ebedee8",
 
@@ -557,7 +557,7 @@
 
   "src/ui/meeting/transcribe_again.rs": "042d7dc17e74c81f2cc8d338f87a3362b9df36f9e8be3686da873fedbc974579",
 
-  "src/ui/meeting/transcript_tools_tests.rs": "9130ed413ead14981510581c26b4d3c07fbcea0fc0e848bcb0b46e77c525a912",
+  "src/ui/meeting/transcript_tools_tests.rs": "ef773b6ef1e226c99b024458982a736e3a3883f99198d08e46a34a173c7a907e",
 
   "src/ui/meeting_delete.rs": "f8f32b7038fd72fd24f64bfd77f7d49470be47a62630569e2a17cb8c0e32012f",
 

@@ -19,13 +19,16 @@ use std::{
     io,
     path::{Path, PathBuf},
     sync::{
-        Arc,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicBool, AtomicU8, Ordering},
     },
 };
 
 /// The transcript a run replaced, in the meeting's own folder.
 const PREVIOUS: &str = "previous-transcript.json";
+/// The transcript on show while another is put in its place. It outlives only a swap that stopped
+/// halfway, and is then the one to bring back.
+const SWAPPING: &str = "previous-transcript.swap.json";
 const PREVIOUS_MAX: u64 = 4 * live::ROLLING_MAX_BYTES;
 const LIVE: &str = "transcript.ndjson";
 const ORIGINAL: &str = "hex-original/transcript.ndjson";
@@ -46,11 +49,28 @@ pub struct Language {
 pub struct Handle {
     cancel: Arc<AtomicBool>,
     percent: Arc<AtomicU8>,
+    saving: Arc<Mutex<bool>>,
 }
 
 impl Handle {
+    /// Does nothing once the new transcript is being saved.
     pub fn cancel(&self) {
-        self.cancel.store(true, Ordering::Release);
+        let saving = self.saving.lock().unwrap_or_else(PoisonError::into_inner);
+        if !*saving {
+            self.cancel.store(true, Ordering::Release);
+        }
+    }
+    pub fn saving(&self) -> bool {
+        *self.saving.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+    /// False when the run was cancelled first.
+    fn start_saving(&self) -> bool {
+        let mut saving = self.saving.lock().unwrap_or_else(PoisonError::into_inner);
+        *saving = !self.cancelled();
+        if *saving {
+            self.percent.store(100, Ordering::Release);
+        }
+        *saving
     }
     pub fn cancelled(&self) -> bool {
         self.cancel.load(Ordering::Acquire)
@@ -293,8 +313,20 @@ impl<'a> Target<'a> {
         )
     }
 
-    /// Puts `next` in place of `current`, or leaves `current` there.
-    fn replace(&self, current: &Saved, next: &Saved) -> Result<(), Failure> {
+    /// Puts `next` in place of `current` and keeps `current` as the previous transcript. On
+    /// failure `current` and the previous transcript stay, and the user is told `failed`.
+    fn replace(&self, current: &Saved, next: &Saved, failed: &str) -> Result<(), Failure> {
+        let (swapping, previous) = (self.folder.join(SWAPPING), self.folder.join(PREVIOUS));
+        let saved = serde_json::to_vec(current).map_err(|_| failed)?;
+        if saved.len() as u64 > PREVIOUS_MAX {
+            return Err(
+                "This transcript is too long to keep a copy of, so it was not replaced.".into(),
+            );
+        }
+        if swapping.is_file() {
+            crate::platform::replace_file(&swapping, &previous).map_err(|_| failed)?;
+        }
+        store_io::atomic_write(&swapping, &saved).map_err(|_| failed)?;
         let publish = |saved: &Saved| {
             self.put(saved)?;
             if let Some(mut session) = self.session.clone() {
@@ -305,7 +337,9 @@ impl<'a> Target<'a> {
                 None => Ok(()),
             }
         };
-        publish(next).map_err(|error| {
+        let swapped =
+            publish(next).and_then(|()| crate::platform::replace_file(&swapping, &previous));
+        swapped.map_err(|error| {
             let undone = publish(current);
             crate::listener::log(&format!(
                 "retranscribe publish failed kind={:?} restored={}",
@@ -313,7 +347,8 @@ impl<'a> Target<'a> {
                 undone.is_ok()
             ));
             if undone.is_ok() {
-                SAVE_FAILED.into()
+                let _ = std::fs::remove_file(&swapping);
+                failed.into()
             } else {
                 "Could not save the new transcript. Choose Restore previous transcript to get the old one back."
                     .into()
@@ -350,7 +385,6 @@ pub fn run(meeting: &Meeting, code: &str, handle: &Handle) -> Result<bool, Failu
     Ok(complete)
 }
 
-/// The replaced transcript is saved before the swap, so it is safe if Sidenote stops halfway.
 fn run_in(
     state: &Path,
     recordings: &Path,
@@ -382,7 +416,9 @@ fn run_in(
             |done, total| {
                 let part = (done * 100).checked_div(total).unwrap_or(0) as usize;
                 let percent = (index * 100 + part) / count;
-                handle.percent.store(percent as u8, Ordering::Release);
+                handle
+                    .percent
+                    .store(percent.min(99) as u8, Ordering::Release);
             },
         )
         .map_err(|error| match error {
@@ -436,15 +472,14 @@ fn run_in(
             .flatten()
             .and_then(|labels| String::from_utf8(labels).ok()),
     };
-    if handle.cancelled() {
+    if !handle.start_saving() {
         return Err(Failure::Cancelled);
     }
-    store_io::write(&target.folder.join(PREVIOUS), &current).map_err(|_| SAVE_FAILED)?;
-    target.replace(&current, &next)?;
+    target.replace(&current, &next, SAVE_FAILED)?;
     Ok(complete)
 }
 
-/// Whether this device still has the meeting's recording. A few metadata reads.
+/// Whether this device still has a recording of every part of the meeting. A few metadata reads.
 pub fn has_audio(meeting: &Meeting) -> bool {
     if meeting.device.is_some() {
         return false;
@@ -457,34 +492,42 @@ pub fn has_audio(meeting: &Meeting) -> bool {
             |session| session.parts.into_iter().map(|part| part.id).collect(),
         );
     let recordings = super::meetings_dir();
-    parts.iter().any(|part| {
-        ["microphone.wav", "system.wav"].iter().any(|track| {
-            std::fs::metadata(recordings.join(part).join(track)).is_ok_and(|file| file.len() > 0)
+    !parts.is_empty()
+        && parts.iter().all(|part| {
+            ["microphone.wav", "system.wav"].iter().any(|track| {
+                std::fs::metadata(recordings.join(part).join(track))
+                    .is_ok_and(|file| file.len() > 0)
+            })
         })
-    })
 }
 
-/// Whether [`restore`] has a transcript to bring back. One metadata read.
+fn previous_path(folder: &Path) -> PathBuf {
+    let swapping = folder.join(SWAPPING);
+    if swapping.is_file() {
+        swapping
+    } else {
+        folder.join(PREVIOUS)
+    }
+}
+
+/// Whether [`restore`] has a transcript to bring back. Two metadata reads.
 pub fn has_previous(meeting: &Meeting) -> bool {
-    meeting.device.is_none() && meeting.folder.join(PREVIOUS).is_file()
+    meeting.device.is_none() && previous_path(&meeting.folder).is_file()
 }
 
 /// Swaps the transcript with the one the last run replaced, so restoring twice changes nothing.
+/// The routed text comes back too, so it is not routed again.
 pub fn restore(meeting: &Meeting) -> Result<(), Failure> {
-    restore_in(&super::state_dir(), &super::meetings_dir(), meeting)?;
-    let _ = meeting_router::jobs::enqueue(&meeting.id);
-    Ok(())
+    restore_in(&super::state_dir(), &super::meetings_dir(), meeting)
 }
 
-/// The replaced transcript is saved after the swap: stopping in between leaves the previous one
-/// in both places. A saved list of other parts is not this meeting's, as an ended meeting gets no
+/// A saved list of other parts is not this meeting's, as an ended meeting gets no
 /// more parts.
 fn restore_in(state: &Path, recordings: &Path, meeting: &Meeting) -> Result<(), Failure> {
     const FAILED: &str = "Could not restore the previous transcript. Try again.";
     let _run = exclusive(state)?;
     let target = Target::open(state, recordings, meeting)?;
-    let path = target.folder.join(PREVIOUS);
-    let previous: Saved = file_reads::read(&path, PREVIOUS_MAX)
+    let previous: Saved = file_reads::read(&previous_path(&target.folder), PREVIOUS_MAX)
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .ok_or(FAILED)?;
@@ -498,8 +541,7 @@ fn restore_in(state: &Path, recordings: &Path, meeting: &Meeting) -> Result<(), 
     }
     let _labels = speaker_labels::lock(state, &target.id).map_err(|_| FAILED)?;
     let current = target.read().map_err(|_| FAILED)?;
-    target.replace(&current, &previous)?;
-    store_io::write(&path, &current).map_err(|_| FAILED.into())
+    target.replace(&current, &previous, FAILED)
 }
 
 #[cfg(test)]

@@ -265,13 +265,15 @@ pub(super) fn progress(s: &State, m: &Meeting, p: Palette) -> Option<El> {
         .run
         .as_ref()
         .filter(|run| run.meeting == m.id)?;
-    let stopping = run.handle.cancelled();
-    let words = if stopping {
+    let (stopping, saving) = (run.handle.cancelled(), run.handle.saving());
+    let words = if saving {
+        "Saving the new transcript\u{2026}".to_owned()
+    } else if stopping {
         "Stopping\u{2026}".to_owned()
     } else {
         format!("Transcribing in {} \u{b7} {}%", run.language, run.shown)
     };
-    let stop = (!stopping).then(|| {
+    let stop = (!stopping && !saving).then(|| {
         button("Cancel", ButtonVariant::Ghost, p)
             .key("transcribe-cancel")
             .label("Cancel transcribing")
