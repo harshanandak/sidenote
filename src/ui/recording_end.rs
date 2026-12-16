@@ -30,13 +30,19 @@ fn confirmed_part(state: &State) -> Option<(&str, &str)> {
     .then_some((meeting.id.as_str(), part.id.as_str()))
 }
 
-/// Scans have no terminal authority for an established recording.
+/// Scans have no terminal authority for an established recording. The built-in recorder
+/// does: once it reports idle, the recording it held is over.
 pub(super) fn owns_recording(state: &State) -> bool {
-    confirmed_part(state).is_some()
+    confirmed_part(state).is_some() && !state.native_positive_idle()
 }
 
 /// The status pipeline checks ordering and records freshness using the request time.
+/// Hex says nothing about a recording the built-in recorder holds, including when that
+/// recorder's own status cannot be read.
 pub(super) fn reconcile_accepted_status(state: &mut State, sent: Instant) {
+    if state.hex.native_recorder.is_some() && !state.native_positive_idle() {
+        return;
+    }
     if state.hex_status_unknown() || state.hex_record_busy() || state.hex_start_unresolved(None) {
         return;
     }

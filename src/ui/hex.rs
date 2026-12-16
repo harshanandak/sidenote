@@ -471,6 +471,8 @@ impl Drop for NativeWatcher {
 
 pub struct HexState {
     pub(super) parts_restore_checked: bool,
+    /// A watcher that was started has ended, so the connection tick replaces it.
+    watcher_stopped: bool,
     meetings_setup_checked: bool,
     pub(super) meetings_auto_lease: Option<(u64, String)>,
     pub(super) meetings_auto_failures: u32,
@@ -566,6 +568,7 @@ impl Default for HexState {
         };
         Self {
             parts_restore_checked: false,
+            watcher_stopped: false,
             meetings_setup_checked: false,
             meetings_auto_lease: None,
             meetings_auto_failures: 0,
@@ -852,6 +855,12 @@ impl State {
             .is_ok()
     }
 
+    /// Finds out whether Hex is installed, which installing an update waits for. Sidenote
+    /// records on its own, so a launch does not poll Hex; its settings page asks once when opened.
+    pub(super) fn hex_boot(&mut self) {
+        self.hex_refresh_installation();
+    }
+
     /// Starts the status watcher. Its forwarder thread owns the watcher and reads its updates.
     pub fn hex_start(&mut self, waker: Waker) {
         if self.hex.installation == Installation::Checking {
@@ -918,6 +927,7 @@ impl State {
         if started.is_ok() {
             let _ = commands.send(self.hex.visible);
             self.hex.visibility = Some(commands);
+            self.hex.watcher_stopped = false;
         }
     }
 
@@ -1005,7 +1015,10 @@ impl State {
                 debug_assert_ne!(worker, thread::current().id());
                 self.parts_pending_starts_recovered(session, &hidden, shown);
             }
-            Msg::WatcherStopped => self.hex.visibility = None,
+            Msg::WatcherStopped => {
+                self.hex.visibility = None;
+                self.hex.watcher_stopped = true;
+            }
             Msg::NativeLive(live) => self.apply_native_live(live),
             Msg::StopStatus(deadline, r) => self.hex_stop_status(deadline, r),
             Msg::SettingsStatus(result) => {
@@ -1606,6 +1619,7 @@ impl State {
         if self.hex.visibility.is_some() && !self.hex_connection_status_unknown() {
             self.hex.connection.reset_recovery_backoff();
         } else if cfg!(windows)
+            && (self.hex.visibility.is_some() || self.hex.watcher_stopped)
             && self.hex.visible
             && window_shown()
             && !self.hex.record_busy

@@ -337,3 +337,37 @@ fn assert_reopens(api: &Fixture, id: &str, notes: &str) {
     let active = "Waiting for the meeting summary to finish.";
     assert_eq!(rt.state.install_blocker(), Some(active));
 }
+
+#[cfg(windows)]
+#[test]
+fn hex_idle_does_not_end_a_built_in_recording() {
+    if is_parent() {
+        return;
+    }
+    let (api, mut state) = fixture();
+    confirm(&api, &mut state, FIRST);
+    let native = Fixture::use_fake_native(&mut state);
+    *native.status.lock().unwrap() = sidenote_recorder::RecorderStatus::Recording {
+        id: sidenote_recorder::RecordingId::new(FIRST).unwrap(),
+        started_at_ms: 100,
+    };
+    report(&api, &mut state, "idle", None);
+    assert_recording(&state, FIRST);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_built_in_recording_that_ends_itself_pauses_without_hex() {
+    if is_parent() {
+        return;
+    }
+    let (api, mut state) = fixture();
+    confirm(&api, &mut state, FIRST);
+    state.hex.status = None;
+    Fixture::use_fake_native(&mut state);
+    state.live_sync();
+    assert_eq!(state.live.as_ref().unwrap().phase, Phase::Paused);
+    let record = saved(FIRST);
+    assert_eq!(record.phase, SavedPhase::Paused);
+    assert_eq!(record.terminal_reason, None);
+}

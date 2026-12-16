@@ -80,7 +80,7 @@ fn legacy_caps() -> Capabilities {
 /// start succeeds with id `100-1` and reports Recording until stopped.
 #[cfg(windows)]
 pub(super) struct FakeNative {
-    status: Mutex<sidenote_recorder::RecorderStatus>,
+    pub status: Mutex<sidenote_recorder::RecorderStatus>,
     starts: Mutex<usize>,
 }
 

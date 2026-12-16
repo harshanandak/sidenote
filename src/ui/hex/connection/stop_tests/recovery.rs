@@ -368,6 +368,21 @@ fn an_expired_visible_connection_asks_for_a_sample() {
     );
 }
 
+#[test]
+fn an_expired_answer_does_not_start_polling_when_no_watcher_ran() {
+    if isolated_api_test("recovery::an_expired_answer_does_not_start_polling_when_no_watcher_ran") {
+        return;
+    }
+    let (_api, mut state, _) = Fixture::start();
+    let _window = WindowShown::new(true);
+    state.waker = Some(std::sync::Arc::new(|| {}));
+    state.hex_visibility(true);
+    expire_status(&mut state);
+    state.hex_connection_tick(&mut Tx::default());
+    assert!(state.hex.visibility.is_none());
+    assert!(!state.hex.connection.recovering);
+}
+
 /// The recheck is anchored to the pause, so its exact wait depends on the real clock here;
 /// the anchored durations are pinned in `connection/tests.rs`.
 fn scheduled_a_wake(tx: &Tx) -> bool {
