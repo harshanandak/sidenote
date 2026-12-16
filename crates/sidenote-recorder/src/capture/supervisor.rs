@@ -212,6 +212,9 @@ impl Supervised {
             .is_some_and(|timeout| self.last_packet.elapsed() >= timeout)
     }
 
+    /// Polls the open stream. A stall is checked only once nothing is queued: a
+    /// capture loop that was busy for longer than the timeout still has
+    /// recorded audio to read.
     fn poll_running(&mut self, timeout: Duration) -> SourceEvent {
         let Some(inner) = self.inner.as_mut() else {
             return SourceEvent::Timeout;
@@ -228,8 +231,6 @@ impl Supervised {
                 }
                 SourceEvent::Packet(packet)
             }
-            // Checked only once nothing is queued: a capture loop that was busy
-            // for longer than the timeout still has recorded audio to read.
             SourceEvent::Timeout if self.stalled() => {
                 self.interrupt("audio capture stopped delivering audio".to_owned())
             }

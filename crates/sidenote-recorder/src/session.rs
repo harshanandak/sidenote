@@ -5712,6 +5712,7 @@ mod tests {
         assert_eq!(writer.manifest().gaps.len(), 1, "{:?}", writer.manifest());
     }
 
+    /// 110 ms at 48 kHz leaves a tail inside the resampler.
     #[test]
     fn a_resume_at_the_same_rate_keeps_the_old_audio_before_the_gap() {
         let root = tempfile::tempdir().unwrap();
@@ -5722,7 +5723,6 @@ mod tests {
             "microphone.wav",
             Arc::new(AtomicBool::new(false)),
         );
-        // 110 ms at 48 kHz leaves a tail inside the resampler.
         assert_eq!(
             drive_pipeline(
                 &mut pipeline,
