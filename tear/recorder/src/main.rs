@@ -273,6 +273,7 @@ impl RecApp {
             sample_rate: RATE,
             pts_us: None,
             arrival_us,
+            resumed: false,
         });
         if !wait {
             return json!({ "result": "queued" });
