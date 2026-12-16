@@ -112,7 +112,7 @@ fn close_lost_part(hex: &Path, id: &str) -> io::Result<()> {
     let Ok(mut manifest) = serde_json::from_slice::<MeetingManifest>(&raw) else {
         return Ok(());
     };
-    if manifest.id != id || !manifest.status.is_active() || recorder_running(id) {
+    if manifest.id != id || !manifest.status.is_active() || recorder_running(id, manifest.status) {
         return Ok(());
     }
     let mut duration_ms = 0;
@@ -170,8 +170,10 @@ fn close_lost_part(hex: &Path, id: &str) -> io::Result<()> {
 
 /// Recording ids end in the recorder's process id. Windows reuses those quickly, so
 /// there `Wav::open` decides instead, by refusing a track another process is writing.
-fn recorder_running(id: &str) -> bool {
-    !cfg!(windows)
+/// The tracks are already closed while the transcript is finished, so that state always
+/// checks the id; a reused one only delays the repair to a later start.
+fn recorder_running(id: &str, status: MeetingStatus) -> bool {
+    (!cfg!(windows) || status == MeetingStatus::Transcribing)
         && id
             .rsplit_once('-')
             .and_then(|(_, pid)| pid.parse().ok())
@@ -353,5 +355,22 @@ mod tests {
             std::fs::read(part.join("manifest.json")).unwrap(),
             manifest.as_bytes()
         );
+    }
+
+    #[test]
+    fn a_part_another_process_is_still_transcribing_is_left_alone() {
+        let mut command = std::process::Command::new("sort");
+        command
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null());
+        #[cfg(windows)]
+        std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000);
+        let mut recorder = command.spawn().unwrap();
+        let id = format!("100-{}", recorder.id());
+        let running = recorder_running(&id, MeetingStatus::Transcribing);
+        recorder.kill().unwrap();
+        recorder.wait().unwrap();
+        assert!(running);
+        assert!(!recorder_running(&id, MeetingStatus::Transcribing));
     }
 }
