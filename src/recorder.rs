@@ -2,7 +2,7 @@
 //! built-in recorder and the ONNX Indic models behind the `sidenote_recorder` traits.
 //!
 //! The built-in recorder is [`sidenote_recorder::session::NativeRecorder`] over the
-//! real Windows capture sources and a `sidenote-asr` worker transcriber. It is the
+//! real Windows or Linux capture sources and a `sidenote-asr` worker transcriber. It is the
 //! only recorder; there is no stored backend choice.
 
 pub use sidenote_recorder::{BackendKind, RecorderBackend, Transcriber};
@@ -48,25 +48,29 @@ pub fn native_backend() -> Arc<dyn RecorderBackend> {
     native_backend_with_dir(crate::core::meetings_dir())
 }
 
-/// Opens the real Windows captures for one recording, or refuses elsewhere.
+/// Opens the real captures for one recording, or refuses elsewhere.
 /// Mirrors `NativeRecorder`'s own default sources so the app can reuse them
 /// with its fallible transcriber factory.
 fn open_sources(request: &StartRequest, clock: Instant) -> Result<SourcePair, RecorderError> {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     {
         sidenote_recorder::session::open_device_sources(request, clock)
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = (request, clock);
         Err(RecorderError::Unavailable(
-            "native audio capture is only available on Windows".to_owned(),
+            "native audio capture is only available on Windows and Linux".to_owned(),
         ))
     }
 }
 
 /// The pieces the built-in recorder still needs, in user-safe words.
-fn missing_pieces(worker: Option<&PathBuf>, model: Option<&PathBuf>, windows: bool) -> Vec<String> {
+fn missing_pieces(
+    worker: Option<&PathBuf>,
+    model: Option<&PathBuf>,
+    capture_available: bool,
+) -> Vec<String> {
     let mut missing = Vec::new();
     if worker.is_none() {
         missing.push(format!(
@@ -79,10 +83,30 @@ fn missing_pieces(worker: Option<&PathBuf>, model: Option<&PathBuf>, windows: bo
                 .to_owned(),
         );
     }
-    if !windows {
-        missing.push("native audio capture, which is only available on Windows".to_owned());
+    if !capture_available {
+        #[cfg(target_os = "linux")]
+        missing.push(sidenote_recorder::capture::pipewire::missing_pw_record_message());
+        #[cfg(not(target_os = "linux"))]
+        missing
+            .push("native audio capture, which is only available on Windows and Linux".to_owned());
     }
     missing
+}
+
+/// Whether native device capture can open on this installation.
+fn capture_available() -> bool {
+    #[cfg(windows)]
+    {
+        true
+    }
+    #[cfg(target_os = "linux")]
+    {
+        sidenote_recorder::capture::pipewire::pw_record_available()
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        false
+    }
 }
 
 /// The `sidenote-asr` executable beside the current executable, when present.
@@ -246,7 +270,7 @@ pub fn native_availability() -> Availability {
     }
     let worker = worker_exe();
     let model = gguf_model().map(|(path, _)| path);
-    let missing = missing_pieces(worker.as_ref(), model.as_ref(), cfg!(windows));
+    let missing = missing_pieces(worker.as_ref(), model.as_ref(), capture_available());
     if missing.is_empty() {
         Availability::Ready
     } else {
@@ -274,7 +298,7 @@ pub fn worker_transcriber() -> Result<Box<dyn Transcriber>, RecorderError> {
     let missing = missing_pieces(
         worker.as_ref(),
         model.as_ref().map(|(path, _)| path),
-        cfg!(windows),
+        capture_available(),
     );
     if !missing.is_empty() {
         let error =
@@ -302,16 +326,26 @@ pub fn worker_transcriber() -> Result<Box<dyn Transcriber>, RecorderError> {
     }
 }
 
-/// Lists microphone capture endpoints as `(id, name)`; empty elsewhere.
+/// Lists microphone capture endpoints as `(id, name)`; empty where none can be listed.
 pub fn microphone_devices() -> Vec<(String, String)> {
     #[cfg(windows)]
     {
         sidenote_recorder::capture::wasapi::MicrophoneCapture::devices().unwrap_or_default()
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        sidenote_recorder::capture::pipewire::microphone_devices().unwrap_or_default()
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         Vec::new()
     }
+}
+
+/// Lists the applications playing audio now, for the system-audio source
+/// choices. Call off the UI thread.
+pub fn playing_audio_apps() -> Vec<sidenote_recorder::capture::audio_source::SourceEntry> {
+    sidenote_recorder::capture::audio_source::playing_apps()
 }
 
 /// Deadline for one worker probe answer, matching the handshake deadline the
@@ -704,7 +738,11 @@ mod tests {
         assert_eq!(all.len(), 3);
         assert!(all[0].contains(ASR_WORKER_NAME), "{}", all[0]);
         assert!(all[1].contains("GGUF"), "{}", all[1]);
-        assert!(all[2].contains("Windows"), "{}", all[2]);
+        if cfg!(target_os = "linux") {
+            assert!(all[2].contains("pw-record"), "{}", all[2]);
+        } else {
+            assert!(all[2].contains("Windows"), "{}", all[2]);
+        }
         let none = missing_pieces(
             Some(&PathBuf::from("sidenote-asr.exe")),
             Some(&PathBuf::from("model.gguf")),
