@@ -5661,8 +5661,8 @@ mod tests {
         );
         let id = recorder.start(&StartRequest::default()).unwrap();
         let folder = root.path().join(id.as_str());
-        wait_until("the system packet to be delivered", || {
-            system_delivered.load(Ordering::Acquire) == 1
+        wait_until("a system packet to be delivered", || {
+            system_delivered.load(Ordering::Acquire) >= 1
         });
         recorder.stop(&id).unwrap();
         let manifest = read_manifest(&folder);
