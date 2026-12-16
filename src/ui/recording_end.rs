@@ -1,12 +1,22 @@
-//! Hooks for reconciling a Sidenote recording that ends in Hex.
+//! Hooks for reconciling a Sidenote recording that ends in Hex, or with its app killed.
 
 use super::State;
 use sidenote::{
-    core::{self, meeting_parts},
+    core::{self, file_reads, meeting_parts},
     hex_engine::PROTOCOL,
 };
-use std::time::Instant;
+use sidenote_recorder::{
+    ASR_SAMPLE_RATE,
+    folder::{MeetingFolder, MeetingManifest, MeetingStatus, TranscriptEntry, coalesce_transcript},
+};
+use std::{
+    fs::{File, OpenOptions},
+    io::{self, Read, Seek, Write},
+    path::Path,
+    time::{Instant, UNIX_EPOCH},
+};
 
+const MANIFEST_MAX: u64 = 1024 * 1024;
 const SAVE_ERROR: &str = "Could not save that the recording ended in Hex.";
 
 fn confirmed_part(state: &State) -> Option<(&str, &str)> {
@@ -59,5 +69,308 @@ pub(super) fn reconcile_accepted_status(state: &mut State, sent: Instant) {
         }
         Ok(None) => {}
         Err(_) => state.hex.error = Some(SAVE_ERROR),
+    }
+}
+
+/// Finishes the parts a killed app left open, so a restored meeting can make notes.
+/// Runs before the restore, which reads each part's duration from its manifest.
+pub(super) fn close_lost_parts(state: &State) {
+    let restoring = !state.hex.parts_restore_checked
+        && state
+            .live
+            .as_ref()
+            .is_none_or(|live| live.session.is_none());
+    if !restoring || state.native_recording_active() {
+        return;
+    }
+    let hex = core::meetings_dir();
+    let Ok(meetings) = meeting_parts::list(&core::state_dir()) else {
+        return;
+    };
+    for part in meetings
+        .iter()
+        .filter(|meeting| {
+            meeting.phase != meeting_parts::Phase::Ended || meeting.terminal_reason.is_some()
+        })
+        .flat_map(|meeting| &meeting.parts)
+    {
+        if let Err(error) = close_lost_part(&hex, &part.id) {
+            sidenote::listener::log(&format!("could not close a lost recording: {error}"));
+        }
+    }
+}
+
+/// Leaves a part alone when its manifest or either track was not written by this recorder.
+/// Both tracks are checked before either is changed, and the manifest is written last.
+/// The kill may have cut the last transcript line short, even inside a character.
+/// Leftover temporary files go first, because the writer would follow a link there.
+fn close_lost_part(hex: &Path, id: &str) -> io::Result<()> {
+    let folder = hex.join(id);
+    let Ok(raw) = file_reads::read(&folder.join("manifest.json"), MANIFEST_MAX) else {
+        return Ok(());
+    };
+    let Ok(mut manifest) = serde_json::from_slice::<MeetingManifest>(&raw) else {
+        return Ok(());
+    };
+    if manifest.id != id || !manifest.status.is_active() || recorder_running(id, manifest.status) {
+        return Ok(());
+    }
+    let mut duration_ms = 0;
+    let mut ended_at_ms = manifest.created_at_ms;
+    let mut tracks = Vec::new();
+    for (name, track) in [
+        ("system.wav", &mut manifest.system),
+        ("microphone.wav", &mut manifest.microphone),
+    ] {
+        match Wav::open(&folder.join(name), track.sample_rate) {
+            Ok(Some(wav)) => tracks.push((wav, track)),
+            Ok(None) => return Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    for name in ["manifest.json.tmp", "transcript.ndjson.tmp"] {
+        match std::fs::remove_file(folder.join(name)) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+            _ => {}
+        }
+    }
+    for (wav, track) in tracks {
+        track.sample_rate = Some(wav.rate);
+        track.samples = wav.samples;
+        duration_ms = duration_ms.max(wav.samples * 1_000 / u64::from(wav.rate));
+        ended_at_ms = ended_at_ms.max(wav.written_ms);
+        wav.finish()?;
+    }
+    let out = MeetingFolder::create(hex, &serde_json::from_slice(&raw)?)?;
+    if !folder.join("transcript.ndjson").exists() {
+        let path = folder.join("transcript.rolling.ndjson");
+        let live = match file_reads::read(&path, file_reads::STORE_MAX) {
+            Ok(live) => live,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => [].into(),
+            Err(error) => return Err(error),
+        };
+        let mut entries: Vec<TranscriptEntry> = live
+            .split(|byte| *byte == b'\n')
+            .filter_map(|line| serde_json::from_slice(line).ok())
+            .collect();
+        entries.sort_by_key(|entry| entry.start_ms);
+        out.finalize_transcript(&coalesce_transcript(entries))?;
+    }
+    manifest.ended_at_ms = Some(ended_at_ms);
+    manifest.duration_ms = Some(duration_ms);
+    if duration_ms > 0 {
+        manifest.status = MeetingStatus::Complete;
+    } else {
+        manifest.status = MeetingStatus::Failed;
+        manifest.error = Some("no meeting audio was captured".into());
+    }
+    out.write_manifest(&manifest)
+}
+
+/// Recording ids end in the recorder's process id. Windows reuses those quickly, so
+/// there `Wav::open` decides instead, by refusing a track another process is writing.
+/// The tracks are already closed while the transcript is finished, so that state always
+/// checks the id; a reused one only delays the repair to a later start.
+fn recorder_running(id: &str, status: MeetingStatus) -> bool {
+    (!cfg!(windows) || status == MeetingStatus::Transcribing)
+        && id
+            .rsplit_once('-')
+            .and_then(|(_, pid)| pid.parse().ok())
+            .is_some_and(|pid| {
+                pid != std::process::id() && sidenote::platform::process_running(pid)
+            })
+}
+
+/// A mono 16-bit track whose header sizes were never filled in.
+struct Wav {
+    file: File,
+    rate: u32,
+    samples: u64,
+    written_ms: u64,
+}
+
+impl Wav {
+    const HEADER: u64 = 44;
+
+    /// `None` for a link, or a file that does not start with the header the recorder writes
+    /// first. An empty file is accepted.
+    fn open(path: &Path, rate: Option<u32>) -> io::Result<Option<Self>> {
+        let mut options = OpenOptions::new();
+        options.read(true).write(true);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+            options
+                .share_mode(1)
+                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NOFOLLOW);
+        file_reads::checked_metadata(path)?;
+        let file = options.open(path)?;
+        let info = file.metadata()?;
+        if !file_reads::regular(&info) || Self::links(&file)? != 1 {
+            return Ok(None);
+        }
+        let mut head = Vec::new();
+        (&file).take(Self::HEADER).read_to_end(&mut head)?;
+        let mut rate = rate.unwrap_or(ASR_SAMPLE_RATE);
+        if !head.is_empty() {
+            let Some(found) = head.get(24..28) else {
+                return Ok(None);
+            };
+            rate = u32::from_le_bytes([found[0], found[1], found[2], found[3]]);
+            let expected = Self::header(rate, 0);
+            if head.len() != expected.len()
+                || head[..4] != expected[..4]
+                || head[8..40] != expected[8..40]
+            {
+                return Ok(None);
+            }
+        }
+        if rate == 0 {
+            return Ok(None);
+        }
+        let written_ms = info
+            .modified()?
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |at| at.as_millis() as u64);
+        Ok(Some(Self {
+            file,
+            rate,
+            samples: info.len().saturating_sub(Self::HEADER) / 2,
+            written_ms,
+        }))
+    }
+
+    #[cfg(unix)]
+    fn links(file: &File) -> io::Result<u64> {
+        Ok(std::os::unix::fs::MetadataExt::nlink(&file.metadata()?))
+    }
+
+    #[cfg(windows)]
+    fn links(file: &File) -> io::Result<u64> {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::GetFileInformationByHandle;
+        // SAFETY: the struct is plain integers, and the handle stays open for the call.
+        let (ok, info) = unsafe {
+            let mut info = std::mem::zeroed();
+            let ok = GetFileInformationByHandle(file.as_raw_handle(), &mut info);
+            (ok, info)
+        };
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(info.nNumberOfLinks.into())
+    }
+
+    fn header(rate: u32, data: u32) -> [u8; 44] {
+        let mut head =
+            *b"RIFF\0\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\0\0\0\0\0\0\0\0\x02\0\x10\0data\0\0\0\0";
+        head[4..8].copy_from_slice(&data.saturating_add(36).to_le_bytes());
+        head[24..28].copy_from_slice(&rate.to_le_bytes());
+        head[28..32].copy_from_slice(&rate.wrapping_mul(2).to_le_bytes());
+        head[40..].copy_from_slice(&data.to_le_bytes());
+        head
+    }
+
+    fn finish(mut self) -> io::Result<()> {
+        let data = self.samples * 2;
+        self.file.set_len(Self::HEADER + data)?;
+        self.file.rewind()?;
+        let data = u32::try_from(data).unwrap_or(u32::MAX);
+        self.file.write_all(&Self::header(self.rate, data))?;
+        self.file.sync_all()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_recorders_own_tracks_are_repaired() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("system.wav");
+        let mut stereo = Wav::header(16_000, 0).to_vec();
+        stereo[22] = 2;
+        stereo.extend([0; 64]);
+        for (bytes, samples) in [
+            (Vec::new(), Some(0)),
+            ([&Wav::header(48_000, 0)[..], &[0; 64]].concat(), Some(32)),
+            (stereo, None),
+            (vec![b'x'; 108], None),
+            (b"RIFF".to_vec(), None),
+        ] {
+            std::fs::write(&path, &bytes).unwrap();
+            let found = Wav::open(&path, None).unwrap().map(|wav| wav.samples);
+            assert_eq!(found, samples);
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        }
+    }
+
+    #[test]
+    fn a_repair_never_writes_through_a_link() {
+        let root = tempfile::tempdir().unwrap();
+        let outside = root.path().join("outside.wav");
+        let id = format!("100-{}", std::process::id());
+        let part = root.path().join(&id);
+        std::fs::create_dir(&part).unwrap();
+        let track = |file| serde_json::json!({"file":file,"samples":0,"dropped_packets":0});
+        let manifest = serde_json::json!({
+            "schema_version": 1, "id": id, "title": "", "status": "recording",
+            "created_at_ms": 100, "system": track("system.wav"),
+            "microphone": track("microphone.wav"),
+        })
+        .to_string();
+        std::fs::write(part.join("manifest.json"), &manifest).unwrap();
+        std::fs::write(part.join("system.wav"), Wav::header(16_000, 0)).unwrap();
+        std::fs::write(&outside, b"").unwrap();
+        let track = part.join("microphone.wav");
+        let check = || {
+            let _ = close_lost_part(root.path(), &id);
+            assert_eq!(std::fs::read(&outside).unwrap(), b"");
+            assert_eq!(
+                std::fs::read(part.join("manifest.json")).unwrap(),
+                manifest.as_bytes()
+            );
+        };
+        std::fs::hard_link(&outside, &track).unwrap();
+        check();
+        #[cfg(unix)]
+        {
+            std::fs::remove_file(&track).unwrap();
+            std::os::unix::fs::symlink(&outside, &track).unwrap();
+            check();
+        }
+        std::fs::remove_file(&track).unwrap();
+        for name in ["manifest.json.tmp", "transcript.ndjson.tmp"] {
+            std::fs::hard_link(&outside, part.join(name)).unwrap();
+        }
+        close_lost_part(root.path(), &id).unwrap();
+        assert_eq!(std::fs::read(&outside).unwrap(), b"");
+        assert_ne!(
+            std::fs::read(part.join("manifest.json")).unwrap(),
+            manifest.as_bytes()
+        );
+    }
+
+    #[test]
+    fn a_part_another_process_is_still_transcribing_is_left_alone() {
+        let mut command = std::process::Command::new("sort");
+        command
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null());
+        #[cfg(windows)]
+        std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000);
+        let mut recorder = command.spawn().unwrap();
+        let id = format!("100-{}", recorder.id());
+        let running = recorder_running(&id, MeetingStatus::Transcribing);
+        recorder.kill().unwrap();
+        recorder.wait().unwrap();
+        assert!(running);
+        assert!(!recorder_running(&id, MeetingStatus::Transcribing));
     }
 }

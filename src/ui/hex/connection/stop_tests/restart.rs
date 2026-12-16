@@ -331,3 +331,68 @@ restart_test!(recording_recovery_runs_off_the_status_thread, {
     assert_eq!(state.live.as_ref().unwrap().phase, Phase::Paused);
     assert_recovered(&mut state, &meeting.id);
 });
+
+restart_test!(a_part_left_open_by_a_killed_app_closes_and_makes_notes, {
+    use sidenote_recorder::folder::MeetingManifest;
+    let (_api, mut state) = restart_fixture();
+    const NO_SUCH_PROCESS: u32 = 2_000_000_000;
+    let id = &format!("100000-{NO_SUCH_PROCESS}");
+    let folder = core::meetings_dir().join(id);
+    fs::create_dir_all(&folder).unwrap();
+    let track = |file| json!({"file":file,"sample_rate":null,"samples":0,"dropped_packets":0});
+    fs::write(
+        folder.join("manifest.json"),
+        json!({
+            "schema_version":1,"id":id,"title":"Invented","status":"recording",
+            "created_at_ms":START,"ended_at_ms":null,"duration_ms":null,
+            "system":track("system.wav"),"microphone":track("microphone.wav"),
+        })
+        .to_string(),
+    )
+    .unwrap();
+    for (name, seconds) in [("system.wav", 3), ("microphone.wav", 2)] {
+        let path = folder.join(name);
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: 16_000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut wav = hound::WavWriter::create(&path, spec).unwrap();
+        for _ in 0..seconds * 16_000 {
+            wav.write_sample(7_i16).unwrap();
+        }
+        wav.finalize().unwrap();
+        let mut unfinalised = fs::read(&path).unwrap();
+        unfinalised[4..8].fill(0);
+        unfinalised[40..44].fill(0);
+        fs::write(&path, unfinalised).unwrap();
+    }
+    let mut live = concat!(
+        r#"{"source":"system","start_ms":0,"end_ms":900,"text":"Invented words"}"#,
+        "\n",
+        r#"{"source":"system","start_ms":900,"end_ms":990,"text":"é"#,
+    )
+    .as_bytes()
+    .to_vec();
+    live.pop();
+    fs::write(folder.join("transcript.rolling.ndjson"), live).unwrap();
+    parts::Meeting::begin(&core::state_dir(), id, START).unwrap();
+
+    state.live_sync();
+    let live = state.live.as_ref().unwrap();
+    assert_eq!(live.phase, Phase::Paused);
+    assert_eq!(live.session.as_ref().unwrap().parts[0].duration_ms, 3_000);
+    let manifest: MeetingManifest =
+        serde_json::from_slice(&fs::read(folder.join("manifest.json")).unwrap()).unwrap();
+    assert_eq!(manifest.duration_ms, Some(3_000));
+    assert_eq!(manifest.microphone.samples, 32_000);
+    let wav = hound::WavReader::open(folder.join("system.wav")).unwrap();
+    assert_eq!(wav.duration(), 48_000);
+    let words = fs::read_to_string(folder.join("transcript.ndjson")).unwrap();
+    assert_eq!(words.lines().count(), 1);
+
+    state.meeting_generate();
+    assert_eq!(state.hex.error, None);
+    assert_eq!(state.live.as_ref().unwrap().phase, Phase::Making);
+});
