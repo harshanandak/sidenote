@@ -182,6 +182,24 @@ pub fn coalesce_transcript(
     turns
 }
 
+/// Atomically replaces `to` with `from`. On Windows, Defender, the search
+/// indexer or a sync client can briefly hold either file and fail the rename
+/// with access denied (5) or a sharing violation (32), so those are retried.
+///
+/// Adapted from Hex `src/durable.rs` (MIT, #3281).
+fn rename_atomic(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    for backoff_ms in [5, 10, 15, 20, 30, 40, 50] {
+        match fs::rename(from, to) {
+            Err(error) if matches!(error.raw_os_error(), Some(5 | 32)) => {
+                std::thread::sleep(std::time::Duration::from_millis(backoff_ms));
+            }
+            result => return result,
+        }
+    }
+    fs::rename(from, to)
+}
+
 fn sync_directory(directory: &Path) -> io::Result<()> {
     #[cfg(unix)]
     fs::File::open(directory)?.sync_all()?;
@@ -264,7 +282,7 @@ impl MeetingFolder {
         file.flush()?;
         file.get_ref().sync_all()?;
         drop(file);
-        fs::rename(&temporary, &final_path)?;
+        rename_atomic(&temporary, &final_path)?;
         sync_directory(&self.dir)
     }
 
@@ -308,7 +326,7 @@ impl MeetingFolder {
         file.flush()?;
         file.get_ref().sync_all()?;
         drop(file);
-        fs::rename(&temporary, &final_path)?;
+        rename_atomic(&temporary, &final_path)?;
         sync_directory(&self.dir)
     }
 }
@@ -317,6 +335,29 @@ impl MeetingFolder {
 mod tests {
     use super::*;
     use crate::Source;
+
+    #[cfg(windows)]
+    #[test]
+    fn a_rename_waits_out_a_scanner_holding_the_target() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let (from, to) = (root.path().join("new"), root.path().join("old"));
+        fs::write(&from, "new").unwrap();
+        fs::write(&to, "old").unwrap();
+        let held = OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&to)
+            .unwrap();
+        assert!(fs::rename(&from, &to).is_err());
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(25));
+            drop(held);
+        });
+        rename_atomic(&from, &to).unwrap();
+        release.join().unwrap();
+        assert_eq!(fs::read_to_string(&to).unwrap(), "new");
+    }
 
     fn track(file: &str) -> TrackManifest {
         TrackManifest {
