@@ -333,6 +333,15 @@ impl Resampler {
         self.trim_delay(output)
     }
 
+    /// How much pushed audio has not come out yet, in microseconds. The last
+    /// output ends this long before the last pushed sample.
+    pub(crate) fn held_back_us(&self) -> u64 {
+        let expected = self.source_samples as u64 * u64::from(crate::ASR_SAMPLE_RATE)
+            / u64::from(self.source_rate);
+        expected.saturating_sub(self.produced as u64) * 1_000_000
+            / u64::from(crate::ASR_SAMPLE_RATE)
+    }
+
     /// Flushes the resampler tail so the total produced matches converting
     /// everything pushed at [`Resampler::new`]'s rate. Terminal: a second
     /// call returns nothing.

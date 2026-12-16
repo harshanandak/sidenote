@@ -1949,9 +1949,12 @@ impl Pipeline {
                 }
             }
         }
-        let resampled = match self.resampler.as_mut() {
-            Some(resampler) => resampler.push(&packet.samples),
-            None => Vec::new(),
+        let (resampled, held_back_us) = match self.resampler.as_mut() {
+            Some(resampler) => {
+                let resampled = resampler.push(&packet.samples);
+                (resampled, resampler.held_back_us())
+            }
+            None => (Vec::new(), 0),
         };
         if resampled.is_empty() {
             return;
@@ -1970,7 +1973,7 @@ impl Pipeline {
             samples: resampled.clone(),
             sample_rate: ASR_SAMPLE_RATE,
             pts_us: packet.pts_us,
-            arrival_us: packet.arrival_us,
+            arrival_us: packet.arrival_us.saturating_sub(held_back_us),
             resumed: self.pending_resumed,
         };
         if let Err(error) = self.write_track(&track_packet, jobs, open) {
@@ -5763,6 +5766,33 @@ mod tests {
         let manifest = pipeline.writer.as_ref().unwrap().manifest();
         assert_eq!(manifest.gaps.len(), 2, "{manifest:?}");
         assert_eq!(manifest.gaps[0].start_ms, 100, "{manifest:?}");
+    }
+
+    /// The outage runs from 100 ms to 500 ms. The gap estimate is short by the
+    /// first packet's 100 ms, and never includes audio the resampler holds.
+    #[test]
+    fn a_resumed_gap_excludes_audio_still_in_the_resampler() {
+        let root = tempfile::tempdir().unwrap();
+        let mut pipeline = Pipeline::new(
+            Source::Microphone,
+            None,
+            root.path().join("microphone.wav"),
+            "microphone.wav",
+            Arc::new(AtomicBool::new(false)),
+        );
+        for packet in [
+            pipeline_packet(16_000, 1_600, 100_000, false),
+            pipeline_packet(48_000, 9_600, 700_000, true),
+        ] {
+            assert_eq!(drive_pipeline(&mut pipeline, packet), None);
+        }
+        assert!(pipeline.resampler.as_ref().unwrap().held_back_us() > 1_000);
+        let manifest = pipeline.writer.as_ref().unwrap().manifest();
+        assert_eq!(manifest.gaps.len(), 1, "{manifest:?}");
+        assert!(
+            manifest.gaps[0].duration_ms.abs_diff(300) <= 1,
+            "{manifest:?}"
+        );
     }
 
     #[test]
