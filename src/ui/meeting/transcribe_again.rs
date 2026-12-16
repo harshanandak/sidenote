@@ -229,9 +229,6 @@ fn only_match(picker: &Picker) -> Option<Language> {
 }
 
 pub(super) fn menu_rows(s: &State, m: &Meeting, p: Palette) -> Vec<El> {
-    if !retranscribe::has_audio(m) {
-        return Vec::new();
-    }
     let busy = s.transcribe_busy();
     let entry = |name: &str, key: &str| {
         let entry = menu_row(name, p, busy, None, None).key(key);
@@ -241,11 +238,14 @@ pub(super) fn menu_rows(s: &State, m: &Meeting, p: Palette) -> Vec<El> {
             entry
         }
     };
-    let (id, trigger) = (m.id.clone(), format!("more-meeting-{}-button", m.id));
-    let mut rows = vec![
-        entry("Transcribe in another language", "transcribe-again")
-            .on_press(move |s: &mut State| s.pick_language(&id, &trigger)),
-    ];
+    let mut rows = Vec::new();
+    if retranscribe::has_audio(m) {
+        let (id, trigger) = (m.id.clone(), format!("more-meeting-{}-button", m.id));
+        rows.push(
+            entry("Transcribe in another language", "transcribe-again")
+                .on_press(move |s: &mut State| s.pick_language(&id, &trigger)),
+        );
+    }
     if retranscribe::has_previous(m) {
         let id = m.id.clone();
         rows.push(

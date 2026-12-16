@@ -175,13 +175,18 @@ fn the_language_picker_needs_a_choice_and_narrows_as_you_type() {
 }
 
 #[test]
-fn a_meeting_without_its_recording_cannot_be_transcribed_again() {
+fn a_meeting_without_its_recording_can_only_restore() {
     if isolated() {
         return;
     }
     let mut rt = page(false);
+    let previous = core::meetings_dir()
+        .join(ID)
+        .join("previous-transcript.json");
+    std::fs::write(previous, "{}").unwrap();
     tap(&mut rt, &format!("more-meeting-{ID}-button"));
     assert!(rt.find("transcribe-again").is_none());
+    assert!(rt.find("transcribe-restore").is_some());
 }
 
 #[test]
