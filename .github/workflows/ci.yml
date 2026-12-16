@@ -28,6 +28,7 @@ jobs:
       linux: ${{ steps.paths.outputs.linux }}
       windows: ${{ steps.paths.outputs.windows }}
       full_rust: ${{ steps.paths.outputs.full_rust }}
+      asr: ${{ steps.paths.outputs.asr }}
       linux_shards: ${{ steps.paths.outputs.linux_shards }}
       windows_shards: ${{ steps.paths.outputs.windows_shards }}
       relay: ${{ steps.paths.outputs.relay }}
@@ -778,18 +779,17 @@ jobs:
           # Keep the standalone integration inventory for CI diagnosis.
           retention-days: 7
 
-  # No actions/cache here: tools/ci_cache_contract.py only allows cache steps in
-  # its fixed CARGO_JOBS set, and updating that contract is out of this job's scope.
   windows-asr-msvc:
     name: windows-asr-msvc
     needs: changes
-    if: needs.changes.outputs.windows == 'true'
+    if: needs.changes.outputs.asr == 'true'
     runs-on: windows-latest
     timeout-minutes: 60
     env:
       RUSTUP_TOOLCHAIN: stable-x86_64-pc-windows-msvc
       CARGO_BUILD_TARGET: x86_64-pc-windows-msvc
       DUMPBIN_HOST: 'Hostx64\\x64'
+      VULKAN_SDK_VERSION: 1.4.309.0
     steps:
       # In a subdirectory: the Vulkan SDK installs into the workspace, and a
       # release build needs a clean tree. Steps copied from hex-upstream
@@ -799,13 +799,14 @@ jobs:
           path: source
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
+        id: rust
         with:
           toolchain: stable
           targets: x86_64-pc-windows-msvc
       - name: Install the Vulkan SDK
         uses: humbletim/install-vulkan-sdk@30ba978f977e81b72d091fc8888feb1fb26f9aff # v1.2
         with:
-          version: 1.4.309.0
+          version: ${{ env.VULKAN_SDK_VERSION }}
           cache: true
       - name: Install SPIRV-Headers for the Vulkan backend
         shell: pwsh
@@ -815,6 +816,18 @@ jobs:
           $prefix = "$env:VCPKG_INSTALLATION_ROOT/installed/x64-windows" -replace '\\','/'
           $combined = if ($env:CMAKE_PREFIX_PATH) { "$prefix;$env:CMAKE_PREFIX_PATH" } else { $prefix }
           Add-Content $env:GITHUB_ENV "CMAKE_PREFIX_PATH=$combined"
+      - uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        id: cargo-cache
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            source/crates/sidenote-asr/target/${{ env.CARGO_BUILD_TARGET }}/release/*
+            !source/crates/sidenote-asr/target/${{ env.CARGO_BUILD_TARGET }}/release/incremental
+            source/crates/sidenote-asr/target/release/*
+            !source/crates/sidenote-asr/target/release/incremental
+          key: ${{ env.CARGO_CACHE_SCHEMA }}-${{ runner.os }}-${{ runner.arch }}-windows-latest-${{ env.CARGO_BUILD_TARGET }}-${{ steps.rust.outputs.cachekey }}-${{ env.VULKAN_SDK_VERSION }}-${{ hashFiles('source/crates/sidenote-asr/Cargo.lock', 'source/crates/sidenote-asr/Cargo.toml', 'source/crates/sidenote-recorder/Cargo.toml', 'source/.cargo/config.toml') }}
+          restore-keys: ${{ env.CARGO_CACHE_SCHEMA }}-${{ runner.os }}-${{ runner.arch }}-windows-latest-${{ env.CARGO_BUILD_TARGET }}-${{ steps.rust.outputs.cachekey }}-${{ env.VULKAN_SDK_VERSION }}-
       - name: Build sidenote-asr for MSVC
         working-directory: source/crates/sidenote-asr
         run: cargo build --release --locked --target x86_64-pc-windows-msvc
@@ -841,6 +854,20 @@ jobs:
           $delay = ($sections | Select-Object -Skip 1) -join "`n"
           if ($static -match 'vulkan-1\.dll') { throw "sidenote-asr.exe imports vulkan-1.dll at load time instead of delay-loading it" }
           if ($delay -notmatch 'vulkan-1\.dll') { throw "sidenote-asr.exe does not delay-load vulkan-1.dll" }
+      - uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        if: >-
+          success() && github.event_name == 'push' &&
+          github.ref == 'refs/heads/main' &&
+          steps.cargo-cache.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            source/crates/sidenote-asr/target/${{ env.CARGO_BUILD_TARGET }}/release/*
+            !source/crates/sidenote-asr/target/${{ env.CARGO_BUILD_TARGET }}/release/incremental
+            source/crates/sidenote-asr/target/release/*
+            !source/crates/sidenote-asr/target/release/incremental
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
 
   ui-kit-guard:
     needs: changes
@@ -932,7 +959,7 @@ jobs:
           WINDOWS_COVERAGE: ${{ needs.windows-coverage.result }}/${{ needs.changes.outputs.full_rust }}
           WINDOWS_CHECKS: ${{ needs.windows-checks.result }}/${{ needs.changes.outputs.windows }}
           WINDOWS_INTEGRATION: ${{ needs.windows-integration.result }}/${{ needs.changes.outputs.full_rust }}
-          WINDOWS_ASR_MSVC: ${{ needs.windows-asr-msvc.result }}/${{ needs.changes.outputs.windows }}
+          WINDOWS_ASR_MSVC: ${{ needs.windows-asr-msvc.result }}/${{ needs.changes.outputs.asr }}
           RELAY: ${{ needs.relay.result }}/${{ needs.changes.outputs.relay }}
           TOOLS: ${{ needs.tools.result }}/${{ needs.changes.outputs.tools }}
           UI_KIT_GUARD: ${{ needs.ui-kit-guard.result }}/${{ needs.changes.outputs.linux }}

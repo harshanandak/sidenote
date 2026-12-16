@@ -42,6 +42,22 @@ PATHS = [
     "target/debug/*",
     "!target/debug/incremental",
 ]
+ASR_JOB = "windows-asr-msvc"
+ASR_VULKAN_DIMENSION = "${{ env.VULKAN_SDK_VERSION }}"
+ASR_HASH_FILES = ("${{ hashFiles('source/crates/sidenote-asr/Cargo.lock', "
+                  "'source/crates/sidenote-asr/Cargo.toml', 'source/crates/sidenote-recorder/Cargo.toml', "
+                  "'source/.cargo/config.toml') }}")
+ASR_PATHS = [
+    "~/.cargo/registry",
+    "~/.cargo/git",
+    "source/crates/sidenote-asr/target/${{ env.CARGO_BUILD_TARGET }}/release/*",
+    "!source/crates/sidenote-asr/target/${{ env.CARGO_BUILD_TARGET }}/release/incremental",
+    "source/crates/sidenote-asr/target/release/*",
+    "!source/crates/sidenote-asr/target/release/incremental",
+]
+ASR_BUILD = "Build sidenote-asr for MSVC"
+ASR_DUMPBIN = "Check sidenote-asr.exe needs no Visual C++ Redistributable or static Vulkan loader"
+ROOT_HASH_FILES = "${{ hashFiles('Cargo.lock', '**/Cargo.toml', '.cargo/config.toml') }}"
 METADATA_WARMUP_COMMANDS = [
     "cargo check --workspace --locked --tests --features dev",
     "cargo clippy --workspace --locked --all-targets --features asr-runtime -- -D warnings",
@@ -90,7 +106,7 @@ def require_fatal(step, message):
     require(value in (None, False, "false"), message)
 
 
-def key_dimensions(runner_label):
+def key_dimensions(runner_label, extra_dimensions=(), hash_files=ROOT_HASH_FILES):
     return [
         "${{ env.CARGO_CACHE_SCHEMA }}",
         "${{ runner.os }}",
@@ -98,12 +114,13 @@ def key_dimensions(runner_label):
         runner_label,
         "${{ env.CARGO_BUILD_TARGET }}",
         "${{ steps.rust.outputs.cachekey }}",
-        "${{ hashFiles('Cargo.lock', '**/Cargo.toml', '.cargo/config.toml') }}",
+        *extra_dimensions,
+        hash_files,
     ]
 
 
-def restore_key_prefix(runner_label):
-    return "-".join(key_dimensions(runner_label)[:-1]) + "-"
+def restore_key_prefix(runner_label, extra_dimensions=(), hash_files=ROOT_HASH_FILES):
+    return "-".join(key_dimensions(runner_label, extra_dimensions, hash_files)[:-1]) + "-"
 
 
 def writer_save_if(job_id):
@@ -114,38 +131,29 @@ def run_commands(step):
     return [line.strip() for line in step.get("run", "").splitlines() if line.strip()]
 
 
-def check_cargo_job(job_id, job):
+def check_split_cargo_cache(job_id, job, *, paths, key, restore_prefix, save_if, expect_save,
+                            save_count_message, save_if_message):
     steps = job.get("steps", [])
     restores = action_steps(job, RESTORE)
     saves = action_steps(job, SAVE)
     require(len(restores) == 1, f"{job_id}: expected one Cargo restore")
-    if job_id in WRITER_SHARDS:
-        require(len(saves) == 1, f"{job_id}: expected one designated Cargo save")
+    if expect_save:
+        require(len(saves) == 1, save_count_message)
     else:
-        require(not saves, f"{job_id} must be restore-only")
+        require(not saves, save_count_message)
     restore = restores[0]
     require(restore.get("id") == "cargo-cache", f"{job_id}: unexpected Cargo restore ID")
-    expected_save_if = writer_save_if(job_id) if job_id in WRITER_SHARDS else ""
     for save in saves:
         require(steps.index(restore) < steps.index(save),
                 f"{job_id}: restore must run before save")
-        require(expression(save.get("if", "")) == expected_save_if,
-                f"{job_id}: cache save must require a successful main push, a miss and the designated writer shard")
+        require(expression(save.get("if", "")) == save_if, save_if_message)
         require(save.get("with", {}).get("key") == SAVE_KEY, f"{job_id}: save must use the primary restore key")
         require(steps.index(save) == len(steps) - 1,
                 f"{job_id}: cache save must be the final step after the test steps")
-    if job_id == WINDOWS_WRITER_JOB:
-        warmups = [step for step in steps if run_commands(step) == METADATA_WARMUP_COMMANDS]
-        require(len(warmups) == 1, f"{job_id}: expected one Cargo check metadata warm-up step")
-        warmup = warmups[0]
-        require(expression(warmup.get("if", "")) == expected_save_if,
-                f"{job_id}: metadata warm-up must use the writer cache condition")
-        require(steps.index(warmup) < steps.index(saves[0]),
-                f"{job_id}: cache save must run after the metadata warm-up step")
     restore_settings = restore.get("with", {})
-    require(restore_settings.get("key") == "-".join(key_dimensions(job["runs-on"])),
+    require(restore_settings.get("key") == key,
             f"{job_id}: cache key must include schema, runner, target, toolchain, manifests and config")
-    require(restore_settings.get("restore-keys") == restore_key_prefix(job["runs-on"]),
+    require(restore_settings.get("restore-keys") == restore_prefix,
             f"{job_id}: restore-keys must be exactly the compatibility prefix")
     require(job.get("env", {}).get("CARGO_BUILD_TARGET"), f"{job_id}: build target must be set")
     require("CARGO_CACHE_SCHEMA" not in job.get("env", {}), f"{job_id}: cache schema must come from the workflow")
@@ -155,7 +163,7 @@ def check_cargo_job(job_id, job):
 
     for step in restores + saves:
         settings = step.get("with", {})
-        require(settings.get("path", "").splitlines() == PATHS, f"{job_id}: cache paths must exclude incremental directories")
+        require(settings.get("path", "").splitlines() == paths, f"{job_id}: cache paths must exclude incremental directories")
         require(settings.get("enableCrossOsArchive", "false") == "false",
                 f"{job_id}: cache lookup must stay within the compatibility key and platform")
         require(not {"CARGO_CACHE_SCHEMA", "CARGO_BUILD_TARGET"}.intersection(step.get("env", {})),
@@ -163,6 +171,86 @@ def check_cargo_job(job_id, job):
     for save in saves:
         require("restore-keys" not in save.get("with", {}),
                 f"{job_id}: cache save must not use restore-keys")
+
+
+def check_cargo_job(job_id, job):
+    writer = job_id in WRITER_SHARDS
+    expected_save_if = writer_save_if(job_id) if writer else ""
+    check_split_cargo_cache(
+        job_id, job,
+        paths=PATHS,
+        key="-".join(key_dimensions(job["runs-on"])),
+        restore_prefix=restore_key_prefix(job["runs-on"]),
+        save_if=expected_save_if,
+        expect_save=writer,
+        save_count_message=(f"{job_id}: expected one designated Cargo save" if writer
+                            else f"{job_id} must be restore-only"),
+        save_if_message=(f"{job_id}: cache save must require a successful main push, "
+                         "a miss and the designated writer shard"),
+    )
+    if job_id == WINDOWS_WRITER_JOB:
+        steps = job.get("steps", [])
+        saves = action_steps(job, SAVE)
+        warmups = [step for step in steps if run_commands(step) == METADATA_WARMUP_COMMANDS]
+        require(len(warmups) == 1, f"{job_id}: expected one Cargo check metadata warm-up step")
+        warmup = warmups[0]
+        require(expression(warmup.get("if", "")) == expected_save_if,
+                f"{job_id}: metadata warm-up must use the writer cache condition")
+        require(steps.index(warmup) < steps.index(saves[0]),
+                f"{job_id}: cache save must run after the metadata warm-up step")
+
+
+def asr_key_dimensions(runner_label):
+    return key_dimensions(runner_label, [ASR_VULKAN_DIMENSION], ASR_HASH_FILES)
+
+
+def asr_restore_key_prefix(runner_label):
+    return restore_key_prefix(runner_label, [ASR_VULKAN_DIMENSION], ASR_HASH_FILES)
+
+
+def check_asr_job(job):
+    check_split_cargo_cache(
+        ASR_JOB, job,
+        paths=ASR_PATHS,
+        key="-".join(asr_key_dimensions(job["runs-on"])),
+        restore_prefix=asr_restore_key_prefix(job["runs-on"]),
+        save_if=SAVE_IF,
+        expect_save=True,
+        save_count_message=f"{ASR_JOB}: expected one Cargo save",
+        save_if_message=f"{ASR_JOB}: cache save must require a successful main push and a miss",
+    )
+    env = job.get("env", {})
+    require(env.get("VULKAN_SDK_VERSION"),
+            f"{ASR_JOB}: Vulkan SDK version must be pinned once in the job environment")
+    installs = action_steps(job, "humbletim/install-vulkan-sdk")
+    require(len(installs) == 1, f"{ASR_JOB}: expected one Vulkan SDK install")
+    require(installs[0].get("with", {}).get("version") == "${{ env.VULKAN_SDK_VERSION }}",
+            f"{ASR_JOB}: Vulkan SDK install must use the job environment version")
+
+    steps = job.get("steps", [])
+    restore = action_steps(job, RESTORE)[0]
+    save = action_steps(job, SAVE)[0]
+    builds = [step for step in steps if step.get("name") == ASR_BUILD]
+    dumpbins = [step for step in steps if step.get("name") == ASR_DUMPBIN]
+    require(len(builds) == 1 and len(dumpbins) == 1,
+            f"{ASR_JOB}: expected one MSVC build and one dumpbin check")
+    require(steps.index(restore) < steps.index(builds[0]),
+            f"{ASR_JOB}: cache restore must run before the MSVC build")
+    require(steps.index(builds[0]) < steps.index(dumpbins[0]) < steps.index(save),
+            f"{ASR_JOB}: cache save must run after the dumpbin check")
+
+
+def check_asr_selection(jobs):
+    outputs = jobs["changes"].get("outputs", {})
+    require(outputs.get("asr") == "${{ steps.paths.outputs.asr }}",
+            "changes: asr output must come from the path classifier")
+    require(expression(jobs[ASR_JOB].get("if", "")) == "needs.changes.outputs.asr == 'true'",
+            f"{ASR_JOB}: job selection must use the asr output")
+    verify = [step for step in jobs["gate"].get("steps", []) if step.get("name") == "Verify required job results"]
+    require(len(verify) == 1, "gate: expected one required-job verification step")
+    expected = "${{ needs.windows-asr-msvc.result }}/${{ needs.changes.outputs.asr }}"
+    require(verify[0].get("env", {}).get("WINDOWS_ASR_MSVC") == expected,
+            "gate: WINDOWS_ASR_MSVC must use the asr output")
 
 
 def cargo_signature(job):
@@ -273,6 +361,7 @@ def check(workflow):
 
     jobs = workflow["jobs"]
     require(CARGO_JOBS <= jobs.keys(), "expected all Cargo cache jobs")
+    require(ASR_JOB in jobs, "expected the MSVC ASR cache job")
     for job_id, job in jobs.items():
         for step in job.get("steps", []):
             name = action(step)
@@ -281,10 +370,12 @@ def check(workflow):
                 key, expected = SETUP_CACHE_INPUTS[name]
                 require(settings.get(key) == expected, f"{job_id}: {name} caching must be main-push-only")
             if name == "actions/cache" or name.startswith("actions/cache/"):
-                require(job_id in CARGO_JOBS | {FIXTURE_JOB} and name in {RESTORE, SAVE},
+                require(job_id in CARGO_JOBS | {FIXTURE_JOB, ASR_JOB} and name in {RESTORE, SAVE},
                         f"{job_id}: unexpected cache action {name}; combined restore/save can write on PRs")
         if job_id in CARGO_JOBS:
             check_cargo_job(job_id, job)
+    check_asr_job(jobs[ASR_JOB])
+    check_asr_selection(jobs)
     require(FIXTURE_JOB in jobs, "expected the VAD wav fixture job")
     check_fixture_job(jobs[FIXTURE_JOB])
     check_linux_fixture(jobs["linux"])
@@ -395,6 +486,18 @@ def self_test(workflow):
     def writer_save_restore_keys(document):
         writer_save(document, WINDOWS_WRITER_JOB)["with"]["restore-keys"] = "v6-"
 
+    def asr_pr_cache_write(document):
+        writer_save(document, ASR_JOB)["if"] = "success()"
+
+    def asr_vulkan_missing(document):
+        settings = action_steps(document["jobs"][ASR_JOB], RESTORE)[0]["with"]
+        settings["key"] = settings["key"].replace(f"-{ASR_VULKAN_DIMENSION}-", "-")
+
+    def gate_asr_uses_windows(document):
+        env = next(step for step in document["jobs"]["gate"]["steps"]
+                   if step.get("name") == "Verify required job results")["env"]
+        env["WINDOWS_ASR_MSVC"] = env["WINDOWS_ASR_MSVC"].replace("outputs.asr", "outputs.windows")
+
     valid_workflow()
     rejects(pr_cache_write, "save must require")
     rejects(ui_kit_cache_writer, "ui-kit must be restore-only")
@@ -416,6 +519,9 @@ def self_test(workflow):
     rejects(windows_metadata_warmup_missing, "metadata warm-up")
     rejects(windows_metadata_warmup_wrong_condition, "metadata warm-up must use the writer cache condition")
     rejects(writer_save_restore_keys, "cache save must not use restore-keys")
+    rejects(asr_pr_cache_write, "cache save must require")
+    rejects(asr_vulkan_missing, "cache key must include")
+    rejects(gate_asr_uses_windows, "WINDOWS_ASR_MSVC")
     rejects(main_cancellation, "only pull requests")
     rejects(main_queue_backlog, "single queue")
 
