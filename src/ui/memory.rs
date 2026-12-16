@@ -713,7 +713,7 @@ impl MemState {
             waiting
         };
         let mut ids: Vec<_> = waiting.iter().map(|pp| pp.proposal.id.clone()).collect();
-        if !deck && !layout::pending_only(self.tab) {
+        if (!deck && !layout::pending_only(self.tab)) || (deck && self.tab == Tab::Accepted) {
             ids.extend(
                 self.sorted_records()
                     .iter()
@@ -1942,13 +1942,21 @@ fn list_column(
                         .child(title_text())
                         .children(subtitle.map(|meta| meta.mt(Space::X4))),
                 )
-                .child(landing::search(s, k, p).w_full())
+                .child(
+                    row()
+                        .w_full()
+                        .flex_wrap()
+                        .gap(Space::X8)
+                        .items_center()
+                        .child(layout::layout_control(s, narrow, p))
+                        .child(landing::search(s, k, p).grow(1.0).min_w(Space::X0)),
+                )
         } else {
             row()
                 .w_full()
                 .flex_wrap()
                 .gap(Space::X12)
-                .items_start()
+                .items_center()
                 .child(
                     col()
                         .key("screen-header")
@@ -1957,7 +1965,14 @@ fn list_column(
                         .child(title_text())
                         .children(subtitle.map(|meta| meta.mt(Space::X4))),
                 )
-                .child(landing::search(s, k, p).w(Size::SEARCH_W))
+                .child(
+                    row()
+                        .flex_wrap()
+                        .gap(Space::X8)
+                        .items_center()
+                        .child(layout::layout_control(s, narrow, p))
+                        .child(landing::search(s, k, p).w(Size::SEARCH_W)),
+                )
         };
         doc = doc.child(head).child(
             layout::toolbar(s, k, p, layer, &counts, narrow)
@@ -1971,6 +1986,8 @@ fn list_column(
             layout::EffectiveLayout::Deck => {
                 if layout::pending_only(m.tab) {
                     doc = doc.child(deck::body(s, lay, page_width, p));
+                } else if m.tab == Tab::Accepted {
+                    doc = doc.child(col().w_full().max_w(COLUMN).child(record_list(s, width, p)));
                 } else if layout::proposals(m, m.kind).next().is_some() {
                     doc = doc.child(proposal_list(s, lay, p));
                 } else if m.can_show_empty() {
@@ -2801,7 +2818,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
         let banner = error_state("Memory could not load", error, None, p);
         let banner = col().w_full().px(16.0).child(banner);
         pane = pane.child(state_message(banner, "memory-load-error"));
-    } else if !m.snapshot_loaded || (m.refresh_pending && !m.warm_open) {
+    } else if !m.snapshot_loaded {
         let loading = loading_state("Loading Memory...", s, p)
             .role("status")
             .px(16.0);
@@ -2904,10 +2921,23 @@ pub fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     if let Key::Text(t) = &e.key {
-        let plain = !(e.mods.cmd || e.mods.ctrl || e.mods.alt || e.mods.logo);
+        let plain = !(e.mods.cmd || e.mods.ctrl || e.mods.alt || e.mods.logo || e.mods.shift);
         if plain && (t == "z" || t == "Z") && bulk::keys_ok(&s.memory) {
             s.memory_undo_last();
             return true;
+        }
+        if plain
+            && !tx.key_repeat()
+            && !s.memory.typing()
+            && !s.memory.panel
+            && s.memory.bulk_ask.is_none()
+        {
+            if t.eq_ignore_ascii_case("a") && layout::trigger_selected(s, true, tx) {
+                return true;
+            }
+            if t.eq_ignore_ascii_case("d") && layout::trigger_selected(s, false, tx) {
+                return true;
+            }
         }
     }
     match &e.key {
@@ -3320,7 +3350,7 @@ mod refresh_tests {
                 s.memory.begin_refresh(false);
             });
             rt.frame(0.0);
-            assert!(has_text(&rt, "Loading Memory...") && rt.find(row_key).is_some());
+            assert!(!has_text(&rt, "Loading Memory...") && rt.find(row_key).is_some());
             rt.update(|s, _| {
                 s.memory
                     .finish_refresh(s.memory.refresh_generation, 7, Err(ERROR.into()));
@@ -3458,9 +3488,12 @@ mod refresh_tests {
             assert_eq!(rt.find("memory-panel").is_some(), panel_open);
             let frame = page_rect(&rt, "page-frame")[2];
             let gutters = if frame >= 780.0 { 64.0 } else { 32.0 };
+            let layout_box = page_rect(&rt, "memory-layout");
+            let search_box = page_rect(&rt, "mem-search");
+            let controls_w = (search_box[0] + search_box[2]) - layout_box[0];
             assert_eq!(
                 page_rect(&rt, "screen-header")[2],
-                frame - gutters - 230.0 - 12.0
+                frame - gutters - controls_w - 12.0
             );
             page_rect(&rt, "mprop-sample")[3]
         });
@@ -3471,7 +3504,7 @@ mod refresh_tests {
     fn memory_wraps_an_unbroken_source_meeting_title() {
         const MEETING_ID: &str = "synthetic-workshop";
         let title = "W".repeat(64);
-        for (width, column_width, lines) in [(360.0, 328.0, 4.0), (1320.0, 734.0, 2.0)] {
+        for (width, exact_w, min_lines) in [(360.0, Some(328.0), 4.0), (1320.0, None, 2.0)] {
             let mut state = memory_page_state(true);
             state.memory.meeting = Some(MEETING_ID.into());
             state.meetings = vec![sidenote::core::Meeting {
@@ -3499,9 +3532,15 @@ mod refresh_tests {
             let rt = render_memory_page(state, width);
             let header = page_rect(&rt, "screen-header");
             let meta = page_rect(&rt, "memory-meeting");
-            assert_eq!(header[2], column_width);
+            if let Some(column_width) = exact_w {
+                assert_eq!(header[2], column_width);
+                assert_eq!(meta[3], min_lines * roles::META.lh, "at {width}px");
+            } else {
+                let layout_box = page_rect(&rt, "memory-layout");
+                assert_eq!(header[0] + header[2] + 12.0, layout_box[0]);
+                assert!(meta[3] >= min_lines * roles::META.lh, "at {width}px");
+            }
             assert!(meta[0] + meta[2] <= header[0] + header[2], "at {width}px");
-            assert_eq!(meta[3], lines * roles::META.lh, "at {width}px");
         }
     }
 
@@ -3766,8 +3805,88 @@ mod refresh_tests {
 
         press_memory_button(&mut rt, "memory-view-All");
         assert!(rt.find("memory-matrix").is_some() && rt.find("memory-deck-card").is_none());
-        press_memory_button(&mut rt, "memory-layout-List");
+        assert!(rt.find("memory-layout-List").is_none());
+        rt.update(|s, _| s.set_memory_layout(layout::LayoutChoice::List));
+        rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(0.0);
         assert!(rt.find("mprop-sample").is_some());
+    }
+
+    #[test]
+    fn accepted_deck_shows_remembered_facts_without_pending_empty_copy() {
+        let mut state = memory_page_state(true);
+        let mut accepted = synthetic_record("accepted-1", RecordType::Decision, "Workshop");
+        accepted.text = Some("Synthetic accepted clinic rule".into());
+        let mut pending = sample_proposal();
+        pending.proposal.id = "pending-1".into();
+        let mut snap = migrated_snapshot();
+        snap.file.file.records = vec![accepted];
+        snap.file.file.proposals = vec![pending];
+        state.memory.apply_snapshot(snap);
+        state.memory.layout_choice = layout::LayoutChoice::Deck;
+        state.memory.tab = Tab::Accepted;
+        let mut rt = render_memory_page(state, 1320.0);
+        assert_eq!(rt.state.memory.shown_ids(), ["accepted-1"]);
+        assert!(rt.find("mrow-accepted-1").is_some() && rt.find("mprop-pending-1").is_none());
+        assert!(has_text(&rt, "Synthetic accepted clinic rule"));
+        assert!(
+            !has_text(&rt, "No proposals match these filters")
+                && !has_text(&rt, "pending proposals")
+        );
+
+        rt.update(|s, _| s.memory.kind = Some(RecordType::Story));
+        rt.frame(0.0);
+        assert!(rt.state.memory.shown_ids().is_empty() && has_text(&rt, "Nothing matches"));
+        assert!(!has_text(&rt, "pending proposals"));
+    }
+
+    #[test]
+    fn deck_accept_rest_warm_refresh_and_selected_pill_shortcuts() {
+        let root = tempfile::tempdir().unwrap();
+        let p1 = noted_proposal("p-1", "", "First note proposal");
+        let p1b = noted_proposal("p-1b", "", "Same note");
+        let p2 = noted_proposal("p-2", "", "Second note proposal");
+        let mut file = migrated_snapshot().file.file;
+        file.proposals = vec![p1, p1b, p2];
+        seed_memory(root.path(), &file);
+        let mut rt = open_memory_fixture(root.path());
+        press_memory_button(&mut rt, "memory-view-Pending");
+        let sheet = page_rect(&rt, "memory-deck-sheet-1");
+        let accept_rest = page_rect(&rt, "memory-deck-accept-rest");
+        assert!(accept_rest[1] >= sheet[1] + sheet[3]);
+        assert!(
+            (page_rect(&rt, "memory-layout")[1] - page_rect(&rt, "mem-search")[1]).abs() <= 4.0
+        );
+        assert_eq!(page_rect(&rt, "mem-search")[3], Size::CONTROL);
+
+        let poll = rt.poll.take();
+        rt.update(|s, _| s.refresh_memory(false));
+        rt.frame(0.0);
+        assert!(rt.state.memory.refresh_pending && !has_text(&rt, "Loading Memory..."));
+        assert!(rt.find("memory-deck-card").is_some());
+        rt.poll = poll;
+        wait_memory(&mut rt);
+
+        rt.update(|_, tx| tx.focus("memory-selected-accept", true));
+        rt.frame(0.0);
+        memory_key(&mut rt, Key::Text("d".into()));
+        wait_memory(&mut rt);
+        assert_eq!(rt.state.memory.proposals.len(), 2);
+
+        rt.update(|s, _| {
+            s.set_memory_view(Tab::All);
+            s.set_memory_layout(layout::LayoutChoice::List);
+            s.memory.cursor = Some("p-2".into());
+        });
+        rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(rt.find("memory-selected-pill").is_some());
+        memory_key(&mut rt, Key::Text("a".into()));
+        wait_memory(&mut rt);
+        assert_eq!(rt.state.memory.proposals.len(), 1);
+        assert_eq!(rt.state.memory.records.len(), 1);
     }
 
     #[test]
