@@ -638,14 +638,16 @@ pub(super) fn body(s: &State, width: f32, p: Palette) -> El {
             (data.max_waiting > 0)
                 .then(|| roles::META.line("Stronger colour means more waiting", p.faint)),
         );
-    let n_notes = data
+    let visible_selected: std::collections::BTreeSet<&str> = data
         .rows
         .iter()
         .filter(|r| !r.folded && r.waiting > 0 && matrix_notes.contains(&r.note))
-        .count();
+        .map(|r| r.note.as_str())
+        .collect();
+    let n_notes = visible_selected.len();
     let multi_bar = (n_notes > 0).then(|| {
         let items: Vec<PendingProposal> = layout::proposals(m, m.kind)
-            .filter(|pp| matrix_notes.contains(deck::note(pp)) && bulk::acceptable(m, pp))
+            .filter(|pp| visible_selected.contains(deck::note(pp)) && bulk::acceptable(m, pp))
             .cloned()
             .collect();
         let n_accept = items.len();
@@ -1085,6 +1087,8 @@ mod tests {
         assert!(rt.find("memory-matrix-multi-accept").is_some());
         press(&mut rt, "memory-matrix-multi-clear");
         assert!(rt.state.memory.matrix_notes.is_empty());
+        rt.state.memory.matrix_notes.insert("hidden-folded".into());
+        rt.frame(0.0);
         assert!(rt.find("memory-matrix-multi").is_none());
     }
 }

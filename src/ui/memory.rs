@@ -1183,14 +1183,16 @@ impl State {
         let store = self.memory_store();
         match decide(&store) {
             Ok(out) => {
-                if let Some(err) = out.export_error {
-                    self.memory.notice =
-                        Some(format!("Saved decision; company.md export failed: {err}"));
-                }
+                let warn = out
+                    .export_error
+                    .map(|err| format!("Saved decision; company.md export failed: {err}"));
                 if self.memory_done(id, Ok(())) {
                     bulk::remember(&mut self.memory, out.undo);
                 } else {
                     self.refresh_memory(false);
+                }
+                if let Some(msg) = warn {
+                    self.memory.notice = Some(msg);
                 }
             }
             Err(err) => {

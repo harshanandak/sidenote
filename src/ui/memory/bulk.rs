@@ -392,11 +392,6 @@ impl State {
         for (id, error) in &done.failed {
             self.memory.errors.insert(id.clone(), error.clone());
         }
-        if let Some(export_error) = done.export_error {
-            self.memory.notice = Some(format!(
-                "Decisions were saved, but updating company.md failed: {export_error}"
-            ));
-        }
         let verb = if done.accept { "Accepted" } else { "Dismissed" };
         let mut text = format!("{verb} {}.", done.ok);
         if !done.failed.is_empty() {
@@ -411,15 +406,15 @@ impl State {
         }
         self.memory.bulk_pending_toast = Some((text, with_undo));
         self.refresh_memory(false);
+        if let Some(export_error) = done.export_error {
+            self.memory.notice = Some(format!(
+                "Decisions were saved, but updating company.md failed: {export_error}"
+            ));
+        }
     }
 
     pub fn bulk_undo_finished(&mut self, mut done: UndoDone) {
         self.memory.bulk_busy = false;
-        if let Some(export_error) = done.export_error {
-            self.memory.notice = Some(format!(
-                "Undo was saved, but updating company.md failed: {export_error}"
-            ));
-        }
         let left = done.remaining.len();
         let text = match &done.reason {
             None => format!("Restored {}.", done.restored),
@@ -433,6 +428,11 @@ impl State {
         self.memory.last_decision = std::mem::take(&mut done.remaining);
         self.memory.bulk_pending_toast = Some((text, left > 0));
         self.refresh_memory(false);
+        if let Some(export_error) = done.export_error {
+            self.memory.notice = Some(format!(
+                "Undo was saved, but updating company.md failed: {export_error}"
+            ));
+        }
     }
 }
 
@@ -766,6 +766,22 @@ mod tests {
         });
         state.bulk_confirm_yes();
         assert!(state.memory.bulk_ask.is_some());
+        state.memory.bulk_busy = false;
+        state.bulk_finished(BulkDone {
+            accept: true,
+            ok: 1,
+            succeeded: vec!["p0".into()],
+            failed: Vec::new(),
+            undo: vec![("memory-p0".into(), SAVED_AT.into())],
+            export_error: Some("disk full".into()),
+        });
+        assert!(
+            state
+                .memory
+                .notice
+                .as_deref()
+                .is_some_and(|n| n.contains("disk full"))
+        );
     }
 
     #[cfg(feature = "tear-model")]
