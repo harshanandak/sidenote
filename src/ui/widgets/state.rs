@@ -35,7 +35,7 @@ mod tests {
     use super::*;
     use crate::ui::kit::tokens::Space;
     use crate::ui::widgets::quiet_button;
-    use rune::{Env, Runtime, accesskit::Role, col};
+    use rune::{Env, Runtime, col, rune_a11y::Role};
 
     #[test]
     fn empty_state_has_title_body_and_optional_action() {

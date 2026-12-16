@@ -1,11 +1,11 @@
 //! The locked tab primitive: a filled selected tab, no underline.
 use super::tokens::{Radius, Size, Space};
 use crate::ui::theme::Palette;
-use rune::{Cursor, El, TextStyle, row, text};
+use rune::{Cursor, El, IntoTextStr, TextStyle, row, text};
 
 pub fn tab(
     label: impl Into<String>,
-    detail: Option<impl Into<String>>,
+    detail: Option<impl IntoTextStr>,
     selected: bool,
     p: Palette,
 ) -> El {
@@ -18,21 +18,22 @@ pub fn tab(
         .items_center()
         .radius(Radius::TAB)
         .role("tab")
-        .label(label.clone())
         .focusable(true)
         .cursor(Cursor::Pointer)
-        .hover(if selected { p.sel } else { p.chip })
         .child(
-            text(label)
+            text(label.as_str())
                 .font(TextStyle::new(12.5, 500.0).lh(Size::CONTROL))
                 .color(ink),
-        );
+        )
+        .label(label);
     if selected {
         tab = tab.fill(p.sel);
+    } else {
+        tab = tab.hover(p.chip);
     }
     if let Some(detail) = detail {
         tab = tab.child(
-            text(detail.into())
+            text(detail)
                 .font(TextStyle::new(11.5, 400.0).lh(16.0))
                 .color(p.faint),
         );

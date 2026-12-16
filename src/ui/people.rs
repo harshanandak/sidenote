@@ -1331,7 +1331,7 @@ mod tests {
                 .find(|(_, node)| node.author_id() == Some("people-grouping"))
                 .and_then(|(_, node)| node.toggled())
         };
-        use rune::accesskit::Toggled;
+        use rune::rune_a11y::Toggled;
         assert_eq!(checked(&rt), Some(Toggled::True));
         step(&mut rt, Key::Enter);
         focus(&rt, "Group: None");

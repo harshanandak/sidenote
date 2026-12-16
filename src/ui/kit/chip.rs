@@ -21,12 +21,12 @@ pub fn chip(label: impl Into<String>, variant: ChipVariant, p: Palette) -> El {
         .items_center()
         .radius(Radius::CHIP)
         .fill(fill)
-        .label(label.clone())
         .child(
-            text(label)
+            text(label.as_str())
                 .font(TextStyle::new(12.0, 500.0).lh(Size::CHIP))
                 .color(ink),
-        );
+        )
+        .label(label);
     if matches!(variant, ChipVariant::Regular) {
         for shadow in Elevation::card(p.line, p.shadow) {
             chip = chip.box_shadow(shadow);

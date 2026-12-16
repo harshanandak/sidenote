@@ -97,9 +97,9 @@ python3 tools/check_upstream_seam.py
   state in memory and run only inside a headless `--scene`
   (`tools/perf/README.md`); headless rendering does not call the desktop
   frame hook and cannot validate presentation (`docs/response-times.md`).
-- **Rune is pinned at `43cf6115`** (`Cargo.toml`/`Cargo.lock`,
-  `rev=43cf61152dfef33c074ebe063853400f2c7001a5`). Check APIs with
-  `git show 43cf6115:<path>` in a rune checkout, not upstream HEAD.
+- **Rune is pinned at `979e013d`** (`Cargo.toml`/`Cargo.lock`,
+  `rev=979e013df78e6d735e93a76376e48c7a0855da20`). Check APIs with
+  `git show 979e013d:<path>` in a rune checkout, not upstream HEAD.
 - **Keep UI-only PRs under `src/ui/`** (`assets/fonts/` and
   `assets/icon/` also count) so `.github/ci_changes.py` classifies them
   `full_rust=false` for a main PR and uses the reduced shards; one path

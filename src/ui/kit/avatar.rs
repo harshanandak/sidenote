@@ -1,9 +1,9 @@
 //! The locked avatar primitive: a 20 point round initial tile, and its stack.
 use super::tokens::{Radius, Size, Space};
 use crate::ui::theme::Palette;
-use rune::{El, TextStyle, row, text};
+use rune::{El, IntoTextStr, TextStyle, row, text};
 
-pub fn avatar(initials: impl Into<String>, p: Palette) -> El {
+pub fn avatar(initials: impl IntoTextStr, p: Palette) -> El {
     row()
         .size(Size::AVATAR, Size::AVATAR)
         .radius(Radius::PILL)
@@ -11,7 +11,7 @@ pub fn avatar(initials: impl Into<String>, p: Palette) -> El {
         .items_center()
         .justify_center()
         .child(
-            text(initials.into())
+            text(initials)
                 .font(TextStyle::new(10.0, 600.0).lh(10.0))
                 .color(p.ink),
         )
@@ -19,16 +19,14 @@ pub fn avatar(initials: impl Into<String>, p: Palette) -> El {
 
 /// Overlapping avatars with a page-coloured ring so each tile reads apart.
 pub fn avatar_stack(initials: impl IntoIterator<Item = String>, p: Palette) -> El {
-    let mut stack = row();
-    for (index, name) in initials.into_iter().enumerate() {
+    row().children(initials.into_iter().enumerate().map(|(index, name)| {
         let tile = avatar(name, p).border(Space::X2, p.bg);
-        stack = if index == 0 {
-            stack.child(tile)
+        if index == 0 {
+            tile
         } else {
-            stack.child(tile.ml(-Space::X5))
-        };
-    }
-    stack
+            tile.ml(-Space::X5)
+        }
+    }))
 }
 
 #[cfg(test)]
