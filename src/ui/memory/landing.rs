@@ -1,6 +1,7 @@
 //! Memory search, filters, and the actions that accompany the list.
 use super::*;
-use crate::ui::widgets::ButtonDisabled;
+use crate::ui::kit::tokens::{Elevation, Radius, Size, Space};
+use crate::ui::widgets::{ButtonDisabled, keycap};
 use crate::ui::{cards, icons};
 
 pub(super) fn count(s: &State, p: Palette, counts: &layout::FilterCounts) -> El {
@@ -40,7 +41,7 @@ pub(super) fn search(s: &State, k: &Kit, p: Palette) -> El {
         .plain()
         .leading_icon(&icons::SEARCH)
         .leading_icon_size(icons::ROW)
-        .placeholder("Ask or search memory")
+        .placeholder("Search memory")
         .on_edit(|s: &mut State| &mut s.memory.search)
         .on_change(|s: &mut State, _| s.clear_diary_claim_scope())
         .on_key(search_key)
@@ -56,13 +57,13 @@ pub(super) fn search(s: &State, k: &Kit, p: Palette) -> El {
                 );
             }
         })
-        .height(36.0)
+        .height(Size::CONTROL)
         .build(k)
         .key("mem-search")
-        .border(1.0, p.line)
-        .radius(8.0)
+        .border(Elevation::RING_SPREAD, p.line)
+        .radius(Radius::ROW)
         .fill(p.card)
-        .min_w(0.0)
+        .min_w(Space::X0)
 }
 
 pub(super) fn filter_menu(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
@@ -153,18 +154,37 @@ pub(super) fn filter_menu(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -
     menu.build(k, layer)
 }
 
+fn hint_item(cap: &str, label: &str, p: Palette) -> El {
+    row()
+        .gap(Space::X4)
+        .items_center()
+        .child(keycap(cap, p))
+        .child(roles::META.line(label, p.faint))
+}
+
 pub(super) fn key_hints(s: &State, p: Palette) -> El {
-    let mut text = "J K move \u{b7} Enter open".to_string();
+    let mut hints = row()
+        .key("memory-key-hints")
+        .flex_wrap()
+        .gaps(Space::X12, Space::X4)
+        .min_h(Space::X26)
+        .items_center()
+        .child(hint_item("J K", "move", p))
+        .child(hint_item("Enter", "open", p));
     if layout::pending_only(s.memory.tab)
+        && s.memory.layout() == layout::EffectiveLayout::Deck
         && layout::proposals(&s.memory, s.memory.kind).next().is_some()
     {
-        text.push_str(" \u{b7} S skip \u{b7} E edit \u{b7} A accept \u{b7} D dismiss");
+        hints = hints
+            .child(hint_item("S", "skip", p))
+            .child(hint_item("E", "edit", p))
+            .child(hint_item("A", "accept", p))
+            .child(hint_item("D", "dismiss", p));
     }
-    row()
-        .key("memory-key-hints")
-        .h(crate::ui::kit::tokens::Space::X26)
-        .items_center()
-        .child(roles::META.line(text, p.faint))
+    if !s.memory.last_decision.is_empty() {
+        hints = hints.child(hint_item("Z", "undo", p));
+    }
+    hints
 }
 
 pub(super) fn chips(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {

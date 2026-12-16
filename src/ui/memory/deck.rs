@@ -146,19 +146,45 @@ fn queue_row(
     .key(key)
 }
 
+fn selected_pair<'a>(s: &'a State) -> Option<(Vec<&'a PendingProposal>, usize)> {
+    let waiting = ordered(layout::proposals(&s.memory, s.memory.kind), &s.meetings);
+    if waiting.is_empty() {
+        return None;
+    }
+    let index = waiting
+        .iter()
+        .position(|pp| Some(&pp.proposal.id) == s.memory.cursor.as_ref())
+        .unwrap_or(0);
+    Some((waiting, index))
+}
+
+pub(super) fn current_proposal(s: &State) -> Option<(PendingProposal, String)> {
+    if !layout::pending_only(s.memory.tab) || s.memory.layout() != layout::EffectiveLayout::Deck {
+        return None;
+    }
+    let (waiting, index) = selected_pair(s)?;
+    let next = waiting[(index + 1) % waiting.len()];
+    Some((waiting[index].clone(), next.proposal.id.clone()))
+}
+
+pub(super) fn act_selected(
+    s: &mut State,
+    pp: &PendingProposal,
+    next: &str,
+    accept: bool,
+    tx: &mut Tx,
+) {
+    act(s, pp, next, if accept { "a" } else { "d" }, tx);
+}
+
 pub(super) fn body(s: &State, lay: Lay, width: f32, p: Palette) -> El {
     let m = &s.memory;
     if !layout::pending_only(m.tab) {
         return proposal_list(s, lay, p);
     }
-    let waiting = ordered(layout::proposals(m, m.kind), &s.meetings);
-    if waiting.is_empty() {
+    let Some((waiting, index)) = selected_pair(s) else {
         return proposal_list(s, lay, p);
-    }
-    let index = waiting
-        .iter()
-        .position(|pp| Some(&pp.proposal.id) == m.cursor.as_ref())
-        .unwrap_or(0);
+    };
     let pp = waiting[index];
     let next = waiting[(index + 1) % waiting.len()];
     let current_note = note(pp);
@@ -271,6 +297,29 @@ pub(super) fn body(s: &State, lay: Lay, width: f32, p: Palette) -> El {
         .gap(Space::X10)
         .child(heading)
         .child(stack);
+    let (rest, rest_staying, rest_label) = bulk::note_set(s, deck::note(pp), Some(&pp.proposal.id));
+    if !rest.is_empty() {
+        let count = rest.len();
+        column = column.child(
+            row().w_full().flex_wrap().center().child(
+                bulk::action_button(
+                    format!("Accept the rest of this note ({count})"),
+                    "memory-deck-accept-rest",
+                    false,
+                    s.memory.bulk_busy,
+                    bulk::Request {
+                        accept: true,
+                        items: rest,
+                        label: rest_label,
+                        staying: rest_staying,
+                        from_key: false,
+                    },
+                    p,
+                )
+                .label("Accept the rest of this note"),
+            ),
+        );
+    }
     if let Some(next_up) = next_up(s, &waiting, index) {
         column = column.child(
             row()
@@ -572,31 +621,7 @@ fn card(s: &State, pp: &PendingProposal, next: &str, p: Palette) -> El {
             actions = actions.child(el().grow(1.0).min_w(Space::X8));
         }
     }
-    let mut shell = shell.child(actions);
-    let (rest, rest_staying, rest_label) = bulk::note_set(s, deck::note(pp), Some(&pp.proposal.id));
-    if !rest.is_empty() {
-        let count = rest.len();
-        shell = shell.child(
-            row().w_full().mt(Space::X8).child(
-                bulk::action_button(
-                    format!("Accept the rest of this note ({count})"),
-                    "memory-deck-accept-rest",
-                    false,
-                    s.memory.bulk_busy,
-                    bulk::Request {
-                        accept: true,
-                        items: rest,
-                        label: rest_label,
-                        staying: rest_staying,
-                        from_key: false,
-                    },
-                    p,
-                )
-                .label("Accept the rest of this note"),
-            ),
-        );
-    }
-    shell
+    shell.child(actions)
 }
 
 /// A small heading with its text close under it, spaced like the Sources block.
