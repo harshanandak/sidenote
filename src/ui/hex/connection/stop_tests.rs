@@ -2522,7 +2522,10 @@ fn titlebar_new_meeting_preserves_listener_recovery_and_start_guards() {
     rt.frame(0.0);
     assert!(control(&rt).focusable);
     assert_eq!(control(&rt).label.as_deref(), Some("New meeting"));
-    assert_eq!(control(&rt).help.as_deref(), Some("New meeting"));
+    assert_eq!(
+        control(&rt).help.as_deref(),
+        Some("New meeting (Ctrl+N)")
+    );
 
     rt.update(|s, _| s.listener_finished(Err("Synthetic listener error".into())));
     rt.frame(0.0);
