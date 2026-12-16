@@ -558,7 +558,14 @@ fn content(s: &State, p: Palette, wide: bool, now: DateTime<Local>) -> El {
     // Task tiles and cards follow the Tasks feature switch, like the sidebar row.
     let on = s.config.features.tasks;
     let t = &s.tasks;
-    let cards = if s.scan_errors.is_empty()
+    let cards = if s.launch_preview.is_some() && s.meetings.is_empty() {
+        empty_state(
+            "Loading your notes...",
+            "Your summaries and tasks will appear here in a moment.",
+            None,
+            p,
+        )
+    } else if s.scan_errors.is_empty()
         && s.meetings.is_empty()
         && (!on || t.all.is_empty())
         && summary.is_none()

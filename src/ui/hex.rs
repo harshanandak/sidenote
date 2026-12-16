@@ -102,6 +102,9 @@ pub fn window_shown() -> bool {
     super::window::shown()
 }
 
+const MICROPHONE_SILENT: &str = "Microphone is silent. Check that it is connected and not muted.";
+const MICROPHONE_SILENT_FOR: Duration = Duration::from_secs(8);
+
 // ---- messages from worker threads -----------------------------------------------------------
 
 pub enum Action {
@@ -116,6 +119,8 @@ pub struct StopReply {
     started: Instant,
     finished: Instant,
     sample: Option<StatusSample>,
+    /// The recorder finished the meeting and nobody spoke in it.
+    no_speech: bool,
 }
 
 impl StopReply {
@@ -124,6 +129,7 @@ impl StopReply {
             started,
             finished: Instant::now(),
             sample,
+            no_speech: false,
         })
     }
 }
@@ -392,6 +398,7 @@ fn fold_native_live(
         .or_else(|| previous.map(|previous| previous.live.clone()))
         .unwrap_or_default();
     live.apply(&status);
+    live.source_warning(backend.warning());
     let (recording_id, started_at_ms) = match &status {
         sidenote_recorder::RecorderStatus::Starting(id) => (Some(id.as_str().to_owned()), None),
         sidenote_recorder::RecorderStatus::Recording { id, started_at_ms } => {
@@ -487,6 +494,10 @@ pub struct HexState {
     pub(super) recorder_microphone: Option<String>,
     /// Whether the built-in recorder also captures system audio.
     pub(super) recorder_system_audio: bool,
+    /// Whether a recording in which nobody spoke moves to Deleted notes on Stop.
+    pub(super) recorder_discard_no_speech: bool,
+    /// The recording whose silent microphone was already announced.
+    warned_recording: Option<String>,
     /// The live built-in recorder, kept while its recording runs.
     pub(super) native_recorder: Option<Arc<dyn sidenote::recorder::RecorderBackend>>,
     /// The latest watcher-published native snapshot.
@@ -581,6 +592,8 @@ impl Default for HexState {
             engine: HexEngine::new(),
             recorder_microphone: None,
             recorder_system_audio: true,
+            recorder_discard_no_speech: true,
+            warned_recording: None,
             native_recorder: None,
             native_live: None,
             native_watcher: None,
@@ -1456,7 +1469,7 @@ impl State {
     }
 
     fn hex_done(&mut self, mut action: Action, r: Result<(), HexError>) {
-        let (sample, notes_requested) = match &mut action {
+        let (sample, notes_requested, no_speech) = match &mut action {
             Action::Stop(recording, reply) => {
                 if !self.hex_stop_command_finished(*recording, reply.started, reply.finished) {
                     return;
@@ -1464,9 +1477,10 @@ impl State {
                 (
                     reply.sample.take(),
                     self.hex.notes_stop_recording.take() == Some(*recording),
+                    reply.no_speech,
                 )
             }
-            _ => (None, false),
+            _ => (None, false, false),
         };
         let confirmed_part = sample
             .as_ref()
@@ -1484,8 +1498,15 @@ impl State {
                     Ok(()) => {
                         self.hex.error = None;
                         if let Action::Stop(recording, _) = action {
+                            let discard = notes_requested
+                                && no_speech
+                                && self.request_no_speech_discard(recording);
+                            if discard {
+                                self.hex_cancel_stop_notes();
+                            }
                             self.hex_acknowledge_stop(confirmed_part.as_deref());
                             if notes_requested
+                                && !discard
                                 && let Some(live) = &mut self.live
                                 && live.recording_id == recording
                             {
@@ -2009,6 +2030,38 @@ impl State {
         self.live_sync();
     }
 
+    /// Whether the built-in recording's microphone is delivering only silence.
+    pub(super) fn microphone_silent(&self) -> bool {
+        self.hex.native_live.as_ref().is_some_and(|live| {
+            matches!(
+                live.live,
+                sidenote_recorder::watcher::LiveStatus::Recording {
+                    warning: Some(_),
+                    ..
+                }
+            )
+        })
+    }
+
+    /// Announces a silent microphone once per recording; the status text stays up.
+    pub(super) fn warn_silent_microphone(&mut self, tx: &mut Tx) -> bool {
+        if !self.microphone_silent() {
+            return false;
+        }
+        let recording = self
+            .hex
+            .native_live
+            .as_ref()
+            .and_then(|live| live.recording_id.as_ref());
+        if self.hex.warned_recording.as_ref() == recording {
+            return false;
+        }
+        self.hex.warned_recording = recording.cloned();
+        self.show_toast_for(MICROPHONE_SILENT, MICROPHONE_SILENT_FOR, tx);
+        tx.announce(MICROPHONE_SILENT, rune::LiveRegion::Assertive);
+        true
+    }
+
     /// Starts the native watcher for the retained recorder and its forwarder
     /// to the UI event channel. A second start while one runs is a no-op.
     pub(super) fn start_native_watcher(&mut self) {
@@ -2469,11 +2522,12 @@ impl State {
         let mut guard = super::edit_worker::CompletionGuard::new(self, Event::Hex, failure);
         if self.live_work(move || {
             let completion = command.run(|| {
-                let (status, result) = map_native_stop(backend.stop(&native_id));
-                Msg::Done(
-                    Action::Stop(recording, StopReply::boxed(pressed, status)),
-                    result,
-                )
+                let stopped = backend.stop(&native_id);
+                let no_speech = stopped.as_ref().is_ok_and(|report| report.no_speech);
+                let (status, result) = map_native_stop(stopped);
+                let mut reply = StopReply::boxed(pressed, status);
+                reply.no_speech = no_speech;
+                Msg::Done(Action::Stop(recording, reply), result)
             });
             guard.finish(completion);
         }) {
@@ -2736,6 +2790,9 @@ fn indicator(s: &State, p: Palette) -> (Color, String) {
                     },
                 );
             }
+            LiveStatus::Recording {
+                warning: Some(_), ..
+            } => return (p.warn, "Microphone is silent".into()),
             LiveStatus::Recording { .. } => {
                 return (
                     p.warn,
@@ -4619,6 +4676,7 @@ pub(super) mod notes_stop_tests {
         let report = sidenote_recorder::StopReport {
             id,
             duration_ms: Some(1000),
+            no_speech: false,
         };
         let (sample, result) = map_native_stop(Ok(report));
         assert!(sample.is_none());

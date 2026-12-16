@@ -1,0 +1,8 @@
+# Which Hex PRs Sidenote has dealt with. Written by tools/hex_sync.py.
+# Every Hex PR up to `cursor` was considered. [commits] records decisions, one line
+# each in PR order so parallel ports rarely conflict. Ports made before this file
+# existed are in the `ported` lists of UPSTREAM_MANIFEST.toml.
+
+cursor = "3583bf2eeacdbceccf4f6acc91376942ee973d0a"
+
+[commits]

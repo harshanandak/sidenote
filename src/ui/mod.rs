@@ -334,6 +334,9 @@ pub struct State {
     pub selected: Option<String>,
     pub search: TextEdit,
     pub groups: Vec<ListGroup>,
+    /// Counts list rebuilds, so values worked out from the meetings know when to run again.
+    list_rev: u64,
+    week_stats: Cell<Option<list::KeptWeekStats>>,
     pub cursor: usize,
     /// The meetings-list row under the pointer, keyed by meeting id.
     hovered_meeting: Option<String>,
@@ -815,6 +818,8 @@ impl State {
             },
             search: TextEdit::new(""),
             groups: Vec::new(),
+            list_rev: 0,
+            week_stats: Cell::new(None),
             cursor: 0,
             hovered_meeting: None,
             store,
@@ -922,6 +927,7 @@ impl State {
         s.hex.shell.device_name = TextEdit::new(&device_name);
         s.hex.recorder_microphone = prefs.recorder_microphone.clone();
         s.hex.recorder_system_audio = prefs.recorder_system_audio;
+        s.hex.recorder_discard_no_speech = prefs.recorder_discard_no_speech;
         match core::relay_preview::Settings::load(&s.store.root) {
             Ok(settings) => {
                 s.hex.shell.relay_address = TextEdit::new(&settings.address);
@@ -1011,6 +1017,7 @@ impl State {
 
     /// Rebuilds the grouped list from the search box.
     pub fn refresh_list(&mut self) {
+        self.list_rev += 1;
         let query = self.search.text.trim().to_string();
         let hits: HashMap<String, SearchHit> = if query.is_empty() {
             HashMap::new()
@@ -1042,6 +1049,18 @@ impl State {
             })
             .collect();
         self.cursor = self.cursor.min(self.row_count().saturating_sub(1));
+    }
+
+    /// The note Ctrl+Shift+C copies: the open one, or the list row under the keyboard cursor.
+    fn copy_target(&self) -> Option<String> {
+        if self.page() != nav::Page::Meetings || self.on_live() {
+            return None;
+        }
+        self.selected.clone().or_else(|| {
+            self.row_at(self.cursor)
+                .filter(|_| self.keyboard)
+                .map(|row| self.meetings[row.index].id.clone())
+        })
     }
 
     pub fn row_count(&self) -> usize {
@@ -2660,6 +2679,8 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         changed = true;
     }
     changed |= s.hex_connection_tick(tx);
+    changed |= s.discard_no_speech(tx);
+    changed |= s.warn_silent_microphone(tx);
     changed |= s.expire_toast();
     if s.delete_ui.undo.is_none()
         && let Some((message, id, redo)) = s.memory.settle_pending_toast.take()
@@ -2836,6 +2857,22 @@ fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if s.finder.is_some() {
         return finder::key(s, e, tx);
+    }
+    if e.is_command('n') && !e.mods.shift && !e.mods.alt && !s.delete_ui.asking() {
+        if !tx.key_repeat() {
+            nav::start_meeting_key(s, tx);
+        }
+        return true;
+    }
+    if e.is_command('c')
+        && e.mods.shift
+        && !e.mods.alt
+        && let Some(id) = s.copy_target()
+    {
+        if !tx.key_repeat() {
+            s.copy_part_of(&id, more::Part::Notes, tx);
+        }
+        return true;
     }
     if !typing && matches!(&e.key, Key::Text(t) if t == "/") {
         if s.on_hex() {

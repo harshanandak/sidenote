@@ -4,6 +4,7 @@
 //!
 //! Frozen during Wave 1 (ADR 0011): changing this file needs the lead.
 
+use crate::warning::TrackWarning;
 use std::{fmt, io};
 
 /// Which engine records.
@@ -99,6 +100,9 @@ pub struct StopReport {
     pub id: RecordingId,
     /// Recorded length, when the backend knows it.
     pub duration_ms: Option<u64>,
+    /// The meeting completed cleanly and nobody spoke in it, so it holds nothing
+    /// worth keeping. False whenever the backend cannot be sure.
+    pub no_speech: bool,
 }
 
 /// Why a backend call failed.
@@ -157,6 +161,10 @@ pub trait RecorderBackend: Send + Sync {
     fn status(&self) -> Result<RecorderStatus, RecorderError>;
     /// Live levels of the active recording; `None` while idle.
     fn levels(&self) -> Result<Option<Levels>, RecorderError>;
+    /// A problem with the active recording's microphone, while it lasts.
+    fn warning(&self) -> Option<TrackWarning> {
+        None
+    }
 }
 
 #[cfg(test)]

@@ -1,8 +1,8 @@
 # Where Sidenote's upstream code comes from and the revision each piece matches.
 # tools/check_upstream_seam.py validates this file; tools/hex_upstream_watch.py
-# reports what upstream changed since. After porting a commit, add it to the file's
-# `ported` list; after a full resync, move the `upstream` revision and clear the
-# ported commits it covers. An `upstream` path without @revision is at base_sha.
+# reports what upstream changed since. tools/hex_sync.py ports a Hex PR and records
+# it in UPSTREAM_SYNC_STATE.toml; `ported` lists hold the ports made before that
+# file. After a full resync, move the `upstream` revision. An `upstream` path without @revision is at base_sha.
 
 # Zone 1 (port) holds code adapted from Hex and must not depend on zone 3.
 # Zone 2 (interop) reads Hex's folders or talks to Hex. Zone 3 is the product.
@@ -16,8 +16,6 @@ url = "https://github.com/anomalyco/hex"
 branch = "dev"
 # The original ports name 007218615, an unpublished local commit. This is its public parent.
 base_sha = "e8cbeb9805616d053d44a0a1ca850156076b7ad1"
-# Commits up to here were already considered as new-feature candidates.
-last_reviewed_sha = "3583bf2eeacdbceccf4f6acc91376942ee973d0a"
 watch = ["src/audio", "src/meeting", "src/meeting.rs", "src/transcription"]
 ignore = ["android/*", "ios/*", "macos/*", "site/*", "*.swift", "*macos*", "src/dictation*"]
 
@@ -62,6 +60,7 @@ upstream = ["src/meeting/windows.rs"]
 [[files]]
 local = "crates/sidenote-recorder/src/capture/supervisor.rs"
 upstream = ["src/meeting/capture.rs@3583bf2eeacdbceccf4f6acc91376942ee973d0a"]
+ported = ["e117dbe0cd5ede6228cc2d2734a7cb2fe8fbab3a", "8bdcb94c685670062095a827eaaf2e9fc9091450"]
 
 [[files]]
 local = "crates/sidenote-recorder/src/capture/wasapi.rs"
@@ -153,7 +152,7 @@ upstream = [
   "src/meeting.rs",
   "src/meeting/transcript/rolling.rs@3c39a2ef3de40048088335c9e22f86084e57ce4b",
 ]
-ported = ["3c39a2ef3de40048088335c9e22f86084e57ce4b", "b09efa75e0becc094ecad1067b54ea73dd21279e", "80b2f786e4b040e903d80ce06b99e8acd9a42b5e", "f6c628d5cca4f8017a814e4b93229b817ac5b8fd", "220f9d4fbff3b10371851949fc669e64920e4824"]
+ported = ["3c39a2ef3de40048088335c9e22f86084e57ce4b", "b09efa75e0becc094ecad1067b54ea73dd21279e", "80b2f786e4b040e903d80ce06b99e8acd9a42b5e", "f6c628d5cca4f8017a814e4b93229b817ac5b8fd", "220f9d4fbff3b10371851949fc669e64920e4824", "7acd38de591aa2ae7bc2238ddd12e22afbe5d6ce"]
 
 [[files]]
 local = "crates/sidenote-recorder/src/silence_phrase.rs"
@@ -171,6 +170,7 @@ ported = ["b09efa75e0becc094ecad1067b54ea73dd21279e", "f6c628d5cca4f8017a814e4b9
 [[files]]
 local = "crates/sidenote-recorder/src/warning.rs"
 upstream = ["src/meeting/warning.rs"]
+ported = ["e117dbe0cd5ede6228cc2d2734a7cb2fe8fbab3a", "8bdcb94c685670062095a827eaaf2e9fc9091450"]
 
 [[files]]
 local = "crates/sidenote-recorder/src/watcher.rs"

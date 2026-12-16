@@ -861,6 +861,12 @@ pub(in crate::ui) fn live_status_line(s: &State, p: Palette) -> El {
         )
     } else {
         match shown.state {
+            meeting_state::MeetingState::Recording if s.on_live() && s.microphone_silent() => Some(
+                roles::SMALL
+                    .wrap(with_time("Microphone is silent"), p.warn)
+                    .key("live-microphone-silent")
+                    .role("status"),
+            ),
             meeting_state::MeetingState::Recording => {
                 let label = match elapsed {
                     Some(seconds) if seconds > 0 => {
