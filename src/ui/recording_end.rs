@@ -103,6 +103,7 @@ pub(super) fn close_lost_parts(state: &State) {
 /// Leaves a part alone when its manifest or either track was not written by this recorder.
 /// Both tracks are checked before either is changed, and the manifest is written last.
 /// The kill may have cut the last transcript line short, even inside a character.
+/// Leftover temporary files go first, because the writer would follow a link there.
 fn close_lost_part(hex: &Path, id: &str) -> io::Result<()> {
     let folder = hex.join(id);
     let Ok(raw) = file_reads::read(&folder.join("manifest.json"), MANIFEST_MAX) else {
@@ -126,6 +127,12 @@ fn close_lost_part(hex: &Path, id: &str) -> io::Result<()> {
             Ok(None) => return Ok(()),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),
+        }
+    }
+    for name in ["manifest.json.tmp", "transcript.ndjson.tmp"] {
+        match std::fs::remove_file(folder.join(name)) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+            _ => {}
         }
     }
     for (wav, track) in tracks {
@@ -303,7 +310,7 @@ mod tests {
     }
 
     #[test]
-    fn a_linked_track_leaves_the_part_and_the_linked_file_alone() {
+    fn a_repair_never_writes_through_a_link() {
         let root = tempfile::tempdir().unwrap();
         let outside = root.path().join("outside.wav");
         let id = format!("100-{}", std::process::id());
@@ -337,7 +344,11 @@ mod tests {
             check();
         }
         std::fs::remove_file(&track).unwrap();
+        for name in ["manifest.json.tmp", "transcript.ndjson.tmp"] {
+            std::fs::hard_link(&outside, part.join(name)).unwrap();
+        }
         close_lost_part(root.path(), &id).unwrap();
+        assert_eq!(std::fs::read(&outside).unwrap(), b"");
         assert_ne!(
             std::fs::read(part.join("manifest.json")).unwrap(),
             manifest.as_bytes()
