@@ -1498,9 +1498,15 @@ impl State {
                     Ok(()) => {
                         self.hex.error = None;
                         if let Action::Stop(recording, _) = action {
+                            let discard = notes_requested
+                                && no_speech
+                                && self.request_no_speech_discard(recording);
+                            if discard {
+                                self.hex_cancel_stop_notes();
+                            }
                             self.hex_acknowledge_stop(confirmed_part.as_deref());
                             if notes_requested
-                                && !(no_speech && self.request_no_speech_discard(recording))
+                                && !discard
                                 && let Some(live) = &mut self.live
                                 && live.recording_id == recording
                             {

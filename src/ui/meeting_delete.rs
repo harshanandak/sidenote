@@ -411,6 +411,7 @@ impl State {
         }
         if self.hex_stop_pending()
             || self.hex_record_busy()
+            || self.hex_has_finishing(id)
             || self.paused_delete_id() != Some(id)
             || self.delete_ui.pending.is_some()
             || self.delete_ui.dialog.is_some()

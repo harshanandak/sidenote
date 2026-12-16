@@ -418,6 +418,31 @@ fn a_recording_with_no_speech_moves_to_deleted_notes_with_undo() {
 }
 
 #[test]
+fn a_discarded_recording_never_saves_a_request_for_notes() {
+    if in_parent("a_discarded_recording_never_saves_a_request_for_notes") {
+        return;
+    }
+    let mut state = recording(true);
+    state.enable_delete_for_tests();
+    state.hex_apply(Msg::Caps(
+        "fixture".into(),
+        Ok(Capabilities::from([
+            (Feature::RecordStart, Support::Supported),
+            (Feature::RecordStop, Support::Supported),
+            (Feature::RecorderScopedStop, Support::Supported),
+        ])),
+    ));
+    state.hex_submit_scoped_stop(PART.into(), true);
+    receive_until(&mut state, |s| s.delete_ui.no_speech.is_some());
+    let id = state.delete_ui.no_speech.clone().unwrap();
+    let saved = core::meeting_completion::reopen(&core::state_dir(), &id, PART)
+        .unwrap()
+        .expect("scoped Stop saves a receipt");
+    assert_eq!(saved.notes, core::meeting_completion::NotesIntent::Pause);
+    assert!(!state.live.as_ref().unwrap().generate_after_pause);
+}
+
+#[test]
 fn a_recording_with_no_speech_is_kept_when_it_may_matter() {
     if in_parent("a_recording_with_no_speech_is_kept_when_it_may_matter") {
         return;

@@ -215,6 +215,19 @@ impl State {
         }
     }
 
+    /// Turns the unacknowledged Stop into a plain pause, so its saved receipt
+    /// never asks for notes.
+    pub(super) fn hex_cancel_stop_notes(&mut self) {
+        if let Some(Receipt::Pending(write)) = self
+            .hex
+            .stop
+            .as_mut()
+            .and_then(|stop| stop.receipt.as_mut())
+        {
+            write.record.notes = NotesIntent::Pause;
+        }
+    }
+
     pub(super) fn hex_acknowledge_stop(&mut self, confirmed_id: Option<&str>) {
         let Some(stop) = &mut self.hex.stop else {
             return;
