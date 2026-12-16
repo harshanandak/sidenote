@@ -172,7 +172,7 @@ pub(super) fn key_hints(s: &State, p: Palette) -> El {
         .child(hint_item("J K", "move", p))
         .child(hint_item("Enter", "open", p));
     if layout::pending_only(s.memory.tab)
-        && s.memory.layout() == layout::EffectiveLayout::Deck
+        && layout::shows_deck(&s.memory)
         && layout::proposals(&s.memory, s.memory.kind).next().is_some()
     {
         hints = hints
