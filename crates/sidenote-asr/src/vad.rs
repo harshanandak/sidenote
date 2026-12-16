@@ -135,10 +135,9 @@ impl SpeechDetector {
 
     /// Whether a short prefix already proves a full run finds speech (Hex
     /// #4022). The prefix is scored as a stream, whose CPU scores equal a
-    /// run's; anything else, including a feed error, leaves the answer to the
-    /// full run.
+    /// run's; anything else, including a feed error or non-finite audio,
+    /// leaves the answer (or the error) to the full run.
     fn confirms_speech_early(&mut self, samples: &[f32]) -> bool {
-        // Non-finite audio keeps the full run's error, wherever it sits.
         if samples.len() < EARLY_MIN_SAMPLES || !samples.iter().all(|sample| sample.is_finite()) {
             return false;
         }
@@ -223,6 +222,7 @@ mod tests {
         assert!(broken.extend(&[0.9]), "a streak carries across blocks");
     }
 
+    /// Each clip runs twice, so a stream left behind would show on the next.
     #[test]
     #[ignore = "requires HEX_VAD_MODEL (silero-vad-v6.2-F32.gguf) and HEX_VAD_WAV (16 kHz mono PCM16)"]
     fn the_early_check_agrees_with_a_full_run() {
@@ -236,7 +236,6 @@ mod tests {
         late.extend_from_slice(&speech);
         assert!(detector.confirms_speech_early(&speech));
         for samples in [vec![0.0; 5 * 16_000], speech, late] {
-            // Twice each, so a stream left behind would show on the next clip.
             for _ in 0..2 {
                 let full = !detector.detect(&samples).unwrap().is_empty();
                 assert_eq!(detector.contains_speech(&samples), Some(full));

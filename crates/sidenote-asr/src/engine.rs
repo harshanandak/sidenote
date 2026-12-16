@@ -657,7 +657,6 @@ fn quietest_span(samples: &[f32], span: usize) -> usize {
         let leaving = sample_energy(samples[next - 1]);
         let entering = sample_energy(samples[next + span - 1]);
         energy += entering - leaving;
-        // Ties keep the latest span.
         if energy <= quietest {
             quietest = energy;
             quietest_start = next;
@@ -1381,10 +1380,10 @@ mod tests {
         );
     }
 
+    /// Cohere's 35 s window, and a silent second inside the 5 s a cut is
+    /// searched for at the end of the first window.
     #[test]
     fn a_long_clip_is_cut_inside_a_silence_near_the_window_end() {
-        // Cohere's 35 s window, and a silent second inside the 5 s a cut is
-        // searched for at the end of the first window.
         let max_samples = 35 * 16_000;
         let mut samples = vec![0.25_f32; 44 * 16_000];
         let gap = 31 * 16_000..32 * 16_000;
