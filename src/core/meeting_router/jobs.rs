@@ -1500,6 +1500,8 @@ fn retry_ready(root: &Path, pending: &Pending) -> bool {
                     .is_some_and(|t| t > chrono::Utc::now().timestamp_millis())
         })
 }
+/// Earliest retry timestamp among queued meetings. A retry that is already due
+/// counts as due at `now_ms`, so it is never lost.
 pub(crate) fn next_retry_at(root: &Path, now_ms: i64) -> Option<i64> {
     if !configured_at(root).ok()? {
         return None;
@@ -1525,7 +1527,7 @@ pub(crate) fn next_retry_at(root: &Path, now_ms: i64) -> Option<i64> {
             .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
             .filter(|v| v["generation"].as_u64().map(u128::from) == Some(pending.generation))
             .and_then(|v| v["retry_after_ms"].as_i64())
-            .filter(|&at| at > now_ms);
+            .map(|at| at.max(now_ms));
         if let Some(at) = retry_at {
             earliest = Some(earliest.map_or(at, |prev| prev.min(at)));
         }
@@ -2079,6 +2081,38 @@ mod recording_guard_tests {
 #[cfg(test)]
 mod publication_tests {
     use super::*;
+    #[test]
+    fn next_retry_at_reports_a_due_retry_as_due_now() {
+        let root = tempfile::tempdir().unwrap();
+        let mut config = super::super::super::Config::default();
+        config.features.indic_engine = true;
+        config.pipeline.profile = "experimental".into();
+        store_io::write(&root.path().join("config.json"), &config).unwrap();
+        let retry = |id: &str, receipt_generation: u64, at: i64| {
+            let pending = Pending {
+                id: id.into(),
+                generation: 1,
+            };
+            store_io::write(&queue(root.path()).join(format!("{id}.json")), &pending).unwrap();
+            store_io::write(
+                &root
+                    .path()
+                    .join("local/router-work")
+                    .join(id)
+                    .join("attempt.json"),
+                &serde_json::json!({"generation":receipt_generation,"retry_after_ms":at}),
+            )
+            .unwrap();
+        };
+        retry("100-1", 2, 500);
+        assert_eq!(next_retry_at(root.path(), 1_000), None, "stale generation");
+        retry("100-2", 1, 3_000);
+        retry("100-3", 1, 2_000);
+        assert_eq!(next_retry_at(root.path(), 1_000), Some(2_000));
+        assert_eq!(next_retry_at(root.path(), 2_000), Some(2_000));
+        assert_eq!(next_retry_at(root.path(), 2_500), Some(2_500));
+    }
+
     #[test]
     fn failure_timeout_instability_preserve_success_and_retry() {
         let root = tempfile::tempdir().unwrap();

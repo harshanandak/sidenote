@@ -909,13 +909,32 @@ fn start_listener_workers() {
     }
 }
 
-fn next_retry_instant(state: &std::path::Path) -> Option<Instant> {
+/// When to wake for the earliest notes or router retry. `last_pass` is the last
+/// wake for a retry.
+fn next_retry_instant(state: &std::path::Path, last_pass: Option<Instant>) -> Option<Instant> {
     let now_ms = chrono::Utc::now().timestamp_millis();
     let notes_due = crate::core::notes::queue::next_retry_at(state, now_ms);
     let router_due = crate::core::meeting_router::jobs::next_retry_at(state, now_ms);
     let earliest = [notes_due, router_due].into_iter().flatten().min()?;
-    let delay_ms = u64::try_from(earliest.saturating_sub(now_ms).max(0)).unwrap_or(0);
-    Instant::now().checked_add(Duration::from_millis(delay_ms))
+    retry_wake(earliest, now_ms, Instant::now(), last_pass)
+}
+
+/// A due retry wakes at once. If it is still due after that pass (its worker is
+/// busy or its input is not ready), it waits out `FALLBACK_POLL` so the loop
+/// does not launch workers continuously.
+fn retry_wake(
+    due_ms: i64,
+    now_ms: i64,
+    now: Instant,
+    last_pass: Option<Instant>,
+) -> Option<Instant> {
+    use crate::core::corpus_watch::FALLBACK_POLL;
+    let delay_ms = u64::try_from(due_ms.saturating_sub(now_ms)).unwrap_or(0);
+    if delay_ms > 0 {
+        return now.checked_add(Duration::from_millis(delay_ms));
+    }
+    let spaced = last_pass.and_then(|last| last.checked_add(FALLBACK_POLL));
+    Some(spaced.map_or(now, |at| at.max(now)))
 }
 
 fn run_full_listener_pass() {
@@ -957,8 +976,9 @@ pub fn run() -> ! {
     start_listener_workers();
     std::thread::spawn(move || {
         use crate::core::corpus_watch::{DEBOUNCE_MAX, DEBOUNCE_QUIET, FALLBACK_POLL, WaitResult};
+        let mut last_retry_pass = None;
         loop {
-            let next_due = next_retry_instant(&state);
+            let next_due = next_retry_instant(&state, last_retry_pass);
             match subscription.wait_next(
                 DEBOUNCE_QUIET,
                 DEBOUNCE_MAX,
@@ -969,6 +989,7 @@ pub fn run() -> ! {
                 WaitResult::Stopped => return,
                 WaitResult::Finished(_) => {}
                 WaitResult::TimerDue => {
+                    last_retry_pass = Some(Instant::now());
                     let pass = crate::core::idle_pass::Span::begin("listener_pass");
                     start_listener_workers();
                     drop(pass);
@@ -1536,7 +1557,25 @@ ConvertTo-Json -InputObject $kept | Set-Content -LiteralPath $env:REC_GUARD_OUTP
         assert_eq!(messages, ["catch-up: CATCH_UP_ENQUEUE (Other)"]);
     }
     #[test]
-    fn notes_next_retry_at_tracks_only_future_backoffs() {
+    fn a_due_retry_wakes_at_once_then_at_most_every_fallback_poll() {
+        use crate::core::corpus_watch::FALLBACK_POLL;
+        let now = Instant::now();
+        assert_eq!(retry_wake(1_000, 1_000, now, None), Some(now));
+        assert_eq!(retry_wake(400, 1_000, now, None), Some(now));
+        assert_eq!(
+            retry_wake(1_000, 1_000, now, Some(now)),
+            Some(now + FALLBACK_POLL)
+        );
+        let later = now + FALLBACK_POLL * 2;
+        assert_eq!(retry_wake(1_000, 1_000, later, Some(now)), Some(later));
+        assert_eq!(
+            retry_wake(1_250, 1_000, now, Some(now)),
+            Some(now + Duration::from_millis(250)),
+            "a future retry keeps its own deadline"
+        );
+    }
+    #[test]
+    fn notes_next_retry_at_reports_due_backoffs_as_due_now() {
         let root = tempfile::tempdir().unwrap();
         let jobs_dir = root.path().join("local/notes-jobs");
         fs::create_dir_all(&jobs_dir).unwrap();
@@ -1623,7 +1662,7 @@ ConvertTo-Json -InputObject $kept | Set-Content -LiteralPath $env:REC_GUARD_OUTP
         );
         assert_eq!(
             crate::core::notes::queue::next_retry_at(root.path(), now_ms + 50_000),
-            None
+            Some(now_ms + 50_000)
         );
     }
 }
