@@ -14,7 +14,10 @@ vendors ggml (MIT), the Silero VAD runtime code (MIT), and miniz (MIT); its
 
 ## Hex
 
-Source: <https://github.com/anomalyco/hex> (commit `007218615`).
+Source: <https://github.com/anomalyco/hex> (base commit
+`e8cbeb9805616d053d44a0a1ca850156076b7ad1`). File headers that name `007218615` mean an
+unpublished local commit whose parent is that base. `UPSTREAM_MANIFEST.toml` maps every
+adapted file to its Hex source, revision and later ported commits.
 Used in: `crates/sidenote-recorder` and `crates/sidenote-asr`. Files adapted from Hex
 name the Hex source file in their module documentation. See
 `docs/architecture/adr-0011-native-recorder.md`.

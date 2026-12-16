@@ -1,19 +1,20 @@
 # Sidenote
 
-Sidenote is a desktop app for the meetings you record with [Hex](https://github.com/anomalyco/hex).
+Sidenote is a desktop app for recording meetings and working with them afterwards.
+On Windows it records with its own built-in recorder, and it also reads meetings recorded
+with [Hex](https://github.com/anomalyco/hex).
 It lists your meetings and shows their transcripts, summaries and tasks, and it lets you
 ask questions about them through an agent CLI or a model endpoint you choose.
 Your meetings stay as files on your computer. There is no account.
 
-Status: third public preview (version 0.1.0-dev.3). Expect rough edges.
+Status: public preview (version 0.1.0-dev.5). Expect rough edges.
 
 ## What works today
 
 | Area | Windows | Linux |
 | --- | --- | --- |
 | Desktop window: meetings, transcripts, notes, tasks | Yes | Builds from source and opens; no package yet |
-| Start and stop Hex recordings from the app | Yes | No |
-| Install Hex from the app | Yes | No; install Hex yourself |
+| Record meetings with the built-in recorder | Yes, after you download a speech model | No |
 | Tray and floating meeting indicator | Yes | No |
 | Automatic update checks | Packaged installs only; disabled in a source build | No |
 | Ask through an agent CLI | Yes | Not yet; blocked in code |
@@ -26,8 +27,10 @@ instead of focusing the open window, and save dialogs are not available yet.
 
 ## What you need
 
-- **Hex** records and transcribes meetings. Sidenote reads the meeting folders Hex writes
-  and talks to the running Hex app. Hex is a separate program; Sidenote does not change it.
+- **To record on Windows**, a speech model: download one under Recording & Audio in
+  Settings. The `sidenote-asr` speech worker must sit beside the app.
+- **On Linux**, meetings recorded elsewhere, for example with Hex, a separate program.
+  Sidenote reads the meeting folders Hex writes.
 - **An agent CLI for Ask**, such as Claude Code, Codex or OpenCode, signed in to a provider
   you can use. Ask can also use an OpenAI-compatible endpoint, including local servers
   such as Ollama or LM Studio. See [docs/cloud-ask.md](docs/cloud-ask.md).
@@ -59,7 +62,7 @@ a pull request are in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Where your data lives
 
-Hex writes meetings to its own folder (`%APPDATA%\hex\meetings` on Windows).
+Sidenote keeps meetings in the folder Hex also uses (`%APPDATA%\hex\meetings` on Windows).
 On Windows, Sidenote uses `%APPDATA%\sidenote` if that folder already exists; otherwise it uses `%APPDATA%\hex-meetings`. Set `SIDENOTE_DATA_DIR`, `SIDENOTE_HEX_DIR` and `SIDENOTE_PEERS_DIR` to use other state, meeting and peer folders.
 See [docs/configuration.md](docs/configuration.md) and [docs/mcp.md](docs/mcp.md).
 
@@ -74,6 +77,7 @@ See [docs/configuration.md](docs/configuration.md) and [docs/mcp.md](docs/mcp.md
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): where the code for each part lives.
 - [docs/architecture/](docs/architecture/README.md): dated design decision records.
 - [docs/sync.md](docs/sync.md), [docs/self-host-relay.md](docs/self-host-relay.md): sync between devices.
+- [UPSTREAM_MANIFEST.toml](UPSTREAM_MANIFEST.toml): which files come from Hex, and at which revision.
 - [docs/audio-retention.md](docs/audio-retention.md): what happens to meeting audio.
 
 ## Contributing
