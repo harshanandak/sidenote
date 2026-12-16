@@ -94,7 +94,7 @@ fn entries(s: &State, query: &str) -> Vec<Entry> {
         hit: None,
         target,
     };
-    let mut pages = vec![page("Meetings", "Every meeting", Target::Meetings)];
+    let mut pages = vec![page("Notes", "Every meeting", Target::Meetings)];
     if f.tasks {
         pages.push(page("Tasks", "Tasks from your meetings", Target::Tasks));
     }
@@ -115,7 +115,11 @@ fn entries(s: &State, query: &str) -> Vec<Entry> {
     if f.daily_check && f.memory {
         pages.push(page("Diary", "Your days, newest first", Target::Check));
     }
-    pages.push(page("Settings", "Hex and this app", Target::Settings(None)));
+    pages.push(page(
+        "Settings",
+        "Recording, models and this app",
+        Target::Settings(None),
+    ));
     if typed {
         // The Settings tabs are listed by name only when the query asks for one of them.
         for section in hex::Section::ALL
@@ -434,7 +438,7 @@ pub fn overlay(s: &State, k: &Kit, p: Palette, narrow: bool) -> Option<El> {
     let input = TextInput::new(&s.finder_query)
         .plain()
         .placeholder("\u{2009}Search or jump to")
-        .label("Search meetings, pages and actions")
+        .label("Search notes, pages and actions")
         .height(52.0)
         .on_edit(|s: &mut State| &mut s.finder_query)
         .on_change(|s: &mut State, _| s.finder_changed())

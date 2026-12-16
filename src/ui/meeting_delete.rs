@@ -85,6 +85,13 @@ fn storage(root: &Path) -> io::Result<Storage> {
     Storage::new(&core::meetings_dir(), root)
 }
 
+impl DeleteUi {
+    /// A delete dialog is waiting for an answer.
+    pub(super) fn asking(&self) -> bool {
+        self.dialog.is_some()
+    }
+}
+
 pub(super) fn maintain(root: &Path) -> io::Result<()> {
     if !root.join(RECYCLE_DIR).try_exists()? {
         return Ok(());
