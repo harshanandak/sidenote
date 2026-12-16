@@ -5,7 +5,7 @@
 
   "crates/sidenote-recorder/src/capture/wasapi.rs": "042d7dc17e74c81f2cc8d338f87a3362b9df36f9e8be3686da873fedbc974579",
 
-  "crates/sidenote-recorder/src/folder.rs": "d67a1cbaae942c4266ad089d44c29288810d11354f71de728bfe63cc660c0e92",
+  "crates/sidenote-recorder/src/folder.rs": "62cd7b4a3f1a898d7ccc50826cefb2a16311893fe78082c3998e789910185b2d",
 
   "crates/sidenote-recorder/src/gguf_header.rs": "e05a7996f0744396a5b98e98aef274ef9c5b2a61e27f3ca0cde453e1647d21df",
 
