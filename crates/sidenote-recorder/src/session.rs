@@ -1522,6 +1522,43 @@ impl Drop for NativeRecorder {
     }
 }
 
+/// Opens and supervises the real Windows captures for one recording.
+#[cfg(windows)]
+pub fn open_device_sources(
+    request: &StartRequest,
+    clock: Instant,
+) -> Result<SourcePair, RecorderError> {
+    let microphone_id = request.microphone.clone();
+    let reopen_id = microphone_id.clone();
+    let microphone =
+        crate::capture::wasapi::MicrophoneCapture::open(microphone_id.as_deref(), clock)?;
+    let microphone = crate::capture::supervisor::Supervised::new(
+        Box::new(microphone),
+        move || {
+            crate::capture::wasapi::MicrophoneCapture::open(reopen_id.as_deref(), clock)
+                .map(|capture| Box::new(capture) as Box<dyn AudioSource>)
+        },
+        Some(crate::capture::supervisor::STALL_TIMEOUT),
+    );
+    let system = if request.system_audio {
+        let capture = crate::capture::loopback::SystemCapture::open(clock)?;
+        Some(Box::new(crate::capture::supervisor::Supervised::new(
+            Box::new(capture),
+            move || {
+                crate::capture::loopback::SystemCapture::open(clock)
+                    .map(|capture| Box::new(capture) as Box<dyn AudioSource>)
+            },
+            None,
+        )) as Box<dyn AudioSource>)
+    } else {
+        None
+    };
+    Ok(SourcePair {
+        microphone: Some(Box::new(microphone)),
+        system,
+    })
+}
+
 /// Opens the real Windows captures, or refuses on other targets.
 fn open_default_sources(
     request: &StartRequest,
@@ -1529,20 +1566,7 @@ fn open_default_sources(
 ) -> Result<SourcePair, RecorderError> {
     #[cfg(windows)]
     {
-        let microphone =
-            crate::capture::wasapi::MicrophoneCapture::open(request.microphone.as_deref(), clock)?;
-        let system = if request.system_audio {
-            Some(
-                Box::new(crate::capture::loopback::SystemCapture::open(clock)?)
-                    as Box<dyn AudioSource>,
-            )
-        } else {
-            None
-        };
-        Ok(SourcePair {
-            microphone: Some(Box::new(microphone)),
-            system,
-        })
+        open_device_sources(request, clock)
     }
     #[cfg(not(windows))]
     {
@@ -1664,6 +1688,8 @@ struct Pipeline {
     ended: bool,
     stop: Arc<AtomicBool>,
     dropped_chunks: u64,
+    interrupted: Option<String>,
+    pending_resumed: bool,
 }
 
 impl Pipeline {
@@ -1694,6 +1720,8 @@ impl Pipeline {
             ended,
             stop,
             dropped_chunks: 0,
+            interrupted: None,
+            pending_resumed: false,
         }
     }
 
@@ -1787,6 +1815,49 @@ impl Pipeline {
         Ok(())
     }
 
+    /// Flushes the resampler tail into the track without closing the chunker.
+    fn flush_resampler_into_track(
+        &mut self,
+        jobs: &SyncSender<ChunkJob>,
+        open: &mut bool,
+        envelope: &mut EchoEnvelope,
+        capture_error: &mut Option<String>,
+    ) {
+        let Some(mut resampler) = self.resampler.take() else {
+            return;
+        };
+        let mut tail = resampler.push(&[]);
+        tail.extend(resampler.flush());
+        if tail.is_empty() {
+            return;
+        }
+        if self.writer.is_none()
+            && let Err(error) = TrackWriter::create(&self.path, ASR_SAMPLE_RATE).map(|writer| {
+                self.writer = Some(writer);
+            })
+        {
+            note_error(capture_error, error.to_string());
+        }
+        let tail_packet = Packet {
+            source: self.source,
+            samples: tail.clone(),
+            sample_rate: ASR_SAMPLE_RATE,
+            pts_us: None,
+            arrival_us: self.last_arrival_us,
+            resumed: false,
+        };
+        if let Err(error) = self.write_track(&tail_packet, jobs, open) {
+            note_error(capture_error, error.to_string());
+        }
+        envelope.push(
+            self.source,
+            ms_of(self.fed + self.padded),
+            &tail,
+            ASR_SAMPLE_RATE,
+        );
+        self.feed_asr(&tail, jobs, open);
+    }
+
     /// Flushes the resampler tail and queues the remaining audio once.
     fn finish_audio(
         &mut self,
@@ -1801,37 +1872,7 @@ impl Pipeline {
         }
         self.flushed = true;
         self.ended = true;
-        if let Some(mut resampler) = self.resampler.take() {
-            let mut tail = resampler.push(&[]);
-            tail.extend(resampler.flush());
-            if !tail.is_empty() {
-                if self.writer.is_none()
-                    && let Err(error) =
-                        TrackWriter::create(&self.path, ASR_SAMPLE_RATE).map(|writer| {
-                            self.writer = Some(writer);
-                        })
-                {
-                    note_error(capture_error, error.to_string());
-                }
-                let tail_packet = Packet {
-                    source: self.source,
-                    samples: tail.clone(),
-                    sample_rate: ASR_SAMPLE_RATE,
-                    pts_us: None,
-                    arrival_us: self.last_arrival_us,
-                };
-                if let Err(error) = self.write_track(&tail_packet, jobs, open) {
-                    note_error(capture_error, error.to_string());
-                }
-                envelope.push(
-                    self.source,
-                    ms_of(self.fed + self.padded),
-                    &tail,
-                    ASR_SAMPLE_RATE,
-                );
-                self.feed_asr(&tail, jobs, open);
-            }
-        }
+        self.flush_resampler_into_track(jobs, open, envelope, capture_error);
         if !self.buffer.is_empty() {
             let samples = std::mem::take(&mut self.buffer);
             let start = self.chunk_start;
@@ -1868,19 +1909,27 @@ impl Pipeline {
         levels: &LevelShared,
         capture_error: &mut Option<String>,
     ) {
-        self.last_arrival_us = packet.arrival_us;
+        self.interrupted = None;
+        if packet.resumed {
+            self.pending_resumed = true;
+        }
         self.meter.push(&packet.samples);
         levels.store(self.source, self.meter.level());
         if let Some(rate) = self.input_rate
             && rate != packet.sample_rate
         {
-            let error = format!(
-                "{} sample rate changed from {rate} to {}",
-                self.file, packet.sample_rate
-            );
-            self.fail(error, capture_error, jobs, open, envelope);
-            return;
+            if !self.pending_resumed {
+                let error = format!(
+                    "{} sample rate changed from {rate} to {}",
+                    self.file, packet.sample_rate
+                );
+                self.fail(error, capture_error, jobs, open, envelope);
+                return;
+            }
+            self.flush_resampler_into_track(jobs, open, envelope, capture_error);
+            self.input_rate = None;
         }
+        self.last_arrival_us = packet.arrival_us;
         if self.input_rate.is_none() {
             match Resampler::new(packet.sample_rate) {
                 Ok(resampler) => {
@@ -1915,11 +1964,13 @@ impl Pipeline {
             sample_rate: ASR_SAMPLE_RATE,
             pts_us: packet.pts_us,
             arrival_us: packet.arrival_us,
+            resumed: self.pending_resumed,
         };
         if let Err(error) = self.write_track(&track_packet, jobs, open) {
             self.fail(error.to_string(), capture_error, jobs, open, envelope);
             return;
         }
+        self.pending_resumed = false;
         envelope.push(
             self.source,
             ms_of(self.fed + self.padded),
@@ -1931,7 +1982,10 @@ impl Pipeline {
 
     /// Finishes the track writer, creating an empty track that never received
     /// audio, and returns its manifest summary.
-    fn finish_writer(self, capture_error: &mut Option<String>) -> TrackManifest {
+    fn finish_writer(mut self, capture_error: &mut Option<String>) -> TrackManifest {
+        if let Some(message) = self.interrupted.take() {
+            note_error(capture_error, message);
+        }
         match self.writer {
             Some(writer) => {
                 let pending = writer.manifest().clone();
@@ -2007,6 +2061,10 @@ fn run_capture(
                 SourceEvent::Packet(mut packet) => {
                     if paused.load(Ordering::Acquire) {
                         levels.store(pipeline.source, 0.0);
+                        pipeline.interrupted = None;
+                        if packet.resumed {
+                            pipeline.pending_resumed = true;
+                        }
                         continue;
                     }
                     packet.arrival_us = packet
@@ -2022,6 +2080,10 @@ fn run_capture(
                     );
                 }
                 SourceEvent::Timeout => {}
+                SourceEvent::Interrupted(message) => {
+                    pipeline.interrupted = Some(message);
+                    levels.store(pipeline.source, 0.0);
+                }
                 SourceEvent::Failed(message) => {
                     pipeline.fail(
                         message,
@@ -3678,6 +3740,7 @@ mod tests {
                     sample_rate: ASR_SAMPLE_RATE,
                     pts_us: None,
                     arrival_us: 100_000,
+                    resumed: false,
                 });
             }
             if !self.announced {
@@ -3811,6 +3874,7 @@ mod tests {
                         sample_rate: ASR_SAMPLE_RATE,
                         pts_us: None,
                         arrival_us: 0,
+                        resumed: false,
                     })
                 }
                 1 => {
@@ -5209,6 +5273,7 @@ mod tests {
                 sample_rate: ASR_SAMPLE_RATE,
                 pts_us: None,
                 arrival_us: 0,
+                resumed: false,
             })
         }
 
@@ -5325,6 +5390,10 @@ mod tests {
 
     impl QueuedSource {
         fn push(&self, arrival_us: u64, samples: usize) {
+            self.push_resumed(arrival_us, samples, false);
+        }
+
+        fn push_resumed(&self, arrival_us: u64, samples: usize, resumed: bool) {
             let mut shared = self.shared.lock().unwrap();
             shared.0.push_back(Packet {
                 source: Source::Microphone,
@@ -5332,6 +5401,7 @@ mod tests {
                 sample_rate: ASR_SAMPLE_RATE,
                 pts_us: None,
                 arrival_us,
+                resumed,
             });
             shared.1 = 0;
         }
@@ -5427,5 +5497,264 @@ mod tests {
             transcript.contains("speech microphone 2000-3000"),
             "{transcript}"
         );
+    }
+    /// Delivers a scripted sequence once, then reports timeouts.
+    struct ScriptedCaptureSource {
+        events: VecDeque<SourceEvent>,
+        delivered: Arc<AtomicU32>,
+    }
+
+    impl ScriptedCaptureSource {
+        fn boxed(events: Vec<SourceEvent>) -> Box<dyn AudioSource> {
+            Self::reporting(events, Arc::new(AtomicU32::new(0)))
+        }
+
+        fn reporting(events: Vec<SourceEvent>, delivered: Arc<AtomicU32>) -> Box<dyn AudioSource> {
+            Box::new(Self {
+                events: events.into(),
+                delivered,
+            })
+        }
+    }
+
+    impl AudioSource for ScriptedCaptureSource {
+        fn source(&self) -> Source {
+            Source::Microphone
+        }
+
+        fn recv(&mut self, _timeout: Duration) -> SourceEvent {
+            let event = self.events.pop_front().unwrap_or(SourceEvent::Timeout);
+            if matches!(event, SourceEvent::Packet(_)) {
+                self.delivered.fetch_add(1, Ordering::AcqRel);
+            }
+            event
+        }
+
+        fn stop(&mut self) {}
+    }
+
+    /// Reports each packet another source delivers.
+    struct ReportingSource {
+        inner: Box<dyn AudioSource>,
+        delivered: Arc<AtomicU32>,
+    }
+
+    impl AudioSource for ReportingSource {
+        fn source(&self) -> Source {
+            self.inner.source()
+        }
+
+        fn recv(&mut self, timeout: Duration) -> SourceEvent {
+            let event = self.inner.recv(timeout);
+            if matches!(event, SourceEvent::Packet(_)) {
+                self.delivered.fetch_add(1, Ordering::AcqRel);
+            }
+            event
+        }
+
+        fn stop(&mut self) {
+            self.inner.stop();
+        }
+    }
+
+    fn scripted_packet(arrival_us: u64, samples: usize) -> SourceEvent {
+        SourceEvent::Packet(Packet {
+            source: Source::Microphone,
+            samples: vec![0.2; samples],
+            sample_rate: ASR_SAMPLE_RATE,
+            pts_us: None,
+            arrival_us,
+            resumed: false,
+        })
+    }
+
+    #[test]
+    fn a_reopened_microphone_continues_the_same_track_without_an_error() {
+        let root = tempfile::tempdir().unwrap();
+        let initial = ScriptedCaptureSource::boxed(vec![
+            scripted_packet(100_000, 1_600),
+            SourceEvent::Failed("microphone device died".to_owned()),
+        ]);
+        let reopened_delivered = Arc::new(AtomicU32::new(0));
+        let reopened = ScriptedCaptureSource::reporting(
+            vec![scripted_packet(200_000, 1_600)],
+            Arc::clone(&reopened_delivered),
+        );
+        let mut slot = Some(reopened);
+        let supervised = crate::capture::supervisor::Supervised::new(
+            initial,
+            move || Ok(slot.take().expect("one reopen")),
+            None,
+        );
+        let recorder = fixture_recorder(root.path(), Some(Box::new(supervised)), None);
+        let id = recorder.start(&StartRequest::default()).unwrap();
+        let folder = root.path().join(id.as_str());
+        wait_until("the reopened microphone packet to be delivered", || {
+            reopened_delivered.load(Ordering::Acquire) == 1
+        });
+        recorder.stop(&id).unwrap();
+        let manifest = read_manifest(&folder);
+        assert_eq!(manifest.status, MeetingStatus::Complete, "{manifest:?}");
+        assert_eq!(manifest.error, None, "{manifest:?}");
+        assert_eq!(manifest.microphone.samples, 3_200, "{manifest:?}");
+    }
+
+    #[test]
+    fn the_other_track_records_during_an_outage_and_stop_names_the_missing_source() {
+        let root = tempfile::tempdir().unwrap();
+        let initial = ScriptedCaptureSource::boxed(vec![SourceEvent::Failed(
+            "microphone device died".to_owned(),
+        )]);
+        let supervised = crate::capture::supervisor::Supervised::new(
+            initial,
+            || Err(RecorderError::Device("still missing".to_owned())),
+            None,
+        );
+        let system_audio = vec![0.2_f32; 16_000];
+        let system_delivered = Arc::new(AtomicU32::new(0));
+        let system = ReportingSource {
+            inner: Box::new(FixtureSource::new(
+                Source::System,
+                ASR_SAMPLE_RATE,
+                &system_audio,
+                1_600,
+            )),
+            delivered: Arc::clone(&system_delivered),
+        };
+        let recorder = fixture_recorder(
+            root.path(),
+            Some(Box::new(supervised)),
+            Some(Box::new(system)),
+        );
+        let id = recorder.start(&StartRequest::default()).unwrap();
+        let folder = root.path().join(id.as_str());
+        wait_until("the system packet to be delivered", || {
+            system_delivered.load(Ordering::Acquire) == 1
+        });
+        recorder.stop(&id).unwrap();
+        let manifest = read_manifest(&folder);
+        assert_eq!(manifest.status, MeetingStatus::Interrupted, "{manifest:?}");
+        assert!(manifest.system.samples >= 1_600, "{manifest:?}");
+        assert!(
+            manifest
+                .error
+                .as_deref()
+                .is_some_and(|error| error.contains("microphone device died")),
+            "{manifest:?}"
+        );
+    }
+
+    fn pipeline_packet(sample_rate: u32, samples: usize, arrival_us: u64, resumed: bool) -> Packet {
+        Packet {
+            source: Source::Microphone,
+            samples: vec![0.2; samples],
+            sample_rate,
+            pts_us: None,
+            arrival_us,
+            resumed,
+        }
+    }
+
+    fn drive_pipeline(pipeline: &mut Pipeline, packet: Packet) -> Option<String> {
+        let (jobs, _receiver) = mpsc::sync_channel(8);
+        let mut open = true;
+        let mut envelope = EchoEnvelope::default();
+        let levels = LevelShared::default();
+        let mut error = None;
+        pipeline.handle_packet(packet, &mut envelope, &jobs, &mut open, &levels, &mut error);
+        error
+    }
+
+    #[test]
+    fn a_rate_change_on_resume_rebuilds_the_resampler_and_carries_the_marker() {
+        let root = tempfile::tempdir().unwrap();
+        let mut pipeline = Pipeline::new(
+            Source::Microphone,
+            None,
+            root.path().join("microphone.wav"),
+            "microphone.wav",
+            Arc::new(AtomicBool::new(false)),
+        );
+        assert_eq!(
+            drive_pipeline(
+                &mut pipeline,
+                pipeline_packet(16_000, 1_600, 100_000, false)
+            ),
+            None
+        );
+        assert_eq!(
+            drive_pipeline(&mut pipeline, pipeline_packet(48_000, 100, 500_000, true)),
+            None
+        );
+        assert!(pipeline.pending_resumed);
+        assert_eq!(
+            drive_pipeline(
+                &mut pipeline,
+                pipeline_packet(48_000, 9_600, 700_000, false)
+            ),
+            None
+        );
+        assert_eq!(pipeline.input_rate, Some(48_000));
+        assert!(!pipeline.pending_resumed);
+        let writer = pipeline.writer.as_ref().expect("audio reached the track");
+        assert_eq!(writer.manifest().gaps.len(), 1, "{:?}", writer.manifest());
+    }
+
+    #[test]
+    fn a_rate_change_without_resume_still_fails() {
+        let root = tempfile::tempdir().unwrap();
+        let mut pipeline = Pipeline::new(
+            Source::Microphone,
+            None,
+            root.path().join("microphone.wav"),
+            "microphone.wav",
+            Arc::new(AtomicBool::new(false)),
+        );
+        assert_eq!(
+            drive_pipeline(
+                &mut pipeline,
+                pipeline_packet(16_000, 1_600, 100_000, false)
+            ),
+            None
+        );
+        assert!(
+            drive_pipeline(
+                &mut pipeline,
+                pipeline_packet(48_000, 4_800, 200_000, false)
+            )
+            .as_deref()
+            .is_some_and(|error| error.contains("sample rate changed"))
+        );
+    }
+
+    #[test]
+    fn a_resume_during_pause_marks_the_first_packet_written_after_it() {
+        let root = tempfile::tempdir().unwrap();
+        let source = QueuedSource::default();
+        let clock = Arc::new(AtomicU64::new(0));
+        let reader = Arc::clone(&clock);
+        let recorder = custom_recorder(
+            root.path(),
+            Some(Box::new(source.clone())),
+            None,
+            Box::new(|| Ok(Box::new(FakeTranscriber) as Box<dyn Transcriber>)),
+        )
+        .with_capture_clock(Arc::new(move || reader.load(Ordering::Acquire)));
+        let id = recorder.start(&StartRequest::default()).unwrap();
+        source.push(20_000, 320);
+        source.wait_handled();
+        clock.store(20_000, Ordering::Release);
+        recorder.pause(&id).unwrap();
+        source.push_resumed(1_000_000, 3_200, true);
+        source.wait_handled();
+        clock.store(3_000_000, Ordering::Release);
+        recorder.resume(&id).unwrap();
+        source.push(3_520_000, 3_200);
+        source.wait_handled();
+        recorder.stop(&id).unwrap();
+        let manifest = read_manifest(&root.path().join(id.as_str()));
+        assert_eq!(manifest.microphone.samples, 8_320, "{manifest:?}");
+        assert_eq!(manifest.microphone.gaps.len(), 1, "{manifest:?}");
+        assert_eq!(manifest.microphone.gaps[0].duration_ms, 300, "{manifest:?}");
     }
 }

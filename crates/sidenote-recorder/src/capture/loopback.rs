@@ -130,6 +130,7 @@ impl AudioSource for SystemCapture {
                         pts_us: None,
                         arrival_us: u64::try_from(self.clock.elapsed().as_micros())
                             .unwrap_or(u64::MAX),
+                        resumed: false,
                     });
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => return SourceEvent::Timeout,

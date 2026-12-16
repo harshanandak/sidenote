@@ -54,24 +54,7 @@ pub fn native_backend() -> Arc<dyn RecorderBackend> {
 fn open_sources(request: &StartRequest, clock: Instant) -> Result<SourcePair, RecorderError> {
     #[cfg(windows)]
     {
-        use sidenote_recorder::capture::AudioSource;
-        let microphone = sidenote_recorder::capture::wasapi::MicrophoneCapture::open(
-            request.microphone.as_deref(),
-            clock,
-        )?;
-        let system = if request.system_audio {
-            Some(
-                Box::new(sidenote_recorder::capture::loopback::SystemCapture::open(
-                    clock,
-                )?) as Box<dyn AudioSource>,
-            )
-        } else {
-            None
-        };
-        Ok(SourcePair {
-            microphone: Some(Box::new(microphone)),
-            system,
-        })
+        sidenote_recorder::session::open_device_sources(request, clock)
     }
     #[cfg(not(windows))]
     {

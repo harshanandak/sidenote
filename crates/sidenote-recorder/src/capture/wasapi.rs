@@ -530,6 +530,7 @@ fn build_stream<T: SizedSample>(
                     sample_rate,
                     pts_us,
                     arrival_us: elapsed_us(clock),
+                    resumed: false,
                 }));
             },
             move |error| {
@@ -1015,6 +1016,7 @@ fn capture_wasapi(
                     sample_rate: rate,
                     pts_us,
                     arrival_us: elapsed_us(clock),
+                    resumed: false,
                 }))
                 .is_err()
             {

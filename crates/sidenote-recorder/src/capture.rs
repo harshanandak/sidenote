@@ -9,6 +9,7 @@ use std::{collections::VecDeque, time::Duration};
 
 #[cfg(windows)]
 pub mod loopback;
+pub mod supervisor;
 #[cfg(windows)]
 pub mod wasapi;
 
@@ -25,6 +26,8 @@ pub struct Packet {
     pub pts_us: Option<i64>,
     /// When the packet finished arriving, in microseconds on the shared capture clock.
     pub arrival_us: u64,
+    /// Whether this is the first packet of a stream reopened after an interruption.
+    pub resumed: bool,
 }
 
 /// What a source yields.
@@ -36,6 +39,8 @@ pub enum SourceEvent {
     Timeout,
     /// The device failed; the message is for logs.
     Failed(String),
+    /// The source stopped, but its supervisor is reopening it.
+    Interrupted(String),
     /// The source finished and will yield nothing more.
     Ended,
 }
@@ -88,6 +93,7 @@ impl AudioSource for FixtureSource {
             arrival_us: self.sent * 1_000_000 / u64::from(self.sample_rate.max(1)),
             sample_rate: self.sample_rate,
             pts_us: None,
+            resumed: false,
             samples,
         })
     }
