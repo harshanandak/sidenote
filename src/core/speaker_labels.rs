@@ -195,6 +195,7 @@ pub fn change(meeting: &Meeting, shown: &str, change: Change) -> Result<(), Stri
     )
 }
 
+/// A saved line writes a name's spaces as `_` and ends it with `:`, so neither stays in a name.
 /// A line keeps its own name, even the recorded one, while the whole speaker has a name, or that
 /// name would come back on it.
 fn change_in(
@@ -211,7 +212,7 @@ fn change_in(
         );
     }
     let name = |raw: &str| {
-        speakers::clean_name(raw)
+        speakers::clean_name(&raw.replace(['_', ':'], " "))
             .ok_or_else(|| "Type a name other than You, Them, Speaker or Notes.".to_owned())
     };
     let folder = &meeting.folder;
@@ -307,6 +308,21 @@ mod tests {
         fn speakers(&self) -> Vec<&str> {
             self.meeting.lines.iter().map(|l| l.who.as_str()).collect()
         }
+    }
+
+    #[test]
+    fn a_name_with_separators_reads_back_and_resets() {
+        let mut f = Fixture::new();
+        f.change("Them", Change::Everywhere("Mary_Jane: Sales".into()))
+            .unwrap();
+        assert_eq!(f.speakers(), ["You", "Mary Jane Sales", "Mary Jane Sales"]);
+        assert!(is_given(&f.meeting.folder, "Mary Jane Sales"));
+        f.change("Mary Jane Sales", Change::Reset).unwrap();
+        assert_eq!(f.speakers(), ["You", "Them", "Them"]);
+        assert!(
+            f.change("Them", Change::Everywhere("_You_".into()))
+                .is_err()
+        );
     }
 
     #[test]
