@@ -323,8 +323,21 @@ fn map_columns(header: &[String]) -> io::Result<[Option<usize>; 8]> {
     }
     const ALIASES: [&[&str]; 8] = [
         &["id", "granola_id", "meeting_id", "document_id", "note_id"],
-        &["title", "meeting_title", "name", "subject"],
-        &["date", "created_at", "created", "started_at", "timestamp"],
+        &[
+            "title",
+            "document_title",
+            "meeting_title",
+            "name",
+            "subject",
+        ],
+        &[
+            "date",
+            "document_created",
+            "created_at",
+            "created",
+            "started_at",
+            "timestamp",
+        ],
         &["summary", "ai_notes", "enhanced_notes", "granola_notes"],
         &["notes", "my_notes", "user_notes", "private_notes"],
         &["transcript", "full_transcript", "raw_transcript"],
@@ -579,6 +592,15 @@ grn_002,Design Sync,2026-10-16 09:00,\"## UI Polish\n- Tighten sidebar spacing\"
         );
         assert_eq!(f.attendees, ["Maya Chen", "Priya Rao"]);
         assert_eq!(f.tags, ["granola", "launch", "Q4"]);
+        let doc_csv = "document_id,document_created,document_title,summary,notes,transcript\n\
+doc_99,2026-10-15T14:30:00Z,Granola Doc Export,Summary body,User note,Transcript line\n";
+        let doc = parse_granola_csv(doc_csv).unwrap();
+        assert_eq!(doc.rows.len(), 1);
+        assert_eq!(doc.rows[0].source_id.as_deref(), Some("doc_99"));
+        assert_eq!(doc.rows[0].title, "Granola Doc Export");
+        assert_eq!(doc.rows[0].started_ms, Some(1_792_074_600_000));
+        assert!(doc.warnings.is_empty());
+
         let min = parse_granola_csv(
             "title,notes,date\nMinimal,Body,bad-date\n,,\n,No title,2026-10-18\n",
         )
