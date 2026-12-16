@@ -95,7 +95,7 @@ impl Elevation {
     pub const FLOAT_UP_Y: f32 = -6.0;
     pub const FLOAT_UP_BLUR: f32 = 28.0;
 
-    pub fn ring(line: Color) -> Shadow {
+    pub const fn ring(line: Color) -> Shadow {
         Shadow {
             x: 0.0,
             y: 0.0,
@@ -106,7 +106,7 @@ impl Elevation {
         }
     }
 
-    pub fn card(line: Color, shadow: Color) -> [Shadow; 2] {
+    pub const fn card(line: Color, shadow: Color) -> [Shadow; 2] {
         [
             Shadow {
                 x: 0.0,
@@ -120,7 +120,7 @@ impl Elevation {
         ]
     }
 
-    pub fn float_drop(shadow: Color) -> Shadow {
+    pub const fn float_drop(shadow: Color) -> Shadow {
         Shadow {
             x: 0.0,
             y: Self::FLOAT_Y,
@@ -131,7 +131,7 @@ impl Elevation {
         }
     }
 
-    pub fn drop(shadow: Color) -> Shadow {
+    pub const fn drop(shadow: Color) -> Shadow {
         Shadow {
             x: 0.0,
             y: Self::CARD_Y,
@@ -142,7 +142,7 @@ impl Elevation {
         }
     }
 
-    pub fn float_up(line: Color, shadow: Color) -> [Shadow; 2] {
+    pub const fn float_up(line: Color, shadow: Color) -> [Shadow; 2] {
         [
             Shadow {
                 x: 0.0,
@@ -156,7 +156,7 @@ impl Elevation {
         ]
     }
 
-    pub fn float(line: Color, shadow: Color) -> [Shadow; 2] {
+    pub const fn float(line: Color, shadow: Color) -> [Shadow; 2] {
         [
             Shadow {
                 x: 0.0,

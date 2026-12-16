@@ -5,7 +5,7 @@ Sidenote is AGPL-3.0-or-later. Dependencies retain their own licences.
 - [Hex](https://github.com/anomalyco/hex) is the recording and dictation application Sidenote accompanies. Copyright (c) 2026 Christopher Langton, MIT License. Recording capsule source ref: 7ed860ff.
   Sidenote's recording pill adapts Hex's meeting capsule layout and motion.
 - [Rune](https://github.com/anomalyco/rune) supplies the UI crates, MIT, pinned to
-  a138b97e654b8299b2a4cb518b8476b2b528c2c4 in Cargo.lock.
+  979e013df78e6d735e93a76376e48c7a0855da20 in Cargo.lock.
 - Bundled Inter fonts use the SIL Open Font License 1.1. The original notice is
   in [assets/fonts/Inter-LICENSE.txt](assets/fonts/Inter-LICENSE.txt).
 - Bundled Fraunces (titles), Figtree (text) and, on Linux, Noto Sans Devanagari and
@@ -338,11 +338,13 @@ below are an inference from those terms and the package declarations.
 | ring | 0.17.14 | Apache-2.0 AND ISC | Compatible, retain both notices |
 | rmcp | 3.9.0 | Apache-2.0 | Compatible permissive option |
 | rune | 0.0.1 | MIT | Compatible permissive option |
+| rune-a11y | 0.0.1 | MIT | Compatible permissive option |
 | rune-kit | 0.0.1 | MIT | Compatible permissive option |
 | rune-motion | 0.1.0 | MIT | Compatible permissive option |
 | rune-staging | 0.0.1 | MIT | Compatible permissive option |
 | rune-taffy | 0.0.1 | MIT | Compatible permissive option |
 | rune-theme-opencode | 0.0.1 | MIT | Compatible permissive option |
+| rune-window | 0.0.1 | MIT | Compatible permissive option |
 | rustc-demangle | 0.1.28 | MIT/Apache-2.0 | Compatible permissive option |
 | rustc-hash | 1.1.0 | Apache-2.0/MIT | Compatible permissive option |
 | rustc-hash | 2.1.3 | Apache-2.0 OR MIT | Compatible permissive option |

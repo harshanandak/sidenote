@@ -1,9 +1,9 @@
 //! The locked toast primitive: ink ground, light text, underline action.
 use super::tokens::{Elevation, Radius, Space};
 use crate::ui::theme::Palette;
-use rune::{El, TextStyle, row, text};
+use rune::{El, IntoTextStr, TextStyle, row, text};
 
-pub fn toast(message: impl Into<String>, mark: Option<El>, action: Option<El>, p: Palette) -> El {
+pub fn toast(message: impl IntoTextStr, mark: Option<El>, action: Option<El>, p: Palette) -> El {
     let mut toast = row()
         .pl(Space::X16)
         .pr(Space::X12)
@@ -15,7 +15,7 @@ pub fn toast(message: impl Into<String>, mark: Option<El>, action: Option<El>, p
         .box_shadow(Elevation::float_drop(p.shadow))
         .children(mark)
         .child(
-            text(message.into())
+            text(message)
                 .font(TextStyle::new(12.5, 500.0).lh(18.0))
                 .color(p.bg),
         );

@@ -2,9 +2,9 @@
 //! adopts it; this primitive owns the benchmark geometry and placeholder.
 use super::tokens::{Elevation, Radius, Size, Space};
 use crate::ui::theme::Palette;
-use rune::{El, TextStyle, row, text};
+use rune::{El, IntoTextStr, TextStyle, row, text};
 
-pub fn search_field(placeholder: impl Into<String>, leading: Option<El>, p: Palette) -> El {
+pub fn search_field(placeholder: impl IntoTextStr, leading: Option<El>, p: Palette) -> El {
     let field = row()
         .w(Size::SEARCH_W)
         .h(Size::CONTROL)
@@ -15,7 +15,7 @@ pub fn search_field(placeholder: impl Into<String>, leading: Option<El>, p: Pale
         .fill(p.chip)
         .children(leading)
         .child(
-            text(placeholder.into())
+            text(placeholder)
                 .font(TextStyle::new(12.0, 400.0).lh(Size::CONTROL))
                 .color(p.faint),
         );

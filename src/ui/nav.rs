@@ -772,6 +772,7 @@ fn start_meeting_control<'a>(
             .label(format!("{name} ({error})"))
             .help(error)
             .aria_disabled(true)
+            .aria_disabled_pressable(true)
             .focusable(true);
         return (trigger, Some((error, true)));
     } else {
@@ -794,6 +795,7 @@ fn start_meeting_control<'a>(
                 0.5
             })
             .aria_disabled(true)
+            .aria_disabled_pressable(true)
             .focusable(true)
             .on_hover_change(|s: &mut State, inside, _| {
                 if inside {

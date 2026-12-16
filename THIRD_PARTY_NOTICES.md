@@ -6,7 +6,7 @@ their own licenses, reproduced here as those licenses require.
 ## transcribe.cpp
 
 `transcribe.cpp` 0.6.0 (MIT), pinned at
-https://github.com/anomalyco/transcribe.cpp/tree/48a100638f108a5c65ebce08658fb05a08cdf000:
+https://github.com/anomalyco/transcribe.cpp/tree/e5570b1e4584eacfb075d245366dc22a940e0f6e:
 the speech engine behind every GGUF model, statically linked through the
 `transcribe-cpp` and `transcribe-cpp-sys` crates in `crates/sidenote-asr`. It
 vendors ggml (MIT), the Silero VAD runtime code (MIT), and miniz (MIT); its
