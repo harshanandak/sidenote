@@ -91,7 +91,10 @@ mock_upload() {
 curl() {
     [[ $1 == --disable && -z $GH_TOKEN$GITHUB_TOKEN$GH_ENTERPRISE_TOKEN$GITHUB_ENTERPRISE_TOKEN &&
         "${*,,}" != *authorization:* ]] || return 1
-    local url=${*: -1} name title="Sidenote latest $RELEASE_TAG" target=$RELEASE_SHA
+    local url=${*: -1}
+    if [[ ${ANONYMOUS_API_READS_REFUSED:-0} == 1 && ${MOCK_AUTHENTICATED:-0} != 1 &&
+        $url == https://api.github.com/* ]]; then return 22; fi
+    local name title="Sidenote latest $RELEASE_TAG" target=$RELEASE_SHA
     name=${url##*/}
     local notes="$RUNNER_TEMP/sidenote-$RELEASE_TAG-notes.md" fault= inventory release_id=1 tag_id=1111111111111111111111111111111111111111
     if [[ -n ${REMOTE_STATE:-} ]]; then
@@ -158,6 +161,11 @@ curl() {
         https://api.github.com/repos/fixture/sidenote/git/tags/1111111111111111111111111111111111111111|\
         https://api.github.com/repos/fixture/sidenote/git/tags/2222222222222222222222222222222222222222)
             jq -cn --arg sha "$target" '{object:{sha:$sha,type:"commit"}}' ;;
+        https://github.com/fixture/sidenote/releases/tag/latest-main)
+            [[ ${MOCK_AUTHENTICATED:-0} != 1 ]] || return 1
+            if [[ -n ${REMOTE_STATE:-} ]]; then printf 'anonymous\n' >> "$REMOTE_STATE/release-page-reads"; fi
+            [[ ${RELEASE_PAGE_FAULT:-0} != 1 ]] || return 1
+            printf 'Latest release page\n' ;;
         https://api.github.com/repos/fixture/sidenote/releases/assets/*|\
         https://github.com/fixture/sidenote/releases/download/latest-main/*)
             if [[ $url == https://api.github.com/* ]]; then
@@ -208,9 +216,7 @@ curl() {
             if [[ $fault == foreign-name && $name == SHA256SUMS ]]; then printf '%064d  foreign.nupkg\n' 0; fi
             if [[ $fault == setup-transport && $name == sidenote-latest-Setup.exe ]]; then return 1; fi
             if [[ ${REFUSAL_CHANGE:-} == restore-read && $name == SHA256SUMS && -f $REMOTE_STATE/ref-refused ]]; then
-                if [[ ${MOCK_AUTHENTICATED:-0} != 1 ]]; then
-                    printf '%s\n' "$name" >> "$REMOTE_STATE/restore-manifest-reads"
-                fi
+                printf '%s\n' "$name" >> "$REMOTE_STATE/restore-manifest-reads"
                 printf 'mutation\n'
             fi
             if [[ $name == sidenote-latest-Setup.exe && $fault == @(asset-replaced|metadata-transport|annotated-ref-replaced) ]]; then
@@ -237,6 +243,11 @@ check_gh() {
 gh() {
     if [[ ${GH_MOCK:-} == check ]]; then check_gh "$@"; return; fi
     case "$1 $2" in
+        'api -H')
+            [[ $# == 4 && $3 == 'Accept: application/octet-stream' &&
+                $4 == repos/fixture/sidenote/releases/assets/* ]] || return 1
+            MOCK_AUTHENTICATED=1 GH_TOKEN= GITHUB_TOKEN= GH_ENTERPRISE_TOKEN= GITHUB_ENTERPRISE_TOKEN= \
+                curl --disable -H "$3" "https://api.github.com/$4" ;;
         'api repos/fixture/sidenote/releases/tags/latest-main'|'api repos/fixture/sidenote/git/ref/tags/latest-main'|'api repos/fixture/sidenote/git/tags/'*)
             [[ $# == 2 ]] || return 1
             if [[ ${SNAPSHOT_HANG:-0} == 1 && ! -s $WRITE_LOG && -f $REMOTE_STATE/snapshot-read ]]; then
@@ -690,6 +701,30 @@ newer_tag=v0.1.1-dev.2.main.136
 prepare_artifact "$tmp/older" "$older_tag"
 prepare_artifact "$tmp/proved" "$RELEASE_TAG"
 prepare_artifact "$tmp/newer" "$newer_tag" delta
+
+name=publish-succeeds-when-anonymous-api-reads-are-refused
+remote="$tmp/anon-403-remote" state="$tmp/anon-403-state" log="$tmp/anon-403-writes"
+mkdir "$remote" "$state"
+cp -- "$tmp/older"/* "$remote/"
+printf '%s\n' abcdef0123456789abcdef0123456789abcdef01 > "$state/tag-sha"
+printf 'Sidenote latest %s\n' "$older_tag" > "$state/title"
+seed_notes "$older_tag" abcdef0123456789abcdef0123456789abcdef01 > "$state/notes"
+: > "$log"
+status=0
+output=$(MAIN_STATUS=ahead TAG_RESPONSE=exact LATEST_STATUS=ahead RELEASE_STATE=exists DRY_RUN=0 \
+    ASSET_DIR="$tmp/proved" REMOTE_ASSETS="$remote" REMOTE_STATE="$state" WRITE_LOG="$log" \
+    ANONYMOUS_API_READS_REFUSED=1 publish 2>&1) || status=$?
+expected_writes="upload sidenote-${RELEASE_TAG#v}-latest-full.nupkg"$'\nupload sidenote-latest-Setup.exe\nupload SHA256SUMS\nupload releases.latest.json\nPATCH\nedit'
+if [[ $status != 0 || $output != *'Latest publish completed'* || $(<"$log") != "$expected_writes" ||
+    $output == *'Public Latest read failed'* ]]; then
+    printf '%s failed (exit %s):\n%s\n' "$name" "$status" "$output" >&2
+    cat "$log" >&2
+    exit 1
+fi
+cmp -- "$tmp/proved/releases.latest.json" "$remote/releases.latest.json"
+[[ $(<"$state/tag-sha") == "$RELEASE_SHA" && $(wc -l < "$state/release-page-reads") == 1 ]]
+echo "Passed: $name"
+
 newer_writes=$(printf '%s\n' 'upload sidenote-latest-Setup.exe' 'upload SHA256SUMS' \
     "upload sidenote-${newer_tag#v}-latest-delta.nupkg" "upload sidenote-${newer_tag#v}-latest-full.nupkg" \
     'upload releases.latest.json' PATCH edit)
@@ -1008,6 +1043,16 @@ restore_cases() {
     matches_generation "$previous" v0.1.1-dev.2.main.134 "$old_sha"
     echo "Passed: $name"
 
+    name=restore-public-release-page-failed
+    seed_readback_case
+    expected=$'Public Latest restore observation failed at public release page.\n'\
+'Previous Latest generation could not be restored and verified.'
+    run_retention_attempt 1 "$expected" "$refused"$'\n'"$retry" \
+        ASSET_DIR="$candidate" "${refusal[@]}" RELEASE_PAGE_FAULT=1
+    [[ $(wc -l < "$state/release-page-reads") == 1 ]]
+    matches_generation "$previous" v0.1.1-dev.2.main.134 "$old_sha"
+    echo "Passed: $name"
+
     for mode in ref release package transport restore-next restore-read uncertain conflict message no-status; do
         local -a fault=()
         case $mode in
@@ -1229,6 +1274,14 @@ $'x-accepted-github-permissions: contents=write; contents=write, workflows=write
     [[ $(<"$state/readback-pauses") == 5 ]]
     assert_asset_id_reads "$candidate"
     assert_public_generation "$candidate" "$RELEASE_TAG" "$RELEASE_SHA"
+    echo "Passed: $name"
+
+    name=public-readback-requires-public-release-page
+    seed_readback_case
+    run_retention_attempt 1 $'Public Latest observation 4/4 failed at public release page.\n'\
+'Public Latest readback failed for the proved generation at public release page.' "$writes"$'\nPATCH\nedit' \
+        ASSET_DIR="$candidate" RELEASE_PAGE_FAULT=1
+    [[ $(wc -l < "$state/release-page-reads") == 4 && $(<"$state/readback-pauses") == $'5\n5\n5' ]]
     echo "Passed: $name"
 
     name=public-readback-attempt-cap
