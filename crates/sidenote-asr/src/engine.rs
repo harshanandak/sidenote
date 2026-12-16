@@ -9,6 +9,7 @@
 
 use std::borrow::Cow;
 use std::cell::RefCell;
+use std::ops::Range;
 use std::path::Path;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
@@ -407,7 +408,7 @@ impl OfflineGgufSession {
 
     /// Transcribes `samples` in runs the model takes whole, offsetting word
     /// times to the start of `samples`. A part the loaded detector heard
-    /// nothing in is decoded only when a frame rises to speech level, and
+    /// nothing in is decoded only when a voiced run rises to speech level, and
     /// a stock phrase from such a part is dropped (Hex #3502/#3575).
     fn transcribe_chunked(
         &mut self,
@@ -423,7 +424,9 @@ impl OfflineGgufSession {
         let mut texts = Vec::new();
         let mut confidence_sum = 0.0_f32;
         let mut confidence_count = 0.0_f32;
-        for (index, part) in samples.chunks(chunk).enumerate() {
+        for range in chunk_ranges(samples, chunk) {
+            let offset_ms = sample_offset_ms(range.start);
+            let part = &samples[range];
             if job_cancel().is_some_and(|cancel| cancel.is_cancelled()) {
                 return Err(Error::Aborted {
                     message: "transcription was cancelled".into(),
@@ -469,7 +472,6 @@ impl OfflineGgufSession {
             if !text.is_empty() {
                 texts.push(text.to_owned());
             }
-            let offset_ms = chunk_offset_ms(index, chunk);
             let spans: Vec<(i64, i64, &str)> = if transcript.words.is_empty() {
                 transcript
                     .segments
@@ -522,24 +524,35 @@ fn detector_heard_nothing(samples: &[f32], vad: Option<&mut SpeechDetector>) -> 
 /// Whether a chunk or the tail after the last one goes to the decoder.
 /// The speech detector alone misses short, soft last words ("they can't
 /// be", "way too token heavy") on a few hundred milliseconds of audio, and a
-/// skipped tail drops them from the transcript. Audio with any frame at
-/// speech level is decoded; only a piece that is quiet by both measures is
-/// skipped. Adapted from Hex `worth_decoding` (MIT, #3502); `unheard` is
+/// skipped tail drops them from the transcript. Audio with a voiced run at
+/// speech level ([`VOICED_RUN_FRAMES`]) is decoded; only a piece that is quiet
+/// by both measures is skipped. A key click in a quiet room lasts a frame or
+/// two, and decoding it alone lets a model invent text.
+/// Adapted from Hex `worth_decoding` (MIT, #3502, #4098); `unheard` is
 /// [`detector_heard_nothing`] for the same samples.
 fn worth_decoding(unheard: bool, samples: &[f32]) -> bool {
     !unheard || speech_level(samples)
 }
 
-/// Whether any frame rises to speech over the piece's own noise floor.
-/// Adapted from Hex `speech_level` (MIT, #3502), over the recorder's
-/// `SpeechFrames` classifier.
+/// Consecutive 20 ms speech-level frames (100 ms) a piece the detector heard
+/// nothing in needs before it is decoded: shorter than a spoken syllable,
+/// longer than a key click.
+const VOICED_RUN_FRAMES: usize = 5;
+
+/// Whether a run of [`VOICED_RUN_FRAMES`] frames rises to speech over the
+/// piece's own noise floor. Adapted from Hex `speech_level` (MIT, #3502,
+/// #4098), over the recorder's `SpeechFrames` classifier.
 fn speech_level(samples: &[f32]) -> bool {
     let mut frames = SpeechFrames::default();
-    samples
-        .as_chunks::<FRAME_SAMPLES>()
-        .0
-        .iter()
-        .any(|frame| frames.classify(frame).speech)
+    let mut run = 0;
+    samples.as_chunks::<FRAME_SAMPLES>().0.iter().any(|frame| {
+        run = if frames.classify(frame).speech {
+            run + 1
+        } else {
+            0
+        };
+        run >= VOICED_RUN_FRAMES
+    })
 }
 
 /// Keeps the run's own result whatever recreating the next session did: a
@@ -590,10 +603,72 @@ fn apply_prompt_echo(
     result
 }
 
-/// The start of chunk `index` of `chunk_samples` samples, in milliseconds
-/// from the start of the requested clip.
-fn chunk_offset_ms(index: usize, chunk_samples: usize) -> u64 {
-    (index as u64).saturating_mul(chunk_samples as u64) / u64::from(ASR_SAMPLE_RATE / 1_000)
+/// 100 ms at 16 kHz: the span a long clip is cut through.
+const QUIET_SPAN_SAMPLES: usize = 1_600;
+/// How far back from a window's end the quietest span is looked for.
+const QUIET_SEARCH_SAMPLES: usize = 5 * 16_000;
+
+/// Splits a clip into consecutive ranges of at most `max_samples`, cutting
+/// each window at the middle of the quietest 100 ms in its last five seconds
+/// (or half the window, when that is shorter), adapted from Cohere's reference
+/// processor (Hex `chunk_ranges`, MIT, #1729). An exact sample cut lands
+/// mid-word, and each slice starts a fresh sentence.
+///
+/// Every sample is covered exactly once by a non-empty range. Ties pick the
+/// latest span, so the ranges are deterministic. The search is energy-based,
+/// so continuous speech with no quieter stretch there still cuts at its
+/// quietest point, which can land inside a word.
+fn chunk_ranges(samples: &[f32], max_samples: usize) -> Vec<Range<usize>> {
+    let max_samples = max_samples.max(1);
+    let mut ranges = Vec::new();
+    let mut start = 0;
+    while start < samples.len() {
+        if samples.len() - start <= max_samples {
+            ranges.push(start..samples.len());
+            break;
+        }
+        let end = start + max_samples;
+        let search = QUIET_SEARCH_SAMPLES.min(max_samples / 2).max(1);
+        let span = QUIET_SPAN_SAMPLES.min(search);
+        let quiet = end - search + quietest_span(&samples[end - search..end], span);
+        let cut = quiet.max(start + 1);
+        ranges.push(start..cut);
+        start = cut;
+    }
+    ranges
+}
+
+/// The midpoint of the quietest `span` samples, the latest one on a tie.
+fn quietest_span(samples: &[f32], span: usize) -> usize {
+    if samples.is_empty() {
+        return 0;
+    }
+    let span = span.clamp(1, samples.len());
+
+    let sample_energy = |sample: f32| f64::from(sample) * f64::from(sample);
+    let mut energy = samples[..span]
+        .iter()
+        .copied()
+        .map(sample_energy)
+        .sum::<f64>();
+    let mut quietest = energy;
+    let mut quietest_start = 0;
+    for next in 1..=samples.len() - span {
+        let leaving = sample_energy(samples[next - 1]);
+        let entering = sample_energy(samples[next + span - 1]);
+        energy += entering - leaving;
+        // Ties keep the latest span.
+        if energy <= quietest {
+            quietest = energy;
+            quietest_start = next;
+        }
+    }
+    quietest_start + span / 2
+}
+
+/// Where `sample` sits in the requested clip, in whole milliseconds.
+fn sample_offset_ms(sample: usize) -> u64 {
+    sample as u64 / u64::from(ASR_SAMPLE_RATE / 1_000)
 }
 
 /// Why a run is happening, adapted from Hex's `RunKind` in
@@ -1280,12 +1355,72 @@ mod tests {
     }
 
     #[test]
-    fn chunk_offsets_land_on_the_request_timeline() {
-        assert_eq!(chunk_offset_ms(0, 480_000), 0);
-        assert_eq!(chunk_offset_ms(1, 480_000), 30_000);
-        assert_eq!(chunk_offset_ms(2, 480_000), 60_000);
-        assert_eq!(chunk_offset_ms(3, 16_000), 3_000);
-        assert_eq!(chunk_offset_ms(1, 0), 0);
+    fn range_offsets_land_on_the_request_timeline() {
+        assert_eq!(sample_offset_ms(0), 0);
+        assert_eq!(sample_offset_ms(2 * 30 * 16_000), 60_000);
+        assert_eq!(sample_offset_ms(1_600), 100);
+    }
+
+    #[test]
+    fn long_clip_ranges_cover_every_sample_once_within_the_limit() {
+        let samples = vec![0.2_f32; 3 * 16_000 + 123];
+        let max_samples = 16_000;
+        let ranges = chunk_ranges(&samples, max_samples);
+        assert_eq!(ranges.first().map(|range| range.start), Some(0));
+        assert_eq!(ranges.last().map(|range| range.end), Some(samples.len()));
+        for pair in ranges.windows(2) {
+            assert_eq!(pair[0].end, pair[1].start, "the ranges are contiguous");
+        }
+        for range in &ranges {
+            assert!(!range.is_empty(), "{range:?}");
+            assert!(range.len() <= max_samples, "{range:?}");
+        }
+        assert_eq!(
+            ranges.iter().map(|range| range.len()).sum::<usize>(),
+            samples.len()
+        );
+    }
+
+    #[test]
+    fn a_long_clip_is_cut_inside_a_silence_near_the_window_end() {
+        // Cohere's 35 s window, and a silent second inside the 5 s a cut is
+        // searched for at the end of the first window.
+        let max_samples = 35 * 16_000;
+        let mut samples = vec![0.25_f32; 44 * 16_000];
+        let gap = 31 * 16_000..32 * 16_000;
+        samples[gap.clone()].fill(0.0);
+        let ranges = chunk_ranges(&samples, max_samples);
+        assert_eq!(ranges.len(), 2);
+        let cut = ranges[0].end;
+        assert!(gap.contains(&cut), "cut at {cut} is outside {gap:?}");
+        assert_eq!(ranges[1].start, cut);
+    }
+
+    #[test]
+    fn a_clip_without_silence_still_cuts_in_the_search_region() {
+        let max_samples = 35 * 16_000;
+        let samples = vec![0.25_f32; 40 * 16_000];
+        let ranges = chunk_ranges(&samples, max_samples);
+        assert_eq!(ranges.len(), 2);
+        let cut = ranges[0].end;
+        assert!(
+            (max_samples - QUIET_SEARCH_SAMPLES..max_samples).contains(&cut),
+            "cut at {cut} is outside the last 5 s of the first window"
+        );
+        assert_eq!(
+            cut,
+            max_samples - QUIET_SPAN_SAMPLES / 2,
+            "every span is equally quiet, so the latest one wins"
+        );
+        assert!(ranges[1].len() <= max_samples);
+    }
+
+    #[test]
+    fn a_clip_that_fits_one_window_is_not_cut() {
+        let samples = vec![0.1_f32; 16_000];
+        assert_eq!(chunk_ranges(&samples, 30 * 16_000), vec![0..16_000]);
+        assert_eq!(chunk_ranges(&samples, 16_000), vec![0..16_000]);
+        assert!(chunk_ranges(&[], 16_000).is_empty());
     }
 
     /// Deterministic noise at a target RMS level in dBFS (the recorder
@@ -1310,6 +1445,12 @@ mod tests {
         assert!(worth_decoding(true, &tail));
         assert!(!speech_level(&noise(800, -60.0, &mut seed)));
         assert!(!worth_decoding(true, &noise(800, -60.0, &mut seed)));
+        let mut clicks = noise(300, -60.0, &mut seed);
+        for _ in 0..3 {
+            clicks.extend(noise(40, -30.0, &mut seed));
+            clicks.extend(noise(100, -60.0, &mut seed));
+        }
+        assert!(!worth_decoding(true, &clicks), "key clicks are not speech");
         assert!(worth_decoding(false, &noise(800, -60.0, &mut seed)));
     }
 

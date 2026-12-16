@@ -23,6 +23,47 @@ const MIN_SPEECH_MS: i32 = 160;
 /// it and still rejects the silence in a recorded meeting.
 pub(crate) const THRESHOLD: f64 = 0.4;
 
+/// Samples in one Silero frame at 16 kHz (32 ms).
+const FRAME_SAMPLES: usize = 512;
+
+/// Frames scored per early block. Blocks under 16 frames run on one CPU
+/// thread, which is cheaper for this little audio than waking a pool.
+const EARLY_BLOCK_FRAMES: usize = 15;
+
+/// Early blocks scored before giving up: about 1.4 s from the clip's start.
+const EARLY_BLOCKS: usize = 3;
+
+/// Shorter clips go straight to the full run; the early check saves little.
+const EARLY_MIN_SAMPLES: usize = 2 * 16_000;
+
+/// Consecutive frames at or above `THRESHOLD` that prove the full run finds a
+/// segment: a run like this resets any pending silence, so the segment it
+/// belongs to lasts at least 6 × 32 = 192 ms, strictly above
+/// `MIN_SPEECH_MS`, and padding only widens it.
+const CONFIRMING_FRAMES: usize = (MIN_SPEECH_MS as usize * 16) / FRAME_SAMPLES + 1;
+
+/// Consecutive speech frames seen so far across a stream's probabilities.
+#[derive(Default)]
+struct SpeechStreak(usize);
+
+impl SpeechStreak {
+    /// Adds the next frames' probabilities; true once enough consecutive
+    /// frames reach the threshold.
+    fn extend(&mut self, probs: &[f32]) -> bool {
+        for &prob in probs {
+            if f64::from(prob) >= THRESHOLD {
+                self.0 += 1;
+                if self.0 >= CONFIRMING_FRAMES {
+                    return true;
+                }
+            } else {
+                self.0 = 0;
+            }
+        }
+        false
+    }
+}
+
 /// Converts raw segment samples to clamped, sorted, merged millisecond spans
 /// relative to the clip start. Non-positive spans are dropped.
 fn spans_ms(segments: &[(i64, i64)], sample_rate: u32) -> Vec<(u64, u64)> {
@@ -83,10 +124,43 @@ impl SpeechDetector {
     /// Whether 16 kHz mono `samples` contain speech, or `None` when detection
     /// fails and the caller should keep its current behavior.
     pub(crate) fn contains_speech(&mut self, samples: &[f32]) -> Option<bool> {
+        if self.confirms_speech_early(samples) {
+            return Some(true);
+        }
         match self.detect(samples) {
             Ok(spans) => Some(!spans.is_empty()),
             Err(_) => None,
         }
+    }
+
+    /// Whether a short prefix already proves a full run finds speech (Hex
+    /// #4022). The prefix is scored as a stream, whose CPU scores equal a
+    /// run's; anything else, including a feed error, leaves the answer to the
+    /// full run.
+    fn confirms_speech_early(&mut self, samples: &[f32]) -> bool {
+        // Non-finite audio keeps the full run's error, wherever it sits.
+        if samples.len() < EARLY_MIN_SAMPLES || !samples.iter().all(|sample| sample.is_finite()) {
+            return false;
+        }
+        self.session.stream_reset();
+        let mut streak = SpeechStreak::default();
+        let mut confirmed = false;
+        for block in samples
+            .as_chunks::<{ EARLY_BLOCK_FRAMES * FRAME_SAMPLES }>()
+            .0
+            .iter()
+            .take(EARLY_BLOCKS)
+        {
+            let Ok(result) = self.session.stream_feed(block) else {
+                break;
+            };
+            if streak.extend(&result.probs) {
+                confirmed = true;
+                break;
+            }
+        }
+        self.session.stream_reset();
+        confirmed
     }
 
     /// Speech spans in `samples`, in milliseconds from its start, sorted and
@@ -128,6 +202,46 @@ mod tests {
             16_000,
         );
         assert_eq!(spans, vec![(0, 2_000)]);
+    }
+
+    #[test]
+    fn speech_is_confirmed_only_by_a_long_enough_streak() {
+        assert_eq!(
+            CONFIRMING_FRAMES, 6,
+            "192 ms, the first length above 160 ms"
+        );
+
+        let mut streak = SpeechStreak::default();
+        assert!(!streak.extend(&[0.9; 5]), "160 ms is not above the minimum");
+        assert!(
+            streak.extend(&[0.4]),
+            "the threshold itself counts as speech"
+        );
+
+        let mut broken = SpeechStreak::default();
+        assert!(!broken.extend(&[0.9, 0.9, 0.9, 0.39, 0.9, 0.9, 0.9, 0.9, 0.9]));
+        assert!(broken.extend(&[0.9]), "a streak carries across blocks");
+    }
+
+    #[test]
+    #[ignore = "requires HEX_VAD_MODEL (silero-vad-v6.2-F32.gguf) and HEX_VAD_WAV (16 kHz mono PCM16)"]
+    fn the_early_check_agrees_with_a_full_run() {
+        let mut detector = SpeechDetector::load(&std::env::var("HEX_VAD_MODEL").unwrap()).unwrap();
+        let mut reader = hound::WavReader::open(std::env::var("HEX_VAD_WAV").unwrap()).unwrap();
+        let speech: Vec<f32> = reader
+            .samples::<i16>()
+            .map(|sample| f32::from(sample.unwrap()) / 32768.0)
+            .collect();
+        let mut late = vec![0.0; 2 * 16_000];
+        late.extend_from_slice(&speech);
+        assert!(detector.confirms_speech_early(&speech));
+        for samples in [vec![0.0; 5 * 16_000], speech, late] {
+            // Twice each, so a stream left behind would show on the next clip.
+            for _ in 0..2 {
+                let full = !detector.detect(&samples).unwrap().is_empty();
+                assert_eq!(detector.contains_speech(&samples), Some(full));
+            }
+        }
     }
 
     /// Speech spans (sample offsets) recorded from the former ONNX Silero
