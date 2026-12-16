@@ -60,6 +60,30 @@ local = "crates/sidenote-recorder/src/capture/loopback.rs"
 upstream = ["src/meeting/windows.rs"]
 
 [[files]]
+local = "crates/sidenote-recorder/src/capture/app_sessions.rs"
+upstream = ["src/microphone_activity/windows.rs@b8c538f81349583cc2b8ccc72a35692011a74c99"]
+
+[[files]]
+local = "crates/sidenote-recorder/src/capture/audio_source.rs"
+upstream = ["src/meeting/audio_source.rs@b8c538f81349583cc2b8ccc72a35692011a74c99"]
+
+[[files]]
+local = "crates/sidenote-recorder/src/capture/mixer.rs"
+upstream = ["src/meeting/capture/mixer.rs@b8c538f81349583cc2b8ccc72a35692011a74c99"]
+
+[[files]]
+local = "crates/sidenote-recorder/src/capture/pipewire.rs"
+upstream = [
+  "src/meeting/linux.rs@b8c538f81349583cc2b8ccc72a35692011a74c99",
+  "src/linux/pipewire.rs@b8c538f81349583cc2b8ccc72a35692011a74c99",
+  "src/microphone_activity/linux.rs@b8c538f81349583cc2b8ccc72a35692011a74c99",
+]
+
+[[files]]
+local = "crates/sidenote-recorder/src/capture/process_loopback.rs"
+upstream = ["src/meeting/windows/process_loopback.rs@b8c538f81349583cc2b8ccc72a35692011a74c99"]
+
+[[files]]
 local = "crates/sidenote-recorder/src/capture/supervisor.rs"
 upstream = ["src/meeting/capture.rs@3583bf2eeacdbceccf4f6acc91376942ee973d0a"]
 ported = ["e117dbe0cd5ede6228cc2d2734a7cb2fe8fbab3a", "8bdcb94c685670062095a827eaaf2e9fc9091450"]

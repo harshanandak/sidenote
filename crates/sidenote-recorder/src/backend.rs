@@ -7,6 +7,8 @@
 use crate::warning::TrackWarning;
 use std::{fmt, io};
 
+use crate::capture::audio_source::SourceChoice;
+
 /// Which engine records.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum BackendKind {
@@ -64,6 +66,8 @@ pub struct StartRequest {
     pub microphone: Option<String>,
     /// Record the other side of the call from the system output.
     pub system_audio: bool,
+    /// Which system audio to record when `system_audio` is on.
+    pub system_source: SourceChoice,
 }
 
 /// The backend's current state.

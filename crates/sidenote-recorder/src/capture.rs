@@ -8,7 +8,15 @@ use crate::{Source, warning::TrackWarning};
 use std::{collections::VecDeque, time::Duration};
 
 #[cfg(windows)]
+pub mod app_sessions;
+pub mod audio_source;
+#[cfg(windows)]
 pub mod loopback;
+pub mod mixer;
+#[cfg(target_os = "linux")]
+pub mod pipewire;
+#[cfg(windows)]
+pub mod process_loopback;
 pub mod supervisor;
 #[cfg(windows)]
 pub mod wasapi;

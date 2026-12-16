@@ -687,7 +687,7 @@ impl NativeRecorder {
     }
 
     /// A recorder calling `factory` for a fresh transcriber at every start,
-    /// with the real Windows capture sources.
+    /// with the real platform capture sources.
     pub fn with_transcriber_factory(
         meetings_dir: impl Into<PathBuf>,
         mut factory: impl FnMut() -> Box<dyn Transcriber> + Send + 'static,
@@ -1130,6 +1130,30 @@ impl NativeRecorder {
     }
 }
 
+/// Device capture availability for a recorder without an explicit probe.
+#[cfg(windows)]
+fn device_capture_availability() -> Availability {
+    Availability::Ready
+}
+
+/// Device capture availability for a recorder without an explicit probe.
+#[cfg(target_os = "linux")]
+fn device_capture_availability() -> Availability {
+    if crate::capture::pipewire::pw_record_available() {
+        Availability::Ready
+    } else {
+        Availability::Unavailable(crate::capture::pipewire::missing_pw_record_message())
+    }
+}
+
+/// Device capture availability for a recorder without an explicit probe.
+#[cfg(not(any(windows, target_os = "linux")))]
+fn device_capture_availability() -> Availability {
+    Availability::Unavailable(
+        "native audio capture is only available on Windows and Linux".to_owned(),
+    )
+}
+
 impl RecorderBackend for NativeRecorder {
     fn kind(&self) -> BackendKind {
         BackendKind::Native
@@ -1139,12 +1163,10 @@ impl RecorderBackend for NativeRecorder {
         if let Some(probe) = &self.availability_probe {
             return probe();
         }
-        if self.headless_sources || cfg!(windows) {
+        if self.headless_sources {
             Availability::Ready
         } else {
-            Availability::Unavailable(
-                "native audio capture is only available on Windows".to_owned(),
-            )
+            device_capture_availability()
         }
     }
 
@@ -1549,32 +1571,79 @@ impl Drop for NativeRecorder {
     }
 }
 
-/// Opens and supervises the real Windows captures for one recording.
+/// Opens one microphone capture for the recording's platform.
 #[cfg(windows)]
+fn open_microphone(
+    endpoint_id: Option<&str>,
+    clock: Instant,
+) -> Result<Box<dyn AudioSource>, RecorderError> {
+    crate::capture::wasapi::MicrophoneCapture::open(endpoint_id, clock)
+        .map(|capture| Box::new(capture) as Box<dyn AudioSource>)
+}
+
+/// Opens one microphone capture for the recording's platform.
+#[cfg(target_os = "linux")]
+fn open_microphone(
+    endpoint_id: Option<&str>,
+    clock: Instant,
+) -> Result<Box<dyn AudioSource>, RecorderError> {
+    crate::capture::pipewire::MicrophoneCapture::open(endpoint_id, clock)
+        .map(|capture| Box::new(capture) as Box<dyn AudioSource>)
+}
+
+/// Opens one system-audio capture for the recording's platform and source
+/// choice. Windows uses WASAPI process loopback for an app; Linux uses
+/// PipeWire for both choices.
+#[cfg(windows)]
+fn open_system(
+    choice: &crate::capture::audio_source::SourceChoice,
+    clock: Instant,
+) -> Result<Box<dyn AudioSource>, RecorderError> {
+    match choice {
+        crate::capture::audio_source::SourceChoice::All => {
+            crate::capture::loopback::SystemCapture::open(clock)
+                .map(|capture| Box::new(capture) as Box<dyn AudioSource>)
+        }
+        crate::capture::audio_source::SourceChoice::App { id, .. } => {
+            crate::capture::process_loopback::ProcessLoopbackCapture::open(id, clock)
+                .map(|capture| Box::new(capture) as Box<dyn AudioSource>)
+        }
+    }
+}
+
+/// Opens one system-audio capture for the recording's platform and source
+/// choice. Windows uses WASAPI process loopback for an app; Linux uses
+/// PipeWire for both choices.
+#[cfg(target_os = "linux")]
+fn open_system(
+    choice: &crate::capture::audio_source::SourceChoice,
+    clock: Instant,
+) -> Result<Box<dyn AudioSource>, RecorderError> {
+    crate::capture::pipewire::SystemCapture::open(choice.clone(), clock)
+        .map(|capture| Box::new(capture) as Box<dyn AudioSource>)
+}
+
+/// Opens and supervises the real captures for one recording.
+#[cfg(any(windows, target_os = "linux"))]
 pub fn open_device_sources(
     request: &StartRequest,
     clock: Instant,
 ) -> Result<SourcePair, RecorderError> {
     let microphone_id = request.microphone.clone();
     let reopen_id = microphone_id.clone();
-    let microphone =
-        crate::capture::wasapi::MicrophoneCapture::open(microphone_id.as_deref(), clock)?;
+    let microphone = open_microphone(microphone_id.as_deref(), clock)?;
     let microphone = crate::capture::supervisor::Supervised::new(
-        Box::new(microphone),
-        move || {
-            crate::capture::wasapi::MicrophoneCapture::open(reopen_id.as_deref(), clock)
-                .map(|capture| Box::new(capture) as Box<dyn AudioSource>)
-        },
+        microphone,
+        move || open_microphone(reopen_id.as_deref(), clock),
         Some(crate::capture::supervisor::STALL_TIMEOUT),
     );
     let system = if request.system_audio {
-        let capture = crate::capture::loopback::SystemCapture::open(clock)?;
+        let choice = request.system_source.clone();
+        let reopen_choice = choice.clone();
+        let capture = open_system(&choice, clock)?;
         Some(Box::new(crate::capture::supervisor::Supervised::new(
-            Box::new(capture),
-            move || {
-                crate::capture::loopback::SystemCapture::open(clock)
-                    .map(|capture| Box::new(capture) as Box<dyn AudioSource>)
-            },
+            capture,
+            move || open_system(&reopen_choice, clock),
             None,
         )) as Box<dyn AudioSource>)
     } else {
@@ -1586,20 +1655,20 @@ pub fn open_device_sources(
     })
 }
 
-/// Opens the real Windows captures, or refuses on other targets.
+/// Opens the real captures, or refuses on targets without native capture.
 fn open_default_sources(
     request: &StartRequest,
     clock: Instant,
 ) -> Result<SourcePair, RecorderError> {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     {
         open_device_sources(request, clock)
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = (request, clock);
         Err(RecorderError::Unavailable(
-            "native audio capture is only available on Windows".to_owned(),
+            "native audio capture is only available on Windows and Linux".to_owned(),
         ))
     }
 }
@@ -3181,6 +3250,7 @@ mod tests {
             title: Some("Session test".to_owned()),
             microphone: None,
             system_audio: true,
+            ..StartRequest::default()
         };
         let id = recorder.start(&request).unwrap();
         assert_eq!(
@@ -3274,6 +3344,7 @@ mod tests {
                 title: Some("Failing mic".to_owned()),
                 microphone: None,
                 system_audio: false,
+                ..StartRequest::default()
             })
             .unwrap();
         wait_until("the microphone failure to be delivered", || {
@@ -4039,6 +4110,7 @@ mod tests {
                 title: Some("Retry finish".to_owned()),
                 microphone: None,
                 system_audio: false,
+                ..StartRequest::default()
             })
             .unwrap();
         let folder = root.path().join(id.as_str());
@@ -4089,6 +4161,7 @@ mod tests {
                 title: Some("Panicking transcriber".to_owned()),
                 microphone: None,
                 system_audio: false,
+                ..StartRequest::default()
             })
             .unwrap();
         let folder = root.path().join(id.as_str());
@@ -4161,6 +4234,7 @@ mod tests {
                 title: Some("Blocking transcriber".to_owned()),
                 microphone: None,
                 system_audio: false,
+                ..StartRequest::default()
             })
             .unwrap();
         let folder = root.path().join(id.as_str());
@@ -4217,6 +4291,7 @@ mod tests {
                 title: Some("Dropped recorder".to_owned()),
                 microphone: None,
                 system_audio: false,
+                ..StartRequest::default()
             })
             .unwrap();
         let folder = root.path().join(id.as_str());
@@ -4250,6 +4325,7 @@ mod tests {
                 title: Some("Partial failure".to_owned()),
                 microphone: None,
                 system_audio: false,
+                ..StartRequest::default()
             })
             .unwrap();
         wait_until("the device failure to be delivered", || {
@@ -4271,6 +4347,7 @@ mod tests {
             title: Some("Busy".to_owned()),
             microphone: None,
             system_audio: false,
+            ..StartRequest::default()
         };
         let id = recorder.start(&request).unwrap();
         assert!(matches!(recorder.start(&request), Err(RecorderError::Busy)));
@@ -4314,6 +4391,7 @@ mod tests {
                     title: Some("Background load".to_owned()),
                     microphone: None,
                     system_audio: false,
+                    ..StartRequest::default()
                 };
                 let _ = start_sender.send(recorder.start(&request));
             })
@@ -4377,6 +4455,7 @@ mod tests {
                 title: Some("Buffer while loading".to_owned()),
                 microphone: None,
                 system_audio: false,
+                ..StartRequest::default()
             })
             .unwrap();
         factory_started
@@ -4457,6 +4536,7 @@ mod tests {
                 title: Some("Drain while slow".to_owned()),
                 microphone: None,
                 system_audio: false,
+                ..StartRequest::default()
             })
             .unwrap();
         factory_started
@@ -4534,6 +4614,7 @@ mod tests {
                 title: Some("Stop during model load".to_owned()),
                 microphone: None,
                 system_audio: false,
+                ..StartRequest::default()
             })
             .unwrap();
         factory_started
@@ -4607,6 +4688,7 @@ mod tests {
             title: Some("Factory error".to_owned()),
             microphone: None,
             system_audio: false,
+            ..StartRequest::default()
         };
         let id = recorder.start(&request).unwrap();
         let folder = root.path().join(id.as_str());
@@ -4645,6 +4727,7 @@ mod tests {
             title: Some("Panicking factory".to_owned()),
             microphone: None,
             system_audio: false,
+            ..StartRequest::default()
         };
         let id = recorder.start(&request).unwrap();
         let folder = root.path().join(id.as_str());
@@ -4684,6 +4767,7 @@ mod tests {
                 title: Some("Transcriber error".to_owned()),
                 microphone: None,
                 system_audio: false,
+                ..StartRequest::default()
             })
             .unwrap();
         let folder = root.path().join(id.as_str());
@@ -4760,6 +4844,7 @@ mod tests {
                 title: Some("One bad chunk".to_owned()),
                 microphone: None,
                 system_audio: false,
+                ..StartRequest::default()
             })
             .unwrap();
         let folder = root.path().join(id.as_str());
@@ -4814,6 +4899,7 @@ mod tests {
                 title: Some("Circuit breaker".to_owned()),
                 microphone: None,
                 system_audio: false,
+                ..StartRequest::default()
             })
             .unwrap();
         let folder = root.path().join(id.as_str());
@@ -4858,6 +4944,7 @@ mod tests {
                 title: Some("Salvaged chunk".to_owned()),
                 microphone: None,
                 system_audio: false,
+                ..StartRequest::default()
             })
             .unwrap();
         let folder = root.path().join(id.as_str());
@@ -4917,6 +5004,7 @@ mod tests {
                 title: Some("Fatal model".to_owned()),
                 microphone: None,
                 system_audio: false,
+                ..StartRequest::default()
             })
             .unwrap();
         let folder = root.path().join(id.as_str());
@@ -4956,6 +5044,7 @@ mod tests {
                 title: Some("Quiet tail".to_owned()),
                 microphone: None,
                 system_audio: false,
+                ..StartRequest::default()
             })
             .unwrap();
         let folder = root.path().join(id.as_str());
@@ -4998,6 +5087,7 @@ mod tests {
                 title: Some("Seam".to_owned()),
                 microphone: None,
                 system_audio: false,
+                ..StartRequest::default()
             })
             .unwrap();
         let folder = root.path().join(id.as_str());
@@ -5047,6 +5137,7 @@ mod tests {
                 title: Some("Empty seam".to_owned()),
                 microphone: None,
                 system_audio: false,
+                ..StartRequest::default()
             })
             .unwrap();
         let folder = root.path().join(id.as_str());
@@ -5096,6 +5187,7 @@ mod tests {
                 title: Some("Announcement".to_owned()),
                 microphone: None,
                 system_audio: false,
+                ..StartRequest::default()
             })
             .unwrap();
         let folder = root.path().join(id.as_str());
@@ -5138,6 +5230,7 @@ mod tests {
                 title: Some("Echo".to_owned()),
                 microphone: None,
                 system_audio: false,
+                ..StartRequest::default()
             })
             .unwrap();
         let folder = root.path().join(id.as_str());
@@ -5178,6 +5271,7 @@ mod tests {
                 title: Some("Tail only".to_owned()),
                 microphone: None,
                 system_audio: false,
+                ..StartRequest::default()
             })
             .unwrap();
         recorder.stop(&id).unwrap();
@@ -5211,6 +5305,7 @@ mod tests {
                 title: Some("Stop during start".to_owned()),
                 microphone: None,
                 system_audio: false,
+                ..StartRequest::default()
             })
         });
         let mut starting_id = None;
@@ -5325,11 +5420,7 @@ mod tests {
                     system: None,
                 })
             }),
-            || {
-                Availability::Unavailable(
-                    "native audio capture is only available on Windows".to_owned(),
-                )
-            },
+            || Availability::Unavailable("test capture unavailable".to_owned()),
         );
         assert!(matches!(
             recorder.availability(),
