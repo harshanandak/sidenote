@@ -257,8 +257,7 @@ fn needs_review(r: &MemoryRecord, today: NaiveDate) -> bool {
     }
 }
 
-/// A claim's text for a one-line row: no citation markup, no emphasis marks.
-fn plain(text: &str) -> String {
+fn strip_claim_markup(text: &str) -> String {
     let mut out = String::new();
     let mut rest = text;
     while let Some(start) = rest.find("[[") {
@@ -272,20 +271,27 @@ fn plain(text: &str) -> String {
         }
     }
     out.push_str(rest);
-    let out = out.replace(['*', '`'], "");
-    let first = out
+    out.replace(['*', '`'], "")
+}
+
+fn plain_multiline(text: &str) -> String {
+    strip_claim_markup(text)
+        .lines()
+        .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// A claim's text for a one-line row: no citation markup, no emphasis marks.
+fn plain(text: &str) -> String {
+    let stripped = strip_claim_markup(text);
+    let first = stripped
         .lines()
         .map(str::trim)
         .find(|l| !l.is_empty())
         .unwrap_or_default();
-    let mut s = String::new();
-    for w in first.split_whitespace() {
-        if !s.is_empty() {
-            s.push(' ');
-        }
-        s.push_str(w);
-    }
-    s
+    first.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn kind_label(t: RecordType) -> &'static str {
@@ -472,6 +478,7 @@ impl MemState {
         self.teams = snapshot.teams;
         self.invalidate_filter_counts();
         self.project = self.project.as_deref().map(|n| self.projects.resolve(n));
+        self.person = self.person.as_deref().map(|n| self.teams.owner_name(n));
         self.apply_file(snapshot.file);
         self.preview = snapshot.preview;
         self.legacy = snapshot.legacy;
@@ -571,7 +578,7 @@ impl MemState {
 
     pub(super) fn person_matches(&self, people: &[String]) -> bool {
         self.person.as_ref().is_none_or(|chosen| {
-            let key = sidenote::core::people::key(chosen);
+            let key = sidenote::core::people::key(&self.teams.owner_name(chosen));
             people
                 .iter()
                 .any(|name| sidenote::core::people::key(&self.teams.owner_name(name)) == key)
@@ -705,8 +712,7 @@ impl MemState {
             };
         }
         let waiting: Vec<_> = layout::proposals(self, self.kind).collect();
-        let pick = self.layout();
-        let deck = pick == layout::EffectiveLayout::Deck;
+        let deck = layout::shows_deck(self);
         let waiting = if deck && layout::pending_only(self.tab) {
             deck::ordered(waiting, meetings)
         } else {
@@ -1882,9 +1888,14 @@ fn list_column(
     let page_width = rune::memo::layout_with("memory-top", |rect| rect[2])
         .unwrap_or((list_w - 2.0 * 16.0).clamp(0.0, COLUMN));
     let width = page_width.min(COLUMN);
+    let view_width = if s.app_w.get() > 0.0 {
+        s.app_w.get()
+    } else {
+        list_w
+    };
     let lay = Lay {
-        compact: narrow || width < 700.0,
-        project: width >= 800.0,
+        compact: narrow || view_width < 700.0,
+        project: view_width >= 800.0,
     };
     let meta = m.meeting.as_ref().map(|id| {
         let title = deck::note_title_in(&s.meetings, id);
@@ -2880,8 +2891,7 @@ fn move_cursor(s: &mut State, delta: isize, tx: &mut Tx) {
         .cursor
         .as_ref()
         .and_then(|c| ids.iter().position(|i| i == c));
-    let deck =
-        layout::pending_only(s.memory.tab) && s.memory.layout() == layout::EffectiveLayout::Deck;
+    let deck = layout::pending_only(s.memory.tab) && layout::shows_deck(&s.memory);
     let next = match at {
         Some(i) if s.memory.keyboard => {
             (i as isize + delta).clamp(0, ids.len() as isize - 1) as usize
@@ -3497,7 +3507,16 @@ mod refresh_tests {
             );
             page_rect(&rt, "mprop-sample")[3]
         });
-        assert_eq!(heights, [54.0, 54.0, 54.0]);
+        assert_eq!(heights, [38.0, 38.0, 38.0]);
+        let mut narrow = memory_page_state(true);
+        narrow.sidebar_open.set(false);
+        narrow.memory.tab = Tab::All;
+        narrow.memory.layout_choice = layout::LayoutChoice::List;
+        narrow.memory.proposals = vec![sample_proposal()];
+        assert_eq!(
+            page_rect(&render_memory_page(narrow, 640.0), "mprop-sample")[3],
+            54.0
+        );
     }
 
     #[test]
@@ -4688,5 +4707,51 @@ mod refresh_tests {
         assert_eq!(m.begin_refresh(true), None);
         assert_eq!(m.finish_refresh(2, 7, Err("Stopped".into())), Some(true));
         assert_eq!(m.legacy, "previous");
+    }
+
+    #[test]
+    fn selected_person_resolves_through_new_team_aliases() {
+        let mut snap = migrated_snapshot();
+        snap.teams.teams.push(sidenote::core::Team {
+            id: "t".into(),
+            name: "Team".into(),
+            members: vec!["Alex Chen".into()],
+            aliases: [("Alex".to_string(), "Alex Chen".to_string())]
+                .into_iter()
+                .collect(),
+        });
+        let mut state = memory_page_state(true);
+        state.memory.person = Some("Alex".into());
+        state.memory.apply_snapshot(snap);
+        assert_eq!(state.memory.person.as_deref(), Some("Alex Chen"));
+        assert!(state.memory.person_matches(&["Alex".into()]));
+        assert!(state.memory.person_matches(&["Alex Chen".into()]));
+    }
+
+    #[test]
+    fn ledger_deck_fallback_uses_deck_navigation() {
+        let mut state = memory_page_state(true);
+        state.memory.layout_choice = layout::LayoutChoice::Ledger;
+        state.memory.tab = Tab::Review;
+        let mut first_raw = sample_proposal();
+        first_raw.proposal.id = "b".into();
+        first_raw.proposal.people.clear();
+        first_raw.proposal.sources = vec![MemorySource::Meeting {
+            reference: "[[note-b]]".into(),
+        }];
+        let mut second_raw = sample_proposal();
+        second_raw.proposal.id = "a".into();
+        second_raw.proposal.people.clear();
+        second_raw.proposal.sources = vec![MemorySource::Meeting {
+            reference: "[[note-a]]".into(),
+        }];
+        state.memory.proposals = vec![first_raw, second_raw];
+        assert!(layout::shows_deck(&state.memory));
+        assert_eq!(state.memory.shown_ids_in(&state.meetings), vec!["a", "b"]);
+        let mut rt = render_memory_page(state, 1320.0);
+        rt.on_key = Some(super::super::on_key);
+        assert!(rt.find("memory-deck-card").is_some());
+        memory_key(&mut rt, Key::Down);
+        assert_eq!(rt.state.memory.cursor.as_deref(), Some("b"));
     }
 }
