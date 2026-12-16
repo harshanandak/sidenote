@@ -621,18 +621,19 @@ pub(crate) fn enqueue_request(
     let _update_activity = crate::updates::activity(crate::updates::ActivityKind::NotesEnqueue)?;
     let source = core::meeting_parts::source(root, meetings, id);
     let meetings = source.as_path();
-    let revision = core::recording_source::revision::input(&meetings.join(id))?;
-    let unchanged = |job: &Job| {
-        job.input_revision.as_ref() == Some(&revision)
+    let current = || core::recording_source::revision::input(&meetings.join(id));
+    let unchanged = |job: &Job, revision: &String| {
+        job.input_revision.as_ref() == Some(revision)
             && (!matches!(job.state, JobState::Done { .. })
                 || meetings.join(id).join("english-summary.json").is_file())
     };
     // A running job holds the job lock for its whole run. An existing job that needs no
     // change answers without taking that lock, so enqueue never waits on or fails at it.
-    let keep = |job: &Job| {
-        (mode.is_none() && unchanged(job))
+    let keep = |job: &Job, revision: &String| {
+        (mode.is_none() && unchanged(job, revision))
             || (mode.is_some() && matches!(job.state, JobState::Running | JobState::Queued))
     };
+    let revision = current()?;
     let previous = read(root, id)?;
     let check = |job: Option<&Job>| {
         current_binding(root, id, job.and_then(|j| j.input_revision.as_deref()))
@@ -643,7 +644,7 @@ pub(crate) fn enqueue_request(
         Err(error) if binding_mismatch(&error) => false,
         Err(error) => return Err(error),
     };
-    if optimistic && let Some(job) = previous.filter(keep) {
+    if optimistic && let Some(job) = previous.filter(|job| keep(job, &revision)) {
         return Ok(Admission::Existing(job.generation));
     }
     let _lock = core::meeting_delete::MeetingClaim::lock(&jobs(root).join(format!("{id}.lock")))?;
@@ -651,9 +652,10 @@ pub(crate) fn enqueue_request(
     if let Some(checkpoint) = ON_ADMISSION_LOCK.take() {
         checkpoint();
     }
+    let revision = current()?;
     let previous = read(root, id)?;
     let bound = check(previous.as_ref())?;
-    if let Some(job) = previous.as_ref().filter(|job| keep(job)) {
+    if let Some(job) = previous.as_ref().filter(|job| keep(job, &revision)) {
         return Ok(Admission::Existing(job.generation.clone()));
     }
     if bound {
@@ -734,6 +736,24 @@ pub(crate) fn enqueue_request(
     next.generation = Some(generation.clone());
     store_io::write(&job_path(root, id), &next)?;
     Ok(Admission::Queued(generation))
+}
+
+/// Counts the transcript now in `folder` as the one its notes were made from, so replacing it on
+/// purpose does not remake them. The caller holds the job claim across the replacement.
+pub(in crate::core) fn keep_notes(root: &Path, folder: &Path, id: &str) -> io::Result<()> {
+    if !folder.join("english-summary.json").is_file() || summary_is_blank(folder) {
+        return Ok(());
+    }
+    let mut job = read(root, id)?.unwrap_or_else(|| {
+        let mut job = Job::new(None, &NotesSettings::default());
+        job.state = JobState::Done {
+            fallback: false,
+            tasks_failed: !folder.join("tasks.json").is_file(),
+        };
+        job
+    });
+    job.input_revision = Some(core::recording_source::revision::input(folder)?);
+    store_io::write(&job_path(root, id), &job)
 }
 
 /// A readable summary file with no notes or tasks, such as one that holds only a title.

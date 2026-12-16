@@ -314,8 +314,12 @@ impl<'a> Target<'a> {
     }
 
     /// Puts `next` in place of `current` and keeps `current` as the previous transcript. On
-    /// failure `current` and the previous transcript stay, and the user is told `failed`.
+    /// failure `current` and the previous transcript stay, and the user is told `failed`. The
+    /// meeting's notes are not remade either way.
     fn replace(&self, current: &Saved, next: &Saved, failed: &str) -> Result<(), Failure> {
+        let _notes =
+            notes::queue::try_job_claim(self.state, &self.id).map_err(|_| Failure::from(BUSY))?;
+        self.check_idle()?;
         let (swapping, previous) = (self.folder.join(SWAPPING), self.folder.join(PREVIOUS));
         let saved = serde_json::to_vec(current).map_err(|_| failed)?;
         if saved.len() as u64 > PREVIOUS_MAX {
@@ -339,7 +343,7 @@ impl<'a> Target<'a> {
         };
         let swapped =
             publish(next).and_then(|()| crate::platform::replace_file(&swapping, &previous));
-        swapped.map_err(|error| {
+        let swapped = swapped.map_err(|error| {
             let undone = publish(current);
             crate::listener::log(&format!(
                 "retranscribe publish failed kind={:?} restored={}",
@@ -353,7 +357,11 @@ impl<'a> Target<'a> {
                 "Could not save the new transcript. Choose Restore previous transcript to get the old one back."
                     .into()
             }
-        })
+        });
+        if let Err(error) = notes::queue::keep_notes(self.state, &self.folder, &self.id) {
+            crate::listener::log(&format!("retranscribe keep notes failed: {error}"));
+        }
+        swapped
     }
 }
 
@@ -516,7 +524,7 @@ pub fn has_previous(meeting: &Meeting) -> bool {
 }
 
 /// Swaps the transcript with the one the last run replaced, so restoring twice changes nothing.
-/// The routed text comes back too, so it is not routed again.
+/// The routed text comes back too, so this does not ask for routing.
 pub fn restore(meeting: &Meeting) -> Result<(), Failure> {
     restore_in(&super::state_dir(), &super::meetings_dir(), meeting)
 }

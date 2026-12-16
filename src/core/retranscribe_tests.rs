@@ -235,6 +235,34 @@ fn a_failed_swap_keeps_both_transcripts() {
 }
 
 #[test]
+fn automatic_notes_are_not_remade_from_the_new_transcript() {
+    let f = Fixture::new();
+    let meeting = f.plain();
+    let root = f.root.path();
+    let summary = meeting.folder.join("english-summary.json");
+    let saved = r#"{"title":"Map","verify":["Print the map"]}"#;
+    fs::write(&summary, saved).unwrap();
+    notes::queue::keep_notes(root, &meeting.folder, &meeting.id).unwrap();
+    let catch_up = || {
+        let settings = notes::NotesSettings::default();
+        let recordings = f.recordings();
+        let admission =
+            notes::queue::enqueue_request(root, &recordings, &meeting.id, None, &settings, false);
+        assert!(matches!(
+            admission.unwrap(),
+            notes::queue::Admission::Existing(_)
+        ));
+        assert!(!notes::queue::active(root, &meeting.id).unwrap());
+        assert_eq!(text(summary.clone()), saved);
+    };
+    catch_up();
+    assert_eq!(f.run(&meeting, "naye shabd"), Ok(true));
+    catch_up();
+    f.restore(&meeting).unwrap();
+    catch_up();
+}
+
+#[test]
 fn saving_and_cancelling_exclude_each_other() {
     let handle = Handle::default();
     assert!(handle.start_saving());
