@@ -106,15 +106,38 @@ pub(crate) struct TrackLevel {
     blocks: VecDeque<Block>,
     current: Block,
     samples: usize,
+    /// Samples of a 20 ms frame that the next call completes.
+    partial: Vec<f32>,
 }
 
 impl TrackLevel {
-    /// Takes the next 20 ms frame of the track's own, captured audio.
-    pub(crate) fn hear(&mut self, frame: &[f32]) {
-        self.current.hear(frame_dbfs(frame));
-        self.samples += frame.len();
-        if self.samples >= BLOCK {
-            self.samples -= BLOCK;
+    /// Takes the next samples of the track's own, captured audio. Only whole
+    /// 20 ms frames are measured, so a click split between two packets is
+    /// still one frame.
+    pub(crate) fn hear(&mut self, mut samples: &[f32]) {
+        while !samples.is_empty() {
+            let take = (FRAME - self.partial.len()).min(samples.len());
+            self.partial.extend_from_slice(&samples[..take]);
+            samples = &samples[take..];
+            if self.partial.len() == FRAME {
+                self.current.hear(frame_dbfs(&self.partial));
+                self.partial.clear();
+                self.advance(FRAME);
+            }
+        }
+    }
+
+    /// Moves the window past `gap` samples the device did not deliver.
+    pub(crate) fn skip(&mut self, gap: usize) {
+        self.partial.clear();
+        self.advance(gap);
+    }
+
+    fn advance(&mut self, samples: usize) {
+        self.samples += samples;
+        let finished = self.samples / BLOCK;
+        self.samples %= BLOCK;
+        for _ in 0..finished.min(WINDOW + 1) {
             if self.blocks.len() == WINDOW {
                 self.blocks.pop_front();
             }
@@ -302,6 +325,19 @@ mod tests {
         let (without, with) = (decision(&quiet), decision(&clicked));
         assert!(with > 25.0, "{with}");
         assert!((with - without).abs() < 1.0, "{without} {with}");
+    }
+
+    #[test]
+    fn a_click_split_between_two_packets_is_still_one_click() {
+        let mut samples = noise(-48.0, 10 * BLOCK);
+        let boundary = FRAME * 3 + FRAME / 2;
+        samples[boundary - 1] = 0.3;
+        samples[boundary] = 0.3;
+        let mut level = TrackLevel::default();
+        for packet in samples.chunks(FRAME / 2) {
+            level.hear(packet);
+        }
+        assert!(gain_db(level.gain()) > 25.0, "{}", gain_db(level.gain()));
     }
 
     #[test]

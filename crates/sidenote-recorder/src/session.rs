@@ -1828,6 +1828,7 @@ impl Pipeline {
             }
             self.chunk_start = self.fed;
             self.padded += gap;
+            self.level.skip(gap);
         }
         Ok(())
     }
@@ -5749,6 +5750,36 @@ mod tests {
         let mut error = None;
         pipeline.handle_packet(packet, &mut envelope, &jobs, &mut open, &levels, &mut error);
         error
+    }
+
+    /// The gain after normal speech, a device gap of `gap_s`, then quiet speech.
+    fn gain_after_gap(gap_s: u64) -> f32 {
+        let root = tempfile::tempdir().unwrap();
+        let mut pipeline = Pipeline::new(
+            Source::Microphone,
+            None,
+            root.path().join("microphone.wav"),
+            "microphone.wav",
+            Arc::new(AtomicBool::new(false)),
+        );
+        let mut seed = 11;
+        for (level_db, arrival_us, resumed) in [
+            (-20.0, 1_000_000, false),
+            (-48.0, (gap_s + 2) * 1_000_000, true),
+        ] {
+            let packet = Packet {
+                samples: level_noise(1_000, level_db, &mut seed),
+                ..pipeline_packet(16_000, 0, arrival_us, resumed)
+            };
+            assert_eq!(drive_pipeline(&mut pipeline, packet), None);
+        }
+        pipeline.level.gain()
+    }
+
+    #[test]
+    fn speech_before_a_long_device_gap_no_longer_counts_as_recent() {
+        assert_eq!(gain_after_gap(20), 1.0);
+        assert!(gain_after_gap(61) > 10.0);
     }
 
     #[test]
