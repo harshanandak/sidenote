@@ -734,29 +734,47 @@ pub fn keycap(s: impl Into<String>, p: Palette) -> El {
 
 /// A short confirmation, pinned above the bottom controls. It slides in and fades; Rune
 /// shortens that to a fade when the system asks for reduced motion.
-pub fn toast(text_: &str, p: Palette) -> El {
-    toast_with_action(text_, None, p)
-}
-pub fn toast_with_action(text_: &str, action: Option<El>, p: Palette) -> El {
+///
+/// `on_toast` is the palette of the opposite theme: the toast's ground is the page's ink, so its
+/// mark and `action` take colours made for that ground. The kit toast keeps its message on one
+/// line, so a long one is broken here to fit the window.
+pub fn toast(
+    text_: &str,
+    action: Option<El>,
+    (window_w, bottom): (f32, f32),
+    p: Palette,
+    on_toast: Palette,
+) -> El {
+    const STYLE: rune::TextStyle = rune::TextStyle::new(12.5, 500.0).lh(18.0);
+    const MAX_TEXT: f32 = 420.0;
+    const GUTTERS: f32 = 24.0;
+    const PADDING: f32 = 28.0;
+    const MARK_AND_GAP: f32 = 30.0;
+    const ACTION_AND_GAP: f32 = 84.0;
+    let action_w = if action.is_some() {
+        ACTION_AND_GAP
+    } else {
+        0.0
+    };
+    let room = (window_w - GUTTERS - PADDING - MARK_AND_GAP - action_w).clamp(80.0, MAX_TEXT);
+    let message = rune::text::measure_line_metrics(text_, STYLE, Some(room))
+        .into_iter()
+        .map(|line| text_[line.range].trim_end())
+        .collect::<Vec<_>>()
+        .join("\n");
     col()
         .key("toast")
-        .pin(Some(0.0), None, Some(0.0), Some(96.0))
+        .pin(Some(0.0), None, Some(0.0), Some(bottom))
         .px(12.0)
         .items_center()
         .child(
-            row()
-                .gap(8.0)
-                .items_center()
-                .px(16.0)
-                .py(8.0)
-                .radius(999.0)
-                .fill(p.card)
-                .border(1.0, p.line)
-                .shadow(4.0, 16.0, p.shadow)
-                .transition(super::ask::rise(8.0))
-                .child(label("\u{2713}", 13.0, 700.0, p.ok))
-                .child(roles::CONTROL.wrap(text_, p.ink))
-                .children(action),
+            super::kit::toast::toast(
+                message,
+                Some(label("\u{2713}", 13.0, 700.0, on_toast.ok)),
+                action,
+                p,
+            )
+            .transition(super::ask::rise(8.0)),
         )
 }
 
