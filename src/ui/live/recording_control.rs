@@ -4,8 +4,10 @@ use super::meeting_state::recording_elapsed_secs;
 use super::*;
 use crate::ui::{
     ask::DOCK_BUTTON,
-    widgets::{ButtonDisabled, dot},
+    kit::tokens::Size,
+    widgets::{ButtonDisabled, ButtonRole, button, dot},
 };
+use rune_motion::{Beat, Easing, Sequence};
 use sidenote::core::{
     self,
     live::{RECOVERY_START_TOLERANCE_MS, STOP_START_TOLERANCE_MS},
@@ -272,11 +274,41 @@ fn flat_logo(logo: El) -> El {
         .corners([END, 0.0, 0.0, END])
 }
 
+/// One slow breath of the recording wave. Reduced motion holds the first pose.
+const WAVE_PULSE: &[Beat] = &[
+    Beat::new(0.0),
+    Beat::new(0.7).scale(0.84).easing(Easing::EASE_IN_OUT),
+    Beat::new(1.4).easing(Easing::EASE_IN_OUT),
+];
+
+/// [`pill::logo`]'s pause button, with the graphic as its own layer so the wave
+/// can move while the button, its hover and its focus ring keep still.
+fn pause_logo(p: Palette, status: RecordingStatus) -> El {
+    /// The middle of the 22 px mark, which sits 8 px into its 32 px box.
+    const MARK_CENTER: f32 = 19.0 / Size::LIVE_PILL;
+    let graphic = pill::held_logo(p, status)
+        .a11y_hidden()
+        .inert()
+        .origin(MARK_CENTER, 0.5)
+        .absolute(0.0, (pill::CAPSULE_HEIGHT - Size::LIVE_PILL) / 2.0);
+    button("", "meeting-pause", ButtonRole::Ghost, p)
+        .size(Size::LIVE_PILL, pill::CAPSULE_HEIGHT)
+        .px(0.0)
+        .label("Pause recording")
+        .help("Pause")
+        .help_above()
+        .child(if status == RecordingStatus::Recording {
+            graphic.sequence(Sequence::new(WAVE_PULSE).repeating())
+        } else {
+            graphic
+        })
+}
+
 fn pause_capsule(s: &State, p: Palette, view: &meeting_state::MeetingView, id: String) -> El {
     let status = control_status(s, view);
     let wire_id = crate::ui::hex::recording_id(s);
     let start_ms = crate::ui::hex::recording_start_ms(s);
-    let pause = flat_logo(pill::logo(p, false, status)).focus_return("live-title");
+    let pause = flat_logo(pause_logo(p, status)).focus_return("live-title");
     let unavailable = if s.native_backend_owns() {
         super::super::hex::stop_blocked(s)
     } else {
@@ -2140,6 +2172,42 @@ mod tests {
         }
         for (context, place) in &places {
             assert_eq!(*place, places[0].1, "{context} moved");
+        }
+    }
+
+    #[test]
+    fn only_the_recording_wave_moves() {
+        use RecordingStatus::{Paused, Recording, Unknown};
+        for (scene, reduced, status) in [
+            ("recording", false, Recording),
+            ("recording", true, Recording),
+            ("recording", false, Unknown),
+            ("paused", false, Paused),
+        ] {
+            let mut state = isolated_state();
+            super::super::parts_scene(&mut state, scene);
+            if status == Recording {
+                let mut seen = crate::ui::ask_switch_tests::hex_engine_recording();
+                let session = state.live.as_ref().unwrap().session.clone().unwrap();
+                seen.recording.as_mut().unwrap().id = Some(session.parts[0].id.clone());
+                state.hex.status = Some(Ok(seen));
+            }
+            assert_eq!(status_of(&state), status);
+            let mut rt = render_finishing(state);
+            rt.set_system_reduced_motion(reduced);
+            settle_transcript(&mut rt);
+            let place = |rt: &Runtime<State>| {
+                ["recording-logo-pill", "ask-pill"].map(|key| rt.presented(key).unwrap())
+            };
+            let (still, mut low) = (place(&rt), f32::MAX);
+            for _ in 0..28 {
+                rt.frame(0.05);
+                low = low.min(rt.presented_pose("recording-pill-mark").unwrap().scale());
+                assert_eq!(place(&rt), still, "{status:?}");
+            }
+            let moves = status == Recording && !reduced;
+            let seen = (low < 0.86, low == 1.0);
+            assert_eq!(seen, (moves, !moves), "{status:?} {reduced} {low}");
         }
     }
 
