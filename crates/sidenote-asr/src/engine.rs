@@ -36,6 +36,32 @@ const VOCABULARY_BOOST_NATS: f32 = 2.5;
 /// only repeat work.
 const RECENT_RUN: Duration = Duration::from_secs(60);
 
+/// A discrete GPU can power itself down well inside [`RECENT_RUN`]: NVIDIA's
+/// Runtime D3 suspends a hybrid laptop's GPU after about 8 s idle, and its
+/// next run pays about 2 s to resume (Hex #4046). On one, only a run this
+/// recent skips a prewarm.
+const DISCRETE_GPU_RECENT_RUN: Duration = Duration::from_secs(4);
+
+/// How often an active recording asks the engine to prewarm a discrete GPU.
+/// Together with [`DISCRETE_GPU_RECENT_RUN`], the GPU runs at least every 6 s
+/// while audio is arriving and stays awake through pauses.
+pub(crate) const PREWARM_RESEND: Duration = Duration::from_secs(2);
+
+/// Whether a recording that last requested a prewarm at `last_sent` sends
+/// another at `now`: the first at once, then every [`PREWARM_RESEND`].
+pub(crate) fn prewarm_due(last_sent: Option<Instant>, now: Instant) -> bool {
+    last_sent.is_none_or(|sent| now.saturating_duration_since(sent) >= PREWARM_RESEND)
+}
+
+/// How recent a run must be to skip a prewarm, on a discrete GPU or not.
+fn recent_run_window(discrete_gpu: bool) -> Duration {
+    if discrete_gpu {
+        DISCRETE_GPU_RECENT_RUN
+    } else {
+        RECENT_RUN
+    }
+}
+
 thread_local! {
     static JOB_CANCEL: RefCell<Option<transcribe_cpp::CancelToken>> = const { RefCell::new(None) };
 }
@@ -329,9 +355,14 @@ impl OfflineGgufSession {
         }
     }
 
-    /// Whether a run completed within [`RECENT_RUN`].
-    fn ran_recently(&self) -> bool {
-        ran_within(self.last_run, Instant::now(), RECENT_RUN)
+    /// Whether a run completed within [`recent_run_window`]: [`RECENT_RUN`],
+    /// or [`DISCRETE_GPU_RECENT_RUN`] on a discrete GPU (Hex #4046).
+    fn ran_recently(&self, discrete_gpu: bool) -> bool {
+        ran_within(
+            self.last_run,
+            Instant::now(),
+            recent_run_window(discrete_gpu),
+        )
     }
 
     fn run(
@@ -697,6 +728,8 @@ pub(crate) struct AsrEngine {
     gpu: bool,
     vocabulary: Vec<String>,
     backend_label: String,
+    discrete_gpu: bool,
+    last_prewarm_check: Option<Instant>,
     base_options: RunOptions,
     finest_timestamps: TimestampKind,
     max_audio_samples: Option<usize>,
@@ -741,10 +774,14 @@ impl AsrEngine {
                 ..Default::default()
             },
         )?;
-        let backend_label = match model.device() {
-            Ok(device) if device.kind == "vulkan" => "vulkan".to_string(),
-            Ok(device) if device.device_type == DeviceType::Cpu => "cpu".to_string(),
-            Ok(device) if !device.kind.is_empty() => device.kind.clone(),
+        let device = model.device().ok();
+        let discrete_gpu = device
+            .as_ref()
+            .is_some_and(|device| matches!(device.device_type, DeviceType::Gpu));
+        let backend_label = match device.as_ref() {
+            Some(device) if device.kind == "vulkan" => "vulkan".to_string(),
+            Some(device) if device.device_type == DeviceType::Cpu => "cpu".to_string(),
+            Some(device) if !device.kind.is_empty() => device.kind.clone(),
             _ => {
                 let reported = model.backend();
                 if reported.is_empty() {
@@ -779,6 +816,8 @@ impl AsrEngine {
             gpu,
             vocabulary: vocabulary.to_vec(),
             backend_label,
+            discrete_gpu,
+            last_prewarm_check: None,
             base_options: RunOptions {
                 timestamps,
                 ..Default::default()
@@ -844,6 +883,29 @@ impl AsrEngine {
         Ok(Some(primary))
     }
 
+    /// Brings an idle model's weights back before audio arrives, as loading
+    /// does; a model that ran recently is already warm. On a discrete GPU
+    /// "recently" is [`DISCRETE_GPU_RECENT_RUN`], since the GPU itself may
+    /// have suspended (Hex #4046).
+    pub(crate) fn prewarm(&mut self) {
+        if self.session.ran_recently(self.discrete_gpu) {
+            return;
+        }
+        let _ = self.warm_on_silence();
+    }
+
+    /// Re-warms a runtime-suspending discrete GPU at most once every
+    /// [`PREWARM_RESEND`] while audio activity (such as VAD detection) keeps
+    /// arriving between transcription chunks. CPU and integrated GPUs are
+    /// no-ops here so they stay idle between chunks.
+    pub(crate) fn keep_discrete_gpu_warm(&mut self, now: Instant) {
+        if !self.discrete_gpu || !prewarm_due(self.last_prewarm_check, now) {
+            return;
+        }
+        self.last_prewarm_check = Some(now);
+        self.prewarm();
+    }
+
     /// Transcribes 16 kHz mono `samples`; word times are relative to their
     /// start. A model idle past [`RECENT_RUN`] is warmed first.
     pub(crate) fn transcribe(
@@ -853,7 +915,7 @@ impl AsrEngine {
         vad: Option<&mut SpeechDetector>,
     ) -> Result<ChunkedTranscript, TranscribeFailure> {
         let hint = self.language_hint(language)?;
-        if !self.session.ran_recently() {
+        if !self.session.ran_recently(false) {
             match self.warm_on_silence() {
                 Ok(()) | Err(_) => {}
             }
@@ -896,6 +958,54 @@ mod tests {
             Some(now - Duration::from_secs(60)),
             now,
             window
+        ));
+    }
+
+    #[test]
+    fn a_discrete_gpu_prewarms_after_a_few_idle_seconds() {
+        let discrete = recent_run_window(true);
+        assert!(discrete < Duration::from_secs(8), "{discrete:?}");
+        assert_eq!(recent_run_window(false), RECENT_RUN);
+        let now = Instant::now();
+        assert!(!ran_within(
+            Some(now - Duration::from_secs(10)),
+            now,
+            discrete
+        ));
+    }
+
+    #[test]
+    fn a_recording_rewarms_a_discrete_gpu_before_it_can_suspend() {
+        let start = Instant::now();
+        assert!(prewarm_due(None, start), "the first prewarm goes at once");
+        assert!(!prewarm_due(
+            Some(start),
+            start + Duration::from_millis(1_999)
+        ));
+        assert!(prewarm_due(Some(start), start + PREWARM_RESEND));
+
+        let mut last_run = start - Duration::from_millis(3_900);
+        let mut last_sent = None;
+        let mut longest_gap = Duration::ZERO;
+        let mut now = start;
+        while now < start + Duration::from_secs(30) {
+            if prewarm_due(last_sent, now) {
+                last_sent = Some(now);
+                if !ran_within(Some(last_run), now, recent_run_window(true)) {
+                    last_run = now;
+                }
+            }
+            longest_gap = longest_gap.max(now - last_run);
+            now += Duration::from_millis(20);
+        }
+        assert!(
+            longest_gap < Duration::from_secs(8),
+            "the GPU went {longest_gap:?} without a run"
+        );
+        assert!(ran_within(
+            Some(start),
+            start + Duration::from_secs(30),
+            recent_run_window(false)
         ));
     }
 

@@ -2,7 +2,7 @@
 //! compact `.k-seg` pair from the same benchmark sheet.
 use super::tokens::{Elevation, Radius, Size, Space};
 use crate::ui::theme::Palette;
-use rune::{Cursor, El, TextStyle, row, text};
+use rune::{Cursor, El, IntoTextStr, TextStyle, row, text};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SegmentedVariant {
@@ -22,7 +22,7 @@ struct SegmentLook {
     selected_fill: fn(Palette) -> rune::Color,
 }
 
-fn look(variant: SegmentedVariant) -> SegmentLook {
+const fn look(variant: SegmentedVariant) -> SegmentLook {
     match variant {
         SegmentedVariant::Regular => SegmentLook {
             height: Size::CONTROL,
@@ -101,7 +101,7 @@ pub fn segment(
 /// A plain segment label at the variant's size. Selected labels are semibold ink;
 /// the rest are regular soft.
 pub fn segment_label(
-    label: impl Into<String>,
+    label: impl IntoTextStr,
     selected: bool,
     variant: SegmentedVariant,
     p: Palette,
@@ -109,7 +109,7 @@ pub fn segment_label(
     let look = look(variant);
     let weight = if selected { 600.0 } else { 400.0 };
     let ink = if selected { p.ink } else { p.soft };
-    text(label.into())
+    text(label)
         .font(TextStyle::new(look.font_size, weight).lh(look.font_lh))
         .color(ink)
 }

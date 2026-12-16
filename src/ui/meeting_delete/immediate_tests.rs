@@ -1,5 +1,5 @@
 use super::{tests::*, *};
-use rune::{Runtime, accesskit::Live};
+use rune::{Runtime, rune_a11y::Live};
 use serde_json::json;
 use std::{fs, sync::mpsc, time::Instant};
 

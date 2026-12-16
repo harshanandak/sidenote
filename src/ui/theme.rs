@@ -1331,8 +1331,7 @@ mod quiet_ink_switch_tests {
 #[cfg(test)]
 mod type_and_contrast_tests {
     use super::*;
-    use parley::PositionedLayoutItem;
-    use rune::text::TextSystem;
+    use rune::text::{PositionedItem, TextSystem};
 
     const HINDI: &str = "\u{92f}\u{939} \u{90f}\u{915} \u{92a}\u{930}\u{940}\u{915}\u{94d}\u{937}\u{923} \u{935}\u{93e}\u{915}\u{94d}\u{92f} \u{939}\u{948}";
     const TELUGU: &str = "\u{c07}\u{c26}\u{c3f} \u{c12}\u{c15} \u{c2a}\u{c30}\u{c40}\u{c15}\u{c4d}\u{c37} \u{c35}\u{c3e}\u{c15}\u{c4d}\u{c2f}\u{c02}";
@@ -1342,7 +1341,7 @@ mod type_and_contrast_tests {
         let mut ids = Vec::new();
         for line in layout.lines() {
             for item in line.items() {
-                if let PositionedLayoutItem::GlyphRun(run) = item {
+                if let PositionedItem::GlyphRun(run) = item {
                     ids.extend(run.glyphs().map(|g| g.id));
                 }
             }

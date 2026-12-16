@@ -86,9 +86,10 @@ impl Worker {
                 Err(load_error) => error(None, ErrorKind::Model, load_error.to_string()),
             };
         }
-        if let Some(asr) = self.asr.as_ref()
+        if let Some(asr) = self.asr.as_mut()
             && asr.matches(kind, &model_path, &vocabulary, gpu)
         {
+            asr.prewarm();
             let backend = asr.backend_label().to_string();
             return Response::Loaded { kind, backend };
         }
@@ -192,6 +193,9 @@ impl Worker {
                 ErrorKind::Protocol,
                 format!("expected {ASR_SAMPLE_RATE} Hz audio, got {sample_rate} Hz"),
             );
+        }
+        if let Some(asr) = self.asr.as_mut() {
+            asr.keep_discrete_gpu_warm(std::time::Instant::now());
         }
         match self.vad.as_mut() {
             Some(detector) => match detector.detect(samples) {

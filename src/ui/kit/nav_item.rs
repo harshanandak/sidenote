@@ -41,7 +41,7 @@ pub fn nav_item(
         NavItemVariant::Regular => (Size::NAV, Space::X10),
         NavItemVariant::Compact => (Size::CONTROL, Space::X8),
     };
-    row()
+    let mut item = row()
         .w_full()
         .h(height)
         .gap(Space::X9)
@@ -49,14 +49,17 @@ pub fn nav_item(
         .px(px)
         .radius(Radius::NAV)
         .fill(if selected { p.sel } else { p.side })
-        .hover(if selected { p.sel } else { p.chip })
         .role("button")
         .label(label.clone())
         .focusable(true)
         .cursor(Cursor::Pointer)
         .children(leading)
         .child(role.line(label, ink).grow(1.0))
-        .children(trailing)
+        .children(trailing);
+    if !selected {
+        item = item.hover(p.chip);
+    }
+    item
 }
 
 #[cfg(test)]

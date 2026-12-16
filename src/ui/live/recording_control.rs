@@ -1630,7 +1630,7 @@ mod tests {
                 assert_eq!(
                     rt.accessibility_tree().nodes.iter().any(|(_, node)| {
                         node.label() == Some(DELAYED)
-                            && node.live() == Some(rune::accesskit::Live::Polite)
+                            && node.live() == Some(rune::rune_a11y::Live::Polite)
                     }),
                     delayed,
                     "{context}: delayed copy should have its own polite status"

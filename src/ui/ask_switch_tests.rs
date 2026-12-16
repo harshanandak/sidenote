@@ -5068,7 +5068,7 @@ fn assert_ask_error_name(rt: &Runtime<State>, detail: &str) {
         .map(|(_, node)| node)
         .find(|node| node.author_id() == Some("ask-answer-error"))
         .unwrap();
-    assert_eq!(alert.role(), rune::accesskit::Role::Alert);
+    assert_eq!(alert.role(), rune::rune_a11y::Role::Alert);
     assert_eq!(
         alert.label(),
         Some(format!("Could not answer. {detail}").as_str())
@@ -5155,7 +5155,7 @@ fn ask_error_actions_fit_beside_the_transcript_and_the_tasks_pane() {
         ] {
             assert!(tree.nodes.iter().any(|(_, node)| {
                 node.author_id() == Some(key)
-                    && node.role() == rune::accesskit::Role::Button
+                    && node.role() == rune::rune_a11y::Role::Button
                     && node.label() == Some(name)
             }));
         }

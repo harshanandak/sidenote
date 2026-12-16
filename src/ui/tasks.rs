@@ -4886,7 +4886,7 @@ mod tests {
             .find(|(_, node)| node.label() == Some("Due date"));
         assert_eq!(
             due.unwrap().1.toggled(),
-            Some(rune::accesskit::Toggled::False)
+            Some(rune::rune_a11y::Toggled::False)
         );
     }
 

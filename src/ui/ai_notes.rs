@@ -1449,7 +1449,7 @@ mod tests {
 
     #[test]
     fn summary_switch_and_privacy_report_the_same_saved_setting() {
-        use rune::accesskit::{Role, Toggled};
+        use rune::rune_a11y::{Role, Toggled};
 
         crate::test_paths::isolate();
         let mut rt = rune::Runtime::new(

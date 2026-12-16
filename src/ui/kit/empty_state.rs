@@ -1,16 +1,14 @@
 //! The locked empty-state primitive.
 use super::tokens::Space;
 use crate::ui::theme::Palette;
-use rune::{El, TextStyle, col, text};
+use rune::{El, IntoTextStr, TextStyle, col, text};
 
 pub fn empty_state(
-    title: impl Into<String>,
-    body: impl Into<String>,
+    title: impl IntoTextStr,
+    body: impl IntoTextStr,
     action: Option<El>,
     p: Palette,
 ) -> El {
-    let title: String = title.into();
-    let body: String = body.into();
     col()
         .w_full()
         .min_w(0.0)

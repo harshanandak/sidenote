@@ -1284,7 +1284,7 @@ mod tests {
 
     #[test]
     fn annotation_details_use_shared_layout_and_loading_status() {
-        use rune::{Env, Runtime, accesskit::Role, text::TextSystem};
+        use rune::{Env, Runtime, rune_a11y::Role, text::TextSystem};
         use sidenote::core::annotations::notebook::Notebook;
 
         let root = tempfile::tempdir().unwrap();
