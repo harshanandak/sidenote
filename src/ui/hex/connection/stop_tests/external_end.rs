@@ -279,7 +279,7 @@ fn failed_save_retains_ownership_and_retries_only_a_matching_record() {
         report(&api, &mut state, "idle", None);
         ui::poll(&mut state, 0.0, &mut Tx::default());
         assert_recording(&state, id);
-        let error = "Could not save that the recording ended in Hex.";
+        let error = "Could not save that the recording ended.";
         assert_eq!(state.hex.error, Some(error));
         fs::remove_dir(lock).unwrap();
         if id == FIRST {

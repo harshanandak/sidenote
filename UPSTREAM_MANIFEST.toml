@@ -62,6 +62,7 @@ upstream = ["src/meeting/windows.rs"]
 [[files]]
 local = "crates/sidenote-recorder/src/capture/supervisor.rs"
 upstream = ["src/meeting/capture.rs@3583bf2eeacdbceccf4f6acc91376942ee973d0a"]
+ported = ["e117dbe0cd5ede6228cc2d2734a7cb2fe8fbab3a", "8bdcb94c685670062095a827eaaf2e9fc9091450"]
 
 [[files]]
 local = "crates/sidenote-recorder/src/capture/wasapi.rs"
@@ -153,7 +154,7 @@ upstream = [
   "src/meeting.rs",
   "src/meeting/transcript/rolling.rs@3c39a2ef3de40048088335c9e22f86084e57ce4b",
 ]
-ported = ["3c39a2ef3de40048088335c9e22f86084e57ce4b", "b09efa75e0becc094ecad1067b54ea73dd21279e", "80b2f786e4b040e903d80ce06b99e8acd9a42b5e", "f6c628d5cca4f8017a814e4b93229b817ac5b8fd", "220f9d4fbff3b10371851949fc669e64920e4824"]
+ported = ["3c39a2ef3de40048088335c9e22f86084e57ce4b", "b09efa75e0becc094ecad1067b54ea73dd21279e", "80b2f786e4b040e903d80ce06b99e8acd9a42b5e", "f6c628d5cca4f8017a814e4b93229b817ac5b8fd", "220f9d4fbff3b10371851949fc669e64920e4824", "7acd38de591aa2ae7bc2238ddd12e22afbe5d6ce"]
 
 [[files]]
 local = "crates/sidenote-recorder/src/session/retranscribe.rs"
@@ -176,6 +177,7 @@ ported = ["b09efa75e0becc094ecad1067b54ea73dd21279e", "f6c628d5cca4f8017a814e4b9
 [[files]]
 local = "crates/sidenote-recorder/src/warning.rs"
 upstream = ["src/meeting/warning.rs"]
+ported = ["e117dbe0cd5ede6228cc2d2734a7cb2fe8fbab3a", "8bdcb94c685670062095a827eaaf2e9fc9091450"]
 
 [[files]]
 local = "crates/sidenote-recorder/src/watcher.rs"

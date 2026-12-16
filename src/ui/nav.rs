@@ -747,11 +747,8 @@ fn listener_error_block(error: Option<&str>, heal_unfinished: bool) -> Option<&s
     error.filter(|_| !heal_unfinished)
 }
 
-fn start_meeting_control<'a>(
-    s: &'a State,
-    name: &str,
-    control: El,
-) -> (El, Option<(&'a str, bool)>) {
+/// Why New meeting cannot start now, and whether the listener popover offers a retry.
+fn start_meeting_block(s: &State) -> Option<(&str, bool)> {
     use super::live::Phase;
     let phase = s
         .live
@@ -762,30 +759,56 @@ fn start_meeting_control<'a>(
                 .is_none_or(|session| session.phase != core::meeting_parts::Phase::Ended)
         })
         .map(|live| live.phase);
-    let blocked = if cfg!(windows) && phase == Some(Phase::Paused) && !s.hex_stop_pending() {
-        Some("Finish the paused meeting first")
-    } else if let Some(error) = listener_error_block(
+    if cfg!(windows) && phase == Some(Phase::Paused) && !s.hex_stop_pending() {
+        return Some(("Finish the paused meeting first", false));
+    }
+    if let Some(error) = listener_error_block(
         super::updates::listener_problem(s),
         s.updates.listener_heal_unfinished(),
     ) {
+        return Some((error, true));
+    }
+    hex::start_blocked(s)
+        .or(match phase {
+            Some(Phase::Starting | Phase::Recording) => Some("A meeting is already in progress"),
+            _ => None,
+        })
+        .map(|reason| (reason, false))
+}
+
+/// Ctrl+N: the New meeting button's press, or a toast with the reason it is unavailable.
+pub(super) fn start_meeting_key(s: &mut State, tx: &mut rune::Tx) {
+    match start_meeting_block(s).map(|(reason, _)| reason.to_owned()) {
+        Some(reason) => s.show_toast_for(reason, std::time::Duration::from_secs(4), tx),
+        None => {
+            s.updates.listener_open.set(None);
+            s.new_meeting();
+        }
+    }
+}
+
+fn start_meeting_control<'a>(
+    s: &'a State,
+    name: &str,
+    control: El,
+) -> (El, Option<(&'a str, bool)>) {
+    let block = start_meeting_block(s);
+    if let Some((error, true)) = block {
         let trigger = control
             .label(format!("{name} ({error})"))
             .help(error)
             .aria_disabled(true)
             .aria_disabled_pressable(true)
             .focusable(true);
-        return (trigger, Some((error, true)));
-    } else {
-        hex::start_blocked(s).or(match phase {
-            Some(Phase::Starting | Phase::Recording) => Some("A meeting is already in progress"),
-            _ => None,
-        })
-    };
-    let control = match blocked {
-        None => control.on_press(|s: &mut State| {
-            s.updates.listener_open.set(None);
-            s.new_meeting()
-        }),
+        return (trigger, block);
+    }
+    let control = match block.map(|(reason, _)| reason) {
+        None => control
+            .help("New meeting (Ctrl+N)")
+            .on_press(|s: &mut State| {
+                s.updates.listener_open.set(None);
+                s.new_meeting()
+            }),
         Some(reason) => control
             .label(format!("{name} ({reason})"))
             .help(reason)
@@ -803,7 +826,7 @@ fn start_meeting_control<'a>(
                 }
             }),
     };
-    (control, blocked.map(|reason| (reason, false)))
+    (control, block)
 }
 
 #[cfg(test)]

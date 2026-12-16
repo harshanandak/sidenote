@@ -107,11 +107,11 @@ where
     Ok(thinking.unwrap_or_else(super::ask_options::meeting_thinking_default))
 }
 
-fn default_recorder_system_audio() -> bool {
+fn default_true() -> bool {
     true
 }
 
-fn deserialize_recorder_system_audio<'de, D>(deserializer: D) -> Result<bool, D::Error>
+fn deserialize_or_true<'de, D>(deserializer: D) -> Result<bool, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
@@ -203,11 +203,11 @@ pub struct UiPrefs {
     pub recorder_microphone: Option<String>,
     /// Whether the built-in recorder also captures system audio. Missing means yes,
     /// matching a meeting's two tracks; Hex ignores this setting entirely.
-    #[serde(
-        default = "default_recorder_system_audio",
-        deserialize_with = "deserialize_recorder_system_audio"
-    )]
+    #[serde(default = "default_true", deserialize_with = "deserialize_or_true")]
     pub recorder_system_audio: bool,
+    /// Whether a built-in recording in which nobody spoke moves to Deleted notes on Stop.
+    #[serde(default = "default_true", deserialize_with = "deserialize_or_true")]
+    pub recorder_discard_no_speech: bool,
 }
 
 impl Default for UiPrefs {
@@ -245,6 +245,7 @@ impl Default for UiPrefs {
             ask_meeting_model: None,
             recorder_microphone: None,
             recorder_system_audio: true,
+            recorder_discard_no_speech: true,
         }
     }
 }
@@ -351,6 +352,7 @@ impl UiPrefs {
             "sidebar_mode",
             "recorder_microphone",
             "recorder_system_audio",
+            "recorder_discard_no_speech",
         ] {
             if let Some(value) = latest.get(key) {
                 saved[key] = value.clone();
@@ -388,6 +390,10 @@ impl UiPrefs {
 
     pub fn save_recorder_system_audio(root: &Path, system_audio: bool) -> std::io::Result<()> {
         Self::save_preference(root, "recorder_system_audio", system_audio)
+    }
+
+    pub fn save_recorder_discard_no_speech(root: &Path, discard: bool) -> std::io::Result<()> {
+        Self::save_preference(root, "recorder_discard_no_speech", discard)
     }
 
     fn save_preference(root: &Path, key: &str, value: impl Serialize) -> std::io::Result<()> {
@@ -892,8 +898,11 @@ mod tests {
         assert!(text.contains(r#""recorder_system_audio":false"#), "{text}");
         let restored: UiPrefs = serde_json::from_str(&text).unwrap();
         assert_eq!(restored, prefs);
-        let unknown: UiPrefs = serde_json::from_str(r#"{"recorder_system_audio":"x"}"#).unwrap();
-        assert!(unknown.recorder_system_audio);
+        let unknown: UiPrefs = serde_json::from_str(
+            r#"{"recorder_system_audio":"x","recorder_discard_no_speech":"x"}"#,
+        )
+        .unwrap();
+        assert!(unknown.recorder_system_audio && unknown.recorder_discard_no_speech);
     }
     #[test]
     fn a_saved_recorder_choice_from_an_older_version_is_ignored() {
@@ -925,7 +934,10 @@ mod tests {
         let root = root.path();
         UiPrefs::save_recorder_microphone(root, Some("mic-9".into())).unwrap();
         UiPrefs::save_recorder_system_audio(root, false).unwrap();
+        assert!(UiPrefs::load(root).recorder_discard_no_speech);
+        UiPrefs::save_recorder_discard_no_speech(root, false).unwrap();
         let prefs = UiPrefs::load(root);
+        assert!(!prefs.recorder_discard_no_speech);
         assert_eq!(prefs.recorder_microphone.as_deref(), Some("mic-9"));
         assert!(!prefs.recorder_system_audio);
         let saved: serde_json::Value = store_io::read(&path(root)).unwrap();

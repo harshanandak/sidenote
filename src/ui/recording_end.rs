@@ -17,7 +17,7 @@ use std::{
 };
 
 const MANIFEST_MAX: u64 = 1024 * 1024;
-const SAVE_ERROR: &str = "Could not save that the recording ended in Hex.";
+const SAVE_ERROR: &str = "Could not save that the recording ended.";
 
 fn confirmed_part(state: &State) -> Option<(&str, &str)> {
     let live = state.live.as_ref()?;
