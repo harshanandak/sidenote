@@ -1,4 +1,4 @@
-use super::recycle_meeting_in;
+use super::{reachable_status, recycle_meeting_in};
 #[path = "paused_recycle_races.rs"]
 mod races;
 use crate::core::{
@@ -223,7 +223,6 @@ fn paused_recycle_still_checks_recorder_unsaved_notes_and_pending_start() {
 fn paused_failed_and_finished_meetings_recycle_without_hex() {
     let paused = Fixture::new();
     paused.paused();
-    // A paused built-in recording keeps its part open.
     paused.write_status("recording");
 
     let failed = Fixture::new();
@@ -277,4 +276,18 @@ fn a_recording_meeting_is_refused_without_hex() {
         ));
         assert!(suppressed_ids(&unrecorded.state).unwrap().is_empty());
     }
+}
+
+#[test]
+fn a_reply_hex_rejects_is_not_treated_as_hex_being_absent() {
+    use crate::hex_engine::{CompatibilityReason, HexError};
+    assert!(reachable_status(Err(HexError::HexNotRunning)).is_none());
+    assert!(reachable_status(Err(HexError::Timeout)).is_none());
+    let rejected = HexError::unsupported(CompatibilityReason::ServerVersionMismatch);
+    let status = reachable_status(Err(rejected)).unwrap();
+    let f = Fixture::new();
+    assert!(matches!(
+        f.recycle(false, || status),
+        Err(DeleteError::Refused(Eligibility::Recording))
+    ));
 }

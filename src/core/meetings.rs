@@ -845,7 +845,7 @@ pub fn recycle_meeting(
         (&meeting.id, meeting.title.clone()),
         unsaved_notes,
         &super::live::NOTES_WRITE_LOCK,
-        || crate::hex_engine::listener_status().ok(),
+        || reachable_status(crate::hex_engine::listener_status()),
         &mut refusal,
     );
     if let Some((eligibility, cause, scope)) = refusal {
@@ -854,6 +854,21 @@ pub fn recycle_meeting(
     result
 }
 
+/// Hex's status, or `None` when Hex is not running or never answers. After any other
+/// failure Hex may still be recording, so the status stays unknown and refuses the delete.
+fn reachable_status(
+    status: Result<serde_json::Value, crate::hex_engine::HexError>,
+) -> Option<serde_json::Value> {
+    use crate::hex_engine::HexError::{HexNotRunning, Timeout};
+    match status {
+        Ok(status) => Some(status),
+        Err(HexNotRunning | Timeout) => None,
+        Err(_) => Some(serde_json::Value::Null),
+    }
+}
+
+/// Without a Hex `status`, the meeting's saved state decides. Only Hex knows about a
+/// recording Sidenote has no record for, so then the manifest Hex writes decides.
 fn recycle_meeting_in(
     state: &Path,
     meetings: &Path,
@@ -928,8 +943,6 @@ fn recycle_meeting_in(
                     return refuse(Eligibility::Recording, "saved_recording", "target");
                 }
             }
-            // Only Hex knows about a recording Sidenote has no record for, so without Hex the
-            // manifest it writes decides.
             if hex.is_none() && !grouped {
                 let manifest = meetings.join(id).join("manifest.json");
                 let raw = super::store_io::read_bounded(&manifest, super::file_reads::SUMMARY_MAX)
