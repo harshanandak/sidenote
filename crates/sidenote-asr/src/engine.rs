@@ -229,6 +229,15 @@ impl VocabularySlot {
     }
 }
 
+/// Whether a completed decode counts as a recent model run for warmup gating.
+/// A generation-capped silence warmup still executed the full graph on the
+/// device, so [`AsrEngine::warm_on_silence`] accepts it and `last_run` should
+/// advance; other warmup errors stay retryable.
+fn run_counts_as_recent(result: &Result<transcribe_cpp::Transcript, Error>, kind: RunKind) -> bool {
+    result.is_ok()
+        || (kind == RunKind::Warmup && matches!(result, Err(Error::OutputTruncated { .. })))
+}
+
 fn ran_within(last_run: Option<Instant>, now: Instant, window: Duration) -> bool {
     last_run.is_some_and(|last_run| now.saturating_duration_since(last_run) < window)
 }
@@ -386,7 +395,7 @@ impl OfflineGgufSession {
             salvage_recoverable_outcome(session.run(samples, &options), kind);
         let result = apply_prompt_echo(salvaged_result, options.prompt.as_deref());
         drop(session);
-        if result.is_ok() {
+        if run_counts_as_recent(&result, kind) {
             self.last_run = Some(Instant::now());
         }
         let recreated = self.model.session_with(&self.options);
@@ -827,6 +836,7 @@ impl AsrEngine {
             languages,
         };
         engine.warm_on_silence()?;
+        engine.last_prewarm_check = Some(Instant::now());
         Ok(engine)
     }
 
@@ -902,7 +912,7 @@ impl AsrEngine {
             return None;
         }
         Some(match self.last_prewarm_check {
-            None => PREWARM_RESEND,
+            None => Duration::ZERO,
             Some(sent) => PREWARM_RESEND.saturating_sub(now.saturating_duration_since(sent)),
         })
     }
@@ -1020,6 +1030,26 @@ mod tests {
             start + Duration::from_secs(30),
             recent_run_window(false)
         ));
+    }
+
+    #[test]
+    fn generation_capped_warmup_counts_as_recent_while_other_errors_do_not() {
+        let ok = Ok(transcribe_cpp::Transcript::default());
+        assert!(run_counts_as_recent(&ok, RunKind::Transcript));
+        assert!(run_counts_as_recent(&ok, RunKind::Warmup));
+
+        let truncated = Err(Error::OutputTruncated {
+            message: "512-token cap".into(),
+            partial: None,
+        });
+        assert!(run_counts_as_recent(&truncated, RunKind::Warmup));
+        assert!(!run_counts_as_recent(&truncated, RunKind::Transcript));
+
+        let aborted = Err(Error::Aborted {
+            message: "cancelled".into(),
+            partial: None,
+        });
+        assert!(!run_counts_as_recent(&aborted, RunKind::Warmup));
     }
 
     #[test]

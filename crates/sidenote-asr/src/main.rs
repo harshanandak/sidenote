@@ -310,6 +310,10 @@ fn run_loop<W>(
     loop {
         let now = Instant::now();
         let next = match keepwarm_wait(worker, now) {
+            Some(wait) if wait.is_zero() => {
+                on_keepwarm(worker, now);
+                continue;
+            }
             Some(wait) => match rx.recv_timeout(wait) {
                 Ok(message) => message,
                 Err(RecvTimeoutError::Timeout) => {
@@ -531,8 +535,11 @@ mod tests {
     #[test]
     fn idle_loop_warms_a_discrete_gpu_worker_between_requests() {
         let (tx, rx) = mpsc::sync_channel(1);
+        let (warmed_tx, warmed_rx) = mpsc::sync_channel(1);
         let sender = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(60));
+            warmed_rx
+                .recv_timeout(Duration::from_secs(2))
+                .expect("expected idle keep-warm callback before Hello");
             tx.send(Incoming::Frame(
                 Request::Hello {
                     version: PROTOCOL_VERSION,
@@ -551,7 +558,10 @@ mod tests {
             &mut wire,
             &mut worker,
             |_, _| Some(Duration::from_millis(15)),
-            |_, _| warmups += 1,
+            |_, _| {
+                warmups += 1;
+                let _ = warmed_tx.try_send(());
+            },
             Worker::handle,
         )
         .unwrap();
@@ -560,6 +570,41 @@ mod tests {
         let mut cursor = wire.as_slice();
         let response: Response = read_header(&mut cursor).unwrap().unwrap();
         assert!(matches!(response, Response::Ready { .. }));
+    }
+
+    #[test]
+    fn idle_loop_services_due_keepwarm_even_when_frames_are_queued() {
+        let (tx, rx) = mpsc::sync_channel(2);
+        tx.send(Incoming::Frame(
+            Request::Hello {
+                version: PROTOCOL_VERSION,
+            },
+            Vec::new(),
+        ))
+        .unwrap();
+        tx.send(Incoming::Eof).unwrap();
+        let mut wire = Vec::new();
+        let mut warmups = 0usize;
+        let mut state = (Worker::default(), true);
+        run_loop(
+            &rx,
+            &mut wire,
+            &mut state,
+            |(_, due), _| {
+                if *due {
+                    Some(Duration::ZERO)
+                } else {
+                    Some(Duration::from_secs(2))
+                }
+            },
+            |(_, due), _| {
+                *due = false;
+                warmups += 1;
+            },
+            |(worker, _), request, audio| worker.handle(request, audio),
+        )
+        .unwrap();
+        assert_eq!(warmups, 1);
     }
 
     #[test]
