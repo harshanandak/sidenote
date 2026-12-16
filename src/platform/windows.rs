@@ -7,7 +7,9 @@ use std::{
 use windows_sys::Win32::{
     Foundation::ERROR_ALREADY_EXISTS,
     System::Threading::CreateMutexW,
-    UI::WindowsAndMessaging::{FindWindowW, SW_RESTORE, SetForegroundWindow, ShowWindow},
+    UI::WindowsAndMessaging::{
+        FindWindowW, IsIconic, SW_RESTORE, SW_SHOW, SetForegroundWindow, ShowWindow,
+    },
 };
 use windows_sys::Win32::{
     Foundation::{CloseHandle, GetLastError, HANDLE},
@@ -384,7 +386,13 @@ pub fn single_instance() -> io::Result<Option<Instance>> {
             }
             if !hwnd.is_null() {
                 unsafe {
-                    ShowWindow(hwnd, SW_RESTORE);
+                    // SW_RESTORE would also shrink a maximized window to its normal size.
+                    let show = if IsIconic(hwnd) != 0 {
+                        SW_RESTORE
+                    } else {
+                        SW_SHOW
+                    };
+                    ShowWindow(hwnd, show);
                     SetForegroundWindow(hwnd);
                 }
                 break;

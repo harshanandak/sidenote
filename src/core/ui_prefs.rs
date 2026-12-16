@@ -253,6 +253,31 @@ fn path(root: &Path) -> PathBuf {
     root.join("local").join("ui.json")
 }
 
+/// The saved preferences for a writer that holds `ui.lock`. A file cut short or damaged would
+/// otherwise refuse every later choice, so it is moved to `ui.json.unreadable` and the write
+/// starts again from nothing. A file that could not be opened stays where it is.
+fn read_for_edit(file: &Path) -> std::io::Result<serde_json::Map<String, serde_json::Value>> {
+    let read = store_io::read::<Option<serde_json::Map<String, serde_json::Value>>>(file);
+    match read {
+        Ok(saved) => Ok(saved.unwrap_or_default()),
+        Err(error) => {
+            set_aside(file, &error)?;
+            Ok(Default::default())
+        }
+    }
+}
+
+/// Moves preferences that do not parse out of the way; any other read error is returned.
+fn set_aside(file: &Path, error: &std::io::Error) -> std::io::Result<()> {
+    let malformed = error
+        .get_ref()
+        .is_some_and(|inner| inner.is::<serde_json::Error>());
+    if !malformed {
+        return Err(std::io::Error::new(error.kind(), error.to_string()));
+    }
+    std::fs::rename(file, file.with_extension("json.unreadable"))
+}
+
 impl UiPrefs {
     /// A missing or unreadable file is the defaults. A preference is never worth an error.
     pub fn load(root: &Path) -> Self {
@@ -297,10 +322,7 @@ impl UiPrefs {
                 &serde_json::json!({"sides":edited}),
             )?;
         } else {
-            let mut latest: serde_json::Value = store_io::read(&path(root))?;
-            if latest.is_null() {
-                latest = serde_json::json!({});
-            }
+            let mut latest = serde_json::Value::Object(read_for_edit(&path(root))?);
             super::config::merge_edits(
                 &mut latest,
                 &serde_json::json!({"people_sides":prior.people_sides}),
@@ -322,7 +344,11 @@ impl UiPrefs {
                 let prior = Option::<Self>::deserialize(&latest).map_err(std::io::Error::from);
                 (latest, prior)
             }
-            Err(error) => (serde_json::Value::Null, Err(error)),
+            Err(error) => {
+                // The whole snapshot is written below, so a failed move only loses the copy.
+                let _ = set_aside(&file, &error);
+                (serde_json::Value::Null, Err(error))
+            }
         };
         // Another window may have changed the mode since this snapshot was loaded.
         if let Ok(Some(prior)) = &prior {
@@ -393,8 +419,7 @@ impl UiPrefs {
     fn save_preference(root: &Path, key: &str, value: impl Serialize) -> std::io::Result<()> {
         let file = path(root);
         let _lock = store_io::lock(&root.join("local/ui.lock"))?;
-        let latest: Option<serde_json::Map<String, serde_json::Value>> = store_io::read(&file)?;
-        let mut latest = latest.unwrap_or_default();
+        let mut latest = read_for_edit(&file)?;
         latest.insert(key.into(), serde_json::to_value(value)?);
         store_io::write(&file, &latest)
     }
@@ -598,6 +623,36 @@ mod tests {
             assert_eq!(saved.theme_mode, ThemeMode::Dark);
             assert!(saved.show_full_titles);
         }
+    }
+
+    #[test]
+    fn a_damaged_file_is_set_aside_and_choices_save_again() {
+        for damaged in ["", "{\"theme_mode\":\"da", "[]"] {
+            let root = tempfile::tempdir().unwrap();
+            let file = path(root.path());
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, damaged).unwrap();
+
+            UiPrefs::save_theme_mode(root.path(), ThemeMode::Dark).unwrap();
+            UiPrefs::save_memory_layout(root.path(), MemoryLayout::Deck).unwrap();
+
+            let saved = UiPrefs::load(root.path());
+            assert_eq!(saved.theme_mode, ThemeMode::Dark, "{damaged:?}");
+            assert_eq!(saved.memory_layout, MemoryLayout::Deck, "{damaged:?}");
+            let kept = std::fs::read_to_string(file.with_extension("json.unreadable")).unwrap();
+            assert_eq!(kept, damaged);
+        }
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_opened_is_not_set_aside() {
+        let root = tempfile::tempdir().unwrap();
+        let file = path(root.path());
+        // A folder in its place fails to read without being malformed.
+        std::fs::create_dir_all(&file).unwrap();
+        assert!(UiPrefs::save_theme_mode(root.path(), ThemeMode::Dark).is_err());
+        assert!(file.is_dir());
+        assert!(!file.with_extension("json.unreadable").exists());
     }
 
     #[test]

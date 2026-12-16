@@ -12,6 +12,18 @@ thread_local! {
 pub(super) fn configure(app: rune::App<State>) -> rune::App<State> {
     let close_handle = app.handle();
     let _ = WINDOW.set(close_handle.clone());
+    // Windows raises the open window from the second process itself.
+    #[cfg(target_os = "linux")]
+    {
+        let window = close_handle.clone();
+        sidenote::platform::on_second_launch(move |token| {
+            if token.is_empty() {
+                window.open();
+            } else {
+                window.activate(token);
+            }
+        });
+    }
     let app = app.keep_running().on_close(rune_close);
     let app = if super::startup::probe::active() {
         app.open_inactive()

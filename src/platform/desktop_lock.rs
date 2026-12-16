@@ -9,10 +9,18 @@ use std::{
         unix::{
             ffi::OsStrExt,
             fs::{DirBuilderExt, MetadataExt},
+            net::UnixDatagram,
         },
     },
     path::{Component, Path, PathBuf},
+    sync::Mutex,
 };
+
+/// Longest activation token passed between launches.
+const TOKEN_MAX: usize = 512;
+
+/// The socket a second launch writes to, bound while this process holds the desktop lock.
+static SECOND_LAUNCH: Mutex<Option<UnixDatagram>> = Mutex::new(None);
 
 fn unsafe_path() -> io::Error {
     io::Error::new(io::ErrorKind::PermissionDenied, "UNSAFE_DESKTOP_LOCK")
@@ -76,7 +84,74 @@ fn namespace() -> io::Result<PathBuf> {
 }
 
 pub(super) fn acquire(data: &Path) -> io::Result<Option<File>> {
-    acquire_in(data, &namespace()?)
+    let namespace = namespace()?;
+    let lock = acquire_in(data, &namespace)?;
+    // Raising the open window is a courtesy: the lock alone decides who may run.
+    if lock.is_some() {
+        if let Ok(socket) = bind_second_launch(data, &namespace) {
+            *SECOND_LAUNCH.lock().unwrap_or_else(|e| e.into_inner()) = Some(socket);
+        }
+    } else {
+        let token = ["XDG_ACTIVATION_TOKEN", "DESKTOP_STARTUP_ID"]
+            .into_iter()
+            .find_map(|name| std::env::var(name).ok().filter(|token| !token.is_empty()))
+            .unwrap_or_default();
+        let _ = notify_open(data, &namespace, &token);
+    }
+    Ok(lock)
+}
+
+pub(super) fn on_second_launch(opened: impl Fn(String) + Send + 'static) {
+    let socket = SECOND_LAUNCH
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take();
+    if let Some(socket) = socket {
+        let _ = std::thread::Builder::new()
+            .name("second-launch".into())
+            .stack_size(64 * 1024)
+            .spawn(move || {
+                while let Ok(token) = next_launch(&socket) {
+                    opened(token);
+                }
+            });
+    }
+}
+
+fn next_launch(socket: &UnixDatagram) -> io::Result<String> {
+    let mut token = [0; TOKEN_MAX];
+    let length = socket.recv(&mut token)?;
+    Ok(String::from_utf8_lossy(&token[..length]).into_owned())
+}
+
+/// The pinned private folder and the socket's name in it. The address goes through the open
+/// folder, because a full path can be longer than a socket address allows.
+fn second_launch_address(data: &Path, namespace: &Path) -> io::Result<(File, String, PathBuf)> {
+    let data = data.canonicalize()?;
+    let directory = directory(namespace, true, true)?;
+    let name = format!(
+        "{}.open",
+        &hex::encode(Sha256::digest(data.as_os_str().as_bytes()))[..32]
+    );
+    let address = PathBuf::from(format!("/proc/self/fd/{}/{name}", directory.as_raw_fd()));
+    Ok((directory, name, address))
+}
+
+fn bind_second_launch(data: &Path, namespace: &Path) -> io::Result<UnixDatagram> {
+    let (directory, name, address) = second_launch_address(data, namespace)?;
+    // Only the lock holder binds, so a socket already there was left by a process that ended.
+    let name = CString::new(name).map_err(|_| unsafe_path())?;
+    unsafe { libc::unlinkat(directory.as_raw_fd(), name.as_ptr(), 0) };
+    UnixDatagram::bind(address)
+}
+
+fn notify_open(data: &Path, namespace: &Path, token: &str) -> io::Result<()> {
+    let (_directory, _, address) = second_launch_address(data, namespace)?;
+    let socket = UnixDatagram::unbound()?;
+    socket.set_nonblocking(true)?;
+    // An oversized token is dropped; the window still opens, without the launcher's permission.
+    let token = if token.len() <= TOKEN_MAX { token } else { "" };
+    socket.send_to(token.as_bytes(), address).map(drop)
 }
 
 fn acquire_in(data: &Path, namespace: &Path) -> io::Result<Option<File>> {
@@ -139,6 +214,38 @@ mod tests {
         assert!(acquire_in(&root.path().join("different"), &locks)?.is_some());
         drop(first);
         assert!(acquire_in(&data, &locks)?.is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn a_second_launch_reaches_the_lock_holder_with_its_token() -> io::Result<()> {
+        let root = tempfile::tempdir_in(crate::test_home())?;
+        let data = root.path().join("data");
+        let locks = root.path().join("locks");
+        let _lock = acquire_in(&data, &locks)?.unwrap();
+        assert!(
+            notify_open(&data, &locks, "early").is_err(),
+            "nobody listens"
+        );
+        // A process that ended leaves its socket file behind; the next holder replaces it.
+        drop(bind_second_launch(&data, &locks)?);
+        let socket = bind_second_launch(&data, &locks)?;
+        socket.set_read_timeout(Some(std::time::Duration::from_secs(10)))?;
+        assert!(acquire_in(&data, &locks)?.is_none());
+        for (sent, received) in [
+            ("token-1", "token-1"),
+            ("", ""),
+            ("x".repeat(TOKEN_MAX + 1).as_str(), ""),
+        ] {
+            notify_open(&data, &locks, sent)?;
+            assert_eq!(next_launch(&socket)?, received);
+        }
+        let other = root.path().join("other");
+        fs::create_dir(&other)?;
+        assert!(
+            notify_open(&other, &locks, "").is_err(),
+            "other data folder"
+        );
         Ok(())
     }
 
