@@ -169,11 +169,7 @@ impl AudioSource for ProcessLoopbackCapture {
             if let Some(roots) = root_processes(&self.id)
                 && roots != self.roots
             {
-                // The app started, quit, or restarted. Quitting is not a
-                // failure: the source waits in silence for it to return.
                 self.stop_captures();
-                // The streams are joined, so what they queued, errors from
-                // exited processes included, is all stale.
                 while self.buffers.try_recv().is_ok() {}
                 while self.errors.try_recv().is_ok() {}
                 self.roots = roots;
@@ -311,13 +307,11 @@ fn capture(
     stop: &AtomicBool,
     ready: SyncSender<Result<u32, String>>,
 ) {
-    // SAFETY: Joins this thread to the multithreaded apartment. A thread
-    // already in it gets S_FALSE, which still needs the CoUninitialize below.
+    // SAFETY: Joins this thread to the multithreaded apartment. A thread already in it gets S_FALSE, which still needs the CoUninitialize below.
     let initialized = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
     run_capture(pid, index, &sender, &errors, stop, &ready);
     if initialized {
-        // SAFETY: Balances the successful CoInitializeEx above on this thread,
-        // after every COM object this thread made has dropped.
+        // SAFETY: Balances the successful CoInitializeEx above on this thread, after every COM object this thread made has dropped.
         unsafe { CoUninitialize() };
     }
 }
@@ -386,8 +380,7 @@ fn open(pid: u32) -> Result<Opened, String> {
                 continue;
             }
         };
-        // SAFETY: The format is a valid WAVEFORMATEX for the call, and the
-        // client is this thread's own, uninitialized one.
+        // SAFETY: The format is a valid WAVEFORMATEX for the call, and the client is this thread's own, uninitialized one.
         let initialized = unsafe {
             client.Initialize(
                 AUDCLNT_SHAREMODE_SHARED,
@@ -445,14 +438,12 @@ fn pump(
     let block = usize::from(format.nBlockAlign);
     let channels = usize::from(format.nChannels);
     while !stop.load(Ordering::Relaxed) {
-        // SAFETY: Waits on this stream's own event, with a bounded timeout so
-        // a stop is noticed without one.
+        // SAFETY: Waits on this stream's own event, with a bounded timeout so a stop is noticed without one.
         if unsafe { WaitForSingleObject(event, EVENT_WAIT_MS) } == WAIT_FAILED {
             return Err("the app's audio loopback event failed".into());
         }
         loop {
-            // SAFETY: The client belongs to this thread; the sizes it returns
-            // are used as given.
+            // SAFETY: The client belongs to this thread; the sizes it returns are used as given.
             let packet = unsafe { capture.GetNextPacketSize() }
                 .map_err(|error| hresult("GetNextPacketSize", &error))?;
             if packet == 0 {
@@ -476,8 +467,6 @@ fn pump(
             if samples.is_empty() {
                 continue;
             }
-            // A full queue drops this root's buffer rather than growing
-            // without bound.
             let _ = sender.try_send((index, samples));
         }
     }
@@ -529,8 +518,7 @@ fn activate(pid: u32) -> Result<IAudioClient, String> {
         },
     };
     let propvariant = activation_propvariant(&mut params);
-    // SAFETY: The parameters outlive the call and the API copies the value
-    // before returning; the pointer is never used after it.
+    // SAFETY: The parameters outlive the call and the API copies the value before returning; the pointer is never used after it.
     let activation = unsafe {
         ActivateAudioInterfaceAsync(
             VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK,
@@ -586,8 +574,7 @@ impl IActivateAudioInterfaceCompletionHandler_Impl for ActivationDone_Impl {
             .and_then(|operation| {
                 let mut status = HRESULT::default();
                 let mut interface: Option<IUnknown> = None;
-                // SAFETY: The operation fills the status and the interface it
-                // activated; both are this call's own locals.
+                // SAFETY: The operation fills the status and the interface it activated; both are this call's own locals.
                 unsafe { operation.GetActivateResult(&mut status, &mut interface) }?;
                 status.ok()?;
                 interface
@@ -732,8 +719,7 @@ mod tests {
                 })
             })
             .expect("explorer.exe must be running for the real loopback test");
-        // SAFETY: The test thread joins the multithreaded apartment before it
-        // owns COM objects; a second join is harmless and still balanced below.
+        // SAFETY: The test thread joins the multithreaded apartment before it owns COM objects; a second join is harmless and still balanced below.
         let initialized = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
         let opened = open(pid).map(|opened| {
             // SAFETY: This test owns the started client.
@@ -741,8 +727,7 @@ mod tests {
             drop(opened);
         });
         if initialized {
-            // SAFETY: Balances this thread's successful initialization after
-            // the COM objects in `opened` have been stopped and dropped.
+            // SAFETY: Balances this thread's successful initialization after the COM objects in `opened` have been stopped and dropped.
             unsafe { CoUninitialize() };
         }
         assert!(

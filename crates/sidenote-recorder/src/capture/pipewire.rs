@@ -778,8 +778,6 @@ impl SystemCapture {
                 if let Some(targets) = app_targets(&id) {
                     for target in targets {
                         let index = source.outputs.len();
-                        // A stream that cannot start keeps a retry slot rather
-                        // than widening the choice.
                         let _ = source.open_target(target, index);
                     }
                 }
@@ -930,7 +928,6 @@ impl SystemCapture {
                 .unwrap_or_default();
             self.reconcile(targets);
         }
-        // An unreadable graph intentionally keeps the running captures.
         if self.route_checked.elapsed() >= ROUTE_CHECK {
             self.route_checked = Instant::now();
             self.graph.start();

@@ -24,16 +24,14 @@ fn active_session_pids() -> Result<Vec<u32>, String> {
     impl Drop for ComGuard {
         fn drop(&mut self) {
             if self.0 {
-                // SAFETY: Balances the successful CoInitializeEx below on this
-                // thread after every COM interface has dropped.
+                // SAFETY: Balances the successful CoInitializeEx below on this thread after every COM interface has dropped.
                 unsafe {
                     CoUninitialize();
                 }
             }
         }
     }
-    // SAFETY: Joins this thread to the multithreaded apartment. RPC_E_CHANGED_MODE
-    // is an error and leaves the caller's existing apartment untouched.
+    // SAFETY: Joins this thread to the multithreaded apartment. RPC_E_CHANGED_MODE is an error and leaves the caller's existing apartment untouched.
     let _com = ComGuard(unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok());
     let own_pid = std::process::id();
     // SAFETY: Plain COM calls on interfaces this function owns.
@@ -97,8 +95,7 @@ pub(crate) struct RunningProcess {
 /// lazily by [`resolve_application_pid`]. `None` when the list cannot be read.
 pub(crate) fn running_processes() -> Option<Vec<RunningProcess>> {
     use windows::Win32::Foundation::CloseHandle;
-    // SAFETY: The snapshot handle is checked, walked once, and closed; each
-    // entry is a PROCESSENTRY32W this call owns.
+    // SAFETY: The snapshot handle is checked, walked once, and closed; each entry is a PROCESSENTRY32W this call owns.
     unsafe {
         let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).ok()?;
         let mut entry = PROCESSENTRY32W {
@@ -133,8 +130,7 @@ fn process_started(pid: u32) -> Option<u64> {
     use windows::Win32::System::Threading::{
         GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
     };
-    // SAFETY: The handle is checked, used once, and closed; every FILETIME is
-    // this call's own local.
+    // SAFETY: The handle is checked, used once, and closed; every FILETIME is this call's own local.
     unsafe {
         let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
         let mut creation = FILETIME::default();
@@ -252,8 +248,7 @@ fn process_path(pid: u32) -> Option<std::path::PathBuf> {
         QueryFullProcessImageNameW,
     };
     use windows::core::PWSTR;
-    // SAFETY: The process handle is checked, used once, and closed. The buffer
-    // is writable for its full length and `length` receives the valid prefix.
+    // SAFETY: The process handle is checked, used once, and closed. The buffer is writable for its full length and `length` receives the valid prefix.
     unsafe {
         let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
         let mut buffer = [0_u16; 1024];
