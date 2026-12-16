@@ -15,6 +15,9 @@ use std::{
 
 /// Maximum CSV payload accepted by the importer (32 MiB).
 pub const MAX_CSV_BYTES: usize = 32 * 1024 * 1024;
+/// Maximum `notes.md` size accepted by SideNote's native reader (1 MiB).
+pub const MAX_NOTES_BYTES: usize = 1024 * 1024;
+const MAX_MANIFEST_BYTES: usize = 1024 * 1024;
 const HIGH_BIT: u64 = 1u64 << 63;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -97,7 +100,8 @@ pub fn parse_granola_csv(input: &str) -> io::Result<ParsedCsv> {
     for (idx, rec) in data.iter().enumerate() {
         let n = idx + 2;
         let get = |k: usize| cols[k].and_then(|i| rec.get(i)).map_or("", String::as_str);
-        let source_id = (!get(0).trim().is_empty()).then(|| get(0).trim().into());
+        let source_id: Option<String> =
+            (!get(0).trim().is_empty()).then(|| get(0).trim().to_owned());
         let (raw_title, raw_date) = (get(1).trim(), get(2).trim());
         let (summary_md, notes_md, transcript) = (clean(get(3)), clean(get(4)), clean(get(5)));
         if [raw_title, &summary_md, &notes_md, &transcript]
@@ -108,22 +112,41 @@ pub fn parse_granola_csv(input: &str) -> io::Result<ParsedCsv> {
             warn(&mut warnings, n, "Skipped empty row");
             continue;
         }
-        let title = if raw_title.is_empty() {
-            warn(&mut warnings, n, "Missing title; used Untitled meeting");
-            "Untitled meeting".into()
+        let notes_body = if notes_md.is_empty() {
+            summary_md.as_str()
         } else {
-            raw_title.into()
+            notes_md.as_str()
+        };
+        if notes_body.len() > MAX_NOTES_BYTES {
+            skipped_count += 1;
+            warn(&mut warnings, n, "Skipped row: notes exceed 1 MiB limit");
+            continue;
+        }
+        if transcript.len() as u64 > live::ROLLING_MAX_BYTES {
+            skipped_count += 1;
+            warn(
+                &mut warnings,
+                n,
+                "Skipped row: transcript exceeds 24 MiB limit",
+            );
+            continue;
+        }
+        let title: String = if raw_title.is_empty() {
+            warn(&mut warnings, n, "Missing title; used Untitled meeting");
+            "Untitled meeting".to_owned()
+        } else {
+            raw_title.to_owned()
         };
         let started_ms = (!raw_date.is_empty()).then(|| parse_ts(raw_date)).flatten();
         if !raw_date.is_empty() && started_ms.is_none() {
             warn(&mut warnings, n, format!("Unparsed date '{raw_date}'"));
         }
-        let dk = started_ms.map_or_else(|| raw_date.into(), |m| m.to_string());
+        let dk: String = started_ms.map_or_else(|| raw_date.to_owned(), |m| m.to_string());
         let parts = [title.as_str(), &dk, &summary_md, &notes_md, &transcript];
         let (dedup_hash, suffix) = dedup(source_id.as_deref(), &parts);
         let prefix = started_ms.filter(|&ms| ms > 0).unwrap_or(0);
         let tags = sidenote_recorder::tags::normalize(
-            std::iter::once("granola".into()).chain(split_list(get(7), &[',', ';'])),
+            std::iter::once("granola".to_owned()).chain(split_list(get(7), &[',', ';'])),
         );
         rows.push(GranolaRow {
             row_number: n,
@@ -153,9 +176,7 @@ pub fn preview_granola_csv(input: &str, meetings_root: &Path) -> io::Result<Impo
     let mut existing = HashSet::new();
     for entry in file_reads::entries(meetings_root)? {
         let f = entry.path();
-        let saved = file_reads::directory(&f)
-            && (f.join("english-summary.json").try_exists()?
-                || f.join(live::NOTES_FILE).try_exists()?);
+        let saved = file_reads::directory(&f) && f.join("english-summary.json").try_exists()?;
         if saved {
             let id = entry.file_name().to_string_lossy().into_owned();
             if let Some((_, s)) = id.rsplit_once('-') {
@@ -197,28 +218,46 @@ pub fn import_granola_csv(
     options: &ImportOptions,
 ) -> io::Result<ImportReport> {
     let preview = preview_granola_csv(input, meetings_root)?;
-    let (mut imported_ids, mut proposals) = (Vec::new(), Vec::new());
-    for entry in preview.rows.iter().filter(|e| e.action == RowAction::New) {
-        write_meeting(meetings_root, &entry.row)?;
-        imported_ids.push(entry.row.meeting_id.clone());
+    let (mut imported_ids, mut candidates) = (Vec::new(), Vec::new());
+    for entry in &preview.rows {
+        if entry.action == RowAction::New {
+            write_meeting(meetings_root, &entry.row)?;
+            imported_ids.push(entry.row.meeting_id.clone());
+        }
         if options.index_memory
+            && matches!(entry.action, RowAction::New | RowAction::DuplicateExisting)
             && let Some(p) = memory_proposal(&entry.row)
         {
-            proposals.push(p);
+            candidates.push(p);
         }
     }
-    if options.index_memory && !proposals.is_empty() {
+    let memory_proposals_staged = if options.index_memory && !candidates.is_empty() {
         let store = options
             .state_dir
             .clone()
             .map(MemoryStore::new)
             .unwrap_or_default();
-        store.stage_proposals(&proposals)?;
-    }
+        let mut existing: HashSet<String> = store
+            .load()?
+            .proposals
+            .into_iter()
+            .map(|p| p.proposal.id)
+            .collect();
+        let pending: Vec<_> = candidates
+            .into_iter()
+            .filter(|p| existing.insert(p.id.clone()))
+            .collect();
+        if !pending.is_empty() {
+            store.stage_proposals(&pending)?;
+        }
+        pending.len()
+    } else {
+        0
+    };
     Ok(ImportReport {
         preview,
         imported_ids,
-        memory_proposals_staged: proposals.len(),
+        memory_proposals_staged,
     })
 }
 
@@ -396,22 +435,23 @@ fn dedup(source_id: Option<&str>, parts: &[&str]) -> (String, u64) {
 
 fn write_meeting(meetings_root: &Path, row: &GranolaRow) -> io::Result<()> {
     let folder = meetings_root.join(&row.meeting_id);
-    let manifest = serde_json::json!({
+    let manifest_bytes = serde_json::to_vec_pretty(&serde_json::json!({
         "status": "complete", "title": row.title, "title_source": "user", "created_at_ms": row.started_ms,
         "tags": row.tags, "import": { "source": "granola_csv", "source_id": row.source_id, "dedup_hash": row.dedup_hash },
-    });
-    store_io::write(&folder.join("manifest.json"), &manifest)?;
-    if !row.transcript.is_empty() {
-        store_io::atomic_write(
-            &folder.join("english-transcript.md"),
-            row.transcript.as_bytes(),
-        )?;
+    }))?;
+    if manifest_bytes.len() > MAX_MANIFEST_BYTES {
+        return Err(store_io::invalid("Imported manifest exceeds 1 MiB limit"));
+    }
+    if row.transcript.len() as u64 > live::ROLLING_MAX_BYTES {
+        return Err(store_io::invalid(
+            "Imported transcript exceeds 24 MiB limit",
+        ));
     }
     let notes = [&row.notes_md, &row.summary_md]
         .into_iter()
         .find(|s| !s.is_empty());
-    if let Some(body) = notes {
-        store_io::atomic_write(&folder.join(live::NOTES_FILE), body.as_bytes())?;
+    if notes.is_some_and(|b| b.len() > MAX_NOTES_BYTES) {
+        return Err(store_io::invalid("Imported notes exceed 1 MiB limit"));
     }
     let src = [&row.summary_md, &row.notes_md]
         .into_iter()
@@ -461,19 +501,30 @@ fn write_meeting(meetings_root: &Path, row: &GranolaRow) -> io::Result<()> {
         }
     }
     topics.retain(|t| !t.points.is_empty());
-    store_io::write(
-        &folder.join("english-summary.json"),
-        &Summary {
-            schema: 1,
-            title: row.title.clone(),
-            kind: "Granola import".into(),
-            people: row.attendees.clone(),
-            context,
-            topics,
-            todo,
-            ..Default::default()
-        },
-    )
+    let summary_bytes = serde_json::to_vec_pretty(&Summary {
+        schema: 1,
+        title: row.title.clone(),
+        kind: "Granola import".into(),
+        people: row.attendees.clone(),
+        context,
+        topics,
+        todo,
+        ..Default::default()
+    })?;
+    if summary_bytes.len() as u64 > file_reads::SUMMARY_MAX {
+        return Err(store_io::invalid("Imported summary exceeds 16 MiB limit"));
+    }
+    store_io::atomic_write(&folder.join("manifest.json"), &manifest_bytes)?;
+    if !row.transcript.is_empty() {
+        store_io::atomic_write(
+            &folder.join("english-transcript.md"),
+            row.transcript.as_bytes(),
+        )?;
+    }
+    if let Some(body) = notes {
+        store_io::atomic_write(&folder.join(live::NOTES_FILE), body.as_bytes())?;
+    }
+    store_io::atomic_write(&folder.join("english-summary.json"), &summary_bytes)
 }
 
 fn memory_proposal(row: &GranolaRow) -> Option<MemoryProposal> {
@@ -636,5 +687,41 @@ grn_002,Design Sync,2026-10-16 09:00,\"## UI Polish\n- Tighten sidebar spacing\"
             (0, 2, 0, 0)
         );
         assert_eq!(scan_catalog(&state, &meetings, &peers).0.len(), 2);
+    }
+
+    #[test]
+    fn resumes_incomplete_import_retries_memory_and_skips_oversized_notes() {
+        let dir = tempfile::tempdir().unwrap();
+        let (meetings, state) = (dir.path().join("meetings"), dir.path().join("state"));
+        let csv = "id,title,date,notes\ninc1,Partial,2026-10-15T09:00:00Z,Body text\n";
+        let id = parse_granola_csv(csv).unwrap().rows[0].meeting_id.clone();
+        let partial = meetings.join(&id);
+        std::fs::create_dir_all(&partial).unwrap();
+        std::fs::write(partial.join(live::NOTES_FILE), "stale").unwrap();
+
+        let pr = preview_granola_csv(csv, &meetings).unwrap();
+        assert_eq!((pr.new_count, pr.rows[0].action), (1, RowAction::New));
+
+        let no_mem = import_granola_csv(csv, &meetings, &ImportOptions::default()).unwrap();
+        assert_eq!(
+            (no_mem.imported_ids.len(), no_mem.memory_proposals_staged),
+            (1, 0)
+        );
+        let with_mem = ImportOptions {
+            index_memory: true,
+            state_dir: Some(state.clone()),
+        };
+        let retry = import_granola_csv(csv, &meetings, &with_mem).unwrap();
+        assert_eq!(
+            (retry.imported_ids.len(), retry.memory_proposals_staged),
+            (0, 1)
+        );
+        let again = import_granola_csv(csv, &meetings, &with_mem).unwrap();
+        assert_eq!(again.memory_proposals_staged, 0);
+
+        let huge = format!("title,notes\nToo Big,{}\n", "x".repeat(MAX_NOTES_BYTES + 1));
+        let oversized = preview_granola_csv(&huge, &meetings).unwrap();
+        assert_eq!((oversized.new_count, oversized.skipped_count), (0, 1));
+        assert!(oversized.warnings[0].reason.contains("1 MiB"));
     }
 }
