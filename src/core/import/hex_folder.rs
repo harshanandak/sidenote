@@ -3,7 +3,7 @@
 use crate::core::{
     file_reads, live, meeting_delete,
     meeting_router::inputs::{MeetingScan, Snapshot},
-    recording_source::valid_id,
+    recording_source::{CompletedMeeting, valid_id},
     store_io,
 };
 use serde::Deserialize;
@@ -209,9 +209,9 @@ fn copy_meeting(root: &Path, meetings: &Path, state: &Path, id: &str) -> io::Res
             Err(error) => return Err(error),
         }
     }
-    if read_manifest(&staged)?.status != "complete" {
-        return Err(store_io::invalid("The meeting changed during the import"));
-    }
+    CompletedMeeting::capture(staging.path(), id).map_err(|_| {
+        store_io::invalid("The meeting is incomplete or has no readable transcript")
+    })?;
     let target = meetings.join(id);
     if occupied(&target)? {
         return Ok(false);

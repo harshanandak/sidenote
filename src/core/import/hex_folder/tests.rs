@@ -90,7 +90,7 @@ fn preview_then_import_copies_meetings_once_and_leaves_hex_unchanged() {
     assert!(!f.meetings.join(FIRST).join("system.wav").exists());
     let meeting = crate::core::Meeting::load(&f.meetings.join(FIRST)).unwrap();
     assert_eq!(meeting.title, "Planning");
-    crate::core::recording_source::CompletedMeeting::capture(&f.meetings, FIRST).unwrap();
+    CompletedMeeting::capture(&f.meetings, FIRST).unwrap();
     let count = |path: &Path| fs::read_dir(path).unwrap().count();
     assert_eq!(count(f.meetings.parent().unwrap()), 1);
     assert_eq!(count(&f.meetings), 2, "no staged copy is left in the store");
@@ -126,6 +126,21 @@ fn deleted_and_damaged_meetings_are_left_out() {
     assert_eq!(report.failed[0].0, SECOND);
     assert_eq!(report.imported, ["1765200000000-56"]);
     assert_eq!(fs::read_dir(&f.meetings).unwrap().count(), 1);
+}
+
+#[test]
+fn a_meeting_without_a_readable_transcript_is_retried_by_a_later_import() {
+    let f = Fixture::new();
+    let transcript = f.hex.join(FIRST).join("transcript.ndjson");
+    let line = fs::read(&transcript).unwrap();
+    fs::remove_file(&transcript).unwrap();
+    let report = f.import();
+    assert_eq!(report.imported, [SECOND]);
+    assert_eq!(report.failed[0].0, FIRST);
+    fs::write(&transcript, &line[..line.len() / 2]).unwrap();
+    assert_eq!(f.import().failed[0].0, FIRST);
+    fs::write(&transcript, &line).unwrap();
+    assert_eq!(f.import().imported, [FIRST]);
 }
 
 #[test]
