@@ -20,6 +20,8 @@ pub(super) mod note_frame;
 pub(super) mod paragraphs;
 pub(super) mod reading;
 mod sections;
+pub(super) mod speaker_names;
+pub(super) mod transcribe_again;
 
 pub struct ReadingUi {
     pub custom: bool,
@@ -31,6 +33,7 @@ pub struct ReadingUi {
     transcript: std::cell::RefCell<paragraphs::ParagraphCache>,
     transcript_window: std::cell::RefCell<Option<Rc<TranscriptWindow>>>,
     transcript_anchor: Option<(String, bool, String)>,
+    naming: Option<speaker_names::Naming>,
     pub window_h: std::cell::Cell<f32>,
 }
 impl ReadingUi {
@@ -51,6 +54,7 @@ impl ReadingUi {
             transcript: Default::default(),
             transcript_window: Default::default(),
             transcript_anchor: None,
+            naming: None,
             window_h: std::cell::Cell::new(800.0),
         }
     }
@@ -657,6 +661,7 @@ fn reading_transcript_row(
     words: &str,
     show_time: bool,
     (time_width, speaker_column): (Option<f32>, bool),
+    named: impl FnOnce(El) -> El,
     hit: bool,
     p: Palette,
 ) -> El {
@@ -670,7 +675,7 @@ fn reading_transcript_row(
             lh: 21.0,
             ..roles::NAME
         };
-        role.line(&line.who, p.ink).help_when_truncated(&line.who)
+        named(role.line(&line.who, p.ink).help_when_truncated(&line.who))
     });
     let lh = if phone { 20.0 } else { roles::COMPACT_READ.lh };
     let body = text(words)
@@ -723,6 +728,8 @@ mod transcript_layout_tests;
 #[cfg(test)]
 mod transcript_row_tests;
 #[cfg(test)]
+mod transcript_tools_tests;
+#[cfg(test)]
 mod virtual_transcript_tests;
 
 struct TranscriptWindow {
@@ -735,6 +742,8 @@ struct TranscriptWindow {
     time_width: std::cell::Cell<Option<(u64, Option<f32>)>>,
     filter: String,
     has_time: bool,
+    /// Speakers can be named only where the meeting's files are.
+    local: bool,
 }
 
 impl TranscriptWindow {
@@ -768,6 +777,7 @@ impl TranscriptWindow {
             time_width: Default::default(),
             filter,
             has_time: m.timed(),
+            local: m.device.is_none(),
         }
     }
 
@@ -912,6 +922,7 @@ fn transcript_rows(s: &State, m: &Meeting, p: Palette) -> (El, Rc<TranscriptWind
                                     phone,
                                     has_time,
                                     has_routed,
+                                    local: data.local,
                                     highlight,
                                     columns: (time_width, data.prepared.has_speaker),
                                     palette: p,
@@ -978,6 +989,7 @@ struct TranscriptRowBuilder<'a> {
     phone: bool,
     has_time: bool,
     has_routed: bool,
+    local: bool,
     columns: (Option<f32>, bool),
     highlight: Option<usize>,
     palette: Palette,
@@ -1003,6 +1015,7 @@ impl<'a> TranscriptRowBuilder<'a> {
             phone: phone(s),
             has_time,
             has_routed: m.routed.is_some(),
+            local: m.device.is_none(),
             columns,
             highlight: s.highlight,
             palette,
@@ -1032,6 +1045,14 @@ impl<'a> TranscriptRowBuilder<'a> {
             .is_some_and(|h| (para.first..=para.last).contains(&h));
         let show_time = self.has_time && (!self.original || line.seconds.is_some());
         let key = format!("line-{}", para.first);
+        let target = self
+            .local
+            .then(|| speaker_names::target(self.lines, para, self.original))
+            .flatten();
+        let named = |name: El| match target {
+            Some(seconds) => speaker_names::pressable_name(name, &line.who, &key, seconds, p),
+            None => name,
+        };
         if !self.tabs {
             let row = reading_transcript_row(
                 (self.phone, self.original),
@@ -1039,6 +1060,7 @@ impl<'a> TranscriptRowBuilder<'a> {
                 &para.text,
                 show_time,
                 self.columns,
+                named,
                 hit,
                 p,
             );
@@ -1056,7 +1078,7 @@ impl<'a> TranscriptRowBuilder<'a> {
             );
         }
         if !line.who.is_empty() {
-            meta = meta.child(
+            meta = meta.child(named(
                 text(line.who.clone())
                     .font(roles::GROUP.style())
                     .color(if line.who == "You" {
@@ -1066,8 +1088,9 @@ impl<'a> TranscriptRowBuilder<'a> {
                             [self.speaker_order.get(&line.who).copied().unwrap_or(0) % 2]
                     })
                     .truncate()
-                    .min_w(0.0),
-            );
+                    .min_w(0.0)
+                    .key("transcript-speaker"),
+            ));
         }
         let spans: Vec<Span> = find_all(&para.text, self.filter)
             .into_iter()

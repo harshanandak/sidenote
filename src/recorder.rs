@@ -302,6 +302,27 @@ pub fn worker_transcriber() -> Result<Box<dyn Transcriber>, RecorderError> {
     }
 }
 
+/// A factory for one worker that reads saved audio with the catalogue model
+/// `id` at `model`. Unlike a recording it captures nothing, so it runs on
+/// every platform.
+pub(crate) fn saved_audio_transcriber(
+    worker: PathBuf,
+    model: PathBuf,
+    id: &str,
+) -> sidenote_recorder::session::TranscriberFactory {
+    let kind = model_kind(id);
+    Box::new(
+        move || match WorkerTranscriber::spawn(&worker, &model, kind, Vec::new()) {
+            Ok(worker) => Ok(Box::new(worker)),
+            Err(error) => {
+                let error = RecorderError::Unavailable(error.to_string());
+                log_worker_startup_error(&error);
+                Err(error)
+            }
+        },
+    )
+}
+
 /// Lists microphone capture endpoints as `(id, name)`; empty elsewhere.
 pub fn microphone_devices() -> Vec<(String, String)> {
     #[cfg(windows)]

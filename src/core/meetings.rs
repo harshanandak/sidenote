@@ -684,6 +684,8 @@ impl Meeting {
         } else {
             names.render_saved(transcript_raw)
         };
+        let labels = super::speaker_labels::Labels::load(folder);
+        let transcript_raw = labels.render(transcript_raw);
         let lines = parse_transcript(&transcript_raw);
         let routed: Option<super::meeting_router::Transcript> = if folder
             .parent()
@@ -703,6 +705,7 @@ impl Meeting {
         };
         let routed = routed.map(|mut transcript| {
             transcript.resolve_original_speakers(&names);
+            labels.apply_routed(&mut transcript);
             transcript
         });
         let routed_revision = routed.as_ref().map(|r| r.revision()).unwrap_or_default();
@@ -1043,8 +1046,6 @@ fn scan_catalog_with(
     peers: &Path,
     mut skipped: Option<&mut usize>,
 ) -> (Vec<Meeting>, Vec<String>) {
-    use super::meeting_parts::{Phase, TerminalReason};
-
     let Ok(suppressed) = super::meeting_delete::suppressed_ids(state) else {
         return (vec![], vec![SUPPRESSION_ERROR.into()]);
     };
@@ -1060,9 +1061,7 @@ fn scan_catalog_with(
                     continue;
                 }
                 let folder = super::meeting_parts::inputs(state).join(&session.id);
-                let show_linked_text = session.phase != Phase::Ended
-                    || (session.terminal_reason == Some(TerminalReason::EndedInHex)
-                        && session.requested_parts < session.parts.len());
+                let show_linked_text = session.shows_linked_text();
                 let joined = (!show_linked_text).then_some((&session, local));
                 let loaded = scan_pending(&folder, joined, None).inspect_err(|error| {
                     if let Some(count) = skipped.as_deref_mut() {
@@ -1076,6 +1075,7 @@ fn scan_catalog_with(
                 if let Ok(Some(mut m)) = loaded {
                     m.minutes = Some(session.elapsed_ms().div_ceil(60_000));
                     if show_linked_text && let Ok(text) = session.view_text(local) {
+                        let text = super::speaker_labels::Labels::load(&folder).render(text);
                         m.lines = parse_transcript(&text).into();
                         m.transcript_raw = text;
                     }

@@ -114,6 +114,15 @@ const OTHER_LANGUAGES: &[(&str, &str)] = &[
     ("su", "Sundanese"),
 ];
 
+/// Every language with a name, [`LANGUAGES`] first, without Auto.
+pub fn named() -> impl Iterator<Item = (&'static str, &'static str)> {
+    LANGUAGES
+        .iter()
+        .chain(OTHER_LANGUAGES)
+        .copied()
+        .filter(|(code, _)| *code != AUTO_LANGUAGE)
+}
+
 /// Whether Settings lists `code` for every model that supports it.
 pub(crate) fn is_listed(code: &str) -> bool {
     LANGUAGES.iter().any(|(candidate, _)| *candidate == code)

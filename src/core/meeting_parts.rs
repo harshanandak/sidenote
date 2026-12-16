@@ -458,6 +458,12 @@ impl Meeting {
             && self.pending_start_ms.is_none()
             && !self.parts.is_empty()
     }
+    /// Whether the parts' own transcripts are shown because no joined one covers them yet.
+    pub(crate) fn shows_linked_text(&self) -> bool {
+        self.phase != Phase::Ended
+            || (self.terminal_reason == Some(TerminalReason::EndedInHex)
+                && self.requested_parts < self.parts.len())
+    }
     pub fn is_empty(&self) -> bool {
         self.parts.is_empty()
             && self.notes_parts == 0

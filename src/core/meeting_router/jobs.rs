@@ -208,7 +208,7 @@ pub(crate) fn recycle_busy(
     check_recycle_busy(Ok(false), &queue(root).join(format!("{id}.lock")), Queue)
 }
 
-fn destination(root: &Path, id: &str) -> PathBuf {
+pub(crate) fn destination(root: &Path, id: &str) -> PathBuf {
     root.join("local/transcripts")
         .join(id)
         .join("transcript.segments.v1.json")

@@ -167,6 +167,7 @@ pub enum Event {
     MemoryBulkDone(memory::bulk::BulkDone),
     MemoryBulkUndone(memory::bulk::UndoDone),
     Annotations(annotations::Msg),
+    TranscribeAgain(meeting::transcribe_again::Msg),
     AiNotes {
         generation: u64,
         worker: std::thread::ThreadId,
@@ -320,6 +321,7 @@ pub struct State {
     theme_mode: core::ThemeMode,
     pub annotations: annotations::Annotations,
     pub meeting_ui: meeting::ReadingUi,
+    transcribe: meeting::transcribe_again::TranscribeUi,
     pub people: people::PeopleUi,
     pub companies: companies::CompanyUi,
     pub updates: updates::Updates,
@@ -793,6 +795,7 @@ impl State {
             theme_mode: prefs.theme_mode,
             annotations: annotations::Annotations::default().with_view(prefs.annotations_view),
             meeting_ui: meeting::ReadingUi::new(&store.root),
+            transcribe: Default::default(),
             people,
             companies,
             updates: updates::Updates::default(),
@@ -1997,6 +2000,7 @@ impl State {
             }
             Event::MemoryRewritten { id, result } => self.memory_rewritten(&id, result),
             Event::Edited(result) => self.edit_finished(result),
+            Event::TranscribeAgain(message) => self.transcribe_message(message),
             Event::MeetingRecycle { generation, result } => {
                 self.recycle_finished(generation, result)
             }
@@ -2661,6 +2665,7 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     }
     changed |= s.hex_connection_tick(tx);
     changed |= s.expire_toast();
+    changed |= s.transcribe_tick(tx);
     if s.delete_ui.undo.is_none()
         && let Some((message, id, redo)) = s.memory.settle_pending_toast.take()
     {
@@ -3352,6 +3357,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     layer.extend(header_layer);
     meeting_delete::overlay(s, p, &mut layer);
+    meeting::speaker_names::overlay(s, &k, p, &mut layer);
+    meeting::transcribe_again::overlay(s, &k, p, &mut layer);
     layer.extend(updates::notice(s, p));
     let root = rune_kit::root(app, layer).on_window_focus(window_focus);
     let root = if s.launch_preview.is_some() {
@@ -4682,6 +4689,18 @@ fn core_spec() -> AppSpec<State> {
             ("screens-more-menu", |s| {
                 scene_screens(s);
                 s.more_menu = Some(format!("more-meeting-{SCREENS_MEETING}"));
+            }),
+            ("screens-name-speaker", |s| {
+                scene_screens(s);
+                meeting::speaker_names::scene(s);
+            }),
+            ("screens-transcribe-again", |s| {
+                scene_screens(s);
+                meeting::transcribe_again::scene(s, false);
+            }),
+            ("screens-transcribing", |s| {
+                scene_screens(s);
+                meeting::transcribe_again::scene(s, true);
             }),
             ("screens-toast", |s| {
                 scene_screens(s);
