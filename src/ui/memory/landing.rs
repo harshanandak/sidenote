@@ -177,7 +177,10 @@ pub(super) fn key_hints(s: &State, p: Palette) -> El {
     {
         hints = hints
             .child(hint_item("S", "skip", p))
-            .child(hint_item("E", "edit", p))
+            .child(hint_item("E", "edit", p));
+    }
+    if layout::has_selected_proposal(s) {
+        hints = hints
             .child(hint_item("A", "accept", p))
             .child(hint_item("D", "dismiss", p));
     }

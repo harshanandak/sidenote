@@ -264,14 +264,35 @@ fn selected_proposal_action(s: &State) -> Option<(PendingProposal, Option<String
         .map(|pp| (pp.clone(), None))
 }
 
+pub(super) fn has_selected_proposal(s: &State) -> bool {
+    selected_proposal_action(s).is_some()
+}
+
+pub(super) fn trigger_selected(s: &mut State, accept: bool, tx: &mut Tx) -> bool {
+    let Some((pp, deck_next)) = selected_proposal_action(s) else {
+        return false;
+    };
+    if accept && unapplied_comment(&pp) {
+        return false;
+    }
+    if let Some(next) = deck_next {
+        deck::act_selected(s, &pp, &next, accept, tx);
+    } else if accept {
+        s.proposal_accept(&pp, AcceptChoice::Shown);
+    } else {
+        s.proposal_reject(&pp.proposal.id);
+    }
+    true
+}
+
 fn selected_pill_action(
     label: &str,
     cap: &str,
     key: &str,
     primary: bool,
     disabled: bool,
+    accept: bool,
     p: Palette,
-    on_press: impl Fn(&mut State, &mut Tx) + 'static,
 ) -> El {
     use crate::ui::kit::button::{ButtonVariant, paint, stateful_shell};
     let paint = paint(
@@ -309,21 +330,25 @@ fn selected_pill_action(
     )
     .key(key)
     .button_disabled(disabled)
-    .on_press(on_press)
+    .on_press(move |s: &mut State, tx: &mut Tx| {
+        trigger_selected(s, accept, tx);
+    })
+    .on_key(move |s: &mut State, event, tx| {
+        if event.key == Key::Enter && event.mods == rune::Mods::default() && !tx.key_repeat() {
+            return trigger_selected(s, accept, tx);
+        }
+        false
+    })
 }
 
 fn selected_pill(s: &State, p: Palette) -> Option<El> {
-    let (pp, deck_next) = selected_proposal_action(s)?;
+    let (pp, _) = selected_proposal_action(s)?;
     let summary = plain(pp.revision_text().unwrap_or(&pp.proposal.text));
     let dot_color = if pp.proposal.op == ProposalOp::Supersede {
         p.warn
     } else {
         p.accent
     };
-    let accept_pp = pp.clone();
-    let accept_next = deck_next.clone();
-    let dismiss_pp = pp.clone();
-    let dismiss_next = deck_next;
     let blocked = unapplied_comment(&pp);
     Some(
         row()
@@ -335,6 +360,21 @@ fn selected_pill(s: &State, p: Palette) -> Option<El> {
             .radius(Radius::BUTTON)
             .fill(p.card)
             .border(Elevation::RING_SPREAD, p.line)
+            .on_key(|s: &mut State, event, tx| {
+                let plain = !(event.mods.cmd
+                    || event.mods.ctrl
+                    || event.mods.alt
+                    || event.mods.logo
+                    || event.mods.shift);
+                if !plain || tx.key_repeat() || s.memory.typing() {
+                    return false;
+                }
+                match &event.key {
+                    Key::Text(k) if k.eq_ignore_ascii_case("a") => trigger_selected(s, true, tx),
+                    Key::Text(k) if k.eq_ignore_ascii_case("d") => trigger_selected(s, false, tx),
+                    _ => false,
+                }
+            })
             .child(dot(Space::X6, dot_color).a11y_hidden())
             .child(roles::META.line("Selected", p.soft))
             .child(
@@ -350,14 +390,8 @@ fn selected_pill(s: &State, p: Palette) -> Option<El> {
                 "memory-selected-accept",
                 true,
                 blocked,
+                true,
                 p,
-                move |s, tx| {
-                    if let Some(next) = &accept_next {
-                        deck::act_selected(s, &accept_pp, next, true, tx);
-                    } else {
-                        s.proposal_accept(&accept_pp, AcceptChoice::Shown);
-                    }
-                },
             ))
             .child(selected_pill_action(
                 "Dismiss",
@@ -365,14 +399,8 @@ fn selected_pill(s: &State, p: Palette) -> Option<El> {
                 "memory-selected-dismiss",
                 false,
                 false,
+                false,
                 p,
-                move |s, tx| {
-                    if let Some(next) = &dismiss_next {
-                        deck::act_selected(s, &dismiss_pp, next, false, tx);
-                    } else {
-                        s.proposal_reject(&dismiss_pp.proposal.id);
-                    }
-                },
             )),
     )
 }

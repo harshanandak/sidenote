@@ -2921,10 +2921,23 @@ pub fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     if let Key::Text(t) = &e.key {
-        let plain = !(e.mods.cmd || e.mods.ctrl || e.mods.alt || e.mods.logo);
+        let plain = !(e.mods.cmd || e.mods.ctrl || e.mods.alt || e.mods.logo || e.mods.shift);
         if plain && (t == "z" || t == "Z") && bulk::keys_ok(&s.memory) {
             s.memory_undo_last();
             return true;
+        }
+        if plain
+            && !tx.key_repeat()
+            && !s.memory.typing()
+            && !s.memory.panel
+            && s.memory.bulk_ask.is_none()
+        {
+            if t.eq_ignore_ascii_case("a") && layout::trigger_selected(s, true, tx) {
+                return true;
+            }
+            if t.eq_ignore_ascii_case("d") && layout::trigger_selected(s, false, tx) {
+                return true;
+            }
         }
     }
     match &e.key {
@@ -3807,76 +3820,73 @@ mod refresh_tests {
         accepted.text = Some("Synthetic accepted clinic rule".into());
         let mut pending = sample_proposal();
         pending.proposal.id = "pending-1".into();
-        pending.proposal.text = "Synthetic pending suggestion".into();
-        state.memory.apply_snapshot(Snapshot {
-            settled: Vec::new(),
-            mutation_generation: 0,
-            projects: Default::default(),
-            teams: Default::default(),
-            file: MemoryView {
-                file: MemoryFile {
-                    records: vec![accepted],
-                    proposals: vec![pending],
-                    migration: migrated_snapshot().file.file.migration,
-                    ..Default::default()
-                },
-                ..Default::default()
-            },
-            preview: None,
-            legacy: String::new(),
-        });
+        let mut snap = migrated_snapshot();
+        snap.file.file.records = vec![accepted];
+        snap.file.file.proposals = vec![pending];
+        state.memory.apply_snapshot(snap);
         state.memory.layout_choice = layout::LayoutChoice::Deck;
         state.memory.tab = Tab::Accepted;
         let mut rt = render_memory_page(state, 1320.0);
         assert_eq!(rt.state.memory.shown_ids(), ["accepted-1"]);
-        assert!(rt.find("mrow-accepted-1").is_some());
+        assert!(rt.find("mrow-accepted-1").is_some() && rt.find("mprop-pending-1").is_none());
         assert!(has_text(&rt, "Synthetic accepted clinic rule"));
-        assert!(!has_text(&rt, "No proposals match these filters"));
-        assert!(!has_text(&rt, "pending proposals"));
-        assert!(rt.find("mprop-pending-1").is_none());
+        assert!(
+            !has_text(&rt, "No proposals match these filters")
+                && !has_text(&rt, "pending proposals")
+        );
 
         rt.update(|s, _| s.memory.kind = Some(RecordType::Story));
         rt.frame(0.0);
-        assert!(rt.state.memory.shown_ids().is_empty());
-        assert!(has_text(&rt, "Nothing matches"));
+        assert!(rt.state.memory.shown_ids().is_empty() && has_text(&rt, "Nothing matches"));
         assert!(!has_text(&rt, "pending proposals"));
     }
 
     #[test]
-    fn deck_places_accept_rest_below_stack_and_keeps_warm_refresh_spinner_hidden() {
+    fn deck_accept_rest_warm_refresh_and_selected_pill_shortcuts() {
         let root = tempfile::tempdir().unwrap();
-        let mut p1 = noted_proposal("p-1", "note-a", "First note proposal");
-        p1.proposal.sources = vec![MemorySource::Meeting {
-            reference: "[[note-a]]".into(),
-        }];
-        let mut p2 = noted_proposal("p-2", "note-a", "Second note proposal");
-        p2.proposal.sources = vec![MemorySource::Meeting {
-            reference: "[[note-a]]".into(),
-        }];
+        let p1 = noted_proposal("p-1", "", "First note proposal");
+        let p1b = noted_proposal("p-1b", "", "Same note");
+        let p2 = noted_proposal("p-2", "", "Second note proposal");
         let mut file = migrated_snapshot().file.file;
-        file.proposals = vec![p1, p2];
+        file.proposals = vec![p1, p1b, p2];
         seed_memory(root.path(), &file);
         let mut rt = open_memory_fixture(root.path());
         press_memory_button(&mut rt, "memory-view-Pending");
-        assert!(rt.find("memory-selected-pill").is_some());
-        let card = page_rect(&rt, "memory-deck-card");
         let sheet = page_rect(&rt, "memory-deck-sheet-1");
         let accept_rest = page_rect(&rt, "memory-deck-accept-rest");
         assert!(accept_rest[1] >= sheet[1] + sheet[3]);
-        assert!(accept_rest[1] > card[1] + card[3]);
-        let layout_rect = page_rect(&rt, "memory-layout");
-        let search_rect = page_rect(&rt, "mem-search");
-        assert!((layout_rect[1] - search_rect[1]).abs() <= 4.0);
-        assert_eq!(search_rect[3], Size::CONTROL);
+        assert!(
+            (page_rect(&rt, "memory-layout")[1] - page_rect(&rt, "mem-search")[1]).abs() <= 4.0
+        );
+        assert_eq!(page_rect(&rt, "mem-search")[3], Size::CONTROL);
 
         let poll = rt.poll.take();
         rt.update(|s, _| s.refresh_memory(false));
         rt.frame(0.0);
-        assert!(rt.state.memory.refresh_pending);
-        assert!(!has_text(&rt, "Loading Memory..."));
+        assert!(rt.state.memory.refresh_pending && !has_text(&rt, "Loading Memory..."));
         assert!(rt.find("memory-deck-card").is_some());
         rt.poll = poll;
         wait_memory(&mut rt);
+
+        rt.update(|_, tx| tx.focus("memory-selected-accept", true));
+        rt.frame(0.0);
+        memory_key(&mut rt, Key::Text("d".into()));
+        wait_memory(&mut rt);
+        assert_eq!(rt.state.memory.proposals.len(), 2);
+
+        rt.update(|s, _| {
+            s.set_memory_view(Tab::All);
+            s.set_memory_layout(layout::LayoutChoice::List);
+            s.memory.cursor = Some("p-2".into());
+        });
+        rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(rt.find("memory-selected-pill").is_some());
+        memory_key(&mut rt, Key::Text("a".into()));
+        wait_memory(&mut rt);
+        assert_eq!(rt.state.memory.proposals.len(), 1);
+        assert_eq!(rt.state.memory.records.len(), 1);
     }
 
     #[test]
