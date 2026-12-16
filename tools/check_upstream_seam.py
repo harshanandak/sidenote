@@ -13,7 +13,8 @@ import tomllib
 MANIFEST = "UPSTREAM_MANIFEST.toml"
 NOTICES = "THIRD_PARTY_NOTICES.md"
 SHA = re.compile(r"[0-9a-f]{40}")
-PORT_HEADER = re.compile(r"\b(?:Adapted|Ported) from Hex\s+`(src/[^`]+\.rs)`")
+PORT_SENTENCE = re.compile(r"\b(?:Adapted|Ported) from Hex\s+`src/.*?(?:\.\s|$)")
+HEX_PATH = re.compile(r"`(src/[^`]+\.rs)`")
 COMMENT = re.compile(r"(?m)(?:^|(?<=\s))//.*$")
 APP_IMPORT = re.compile(
     r"\bsidenote\s*::|\b(?:use|extern\s+crate)\s+(?:::)?sidenote\b|\bcrate\s*::\s*(?:core|ui)\b"
@@ -73,7 +74,7 @@ def check_files(root, manifest):
             local = path.relative_to(root).as_posix()
             docs = " ".join(line[3:].strip() for line in path.read_text(encoding="utf-8").splitlines()
                             if line.startswith("//!"))
-            for upstream in PORT_HEADER.findall(docs):
+            for upstream in HEX_PATH.findall(" ".join(PORT_SENTENCE.findall(docs))):
                 if upstream not in listed.get(local, ()):
                     yield f"{local}: header names Hex {upstream}, which {MANIFEST} does not map"
 

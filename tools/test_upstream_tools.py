@@ -89,6 +89,12 @@ class SeamTests(unittest.TestCase):
         (self.root / "crates/rec/src/echo.rs").unlink()
         self.assert_problem("echo.rs does not exist")
 
+    def test_every_source_in_the_port_sentence_must_be_mapped(self):
+        self.write("crates/rec/src/echo.rs", "//! Adapted from Hex `src/meeting/echo.rs` (MIT) and\n"
+                   "//! `src/meeting/seam.rs` (MIT). Hex also has `src/meeting/unported.rs`.\n")
+        self.assertEqual(seam.check(self.root), [
+            "crates/rec/src/echo.rs: header names Hex src/meeting/seam.rs, which UPSTREAM_MANIFEST.toml does not map"])
+
     def test_pin_notice_and_sha_drift_fail(self):
         self.replace("Cargo.toml", RUNE, CPP)
         self.assert_problem("Cargo.toml: rune pins")
