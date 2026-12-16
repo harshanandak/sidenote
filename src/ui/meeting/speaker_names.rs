@@ -19,7 +19,7 @@ pub(in crate::ui) struct Naming {
     here: bool,
     given: bool,
     others: Vec<String>,
-    edit: TextEdit,
+    pub(super) edit: TextEdit,
     error: Option<String>,
     trigger: String,
 }
