@@ -22,6 +22,10 @@ pub const MAX_CSV_ROWS: usize = 10_000;
 /// Maximum `notes.md` size accepted by SideNote's native reader (1 MiB).
 pub const MAX_NOTES_BYTES: usize = 1024 * 1024;
 const MAX_MANIFEST_BYTES: usize = 1024 * 1024;
+const MAX_ATTENDEES: usize = 200;
+const MAX_ATTENDEE_CHARS: usize = 120;
+const MAX_LIST_JSON_BYTES: usize = 64 * 1024;
+const MAX_PROPOSAL_PEOPLE: usize = 50;
 const HIGH_BIT: u64 = 1u64 << 63;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -129,7 +133,7 @@ pub fn parse_granola_csv(input: &str) -> io::Result<ParsedCsv> {
         }
         let attendees = parse_attendees(get(6));
         let tags = sidenote_recorder::tags::normalize(
-            std::iter::once("granola".to_owned()).chain(split_list(get(7), &[',', ';'])),
+            std::iter::once("granola".to_owned()).chain(split_list(get(7), &[',', ';'], 64)),
         );
         let dk: String = started_ms.map_or_else(|| raw_date.to_owned(), |m| m.to_string());
         let att_key = attendees.join("\x1f");
@@ -278,16 +282,17 @@ fn preview_with_inventory(parsed: ParsedCsv, inv: &DirInventory) -> ImportPrevie
     }
 }
 
-fn sibling_path(meetings_root: &Path, suffix: &str) -> PathBuf {
-    let name = meetings_root.file_name().map_or_else(
+fn sibling_path(meetings_root: &Path, suffix: &str) -> io::Result<PathBuf> {
+    let abs = std::path::absolute(meetings_root)?;
+    let name = abs.file_name().map_or_else(
         || "meetings".to_owned(),
         |n| n.to_string_lossy().into_owned(),
     );
     let file = format!(".{name}.{suffix}");
-    meetings_root
+    Ok(abs
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
-        .map_or_else(|| meetings_root.join(&file), |p| p.join(&file))
+        .map_or_else(|| abs.join(&file), |p| p.join(&file)))
 }
 
 /// Computes a dry-run preview against `meetings_root` without writing to disk.
@@ -313,7 +318,7 @@ pub fn import_granola_csv(
     options: &ImportOptions,
 ) -> io::Result<ImportReport> {
     let parsed = parse_granola_csv(input)?;
-    let _lock = store_io::lock(&sibling_path(meetings_root, "granola-import.lock"))?;
+    let _lock = store_io::lock(&sibling_path(meetings_root, "granola-import.lock")?)?;
     let inv = inspect_meetings_root(meetings_root, options.state_dir.as_deref())?;
     let preview = preview_with_inventory(parsed, &inv);
     let added_entries = preview
@@ -322,7 +327,7 @@ pub fn import_granola_csv(
         .filter(|e| e.action == RowAction::New && !inv.dir_names.contains(&e.row.meeting_id))
         .count();
     ensure_capacity(inv.entry_count, added_entries)?;
-    let staging_root = sibling_path(meetings_root, "granola-import-staging");
+    let staging_root = sibling_path(meetings_root, "granola-import-staging")?;
     let mut staged_dir_created = false;
     let (mut imported_ids, mut candidates) = (Vec::new(), Vec::new());
     for entry in &preview.rows {
@@ -540,30 +545,43 @@ fn parse_ts(raw: &str) -> Option<i64> {
     None
 }
 
-fn split_list(raw: &str, seps: &[char]) -> Vec<String> {
+fn split_list(raw: &str, seps: &[char], limit: usize) -> Vec<String> {
     let t = raw.trim();
     if t.is_empty() {
         return Vec::new();
     }
     if t.starts_with('[')
-        && let Ok(v) = serde_json::from_str(t)
+        && t.len() <= MAX_LIST_JSON_BYTES
+        && let Ok(v) = serde_json::from_str::<Vec<String>>(t)
     {
-        return v;
+        return v
+            .into_iter()
+            .filter(|s| !s.trim().is_empty())
+            .take(limit)
+            .collect();
     }
-    t.split(seps).map(ToOwned::to_owned).collect()
+    t.split(seps)
+        .filter(|s| !s.trim().is_empty())
+        .take(limit)
+        .map(ToOwned::to_owned)
+        .collect()
 }
 
 fn parse_attendees(raw: &str) -> Vec<String> {
     let (mut seen, mut out) = (HashSet::new(), Vec::new());
-    for item in split_list(raw, &[',', ';', '\n']) {
+    for item in split_list(raw, &[',', ';', '\n'], MAX_ATTENDEES) {
         let t = item.trim().trim_matches(['"', '\'']);
-        let name = t
+        let name: String = t
             .split_once('<')
             .map(|(n, _)| n.trim().trim_matches(['"', '\'']))
             .filter(|n| !n.is_empty())
-            .unwrap_or_else(|| t.trim_matches(['<', '>']).trim());
+            .unwrap_or_else(|| t.trim_matches(['<', '>']).trim())
+            .chars()
+            .take(MAX_ATTENDEE_CHARS)
+            .collect();
+        let name = name.trim();
         if !name.is_empty() && seen.insert(name.to_ascii_lowercase()) {
-            out.push(name.into());
+            out.push(name.to_owned());
         }
     }
     out
@@ -662,7 +680,6 @@ fn build_payload(row: &GranolaRow) -> io::Result<MeetingPayload<'_>> {
             context.push(text.into());
         }
     }
-    topics.retain(|t| !t.points.is_empty());
     let summary_bytes = serde_json::to_vec_pretty(&Summary {
         schema: 1,
         title: row.title.clone(),
@@ -721,6 +738,7 @@ fn memory_proposal(meeting: &Meeting) -> Option<MemoryProposal> {
                 .iter()
                 .flat_map(|t| t.points.iter().map(|p| p.text.as_str())),
         )
+        .chain(meeting.summary.topics.iter().map(|t| t.title.as_str()))
         .chain(meeting.notes.lines())
         .map(|l| l.trim().trim_start_matches(['#', '-', '*', ' ']).trim())
         .find(|l| !l.is_empty())?
@@ -728,6 +746,13 @@ fn memory_proposal(meeting: &Meeting) -> Option<MemoryProposal> {
         .take(240)
         .collect();
     let title: String = meeting.title.chars().take(120).collect();
+    let people: Vec<String> = meeting
+        .summary
+        .people
+        .iter()
+        .take(MAX_PROPOSAL_PEOPLE)
+        .map(|p| p.chars().take(MAX_ATTENDEE_CHARS).collect())
+        .collect();
     let mut proposal = MemoryProposal {
         id: String::new(),
         op: ProposalOp::Add,
@@ -735,7 +760,7 @@ fn memory_proposal(meeting: &Meeting) -> Option<MemoryProposal> {
         text: format!("{title}: {snippet}"),
         record_type: RecordType::Story,
         project: None,
-        people: meeting.summary.people.clone(),
+        people,
         sources: vec![MemorySource::Meeting {
             reference: format!("[[{}]]", meeting.id),
         }],
@@ -986,6 +1011,21 @@ doc_99,2026-10-15T14:30:00Z,Granola Doc Export,Summary body,User note,Transcript
 
         let wide = format!("title{}\n", ",".repeat(MAX_CSV_COLUMNS));
         assert!(parse_granola_csv(&wide).is_err());
+
+        assert_eq!(
+            sibling_path(Path::new("meetings"), "lock").unwrap(),
+            sibling_path(Path::new("./meetings"), "lock").unwrap()
+        );
+        assert!(parse_attendees(&";".repeat(10_000)).is_empty());
+        assert_eq!(
+            parse_attendees(&"a".repeat(MAX_ATTENDEE_CHARS + 50))[0].len(),
+            MAX_ATTENDEE_CHARS
+        );
+        let heading_only = "title,summary,notes\nLaunch,\"## Customer approved\n## Next steps\n- [ ] Email\",Private\n";
+        let h_rep = import_granola_csv(heading_only, &meetings, &ImportOptions::default()).unwrap();
+        let h_loaded = Meeting::load(&meetings.join(&h_rep.imported_ids[0])).unwrap();
+        assert_eq!(h_loaded.summary.topics.len(), 2);
+        assert_eq!(h_loaded.summary.topics[0].title, "Customer approved");
 
         assert!(ensure_capacity(file_reads::ENTRIES_MAX, 0).is_ok());
         assert!(ensure_capacity(file_reads::ENTRIES_MAX, 1).is_err());
