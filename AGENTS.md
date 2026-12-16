@@ -73,6 +73,24 @@ rune-perf recorder writes `logs/perf/perf.json` snapshots and `perf.log`
 anomaly lines under the state directory (`src/ui/perf.rs` header) — do
 not confuse that with the `RUNE_FRAME_LOG` jsonl above.
 
+## Port a change from Hex
+
+`UPSTREAM_MANIFEST.toml` maps each file adapted from Hex to its source and
+revision. List what upstream changed since, with one patch per file:
+
+```
+python3 tools/hex_upstream_watch.py --patches artifacts/hex-patches
+```
+
+Port into the mapped file, then add the Hex commit to its `ported` list (a new
+port needs a `[[files]]` entry). Port crates must not use the app's `src/core`
+or `src/ui`; put Sidenote-specific behaviour in `src/`. CI does not run this
+check yet, so run it yourself:
+
+```
+python3 tools/check_upstream_seam.py
+```
+
 ## Traps
 
 - **A scene is a fixture, not end-to-end proof.** Perf scenes synthesize
@@ -86,4 +104,4 @@ not confuse that with the `RUNE_FRAME_LOG` jsonl above.
   `assets/icon/` also count) so `.github/ci_changes.py` classifies them
   `full_rust=false` for a main PR and uses the reduced shards; one path
   outside those dirs flips the full matrix.
-- **PRs target `dev`**, not `main`.
+- **PRs target `main`.** There is no `dev` branch.
