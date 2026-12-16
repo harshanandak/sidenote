@@ -134,8 +134,11 @@ jobs:
                     artifact.name.startsWith('sidenote-windows-pull_request-')) {
                   openPackages.push(entry);
                 }
-                if (run.event === 'workflow_run' && run.head_branch === repository.default_branch &&
-                    run.head_repository?.id === repository.id && artifact.name.startsWith('sidenote-windows-workflow_run-')) {
+                const packagePrefix = `sidenote-windows-${run.event}-`;
+                if (['workflow_run', 'schedule', 'workflow_dispatch'].includes(run.event) &&
+                    run.head_branch === repository.default_branch && run.head_repository?.id === repository.id &&
+                    artifact.name.startsWith(packagePrefix) &&
+                    (run.event !== 'workflow_dispatch' || artifact.name.slice(packagePrefix.length).includes('.main.'))) {
                   mainPackages.push(entry);
                 }
                 continue;
@@ -167,14 +170,27 @@ jobs:
             }
 
             mainPackages.sort(newestRun);
+            let latestTag;
+            try {
+              const {data: latestRelease} = await github.rest.repos.getReleaseByTag({
+                owner, repo, tag: 'latest-main',
+              });
+              latestTag = /^Sidenote latest (\S+)$/.exec(latestRelease.name ?? '')?.[1];
+            } catch (error) {
+              if (error.status !== 404) throw error;
+            }
+
             let publishedRun;
-            for (const {run} of mainPackages) {
-              if (run.status !== 'completed') continue;
-              const jobs = await github.paginate(actions.listJobsForWorkflowRun, {...params, run_id: run.id, filter: 'latest'});
-              if (jobs.some(job => job.name === 'Publish Windows release artifacts' &&
-                  job.status === 'completed' && job.conclusion === 'success')) {
-                publishedRun = run;
-                break;
+            if (latestTag) {
+              for (const {artifact, run} of mainPackages) {
+                if (run.status !== 'completed') continue;
+                if (artifact.name !== `sidenote-windows-${run.event}-${latestTag}`) continue;
+                const jobs = await github.paginate(actions.listJobsForWorkflowRun, {...params, run_id: run.id, filter: 'latest'});
+                if (jobs.some(job => job.name === 'Publish Windows release artifacts' &&
+                    job.status === 'completed' && job.conclusion === 'success')) {
+                  publishedRun = run;
+                  break;
+                }
               }
             }
             if (publishedRun) {
@@ -185,7 +201,11 @@ jobs:
               }
               core.info(`Main package cutoff: successful publish from run ${publishedRun.id}`);
             } else if (mainPackages.length) {
-              core.warning('No newer successful main publish could be verified. Keeping all main packages.');
+              if (latestTag) {
+                core.warning('No newer successful main publish could be verified. Keeping all main packages.');
+              } else {
+                core.warning('The live Latest release identity could not be verified. Keeping all main packages.');
+              }
             }
 
             const cacheDeletes = new Set();
