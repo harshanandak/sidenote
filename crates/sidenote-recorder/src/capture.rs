@@ -4,7 +4,7 @@
 //! Frozen during Wave 1 (ADR 0011) except the platform modules below, which their
 //! Wave 1 owners fill in.
 
-use crate::Source;
+use crate::{Source, warning::TrackWarning};
 use std::{collections::VecDeque, time::Duration};
 
 #[cfg(windows)]
@@ -53,6 +53,10 @@ pub trait AudioSource: Send {
     fn recv(&mut self, timeout: Duration) -> SourceEvent;
     /// Stops capture and releases the device. Later calls to `recv` return `Ended`.
     fn stop(&mut self);
+    /// A problem with this track the user should know about right now.
+    fn warning(&self) -> Option<TrackWarning> {
+        None
+    }
 }
 
 /// A source that replays fixed samples, for tests and headless qualification.

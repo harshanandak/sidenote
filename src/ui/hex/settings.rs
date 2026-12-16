@@ -1189,6 +1189,14 @@ fn app_index() -> Vec<Destination> {
             false,
         ),
         entry(
+            "recorder-no-speech-row",
+            "Discard recordings with no speech",
+            "no speech empty silent recording discard delete built-in",
+            Page::Hex,
+            0,
+            false,
+        ),
+        entry(
             "recorder-gguf-row",
             "Speech model",
             "speech model parakeet gguf download recording built-in",
@@ -1766,6 +1774,16 @@ fn set_recorder_system_audio(s: &mut State, system_audio: bool) {
     }
 }
 
+fn set_recorder_discard_no_speech(s: &mut State, discard: bool) {
+    match UiPrefs::save_recorder_discard_no_speech(&s.store.root, discard) {
+        Ok(()) => {
+            s.hex.recorder_discard_no_speech = discard;
+            recorder_saved(s);
+        }
+        Err(_) => recorder_save_failed(s),
+    }
+}
+
 /// Lists microphones once, when the Recording tab is shown; never on every frame.
 pub(super) fn refresh_recorder_microphones(s: &mut State) {
     s.hex.shell.recorder_microphones = sidenote::recorder::microphone_devices();
@@ -1863,6 +1881,7 @@ fn recording_audio(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
             .build(&row_field_kit(k, p), layer)
     };
     let system_audio = s.hex.recorder_system_audio;
+    let discard = s.hex.recorder_discard_no_speech;
     let note = match sidenote::recorder::native_availability() {
         sidenote_recorder::Availability::Ready => "Built-in recorder is ready.".to_owned(),
         sidenote_recorder::Availability::Unavailable(message)
@@ -1890,6 +1909,20 @@ fn recording_audio(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
                 .on_toggle(move |s: &mut State| set_recorder_system_audio(s, !system_audio))
                 .build(k)
                 .key("recorder-system-audio-toggle"),
+            true,
+            p,
+        ))
+        .child(setting_row(
+            s,
+            "recorder-no-speech-row",
+            "Discard recordings with no speech",
+            "Move a recording to Deleted notes when you stop it and nobody spoke.",
+            Switch::new(discard)
+                .label("Discard recordings with no speech")
+                .hide_label()
+                .on_toggle(move |s: &mut State| set_recorder_discard_no_speech(s, !discard))
+                .build(k)
+                .key("recorder-no-speech-toggle"),
             true,
             p,
         ))
@@ -3597,6 +3630,7 @@ pub(in crate::ui) mod tests {
         for (key, query) in [
             ("recorder-microphone-row", "microphone"),
             ("recorder-system-audio-row", "system audio"),
+            ("recorder-no-speech-row", "no speech"),
             ("recorder-gguf-row", "speech model"),
             ("recorder-native-note", "readiness"),
         ] {
@@ -5584,6 +5618,10 @@ pub(in crate::ui) mod tests {
         tap_key(&mut rt, "recorder-system-audio-toggle");
         assert!(!rt.state.hex.recorder_system_audio);
         assert!(!UiPrefs::load(root.path()).recorder_system_audio);
+        assert!(rt.state.hex.recorder_discard_no_speech);
+        tap_key(&mut rt, "recorder-no-speech-toggle");
+        assert!(!rt.state.hex.recorder_discard_no_speech);
+        assert!(!UiPrefs::load(root.path()).recorder_discard_no_speech);
         assert_eq!(rt.state.feature_error, None);
     }
 

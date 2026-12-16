@@ -85,6 +85,7 @@ fn acknowledged_stop_saves_the_original_part_and_intent() {
                 Action::Stop(
                     recording,
                     Box::new(StopReply {
+                        no_speech: false,
                         started,
                         finished,
                         sample: None,
@@ -185,6 +186,7 @@ fn acknowledged_stop_saves_the_original_part_and_intent() {
             Action::Stop(
                 recording,
                 Box::new(StopReply {
+                    no_speech: false,
                     started,
                     finished,
                     sample: None,
