@@ -894,10 +894,23 @@ impl AsrEngine {
         let _ = self.warm_on_silence();
     }
 
+    /// How long the worker loop should wait before checking whether a
+    /// runtime-suspending discrete GPU needs another warm-up, or `None` on
+    /// CPU / integrated GPUs where idle keep-warm is never needed.
+    pub(crate) fn discrete_gpu_keepwarm_wait(&self, now: Instant) -> Option<Duration> {
+        if !self.discrete_gpu {
+            return None;
+        }
+        Some(match self.last_prewarm_check {
+            None => PREWARM_RESEND,
+            Some(sent) => PREWARM_RESEND.saturating_sub(now.saturating_duration_since(sent)),
+        })
+    }
+
     /// Re-warms a runtime-suspending discrete GPU at most once every
-    /// [`PREWARM_RESEND`] while audio activity (such as VAD detection) keeps
-    /// arriving between transcription chunks. CPU and integrated GPUs are
-    /// no-ops here so they stay idle between chunks.
+    /// [`PREWARM_RESEND`] while this ASR worker process is alive between
+    /// transcription chunks. CPU and integrated GPUs are no-ops here so they
+    /// stay idle between chunks.
     pub(crate) fn keep_discrete_gpu_warm(&mut self, now: Instant) {
         if !self.discrete_gpu || !prewarm_due(self.last_prewarm_check, now) {
             return;

@@ -929,6 +929,7 @@ fn transcript_rows(s: &State, m: &Meeting, p: Palette) -> (El, Rc<TranscriptWind
                     epoch,
                     super::theme::palette_epoch(&p),
                 ))
+                .virtual_fill(rune::VirtualFill::Eager)
                 .on_visible_rows(move |s: &mut State, visible| {
                     if !visible.is_empty() {
                         s.meeting_ui.transcript_anchor =

@@ -16,7 +16,9 @@ use sidenote_recorder::protocol::{
     ErrorKind, ModelKind, PROTOCOL_VERSION, Request, Response, WireWord, read_header, read_samples,
     write_frame,
 };
-use std::io::{self, BufReader, BufWriter};
+use std::io::{self, BufReader, BufWriter, Write};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::time::{Duration, Instant};
 
 use engine::{AsrEngine, TranscribeFailure};
 use vad::SpeechDetector;
@@ -194,9 +196,6 @@ impl Worker {
                 format!("expected {ASR_SAMPLE_RATE} Hz audio, got {sample_rate} Hz"),
             );
         }
-        if let Some(asr) = self.asr.as_mut() {
-            asr.keep_discrete_gpu_warm(std::time::Instant::now());
-        }
         match self.vad.as_mut() {
             Some(detector) => match detector.detect(samples) {
                 Ok(spans) => Response::Speech { id, spans },
@@ -245,6 +244,97 @@ impl Worker {
         };
         Some(response)
     }
+
+    fn discrete_gpu_keepwarm_wait(&self, now: Instant) -> Option<Duration> {
+        self.asr
+            .as_ref()
+            .and_then(|asr| asr.discrete_gpu_keepwarm_wait(now))
+    }
+
+    fn keep_discrete_gpu_warm(&mut self, now: Instant) {
+        if let Some(asr) = self.asr.as_mut() {
+            asr.keep_discrete_gpu_warm(now);
+        }
+    }
+}
+
+enum Incoming {
+    Frame(Request, Vec<f32>),
+    Eof,
+    IoError(io::Error),
+}
+
+fn spawn_stdin_reader() -> io::Result<Receiver<Incoming>> {
+    let (tx, rx) = mpsc::sync_channel(1);
+    std::thread::Builder::new()
+        .name("sidenote-asr-stdin".into())
+        .spawn(move || {
+            let mut input = BufReader::new(io::stdin().lock());
+            loop {
+                match read_header::<Request>(&mut input) {
+                    Ok(Some(request)) => {
+                        match read_samples(&mut input, request.payload_samples()) {
+                            Ok(audio) => {
+                                if tx.send(Incoming::Frame(request, audio)).is_err() {
+                                    break;
+                                }
+                            }
+                            Err(error) => {
+                                let _ = tx.send(Incoming::IoError(error));
+                                break;
+                            }
+                        }
+                    }
+                    Ok(None) => {
+                        let _ = tx.send(Incoming::Eof);
+                        break;
+                    }
+                    Err(error) => {
+                        let _ = tx.send(Incoming::IoError(error));
+                        break;
+                    }
+                }
+            }
+        })?;
+    Ok(rx)
+}
+
+fn run_loop<W>(
+    rx: &Receiver<Incoming>,
+    output: &mut impl Write,
+    worker: &mut W,
+    mut keepwarm_wait: impl FnMut(&W, Instant) -> Option<Duration>,
+    mut on_keepwarm: impl FnMut(&mut W, Instant),
+    mut handle: impl FnMut(&mut W, Request, Vec<f32>) -> Option<Response>,
+) -> io::Result<()> {
+    loop {
+        let now = Instant::now();
+        let next = match keepwarm_wait(worker, now) {
+            Some(wait) => match rx.recv_timeout(wait) {
+                Ok(message) => message,
+                Err(RecvTimeoutError::Timeout) => {
+                    on_keepwarm(worker, Instant::now());
+                    continue;
+                }
+                Err(RecvTimeoutError::Disconnected) => break,
+            },
+            None => match rx.recv() {
+                Ok(message) => message,
+                Err(_) => break,
+            },
+        };
+        match next {
+            Incoming::Frame(request, audio) => {
+                let Some(response) = handle(worker, request, audio) else {
+                    break;
+                };
+                write_frame(output, &response, &[])?;
+            }
+            Incoming::Eof => break,
+            Incoming::IoError(error) => return Err(error),
+        }
+    }
+    Ok(())
 }
 
 fn avx2_missing_message() -> &'static str {
@@ -262,7 +352,6 @@ fn cpu_supports_required_isa() -> bool {
 }
 
 fn main() -> io::Result<()> {
-    let mut input = BufReader::new(io::stdin().lock());
     let mut output = BufWriter::new(io::stdout().lock());
     if !cpu_supports_required_isa() {
         let message = avx2_missing_message().to_string();
@@ -270,15 +359,16 @@ fn main() -> io::Result<()> {
         write_frame(&mut output, &error(None, ErrorKind::Engine, message), &[])?;
         std::process::exit(1);
     }
+    let rx = spawn_stdin_reader()?;
     let mut worker = Worker::default();
-    while let Some(request) = read_header::<Request>(&mut input)? {
-        let audio = read_samples(&mut input, request.payload_samples())?;
-        let Some(response) = worker.handle(request, audio) else {
-            break;
-        };
-        write_frame(&mut output, &response, &[])?;
-    }
-    Ok(())
+    run_loop(
+        &rx,
+        &mut output,
+        &mut worker,
+        Worker::discrete_gpu_keepwarm_wait,
+        Worker::keep_discrete_gpu_warm,
+        Worker::handle,
+    )
 }
 
 #[cfg(test)]
@@ -436,5 +526,65 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn idle_loop_warms_a_discrete_gpu_worker_between_requests() {
+        let (tx, rx) = mpsc::sync_channel(1);
+        let sender = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(60));
+            tx.send(Incoming::Frame(
+                Request::Hello {
+                    version: PROTOCOL_VERSION,
+                },
+                Vec::new(),
+            ))
+            .unwrap();
+            tx.send(Incoming::Frame(Request::Shutdown, Vec::new()))
+                .unwrap();
+        });
+        let mut wire = Vec::new();
+        let mut warmups = 0usize;
+        let mut worker = Worker::default();
+        run_loop(
+            &rx,
+            &mut wire,
+            &mut worker,
+            |_, _| Some(Duration::from_millis(15)),
+            |_, _| warmups += 1,
+            Worker::handle,
+        )
+        .unwrap();
+        sender.join().unwrap();
+        assert!(warmups >= 1, "expected idle keep-warm before Hello");
+        let mut cursor = wire.as_slice();
+        let response: Response = read_header(&mut cursor).unwrap().unwrap();
+        assert!(matches!(response, Response::Ready { .. }));
+    }
+
+    #[test]
+    fn idle_loop_skips_keepwarm_when_no_discrete_gpu_is_loaded() {
+        let (tx, rx) = mpsc::sync_channel(2);
+        tx.send(Incoming::Frame(
+            Request::Hello {
+                version: PROTOCOL_VERSION,
+            },
+            Vec::new(),
+        ))
+        .unwrap();
+        tx.send(Incoming::Eof).unwrap();
+        let mut wire = Vec::new();
+        let mut warmups = 0usize;
+        let mut worker = Worker::default();
+        run_loop(
+            &rx,
+            &mut wire,
+            &mut worker,
+            Worker::discrete_gpu_keepwarm_wait,
+            |_, _| warmups += 1,
+            Worker::handle,
+        )
+        .unwrap();
+        assert_eq!(warmups, 0);
     }
 }
