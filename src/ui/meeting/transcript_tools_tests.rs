@@ -41,6 +41,7 @@ fn page(audio: bool) -> Runtime<State> {
     .unwrap();
     std::fs::write(folder.join("transcript.ndjson"), TRANSCRIPT).unwrap();
     std::fs::write(folder.join("english-transcript.md"), READABLE).unwrap();
+    std::fs::write(folder.join("english-summary.json"), "{}").unwrap();
     if audio {
         std::fs::write(folder.join("system.wav"), [0; 64]).unwrap();
     }

@@ -195,7 +195,7 @@ fn transcript_row_trees_preserve_source_order_and_metadata() {
     rt.frame(0.0);
     let elements = rt.elements();
     let keys: Vec<_> = elements.iter().filter_map(|e| e.key.as_deref()).collect();
-    assert_eq!(keys, ["meeting-gap-3", "line-3"]);
+    assert_eq!(keys, ["meeting-gap-3", "line-3", "transcript-speaker"]);
     assert!(elements.iter().any(|e| e.text.as_deref() == Some("0:07")));
     assert!(
         elements

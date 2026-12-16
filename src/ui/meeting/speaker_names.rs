@@ -57,7 +57,6 @@ pub(super) fn pressable_name(
     pressable(name)
         .label(format!("Name speaker {who}"))
         .hover(p.chip)
-        .radius(Space::X4)
         .focus_ring(Space::X2, Space::X1, p.accent)
         .on_press(move |s: &mut State| s.name_speaker(&shown, seconds.clone(), &trigger))
 }
