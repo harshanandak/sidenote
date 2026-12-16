@@ -17,7 +17,7 @@ branch = "dev"
 # The original ports name 007218615, an unpublished local commit. This is its public parent.
 base_sha = "e8cbeb9805616d053d44a0a1ca850156076b7ad1"
 # Commits up to here were already considered as new-feature candidates.
-last_reviewed_sha = "2bf034f55949a34fa89797bdc426e202c4948dcd"
+last_reviewed_sha = "3583bf2eeacdbceccf4f6acc91376942ee973d0a"
 watch = ["src/audio", "src/meeting", "src/meeting.rs", "src/transcription"]
 ignore = ["android/*", "ios/*", "macos/*", "site/*", "*.swift", "*macos*", "src/dictation*"]
 
@@ -82,6 +82,7 @@ upstream = ["src/audio/input_level.rs", "src/audio/mix_format.rs", "src/dictatio
 [[files]]
 local = "crates/sidenote-recorder/src/echo.rs"
 upstream = ["src/meeting/echo.rs"]
+ported = ["e49c9d8f716523f3b65b4b87c4ea2423da4007d6", "a4f2b09c5bf62632ceebef13106579dd6176b600"]
 
 [[files]]
 local = "crates/sidenote-recorder/src/echo_words.rs"
@@ -92,8 +93,8 @@ upstream = [
 
 [[files]]
 local = "crates/sidenote-recorder/src/folder.rs"
-upstream = ["src/meeting.rs"]
-ported = ["09cec5f51150e7848c52c5f2536cc7e95e6360ad"]
+upstream = ["src/meeting.rs", "src/durable.rs@b7b7855387d57431bd30cf3c5652a9e280c9dd55"]
+ported = ["09cec5f51150e7848c52c5f2536cc7e95e6360ad", "b7b7855387d57431bd30cf3c5652a9e280c9dd55"]
 
 [[files]]
 local = "crates/sidenote-recorder/src/found_models.rs"
