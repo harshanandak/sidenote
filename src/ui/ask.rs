@@ -1075,11 +1075,33 @@ fn prompt_list(s: &State) -> Vec<&'static str> {
         .chain(more.iter().copied().filter(|p| *p != prompt))
         .collect()
 }
-fn quick_chip_count(s: &State, reading: bool) -> usize {
+/// How many prompts fit whole in a chip row `width` wide, and whether the menu button must
+/// shorten to "More" for even the first one to fit.
+fn quick_chip_fit(s: &State, reading: bool, width: f32) -> (usize, bool) {
     let narrow = reading || s.app_w.get() - super::nav::width(s) < 652.0;
-    3 - usize::from(narrow) - usize::from(s.app_w.get() < 390.0)
+    let most = 3 - usize::from(narrow) - usize::from(s.app_w.get() < 390.0);
+    let text = |label: &str| {
+        rune::text::measure(label, &[], roles::CONTROL.style(), None)
+            .0
+            .ceil()
+    };
+    let prompts = prompt_list(s);
+    let chip = |prompt: &str| CHIP_PAD[0] + text(prompt) + CHIP_PAD[1] + CHIP_GAP;
+    let fixed = CHIP_ROW_PAD[0] + CHIP_ROW_PAD[1] + 2.0 * CHIP_GAP + HISTORY_SIZE;
+    let more = MORE_PAD[0] + text(MORE_PROMPTS) + MORE_GAP + icons::INLINE + MORE_PAD[1];
+    let room = width - fixed - more;
+    let mut used = 0.0;
+    let fit = prompts
+        .iter()
+        .take(most)
+        .take_while(|prompt| {
+            used += chip(prompt);
+            used <= room
+        })
+        .count();
+    (fit.max(1), fit == 0)
 }
-fn shown_quick_chips(s: &State, pending: bool, reading: bool) -> usize {
+fn shown_quick_chips(s: &State, pending: bool, count: usize) -> usize {
     let empty = s.question.text.trim().is_empty();
     if no_agent(s, pending) {
         return 0;
@@ -1087,7 +1109,7 @@ fn shown_quick_chips(s: &State, pending: bool, reading: bool) -> usize {
     if !card_open(s) || !empty || pending {
         return 0;
     }
-    quick_chip_count(s, reading).min(prompt_list(s).len())
+    count.min(prompt_list(s).len())
 }
 fn options_choices(s: &State, p: Palette, shown: usize) -> AskMenu {
     use AskOptionsSection::{Mode, Prompts, Scope};
@@ -1881,12 +1903,20 @@ fn focus_layer_button(e: El, p: Palette, choose: fn(&mut State, &mut Tx)) -> El 
         })
 }
 
-fn more_prompts(s: &State, p: Palette) -> El {
+const CHIP_GAP: f32 = 6.0;
+const CHIP_PAD: [f32; 2] = [9.0, 11.0];
+const CHIP_ROW_PAD: [f32; 2] = [8.0, 4.0];
+const MORE_PROMPTS: &str = "More prompts";
+const MORE_GAP: f32 = 3.0;
+const MORE_PAD: [f32; 2] = [10.0, 6.0];
+const HISTORY_SIZE: f32 = 28.0;
+
+fn more_prompts(s: &State, p: Palette, short: bool) -> El {
     focus_layer_button(
         row()
             .items_center()
-            .gap(3.0)
-            .child(roles::CONTROL.line("More prompts", p.ink))
+            .gap(MORE_GAP)
+            .child(roles::CONTROL.line(if short { "More" } else { MORE_PROMPTS }, p.ink))
             .child(icons::draw(&icons::CHEVRON_RIGHT, icons::INLINE, p.soft).a11y_hidden()),
         p,
         |s, tx| {
@@ -1896,12 +1926,12 @@ fn more_prompts(s: &State, p: Palette) -> El {
         },
     )
     .key("ask-more-prompts")
-    .label("More prompts")
+    .label(MORE_PROMPTS)
     .help("Saved prompts")
     .h(26.0)
     .radius(13.0)
-    .pl(10.0)
-    .pr(6.0)
+    .pl(MORE_PAD[0])
+    .pr(MORE_PAD[1])
     .expanded(prompts_open(s))
 }
 
@@ -1921,8 +1951,8 @@ fn history(s: &State, p: Palette) -> El {
     .key("ask-history")
     .label("History")
     .help("Past chats")
-    .size(28.0, 28.0)
-    .radius(14.0);
+    .size(HISTORY_SIZE, HISTORY_SIZE)
+    .radius(HISTORY_SIZE / 2.0);
     if s.saved.messages.is_empty() {
         ask_menu_disabled(button)
     } else {
@@ -1931,32 +1961,32 @@ fn history(s: &State, p: Palette) -> El {
 }
 
 #[rustfmt::skip]
-fn quick_chips(s: &State, p: Palette, reading: bool, motion: AskMotion, height: f32, pending: bool) -> El {
+fn quick_chips(s: &State, p: Palette, (count, short): (usize, bool), motion: AskMotion, height: f32, pending: bool) -> El {
     let open = height > 0.0;
     let shown = open && s.question.text.trim().is_empty() && !pending;
     let mut fade = motion.chip_fade;
     fade.delay = if shown { motion.chip_delay } else { 0.0 };
     let chip = |e: El| {
         let e = pressable(e)
-            .h(26.0).pl(9.0).pr(11.0).min_w(0.0).shrink()
+            .h(26.0).pl(CHIP_PAD[0]).pr(CHIP_PAD[1]).min_w(0.0).shrink()
             .radius(13.0).clip_rounded(13.0)
             .opacity(if shown { 1.0 } else { 0.0 }).opacity_motion(fade)
             .motion(motion.paint).transition(Transition::none())
             .hover(p.button_hover).preserve_focus_on_press(true);
         if shown { e } else { e.w(0.0).px(0.0).inert().a11y_hidden() }
     };
-    let chips = prompt_list(s).into_iter().take(quick_chip_count(s, reading)).enumerate().map(|(index, prompt)| {
+    let chips = prompt_list(s).into_iter().take(count).enumerate().map(|(index, prompt)| {
         chip(row().items_center().child(roles::CONTROL.line(prompt, p.ink)))
             .key(format!("ask-quick-{index}")).label(format!("Ask: {prompt}"))
             .fill(p.sel).on_press(move |s: &mut State, tx: &mut rune::Tx| submit(s, prompt, tx))
     });
     row().key("ask-chip-row").w_full()
         .h(height)
-        .pl(8.0).pr(4.0)
-        .items_center().gap(if open { 6.0 } else { 0.0 })
+        .pl(CHIP_ROW_PAD[0]).pr(CHIP_ROW_PAD[1])
+        .items_center().gap(if open { CHIP_GAP } else { 0.0 })
         .clip_rounded(0.0).motion(motion.card).transition(Transition::none())
         .children(chips)
-        .children((open && s.ask_open).then(|| [more_prompts(s, p), el().grow(1.0).a11y_hidden(), history(s, p)]).into_iter().flatten())
+        .children((open && s.ask_open).then(|| [more_prompts(s, p, short), el().grow(1.0).a11y_hidden(), history(s, p)]).into_iter().flatten())
         .on_key(|_s: &mut State, e, tx| {
             if e.key != Key::Escape { return false; }
             tx.blur();
@@ -2161,6 +2191,13 @@ pub(super) struct ReadingPlacement {
 }
 
 const SAVED_MEETING_ASK_INSET: f32 = 20.0;
+const STACK_GAP: f32 = 6.0;
+/// The space the next-step pill keeps above what the dock draws, as on the live page.
+const ABOVE_GAP: f32 = Space::X10;
+/// The page stops this far above a dock that sits below it, so its last visible line is never
+/// cut against the pill. A window too short to spare it gives the room to the page.
+const PAGE_CLEARANCE: f32 = Space::X10;
+const CLEARANCE_MIN_WINDOW: f32 = 600.0;
 
 pub(super) fn reading_overlay(
     s: &State,
@@ -2176,15 +2213,23 @@ pub(super) fn reading_overlay(
 }
 
 /// Places `lead` in its own capsule beside `bar` at wider widths, bottoms
-/// aligned, or returns `bar` alone when `lead` rides inside the bar.
-fn with_capsule(lead: Option<El>, bar: El, outside: bool, width: f32, bottom_pad: f32) -> El {
+/// aligned, or returns `bar` alone when `lead` rides inside the bar. An open card reaches
+/// `side_pad` past the pill on each side; the inset and the smaller gap keep both in place.
+fn with_capsule(
+    lead: Option<El>,
+    bar: El,
+    outside: bool,
+    width: f32,
+    (side_pad, bottom_pad): (f32, f32),
+) -> El {
     if outside {
         row()
             .key("ask-bar-row")
             .w_full()
             .max_w(width)
             .self_center()
-            .gap(CAPSULE_GAP)
+            .gap(CAPSULE_GAP - side_pad)
+            .pl(side_pad)
             .items_end()
             .children(lead.map(|lead| lead.pb(bottom_pad)))
             .child(bar.grow(1.0).min_w(0.0))
@@ -2264,7 +2309,7 @@ fn overlay_at(
         .max_w(stack_width)
         .mr(detail_width)
         .px(gutter)
-        .gap(6.0);
+        .gap(STACK_GAP);
     if s.back.is_some()
         && !(s.selected.is_some()
             && !s.meeting_ui.tabs
@@ -2289,7 +2334,12 @@ fn overlay_at(
         );
     }
     if let Some(panel) = above {
-        stack = stack.child(panel.max_w(ask_width).self_center());
+        stack = stack.child(
+            panel
+                .max_w(ask_width)
+                .self_center()
+                .mb(ABOVE_GAP - STACK_GAP),
+        );
     }
     if let Some(mut panel) = thread(s, k, &id, p) {
         if reading.is_some() {
@@ -2384,7 +2434,14 @@ fn overlay_at(
         .pl(left)
         .pr(right)
         .motion(motion.card);
-    let chips = quick_chips(s, p, reading_dock, motion, chip_row_height, pending);
+    let capsule_room = if capsule_outside {
+        lead_width + CAPSULE_GAP
+    } else {
+        0.0
+    };
+    let chip_room = ask_width.min(pane_width - 2.0 * gutter) - capsule_room;
+    let chip_fit = quick_chip_fit(s, reading_dock, chip_room);
+    let chips = quick_chips(s, p, chip_fit, motion, chip_row_height, pending);
     let top_slot = col()
         .key("ask-top-slot")
         .w_full()
@@ -2430,7 +2487,7 @@ fn overlay_at(
     } else {
         14.0
     };
-    mount_ask_menus(s, k, p, layer, shown_quick_chips(s, pending, reading_dock));
+    mount_ask_menus(s, k, p, layer, shown_quick_chips(s, pending, chip_fit.0));
     if no_agent {
         let (field, capsule_lead) = if capsule_outside {
             (field, lead)
@@ -2466,7 +2523,7 @@ fn overlay_at(
             wrap.child(pill),
             capsule_outside,
             ask_width + 2.0 * layer_pad,
-            layer_bottom_pad,
+            (layer_pad, layer_bottom_pad),
         );
         let dock = dock.child(bar);
         return place(s, stack.child(dock), bottom_inset);
@@ -2567,7 +2624,7 @@ fn overlay_at(
         wrap,
         capsule_outside,
         ask_width + 2.0 * layer_pad,
-        layer_bottom_pad,
+        (layer_pad, layer_bottom_pad),
     );
     place(s, stack.child(dock.child(bar)), bottom_inset)
 }
@@ -2586,6 +2643,11 @@ fn place(s: &State, stack: El, bottom_inset: f32) -> El {
             .min_h(0.0)
             .shrink()
             .items_center()
+            .pt(if s.app_h.get() >= CLEARANCE_MIN_WINDOW {
+                PAGE_CLEARANCE
+            } else {
+                0.0
+            })
             .child(stack.min_h(0.0).shrink())
     } else if s.companies.open {
         col().key("company-ask").w_full().min_w(0.0).child(stack)

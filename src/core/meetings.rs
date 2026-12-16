@@ -845,7 +845,7 @@ pub fn recycle_meeting(
         (&meeting.id, meeting.title.clone()),
         unsaved_notes,
         &super::live::NOTES_WRITE_LOCK,
-        || crate::hex_engine::listener_status().ok(),
+        || reachable_status(crate::hex_engine::listener_status()),
         &mut refusal,
     );
     if let Some((eligibility, cause, scope)) = refusal {
@@ -854,6 +854,21 @@ pub fn recycle_meeting(
     result
 }
 
+/// Hex's status, or `None` when Hex is not running or never answers. After any other
+/// failure Hex may still be recording, so the status stays unknown and refuses the delete.
+fn reachable_status(
+    status: Result<serde_json::Value, crate::hex_engine::HexError>,
+) -> Option<serde_json::Value> {
+    use crate::hex_engine::HexError::{HexNotRunning, Timeout};
+    match status {
+        Ok(status) => Some(status),
+        Err(HexNotRunning | Timeout) => None,
+        Err(_) => Some(serde_json::Value::Null),
+    }
+}
+
+/// Without a Hex `status`, the meeting's saved state decides. Only Hex knows about a
+/// recording Sidenote has no record for, so then the manifest Hex writes decides.
 fn recycle_meeting_in(
     state: &Path,
     meetings: &Path,
@@ -883,33 +898,37 @@ fn recycle_meeting_in(
         title,
         chrono::Utc::now().timestamp_millis(),
         |ids| {
-            let status = status().unwrap_or_default();
-            let owner = status["id"].as_str();
-            let selected = owner.is_none_or(|id| ids.contains(id));
-            let scope = owner.map_or("unknown", |_| if selected { "target" } else { "other" });
-            if !crate::hex_engine::supports_protocol(&status["protocol"]) {
-                let cause = if status["protocol"].is_null() {
-                    "status_unknown"
-                } else {
-                    "protocol_mismatch"
-                };
-                return refuse(Eligibility::Recording, cause, "unknown");
-            }
-            match status["meeting_state"].as_str() {
-                Some("starting") => return refuse(Eligibility::Recording, "starting", scope),
-                Some("recording") if selected => {
-                    return refuse(Eligibility::Recording, "recording", scope);
+            let hex = status();
+            if let Some(status) = &hex {
+                let owner = status["id"].as_str();
+                let selected = owner.is_none_or(|id| ids.contains(id));
+                let scope = owner.map_or("unknown", |_| if selected { "target" } else { "other" });
+                if !crate::hex_engine::supports_protocol(&status["protocol"]) {
+                    let cause = if status["protocol"].is_null() {
+                        "status_unknown"
+                    } else {
+                        "protocol_mismatch"
+                    };
+                    return refuse(Eligibility::Recording, cause, "unknown");
                 }
-                Some("finishing" | "stopping" | "transcribing") if selected => {
-                    return refuse(Eligibility::Processing, "status_processing", scope);
+                match status["meeting_state"].as_str() {
+                    Some("starting") => return refuse(Eligibility::Recording, "starting", scope),
+                    Some("recording") if selected => {
+                        return refuse(Eligibility::Recording, "recording", scope);
+                    }
+                    Some("finishing" | "stopping" | "transcribing") if selected => {
+                        return refuse(Eligibility::Processing, "status_processing", scope);
+                    }
+                    Some(
+                        "recording" | "paused" | "finishing" | "stopping" | "transcribing" | "idle"
+                        | "stopped" | "finished" | "complete",
+                    ) => {}
+                    _ => return refuse(Eligibility::Recording, "status_unknown", "unknown"),
                 }
-                Some(
-                    "recording" | "paused" | "finishing" | "stopping" | "transcribing" | "idle"
-                    | "stopped" | "finished" | "complete",
-                ) => {}
-                _ => return refuse(Eligibility::Recording, "status_unknown", "unknown"),
             }
+            let mut grouped = false;
             for session in super::meeting_parts::list(state).staged(EligibilityCheck)? {
+                grouped |= ids.contains(&session.id);
                 if session.pending_start_ms.is_some() {
                     let scope = if ids.contains(&session.id) {
                         "target"
@@ -922,6 +941,23 @@ fn recycle_meeting_in(
                     && session.phase == super::meeting_parts::Phase::Recording
                 {
                     return refuse(Eligibility::Recording, "saved_recording", "target");
+                }
+            }
+            if hex.is_none() && !grouped {
+                let manifest = meetings.join(id).join("manifest.json");
+                let raw = super::store_io::read_bounded(&manifest, super::file_reads::SUMMARY_MAX)
+                    .staged(EligibilityCheck)?;
+                let manifest: serde_json::Value = serde_json::from_slice(&raw)
+                    .map_err(io::Error::from)
+                    .staged(EligibilityCheck)?;
+                match manifest["status"].as_str() {
+                    Some("starting" | "recording") => {
+                        return refuse(Eligibility::Recording, "manifest_recording", "target");
+                    }
+                    Some("transcribing") => {
+                        return refuse(Eligibility::Processing, "manifest_processing", "target");
+                    }
+                    _ => {}
                 }
             }
             // Storage holds the exclusive claims through suppression and the move. Queue writers
@@ -1867,7 +1903,7 @@ mod recycle_tests {
         );
         fs::remove_file(source.join("final.pending")).unwrap();
         assert!(matches!(
-            recycle(None),
+            recycle(Some(serde_json::json!({}))),
             Err(DeleteError::Refused(Eligibility::Recording))
         ));
         let held = notes_write_lock.lock().unwrap();

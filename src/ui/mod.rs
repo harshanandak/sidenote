@@ -3322,29 +3322,33 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         app = app.child(finder);
     }
     if let Some((text, _)) = &s.toast {
+        let on_toast = theme::palette(!dark);
         let action = if let Some(id) = s.delete_ui.undo.as_deref() {
-            Some(meeting_delete::undo_button(s, id, p))
+            Some(meeting_delete::undo_button(s, id, on_toast))
         } else if s.memory.settle_toast_action.is_some() {
             s.memory.settle_toast_action.as_ref().map(|(id, redo)| {
                 let (id, redo) = (id.clone(), *redo);
-                widgets::action(if redo { "Redo" } else { "Undo" }, p)
+                widgets::action(if redo { "Redo" } else { "Undo" }, on_toast)
                     .key("settle-toast-action")
                     .on_press(move |s: &mut State| s.settle_undo(id.clone(), redo))
             })
         } else if s.memory.bulk_toast_action {
             Some(
-                widgets::action("Undo", p)
+                widgets::action("Undo", on_toast)
                     .key("memory-bulk-toast-undo")
                     .on_press(|s: &mut State| s.memory_undo_last()),
             )
         } else {
             None
         };
-        app = app.child(if action.is_some() {
-            widgets::toast_with_action(text, action, p)
-        } else {
-            widgets::toast(text, p)
-        });
+        let bottom = toast_bottom(s, cx);
+        app = app.child(widgets::toast(
+            text,
+            action,
+            (s.app_w.get(), bottom),
+            p,
+            on_toast,
+        ));
     }
     layer.extend(header_layer);
     meeting_delete::overlay(s, p, &mut layer);
@@ -3357,6 +3361,26 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     };
     startup::probe::mark(startup::probe::Stage::ViewBuilt, Instant::now);
     root
+}
+
+/// Where a toast floats: at its usual height, or just above whatever the Ask dock draws (its
+/// chips, a thread, a notice) or the live page's Generate pill when those reach higher. The
+/// company page scrolls its Ask bar with the text, so it has no dock to clear.
+fn toast_bottom(s: &State, cx: &mut Cx<State>) -> f32 {
+    const REST: f32 = 96.0;
+    const GAP: f32 = 12.0;
+    /// Keeps the toast itself inside the window above a thread that fills it.
+    const HEADROOM: f32 = 96.0;
+    if s.companies.open {
+        return REST;
+    }
+    let app_h = s.app_h.get();
+    ["ask-stack", "live-generate-pill"]
+        .into_iter()
+        .filter_map(|key| cx.layout_with(key, |r| r[1].round() as i32))
+        .map(|top| app_h - top as f32 + GAP)
+        .fold(REST, f32::max)
+        .min((app_h - HEADROOM).max(REST))
 }
 
 /// Scenes that tick or edit tasks write files, so they run only against the isolated state

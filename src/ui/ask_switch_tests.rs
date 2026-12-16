@@ -2300,10 +2300,9 @@ fn ask_follows_the_open_meeting_and_only_shows_a_prompt_in_an_empty_editor() {
                 inside([pause_x, pause_y, pause_w, pause_h], capsule),
                 "{size:?}: pause {pause_x},{pause_y},{pause_w},{pause_h} outside capsule {capsule:?}"
             );
-            let wrap = rect_of(&rt, "ask-wrap");
             assert!(
-                (capsule[0] + capsule[2] + 12.0 - wrap[0]).abs() <= 1.0,
-                "{size:?}: capsule {capsule:?} not 12px left of wrap {wrap:?} (pill x={pill_x})"
+                (capsule[0] + capsule[2] + 12.0 - pill_x).abs() <= 1.0,
+                "{size:?}: capsule {capsule:?} not 12px left of the pill at {pill_x}"
             );
             assert!(
                 (pause_y + pause_h - (pill_y + pill_h)).abs() <= 1.0,
@@ -3585,7 +3584,8 @@ fn quick_count(rt: &Runtime<State>) -> usize {
         })
         .count()
 }
-fn quick_want(rt: &Runtime<State>) -> usize {
+/// The most prompts the row may show; it shows fewer when they would not fit whole.
+fn quick_most(rt: &Runtime<State>) -> usize {
     3 - usize::from(rt.state.app_w.get() - super::nav::width(&rt.state) < 652.0)
 }
 fn ask_editor(rt: &Runtime<State>) -> rune::ElementInfo {
@@ -4297,8 +4297,7 @@ fn ask_card_focus_shows_quick_asks_and_more_on_every_page() {
     quick_cases(|size, dark, open| {
         let rt = quick_fixture(size, dark, open);
         let wide = rt.state.app_w.get() - super::nav::width(&rt.state) >= 600.0;
-        let shown = quick_want(&rt);
-        assert_eq!(quick_count(&rt), shown);
+        assert!((1..=quick_most(&rt)).contains(&quick_count(&rt)));
         assert_eq!(key_count(&rt, "ask-prompt"), 0);
         let card = rect_of(&rt, "ask-wrap");
         let field = rect_of(&rt, "ask-field");
@@ -4340,6 +4339,18 @@ fn assert_quick_row_fits(rt: &Runtime<State>) {
         assert!(rect[0] + 0.5 >= end && rect[0] + rect[2] <= right, "{key}");
         end = rect[0] + rect[2];
     }
+    let row = element(rt, "ask-chip-row").path;
+    for e in rt.elements().iter().filter(|e| e.path.starts_with(&row)) {
+        if let Some(text) = &e.text {
+            let whole = rune::text::measure(text, &[], roles::CONTROL.style(), None).0;
+            assert!(
+                e.rect[2] + 0.5 >= whole,
+                "{text:?} is cut at {} of {whole}, window {}",
+                e.rect[2],
+                rt.state.app_w.get()
+            );
+        }
+    }
 }
 #[test]
 fn ask_card_chip_row_fits_at_every_width() {
@@ -4350,7 +4361,7 @@ fn ask_card_chip_row_fits_at_every_width() {
         for width in [1334.0, 900.0, 700.0, 390.0] {
             let height = if width == 390.0 { 844.0 } else { 900.0 };
             let rt = quick_fixture((width, height), dark, State::go_home);
-            assert_eq!(quick_count(&rt), quick_want(&rt));
+            assert!((1..=quick_most(&rt)).contains(&quick_count(&rt)));
             assert_quick_row_fits(&rt);
         }
         let rt = quick_fixture((1334.0, 900.0), dark, |s| s.meeting_ui.tabs = false);
@@ -4358,6 +4369,113 @@ fn ask_card_chip_row_fits_at_every_width() {
         assert_quick_row_fits(&rt);
     }
 }
+
+/// Memory's chips were cut to "What is in memo..." and its Undo toast sat on the dock.
+#[test]
+fn toast_floats_clear_of_the_ask_dock_on_the_inverse_ground() {
+    if in_parent("toast_floats_clear_of_the_ask_dock_on_the_inverse_ground") {
+        return;
+    }
+    let long = "Accepted 12 memories. 3 others changed while you were choosing, so they stay here.";
+    for size in [(1320.0, 900.0), (360.0, 800.0)] {
+        for dark in [false, true] {
+            let mut rt = ask_memory_fixture(size);
+            rt.set_system_dark(dark);
+            rt.update(|s, _| {
+                s.toast = Some((long.into(), Instant::now() + Duration::from_secs(600)));
+                s.memory.bulk_toast_action = true;
+            });
+            settle_ask_bar(&mut rt);
+            let p = theme::palette(dark);
+            let toast = |rt: &Runtime<State>| {
+                let shell = element(rt, "toast").path;
+                rt.elements()
+                    .into_iter()
+                    .find(|e| e.path.starts_with(&shell) && e.fill == p.ink)
+                    .expect("the toast sits on the page's ink")
+            };
+            let rest = toast(&rt).rect;
+            assert!((size.1 - bottom(rest) - 96.0).abs() <= 1.0, "{rest:?}");
+            assert!(
+                rest[0] >= 0.0 && rest[0] + rest[2] <= size.0,
+                "{size:?} {rest:?}"
+            );
+            let undo = element(&rt, "memory-bulk-toast-undo").rect;
+            assert!(inside(undo, rest), "{size:?} undo {undo:?} toast {rest:?}");
+
+            focus_ask_card(&mut rt);
+            settle_ask_bar(&mut rt);
+            let (lifted, card) = (toast(&rt).rect, rect_of(&rt, "ask-wrap"));
+            assert!(
+                bottom(lifted) <= card[1] - 8.0,
+                "{size:?} toast {lifted:?} chips {card:?}"
+            );
+            assert_quick_row_fits(&rt);
+
+            rt.update(|s, _| {
+                s.saved.messages = vec![Message {
+                    role: "assistant".into(),
+                    text: "A synthetic answer.".into(),
+                    ..Default::default()
+                }];
+            });
+            settle_ask_bar(&mut rt);
+            let (lifted, thread) = (toast(&rt).rect, rect_of(&rt, "ask-thread"));
+            assert!(
+                bottom(lifted) <= thread[1] - 8.0 && lifted[1] >= 0.0,
+                "{size:?} toast {lifted:?} thread {thread:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn generate_and_the_page_keep_clear_of_the_open_ask_chips() {
+    if in_parent("generate_and_the_page_keep_clear_of_the_open_ask_chips") {
+        return;
+    }
+    for size in [(1320.0, 900.0), (360.0, 800.0)] {
+        let mut rt = ask_page_fixture(size);
+        rt.update(|s, _| {
+            s.go_home();
+            scene_live_dock(s, "paused", false);
+        });
+        settle_ask_bar(&mut rt);
+        let dock = |rt: &Runtime<State>| ["meeting-resume", "ask-pill"].map(|key| rect_of(rt, key));
+        let closed = dock(&rt);
+        focus_ask_card(&mut rt);
+        settle_ask_bar(&mut rt);
+        if size.0 > 600.0 {
+            assert_eq!(dock(&rt), closed, "the open card moved the dock");
+        }
+        assert_eq!(key_count(&rt, "meeting-generate"), 1, "{size:?}");
+        let (pill, card) = (rect_of(&rt, "meeting-generate"), rect_of(&rt, "ask-wrap"));
+        assert!(
+            (card[1] - bottom(pill) - 10.0).abs() <= 1.0,
+            "{size:?} generate {pill:?} chips {card:?}"
+        );
+
+        let mut rt = ask_page_fixture(size);
+        rt.update(|s, _| {
+            s.meeting_ui.tabs = false;
+            stay_on_meeting(s);
+        });
+        settle_ask_bar(&mut rt);
+        for open in [false, true] {
+            if open {
+                focus_ask_card(&mut rt);
+                settle_ask_bar(&mut rt);
+            }
+            let page = rect_of(&rt, "meeting-scroll");
+            let top = rect_of(&rt, if open { "ask-wrap" } else { "ask-pill" })[1];
+            assert!(
+                top - bottom(page) >= 9.0,
+                "{size:?} open={open} page {page:?} Ask top {top}"
+            );
+        }
+    }
+}
+
 #[cfg(debug_assertions)]
 #[test]
 fn ask_card_quick_chip_press_sends_and_keeps_focus() {
@@ -4402,8 +4520,8 @@ fn ask_card_more_menu_lists_the_rest_scope_and_all_prompts() {
             rt.key(Key::Escape.into());
             settle_ask_bar(&mut rt);
             assert!(!element(&rt, "ask-history").focusable);
+            let shown = quick_count(&rt);
             tap(&mut rt, "ask-more-prompts");
-            let shown = quick_want(&rt);
             let got = rt
                 .elements()
                 .into_iter()
