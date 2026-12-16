@@ -134,8 +134,11 @@ jobs:
                     artifact.name.startsWith('sidenote-windows-pull_request-')) {
                   openPackages.push(entry);
                 }
-                if (run.event === 'workflow_run' && run.head_branch === repository.default_branch &&
-                    run.head_repository?.id === repository.id && artifact.name.startsWith('sidenote-windows-workflow_run-')) {
+                const packagePrefix = `sidenote-windows-${run.event}-`;
+                if (['workflow_run', 'schedule', 'workflow_dispatch'].includes(run.event) &&
+                    run.head_branch === repository.default_branch && run.head_repository?.id === repository.id &&
+                    artifact.name.startsWith(packagePrefix) &&
+                    (run.event !== 'workflow_dispatch' || artifact.name.slice(packagePrefix.length).includes('.main.'))) {
                   mainPackages.push(entry);
                 }
                 continue;
