@@ -180,9 +180,10 @@ impl ChunkBacklog {
         job.samples.capacity() * size_of::<f32>()
     }
 
+    /// Queues `job` last. Once anything is spooled, later chunks follow it to
+    /// disk so the order holds.
     fn push_back(&mut self, job: ChunkJob) {
         let bytes = Self::resident_bytes(&job);
-        // Anything already spooled is older, so later chunks must follow it.
         if self.spooled.is_empty() && self.memory_bytes + bytes <= self.limit {
             self.memory_bytes += bytes;
             self.memory.push_back(job);
@@ -2276,6 +2277,19 @@ fn run_transcription(
                 failed_chunks[index] += 1;
                 note_error(&mut first_error, lost.error.clone());
                 first_failure[index].get_or_insert(lost.error);
+                if let Some(held_chunk) = held.take() {
+                    publish_entry(
+                        &folder,
+                        &shared_entries,
+                        TranscriptEntry {
+                            source: held_chunk.source,
+                            start_ms: held_chunk.start_ms,
+                            end_ms: held_chunk.end_ms,
+                            text: held_chunk.text,
+                        },
+                        &mut first_error,
+                    );
+                }
                 continue;
             }
         };
@@ -2555,6 +2569,7 @@ mod tests {
         }
     }
 
+    /// Capture delivers three chunks for each one transcribed.
     #[test]
     fn backlog_stays_within_its_memory_limit_and_keeps_every_chunk_in_order() {
         let root = tempfile::tempdir().unwrap();
@@ -2572,7 +2587,6 @@ mod tests {
             assert_eq!(job.samples, expected.samples);
             popped += 1;
         };
-        // Capture delivers three chunks for each one transcribed.
         for index in 0..60 {
             backlog.push_back(backlog_job(index, 100));
             let resident: usize = backlog
@@ -2627,9 +2641,7 @@ mod tests {
         assert_eq!(backlog.pop_front().unwrap().ok().unwrap().start_ms, 2_000);
     }
 
-    #[test]
-    fn transcription_reads_every_chunk_of_a_backlog_past_the_memory_limit() {
-        let root = tempfile::tempdir().unwrap();
+    fn backlog_folder(root: &Path) -> Arc<MeetingFolder> {
         let manifest = MeetingManifest {
             schema_version: SCHEMA_VERSION,
             id: "100-1".to_owned(),
@@ -2645,7 +2657,90 @@ mod tests {
             tags: Vec::new(),
             extra: serde_json::Map::new(),
         };
-        let folder = Arc::new(MeetingFolder::create(root.path(), &manifest).unwrap());
+        Arc::new(MeetingFolder::create(root, &manifest).unwrap())
+    }
+
+    /// Asks a question in its first chunk, then unblocks the spool and sends
+    /// one more chunk.
+    struct UnblocksSpool {
+        blocker: PathBuf,
+        jobs: Option<SyncSender<ChunkJob>>,
+        next: Option<ChunkJob>,
+    }
+
+    impl Transcriber for UnblocksSpool {
+        fn id(&self) -> &str {
+            "unblocks-spool-test"
+        }
+
+        fn supports(&self, _language: &str) -> bool {
+            true
+        }
+
+        fn transcribe(
+            &mut self,
+            chunk: &Chunk<'_>,
+            _hint: &LanguageHint,
+        ) -> Result<Transcript, TranscribeError> {
+            let text = format!("{} samples", chunk.samples.len());
+            let Some(jobs) = self.jobs.take() else {
+                return Ok(Transcript {
+                    text,
+                    ..Transcript::default()
+                });
+            };
+            fs::remove_dir(&self.blocker).unwrap();
+            jobs.send(self.next.take().unwrap()).unwrap();
+            Ok(Transcript {
+                text: format!("{text}?"),
+                ..Transcript::default()
+            })
+        }
+    }
+
+    #[test]
+    fn a_held_question_is_not_joined_across_a_lost_chunk() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = backlog_folder(root.path());
+        let blocker = folder.path().join("transcription-backlog.tmp");
+        fs::create_dir(&blocker).unwrap();
+        let (sender, receiver) = mpsc::sync_channel(CHUNK_QUEUE_CAPACITY);
+        sender.send(backlog_job(0, 100)).unwrap();
+        sender
+            .send(backlog_job(2, BACKLOG_MEMORY_BYTES / size_of::<f32>()))
+            .unwrap();
+        let mut transcriber = Some(UnblocksSpool {
+            blocker,
+            jobs: Some(sender),
+            next: Some(backlog_job(4, 200)),
+        });
+        let outcome = run_transcription(
+            Arc::new(Mutex::new(Box::new(move || {
+                Ok(Box::new(transcriber.take().unwrap()) as Box<dyn Transcriber>)
+            }))),
+            receiver,
+            folder,
+            LanguageHint::default(),
+            Arc::new(Mutex::new(Vec::new())),
+            Arc::new(TranscriptionProgress::new()),
+        );
+        let entries: Vec<_> = outcome
+            .entries
+            .iter()
+            .map(|entry| (entry.start_ms, entry.end_ms, entry.text.as_str()))
+            .collect();
+        assert_eq!(
+            entries,
+            [(0, 500, "100 samples?"), (4_000, 4_500, "200 samples")]
+        );
+        assert_eq!(outcome.warnings.len(), 1, "{:?}", outcome.warnings);
+        assert!(outcome.warnings[0].starts_with("skipped 1 system audio chunk"));
+    }
+
+    #[test]
+    fn transcription_reads_every_chunk_of_a_backlog_past_the_memory_limit() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = backlog_folder(root.path());
         let samples = BACKLOG_MEMORY_BYTES / size_of::<f32>() / 4;
         let (sender, receiver) = mpsc::sync_channel(CHUNK_QUEUE_CAPACITY);
         for index in 0..6 {
