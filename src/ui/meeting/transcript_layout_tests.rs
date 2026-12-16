@@ -109,8 +109,31 @@ fn desktop_transcript_aligns_time_speaker_and_text_columns() {
         let mut rt = page(lines.clone(), (1320.0, 820.0), dark);
         let p = theme::palette(dark);
         let [left, _, width, _] = element(&rt, "transcript-scroll").rect;
+        let panel = element(&rt, "transcript-panel");
+        assert_eq!(panel.fill, p.bg);
+        let tag = element(&rt, "transcript-ask-tag");
+        assert_eq!((tag.fill, tag.radius, tag.rect[3]), (p.chip, 6.0, 20.0));
+        assert_eq!(tag.rect[0], left);
+        assert_eq!(tag.rect[1], panel.rect[1] + 2.0);
+        assert_eq!(tag.visible, tag.rect);
+        assert_eq!(
+            element(&rt, "transcript-example").text.as_deref(),
+            Some("Try “when did we talk about the courier window?”")
+        );
+        assert!(element(&rt, "transcript-time-toggle").rect[3] <= 28.0);
+        for key in [
+            "transcript-top-rule",
+            "transcript-bottom-rule",
+            "transcript-copy",
+        ] {
+            assert!(rt.find(key).is_none(), "unexpected {key}");
+        }
+        assert!(
+            element(&rt, "transcript-scroll").rect[1] + element(&rt, "transcript-scroll").rect[3]
+                <= element(&rt, "ask-pill").rect[1]
+        );
         let time_width = timestamp_width(&mut rt, "1000:00").ceil().max(42.0);
-        let text_x = left + 6.0 + time_width + 106.0;
+        let text_x = left + time_width + 106.0;
         for (i, line) in lines.iter().enumerate() {
             let key = format!("line-{i}");
             let row = element(&rt, &key);
@@ -118,7 +141,7 @@ fn desktop_transcript_aligns_time_speaker_and_text_columns() {
             let speaker = element(&rt, &format!("{key}/transcript-speaker"));
             let body = element(&rt, &format!("{key}/transcript-words"));
             let [x, y, w, h] = row.rect;
-            assert_eq!((x, w, h), (left + 6.0, width - 12.0, 35.0));
+            assert_eq!((x, w, h), (left, width, 35.0));
             assert_eq!((time.rect[0], time.rect[2]), (x, time_width), "{}", line.at);
             assert_eq!(
                 (speaker.rect[0], speaker.rect[2]),
