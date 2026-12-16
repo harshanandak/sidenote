@@ -23,7 +23,12 @@ use sidenote::core::memory::{
     MemoryStore, MigrationCandidate, MigrationPreview, PendingProposal, ProposalOp, RecordStatus,
     RecordType, RevisionRequest,
 };
-use std::{cell::RefCell, collections::HashMap, io, rc::Rc};
+use std::{
+    cell::RefCell,
+    collections::{BTreeSet, HashMap},
+    io,
+    rc::Rc,
+};
 pub(super) mod bulk;
 mod deck;
 mod landing;
@@ -116,6 +121,7 @@ pub struct MemState {
     filter_count_cache: RefCell<Option<layout::CachedFilterCounts>>,
     layout_choice: layout::LayoutChoice,
     matrix_cursor: (usize, usize),
+    matrix_notes: BTreeSet<String>,
     matrix_cache: RefCell<Option<matrix::CachedMatrix>>,
     pub events: Vec<MemoryEvent>,
     history: Vec<HistoryRow>,
@@ -199,6 +205,7 @@ impl Default for MemState {
             filter_count_cache: RefCell::new(None),
             layout_choice: layout::LayoutChoice::Auto,
             matrix_cursor: (0, 0),
+            matrix_notes: BTreeSet::new(),
             matrix_cache: RefCell::new(None),
             events: Vec::new(),
             history: Vec::new(),
@@ -1157,26 +1164,41 @@ impl State {
     }
 
     pub fn proposal_accept(&mut self, shown: &PendingProposal, choice: AcceptChoice) {
-        self.decide_proposal(&shown.proposal.id, |store| {
-            store.accept_shown(shown, choice)
-        });
+        self.decide_proposal(&shown.proposal.id, |s| s.accept_shown_commit(shown, choice));
     }
 
     pub fn proposal_reject(&mut self, id: &str) {
-        self.decide_proposal(id, |store| store.reject_proposal(id));
+        self.decide_proposal(id, |s| s.reject_proposal_commit(id));
     }
 
-    fn decide_proposal(&mut self, id: &str, decide: impl FnOnce(&MemoryStore) -> io::Result<()>) {
+    fn decide_proposal(
+        &mut self,
+        id: &str,
+        decide: impl FnOnce(&MemoryStore) -> io::Result<sidenote::core::memory::CommitOutcome>,
+    ) {
         if self.memory.bulk_busy || self.block_comment_change(Some(id)) {
             return;
         }
         self.cancel_rewrite(id);
         let store = self.memory_store();
-        let result = decide(&store);
-        if self.memory_done(id, result) {
-            bulk::remember(&mut self.memory, &store, id);
-        } else {
-            self.refresh_memory(false);
+        match decide(&store) {
+            Ok(out) => {
+                let warn = out
+                    .export_error
+                    .map(|err| format!("Saved decision; company.md export failed: {err}"));
+                if self.memory_done(id, Ok(())) {
+                    bulk::remember(&mut self.memory, out.undo);
+                } else {
+                    self.refresh_memory(false);
+                }
+                if let Some(msg) = warn {
+                    self.memory.notice = Some(msg);
+                }
+            }
+            Err(err) => {
+                self.memory_done(id, Err(err));
+                self.refresh_memory(false);
+            }
         }
     }
     pub fn memory_undo(&mut self, record: &str, at: &str, tx: &mut Tx) {
@@ -2865,15 +2887,15 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
                 ),
         );
     }
-    pane.children(bulk::bar(s, p))
-        .child(list_and_panel(
-            list_column(s, k, p, narrow, list_w, layer),
-            shown,
-            panel_w,
-            overlay,
-            p,
-        ))
-        .child(super::ask::overlay(s, k, p, ask_scroll, layer))
+    pane.child(list_and_panel(
+        list_column(s, k, p, narrow, list_w, layer),
+        shown,
+        panel_w,
+        overlay,
+        p,
+    ))
+    .children(bulk::bar(s, p))
+    .child(super::ask::overlay(s, k, p, ask_scroll, layer))
 }
 
 // ---- the keyboard --------------------------------------------------------------------------
@@ -4753,5 +4775,19 @@ mod refresh_tests {
         assert!(rt.find("memory-deck-card").is_some());
         memory_key(&mut rt, Key::Down);
         assert_eq!(rt.state.memory.cursor.as_deref(), Some("b"));
+    }
+
+    #[test]
+    fn bulk_bar_renders_below_list_column() {
+        let mut state = memory_page_state(true);
+        state.memory.bulk_ask = Some(bulk::Request {
+            accept: true,
+            items: vec![sample_proposal()],
+            label: "Standup".into(),
+            staying: 0,
+            from_key: true,
+        });
+        let rt = render_memory_page(state, 1000.0);
+        assert!(page_rect(&rt, "memory-bulk-confirm")[1] > page_rect(&rt, "memory-landing")[1]);
     }
 }

@@ -308,6 +308,13 @@ pub struct MigrationIssue {
     pub reason: String,
 }
 
+/// Outcome of a committed memory proposal mutation when export runs as a follow-up step.
+#[derive(Debug)]
+pub struct CommitOutcome {
+    pub undo: Option<(String, String)>,
+    pub export_error: Option<io::Error>,
+}
+
 #[derive(Clone, Debug)]
 pub struct MemoryStore {
     pub root: PathBuf,
@@ -395,12 +402,23 @@ impl MemoryStore {
         Ok(self.visible_file(self.load()?).records)
     }
     fn save(&self, before: &MemoryFile, file: &MemoryFile) -> io::Result<()> {
-        super::sync_state::save_changes(&self.root, "memory/records.json", before, file)?;
-        if file.migration.is_some() {
-            let text = render(&self.resolve_projects(file.clone())?);
-            self.export(&text)?;
+        if let Some(error) = self.save_commit(before, file)? {
+            return Err(error);
         }
         Ok(())
+    }
+    fn save_commit(&self, before: &MemoryFile, file: &MemoryFile) -> io::Result<Option<io::Error>> {
+        super::sync_state::save_changes(&self.root, "memory/records.json", before, file)?;
+        if file.migration.is_some() {
+            let exported = self
+                .resolve_projects(file.clone())
+                .map(|resolved| render(&resolved))
+                .and_then(|text| self.export(&text));
+            if let Err(error) = exported {
+                return Ok(Some(error));
+            }
+        }
+        Ok(None)
     }
     fn export(&self, text: &str) -> io::Result<()> {
         match fs::read(self.path("company.md")) {
@@ -671,6 +689,9 @@ impl MemoryStore {
     pub fn reject_proposal(&self, id: &str) -> io::Result<()> {
         self.decide_proposal(id, ProposalDecision::Reject)
     }
+    pub fn reject_proposal_commit(&self, id: &str) -> io::Result<CommitOutcome> {
+        self.decide_proposal_commit(id, ProposalDecision::Reject)
+    }
     pub fn accept_proposal(&self, id: &str) -> io::Result<()> {
         self.decide_proposal(id, ProposalDecision::AcceptId)
     }
@@ -680,7 +701,28 @@ impl MemoryStore {
             ProposalDecision::AcceptShown(shown, choice),
         )
     }
+    pub fn accept_shown_commit(
+        &self,
+        shown: &PendingProposal,
+        choice: AcceptChoice,
+    ) -> io::Result<CommitOutcome> {
+        self.decide_proposal_commit(
+            &shown.proposal.id,
+            ProposalDecision::AcceptShown(shown, choice),
+        )
+    }
     fn decide_proposal(&self, id: &str, decision: ProposalDecision<'_>) -> io::Result<()> {
+        let outcome = self.decide_proposal_commit(id, decision)?;
+        if let Some(error) = outcome.export_error {
+            return Err(error);
+        }
+        Ok(())
+    }
+    fn decide_proposal_commit(
+        &self,
+        id: &str,
+        decision: ProposalDecision<'_>,
+    ) -> io::Result<CommitOutcome> {
         let accept = !matches!(decision, ProposalDecision::Reject);
         let _lock = store_io::lock(&self.path("records.lock"))?;
         let mut file = self.load_locked()?;
@@ -848,7 +890,13 @@ impl MemoryStore {
         };
         file.proposals[index].decided_at = Some(Local::now().to_rfc3339());
         capture_undo(&before, &mut file);
-        self.save(&before, &file)
+        let undo = file
+            .events
+            .last()
+            .filter(|e| e.undone_at.is_none() && e.undo.is_some())
+            .map(|e| (e.record_id.clone(), e.at.clone()));
+        let export_error = self.save_commit(&before, &file)?;
+        Ok(CommitOutcome { undo, export_error })
     }
     pub fn comment_proposal(&self, id: &str, comment: &str) -> io::Result<Option<RevisionRequest>> {
         if comment.trim().is_empty() || comment.chars().count() > 4000 {
@@ -900,6 +948,12 @@ impl MemoryStore {
         Ok(true)
     }
     pub fn undo_event(&self, record_id: &str, at: &str) -> io::Result<()> {
+        if let Some(error) = self.undo_event_commit(record_id, at)? {
+            return Err(error);
+        }
+        Ok(())
+    }
+    pub fn undo_event_commit(&self, record_id: &str, at: &str) -> io::Result<Option<io::Error>> {
         let _lock = store_io::lock(&self.path("records.lock"))?;
         let mut file = self.load_locked()?;
         let before = file.clone();
@@ -952,7 +1006,7 @@ impl MemoryStore {
         }
         file.events[index].undone_at = Some(Local::now().to_rfc3339());
         event(&mut file, record_id, "undo_decision", None);
-        self.save(&before, &file)
+        self.save_commit(&before, &file)
     }
     pub fn edit_record(&self, id: &str, text: &str) -> io::Result<()> {
         if text.trim().is_empty() {
@@ -1385,4 +1439,54 @@ pub(super) fn migration_preview(original: &str) -> MigrationPreview {
     preview.uncited = preview.candidates.iter().filter(|c| c.uncited).count();
     preview.ambiguous = preview.candidates.iter().filter(|c| c.ambiguous).count();
     preview
+}
+
+#[cfg(test)]
+mod commit_tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn commit_separates_export_error_and_returns_undo_ref() {
+        let root = tempfile::tempdir().unwrap();
+        let store = MemoryStore::new(root.path().to_path_buf());
+        let mem_dir = root.path().join("memory");
+        fs::create_dir_all(&mem_dir).unwrap();
+        let pp: PendingProposal = serde_json::from_value(serde_json::json!({
+            "id": "p1", "op": "add", "type": "decision", "text": "Pilot starts May",
+            "project": null, "people": [], "sources": [], "rationale": "Stated",
+            "target_id": null, "status": "pending", "created_at": "2026-12-01T00:00:00Z", "decided_at": null
+        })).unwrap();
+        let file = MemoryFile {
+            schema_version: 1,
+            records: Vec::new(),
+            proposals: vec![pp.clone()],
+            events: Vec::new(),
+            migration: Some(MigrationInfo {
+                version: 1,
+                source_path: "s".into(),
+                fingerprint: "f".into(),
+                accepted_at: "2026-12-01T00:00:00Z".into(),
+            }),
+        };
+        fs::write(
+            mem_dir.join("records.json"),
+            serde_json::to_vec(&file).unwrap(),
+        )
+        .unwrap();
+        fs::create_dir_all(root.path().join("local/memory/company.md")).unwrap();
+
+        let outcome = store.accept_shown_commit(&pp, AcceptChoice::Shown).unwrap();
+        assert!(outcome.export_error.is_some());
+        let (rec, at) = outcome.undo.expect("commit returned undo ref");
+        assert_eq!(
+            store.load().unwrap().proposals[0].status,
+            ProposalStatus::Accepted
+        );
+        assert!(store.undo_event_commit(&rec, &at).unwrap().is_some());
+        assert_eq!(
+            store.load().unwrap().proposals[0].status,
+            ProposalStatus::Pending
+        );
+    }
 }
