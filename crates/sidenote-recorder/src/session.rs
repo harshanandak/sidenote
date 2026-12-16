@@ -2022,7 +2022,8 @@ impl Pipeline {
 }
 
 /// Polls every source until stopped or all sources end, writing both tracks
-/// and queueing chunks for the transcription worker.
+/// and queueing chunks for the transcription worker. After a stop it reads each
+/// source once more, so audio captured just before the stop is kept.
 fn run_capture(
     sources: SourcePair,
     directory: PathBuf,
@@ -2053,15 +2054,21 @@ fn run_capture(
     let mut capture_error: Option<String> = None;
     let mut jobs_open = true;
     loop {
-        if stop.load(Ordering::Acquire) || pipelines.iter().all(|pipeline| pipeline.ended) {
+        let stopping = stop.load(Ordering::Acquire);
+        if pipelines.iter().all(|pipeline| pipeline.ended) {
             break;
         }
+        let wait = if stopping {
+            Duration::ZERO
+        } else {
+            POLL_INTERVAL
+        };
         for pipeline in &mut pipelines {
             if pipeline.ended {
                 continue;
             }
             let event = match pipeline.audio.as_mut() {
-                Some(audio) => audio.recv(POLL_INTERVAL),
+                Some(audio) => audio.recv(wait),
                 None => {
                     pipeline.ended = true;
                     continue;
@@ -2107,6 +2114,9 @@ fn run_capture(
                     pipeline.finish_audio(&jobs, &mut jobs_open, &mut envelope, &mut capture_error);
                 }
             }
+        }
+        if stopping {
+            break;
         }
     }
     for pipeline in &mut pipelines {
