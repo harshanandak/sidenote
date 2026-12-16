@@ -1,7 +1,7 @@
 //! Resilient RFC-4180 Granola CSV parser and idempotent SideNote meeting importer.
 
 use super::super::{
-    Point, Summary, Todo, Topic, file_reads, live, meeting_delete,
+    Meeting, Point, Summary, Todo, Topic, file_reads, live, meeting_delete,
     memory::{MemoryProposal, MemorySource, MemoryStore, ProposalOp, RecordType, proposal_id},
     store_io,
 };
@@ -337,7 +337,8 @@ pub fn import_granola_csv(
         }
         if options.index_memory
             && matches!(entry.action, RowAction::New | RowAction::DuplicateExisting)
-            && let Some(p) = memory_proposal(&entry.row)
+            && let Ok(meeting) = Meeting::load(&meetings_root.join(&entry.row.meeting_id))
+            && let Some(p) = memory_proposal(&meeting)
         {
             candidates.push(p);
         }
@@ -707,16 +708,26 @@ fn write_meeting(meetings_root: &Path, staging_root: &Path, row: &GranolaRow) ->
     Ok(())
 }
 
-fn memory_proposal(row: &GranolaRow) -> Option<MemoryProposal> {
-    let snippet: String = [row.summary_md.as_str(), row.notes_md.as_str()]
-        .into_iter()
-        .flat_map(str::lines)
+fn memory_proposal(meeting: &Meeting) -> Option<MemoryProposal> {
+    let snippet: String = meeting
+        .summary
+        .context
+        .iter()
+        .map(String::as_str)
+        .chain(
+            meeting
+                .summary
+                .topics
+                .iter()
+                .flat_map(|t| t.points.iter().map(|p| p.text.as_str())),
+        )
+        .chain(meeting.notes.lines())
         .map(|l| l.trim().trim_start_matches(['#', '-', '*', ' ']).trim())
         .find(|l| !l.is_empty())?
         .chars()
         .take(240)
         .collect();
-    let title: String = row.title.chars().take(120).collect();
+    let title: String = meeting.title.chars().take(120).collect();
     let mut proposal = MemoryProposal {
         id: String::new(),
         op: ProposalOp::Add,
@@ -724,9 +735,9 @@ fn memory_proposal(row: &GranolaRow) -> Option<MemoryProposal> {
         text: format!("{title}: {snippet}"),
         record_type: RecordType::Story,
         project: None,
-        people: row.attendees.clone(),
+        people: meeting.summary.people.clone(),
         sources: vec![MemorySource::Meeting {
-            reference: format!("[[{}]]", row.meeting_id),
+            reference: format!("[[{}]]", meeting.id),
         }],
         rationale: "Imported from Granola CSV".into(),
         target_updated_at: None,
@@ -738,7 +749,7 @@ fn memory_proposal(row: &GranolaRow) -> Option<MemoryProposal> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::{Meeting, StateStore, export::export_markdown, scan_catalog, todo_done};
+    use crate::core::{StateStore, export::export_markdown, scan_catalog, todo_done};
 
     const CSV: &str = "\u{feff}id,Title,Created At,Enhanced Notes,My Notes,Transcript,Attendees,Tags\r\n\
 grn_001,\"Q4 Launch, \"\"Alpha\"\" Review\",2026-10-15T14:30:00Z,\"## Key Decisions\n- Ship beta to 50 users\n- [ ] Finalize pricing copy\n- [x] Confirm launch slot\",\"Ask Maya about \"\"beta\"\" metrics\nLine 2\",\"Speaker 1: Welcome everyone.\nSpeaker 2: Ready to launch.\",\"Maya Chen <maya@northwind.io>, Priya Rao; maya chen\",\"launch, Q4\"\r\n\
@@ -935,10 +946,18 @@ doc_99,2026-10-15T14:30:00Z,Granola Doc Export,Summary body,User note,Transcript
             (0, 1)
         );
 
-        let redated = "id,title,date,notes\ninc1,Partial,2026-10-18T12:00:00Z,Body text\n";
+        let redated =
+            "id,title,date,notes\ninc1,Partial,2026-10-18T12:00:00Z,Revised conflicting body\n";
         let redated_report = import_granola_csv(redated, &meetings, &with_mem).unwrap();
         assert_eq!(redated_report.preview.rows[0].row.meeting_id, id);
         assert_eq!(redated_report.memory_proposals_staged, 0);
+        assert_eq!(
+            MemoryStore::new(state.clone())
+                .list_pending_proposals()
+                .unwrap()
+                .len(),
+            1
+        );
 
         let distinct_att =
             "title,date,notes,attendees\nSync,2026-10-20,Notes,Alice\nSync,2026-10-20,Notes,Bob\n";
