@@ -112,14 +112,12 @@ fn search_box(s: &State, k: &Kit, height: f32, placeholder: &str, p: Palette) ->
 
 fn list_empty_state(s: &State, p: Palette) -> El {
     let (title, body, action) = if s.meetings.is_empty() && s.launch_preview.is_some() {
-        // Nothing has been read yet, so the list is not known to be empty.
         (
             "Loading your notes...",
             "They will appear here in a moment.",
             None,
         )
     } else if s.meetings.is_empty() && !s.scan_errors.is_empty() {
-        // The page shows the errors themselves above the list.
         (
             "Could not read your notes",
             "Sidenote has not changed or deleted any files. Try again, or check the message above.",
@@ -2321,7 +2319,7 @@ mod tests {
         state.hex.error = None;
         let blocked = super::super::hex::start_blocked(&state).map(str::to_owned);
         let Some(reason) = blocked else {
-            return; // This machine can record, and a test must not start a recording.
+            return;
         };
         let mut rt = render_home(state, 1334.0);
         chord(&mut rt, 'n', false);

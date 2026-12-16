@@ -2861,7 +2861,6 @@ fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         }
         return true;
     }
-    // Plain Ctrl+C still copies selected text.
     if e.is_command('c')
         && e.mods.shift
         && !e.mods.alt
