@@ -17,6 +17,7 @@ pub mod artifacts;
 pub mod asr_client;
 pub mod backend;
 pub mod capture;
+mod chunk_level;
 pub mod delta;
 pub mod dsp;
 pub mod echo;
