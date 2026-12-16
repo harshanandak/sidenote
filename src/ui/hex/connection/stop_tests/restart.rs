@@ -368,15 +368,15 @@ restart_test!(a_part_left_open_by_a_killed_app_closes_and_makes_notes, {
         unfinalised[40..44].fill(0);
         fs::write(&path, unfinalised).unwrap();
     }
-    fs::write(
-        folder.join("transcript.rolling.ndjson"),
-        concat!(
-            r#"{"source":"system","start_ms":0,"end_ms":900,"text":"Invented words"}"#,
-            "\n",
-            r#"{"source":"micro"#,
-        ),
+    let mut live = concat!(
+        r#"{"source":"system","start_ms":0,"end_ms":900,"text":"Invented words"}"#,
+        "\n",
+        r#"{"source":"system","start_ms":900,"end_ms":990,"text":"é"#,
     )
-    .unwrap();
+    .as_bytes()
+    .to_vec();
+    live.pop();
+    fs::write(folder.join("transcript.rolling.ndjson"), live).unwrap();
     parts::Meeting::begin(&core::state_dir(), id, START).unwrap();
 
     state.live_sync();

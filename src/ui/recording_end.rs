@@ -2,7 +2,7 @@
 
 use super::State;
 use sidenote::{
-    core::{self, meeting_parts},
+    core::{self, file_reads, meeting_parts},
     hex_engine::PROTOCOL,
 };
 use sidenote_recorder::{
@@ -10,12 +10,13 @@ use sidenote_recorder::{
     folder::{MeetingFolder, MeetingManifest, MeetingStatus, TranscriptEntry, coalesce_transcript},
 };
 use std::{
-    fs::{self, File, OpenOptions},
+    fs::{File, OpenOptions},
     io::{self, Read, Seek, Write},
     path::Path,
     time::{Instant, UNIX_EPOCH},
 };
 
+const MANIFEST_MAX: u64 = 1024 * 1024;
 const SAVE_ERROR: &str = "Could not save that the recording ended in Hex.";
 
 fn confirmed_part(state: &State) -> Option<(&str, &str)> {
@@ -101,9 +102,10 @@ pub(super) fn close_lost_parts(state: &State) {
 
 /// Leaves a part alone when its manifest or either track was not written by this recorder.
 /// Both tracks are checked before either is changed, and the manifest is written last.
+/// The kill may have cut the last transcript line short, even inside a character.
 fn close_lost_part(hex: &Path, id: &str) -> io::Result<()> {
     let folder = hex.join(id);
-    let Ok(raw) = fs::read(folder.join("manifest.json")) else {
+    let Ok(raw) = file_reads::read(&folder.join("manifest.json"), MANIFEST_MAX) else {
         return Ok(());
     };
     let Ok(mut manifest) = serde_json::from_slice::<MeetingManifest>(&raw) else {
@@ -135,14 +137,15 @@ fn close_lost_part(hex: &Path, id: &str) -> io::Result<()> {
     }
     let out = MeetingFolder::create(hex, &serde_json::from_slice(&raw)?)?;
     if !folder.join("transcript.ndjson").exists() {
-        let live = match fs::read_to_string(folder.join("transcript.rolling.ndjson")) {
+        let path = folder.join("transcript.rolling.ndjson");
+        let live = match file_reads::read(&path, file_reads::STORE_MAX) {
             Ok(live) => live,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => [].into(),
             Err(error) => return Err(error),
         };
         let mut entries: Vec<TranscriptEntry> = live
-            .lines()
-            .filter_map(|line| serde_json::from_str(line).ok())
+            .split(|byte| *byte == b'\n')
+            .filter_map(|line| serde_json::from_slice(line).ok())
             .collect();
         entries.sort_by_key(|entry| entry.start_ms);
         out.finalize_transcript(&coalesce_transcript(entries))?;
