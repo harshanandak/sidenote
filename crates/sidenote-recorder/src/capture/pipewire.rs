@@ -13,7 +13,7 @@ use std::process::{Child, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{OnceLock, mpsc::RecvTimeoutError};
-use std::thread::{self, JoinHandle};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -406,24 +406,17 @@ fn next_generation() -> u64 {
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
-struct CaptureProcess {
-    child: Child,
-    worker: Option<JoinHandle<()>>,
-}
-
-impl CaptureProcess {
-    fn stop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-        if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
-        }
-    }
-}
+/// One running `pw-record`, ended on drop.
+///
+/// Its reader thread is not joined: with a full queue the reader waits for
+/// the capture owner, which is the thread dropping this. It ends by itself
+/// once the child is gone and the queue is drained or dropped.
+struct CaptureProcess(Child);
 
 impl Drop for CaptureProcess {
     fn drop(&mut self) {
-        self.stop();
+        let _ = self.0.kill();
+        let _ = self.0.wait();
     }
 }
 
@@ -473,21 +466,15 @@ fn spawn_capture(
 ) -> Result<CaptureProcess, String> {
     let (ready, spawned) = mpsc::channel();
     let executable = executable.to_owned();
-    let worker = thread::Builder::new()
+    thread::Builder::new()
         .name("sidenote-pw-record".into())
         .spawn(move || {
             spawn_and_read(&executable, properties, slot, generation, sender, ready);
         })
         .map_err(|error| format!("could not start the pw-record reader: {error}"))?;
     match spawned.recv_timeout(SPAWN_TIMEOUT) {
-        Ok(Ok(child)) => Ok(CaptureProcess {
-            child,
-            worker: Some(worker),
-        }),
-        Ok(Err(error)) => {
-            let _ = worker.join();
-            Err(error)
-        }
+        Ok(Ok(child)) => Ok(CaptureProcess(child)),
+        Ok(Err(error)) => Err(error),
         Err(_) => Err("pw-record did not start in time".to_owned()),
     }
 }
@@ -1165,6 +1152,26 @@ mod tests {
             parse_microphone_devices(&graph),
             vec![("alsa_input.usb".to_owned(), "USB Microphone".to_owned())]
         );
+    }
+
+    #[test]
+    fn stopping_with_a_full_queue_does_not_wait_for_the_reader() {
+        let (sender, events) = mpsc::sync_channel(1);
+        let mut child = Command::new("cat")
+            .arg("/dev/zero")
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let reader = thread::spawn(move || read_capture(stdout, 0, 1, sender));
+        thread::sleep(Duration::from_millis(200));
+        drop(CaptureProcess(child));
+        assert!(
+            !reader.is_finished(),
+            "the full queue still holds the reader"
+        );
+        drop(events);
+        reader.join().unwrap();
     }
 
     #[test]
