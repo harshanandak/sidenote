@@ -3,8 +3,10 @@
 //!
 //! Adapted from Hex `src/meeting/capture.rs` (MIT); see ADR 0011.
 
-use super::{AudioSource, SourceEvent};
+use super::{AudioSource, Packet, SourceEvent};
+use crate::warning::{SilencePolicy, TrackWarning};
 use crate::{RecorderError, Source};
+use std::collections::VecDeque;
 use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
@@ -75,6 +77,12 @@ pub struct Supervised {
     retry_delay: Duration,
     backing_off: bool,
     stall_timeout: Option<Duration>,
+    /// Watches a microphone for dead streams; system output is often truly silent.
+    silence: Option<SilencePolicy>,
+    /// Packets read from a silent stream just before it was given up.
+    drained: VecDeque<Packet>,
+    /// The stream was closed only for being silent, so nothing is lost unless the reopen fails.
+    silence_reopen: bool,
     stopped: bool,
 }
 
@@ -103,6 +111,9 @@ impl Supervised {
             retry_delay: RETRY_INITIAL,
             backing_off: false,
             stall_timeout,
+            silence: (kind == Source::Microphone).then(SilencePolicy::default),
+            drained: VecDeque::new(),
+            silence_reopen: false,
             stopped: false,
         }
     }
@@ -188,8 +199,11 @@ impl Supervised {
         }
     }
 
-    fn handle_open_result(&mut self, result: OpenResult) {
+    /// Applies one finished open. Returns the interruption to report when a
+    /// stream closed for being silent could not be reopened.
+    fn handle_open_result(&mut self, result: OpenResult) -> Option<SourceEvent> {
         self.open_pending = false;
+        let silence_reopen = std::mem::take(&mut self.silence_reopen);
         match result {
             Ok(inner) => {
                 let now = Instant::now();
@@ -199,12 +213,41 @@ impl Supervised {
                 self.delivered_audio = false;
                 self.resumed_pending = true;
                 self.next_open_at = None;
+                if let Some(silence) = self.silence.as_mut() {
+                    silence.stream_opened();
+                }
+                None
             }
-            Err(_) => {
+            Err(error) => {
                 let wait = self.take_retry_delay();
                 self.next_open_at = Some(Instant::now() + wait);
+                silence_reopen.then(|| SourceEvent::Interrupted(error.to_string()))
             }
         }
+    }
+
+    /// Gives up a stream that delivers only exact zeros. Audio already queued is
+    /// read first, and any sound in it keeps the stream.
+    fn reopen_silent(&mut self) {
+        let (Some(inner), Some(silence)) = (self.inner.as_mut(), self.silence.as_mut()) else {
+            return;
+        };
+        while let SourceEvent::Packet(packet) = inner.recv(Duration::ZERO) {
+            let audible = packet.samples.iter().any(|&sample| sample != 0.0);
+            if audible {
+                silence.observe(&packet.samples, packet.sample_rate);
+            }
+            self.drained.push_back(packet);
+            if audible {
+                return;
+            }
+        }
+        inner.stop();
+        self.inner = None;
+        self.silence_reopen = true;
+        self.retry_delay = RETRY_INITIAL;
+        self.backing_off = true;
+        self.next_open_at = Some(Instant::now());
     }
 
     fn stalled(&self) -> bool {
@@ -229,6 +272,13 @@ impl Supervised {
                 if !packet.samples.is_empty() {
                     self.delivered_audio = true;
                 }
+                if self
+                    .silence
+                    .as_mut()
+                    .is_some_and(|silence| silence.observe(&packet.samples, packet.sample_rate))
+                {
+                    self.reopen_silent();
+                }
                 SourceEvent::Packet(packet)
             }
             SourceEvent::Timeout if self.stalled() => {
@@ -251,6 +301,9 @@ impl AudioSource for Supervised {
         if self.stopped {
             return SourceEvent::Ended;
         }
+        if let Some(packet) = self.drained.pop_front() {
+            return SourceEvent::Packet(packet);
+        }
         let deadline = Instant::now() + timeout;
         loop {
             if self.inner.is_some() {
@@ -258,7 +311,9 @@ impl AudioSource for Supervised {
                 return self.poll_running(remaining);
             }
             if let Some(result) = self.take_open_result() {
-                self.handle_open_result(result);
+                if let Some(event) = self.handle_open_result(result) {
+                    return event;
+                }
                 continue;
             }
             let now = Instant::now();
@@ -278,8 +333,10 @@ impl AudioSource for Supervised {
             if wait.is_zero() {
                 continue;
             }
-            if let Some(result) = self.wait_open_result(wait) {
-                self.handle_open_result(result);
+            if let Some(result) = self.wait_open_result(wait)
+                && let Some(event) = self.handle_open_result(result)
+            {
+                return event;
             }
         }
     }
@@ -304,6 +361,10 @@ impl AudioSource for Supervised {
         self.open_pending = false;
         self.next_open_at = None;
     }
+
+    fn warning(&self) -> Option<TrackWarning> {
+        self.silence.as_ref().and_then(SilencePolicy::warning)
+    }
 }
 
 impl Drop for Supervised {
@@ -315,8 +376,6 @@ impl Drop for Supervised {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::capture::Packet;
-    use std::collections::VecDeque;
     use std::sync::atomic::{AtomicBool, Ordering};
 
     struct ScriptedSource {
@@ -356,6 +415,100 @@ mod tests {
             arrival_us,
             resumed: false,
         })
+    }
+
+    /// `seconds` of one constant sample at a small rate.
+    fn tone(value: f32, seconds: usize, arrival_us: u64) -> SourceEvent {
+        SourceEvent::Packet(Packet {
+            source: Source::Microphone,
+            samples: vec![value; seconds * 100],
+            sample_rate: 100,
+            pts_us: None,
+            arrival_us,
+            resumed: false,
+        })
+    }
+
+    #[test]
+    fn a_silent_microphone_is_reopened_after_its_queued_audio_is_read() {
+        let first_stopped = Arc::new(AtomicBool::new(false));
+        let initial = ScriptedSource::boxed(
+            vec![tone(0.0, 15, 100), tone(0.0, 1, 200), tone(0.0, 1, 300)],
+            Arc::clone(&first_stopped),
+        );
+        let mut slot = Some(ScriptedSource::boxed(
+            vec![tone(0.2, 1, 400)],
+            Arc::new(AtomicBool::new(false)),
+        ));
+        let mut source =
+            Supervised::new(initial, move || Ok(slot.take().expect("one reopen")), None);
+        assert_eq!(source.recv(Duration::ZERO), tone(0.0, 15, 100));
+        assert!(first_stopped.load(Ordering::Acquire));
+        assert_eq!(source.recv(Duration::ZERO), tone(0.0, 1, 200));
+        assert_eq!(source.recv(Duration::ZERO), tone(0.0, 1, 300));
+        let SourceEvent::Packet(resumed) = source.recv(Duration::from_secs(5)) else {
+            panic!("expected reopened audio");
+        };
+        assert!(resumed.resumed);
+        assert_eq!(resumed.arrival_us, 400);
+        assert_eq!(source.warning(), None);
+    }
+
+    #[test]
+    fn sound_in_the_queue_keeps_a_stream_about_to_be_reopened() {
+        let stopped = Arc::new(AtomicBool::new(false));
+        let initial = ScriptedSource::boxed(
+            vec![tone(0.0, 15, 100), tone(0.2, 1, 200), tone(0.0, 30, 300)],
+            Arc::clone(&stopped),
+        );
+        let mut source = Supervised::new(initial, || panic!("no reopen"), None);
+        for expected in [
+            tone(0.0, 15, 100),
+            tone(0.2, 1, 200),
+            tone(0.0, 30, 300),
+            SourceEvent::Timeout,
+        ] {
+            assert_eq!(source.recv(Duration::ZERO), expected);
+        }
+        assert!(!stopped.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn a_silent_microphone_that_cannot_reopen_is_reported_interrupted_once() {
+        let initial =
+            ScriptedSource::boxed(vec![tone(0.0, 15, 100)], Arc::new(AtomicBool::new(false)));
+        let mut source = Supervised::new(
+            initial,
+            || Err(RecorderError::Device("missing".to_owned())),
+            None,
+        );
+        assert_eq!(source.recv(Duration::ZERO), tone(0.0, 15, 100));
+        assert_eq!(
+            source.recv(Duration::from_secs(5)),
+            SourceEvent::Interrupted("audio device: missing".to_owned())
+        );
+        assert_eq!(source.recv(Duration::ZERO), SourceEvent::Timeout);
+    }
+
+    #[test]
+    fn a_microphone_still_silent_after_two_reopens_warns_until_audio_returns() {
+        let stream = |events| ScriptedSource::boxed(events, Arc::new(AtomicBool::new(false)));
+        let mut streams = VecDeque::from([
+            stream(vec![tone(0.0, 15, 200)]),
+            stream(vec![tone(0.0, 15, 300), tone(0.2, 1, 400)]),
+        ]);
+        let mut source = Supervised::new(
+            stream(vec![tone(0.0, 15, 100)]),
+            move || Ok(streams.pop_front().expect("two reopens")),
+            None,
+        );
+        for warning in [None, None, Some(TrackWarning::DigitalSilence), None] {
+            assert!(matches!(
+                source.recv(Duration::from_secs(5)),
+                SourceEvent::Packet(_)
+            ));
+            assert_eq!(source.warning(), warning);
+        }
     }
 
     #[test]
