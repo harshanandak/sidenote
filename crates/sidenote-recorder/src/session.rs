@@ -2546,6 +2546,13 @@ fn run_transcription(
                 let unheard = !speech_level(&job.samples);
                 let text = crate::silence_phrase::drop_silence_phrase(unheard, text);
                 if text.is_empty() {
+                    if transcript.salvaged {
+                        warnings.push(format!(
+                            "could not transcribe a {} chunk at {} ms; its audio is kept",
+                            source_label(job.source),
+                            job.start_ms
+                        ));
+                    }
                     continue;
                 }
                 if crate::announcements::is_call_announcement(job.source, job.start_ms, &text) {
@@ -3418,8 +3425,8 @@ mod tests {
         }
     }
 
-    /// Answers every non-silent chunk as a salvaged partial.
-    struct SalvagingTranscriber;
+    /// Answers every non-silent chunk as a salvaged partial with this text.
+    struct SalvagingTranscriber(&'static str);
 
     impl Transcriber for SalvagingTranscriber {
         fn id(&self) -> &str {
@@ -3439,7 +3446,7 @@ mod tests {
                 return Ok(Transcript::default());
             }
             Ok(Transcript {
-                text: "partial words".to_owned(),
+                text: self.0.to_owned(),
                 salvaged: true,
                 ..Transcript::default()
             })
@@ -4842,7 +4849,9 @@ mod tests {
                 1_600,
             ))),
             None,
-            Box::new(|| Ok(Box::new(SalvagingTranscriber) as Box<dyn Transcriber>)),
+            Box::new(
+                || Ok(Box::new(SalvagingTranscriber("partial words")) as Box<dyn Transcriber>),
+            ),
         );
         let id = recorder
             .start(&StartRequest {
@@ -4862,6 +4871,25 @@ mod tests {
         assert!(warnings.contains("salvaged"), "{warnings}");
         let transcript = fs::read_to_string(folder.join("transcript.ndjson")).unwrap();
         assert!(transcript.contains("partial words"), "{transcript}");
+    }
+
+    #[test]
+    fn audio_the_model_could_not_decode_is_not_reported_as_no_speech() {
+        let root = tempfile::tempdir().unwrap();
+        let recorder = repeating_speech_recorder(
+            root.path(),
+            Box::new(|| Ok(Box::new(SalvagingTranscriber("")) as Box<dyn Transcriber>)),
+        );
+        let id = recorder.start(&StartRequest::default()).unwrap();
+        let folder = root.path().join(id.as_str());
+        wait_until("the microphone track to be written", || {
+            wav_samples(&folder.join("microphone.wav")) > u64::from(ASR_SAMPLE_RATE)
+        });
+        assert!(!recorder.stop(&id).unwrap().no_speech);
+        let manifest = read_manifest(&folder);
+        assert_eq!(manifest.status, MeetingStatus::Complete);
+        let warnings = warnings_text(&manifest);
+        assert!(warnings.contains("could not transcribe"), "{warnings}");
     }
 
     #[test]
