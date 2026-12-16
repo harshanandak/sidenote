@@ -13,7 +13,7 @@ const UNDO_FOR: Duration = Duration::from_secs(8);
 const RECYCLE_DIR: &str = "local/deleted-meetings";
 const DELETING: &str = "Deleting…";
 const DELETED: &str = "Meeting deleted";
-const SAVED_DELETED: &str = "Meeting moved to Deleted meetings";
+const SAVED_DELETED: &str = "Meeting moved to Deleted notes";
 const RESTORING: &str = "Restoring\u{2026}";
 const RESTORE_UNFINISHED: &str = "This restore will finish when you reopen Sidenote.";
 const RESTORE_REFUSED: &str = "Could not restore this meeting. It may have expired or be in use.";
@@ -136,7 +136,7 @@ fn restore_error(root: &Path, id: &str) -> &'static str {
 fn reason(error: DeleteError) -> Cow<'static, str> {
     match error {
         DeleteError::Refused(Eligibility::Recording) => {
-            "Check that Hex is connected and this meeting has stopped recording, then try again."
+            "Check that the recorder is running and this meeting has stopped recording, then try again."
         }
         DeleteError::Refused(Eligibility::Paused) => "End this paused meeting before deleting it.",
         DeleteError::Refused(Eligibility::Processing) | DeleteError::RefusedBusy(_) => {
@@ -152,7 +152,7 @@ fn reason(error: DeleteError) -> Cow<'static, str> {
         }
         DeleteError::Failed(failure) => match failure.source.kind() {
             _ if busy(&failure.source) => "A meeting file is in use. Wait for it to close, then try again.",
-            io::ErrorKind::NotFound => "A required meeting file is missing. Refresh Meetings and try again.",
+            io::ErrorKind::NotFound => "A required meeting file is missing. Refresh Notes and try again.",
             io::ErrorKind::InvalidData | io::ErrorKind::InvalidInput | io::ErrorKind::UnexpectedEof => {
                 "Sidenote could not verify this meeting's files. Nothing was deleted."
             }
@@ -691,8 +691,8 @@ pub(super) fn overlay(s: &State, p: Palette, layer: &mut Vec<El>) {
             trigger.as_str(),
             content
                 .child(roles::SECTION.wrap(format!("Delete {title}?"), p.ink))
-                .child(roles::READ.wrap("This meeting will leave Meetings, search, tasks and Ask on this device. You can restore it for 30 days from Deleted meetings. Folder sync may affect copies on other devices.", p.body))
-                .child(roles::SMALL.wrap("Hex recordings, exports, earlier Ask answers, daily-check history and accepted memory are kept.", p.soft))
+                .child(roles::READ.wrap("This meeting will leave Notes, search, tasks and Ask on this device. You can restore it for 30 days from Deleted notes. Folder sync may affect copies on other devices.", p.body))
+                .child(roles::SMALL.wrap("Original recordings, exports, earlier Ask answers, daily-check history and accepted memory are kept.", p.soft))
                 .child(row().gap(8.0).justify_end()
                     .child(widgets::quiet_button("Cancel", "delete-cancel", p)
                         .disabled(pending.is_some()).on_press(close))
@@ -700,17 +700,17 @@ pub(super) fn overlay(s: &State, p: Palette, layer: &mut Vec<El>) {
                         .disabled(pending.is_some()).on_press(State::confirm_delete))),
         ),
         Dialog::Deleted { rows, incomplete } => (
-            "Deleted meetings",
+            "Deleted notes",
             // The title More button outlives the menu, so focus returns there on close
             // (old: the removed quiet button's key).
             "meetings-title-more",
             content
                 .child(row().gap(8.0).items_center()
-                    .child(roles::SECTION.wrap("Deleted meetings", p.ink).grow(1.0))
+                    .child(roles::SECTION.wrap("Deleted notes", p.ink).grow(1.0))
                     .child(widgets::quiet_button("Close", "deleted-close", p)
                         .disabled(pending.is_some()).on_press(close)))
                 .children(pending.map(|label| roles::SMALL.wrap(label, p.soft).role("status")))
-                .children((rows.is_empty() && !incomplete && s.delete_ui.error.is_none()).then(|| roles::SMALL.wrap("No deleted meetings.", p.soft)))
+                .children((rows.is_empty() && !incomplete && s.delete_ui.error.is_none()).then(|| roles::SMALL.wrap("No deleted notes.", p.soft)))
                 .child(col().gap(8.0).max_h(420.0).scroll(ScrollSpec { stick_bottom: false })
                     .children(rows.iter().map(|(id, receipt)| {
                         let date = DateTime::from_timestamp_millis(receipt.deleted_ms)
@@ -1034,13 +1034,13 @@ mod tests {
         let actual: Vec<_> = errors.into_iter().map(reason).collect();
         let expected = [
             "Ready meeting refused. Internal error.",
-            "Check that Hex is connected and this meeting has stopped recording, then try again.",
+            "Check that the recorder is running and this meeting has stopped recording, then try again.",
             "End this paused meeting before deleting it.",
             "This meeting is still processing. Try again when it finishes.",
             "Save your notes before deleting this meeting.",
             "Delete this meeting on the recording device.",
             "A meeting file is in use. Wait for it to close, then try again.",
-            "A required meeting file is missing. Refresh Meetings and try again.",
+            "A required meeting file is missing. Refresh Notes and try again.",
             "Sidenote could not verify this meeting's files. Nothing was deleted.",
             "Sidenote could not access the meeting's files. Check folder permissions and try again.",
             "The meeting's local files are on different drives and cannot be recycled safely.",

@@ -958,7 +958,7 @@ mod tests {
         );
     });
 
-    facts_fixture!(stop_pending_shows_no_pill_or_facts_row, |rt| {
+    facts_fixture!(stop_pending_holds_the_pill_without_a_facts_row, |rt| {
         rt.update(|s, _| {
             use sidenote::hex_engine::{Feature, Support};
             s.hex_apply(hex::Msg::Caps(
@@ -984,15 +984,17 @@ mod tests {
         assert!(rt.state.hex_stop_pending());
         assert_no_facts_row(&rt);
         assert!(rt.find("live-stop-progress").is_some());
-        assert!(rt.find("recording-pill-time").is_none());
-        assert!(rt.find("ask-pill").is_none());
+        assert!(rt.find("recording-pill-line").is_some());
+        assert!(rt.find("meeting-pause").is_none());
+        assert!(rt.find("ask-pill").is_some());
 
         stale_checking_status(&mut rt);
         assert!(rt.state.hex_stop_pending());
         assert_no_facts_row(&rt);
         assert!(rt.find("live-stop-progress").is_some());
-        assert!(rt.find("recording-pill-time").is_none());
-        assert!(rt.find("ask-pill").is_none());
+        assert!(rt.find("recording-pill-line").is_some());
+        assert!(rt.find("meeting-pause").is_none());
+        assert!(rt.find("ask-pill").is_some());
 
         rt.update(|s, _| s.live.as_mut().unwrap().close_failed = true);
         settle(&mut rt);
