@@ -184,7 +184,7 @@ struct Wav {
 impl Wav {
     const HEADER: u64 = 44;
 
-    /// `None` for a WAV in any other format.
+    /// `None` unless the file is empty or starts with the header the recorder writes first.
     fn open(path: &Path, rate: Option<u32>) -> io::Result<Option<Self>> {
         let mut options = OpenOptions::new();
         options.read(true).write(true);
@@ -195,12 +195,18 @@ impl Wav {
         let mut head = Vec::new();
         (&file).take(Self::HEADER).read_to_end(&mut head)?;
         let mut rate = rate.unwrap_or(ASR_SAMPLE_RATE);
-        if head.len() as u64 == Self::HEADER && head.starts_with(b"RIFF") {
-            let found = u32::from_le_bytes([head[24], head[25], head[26], head[27]]);
-            if head[8..40] != Self::header(found, 0)[8..40] {
+        if !head.is_empty() {
+            let Some(found) = head.get(24..28) else {
+                return Ok(None);
+            };
+            rate = u32::from_le_bytes([found[0], found[1], found[2], found[3]]);
+            let expected = Self::header(rate, 0);
+            if head.len() != expected.len()
+                || head[..4] != expected[..4]
+                || head[8..40] != expected[8..40]
+            {
                 return Ok(None);
             }
-            rate = found;
         }
         if rate == 0 {
             return Ok(None);
@@ -234,5 +240,31 @@ impl Wav {
         let data = u32::try_from(data).unwrap_or(u32::MAX);
         self.file.write_all(&Self::header(self.rate, data))?;
         self.file.sync_all()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_recorders_own_tracks_are_repaired() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("system.wav");
+        let mut stereo = Wav::header(16_000, 0).to_vec();
+        stereo[22] = 2;
+        stereo.extend([0; 64]);
+        for (bytes, samples) in [
+            (Vec::new(), Some(0)),
+            ([&Wav::header(48_000, 0)[..], &[0; 64]].concat(), Some(32)),
+            (stereo, None),
+            (vec![b'x'; 108], None),
+            (b"RIFF".to_vec(), None),
+        ] {
+            std::fs::write(&path, &bytes).unwrap();
+            let found = Wav::open(&path, None).unwrap().map(|wav| wav.samples);
+            assert_eq!(found, samples);
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        }
     }
 }
