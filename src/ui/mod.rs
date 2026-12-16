@@ -922,6 +922,7 @@ impl State {
         s.hex.shell.device_name = TextEdit::new(&device_name);
         s.hex.recorder_microphone = prefs.recorder_microphone.clone();
         s.hex.recorder_system_audio = prefs.recorder_system_audio;
+        s.hex.recorder_discard_no_speech = prefs.recorder_discard_no_speech;
         match core::relay_preview::Settings::load(&s.store.root) {
             Ok(settings) => {
                 s.hex.shell.relay_address = TextEdit::new(&settings.address);
@@ -2660,6 +2661,8 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         changed = true;
     }
     changed |= s.hex_connection_tick(tx);
+    changed |= s.discard_no_speech(tx);
+    changed |= s.warn_silent_microphone(tx);
     changed |= s.expire_toast();
     if s.delete_ui.undo.is_none()
         && let Some((message, id, redo)) = s.memory.settle_pending_toast.take()
