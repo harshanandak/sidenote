@@ -4,7 +4,7 @@
 use super::{
     Meeting, file_reads, live, meeting_delete, meeting_parts, meeting_router,
     model_catalog::{self, ModelStore, Role, Runtime},
-    notes, speaker_labels, store_io,
+    notes, recording_guard, speaker_labels, store_io,
 };
 use crate::recorder;
 use serde::{Deserialize, Serialize};
@@ -198,6 +198,34 @@ fn put_text(path: &Path, text: Option<&str>) -> io::Result<()> {
     }
 }
 
+/// `saved` as kept for [`restore`], or `None` when it is too long to read back.
+fn snapshot(saved: &Saved) -> Option<Vec<u8>> {
+    let texts = saved.parts.iter().flat_map(|part| {
+        [&part.live, &part.original, &part.readable, &part.routed]
+            .into_iter()
+            .flatten()
+    });
+    if texts
+        .chain(&saved.joined)
+        .any(|text| text.len() as u64 > live::ROLLING_MAX_BYTES)
+    {
+        return None;
+    }
+    let bytes = serde_json::to_vec(saved).ok()?;
+    (bytes.len() as u64 <= PREVIOUS_MAX).then_some(bytes)
+}
+
+/// An error after the file has moved still counts as moved.
+fn promote(swapping: &Path, previous: &Path) -> io::Result<()> {
+    crate::platform::replace_file(swapping, previous).or_else(|error| {
+        if swapping.try_exists().unwrap_or(true) {
+            Err(error)
+        } else {
+            Ok(())
+        }
+    })
+}
+
 /// One meeting and where its parts live, with every part held against deletion.
 struct Target<'a> {
     state: &'a Path,
@@ -315,35 +343,42 @@ impl<'a> Target<'a> {
 
     /// Puts `next` in place of `current` and keeps `current` as the previous transcript. On
     /// failure `current` and the previous transcript stay, and the user is told `failed`. The
-    /// meeting's notes are not remade either way.
+    /// meeting stays in the list and its notes are not remade, either way.
     fn replace(&self, current: &Saved, next: &Saved, failed: &str) -> Result<(), Failure> {
         let _notes =
             notes::queue::try_job_claim(self.state, &self.id).map_err(|_| Failure::from(BUSY))?;
         self.check_idle()?;
         let (swapping, previous) = (self.folder.join(SWAPPING), self.folder.join(PREVIOUS));
-        let saved = serde_json::to_vec(current).map_err(|_| failed)?;
-        if saved.len() as u64 > PREVIOUS_MAX {
+        let (Some(saved), Some(_)) = (snapshot(current), snapshot(next)) else {
             return Err(
                 "This transcript is too long to keep a copy of, so it was not replaced.".into(),
             );
-        }
+        };
+        let keep_notes = || notes::queue::keep_notes(self.state, &self.folder, &self.id);
         if swapping.is_file() {
-            crate::platform::replace_file(&swapping, &previous).map_err(|_| failed)?;
+            keep_notes()
+                .and_then(|()| promote(&swapping, &previous))
+                .map_err(|_| failed)?;
         }
-        store_io::atomic_write(&swapping, &saved).map_err(|_| failed)?;
+        if !recording_guard::hidden(self.state, &self.folder, &self.id) {
+            recording_guard::keep_in(self.state, &self.id).map_err(|_| failed)?;
+        }
+        store_io::atomic_write(&swapping, &saved).map_err(|_| {
+            let _ = std::fs::remove_file(&swapping);
+            failed
+        })?;
         let publish = |saved: &Saved| {
             self.put(saved)?;
             if let Some(mut session) = self.session.clone() {
                 session.prepare_notes(self.state, self.recordings)?;
             }
-            match &saved.joined {
-                Some(text) => put_text(&self.folder.join(READABLE), Some(text)),
-                None => Ok(()),
+            if let Some(text) = &saved.joined {
+                put_text(&self.folder.join(READABLE), Some(text))?;
             }
+            keep_notes()
         };
-        let swapped =
-            publish(next).and_then(|()| crate::platform::replace_file(&swapping, &previous));
-        let swapped = swapped.map_err(|error| {
+        let swapped = publish(next).and_then(|()| promote(&swapping, &previous));
+        swapped.map_err(|error| {
             let undone = publish(current);
             crate::listener::log(&format!(
                 "retranscribe publish failed kind={:?} restored={}",
@@ -357,11 +392,7 @@ impl<'a> Target<'a> {
                 "Could not save the new transcript. Choose Restore previous transcript to get the old one back."
                     .into()
             }
-        });
-        if let Err(error) = notes::queue::keep_notes(self.state, &self.folder, &self.id) {
-            crate::listener::log(&format!("retranscribe keep notes failed: {error}"));
-        }
-        swapped
+        })
     }
 }
 
@@ -507,6 +538,11 @@ pub fn has_audio(meeting: &Meeting) -> bool {
                     .is_ok_and(|file| file.len() > 0)
             })
         })
+}
+
+/// Whether a swap stopped halfway, which leaves the meeting's notes alone until it is settled.
+pub(super) fn swap_pending(folder: &Path) -> bool {
+    folder.join(SWAPPING).is_file()
 }
 
 fn previous_path(folder: &Path) -> PathBuf {

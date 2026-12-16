@@ -132,6 +132,32 @@ impl Labels {
         self.names.retain(|recorded, name| recorded != name);
     }
 
+    /// Shows the speaker's lines in `seconds` as `to`, or as recorded. False when there are none.
+    fn name_lines(
+        &mut self,
+        recorded: &str,
+        seconds: &RangeInclusive<u64>,
+        shown: &str,
+        to: Option<&str>,
+    ) -> bool {
+        let mut found = false;
+        for (second, label) in recorded.lines().filter_map(|line| {
+            split_line(line).map(|(second, label)| (second, line[label].replace('_', " ")))
+        }) {
+            if !seconds.contains(&second) || self.shown(second, &label) != shown {
+                continue;
+            }
+            found = true;
+            let to = to.unwrap_or(&label).to_owned();
+            let names = self.lines.entry(second).or_default();
+            names.remove(&label);
+            if label != to || self.names.contains_key(&label) {
+                names.insert(label, to);
+            }
+        }
+        found
+    }
+
     /// A line whose speaker still has a name everywhere keeps the recorded label as its own name.
     fn reset(&mut self, shown: &str) {
         self.names.retain(|_, name| name != shown);
@@ -167,8 +193,10 @@ pub enum Change {
     Everywhere(String),
     /// Only the speaker's lines that start in these seconds.
     Lines(RangeInclusive<u64>, String),
-    /// Back to the recorded label.
+    /// Back to the recorded label on every line shown as the speaker.
     Reset,
+    /// Back to the recorded label only on the lines that start in these seconds.
+    ResetLines(RangeInclusive<u64>),
 }
 
 /// Whether `shown` is a name the user gave, so [`Change::Reset`] would take it back.
@@ -219,6 +247,7 @@ fn change_in(
     }
     let name = |raw: &str| {
         speakers::clean_name(&raw.replace(['_', ':'], " "))
+            .filter(|name| !speakers::hex_id(name))
             .ok_or_else(|| "Type a name other than You, Them, Speaker or Notes.".to_owned())
     };
     let folder = &meeting.folder;
@@ -229,36 +258,32 @@ fn change_in(
     let _lock = lock(state, &meeting.id).map_err(|_| FAILED)?;
     let mut labels =
         Labels::read(folder).map_err(|_| "Could not read this meeting's speaker names.")?;
-    match change {
+    let (seconds, to) = match change {
         Change::Everywhere(_) if shown == YOU => {
             return Err("Your own lines can be named one at a time.".into());
         }
-        Change::Everywhere(to) => labels.rename(shown, &name(&to)?),
-        Change::Reset => labels.reset(shown),
+        Change::Everywhere(to) => {
+            labels.rename(shown, &name(&to)?);
+            (None, None)
+        }
+        Change::Reset => {
+            labels.reset(shown);
+            (None, None)
+        }
+        Change::ResetLines(seconds) => (Some(seconds), None),
         Change::Lines(seconds, to) => {
             let to = match to.trim() {
                 to if to == YOU || to == THEM => to.to_owned(),
                 to => name(to)?,
             };
-            let recorded = recorded_transcript(state, hex, folder, &meeting.id)
-                .map_err(|_| "Could not read the meeting transcript. Try again.")?;
-            let mut found = false;
-            for (second, label) in recorded.lines().filter_map(|line| {
-                split_line(line).map(|(second, label)| (second, line[label].replace('_', " ")))
-            }) {
-                if !seconds.contains(&second) || labels.shown(second, &label) != shown {
-                    continue;
-                }
-                found = true;
-                let names = labels.lines.entry(second).or_default();
-                names.remove(&label);
-                if label != to || labels.names.contains_key(&label) {
-                    names.insert(label, to.clone());
-                }
-            }
-            if !found {
-                return Err("That line changed. Reopen the meeting and try again.".into());
-            }
+            (Some(seconds), Some(to))
+        }
+    };
+    if let Some(seconds) = seconds {
+        let recorded = recorded_transcript(state, hex, folder, &meeting.id)
+            .map_err(|_| "Could not read the meeting transcript. Try again.")?;
+        if !labels.name_lines(&recorded, &seconds, shown, to.as_deref()) {
+            return Err("That line changed. Reopen the meeting and try again.".into());
         }
     }
     labels.save(folder).map_err(|_| FAILED.into())
@@ -340,6 +365,12 @@ mod tests {
         assert_eq!(f.speakers(), ["You", "Ravi", "Asha"]);
         f.change("Ravi", Change::Reset).unwrap();
         assert_eq!(f.speakers(), ["You", "Them", "Asha"]);
+        f.change("Asha", Change::ResetLines(9..=9)).unwrap();
+        assert_eq!(f.speakers(), ["You", "Them", "Them"]);
+        assert!(f.change("Asha", Change::ResetLines(9..=9)).is_err());
+        f.change("Them", Change::Lines(2..=2, "Asha".into()))
+            .unwrap();
+        assert_eq!(f.speakers(), ["You", "Asha", "Them"]);
     }
 
     #[test]
@@ -387,7 +418,7 @@ mod tests {
     #[test]
     fn refused_names_change_nothing() {
         let mut f = Fixture::new();
-        for name in ["", "  ", "Them", "notes"] {
+        for name in ["", "  ", "Them", "notes", "s2"] {
             assert!(f.change("Them", Change::Everywhere(name.into())).is_err());
         }
         assert!(f.change("You", Change::Everywhere("Asha".into())).is_err());

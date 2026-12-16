@@ -658,6 +658,9 @@ pub(crate) fn enqueue_request(
     if let Some(job) = previous.as_ref().filter(|job| keep(job, &revision)) {
         return Ok(Admission::Existing(job.generation.clone()));
     }
+    if mode.is_none() && core::retranscribe::swap_pending(&meetings.join(id)) {
+        return Ok(Admission::Skipped);
+    }
     if bound {
         return Err(store_io::invalid(
             "This notes request is already bound to its prepared input",
@@ -700,13 +703,7 @@ pub(crate) fn enqueue_request(
             .as_ref()
             .is_some_and(|job| job.replace_summary && !matches!(job.state, JobState::Done { .. }));
     if meeting_job::preserve_summary(&folder, sorting || replace_summary) {
-        let mut preserved = Job::new(None, settings);
-        preserved.input_revision = Some(revision);
-        preserved.generation = previous.and_then(|job| job.generation);
-        preserved.state = JobState::Done {
-            fallback: false,
-            tasks_failed: !folder.join("tasks.json").is_file(),
-        };
+        let preserved = preserved(&folder, settings, revision, previous);
         store_io::write(&job_path(root, id), &preserved)?;
         return Ok(Admission::Existing(preserved.generation));
     }
@@ -738,21 +735,33 @@ pub(crate) fn enqueue_request(
     Ok(Admission::Queued(generation))
 }
 
+/// A finished job for notes that stay as they are.
+fn preserved(
+    folder: &Path,
+    settings: &NotesSettings,
+    revision: String,
+    previous: Option<Job>,
+) -> Job {
+    let mut job = Job::new(None, settings);
+    job.input_revision = Some(revision);
+    job.generation = previous.and_then(|job| job.generation);
+    job.state = JobState::Done {
+        fallback: false,
+        tasks_failed: !folder.join("tasks.json").is_file(),
+    };
+    job
+}
+
 /// Counts the transcript now in `folder` as the one its notes were made from, so replacing it on
-/// purpose does not remake them. The caller holds the job claim across the replacement.
+/// purpose does not remake them. A retry still waiting from before ends too. The caller holds the
+/// job claim across the replacement.
 pub(in crate::core) fn keep_notes(root: &Path, folder: &Path, id: &str) -> io::Result<()> {
     if !folder.join("english-summary.json").is_file() || summary_is_blank(folder) {
         return Ok(());
     }
-    let mut job = read(root, id)?.unwrap_or_else(|| {
-        let mut job = Job::new(None, &NotesSettings::default());
-        job.state = JobState::Done {
-            fallback: false,
-            tasks_failed: !folder.join("tasks.json").is_file(),
-        };
-        job
-    });
-    job.input_revision = Some(core::recording_source::revision::input(folder)?);
+    let revision = core::recording_source::revision::input(folder)?;
+    let settings = NotesSettings::default();
+    let job = preserved(folder, &settings, revision, read(root, id)?);
     store_io::write(&job_path(root, id), &job)
 }
 

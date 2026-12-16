@@ -242,16 +242,16 @@ fn automatic_notes_are_not_remade_from_the_new_transcript() {
     let summary = meeting.folder.join("english-summary.json");
     let saved = r#"{"title":"Map","verify":["Print the map"]}"#;
     fs::write(&summary, saved).unwrap();
+    recording_guard::keep_in(root, &meeting.id).unwrap();
     notes::queue::keep_notes(root, &meeting.folder, &meeting.id).unwrap();
-    let catch_up = || {
+    let enqueue = || {
         let settings = notes::NotesSettings::default();
         let recordings = f.recordings();
-        let admission =
-            notes::queue::enqueue_request(root, &recordings, &meeting.id, None, &settings, false);
-        assert!(matches!(
-            admission.unwrap(),
-            notes::queue::Admission::Existing(_)
-        ));
+        notes::queue::enqueue_request(root, &recordings, &meeting.id, None, &settings, false)
+            .unwrap()
+    };
+    let catch_up = || {
+        assert!(matches!(enqueue(), notes::Admission::Existing(_)));
         assert!(!notes::queue::active(root, &meeting.id).unwrap());
         assert_eq!(text(summary.clone()), saved);
     };
@@ -260,6 +260,39 @@ fn automatic_notes_are_not_remade_from_the_new_transcript() {
     catch_up();
     f.restore(&meeting).unwrap();
     catch_up();
+    fs::rename(meeting.folder.join(PREVIOUS), meeting.folder.join(SWAPPING)).unwrap();
+    fs::write(meeting.folder.join(LIVE), OLD.repeat(2)).unwrap();
+    assert!(matches!(enqueue(), notes::Admission::Skipped));
+    f.restore(&meeting).unwrap();
+    catch_up();
+}
+
+#[test]
+fn a_sparse_new_transcript_does_not_hide_the_meeting() {
+    let f = Fixture::new();
+    let meeting = f.plain();
+    let folder = &meeting.folder;
+    fs::write(
+        folder.join("manifest.json"),
+        r#"{"status":"complete","duration_ms":60000}"#,
+    )
+    .unwrap();
+    fs::write(folder.join(LIVE), OLD.repeat(20)).unwrap();
+    let hidden = || recording_guard::hidden(f.root.path(), folder, &meeting.id);
+    assert!(!hidden());
+    assert_eq!(f.run(&meeting, "naye shabd"), Ok(true));
+    assert!(!hidden());
+}
+
+#[test]
+fn a_transcript_too_long_to_read_back_is_refused() {
+    let mut saved = Saved {
+        joined: Some("words".into()),
+        ..Saved::default()
+    };
+    assert!(snapshot(&saved).is_some());
+    saved.joined = Some("a".repeat(live::ROLLING_MAX_BYTES as usize + 1));
+    assert!(snapshot(&saved).is_none());
 }
 
 #[test]

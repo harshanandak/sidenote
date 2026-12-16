@@ -148,7 +148,9 @@ impl State {
         };
         self.transcribe.restoring = true;
         if !self.transcribe_work(move || Msg::Restored(retranscribe::restore(&meeting))) {
-            self.transcribe.restoring = false;
+            self.transcribe_message(Msg::Restored(Err(Failure::Failed(
+                "Could not restore the previous transcript. Try again.".into(),
+            ))));
         }
     }
 
@@ -196,9 +198,14 @@ impl State {
         self.request_refresh();
     }
 
-    /// Shows how a run ended, and redraws while one is going. True when the window changed.
+    /// Shows how a run ended once no toast with an Undo is up, and redraws while one is going.
+    /// True when the window changed.
     pub(in crate::ui) fn transcribe_tick(&mut self, tx: &mut Tx) -> bool {
-        if let Some(words) = self.transcribe.finished.take() {
+        let undo = self.toast.is_some()
+            && (self.delete_ui.undo.is_some()
+                || self.memory.settle_toast_action.is_some()
+                || self.memory.bulk_toast_action);
+        if !undo && let Some(words) = self.transcribe.finished.take() {
             tx.announce(words.as_str(), rune::LiveRegion::Polite);
             self.show_toast_for(words, TOAST_FOR, tx);
             return true;

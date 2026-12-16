@@ -1045,7 +1045,7 @@ impl<'a> TranscriptRowBuilder<'a> {
         let key = format!("line-{}", para.first);
         let target = self
             .local
-            .then(|| speaker_names::target(self.lines, para, self.original))
+            .then(|| speaker_names::target(self.lines, para, self.original && self.has_routed))
             .flatten();
         let named = |name: El| match target {
             Some(seconds) => speaker_names::pressable_name(name, &line.who, &key, seconds, p),

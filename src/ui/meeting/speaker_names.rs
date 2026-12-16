@@ -98,6 +98,7 @@ impl State {
         };
         let name = naming.edit.text.trim().to_owned();
         let change = match &naming.seconds {
+            Some(seconds) if reset && naming.here => Change::ResetLines(seconds.clone()),
             _ if reset => Change::Reset,
             Some(seconds) if naming.here => Change::Lines(seconds.clone(), name),
             _ => Change::Everywhere(name),
