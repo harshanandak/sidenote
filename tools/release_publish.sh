@@ -318,6 +318,7 @@ latest_write() {
 }
 
 public_api="https://api.github.com/repos/$repo"
+public_release_page="https://github.com/$repo/releases/tag/latest-main"
 public_read() {
     GH_TOKEN= GITHUB_TOKEN= GH_ENTERPRISE_TOKEN= GITHUB_ENTERPRISE_TOKEN= \
         curl --disable --fail --silent --location --proto '=https' --proto-redir '=https' \
@@ -325,12 +326,12 @@ public_read() {
         { printf 'Public Latest read failed for %s.\n' "${1##*/}" >&2; return 1; }
 }
 
-public_read_asset() {
-    local id reader=${3:-public_read}
+latest_asset_read() {
+    local id
     id=$(jq -er --arg name "$2" '[.assets[] | select(.name == $name) | .id] |
         select(length == 1) | .[0] | select(type == "number")' <<< "$1") || return 1
     [[ $id =~ ^[1-9][0-9]*$ ]] || return 1
-    "$reader" "$public_api/releases/assets/$id" application/octet-stream
+    authenticated_latest_read "$public_api/releases/assets/$id" application/octet-stream
 }
 
 authenticated_latest_read() {
@@ -343,8 +344,8 @@ authenticated_latest_read() {
 }
 
 latest_release_observation() {
-    "$1" "$public_api/releases/tags/latest-main" |
-        jq -ces --argjson proof "$2" --arg title "Sidenote latest v$3" --rawfile notes "$4" '
+    authenticated_latest_read "$public_api/releases/tags/latest-main" |
+        jq -ces --argjson proof "$1" --arg title "Sidenote latest v$2" --rawfile notes "$3" '
             select(length == 1 and (.[0] | type == "object")) | .[0] |
             {id,name,body,tag_name,draft,prerelease, assets: (
                 .assets | if type == "array" then
@@ -369,9 +370,9 @@ latest_release_meta() {
 }
 
 latest_ref() {
-    local read_ref=$1 endpoint="$public_api/git/ref/tags/latest-main" object oid type depth first=
+    local endpoint="$public_api/git/ref/tags/latest-main" object oid type depth first=
     for ((depth=0; depth<8; depth++)); do
-        object=$("$read_ref" "$endpoint" | jq -ers 'select(length == 1) | .[0].object | [.sha,.type] | join(" ")') || return 1
+        object=$(authenticated_latest_read "$endpoint" | jq -ers 'select(length == 1) | .[0].object | [.sha,.type] | join(" ")') || return 1
         read -r oid type <<< "$object"
         [[ $oid =~ ^[0-9a-f]{40}$ ]] || return 1
         first=${first:-$oid}
@@ -400,16 +401,16 @@ record_latest_readback_failure() {
 check_public_latest_identity() {
     local -n observed_meta=$1 observed_ref=$2
     local proof=$3 version=$4 notes=$5 target=$6 expected_ref=$7 observation failed
-    local prefix=${8:-} reader=${9:-public_read}
+    local prefix=${8:-}
     readback_step="${prefix}release metadata"
-    if observation=$(latest_release_observation "$reader" "$proof" "$version" "$notes"); then
+    if observation=$(latest_release_observation "$proof" "$version" "$notes"); then
         failed=$(jq -r '.failed | join(", ")' <<< "$observation") || return 1
         observed_meta=$(jq -c '.identity' <<< "$observation") || return 1
     else
         failed='release metadata'
     fi
     if [[ -n $failed ]]; then record_latest_readback_failure "$prefix$failed"; fi
-    if ! observed_ref=$(latest_ref "$reader") ||
+    if ! observed_ref=$(latest_ref) ||
         [[ $observed_ref != *" $target" || $observed_ref != "${expected_ref:-$observed_ref}" ]]; then
         failed="${failed:+$failed, }tag ref"
     fi
@@ -421,16 +422,16 @@ check_public_latest_identity() {
 }
 
 verify_public_latest() {
-    local version=$1 target=$2 dest=$3 proof=$4 notes=$5 expected=${6:-} expected_ref=${7:-} reader=${8:-public_read}
+    local version=$1 target=$2 dest=$3 proof=$4 notes=$5 expected=${6:-} expected_ref=${7:-}
     local meta ref final_meta final_ref line name checksum file kind packages
     local full="sidenote-$1-latest-full.nupkg" delta="sidenote-$1-latest-delta.nupkg"
     local -A seen=()
     local checksum_line='^([0-9a-f]{64})  ([A-Za-z0-9._-]+)$'
     readback_step='readback staging'
     mkdir -- "$dest" || return 1
-    check_public_latest_identity meta ref "$proof" "$version" "$notes" "$target" "$expected_ref" '' "$reader" || return 1
+    check_public_latest_identity meta ref "$proof" "$version" "$notes" "$target" "$expected_ref" || return 1
     readback_step='asset download SHA256SUMS'
-    public_read_asset "$meta" SHA256SUMS "$reader" > "$dest/SHA256SUMS" || return 1
+    latest_asset_read "$meta" SHA256SUMS > "$dest/SHA256SUMS" || return 1
     readback_step='SHA256SUMS contents'
     while IFS= read -r line || [[ -n $line ]]; do
         [[ $line =~ $checksum_line ]] || return 1
@@ -439,7 +440,7 @@ verify_public_latest() {
         [[ ! ${seen[$name]+x} ]] || return 1
         seen[$name]=$checksum
         readback_step="asset download $name"
-        public_read_asset "$meta" "$name" "$reader" > "$dest/$name" && [[ -s $dest/$name ]] || return 1
+        latest_asset_read "$meta" "$name" > "$dest/$name" && [[ -s $dest/$name ]] || return 1
         readback_step='SHA256SUMS contents'
     done < "$dest/SHA256SUMS"
     [[ ${seen[releases.latest.json]+x} && ${seen[sidenote-latest-Setup.exe]+x} && ${seen[$full]+x} ]] || return 1
@@ -480,7 +481,7 @@ verify_public_latest() {
         local downloaded
         downloaded=$(latest_file_proof "$dest"/*) && [[ $downloaded == "$proof" ]] || return 1
     fi
-    check_public_latest_identity final_meta final_ref "$proof" "$version" "$notes" "$target" "$ref" 'final ' "$reader" || return 1
+    check_public_latest_identity final_meta final_ref "$proof" "$version" "$notes" "$target" "$ref" 'final ' || return 1
     if [[ $final_meta != "$meta" ]]; then
         readback_step='final asset inventory'
         if [[ $(jq -r '.id' <<< "$final_meta") != "$(jq -r '.id' <<< "$meta")" ]]; then
@@ -491,13 +492,19 @@ verify_public_latest() {
     printf '%s\n' "$meta"
 }
 
+check_public_latest_page() {
+    readback_step='public release page'
+    public_read "$public_release_page" text/html >/dev/null
+}
+
 readonly LATEST_READBACK_ATTEMPTS=4 LATEST_READBACK_DEADLINE=60 LATEST_READBACK_PAUSE=5
 
 observe_latest_candidate() {
     local proof=$1 attempt readback_step
     local observation_failure_file="$readback_dir/last-failure"
     for ((attempt=1; attempt<=LATEST_READBACK_ATTEMPTS; attempt++)); do
-        if verify_public_latest "${tag#v}" "$sha" "$readback_dir/candidate-$attempt" "$proof" "$notes_file" "$asset_dir" >/dev/null; then
+        if verify_public_latest "${tag#v}" "$sha" "$readback_dir/candidate-$attempt" "$proof" "$notes_file" "$asset_dir" >/dev/null &&
+            check_public_latest_page; then
             return 0
         fi
         record_latest_readback_failure "$readback_step"
@@ -511,10 +518,11 @@ verify_latest_candidate() {
     [[ $DRY_RUN == 0 ]] || return 0
     local proof status=0 failure='no completed observation'
     proof=$(latest_file_proof "${assets[@]}") || { echo 'Could not hash the proved Latest assets.' >&2; return 1; }
-    export tag sha readback_dir notes_file asset_dir public_api
+    export tag sha readback_dir notes_file asset_dir public_api public_release_page
     export LATEST_READBACK_ATTEMPTS LATEST_READBACK_PAUSE
     export -f observe_latest_candidate verify_public_latest check_public_latest_identity latest_release_observation \
-        record_latest_readback_failure latest_ref public_read public_read_asset latest_file_proof
+        record_latest_readback_failure latest_ref public_read authenticated_latest_read latest_asset_read \
+        check_public_latest_page latest_file_proof
     timeout -k 1s "${LATEST_READBACK_DEADLINE}s" bash -O nullglob -euo pipefail -c 'observe_latest_candidate "$1"' bash "$proof" || status=$?
     if (( status != 0 )); then
         if [[ -f $readback_dir/last-failure ]]; then failure=$(<"$readback_dir/last-failure"); fi
@@ -533,7 +541,7 @@ capture_latest_baseline() {
     while IFS=$'\t' read -r name digest; do
         if [[ -n $name ]]; then existing[$name]=$digest; fi
     done <<< "$inventory"
-    ref=$(latest_ref authenticated_latest_read) || return 1
+    ref=$(latest_ref) || return 1
     { printf 'Latest build v%s from main commit %s.\n' "$published_version" "${ref##* }"; tail -n +2 "$notes_file"; } >"$snapshot_notes" || return 1
     proof=$(for name in releases.latest.json sidenote-latest-Setup.exe SHA256SUMS "$full" "$delta"; do
         digest=${existing[$name]-}
@@ -541,10 +549,10 @@ capture_latest_baseline() {
         [[ -n $digest ]] || exit 1
         printf '%s\t%s\n' "$name" "$digest"
     done | jq -Rnc '[inputs | split("\t") | {name:.[0],digest:.[1]}] | sort_by(.name)') || return 1
-    meta=$(latest_release_meta authenticated_latest_read "$proof" "$published_version" "$snapshot_notes") &&
-        public_meta=$(verify_public_latest "$published_version" "${ref##* }" "$readback_dir/previous" "$proof" "$snapshot_notes" '' "$ref" authenticated_latest_read) &&
-        end_meta=$(latest_release_meta authenticated_latest_read "$proof" "$published_version" "$snapshot_notes") &&
-        end_ref=$(latest_ref authenticated_latest_read) &&
+    meta=$(latest_release_meta "$proof" "$published_version" "$snapshot_notes") &&
+        public_meta=$(verify_public_latest "$published_version" "${ref##* }" "$readback_dir/previous" "$proof" "$snapshot_notes" '' "$ref") &&
+        end_meta=$(latest_release_meta "$proof" "$published_version" "$snapshot_notes") &&
+        end_ref=$(latest_ref) &&
         [[ $meta == "$public_meta" && $meta == "$end_meta" && $ref == "$end_ref" ]] || return 1
     # The timeout worker returns three lines, with one compact JSON value on each of the last two.
     printf '%s\n' "$ref" "$proof" "$meta"
@@ -562,20 +570,20 @@ restore_latest_baseline() {
         identity=$(latest_package_identity "$baseline_meta") || return 1
     # gh uploads multiple files concurrently. Restore the feed after the Setup and checksums.
     for asset in sidenote-latest-Setup.exe SHA256SUMS releases.latest.json; do
-        current_meta=$(latest_release_meta authenticated_latest_read "$packages" "$published_version" "$snapshot_notes") &&
-            current_ref=$(latest_ref authenticated_latest_read) &&
+        current_meta=$(latest_release_meta "$packages" "$published_version" "$snapshot_notes") &&
+            current_ref=$(latest_ref) &&
             [[ $current_meta == "$identity" && $current_ref == "$baseline_ref" ]] || return 1
         latest_write "Restore previous Latest $asset" gh release upload latest-main \
             "$previous/$asset" --repo "$repo" --clobber || return 1
     done
     public_meta=$(
         if verify_public_latest "$published_version" "${baseline_ref##* }" "$readback_dir/restored" \
-                "$baseline_proof" "$snapshot_notes" "$previous" "$baseline_ref"; then exit 0; fi
+                "$baseline_proof" "$snapshot_notes" "$previous" "$baseline_ref" && check_public_latest_page; then exit 0; fi
         printf 'Public Latest restore observation failed at %s.\n' "$readback_step" >&2
         exit 1
     ) &&
-        current_meta=$(latest_release_meta authenticated_latest_read "$baseline_proof" "$published_version" "$snapshot_notes") &&
-        current_ref=$(latest_ref authenticated_latest_read) &&
+        current_meta=$(latest_release_meta "$baseline_proof" "$published_version" "$snapshot_notes") &&
+        current_ref=$(latest_ref) &&
         [[ $current_meta == "$public_meta" && $current_ref == "$baseline_ref" ]] &&
         current_meta=$(latest_package_identity "$public_meta") && [[ $current_meta == "$identity" ]]
 }
@@ -729,7 +737,7 @@ refresh_latest_release() {
         if [[ $latest_tag_exists == true ]] && baseline=$(
             export inventory published_version readback_dir notes_file public_api
             export -f capture_latest_baseline latest_ref latest_release_meta latest_release_observation authenticated_latest_read \
-                verify_public_latest check_public_latest_identity record_latest_readback_failure public_read_asset latest_file_proof
+                verify_public_latest check_public_latest_identity record_latest_readback_failure latest_asset_read latest_file_proof
             timeout -k 1s 25s bash -O nullglob -euo pipefail -c capture_latest_baseline
         ); then
             { read -r baseline_ref; read -r baseline_proof; read -r baseline_meta; } <<< "$baseline"
