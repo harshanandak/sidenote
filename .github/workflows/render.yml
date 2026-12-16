@@ -45,7 +45,7 @@ jobs:
       CARGO_BUILD_TARGET: x86_64-pc-windows-gnu
       CARGO_TARGET_DIR: ${{ github.workspace }}/target
       CARGO_PROFILE_DEV_DEBUG: '0'
-      CARGO_CACHE_SCHEMA: v5
+      CARGO_CACHE_SCHEMA: v6
       REPLACE_PR_ARTIFACT: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
     outputs:
       scenes: ${{ steps.request.outputs.scenes }}
