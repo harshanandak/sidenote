@@ -26,14 +26,15 @@ pub(in crate::ui) struct Naming {
 
 /// What pressing a paragraph's name can change: its own seconds, or only the whole speaker.
 /// `None` when neither can be named. The original view keeps its own times, which are not the
-/// saved lines' times, so it has no seconds to name.
+/// saved lines' times, so it has no seconds to name. A saved transcript without times can't carry
+/// names.
 pub(super) fn target(
     lines: &[core::Line],
     para: &paragraphs::Paragraph,
     original: bool,
 ) -> Option<Option<RangeInclusive<u64>>> {
     let who = &lines[para.first].who;
-    if who.is_empty() {
+    if who.is_empty() || (!original && lines[para.first].seconds.is_none()) {
         return None;
     }
     let seconds = lines[para.first]

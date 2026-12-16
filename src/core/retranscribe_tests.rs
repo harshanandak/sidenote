@@ -183,6 +183,8 @@ fn every_part_of_a_resumed_meeting_is_replaced() {
         .prepare_notes(f.root.path(), &f.recordings())
         .unwrap();
     fs::write(view.join("english-summary.json"), "{}").unwrap();
+    let shown = "[00:00:00.000] Them (English): A chosen reading\n";
+    fs::write(view.join(READABLE), shown).unwrap();
     let meeting = Meeting::load(&view).unwrap();
     assert_eq!(f.run(&meeting, "naye shabd"), Ok(true));
     let joined = text(view.join(READABLE));
@@ -192,7 +194,9 @@ fn every_part_of_a_resumed_meeting_is_replaced() {
     f.restore(&meeting).unwrap();
     assert_eq!(text(first.join(LIVE)), OLD);
     assert_eq!(text(second.join(LIVE)), OLD);
-    assert_eq!(text(view.join(READABLE)).matches("Old words").count(), 2);
+    assert_eq!(text(view.join(READABLE)), shown);
+    f.restore(&meeting).unwrap();
+    assert_eq!(text(view.join(READABLE)), joined);
 }
 
 #[test]

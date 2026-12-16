@@ -155,6 +155,8 @@ struct PartFiles {
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 struct Saved {
     parts: Vec<PartFiles>,
+    /// The text a meeting of several parts shows, which can be another reading than the parts'.
+    joined: Option<String>,
     labels: Option<String>,
 }
 
@@ -266,8 +268,13 @@ impl<'a> Target<'a> {
                 })
             })
             .collect::<io::Result<_>>()?;
+        let joined = match self.session {
+            Some(_) => read_text(&self.folder.join(READABLE))?,
+            None => None,
+        };
         Ok(Saved {
             parts,
+            joined,
             labels: read_text(&self.folder.join(speaker_labels::FILE))?,
         })
     }
@@ -290,8 +297,11 @@ impl<'a> Target<'a> {
     fn replace(&self, current: &Saved, next: &Saved) -> Result<(), Failure> {
         let publish = |saved: &Saved| {
             self.put(saved)?;
-            match self.session.clone() {
-                Some(mut session) => session.prepare_notes(self.state, self.recordings).map(drop),
+            if let Some(mut session) = self.session.clone() {
+                session.prepare_notes(self.state, self.recordings)?;
+            }
+            match &saved.joined {
+                Some(text) => put_text(&self.folder.join(READABLE), Some(text)),
                 None => Ok(()),
             }
         };
@@ -420,6 +430,7 @@ fn run_in(
             })
             .collect::<io::Result<_>>()
             .map_err(|_| SAVE_FAILED)?,
+        joined: None,
         labels: speaker_labels::Labels::without_lines(&target.folder)
             .ok()
             .flatten()

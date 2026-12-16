@@ -183,3 +183,22 @@ fn a_meeting_without_its_recording_cannot_be_transcribed_again() {
     tap(&mut rt, &format!("more-meeting-{ID}-button"));
     assert!(rt.find("transcribe-again").is_none());
 }
+
+#[test]
+fn speakers_without_times_are_not_pressable() {
+    if isolated() {
+        return;
+    }
+    let mut rt = page(false);
+    rt.update(|s, _| {
+        let mut lines = s.meetings[0].lines.to_vec();
+        for line in &mut lines {
+            line.seconds = None;
+            line.who = "Speaker A".into();
+        }
+        s.meetings[0].lines = lines.into();
+    });
+    settle(&mut rt);
+    tap(&mut rt, "line-0/transcript-speaker");
+    assert!(rt.state.meeting_ui.naming.is_none());
+}
