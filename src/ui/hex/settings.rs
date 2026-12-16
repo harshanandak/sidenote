@@ -45,6 +45,9 @@ pub struct Settings {
     kb_open: bool,
     pub recorder_microphones: Vec<(String, String)>,
     pub recorder_microphones_loaded: bool,
+    pub recorder_apps: Vec<sidenote_recorder::capture::audio_source::SourceEntry>,
+    pub recorder_apps_loaded: bool,
+    pub recorder_apps_loading: bool,
     engine: engine::Engine,
     #[cfg(windows)]
     speech_host: host::Form,
@@ -337,6 +340,14 @@ pub fn tick(s: &mut State, _tx: &mut Tx) -> bool {
     let recording_settings = active(s) == (Page::Meetings, 0) || active(s).0 == Page::Hex;
     if s.on_hex() && recording_settings && !s.hex.shell.recorder_microphones_loaded {
         refresh_recorder_microphones(s);
+        changed = true;
+    }
+    if s.on_hex()
+        && recording_settings
+        && s.hex.recorder_system_audio
+        && !s.hex.shell.recorder_apps_loaded
+    {
+        refresh_recorder_apps(s);
         changed = true;
     }
     if s.on_hex() {
@@ -1774,6 +1785,34 @@ fn set_recorder_discard_no_speech(s: &mut State, discard: bool) {
     }
 }
 
+fn set_recorder_system_source(
+    s: &mut State,
+    system_source: sidenote_recorder::capture::audio_source::SourceChoice,
+) {
+    match UiPrefs::save_recorder_system_source(&s.store.root, system_source.clone()) {
+        Ok(()) => {
+            s.hex.recorder_system_source = system_source;
+            recorder_saved(s);
+        }
+        Err(_) => recorder_save_failed(s),
+    }
+}
+
+/// Lists playing applications off the UI thread. The answer arrives as
+/// `Msg::RecordingApps`; a failed spawn is treated as an empty loaded list so
+/// the settings page does not ask every frame.
+pub(super) fn refresh_recorder_apps(s: &mut State) {
+    if s.hex.shell.recorder_apps_loading {
+        return;
+    }
+    s.hex.shell.recorder_apps_loading =
+        s.hex_spawn(move |_| Msg::RecordingApps(sidenote::recorder::playing_audio_apps()));
+    if !s.hex.shell.recorder_apps_loading {
+        s.hex.shell.recorder_apps = Vec::new();
+        s.hex.shell.recorder_apps_loaded = true;
+    }
+}
+
 /// Lists microphones once, when the Recording tab is shown; never on every frame.
 pub(super) fn refresh_recorder_microphones(s: &mut State) {
     s.hex.shell.recorder_microphones = sidenote::recorder::microphone_devices();
@@ -1836,6 +1875,81 @@ fn microphone_current_label<'a>(
         .map_or("System default", String::as_str)
 }
 
+fn app_label(
+    apps: &[sidenote_recorder::capture::audio_source::SourceEntry],
+    app: &sidenote_recorder::capture::audio_source::SourceEntry,
+) -> String {
+    let duplicated = apps.iter().filter(|other| other.name == app.name).count() > 1;
+    if duplicated {
+        format!("{} ({})", app.name, app.id)
+    } else {
+        app.name.clone()
+    }
+}
+
+/// System-source select labels: all audio, then playing apps, with a saved
+/// app kept visible and marked when it is not playing now.
+fn system_source_options(
+    apps: &[sidenote_recorder::capture::audio_source::SourceEntry],
+    saved: &sidenote_recorder::capture::audio_source::SourceChoice,
+) -> Vec<String> {
+    use sidenote_recorder::capture::audio_source::SourceChoice;
+    let mut options = vec!["All system audio".to_owned()];
+    options.extend(apps.iter().map(|app| app_label(apps, app)));
+    if let SourceChoice::App { id, name } = saved
+        && !apps.iter().any(|app| app.id == *id)
+    {
+        options.push(format!("{name} (not playing now)"));
+    }
+    options
+}
+
+/// The choice a system-source label names. Labels are matched exactly after
+/// duplicate-name disambiguation, as the microphone row does.
+fn system_source_for_label(
+    apps: &[sidenote_recorder::capture::audio_source::SourceEntry],
+    saved: &sidenote_recorder::capture::audio_source::SourceChoice,
+    label: &str,
+) -> sidenote_recorder::capture::audio_source::SourceChoice {
+    use sidenote_recorder::capture::audio_source::SourceChoice;
+    if label == "All system audio" {
+        return SourceChoice::All;
+    }
+    for app in apps {
+        if app_label(apps, app) == label {
+            return SourceChoice::App {
+                id: app.id.clone(),
+                name: app.name.clone(),
+            };
+        }
+    }
+    if let SourceChoice::App { id, name } = saved
+        && label == format!("{name} (not playing now)")
+    {
+        return SourceChoice::App {
+            id: id.clone(),
+            name: name.clone(),
+        };
+    }
+    SourceChoice::All
+}
+
+/// The label the saved system-source choice currently selects.
+fn system_source_current_label(
+    apps: &[sidenote_recorder::capture::audio_source::SourceEntry],
+    saved: &sidenote_recorder::capture::audio_source::SourceChoice,
+) -> String {
+    use sidenote_recorder::capture::audio_source::SourceChoice;
+    match saved {
+        SourceChoice::All => "All system audio".to_owned(),
+        SourceChoice::App { id, name } => apps
+            .iter()
+            .find(|app| app.id == *id)
+            .map(|app| app_label(apps, app))
+            .unwrap_or_else(|| format!("{name} (not playing now)")),
+    }
+}
+
 fn recording_audio(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
     let devices = &s.hex.shell.recorder_microphones;
     let microphone_help = if devices.is_empty() {
@@ -1870,6 +1984,34 @@ fn recording_audio(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
             })
             .build(&row_field_kit(k, p), layer)
     };
+    let apps = &s.hex.shell.recorder_apps;
+    let source_options = system_source_options(apps, &s.hex.recorder_system_source);
+    let source_current = system_source_current_label(apps, &s.hex.recorder_system_source);
+    let system_source_select = Select::new("recorder-system-source-select", &source_options)
+        .label("System audio source")
+        .current(Some(source_current.as_str()))
+        .appearance(SelectAppearance::Field)
+        .width(short_select_width(s, 180.0))
+        .open(s.hex.select_open.as_deref() == Some("recorder-system-source-select"))
+        .on_toggle(|s: &mut State| {
+            s.hex.select_open = if s.hex.select_open.is_some() {
+                None
+            } else {
+                refresh_recorder_apps(s);
+                Some("recorder-system-source-select".into())
+            };
+        })
+        .on_close(|s: &mut State| s.hex.select_open = None)
+        .on_choose(|s: &mut State, value: &str, _: &mut Tx| {
+            let choice = system_source_for_label(
+                &s.hex.shell.recorder_apps,
+                &s.hex.recorder_system_source,
+                value,
+            );
+            set_recorder_system_source(s, choice);
+            s.hex.select_open = None;
+        })
+        .build(&row_field_kit(k, p), layer);
     let system_audio = s.hex.recorder_system_audio;
     let discard = s.hex.recorder_discard_no_speech;
     let note = match sidenote::recorder::native_availability() {
@@ -1902,6 +2044,17 @@ fn recording_audio(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
             true,
             p,
         ))
+        .children(system_audio.then(|| {
+            setting_row(
+                s,
+                "recorder-system-source-row",
+                "System audio source",
+                "Capture all system audio, or only one application playing now.",
+                system_source_select,
+                true,
+                p,
+            )
+        }))
         .child(setting_row(
             s,
             "recorder-no-speech-row",
@@ -5648,5 +5801,99 @@ pub(super) mod tests {
         clear_saved_microphone_if_absent(&mut state);
         assert_eq!(state.hex.recorder_microphone, None);
         assert_eq!(UiPrefs::load(root.path()).recorder_microphone, None);
+    }
+
+    #[test]
+    fn system_source_options_disambiguate_apps_and_keep_a_saved_absent_app() {
+        use sidenote_recorder::capture::audio_source::{SourceChoice, SourceEntry};
+        let apps = vec![
+            SourceEntry {
+                id: "1".to_owned(),
+                name: "Calls".to_owned(),
+            },
+            SourceEntry {
+                id: "2".to_owned(),
+                name: "Calls".to_owned(),
+            },
+            SourceEntry {
+                id: "3".to_owned(),
+                name: "Music".to_owned(),
+            },
+        ];
+        assert_eq!(
+            system_source_options(&apps, &SourceChoice::All),
+            vec![
+                "All system audio".to_owned(),
+                "Calls (1)".to_owned(),
+                "Calls (2)".to_owned(),
+                "Music".to_owned(),
+            ]
+        );
+        assert_eq!(
+            system_source_for_label(&apps, &SourceChoice::All, "Calls (2)"),
+            SourceChoice::App {
+                id: "2".to_owned(),
+                name: "Calls".to_owned(),
+            }
+        );
+        assert_eq!(
+            system_source_for_label(&apps, &SourceChoice::All, "Music"),
+            SourceChoice::App {
+                id: "3".to_owned(),
+                name: "Music".to_owned(),
+            }
+        );
+        let saved = SourceChoice::App {
+            id: "gone".to_owned(),
+            name: "Old player".to_owned(),
+        };
+        assert_eq!(
+            system_source_current_label(&apps, &saved),
+            "Old player (not playing now)"
+        );
+        assert_eq!(
+            system_source_options(&apps, &saved).last().unwrap(),
+            "Old player (not playing now)"
+        );
+        assert_eq!(
+            system_source_for_label(&apps, &saved, "Old player (not playing now)"),
+            saved
+        );
+    }
+
+    #[test]
+    fn recording_system_source_row_shows_only_with_system_audio_and_persists_choice() {
+        use sidenote_recorder::capture::audio_source::{SourceChoice, SourceEntry};
+        let root = tempfile::tempdir().unwrap();
+        crate::test_paths::isolate();
+        let mut state = State::new();
+        state.store.root = root.path().to_path_buf();
+        state.open_hex();
+        navigate(&mut state, Page::Meetings, 0);
+        state.hex.shell.recorder_apps = vec![SourceEntry {
+            id: "app-1".to_owned(),
+            name: "Calls".to_owned(),
+        }];
+        state.hex.shell.recorder_apps_loaded = true;
+        let mut rt = settings_runtime(state, (1334.0, 900.0));
+        assert!(rt.find("recorder-system-source-row").is_some());
+        tap_key(&mut rt, "recorder-system-audio-toggle");
+        assert!(rt.find("recorder-system-source-row").is_none());
+        tap_key(&mut rt, "recorder-system-audio-toggle");
+        assert!(rt.find("recorder-system-source-row").is_some());
+        set_recorder_system_source(
+            &mut rt.state,
+            SourceChoice::App {
+                id: "app-1".to_owned(),
+                name: "Calls".to_owned(),
+            },
+        );
+        assert_eq!(
+            UiPrefs::load(root.path()).recorder_system_source,
+            SourceChoice::App {
+                id: "app-1".to_owned(),
+                name: "Calls".to_owned(),
+            }
+        );
     }
 }
