@@ -141,7 +141,14 @@ class WatchTests(unittest.TestCase):
         self.commit(hex_dir, "dictation only", "src/dictation.rs", "1\n")
         self.commit(hex_dir, "new feature", "src/meeting/chapters.rs", "1\n")
         decided = self.commit(hex_dir, "decided against", "src/meeting/echo.rs", "3\n4\n")
-        state = {"cursor": ported, "commits": {decided: {"pr": 1, "status": "skipped", "note": "x"}}}
+        watch.git(hex_dir, "switch", "-qc", "topic")
+        self.commit(hex_dir, "inside a merged PR", "src/meeting/echo.rs", "3\n4\n5\n")
+        watch.git(hex_dir, "switch", "-q", "dev")
+        watch.git(hex_dir, "-c", "user.name=t", "-c", "user.email=t@example.test", "merge", "-q", "--no-ff", "topic",
+                  "-m", "Merge pull request #2 from x/topic")
+        merged = watch.git(hex_dir, "rev-parse", "HEAD").strip()
+        row = {"pr": 1, "status": "skipped", "note": "x"}
+        state = {"cursor": ported, "commits": {decided: row, merged: row}}
         manifest = {"repos": {
             "hex": {"url": "https://h", "branch": "dev", "base_sha": base,
                     "watch": ["src/meeting"], "ignore": ["*macos*", "src/dictation*"]},
@@ -153,7 +160,7 @@ class WatchTests(unittest.TestCase):
         self.assertIn("echo fix", files)
         self.assertIn("new feature", fresh)
         self.assertIn("engine fix", fresh)
-        for noise in ("already ported", "mac only", "dictation only", "swift only", "decided against"):
+        for noise in ("already ported", "mac only", "dictation only", "swift only", "decided against", "inside a merged PR"):
             self.assertNotIn(noise, text)
         self.assertIn("+3", (self.root / "echo--src-meeting-echo.rs.patch").read_text(encoding="utf-8"))
 

@@ -53,6 +53,15 @@ def commits(repo, old, new, paths=(), ignore=()):
     return found
 
 
+def decided_commits(repo, recorded):
+    """Recorded commits, plus every commit inside a recorded merge."""
+    decided = set(recorded)
+    if decided:
+        for merge in git(repo, "rev-list", "--no-walk", "--merges", *sorted(decided)).split():
+            decided.update(git(repo, "rev-list", f"{merge}^1..{merge}").split())
+    return decided
+
+
 def commit_lines(url, found):
     return [f"- [{sha[:9]}]({url}/commit/{sha}) {subject}" for sha, subject in found]
 
@@ -79,14 +88,15 @@ def file_section(repo, hex_repo, entry, head, patches, decided):
 def digest(manifest, state, hex_dir, cpp_dir, patches=None):
     hex_repo, cpp = manifest["repos"]["hex"], manifest["repos"]["transcribe_cpp"]
     head = git(hex_dir, "rev-parse", hex_repo["branch"]).strip()
+    decided = decided_commits(hex_dir, state["commits"])
     out = ["# Upstream digest", "", f"Hex `{hex_repo['branch']}` is at {head[:9]}.", "",
            "## Ported files with upstream changes"]
-    sections = [file_section(hex_dir, hex_repo, entry, head, patches, state["commits"]) for entry in manifest["files"]]
+    sections = [file_section(hex_dir, hex_repo, entry, head, patches, decided) for entry in manifest["files"]]
     out += [line for section in sections for line in section] or ["", "None."]
 
     reviewed = state["cursor"]
     fresh = [commit for commit in commits(hex_dir, reviewed, head, hex_repo["watch"], hex_repo["ignore"])
-             if commit[0] not in state["commits"]]
+             if commit[0] not in decided]
     out += ["", f"## New commits in watched folders since {reviewed[:9]}", "",
             *(commit_lines(hex_repo["url"], fresh) or ["None."])]
 
