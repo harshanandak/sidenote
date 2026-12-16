@@ -32,6 +32,7 @@ use crate::backend::{
     StartRequest, StopReport,
 };
 use crate::capture::{AudioSource, Packet, SourceEvent};
+use crate::chunk_level::{self, TrackLevel};
 use crate::dsp::{LevelMeter, Resampler};
 use crate::echo::EchoEnvelope;
 use crate::folder::{
@@ -1694,6 +1695,9 @@ struct Pipeline {
     pending_resumed: bool,
     /// The stream was reopened, and the resampler still belongs to the old one.
     resampler_stale: bool,
+    /// The microphone's recent loudness as captured, which decides whether its
+    /// chunks are raised for transcription. System audio is never measured.
+    level: TrackLevel,
 }
 
 impl Pipeline {
@@ -1727,6 +1731,7 @@ impl Pipeline {
             interrupted: None,
             pending_resumed: false,
             resampler_stale: false,
+            level: TrackLevel::default(),
         }
     }
 
@@ -1735,6 +1740,9 @@ impl Pipeline {
         for slice in samples.chunks(FRAME_SAMPLES) {
             self.buffer.extend_from_slice(slice);
             self.fed += slice.len();
+            if self.source == Source::Microphone {
+                self.level.hear(slice);
+            }
             if let Some(cut) = self.segmenter.push(slice) {
                 let take = cut.saturating_sub(self.chunk_start).min(self.buffer.len());
                 if take > 0 {
@@ -1748,12 +1756,13 @@ impl Pipeline {
 
     /// Queues one chunk with a bounded wait that re-checks the stop flag,
     /// counting the chunk as dropped when stopped or when the worker is
-    /// gone, so a hung worker can never deadlock capture or stop.
+    /// gone, so a hung worker can never deadlock capture or stop. A quiet
+    /// microphone's chunk is raised here; the track keeps the captured audio.
     fn send_job(
         &mut self,
         jobs: &SyncSender<ChunkJob>,
         open: &mut bool,
-        samples: Vec<f32>,
+        mut samples: Vec<f32>,
         start_samples: usize,
         end_samples: usize,
     ) {
@@ -1763,6 +1772,9 @@ impl Pipeline {
         if !*open {
             self.dropped_chunks += 1;
             return;
+        }
+        if self.source == Source::Microphone && !chunk_level::silent(&samples) {
+            chunk_level::raise(&mut samples, self.level.gain());
         }
         let mut job = ChunkJob {
             source: self.source,
@@ -1816,6 +1828,7 @@ impl Pipeline {
             }
             self.chunk_start = self.fed;
             self.padded += gap;
+            self.level.skip(gap);
         }
         Ok(())
     }
@@ -5648,8 +5661,8 @@ mod tests {
         );
         let id = recorder.start(&StartRequest::default()).unwrap();
         let folder = root.path().join(id.as_str());
-        wait_until("the system packet to be delivered", || {
-            system_delivered.load(Ordering::Acquire) == 1
+        wait_until("a system packet to be delivered", || {
+            system_delivered.load(Ordering::Acquire) >= 1
         });
         recorder.stop(&id).unwrap();
         let manifest = read_manifest(&folder);
@@ -5662,6 +5675,60 @@ mod tests {
                 .is_some_and(|error| error.contains("microphone device died")),
             "{manifest:?}"
         );
+    }
+
+    /// Deterministic noise at an RMS level in dBFS.
+    fn level_noise(duration_ms: usize, level_db: f32, seed: &mut u32) -> Vec<f32> {
+        let amplitude = 10_f32.powf(level_db / 20.0) * 3_f32.sqrt();
+        (0..duration_ms * 16)
+            .map(|_| {
+                *seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                amplitude * ((*seed >> 8) as f32 / (1_u32 << 24) as f32 * 2.0 - 1.0)
+            })
+            .collect()
+    }
+
+    /// Everything `source`'s pipeline queues for transcription from `audio`.
+    fn queued_audio(source: Source, audio: &[f32]) -> Vec<f32> {
+        let mut pipeline = Pipeline::new(
+            source,
+            None,
+            PathBuf::new(),
+            "track.wav",
+            Arc::new(AtomicBool::new(false)),
+        );
+        let (jobs, receiver) = mpsc::sync_channel(64);
+        let mut open = true;
+        pipeline.feed_asr(audio, &jobs, &mut open);
+        let rest = std::mem::take(&mut pipeline.buffer);
+        pipeline.send_job(&jobs, &mut open, rest, pipeline.chunk_start, pipeline.fed);
+        drop(jobs);
+        receiver.into_iter().flat_map(|job| job.samples).collect()
+    }
+
+    #[test]
+    fn only_a_quiet_microphone_is_raised_for_transcription() {
+        let mut seed = 11;
+        let mut audio = level_noise(1_000, -70.0, &mut seed);
+        audio.extend(level_noise(2_000, -48.0, &mut seed));
+        let mut loudest = TrackLevel::default();
+        for frame in queued_audio(Source::Microphone, &audio).chunks(FRAME_SAMPLES) {
+            loudest.hear(frame);
+        }
+        let raised = loudest.loud_dbfs().unwrap();
+        assert!((-24.0..=-18.0).contains(&raised), "{raised}");
+        assert_eq!(queued_audio(Source::System, &audio), audio);
+    }
+
+    #[test]
+    fn a_normal_microphone_is_transcribed_exactly_as_captured() {
+        let mut seed = 11;
+        let mut audio = level_noise(1_000, -50.0, &mut seed);
+        audio.extend(level_noise(300, -20.0, &mut seed));
+        audio.extend(level_noise(3_000, -50.0, &mut seed));
+        let queued = queued_audio(Source::Microphone, &audio);
+        assert_eq!(queued.len(), audio.len());
+        assert_eq!(queued[16_000..], audio[16_000..]);
     }
 
     fn pipeline_packet(sample_rate: u32, samples: usize, arrival_us: u64, resumed: bool) -> Packet {
@@ -5683,6 +5750,36 @@ mod tests {
         let mut error = None;
         pipeline.handle_packet(packet, &mut envelope, &jobs, &mut open, &levels, &mut error);
         error
+    }
+
+    /// The gain after normal speech, a device gap of `gap_s`, then quiet speech.
+    fn gain_after_gap(gap_s: u64) -> f32 {
+        let root = tempfile::tempdir().unwrap();
+        let mut pipeline = Pipeline::new(
+            Source::Microphone,
+            None,
+            root.path().join("microphone.wav"),
+            "microphone.wav",
+            Arc::new(AtomicBool::new(false)),
+        );
+        let mut seed = 11;
+        for (level_db, arrival_us, resumed) in [
+            (-20.0, 1_000_000, false),
+            (-48.0, (gap_s + 2) * 1_000_000, true),
+        ] {
+            let packet = Packet {
+                samples: level_noise(1_000, level_db, &mut seed),
+                ..pipeline_packet(16_000, 0, arrival_us, resumed)
+            };
+            assert_eq!(drive_pipeline(&mut pipeline, packet), None);
+        }
+        pipeline.level.gain()
+    }
+
+    #[test]
+    fn speech_before_a_long_device_gap_no_longer_counts_as_recent() {
+        assert_eq!(gain_after_gap(20), 1.0);
+        assert!(gain_after_gap(61) > 10.0);
     }
 
     #[test]
