@@ -80,17 +80,19 @@ def land(files, body):
         new = [text for tag, text in part if tag != "-"]
         if sum(len(text.strip()) > 3 for text in old) < 2:
             break
+        added = [text for text in new if text not in old and len(text.strip()) > 3]
+        removed = [text for text in old if text not in new and len(text.strip()) > 3]
         spots = [(local, at) for local, lines in files.items() for at in find(lines, old)]
         if len(spots) == 1:
             local, at = spots[0]
-            added = [text for text in new if text not in old and len(text.strip()) > 3]
             if sum(text in files[local] for text in added) * 2 > len(added):
                 return None, "most of its new lines are already here; looks adapted before"
             files[local][at:at + len(old)] = new
             return local, "applied"
         if spots:
             return None, "fits in several places"
-        done = [local for local, lines in files.items() if find(lines, new)]
+        done = [local for local, lines in files.items()
+                if added and find(lines, new) and not any(text in lines for text in removed)]
         if done:
             return done[0], "already present"
     known = {text.strip() for lines in files.values() for text in lines}

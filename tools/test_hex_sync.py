@@ -124,6 +124,15 @@ class SyncTests(unittest.TestCase):
         self.commit(self.root, "resync", {"UPSTREAM_MANIFEST.toml": text})
         self.assertEqual(self.sync().plan(sha).kind, SKIP)
 
+    def test_missed_deletion_is_not_called_present(self):
+        context = [(" ", "let a = 1;"), (" ", "let b = 2;")]
+        ours = ["let a = 1;", "let b = 2;", "let old = 3; // ours"]
+        self.assertIsNone(hex_sync.land({"x.rs": ours}, [*context, ("-", "let old = 3;")])[0])
+        both = ["let a = 1;", "let b = 2;", "let new = 3;", "let old = 3;"]
+        hunk = [*context, ("-", "let old = 3;"), ("+", "let new = 3;")]
+        self.assertIsNone(hex_sync.land({"x.rs": both}, hunk)[0])
+        self.assertEqual(hex_sync.land({"x.rs": both[:3]}, hunk), ("x.rs", "already present"))
+
     def test_earlier_port_covers_only_its_own_file(self):
         sha = self.commit(self.hex, "both (#7)", {"src/meeting/echo.rs": ECHO.replace("= 5;", "= 55;"),
                                                   "src/meeting/capture.rs": CAPTURE.replace("= 4;", "= 44;")})
