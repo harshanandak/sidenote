@@ -83,7 +83,7 @@ impl CompletedMeeting {
     }
 }
 
-fn valid_id(id: &str) -> bool {
+pub(in crate::core) fn valid_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 100
         && id.bytes().any(|b| b.is_ascii_digit())

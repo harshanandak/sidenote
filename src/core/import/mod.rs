@@ -1,6 +1,7 @@
 //! Importers that convert external meeting exports into SideNote's native store.
 
 pub mod granola_csv;
+pub mod hex_folder;
 
 pub use granola_csv::{
     GranolaRow, ImportOptions, ImportPreview, ImportReport, MAX_CSV_BYTES, MAX_CSV_COLUMNS,
