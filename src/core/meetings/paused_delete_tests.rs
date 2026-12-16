@@ -1,4 +1,4 @@
-use super::recycle_meeting_in;
+use super::{reachable_status, recycle_meeting_in};
 #[path = "paused_recycle_races.rs"]
 mod races;
 use crate::core::{
@@ -64,13 +64,30 @@ impl Fixture {
         unsaved: bool,
         status: impl FnOnce() -> Value,
     ) -> Result<String, DeleteError> {
+        self.recycle_with(unsaved, || Some(status()))
+    }
+
+    fn recycle_without_hex(&self) -> Result<String, DeleteError> {
+        self.recycle_with(false, || None)
+    }
+
+    fn write_status(&self, status: &str) {
+        let manifest = self.hex.join(FIRST).join("manifest.json");
+        fs::write(manifest, json!({ "status": status }).to_string()).unwrap();
+    }
+
+    fn recycle_with(
+        &self,
+        unsaved: bool,
+        status: impl FnOnce() -> Option<Value>,
+    ) -> Result<String, DeleteError> {
         recycle_meeting_in(
             &self.state,
             &self.hex,
             (FIRST, "Synthetic meeting".into()),
             unsaved,
             &self.notes_lock,
-            || Some(status()),
+            status,
             &mut None,
         )
     }
@@ -200,4 +217,77 @@ fn paused_recycle_still_checks_recorder_unsaved_notes_and_pending_start() {
         meeting_parts::read(&f.state, FIRST).unwrap().unwrap().phase,
         Phase::Paused
     );
+}
+
+#[test]
+fn paused_failed_and_finished_meetings_recycle_without_hex() {
+    let paused = Fixture::new();
+    paused.paused();
+    paused.write_status("recording");
+
+    let failed = Fixture::new();
+    let mut meeting = failed.paused();
+    meeting.phase = Phase::Ended;
+    meeting.save(&failed.state).unwrap();
+    failed.enqueue(&NotesSettings::default());
+    let job = failed.state.join(format!("local/notes-jobs/{FIRST}.json"));
+    let mut row: Value = serde_json::from_slice(&fs::read(&job).unwrap()).unwrap();
+    row["state"] = "backend_error".into();
+    fs::write(&job, row.to_string()).unwrap();
+
+    let interrupted = Fixture::new();
+    interrupted.write_status("interrupted");
+
+    for f in [paused, failed, interrupted, Fixture::new()] {
+        let transaction = f.recycle_without_hex().unwrap();
+        assert!(suppressed_ids(&f.state).unwrap().contains(FIRST));
+        f.store().restore(&transaction).unwrap();
+        assert!(suppressed_ids(&f.state).unwrap().is_empty());
+    }
+}
+
+#[test]
+fn a_recording_meeting_is_refused_without_hex() {
+    let saved = Fixture::new();
+    Meeting::begin(&saved.state, FIRST, 1000).unwrap();
+    assert!(matches!(
+        saved.recycle_without_hex(),
+        Err(DeleteError::Refused(Eligibility::Recording))
+    ));
+
+    let pending = Fixture::new();
+    pending.paused();
+    Meeting::pending(&pending.state, 5000).unwrap();
+    assert!(matches!(
+        pending.recycle_without_hex(),
+        Err(DeleteError::Refused(Eligibility::Recording))
+    ));
+
+    let unrecorded = Fixture::new();
+    for (status, expected) in [
+        ("starting", Eligibility::Recording),
+        ("recording", Eligibility::Recording),
+        ("transcribing", Eligibility::Processing),
+    ] {
+        unrecorded.write_status(status);
+        assert!(matches!(
+            unrecorded.recycle_without_hex(),
+            Err(DeleteError::Refused(refused)) if refused == expected
+        ));
+        assert!(suppressed_ids(&unrecorded.state).unwrap().is_empty());
+    }
+}
+
+#[test]
+fn a_reply_hex_rejects_is_not_treated_as_hex_being_absent() {
+    use crate::hex_engine::{CompatibilityReason, HexError};
+    assert!(reachable_status(Err(HexError::HexNotRunning)).is_none());
+    assert!(reachable_status(Err(HexError::Timeout)).is_none());
+    let rejected = HexError::unsupported(CompatibilityReason::ServerVersionMismatch);
+    let status = reachable_status(Err(rejected)).unwrap();
+    let f = Fixture::new();
+    assert!(matches!(
+        f.recycle(false, || status),
+        Err(DeleteError::Refused(Eligibility::Recording))
+    ));
 }
