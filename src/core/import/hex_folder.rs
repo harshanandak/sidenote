@@ -191,30 +191,32 @@ fn scan(root: &Path, meetings: &Path, state: &Path) -> io::Result<Preview> {
     Ok(preview)
 }
 
-/// Builds the meeting beside the store and renames it in, so a partial copy is never listed.
+/// Builds the meeting one level down in the store, where meeting scans do not look, then
+/// renames it into place. Staging inside the store keeps the rename on one filesystem.
 /// Returns false when the meeting was deleted or added since the scan.
 fn copy_meeting(root: &Path, meetings: &Path, state: &Path, id: &str) -> io::Result<bool> {
     let Some(_claim) = meeting_delete::claim_write(state, id)? else {
         return Ok(false);
     };
-    let staged = tempfile::Builder::new()
+    let staging = tempfile::Builder::new()
         .prefix(".hex-import-")
-        .tempdir_in(meetings.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
+        .tempdir_in(meetings)?;
+    let staged = staging.path().join(id);
     for name in FILES {
         match Snapshot::read_file(&root.join(id).join(name), file_reads::SUMMARY_MAX) {
-            Ok(bytes) => store_io::atomic_write(&staged.path().join(name), &bytes)?,
+            Ok(bytes) => store_io::atomic_write(&staged.join(name), &bytes)?,
             Err(error) if error.kind() == io::ErrorKind::NotFound && name != MANIFEST => {}
             Err(error) => return Err(error),
         }
     }
-    if read_manifest(staged.path())?.status != "complete" {
+    if read_manifest(&staged)?.status != "complete" {
         return Err(store_io::invalid("The meeting changed during the import"));
     }
     let target = meetings.join(id);
     if occupied(&target)? {
         return Ok(false);
     }
-    store_io::retry_sharing_violation(|| fs::rename(staged.path(), &target))?;
+    store_io::retry_sharing_violation(|| fs::rename(&staged, &target))?;
     Ok(true)
 }
 

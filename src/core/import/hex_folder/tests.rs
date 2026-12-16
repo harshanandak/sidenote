@@ -91,8 +91,9 @@ fn preview_then_import_copies_meetings_once_and_leaves_hex_unchanged() {
     let meeting = crate::core::Meeting::load(&f.meetings.join(FIRST)).unwrap();
     assert_eq!(meeting.title, "Planning");
     crate::core::recording_source::CompletedMeeting::capture(&f.meetings, FIRST).unwrap();
-    let store = fs::read_dir(f.meetings.parent().unwrap()).unwrap();
-    assert_eq!(store.count(), 1, "no staged copy is left beside the store");
+    let count = |path: &Path| fs::read_dir(path).unwrap().count();
+    assert_eq!(count(f.meetings.parent().unwrap()), 1);
+    assert_eq!(count(&f.meetings), 2, "no staged copy is left in the store");
 
     let notes = f.meetings.join(FIRST).join(live::NOTES_FILE);
     fs::write(notes, "Edited in Sidenote").unwrap();
@@ -125,6 +126,21 @@ fn deleted_and_damaged_meetings_are_left_out() {
     assert_eq!(report.failed[0].0, SECOND);
     assert_eq!(report.imported, ["1765200000000-56"]);
     assert_eq!(fs::read_dir(&f.meetings).unwrap().count(), 1);
+}
+
+#[test]
+fn a_copy_left_by_a_stopped_import_is_not_listed_as_a_meeting() {
+    let f = Fixture::new();
+    f.import();
+    let left = f.meetings.join(".hex-import-stopped");
+    fs::create_dir(&left).unwrap();
+    fs::rename(f.meetings.join(FIRST), left.join(FIRST)).unwrap();
+    let peers = f.state.join("peers");
+    let (listed, errors) = crate::core::scan_catalog(&f.state, &f.meetings, &peers);
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].id, SECOND);
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(f.import().imported, [FIRST]);
 }
 
 #[test]
