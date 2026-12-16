@@ -153,7 +153,7 @@ upstream = [
   "src/meeting.rs",
   "src/meeting/transcript/rolling.rs@3c39a2ef3de40048088335c9e22f86084e57ce4b",
 ]
-ported = ["3c39a2ef3de40048088335c9e22f86084e57ce4b", "b09efa75e0becc094ecad1067b54ea73dd21279e", "80b2f786e4b040e903d80ce06b99e8acd9a42b5e", "f6c628d5cca4f8017a814e4b93229b817ac5b8fd"]
+ported = ["3c39a2ef3de40048088335c9e22f86084e57ce4b", "b09efa75e0becc094ecad1067b54ea73dd21279e", "80b2f786e4b040e903d80ce06b99e8acd9a42b5e", "f6c628d5cca4f8017a814e4b93229b817ac5b8fd", "220f9d4fbff3b10371851949fc669e64920e4824"]
 
 [[files]]
 local = "crates/sidenote-recorder/src/silence_phrase.rs"
