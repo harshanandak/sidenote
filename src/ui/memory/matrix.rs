@@ -550,30 +550,57 @@ pub(super) fn body(s: &State, width: f32, p: Palette) -> El {
             .child(roles::META.line(data.grand_total.to_string(), p.faint)),
     );
     let mut grid = col().w(inner_w).child(header);
+    let matrix_notes = m.matrix_notes.clone();
     for (row_index, matrix_row) in data.rows.iter().enumerate() {
+        let can_select = !matrix_row.folded && matrix_row.waiting > 0;
+        let selected = can_select && matrix_notes.contains(&matrix_row.note);
+        let note_id = matrix_row.note.clone();
+        let mut name_cell = row().w(NAME_W).gap(Space::X6).items_center();
+        if can_select {
+            let (fill, border) = if selected {
+                (p.button_fill, p.button_fill)
+            } else {
+                (p.card, p.line)
+            };
+            let box_el = row()
+                .w(Space::X16)
+                .h(Space::X16)
+                .center()
+                .radius(Space::X4)
+                .fill(fill)
+                .border(Space::X1, border)
+                .children(selected.then(|| roles::META.bold().line("\u{2713}", p.button_ink)));
+            name_cell = name_cell.child(
+                pressable(box_el)
+                    .key(format!("memory-matrix-check-{row_index}"))
+                    .label(format!("Select {}", matrix_row.title))
+                    .checked(selected)
+                    .on_press(move |s: &mut State| {
+                        if !s.memory.matrix_notes.remove(&note_id) {
+                            s.memory.matrix_notes.insert(note_id.clone());
+                        }
+                    }),
+            );
+        }
+        name_cell = name_cell
+            .child(
+                roles::SMALL
+                    .medium()
+                    .line(matrix_row.title.clone(), p.ink)
+                    .grow(1.0)
+                    .min_w(Space::X0),
+            )
+            .children(
+                (!matrix_row.date.is_empty())
+                    .then(|| roles::META.line(matrix_row.date.clone(), p.faint)),
+            );
         let mut line = row()
             .w_full()
             .h(ROW_H)
             .px(Space::X8)
             .gap(Space::X6)
             .items_center()
-            .child(
-                row()
-                    .w(NAME_W)
-                    .gap(Space::X8)
-                    .items_center()
-                    .child(
-                        roles::SMALL
-                            .medium()
-                            .line(matrix_row.title.clone(), p.ink)
-                            .grow(1.0)
-                            .min_w(Space::X0),
-                    )
-                    .children(
-                        (!matrix_row.date.is_empty())
-                            .then(|| roles::META.line(matrix_row.date.clone(), p.faint)),
-                    ),
-            );
+            .child(name_cell);
         for col_index in 0..data.columns.len() {
             line = line.child(cell_el(
                 &data,
@@ -611,6 +638,57 @@ pub(super) fn body(s: &State, width: f32, p: Palette) -> El {
             (data.max_waiting > 0)
                 .then(|| roles::META.line("Stronger colour means more waiting", p.faint)),
         );
+    let n_notes = data
+        .rows
+        .iter()
+        .filter(|r| !r.folded && r.waiting > 0 && matrix_notes.contains(&r.note))
+        .count();
+    let multi_bar = (n_notes > 0).then(|| {
+        let items: Vec<PendingProposal> = layout::proposals(m, m.kind)
+            .filter(|pp| matrix_notes.contains(deck::note(pp)) && bulk::acceptable(m, pp))
+            .cloned()
+            .collect();
+        let n_accept = items.len();
+        let summary = format!(
+            "{} selected \u{b7} {}",
+            plural(n_notes, "note", "notes"),
+            plural(n_accept, "fact", "facts")
+        );
+        let req = bulk::Request {
+            accept: true,
+            items,
+            label: plural(n_notes, "selected note", "selected notes"),
+            staying: 0,
+            from_key: false,
+        };
+        let accept_btn = (n_accept > 0).then(|| {
+            bulk::action_button(
+                format!("Accept {n_accept}"),
+                "memory-matrix-multi-accept",
+                true,
+                m.bulk_busy,
+                req,
+                p,
+            )
+        });
+        row()
+            .key("memory-matrix-multi")
+            .w_full()
+            .flex_wrap()
+            .gap(Space::X8)
+            .mt(Space::X8)
+            .px(Space::X12)
+            .py(Space::X8)
+            .radius(Radius::ROW)
+            .fill(p.chip)
+            .items_center()
+            .child(roles::SMALL.wrap(summary, p.ink).grow(1.0).min_w(Space::X0))
+            .child(
+                button("Clear", "memory-matrix-multi-clear", false, p)
+                    .on_press(|s: &mut State| s.memory.matrix_notes.clear()),
+            )
+            .children(accept_btn)
+    });
     col()
         .key("memory-matrix")
         .w_full()
@@ -631,6 +709,7 @@ pub(super) fn body(s: &State, width: f32, p: Palette) -> El {
                 .child(grid),
         )
         .child(legend)
+        .children(multi_bar)
 }
 
 #[cfg(test)]
@@ -992,5 +1071,20 @@ mod tests {
         let rect = rt.presented("memory-matrix").expect("matrix").0;
         assert!(rect[0] >= 0.0 && rect[0] + rect[2] <= 360.0, "{rect:?}");
         assert!(rt.find("memory-matrix-cell:0:0").is_some());
+    }
+
+    #[test]
+    fn matrix_row_checkboxes_toggle_selection_and_multi_bar() {
+        let root = tempfile::tempdir().unwrap();
+        let mut rt = render(page_state(root.path()), 1320.0);
+        assert!(rt.find("memory-matrix-check-0").is_some());
+        assert!(rt.find("memory-matrix-multi").is_none());
+        press(&mut rt, "memory-matrix-check-0");
+        assert_eq!(rt.state.memory.matrix_notes.len(), 1);
+        assert!(rt.find("memory-matrix-multi").is_some());
+        assert!(rt.find("memory-matrix-multi-accept").is_some());
+        press(&mut rt, "memory-matrix-multi-clear");
+        assert!(rt.state.memory.matrix_notes.is_empty());
+        assert!(rt.find("memory-matrix-multi").is_none());
     }
 }

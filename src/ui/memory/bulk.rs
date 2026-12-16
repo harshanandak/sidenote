@@ -2,7 +2,6 @@ use super::*;
 use crate::ui::kit::tokens::Radius;
 use crate::ui::widgets::ButtonDisabled;
 use sidenote::core::memory::ProposalStatus;
-use std::collections::BTreeSet;
 
 pub(super) const CONFIRM_YES: &str = "memory-bulk-confirm-yes";
 pub(super) const CONFIRM_NO: &str = "memory-bulk-confirm-no";
@@ -19,14 +18,17 @@ pub struct Request {
 pub struct BulkDone {
     accept: bool,
     ok: usize,
+    succeeded: Vec<String>,
     failed: Vec<(String, String)>,
     undo: Vec<(String, String)>,
+    export_error: Option<String>,
 }
 
 pub struct UndoDone {
     restored: usize,
     remaining: Vec<(String, String)>,
     reason: Option<String>,
+    export_error: Option<String>,
 }
 
 pub(super) fn acceptable(m: &MemState, pp: &PendingProposal) -> bool {
@@ -68,28 +70,47 @@ fn message(error: &std::io::Error) -> String {
         .to_string()
 }
 
+#[cfg(test)]
 fn run_batch(
     store: &MemoryStore,
     accept: bool,
     items: &[PendingProposal],
 ) -> (usize, Vec<(String, String)>) {
-    let mut ok = 0;
-    let mut failed = Vec::new();
+    let done = run_batch_commit(store, accept, items);
+    (done.ok, done.failed)
+}
+
+fn run_batch_commit(store: &MemoryStore, accept: bool, items: &[PendingProposal]) -> BulkDone {
+    let (mut ok, mut succeeded, mut failed, mut undo, mut export_error) =
+        (0, Vec::new(), Vec::new(), Vec::new(), None);
     for pp in items {
-        let result = if accept {
-            store.accept_shown(pp, AcceptChoice::Shown)
+        let res = if accept {
+            store.accept_shown_commit(pp, AcceptChoice::Shown)
         } else {
-            store.reject_proposal(&pp.proposal.id)
+            store.reject_proposal_commit(&pp.proposal.id)
         };
-        match result {
-            Ok(()) => ok += 1,
-            Err(error) => failed.push((pp.proposal.id.clone(), message(&error))),
+        match res {
+            Ok(out) => {
+                ok += 1;
+                succeeded.push(pp.proposal.id.clone());
+                undo.extend(out.undo);
+                export_error = export_error.or_else(|| out.export_error.map(|e| message(&e)));
+            }
+            Err(e) => failed.push((pp.proposal.id.clone(), message(&e))),
         }
     }
-    (ok, failed)
+    BulkDone {
+        accept,
+        ok,
+        succeeded,
+        failed,
+        undo,
+        export_error,
+    }
 }
 
 /// The items this batch decided. A failed item may have an older decision that is not ours to undo.
+#[cfg(test)]
 fn decided(items: &[PendingProposal], failed: &[(String, String)]) -> Vec<String> {
     items
         .iter()
@@ -99,8 +120,9 @@ fn decided(items: &[PendingProposal], failed: &[(String, String)]) -> Vec<String
 }
 
 /// Our decisions, oldest first. The store does not keep its events in time order.
+#[cfg(test)]
 fn undo_for(events: &[MemoryEvent], ids: &[String]) -> Vec<(String, String)> {
-    let wanted: BTreeSet<&str> = ids.iter().map(String::as_str).collect();
+    let wanted: std::collections::BTreeSet<&str> = ids.iter().map(String::as_str).collect();
     let mut found: Vec<(String, String)> = events
         .iter()
         .filter(|e| e.undone_at.is_none() && e.undo.is_some())
@@ -116,32 +138,43 @@ fn undo_for(events: &[MemoryEvent], ids: &[String]) -> Vec<(String, String)> {
 }
 
 fn run_undo(store: &MemoryStore, undo: &[(String, String)]) -> UndoDone {
+    let mut restored = 0;
+    let mut export_error = None;
     for index in (0..undo.len()).rev() {
         let (record, at) = &undo[index];
-        if let Err(error) = store.undo_event(record, at) {
-            return UndoDone {
-                restored: undo.len() - index - 1,
-                remaining: undo[..=index].to_vec(),
-                reason: Some(message(&error)),
-            };
+        match store.undo_event_commit(record, at) {
+            Ok(err) => {
+                restored += 1;
+                if export_error.is_none()
+                    && let Some(err) = err
+                {
+                    export_error = Some(message(&err));
+                }
+            }
+            Err(error) => {
+                return UndoDone {
+                    restored,
+                    remaining: undo[..=index].to_vec(),
+                    reason: Some(message(&error)),
+                    export_error,
+                };
+            }
         }
     }
     UndoDone {
-        restored: undo.len(),
+        restored,
         remaining: Vec::new(),
         reason: None,
+        export_error,
     }
 }
 
-/// Makes `id` the decision Undo acts on. A bulk toast, shown or still queued, loses its own Undo.
-pub(super) fn remember(m: &mut MemState, store: &MemoryStore, id: &str) {
-    if let Ok(file) = store.load() {
-        let found = undo_for(&file.events, &[id.to_string()]);
-        m.last_decision = found;
-        m.bulk_toast_action = false;
-        if let Some((_, undo)) = m.bulk_pending_toast.as_mut() {
-            *undo = false;
-        }
+/// Makes `undo` the decision Undo acts on. A bulk toast, shown or still queued, loses its own Undo.
+pub(super) fn remember(m: &mut MemState, undo: Option<(String, String)>) {
+    m.last_decision = undo.into_iter().collect();
+    m.bulk_toast_action = false;
+    if let Some((_, keep_undo)) = m.bulk_pending_toast.as_mut() {
+        *keep_undo = false;
     }
 }
 
@@ -253,6 +286,7 @@ pub(super) fn bar(s: &State, p: Palette) -> Option<El> {
         .child(button("Cancel", CONFIRM_NO, false, p).on_press(|s: &mut State| s.bulk_cancel()))
         .child(
             button(format!("{verb} {}", ask.items.len()), CONFIRM_YES, true, p)
+                .focus_ring(Space::X0, Space::X0, p.accent)
                 .on_press(|s: &mut State| s.bulk_confirm_yes()),
         )
         .on_key(|s: &mut State, event: &KeyEvent, tx: &mut Tx| {
@@ -276,25 +310,43 @@ impl State {
     pub(super) fn bulk_begin(&mut self, tx: &mut Tx, req: Request) {
         match begin_state(&mut self.memory, req) {
             Some((accept, items)) => self.bulk_launch(accept, items),
-            None if self.memory.bulk_ask.is_some() => tx.focus_when_shown(CONFIRM_YES, true),
+            None if self.memory.bulk_ask.is_some() => {
+                tx.focus_when_shown(CONFIRM_YES, tx.focus_visible());
+            }
             None => {}
         }
     }
 
-    fn spawn_worker(&mut self, run: impl FnOnce(MemoryStore) -> crate::ui::Event + Send + 'static) {
+    fn spawn_worker(
+        &mut self,
+        run: impl FnOnce(MemoryStore) -> crate::ui::Event + Send + 'static,
+    ) -> bool {
         self.memory.bulk_busy = true;
         let store = self.memory_store();
         let events = self.events_tx.clone();
         let waker = self.waker.clone();
-        std::thread::spawn(move || {
-            let _ = events.send(run(store));
-            if let Some(waker) = waker {
-                waker();
+        match std::thread::Builder::new()
+            .name("memory-bulk".into())
+            .spawn(move || {
+                let _ = events.send(run(store));
+                if let Some(waker) = waker {
+                    waker();
+                }
+            }) {
+            Ok(_) => true,
+            Err(_) => {
+                self.memory.bulk_busy = false;
+                self.memory.notice =
+                    Some("Could not start the background worker. Try again in a moment.".into());
+                false
             }
-        });
+        }
     }
 
     pub(super) fn bulk_confirm_yes(&mut self) {
+        if self.memory.bulk_busy || self.block_comment_change(None) {
+            return;
+        }
         if let Some(ask) = self.memory.bulk_ask.take() {
             self.bulk_launch(ask.accept, ask.items);
         }
@@ -312,18 +364,7 @@ impl State {
             self.cancel_rewrite(&pp.proposal.id);
         }
         self.spawn_worker(move |store| {
-            let (ok, failed) = run_batch(&store, accept, &items);
-            let ids = decided(&items, &failed);
-            let undo = store
-                .load()
-                .map(|file| undo_for(&file.events, &ids))
-                .unwrap_or_default();
-            crate::ui::Event::MemoryBulkDone(BulkDone {
-                accept,
-                ok,
-                failed,
-                undo,
-            })
+            crate::ui::Event::MemoryBulkDone(run_batch_commit(&store, accept, &items))
         });
     }
 
@@ -335,13 +376,26 @@ impl State {
             return;
         }
         let undo = std::mem::take(&mut self.memory.last_decision);
-        self.spawn_worker(move |store| crate::ui::Event::MemoryBulkUndone(run_undo(&store, &undo)));
+        let rollback = undo.clone();
+        if !self
+            .spawn_worker(move |store| crate::ui::Event::MemoryBulkUndone(run_undo(&store, &undo)))
+        {
+            self.memory.last_decision = rollback;
+        }
     }
 
     pub fn bulk_finished(&mut self, mut done: BulkDone) {
         self.memory.bulk_busy = false;
+        for id in &done.succeeded {
+            self.memory.errors.remove(id);
+        }
         for (id, error) in &done.failed {
             self.memory.errors.insert(id.clone(), error.clone());
+        }
+        if let Some(export_error) = done.export_error {
+            self.memory.notice = Some(format!(
+                "Decisions were saved, but updating company.md failed: {export_error}"
+            ));
         }
         let verb = if done.accept { "Accepted" } else { "Dismissed" };
         let mut text = format!("{verb} {}.", done.ok);
@@ -361,6 +415,11 @@ impl State {
 
     pub fn bulk_undo_finished(&mut self, mut done: UndoDone) {
         self.memory.bulk_busy = false;
+        if let Some(export_error) = done.export_error {
+            self.memory.notice = Some(format!(
+                "Undo was saved, but updating company.md failed: {export_error}"
+            ));
+        }
         let left = done.remaining.len();
         let text = match &done.reason {
             None => format!("Restored {}.", done.restored),
@@ -562,8 +621,8 @@ mod tests {
             bulk_pending_toast: Some(("Accepted 3.".into(), true)),
             ..Default::default()
         };
-        store.reject_proposal("p7").unwrap();
-        remember(&mut memory, &store, "p7");
+        let undo = store.reject_proposal_commit("p7").unwrap().undo;
+        remember(&mut memory, undo);
         assert_eq!(
             memory.bulk_pending_toast,
             Some(("Accepted 3.".to_string(), false))
@@ -692,6 +751,21 @@ mod tests {
         assert!(!rt.state.memory.bulk_busy);
         assert_eq!(rt.state.memory.last_decision.len(), 1);
         assert!(rt.state.memory.bulk_ask.is_none());
+    }
+
+    #[test]
+    fn bulk_confirm_yes_guards_while_busy() {
+        let mut state = ui::State::new();
+        state.memory.bulk_busy = true;
+        state.memory.bulk_ask = Some(Request {
+            accept: true,
+            items: vec![add("p0")],
+            label: "Standup".into(),
+            staying: 0,
+            from_key: true,
+        });
+        state.bulk_confirm_yes();
+        assert!(state.memory.bulk_ask.is_some());
     }
 
     #[cfg(feature = "tear-model")]
