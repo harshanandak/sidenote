@@ -4,7 +4,7 @@ use super::meeting_state::recording_elapsed_secs;
 use super::*;
 use crate::ui::{
     ask::DOCK_BUTTON,
-    kit::tokens::Size,
+    kit::tokens::{Size, Space},
     widgets::{ButtonDisabled, ButtonRole, button, dot},
 };
 use rune_motion::{Beat, Easing, Sequence};
@@ -293,7 +293,7 @@ fn pause_logo(p: Palette, status: RecordingStatus) -> El {
         .absolute(0.0, (pill::CAPSULE_HEIGHT - Size::LIVE_PILL) / 2.0);
     button("", "meeting-pause", ButtonRole::Ghost, p)
         .size(Size::LIVE_PILL, pill::CAPSULE_HEIGHT)
-        .px(0.0)
+        .px(Space::X0)
         .label("Pause recording")
         .help("Pause")
         .help_above()

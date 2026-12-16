@@ -665,7 +665,7 @@ fn failed_strip(s: &State, id: &str, job: &Job, title: &str, p: Palette) -> El {
     let retry = job.retry_request();
     notice_surface(NoticeVariant::Info, p)
         .key("notes-state-banner")
-        .gap(12.0)
+        .gap(super::kit::tokens::Space::X12)
         .child(
             row()
                 .w_full()
