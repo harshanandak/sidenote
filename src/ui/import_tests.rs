@@ -26,14 +26,6 @@ fn runtime() -> Runtime<State> {
     settings_runtime(s, (1000.0, 1400.0))
 }
 
-fn tap(rt: &mut Runtime<State>, key: &str) {
-    let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
-    rt.pointer_move(x, y);
-    rt.pointer_down(x, y);
-    rt.pointer_up(x, y);
-    rt.frame(0.1);
-}
-
 fn export() -> PathBuf {
     sidenote::core::state_dir().join("export.csv")
 }
@@ -50,13 +42,13 @@ fn pick(rt: &mut Runtime<State>, key: &str) {
             Kind::Hex => hex_root(),
         })
     };
-    tap(rt, key);
+    rt.click(key);
     wait(rt);
 }
 
 fn cancel(rt: &mut Runtime<State>, key: &str) {
     rt.state.import.picker = |_| None;
-    tap(rt, key);
+    rt.click(key);
     wait(rt);
     assert!(matches!(rt.state.import.phase, Phase::Idle));
 }
@@ -73,6 +65,15 @@ fn wait(rt: &mut Runtime<State>) {
         });
     }
     rt.frame(0.1);
+}
+
+fn confirm(rt: &mut Runtime<State>) {
+    rt.click("import-confirm");
+    assert!(rt.state.import.busy(), "the press did not start an import");
+    wait(rt);
+    if let Phase::Failed(error) = &rt.state.import.phase {
+        panic!("{error}");
+    }
 }
 
 fn shows(rt: &Runtime<State>, text: &str) -> bool {
@@ -97,8 +98,7 @@ fn granola_file_previews_then_imports_once() {
     assert!(shows(&rt, "1 meeting repeated in this file"));
     assert_eq!(saved(), 0, "a preview writes nothing");
 
-    tap(&mut rt, "import-confirm");
-    wait(&mut rt);
+    confirm(&mut rt);
     assert_eq!(saved(), 2);
     assert_eq!(rt.state.toast.as_ref().unwrap().0, "Imported 2 meetings");
     assert!(rt.find("import-preview").is_none());
@@ -106,7 +106,7 @@ fn granola_file_previews_then_imports_once() {
     pick(&mut rt, "import-granola");
     assert!(shows(&rt, "Nothing new to import"));
     assert!(rt.find("import-confirm").is_none());
-    tap(&mut rt, "import-cancel");
+    rt.click("import-cancel");
     assert!(rt.find("import-preview").is_none());
     assert_eq!(saved(), 2);
     isolated_process::acknowledge_pass();
@@ -133,8 +133,7 @@ fn hex_folder_previews_then_imports() {
     pick(&mut rt, "import-hex");
     assert!(shows(&rt, "1 meeting ready to import"));
     assert!(shows(&rt, "1 meeting not finished"));
-    tap(&mut rt, "import-confirm");
-    wait(&mut rt);
+    confirm(&mut rt);
     assert_eq!(saved(), 1);
     assert_eq!(rt.state.toast.as_ref().unwrap().0, "Imported 1 meeting");
     isolated_process::acknowledge_pass();
