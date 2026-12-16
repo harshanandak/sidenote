@@ -8,7 +8,7 @@ use super::super::{
 use chrono::{DateTime, NaiveDate, NaiveDateTime};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     io,
     path::{Path, PathBuf},
 };
@@ -170,29 +170,66 @@ pub fn parse_granola_csv(input: &str) -> io::Result<ParsedCsv> {
     })
 }
 
-/// Computes a dry-run preview against `meetings_root` without writing to disk.
-pub fn preview_granola_csv(input: &str, meetings_root: &Path) -> io::Result<ImportPreview> {
-    let parsed = parse_granola_csv(input)?;
-    let mut existing = HashSet::new();
-    for entry in file_reads::entries(meetings_root)? {
+struct DirInventory {
+    entry_count: usize,
+    dir_names: HashSet<String>,
+    saved_ids: HashSet<String>,
+    saved_by_suffix: HashMap<String, String>,
+}
+
+fn inspect_meetings_root(meetings_root: &Path) -> io::Result<DirInventory> {
+    let entries = file_reads::entries(meetings_root)?;
+    let entry_count = entries.len();
+    let (mut dir_names, mut saved_ids, mut saved_by_suffix) =
+        (HashSet::new(), HashSet::new(), HashMap::new());
+    for entry in entries {
         let f = entry.path();
-        let saved = file_reads::directory(&f) && f.join("english-summary.json").try_exists()?;
-        if saved {
-            let id = entry.file_name().to_string_lossy().into_owned();
+        if !file_reads::directory(&f) {
+            continue;
+        }
+        let id = entry.file_name().to_string_lossy().into_owned();
+        dir_names.insert(id.clone());
+        if f.join("english-summary.json").try_exists()? {
             if let Some((_, s)) = id.rsplit_once('-') {
-                existing.insert(s.into());
+                saved_by_suffix.entry(s.to_owned()).or_insert(id.clone());
             }
-            existing.insert(id);
+            saved_ids.insert(id);
         }
     }
+    Ok(DirInventory {
+        entry_count,
+        dir_names,
+        saved_ids,
+        saved_by_suffix,
+    })
+}
+
+fn ensure_capacity(existing_entries: usize, added_entries: usize) -> io::Result<()> {
+    if existing_entries.saturating_add(added_entries) > file_reads::ENTRIES_MAX {
+        return Err(store_io::invalid(
+            "Import would exceed the 8,192 meeting folder limit",
+        ));
+    }
+    Ok(())
+}
+
+fn preview_with_inventory(parsed: ParsedCsv, inv: &DirInventory) -> ImportPreview {
     let (mut seen, mut rows, mut new_count, mut duplicate_count) =
         (HashSet::new(), Vec::new(), 0, 0);
-    for row in parsed.rows {
-        let sfx = row.meeting_id.rsplit_once('-').map_or("", |(_, s)| s);
-        let action = if existing.contains(&row.meeting_id) || existing.contains(sfx) {
+    for mut row in parsed.rows {
+        let sfx = row
+            .meeting_id
+            .rsplit_once('-')
+            .map_or("", |(_, s)| s)
+            .to_owned();
+        let action = if inv.saved_ids.contains(&row.meeting_id) {
             duplicate_count += 1;
             RowAction::DuplicateExisting
-        } else if !seen.insert(sfx.to_string()) {
+        } else if let Some(saved_id) = inv.saved_by_suffix.get(&sfx) {
+            row.meeting_id = saved_id.clone();
+            duplicate_count += 1;
+            RowAction::DuplicateExisting
+        } else if !seen.insert(sfx) {
             duplicate_count += 1;
             RowAction::DuplicateInBatch
         } else {
@@ -201,14 +238,21 @@ pub fn preview_granola_csv(input: &str, meetings_root: &Path) -> io::Result<Impo
         };
         rows.push(PreviewRow { row, action });
     }
-    Ok(ImportPreview {
+    ImportPreview {
         total_rows: parsed.total_rows,
         new_count,
         duplicate_count,
         skipped_count: parsed.skipped_count,
         rows,
         warnings: parsed.warnings,
-    })
+    }
+}
+
+/// Computes a dry-run preview against `meetings_root` without writing to disk.
+pub fn preview_granola_csv(input: &str, meetings_root: &Path) -> io::Result<ImportPreview> {
+    let parsed = parse_granola_csv(input)?;
+    let inv = inspect_meetings_root(meetings_root)?;
+    Ok(preview_with_inventory(parsed, &inv))
 }
 
 /// Imports new Granola CSV rows into `meetings_root` idempotently.
@@ -217,7 +261,15 @@ pub fn import_granola_csv(
     meetings_root: &Path,
     options: &ImportOptions,
 ) -> io::Result<ImportReport> {
-    let preview = preview_granola_csv(input, meetings_root)?;
+    let parsed = parse_granola_csv(input)?;
+    let inv = inspect_meetings_root(meetings_root)?;
+    let preview = preview_with_inventory(parsed, &inv);
+    let added_entries = preview
+        .rows
+        .iter()
+        .filter(|e| e.action == RowAction::New && !inv.dir_names.contains(&e.row.meeting_id))
+        .count();
+    ensure_capacity(inv.entry_count, added_entries)?;
     let (mut imported_ids, mut candidates) = (Vec::new(), Vec::new());
     for entry in &preview.rows {
         if entry.action == RowAction::New {
@@ -247,8 +299,8 @@ pub fn import_granola_csv(
             .into_iter()
             .filter(|p| existing.insert(p.id.clone()))
             .collect();
-        if !pending.is_empty() {
-            store.stage_proposals(&pending)?;
+        for chunk in pending.chunks(64) {
+            store.stage_proposals(chunk)?;
         }
         pending.len()
     } else {
@@ -543,16 +595,20 @@ fn write_meeting(meetings_root: &Path, row: &GranolaRow) -> io::Result<()> {
 }
 
 fn memory_proposal(row: &GranolaRow) -> Option<MemoryProposal> {
-    let snippet = [row.summary_md.as_str(), row.notes_md.as_str()]
+    let snippet: String = [row.summary_md.as_str(), row.notes_md.as_str()]
         .into_iter()
         .flat_map(str::lines)
         .map(|l| l.trim().trim_start_matches(['#', '-', '*', ' ']).trim())
-        .find(|l| !l.is_empty())?;
+        .find(|l| !l.is_empty())?
+        .chars()
+        .take(240)
+        .collect();
+    let title: String = row.title.chars().take(120).collect();
     let mut proposal = MemoryProposal {
         id: String::new(),
         op: ProposalOp::Add,
         target_id: None,
-        text: format!("{}: {snippet}", row.title),
+        text: format!("{title}: {snippet}"),
         record_type: RecordType::Story,
         project: None,
         people: row.attendees.clone(),
@@ -753,5 +809,13 @@ doc_99,2026-10-15T14:30:00Z,Granola Doc Export,Summary body,User note,Transcript
         let oversized = preview_granola_csv(&huge, &meetings).unwrap();
         assert_eq!((oversized.new_count, oversized.skipped_count), (0, 1));
         assert!(oversized.warnings[0].reason.contains("1 MiB"));
+
+        let redated = "id,title,date,notes\ninc1,Partial,2026-10-18T12:00:00Z,Body text\n";
+        let redated_report = import_granola_csv(redated, &meetings, &with_mem).unwrap();
+        assert_eq!(redated_report.preview.rows[0].row.meeting_id, id);
+        assert_eq!(redated_report.memory_proposals_staged, 0);
+
+        assert!(ensure_capacity(file_reads::ENTRIES_MAX, 0).is_ok());
+        assert!(ensure_capacity(file_reads::ENTRIES_MAX, 1).is_err());
     }
 }
