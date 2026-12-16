@@ -1,6 +1,9 @@
 use super::*;
 use crate::ui::kit::segmented::{SegmentedVariant, segment, segment_label, segmented_track};
-use crate::ui::kit::tokens::Space;
+use crate::ui::kit::tokens::{Elevation, Radius, Size, Space};
+use crate::ui::widgets::{ButtonDisabled, keycap};
+
+const SELECTED_TEXT_MAX_W: f32 = 180.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum LayoutChoice {
@@ -64,7 +67,6 @@ pub(super) fn layout_control(s: &State, narrow: bool, p: Palette) -> El {
         (LayoutChoice::Deck, "Deck"),
         (LayoutChoice::Matrix, "Matrix"),
         (LayoutChoice::Ledger, "Ledger"),
-        (LayoutChoice::List, "List"),
     ];
     let segments = options.iter().enumerate().map(|(index, (choice, name))| {
         let choice = *choice;
@@ -248,6 +250,161 @@ fn compute_filter_counts(m: &MemState, query: &str) -> FilterCounts {
     ]
 }
 
+fn selected_proposal_action(s: &State) -> Option<(PendingProposal, Option<String>)> {
+    let m = &s.memory;
+    if !m.migrated || m.editing || m.dirty_proposal().is_some() {
+        return None;
+    }
+    if let Some((pp, next)) = deck::current_proposal(s) {
+        return Some((pp, Some(next)));
+    }
+    let id = m.cursor.as_deref()?;
+    proposals(m, m.kind)
+        .find(|pp| pp.proposal.id == id)
+        .map(|pp| (pp.clone(), None))
+}
+
+pub(super) fn has_selected_proposal(s: &State) -> bool {
+    selected_proposal_action(s).is_some()
+}
+
+pub(super) fn trigger_selected(s: &mut State, accept: bool, tx: &mut Tx) -> bool {
+    let Some((pp, deck_next)) = selected_proposal_action(s) else {
+        return false;
+    };
+    if accept && unapplied_comment(&pp) {
+        return false;
+    }
+    if let Some(next) = deck_next {
+        deck::act_selected(s, &pp, &next, accept, tx);
+    } else if accept {
+        s.proposal_accept(&pp, AcceptChoice::Shown);
+    } else {
+        s.proposal_reject(&pp.proposal.id);
+    }
+    true
+}
+
+fn selected_pill_action(
+    label: &str,
+    cap: &str,
+    key: &str,
+    primary: bool,
+    disabled: bool,
+    accept: bool,
+    p: Palette,
+) -> El {
+    use crate::ui::kit::button::{ButtonVariant, paint, stateful_shell};
+    let paint = paint(
+        if primary {
+            ButtonVariant::Primary
+        } else {
+            ButtonVariant::Neutral
+        },
+        p,
+    );
+    let mut cap_el = keycap(cap, p);
+    if primary {
+        cap_el = cap_el
+            .color(paint.ink)
+            .border(Elevation::RING_SPREAD, paint.ink);
+    }
+    let base = row()
+        .h(Space::X26)
+        .px(Space::X8)
+        .gap(Space::X4)
+        .center()
+        .radius(Radius::BUTTON)
+        .child(roles::META.medium().line(label, paint.ink))
+        .child(cap_el)
+        .role("button")
+        .label(format!("{label} {cap}"))
+        .focusable(true)
+        .cursor(rune::Cursor::Pointer);
+    stateful_shell(
+        base,
+        crate::ui::kit::ControlState::Rest,
+        &paint,
+        Radius::BUTTON,
+        p,
+    )
+    .key(key)
+    .button_disabled(disabled)
+    .on_press(move |s: &mut State, tx: &mut Tx| {
+        trigger_selected(s, accept, tx);
+    })
+    .on_key(move |s: &mut State, event, tx| {
+        if event.key == Key::Enter && event.mods == rune::Mods::default() && !tx.key_repeat() {
+            return trigger_selected(s, accept, tx);
+        }
+        false
+    })
+}
+
+fn selected_pill(s: &State, p: Palette) -> Option<El> {
+    let (pp, _) = selected_proposal_action(s)?;
+    let summary = plain(pp.revision_text().unwrap_or(&pp.proposal.text));
+    let dot_color = if pp.proposal.op == ProposalOp::Supersede {
+        p.warn
+    } else {
+        p.ok
+    };
+    let blocked = unapplied_comment(&pp);
+    Some(
+        row()
+            .key("memory-selected-pill")
+            .h(Size::CONTROL)
+            .px(Space::X8)
+            .gap(Space::X6)
+            .items_center()
+            .radius(Radius::BUTTON)
+            .fill(p.card)
+            .border(Elevation::RING_SPREAD, p.line)
+            .on_key(|s: &mut State, event, tx| {
+                let plain = !(event.mods.cmd
+                    || event.mods.ctrl
+                    || event.mods.alt
+                    || event.mods.logo
+                    || event.mods.shift);
+                if !plain || tx.key_repeat() || s.memory.typing() {
+                    return false;
+                }
+                match &event.key {
+                    Key::Text(k) if k.eq_ignore_ascii_case("a") => trigger_selected(s, true, tx),
+                    Key::Text(k) if k.eq_ignore_ascii_case("d") => trigger_selected(s, false, tx),
+                    _ => false,
+                }
+            })
+            .child(dot(Space::X6, dot_color).a11y_hidden())
+            .child(roles::META.line("Selected", p.soft))
+            .child(
+                roles::META
+                    .bold()
+                    .line(summary, p.ink)
+                    .max_w(SELECTED_TEXT_MAX_W)
+                    .min_w(Space::X0),
+            )
+            .child(selected_pill_action(
+                "Accept",
+                "A",
+                "memory-selected-accept",
+                true,
+                blocked,
+                true,
+                p,
+            ))
+            .child(selected_pill_action(
+                "Dismiss",
+                "D",
+                "memory-selected-dismiss",
+                false,
+                false,
+                false,
+                p,
+            )),
+    )
+}
+
 pub(super) fn toolbar(
     s: &State,
     k: &Kit,
@@ -317,7 +474,7 @@ pub(super) fn toolbar(
                 .on_press(State::clear_diary_claim_scope)
         }))
         .child(el().grow(1.0).min_w(Space::X0))
-        .child(layout_control(s, narrow, p));
+        .children((!narrow).then(|| selected_pill(s, p)).flatten());
     col()
         .w_full()
         .child(row2)
@@ -558,7 +715,9 @@ mod tests {
         check_view(&mut rt, "Accepted", &["saved"]);
         check_view(&mut rt, "All", &["conflict", "sample", "saved"]);
 
-        press(&mut rt, "memory-layout-List");
+        assert!(rt.find("memory-layout-List").is_none());
+        rt.update(|s, _| s.set_memory_layout(LayoutChoice::List));
+        settle(&mut rt);
         press(&mut rt, "memory-collapse-Decision");
         assert_eq!(rt.state.memory.shown_ids(), ["conflict", "sample"]);
         assert_count(&rt, "All", 3);
