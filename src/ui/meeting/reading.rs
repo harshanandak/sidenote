@@ -1109,17 +1109,7 @@ fn measured_height(key: &str) -> f32 {
 
 fn transcript_min_height() -> f32 {
     // Measure the chrome after flex wrapping so the viewport keeps room at any toolbar width.
-    let chrome: f32 = [
-        "transcript-header",
-        "transcript-intro",
-        "transcript-toolbar",
-        "transcript-top-rule",
-        "transcript-bottom-rule",
-        "transcript-footer",
-    ]
-    .into_iter()
-    .map(measured_height)
-    .sum();
+    let chrome = measured_height("transcript-header") + measured_height("transcript-intro");
     chrome + 56.0
 }
 
@@ -2842,17 +2832,17 @@ mod tests {
             "The Tasks heading must peek below the card"
         );
         let tasks = heading.rect;
-        let copy = element(&rt, "transcript-copy").rect;
+        let controls = element(&rt, "transcript-toolbar").rect;
         assert!(
             tasks[1] >= card[1] + card[3],
             "Tasks heading at {tasks:?} must start below the transcript card at {card:?}"
         );
         assert!(
-            copy[0] >= card[0]
-                && copy[1] >= card[1]
-                && copy[0] + copy[2] <= card[0] + card[2]
-                && copy[1] + copy[3] <= card[1] + card[3],
-            "Copy transcript at {copy:?} must stay inside the transcript card at {card:?}"
+            controls[0] >= card[0]
+                && controls[1] >= card[1]
+                && controls[0] + controls[2] <= card[0] + card[2]
+                && controls[1] + controls[3] <= card[1] + card[3],
+            "Transcript controls at {controls:?} must stay inside the transcript card at {card:?}"
         );
         isolated_process::acknowledge_pass();
     }
@@ -3455,9 +3445,9 @@ mod tests {
         assert!(rt.elements().into_iter().any(is_jump));
         let scroll = element(&rt, "transcript-scroll").rect;
         assert!(scroll[3] >= 56.0, "Transcript viewport: {scroll:?}");
-        let [_, y, _, h] = element(&rt, "transcript-copy").rect;
+        section_absent(&rt, "transcript-copy");
         let dock = element(&rt, "meeting-bottom-bar").rect;
-        assert!(scroll[1] + scroll[3] <= y && y + h <= dock[1]);
+        assert!(scroll[1] + scroll[3] <= dock[1]);
         isolated_process::acknowledge_pass();
     }
 
@@ -3647,7 +3637,7 @@ mod tests {
         assert_ask_below_transcript(&rt, "ask-chip-row");
 
         let [x, y, w, h] = element(&rt, "meeting-transcript-surface").rect;
-        for key in ["transcript-copy", "back-to-summary"] {
+        for key in ["transcript-toolbar", "back-to-summary"] {
             let control = element(&rt, key);
             let [left, top, width, height] = control.rect;
             assert!(
