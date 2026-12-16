@@ -154,7 +154,8 @@ fn the_language_picker_needs_a_choice_and_narrows_as_you_type() {
     );
     tap(&mut rt, "transcribe-again");
     assert!(rt.find("transcribe-dialog").is_some());
-    let languages = [("hi", "Hindi"), ("te", "Telugu")].map(|(code, name)| Language { code, name });
+    let languages = [("hi", "Hindi"), ("ta", "Tamil"), ("te", "Telugu")]
+        .map(|(code, name)| Language { code, name });
     rt.update(|s, _| {
         s.transcribe_message(transcribe_again::Msg::Languages(languages.into()));
     });
@@ -169,6 +170,13 @@ fn the_language_picker_needs_a_choice_and_narrows_as_you_type() {
     assert!(disabled(&rt));
     tap(&mut rt, "transcribe-language-hi");
     assert!(!disabled(&rt));
+    for (search, stopped) in [("t", true), ("tel", false), ("", false)] {
+        rt.update(|s, _| {
+            s.transcribe.picker.as_mut().unwrap().search = TextEdit::new(search);
+        });
+        settle(&mut rt);
+        assert_eq!(disabled(&rt), stopped, "searching {search:?}");
+    }
     rt.key(Key::Escape.into());
     settle(&mut rt);
     assert!(rt.find("transcribe-dialog").is_none());

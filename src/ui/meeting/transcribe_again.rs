@@ -24,12 +24,12 @@ const LIST_ROWS: f32 = 7.0;
 const STOPPED_EARLY: &str =
     "Sidenote could not finish transcribing. The transcript has not changed.";
 
-struct Picker {
+pub(super) struct Picker {
     meeting: String,
     trigger: String,
     /// `None` until the downloaded models have been looked up.
     languages: Option<Vec<Language>>,
-    search: TextEdit,
+    pub(super) search: TextEdit,
     chosen: Option<Language>,
 }
 
@@ -42,7 +42,7 @@ struct Run {
 
 #[derive(Default)]
 pub(in crate::ui) struct TranscribeUi {
-    picker: Option<Picker>,
+    pub(super) picker: Option<Picker>,
     run: Option<Run>,
     restoring: bool,
     finished: Option<String>,
@@ -100,7 +100,7 @@ impl State {
         let Some(picker) = &self.transcribe.picker else {
             return;
         };
-        let Some(language) = picker.chosen.or_else(|| only_match(picker)) else {
+        let Some(language) = chosen(picker) else {
             return;
         };
         if let Some(reason) = self.transcribe_busy() {
@@ -222,10 +222,12 @@ fn matching(picker: &Picker) -> impl Iterator<Item = Language> {
         .filter(move |language| language.name.to_lowercase().contains(&wanted))
 }
 
-/// Enter takes the one language the search leaves.
-fn only_match(picker: &Picker) -> Option<Language> {
+/// The picked language while the search still shows it, or the only one the search leaves.
+fn chosen(picker: &Picker) -> Option<Language> {
     let mut found = matching(picker);
-    found.next().filter(|_| found.next().is_none())
+    matching(picker)
+        .find(|language| picker.chosen == Some(*language))
+        .or_else(|| found.next().filter(|_| found.next().is_none()))
 }
 
 pub(super) fn menu_rows(s: &State, m: &Meeting, p: Palette) -> Vec<El> {
@@ -305,7 +307,7 @@ pub(in crate::ui) fn overlay(s: &State, k: &DialogKit, p: Palette, layer: &mut V
     let Some(picker) = &s.transcribe.picker else {
         return;
     };
-    let chosen = picker.chosen.or_else(|| only_match(picker));
+    let chosen = chosen(picker);
     let rows: Vec<_> = matching(picker)
         .map(|language| {
             let on = chosen == Some(language);
