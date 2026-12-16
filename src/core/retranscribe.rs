@@ -81,8 +81,8 @@ struct SpeechModel {
 }
 
 impl SpeechModel {
+    /// Whisper calls Filipino "tl", which has its own row.
     fn knows(&self, code: &str) -> bool {
-        // Whisper calls Filipino "tl", which has its own row.
         self.languages.contains(&code) || (self.languages.contains(&"*") && code != "fil")
     }
 }
@@ -336,11 +336,11 @@ pub fn run(meeting: &Meeting, code: &str, handle: &Handle) -> Result<bool, Failu
         handle,
         &|| recorder::saved_audio_transcriber(worker.clone(), model.path.clone(), model.id),
     )?;
-    // Routing to other languages starts from the new transcript. It is off for most people.
     let _ = meeting_router::jobs::enqueue(&meeting.id);
     Ok(complete)
 }
 
+/// The replaced transcript is saved before the swap, so it is safe if Sidenote stops halfway.
 fn run_in(
     state: &Path,
     recordings: &Path,
@@ -412,7 +412,6 @@ fn run_in(
                 Ok(PartFiles {
                     id: part.id.clone(),
                     original: part.original.is_some().then(|| raw.clone()),
-                    // A meeting of several parts shows its joined text unless a part has its own.
                     readable: (target.session.is_none() || part.readable.is_some())
                         .then(|| notes::render_joined_transcript(&raw)),
                     live: Some(raw),
@@ -429,7 +428,6 @@ fn run_in(
     if handle.cancelled() {
         return Err(Failure::Cancelled);
     }
-    // Written first, so the old transcript is safe even if Sidenote stops halfway through.
     store_io::write(&target.folder.join(PREVIOUS), &current).map_err(|_| SAVE_FAILED)?;
     target.replace(&current, &next)?;
     Ok(complete)
@@ -467,6 +465,9 @@ pub fn restore(meeting: &Meeting) -> Result<(), Failure> {
     Ok(())
 }
 
+/// The replaced transcript is saved after the swap: stopping in between leaves the previous one
+/// in both places. A saved list of other parts is not this meeting's, as an ended meeting gets no
+/// more parts.
 fn restore_in(state: &Path, recordings: &Path, meeting: &Meeting) -> Result<(), Failure> {
     const FAILED: &str = "Could not restore the previous transcript. Try again.";
     let _run = exclusive(state)?;
@@ -476,7 +477,6 @@ fn restore_in(state: &Path, recordings: &Path, meeting: &Meeting) -> Result<(), 
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .ok_or(FAILED)?;
-    // Recording can't add a part to an ended meeting, so another list is not this meeting's.
     if !previous
         .parts
         .iter()
@@ -488,7 +488,6 @@ fn restore_in(state: &Path, recordings: &Path, meeting: &Meeting) -> Result<(), 
     let _labels = speaker_labels::lock(state, &target.id).map_err(|_| FAILED)?;
     let current = target.read().map_err(|_| FAILED)?;
     target.replace(&current, &previous)?;
-    // After the swap: stopping in between leaves the previous transcript in both places.
     store_io::write(&path, &current).map_err(|_| FAILED.into())
 }
 

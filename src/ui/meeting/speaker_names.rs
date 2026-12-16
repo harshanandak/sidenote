@@ -25,7 +25,8 @@ pub(in crate::ui) struct Naming {
 }
 
 /// What pressing a paragraph's name can change: its own seconds, or only the whole speaker.
-/// `None` when neither can be named.
+/// `None` when neither can be named. The original view keeps its own times, which are not the
+/// saved lines' times, so it has no seconds to name.
 pub(super) fn target(
     lines: &[core::Line],
     para: &paragraphs::Paragraph,
@@ -35,7 +36,6 @@ pub(super) fn target(
     if who.is_empty() {
         return None;
     }
-    // The original view keeps its own times, which are not the saved lines' times.
     let seconds = lines[para.first]
         .seconds
         .zip(lines[para.last].seconds)
@@ -127,10 +127,10 @@ fn close(s: &mut State) {
     s.meeting_ui.naming = None;
 }
 
+/// The open dialog's box. A late key after it closes lands in an unused one.
 fn field(s: &mut State) -> &mut TextEdit {
     match &mut s.meeting_ui.naming {
         Some(naming) => &mut naming.edit,
-        // The field is gone with its dialog; a late key lands in an unused box.
         None => &mut s.transcript_jump,
     }
 }

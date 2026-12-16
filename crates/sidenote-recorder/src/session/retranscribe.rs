@@ -9,7 +9,8 @@
 use super::*;
 
 /// Unread chunks the transcriber may fall behind before reading the tracks
-/// waits for it.
+/// waits for it. The pass takes every chunk it is offered, so without this its
+/// backlog would copy the whole meeting to disk.
 const MAX_WAITING_CHUNKS: usize = 16;
 const TRACKS: [(Source, &str); 2] = [
     (Source::System, "system.wav"),
@@ -206,8 +207,6 @@ pub fn retranscribe(
             .map_err(|error| engine(error.to_string()))?
     };
 
-    // The pass takes every chunk it is offered, so the chunks wait here and
-    // not in its backlog, which would copy the whole meeting to disk.
     let (cut, chunks) = mpsc::sync_channel(CHUNKS_PER_SECOND);
     let mut envelope = EchoEnvelope::default();
     let mut waiting = Waiting::default();
@@ -345,7 +344,8 @@ mod tests {
         }
     }
 
-    /// A tone in the seconds `speaks` picks, with silence between them.
+    /// A tone in the seconds `speaks` picks, with silence between them. Tracks that sound
+    /// at the same time count as echo, so tests of both take turns.
     fn track(path: &Path, seconds: usize, rate: u32, speaks: fn(usize) -> bool) {
         let mut writer = hound::WavWriter::create(
             path,
@@ -400,7 +400,6 @@ mod tests {
     #[test]
     fn both_tracks_are_read_in_the_language_and_the_folder_is_untouched() {
         let root = tempfile::tempdir().unwrap();
-        // One at a time, or the microphone's lines are echoes of the meeting's.
         track(&root.path().join("system.wav"), 40, 16_000, |at| at < 15);
         track(&root.path().join("microphone.wav"), 40, 48_000, |at| {
             at > 24

@@ -293,10 +293,10 @@ fn close(s: &mut State) {
     s.transcribe.picker = None;
 }
 
+/// The open picker's search. A late key after it closes lands in an unused box.
 fn field(s: &mut State) -> &mut TextEdit {
     match &mut s.transcribe.picker {
         Some(picker) => &mut picker.search,
-        // The field is gone with its dialog; a late key lands in an unused box.
         None => &mut s.transcript_jump,
     }
 }

@@ -112,7 +112,6 @@ fn a_speaker_is_named_everywhere_here_and_back_again() {
     tap(&mut rt, "speaker-save");
     assert_eq!(speakers(&mut rt), ["Asha", "You", "Ravi"]);
 
-    // A name the store refuses keeps the dialog and says why.
     name(&mut rt, "line-0", "   ");
     tap(&mut rt, "speaker-save");
     assert!(rt.find("speaker-name-error").is_some());

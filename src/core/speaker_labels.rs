@@ -126,7 +126,6 @@ impl Labels {
         {
             *name = to.to_owned();
         }
-        // `from` is a recorded label unless it was only ever a given name; an unused row is inert.
         if !self.names.contains_key(from) {
             self.names.insert(from.to_owned(), to.to_owned());
         }
@@ -196,6 +195,8 @@ pub fn change(meeting: &Meeting, shown: &str, change: Change) -> Result<(), Stri
     )
 }
 
+/// A line keeps its own name, even the recorded one, while the whole speaker has a name, or that
+/// name would come back on it.
 fn change_in(
     state: &Path,
     hex: &Path,
@@ -244,7 +245,6 @@ fn change_in(
                 found = true;
                 let names = labels.lines.entry(second).or_default();
                 names.remove(&label);
-                // Keep the row when the whole speaker is named, or that name would come back.
                 if label != to || labels.names.contains_key(&label) {
                     names.insert(label, to.clone());
                 }
