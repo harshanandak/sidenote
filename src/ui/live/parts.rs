@@ -386,6 +386,7 @@ impl State {
             let mut feed = live.feed.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(saved) = self.meetings.iter_mut().find(|saved| saved.id == m.id) {
                 saved.minutes = Some(m.elapsed_ms().div_ceil(60_000));
+                self.list_rev += 1;
                 if let Ok(text) = m.view_text_with_manifests(&hex, &manifests) {
                     saved.lines = core::parse_transcript(&text).into();
                     saved.transcript_raw = text;
