@@ -1,6 +1,7 @@
 //! Finished meetings default to Reading, with a tabbed main column and an independent action rail.
 use super::{
     State, ask,
+    kit::tokens::{Size, Space},
     list::text_title,
     more, project, roles,
     theme::Palette,
@@ -571,14 +572,14 @@ fn reading_intro(
     let (hint, counts) = transcript_details((window.words, window.speakers, minutes), scoped, p);
     let tag = row()
         .key("transcript-ask-tag")
-        .h(20.0)
-        .px(6.0)
+        .h(Space::X20)
+        .px(Space::X6)
         .radius(6.0)
         .fill(p.chip)
         .items_center()
         .child(
             text("Ask")
-                .font(roles::SMALL.medium().style().lh(20.0))
+                .font(roles::SMALL.medium().style().lh(Space::X20))
                 .color(p.ink),
         );
     let message = row()
@@ -598,9 +599,9 @@ fn reading_intro(
         .child(
             row()
                 .w_full()
-                .mt(2.0)
-                .mb(4.0)
-                .gap(8.0)
+                .mt(Space::X2)
+                .mb(Space::X4)
+                .gap(Space::X8)
                 .child(tag)
                 .child(message),
         )
@@ -610,7 +611,7 @@ fn reading_intro(
                 .w_full()
                 .items_center()
                 .flex_wrap()
-                .gap(8.0)
+                .gap(Space::X8)
                 .child(counts)
                 .child(tools),
         )
@@ -1141,7 +1142,7 @@ fn transcript_panel(
         .grow(1.0)
         .min_w(0.0);
     let tabs = s.meeting_ui.tabs;
-    let control_h = if tabs { 44.0 } else { 28.0 };
+    let control_h = if tabs { 44.0 } else { Size::CONTROL };
     let mut tools = row()
         .key("transcript-toolbar")
         .items_center()
