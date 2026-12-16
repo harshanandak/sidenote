@@ -1072,7 +1072,7 @@ impl NativeRecorder {
                 .extra
                 .insert("microphone_warning".to_owned(), serde_json::json!(warning));
         }
-        let no_speech = kept.is_empty()
+        let no_speech = coalesced.is_empty()
             && suppressed == 0
             && first_error.is_none()
             && transcription_warnings.is_empty();
