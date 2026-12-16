@@ -5,7 +5,7 @@ use super::{
     },
     *,
 };
-use crate::ui::{hex::Msg, live, updates};
+use crate::ui::{hex::Msg, live, theme, updates};
 use rune::{Runtime, TextEdit};
 use serde_json::{Value, json};
 use sidenote::{
