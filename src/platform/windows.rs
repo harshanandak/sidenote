@@ -386,7 +386,6 @@ pub fn single_instance() -> io::Result<Option<Instance>> {
             }
             if !hwnd.is_null() {
                 unsafe {
-                    // SW_RESTORE would also shrink a maximized window to its normal size.
                     let show = if IsIconic(hwnd) != 0 {
                         SW_RESTORE
                     } else {

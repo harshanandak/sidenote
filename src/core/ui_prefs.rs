@@ -345,7 +345,6 @@ impl UiPrefs {
                 (latest, prior)
             }
             Err(error) => {
-                // The whole snapshot is written below, so a failed move only loses the copy.
                 let _ = set_aside(&file, &error);
                 (serde_json::Value::Null, Err(error))
             }
@@ -648,7 +647,6 @@ mod tests {
     fn a_file_that_cannot_be_opened_is_not_set_aside() {
         let root = tempfile::tempdir().unwrap();
         let file = path(root.path());
-        // A folder in its place fails to read without being malformed.
         std::fs::create_dir_all(&file).unwrap();
         assert!(UiPrefs::save_theme_mode(root.path(), ThemeMode::Dark).is_err());
         assert!(file.is_dir());

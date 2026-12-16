@@ -86,7 +86,6 @@ fn namespace() -> io::Result<PathBuf> {
 pub(super) fn acquire(data: &Path) -> io::Result<Option<File>> {
     let namespace = namespace()?;
     let lock = acquire_in(data, &namespace)?;
-    // Raising the open window is a courtesy: the lock alone decides who may run.
     if lock.is_some() {
         if let Ok(socket) = bind_second_launch(data, &namespace) {
             *SECOND_LAUNCH.lock().unwrap_or_else(|e| e.into_inner()) = Some(socket);
@@ -139,7 +138,6 @@ fn second_launch_address(data: &Path, namespace: &Path) -> io::Result<(File, Str
 
 fn bind_second_launch(data: &Path, namespace: &Path) -> io::Result<UnixDatagram> {
     let (directory, name, address) = second_launch_address(data, namespace)?;
-    // Only the lock holder binds, so a socket already there was left by a process that ended.
     let name = CString::new(name).map_err(|_| unsafe_path())?;
     unsafe { libc::unlinkat(directory.as_raw_fd(), name.as_ptr(), 0) };
     UnixDatagram::bind(address)
@@ -149,7 +147,6 @@ fn notify_open(data: &Path, namespace: &Path, token: &str) -> io::Result<()> {
     let (_directory, _, address) = second_launch_address(data, namespace)?;
     let socket = UnixDatagram::unbound()?;
     socket.set_nonblocking(true)?;
-    // An oversized token is dropped; the window still opens, without the launcher's permission.
     let token = if token.len() <= TOKEN_MAX { token } else { "" };
     socket.send_to(token.as_bytes(), address).map(drop)
 }
@@ -227,7 +224,6 @@ mod tests {
             notify_open(&data, &locks, "early").is_err(),
             "nobody listens"
         );
-        // A process that ended leaves its socket file behind; the next holder replaces it.
         drop(bind_second_launch(&data, &locks)?);
         let socket = bind_second_launch(&data, &locks)?;
         socket.set_read_timeout(Some(std::time::Duration::from_secs(10)))?;
