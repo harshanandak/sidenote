@@ -2530,7 +2530,7 @@ fn setup(s: &mut State, waker: Waker) {
     s.refresh_ai_notes();
     if !startup::probe::active() {
         s.updates_start();
-        s.hex_start(waker.clone());
+        s.hex_boot();
     }
     s.scan_tx = Some(refresh::start(waker, s.refresh_options()));
     startup::probe::mark(startup::probe::Stage::SetupComplete, Instant::now);
