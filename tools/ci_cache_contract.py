@@ -27,12 +27,13 @@ RESTORE = "actions/cache/restore"
 SAVE = "actions/cache/save"
 UPLOAD = "actions/upload-artifact"
 DOWNLOAD = "actions/download-artifact"
-CARGO_JOBS = {"linux", "windows", "windows-checks", "windows-integration", "ui-kit"}
-RESTORE_ONLY = {"windows", "windows-integration", "ui-kit"}
-SHARDED_RESTORE_ONLY = {"windows"}
-LINUX_WRITER_JOB = "linux"
-LINUX_WRITER_SHARD = "stable-asr"
-LINUX_SAVE_IF = SAVE_IF + f" && matrix.shard == '{LINUX_WRITER_SHARD}'"
+WRITER_SHARDS = {
+    "linux": "stable-asr",
+    "windows": "library-asr",
+}
+RESTORE_ONLY = {"windows-checks", "windows-integration", "ui-kit"}
+CARGO_JOBS = set(WRITER_SHARDS) | RESTORE_ONLY
+WINDOWS_WRITER_JOB = "windows"
 PATHS = [
     "~/.cargo/registry",
     "~/.cargo/git",
@@ -40,6 +41,27 @@ PATHS = [
     "!target/${{ env.CARGO_BUILD_TARGET }}/debug/incremental",
     "target/debug/*",
     "!target/debug/incremental",
+]
+ASR_JOB = "windows-asr-msvc"
+ASR_VULKAN_DIMENSION = "${{ env.VULKAN_SDK_VERSION }}"
+ASR_HASH_FILES = ("${{ hashFiles('source/crates/sidenote-asr/Cargo.lock', "
+                  "'source/crates/sidenote-asr/Cargo.toml', 'source/crates/sidenote-recorder/Cargo.toml', "
+                  "'source/.cargo/config.toml') }}")
+ASR_PATHS = [
+    "~/.cargo/registry",
+    "~/.cargo/git",
+    "source/crates/sidenote-asr/target/${{ env.CARGO_BUILD_TARGET }}/release/*",
+    "!source/crates/sidenote-asr/target/${{ env.CARGO_BUILD_TARGET }}/release/incremental",
+    "source/crates/sidenote-asr/target/release/*",
+    "!source/crates/sidenote-asr/target/release/incremental",
+]
+ASR_BUILD = "Build sidenote-asr for MSVC"
+ASR_DUMPBIN = "Check sidenote-asr.exe needs no Visual C++ Redistributable or static Vulkan loader"
+ROOT_HASH_FILES = "${{ hashFiles('Cargo.lock', '**/Cargo.toml', '.cargo/config.toml') }}"
+METADATA_WARMUP_COMMANDS = [
+    "cargo check --workspace --locked --tests --features dev",
+    "cargo clippy --workspace --locked --all-targets --features asr-runtime -- -D warnings",
+    "cargo clippy --workspace --locked --all-targets --features dev,asr-runtime -- -D warnings",
 ]
 SETUP_CACHE_INPUTS = {
     "msys2/setup-msys2": ("cache", "${{ " + MAIN_PUSH + " }}"),
@@ -84,7 +106,7 @@ def require_fatal(step, message):
     require(value in (None, False, "false"), message)
 
 
-def key_dimensions(runner_label):
+def key_dimensions(runner_label, extra_dimensions=(), hash_files=ROOT_HASH_FILES):
     return [
         "${{ env.CARGO_CACHE_SCHEMA }}",
         "${{ runner.os }}",
@@ -92,46 +114,143 @@ def key_dimensions(runner_label):
         runner_label,
         "${{ env.CARGO_BUILD_TARGET }}",
         "${{ steps.rust.outputs.cachekey }}",
-        "${{ hashFiles('Cargo.lock', '**/Cargo.toml', '.cargo/config.toml') }}",
+        *extra_dimensions,
+        hash_files,
     ]
 
 
-def check_cargo_job(job_id, job):
+def restore_key_prefix(runner_label, extra_dimensions=(), hash_files=ROOT_HASH_FILES):
+    return "-".join(key_dimensions(runner_label, extra_dimensions, hash_files)[:-1]) + "-"
+
+
+def writer_save_if(job_id):
+    return SAVE_IF + f" && matrix.shard == '{WRITER_SHARDS[job_id]}'"
+
+
+def run_commands(step):
+    return [line.strip() for line in step.get("run", "").splitlines() if line.strip()]
+
+
+def check_split_cargo_cache(job_id, job, *, paths, key, restore_prefix, save_if, expect_save,
+                            save_count_message, save_if_message):
+    steps = job.get("steps", [])
     restores = action_steps(job, RESTORE)
     saves = action_steps(job, SAVE)
     require(len(restores) == 1, f"{job_id}: expected one Cargo restore")
-    if job_id == LINUX_WRITER_JOB:
-        require(len(saves) == 1, f"{job_id}: expected one designated Cargo save")
-    elif job_id in RESTORE_ONLY:
-        suffix = " shards must be restore-only" if job_id in SHARDED_RESTORE_ONLY else " must be restore-only"
-        require(not saves, f"{job_id}{suffix}")
+    if expect_save:
+        require(len(saves) == 1, save_count_message)
     else:
-        require(len(saves) == 1, f"{job_id}: expected one Cargo save")
+        require(not saves, save_count_message)
     restore = restores[0]
     require(restore.get("id") == "cargo-cache", f"{job_id}: unexpected Cargo restore ID")
     for save in saves:
-        require(job["steps"].index(restore) < job["steps"].index(save),
+        require(steps.index(restore) < steps.index(save),
                 f"{job_id}: restore must run before save")
-        expected_save_if = LINUX_SAVE_IF if job_id == LINUX_WRITER_JOB else SAVE_IF
-        suffix = " and the designated writer shard" if job_id == LINUX_WRITER_JOB else ""
-        require(expression(save.get("if", "")) == expected_save_if,
-                f"{job_id}: cache save must require a successful main push and a miss{suffix}")
+        require(expression(save.get("if", "")) == save_if, save_if_message)
         require(save.get("with", {}).get("key") == SAVE_KEY, f"{job_id}: save must use the primary restore key")
-    require(restore.get("with", {}).get("key") == "-".join(key_dimensions(job["runs-on"])),
+        require(steps.index(save) == len(steps) - 1,
+                f"{job_id}: cache save must be the final step after the test steps")
+    restore_settings = restore.get("with", {})
+    require(restore_settings.get("key") == key,
             f"{job_id}: cache key must include schema, runner, target, toolchain, manifests and config")
+    require(restore_settings.get("restore-keys") == restore_prefix,
+            f"{job_id}: restore-keys must be exactly the compatibility prefix")
     require(job.get("env", {}).get("CARGO_BUILD_TARGET"), f"{job_id}: build target must be set")
     require("CARGO_CACHE_SCHEMA" not in job.get("env", {}), f"{job_id}: cache schema must come from the workflow")
     rust = [step for step in action_steps(job, "dtolnay/rust-toolchain") if step.get("id") == "rust"]
-    require(len(rust) == 1 and job["steps"].index(rust[0]) < job["steps"].index(restore),
+    require(len(rust) == 1 and steps.index(rust[0]) < steps.index(restore),
             f"{job_id}: restore must use the installed Rust toolchain's cache key")
 
     for step in restores + saves:
         settings = step.get("with", {})
-        require(settings.get("path", "").splitlines() == PATHS, f"{job_id}: cache paths must exclude incremental directories")
-        require(not settings.get("restore-keys") and settings.get("enableCrossOsArchive", "false") == "false",
+        require(settings.get("path", "").splitlines() == paths, f"{job_id}: cache paths must exclude incremental directories")
+        require(settings.get("enableCrossOsArchive", "false") == "false",
                 f"{job_id}: cache lookup must stay within the compatibility key and platform")
         require(not {"CARGO_CACHE_SCHEMA", "CARGO_BUILD_TARGET"}.intersection(step.get("env", {})),
                 f"{job_id}: cache steps must inherit the schema and build target")
+    for save in saves:
+        require("restore-keys" not in save.get("with", {}),
+                f"{job_id}: cache save must not use restore-keys")
+
+
+def check_cargo_job(job_id, job):
+    writer = job_id in WRITER_SHARDS
+    expected_save_if = writer_save_if(job_id) if writer else ""
+    check_split_cargo_cache(
+        job_id, job,
+        paths=PATHS,
+        key="-".join(key_dimensions(job["runs-on"])),
+        restore_prefix=restore_key_prefix(job["runs-on"]),
+        save_if=expected_save_if,
+        expect_save=writer,
+        save_count_message=(f"{job_id}: expected one designated Cargo save" if writer
+                            else f"{job_id} must be restore-only"),
+        save_if_message=(f"{job_id}: cache save must require a successful main push, "
+                         "a miss and the designated writer shard"),
+    )
+    if job_id == WINDOWS_WRITER_JOB:
+        steps = job.get("steps", [])
+        saves = action_steps(job, SAVE)
+        warmups = [step for step in steps if run_commands(step) == METADATA_WARMUP_COMMANDS]
+        require(len(warmups) == 1, f"{job_id}: expected one Cargo check metadata warm-up step")
+        warmup = warmups[0]
+        require(expression(warmup.get("if", "")) == expected_save_if,
+                f"{job_id}: metadata warm-up must use the writer cache condition")
+        require(steps.index(warmup) < steps.index(saves[0]),
+                f"{job_id}: cache save must run after the metadata warm-up step")
+
+
+def asr_key_dimensions(runner_label):
+    return key_dimensions(runner_label, [ASR_VULKAN_DIMENSION], ASR_HASH_FILES)
+
+
+def asr_restore_key_prefix(runner_label):
+    return restore_key_prefix(runner_label, [ASR_VULKAN_DIMENSION], ASR_HASH_FILES)
+
+
+def check_asr_job(job):
+    check_split_cargo_cache(
+        ASR_JOB, job,
+        paths=ASR_PATHS,
+        key="-".join(asr_key_dimensions(job["runs-on"])),
+        restore_prefix=asr_restore_key_prefix(job["runs-on"]),
+        save_if=SAVE_IF,
+        expect_save=True,
+        save_count_message=f"{ASR_JOB}: expected one Cargo save",
+        save_if_message=f"{ASR_JOB}: cache save must require a successful main push and a miss",
+    )
+    env = job.get("env", {})
+    require(env.get("VULKAN_SDK_VERSION"),
+            f"{ASR_JOB}: Vulkan SDK version must be pinned once in the job environment")
+    installs = action_steps(job, "humbletim/install-vulkan-sdk")
+    require(len(installs) == 1, f"{ASR_JOB}: expected one Vulkan SDK install")
+    require(installs[0].get("with", {}).get("version") == "${{ env.VULKAN_SDK_VERSION }}",
+            f"{ASR_JOB}: Vulkan SDK install must use the job environment version")
+
+    steps = job.get("steps", [])
+    restore = action_steps(job, RESTORE)[0]
+    save = action_steps(job, SAVE)[0]
+    builds = [step for step in steps if step.get("name") == ASR_BUILD]
+    dumpbins = [step for step in steps if step.get("name") == ASR_DUMPBIN]
+    require(len(builds) == 1 and len(dumpbins) == 1,
+            f"{ASR_JOB}: expected one MSVC build and one dumpbin check")
+    require(steps.index(restore) < steps.index(builds[0]),
+            f"{ASR_JOB}: cache restore must run before the MSVC build")
+    require(steps.index(builds[0]) < steps.index(dumpbins[0]) < steps.index(save),
+            f"{ASR_JOB}: cache save must run after the dumpbin check")
+
+
+def check_asr_selection(jobs):
+    outputs = jobs["changes"].get("outputs", {})
+    require(outputs.get("asr") == "${{ steps.paths.outputs.asr }}",
+            "changes: asr output must come from the path classifier")
+    require(expression(jobs[ASR_JOB].get("if", "")) == "needs.changes.outputs.asr == 'true'",
+            f"{ASR_JOB}: job selection must use the asr output")
+    verify = [step for step in jobs["gate"].get("steps", []) if step.get("name") == "Verify required job results"]
+    require(len(verify) == 1, "gate: expected one required-job verification step")
+    expected = "${{ needs.windows-asr-msvc.result }}/${{ needs.changes.outputs.asr }}"
+    require(verify[0].get("env", {}).get("WINDOWS_ASR_MSVC") == expected,
+            "gate: WINDOWS_ASR_MSVC must use the asr output")
 
 
 def cargo_signature(job):
@@ -147,7 +266,7 @@ def check_cargo_producers(jobs):
         if action_steps(job, SAVE):
             key = action_steps(job, RESTORE)[0].get("with", {}).get("key")
             producers.setdefault(key, []).append(job_id)
-    for job_id in sorted(RESTORE_ONLY | {LINUX_WRITER_JOB}):
+    for job_id in sorted(CARGO_JOBS):
         job = jobs[job_id]
         key = action_steps(job, RESTORE)[0].get("with", {}).get("key")
         compatible = [producer for producer in producers.get(key, [])
@@ -176,7 +295,7 @@ def check_fixture_job(job):
         settings = step.get("with", {})
         require(settings.get("path") == FIXTURE_PATH,
                 f"{FIXTURE_JOB}: cache path must be the hash-named wav")
-        require(not settings.get("restore-keys") and settings.get("enableCrossOsArchive", "false") == "false",
+        require("restore-keys" not in settings and settings.get("enableCrossOsArchive", "false") == "false",
                 f"{FIXTURE_JOB}: cache lookup must stay within the exact pinned hash")
 
     fetch = [step for step in steps if step.get("name") == FIXTURE_FETCH]
@@ -242,6 +361,7 @@ def check(workflow):
 
     jobs = workflow["jobs"]
     require(CARGO_JOBS <= jobs.keys(), "expected all Cargo cache jobs")
+    require(ASR_JOB in jobs, "expected the MSVC ASR cache job")
     for job_id, job in jobs.items():
         for step in job.get("steps", []):
             name = action(step)
@@ -250,10 +370,12 @@ def check(workflow):
                 key, expected = SETUP_CACHE_INPUTS[name]
                 require(settings.get(key) == expected, f"{job_id}: {name} caching must be main-push-only")
             if name == "actions/cache" or name.startswith("actions/cache/"):
-                require(job_id in CARGO_JOBS | {FIXTURE_JOB} and name in {RESTORE, SAVE},
+                require(job_id in CARGO_JOBS | {FIXTURE_JOB, ASR_JOB} and name in {RESTORE, SAVE},
                         f"{job_id}: unexpected cache action {name}; combined restore/save can write on PRs")
         if job_id in CARGO_JOBS:
             check_cargo_job(job_id, job)
+    check_asr_job(jobs[ASR_JOB])
+    check_asr_selection(jobs)
     require(FIXTURE_JOB in jobs, "expected the VAD wav fixture job")
     check_fixture_job(jobs[FIXTURE_JOB])
     check_linux_fixture(jobs["linux"])
@@ -264,16 +386,19 @@ def self_test(workflow):
     def valid_workflow():
         check(workflow)
 
+    def writer_save(document, job_id):
+        return action_steps(document["jobs"][job_id], SAVE)[0]
+
+    def add_cache_writer(document, job_id):
+        save = deepcopy(writer_save(document, WINDOWS_WRITER_JOB))
+        document["jobs"][job_id]["steps"].append(save)
+        return save
+
     def pr_cache_write(document):
-        action_steps(document["jobs"]["windows-checks"], SAVE)[0]["if"] = "success()"
+        writer_save(document, WINDOWS_WRITER_JOB)["if"] = "success()"
 
     def ui_kit_cache_writer(document):
         add_cache_writer(document, "ui-kit")["if"] = "success()"
-
-    def add_cache_writer(document, job_id):
-        save = deepcopy(action_steps(document["jobs"]["windows-checks"], SAVE)[0])
-        document["jobs"][job_id]["steps"].append(save)
-        return save
 
     def main_cancellation(document):
         document["concurrency"]["cancel-in-progress"] = "true"
@@ -281,11 +406,14 @@ def self_test(workflow):
     def main_queue_backlog(document):
         document["concurrency"]["queue"] = "${{ github.event_name == 'push' && 'max' || 'single' }}"
 
-    def incompatible_restore_fallback(document):
-        action_steps(document["jobs"]["linux"], RESTORE)[0]["with"]["restore-keys"] = "v4-"
+    def missing_restore_keys(document):
+        del action_steps(document["jobs"]["linux"], RESTORE)[0]["with"]["restore-keys"]
+
+    def broad_restore_key(document):
+        action_steps(document["jobs"]["linux"], RESTORE)[0]["with"]["restore-keys"] = "v6-"
 
     def included_incremental_directory(document):
-        settings = action_steps(document["jobs"]["windows-checks"], SAVE)[0]["with"]
+        settings = writer_save(document, WINDOWS_WRITER_JOB)["with"]
         settings["path"] = settings["path"].replace("!target/debug/incremental\n", "")
 
     def rejects(fixture, expected):
@@ -299,53 +427,112 @@ def self_test(workflow):
             raise ValueError(f"{fixture.__name__}: contract accepted an invalid workflow")
 
     def linux_writer_without_shard(document):
-        action_steps(document["jobs"][LINUX_WRITER_JOB], SAVE)[0]["if"] = SAVE_IF
+        writer_save(document, "linux")["if"] = SAVE_IF
 
     def linux_writer_wrong_shard(document):
-        action_steps(document["jobs"][LINUX_WRITER_JOB], SAVE)[0]["if"] = (
-            SAVE_IF + " && matrix.shard == 'dev-asr'")
+        writer_save(document, "linux")["if"] = SAVE_IF + " && matrix.shard == 'dev-asr'"
+
+    def windows_writer_without_shard(document):
+        writer_save(document, WINDOWS_WRITER_JOB)["if"] = SAVE_IF
+
+    def windows_writer_wrong_shard(document):
+        writer_save(document, WINDOWS_WRITER_JOB)["if"] = SAVE_IF + " && matrix.shard == 'ui-asr'"
+
+    def windows_writer_second_shard(document):
+        first = writer_save_if(WINDOWS_WRITER_JOB)
+        second = first.replace("library-asr", "ui-asr")
+        writer_save(document, WINDOWS_WRITER_JOB)["if"] = f"({first}) || ({second})"
+
+    def second_windows_cache_writer(document):
+        add_cache_writer(document, WINDOWS_WRITER_JOB)
 
     def linux_coverage_cache_writer(document):
         add_cache_writer(document, "linux-coverage")["with"]["key"] = "shared-linux-cache"
 
+    def windows_coverage_cache_writer(document):
+        add_cache_writer(document, "windows-coverage")["with"]["key"] = "shared-windows-cache"
+
+    def windows_checks_cache_writer(document):
+        add_cache_writer(document, "windows-checks")
+
     def writer_key_mismatch(document):
-        job = document["jobs"]["windows-checks"]
+        job = document["jobs"][WINDOWS_WRITER_JOB]
         job["runs-on"] = "windows-2022"
-        action_steps(job, RESTORE)[0]["with"]["key"] = "-".join(key_dimensions("windows-2022"))
+        settings = action_steps(job, RESTORE)[0]["with"]
+        settings["key"] = "-".join(key_dimensions("windows-2022"))
+        settings["restore-keys"] = restore_key_prefix("windows-2022")
 
     def writer_toolchain_mismatch(document):
-        rust = next(step for step in action_steps(document["jobs"]["windows-checks"], "dtolnay/rust-toolchain")
+        rust = next(step for step in action_steps(document["jobs"][WINDOWS_WRITER_JOB], "dtolnay/rust-toolchain")
                     if step.get("id") == "rust")
         rust["with"]["toolchain"] = "stable-x86_64-pc-windows-msvc"
+
+    def windows_save_before_tests(document):
+        job = document["jobs"][WINDOWS_WRITER_JOB]
+        steps = job["steps"]
+        save = writer_save(document, WINDOWS_WRITER_JOB)
+        steps.remove(save)
+        steps.insert(steps.index(action_steps(job, RESTORE)[0]) + 1, save)
+
+    def windows_metadata_warmup_missing(document):
+        steps = document["jobs"][WINDOWS_WRITER_JOB]["steps"]
+        steps[:] = [step for step in steps if run_commands(step) != METADATA_WARMUP_COMMANDS]
+
+    def windows_metadata_warmup_wrong_condition(document):
+        step = next(step for step in document["jobs"][WINDOWS_WRITER_JOB]["steps"]
+                    if run_commands(step) == METADATA_WARMUP_COMMANDS)
+        step["if"] = "success()"
+
+    def writer_save_restore_keys(document):
+        writer_save(document, WINDOWS_WRITER_JOB)["with"]["restore-keys"] = "v6-"
+
+    def asr_pr_cache_write(document):
+        writer_save(document, ASR_JOB)["if"] = "success()"
+
+    def asr_vulkan_missing(document):
+        settings = action_steps(document["jobs"][ASR_JOB], RESTORE)[0]["with"]
+        settings["key"] = settings["key"].replace(f"-{ASR_VULKAN_DIMENSION}-", "-")
+
+    def gate_asr_uses_windows(document):
+        env = next(step for step in document["jobs"]["gate"]["steps"]
+                   if step.get("name") == "Verify required job results")["env"]
+        env["WINDOWS_ASR_MSVC"] = env["WINDOWS_ASR_MSVC"].replace("outputs.asr", "outputs.windows")
 
     valid_workflow()
     rejects(pr_cache_write, "save must require")
     rejects(ui_kit_cache_writer, "ui-kit must be restore-only")
     rejects(linux_writer_without_shard, "designated writer shard")
     rejects(linux_writer_wrong_shard, "designated writer shard")
+    rejects(windows_writer_without_shard, "designated writer shard")
+    rejects(windows_writer_wrong_shard, "designated writer shard")
+    rejects(windows_writer_second_shard, "designated writer shard")
+    rejects(second_windows_cache_writer, "expected one designated Cargo save")
     rejects(linux_coverage_cache_writer, "unexpected cache action")
+    rejects(windows_coverage_cache_writer, "unexpected cache action")
+    rejects(windows_checks_cache_writer, "windows-checks must be restore-only")
     rejects(writer_key_mismatch, "no compatible cache-writer producer")
     rejects(writer_toolchain_mismatch, "no compatible cache-writer producer")
-    for job_id in sorted(SHARDED_RESTORE_ONLY):
-        def second_cache_writer(document):
-            add_cache_writer(document, f"{job_id}-coverage")["with"]["key"] = f"shared-{job_id}-cache"
-
-        rejects(second_cache_writer, "unexpected cache action")
-        for role in workflow["jobs"][job_id]["strategy"]["matrix"]["shard"]:
-            def shard_cache_save(document):
-                add_cache_writer(document, job_id)["if"] += f" && matrix.shard == '{role}'"
-
-            rejects(shard_cache_save, f"{job_id} shards must be restore-only")
+    rejects(missing_restore_keys, "restore-keys must be exactly the compatibility prefix")
+    rejects(broad_restore_key, "restore-keys must be exactly the compatibility prefix")
+    rejects(included_incremental_directory, "exclude incremental directories")
+    rejects(windows_save_before_tests, "final step after the test steps")
+    rejects(windows_metadata_warmup_missing, "metadata warm-up")
+    rejects(windows_metadata_warmup_wrong_condition, "metadata warm-up must use the writer cache condition")
+    rejects(writer_save_restore_keys, "cache save must not use restore-keys")
+    rejects(asr_pr_cache_write, "cache save must require")
+    rejects(asr_vulkan_missing, "cache key must include")
+    rejects(gate_asr_uses_windows, "WINDOWS_ASR_MSVC")
     rejects(main_cancellation, "only pull requests")
     rejects(main_queue_backlog, "single queue")
-    rejects(incompatible_restore_fallback, "within the compatibility key")
-    rejects(included_incremental_directory, "exclude incremental directories")
 
     def fixture_pr_cache_write(document):
         action_steps(document["jobs"][FIXTURE_JOB], SAVE)[0]["if"] = "success()"
 
     def fixture_restore_key(document):
         action_steps(document["jobs"][FIXTURE_JOB], RESTORE)[0]["with"]["key"] = "vad-test-wav"
+
+    def fixture_restore_keys_present(document):
+        action_steps(document["jobs"][FIXTURE_JOB], RESTORE)[0]["with"]["restore-keys"] = "vad-wav-"
 
     def fixture_download_on_hit(document):
         fetch = next(step for step in document["jobs"][FIXTURE_JOB]["steps"]
@@ -414,6 +601,7 @@ def self_test(workflow):
 
     rejects(fixture_pr_cache_write, "cache save must require")
     rejects(fixture_restore_key, "cache key must use the pinned wav hash")
+    rejects(fixture_restore_keys_present, "cache lookup must stay within the exact pinned hash")
     rejects(fixture_download_on_hit, "must not run on a cache hit")
     rejects(fixture_verify_before_restore, "restore must run before cached wav verification")
     rejects(fixture_fetch_before_restore, "restore must run before wav fetch")

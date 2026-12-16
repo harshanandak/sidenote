@@ -6,7 +6,7 @@ import subprocess
 import sys
 
 DOCS = {"LICENSE", "AGENTS.md", "README.md", "CHANGELOG.md", "CONTRIBUTING.md", "SECURITY.md", "THIRD_PARTY.md",
-        "CODE_OF_CONDUCT.md"}
+        "CODE_OF_CONDUCT.md", ".gitignore"}
 DOC_DIRS = ("docs/", "reviews/", "artifacts/")
 UI_DIRS = ("src/ui/", "assets/fonts/", "assets/icon/")
 # The Windows build and library tests consume the ICO. Linux packaging tests use the PNG and notices.
@@ -40,6 +40,13 @@ RUST_KEPT_FILES = frozenset({
     "tools/pipeline-tests.py",
     "tools/pipeline-install-dryrun.py",
 })
+ASR_PREFIXES = ("crates/sidenote-asr/", "crates/sidenote-recorder/", ".cargo/")
+TOOLS_ONLY_WORKFLOW_FILES = {".github/workflows/render.yml"}
+TOOLS_ONLY_WORKFLOW_DIRS = (".github/actions/pinned-ffmpeg/",)
+
+
+def tools_only_workflow(path):
+    return path in TOOLS_ONLY_WORKFLOW_FILES or path.startswith(TOOLS_ONLY_WORKFLOW_DIRS)
 
 def git(*args):
     return subprocess.check_output(["git", *args])
@@ -53,8 +60,9 @@ def force_full_matrix(event_name, event):
 def classify(paths, event_name, event):
     docs = {p for p in paths if p in DOCS or p.startswith(DOC_DIRS)}
     relay = {p for p in paths if p.startswith("relay/")}
-    tools = {p for p in paths if p.startswith(("tools/", "scripts/")) or p == "tests/linux_package.py"}
-    workflow = any(p.startswith(".github/") for p in paths)
+    tools = {p for p in paths if p.startswith(("tools/", "scripts/")) or p == "tests/linux_package.py"
+             or tools_only_workflow(p)}
+    workflow = any(p.startswith(".github/") and not tools_only_workflow(p) for p in paths)
     embedded = {p for p in tools if p.startswith(("scripts/meeting-pipeline/", "tools/ui-fixtures/"))}
     rust = {p for p in paths - tools if p in RUST_ROOT_FILES or p.startswith(RUST_DIRS)} | embedded
     # The surviving main push's diff can omit changes from a replaced pending run.
@@ -65,9 +73,10 @@ def classify(paths, event_name, event):
     force_full = force_full_matrix(event_name, event)
     run_rust = force_full or run_all or bool(rust | kept)
     full_rust = run_rust and (force_full or any(p in CORE_ASSETS or not p.startswith(UI_DIRS) for p in paths - docs))
+    asr = force_full or run_all or any(p.startswith(ASR_PREFIXES) for p in paths)
     return {"docs_only": paths == docs, "rust": bool(rust), "workflow": workflow,
             "linux": run_rust, "windows": run_rust,
-            "full_rust": full_rust,
+            "full_rust": full_rust, "asr": asr,
             "linux_shards": json.dumps(LINUX_FULL_SHARDS if full_rust else LINUX_UI_SHARDS) if run_rust else "[]",
             "windows_shards": json.dumps(WINDOWS_FULL_SHARDS if full_rust else WINDOWS_UI_SHARDS) if run_rust else "[]",
             "relay": run_all or bool(relay), "tools": run_all or bool(tools)}
@@ -108,12 +117,12 @@ def self_test():
     for paths in [docs, *({path} for path in docs)]:
         result = classify(paths, "pull_request", main_pr)
         assert result["docs_only"], result
-        assert not (result["relay"] or result["tools"]), result
+        assert not (result["relay"] or result["tools"] or result["asr"]), result
         check_shards(result, [], [], False)
     ui_paths = {"src/ui/ask.rs", "assets/icon/free-18.svg", "docs/design.md"}
     ui = classify(ui_paths, "pull_request", main_pr)
     check_shards(ui, ["dev-asr", "baseline"], ["ui-asr"], False)
-    assert not (ui["relay"] or ui["tools"]), ui
+    assert not (ui["relay"] or ui["tools"] or ui["asr"]), ui
     def check_skips_rust(result, relay_flag, tools_flag):
         check_shards(result, [], [], False)
         assert result["relay"] == relay_flag, result
@@ -140,25 +149,58 @@ def self_test():
         # Even a docs-only or empty diff can follow a dropped relay/tools push.
         result = classify(paths, "push", main_push)
         check_full(result)
-        assert result["relay"] and result["tools"], result
+        assert result["relay"] and result["tools"] and result["asr"], result
     for event in ({}, {"pull_request": {"base": {}}}, {"pull_request": {"base": None}},
                   {"pull_request": {"base": {"ref": "release"}}}):
         result = classify(ui_paths, "pull_request", event)
         check_full(result)
-        assert not (result["relay"] or result["tools"]), result
+        assert result["asr"] and not (result["relay"] or result["tools"]), result
     for path in ("src/core/speech_host.rs", "src/lib.rs", "assets/hex-dependency.json",
                  "assets/icon/meetings.ico", "assets/icon/png/256.png", "assets/fonts/Inter-LICENSE.txt",
                  "assets/licenses/lucide-LICENSE.txt",
                  "Cargo.toml", "Cargo.lock", "build.rs"):
         result = classify(ui_paths | {path}, "pull_request", main_pr)
         check_full(result)
-        assert not (result["relay"] or result["tools"]), result
+        assert not (result["relay"] or result["tools"] or result["asr"]), result
     for path in (".github/workflows/ci.yml", ".github/CODEOWNERS",
                  ".github/ISSUE_TEMPLATE/bug_report.yml", ".github/pull_request_template.md",
                  "ci-support/check.py"):
         result = classify({path}, "pull_request", main_pr)
         check_full(result)
-        assert result["relay"] and result["tools"], result
+        assert result["relay"] and result["tools"] and result["asr"], result
+
+    ui_only = classify({"src/ui/x.rs"}, "pull_request", main_pr)
+    check_shards(ui_only, ["dev-asr", "baseline"], ["ui-asr"], False)
+    assert not ui_only["asr"], ui_only
+    core = classify({"src/core/speech_host.rs"}, "pull_request", main_pr)
+    check_full(core)
+    assert not core["asr"], core
+    for path in ("Cargo.toml", "Cargo.lock"):
+        root_manifest = classify({path}, "pull_request", main_pr)
+        check_full(root_manifest)
+        assert not root_manifest["asr"], root_manifest
+    for path in ("crates/sidenote-asr/src/main.rs", "crates/sidenote-recorder/src/main.rs",
+                 ".cargo/config.toml"):
+        result = classify({path}, "pull_request", main_pr)
+        check_full(result)
+        assert result["asr"], result
+
+    gitignore = classify({".gitignore"}, "pull_request", main_pr)
+    assert gitignore["docs_only"], gitignore
+    check_shards(gitignore, [], [], False)
+    assert not (gitignore["relay"] or gitignore["tools"] or gitignore["asr"]), gitignore
+    ui_gitignore = classify({"src/ui/x.rs", ".gitignore"}, "pull_request", main_pr)
+    check_shards(ui_gitignore, ["dev-asr", "baseline"], ["ui-asr"], False)
+    assert not (ui_gitignore["relay"] or ui_gitignore["tools"] or ui_gitignore["asr"]), ui_gitignore
+
+    for path in (".github/workflows/render.yml", ".github/actions/pinned-ffmpeg/action.yml"):
+        result = classify({path}, "pull_request", main_pr)
+        check_shards(result, [], [], False)
+        assert result["tools"] and not (result["relay"] or result["workflow"] or result["asr"]), result
+    for render_path in (".github/workflows/render.yml", ".github/actions/pinned-ffmpeg/action.yml"):
+        result = classify({render_path, ".github/workflows/ci.yml"}, "pull_request", main_pr)
+        check_full(result)
+        assert result["relay"] and result["tools"] and result["asr"], result
     print("CI classifier self-test passed")
 
 if __name__ == "__main__":
