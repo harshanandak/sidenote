@@ -111,7 +111,24 @@ fn search_box(s: &State, k: &Kit, height: f32, placeholder: &str, p: Palette) ->
 }
 
 fn list_empty_state(s: &State, p: Palette) -> El {
-    let (title, body, action) = if s.meetings.is_empty() {
+    let (title, body, action) = if s.meetings.is_empty() && s.launch_preview.is_some() {
+        // Nothing has been read yet, so the list is not known to be empty.
+        (
+            "Loading your notes...",
+            "They will appear here in a moment.",
+            None,
+        )
+    } else if s.meetings.is_empty() && !s.scan_errors.is_empty() {
+        // The page shows the errors themselves above the list.
+        (
+            "Could not read your notes",
+            "Sidenote has not changed or deleted any files. Try again, or check the message above.",
+            Some(
+                quiet_button("Try again", "meetings-read-again", p)
+                    .on_press(|s: &mut State| s.request_refresh()),
+            ),
+        )
+    } else if s.meetings.is_empty() {
         (
             "No meetings yet",
             "Choose New meeting to start a recording. It will appear here when it is ready.",
@@ -119,7 +136,7 @@ fn list_empty_state(s: &State, p: Palette) -> El {
         )
     } else if !s.search.text.trim().is_empty() {
         (
-            "No meetings match",
+            "No notes match",
             "Try a different search or clear the search field.",
             Some(
                 quiet_button("Clear search", "meetings-clear-search", p).on_press(
@@ -131,10 +148,17 @@ fn list_empty_state(s: &State, p: Palette) -> El {
             ),
         )
     } else if s.meetings_view != MeetingsView::All {
-        ("No meetings match this view", "Try the All view.", None)
+        (
+            "No notes match this view",
+            "Show all notes to see the full list.",
+            Some(
+                quiet_button("Show all notes", "meetings-view-reset", p)
+                    .on_press(|s: &mut State| s.set_meetings_view(MeetingsView::All)),
+            ),
+        )
     } else {
         (
-            "No meetings here yet",
+            "No notes here yet",
             "Show all notes to see the full list.",
             None,
         )
@@ -455,7 +479,27 @@ fn home_row(
 /// Meetings from the current calendar week (Monday to today, local time): how many there
 /// are, their recorded minutes, and the open tasks filed against them. `today` is a
 /// parameter so tests can pin the week without depending on the clock.
-fn this_week_stats(s: &State, today: chrono::NaiveDate) -> (usize, u64, usize) {
+///
+/// The counts are kept until the day, the list or the tasks change, so hovering and
+/// scrolling do not walk every meeting and task again.
+fn this_week_stats(s: &State, today: chrono::NaiveDate) -> WeekStats {
+    let key = (today, s.list_rev, s.tasks.items_rev);
+    if let Some((kept, stats)) = s.week_stats.get()
+        && kept == key
+    {
+        return stats;
+    }
+    let stats = count_week(s, today);
+    s.week_stats.set(Some((key, stats)));
+    stats
+}
+
+/// Meetings, recorded minutes and open tasks.
+type WeekStats = (usize, u64, usize);
+/// [`WeekStats`] with the day, list revision and task revision they were counted at.
+pub(super) type KeptWeekStats = ((chrono::NaiveDate, u64, u64), WeekStats);
+
+fn count_week(s: &State, today: chrono::NaiveDate) -> WeekStats {
     let week_start = today.week(chrono::Weekday::Mon).first_day();
     let mut ids = std::collections::HashSet::new();
     let mut minutes = 0u64;
@@ -845,7 +889,7 @@ fn toolbar(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
         .child(el().grow(1.0))
         .child(
             el().w(200.0)
-                .child(search_box(s, k, 28.0, "Search meetings", p)),
+                .child(search_box(s, k, 28.0, "Search notes", p)),
         )
         .child(filter_button(s, k, p, layer))
 }
@@ -1753,6 +1797,7 @@ mod tests {
         ];
         assert_eq!(this_week_stats(&state, today), (3, u64::MAX, 2));
         state.meetings.pop();
+        state.refresh_list();
         assert_eq!(this_week_stats(&state, today), (2, 90, 2));
     }
 
@@ -2193,6 +2238,101 @@ mod tests {
     }
 
     #[test]
+    fn an_unread_list_never_claims_to_be_empty() {
+        let shows = |rt: &rune::Runtime<State>, text: &str| {
+            rt.elements()
+                .iter()
+                .any(|e| e.text.as_deref() == Some(text))
+        };
+        let mut loading = home_state(Vec::new());
+        loading.launch_preview = Some(1);
+        let rt = render_home(loading, 1334.0);
+        assert!(shows(&rt, "Loading your notes..."));
+        assert!(!shows(&rt, "No meetings yet"));
+
+        let mut failed = home_state(Vec::new());
+        failed.scan_errors = vec!["Synthetic catalog read error".into()];
+        let mut rt = render_home(failed, 1334.0);
+        assert!(shows(&rt, "Could not read your notes"));
+        assert!(!shows(&rt, "No meetings yet"));
+        assert!(rt.find("meetings-read-again").is_some());
+
+        rt.update(|s, _| s.scan_errors.clear());
+        settle(&mut rt);
+        assert!(shows(&rt, "No meetings yet"));
+    }
+
+    #[test]
+    fn kept_week_stats_follow_the_list_the_tasks_and_the_day() {
+        let today = chrono::Local::now().date_naive();
+        let mut state = home_state(vec![week_meeting("a", today, Some(30))]);
+        state.tasks.all = vec![week_task("a", 0, false)];
+        state.tasks.items_changed();
+        assert_eq!(this_week_stats(&state, today), (1, 30, 1));
+
+        state.meetings.push(week_meeting("b", today, Some(15)));
+        state.refresh_list();
+        assert_eq!(this_week_stats(&state, today), (2, 45, 1));
+
+        state.tasks.all[0].done = true;
+        state.tasks.items_changed();
+        assert_eq!(this_week_stats(&state, today), (2, 45, 0));
+
+        let later = today + chrono::TimeDelta::days(14);
+        assert_eq!(this_week_stats(&state, later), (0, 0, 0));
+    }
+
+    fn chord(rt: &mut rune::Runtime<State>, letter: char, shift: bool) {
+        rt.key(rune::KeyEvent {
+            key: Key::Command(letter),
+            mods: rune::Mods {
+                ctrl: true,
+                shift,
+                ..rune::Mods::default()
+            },
+        });
+        settle(rt);
+    }
+
+    #[test]
+    fn ctrl_shift_c_copies_the_open_note_or_the_row_under_the_cursor() {
+        let copied = |rt: &rune::Runtime<State>| rt.state.toast.clone().map(|(text, _)| text);
+        let mut rt = render_home(home_state(solo_meeting()), 1334.0);
+        chord(&mut rt, 'c', true);
+        assert_eq!(copied(&rt), None, "no row is picked yet");
+
+        key(&mut rt, Key::Down);
+        chord(&mut rt, 'c', true);
+        assert_eq!(copied(&rt).as_deref(), Some("Copied summary"));
+
+        rt.update(|s, tx| {
+            s.toast = None;
+            s.open_cursor(tx);
+        });
+        settle(&mut rt);
+        assert!(rt.state.selected.is_some());
+        chord(&mut rt, 'c', true);
+        assert_eq!(copied(&rt).as_deref(), Some("Copied summary"));
+    }
+
+    #[test]
+    fn ctrl_n_says_why_a_meeting_cannot_start() {
+        let mut state = home_state(solo_meeting());
+        state.hex.error = None;
+        let blocked = super::super::hex::start_blocked(&state).map(str::to_owned);
+        let Some(reason) = blocked else {
+            return; // This machine can record, and a test must not start a recording.
+        };
+        let mut rt = render_home(state, 1334.0);
+        chord(&mut rt, 'n', false);
+        assert!(rt.state.live.is_none());
+        assert_eq!(
+            rt.state.toast.as_ref().map(|(text, _)| text.as_str()),
+            Some(reason.as_str())
+        );
+    }
+
+    #[test]
     fn with_empty_project_filter_points_back_to_all_notes() {
         crate::test_paths::isolate();
         let mut state = home_state(solo_meeting());
@@ -2203,7 +2343,7 @@ mod tests {
         assert!(
             elements
                 .iter()
-                .any(|e| e.text.as_deref() == Some("No meetings here yet"))
+                .any(|e| e.text.as_deref() == Some("No notes here yet"))
         );
         assert!(
             elements
@@ -2222,14 +2362,18 @@ mod tests {
         assert!(
             elements
                 .iter()
-                .any(|e| e.text.as_deref() == Some("No meetings match this view"))
+                .any(|e| e.text.as_deref() == Some("No notes match this view"))
         );
         assert!(
             elements
                 .iter()
-                .any(|e| e.text.as_deref() == Some("Try the All view."))
+                .any(|e| e.text.as_deref() == Some("Show all notes to see the full list."))
         );
         assert!(rt.find("meetings-clear-search").is_none());
+        tap(&mut rt, "meetings-view-reset");
+        assert!(rt.state.meetings_view == MeetingsView::All);
+        assert_eq!(rt.state.row_count(), 1, "the button brings the row back");
+        tap(&mut rt, "meetings-view-with-decisions");
         rt.update(|s, _| s.go_meetings());
         assert!(rt.state.meetings_view == MeetingsView::All);
     }
@@ -2246,7 +2390,7 @@ mod tests {
             assert!(
                 rt.elements()
                     .iter()
-                    .any(|e| e.text.as_deref() == Some("No meetings match"))
+                    .any(|e| e.text.as_deref() == Some("No notes match"))
             );
             assert!(rt.find("meetings-clear-search").is_some());
 
