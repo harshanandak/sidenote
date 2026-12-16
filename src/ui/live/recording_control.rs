@@ -4,8 +4,10 @@ use super::meeting_state::recording_elapsed_secs;
 use super::*;
 use crate::ui::{
     ask::DOCK_BUTTON,
-    widgets::{ButtonDisabled, dot},
+    kit::tokens::{Size, Space},
+    widgets::{ButtonDisabled, ButtonRole, button, dot},
 };
+use rune_motion::{Beat, Easing, Sequence};
 use sidenote::core::{
     self,
     live::{RECOVERY_START_TOLERANCE_MS, STOP_START_TOLERANCE_MS},
@@ -176,10 +178,13 @@ pub(in crate::ui) fn recording_note(s: &State, p: Palette) -> Option<El> {
     })
 }
 /// Whether `pane` mounts the live page's Ask bar, which carries the
-/// recording nub: never while a Hex stop is pending, and while Making only
-/// for a focused question or a session already on disk.
+/// recording nub: it stays while the transcript finishes, except on the page
+/// that asks to save notes first. While Making it needs a focused question or
+/// a session already on disk.
 pub(in crate::ui) fn live_ask_bar_mounted(s: &State) -> bool {
-    !s.hex_stop_pending()
+    let saving_first =
+        s.hex_stop_pending() && s.live.as_ref().is_some_and(|live| live.close_failed);
+    !saving_first
         && (s.live.as_ref().map_or(Phase::Recording, |live| live.phase) != Phase::Making
             || s.question.focused
             || s.live.as_ref().is_some_and(|live| live.session.is_some()))
@@ -260,11 +265,50 @@ fn open_live_timer(s: &State, view: &meeting_state::MeetingView) -> pill::TimeTa
     }
 }
 
+/// The capsule's logo without the button's own fill and edge, so the capsule
+/// reads as one shape beside the Ask bar. Its hover follows the capsule's end.
+fn flat_logo(logo: El) -> El {
+    const END: f32 = crate::ui::kit::tokens::Radius::ASK;
+    logo.fill(rune::Color::TRANSPARENT)
+        .border(0.0, rune::Color::TRANSPARENT)
+        .corners([END, 0.0, 0.0, END])
+}
+
+/// One slow breath of the recording wave. Reduced motion holds the first pose.
+const WAVE_PULSE: &[Beat] = &[
+    Beat::new(0.0),
+    Beat::new(0.7).scale(0.84).easing(Easing::EASE_IN_OUT),
+    Beat::new(1.4).easing(Easing::EASE_IN_OUT),
+];
+
+/// [`pill::logo`]'s pause button, with the graphic as its own layer so the wave
+/// can move while the button, its hover and its focus ring keep still.
+fn pause_logo(p: Palette, status: RecordingStatus) -> El {
+    /// The middle of the 22 px mark, which sits 8 px into its 32 px box.
+    const MARK_CENTER: f32 = 19.0 / Size::LIVE_PILL;
+    let graphic = pill::held_logo(p, status)
+        .a11y_hidden()
+        .inert()
+        .origin(MARK_CENTER, 0.5)
+        .absolute(0.0, (pill::CAPSULE_HEIGHT - Size::LIVE_PILL) / 2.0);
+    button("", "meeting-pause", ButtonRole::Ghost, p)
+        .size(Size::LIVE_PILL, pill::CAPSULE_HEIGHT)
+        .px(Space::X0)
+        .label("Pause recording")
+        .help("Pause")
+        .help_above()
+        .child(if status == RecordingStatus::Recording {
+            graphic.sequence(Sequence::new(WAVE_PULSE).repeating())
+        } else {
+            graphic
+        })
+}
+
 fn pause_capsule(s: &State, p: Palette, view: &meeting_state::MeetingView, id: String) -> El {
     let status = control_status(s, view);
     let wire_id = crate::ui::hex::recording_id(s);
     let start_ms = crate::ui::hex::recording_start_ms(s);
-    let pause = pill::logo(p, false, status);
+    let pause = flat_logo(pause_logo(p, status)).focus_return("live-title");
     let unavailable = if s.native_backend_owns() {
         super::super::hex::stop_blocked(s)
     } else {
@@ -302,7 +346,7 @@ fn resume_capsule(
             meeting_state::MeetingState::Recording | meeting_state::MeetingState::Starting
         )
     });
-    let resume = pill::logo(p, true, RecordingStatus::Paused);
+    let resume = flat_logo(pill::logo(p, true, RecordingStatus::Paused));
     let resume = if another_records {
         resume
             .help_row("Another meeting is recording")
@@ -312,6 +356,9 @@ fn resume_capsule(
         resume
             .button_disabled(view.busy)
             .on_press(move |s: &mut State| {
+                if let Some(live) = s.live.as_mut() {
+                    live.generate_refused = None;
+                }
                 s.meeting_resume_for(Some(rendered_id.as_str()));
             })
     };
@@ -325,7 +372,11 @@ fn resume_capsule(
 }
 
 fn held_capsule(s: &State, p: Palette, view: &meeting_state::MeetingView) -> El {
-    let status = control_status(s, view);
+    let status = if s.hex_stop_pending() {
+        RecordingStatus::Paused
+    } else {
+        control_status(s, view)
+    };
     pill::view(
         p,
         status,
@@ -341,7 +392,10 @@ fn writing_capsule(s: &State, p: Palette, view: &meeting_state::MeetingView) -> 
 
 fn start_capsule(p: Palette) -> El {
     pill::logo_only(
-        pill::start_logo(p).on_press(|s: &mut State| s.new_meeting()),
+        pill::start_logo(p)
+            .fill(rune::Color::TRANSPARENT)
+            .border(0.0, rune::Color::TRANSPARENT)
+            .on_press(|s: &mut State| s.new_meeting()),
         p,
     )
 }
@@ -451,6 +505,10 @@ pub(in crate::ui) fn parts_control(s: &State, p: Palette) -> Option<El> {
                     pill::held_logo(p, status),
                     open_live_timer(s, &shown),
                 ));
+                visible = true;
+            }
+            meeting_state::Control::Pause(_) if s.on_live() && s.hex_stop_pending() => {
+                control = control.child(held_capsule(s, p, &shown));
                 visible = true;
             }
             meeting_state::Control::Pause(id) => {
@@ -593,7 +651,7 @@ fn generate_button(
         meeting_state::Control::Update(id) => ("Update notes", id),
         _ => unreachable!("next-step control"),
     };
-    let ink = p.soft;
+    let ink = p.button_ink;
     let rendered_id = id.clone();
     pressable(
         crate::ui::kit::live_pill::next_step_pill(
@@ -608,18 +666,52 @@ fn generate_button(
         .px(14.0)
         .gap(6.0)
         .center()
-        .fill(p.card)
-        .border(1.0, p.line)
+        .fill(p.button_fill)
         .shadow(4.0, 18.0, p.shadow),
     )
     .key("meeting-generate")
     .label(label)
     .help(label)
-    .hover(p.button_hover)
-    .press(p.button_pressed)
+    .hover(p.button_primary_hover)
+    .press(p.button_primary_pressed)
     .focus_ring(2.0, 2.0, p.accent)
     .button_disabled(view.busy)
-    .on_press(move |s: &mut State| s.meeting_generate_for(&rendered_id))
+    .on_press(move |s: &mut State| generate_pressed(s, &rendered_id))
+}
+
+/// Asks for the notes. On the live page a refusal stays beside the meeting's
+/// status instead of crossing the window as a banner.
+fn generate_pressed(s: &mut State, id: &str) {
+    let earlier = s.hex.error;
+    s.meeting_generate_for(id);
+    if !s.on_live() {
+        return;
+    }
+    let refused = s
+        .hex
+        .notes_error
+        .take_if(|(meeting, _)| meeting == id)
+        .map(|(_, error)| error)
+        .or_else(|| {
+            s.hex
+                .error
+                .take_if(|error| Some(*error) != earlier && *error != hex::stop::FINISHING)
+        });
+    if let Some(live) = s.live.as_mut() {
+        live.generate_refused = refused;
+    }
+}
+
+/// Why the last Generate press on this page was refused, while it still applies.
+pub(super) fn generate_refused(s: &State, p: Palette) -> Option<El> {
+    let refused = s.live.as_ref()?.generate_refused?;
+    next_step(s)?;
+    Some(
+        roles::SMALL
+            .wrap(refused, p.warn)
+            .key("live-generate-refused")
+            .role("alert"),
+    )
 }
 
 pub(in crate::ui) fn status(s: &State, p: Palette) -> Option<El> {
@@ -1407,8 +1499,8 @@ mod tests {
     }
 
     #[test]
-    fn stop_wait_shows_no_pill_or_facts_row() {
-        if run_isolated("stop_wait_shows_no_pill_or_facts_row") {
+    fn stop_wait_keeps_ask_until_notes_need_saving() {
+        if run_isolated("stop_wait_keeps_ask_until_notes_need_saving") {
             return;
         }
         let mut rt = navigate_to_live(Live::new(Phase::Recording, Default::default()));
@@ -1419,21 +1511,19 @@ mod tests {
         settle_transcript(&mut rt);
         assert!(rt.state.hex_stop_pending());
         assert_eq!(rt.state.live.as_ref().unwrap().phase, Phase::Recording);
-        let assert_no_nub_or_facts = |rt: &Runtime<State>| {
+        let assert_facts = |rt: &Runtime<State>, docked: bool| {
             assert!(rt.find("live-recording-clock").is_none());
             assert!(rt.find("live-facts-row").is_none());
             assert!(rt.find("live-title").is_some());
-            assert!(
-                rt.find("recording-pill-time").is_none(),
-                "no nub while a stop is pending"
-            );
-            assert!(rt.find("ask-pill").is_none(), "no Ask bar while stopping");
+            assert!(rt.find("meeting-pause").is_none());
+            assert_eq!(rt.find("recording-pill-line").is_some(), docked);
+            assert_eq!(rt.find("ask-pill").is_some(), docked);
         };
-        assert_no_nub_or_facts(&rt);
+        assert_facts(&rt, true);
         rt.update(|s, _| s.live.as_mut().unwrap().close_failed = true);
         settle_transcript(&mut rt);
         assert!(rt.state.hex_stop_pending());
-        assert_no_nub_or_facts(&rt);
+        assert_facts(&rt, false);
         isolated_process::acknowledge_pass();
     }
 
@@ -2047,6 +2137,96 @@ mod tests {
                 "Ask pill off the live page while recording at {size:?}"
             );
         }
+    }
+
+    /// Issue 1266: one shape beside the Ask bar, in one place in every state.
+    #[test]
+    fn recording_control_and_ask_bar_hold_one_place() {
+        let mut places = Vec::new();
+        for (reduced, dark) in [(false, false), (false, true), (true, false), (true, true)] {
+            for scene in ["recording", "paused", "resumed"] {
+                let mut rt = render_live_scene(scene);
+                rt.set_system_dark(dark);
+                rt.set_system_reduced_motion(reduced);
+                for open in [false, true] {
+                    rt.update(|s, _| s.ask_open = open);
+                    settle_transcript(&mut rt);
+                    let context = format!("{scene} open={open} reduced={reduced} dark={dark}");
+                    let capsule = transcript_element(&rt, "recording-logo-pill");
+                    let ask = transcript_element(&rt, "ask-pill");
+                    let (c, a) = (capsule.rect, ask.rect);
+                    assert_eq!((c[1], c[3]), (a[1], a[3]), "{context}");
+                    assert_eq!(capsule.radius, ask.radius, "{context}");
+                    assert!((a[0] - c[0] - c[2] - 12.0).abs() <= 0.5, "{context}");
+                    let (logo, mark) = if scene == "paused" {
+                        ("meeting-resume", "recording-pill-line")
+                    } else {
+                        ("meeting-pause", "recording-pill-wave")
+                    };
+                    let logo = transcript_element(&rt, logo);
+                    assert_eq!(logo.fill, rune::Color::TRANSPARENT, "{context}");
+                    let mark = transcript_element(&rt, mark);
+                    places.push((context, [c, a, logo.rect, mark.rect]));
+                }
+            }
+        }
+        for (context, place) in &places {
+            assert_eq!(*place, places[0].1, "{context} moved");
+        }
+    }
+
+    #[test]
+    fn only_the_recording_wave_moves() {
+        use RecordingStatus::{Paused, Recording, Unknown};
+        for (scene, reduced, status) in [
+            ("recording", false, Recording),
+            ("recording", true, Recording),
+            ("recording", false, Unknown),
+            ("paused", false, Paused),
+        ] {
+            let mut state = isolated_state();
+            super::super::parts_scene(&mut state, scene);
+            if status == Recording {
+                let mut seen = crate::ui::ask_switch_tests::hex_engine_recording();
+                let session = state.live.as_ref().unwrap().session.clone().unwrap();
+                seen.recording.as_mut().unwrap().id = Some(session.parts[0].id.clone());
+                state.hex.status = Some(Ok(seen));
+            }
+            assert_eq!(status_of(&state), status);
+            let mut rt = render_finishing(state);
+            rt.set_system_reduced_motion(reduced);
+            settle_transcript(&mut rt);
+            let place = |rt: &Runtime<State>| {
+                ["recording-logo-pill", "ask-pill"].map(|key| rt.presented(key).unwrap())
+            };
+            let (still, mut low) = (place(&rt), f32::MAX);
+            for _ in 0..28 {
+                rt.frame(0.05);
+                low = low.min(rt.presented_pose("recording-pill-mark").unwrap().scale());
+                assert_eq!(place(&rt), still, "{status:?}");
+            }
+            let moves = status == Recording && !reduced;
+            let seen = (low < 0.86, low == 1.0);
+            assert_eq!(seen, (moves, !moves), "{status:?} {reduced} {low}");
+        }
+    }
+
+    #[test]
+    fn refused_generate_stays_beside_the_meeting_status() {
+        let mut rt = render_live_scene("paused");
+        let p = theme::palette(Env::default().system_dark);
+        assert_eq!(
+            transcript_element(&rt, "meeting-generate").fill,
+            p.button_fill
+        );
+        click(&mut rt, "meeting-generate");
+        settle_transcript(&mut rt);
+        let refused = transcript_element(&rt, "live-generate-refused");
+        assert!(refused.text.unwrap().starts_with("Wait for the recorder"));
+        assert!(rt.find("hex-error").is_none());
+        rt.update(|s, _| super::super::parts_scene(s, "recording"));
+        settle_transcript(&mut rt);
+        assert!(rt.find("live-generate-refused").is_none());
     }
 
     #[test]

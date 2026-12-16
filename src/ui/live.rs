@@ -382,6 +382,8 @@ pub struct Live {
     pub close_failed: bool,
     pub(super) start_failed: bool,
     retirement_error: Option<i64>,
+    /// Why the last Generate press on this page was refused.
+    generate_refused: Option<&'static str>,
     saves: Arc<Mutex<Vec<SaveResult>>>,
     queued: VecDeque<String>,
 }
@@ -567,6 +569,7 @@ impl Live {
             close_failed: false,
             start_failed: false,
             retirement_error: None,
+            generate_refused: None,
             saves: Arc::new(Mutex::new(Vec::new())),
             queued: VecDeque::new(),
         }
@@ -2229,7 +2232,8 @@ fn notes_view(s: &State, k: &Kit, p: Palette, narrow: bool, more: Option<El>) ->
         .w_full()
         .items_start()
         .gap(8.0)
-        .child(head);
+        .child(head)
+        .children(recording_control::generate_refused(s, p));
     if close_failed || matches!(&saving, Some(Saving::Failed(_))) {
         let recovered = s
             .live
@@ -2641,7 +2645,7 @@ fn plain_notes(notes: &str, p: Palette) -> El {
     }))
 }
 
-/// The user's own notes as paragraphs in a quiet card, with a small caption. Shared with the
+/// The user's own notes as paragraphs on the page, with a small caption. Shared with the
 /// meeting page.
 pub fn your_notes(notes: &str, p: Palette) -> El {
     let mut body = col().w_full().gap(6.0);
@@ -2655,11 +2659,6 @@ pub fn your_notes(notes: &str, p: Palette) -> El {
     col()
         .w_full()
         .gap(10.0)
-        .px(22.0)
-        .py(16.0)
-        .radius(16.0)
-        .fill(p.card)
-        .border(1.0, p.line)
         .child(roles::SECTION.wrap("Your notes", p.ink))
         .child(body)
 }

@@ -132,7 +132,7 @@ pub fn visible_copy(
         if !fallback {
             let routing = job.routing_message();
             if !routing.is_empty() {
-                return Some(("Summary used Hex coverage", routing));
+                return Some(("Summary used the recorder's transcript", routing));
             }
             let translation = job.translation_message();
             return (!translation.is_empty())
@@ -288,7 +288,12 @@ pub fn list_label(job: &Job) -> Option<&'static str> {
 }
 fn request_button(title: &str, id: &str, mode: Request, key: &str, s: &State, p: Palette) -> El {
     let id = id.to_string();
-    let b = widgets::button(title, key, ButtonRole::Secondary, p).self_start();
+    let role = if key == "notes-state-retry" {
+        ButtonRole::Primary
+    } else {
+        ButtonRole::Secondary
+    };
+    let b = widgets::button(title, key, role, p).self_start();
     if s.ai_notes.pending.is_some() {
         b.dim(0.5)
     } else {
@@ -533,7 +538,13 @@ fn banner_with(s: &State, id: &str, job: &Job, p: Palette, show_engine: bool) ->
     if matches!(job.state, JobState::Running | JobState::Queued) {
         return Some(progress(title, p));
     }
-    let mut c = widgets::banner(title, copy, kind, p).key("notes-state-banner");
+    let retry = can_retry(&job.state);
+    let open = s.ai_notes.details.contains(id);
+    let mut c = if retry {
+        failed_strip(s, id, job, title, p).children(open.then(|| roles::SMALL.wrap(copy, p.ink)))
+    } else {
+        widgets::banner(title, copy, kind, p).key("notes-state-banner")
+    };
     if show_engine && matches!(job.state, JobState::Done { fallback: true, .. }) {
         let engine = engine_message(job);
         if !engine.is_empty() {
@@ -571,38 +582,19 @@ fn banner_with(s: &State, id: &str, job: &Job, p: Palette, show_engine: bool) ->
         | JobState::HelperAuth { .. }
         | JobState::HelperLimit { .. } => {
             has_action = true;
-            buttons = buttons
-                .child(request_button(
-                    "Try again",
-                    id,
-                    job.retry_request(),
-                    "notes-state-retry",
-                    s,
+            buttons = buttons.child(
+                widgets::button(
+                    "Choose an AI tool",
+                    "notes-state-settings",
+                    ButtonRole::Secondary,
                     p,
-                ))
-                .child(
-                    widgets::button(
-                        "Choose an AI tool",
-                        "notes-state-settings",
-                        ButtonRole::Secondary,
-                        p,
-                    )
-                    .on_press(|s: &mut State| s.open_ai_notes()),
                 )
+                .on_press(|s: &mut State| s.open_ai_notes()),
+            )
         }
-        JobState::TimedOut | JobState::BadOutput | JobState::ContextTooLong { .. } => {
+        JobState::BadOutput => {
             has_action = true;
-            buttons = buttons.child(request_button(
-                "Try again",
-                id,
-                job.retry_request(),
-                "notes-state-retry",
-                s,
-                p,
-            ));
-            if job.state == JobState::BadOutput {
-                buttons = buttons.child(edit_button(p));
-            }
+            buttons = buttons.child(edit_button(p));
         }
         JobState::TooLong { .. } => {
             has_action = true;
@@ -626,28 +618,14 @@ fn banner_with(s: &State, id: &str, job: &Job, p: Palette, show_engine: bool) ->
         }
         _ => {}
     }
-    if let JobState::BackendError { exit: Some(_), .. } = job.state {
-        has_action = true;
-        let key = id.to_string();
-        buttons = buttons.child(
-            widgets::button("Details", "notes-error-details", ButtonRole::Secondary, p)
-                .expanded(s.ai_notes.details.contains(id))
-                .self_start()
-                .on_press(move |s: &mut State| {
-                    if !s.ai_notes.details.remove(&key) {
-                        s.ai_notes.details.insert(key.clone());
-                    }
-                }),
-        );
-    }
     let codex = use_codex_button(s, id, job, "notes-use-codex", p);
-    if has_action || codex.is_some() {
+    if (has_action || codex.is_some()) && (open || !retry) {
         c = c.child(buttons.children(codex));
     }
     if let JobState::BackendError {
         exit: Some(code), ..
     } = job.state
-        && s.ai_notes.details.contains(id)
+        && open
     {
         c = c.child(roles::META.wrap(
             format!("The summary tool ended with exit code {code}."),
@@ -662,6 +640,52 @@ fn banner_with(s: &State, id: &str, job: &Job, p: Palette, show_engine: bool) ->
     }
     Some(c)
 }
+
+/// Failures the same request can recover from.
+fn can_retry(state: &JobState) -> bool {
+    is_failure(state)
+        && !matches!(
+            state,
+            JobState::HelperUnavailableOnLinux | JobState::InputBlocked | JobState::TooLong { .. }
+        )
+}
+
+/// A failed summary as one calm row with one retry. Details opens the cause and
+/// the other ways forward.
+fn failed_strip(s: &State, id: &str, job: &Job, title: &str, p: Palette) -> El {
+    use crate::ui::kit::notice::{NoticeVariant, notice_surface};
+    let key = id.to_string();
+    let details = button("Details", "notes-error-details", p)
+        .expanded(s.ai_notes.details.contains(id))
+        .on_press(move |s: &mut State| {
+            if !s.ai_notes.details.remove(&key) {
+                s.ai_notes.details.insert(key.clone());
+            }
+        });
+    let retry = job.retry_request();
+    notice_surface(NoticeVariant::Info, p)
+        .key("notes-state-banner")
+        .gap(super::kit::tokens::Space::X12)
+        .child(
+            row()
+                .w_full()
+                .flex_wrap()
+                .gaps(8.0, 8.0)
+                .items_center()
+                .child(super::icons::draw(&super::icons::WARNING, 16.0, p.warn))
+                .child(roles::NAME.wrap(title, p.ink).grow(1.0).role("alert"))
+                .child(details)
+                .child(request_button(
+                    "Try again",
+                    id,
+                    retry,
+                    "notes-state-retry",
+                    s,
+                    p,
+                )),
+        )
+}
+
 fn edit_button(p: Palette) -> El {
     widgets::pressable(
         row()
@@ -802,6 +826,9 @@ mod tests {
         });
         rt.frame(0.0);
         assert!(rt.find("notes-state-retry").is_some());
+        assert!(rt.find("notes-state-settings").is_none());
+        rt.update(|s, _| assert!(s.ai_notes.details.insert(ID.into())));
+        rt.frame(0.0);
         assert!(rt.find("notes-state-settings").is_some());
     }
 
@@ -917,7 +944,7 @@ mod tests {
             ));
             let (label, text) =
                 visible_copy(job, None, false).expect("routing warning must remain visible");
-            assert_eq!(label, "Summary used Hex coverage");
+            assert_eq!(label, "Summary used the recorder's transcript");
             assert!(text.contains(reason), "{case}: {text}");
             assert!(!text.contains("default instructions"));
         }
@@ -937,7 +964,7 @@ mod tests {
             ),
             (
                 false,
-                "Summary used Hex coverage",
+                "Summary used the recorder's transcript",
                 "Hindi and Telugu models are not installed yet",
             ),
         ] {

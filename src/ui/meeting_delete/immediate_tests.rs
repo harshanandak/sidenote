@@ -145,7 +145,7 @@ fn saved_page_delete_moves_without_a_confirm_and_offers_eight_second_undo() {
     hex.join().unwrap();
     let (message, end) = rt.state.toast.as_ref().unwrap();
     let quick_undo = Duration::from_secs(8);
-    assert_eq!(message, "Meeting moved to Deleted meetings");
+    assert_eq!(message, "Meeting moved to Deleted notes");
     assert!((before + quick_undo..=Instant::now() + quick_undo).contains(end));
     assert!(rt.state.selected.is_none() && rt.state.meetings.is_empty());
     let suppressed = core::meeting_delete::suppressed_ids(&root).unwrap();
