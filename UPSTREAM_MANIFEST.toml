@@ -1,0 +1,168 @@
+# Where Sidenote's upstream code comes from and the revision each piece matches.
+# tools/check_upstream_seam.py validates this file; tools/hex_upstream_watch.py
+# reports what upstream changed since. After porting a commit, add it to the file's
+# `ported` list; after a full resync, move the `upstream` revision and clear the
+# ported commits it covers. An `upstream` path without @revision is at base_sha.
+
+# Zone 1 (port) holds code adapted from Hex and must not depend on zone 3.
+# Zone 2 (interop) reads Hex's folders or talks to Hex. Zone 3 is the product.
+[zones]
+port = ["crates/sidenote-asr/src", "crates/sidenote-recorder/src"]
+interop = ["src/core/recording_source", "src/hex_engine", "src/recorder"]
+product = ["src/core", "src/ui"]
+
+[repos.hex]
+url = "https://github.com/anomalyco/hex"
+branch = "dev"
+# The original ports name 007218615, an unpublished local commit. This is its public parent.
+base_sha = "e8cbeb9805616d053d44a0a1ca850156076b7ad1"
+# Commits up to here were already considered as new-feature candidates.
+last_reviewed_sha = "2bf034f55949a34fa89797bdc426e202c4948dcd"
+watch = ["src/audio", "src/meeting", "src/meeting.rs", "src/transcription"]
+ignore = ["android/*", "ios/*", "macos/*", "site/*", "*.swift", "*macos*", "src/dictation*"]
+
+# Compared with the revision Hex pins: Hex's patches live on side branches, not main.
+[repos.transcribe_cpp]
+url = "https://github.com/anomalyco/transcribe.cpp"
+pinned_sha = "48a100638f108a5c65ebce08658fb05a08cdf000"
+cargo = ["crates/sidenote-asr/Cargo.toml"]
+ignore = ["*android*", "*metal*", "*macos*", "*.swift", "bindings/swift/*"]
+
+[repos.rune]
+url = "https://github.com/anomalyco/rune"
+pinned_sha = "43cf61152dfef33c074ebe063853400f2c7001a5"
+cargo = ["Cargo.toml"]
+
+[[files]]
+local = "crates/sidenote-asr/src/engine.rs"
+upstream = [
+  "src/transcription/gguf_session.rs",
+  "src/transcription/local_transcriber.rs",
+  "src/transcription/engine/pause_chunks.rs@ed2191443ccf9bc5f5adf18f22129827a2c55856",
+]
+ported = ["3c39a2ef3de40048088335c9e22f86084e57ce4b", "45ae4612f3d34b67ee81744c0e331bb43a25a3f2", "fdc7ac86d009f8409d1b6aff4608352504299d1b"]
+
+[[files]]
+local = "crates/sidenote-asr/src/vad.rs"
+upstream = ["src/transcription/speech_detector.rs@68f866e9c77bfd86b2b4b6d32f6a9fc207768a78"]
+
+[[files]]
+local = "crates/sidenote-recorder/src/announcements.rs"
+upstream = ["src/meeting/transcript/announcements.rs@80b2f786e4b040e903d80ce06b99e8acd9a42b5e"]
+
+[[files]]
+local = "crates/sidenote-recorder/src/artifacts.rs"
+upstream = ["src/transcription/artifacts.rs"]
+
+[[files]]
+local = "crates/sidenote-recorder/src/capture/loopback.rs"
+upstream = ["src/meeting/windows.rs"]
+
+[[files]]
+local = "crates/sidenote-recorder/src/capture/wasapi.rs"
+upstream = [
+  "src/audio/wasapi_capture.rs",
+  "src/audio/input_format.rs",
+  "src/audio/call_input.rs",
+  "src/audio/mix_format.rs",
+]
+
+[[files]]
+local = "crates/sidenote-recorder/src/delta.rs"
+upstream = ["src/meeting/delta.rs"]
+
+[[files]]
+local = "crates/sidenote-recorder/src/dsp.rs"
+upstream = ["src/audio/input_level.rs", "src/audio/mix_format.rs", "src/dictation.rs"]
+
+[[files]]
+local = "crates/sidenote-recorder/src/echo.rs"
+upstream = ["src/meeting/echo.rs"]
+
+[[files]]
+local = "crates/sidenote-recorder/src/echo_words.rs"
+upstream = [
+  "src/meeting/transcript/echo_words.rs@80b2f786e4b040e903d80ce06b99e8acd9a42b5e",
+  "src/meeting/transcript/seam.rs@80b2f786e4b040e903d80ce06b99e8acd9a42b5e",
+]
+
+[[files]]
+local = "crates/sidenote-recorder/src/folder.rs"
+upstream = ["src/meeting.rs"]
+ported = ["09cec5f51150e7848c52c5f2536cc7e95e6360ad"]
+
+[[files]]
+local = "crates/sidenote-recorder/src/found_models.rs"
+upstream = ["src/transcription/found_models.rs", "src/transcription/custom_models.rs"]
+ported = ["61e701856bc25a3bf8cb5b5dbbd5d81f5b3301cd"]
+
+[[files]]
+local = "crates/sidenote-recorder/src/gguf_header.rs"
+upstream = ["src/transcription/gguf_header.rs"]
+ported = ["61e701856bc25a3bf8cb5b5dbbd5d81f5b3301cd"]
+
+[[files]]
+local = "crates/sidenote-recorder/src/hex_models.rs"
+upstream = ["src/app_paths.rs", "src/transcription/models.rs"]
+
+[[files]]
+local = "crates/sidenote-recorder/src/idle_sleep.rs"
+upstream = ["src/audio/idle_sleep.rs"]
+
+[[files]]
+local = "crates/sidenote-recorder/src/languages.rs"
+upstream = ["src/transcription/languages.rs"]
+
+[[files]]
+local = "crates/sidenote-recorder/src/model_details.rs"
+upstream = ["src/transcription/model_details.rs"]
+
+[[files]]
+local = "crates/sidenote-recorder/src/models.rs"
+upstream = ["src/transcription/models.rs", "src/transcription/artifacts.rs"]
+
+[[files]]
+local = "crates/sidenote-recorder/src/pause_seams.rs"
+upstream = [
+  "src/transcription/engine/pause_seams.rs@3bc50603791ad9423d657a30753b5a5d62a83677",
+  "src/transcription/engine/pause_casing.rs@3bc50603791ad9423d657a30753b5a5d62a83677",
+]
+
+[[files]]
+local = "crates/sidenote-recorder/src/retention.rs"
+upstream = ["src/meeting/retention.rs", "src/app_settings/meetings.rs"]
+
+[[files]]
+local = "crates/sidenote-recorder/src/segment.rs"
+upstream = ["src/transcription/pause_segmenter.rs"]
+
+[[files]]
+local = "crates/sidenote-recorder/src/session.rs"
+upstream = [
+  "src/meeting/capture.rs",
+  "src/meeting.rs",
+  "src/meeting/transcript/rolling.rs@3c39a2ef3de40048088335c9e22f86084e57ce4b",
+]
+ported = ["3c39a2ef3de40048088335c9e22f86084e57ce4b", "b09efa75e0becc094ecad1067b54ea73dd21279e", "80b2f786e4b040e903d80ce06b99e8acd9a42b5e"]
+
+[[files]]
+local = "crates/sidenote-recorder/src/silence_phrase.rs"
+upstream = ["src/transcription/subtitle_credits.rs@fdc7ac86d009f8409d1b6aff4608352504299d1b"]
+
+[[files]]
+local = "crates/sidenote-recorder/src/tags.rs"
+upstream = ["src/meeting/tags.rs@09cec5f51150e7848c52c5f2536cc7e95e6360ad"]
+
+[[files]]
+local = "crates/sidenote-recorder/src/track.rs"
+upstream = ["src/meeting.rs", "src/meeting/audio_writer.rs@b09efa75e0becc094ecad1067b54ea73dd21279e"]
+ported = ["b09efa75e0becc094ecad1067b54ea73dd21279e"]
+
+[[files]]
+local = "crates/sidenote-recorder/src/warning.rs"
+upstream = ["src/meeting/warning.rs"]
+
+[[files]]
+local = "crates/sidenote-recorder/src/watcher.rs"
+upstream = ["src/meeting/runtime.rs", "src/meeting/watcher.rs"]
+ported = ["12157b471d555c0759861efa61a71453dfcd537d"]
