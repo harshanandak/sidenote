@@ -662,7 +662,6 @@ fn reading_transcript_row(
     show_time: bool,
     (time_width, speaker_column): (Option<f32>, bool),
     named: impl FnOnce(El) -> El,
-    hit: bool,
     p: Palette,
 ) -> El {
     let time = (show_time && !line.at.is_empty()).then(|| {
@@ -717,8 +716,7 @@ fn reading_transcript_row(
             )
             .child(col().grow(1.0).min_w(0.0).child(body).children(language))
     };
-    let entry = entry.w_full();
-    if hit { entry.fill(p.hit) } else { entry }
+    entry.w_full()
 }
 
 #[cfg(test)]
@@ -1061,9 +1059,9 @@ impl<'a> TranscriptRowBuilder<'a> {
                 show_time,
                 self.columns,
                 named,
-                hit,
                 p,
             );
+            let row = if hit { row.fill(p.hit) } else { row };
             return [gap, Some(row.key(key))];
         }
         let near = self
