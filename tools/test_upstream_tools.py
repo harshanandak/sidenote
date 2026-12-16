@@ -19,7 +19,6 @@ product = ["src/core", "src/ui"]
 [repos.hex]
 url = "https://example.test/hex"
 base_sha = "{BASE}"
-last_reviewed_sha = "{BASE}"
 [repos.transcribe_cpp]
 url = "https://example.test/cpp"
 pinned_sha = "{CPP}"
@@ -42,6 +41,7 @@ class SeamTests(unittest.TestCase):
         for zone in ("src/core", "src/ui", "src/recorder"):
             (self.root / zone).mkdir(parents=True)
         self.write("UPSTREAM_MANIFEST.toml", MANIFEST)
+        self.write("UPSTREAM_SYNC_STATE.toml", f'cursor = "{BASE}"\n[commits]\n')
         self.write("THIRD_PARTY_NOTICES.md",
                    f"https://example.test/hex {BASE} crates/rec https://example.test/cpp/tree/{CPP}")
         self.write("Cargo.toml", f'[patch.crates-io]\nw = {{ git = "https://example.test/rune", rev = "{RUNE}" }}\n')
@@ -103,6 +103,12 @@ class SeamTests(unittest.TestCase):
         self.replace("UPSTREAM_MANIFEST.toml", 'echo.rs"]', 'echo.rs@abc123"]')
         self.assert_problem("'abc123' is not a full commit SHA")
 
+    def test_malformed_sync_state_fails(self):
+        self.write("UPSTREAM_SYNC_STATE.toml",
+                   f'cursor = "abc"\n[commits]\n{CPP} = {{ pr = 1, status = "maybe", note = "x" }}\n')
+        self.assert_problem("'abc' is not a full commit SHA")
+        self.assert_problem(f"{CPP} needs a pr")
+
 
 class WatchTests(unittest.TestCase):
     def setUp(self):
@@ -134,18 +140,20 @@ class WatchTests(unittest.TestCase):
         self.commit(hex_dir, "mac only", "src/meeting/macos.rs", "1\n")
         self.commit(hex_dir, "dictation only", "src/dictation.rs", "1\n")
         self.commit(hex_dir, "new feature", "src/meeting/chapters.rs", "1\n")
+        decided = self.commit(hex_dir, "decided against", "src/meeting/echo.rs", "3\n4\n")
+        state = {"cursor": ported, "commits": {decided: {"pr": 1, "status": "skipped", "note": "x"}}}
         manifest = {"repos": {
-            "hex": {"url": "https://h", "branch": "dev", "base_sha": base, "last_reviewed_sha": ported,
+            "hex": {"url": "https://h", "branch": "dev", "base_sha": base,
                     "watch": ["src/meeting"], "ignore": ["*macos*", "src/dictation*"]},
             "transcribe_cpp": {"url": "https://c", "pinned_sha": ours, "ignore": ["*.swift"]}},
             "files": [{"local": "a/echo.rs", "ported": [ported],
                        "upstream": ["src/meeting/echo.rs", "src/dictation.rs"]}]}
-        text = watch.digest(manifest, hex_dir, cpp, self.root)
+        text = watch.digest(manifest, state, hex_dir, cpp, self.root)
         files, fresh = text.split("## New commits")
         self.assertIn("echo fix", files)
         self.assertIn("new feature", fresh)
         self.assertIn("engine fix", fresh)
-        for noise in ("already ported", "mac only", "dictation only", "swift only"):
+        for noise in ("already ported", "mac only", "dictation only", "swift only", "decided against"):
             self.assertNotIn(noise, text)
         self.assertIn("+3", (self.root / "echo--src-meeting-echo.rs.patch").read_text(encoding="utf-8"))
 

@@ -1,6 +1,6 @@
 """Report what Hex and transcribe.cpp changed since the revisions Sidenote ported.
 
-Reads UPSTREAM_MANIFEST.toml and prints a Markdown digest: unported commits per
+Reads UPSTREAM_MANIFEST.toml and UPSTREAM_SYNC_STATE.toml and prints a Markdown digest: unported commits per
 ported file, new commits in Hex's watched folders, and commits between Sidenote's
 transcribe.cpp pin and the one Hex uses. --patches DIR also writes each file's
 upstream diff. Upstream is fetched into a temporary folder, or into --cache DIR.
@@ -15,7 +15,12 @@ import tempfile
 import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
+MANIFEST, STATE = "UPSTREAM_MANIFEST.toml", "UPSTREAM_SYNC_STATE.toml"
 CPP_PIN = re.compile(r'^transcribe-cpp\s*=\s*\{[^}\n]*\brev\s*=\s*"([0-9a-f]{40})"', re.MULTILINE)
+
+
+def load(root, name):
+    return tomllib.loads((root / name).read_text(encoding="utf-8"))
 
 
 def git(repo, *args):
@@ -52,8 +57,8 @@ def commit_lines(url, found):
     return [f"- [{sha[:9]}]({url}/commit/{sha}) {subject}" for sha, subject in found]
 
 
-def file_section(repo, hex_repo, entry, head, patches):
-    lines, ported = [], set(entry.get("ported", []))
+def file_section(repo, hex_repo, entry, head, patches, decided):
+    lines, ported = [], {*entry.get("ported", []), *decided}
     for item in entry["upstream"]:
         path, _, base = item.partition("@")
         base = base or hex_repo["base_sha"]
@@ -71,16 +76,17 @@ def file_section(repo, hex_repo, entry, head, patches):
     return ["", f"### {entry['local']}", *lines] if lines else []
 
 
-def digest(manifest, hex_dir, cpp_dir, patches=None):
+def digest(manifest, state, hex_dir, cpp_dir, patches=None):
     hex_repo, cpp = manifest["repos"]["hex"], manifest["repos"]["transcribe_cpp"]
     head = git(hex_dir, "rev-parse", hex_repo["branch"]).strip()
     out = ["# Upstream digest", "", f"Hex `{hex_repo['branch']}` is at {head[:9]}.", "",
            "## Ported files with upstream changes"]
-    sections = [file_section(hex_dir, hex_repo, entry, head, patches) for entry in manifest["files"]]
+    sections = [file_section(hex_dir, hex_repo, entry, head, patches, state["commits"]) for entry in manifest["files"]]
     out += [line for section in sections for line in section] or ["", "None."]
 
-    reviewed = hex_repo["last_reviewed_sha"]
-    fresh = commits(hex_dir, reviewed, head, hex_repo["watch"], hex_repo["ignore"])
+    reviewed = state["cursor"]
+    fresh = [commit for commit in commits(hex_dir, reviewed, head, hex_repo["watch"], hex_repo["ignore"])
+             if commit[0] not in state["commits"]]
     out += ["", f"## New commits in watched folders since {reviewed[:9]}", "",
             *(commit_lines(hex_repo["url"], fresh) or ["None."])]
 
@@ -99,7 +105,7 @@ def main():
     parser.add_argument("--cache", type=Path, help="keep the upstream clones here between runs")
     parser.add_argument("--patches", type=Path, help="write one upstream diff per changed file here")
     args = parser.parse_args()
-    manifest = tomllib.loads((ROOT / "UPSTREAM_MANIFEST.toml").read_text(encoding="utf-8"))
+    manifest, state = load(ROOT, MANIFEST), load(ROOT, STATE)
     if args.patches:
         args.patches.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temporary:
@@ -107,7 +113,7 @@ def main():
         cache.mkdir(parents=True, exist_ok=True)
         clones = [fetch(manifest["repos"][key]["url"], cache / f"{key}.git") for key in ("hex", "transcribe_cpp")]
         sys.stdout.reconfigure(encoding="utf-8")
-        sys.stdout.write(digest(manifest, *clones, args.patches))
+        sys.stdout.write(digest(manifest, state, *clones, args.patches))
 
 
 if __name__ == "__main__":

@@ -1,8 +1,8 @@
 # Where Sidenote's upstream code comes from and the revision each piece matches.
 # tools/check_upstream_seam.py validates this file; tools/hex_upstream_watch.py
-# reports what upstream changed since. After porting a commit, add it to the file's
-# `ported` list; after a full resync, move the `upstream` revision and clear the
-# ported commits it covers. An `upstream` path without @revision is at base_sha.
+# reports what upstream changed since. tools/hex_sync.py ports a Hex PR and records
+# it in UPSTREAM_SYNC_STATE.toml; `ported` lists hold the ports made before that
+# file. After a full resync, move the `upstream` revision. An `upstream` path without @revision is at base_sha.
 
 # Zone 1 (port) holds code adapted from Hex and must not depend on zone 3.
 # Zone 2 (interop) reads Hex's folders or talks to Hex. Zone 3 is the product.
@@ -16,8 +16,6 @@ url = "https://github.com/anomalyco/hex"
 branch = "dev"
 # The original ports name 007218615, an unpublished local commit. This is its public parent.
 base_sha = "e8cbeb9805616d053d44a0a1ca850156076b7ad1"
-# Commits up to here were already considered as new-feature candidates.
-last_reviewed_sha = "3583bf2eeacdbceccf4f6acc91376942ee973d0a"
 watch = ["src/audio", "src/meeting", "src/meeting.rs", "src/transcription"]
 ignore = ["android/*", "ios/*", "macos/*", "site/*", "*.swift", "*macos*", "src/dictation*"]
 
