@@ -6,7 +6,7 @@ use super::kit::button::{ButtonVariant, button};
 use super::kit::tokens::Space;
 use super::widgets::ButtonDisabled;
 use super::{Event, State, roles, theme::Palette};
-use rune::{El, FileDialogError, FileDialogOptions, Tx, col, row};
+use rune::{El, Tx, col, row};
 use sidenote::core::import::{
     self as importers, ImportOptions, ImportPreview, MAX_CSV_BYTES, RowAction, hex_folder,
 };
@@ -18,7 +18,7 @@ use std::{
 pub(super) const KEY: &str = "import-meetings";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Kind {
+pub enum Kind {
     Granola,
     Hex,
 }
@@ -47,6 +47,7 @@ pub struct Done {
 
 #[derive(Debug)]
 pub enum Msg {
+    Picked(Kind, Option<PathBuf>),
     Previewed(Result<Preview, String>),
     Imported(Result<Done, String>),
 }
@@ -62,10 +63,21 @@ enum Phase {
     Failed(String),
 }
 
-#[derive(Default)]
 pub(super) struct Import {
     phase: Phase,
     pending_toast: Option<String>,
+    /// Blocks until the user answers, so it runs on the worker. Tests replace it.
+    picker: fn(Kind) -> Option<PathBuf>,
+}
+
+impl Default for Import {
+    fn default() -> Self {
+        Self {
+            phase: Phase::Idle,
+            pending_toast: None,
+            picker: open_picker,
+        }
+    }
 }
 
 impl Import {
@@ -74,6 +86,24 @@ impl Import {
             self.phase,
             Phase::Picking | Phase::Reading | Phase::Importing
         )
+    }
+}
+
+fn open_picker(kind: Kind) -> Option<PathBuf> {
+    let dialog = rfd::FileDialog::new();
+    match kind {
+        Kind::Granola => dialog
+            .set_title("Choose a Granola CSV export")
+            .add_filter("CSV", &["csv"])
+            .pick_file(),
+        Kind::Hex => {
+            let dialog = dialog.set_title("Choose a Hex folder");
+            match hex_folder::detect() {
+                Some(folder) => dialog.set_directory(folder),
+                None => dialog,
+            }
+            .pick_folder()
+        }
     }
 }
 
@@ -206,39 +236,13 @@ impl State {
         });
     }
 
-    fn pick_import(&mut self, kind: Kind, tx: &mut Tx) {
+    fn pick_import(&mut self, kind: Kind) {
         if self.import.busy() {
             return;
         }
         self.import.phase = Phase::Picking;
-        let answer = move |s: &mut State,
-                           picked: Result<Option<PathBuf>, FileDialogError>,
-                           _: &mut Tx| {
-            match picked {
-                Ok(Some(path)) => s.preview_import(kind, path),
-                Ok(None) => s.import.phase = Phase::Idle,
-                Err(error) => {
-                    s.import.phase = Phase::Failed(format!("Could not open the picker: {error}."));
-                }
-            }
-        };
-        match kind {
-            Kind::Granola => {
-                let options = FileDialogOptions {
-                    title: "Choose a Granola CSV export".into(),
-                    ..Default::default()
-                };
-                tx.open_file(options.filter("CSV", &["csv"]), answer);
-            }
-            Kind::Hex => {
-                let options = FileDialogOptions {
-                    title: "Choose a Hex folder".into(),
-                    directory: hex_folder::detect(),
-                    ..Default::default()
-                };
-                tx.open_folder(options, answer);
-            }
-        }
+        let picker = self.import.picker;
+        self.import_worker(move |_, _| Msg::Picked(kind, picker(kind)));
     }
 
     fn preview_import(&mut self, kind: Kind, path: PathBuf) {
@@ -269,6 +273,8 @@ impl State {
     /// Refreshes after a stopped import too, because it can still have added meetings.
     pub(super) fn import_event(&mut self, msg: Msg) {
         self.import.phase = match msg {
+            Msg::Picked(kind, Some(path)) => return self.preview_import(kind, path),
+            Msg::Picked(_, None) => Phase::Idle,
             Msg::Previewed(Ok(preview)) => Phase::Ready(preview),
             Msg::Previewed(Err(error)) => Phase::Failed(error),
             Msg::Imported(result) => {
@@ -340,7 +346,7 @@ fn source_row(s: &State, kind: Kind, p: Palette) -> El {
                 .key(key)
                 .label(label)
                 .button_disabled(s.import.busy())
-                .on_press(move |s: &mut State, tx: &mut Tx| s.pick_import(kind, tx)),
+                .on_press(move |s: &mut State| s.pick_import(kind)),
         )
 }
 

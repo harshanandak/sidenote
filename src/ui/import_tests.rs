@@ -3,7 +3,7 @@ use crate::ui::{
     hex::settings::{Page, navigate, tests::settings_runtime},
     isolated_process,
 };
-use rune::{FileDialogKind, Runtime};
+use rune::Runtime;
 use std::time::{Duration, Instant};
 
 const CSV: &str = "id,title,date,summary,transcript\n\
@@ -34,11 +34,31 @@ fn tap(rt: &mut Runtime<State>, key: &str) {
     rt.frame(0.1);
 }
 
-fn pick(rt: &mut Runtime<State>, key: &str, kind: FileDialogKind, path: Option<PathBuf>) {
+fn export() -> PathBuf {
+    sidenote::core::state_dir().join("export.csv")
+}
+
+fn hex_root() -> PathBuf {
+    sidenote::core::state_dir().join("hex-source")
+}
+
+/// Presses the source's button with the dialog answered by its synthetic path.
+fn pick(rt: &mut Runtime<State>, key: &str) {
+    rt.state.import.picker = |kind| {
+        Some(match kind {
+            Kind::Granola => export(),
+            Kind::Hex => hex_root(),
+        })
+    };
     tap(rt, key);
-    assert_eq!(rt.file_dialog().map(|(kind, _)| kind), Some(kind));
-    rt.resolve_file_dialog(path).unwrap();
-    rt.frame(0.1);
+    wait(rt);
+}
+
+fn cancel(rt: &mut Runtime<State>, key: &str) {
+    rt.state.import.picker = |_| None;
+    tap(rt, key);
+    wait(rt);
+    assert!(matches!(rt.state.import.phase, Phase::Idle));
 }
 
 /// Delivers the worker's answer the way the window's poll does.
@@ -70,16 +90,9 @@ fn granola_file_previews_then_imports_once() {
     if in_parent("granola_file_previews_then_imports_once") {
         return;
     }
-    let file = sidenote::core::state_dir().join("export.csv");
-    std::fs::write(&file, CSV).unwrap();
+    std::fs::write(export(), CSV).unwrap();
     let mut rt = runtime();
-    pick(
-        &mut rt,
-        "import-granola",
-        FileDialogKind::Open,
-        Some(file.clone()),
-    );
-    wait(&mut rt);
+    pick(&mut rt, "import-granola");
     assert!(shows(&rt, "2 meetings ready to import"));
     assert!(shows(&rt, "1 meeting repeated in this file"));
     assert_eq!(saved(), 0, "a preview writes nothing");
@@ -90,8 +103,7 @@ fn granola_file_previews_then_imports_once() {
     assert_eq!(rt.state.toast.as_ref().unwrap().0, "Imported 2 meetings");
     assert!(rt.find("import-preview").is_none());
 
-    pick(&mut rt, "import-granola", FileDialogKind::Open, Some(file));
-    wait(&mut rt);
+    pick(&mut rt, "import-granola");
     assert!(shows(&rt, "Nothing new to import"));
     assert!(rt.find("import-confirm").is_none());
     tap(&mut rt, "import-cancel");
@@ -105,12 +117,11 @@ fn hex_folder_previews_then_imports() {
     if in_parent("hex_folder_previews_then_imports") {
         return;
     }
-    let root = tempfile::tempdir().unwrap();
     for (id, status) in [
         ("1765000000000-12", "complete"),
         ("1765100000000-34", "recording"),
     ] {
-        let folder = root.path().join("meetings").join(id);
+        let folder = hex_root().join("meetings").join(id);
         std::fs::create_dir_all(&folder).unwrap();
         let manifest = format!(r#"{{"id":"{id}","title":"Planning","status":"{status}"}}"#);
         let line = r#"{"source":"system","start_ms":1000,"end_ms":2000,"text":"Synthetic words"}"#;
@@ -119,13 +130,7 @@ fn hex_folder_previews_then_imports() {
         std::fs::write(folder.join("transcript.md"), "Synthetic words").unwrap();
     }
     let mut rt = runtime();
-    pick(
-        &mut rt,
-        "import-hex",
-        FileDialogKind::Folder,
-        Some(root.path().to_owned()),
-    );
-    wait(&mut rt);
+    pick(&mut rt, "import-hex");
     assert!(shows(&rt, "1 meeting ready to import"));
     assert!(shows(&rt, "1 meeting not finished"));
     tap(&mut rt, "import-confirm");
@@ -140,16 +145,13 @@ fn cancelled_picker_and_unusable_file_leave_the_card_usable() {
     if in_parent("cancelled_picker_and_unusable_file_leave_the_card_usable") {
         return;
     }
-    let file = sidenote::core::state_dir().join("other.csv");
-    std::fs::write(&file, "colour,size\nred,4\n").unwrap();
+    std::fs::write(export(), "colour,size\nred,4\n").unwrap();
     let mut rt = runtime();
-    pick(&mut rt, "import-granola", FileDialogKind::Open, None);
-    assert!(matches!(rt.state.import.phase, Phase::Idle));
-    pick(&mut rt, "import-granola", FileDialogKind::Open, Some(file));
-    wait(&mut rt);
+    cancel(&mut rt, "import-granola");
+    pick(&mut rt, "import-granola");
     assert!(rt.find("import-error").is_some());
     assert_eq!(saved(), 0);
-    pick(&mut rt, "import-hex", FileDialogKind::Folder, None);
+    cancel(&mut rt, "import-hex");
     assert!(rt.find("import-error").is_none());
     isolated_process::acknowledge_pass();
 }
