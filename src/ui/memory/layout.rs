@@ -50,6 +50,13 @@ pub(super) fn effective_layout(
     }
 }
 
+/// Whether the Memory page currently renders the Deck view, including Ledger's Deck fallback.
+pub(super) fn shows_deck(m: &MemState) -> bool {
+    let pick = m.layout();
+    pick == EffectiveLayout::Deck
+        || (pick == EffectiveLayout::Ledger && pending_only(m.tab) && ledger::people(m).is_empty())
+}
+
 /// Whether `event` may move the selection of the layout on screen. The search box gives up only
 /// Up and Down; the other text boxes keep every key.
 pub(super) fn takes_page_key(m: &MemState, event: &KeyEvent, shown: EffectiveLayout) -> bool {

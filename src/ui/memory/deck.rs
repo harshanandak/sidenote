@@ -159,7 +159,7 @@ fn selected_pair(s: &State) -> Option<(Vec<&PendingProposal>, usize)> {
 }
 
 pub(super) fn current_proposal(s: &State) -> Option<(PendingProposal, String)> {
-    if !layout::pending_only(s.memory.tab) || s.memory.layout() != layout::EffectiveLayout::Deck {
+    if !layout::pending_only(s.memory.tab) || !layout::shows_deck(&s.memory) {
         return None;
     }
     let (waiting, index) = selected_pair(s)?;

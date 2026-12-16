@@ -64,7 +64,7 @@ fn canonical_key(m: &MemState, name: &str) -> String {
 }
 
 fn name_matches(m: &MemState, chosen: &str, people: &[String]) -> bool {
-    let key = sidenote::core::people::key(chosen);
+    let key = canonical_key(m, chosen);
     people.iter().any(|name| canonical_key(m, name) == key)
 }
 
@@ -366,15 +366,6 @@ impl Fact<'_> {
     }
 }
 
-fn short(text: &str) -> String {
-    let plain_text = plain(text);
-    let mut out: String = plain_text.chars().take(24).collect();
-    if plain_text.chars().count() > 24 {
-        out.push('\u{2026}');
-    }
-    out
-}
-
 fn conflict_box(s: &State, pp: &PendingProposal, p: Palette) -> El {
     let pr = &pp.proposal;
     let old = pr
@@ -382,13 +373,13 @@ fn conflict_box(s: &State, pp: &PendingProposal, p: Palette) -> El {
         .as_deref()
         .and_then(|id| s.memory.record(id))
         .and_then(|record| record.text.as_deref())
-        .map(plain)
+        .map(plain_multiline)
         .unwrap_or_default();
-    let new = plain(pp.revision_text().unwrap_or(&pr.text));
+    let new = plain_multiline(pp.revision_text().unwrap_or(&pr.text));
     let comparison = if old.is_empty() {
-        format!("Said later {new}")
+        format!("Said later:\n{new}")
     } else {
-        format!("Remembered {old}  \u{2192}  Said later {new}")
+        format!("Remembered:\n{old}\n\nSaid later:\n{new}")
     };
     let note_id = deck::note(pp);
     let date = deck::note_date(&s.meetings, note_id);
@@ -402,6 +393,44 @@ fn conflict_box(s: &State, pp: &PendingProposal, p: Palette) -> El {
     };
     let shown = pp.clone();
     let reject_id = pr.id.clone();
+    let detail_id = pr.id.clone();
+    let needs_comment_detail = pr.op == ProposalOp::Supersede && unapplied_comment(pp);
+    let mut actions = row()
+        .w_full()
+        .flex_wrap()
+        .gap(Space::X8)
+        .child(
+            button("Use new", format!("memory-ledger-use-{}", pr.id), true, p)
+                .button_disabled(!s.memory.migrated || unapplied_comment(pp))
+                .label(format!("Use the new claim: {new}"))
+                .on_press(move |next: &mut State| {
+                    next.proposal_accept(&shown, AcceptChoice::Shown)
+                }),
+        )
+        .child(
+            button(
+                "Keep current",
+                format!("memory-ledger-keep-{}", pr.id),
+                false,
+                p,
+            )
+            .label(format!("Keep the remembered claim: {old}"))
+            .on_press(move |next: &mut State| next.proposal_reject(&reject_id)),
+        );
+    if needs_comment_detail {
+        actions = actions.child(
+            button(
+                "Review comment",
+                format!("memory-ledger-detail-{}", pr.id),
+                false,
+                p,
+            )
+            .label("Open this conflict in the detail panel to view its saved comment")
+            .on_press(move |next: &mut State| {
+                next.open_memory_detail(&detail_id, next.memory.diary_claim_only)
+            }),
+        );
+    }
     let mut shell = col()
         .w_full()
         .px(Space::X12)
@@ -411,39 +440,7 @@ fn conflict_box(s: &State, pp: &PendingProposal, p: Palette) -> El {
         .fill(p.warnbg)
         .child(roles::SMALL.wrap(comparison, p.ink).selectable(true))
         .child(roles::META.wrap(source, p.faint))
-        .child(
-            row()
-                .w_full()
-                .flex_wrap()
-                .gap(Space::X8)
-                .child(
-                    button(
-                        format!("Use {}", short(&new)),
-                        format!("memory-ledger-use-{}", pr.id),
-                        true,
-                        p,
-                    )
-                    .button_disabled(!s.memory.migrated || unapplied_comment(pp))
-                    .label(format!("Use the new claim: {new}"))
-                    .on_press(move |next: &mut State| {
-                        next.proposal_accept(&shown, AcceptChoice::Shown)
-                    }),
-                )
-                .child(
-                    button(
-                        if old.is_empty() {
-                            "Keep current".to_string()
-                        } else {
-                            format!("Keep {}", short(&old))
-                        },
-                        format!("memory-ledger-keep-{}", pr.id),
-                        false,
-                        p,
-                    )
-                    .label(format!("Keep the remembered claim: {old}"))
-                    .on_press(move |next: &mut State| next.proposal_reject(&reject_id)),
-                ),
-        );
+        .child(actions);
     if let Some(error) = s.memory.errors.get(&pr.id) {
         shell = shell.child(roles::SMALL.wrap(error, p.warn).role("alert"));
     }
@@ -617,7 +614,13 @@ fn pane(s: &State, entry: &PersonRow, p: Palette) -> El {
             .collect();
         let accept_count = foot_accept.len();
         let person = entry.name.clone();
-        let mut foot = row().w_full().gap(Space::X8).items_center().flex_wrap();
+        let mut foot = row()
+            .key("memory-ledger-foot")
+            .w_full()
+            .pt(Space::X8)
+            .gap(Space::X8)
+            .items_center()
+            .flex_wrap();
         if accept_count > 0 {
             let label = person.clone();
             foot = foot.child(
@@ -657,7 +660,7 @@ fn pane(s: &State, entry: &PersonRow, p: Palette) -> El {
                 "Dismiss {dismiss_count} waiting facts for {person}"
             )),
         );
-        shell = shell.child(foot);
+        shell = shell.child(col().w_full().pt(Space::X4).child(hairline(p)).child(foot));
     }
     if conflicts.is_empty() && groups.is_empty() {
         shell = shell
@@ -722,7 +725,42 @@ pub(super) fn body(s: &State, width: f32, p: Palette) -> El {
         width
     };
     let width_for_bar = bar_width(rows_w, show_disagree);
-    let mut list = col().w_full().min_w(Space::X0).gap(Space::X2);
+    let mut columns = row()
+        .key("memory-ledger-columns")
+        .w_full()
+        .px(Space::X8)
+        .pb(Space::X4)
+        .gap(Space::X8)
+        .items_center()
+        .child(el().w(Size::AVATAR))
+        .child(
+            roles::META
+                .medium()
+                .line("Person", p.faint)
+                .grow(1.0)
+                .min_w(Space::X0),
+        );
+    if width_for_bar > Space::X0 {
+        columns = columns.child(
+            row()
+                .w(width_for_bar)
+                .child(roles::META.medium().line("Kinds", p.faint)),
+        );
+    }
+    columns = columns.child(
+        row()
+            .w(WAIT_W)
+            .justify_end()
+            .child(roles::META.medium().line("Waiting", p.faint)),
+    );
+    if show_disagree {
+        columns = columns.child(el().w(DIS_W));
+    }
+    let mut list = col()
+        .w_full()
+        .min_w(Space::X0)
+        .gap(Space::X2)
+        .child(columns);
     for (index, person) in rows.iter().enumerate() {
         list = list.child(person_row_el(
             person,
@@ -838,7 +876,10 @@ pub(super) fn person_pill(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -
             }
             any = true;
             let name = entry.name.clone();
-            let checked = m.person.as_ref() == Some(&name);
+            let checked = m
+                .person
+                .as_deref()
+                .is_some_and(|chosen| canonical_key(m, chosen) == canonical_key(m, &name));
             menu = menu.item(
                 MenuItem::new(format!("{name} ({})", entry.waiting))
                     .checked(checked)
@@ -1129,5 +1170,28 @@ mod tests {
         let rect = rt.presented("memory-ledger").expect("ledger").0;
         assert!(rect[0] >= 0.0 && rect[0] + rect[2] <= 360.0, "{rect:?}");
         assert!(rt.find("memory-ledger-person-hana").is_some());
+    }
+
+    #[test]
+    fn ledger_conflict_shows_multiline_text_and_comment_detail_entry() {
+        let root = tempfile::tempdir().unwrap();
+        let mut state = page_state(root.path());
+        state.memory.proposals[0].proposal.text = "Clinic plan\nBudget is $100".into();
+        state.memory.proposals[0].comment = Some("Verify revised budget".into());
+        let mut rt = render(state, 1320.0);
+        assert!(rt.find("memory-ledger-columns").is_some());
+        assert!(has_text(&rt, "Clinic plan"));
+        assert!(has_text(&rt, "Budget is $100"));
+        assert!(has_text(&rt, "Use new"));
+        assert!(has_text(&rt, "Keep current"));
+        assert!(rt.find("memory-ledger-detail-conflict").is_some());
+        rt.update(|_, tx| tx.focus("memory-ledger-detail-conflict", true));
+        rt.frame(0.0);
+        rt.key(Key::Text(" ".into()).into());
+        rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(rt.state.memory.panel);
+        assert!(has_text(&rt, "Verify revised budget"));
     }
 }
