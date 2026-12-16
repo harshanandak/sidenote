@@ -1689,9 +1689,10 @@ struct Pipeline {
     stop: Arc<AtomicBool>,
     dropped_chunks: u64,
     interrupted: Option<String>,
-    /// A reopened stream's audio has not reached the track yet.
+    /// The resampler's stream was reopened and none of its audio has reached
+    /// the track yet.
     pending_resumed: bool,
-    /// The resampler still holds audio from before the stream was reopened.
+    /// The stream was reopened, and the resampler still belongs to the old one.
     resampler_stale: bool,
 }
 
@@ -1819,13 +1820,6 @@ impl Pipeline {
         Ok(())
     }
 
-    /// Notes that the stream was reopened, so the next audio is not contiguous
-    /// with what the resampler holds.
-    fn note_resumed(&mut self) {
-        self.pending_resumed = true;
-        self.resampler_stale = true;
-    }
-
     /// Flushes the resampler tail into the track without closing the chunker.
     fn flush_resampler_into_track(
         &mut self,
@@ -1855,7 +1849,7 @@ impl Pipeline {
             sample_rate: ASR_SAMPLE_RATE,
             pts_us: None,
             arrival_us: self.last_arrival_us,
-            resumed: false,
+            resumed: std::mem::take(&mut self.pending_resumed),
         };
         if let Err(error) = self.write_track(&tail_packet, jobs, open) {
             note_error(capture_error, error.to_string());
@@ -1922,7 +1916,7 @@ impl Pipeline {
     ) {
         self.interrupted = None;
         if packet.resumed {
-            self.note_resumed();
+            self.resampler_stale = true;
         }
         self.meter.push(&packet.samples);
         levels.store(self.source, self.meter.level());
@@ -1930,6 +1924,7 @@ impl Pipeline {
             self.flush_resampler_into_track(jobs, open, envelope, capture_error);
             self.input_rate = None;
             self.resampler_stale = false;
+            self.pending_resumed = true;
         }
         if let Some(rate) = self.input_rate
             && rate != packet.sample_rate
@@ -2075,7 +2070,7 @@ fn run_capture(
                         levels.store(pipeline.source, 0.0);
                         pipeline.interrupted = None;
                         if packet.resumed {
-                            pipeline.note_resumed();
+                            pipeline.resampler_stale = true;
                         }
                         continue;
                     }
@@ -5746,6 +5741,28 @@ mod tests {
             "the old audio must land before the gap: {manifest:?}"
         );
         assert!(!pipeline.resampler_stale);
+    }
+
+    #[test]
+    fn a_reopened_tail_that_never_filled_the_resampler_is_still_padded() {
+        let root = tempfile::tempdir().unwrap();
+        let mut pipeline = Pipeline::new(
+            Source::Microphone,
+            None,
+            root.path().join("microphone.wav"),
+            "microphone.wav",
+            Arc::new(AtomicBool::new(false)),
+        );
+        for packet in [
+            pipeline_packet(16_000, 1_600, 100_000, false),
+            pipeline_packet(48_000, 100, 400_000, true),
+            pipeline_packet(48_000, 9_600, 900_000, true),
+        ] {
+            assert_eq!(drive_pipeline(&mut pipeline, packet), None);
+        }
+        let manifest = pipeline.writer.as_ref().unwrap().manifest();
+        assert_eq!(manifest.gaps.len(), 2, "{manifest:?}");
+        assert_eq!(manifest.gaps[0].start_ms, 100, "{manifest:?}");
     }
 
     #[test]
