@@ -110,6 +110,7 @@ fn read_csv(path: &Path) -> io::Result<String> {
     String::from_utf8(bytes).map_err(|_| invalid("the file is not UTF-8 text"))
 }
 
+/// The importer counts deleted meetings as skipped too, so they are taken out of that line.
 fn granola_details(preview: &ImportPreview) -> Vec<String> {
     let count = |action| preview.rows.iter().filter(|r| r.action == action).count();
     let deleted = count(RowAction::Suppressed);
@@ -118,7 +119,6 @@ fn granola_details(preview: &ImportPreview) -> Vec<String> {
         (count(RowAction::DuplicateInBatch), "repeated in this file"),
         (deleted, "deleted in Sidenote, left out"),
     ]);
-    // The importer counts deleted meetings as skipped too.
     match preview.skipped_count.saturating_sub(deleted) {
         0 => {}
         1 => lines.push("1 row empty or not usable".into()),
@@ -266,12 +266,12 @@ impl State {
         }
     }
 
+    /// Refreshes after a stopped import too, because it can still have added meetings.
     pub(super) fn import_event(&mut self, msg: Msg) {
         self.import.phase = match msg {
             Msg::Previewed(Ok(preview)) => Phase::Ready(preview),
             Msg::Previewed(Err(error)) => Phase::Failed(error),
             Msg::Imported(result) => {
-                // A stopped import can still have added meetings.
                 self.request_refresh();
                 match result {
                     Ok(done) => {
