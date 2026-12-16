@@ -1855,7 +1855,8 @@ pub(crate) fn catch_up_ids(
     start_worker_with(stage)?;
     failure.map_or(Ok(()), Err)
 }
-/// Earliest future retry timestamp in epoch milliseconds among pending notes jobs.
+/// Earliest retry timestamp in epoch milliseconds among pending notes jobs. A
+/// retry that is already due counts as due at `time`, so it is never lost.
 pub(crate) fn next_retry_at(root: &Path, time: i64) -> Option<i64> {
     if store_io::reject_reparse(&jobs(root)).is_err() {
         return None;
@@ -1881,11 +1882,11 @@ pub(crate) fn next_retry_at(root: &Path, time: i64) -> Option<i64> {
             JobState::BackendError {
                 next_try_ms: Some(at),
                 ..
-            } if at > time => Some(at),
+            } => Some(at.max(time)),
             JobState::Queued | JobState::Running | JobState::InputBlocked
                 if job.message == WAITING_FOR_TRANSCRIPT =>
             {
-                job.next_try_at.filter(|&at| at > time)
+                job.next_try_at.map(|at| at.max(time))
             }
             _ => None,
         };
