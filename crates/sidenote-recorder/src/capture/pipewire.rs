@@ -389,11 +389,14 @@ fn app_targets(id: &str) -> Option<Vec<Target>> {
 }
 
 /// What one capture sends: its 16 kHz audio as `slot`, or that it ended.
+/// `read_at` is when the audio was read, so time spent queued behind a busy
+/// capture thread is not mistaken for missing audio.
 enum CaptureEvent {
     Audio {
         slot: usize,
         generation: u64,
         samples: Vec<f32>,
+        read_at: Instant,
     },
     Closed {
         slot: usize,
@@ -573,6 +576,7 @@ fn read_capture(
                     slot,
                     generation,
                     samples,
+                    read_at: Instant::now(),
                 })
                 .is_err()
         {
@@ -642,12 +646,14 @@ impl AudioSource for MicrophoneCapture {
                 slot: 0,
                 generation,
                 samples,
+                read_at,
             }) if generation == self.generation => SourceEvent::Packet(Packet {
                 source: Source::Microphone,
                 samples,
                 sample_rate: ASR_SAMPLE_RATE,
                 pts_us: None,
-                arrival_us: u64::try_from(self.clock.elapsed().as_micros()).unwrap_or(u64::MAX),
+                arrival_us: u64::try_from(read_at.duration_since(self.clock).as_micros())
+                    .unwrap_or(u64::MAX),
                 resumed: false,
             }),
             Ok(CaptureEvent::Audio { .. }) => self.recv(timeout),
@@ -839,6 +845,7 @@ impl SystemCapture {
                 slot,
                 generation,
                 samples,
+                ..
             } => {
                 if let Some(output) = self.outputs.get_mut(slot)
                     && output.current(generation)
@@ -1169,6 +1176,33 @@ mod tests {
         );
         drop(events);
         reader.join().unwrap();
+    }
+
+    #[test]
+    fn queued_microphone_audio_keeps_the_time_it_was_read() {
+        let clock = Instant::now();
+        let (sender, events) = mpsc::sync_channel(1);
+        sender
+            .send(CaptureEvent::Audio {
+                slot: 0,
+                generation: 1,
+                samples: vec![0.25],
+                read_at: clock + Duration::from_millis(5),
+            })
+            .unwrap();
+        let mut microphone = MicrophoneCapture {
+            capture: None,
+            events,
+            generation: 1,
+            clock,
+            stopped: false,
+            failed: false,
+        };
+        thread::sleep(Duration::from_millis(20));
+        let SourceEvent::Packet(packet) = microphone.recv(Duration::ZERO) else {
+            panic!("expected the queued audio");
+        };
+        assert_eq!(packet.arrival_us, 5_000);
     }
 
     #[test]
