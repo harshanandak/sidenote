@@ -28,11 +28,12 @@ fn missing_samples(track: &TrackManifest, packet: &Packet) -> u64 {
     let expected_start = (u128::from(elapsed_us) * u128::from(packet.sample_rate) / 1_000_000)
         .saturating_sub(packet.samples.len() as u128) as u64;
     let missing = expected_start.saturating_sub(track.samples);
-    if missing * 1_000 >= GAP_PAD_THRESHOLD_MS * u64::from(packet.sample_rate) {
-        missing
+    let threshold = if packet.resumed {
+        (u64::from(packet.sample_rate) / (1_000 / 20)).max(1)
     } else {
-        0
-    }
+        GAP_PAD_THRESHOLD_MS * u64::from(packet.sample_rate) / 1_000
+    };
+    if missing >= threshold { missing } else { 0 }
 }
 
 fn mono_i16(sample: f32) -> i16 {
@@ -237,6 +238,7 @@ mod tests {
             sample_rate,
             pts_us: None,
             arrival_us,
+            resumed: false,
         }
     }
 
@@ -293,6 +295,35 @@ mod tests {
         assert_eq!(writer.manifest().samples, 17_600);
         assert_eq!(writer.manifest().first_arrival_us, Some(100_000));
         writer.finish().unwrap();
+    }
+
+    #[test]
+    fn a_short_break_is_padded_only_when_the_stream_resumed() {
+        for (resumed, expected_samples, expected_gaps) in [(false, 3_200, 0), (true, 8_000, 1)] {
+            let directory = tempfile::tempdir().unwrap();
+            let mut writer =
+                TrackWriter::create(&directory.path().join("system.wav"), 16_000).unwrap();
+            writer
+                .push(&packet(Source::System, 16_000, 100_000, &[0.5_f32; 1_600]))
+                .unwrap();
+            let mut second = packet(Source::System, 16_000, 600_000, &[0.5_f32; 1_600]);
+            second.resumed = resumed;
+            writer.push(&second).unwrap();
+            assert_eq!(
+                writer.manifest().samples,
+                expected_samples,
+                "resumed={resumed}"
+            );
+            assert_eq!(
+                writer.manifest().gaps.len(),
+                expected_gaps,
+                "resumed={resumed}"
+            );
+            if resumed {
+                assert_eq!(writer.manifest().gaps[0].duration_ms, 300);
+            }
+            writer.finish().unwrap();
+        }
     }
 
     #[test]
