@@ -168,9 +168,16 @@ pub(crate) fn raise(samples: &mut [f32], gain: f32) {
     }
 }
 
-/// The level of `frame`; digital silence counts as -120 dBFS.
+/// The level of `frame` around its own mean, so a microphone's constant offset
+/// is not counted as loudness; digital silence counts as -120 dBFS.
 fn frame_dbfs(frame: &[f32]) -> f32 {
-    let energy = frame.iter().map(|sample| sample * sample).sum::<f32>() / frame.len() as f32;
+    let count = frame.len() as f32;
+    let mean = frame.iter().sum::<f32>() / count;
+    let energy = frame
+        .iter()
+        .map(|sample| (sample - mean) * (sample - mean))
+        .sum::<f32>()
+        / count;
     (10.0 * energy.max(1e-12).log10()).max(SILENT_FRAME)
 }
 
@@ -249,6 +256,17 @@ mod tests {
             "{}",
             loud(&samples)
         );
+    }
+
+    #[test]
+    fn a_constant_offset_does_not_hide_a_quiet_track() {
+        let mut level = TrackLevel::default();
+        for frame in noise(-48.0, 10 * BLOCK).chunks(FRAME) {
+            let shifted: Vec<f32> = frame.iter().map(|sample| sample + 0.02).collect();
+            level.hear(&shifted);
+        }
+        let gain = gain_db(level.gain());
+        assert!((gain - 28.0).abs() < 1.0, "{gain}");
     }
 
     #[test]
