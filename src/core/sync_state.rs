@@ -270,20 +270,21 @@ fn entries(path: &Path) -> io::Result<Vec<std::sync::Arc<fs::DirEntry>>> {
     })
 }
 fn read_view(root: &Path, store: &str, own: &str) -> io::Result<View> {
-    let mut missing = BTreeSet::new();
+    let mut failed = BTreeSet::new();
     loop {
-        if let Some(view) = read_view_once(root, store, own, &mut missing)? {
+        if let Some(view) = read_view_once(root, store, own, &mut failed)? {
             return Ok(view);
         }
     }
 }
-/// Compaction publishes replacements before it removes a journal, so a newly missing journal asks
-/// for a new listing (`None`). One that a new listing still names is reported as unreadable.
+/// Compaction can remove a journal before or during its read, after publishing a replacement. A
+/// first failure therefore asks for a new listing (`None`). A journal that is still listed and
+/// fails again is reported as unreadable.
 fn read_view_once(
     root: &Path,
     store: &str,
     own: &str,
-    missing: &mut BTreeSet<PathBuf>,
+    failed: &mut BTreeSet<PathBuf>,
 ) -> io::Result<Option<View>> {
     let mut view = View::default();
     let mut files = Vec::new();
@@ -340,14 +341,13 @@ fn read_view_once(
     view.other_bytes = total - view.own_files.iter().map(|file| file.bytes).sum::<u64>();
     view.own_files
         .sort_by(|a, b| a.id.cmp(&b.id).then_with(|| a.path.cmp(&b.path)));
+    let mut again = false;
     for (path, name) in files {
         match read_journal(&path, &name, Some(store)) {
             Ok(j) => view.merge(&j),
-            Err(e) if e.kind() == io::ErrorKind::NotFound && missing.insert(path.clone()) => {
-                if let Some(folder) = path.parent() {
-                    super::file_reads::forget_entries(folder);
-                }
-                return Ok(None);
+            Err(_) if failed.insert(path.clone()) => {
+                super::file_reads::forget(&path);
+                again = true;
             }
             Err(e) => {
                 super::file_reads::error(&path, &e);
@@ -356,7 +356,7 @@ fn read_view_once(
             }
         }
     }
-    Ok(Some(view))
+    Ok((!again).then_some(view))
 }
 
 type CompactOrder = (u64, String, std::cmp::Reverse<usize>);
