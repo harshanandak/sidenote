@@ -401,9 +401,7 @@ pub(super) fn reconcile(t: &mut Transcript, baseline: &[Chunk], coverage: &mut C
                 continue;
             }
             if routed.iter().any(|reading| overlaps(&s, reading)) {
-                s.status =
-                    "captured transcript retained: routed text covers only part of this entry"
-                        .into();
+                s.status = super::super::fallback::PARTIAL_COVERAGE_STATUS.into();
                 if let Some(parts) = timed_fallback(unit, &routed) {
                     t.segments.extend(
                         parts
