@@ -1,44 +1,108 @@
-//! The recording check on Download, Resume and the 4-pack queue. Hex is a fake status that the
-//! test changes between clicks; nothing here reaches the real Hex or the network.
+//! The recording check on Download, Resume and the 4-pack queue. The built-in recorder is a
+//! fake `RecorderBackend` attached to `state.hex.native_recorder`; nothing here reaches Hex or
+//! the network.
 use super::*;
-use sidenote::hex_engine::Recording;
-use std::sync::{Mutex, mpsc};
+use sidenote::hex_engine::{EngineState, HexError, Recording};
+use sidenote_recorder::{
+    Availability, BackendKind, Levels, RecorderBackend, RecorderError, RecorderStatus, RecordingId,
+    StartRequest, StopReport,
+};
+use std::sync::{
+    Mutex,
+    atomic::{AtomicBool, Ordering},
+    mpsc,
+};
 use std::time::Duration;
 
-type Live = Arc<Mutex<Result<EngineState, HexError>>>;
+enum FakeStatus {
+    Ok(RecorderStatus),
+    Err(&'static str),
+}
 
-pub(super) fn engine(meeting_state: &str, recording: bool) -> EngineState {
+struct FakeRecorder {
+    status: Mutex<FakeStatus>,
+    paused: AtomicBool,
+}
+
+impl FakeRecorder {
+    fn new(status: FakeStatus) -> Arc<Self> {
+        Arc::new(Self {
+            status: Mutex::new(status),
+            paused: AtomicBool::new(false),
+        })
+    }
+
+    fn set(&self, status: FakeStatus) {
+        *self.status.lock().unwrap() = status;
+    }
+
+    fn set_paused(&self, paused: bool) {
+        self.paused.store(paused, Ordering::Release);
+    }
+}
+
+impl RecorderBackend for FakeRecorder {
+    fn kind(&self) -> BackendKind {
+        BackendKind::Native
+    }
+
+    fn availability(&self) -> Availability {
+        Availability::Ready
+    }
+
+    fn start(&self, _request: &StartRequest) -> Result<RecordingId, RecorderError> {
+        Err(RecorderError::Unsupported)
+    }
+
+    fn stop(&self, _id: &RecordingId) -> Result<StopReport, RecorderError> {
+        Err(RecorderError::Unsupported)
+    }
+
+    fn is_paused(&self, _id: &RecordingId) -> bool {
+        self.paused.load(Ordering::Acquire)
+    }
+
+    fn status(&self) -> Result<RecorderStatus, RecorderError> {
+        match &*self.status.lock().unwrap() {
+            FakeStatus::Ok(status) => Ok(status.clone()),
+            FakeStatus::Err(message) => Err(RecorderError::Other((*message).to_owned())),
+        }
+    }
+
+    fn levels(&self) -> Result<Option<Levels>, RecorderError> {
+        Ok(None)
+    }
+}
+
+fn recording_id() -> RecordingId {
+    RecordingId::new("1765262400000-1").unwrap()
+}
+
+fn recording_status() -> FakeStatus {
+    FakeStatus::Ok(RecorderStatus::Recording {
+        id: recording_id(),
+        started_at_ms: 1_765_262_400_000,
+    })
+}
+
+fn hex_recording() -> EngineState {
     EngineState {
         labs: Default::default(),
         running: true,
         version: "test".into(),
         protocol: sidenote::hex_engine::PROTOCOL,
-        recording: recording.then(|| Recording {
+        recording: Some(Recording {
             id: Some("fixture".into()),
             title: None,
             since: None,
             elapsed_seconds: Some(5),
             started_at_ms: None,
         }),
-        meeting_state: meeting_state.into(),
+        meeting_state: "recording".into(),
         dictating: Some(false),
         capture_state: "idle".into(),
         model: serde_json::from_str("{}").unwrap(),
     }
-}
-
-pub(super) fn always_idle() -> Arc<dyn Fn() -> Result<EngineState, HexError> + Send + Sync> {
-    Arc::new(|| Ok(engine("idle", false)))
-}
-
-fn live(status: Result<EngineState, HexError>) -> Live {
-    Arc::new(Mutex::new(status))
-}
-fn set(live: &Live, status: Result<EngineState, HexError>) {
-    *live.lock().unwrap() = status;
-}
-fn recording() -> Result<EngineState, HexError> {
-    Ok(engine("recording", true))
 }
 
 const WAIT: Duration = Duration::from_secs(5);
@@ -46,10 +110,11 @@ const WAIT: Duration = Duration::from_secs(5);
 struct Fixture {
     runtime: rune::Runtime<State>,
     installs: mpsc::Receiver<&'static str>,
-    live: Live,
+    recorder: Option<Arc<FakeRecorder>>,
     root: tempfile::TempDir,
 }
-fn fixture(status: Result<EngineState, HexError>, prepare: impl FnOnce(&Path)) -> Fixture {
+
+fn fixture(status: Option<FakeStatus>, prepare: impl FnOnce(&Path)) -> Fixture {
     let root = tempfile::tempdir().unwrap();
     prepare(root.path());
     let mut state = State::new();
@@ -62,14 +127,17 @@ fn fixture(status: Result<EngineState, HexError>, prepare: impl FnOnce(&Path)) -
     state.models.languages = vec!["en".into(), "hi".into()];
     let (tx, installs) = mpsc::channel();
     state.models.install_fixture = Some(tx);
-    let live = live(status);
-    let read = live.clone();
-    state.models.status_fixture = Some(Arc::new(move || read.lock().unwrap().clone()));
+    // Default to Hex absent so tests prove Hex never gates language-pack downloads.
+    state.hex.status = Some(Err(HexError::HexNotRunning));
+    let recorder = status.map(FakeRecorder::new);
+    if let Some(backend) = &recorder {
+        state.hex.native_recorder = Some(Arc::clone(backend) as Arc<dyn RecorderBackend>);
+    }
     let runtime = settings_models_runtime(state);
     Fixture {
         runtime,
         installs,
-        live,
+        recorder,
         root,
     }
 }
@@ -105,6 +173,18 @@ fn click_download(fixture: &mut Fixture) {
 }
 
 #[test]
+fn hex_absent_with_no_recording_allows_download() {
+    let mut f = fixture(None, |_| {});
+    f.runtime.state.hex.status = Some(Err(HexError::HexNotRunning));
+    f.runtime.state.hex.native_recorder = None;
+    click_download(&mut f);
+    finish(&mut f.runtime.state, HINDI)
+        .expect("Hex being absent must not block a language-pack download");
+    assert_eq!(f.installs.recv_timeout(WAIT).unwrap(), HINDI);
+    assert!(f.runtime.state.models.errors.is_empty());
+}
+
+#[test]
 fn recording_at_click_refuses_download_and_resume_and_leaves_the_partial() {
     let part = |root: &Path| {
         let dir = root.join("models").join(HINDI);
@@ -112,7 +192,7 @@ fn recording_at_click_refuses_download_and_resume_and_leaves_the_partial() {
         let name = model_catalog::model(HINDI).unwrap().files[0].name;
         std::fs::write(dir.join(format!("{name}.part")), vec![7u8; 1000]).unwrap();
     };
-    let mut f = fixture(recording(), part);
+    let mut f = fixture(Some(recording_status()), part);
     assert!(
         f.runtime.state.models.partial.contains(HINDI),
         "Resume is offered"
@@ -134,7 +214,10 @@ fn recording_at_click_refuses_download_and_resume_and_leaves_the_partial() {
 
     // Nothing retries by itself and nothing stays blocked: the next click starts it.
     f.runtime.state.hex.shell.model_query.text.clear();
-    set(&f.live, Ok(engine("idle", false)));
+    f.recorder
+        .as_ref()
+        .unwrap()
+        .set(FakeStatus::Ok(RecorderStatus::Idle));
     click_download(&mut f);
     assert_eq!(f.installs.recv_timeout(WAIT).unwrap(), HINDI);
     finish(&mut f.runtime.state, HINDI).unwrap();
@@ -142,21 +225,15 @@ fn recording_at_click_refuses_download_and_resume_and_leaves_the_partial() {
 }
 
 #[test]
-fn unreadable_hex_state_refuses_with_its_own_line() {
-    for status in [
-        Err(HexError::HexNotRunning),
-        Err(HexError::Timeout),
-        Ok(engine("not-a-state", false)),
-    ] {
-        let mut f = fixture(status, |_| {});
-        click_download(&mut f);
-        assert_eq!(
-            finish(&mut f.runtime.state, HINDI).unwrap_err().to_string(),
-            UNKNOWN_LINE
-        );
-        assert_eq!(f.runtime.state.models.errors[HINDI], UNKNOWN_LINE);
-        assert!(f.installs.try_recv().is_err(), "nothing started");
-    }
+fn unreadable_builtin_recorder_status_refuses_with_its_own_line() {
+    let mut f = fixture(Some(FakeStatus::Err("status read failed")), |_| {});
+    click_download(&mut f);
+    assert_eq!(
+        finish(&mut f.runtime.state, HINDI).unwrap_err().to_string(),
+        UNKNOWN_LINE
+    );
+    assert_eq!(f.runtime.state.models.errors[HINDI], UNKNOWN_LINE);
+    assert!(f.installs.try_recv().is_err(), "nothing started");
 }
 
 fn assert_card_listed_under_unmatched_search(f: &mut Fixture, id: &str) {
@@ -170,30 +247,72 @@ fn assert_card_listed_under_unmatched_search(f: &mut Fixture, id: &str) {
 }
 
 #[test]
-fn busy_hex_states_refuse_with_the_recording_line() {
-    for state in ["paused", "stopping", "finishing"] {
-        let mut f = fixture(Ok(engine(state, false)), |_| {});
+fn busy_builtin_recorder_states_refuse_with_the_recording_line() {
+    for (label, status, paused) in [
+        (
+            "starting",
+            FakeStatus::Ok(RecorderStatus::Starting(recording_id())),
+            false,
+        ),
+        ("recording", recording_status(), false),
+        ("paused", recording_status(), true),
+        (
+            "finishing",
+            FakeStatus::Ok(RecorderStatus::Finishing(recording_id())),
+            false,
+        ),
+    ] {
+        let mut f = fixture(Some(status), |_| {});
+        f.recorder.as_ref().unwrap().set_paused(paused);
         click_download(&mut f);
         let line = finish(&mut f.runtime.state, HINDI).unwrap_err().to_string();
-        assert_eq!(line, RECORDING_LINE, "{state}");
-        assert!(f.installs.try_recv().is_err(), "{state} started");
+        assert_eq!(line, RECORDING_LINE, "{label}");
+        assert!(f.installs.try_recv().is_err(), "{label} started");
     }
+
+    assert_eq!(
+        recording_check(Ok(RecorderStatus::Idle), true, false)
+            .unwrap_err()
+            .to_string(),
+        RECORDING_LINE
+    );
+    assert_eq!(
+        recording_check(Ok(RecorderStatus::Idle), false, true)
+            .unwrap_err()
+            .to_string(),
+        RECORDING_LINE
+    );
 }
 
 #[test]
-fn every_finished_hex_state_starts_the_download() {
-    let mut f = fixture(recording(), |_| {});
-    f.runtime.state.models.status_fixture = Some(always_idle());
-    click_download(&mut f);
-    assert_eq!(f.installs.recv_timeout(WAIT).unwrap(), HINDI);
-    finish(&mut f.runtime.state, HINDI).unwrap();
-    assert!(f.runtime.state.models.errors.is_empty());
-    for state in ["idle", "stopped", "complete", "finished", "transcribing"] {
-        let mut f = fixture(Ok(engine(state, false)), |_| {});
+fn idle_builtin_recorder_allows_download_regardless_of_hex_state() {
+    for (label, hex_status, with_recorder) in [
+        ("hex-absent-no-recorder", None, false),
+        (
+            "hex-not-running-no-recorder",
+            Some(Err(HexError::HexNotRunning)),
+            false,
+        ),
+        (
+            "hex-timeout-idle-recorder",
+            Some(Err(HexError::Timeout)),
+            true,
+        ),
+        (
+            "hex-recording-idle-recorder",
+            Some(Ok(hex_recording())),
+            true,
+        ),
+    ] {
+        let mut f = fixture(
+            with_recorder.then_some(FakeStatus::Ok(RecorderStatus::Idle)),
+            |_| {},
+        );
+        f.runtime.state.hex.status = hex_status;
         click_download(&mut f);
-        assert_eq!(f.installs.recv_timeout(WAIT).unwrap(), HINDI, "{state}");
+        assert_eq!(f.installs.recv_timeout(WAIT).unwrap(), HINDI, "{label}");
         finish(&mut f.runtime.state, HINDI).unwrap();
-        assert!(f.runtime.state.models.errors.is_empty(), "{state}");
+        assert!(f.runtime.state.models.errors.is_empty(), "{label}");
     }
 }
 
@@ -222,14 +341,15 @@ fn plant_receipt(root: &Path, id: &str) {
 
 #[test]
 fn recording_between_pack_one_and_two_stops_the_queue_and_keeps_pack_one() {
-    let mut f = fixture(Ok(engine("idle", false)), |_| {});
+    let mut f = fixture(None, |_| {});
     f.runtime.state.download_cpu_packs();
     let [first, second, ..] = model_catalog::CPU_LANGUAGE_PACKS;
     assert_eq!(f.installs.recv_timeout(WAIT).unwrap(), first);
 
-    // Pack 1 finishes with its receipt, then a recording starts before pack 2 begins.
+    // Pack 1 finishes with its receipt, then a built-in recording starts before pack 2 begins.
     plant_receipt(f.root.path(), first);
-    set(&f.live, recording());
+    let recorder = FakeRecorder::new(recording_status());
+    f.runtime.state.hex.native_recorder = Some(recorder as Arc<dyn RecorderBackend>);
     finish(&mut f.runtime.state, first).unwrap();
     assert_eq!(
         finish(&mut f.runtime.state, second)
@@ -262,17 +382,4 @@ fn recording_between_pack_one_and_two_stops_the_queue_and_keeps_pack_one() {
         f.runtime.state.models.store.stored_bytes(second).unwrap(),
         0
     );
-}
-
-#[test]
-fn hex_absent_with_no_recording_allows_download() {
-    let mut f = fixture(Err(HexError::HexNotRunning), |_| {});
-    f.runtime.state.hex.status = Some(Err(HexError::HexNotRunning));
-    f.runtime.state.hex.native_recorder = None;
-    f.runtime.state.models.status_fixture = None;
-    click_download(&mut f);
-    finish(&mut f.runtime.state, HINDI)
-        .expect("Hex being absent must not block a language-pack download");
-    assert_eq!(f.installs.recv_timeout(WAIT).unwrap(), HINDI);
-    assert!(f.runtime.state.models.errors.is_empty());
 }
