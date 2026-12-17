@@ -385,59 +385,60 @@ impl TaskStore {
     pub fn undo_org_merge(&self, op_id: &str) -> io::Result<Store> {
         let path = backup_path(&self.root, op_id)?;
         let own = DeviceSettings::read_in(&self.root)?;
-        let cur: Store = sync_state::load(&self.root, ORGS_STORE)?;
-        let op_key = format!("{OP_PREFIX}{op_id}");
-        let op = decode_at::<OrgOp>(&cur, &op_key, "Merge receipt not found")?.data;
-        ensure(op.undone_at.is_none(), "Merge already undone")?;
-        ensure(op.device_id == own.id, "Undo only on merging device")?;
-        let meta = !op.expected_post_versions.is_empty()
-            && op.backup_rel == format!("{op_id}/backup.json");
-        ensure(meta, "Bad receipt")?;
-        let bytes = store_io::read_bounded(&path, BACKUP_MAX)
-            .map_err(|_| store_io::invalid("Merge backup is missing"))?;
-        ensure(hash_hex(&bytes) == op.backup_blake3, "Merge backup changed")?;
-        let bak: Value = serde_json::from_slice(&bytes)
-            .map_err(|_| store_io::invalid("Merge backup is unreadable"))?;
-        let ok_bak = (
-            bak["op_id"].as_str(),
-            bak["from_org_id"].as_str(),
-            bak["into_org_id"].as_str(),
-        ) == (Some(op_id), Some(&op.from_org_id), Some(&op.into_org_id));
-        ensure(ok_bak, "Merge backup mismatch")?;
-        let vers = sync_state::settle_versions(&self.root, ORGS_STORE)?;
-        let op_ver = vers
-            .get(&vec![op_key.clone()])
-            .ok_or_else(|| store_io::invalid("Missing org merge receipt version"))?;
-        let (op_at, op_dev, _): (u64, String, String) = serde_json::from_str(op_ver)
-            .map_err(|_| store_io::invalid("Invalid org merge receipt version"))?;
-        let same = op.expected_post_versions.iter().all(|(k, exp)| {
-            let expected = serde_json::to_string(&(op_at, &op_dev, exp)).unwrap_or_default();
-            vers.get(&vec![k.clone()]).is_some_and(|c| {
-                sync_state::same_settle_version(&expected, c)
-                    || sync_state::same_settle_version(exp, c)
-            })
-        });
-        ensure(same, "Organization changed after merge; Undo refused")?;
-        let (mkey, stamp) = (format!("{MERGE_PREFIX}{}", op.from_org_id), now());
-        sync_state::update_checked(&self.root, ORGS_STORE, |state: &mut Store| {
-            let mut op_reg = decode_at::<OrgOp>(state, &op_key, "Receipt not found")?;
-            ensure(op_reg.data.undone_at.is_none(), "Merge already undone")?;
-            let blocked = has_non_cyclic_later_merge(
-                state,
-                &op_reg.data.from_org_id,
-                &op_reg.data.into_org_id,
-            )?;
-            ensure(!blocked, "Undo the later organization merge first")?;
-            let mut m = decode_at::<OrgMerge>(state, &mkey, "Merge missing")?;
-            let ok = m.data.active
-                && m.data.op_id == op_id
-                && m.data.into_org_id == op_reg.data.into_org_id;
-            ensure(ok, "Organization changed after merge; Undo refused")?;
-            m.data.active = false;
-            op_reg.data.undone_at = Some(stamp.clone());
-            state.insert(mkey.clone(), stamped(&m, &stamp)?);
-            state.insert(op_key.clone(), stamped(&op_reg, &stamp)?);
-            Ok(())
-        })
+        let (op_key, stamp) = (format!("{OP_PREFIX}{op_id}"), now());
+        sync_state::update_checked_validated(
+            &self.root,
+            ORGS_STORE,
+            |state: &mut Store| {
+                let mut op_reg = decode_at::<OrgOp>(state, &op_key, "Merge receipt not found")?;
+                let op = &op_reg.data;
+                ensure(op.undone_at.is_none(), "Merge already undone")?;
+                ensure(op.device_id == own.id, "Undo only on merging device")?;
+                let meta = !op.expected_post_versions.is_empty()
+                    && op.backup_rel == format!("{op_id}/backup.json");
+                ensure(meta, "Bad receipt")?;
+                let bytes = store_io::read_bounded(&path, BACKUP_MAX)
+                    .map_err(|_| store_io::invalid("Merge backup is missing"))?;
+                ensure(hash_hex(&bytes) == op.backup_blake3, "Merge backup changed")?;
+                let bak: Value = serde_json::from_slice(&bytes)
+                    .map_err(|_| store_io::invalid("Merge backup is unreadable"))?;
+                let ok_bak = (
+                    bak["op_id"].as_str(),
+                    bak["from_org_id"].as_str(),
+                    bak["into_org_id"].as_str(),
+                ) == (Some(op_id), Some(&op.from_org_id), Some(&op.into_org_id));
+                ensure(ok_bak, "Merge backup mismatch")?;
+                let blocked = has_non_cyclic_later_merge(state, &op.from_org_id, &op.into_org_id)?;
+                ensure(!blocked, "Undo the later organization merge first")?;
+                let mkey = format!("{MERGE_PREFIX}{}", op.from_org_id);
+                let mut m = decode_at::<OrgMerge>(state, &mkey, "Merge missing")?;
+                let ok =
+                    m.data.active && m.data.op_id == op_id && m.data.into_org_id == op.into_org_id;
+                ensure(ok, "Organization changed after merge; Undo refused")?;
+                m.data.active = false;
+                op_reg.data.undone_at = Some(stamp.clone());
+                state.insert(mkey, stamped(&m, &stamp)?);
+                state.insert(op_key.clone(), stamped(&op_reg, &stamp)?);
+                Ok(())
+            },
+            |before: &Store| {
+                let op = decode_at::<OrgOp>(before, &op_key, "Merge receipt not found")?.data;
+                let vers = sync_state::settle_versions(&self.root, ORGS_STORE)?;
+                let op_ver = vers
+                    .get(&vec![op_key.clone()])
+                    .ok_or_else(|| store_io::invalid("Missing org merge receipt version"))?;
+                let (op_at, op_dev, _): (u64, String, String) = serde_json::from_str(op_ver)
+                    .map_err(|_| store_io::invalid("Invalid org merge receipt version"))?;
+                let same = op.expected_post_versions.iter().all(|(k, exp)| {
+                    let expected =
+                        serde_json::to_string(&(op_at, &op_dev, exp)).unwrap_or_default();
+                    vers.get(&vec![k.clone()]).is_some_and(|c| {
+                        sync_state::same_settle_version(&expected, c)
+                            || sync_state::same_settle_version(exp, c)
+                    })
+                });
+                ensure(same, "Organization changed after merge; Undo refused")
+            },
+        )
     }
 }
