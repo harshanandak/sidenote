@@ -35,6 +35,18 @@ const PAUSE: Duration = Duration::from_millis(600);
 const LONG_PIECE: Duration = Duration::from_secs(8);
 const LONG_PIECE_PAUSE: Duration = Duration::from_millis(300);
 
+/// A piece this long is cut without a pause. It fits one 30 s model run, so
+/// its words are not held back until the speaker stops, and it stays far below
+/// the worker's [`crate::protocol::MAX_SAMPLES`].
+const MAXIMUM_PIECE: Duration = Duration::from_secs(28);
+
+/// How much of the end of a maximum-length piece is searched for its quietest
+/// [`DIP_FRAMES`], where a cut is least likely to split a word.
+const CUT_SEARCH: Duration = Duration::from_secs(5);
+
+/// Frames a dip is measured over: 100 ms.
+const DIP_FRAMES: usize = 5;
+
 /// One frame against the noise floor. A frame can be neither quiet nor
 /// speech, but never both.
 pub struct FrameLevel {
@@ -67,8 +79,12 @@ impl SpeechFrames {
         let (level_db, floor_db) = self.measure(frame);
         FrameLevel {
             quiet: level_db <= (floor_db + QUIET_MARGIN_DB).max(QUIET_MINIMUM_DB),
-            speech: level_db > (floor_db + SPEECH_MARGIN_DB).max(MINIMUM_SPEECH_DB),
+            speech: Self::speech_at(level_db, floor_db),
         }
+    }
+
+    fn speech_at(level_db: f32, floor_db: f32) -> bool {
+        level_db > (floor_db + SPEECH_MARGIN_DB).max(MINIMUM_SPEECH_DB)
     }
 
     /// The frame's DC-removed level and the noise floor after it, both in
@@ -101,8 +117,19 @@ impl SpeechFrames {
     }
 }
 
+/// The quietest [`DIP_FRAMES`] near the end of a long piece.
+struct Dip {
+    /// Its middle, as an absolute sample offset.
+    at: usize,
+    /// The level of its loudest frame.
+    level_db: f32,
+    /// Whether speech came after it, so the next piece already holds some.
+    speech_after: bool,
+}
+
 /// Cuts contiguous audio into pieces at natural pauses, with a hard minimum
-/// piece length and a shorter pause sufficing for long pieces.
+/// piece length and a shorter pause sufficing for long pieces. Audio with no
+/// pause is cut at its quietest point once a piece is [`MAXIMUM_PIECE`] long.
 pub struct PauseSegmenter {
     speech: SpeechFrames,
     frame: Vec<f32>,
@@ -112,6 +139,9 @@ pub struct PauseSegmenter {
     piece_start: usize,
     silent_frames: usize,
     heard_speech: bool,
+    /// Levels of the last [`DIP_FRAMES`] frames, as a ring.
+    levels: [f32; DIP_FRAMES],
+    dip: Option<Dip>,
 }
 
 impl Default for PauseSegmenter {
@@ -140,6 +170,8 @@ impl PauseSegmenter {
             piece_start: 0,
             silent_frames: 0,
             heard_speech: false,
+            levels: [f32::INFINITY; DIP_FRAMES],
+            dip: None,
         }
     }
 
@@ -161,12 +193,59 @@ impl PauseSegmenter {
 
     fn complete_frame(&mut self) -> Option<usize> {
         self.position += self.frame_samples;
-        if self.speech.is_speech(&self.frame) {
+        let (level_db, floor_db) = self.speech.measure(&self.frame);
+        let speech = SpeechFrames::speech_at(level_db, floor_db);
+        self.note_dip(level_db, speech);
+        if speech {
             self.silent_frames = 0;
             self.heard_speech = true;
+        } else {
+            self.silent_frames += 1;
+            if let Some(cut) = self.pause_cut() {
+                return Some(cut);
+            }
+        }
+        self.maximum_cut()
+    }
+
+    /// Remembers the quietest point once the piece nears [`MAXIMUM_PIECE`].
+    fn note_dip(&mut self, level_db: f32, speech: bool) {
+        self.levels[self.position / self.frame_samples % DIP_FRAMES] = level_db;
+        if self.position - self.piece_start < self.samples(MAXIMUM_PIECE - CUT_SEARCH) {
+            return;
+        }
+        let loudest = self
+            .levels
+            .iter()
+            .copied()
+            .fold(f32::NEG_INFINITY, f32::max);
+        match &mut self.dip {
+            Some(dip) if loudest > dip.level_db => dip.speech_after |= speech,
+            dip => {
+                *dip = Some(Dip {
+                    at: self.position - DIP_FRAMES * self.frame_samples / 2,
+                    level_db: loudest,
+                    speech_after: speech,
+                });
+            }
+        }
+    }
+
+    /// The cut in a piece that reached [`MAXIMUM_PIECE`] without a pause.
+    fn maximum_cut(&mut self) -> Option<usize> {
+        if self.position - self.piece_start < self.samples(MAXIMUM_PIECE) {
             return None;
         }
-        self.silent_frames += 1;
+        let dip = self.dip.take()?;
+        self.piece_start = dip.at;
+        self.silent_frames = self
+            .silent_frames
+            .min((self.position - dip.at) / self.frame_samples);
+        self.heard_speech = dip.speech_after;
+        Some(dip.at)
+    }
+
+    fn pause_cut(&mut self) -> Option<usize> {
         let piece = self.position - self.piece_start;
         let pause = if piece >= self.samples(LONG_PIECE) {
             LONG_PIECE_PAUSE
@@ -183,6 +262,7 @@ impl PauseSegmenter {
         self.piece_start = cut;
         self.silent_frames = 0;
         self.heard_speech = false;
+        self.dip = None;
         Some(cut)
     }
 
@@ -296,6 +376,50 @@ pub(crate) mod tests {
         let mut audio = vec![0.0; SAMPLE_RATE * 5];
         audio.extend(utterance(&[(2_000, 0)], -70.0));
         assert!(cuts(&audio, 320).is_empty());
+    }
+
+    /// The pieces `audio` falls into, the unfinished last one included.
+    fn pieces(audio: &[f32]) -> Vec<usize> {
+        let mut start = 0;
+        let mut lengths = Vec::new();
+        for cut in cuts(audio, FRAME_SAMPLES).into_iter().chain([audio.len()]) {
+            lengths.push(ms(cut - start));
+            start = cut;
+        }
+        lengths
+    }
+
+    #[test]
+    fn speech_without_a_pause_is_cut_before_the_maximum() {
+        // The 60 ms dips between bursts are never long enough to be a pause.
+        let found = pieces(&utterance(&[(150_000, 0)], -70.0));
+        assert!(found.len() >= 6, "{found:?}");
+        assert!(found.iter().all(|piece| *piece <= 28_000), "{found:?}");
+        let (_, cut) = found.split_last().unwrap();
+        assert!(cut.iter().all(|piece| *piece >= 22_900), "{found:?}");
+    }
+
+    #[test]
+    fn a_maximum_cut_lands_in_the_quietest_part_of_the_search_region() {
+        let mut seed = 5;
+        let mut audio = noise(25_000, -20.0, &mut seed);
+        audio.extend(noise(200, -26.0, &mut seed));
+        audio.extend(noise(4_000, -20.0, &mut seed));
+        let found = cuts(&audio, FRAME_SAMPLES);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!((25_000..=25_200).contains(&ms(found[0])), "{found:?}");
+    }
+
+    #[test]
+    fn long_silence_is_cut_below_the_workers_limit_and_later_speech_still_pauses() {
+        let mut audio = vec![0.0; SAMPLE_RATE * 130];
+        audio.extend(utterance(&[(4_000, 1_000), (500, 0)], -70.0));
+        assert!(audio.len() > crate::protocol::MAX_SAMPLES as usize);
+        let lengths = pieces(&audio);
+        assert!(lengths.iter().all(|piece| *piece <= 28_000), "{lengths:?}");
+        let found = cuts(&audio, FRAME_SAMPLES);
+        // The piece already holds silence, so a long piece's 300 ms pause ends it.
+        assert_eq!(ms(*found.last().unwrap()), 134_150, "{found:?}");
     }
 
     #[test]
