@@ -77,6 +77,7 @@ impl Register {
         (self.at, &self.device, &self.id)
     }
 }
+#[derive(Clone)]
 struct OwnJournalFile {
     path: PathBuf,
     id: String,
