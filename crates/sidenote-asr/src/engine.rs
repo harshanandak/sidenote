@@ -805,31 +805,26 @@ fn drop_prompt_echo(transcript: &mut transcribe_cpp::Transcript, prompt: &str) {
 
 /// Removes a subtitle credit the model appended to the end of the clip
 /// (`silence_phrase`, Hex #1141) from the text, the last segments, and their
-/// words.
+/// words. The credit is found in the whole text, so one split across segments
+/// goes too.
 fn drop_subtitle_credit(transcript: &mut transcribe_cpp::Transcript) {
-    use sidenote_recorder::silence_phrase::{strip, token_count};
-    let Some((text, removed_from_text)) = strip(&transcript.text) else {
+    use sidenote_recorder::silence_phrase::{strip, token_count, without_last_tokens};
+    let Some((text, mut removed)) = strip(&transcript.text) else {
         return;
     };
     transcript.text = text;
-    let mut removed = if transcript.segments.is_empty() {
-        removed_from_text
-    } else {
-        0
-    };
-    while let Some(segment) = transcript.segments.last_mut() {
-        let Some((kept, tokens)) = strip(&segment.text) else {
+    while removed > 0
+        && let Some(segment) = transcript.segments.last_mut()
+    {
+        let tokens = token_count(&segment.text);
+        if tokens > removed {
+            segment.text = without_last_tokens(&segment.text, removed);
             break;
-        };
-        if kept.is_empty() {
-            let first = (segment.first_word.max(0) as usize).min(transcript.words.len());
-            transcript.words.truncate(first);
-            transcript.segments.pop();
-            continue;
         }
-        segment.text = kept;
-        removed = tokens;
-        break;
+        removed -= tokens;
+        let first = (segment.first_word.max(0) as usize).min(transcript.words.len());
+        transcript.words.truncate(first);
+        transcript.segments.pop();
     }
     if transcript.segments.is_empty() && transcript.text.is_empty() {
         transcript.words.clear();
@@ -1330,6 +1325,14 @@ mod tests {
         assert_eq!(joined.segments[0].text, "On se voit demain.");
         assert_eq!(joined.segments[0].n_words, 4);
         assert_eq!(words(&joined), ["On", "se", "voit", "demain."]);
+
+        let mut split = transcript(&["On se voit demain. Sous-titrage", "Société Radio-Canada"]);
+        drop_subtitle_credit(&mut split);
+        assert_eq!(split.text, "On se voit demain.");
+        assert_eq!(split.segments.len(), 1);
+        assert_eq!(split.segments[0].text, "On se voit demain.");
+        assert_eq!(split.segments[0].n_words, 4);
+        assert_eq!(words(&split), ["On", "se", "voit", "demain."]);
 
         let mut speech = transcript(&["Sous-titrage Société Radio-Canada, c'est la fin."]);
         let before = speech.clone();

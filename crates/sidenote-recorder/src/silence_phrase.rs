@@ -147,6 +147,18 @@ pub fn strip(text: &str) -> Option<(String, usize)> {
     if end == tokens.len() {
         return None;
     }
+    let removed = tokens.len() - end;
+    Some((without_last_tokens(text, removed), removed))
+}
+
+/// `text` without its last `count` letter-or-digit runs and the separators
+/// left hanging before them.
+pub fn without_last_tokens(text: &str, count: usize) -> String {
+    let tokens = tokens(text);
+    if count == 0 || tokens.is_empty() {
+        return text.to_string();
+    }
+    let end = tokens.len().saturating_sub(count);
     let kept = text[..tokens[end].0].trim_end_matches(|character: char| {
         character.is_whitespace()
             || matches!(
@@ -154,7 +166,7 @@ pub fn strip(text: &str) -> Option<(String, usize)> {
                 ',' | ';' | ':' | '-' | '–' | '—' | '，' | '；' | '：' | '、'
             )
     });
-    Some((kept.to_string(), tokens.len() - end))
+    kept.to_string()
 }
 
 fn tokens_of(text: &str) -> Vec<String> {
