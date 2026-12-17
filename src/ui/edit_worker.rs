@@ -5,7 +5,7 @@ use super::{Event, State, tasks::TickAttempt};
 use serde_json::Value;
 use sidenote::core::{
     self, TaskStore,
-    memory::{MemoryRecord, MemoryStore},
+    memory::{MemoryRecord, MemoryStore, RevisionRequest},
 };
 use std::{collections::VecDeque, io, path::PathBuf, sync::mpsc::Sender};
 
@@ -113,6 +113,7 @@ pub enum Target {
     Checkbox(TickAttempt),
     Task(String, usize, u64),
     Memory(String, u64),
+    MemoryComment(String),
 }
 impl Target {
     fn matches(&self, s: &State) -> bool {
@@ -121,6 +122,7 @@ impl Target {
             Self::Memory(id, session) => {
                 s.memory.editor_generation == *session && s.memory.cursor.as_ref() == Some(id)
             }
+            Self::MemoryComment(id) => s.memory.comment_for.as_ref() == Some(id),
             Self::Task(row, index, session) => {
                 s.tasks.editor_generation == *session
                     && s.tasks.panel == Some(super::tasks::Panel::Task((row.clone(), *index)))
@@ -190,6 +192,11 @@ pub enum Job {
         text: String,
         session: u64,
     },
+    MemoryComment {
+        store: MemoryStore,
+        id: String,
+        comment: String,
+    },
 }
 impl Job {
     fn checkbox(&self) -> Option<&TickAttempt> {
@@ -219,6 +226,7 @@ impl Job {
                 ..
             } => Target::Task(row.clone(), *index, *session),
             Self::Memory { base, session, .. } => Target::Memory(base.id.clone(), *session),
+            Self::MemoryComment { id, .. } => Target::MemoryComment(id.clone()),
         }
     }
 }
@@ -261,6 +269,11 @@ pub enum Completion {
         session: u64,
         result: Result<Box<core::EditView<MemoryRecord>>, SaveError>,
     },
+    MemoryComment {
+        id: String,
+        comment: String,
+        result: Result<Option<RevisionRequest>, String>,
+    },
     Failed(Target),
 }
 impl Completion {
@@ -280,6 +293,7 @@ impl Completion {
                 ..
             } => Target::Task(row.clone(), *index, *session),
             Self::Memory { id, session, .. } => Target::Memory(id.clone(), *session),
+            Self::MemoryComment { id, .. } => Target::MemoryComment(id.clone()),
             Self::Failed(t) => t.clone(),
         }
     }
@@ -539,6 +553,18 @@ impl State {
                             result,
                         }
                     }
+                    Job::MemoryComment { store, id, comment } => {
+                        let result = store.comment_proposal(&id, &comment).map_err(|e| {
+                            core::validation_message(&e)
+                                .map(str::to_string)
+                                .unwrap_or_else(|| SaveError::from(&e).message().into())
+                        });
+                        Completion::MemoryComment {
+                            id,
+                            comment,
+                            result,
+                        }
+                    }
                 };
                 guard.finish(completion);
             });
@@ -551,6 +577,7 @@ impl State {
             self.edit_busy = true;
             self.start_edit(next);
         }
+        self.memory_close_after_edit();
     }
     fn apply_completion(&mut self, completion: Completion) {
         if !completion.target().matches(self) {
@@ -783,16 +810,48 @@ impl State {
                     if self.memory.edit.text == text {
                         self.memory.editing = false;
                         self.memory.edit = Default::default();
+                        self.memory.edit_sent = None;
                     }
                 }
                 Err(e) => {
-                    self.memory.errors.insert(id, e.message().into());
+                    let msg = e.message().to_string();
+                    self.memory.errors.insert(id, msg.clone());
+                    self.memory_close_note_error(msg);
+                }
+            },
+            Completion::MemoryComment {
+                id,
+                comment,
+                result,
+            } => match result {
+                Ok(request) => {
+                    self.memory.errors.remove(&id);
+                    if self.memory.comment_for.as_deref() == Some(id.as_str())
+                        && self.memory.comment.text == comment
+                    {
+                        self.memory.cancel_comment();
+                    }
+                    if !self.memory.close_guard.saving {
+                        self.refresh_memory(false);
+                        if let Some(request) = request {
+                            self.start_rewrite(&id, request);
+                        }
+                    }
+                }
+                Err(error) => {
+                    self.memory.errors.insert(id, error.clone());
+                    self.memory_close_note_error(error);
                 }
             },
             Completion::Failed(Target::Memory(id, _)) => {
-                self.memory
-                    .errors
-                    .insert(id, SaveError::WorkerStopped.message().into());
+                let msg = SaveError::WorkerStopped.message().to_string();
+                self.memory.errors.insert(id, msg.clone());
+                self.memory_close_note_error(msg);
+            }
+            Completion::Failed(Target::MemoryComment(id)) => {
+                let msg = SaveError::WorkerStopped.message().to_string();
+                self.memory.errors.insert(id, msg.clone());
+                self.memory_close_note_error(msg);
             }
             Completion::Failed(Target::Task(..)) => {
                 self.tasks.edit_failed = true;

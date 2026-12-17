@@ -47,7 +47,7 @@ fn uncertain_capture_keeps_baseline_words_and_marks_only_the_uncovered_tail() {
     };
     assert_eq!((english.start, english.end), (0.7, 1.5));
     assert_eq!(english.text_original, "public captured words");
-    assert!(english.status.starts_with("captured Hex retained:"));
+    assert!(english.status.starts_with("captured transcript retained:"));
     assert!(english.status.contains("Language confidence was too low"));
     assert_eq!(
         (gap.start, gap.end, gap.status.as_str()),
