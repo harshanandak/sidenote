@@ -961,8 +961,8 @@ impl Session {
                     &self.store,
                     edits
                         .iter()
-                        .filter_map(|e| latest.items.get(&e.key).and_then(|r| r.value.as_ref()))
-                        .chain(edits.iter().filter_map(|e| e.value.as_ref())),
+                        .filter_map(|(k, _, _)| latest.items.get(k).and_then(|r| r.value.as_ref()))
+                        .chain(edits.iter().filter_map(|(_, _, after_v)| after_v.as_ref())),
                 )?;
             } else {
                 super::graph_version::guard_changes(
