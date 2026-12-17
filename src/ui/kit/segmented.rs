@@ -1,5 +1,6 @@
 //! The locked segmented-control primitive: the `.seg` track and segment, plus the
 //! compact `.k-seg` pair from the same benchmark sheet.
+use super::motion;
 use super::tokens::{Elevation, Radius, Size, Space};
 use crate::ui::theme::Palette;
 use rune::{Cursor, El, IntoTextStr, TextStyle, row, text};
@@ -67,9 +68,11 @@ pub fn segmented_track(
         .children(segments)
 }
 
-/// One segment. The caller supplies the label element (so keys and roles stay with
-/// the screen) and any trailing mark, then chains press and focus wiring.
+/// One segment of `group`, whose selected fill slides between its segments. The caller
+/// supplies the label element (so keys and roles stay with the screen) and any trailing
+/// mark, then chains press and focus wiring.
 pub fn segment(
+    group: &str,
     label: El,
     trailing: Option<El>,
     selected: bool,
@@ -91,9 +94,10 @@ pub fn segment(
         segment = segment.child(trailing);
     }
     if selected {
-        segment = segment
-            .fill((look.selected_fill)(p))
-            .box_shadow(Elevation::drop(p.shadow));
+        let fill = (look.selected_fill)(p);
+        segment = motion::selected_with(segment, group, look.item_radius, fill, |pill| {
+            pill.box_shadow(Elevation::drop(p.shadow))
+        });
     }
     segment
 }
@@ -128,6 +132,7 @@ mod tests {
         segmented_track(
             [
                 segment(
+                    "demo",
                     segment_label("Notes", true, variant, p),
                     None,
                     true,
@@ -136,6 +141,7 @@ mod tests {
                 )
                 .key("segment-on"),
                 segment(
+                    "demo",
                     segment_label("Steps", false, variant, p),
                     None,
                     false,
@@ -219,7 +225,7 @@ mod tests {
                 .expect(key)
                 .fill
         };
-        (fill("track"), fill("segment-on"))
+        (fill("track"), fill("demo-selected"))
     }
 
     #[test]
