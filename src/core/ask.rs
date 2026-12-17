@@ -276,14 +276,7 @@ fn handoff(messages: &[Message], target: Option<&Answerer>) -> Option<String> {
         .runner
         .as_deref()
         .is_some_and(|runner| runner != target.name);
-    let model_differs = match (
-        earlier.requested_model.as_deref(),
-        target.requested_model.as_deref(),
-    ) {
-        (Some(earlier), Some(now)) => earlier != now,
-        (Some(_), None) => true,
-        _ => false,
-    };
+    let model_differs = earlier.requested_model != target.requested_model;
     if !agent_differs && !model_differs {
         return None;
     }
@@ -752,6 +745,17 @@ mod tests {
             file_tools: true,
         };
         assert!(!prompt.full_for(Some(&unchanged)).contains("<handoff>"));
+        let mut default_answer = history[1].clone();
+        default_answer.requested_model = None;
+        let default_prompt = Prompt::new(
+            "context".into(),
+            &[history[0].clone(), default_answer, history[2].clone()],
+        );
+        assert!(
+            default_prompt
+                .full_for(Some(&unchanged))
+                .contains("<handoff>")
+        );
         let same_agent_new_model = Answerer {
             requested_model: Some("openai/new".into()),
             ..unchanged
