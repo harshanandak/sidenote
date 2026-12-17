@@ -113,6 +113,7 @@ impl Options {
         };
         self.try_fallback_scoped(name, block_cloud_fallback, progress, execute)
     }
+    #[cfg(test)]
     fn try_fallback(
         &self,
         name: &str,

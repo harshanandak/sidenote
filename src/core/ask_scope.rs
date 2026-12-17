@@ -893,7 +893,7 @@ mod tests {
             .map(|w| w[1].clone())
             .collect();
         assert_eq!(added, vec![allowed.to_string_lossy().into_owned()]);
-        assert!(folder_authorized(&allowed, &[allowed.clone()]));
+        assert!(folder_authorized(&allowed, std::slice::from_ref(&allowed)));
 
         let no_dirs = crate::core::ask::read_only_runner_scoped(runner, Some(&[])).unwrap();
         assert!(!no_dirs.tools);
