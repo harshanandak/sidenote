@@ -263,3 +263,16 @@ fn recording_between_pack_one_and_two_stops_the_queue_and_keeps_pack_one() {
         0
     );
 }
+
+#[test]
+fn hex_absent_with_no_recording_allows_download() {
+    let mut f = fixture(Err(HexError::HexNotRunning), |_| {});
+    f.runtime.state.hex.status = Some(Err(HexError::HexNotRunning));
+    f.runtime.state.hex.native_recorder = None;
+    f.runtime.state.models.status_fixture = None;
+    click_download(&mut f);
+    finish(&mut f.runtime.state, HINDI)
+        .expect("Hex being absent must not block a language-pack download");
+    assert_eq!(f.installs.recv_timeout(WAIT).unwrap(), HINDI);
+    assert!(f.runtime.state.models.errors.is_empty());
+}
