@@ -279,17 +279,17 @@ fn canary_scoped_context_builder_bounds_prompts_and_materialized_views() {
         ),
     );
 
+    let cite_a = format!("[[{}@00:05]]", m_proj_a.id);
+    let cite_b = format!("[[{}]]", m_proj_b.id);
+    let cite_team = format!("[[{}@01:10]]", m_team_a.id);
+    let cite_org = format!("[[{}]]", m_org_a.id);
+    let cite_person = format!("[[{}@00:30]]", m_person_a.id);
     let memory = vec![
-        mk_memory("m1", "MEM_PROJ_A_OK", Some("Alpha"), &[&m_proj_a.id]),
-        mk_memory(
-            "m2",
-            "MEM_CROSS_LEAK",
-            Some("Alpha"),
-            &[&m_proj_a.id, &m_proj_b.id],
-        ),
-        mk_memory("m3", "MEM_TEAM_A_OK", None, &[&m_team_a.id]),
-        mk_memory("m4", "MEM_ORG_A_OK", None, &[&m_org_a.id]),
-        mk_memory("m5", "MEM_PERSON_A_OK", None, &[&m_person_a.id]),
+        mk_memory("m1", "MEM_PROJ_A_OK", Some("Alpha"), &[&cite_a]),
+        mk_memory("m2", "MEM_CROSS_LEAK", Some("Alpha"), &[&cite_a, &cite_b]),
+        mk_memory("m3", "MEM_TEAM_A_OK", None, &[&cite_team]),
+        mk_memory("m4", "MEM_ORG_A_OK", None, &[&cite_org]),
+        mk_memory("m5", "MEM_PERSON_A_OK", None, &[&cite_person]),
     ];
     let all_meetings = vec![
         m_proj_a.clone(),
@@ -475,4 +475,119 @@ fn canary_context_revision_invalidates_sessions_and_local_threads_refuse_cloud()
     };
     let err = ask_with_options(&ctx_one, &history, "unused", &run, |_| {}).unwrap_err();
     assert!(err.contains("local model"));
+
+    let q_only = [Message {
+        role: "user".into(),
+        text: "What happened live?".into(),
+        ..Default::default()
+    }];
+    let out_of_scope_live = ScopedRunOptions {
+        options: Options {
+            live: Some(crate::core::ask_options::LiveSource {
+                hint: Some("1700000000021-1".into()),
+                start_ms: None,
+                explicit_only: true,
+            }),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    assert!(
+        ask_with_options(&ctx_one, &q_only, "unused", &out_of_scope_live, |_| {})
+            .unwrap_err()
+            .contains("outside this Ask scope")
+    );
+    let implicit_live = ScopedRunOptions {
+        options: Options {
+            live: Some(crate::core::ask_options::LiveSource {
+                hint: Some("1700000000020-1".into()),
+                start_ms: Some(1_000),
+                explicit_only: false,
+            }),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    assert!(
+        ask_with_options(&ctx_one, &q_only, "unused", &implicit_live, |_| {})
+            .unwrap_err()
+            .contains("outside this Ask scope")
+    );
+    let out_of_scope_agg = ScopedRunOptions {
+        options: Options {
+            live_aggregate: Some("1700000000021-1".into()),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    assert!(
+        ask_with_options(&ctx_one, &q_only, "unused", &out_of_scope_agg, |_| {})
+            .unwrap_err()
+            .contains("outside this Ask scope")
+    );
+    let unattached_notes = ScopedRunOptions {
+        options: Options {
+            live_notes: Some("CANARY_UNRELATED_LIVE_NOTES".into()),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    assert!(
+        ask_with_options(&ctx_one, &q_only, "unused", &unattached_notes, |_| {})
+            .unwrap_err()
+            .contains("authorized live meeting")
+    );
+}
+
+#[test]
+fn all_meetings_scope_preserves_resolved_transcript_materialization() {
+    let root = tempfile::tempdir().unwrap();
+    let state = root.path().join("state");
+    let folder = root.path().join("meetings/1700000000030-1");
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(
+        folder.join("english-transcript.md"),
+        "[00:00:01] s2 (English): Original speaker label\n",
+    )
+    .unwrap();
+    let mut m = mk_meeting(
+        "1700000000030-1",
+        "Resolved Speakers",
+        "SUMMARY_OK",
+        "Resolved text",
+    );
+    m.folder = folder.clone();
+    m.transcript_raw = "[00:00:01] Mira (English): Original speaker label\n".into();
+
+    let ctx = ScopedContextBuilder::default()
+        .build(
+            &ScopeRequest {
+                workspace_id: PERSONAL_WORKSPACE_ID,
+                thread_id: "all-thread".into(),
+                scope: AskScope::AllMeetings,
+            },
+            &ScopeInputs {
+                active_workspace_id: PERSONAL_WORKSPACE_ID,
+                meetings: &[m],
+                suppressed_meeting_ids: &BTreeSet::new(),
+                tasks: &[],
+                pipeline: &Pipeline::default(),
+                projects: &Projects::default(),
+                graph: None,
+                orgs: None,
+                memory: &[],
+                today: today(),
+            },
+        )
+        .unwrap();
+    let all_ctx = ctx
+        .all_context
+        .as_ref()
+        .expect("AllMeetings keeps AllContext");
+    let (prepared, written, _lease) =
+        crate::core::ask_all::prepare_context_in(&state, all_ctx).unwrap();
+    assert_eq!(written, 1);
+    assert!(prepared.contains("local") && prepared.contains("ask-transcripts"));
+    assert!(!prepared.contains(&folder.join("english-transcript.md").display().to_string()));
 }
