@@ -288,6 +288,7 @@ mod tests {
 
     #[test]
     fn legacy_retained_status_revisions_still_load_and_validate() {
+        use crate::core::meeting_router::{batches, fallback, pieces, ranges};
         let temp = tempfile::tempdir().unwrap();
         let dir = temp.path();
         let baseline = vec![
@@ -314,38 +315,20 @@ mod tests {
                 words: Vec::new(),
             },
         ];
-        let routed_part = Segment {
-            start: 2.0,
-            end: 3.0,
+        let range = batches::Range {
             track: "system".into(),
-            route: "hi".into(),
-            lang: "hi".into(),
-            lang_conf: Some(0.95),
-            text_original: "routed part".into(),
-            text_en: None,
-            english_reading: String::new(),
-            provider: "cpu".into(),
-            model: "indicconformer-hi-ctc".into(),
-            status: "checked".into(),
-            translate: false,
-            sources: vec![Offset {
-                joined_start: 0.0,
-                joined_end: 1.0,
-                chunk: Chunk {
-                    id: "b2".into(),
-                    start: 2.0,
-                    end: 3.0,
-                    track: "system".into(),
-                    speaker: None,
-                    turn: None,
-                    english: "Partial".into(),
-                    audio_start: None,
-                    words: Vec::new(),
-                },
-                scores: None,
-            }],
+            piece: "p0".into(),
+            wav: std::path::PathBuf::from("r1.wav"),
+            range: ranges::AsrRange {
+                context: (24_000, 48_000),
+                members: vec![(0, (24_000, 48_000))],
+                language: Some("hi".into()),
+            },
+            model_id: "indicconformer-hi-ctc".into(),
+            model_sha256: "0".repeat(64),
         };
-        use crate::core::meeting_router::{fallback, pieces};
+        let reading = serde_json::json!({ "text": "routed part" });
+        let routed_part = super::segment("r1", &range, 0, &reading).unwrap();
         let manifest = pieces::PieceManifest {
             source_revision: "src".into(),
             config_checksum: "cfg".into(),
@@ -356,9 +339,13 @@ mod tests {
                 pieces: Vec::new(),
             }],
         };
+        let mut hi_batch = BTreeMap::new();
+        hi_batch.insert("r1".into(), range);
+        let mut plan_batches = BTreeMap::new();
+        plan_batches.insert("hi".into(), hi_batch);
         let plan = Plan {
             revision: "plan".into(),
-            batches: BTreeMap::new(),
+            batches: plan_batches,
         };
         let reason = fallback::RoutingFallback {
             reason: fallback::Reason::GuardRejected,
@@ -368,16 +355,21 @@ mod tests {
                 end: 1.0,
             }),
         };
-        let mut coverage = super::reconciliation::Coverage::default();
+        let mut coverage = super::reconciliation::Coverage {
+            preserve_baseline: true,
+            ..Default::default()
+        };
         let mut transcript = english_fallback(&baseline, &Default::default(), "input".into(), "");
         transcript.segments = vec![routed_part.clone()];
         super::reconciliation::reconcile(&mut transcript, &baseline, &mut coverage);
+        let mut evidence = BTreeMap::new();
+        evidence.insert("r1".into(), reading);
         let mut data = Revision {
             generation: "1".into(),
             plan_revision: "plan".into(),
             transcript,
             alternatives: vec![routed_part],
-            evidence: BTreeMap::new(),
+            evidence,
             provenance: serde_json::json!({
                 "plan": serde_json::to_value(&plan).unwrap(),
                 "pieces": serde_json::to_value(&manifest).unwrap(),
