@@ -8,6 +8,7 @@ mod attempt;
 mod corruption;
 mod english_first;
 mod idle;
+mod partial;
 mod passes;
 #[cfg(windows)]
 mod review;

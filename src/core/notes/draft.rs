@@ -215,6 +215,7 @@ pub(super) fn generate(
         helper,
         model,
         timeout: helper::NOTES_TIMEOUT,
+        partial: None,
         base_override: None,
     };
     let answer = call

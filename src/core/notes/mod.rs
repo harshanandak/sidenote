@@ -16,6 +16,7 @@ mod knowledge_fixture_tests;
 mod language;
 #[cfg(test)]
 mod long_meetings;
+pub mod partial;
 mod prompt;
 pub mod queue;
 mod schema;
