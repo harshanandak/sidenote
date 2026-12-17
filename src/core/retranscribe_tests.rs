@@ -476,7 +476,9 @@ impl StuckWorker {
         Self { folder, exe }
     }
 
-    /// `exec` keeps the shell's process id, which `up` holds.
+    /// `exec` keeps the shell's process id, which `up` holds. Another shell writes the script:
+    /// a process some other test is starting would hold a copy of a file opened here, and a
+    /// file open for writing can't be run.
     #[cfg(unix)]
     fn script(folder: &Path) -> PathBuf {
         let exe = folder.join("worker");
@@ -488,8 +490,6 @@ impl StuckWorker {
             "mv pid up",
             "exec sleep 600",
         ];
-        // A process another test is starting would hold a copy of a file written here, and a
-        // file open for writing can't be run. So a shell writes it.
         let written = std::process::Command::new("/bin/sh")
             .args(["-c", "printf %s \"$1\" > \"$2\" && chmod 700 \"$2\"", "sh"])
             .arg(lines.join("\n"))
@@ -539,6 +539,7 @@ impl StuckWorker {
     }
 }
 
+/// Without the cancel, the shortest of these waits is 60 s.
 #[test]
 fn cancel_ends_a_wait_for_the_speech_worker_and_the_worker() {
     let ready = || Response::Ready {
@@ -558,8 +559,10 @@ fn cancel_ends_a_wait_for_the_speech_worker_and_the_worker() {
         let worker = StuckWorker::new(&replies);
         let model = worker.folder.path().join("model.gguf");
         let handle = Handle::default();
-        let factory =
-            || recorder::saved_audio_transcriber(worker.exe.clone(), model.clone(), "whisper");
+        let factory = || {
+            let (exe, model, cancel) = (worker.exe.clone(), model.clone(), handle.cancel.clone());
+            recorder::saved_audio_transcriber(exe, model, "whisper", cancel)
+        };
         let (result, took, running) = std::thread::scope(|scope| {
             let run = scope.spawn(|| {
                 let (state, recordings) = (f.root.path(), f.recordings());
@@ -574,7 +577,6 @@ fn cancel_ends_a_wait_for_the_speech_worker_and_the_worker() {
             (result, pressed.elapsed(), running)
         });
         assert_eq!(result, Err(Failure::Cancelled), "{waiting_for}");
-        // Without the cancel, the shortest wait for either answer is 60 s.
         assert!(took < Duration::from_secs(20), "{waiting_for}: {took:?}");
         assert!(!running, "{waiting_for}: the worker outlived the run");
         assert_eq!(text(meeting.folder.join(LIVE)), OLD);
