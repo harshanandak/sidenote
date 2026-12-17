@@ -217,6 +217,14 @@ pub fn text(path: &Path, cap: u64) -> io::Result<String> {
     String::from_utf8(read(path, cap)?.to_vec())
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "Invalid text"))
 }
+/// Drop a cached listing that names a file which no longer exists.
+pub(super) fn forget_entries(path: &Path) {
+    CACHE.with(|c| {
+        if let Some(c) = c.borrow_mut().as_mut() {
+            c.dirs.remove(path);
+        }
+    });
+}
 pub fn entries(path: &Path) -> io::Result<Vec<Arc<fs::DirEntry>>> {
     if let Some(cached) =
         CACHE.with(|c| c.borrow().as_ref().and_then(|c| c.dirs.get(path).cloned()))

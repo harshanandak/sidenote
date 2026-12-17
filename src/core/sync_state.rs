@@ -268,9 +268,8 @@ fn entries(path: &Path) -> io::Result<Vec<std::sync::Arc<fs::DirEntry>>> {
     })
 }
 fn read_view(root: &Path, store: &str, own: &str) -> io::Result<View> {
-    let retry = !super::file_reads::refreshing();
     for attempt in 0..3 {
-        let again = retry && attempt < 2;
+        let again = attempt < 2;
         match read_view_once(root, store, own, again) {
             Err(error) if again && error.kind() == io::ErrorKind::NotFound => continue,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -339,7 +338,12 @@ fn read_view_once(root: &Path, store: &str, own: &str, retry_missing: bool) -> i
     for (path, name) in files {
         match read_journal(&path, &name, Some(store)) {
             Ok(j) => view.merge(&j),
-            Err(e) if retry_missing && e.kind() == io::ErrorKind::NotFound => return Err(e),
+            Err(e) if retry_missing && e.kind() == io::ErrorKind::NotFound => {
+                if let Some(folder) = path.parent() {
+                    super::file_reads::forget_entries(folder);
+                }
+                return Err(e);
+            }
             Err(e) => {
                 super::file_reads::error(&path, &e);
                 view.own_bad |= name == own;
@@ -2768,6 +2772,24 @@ mod tests {
         let before = settle_versions(root.path(), "all.json")?;
         compact_for_test(root.path(), "all.json", &own, true)?;
         assert_eq!(settle_versions(root.path(), "all.json")?, before);
+        Ok(())
+    }
+
+    #[test]
+    fn a_refresh_with_a_listing_from_before_compaction_reads_the_new_files() -> io::Result<()> {
+        let (root, own, baseline) = interruption_fixture(16)?;
+        let folder = root.path().join("state").join(&own).join(hash(b"all.json"));
+        let scope = super::super::file_reads::Scope::begin();
+        assert_eq!(entries(&folder)?.len(), 3);
+        let compact_root = root.path().to_owned();
+        let compact_own = own.clone();
+        std::thread::spawn(move || compact_for_test(&compact_root, "all.json", &compact_own, true))
+            .join()
+            .map_err(|_| io::Error::other("compaction worker panicked"))??;
+        let view = read_view(root.path(), "all.json", &own)?;
+        assert!(!view.own_bad && view.warnings.is_empty());
+        assert_same_view(&view, &baseline);
+        assert!(scope.failed().is_empty());
         Ok(())
     }
 
