@@ -229,10 +229,64 @@ fn pending_lock(root: &Path, id: &str) -> io::Result<MeetingClaim> {
         }
     }
 }
+/// Holds the request in `bytes`, or `None` when it was taken back.
+fn hold_request(
+    root: &Path,
+    id: &str,
+    path: &Path,
+    bytes: &[u8],
+) -> io::Result<Option<MeetingClaim>> {
+    let lock = pending_lock(root, id)?;
+    Ok((fs::read(path).ok().as_deref() == Some(bytes)).then_some(lock))
+}
 fn acknowledge(root: &Path, id: &str, path: &Path, bytes: &[u8]) -> Result<()> {
-    let _lock = pending_lock(root, id)?;
-    if fs::read(path).ok().as_deref() == Some(bytes) {
+    if let Some(_request) = hold_request(root, id, path, bytes)? {
         fs::remove_file(path)?;
+    }
+    Ok(())
+}
+/// Records `job` as done and removes its request, unless a transcript swap took the request back.
+fn finish(root: &Path, job: &Job, path: &Path, bytes: &[u8]) -> Result<()> {
+    if let Some(_request) = hold_request(root, &job.id, path, bytes)? {
+        complete_automatic(root, &job.id, &job.input_revision)?;
+        fs::remove_file(path)?;
+    }
+    Ok(())
+}
+/// The saved reading and whether a request still waits, as one moment has them.
+pub(in crate::core) fn reading(root: &Path, id: &str) -> io::Result<(Option<String>, bool)> {
+    let _lock = pending_lock(root, id)?;
+    let reading = crate::core::retranscribe::read_text(&destination(root, id))?;
+    Ok((reading, waiting(root, id)))
+}
+pub(in crate::core) fn waiting(root: &Path, id: &str) -> bool {
+    queue(root).join(format!("{id}.json")).is_file()
+}
+/// Puts `reading` beside the transcript just swapped in, and takes back any request made for the
+/// one it replaced, so a worker still on that request can't publish. A reading that was finished
+/// counts as made from the transcript it returns with.
+pub(in crate::core) fn swap_reading(
+    root: &Path,
+    meetings: &Path,
+    id: &str,
+    reading: Option<&str>,
+    waiting: bool,
+) -> io::Result<()> {
+    use crate::core::retranscribe::put_text;
+    {
+        let _lock = pending_lock(root, id)?;
+        put_text(&queue(root).join(format!("{id}.json")), None)?;
+        put_text(&destination(root, id), reading)?;
+        if reading.is_some()
+            && !waiting
+            && configured_at(root).unwrap_or(false)
+            && let Ok(Some(job)) = snapshot_in(root, meetings, id)
+        {
+            complete_automatic(root, id, &job.input_revision)?;
+        }
+    }
+    if waiting && enqueue_in(root, meetings, id).is_err() {
+        crate::listener::log("could not queue routing again after a transcript swap");
     }
     Ok(())
 }
@@ -270,6 +324,10 @@ pub fn enqueue(id: &str) -> Result<()> {
         return Err(ENGINE_OFF.into());
     }
     enqueue_in(&root, &super::super::meetings_dir(), id)
+}
+#[cfg(test)]
+pub(crate) fn enqueue_automatic_in(root: &Path, meetings: &Path, id: &str) -> Result<()> {
+    enqueue_with(root, meetings, id, true)
 }
 pub(crate) fn enqueue_in(root: &Path, meetings: &Path, id: &str) -> Result<()> {
     enqueue_with(root, meetings, id, false)
@@ -1243,6 +1301,9 @@ fn run_pending_in(
                         segment.status = "declared".into();
                     }
                     english.warnings.clear();
+                    let Some(_request) = hold_request(&root, &job.id, &path, &bytes)? else {
+                        continue;
+                    };
                     write_transcript(&destination, &english)?;
                 }
                 if (watch.stopping)()
@@ -1252,8 +1313,7 @@ fn run_pending_in(
                 {
                     continue;
                 }
-                complete_automatic(&root, &job.id, &job.input_revision)?;
-                acknowledge(&root, &job.id, &path, &bytes)?;
+                finish(&root, &job, &path, &bytes)?;
                 continue;
             }
             if !labs
@@ -1263,8 +1323,7 @@ fn run_pending_in(
                 && old.input_checksum == job.input_revision
                 && !old.degraded()
             {
-                complete_automatic(&root, &job.id, &job.input_revision)?;
-                acknowledge(&root, &job.id, &path, &bytes)?;
+                finish(&root, &job, &path, &bytes)?;
                 continue;
             }
             let work = root.join("local/router-work").join(&job.id);
@@ -1428,8 +1487,11 @@ fn run_pending_in(
             if labs && !published_labs {
                 super::baseline::reconcile_exact(&mut result, &job.baseline);
             }
-            let successful = stable && outcome.success && !result.degraded();
+            let mut successful = stable && outcome.success && !result.degraded();
             let published_fallback = if !labs {
+                let request = hold_request(&root, &job.id, &path, &bytes)?;
+                stable &= request.is_some();
+                successful &= stable;
                 publish_attempt(&destination, &result, successful, stable)?
             } else {
                 false
@@ -1450,8 +1512,7 @@ fn run_pending_in(
                 return Err("FATAL: Hex selection check failed; pending retained".into());
             }
             if successful {
-                complete_automatic(&root, &job.id, &job.input_revision)?;
-                acknowledge(&root, &job.id, &path, &bytes)?;
+                finish(&root, &job, &path, &bytes)?;
             }
         }
         if !found {
@@ -2111,6 +2172,41 @@ mod publication_tests {
         assert_eq!(next_retry_at(root.path(), 1_000), Some(2_000));
         assert_eq!(next_retry_at(root.path(), 2_000), Some(2_000));
         assert_eq!(next_retry_at(root.path(), 2_500), Some(2_500));
+    }
+
+    #[test]
+    fn a_request_taken_back_leaves_no_completion_receipt() {
+        let root = tempfile::tempdir().unwrap();
+        let (root, id) = (root.path(), "100-1");
+        let folder = root.join("meetings").join(id);
+        fs::create_dir_all(&folder).unwrap();
+        let manifest = r#"{"status":"complete","duration_ms":20000}"#;
+        fs::write(folder.join("manifest.json"), manifest).unwrap();
+        let row = r#"{"source":"system","start_ms":0,"end_ms":900,"text":"Words"}"#;
+        fs::write(folder.join("transcript.ndjson"), row).unwrap();
+        crate::core::recording_guard::keep_in(root, id).unwrap();
+        let job = snapshot_in(root, &root.join("meetings"), id)
+            .unwrap()
+            .unwrap();
+        let path = queue(root).join(format!("{id}.json"));
+        let request = |generation| {
+            let id = id.into();
+            store_io::write(&path, &Pending { id, generation }).unwrap();
+            fs::read(&path).unwrap()
+        };
+        let old = request(1);
+        swap_reading(root, &root.join("meetings"), id, Some("restored"), false).unwrap();
+        finish(root, &job, &path, &old).unwrap();
+        assert_eq!(automatic_revision(root, id).unwrap(), None);
+        let new = request(2);
+        finish(root, &job, &path, &old).unwrap();
+        assert!(path.is_file() && automatic_revision(root, id).unwrap().is_none());
+        finish(root, &job, &path, &new).unwrap();
+        assert!(!path.exists());
+        assert_eq!(
+            automatic_revision(root, id).unwrap(),
+            Some(job.input_revision)
+        );
     }
 
     #[test]
