@@ -1312,7 +1312,6 @@ fn process(
                 Err(error) => return Err(error),
             }
         }
-        // Dropping this removes the text, however this block ends.
         let partial = job
             .active_attempt
             .clone()

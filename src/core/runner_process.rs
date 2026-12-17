@@ -180,9 +180,10 @@ enum Stream {
     Done,
 }
 const STDOUT_CAP: usize = 4 * 1024 * 1024;
-/// Claude wraps every few letters of an answer in one of these. Only the letters are
-/// kept, and they have the same cap, so the wrapping does not use it up.
-const PARTIAL: &[u8] = br#"{"type":"stream_event","#;
+/// Claude wraps every few letters of an answer in the first of these, then repeats the whole
+/// answer in the second before its result. Only the answer is kept, and it has the same cap,
+/// so these lines do not use it up.
+const REPEATED: [&[u8]; 2] = [br#"{"type":"stream_event","#, br#"{"type":"assistant","#];
 
 fn forward_stdout(stdout: impl Read, sender: mpsc::SyncSender<Stream>) {
     let mut reader = BufReader::new(stdout);
@@ -202,7 +203,7 @@ fn forward_stdout(stdout: impl Read, sender: mpsc::SyncSender<Stream>) {
             let _ = sender.send(Stream::TooLarge);
             return;
         }
-        if !bytes.starts_with(PARTIAL) {
+        if !REPEATED.iter().any(|start| bytes.starts_with(start)) {
             total += n;
         }
         let Ok(line) = String::from_utf8(bytes.clone()) else {
@@ -1117,13 +1118,26 @@ mod tests {
         );
         assert!(limited);
         assert!(total <= STDOUT_CAP);
-        let mut partial = PARTIAL.to_vec();
-        partial.resize(1023, b'x');
-        partial.push(b'\n');
-        let lines = STDOUT_CAP / 1024 + 1;
-        assert_eq!(capture(partial.repeat(lines)), (lines * 1023, false));
-        partial.resize(STDOUT_CAP + 1, b'x');
-        assert_eq!(capture(partial), (0, true));
+        for start in REPEATED {
+            let mut line = start.to_vec();
+            line.resize(1023, b'x');
+            line.push(b'\n');
+            let lines = STDOUT_CAP / 1024 + 1;
+            assert_eq!(capture(line.repeat(lines)), (lines * 1023, false));
+            line.resize(STDOUT_CAP + 1, b'x');
+            assert_eq!(capture(line), (0, true));
+        }
+    }
+    #[test]
+    fn a_streamed_answer_may_be_as_long_as_one_sent_whole() {
+        let text = "x".repeat(STDOUT_CAP * 3 / 4);
+        let repeated = format!(
+            r#"{{"type":"assistant","message":{{"content":[{{"type":"text","text":"{text}"}}]}}}}"#
+        );
+        let result = format!(r#"{{"type":"result","result":"{text}"}}"#);
+        let total = repeated.len() + result.len();
+        let stream = format!("{repeated}\n{result}\n").into_bytes();
+        assert_eq!(capture(stream), (total, false));
     }
     #[test]
     fn cancelling_bounded_stdout_does_not_leave_the_reader_blocked() {

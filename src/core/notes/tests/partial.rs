@@ -51,8 +51,10 @@ impl Run for Showing<'_> {
         prompt: String,
         timeout: Duration,
     ) -> Result<String, Failure> {
-        // Title and task calls come here; no unfinished text may exist by then.
-        assert!(!partial::path(self.root, ID).exists());
+        assert!(
+            !partial::path(self.root, ID).exists(),
+            "unfinished text outlived the notes call"
+        );
         self.fake.run(helper, model, prompt, timeout)
     }
     fn run_shown(
@@ -70,12 +72,10 @@ impl Run for Showing<'_> {
         let text = partial::read(self.root, ID).unwrap().unwrap();
         assert_eq!(text.title, "Plan the delivery");
         assert_eq!(text.topics[0].points.len(), 1);
-        // The text is in one device-local file and nowhere else.
         let added: Vec<_> = all_files(self.root).difference(&before).cloned().collect();
         assert_eq!(added, std::slice::from_ref(&path));
         self.left_behind = Some(fs::read(&path).unwrap());
 
-        // Nothing is written again inside the interval, or while no line has finished.
         fs::remove_file(&path).unwrap();
         let more = format!("{HALF}ur cents.\"");
         partial.show(&more);
@@ -92,6 +92,7 @@ impl Run for Showing<'_> {
     }
 }
 
+/// The first answer is rejected, so the second must start with nothing shown.
 #[cfg(any(windows, target_os = "linux"))]
 #[test]
 fn unfinished_text_is_gone_once_the_checked_notes_are_saved() {
@@ -99,7 +100,6 @@ fn unfinished_text_is_gone_once_the_checked_notes_are_saved() {
     let folder = meeting(&root.0, PRIVATE);
     let settings = settings_fixture();
     enqueue(&root.0, &settings, None);
-    // The first answer is rejected, so the second must start with nothing shown.
     let mut run = Showing::new(&root.0, vec![Ok(HALF.into()), Ok(summary()), Ok(sorted())]);
     drain(&root.0, &settings, &mut run);
     assert_eq!(run.shown, 2);
@@ -295,12 +295,12 @@ mod cli {
             && args.iter().any(|arg| arg == "--include-partial-messages")
     }
 
+    /// The fixture exits only after the reader thread has seen the text.
     #[test]
     fn claude_text_is_readable_before_the_cli_exits() {
         let root = Temp::new();
         let folder = meeting(&root.0, PRIVATE);
         let watched = root.0.clone();
-        // The fixture exits only after this thread has read the text.
         let reader = std::thread::spawn(move || {
             let mut text = None;
             wait_for("unfinished text", || {

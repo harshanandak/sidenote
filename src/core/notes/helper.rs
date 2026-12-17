@@ -332,6 +332,7 @@ impl Run for Cli<'_> {
     ) -> Result<String, Failure> {
         self.invoke(helper, model, prompt, timeout, None)
     }
+    /// Only Claude streams. The other helpers send whole messages, with nothing to show early.
     fn run_shown(
         &mut self,
         helper: Helper,
@@ -340,7 +341,6 @@ impl Run for Cli<'_> {
         timeout: Duration,
         partial: &Partial,
     ) -> Result<String, Failure> {
-        // The other helpers send whole messages, so there is nothing to show early.
         let partial = (helper == Helper::Claude).then_some(partial);
         self.invoke(helper, model, prompt, timeout, partial)
     }

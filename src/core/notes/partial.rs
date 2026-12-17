@@ -145,6 +145,7 @@ fn extract(answer: &str) -> Option<Text> {
 }
 
 /// The JSON object in `answer`, cut after its last finished value and closed there.
+/// A key without its value is not finished.
 fn finished(answer: &str) -> Option<String> {
     let json = &answer[answer.find('{')?..];
     let mut open = Vec::new();
@@ -173,7 +174,6 @@ fn finished(answer: &str) -> Option<String> {
                         bytes.next();
                     }
                     Some((at, b'"')) => {
-                        // A key without its value is not finished.
                         if !key {
                             end = at + 1;
                         }
