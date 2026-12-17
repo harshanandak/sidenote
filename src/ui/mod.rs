@@ -7082,5 +7082,9 @@ mod tasks_advanced_scene_tests {
         state.open_chats(Some("chat-1".into()));
         assert!(state.page() == nav::Page::Chats);
         assert_eq!(route_key(&state), "route-chats");
+        state.config.features.tasks = true;
+        state.set_view(tasks::View::Tasks);
+        assert!(state.page() == nav::Page::Tasks);
+        assert!(state.hub.open.is_none());
     }
 }

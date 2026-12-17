@@ -709,10 +709,14 @@ impl State {
         }
         let timing = (view == View::Tasks && self.view != view)
             .then(|| super::Operation::new(super::TimedAction::Tasks));
-        if self.companies.open || (view == View::Tasks && self.selected.is_some()) {
+        if self.companies.open
+            || self.hub.open.is_some()
+            || (view == View::Tasks && self.selected.is_some())
+        {
             self.go_home();
         }
         self.annotations.open = false;
+        self.hub.open = None;
         self.view = view;
         if view != View::Home {
             self.brief_expanded = false;
