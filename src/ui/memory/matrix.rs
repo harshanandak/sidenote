@@ -6,6 +6,7 @@ use std::collections::HashMap;
 
 const NAME_W: f32 = 196.0;
 const CELL_MIN_W: f32 = 68.0;
+const CELL_BESIDE_W: f32 = 60.0;
 const CELL_MAX_W: f32 = 140.0;
 const CELL_H: f32 = 30.0;
 const ALL_W: f32 = 48.0;
@@ -17,6 +18,7 @@ const PROJECT_AT: f32 = 800.0;
 const MIX_BASE: f32 = 0.15;
 const MIX_SPREAD: f32 = 0.30;
 const GROUP_ROWS: usize = 6;
+const PANE_MIN_W: f32 = 300.0;
 
 type Counts = HashMap<String, [CellCounts; 6]>;
 
@@ -449,12 +451,16 @@ fn cell_pane(s: &State, data: &MatrixData, at: (usize, usize), p: Palette) -> El
     let kind_count = plural(
         cell.total(),
         &kind_one(kind).to_lowercase(),
-        &kind_label(kind).to_lowercase(),
+        &match kind {
+            // The label for this kind is already singular.
+            RecordType::Story => "stories".to_string(),
+            _ => kind_label(kind).to_lowercase(),
+        },
     );
-    let disagree = if cell.disagrees > 0 {
-        format!("{} disagree", cell.disagrees)
-    } else {
-        "none disagree".to_string()
+    let disagree = match cell.disagrees {
+        0 => "none disagree".to_string(),
+        1 => "1 disagrees".to_string(),
+        n => format!("{n} disagree"),
     };
     let waiting_facts: Vec<Fact<'_>> = waiting.iter().copied().map(Fact::Waiting).collect();
     let remembered_facts: Vec<Fact<'_>> =
@@ -718,17 +724,19 @@ pub(super) fn body(s: &State, width: f32, p: Palette) -> El {
             )
         },
     );
-    let beside = width >= PANE_AT;
-    let grid_w = if beside {
-        (width - PANE_W - Space::X12).max(Space::X0)
-    } else {
-        width
-    };
     let columns = data.columns.len() as f32;
     let fixed_w = NAME_W + ALL_W + Space::X6 * (columns + 1.0) + Space::X8 * 2.0;
+    // The pane takes what the whole grid leaves, so it never pushes a column out of view.
+    let pane_w = (width - Space::X12 - fixed_w - CELL_BESIDE_W * columns).min(PANE_W);
+    let beside = width >= PANE_AT && pane_w >= PANE_MIN_W;
+    let (grid_w, cell_min) = if beside {
+        (width - pane_w - Space::X12, CELL_BESIDE_W)
+    } else {
+        (width, CELL_MIN_W)
+    };
     let cell_w = ((grid_w - fixed_w) / columns)
         .floor()
-        .clamp(CELL_MIN_W, CELL_MAX_W);
+        .clamp(cell_min, CELL_MAX_W);
     let inner_w = fixed_w + cell_w * columns;
     let mut header = row()
         .w_full()
@@ -817,11 +825,15 @@ pub(super) fn body(s: &State, width: f32, p: Palette) -> El {
             ));
         }
         line = line.child(
-            row().w(ALL_W).center().child(
-                roles::SMALL
-                    .bold()
-                    .line(matrix_row.total.to_string(), p.soft),
-            ),
+            row()
+                .key(format!("memory-matrix-total-{row_index}"))
+                .w(ALL_W)
+                .center()
+                .child(
+                    roles::SMALL
+                        .bold()
+                        .line(matrix_row.total.to_string(), p.soft),
+                ),
         );
         grid = grid.child(line);
     }
@@ -927,7 +939,7 @@ pub(super) fn body(s: &State, width: f32, p: Palette) -> El {
         .child(col().w(Space::X0).grow(1.0).min_w(Space::X0).child(matrix))
         .child(
             col()
-                .w(PANE_W)
+                .w(pane_w)
                 .min_w(Space::X0)
                 .child(cell_pane(s, &data, cursor, p)),
         )
@@ -1374,6 +1386,26 @@ mod tests {
             layout::LayoutChoice::List
         );
         assert_eq!(narrow.state.memory.meeting.as_deref(), Some("note-a"));
+    }
+
+    #[test]
+    fn pane_leaves_every_column_in_view() {
+        let root = tempfile::tempdir().unwrap();
+        let mut state = page_state(root.path());
+        for (i, kind) in KINDS.into_iter().enumerate() {
+            let record = record(format!("r-all-{i}"), kind, "note-b");
+            state.memory.records.push(record);
+        }
+        let rt = render(state, 1320.0);
+        assert!(rt.find("memory-matrix-pane").is_some());
+        let info = |key: &str| {
+            let mut all = rt.elements().into_iter();
+            all.find(|e| e.key.as_deref() == Some(key)).unwrap()
+        };
+        let total = info("memory-matrix-total-0");
+        assert_eq!(total.visible, total.rect);
+        let [x, _, w, _] = total.rect;
+        assert!(x + w <= info("memory-matrix-pane").rect[0]);
     }
 
     #[test]
