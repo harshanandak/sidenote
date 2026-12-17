@@ -493,7 +493,13 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool) -> El {
         }
     }
 
-    wide_page_shell(narrow, body, p)
+    let viewport = super::ask::page_scroll(s, wide_page_shell(narrow, body, p), "projects-scroll");
+    col()
+        .key("projects-pane")
+        .grow(Space::X1)
+        .min_w(Space::X0)
+        .min_h(Space::X0)
+        .child(viewport)
 }
 
 #[cfg(test)]
