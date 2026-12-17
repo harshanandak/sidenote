@@ -1254,7 +1254,9 @@ fn process(
             (resume_sorting || replacement) && job.instructions == "default-fallback",
         )
     } else {
-        if !folder.join("quick-title.json").exists() {
+        let _title = if folder.join("quick-title.json").exists() {
+            None
+        } else {
             if captured.is_some()
                 && let Err(error) = prompt_source.check(root)
             {
@@ -1266,27 +1268,21 @@ fn process(
             } else {
                 model
             };
-            match run
-                .run(
-                    helper,
-                    title_model,
-                    prompt::quick(root, &transcript),
-                    helper::TITLE_TIMEOUT,
-                )
-                .ok()
-                .and_then(|s| prompt::clean_quick(&s))
-            {
-                Some(title) => {
-                    let _ = store_io::publish(
-                        &folder.join("quick-title.json"),
-                        &serde_json::to_vec(&serde_json::json!({"title":title}))?,
-                    );
+            let path = folder.join("quick-title.json");
+            let (root, id) = (root.to_owned(), id.to_owned());
+            let quick = prompt::quick(&root, &transcript);
+            Some(run.title(helper, title_model, quick, move |reply| {
+                match reply.ok().and_then(|s| prompt::clean_quick(&s)) {
+                    Some(title) => {
+                        let title = serde_json::json!({"title":title}).to_string();
+                        let _ = store_io::publish(&path, title.as_bytes());
+                    }
+                    None => {
+                        let _ = log(&root, &id, "quick title failed");
+                    }
                 }
-                None => {
-                    let _ = log(root, id, "quick title failed");
-                }
-            }
-        }
+            }))
+        };
         let title = core::read_quick_title(&folder)
             .or_else(|| m["title"].as_str().map(str::to_owned))
             .unwrap_or_else(|| "not provided".into());
