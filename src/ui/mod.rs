@@ -2778,7 +2778,6 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     changed |= s.discard_no_speech(tx);
     changed |= s.warn_silent_microphone(tx);
     if s.expire_toast() {
-        // Nothing the user did caused this commit, and a toast should still leave as it came.
         tx.animated();
         changed = true;
     }
@@ -3366,7 +3365,6 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .min_w(0.0)
         .h_full()
         .min_h(0.0)
-        // Text wraps once when the sidebar slides, not on every frame of it.
         .hold_landing_width()
         .fill(p.bg)
         .children(beside)

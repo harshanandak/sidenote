@@ -302,11 +302,11 @@ fn rail_item(place: Place, icon: El, p: Palette) -> El {
 }
 
 /// Opens or folds the sidebar. A toggle that had focus unmounts as it flips, so focus moves to
-/// the one shown next.
+/// the one shown next. The page moves on the sidebar's own spring, so their shared edge stays
+/// closed.
 pub(super) fn press_toggle(s: &mut State, tx: &mut rune::Tx) {
     let on_toggle = matches!(tx.focused(), Some("sidebar-toggle" | "nav-collapse"));
     s.toggle_sidebar();
-    // The page moves on the sidebar's own spring, so their shared edge stays closed.
     tx.motion(if s.sidebar_is_open() {
         Motion::PANEL.enter
     } else {

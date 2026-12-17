@@ -82,8 +82,6 @@ pub fn selected_with(
     pill: impl FnOnce(El) -> El,
 ) -> El {
     let edge = Some(0.0);
-    // The item paints before its siblings and the pill before the item's own label, so every
-    // label stays above the pill on its way.
     item.paint_order(-1).child(pill(
         el().key(format!("{group}-selected"))
             .pin(edge, edge, edge, edge)
