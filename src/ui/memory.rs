@@ -1909,12 +1909,17 @@ fn proposal_list(s: &State, lay: Lay, p: Palette) -> El {
         .child(badge(count.to_string(), p.ink, Some(p.sel)))
         .child(el().grow(1.0));
     if m.migrated && count > 1 {
+        let target_tab = if proposals.iter().any(|pp| proposal_tab(pp) == Tab::Review) {
+            Tab::Review
+        } else {
+            Tab::Conflicts
+        };
         header = header.child(
             kit_button("Review cards", ButtonVariant::Ghost, p)
                 .key("memory-review-cards")
-                .on_press(|s: &mut State| {
+                .on_press(move |s: &mut State| {
                     if !layout::pending_only(s.memory.tab) {
-                        s.set_memory_view(Tab::Review);
+                        s.set_memory_view(target_tab);
                     }
                     s.set_memory_layout(layout::LayoutChoice::Deck);
                 }),
@@ -4983,5 +4988,23 @@ mod refresh_tests {
         assert!(!has_text(&rt, ORIGINAL));
         assert!(rt.find("mprop-accept-rewritten-add").is_none());
         assert!(rt.find("mprop-accept-supersede-conflict").is_none());
+    }
+
+    #[test]
+    fn review_cards_button_opens_conflicts_tab_when_only_conflicts_exist() {
+        let mut state = memory_page_state(true);
+        state.memory.tab = Tab::All;
+        let mut c1 = sample_proposal();
+        c1.proposal.id = "c-1".into();
+        c1.proposal.op = ProposalOp::Supersede;
+        let mut c2 = sample_proposal();
+        c2.proposal.id = "c-2".into();
+        c2.proposal.op = ProposalOp::Supersede;
+        state.memory.proposals = vec![c1, c2];
+        let mut rt = render_memory_page(state, 1320.0);
+        press_memory_button(&mut rt, "memory-review-cards");
+        assert_eq!(rt.state.memory.tab, Tab::Conflicts);
+        assert_eq!(rt.state.memory.layout(), layout::EffectiveLayout::Deck);
+        assert!(rt.find("memory-deck-card").is_some());
     }
 }
