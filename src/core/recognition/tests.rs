@@ -1,8 +1,12 @@
 use super::{
     ActionBand, CACHE_REL, DecisionKind, MergeSuggestion, ParticipantSignal,
     ParticipantSignalSource, RecognitionCache, ScoredSuggestion, SignalContext, SignalKind,
-    analyze_with, collect_signals, denylists,
+    analyze, analyze_with, collect_signals, denylists,
     scorer::{damerau_levenshtein, fuzzy_merge_suggestions, jaro_winkler, score_meeting},
+    sources::{
+        CalendarAndImportSource, HexManifestSignalSource, MarkdownRosterSource,
+        SummaryAndTaskSource, TrackHintSource, TranscriptCueScanner,
+    },
 };
 use crate::core::{
     Meeting,
@@ -381,6 +385,211 @@ fn fuzzy_merge_dismissal_and_local_cache_noop_write_skip() {
     assert!(state.join(CACHE_REL).is_file());
     assert!(!cache.save_if_changed(&state).unwrap());
     assert_eq!(RecognitionCache::load(&state).unwrap(), cache);
+}
+
+fn make_full_meeting(
+    root: &std::path::Path,
+    id: &str,
+    manifest: &str,
+    transcript: &str,
+    summary: &str,
+) -> Meeting {
+    let folder = root.join("meetings").join(id);
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("manifest.json"), manifest).unwrap();
+    fs::write(folder.join("english-transcript.md"), transcript).unwrap();
+    fs::write(folder.join("english-summary.json"), summary).unwrap();
+    let mut m = Meeting::load(&folder).unwrap();
+    m.source_device_id = Some("dev-local".into());
+    m
+}
+
+#[test]
+fn golden_quoted_negated_handoff_and_third_person_mentions() {
+    let root = tempfile::tempdir().unwrap();
+    let transcript = "\
+[00:00:01.000] s1 (English): He said \"Hi, I'm Priya Nair\" during the demo.\n\
+[00:00:03.000] s1 (English): For example, I'm Priya Nair from finance.\n\
+[00:00:05.000] s1 (English): I'm not Priya Nair, please update the sheet.\n\
+[00:00:07.000] s1 (English): Send it to priya@northwind.io and ask Rohan Verma.\n\
+[00:00:09.000] s1 (English): Thanks, Maya.\n\
+[00:00:11.000] s2 (English): Sure, let us review the timeline.\n";
+    let m = make_full_meeting(
+        root.path(),
+        "300-1",
+        r#"{"status":"complete"}"#,
+        transcript,
+        "{}",
+    );
+    let graph = GraphSnapshot::default();
+    let aff = Affiliations::default();
+    let domains = BTreeMap::new();
+    let ctx = SignalContext {
+        graph: &graph,
+        affiliations: &aff,
+        org_domains: &domains,
+    };
+    let signals = TranscriptCueScanner.extract(&m, &ctx);
+    assert!(
+        signals
+            .iter()
+            .all(|s| s.decision != DecisionKind::SpeakerTurn
+                && s.decision != DecisionKind::Attendance),
+        "unexpected speaker/attendance signals: {signals:?}"
+    );
+    assert!(signals.iter().any(|s| {
+        s.decision == DecisionKind::Mention
+            && s.candidate_email.as_deref() == Some("priya@northwind.io")
+    }));
+    assert!(signals.iter().any(|s| {
+        s.decision == DecisionKind::Mention && s.candidate_name.as_deref() == Some("Rohan Verma")
+    }));
+}
+
+#[test]
+fn golden_multilingual_self_intros_and_in_room_mic_guest() {
+    let root = tempfile::tempdir().unwrap();
+    let transcript = "\
+[00:00:01.000] s1 (English): Hi, I'm Priya Nair joining from design.\n\
+[00:00:03.000] s2 (Spanish): Hola, soy Carlos Mendez.\n\
+[00:00:05.000] s3 (French): Bonjour, je suis Claire Moreau.\n\
+[00:00:07.000] s4 (German): Hallo, ich bin Lukas.\n\
+[00:00:09.000] s5 (Hindi): मैं अनुराग शर्मा हूँ।\n\
+[00:00:11.000] You (English): Hi, I'm Rohan Verma speaking on the room mic.\n";
+    let m = make_full_meeting(
+        root.path(),
+        "300-2",
+        r#"{"status":"complete"}"#,
+        transcript,
+        "{}",
+    );
+    let graph = GraphSnapshot::default();
+    let mut aff = Affiliations::default();
+    aff.your_name = "Harsha Owner".into();
+    let domains = BTreeMap::new();
+    let ctx = SignalContext {
+        graph: &graph,
+        affiliations: &aff,
+        org_domains: &domains,
+    };
+    let scored = score_meeting(&m, &TranscriptCueScanner.extract(&m, &ctx), &ctx);
+    let find = |sp: &str| {
+        scored
+            .iter()
+            .find(|s| {
+                s.decision == DecisionKind::SpeakerTurn && s.target_speaker.as_deref() == Some(sp)
+            })
+            .unwrap()
+    };
+    assert_eq!(find("s1").candidate_name.as_deref(), Some("Priya Nair"));
+    assert_eq!(find("s1").score, 78);
+    assert_eq!(find("s1").band, ActionBand::Suggest);
+    assert_eq!(find("s2").candidate_name.as_deref(), Some("Carlos Mendez"));
+    assert_eq!(find("s3").candidate_name.as_deref(), Some("Claire Moreau"));
+    assert_eq!(find("s4").candidate_name.as_deref(), Some("Lukas"));
+    assert_eq!(find("s4").score, 60);
+    assert_eq!(find("s4").band, ActionBand::Picker);
+    assert_eq!(find("s5").candidate_name.as_deref(), Some("अनुराग शर्मा"));
+    assert_eq!(find("s5").score, 78);
+
+    let mic_hint = score_meeting(&m, &TrackHintSource.extract(&m, &ctx), &ctx);
+    assert_eq!(mic_hint.len(), 1);
+    assert_eq!(mic_hint[0].score, 40);
+    assert_eq!(mic_hint[0].band, ActionBand::Suppressed);
+    assert_eq!(find("You").candidate_name.as_deref(), Some("Rohan Verma"));
+}
+
+#[test]
+fn golden_shared_mailboxes_contractors_roster_and_end_to_end_suggestion_only() {
+    let root = tempfile::tempdir().unwrap();
+    let manifest = r#"{
+        "status":"complete",
+        "speakers":[
+            {"id":"s1","name":"Shared Desk","email":"operations-west@northwind.io","from":"calendar"},
+            {"id":"s2","name":"Priya Nair","email":"priya@northwind.io","from":"calendar"},
+            {"id":"s3","name":"Personal Gmail","email":"maya.k@gmail.com","from":"calendar"}
+        ],
+        "attendees":[
+            {"name":"Contractor Guest","email":"alex.contractor@clientcorp.io"}
+        ]
+    }"#;
+    let summary = r#"{"people":["Avery Reed"],"todo":[{"title":"Send deck","owner":"Maya Lin"}],"to_settle":[{"question":"Signoff","waits_on":"Rohan Verma"}]}"#;
+    let m = make_full_meeting(
+        root.path(),
+        "300-3",
+        manifest,
+        "[00:00:01.000] s2: Hello\n",
+        summary,
+    );
+    let graph = GraphSnapshot::default();
+    let mut cfg = crate::core::Config::default();
+    cfg.knowledge_base.company_name = "Northwind".into();
+    let aff = Affiliations::with_roster(
+        &cfg,
+        "| Person | Role |\n|---|---|\n| Avery Reed | Engineer |\n",
+    );
+    let mut domains = BTreeMap::new();
+    domains.insert("northwind.io".into(), "org-northwind".into());
+    domains.insert("clientcorp.io".into(), "org-client".into());
+    let ctx = SignalContext {
+        graph: &graph,
+        affiliations: &aff,
+        org_domains: &domains,
+    };
+
+    let manifest_sigs = HexManifestSignalSource.extract(&m, &ctx);
+    assert!(
+        !manifest_sigs
+            .iter()
+            .any(|s| s.candidate_email.as_deref() == Some("operations-west@northwind.io"))
+    );
+    let cal_sigs = CalendarAndImportSource.extract(&m, &ctx);
+    assert!(
+        cal_sigs
+            .iter()
+            .any(|s| s.decision == DecisionKind::Affiliation
+                && s.candidate_org.as_deref() == Some("org-client"))
+    );
+    let sum_sigs = SummaryAndTaskSource.extract(&m, &ctx);
+    assert!(
+        sum_sigs
+            .iter()
+            .any(|s| s.decision == DecisionKind::Attendance
+                && s.candidate_name.as_deref() == Some("Avery Reed"))
+    );
+    assert!(sum_sigs.iter().any(|s| s.decision == DecisionKind::Mention
+        && s.candidate_name.as_deref() == Some("Rohan Verma")));
+    let roster_sigs = MarkdownRosterSource.extract(&m, &ctx);
+    assert!(
+        roster_sigs
+            .iter()
+            .any(|s| s.decision == DecisionKind::Affiliation
+                && s.candidate_org.as_deref() == Some("Northwind"))
+    );
+
+    let cache = analyze(&[m], &ctx);
+    let scored = cache.meetings.get("300-3").unwrap();
+    let priya = scored
+        .iter()
+        .find(|s| {
+            s.decision == DecisionKind::SpeakerTurn && s.target_speaker.as_deref() == Some("s2")
+        })
+        .unwrap();
+    assert_eq!(priya.score, 95);
+    assert_eq!(priya.band, ActionBand::Suggest);
+    let contractor = scored
+        .iter()
+        .find(|s| {
+            s.decision == DecisionKind::Affiliation
+                && s.candidate_org.as_deref() == Some("org-client")
+        })
+        .unwrap();
+    assert_eq!(contractor.score, 78);
+    assert_eq!(contractor.band, ActionBand::Suggest);
+    assert!(!scored.iter().any(|s| {
+        s.decision == DecisionKind::Affiliation
+            && s.candidate_email.as_deref() == Some("maya.k@gmail.com")
+    }));
 }
 
 #[test]
