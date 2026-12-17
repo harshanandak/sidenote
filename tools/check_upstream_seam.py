@@ -2,7 +2,8 @@
 
 Offline checks: port crates never import Sidenote's src/core or src/ui, every
 file that says it was adapted from Hex is in the manifest, dependency pins match
-the Cargo manifests, and THIRD_PARTY_NOTICES.md names the same revisions.
+the Cargo manifests, THIRD_PARTY_NOTICES.md names the same revisions, and
+UPSTREAM_SYNC_STATE.toml is well formed.
 """
 import argparse
 from pathlib import Path
@@ -11,6 +12,7 @@ import sys
 import tomllib
 
 MANIFEST = "UPSTREAM_MANIFEST.toml"
+STATE = "UPSTREAM_SYNC_STATE.toml"
 NOTICES = "THIRD_PARTY_NOTICES.md"
 SHA = re.compile(r"[0-9a-f]{40}")
 PORT_SENTENCE = re.compile(r"\b(?:Adapted|Ported) from Hex\s+`src/.*?(?:\.\s|$)")
@@ -90,7 +92,7 @@ def check_pins(root, manifest):
     if f"{cpp['url']}/tree/{cpp['pinned_sha']}" not in notices:
         yield f"{NOTICES}: transcribe.cpp pin differs from {MANIFEST}"
     for key, repo in manifest["repos"].items():
-        for field in ("base_sha", "last_reviewed_sha", "pinned_sha"):
+        for field in ("base_sha", "pinned_sha"):
             if field in repo and not SHA.fullmatch(repo[field]):
                 yield f"{MANIFEST}: {key}.{field} is not a full commit SHA"
         for cargo in repo.get("cargo", []):
@@ -101,6 +103,16 @@ def check_pins(root, manifest):
                 yield f"{cargo}: {key} pins {sorted(map(str, revs))} differ from {MANIFEST}"
 
 
+def check_state(root):
+    state = tomllib.loads((root / STATE).read_text(encoding="utf-8"))
+    for sha in (state["cursor"], *state["commits"]):
+        if not SHA.fullmatch(sha):
+            yield f"{STATE}: {sha!r} is not a full commit SHA"
+    for sha, row in state["commits"].items():
+        if row.get("status") not in ("ported", "skipped") or not row.get("note") or not isinstance(row.get("pr"), int):
+            yield f"{STATE}: {sha} needs a pr, a ported or skipped status, and a note"
+
+
 def check(root):
     manifest = tomllib.loads((root / MANIFEST).read_text(encoding="utf-8"))
     missing = [f"{MANIFEST}: zone path {path} does not exist"
@@ -108,7 +120,7 @@ def check(root):
     if missing:
         return missing
     return [*check_imports(root, manifest["zones"]["port"]),
-            *check_files(root, manifest), *check_pins(root, manifest)]
+            *check_files(root, manifest), *check_pins(root, manifest), *check_state(root)]
 
 
 def main():
