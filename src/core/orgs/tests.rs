@@ -341,3 +341,40 @@ fn malformed_registers_unreadable_peer_journals_and_invalid_inputs_are_handled()
     assert!(snap.problems.iter().any(|p| p.contains(ORGS_STORE)));
     Ok(())
 }
+
+#[test]
+fn unreadable_peer_blocks_merge_and_undo_and_backup_guards_preserve_on_uncertain_publish()
+-> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    write_device(root.path(), &device(1))?;
+    let store = TaskStore::new(root.path().to_path_buf());
+    store.update_org("a", |o| o.name = "Alpha".into())?;
+    store.update_org("b", |o| o.name = "Beta".into())?;
+    store.update_org("c", |o| o.name = "Gamma".into())?;
+    let op_ab = store.merge_orgs("a", "b")?;
+
+    let peer_dir = root
+        .path()
+        .join("state")
+        .join(device(2))
+        .join(blake3::hash(ORGS_STORE.as_bytes()).to_hex().as_str());
+    fs::create_dir_all(&peer_dir)?;
+    let corrupt = peer_dir.join("corrupt.json");
+    fs::write(&corrupt, b"{")?;
+
+    assert!(store.merge_orgs("b", "c").is_err());
+    assert!(store.undo_org_merge(&op_ab).is_err());
+
+    fs::remove_file(&corrupt)?;
+    super::super::store_io::publish_fault::arm();
+    assert!(store.merge_orgs("b", "c").is_err());
+    let backups: Vec<_> = fs::read_dir(root.path().join("local/org-ops"))?
+        .flatten()
+        .collect();
+    assert_eq!(backups.len(), 2);
+
+    let oversized = vec![b'x'; BACKUP_MAX as usize + 1];
+    assert!(write_verified_backup(root.path(), "oversized-op", &oversized).is_err());
+    assert!(!root.path().join("local/org-ops/oversized-op").exists());
+    Ok(())
+}

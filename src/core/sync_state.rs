@@ -716,6 +716,19 @@ impl Session {
             .join(hash(self.store.as_bytes()))
             .join(format!("{}.json", j.id));
         let bytes = j.bytes()?;
+        let current_bytes = self.view.other_bytes.saturating_add(
+            self.view
+                .own_files
+                .iter()
+                .map(|file| file.bytes)
+                .sum::<u64>(),
+        );
+        if current_bytes
+            .checked_add(bytes.len() as u64)
+            .is_none_or(|total| total > super::file_reads::STORE_MAX)
+        {
+            return Err(invalid("Store byte limit exceeded"));
+        }
         store_io::publish(&path, &bytes)?;
         self.view.own_files.push(OwnJournalFile {
             path,
@@ -1013,6 +1026,8 @@ impl Session {
                 key,
             })
             .collect();
+        self.view.other_bytes = latest.other_bytes;
+        self.view.own_files = latest.own_files.clone();
         self.publish(changes, BTreeSet::new())
     }
 }
@@ -1328,26 +1343,55 @@ pub(super) fn update_checked_validated<T: Serialize + DeserializeOwned + Default
     change: impl FnOnce(&mut T) -> io::Result<()>,
     validate: impl FnOnce(&T) -> io::Result<()>,
 ) -> io::Result<T> {
+    update_checked_inner(root, store, false, change, validate)
+}
+pub(super) fn update_checked_complete<T: Serialize + DeserializeOwned + Default>(
+    root: &Path,
+    store: &str,
+    change: impl FnOnce(&mut T) -> io::Result<()>,
+    validate: impl FnOnce(&T) -> io::Result<()>,
+) -> io::Result<T> {
+    update_checked_inner(root, store, true, change, validate)
+}
+fn update_checked_inner<T: Serialize + DeserializeOwned + Default>(
+    root: &Path,
+    store: &str,
+    require_complete: bool,
+    change: impl FnOnce(&mut T) -> io::Result<()>,
+    validate: impl FnOnce(&T) -> io::Result<()>,
+) -> io::Result<T> {
     let mut session = Session::open(root, store)?;
+    if require_complete && (session.view.own_bad || !session.view.warnings.is_empty()) {
+        return Err(invalid("Unreadable synced state; repair journals first"));
+    }
     let before = session.value::<T>()?;
     let registers = session.view.items.clone();
     let mut value: T = serde_json::from_value(before.clone())?;
     change(&mut value)?;
     session.view = read_view(root, store, &session.own)?;
     session.import_legacy()?;
-    if session.view.own_bad || session.view.items != registers {
+    if session.view.own_bad
+        || (require_complete && !session.view.warnings.is_empty())
+        || session.view.items != registers
+    {
         return Err(invalid("Project state changed; review a fresh preview"));
     }
     super::project_merge::proof_pause(root, "publication")?;
     let latest = read_view(root, store, &session.own)?;
-    if latest.own_bad || latest.items != registers {
+    if latest.own_bad
+        || (require_complete && !latest.warnings.is_empty())
+        || latest.items != registers
+    {
         return Err(invalid("Project state changed; review a fresh preview"));
     }
     // Compare versions and choose the timestamp from this exact view. Never refresh past it.
     let at = latest.next_time()?;
     validate(&serde_json::from_value(before.clone())?)?;
     let final_view = read_view(root, store, &session.own)?;
-    if final_view.own_bad || final_view.items != registers {
+    if final_view.own_bad
+        || (require_complete && !final_view.warnings.is_empty())
+        || final_view.items != registers
+    {
         return Err(invalid("Project state changed; review a fresh preview"));
     }
     session.publish_diff(
@@ -2942,6 +2986,26 @@ mod tests {
         worker
             .join()
             .map_err(|_| io::Error::other("compaction worker panicked"))??;
+        Ok(())
+    }
+
+    #[test]
+    fn publish_refuses_journal_exceeding_store_byte_limit() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut session = Session::open(root.path(), "organizations.json")?;
+        session.view.other_bytes = super::super::file_reads::STORE_MAX - 10;
+        let err = session
+            .publish(
+                vec![Change {
+                    at: 1,
+                    key: vec!["org:a".into()],
+                    value: Some(json!({"name": "Alpha"})),
+                }],
+                BTreeSet::new(),
+            )
+            .unwrap_err();
+        assert!(err.to_string().contains("Store byte limit exceeded"));
+        assert!(own_journal_paths(root.path(), &session.own, "organizations.json").is_empty());
         Ok(())
     }
 }
