@@ -835,7 +835,6 @@ fn drop_subtitle_credit(transcript: &mut transcribe_cpp::Transcript) {
         transcript.words.clear();
         return;
     }
-    // Words of a segment that kept some speech, or of an unsegmented run.
     let last_segment = transcript.segments.last_mut();
     let floor = last_segment
         .as_ref()

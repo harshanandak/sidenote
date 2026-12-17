@@ -20,7 +20,8 @@
 /// letters and digits alone, so punctuation and hyphens may differ. Folding
 /// is Unicode-aware, so Cyrillic П and п match; Turkish `İ` and `I` both
 /// fold to `i`: lowercasing leaves a combining dot that is dropped, and the
-/// dotless `ı` counts as `i`.
+/// dotless `ı` counts as `i`. A longer credit comes before one it ends with,
+/// so "Norsk" goes with the rest of its line.
 const CREDITS: &[&str] = &[
     "Sous-titrage Société Radio-Canada",
     "Sous-titrage ST' 501",
@@ -53,7 +54,6 @@ const CREDITS: &[&str] = &[
     "未完待續",
     "优优独播剧场",
     "優優獨播劇場",
-    // The longer Norwegian credit comes first so its "Norsk" goes with it.
     "Norsk teksting av Nicolai Winther",
     "Teksting av Nicolai Winther",
     "Tekstet av Nicolai Winther",
@@ -82,16 +82,17 @@ fn fold(text: &str) -> String {
 /// Whether `character` is a Chinese character. Adapted from Hex `is_han`.
 fn is_han(character: char) -> bool {
     matches!(character,
-        '\u{3400}'..='\u{4dbf}' // CJK Extension A
-        | '\u{4e00}'..='\u{9fff}' // CJK Unified Ideographs
-        | '\u{f900}'..='\u{faff}' // CJK Compatibility Ideographs
-        | '\u{20000}'..='\u{2fa1f}' // CJK Extensions B and later
+        '\u{3400}'..='\u{4dbf}'
+        | '\u{4e00}'..='\u{9fff}'
+        | '\u{f900}'..='\u{faff}'
+        | '\u{20000}'..='\u{2fa1f}'
     )
 }
 
 /// Each run of letters or digits in `text`, folded, with its byte offset.
 /// Each Han character is its own token so spaceless Chinese credits match
-/// regardless of surrounding Chinese text or Pangu spacing.
+/// regardless of surrounding Chinese text or Pangu spacing. A combining mark
+/// never splits a word, so later offsets stay on the original text.
 fn tokens(text: &str) -> Vec<(usize, String)> {
     let mut out = Vec::new();
     let mut start = None;
@@ -104,8 +105,6 @@ fn tokens(text: &str) -> Vec<(usize, String)> {
         } else if character.is_alphanumeric() {
             start.get_or_insert(index);
         } else if is_combining(character) && start.is_some() {
-            // A mark inside a word never splits the token, so the offsets of
-            // the tokens after it stay on the original text.
         } else if let Some(begin) = start.take() {
             out.push((begin, fold(&text[begin..index])));
         }
@@ -280,7 +279,6 @@ mod tests {
             strip("Toplantı yarına kaldı. İzlediğiniz için teşekkür ederim."),
             Some(("Toplantı yarına kaldı.".into(), 4))
         );
-        // The dotted capital as a plain `I`, and all lowercase.
         assert_eq!(
             strip("Toplantı yarına kaldı. Izlediğiniz için teşekkür ederim"),
             Some(("Toplantı yarına kaldı.".into(), 4))
@@ -301,7 +299,6 @@ mod tests {
             strip("Встреча перенесена. Продолжение следует..."),
             Some(("Встреча перенесена.".into(), 2))
         );
-        // Unicode lowercasing folds Cyrillic case, with or without the dots.
         assert_eq!(
             strip("Встреча перенесена. ПРОДОЛЖЕНИЕ СЛЕДУЕТ!"),
             Some(("Встреча перенесена.".into(), 2))
@@ -343,7 +340,6 @@ mod tests {
 
     #[test]
     fn russian_credits_later_in_the_speech_are_kept() {
-        // The same words followed by more speech are part of the dictation.
         assert_eq!(strip("Мы решили, что продолжение следует завтра."), None);
         assert_eq!(
             strip("Продолжение следует после перерыва, так что не уходите."),
@@ -407,8 +403,6 @@ mod tests {
 
     #[test]
     fn a_combining_mark_inside_a_word_does_not_split_it() {
-        // `İ` written as `I` plus a combining dot, and a decomposed accent:
-        // the marks stay inside the word, so tokens and their byte offsets do.
         assert_eq!(token_count("I\u{0307}zledig\u{0306}iniz"), 1);
         assert_eq!(token_count("cafe\u{0301}"), 1);
         assert_eq!(
