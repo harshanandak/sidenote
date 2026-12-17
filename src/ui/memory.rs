@@ -1906,7 +1906,7 @@ fn proposal_list(s: &State, lay: Lay, p: Palette) -> El {
         .gap(Space::X8)
         .items_center()
         .child(roles::GROUP.wrap("Waiting for your approval", p.ink))
-        .child(badge(count.to_string(), p.accent, Some(p.sel)))
+        .child(badge(count.to_string(), p.ink, Some(p.sel)))
         .child(el().grow(1.0));
     if m.migrated && count > 1 {
         header = header.child(
