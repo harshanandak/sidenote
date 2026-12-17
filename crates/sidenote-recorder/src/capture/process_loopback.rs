@@ -228,12 +228,12 @@ impl ProcessLoopbackCapture {
         }
     }
 
-    /// Adds one native-rate buffer to its root's pending 16 kHz audio.
+    /// Adds one native-rate buffer to its root's pending 16 kHz audio. A
+    /// stream reports its rate before it sends audio, so polling finds it.
     fn take(&mut self, pid: u32, samples: &[f32]) {
         let Some(root) = self.roots.iter_mut().find(|root| root.pid == pid) else {
             return;
         };
-        // A stream says it started before it sends audio, so this finds its rate.
         root.poll_open();
         if let State::Running { resample, pending } = &mut root.state {
             pending.extend(resample.push(samples));
