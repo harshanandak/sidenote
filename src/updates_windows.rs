@@ -957,10 +957,8 @@ if (!(Test-RestartSchedule $t)) {
     $t = Read-ListenerTask
     if (!(Test-RestartSchedule $t)) { throw 'Listener task restart schedule was not saved' }
 }
-if ($env:SIDENOTE_TASK_RUN -in @('yes', 'start')) {
-    Start-ScheduledTask -InputObject $t
-}
 if ($env:SIDENOTE_TASK_RUN -eq 'yes') {
+    Start-ScheduledTask -InputObject $t
     $watch = [Diagnostics.Stopwatch]::StartNew()
     $previous = $null
     while ($true) {
@@ -982,7 +980,6 @@ const TASK_COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
 #[derive(Clone, Copy)]
 enum ListenerTaskMode {
     Preflight,
-    Start,
     Recover { run: bool, register: bool },
 }
 
@@ -1053,7 +1050,6 @@ fn run_listener_task(
     }
     let (run, register) = match mode {
         ListenerTaskMode::Preflight => ("no", "inspect"),
-        ListenerTaskMode::Start => ("start", "yes"),
         ListenerTaskMode::Recover { run, register } => (
             if run { "yes" } else { "no" },
             if register { "yes" } else { "no" },
@@ -1825,9 +1821,11 @@ fn run_install_hook(
         return Ok(());
     }
     let deadline = budget.deadline(started);
+    let run = Run::new(mode, started);
+    run.hook_started();
     reconcile_installed(
         &directory(),
-        Run::new(mode, started),
+        run,
         budget,
         listener_task,
         install_pipeline_scripts,
@@ -1865,18 +1863,22 @@ fn reconcile_installed(
     let mut guard = InstallGuard::acquire(directory).map_err(InstallAdmission::message)?;
     run.deadline = Some(pipeline_deadline);
     guard.pipeline = run;
-    reconcile_and_save(
+    let result = reconcile_and_save(
         &guard,
-        preflight,
+        || {
+            let checked = preflight();
+            guard.pipeline.step("task_check", checked.is_ok());
+            checked
+        },
         match budget {
             ReconciliationBudget::FastUpdate => None,
             ReconciliationBudget::InstallOrRecovery => Some(|| pipeline(&guard.pipeline)),
         },
         || match budget {
+            // Velopack kills every Sidenote process right after this hook, then restarts the
+            // app, which recovers the listener. Starting it here would only lose a recording.
             ReconciliationBudget::FastUpdate => {
-                clear_listener_stop(directory)?;
-                task(ListenerTaskMode::Start, deadline).map_err(ListenerTaskError::message)?;
-                Ok(ListenerCompletion::Deferred)
+                clear_listener_stop(directory).map(|()| ListenerCompletion::Deferred)
             }
             ReconciliationBudget::InstallOrRecovery => {
                 listener(deadline).map(|()| ListenerCompletion::Ready)
@@ -1885,7 +1887,9 @@ fn reconcile_installed(
         make_report,
     )
     .and_then(Reconciliation::hook_result)
-    .map_err(|error| guard.pipeline.explain(error))
+    .map_err(|error| guard.pipeline.explain(error));
+    guard.pipeline.step("hook", result.is_ok());
+    result
 }
 
 fn reconcile_startup(guard: &InstallGuard<'_>, started: Instant) -> Result<(), String> {
@@ -3387,10 +3391,7 @@ $script:migrated = $false
                 report,
             );
             assert!(result.is_ok(), "slow listener failed the hook: {result:?}");
-            assert_eq!(
-                fs::read_to_string(path.join("task-operations")).unwrap(),
-                "start\n"
-            );
+            assert!(!path.join("task-operations").exists());
             assert!(install_state::listener_pending(path));
             assert!(install_state::completion_receipt_version(path).is_none());
             assert!(read_saved_status(path).error.is_none());
@@ -3465,33 +3466,32 @@ $script:migrated = $false
     }
 
     #[test]
-    fn fast_update_refuses_a_task_that_changes_after_its_check() {
+    fn fast_update_checks_the_task_once_and_leaves_the_start_to_the_restarted_app() {
         let root = tempfile::tempdir().unwrap();
+        let checks = std::cell::Cell::new(0);
         let result = reconcile_installed(
             root.path(),
             Instant::now(),
             ReconciliationBudget::FastUpdate,
             |mode, _| {
-                let task = match mode {
-                    ListenerTaskMode::Preflight => "none",
-                    _ => "foreign-owner",
-                };
-                mock_install_task(root.path(), task, mode)
+                assert!(matches!(mode, ListenerTaskMode::Preflight));
+                checks.set(checks.get() + 1);
+                Ok(())
             },
             |_| panic!("the fast hook must defer the pipeline"),
             |_| panic!("the fast hook must not wait for readiness"),
             |status| serde_json::json!(status),
         );
-        assert!(result.is_err());
-        assert!(!root.path().join("task-operations").exists());
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(checks.get(), 1);
+        assert!(install_state::listener_pending(root.path()));
     }
 
     #[test]
     fn fast_update_still_fails_on_task_rejection_or_io() {
         for (scenario, expected) in [
             ("preflight", ListenerTaskError::OtherUser.message()),
-            ("start", ListenerTaskError::UnmanagedAction.message()),
-            ("start-timeout", ListenerTaskError::TimedOut.message()),
+            ("timeout", ListenerTaskError::TimedOut.message()),
             (
                 "stop-marker",
                 "Could not clear the listener stop marker.".into(),
@@ -3505,25 +3505,14 @@ $script:migrated = $false
                 "report" => fs::create_dir(path.join("update-report.json")).unwrap(),
                 _ => {}
             }
-            let starts = std::cell::Cell::new(0);
             let result = reconcile_installed(
                 path,
                 Instant::now(),
                 ReconciliationBudget::FastUpdate,
-                |mode, _| match mode {
-                    ListenerTaskMode::Preflight if scenario == "preflight" => {
-                        Err(ListenerTaskError::OtherUser)
-                    }
-                    ListenerTaskMode::Preflight => Ok(()),
-                    ListenerTaskMode::Start => {
-                        starts.set(starts.get() + 1);
-                        match scenario {
-                            "start" => Err(ListenerTaskError::UnmanagedAction),
-                            "start-timeout" => Err(ListenerTaskError::TimedOut),
-                            _ => Ok(()),
-                        }
-                    }
-                    ListenerTaskMode::Recover { .. } => unreachable!(),
+                |_, _| match scenario {
+                    "preflight" => Err(ListenerTaskError::OtherUser),
+                    "timeout" => Err(ListenerTaskError::TimedOut),
+                    _ => Ok(()),
                 },
                 |_| panic!("the fast hook must defer the pipeline"),
                 |_| panic!("the fast hook must not wait for readiness"),
@@ -3540,13 +3529,9 @@ $script:migrated = $false
                 assert_eq!(error, expected, "{scenario}");
             }
             assert_eq!(
-                starts.get(),
-                usize::from(!matches!(scenario, "preflight" | "stop-marker")),
-                "{scenario}"
-            );
-            assert_eq!(
                 install_state::listener_pending(path),
-                scenario != "preflight"
+                !matches!(scenario, "preflight" | "timeout"),
+                "{scenario}"
             );
             assert!(install_state::completion_receipt_version(path).is_none());
         }
@@ -3697,7 +3682,7 @@ $script:migrated = $false
 
     #[test]
     fn update_reconciliation_fits_velopack_hook_deadline() {
-        assert_reconciliation_budget(ReconciliationBudget::FastUpdate, 11);
+        assert_reconciliation_budget(ReconciliationBudget::FastUpdate, 7);
     }
 
     fn assert_reconciliation_budget(budget: ReconciliationBudget, work_seconds: u64) {
@@ -3723,10 +3708,6 @@ $script:migrated = $false
                     spend(TASK_COMMAND_TIMEOUT, deadline);
                     Ok(())
                 }
-                ListenerTaskMode::Start => {
-                    recover(deadline);
-                    Err(ListenerTaskError::TimedOut)
-                }
                 ListenerTaskMode::Recover { .. } => unreachable!(),
             },
             |run| {
@@ -3740,12 +3721,11 @@ $script:migrated = $false
             },
             |status| serde_json::json!({"status":status}),
         );
-        let expected = if fast {
-            ListenerTaskError::TimedOut.message()
+        if fast {
+            assert!(result.is_ok(), "{result:?}");
         } else {
-            PIPELINE_INSTALL_ERROR.into()
-        };
-        assert_eq!(result.unwrap_err(), expected);
+            assert_eq!(result.unwrap_err(), PIPELINE_INSTALL_ERROR);
+        }
         assert_eq!(clock.get() - started, Duration::from_secs(work_seconds));
         assert!(install_state::completion_receipt_version(root.path()).is_none());
     }

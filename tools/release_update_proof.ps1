@@ -320,8 +320,10 @@ public sealed class ProofListenerOplock : IDisposable {
     $gate = [ProofListenerOplock]::new((Join-Path $Fixture.Updates 'update-listener.lock'))
     try {
         if ((Invoke-ProofProcess $Fixture $Fixture.Exe @('--veloapp-updated', $Version) -Capture -TimeoutMs 15000) -ne 0) {
-            throw 'The fast hook failed while the listener was starting.'
+            throw 'The fast hook failed while the listener was stopped.'
         }
+        # The hook leaves the start to the restarted app; the task's own retry can start it first.
+        Start-ScheduledTask -TaskPath '\' -TaskName $Fixture.Task
         $starting = Wait-Proof {
             if ($gate.Broken) { Get-Listener $Fixture }
         } 'The scheduled listener did not attempt to open its instance lock.'
@@ -341,7 +343,7 @@ public sealed class ProofListenerOplock : IDisposable {
     Assert-RecoveryState $Fixture.Updates $Version
     $ready = Get-Listener $Fixture
     if (-not $ready -or $ready.ProcessId -ne $starting.ProcessId) { throw 'The delayed listener did not stay running.' }
-    Write-Output 'Verified the fast hook exited successfully while the real listener waited over 15 seconds, then startup cleared recovery.'
+    Write-Output 'Verified the fast hook left listener recovery pending, a real listener waited over 15 seconds, then startup cleared recovery.'
 }
 
 function Assert-Fixture($Fixture, [string]$Version) {
