@@ -210,9 +210,13 @@ impl State {
             return;
         }
         let store = self.tasks.store.clone();
-        let target_id = core::areas::project_id(&name);
         match store.add_project(&name) {
             Ok(projects) => {
+                let target_id = projects
+                    .area_catalog()
+                    .ok()
+                    .and_then(|cat| cat.project(&projects, &name).map(|p| p.id.clone()))
+                    .unwrap_or_else(|| core::areas::project_id(&name));
                 self.tasks.names = core::project_names(&projects, &self.tasks.all);
                 self.tasks.projects = projects;
                 self.projects_page.creating = false;
