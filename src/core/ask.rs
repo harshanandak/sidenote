@@ -781,4 +781,48 @@ mod tests {
         };
         assert!(prompt.full_for(Some(&fallback)).contains("<handoff>"));
     }
+
+    #[test]
+    fn canary_read_only_runner_must_not_expose_raw_meetings_or_peers_dir() {
+        let root = tempfile::tempdir().unwrap();
+        let state = root.path().join("state");
+        let meetings = root.path().join("meetings");
+        let peers = root.path().join("peers");
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::create_dir_all(meetings.join("1700000000000-1")).unwrap();
+        std::fs::create_dir_all(peers.join("peer-a/1700000000001-1")).unwrap();
+        std::fs::write(
+            meetings.join("1700000000000-1/english-transcript.md"),
+            "CANARY_UNRELATED_MEETING_55BB22",
+        )
+        .unwrap();
+        std::fs::write(
+            peers.join("peer-a/1700000000001-1/english-transcript.md"),
+            "CANARY_PEER_MEETING_66CC33",
+        )
+        .unwrap();
+        let prev = super::super::set_test_scoped_paths((
+            Some(state),
+            Some(meetings.clone()),
+            Some(peers.clone()),
+        ));
+        let claude =
+            serde_json::from_str::<Vec<Runner>>(include_str!("../../default-runners.json"))
+                .unwrap()
+                .into_iter()
+                .find(|r| super::super::runners::kind(r) == Ok("claude") && r.tools)
+                .unwrap();
+        let prepared = read_only_runner(claude).unwrap();
+        super::super::restore_test_scoped_paths(prev);
+        let meetings_str = meetings.to_string_lossy().into_owned();
+        let peers_str = peers.to_string_lossy().into_owned();
+        assert!(
+            !prepared
+                .args
+                .iter()
+                .any(|arg| arg == &meetings_str || arg == &peers_str),
+            "scoped read_only_runner must not expose raw meetings_dir or peers_dir: {:?}",
+            prepared.args
+        );
+    }
 }

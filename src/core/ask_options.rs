@@ -737,4 +737,40 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn canary_local_model_never_silently_falls_back_to_cloud_runner() {
+        let options = Options {
+            model: Some("ollama/llama3.2".into()),
+            fallback: Some(Fallback {
+                runner: "Claude Sonnet".into(),
+                model: Some("claude-sonnet-5-5".into()),
+                thinking: Thinking::Medium,
+            }),
+            ..Default::default()
+        };
+        let mut calls = Vec::new();
+        let events = std::cell::RefCell::new(Vec::new());
+        let result = options.try_fallback(
+            "OpenCode",
+            &|event| events.borrow_mut().push(event),
+            |name, _| {
+                calls.push(name.to_owned());
+                Err("local model offline".into())
+            },
+        );
+        assert!(result.is_err());
+        assert_eq!(
+            calls,
+            ["OpenCode"],
+            "local model must never silently fall back to cloud runner"
+        );
+        assert!(
+            !events
+                .borrow()
+                .iter()
+                .any(|e| matches!(e, super::super::AskProgress::Fallback { .. })),
+            "local model failure must not emit cloud Fallback event"
+        );
+    }
 }

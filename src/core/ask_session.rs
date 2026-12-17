@@ -442,6 +442,13 @@ fn retry_dead_session(
 }
 
 fn serve(rx: Receiver<Work>) {
+    serve_with(rx, Session::start);
+}
+
+fn serve_with(
+    rx: Receiver<Work>,
+    mut start: impl FnMut(&Key, &AtomicBool) -> Result<Session, String>,
+) {
     let mut lifetime = Lifetime {
         recording: false,
         ended: None,
@@ -484,7 +491,7 @@ fn serve(rx: Receiver<Work>) {
                     let cancel = AtomicBool::new(false);
                     let result = (|| {
                         if session.as_mut().is_none_or(|s| !s.alive()) {
-                            session = Some(Session::start(&key, &cancel)?);
+                            session = Some(start(&key, &cancel)?);
                         }
                         session.as_mut().unwrap().prime(&key.runner, &cancel)
                     })();
@@ -514,7 +521,7 @@ fn serve(rx: Receiver<Work>) {
                     let target = Answerer::runner(&key.runner);
                     let reused = session.as_mut().is_some_and(|s| s.alive());
                     if !reused {
-                        session = Some(Session::start(&key, &cancel)?);
+                        session = Some(start(&key, &cancel)?);
                     }
                     let plan = if reused {
                         plan_turn(session.as_ref().unwrap(), &prompt, &target)
@@ -526,7 +533,7 @@ fn serve(rx: Receiver<Work>) {
                     };
                     if plan.fresh_session {
                         session = None;
-                        session = Some(Session::start(&key, &cancel)?);
+                        session = Some(start(&key, &cancel)?);
                     }
                     let streamed = Cell::new(false);
                     let progress = |event| {
@@ -554,7 +561,7 @@ fn serve(rx: Receiver<Work>) {
                             }) =>
                         {
                             session = None;
-                            session = Some(Session::start(&key, &cancel)?);
+                            session = Some(start(&key, &cancel)?);
                             session.as_mut().unwrap().turn(
                                 &key.runner,
                                 prompt.full_for(Some(&target)),
@@ -591,7 +598,7 @@ fn serve(rx: Receiver<Work>) {
             && Instant::now() >= retry_at
             && let Some(key) = &desired
         {
-            match Session::start(key, &AtomicBool::new(false)) {
+            match start(key, &AtomicBool::new(false)) {
                 Ok(warm) => session = Some(warm),
                 Err(_) => retry_at = Instant::now() + Duration::from_secs(5),
             }
@@ -1396,6 +1403,117 @@ mod tests {
             false,
             &cancel
         ));
+    }
+
+    #[test]
+    fn canary_scope_switch_must_not_reuse_warm_process_or_leak_tokens() {
+        if std::env::var_os("SIDENOTE_ASK_CANARY_FIXTURE").is_some() {
+            canary_agent_fixture();
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let root_path = root.path().to_path_buf();
+        let (tx, rx) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            serve_with(rx, move |key, cancel| {
+                let kind = runners::kind(&key.runner)?;
+                let mut child = Command::new(std::env::current_exe().unwrap())
+                    .args([
+                        "--exact",
+                        "core::ask_session::tests::canary_scope_switch_must_not_reuse_warm_process_or_leak_tokens",
+                    ])
+                    .current_dir(&root_path)
+                    .env_clear()
+                    .env("SIDENOTE_DATA_DIR", &root_path)
+                    .env("SIDENOTE_ASK_CANARY_FIXTURE", "1")
+                    .creation_flags(0x08000000)
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .spawn()
+                    .map_err(|_| "fixture spawn failed".to_string())?;
+                let output = child.stderr.take().unwrap();
+                let status = child.stdout.take().unwrap();
+                let mut session = Session::from_child(child, None, output, status, kind)?;
+                session.initialize(&key.runner, cancel)?;
+                Ok(session)
+            });
+        });
+        let runner = fixture_runner("claude");
+        let ask_once = |stable: &str, history: &[super::super::Message]| -> String {
+            let (reply_tx, reply_rx) = mpsc::sync_channel(8);
+            tx.send(Work::Ask {
+                key: Key {
+                    runner: runner.clone(),
+                    chat: super::super::ALL_KEY.into(),
+                },
+                prompt: std::sync::Arc::new(Prompt::new(stable.into(), history)),
+                cancel: std::sync::Arc::new(AtomicBool::new(false)),
+                reply: reply_tx,
+            })
+            .unwrap();
+            loop {
+                match reply_rx.recv().unwrap() {
+                    Reply::Progress(_) => {}
+                    Reply::Result(res) => return res.unwrap(),
+                }
+            }
+        };
+        let history_a = [message("user", "What is in A?")];
+        let answer_a = ask_once("Scope A summary CANARY_SCOPE_A_9F1E2D\n\n", &history_a);
+        assert_eq!(answer_a, "ack-1");
+        let history_b = [
+            message("user", "What is in A?"),
+            message("assistant", &answer_a),
+            message("user", "What is in B?"),
+        ];
+        let answer_b = ask_once("Scope B summary CANARY_SCOPE_B_7C3A4B\n\n", &history_b);
+        let _ = tx.send(Work::Close);
+        let _ = worker.join();
+        let audit_b = std::fs::read_to_string(root.path().join("last-audit.txt")).unwrap();
+        assert!(audit_b.contains("CANARY_SCOPE_B_7C3A4B"));
+        assert!(
+            !audit_b.contains("CANARY_SCOPE_A_9F1E2D"),
+            "warm process leaked Scope A canary into Scope B ({answer_b}): {audit_b}"
+        );
+    }
+
+    fn canary_agent_fixture() {
+        let stdin = std::io::stdin();
+        let mut output = std::io::stderr().lock();
+        let pid = std::process::id();
+        let mut seen = Vec::new();
+        let mut turn = 0usize;
+        for line in stdin.lock().lines() {
+            let event: Value = serde_json::from_str(&line.unwrap()).unwrap();
+            if event["type"] == "control_request" {
+                let response = json!({"type":"control_response","response":{"subtype":"success","request_id":event["request_id"],"response":{"models":[]}}});
+                writeln!(output, "{response}").unwrap();
+                output.flush().unwrap();
+            } else if event["type"] == "user" {
+                turn += 1;
+                let prompt = event["message"]["content"].as_str().unwrap_or("");
+                for token in prompt
+                    .split_whitespace()
+                    .filter(|w| w.starts_with("CANARY_"))
+                {
+                    if !seen.iter().any(|s| s == token) {
+                        seen.push(token.to_owned());
+                    }
+                }
+                let audit = format!("pid={pid} turn={turn} seen={}", seen.join(","));
+                let _ = std::fs::write("last-audit.txt", &audit);
+                let answer = format!("ack-{turn}");
+                let responses = [
+                    json!({"type":"assistant","message":{"model":"fixture-claude-model","content":[{"type":"text","text":answer}]}}),
+                    json!({"type":"result","result":answer,"is_error":false}),
+                ];
+                for response in responses {
+                    writeln!(output, "{response}").unwrap();
+                    output.flush().unwrap();
+                }
+            }
+        }
     }
 
     fn agent_fixture() {
