@@ -104,7 +104,7 @@ pub(crate) struct Capture {
     pub(super) parts: Vec<Part>,
     transcript: Vec<u8>,
     pub(crate) baselines: Vec<u8>,
-    pub(super) left_out: Vec<String>,
+    pub(crate) left_out: Vec<String>,
 }
 
 impl Capture {
