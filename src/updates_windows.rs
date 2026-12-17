@@ -1856,9 +1856,11 @@ fn reconcile_installed(
     let pipeline_deadline = deadline - INSTALL_HOOK_RECOVERY_RESERVE;
     let preflight =
         || task(ListenerTaskMode::Preflight, pipeline_deadline).map_err(ListenerTaskError::message);
-    let fast = matches!(budget, ReconciliationBudget::FastUpdate);
     // Fresh installs can reject a foreign task before touching install state.
-    if fast || !install_state::pipeline_deferred(directory) {
+    // The fast hook only has time for the check under the lock; Start checks the task again.
+    if matches!(budget, ReconciliationBudget::InstallOrRecovery)
+        && !install_state::pipeline_deferred(directory)
+    {
         preflight()?;
     }
     let mut guard = InstallGuard::acquire(directory).map_err(InstallAdmission::message)?;
