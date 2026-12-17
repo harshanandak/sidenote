@@ -14,7 +14,7 @@ pub mod version;
 
 pub use chat::*;
 pub use entity::*;
-pub use ids::{Id, meeting_id};
+pub use ids::{Id, PERSONAL_WORKSPACE_ID, meeting_id};
 pub use proposal::*;
 pub use provenance::*;
 pub use version::{STORE_API_VERSION, SchemaError, Version, Versioned};
