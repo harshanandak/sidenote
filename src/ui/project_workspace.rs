@@ -12,12 +12,17 @@ use super::{
     },
     projects_page::{ProjectEntry, project_dot_color, project_entries},
     roles,
+    tasks::View as TasksView,
     theme::{self, Palette},
     widgets::{dot, pressable, screen_header, wide_page_shell},
 };
 use rune::{El, TextEdit, Tx, col, row, text};
 use sidenote::core::{self, Meeting, TaskItem};
 use std::collections::BTreeSet;
+
+const DESCRIPTION_MAX: usize = 4 * 1024;
+const INSTRUCTIONS_MAX: usize = 32 * 1024;
+const LINK_PAGE_STEP: usize = 12;
 
 /// Active tab inside the Project detail workspace.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -34,10 +39,33 @@ pub enum ProjectTab {
 pub struct ProjectWorkspaceUi {
     pub tab: ProjectTab,
     pub editing_context: bool,
+    pub saving_context: bool,
+    pub save_error: Option<String>,
     pub editing_project_id: Option<String>,
     pub description_input: TextEdit,
     pub instructions_input: TextEdit,
     pub linking_meeting: bool,
+    pub link_filter: TextEdit,
+    pub link_limit: usize,
+}
+
+impl ProjectWorkspaceUi {
+    pub(super) fn context_save_finished(&mut self, result: Result<(), String>) {
+        if !self.saving_context {
+            return;
+        }
+        self.saving_context = false;
+        match result {
+            Ok(()) => {
+                self.editing_context = false;
+                self.editing_project_id = None;
+                self.save_error = None;
+            }
+            Err(error) => {
+                self.save_error = Some(error);
+            }
+        }
+    }
 }
 
 impl State {
@@ -57,6 +85,8 @@ impl State {
         let mut desc_edit = TextEdit::new(&desc);
         desc_edit.focused = true;
         self.project_workspace.editing_context = true;
+        self.project_workspace.saving_context = false;
+        self.project_workspace.save_error = None;
         self.project_workspace.editing_project_id = Some(project_id.to_string());
         self.project_workspace.description_input = desc_edit;
         self.project_workspace.instructions_input = TextEdit::new(&instr);
@@ -64,11 +94,13 @@ impl State {
 
     pub fn cancel_edit_project_context(&mut self) {
         self.project_workspace.editing_context = false;
+        self.project_workspace.saving_context = false;
+        self.project_workspace.save_error = None;
         self.project_workspace.editing_project_id = None;
     }
 
     pub fn save_project_context(&mut self) {
-        if !self.config.features.projects {
+        if !self.config.features.projects || self.project_workspace.saving_context {
             return;
         }
         let Some(project_id) = self
@@ -91,9 +123,19 @@ impl State {
             .text
             .trim()
             .to_string();
+        if description.len() > DESCRIPTION_MAX {
+            self.project_workspace.save_error =
+                Some("Project descriptions are limited to 4 KiB.".into());
+            return;
+        }
+        if instructions.len() > INSTRUCTIONS_MAX {
+            self.project_workspace.save_error =
+                Some("Project instructions are limited to 32 KiB.".into());
+            return;
+        }
         let store = self.tasks.store.clone();
-        self.project_workspace.editing_context = false;
-        self.project_workspace.editing_project_id = None;
+        self.project_workspace.saving_context = true;
+        self.project_workspace.save_error = None;
         self.publish_edit(edit_worker::Job::ProjectMeta {
             store,
             run: Box::new(move |ts| {
@@ -108,16 +150,29 @@ impl State {
     }
 }
 
+fn follow_project_redirects<'a>(s: &'a State, id: &'a str) -> &'a str {
+    let mut cur = id;
+    let mut seen = BTreeSet::new();
+    while seen.insert(cur) {
+        let Some(next) = s.areas.catalog.redirects.get(cur) else {
+            break;
+        };
+        cur = next.as_str();
+    }
+    cur
+}
+
 fn resolve_entry(s: &State) -> Option<ProjectEntry> {
     let entries = project_entries(s);
-    if let Some(id) = s.hub.project_id.as_deref()
-        && let Some(found) = entries
-            .iter()
-            .find(|e| e.id == id || e.name.eq_ignore_ascii_case(id))
-    {
-        return Some(found.clone());
+    match s.hub.project_id.as_deref() {
+        Some(raw) => {
+            let resolved = follow_project_redirects(s, raw);
+            entries
+                .into_iter()
+                .find(|e| e.id == resolved || e.name.eq_ignore_ascii_case(raw))
+        }
+        None => entries.into_iter().next(),
     }
-    entries.into_iter().next()
 }
 
 fn project_meetings<'a>(s: &'a State, entry: &ProjectEntry) -> Vec<&'a Meeting> {
@@ -171,7 +226,7 @@ fn context_card(s: &State, entry: &ProjectEntry, k: &Kit, p: Palette) -> El {
         && s.project_workspace
             .editing_project_id
             .as_deref()
-            .is_none_or(|id| id == entry.id);
+            .is_none_or(|id| follow_project_redirects(s, id) == entry.id);
 
     if editing_this {
         let desc_field = dialog_field(
@@ -200,6 +255,11 @@ fn context_card(s: &State, entry: &ProjectEntry, k: &Kit, p: Palette) -> El {
             .py(Space::X14)
             .gap(Space::X10)
             .child(roles::NAV.bold().line("Project context", p.ink))
+            .children(s.project_workspace.save_error.as_ref().map(|err| {
+                roles::SMALL
+                    .wrap(err.clone(), p.danger)
+                    .key("project-context-error")
+            }))
             .child(roles::META.line("Description", p.faint))
             .child(desc_field)
             .child(roles::META.line("Instructions for Ask & Chats", p.faint))
@@ -209,9 +269,17 @@ fn context_card(s: &State, entry: &ProjectEntry, k: &Kit, p: Palette) -> El {
                     .gap(Space::X8)
                     .items_center()
                     .child(
-                        button("Save context", ButtonVariant::Primary, p)
-                            .key("project-context-save")
-                            .on_press(|s: &mut State| s.save_project_context()),
+                        button(
+                            if s.project_workspace.saving_context {
+                                "Saving..."
+                            } else {
+                                "Save context"
+                            },
+                            ButtonVariant::Primary,
+                            p,
+                        )
+                        .key("project-context-save")
+                        .on_press(|s: &mut State| s.save_project_context()),
                     )
                     .child(
                         button("Cancel", ButtonVariant::Ghost, p)
@@ -276,14 +344,19 @@ fn link_meetings_panel(
     s: &State,
     entry: &ProjectEntry,
     linked_ids: &BTreeSet<&str>,
+    k: &Kit,
     p: Palette,
 ) -> El {
-    let candidates: Vec<&Meeting> = s
+    let query = s.project_workspace.link_filter.text.trim().to_lowercase();
+    let all_candidates: Vec<&Meeting> = s
         .meetings
         .iter()
-        .filter(|m| !linked_ids.contains(m.id.as_str()))
-        .take(6)
+        .filter(|m| {
+            !linked_ids.contains(m.id.as_str())
+                && (query.is_empty() || m.title.to_lowercase().contains(&query))
+        })
         .collect();
+    let limit = s.project_workspace.link_limit.max(LINK_PAGE_STEP);
     let mut panel = cards::panel(p)
         .key("project-link-meetings")
         .w_full()
@@ -314,17 +387,37 @@ fn link_meetings_panel(
                     .key("project-toggle-link-meetings")
                     .on_press(|s: &mut State| {
                         s.project_workspace.linking_meeting = !s.project_workspace.linking_meeting;
+                        if s.project_workspace.linking_meeting {
+                            s.project_workspace.link_limit = LINK_PAGE_STEP;
+                        } else {
+                            s.project_workspace.link_filter = TextEdit::new("");
+                        }
                     }),
                 ),
         );
     if !s.project_workspace.linking_meeting {
         return panel;
     }
-    if candidates.is_empty() {
-        return panel
-            .child(roles::META.line("Every recent meeting is already linked here.", p.faint));
+    panel = panel.child(dialog_field(
+        &s.project_workspace.link_filter,
+        ("project-link-search", "Filter meetings by title..."),
+        |s| &mut s.project_workspace.link_filter,
+        |_s, _tx: &mut Tx| {},
+        k,
+        p,
+    ));
+    if all_candidates.is_empty() {
+        return panel.child(roles::META.line(
+            if query.is_empty() {
+                "Every meeting is already linked here."
+            } else {
+                "No unlinked meetings match that search."
+            },
+            p.faint,
+        ));
     }
-    for m in candidates {
+    let remaining = all_candidates.len().saturating_sub(limit);
+    for m in all_candidates.into_iter().take(limit) {
         let mid = m.id.clone();
         let pname = entry.name.clone();
         let date = m
@@ -350,6 +443,20 @@ fn link_meetings_panel(
                         .key(format!("project-link-meeting-{}", m.id))
                         .on_press(move |s: &mut State| s.set_meeting_project(&mid, &pname)),
                 ),
+        );
+    }
+    if remaining > 0 {
+        panel = panel.child(
+            button(
+                format!("Show {remaining} more meetings"),
+                ButtonVariant::Ghost,
+                p,
+            )
+            .key("project-link-show-more")
+            .on_press(|s: &mut State| {
+                s.project_workspace.link_limit =
+                    s.project_workspace.link_limit.max(LINK_PAGE_STEP) + LINK_PAGE_STEP;
+            }),
         );
     }
     panel
@@ -454,6 +561,8 @@ fn task_row(task: &TaskItem, today: chrono::NaiveDate, p: Palette) -> El {
         .radius(Radius::CARD)
         .hover(p.chip)
         .on_press(move |s: &mut State| {
+            s.go_home();
+            s.view = TasksView::Tasks;
             let _ = s.open_task(&mid, idx);
         }),
     )
@@ -555,11 +664,20 @@ fn decisions_list(meetings: &[&Meeting], p: Palette) -> El {
 /// Renders the Project detail workspace page.
 pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool) -> El {
     let Some(entry) = resolve_entry(s) else {
+        let missing = s.hub.project_id.is_some();
         return wide_page_shell(
             narrow,
             empty_state(
-                "No project selected",
-                "Open the Projects directory to pick or create a project.",
+                if missing {
+                    "Project no longer available"
+                } else {
+                    "No project selected"
+                },
+                if missing {
+                    "This project was retired or removed. Return to Projects to choose another."
+                } else {
+                    "Open the Projects directory to pick or create a project."
+                },
                 Some(
                     button("All projects", ButtonVariant::Primary, p)
                         .key("project-back-empty")
@@ -628,9 +746,6 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool) -> El {
         )
         .key("project-detail-pin")
         .on_press(move |s: &mut State| s.toggle_project_pin(pin_id.clone(), next_pinned)),
-        button("Ask project", ButtonVariant::Primary, p)
-            .key("project-detail-ask")
-            .on_press(|s: &mut State| s.open_chats(None)),
     ];
 
     let tabs = tabs_row([
@@ -700,13 +815,14 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool) -> El {
                 .child(stats)
                 .children(people_row)
                 .child(context_card(s, &entry, k, p))
-                .child(link_meetings_panel(s, &entry, &linked_ids, p))
+                .child(link_meetings_panel(s, &entry, &linked_ids, k, p))
         }
         ProjectTab::Meetings => {
             let mut list = col().w_full().gap(Space::X10).child(link_meetings_panel(
                 s,
                 &entry,
                 &linked_ids,
+                k,
                 p,
             ));
             if meetings.is_empty() {
@@ -783,10 +899,17 @@ mod tests {
         state.open_project_detail(Some(id.clone()));
 
         state.start_edit_project_context(&id);
+        state.project_workspace.description_input.text = "x".repeat(DESCRIPTION_MAX + 1);
+        state.save_project_context();
+        assert!(state.project_workspace.editing_context);
+        assert!(state.project_workspace.save_error.is_some());
+
         state.project_workspace.description_input.text = "Core launch workstream".into();
         state.project_workspace.instructions_input.text =
             "Keep answers crisp and cite dates".into();
         state.save_project_context();
+        assert!(state.project_workspace.editing_context);
+        assert!(state.project_workspace.saving_context);
 
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
@@ -800,6 +923,8 @@ mod tests {
                 break;
             }
         }
+        assert!(!state.project_workspace.editing_context);
+        assert!(!state.project_workspace.saving_context);
         assert!(state.notice.is_none(), "{:?}", state.notice);
         let cat = state.tasks.projects.area_catalog().unwrap();
         let meta = &cat.project_meta[&id];
@@ -811,5 +936,37 @@ mod tests {
             meta.instructions.as_ref().unwrap().data.instructions,
             "Keep answers crisp and cite dates"
         );
+    }
+
+    #[test]
+    fn resolve_entry_follows_merge_redirects_and_refuses_unrelated_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+        let dev = serde_json::json!({"id": "6".repeat(32), "name": "dev-6"});
+        std::fs::write(
+            dir.path().join("device.json"),
+            serde_json::to_vec(&dev).unwrap(),
+        )
+        .unwrap();
+        let detect = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
+        let mut state = State::new_in(Some(StateStore::new(dir.path().to_path_buf())), false);
+        crate::ui::hex::SKIP_INSTALL_DETECT.set(detect);
+        state.config.features.projects = true;
+
+        let projects = state.tasks.store.add_project("Survivor").unwrap();
+        state.tasks.projects = projects;
+        state.areas.catalog = state.tasks.projects.area_catalog().unwrap();
+        let survivor_id = core::areas::project_id("Survivor");
+        state
+            .areas
+            .catalog
+            .redirects
+            .insert("merged-old-id".into(), survivor_id.clone());
+
+        state.open_project_detail(Some("merged-old-id".into()));
+        let resolved = resolve_entry(&state).expect("redirected project");
+        assert_eq!(resolved.id, survivor_id);
+
+        state.open_project_detail(Some("deleted-missing-id".into()));
+        assert!(resolve_entry(&state).is_none());
     }
 }

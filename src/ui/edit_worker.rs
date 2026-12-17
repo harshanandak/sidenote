@@ -903,10 +903,15 @@ impl State {
             Completion::ProjectMeta(result) => match result {
                 Ok(projects) => {
                     self.tasks.projects = *projects;
+                    self.project_workspace.context_save_finished(Ok(()));
                     self.refresh_areas();
                     self.notice = None;
                 }
-                Err(error) => self.notice = Some(error),
+                Err(error) => {
+                    self.project_workspace
+                        .context_save_finished(Err(error.clone()));
+                    self.notice = Some(error);
+                }
             },
             Completion::Failed(Target::Memory(id, _)) => {
                 let msg = SaveError::WorkerStopped.message().to_string();
