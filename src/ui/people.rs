@@ -83,22 +83,50 @@ pub struct PeopleUi {
     visible_per_team: BTreeMap<String, usize>,
     folded_teams: BTreeSet<String>,
 }
+fn freeze(
+    root: &Path,
+    meetings: &[core::Meeting],
+    prefs: &mut core::UiPrefs,
+    config: &core::Config,
+) -> Option<String> {
+    let failed = config.features.people
+        && core::people::initialize(prefs, meetings)
+        && prefs.save(root).is_err();
+    failed.then(|| {
+        prefs.people_existing_meetings = None;
+        "Could not remember the existing meetings. People will stay hidden until this can be saved."
+            .into()
+    })
+}
+
 impl PeopleUi {
-    pub fn load(
+    /// Records the meetings that existed before People, once the real catalog is known.
+    pub fn freeze_existing(
+        &mut self,
         root: &Path,
         meetings: &[core::Meeting],
+        config: &core::Config,
+    ) {
+        if !config.features.people
+            || (self.prefs.people_existing_meetings.is_some()
+                && self.prefs.people_since_ms.is_some())
+        {
+            return;
+        }
+        let mut prefs = core::UiPrefs::load(root);
+        self.notice = freeze(root, meetings, &mut prefs, config).or(self.notice.take());
+        self.prefs.people_existing_meetings = prefs.people_existing_meetings;
+        self.prefs.people_since_ms = prefs.people_since_ms;
+    }
+
+    /// `meetings` is `None` while a launch preview stands in for the catalog.
+    pub fn load(
+        root: &Path,
+        meetings: Option<&[core::Meeting]>,
         prefs: &mut core::UiPrefs,
         config: &core::Config,
     ) -> Self {
-        let notice = if config.features.people
-            && core::people::initialize(prefs, meetings)
-            && prefs.save(root).is_err()
-        {
-            prefs.people_existing_meetings = None;
-            Some("Could not remember the existing meetings. People will stay hidden until this can be saved.".into())
-        } else {
-            None
-        };
+        let notice = meetings.and_then(|meetings| freeze(root, meetings, prefs, config));
         Self {
             history_pages: Default::default(),
             affiliations: core::people::Affiliations::identity(config),

@@ -20,6 +20,9 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 static FIRST_FRAME: AtomicBool = AtomicBool::new(false);
+/// The first refresh of a launch preview runs while the window is still being created.
+static LAUNCHING: AtomicBool = AtomicBool::new(false);
+static LAUNCH_STARTED: AtomicBool = AtomicBool::new(false);
 static CATALOG_EPOCH: AtomicU64 = AtomicU64::new(0);
 type Index = Arc<core::SearchIndex>;
 const RECLAIM_PENDING: usize = 4;
@@ -191,6 +194,13 @@ fn reclaimer_panic_does_not_abandon_an_admitted_candidate() {
     assert_ne!(done.recv_timeout(Duration::from_secs(10)).unwrap(), caller);
 }
 
+pub(super) fn launch_started() -> bool {
+    LAUNCH_STARTED.load(Ordering::Acquire)
+}
+/// The launch preview has been replaced, so later scans wait for a visible window.
+pub(super) fn launched() {
+    LAUNCHING.store(false, Ordering::Release);
+}
 pub(super) fn first_frame() {
     FIRST_FRAME.store(true, Ordering::Release);
 }
@@ -220,8 +230,11 @@ impl Default for Options {
 impl Options {
     /// The Knowledge base card lives in Memory-gated settings, so its roster
     /// diagnostic refreshes even while the People pages stay hidden.
-    pub(super) fn loads_affiliations(self) -> bool {
-        self.people || self.memory
+    pub(super) fn read_affiliations(self) -> Option<core::people::Affiliations> {
+        (self.people || self.memory)
+            .then(|| loaded(core::Config::load()))
+            .flatten()
+            .map(|config| core::people::Affiliations::load(&config))
     }
     /// Every field that changes what a scan reads, ignoring the check date:
     /// relay and memory reads never use the date, and a scan started with no
@@ -280,6 +293,8 @@ pub(super) struct RelayResult {
     pub(super) generation: u64,
     pub(super) options: Options,
     pub(super) read: RelayRead,
+    /// The team roster can run `git`, so it is read after the meetings are published.
+    pub(super) affiliations: Option<core::people::Affiliations>,
 }
 
 pub(super) struct MemoryResult {
@@ -304,7 +319,6 @@ pub(super) struct Data {
     pub shared: Option<bool>,
     pub projects: Option<core::Projects>,
     pub companies: Option<core::companies::Companies>,
-    pub affiliations: Option<core::people::Affiliations>,
     pub overrides: Option<core::Overrides>,
     pub cutoff: Option<Option<chrono::NaiveDate>>,
     pub saved: HashMap<String, Saved>,
@@ -352,17 +366,6 @@ impl Data {
         let pipeline = core::load_pipeline(&meetings);
         let store = core::TaskStore::default();
         let saved_store = core::StateStore::default();
-        let affiliations = options
-            .loads_affiliations()
-            .then(|| loaded(core::Config::load()))
-            .flatten()
-            .map(|config| {
-                if FIRST_FRAME.load(Ordering::Acquire) {
-                    core::people::Affiliations::load(&config)
-                } else {
-                    core::people::Affiliations::identity(&config)
-                }
-            });
         let companies = options
             .people
             .then(|| loaded(core::companies::Companies::load(&core::state_dir())))
@@ -421,7 +424,6 @@ impl Data {
             shared,
             projects,
             companies,
-            affiliations,
             overrides,
             cutoff,
             saved,
@@ -881,7 +883,6 @@ fn read_caught_with(read: impl FnOnce() -> Data + std::panic::UnwindSafe) -> (Da
                     shared: None,
                     projects: None,
                     companies: None,
-                    affiliations: None,
                     overrides: None,
                     cutoff: None,
                     saved: HashMap::new(),
@@ -1030,9 +1031,30 @@ fn dirty_scope(dirty: &DirtyRoots, roots: &watch::Roots) -> (bool, bool) {
 }
 
 pub(super) fn start(waker: Waker, initial: Options) -> Handle {
-    start_when(waker, initial, || {
-        FIRST_FRAME.load(Ordering::Acquire) && visible()
-    })
+    start_when(waker, initial, ready)
+}
+
+fn ready() -> bool {
+    LAUNCHING.load(Ordering::Acquire) || (FIRST_FRAME.load(Ordering::Acquire) && visible())
+}
+
+/// Starts the refresh a launch preview is waiting for. `recover` finishes interrupted writes
+/// on the worker before it reads or watches anything.
+pub(super) fn launch(
+    waker: Waker,
+    initial: Options,
+    recover: impl FnOnce() + Send + 'static,
+) -> Handle {
+    LAUNCHING.store(true, Ordering::Release);
+    LAUNCH_STARTED.store(true, Ordering::Release);
+    start_worker(
+        waker,
+        initial,
+        ready,
+        watch::Roots::current(),
+        WatcherSource::Native,
+        recover,
+    )
 }
 
 pub(super) fn start_when(
@@ -1046,6 +1068,7 @@ pub(super) fn start_when(
         ready,
         watch::Roots::current(),
         WatcherSource::Native,
+        || {},
     )
 }
 
@@ -1055,6 +1078,7 @@ fn start_worker(
     ready: impl Fn() -> bool + Send + 'static,
     roots: watch::Roots,
     watcher_source: WatcherSource,
+    recover: impl FnOnce() + Send + 'static,
 ) -> Handle {
     let (tx, rx) = mpsc::channel();
     let tx = Arc::new(tx);
@@ -1086,6 +1110,7 @@ fn start_worker(
     let watched = Arc::new(Mutex::new(Watched::default()));
     let worker_watched = watched.clone();
     std::thread::spawn(move || {
+        recover();
         let reclaim = reclaimer(drop).ok();
         let (mut active_watch, mut watcher_active) =
             start_watch(watcher_source, &roots, &worker_scheduled, &tx_weak);
@@ -1259,6 +1284,7 @@ fn start_worker(
                 let relay =
                     std::panic::catch_unwind(|| RelayRead::read(&root, options.relay_enabled));
                 startup::observe(startup::REFRESH_DEFERRED_RELAY_END, Instant::now());
+                let affiliations = std::panic::catch_unwind(|| options.read_affiliations());
                 let memory = options.memory.then(|| {
                     startup::observe(startup::REFRESH_DEFERRED_MEMORY_BEGIN, Instant::now());
                     let read = std::panic::catch_unwind(|| {
@@ -1284,6 +1310,7 @@ fn start_worker(
                     .and_then(|read| read.as_ref().ok())
                     .is_some_and(|(_, _, temporary)| *temporary);
                 let panics = usize::from(relay.is_err())
+                    + usize::from(affiliations.is_err())
                     + usize::from(memory.as_ref().is_some_and(|read| read.is_err()));
                 if let Some(failed) = scan_failure.as_mut() {
                     *failed |= panics > 0 || memory_temporary;
@@ -1298,6 +1325,7 @@ fn start_worker(
                             generation,
                             options,
                             read,
+                            affiliations: affiliations.ok().flatten(),
                         });
                         drop(old);
                         published = true;
@@ -1454,6 +1482,7 @@ mod worker_tests {
             || true,
             roots.clone(),
             WatcherSource::External,
+            || {},
         );
         wait_for_scans(&handle, 1, Duration::from_secs(10));
         let before = handle.metadata_scans();
@@ -1575,6 +1604,7 @@ mod worker_tests {
             || true,
             roots.clone(),
             WatcherSource::Native,
+            || {},
         );
         wait_for_scans(&handle, 1, Duration::from_secs(10));
         for root in roots.all() {
@@ -1619,6 +1649,7 @@ mod worker_tests {
             || true,
             roots.clone(),
             WatcherSource::Native,
+            || {},
         );
         wait_for_scans(&handle, 1, Duration::from_secs(10));
         std::thread::sleep(Duration::from_millis(500));
@@ -1641,6 +1672,7 @@ mod worker_tests {
             || true,
             roots,
             WatcherSource::Fail,
+            || {},
         );
         wait_for_scans(&handle, 1, Duration::from_secs(10));
         let before = handle.metadata_scans();
