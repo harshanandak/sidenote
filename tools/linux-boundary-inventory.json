@@ -171,7 +171,9 @@
 
   "src/core/meeting_parts.rs": "db3c7b1778142fa1c7b457b11c407051927a9e7e513e3098943ad375e901e269",
 
-  "src/core/meeting_parts_input.rs": "8dabbdab85e3360df65b1d9a56b97c146dfd3ef0009c17eb502a20162809267b",
+  "src/core/meeting_parts_input.rs": "f10b10f1504bd0fbea34a1986e136a118c9a59e0856c81ec3af7508e40409fe8",
+
+  "src/core/meeting_parts_left_out_tests.rs": "b2956c9c6c36de44cf1c67c30e6b10c2d13c2d4a1b295f8991581bec600318bd",
 
   "src/core/meeting_parts_tests.rs": "6b22635465907258e95fb269fca167cfa351f1fbe591b043a536dd3d96f318ae",
 
@@ -557,7 +559,7 @@
 
   "src/ui/live.rs": "760bf58e42b1ae9ab438211c0bc638db47c7996b96ee91e532d92075f8472573",
 
-  "src/ui/live/parts.rs": "753703bd151a6de49c613064c35a8de30131307b151705d27b11ed5de3c2f6ec",
+  "src/ui/live/parts.rs": "328cfb640e663edc52a450ab2a634ce7f49c761b900ba0dd8c94de461bb55f7d",
 
   "src/ui/mcp_connect.rs": "32d6578dcff6bc56acab4ee26112c89174dca7c5f38f3ab89460a4142928f6a9",
 
