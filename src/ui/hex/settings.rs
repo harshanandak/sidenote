@@ -4804,18 +4804,20 @@ pub(in crate::ui) mod tests {
         assert_theme_tab_order(&mut rt, "theme-mode-dark");
         let file = root.path().join("local/ui.json");
         let prior = std::fs::read(&file).unwrap();
-        std::fs::write(&file, b"{").unwrap();
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
         rt.update(|_, tx| tx.focus("theme-mode-light", true));
         rt.frame(0.0);
         rt.key(Key::Text(" ".into()).into());
         settle_appearance(&mut rt);
         assert_theme_focus(&rt, "theme-mode-light");
         assert_eq!(rt.state.theme_mode, ThemeMode::Dark);
-        assert_eq!(std::fs::read(&file).unwrap().as_slice(), b"{");
+        assert!(file.is_dir());
         assert!(rt.elements().iter().any(|item| {
             item.role == "alert"
                 && item.text.as_deref() == Some("Could not save the theme. Try again.")
         }));
+        std::fs::remove_dir(&file).unwrap();
         std::fs::write(&file, prior).unwrap();
         assert_eq!(UiPrefs::load(root.path()).theme_mode, ThemeMode::Dark);
         rt.key(Key::Text(" ".into()).into());
