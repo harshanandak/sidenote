@@ -14,7 +14,7 @@ pub const ORGS_STORE: &str = "organizations.json";
 const ORG_PREFIX: &str = "org:";
 const MERGE_PREFIX: &str = "org_merge:";
 const OP_PREFIX: &str = "org_op:";
-const BACKUP_MAX: usize = 1024 * 1024;
+const BACKUP_MAX: u64 = 1024 * 1024;
 pub type Store = BTreeMap<String, Value>;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
