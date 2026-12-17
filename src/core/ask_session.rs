@@ -190,6 +190,12 @@ pub struct SessionKey {
     pub context_revision: String,
 }
 impl SessionKey {
+    fn same_slot(&self, other: &Self) -> bool {
+        self.workspace_id == other.workspace_id
+            && self.thread_id == other.thread_id
+            && self.scope_hash == other.scope_hash
+            && self.runner == other.runner
+    }
     pub(super) fn for_chat(
         runner: Runner,
         chat: String,
@@ -505,6 +511,23 @@ fn serve(rx: Receiver<Work>) {
     serve_with(rx, Session::start);
 }
 
+fn can_reuse(
+    desired: &Desired,
+    session: Option<&Session>,
+    key: &SessionKey,
+    access: &RunnerAccess,
+) -> bool {
+    if desired.access != *access {
+        return false;
+    }
+    if desired.key == *key {
+        return true;
+    }
+    desired.key.context_revision.is_empty()
+        && session.is_some_and(|s| s.carried.is_none())
+        && desired.key.same_slot(key)
+}
+
 fn serve_with(
     rx: Receiver<Work>,
     mut start: impl FnMut(&SessionKey, &RunnerAccess, &AtomicBool) -> Result<Session, String>,
@@ -542,22 +565,29 @@ fn serve_with(
             }
             Ok(Work::Warm(key, access, ready)) => {
                 lifetime.activity = Instant::now();
-                if desired
-                    .as_ref()
-                    .is_none_or(|d| d.key != key || d.access != access)
-                {
-                    session = None;
-                    retry_at = Instant::now();
+                let keep_existing = key.context_revision.is_empty()
+                    && desired
+                        .as_ref()
+                        .is_some_and(|d| d.access == access && d.key.same_slot(&key));
+                if !keep_existing {
+                    if desired
+                        .as_ref()
+                        .is_none_or(|d| d.key != key || d.access != access)
+                    {
+                        session = None;
+                        retry_at = Instant::now();
+                    }
+                    desired = Some(Desired {
+                        key: key.clone(),
+                        access: access.clone(),
+                    });
                 }
-                desired = Some(Desired {
-                    key: key.clone(),
-                    access: access.clone(),
-                });
                 if let Some(warmup) = ready {
                     let cancel = AtomicBool::new(false);
                     let result = (|| {
                         if session.as_mut().is_none_or(|s| !s.alive()) {
-                            session = Some(start(&key, &access, &cancel)?);
+                            let active = desired.as_ref().unwrap();
+                            session = Some(start(&active.key, &active.access, &cancel)?);
                         }
                         session.as_mut().unwrap().prime(&key.runner, &cancel)
                     })();
@@ -582,7 +612,7 @@ fn serve_with(
                 lifetime.activity = Instant::now();
                 if desired
                     .as_ref()
-                    .is_none_or(|d| d.key != key || d.access != access)
+                    .is_none_or(|d| !can_reuse(d, session.as_ref(), &key, &access))
                 {
                     session = None;
                 }
@@ -1686,6 +1716,113 @@ mod tests {
                 && !audit_rev2.contains("CANARY_SCOPE_A_9F1E2D"),
             "context revision change reused warm session: {audit_rev2}"
         );
+    }
+
+    #[test]
+    fn prewarmed_session_is_reused_for_first_ask_and_isolated_on_scope_or_revision_change() {
+        let root = tempfile::tempdir().unwrap();
+        let root_path = root.path().to_path_buf();
+        let audit_path = root.path().join("prewarm-audit.txt");
+        let audit_env = audit_path.clone();
+        let spawns = std::sync::Arc::new(AtomicUsize::new(0));
+        let spawns_in = spawns.clone();
+        let (tx, rx) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            serve_with(rx, move |key, _access, cancel| {
+                spawns_in.fetch_add(1, Ordering::SeqCst);
+                let kind = runners::kind(&key.runner)?;
+                let mut child = Command::new(std::env::current_exe().unwrap())
+                    .args([
+                        "--exact",
+                        "core::ask_session::tests::canary_scope_switch_must_not_reuse_warm_process_or_leak_tokens",
+                    ])
+                    .current_dir(&root_path)
+                    .env_clear()
+                    .env("SIDENOTE_DATA_DIR", &root_path)
+                    .env("SIDENOTE_ASK_CANARY_AUDIT", &audit_env)
+                    .env("SIDENOTE_ASK_CANARY_FIXTURE", "1")
+                    .creation_flags(0x08000000)
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .spawn()
+                    .map_err(|_| "fixture spawn failed".to_string())?;
+                let output = child.stderr.take().unwrap();
+                let status = child.stdout.take().unwrap();
+                let mut session = Session::from_child(child, None, output, status, kind)?;
+                session.initialize(&key.runner, &root_path, cancel)?;
+                Ok(session)
+            });
+        });
+        let runner = fixture_runner("claude");
+        let (warm_key, warm_access) =
+            SessionKey::for_chat(runner.clone(), "1700000000001-1".into(), String::new());
+        let (ready_tx, ready_rx) = mpsc::sync_channel(1);
+        tx.send(Work::Warm(
+            warm_key.clone(),
+            warm_access.clone(),
+            Some(Warmup::new(ready_tx)),
+        ))
+        .unwrap();
+        ready_rx.recv().unwrap().unwrap();
+        assert_eq!(spawns.load(Ordering::SeqCst), 1);
+
+        let ask =
+            |key: SessionKey, access: RunnerAccess, stable: &str, h: &[super::super::Message]| {
+                let (reply_tx, reply_rx) = mpsc::sync_channel(8);
+                tx.send(Work::Ask {
+                    key,
+                    access,
+                    prompt: std::sync::Arc::new(Prompt::new(stable.into(), h)),
+                    cancel: std::sync::Arc::new(AtomicBool::new(false)),
+                    reply: reply_tx,
+                })
+                .unwrap();
+                loop {
+                    if let Reply::Result(res) = reply_rx.recv().unwrap() {
+                        return res.unwrap();
+                    }
+                }
+            };
+        let first_key = SessionKey {
+            context_revision: "rev-1".into(),
+            ..warm_key.clone()
+        };
+        let h1 = [message("user", "Q1")];
+        let a1 = ask(
+            first_key.clone(),
+            warm_access.clone(),
+            "CANARY_REV1\n\n",
+            &h1,
+        );
+        assert_eq!(
+            spawns.load(Ordering::SeqCst),
+            1,
+            "first Ask must reuse prewarmed process"
+        );
+
+        tx.send(Work::Warm(warm_key, warm_access.clone(), None))
+            .unwrap();
+        let h2 = [
+            message("user", "Q1"),
+            message("assistant", &a1),
+            message("user", "Q2"),
+        ];
+        let rev2_key = SessionKey {
+            context_revision: "rev-2".into(),
+            ..first_key
+        };
+        let _ = ask(rev2_key, warm_access, "CANARY_REV2\n\n", &h2);
+        let _ = tx.send(Work::Close);
+        let _ = worker.join();
+        assert_eq!(
+            spawns.load(Ordering::SeqCst),
+            2,
+            "context revision change must spawn a fresh process even after repeat Warm"
+        );
+        let audit = std::fs::read_to_string(&audit_path).unwrap();
+        assert!(audit.contains("CANARY_REV2"));
+        assert!(!audit.contains("CANARY_REV1"));
     }
 
     fn canary_agent_fixture() {
