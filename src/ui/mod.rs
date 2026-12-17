@@ -3106,9 +3106,6 @@ fn page_actions(s: &State, p: theme::Palette) -> Option<El> {
 
 const TITLEBAR_H: f32 = 48.0;
 
-/// True while an ordinary or Settings drawer covers the page in a narrow window. Both
-/// drawers stay below the title bar at y=48; the header paints a sidebar-coloured patch
-/// above them so the column reads as one continuous sidebar.
 /// Names the page on screen. A new name plays the page entrance; moving within a page does not.
 fn route_key(s: &State) -> &'static str {
     use nav::Page;
@@ -3127,6 +3124,30 @@ fn route_key(s: &State) -> &'static str {
     }
 }
 
+/// Whether the header is drawn over the body's top row instead of above the body. Any window wide
+/// enough to dock the sidebar does this with the sidebar open or closed, so folding it moves the
+/// page sideways only. A docked sidebar stands beside the header; a rail starts below it.
+fn header_over_body(s: &State) -> bool {
+    if s.on_hex() {
+        s.app_w.get() >= hex::settings::DRAWER_AT
+    } else {
+        !s.narrow.get()
+    }
+}
+
+fn header_height(s: &State) -> f32 {
+    TITLEBAR_H.max(s.chrome.get().2)
+}
+
+/// The room a page leaves for a header drawn over it.
+fn header_space(s: &State) -> El {
+    let h = header_height(s);
+    rune::el().h(h).min_h(h)
+}
+
+/// True while an ordinary or Settings drawer covers the page in a narrow window. Both
+/// drawers stay below the title bar at y=48; the header paints a sidebar-coloured patch
+/// above them so the column reads as one continuous sidebar.
 pub(crate) fn narrow_drawer_open(s: &State) -> bool {
     s.sidebar_is_open() && !s.sidebar_docked()
 }
@@ -3144,7 +3165,7 @@ fn page_header(
     narrow: bool,
     layer: &mut Vec<El>,
 ) -> El {
-    let (leading, trailing, caption_h) = s.chrome.get();
+    let (leading, trailing, _) = s.chrome.get();
     let show_new = nav::shows_titlebar_new(s);
     if !show_new {
         s.updates.listener_open.set(None);
@@ -3167,7 +3188,7 @@ fn page_header(
         .children((!docked).then(|| nav::toggle(s, tools_p)))
         .children((!docked).then(|| nav::search(tools_p)))
         .children(show_compact.then(|| nav::compact_mark(tools_p)));
-    let h = TITLEBAR_H.max(caption_h);
+    let h = header_height(s);
     let mut header = row()
         .key("page-header")
         .w_full()
@@ -3341,18 +3362,15 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     } else {
         meeting::pane(s, &k, p, narrow, &mut layer)
     };
-    // Beside a docked sidebar the header is the content column's first row; otherwise it spans
-    // the window above the body, so the toggle never moves for a rail, a drawer or a list.
     let mut header_layer = Vec::new();
-    let (above, beside) = if s.sidebar_docked() {
+    let (above, over) = if header_over_body(s) {
         (
             None,
             Some(page_header(s, p, sidebar, window_narrow, &mut header_layer)),
         )
     } else if on_hex && s.app_w.get() < hex::settings::DRAWER_AT {
         // Settings paints this header above the drawer's modal layer.
-        let h = TITLEBAR_H.max(insets.height);
-        (Some(rune::el().h(h).min_h(h)), None)
+        (Some(header_space(s)), None)
     } else {
         (
             Some(page_header(s, p, sidebar, window_narrow, &mut header_layer)),
@@ -3367,7 +3385,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .min_h(0.0)
         .hold_landing_width()
         .fill(p.bg)
-        .children(beside)
+        .children(over.is_some().then(|| header_space(s)))
         .children((!on_hex).then(|| page_actions(s, p)).flatten())
         .children(updates::listener_wait_notice(s, p))
         .children(updates::recorder_gap_notice(s, p));
@@ -3467,6 +3485,19 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .w(1.0)
                 .h_full()
                 .fill(p.line)
+        }))
+        .children(over.map(|header| {
+            let left = if s.sidebar_docked() {
+                nav::WIDE + 1.0
+            } else {
+                0.0
+            };
+            row()
+                .key("page-header-slot")
+                .pin(Some(left), Some(0.0), Some(0.0), None)
+                .paint_order(1)
+                .fill(p.bg)
+                .child(header)
         }))
         .child(main);
     if window_narrow && open && !on_hex {

@@ -585,7 +585,12 @@ pub fn sidebar(s: &State, p: Palette, page: Palette, wide: bool, layer: &mut Vec
             pane = pane.child(search_field(p).mb(8.0));
         }
     } else {
-        pane = pane.pt(10.0);
+        let header = if super::header_over_body(s) {
+            super::header_height(s)
+        } else {
+            0.0
+        };
+        pane = pane.pt(10.0 + header);
     }
     pane = pane
         .child(top)
@@ -1242,6 +1247,60 @@ mod tests {
         settle(&mut rt);
         assert!(rt.presented("nav").is_none());
         assert_eq!(rt.presented("main").unwrap().0[0], 0.0);
+    }
+
+    fn set_recording(s: &mut State) {
+        s.hex.status = Some(Ok(sidenote::hex_engine::EngineState {
+            running: true,
+            version: "test".into(),
+            protocol: 1,
+            recording: Some(sidenote::hex_engine::Recording {
+                id: None,
+                title: None,
+                since: None,
+                elapsed_seconds: Some(60),
+                started_at_ms: None,
+            }),
+            meeting_state: "recording".into(),
+            dictating: Some(false),
+            capture_state: "idle".into(),
+            model: sidenote::hex_engine::ModelState {
+                id: None,
+                name: None,
+                language: None,
+                installed: None,
+                preparing: None,
+                downloaded_bytes: None,
+            },
+            labs: Box::default(),
+        }));
+    }
+
+    #[test]
+    fn folding_the_sidebar_never_moves_the_page_up_or_down() {
+        for rail in [false, true] {
+            let mut rt = new_meeting_runtime(1334.0, true);
+            own_prefs(&mut rt);
+            rt.state.sidebar_open.set(true);
+            if rail {
+                rt.update(|s, _| set_recording(s));
+            }
+            settle(&mut rt);
+            let tops = |rt: &rune::Runtime<State>| {
+                ["page-header", "home-greeting"].map(|key| rt.presented(key).expect(key).0[1])
+            };
+            let rest = tops(&rt);
+            for toggle in ["nav-collapse", "sidebar-toggle"] {
+                let (x, y) = rt.find(toggle).unwrap();
+                rt.pointer_down(x, y);
+                rt.pointer_up(x, y);
+                for frame in 0..40 {
+                    rt.frame(1.0 / 60.0);
+                    assert_eq!(tops(&rt), rest, "rail={rail} {toggle} frame {frame}");
+                }
+                settle(&mut rt);
+            }
+        }
     }
 
     #[test]
@@ -2556,30 +2615,7 @@ mod tests {
                 rt.update(|_, tx| assert_eq!(tx.focused(), Some(open_toggle)));
                 assert!(el(&rt, open_toggle).focus_visible);
                 rt.update(|s, _| {
-                    s.hex.status = Some(Ok(sidenote::hex_engine::EngineState {
-                        running: true,
-                        version: "test".into(),
-                        protocol: 1,
-                        recording: Some(sidenote::hex_engine::Recording {
-                            id: None,
-                            title: None,
-                            since: None,
-                            elapsed_seconds: Some(60),
-                            started_at_ms: None,
-                        }),
-                        meeting_state: "recording".into(),
-                        dictating: Some(false),
-                        capture_state: "idle".into(),
-                        model: sidenote::hex_engine::ModelState {
-                            id: None,
-                            name: None,
-                            language: None,
-                            installed: None,
-                            preparing: None,
-                            downloaded_bytes: None,
-                        },
-                        labs: Box::default(),
-                    }));
+                    set_recording(s);
                 });
                 ensure_open(&mut rt);
                 assert_full_identity(&rt, width);
