@@ -25,20 +25,29 @@ const CACHE_MAX_FILES: usize = 256;
 static IN_FLIGHT: LazyLock<Mutex<HashMap<PathBuf, usize>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 struct CacheLease(Vec<PathBuf>);
 
 impl CacheLease {
-    fn acquire(paths: Vec<PathBuf>) -> Self {
-        if !paths.is_empty() {
-            let mut active = IN_FLIGHT
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            for path in &paths {
-                *active.entry(path.clone()).or_insert(0) += 1;
-            }
+    fn pin(&mut self, path: PathBuf) {
+        let mut active = IN_FLIGHT
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *active.entry(path.clone()).or_insert(0) += 1;
+        self.0.push(path);
+    }
+
+    fn try_reuse(&mut self, path: &Path, expected_len: u64, now: SystemTime) -> bool {
+        let mut active = IN_FLIGHT
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !reuse_cached(path, expected_len, now) {
+            return false;
         }
-        Self(paths)
+        let owned = path.to_path_buf();
+        *active.entry(owned.clone()).or_insert(0) += 1;
+        self.0.push(owned);
+        true
     }
 }
 
@@ -62,13 +71,13 @@ impl Drop for CacheLease {
     }
 }
 
-fn in_flight_snapshot() -> HashSet<PathBuf> {
-    IN_FLIGHT
+fn remove_unpinned_file(path: &Path) {
+    let active = IN_FLIGHT
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .keys()
-        .cloned()
-        .collect()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !active.contains_key(path) {
+        let _ = std::fs::remove_file(path);
+    }
 }
 
 /// About how much summary text one question carries, in characters. Older meetings that do not
@@ -437,7 +446,6 @@ fn prune_cache_at(
         .into_iter()
         .map(|id| safe_id(&id))
         .collect();
-    let pinned = in_flight_snapshot();
     let Ok(meeting_dirs) = std::fs::read_dir(&cache_dir) else {
         return;
     };
@@ -470,11 +478,8 @@ fn prune_cache_at(
                 let _ = std::fs::remove_file(&file_path);
                 continue;
             }
-            if pinned.contains(&file_path) {
-                continue;
-            }
             if active_ids.contains(entry_id) {
-                let _ = std::fs::remove_file(&file_path);
+                remove_unpinned_file(&file_path);
                 continue;
             }
             let modified = file_entry
@@ -482,7 +487,7 @@ fn prune_cache_at(
                 .and_then(|meta| meta.modified())
                 .unwrap_or(SystemTime::UNIX_EPOCH);
             if now.duration_since(modified).unwrap_or_default() >= CACHE_TTL {
-                let _ = std::fs::remove_file(&file_path);
+                remove_unpinned_file(&file_path);
             } else {
                 deferred.push((modified, file_path, dir_path.clone()));
             }
@@ -493,7 +498,7 @@ fn prune_cache_at(
     if total > CACHE_MAX_FILES {
         deferred.sort_by_key(|(modified, _, _)| *modified);
         for (_, file_path, dir_path) in deferred.into_iter().take(total - CACHE_MAX_FILES) {
-            let _ = std::fs::remove_file(file_path);
+            remove_unpinned_file(&file_path);
             let _ = std::fs::remove_dir(dir_path);
         }
     }
@@ -515,7 +520,7 @@ fn prepare_context_in<'a>(
     let mut keep = HashSet::new();
     let mut active_ids = HashSet::with_capacity(context.transcripts.len());
     let mut replacements: Vec<(Range<usize>, String)> = Vec::new();
-    let mut leased: Vec<PathBuf> = Vec::new();
+    let mut lease = CacheLease::default();
     let prefix = context.text.len().checked_sub(context.raw_len);
     let mut dir_ready = false;
     let mut written = 0usize;
@@ -530,7 +535,7 @@ fn prepare_context_in<'a>(
         let file_name = format!("{}.md", content_hash(&slot.id, &slot.resolved));
         let meeting_dir = cache_dir.join(&id_key);
         let cache_path = meeting_dir.join(&file_name);
-        if !reuse_cached(&cache_path, slot.resolved.len() as u64, now) {
+        if !lease.try_reuse(&cache_path, slot.resolved.len() as u64, now) {
             let raw_path = slot.folder.join("english-transcript.md");
             if raw_matches_resolved(&raw_path, &slot.resolved) {
                 continue;
@@ -556,12 +561,12 @@ fn prepare_context_in<'a>(
             }
             ensure_real_dir(&meeting_dir)
                 .map_err(|_| "Could not prepare meeting transcripts for Ask.")?;
+            lease.pin(cache_path.clone());
             super::store_io::atomic_write(&cache_path, slot.resolved.as_bytes())
                 .map_err(|_| "Could not prepare meeting transcripts for Ask.")?;
             written += 1;
         }
         keep.insert((id_key, file_name));
-        leased.push(cache_path.clone());
         if let Some(offset) = prefix {
             let range = (offset + slot.path_range.start)..(offset + slot.path_range.end);
             if context.text.get(range.clone()) == Some(slot.raw_path.as_str()) {
@@ -570,7 +575,6 @@ fn prepare_context_in<'a>(
         }
     }
 
-    let lease = CacheLease::acquire(leased);
     prune_cache_at(state, &keep, &active_ids, now);
 
     if replacements.is_empty() {
