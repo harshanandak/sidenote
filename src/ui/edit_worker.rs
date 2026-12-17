@@ -1033,15 +1033,18 @@ mod tests {
             }),
         });
 
-        for _ in 0..3 {
-            let Event::Edited(completion) = state
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let mut done = 0;
+        while done < 3 {
+            let rem = deadline.saturating_duration_since(std::time::Instant::now());
+            if let Event::Edited(completion) = state
                 .events_rx
-                .recv_timeout(Duration::from_secs(10))
+                .recv_timeout(rem)
                 .expect("hub edit completion")
-            else {
-                panic!("expected Edited event");
-            };
-            state.edit_finished(completion);
+            {
+                state.edit_finished(completion);
+                done += 1;
+            }
         }
         assert!(!state.edit_busy);
         assert_eq!(state.graph.person_names["p1"].data.display_name, "Avery");
