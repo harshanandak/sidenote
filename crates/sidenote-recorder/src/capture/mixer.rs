@@ -66,6 +66,18 @@ impl Mixer {
         self.advanced = now;
         drain(pending, length)
     }
+
+    /// Mixes everything left in `pending`, for streams that will send no more.
+    pub(crate) fn flush(&mut self, pending: &mut [&mut Vec<f32>], now: Instant) -> Vec<f32> {
+        let length = pending
+            .iter()
+            .map(|samples| samples.len())
+            .max()
+            .unwrap_or(0);
+        self.emitted += length;
+        self.advanced = now;
+        drain(pending, length)
+    }
 }
 
 fn drain(pending: &mut [&mut Vec<f32>], length: usize) -> Vec<f32> {

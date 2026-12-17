@@ -596,6 +596,8 @@ pub struct MicrophoneCapture {
     events: Receiver<CaptureEvent>,
     generation: u64,
     clock: Instant,
+    /// The capture ended behind audio already returned; reported next.
+    closed: bool,
     stopped: bool,
     failed: bool,
 }
@@ -620,6 +622,7 @@ impl MicrophoneCapture {
             events,
             generation,
             clock,
+            closed: false,
             stopped: false,
             failed: false,
         })
@@ -641,21 +644,39 @@ impl AudioSource for MicrophoneCapture {
         if self.stopped || self.failed {
             return SourceEvent::Ended;
         }
+        if self.closed {
+            return self.fail("the microphone capture ended".to_owned());
+        }
         match self.events.recv_timeout(timeout) {
             Ok(CaptureEvent::Audio {
                 slot: 0,
                 generation,
-                samples,
-                read_at,
-            }) if generation == self.generation => SourceEvent::Packet(Packet {
-                source: Source::Microphone,
-                samples,
-                sample_rate: ASR_SAMPLE_RATE,
-                pts_us: None,
-                arrival_us: u64::try_from(read_at.duration_since(self.clock).as_micros())
-                    .unwrap_or(u64::MAX),
-                resumed: false,
-            }),
+                mut samples,
+                mut read_at,
+            }) if generation == self.generation => {
+                while let Ok(next) = self.events.try_recv() {
+                    match next {
+                        CaptureEvent::Audio {
+                            samples: more,
+                            read_at: later,
+                            ..
+                        } => {
+                            samples.extend(more);
+                            read_at = later;
+                        }
+                        CaptureEvent::Closed { .. } => self.closed = true,
+                    }
+                }
+                SourceEvent::Packet(Packet {
+                    source: Source::Microphone,
+                    samples,
+                    sample_rate: ASR_SAMPLE_RATE,
+                    pts_us: None,
+                    arrival_us: u64::try_from(read_at.duration_since(self.clock).as_micros())
+                        .unwrap_or(u64::MAX),
+                    resumed: false,
+                })
+            }
             Ok(CaptureEvent::Audio { .. }) => self.recv(timeout),
             Ok(CaptureEvent::Closed {
                 slot: 0,
@@ -721,6 +742,8 @@ struct OutputSlot {
     capture: Option<CaptureProcess>,
     generation: u64,
     retry_at: Option<Instant>,
+    /// Audio not mixed yet. It outlives `capture`, so a stream that ends
+    /// still has its last audio recorded.
     pending: Vec<f32>,
 }
 
@@ -731,7 +754,6 @@ impl OutputSlot {
 
     fn close(&mut self) {
         self.capture = None;
-        self.pending.clear();
         self.retry_at = Some(Instant::now() + RESTART_WAIT);
     }
 }
@@ -806,7 +828,7 @@ impl SystemCapture {
             Ok(capture) => (Some(capture), None),
             Err(error) => (None, Some(error)),
         };
-        let output = OutputSlot {
+        let mut output = OutputSlot {
             target: Some(target),
             capture,
             generation,
@@ -815,8 +837,9 @@ impl SystemCapture {
         };
         if index == self.outputs.len() {
             self.outputs.push(output);
-        } else if index < self.outputs.len() {
-            self.outputs[index] = output;
+        } else if let Some(slot) = self.outputs.get_mut(index) {
+            output.pending = std::mem::take(&mut slot.pending);
+            *slot = output;
         }
         match error {
             Some(error) => Err(error),
@@ -902,7 +925,6 @@ impl SystemCapture {
             {
                 output.target = None;
                 output.capture = None;
-                output.pending.clear();
                 output.retry_at = None;
             }
         }
@@ -916,6 +938,23 @@ impl SystemCapture {
                 .position(|output| output.target.is_none() && output.capture.is_none())
                 .unwrap_or(self.outputs.len());
             let _ = self.open_target(target, index);
+        }
+    }
+
+    /// Mixes the audio that is ready; all of it once no stream is running.
+    fn mix(&mut self) -> Vec<f32> {
+        let running = self.outputs.iter().any(|output| output.capture.is_some());
+        let mut pending = self
+            .outputs
+            .iter_mut()
+            .filter(|output| output.capture.is_some() || !output.pending.is_empty())
+            .map(|output| &mut output.pending)
+            .collect::<Vec<_>>();
+        let now = Instant::now();
+        if running {
+            self.mixer.mix(&mut pending, now)
+        } else {
+            self.mixer.flush(&mut pending, now)
         }
     }
 
@@ -954,42 +993,34 @@ impl AudioSource for SystemCapture {
         if let Some(error) = self.failure.take() {
             return self.fail(error);
         }
-        self.check_app_graph();
-        self.restart_closed();
         match self.events.recv_timeout(timeout) {
             Ok(first) => {
                 self.take(first);
                 while let Ok(next) = self.events.try_recv() {
                     self.take(next);
                 }
-                if let Some(error) = self.failure.take() {
-                    return self.fail(error);
-                }
-                let mut pending = self
-                    .outputs
-                    .iter_mut()
-                    .filter(|output| output.capture.is_some())
-                    .map(|output| &mut output.pending)
-                    .collect::<Vec<_>>();
-                let samples = self.mixer.mix(&mut pending, Instant::now());
-                if samples.is_empty() {
-                    SourceEvent::Timeout
-                } else {
-                    SourceEvent::Packet(Packet {
-                        source: Source::System,
-                        samples,
-                        sample_rate: ASR_SAMPLE_RATE,
-                        pts_us: None,
-                        arrival_us: u64::try_from(self.clock.elapsed().as_micros())
-                            .unwrap_or(u64::MAX),
-                        resumed: false,
-                    })
-                }
             }
-            Err(RecvTimeoutError::Timeout) => SourceEvent::Timeout,
+            Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => {
-                self.fail("the system audio capture disconnected".to_owned())
+                return self.fail("the system audio capture disconnected".to_owned());
             }
+        }
+        self.check_app_graph();
+        let samples = self.mix();
+        self.restart_closed();
+        if !samples.is_empty() {
+            return SourceEvent::Packet(Packet {
+                source: Source::System,
+                samples,
+                sample_rate: ASR_SAMPLE_RATE,
+                pts_us: None,
+                arrival_us: u64::try_from(self.clock.elapsed().as_micros()).unwrap_or(u64::MAX),
+                resumed: false,
+            });
+        }
+        match self.failure.take() {
+            Some(error) => self.fail(error),
+            None => SourceEvent::Timeout,
         }
     }
 
@@ -1195,6 +1226,7 @@ mod tests {
             events,
             generation: 1,
             clock,
+            closed: false,
             stopped: false,
             failed: false,
         };
@@ -1203,6 +1235,118 @@ mod tests {
             panic!("expected the queued audio");
         };
         assert_eq!(packet.arrival_us, 5_000);
+    }
+
+    fn audio(generation: u64, samples: usize, read_at: Instant) -> CaptureEvent {
+        CaptureEvent::Audio {
+            slot: 0,
+            generation,
+            samples: vec![0.25; samples],
+            read_at,
+        }
+    }
+
+    #[test]
+    fn the_last_read_before_a_stop_takes_every_queued_microphone_packet() {
+        let clock = Instant::now();
+        let (sender, events) = mpsc::sync_channel(4);
+        for tick in 1..=3 {
+            let read_at = clock + Duration::from_millis(tick * 100);
+            sender.send(audio(1, 1_600, read_at)).unwrap();
+        }
+        sender
+            .send(CaptureEvent::Closed {
+                slot: 0,
+                generation: 1,
+            })
+            .unwrap();
+        let mut microphone = MicrophoneCapture {
+            capture: None,
+            events,
+            generation: 1,
+            clock,
+            closed: false,
+            stopped: false,
+            failed: false,
+        };
+        let SourceEvent::Packet(packet) = microphone.recv(Duration::ZERO) else {
+            panic!("expected the queued audio");
+        };
+        assert_eq!(packet.samples.len(), 4_800);
+        assert_eq!(packet.arrival_us, 300_000);
+        assert!(matches!(
+            microphone.recv(Duration::ZERO),
+            SourceEvent::Failed(_)
+        ));
+    }
+
+    fn system_with_one_stream(choice: SourceChoice, clock: Instant) -> SystemCapture {
+        let (sender, events) = mpsc::sync_channel(4);
+        let child = Command::new("sleep").arg("60").spawn().unwrap();
+        SystemCapture {
+            choice,
+            executable: PathBuf::new(),
+            outputs: vec![OutputSlot {
+                target: Some(Target::Node("77".into())),
+                capture: Some(CaptureProcess(child)),
+                generation: 1,
+                retry_at: None,
+                pending: Vec::new(),
+            }],
+            sender,
+            events,
+            clock,
+            mixer: Mixer::new(clock),
+            route_checked: Instant::now(),
+            graph: GraphProbe { result: None },
+            failure: None,
+            stopped: false,
+            failed: false,
+        }
+    }
+
+    fn app() -> SourceChoice {
+        SourceChoice::App {
+            id: "firefox".into(),
+            name: "Firefox".into(),
+        }
+    }
+
+    fn received(system: &mut SystemCapture) -> usize {
+        match system.recv(Duration::ZERO) {
+            SourceEvent::Packet(packet) => packet.samples.len(),
+            event => panic!("expected the queued audio, got {event:?}"),
+        }
+    }
+
+    #[test]
+    fn audio_queued_before_a_system_stream_closes_is_kept() {
+        for choice in [SourceChoice::All, app()] {
+            let all = choice.is_all();
+            let clock = Instant::now();
+            let mut system = system_with_one_stream(choice, clock);
+            system.sender.send(audio(1, 1_600, clock)).unwrap();
+            let closed = CaptureEvent::Closed {
+                slot: 0,
+                generation: 1,
+            };
+            system.sender.send(closed).unwrap();
+            assert_eq!(received(&mut system), 1_600);
+            let next = system.recv(Duration::ZERO);
+            assert_eq!(matches!(next, SourceEvent::Failed(_)), all);
+        }
+    }
+
+    #[test]
+    fn audio_queued_before_an_apps_stream_goes_away_is_kept() {
+        let clock = Instant::now();
+        let mut system = system_with_one_stream(app(), clock);
+        system.sender.send(audio(1, 1_600, clock)).unwrap();
+        let (sender, graph) = mpsc::channel();
+        sender.send(Ok(Vec::new())).unwrap();
+        system.graph.result = Some(graph);
+        assert_eq!(received(&mut system), 1_600);
+        assert!(system.outputs[0].target.is_none());
     }
 
     #[test]

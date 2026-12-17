@@ -81,6 +81,8 @@ pub struct ProcessLoopbackCapture {
     route_checked: Instant,
     /// Mixer clocked on wall time for the separate root streams.
     mixer: Mixer,
+    /// A failure behind audio already returned; reported next.
+    failure: Option<String>,
     stopped: bool,
     failed: bool,
 }
@@ -104,6 +106,7 @@ impl ProcessLoopbackCapture {
             clock,
             route_checked: Instant::now(),
             mixer: Mixer::new(clock),
+            failure: None,
             stopped: false,
             failed: false,
         };
@@ -150,6 +153,31 @@ impl ProcessLoopbackCapture {
             capture.pending.extend(resampled);
         }
     }
+
+    /// Everything captured and not yet mixed, read before the streams close.
+    fn flush(&mut self) -> Vec<f32> {
+        while let Ok((index, samples)) = self.buffers.try_recv() {
+            self.take(index, &samples);
+        }
+        let mut pending = self
+            .captures
+            .iter_mut()
+            .flatten()
+            .map(|capture| &mut capture.pending)
+            .collect::<Vec<_>>();
+        self.mixer.flush(&mut pending, Instant::now())
+    }
+
+    fn packet(&self, samples: Vec<f32>) -> SourceEvent {
+        SourceEvent::Packet(Packet {
+            source: Source::System,
+            samples,
+            sample_rate: ASR_SAMPLE_RATE,
+            pts_us: None,
+            arrival_us: u64::try_from(self.clock.elapsed().as_micros()).unwrap_or(u64::MAX),
+            resumed: false,
+        })
+    }
 }
 
 impl AudioSource for ProcessLoopbackCapture {
@@ -161,19 +189,31 @@ impl AudioSource for ProcessLoopbackCapture {
         if self.stopped || self.failed {
             return SourceEvent::Ended;
         }
-        if let Ok((_index, error)) = self.errors.try_recv() {
+        if let Some(error) = self.failure.take() {
             return self.fail(error);
+        }
+        if let Ok((_index, error)) = self.errors.try_recv() {
+            let samples = self.flush();
+            if samples.is_empty() {
+                return self.fail(error);
+            }
+            self.failure = Some(error);
+            return self.packet(samples);
         }
         if self.route_checked.elapsed() >= ROUTE_CHECK {
             self.route_checked = Instant::now();
             if let Some(roots) = root_processes(&self.id)
                 && roots != self.roots
             {
+                let samples = self.flush();
                 self.stop_captures();
                 while self.buffers.try_recv().is_ok() {}
                 while self.errors.try_recv().is_ok() {}
                 self.roots = roots;
                 self.open_roots();
+                if !samples.is_empty() {
+                    return self.packet(samples);
+                }
             }
         }
         let deadline = Instant::now() + timeout;
@@ -198,15 +238,7 @@ impl AudioSource for ProcessLoopbackCapture {
                         }
                         continue;
                     }
-                    return SourceEvent::Packet(Packet {
-                        source: Source::System,
-                        samples,
-                        sample_rate: ASR_SAMPLE_RATE,
-                        pts_us: None,
-                        arrival_us: u64::try_from(self.clock.elapsed().as_micros())
-                            .unwrap_or(u64::MAX),
-                        resumed: false,
-                    });
+                    return self.packet(samples);
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => return SourceEvent::Timeout,
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
@@ -705,6 +737,28 @@ mod tests {
         assert_eq!(mono.len(), 2);
         assert!((mono[0] - 0.5).abs() < 0.0001);
         assert!((mono[1] - -0.49997).abs() < 0.001);
+    }
+
+    #[test]
+    fn audio_queued_before_a_stream_fails_is_kept() {
+        let clock = Instant::now();
+        let mut source = ProcessLoopbackCapture::open("no-such-app.exe", clock).unwrap();
+        source.captures.push(Some(Capture {
+            stop: Arc::new(AtomicBool::new(false)),
+            worker: None,
+            resample: To16k::new(48_000).unwrap(),
+            pending: Vec::new(),
+        }));
+        source.sender.send((0, vec![0.25; 48_000])).unwrap();
+        source.error_sender.send((0, "gone".to_owned())).unwrap();
+        let SourceEvent::Packet(packet) = source.recv(Duration::ZERO) else {
+            panic!("expected the queued audio");
+        };
+        assert!(packet.samples.len() > 15_000);
+        assert_eq!(
+            source.recv(Duration::ZERO),
+            SourceEvent::Failed("gone".to_owned())
+        );
     }
 
     #[test]
