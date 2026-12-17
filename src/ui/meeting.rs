@@ -1707,6 +1707,7 @@ mod tests {
     fn summary_sections_rebuild_when_the_summary_is_edited() {
         crate::test_paths::isolate();
         let meeting = |text: &str| Meeting {
+            source_device_id: None,
             folder: std::path::PathBuf::from("synthetic/perf-summary"),
             device: None,
             id: "1800000000000-1".into(),

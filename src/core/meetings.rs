@@ -283,6 +283,7 @@ pub struct Meeting {
     /// Actual text source. Peer folders are only ever opened for reading.
     pub folder: PathBuf,
     pub device: Option<String>,
+    pub source_device_id: Option<String>,
     pub id: String,
     pub title: String,
     /// Diary title resolved before automatic date/time fallbacks.
@@ -733,6 +734,7 @@ impl Meeting {
         Ok(Self {
             folder: folder.to_owned(),
             device: None,
+            source_device_id: None,
             id,
             title,
             diary_title,
@@ -1036,6 +1038,29 @@ pub(super) fn scan_migration(state: &Path, local: &Path, peers: &Path) -> io::Re
 
 const SUPPRESSION_ERROR: &str = "Could not read deleted meeting IDs";
 
+fn own_source_device(state: &Path) -> Option<String> {
+    super::DeviceSettings::read_in(state)
+        .ok()
+        .and_then(|settings| (!settings.id.is_empty()).then_some(settings.id))
+}
+
+fn peer_source_device(
+    folder: &str,
+    own: Option<&str>,
+    markers: &[(String, String)],
+) -> Option<String> {
+    if super::device::valid_id(folder) {
+        return (own != Some(folder)).then(|| folder.into());
+    }
+    let folder = folder.to_lowercase();
+    let mut matches = markers
+        .iter()
+        .filter(|(id, name)| own != Some(id.as_str()) && name.to_lowercase() == folder)
+        .map(|(id, _)| id);
+    let first = matches.next()?;
+    matches.next().is_none().then(|| first.clone())
+}
+
 pub fn scan_catalog(state: &Path, local: &Path, peers: &Path) -> (Vec<Meeting>, Vec<String>) {
     scan_catalog_with(state, local, peers, None)
 }
@@ -1049,6 +1074,7 @@ fn scan_catalog_with(
     let Ok(suppressed) = super::meeting_delete::suppressed_ids(state) else {
         return (vec![], vec![SUPPRESSION_ERROR.into()]);
     };
+    let own_source = own_source_device(state);
     let (mut meetings, mut errors) =
         scan_sources_filtered(state, local, peers, &suppressed, skipped.as_deref_mut());
     match super::meeting_parts::list(state) {
@@ -1084,6 +1110,7 @@ fn scan_catalog_with(
                         m.search.push_str(&text.to_lowercase());
                         m.transcript_raw = text;
                     }
+                    m.source_device_id = own_source.clone();
                     meetings.push(m);
                 }
             }
@@ -1112,6 +1139,10 @@ fn scan_sources_filtered(
 ) -> (Vec<Meeting>, Vec<String>) {
     let (mut meetings, mut errors) =
         scan_in_filtered(state, local, true, suppressed, skipped.as_deref_mut());
+    let own_source = own_source_device(state);
+    for meeting in &mut meetings {
+        meeting.source_device_id = own_source.clone();
+    }
     let mut ids: BTreeSet<String> = meetings.iter().map(|m| m.id.clone()).collect();
     if let Ok(entries) = super::file_reads::dir_iter(local) {
         for entry in entries.take(super::file_reads::ENTRIES_MAX).flatten() {
@@ -1120,6 +1151,13 @@ fn scan_sources_filtered(
             }
         }
     }
+    let markers = match super::graph_version::marker_names(state) {
+        Ok(markers) => markers,
+        Err(_) => {
+            errors.push("Could not read device format markers".into());
+            Vec::new()
+        }
+    };
     match super::file_reads::dir_iter(peers) {
         Ok(entries) => {
             let mut devices = Vec::new();
@@ -1144,9 +1182,11 @@ fn scan_sources_filtered(
                         .into_iter()
                         .map(|e| format!("from {device}: {e}")),
                 );
+                let source_device = peer_source_device(&device, own_source.as_deref(), &markers);
                 for mut meeting in peer_meetings {
                     if ids.insert(meeting.id.clone()) {
                         meeting.device = Some(device.clone());
+                        meeting.source_device_id = source_device.clone();
                         meetings.push(meeting);
                     }
                 }
@@ -1167,7 +1207,12 @@ pub(super) fn scan_in_mode(root: &Path, pending: bool) -> (Vec<Meeting>, Vec<Str
     let Ok(suppressed) = super::meeting_delete::suppressed_ids(&state) else {
         return (vec![], vec![SUPPRESSION_ERROR.into()]);
     };
-    scan_in_filtered(&state, root, pending, &suppressed, None)
+    let own_source = own_source_device(&state);
+    let (mut meetings, errors) = scan_in_filtered(&state, root, pending, &suppressed, None);
+    for meeting in &mut meetings {
+        meeting.source_device_id = own_source.clone();
+    }
+    (meetings, errors)
 }
 
 fn load_scan_folder(

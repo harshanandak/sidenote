@@ -1095,6 +1095,7 @@ mod tests {
 
     fn synthetic_meeting(id: &str, title: &str) -> Meeting {
         Meeting {
+            source_device_id: None,
             folder: std::path::PathBuf::from(format!("synthetic/{id}")),
             device: None,
             id: id.into(),

@@ -965,6 +965,7 @@ mod tests {
 
     fn meeting(id: &str, title: &str, started: &str) -> sidenote::core::Meeting {
         sidenote::core::Meeting {
+            source_device_id: None,
             folder: Default::default(),
             device: None,
             id: id.into(),

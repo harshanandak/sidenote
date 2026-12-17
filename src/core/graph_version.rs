@@ -119,6 +119,29 @@ fn outdated_reason(root: &Path, own: &str) -> io::Result<Option<String>> {
     Ok(None)
 }
 
+pub(super) fn marker_names(root: &Path) -> io::Result<Vec<(String, String)>> {
+    let entries = match fs::read_dir(root.join("state")) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        entries => entries?,
+    };
+    let mut out = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        let id = entry.file_name().to_string_lossy().into_owned();
+        if !device::valid_id(&id) || !entry.file_type()?.is_dir() {
+            continue;
+        }
+        store_io::reject_reparse(&entry.path())?;
+        if let Some((Some(marker), _)) = read_marker(&entry.path().join("graph-format.json"))?
+            && marker.device == id
+            && !marker.name.is_empty()
+        {
+            out.push((id, marker.name));
+        }
+    }
+    Ok(out)
+}
+
 pub fn ensure(root: &Path) -> io::Result<()> {
     let own = DeviceSettings::load_in(root)?;
     outdated_reason(root, &own.id)?.map_or(Ok(()), |reason| Err(store_io::invalid(&reason)))

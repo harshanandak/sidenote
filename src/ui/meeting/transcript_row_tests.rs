@@ -97,6 +97,7 @@ fn transcript_row_trees_preserve_source_order_and_metadata() {
     ]
     .into();
     state.meetings = vec![Meeting {
+        source_device_id: None,
         id: ID.into(),
         folder: core::meetings_dir().join(ID),
         device: None,
