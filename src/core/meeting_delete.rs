@@ -380,7 +380,6 @@ impl Storage {
             ("router-queue", "completed"),
             ("notes-jobs", "json"),
             ("notes-jobs", "lock"),
-            ("notes-partial", "json"),
             ("draft-summaries", "json"),
             ("draft-outcomes", "json"),
             ("recording-guard", "json"),
@@ -959,6 +958,9 @@ impl Storage {
         let eligibility = eligibility(&selected.ids)?;
         if eligibility != Eligibility::Ready {
             return Err(DeleteError::Refused(eligibility));
+        }
+        for id in &selected.ids {
+            super::notes::partial::discard(&self.state, id);
         }
         let Inventory {
             ids,

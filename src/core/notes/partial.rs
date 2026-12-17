@@ -78,6 +78,15 @@ pub(super) fn sweep(root: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Removes what a crashed run left for a meeting that is being deleted. It is never moved with the
+/// meeting: the next worker may sweep it at any moment, and a delete cannot finish without a file
+/// it recorded. A failure is ignored because that sweep removes the file too.
+pub(in crate::core) fn discard(root: &Path, id: &str) {
+    if store_io::reject_reparse(&folder(root)).is_ok() {
+        let _ = store_io::retry_sharing_violation(|| fs::remove_file(path(root, id)));
+    }
+}
+
 /// Publishes one run's unfinished text and removes it when dropped.
 /// Errors are ignored: losing the preview must never fail the notes.
 pub(super) struct Partial {
