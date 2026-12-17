@@ -142,14 +142,13 @@ impl Run {
 
     /// Log how long the process ran before the hook: a new executable can be slow to load.
     pub fn hook_started(&self) {
-        // Process times count 100 ns units since 1601.
-        const UNIX_EPOCH_MS: u128 = 11_644_473_600_000;
+        const FILETIME_TO_UNIX_EPOCH_MS: u128 = 11_644_473_600_000;
         let created = live_creation_time(std::process::id()).ok().flatten();
         let now = SystemTime::now().duration_since(UNIX_EPOCH).ok();
         let age = created.zip(now).map_or_else(
             || "-".into(),
             |(created, now)| {
-                (now.as_millis() + UNIX_EPOCH_MS)
+                (now.as_millis() + FILETIME_TO_UNIX_EPOCH_MS)
                     .saturating_sub(u128::from(created) / 10_000)
                     .to_string()
             },
@@ -165,8 +164,8 @@ impl Run {
         self.write_hook(&self.format(&Detail(stage, reason, "-", None), None, Instant::now()));
     }
 
+    /// The fast hook's process exits as soon as it returns, so its lines wait for the write.
     fn write_hook(&self, fields: &str) {
-        // Velopack ends the fast hook's process as soon as it returns.
         self.write(fields, self.mode == "after_update_fast");
     }
 

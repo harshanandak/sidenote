@@ -1774,6 +1774,8 @@ impl<'a> InstallGuard<'a> {
 
 enum ReconciliationBudget {
     InstallOrRecovery,
+    /// Velopack kills every Sidenote process right after this hook, then restarts the app,
+    /// which recovers the listener. A listener started here would die mid-recording.
     FastUpdate,
 }
 
@@ -1875,8 +1877,6 @@ fn reconcile_installed(
             ReconciliationBudget::InstallOrRecovery => Some(|| pipeline(&guard.pipeline)),
         },
         || match budget {
-            // Velopack kills every Sidenote process right after this hook, then restarts the
-            // app, which recovers the listener. Starting it here would only lose a recording.
             ReconciliationBudget::FastUpdate => {
                 clear_listener_stop(directory).map(|()| ListenerCompletion::Deferred)
             }
