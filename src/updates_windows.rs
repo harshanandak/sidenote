@@ -1857,7 +1857,6 @@ fn reconcile_installed(
     let preflight =
         || task(ListenerTaskMode::Preflight, pipeline_deadline).map_err(ListenerTaskError::message);
     // Fresh installs can reject a foreign task before touching install state.
-    // The fast hook only has time for the check under the lock; Start checks the task again.
     if matches!(budget, ReconciliationBudget::InstallOrRecovery)
         && !install_state::pipeline_deferred(directory)
     {
@@ -3446,7 +3445,6 @@ $script:migrated = $false
             started,
             ReconciliationBudget::FastUpdate,
             |_, deadline| {
-                // Measured on a laptop: each PowerShell task command took about 3.6 s.
                 let finished = clock.get() + Duration::from_millis(3600);
                 clock.set(finished.min(deadline));
                 if finished > deadline {
