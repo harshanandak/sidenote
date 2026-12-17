@@ -736,3 +736,124 @@ fn canary_foreign_workspace_project_metadata_fails_closed() {
         ScopeError::StoreUnavailable
     );
 }
+
+#[test]
+fn canary_memory_area_link_override_is_respected_for_project_scope() {
+    let m_alpha = mk_meeting("1700000000091-1", "Alpha", "CANARY_MEM_A", "T");
+    let m_beta = mk_meeting("1700000000092-1", "Beta", "CANARY_MEM_B", "T");
+    let meetings = vec![m_alpha, m_beta];
+    let suppressed = BTreeSet::new();
+    let pipeline = Pipeline::default();
+    let mut projects = Projects::default();
+    let pid_a = add_project(&mut projects, "AlphaMem", areas::Status::Active, "");
+    let pid_b = add_project(&mut projects, "BetaMem", areas::Status::Active, "");
+    projects
+        .meeting_projects
+        .insert("1700000000091-1".into(), "AlphaMem".into());
+    projects
+        .meeting_projects
+        .insert("1700000000092-1".into(), "BetaMem".into());
+
+    let mut rec_to_beta = mk_memory(
+        "mem-reassigned-beta",
+        "MOVED_TO_BETA",
+        Some("AlphaMem"),
+        &[],
+    );
+    rec_to_beta.assignment = Some(areas::Target {
+        area_id: "area-work".into(),
+        project_id: Some(pid_a.clone()),
+    });
+    rec_to_beta.sources.push(MemorySource::Kb {
+        path: "kb/shared.md".into(),
+        revision: None,
+    });
+    let rec_to_area = mk_memory(
+        "mem-reassigned-area",
+        "MOVED_TO_AREA_ONLY",
+        Some("AlphaMem"),
+        &["[[1700000000091-1@00:05]]"],
+    );
+    let rec_stay_alpha = mk_memory(
+        "mem-stays-alpha",
+        "STAYS_ALPHA",
+        Some("AlphaMem"),
+        &["[[1700000000091-1@00:10]]"],
+    );
+
+    let key_beta = serde_json::json!(["memory", rec_to_beta.id]).to_string();
+    let base_beta = areas::assignment_baseline(
+        serde_json::json!(rec_to_beta.project),
+        rec_to_beta.assignment.as_ref(),
+    );
+    projects.other.insert(
+        format!("area-link:{key_beta}"),
+        serde_json::to_value(areas::Link {
+            schema_version: 1,
+            target: areas::Target {
+                area_id: "area-work".into(),
+                project_id: Some(pid_b.clone()),
+            },
+            baseline: base_beta,
+            extra: Default::default(),
+        })
+        .unwrap(),
+    );
+
+    let key_area = serde_json::json!(["memory", rec_to_area.id]).to_string();
+    let base_area = areas::assignment_baseline(
+        serde_json::json!(rec_to_area.project),
+        rec_to_area.assignment.as_ref(),
+    );
+    projects.other.insert(
+        format!("area-link:{key_area}"),
+        serde_json::to_value(areas::Link {
+            schema_version: 1,
+            target: areas::Target {
+                area_id: "area-work".into(),
+                project_id: None,
+            },
+            baseline: base_area,
+            extra: Default::default(),
+        })
+        .unwrap(),
+    );
+
+    let memory = vec![rec_to_beta, rec_to_area, rec_stay_alpha];
+    let inputs = ScopeInputs {
+        active_workspace_id: PERSONAL_WORKSPACE_ID,
+        meetings: &meetings,
+        suppressed_meeting_ids: &suppressed,
+        tasks: &[],
+        pipeline: &pipeline,
+        projects: &projects,
+        graph: None,
+        orgs: None,
+        memory: &memory,
+        today: today(),
+    };
+
+    let alpha_auth = resolve_scope(
+        &ScopeRequest {
+            workspace_id: PERSONAL_WORKSPACE_ID,
+            thread_id: "t-mem-alpha".into(),
+            scope: AskScope::Project(pid_a),
+        },
+        &inputs,
+    )
+    .unwrap();
+    let alpha_ids: Vec<_> = alpha_auth.memory.iter().map(|r| r.id.as_str()).collect();
+    assert_eq!(alpha_ids, vec!["mem-stays-alpha"]);
+
+    let beta_auth = resolve_scope(
+        &ScopeRequest {
+            workspace_id: PERSONAL_WORKSPACE_ID,
+            thread_id: "t-mem-beta".into(),
+            scope: AskScope::Project(pid_b),
+        },
+        &inputs,
+    )
+    .unwrap();
+    let beta_ids: Vec<_> = beta_auth.memory.iter().map(|r| r.id.as_str()).collect();
+    assert_eq!(beta_ids, vec!["mem-reassigned-beta"]);
+}

@@ -343,15 +343,8 @@ fn resolve_project<'a>(
         .iter()
         .copied()
         .filter(|r| {
-            let pid = r.assignment.as_ref().and_then(|a| a.project_id.as_deref());
-            let matched = pid.map(|i| catalog.redirects.get(i).map(String::as_str).unwrap_or(i))
-                == Some(project.id.as_str())
-                || (r.assignment.is_none()
-                    && r.project
-                        .as_deref()
-                        .and_then(|n| catalog.project(inputs.projects, n))
-                        .is_some_and(|p| p.id == project.id));
-            matched && sources_allowed(r, &allowed)
+            memory_project_id(r, inputs.projects, &catalog).as_deref() == Some(project.id.as_str())
+                && sources_allowed(r, &allowed)
         })
         .collect();
     Ok(AuthorizedScope {
@@ -404,6 +397,30 @@ fn meeting_project_id(
         None => raw
             .as_deref()
             .and_then(|n| catalog.project(projects, n))
+            .map(|p| p.id.clone()),
+    }
+}
+
+fn memory_project_id(
+    r: &MemoryRecord,
+    projects: &Projects,
+    catalog: &areas::Catalog,
+) -> Option<String> {
+    let key = serde_json::json!(["memory", r.id]).to_string();
+    let baseline = areas::assignment_baseline(serde_json::json!(r.project), r.assignment.as_ref());
+    match catalog.resolve_target(
+        projects,
+        &key,
+        &baseline,
+        r.assignment.as_ref().map(Assignment::Target),
+        r.project.as_deref().unwrap_or(UNSORTED),
+    ) {
+        Some(target) => target.project_id,
+        None => r
+            .project
+            .as_deref()
+            .and_then(|n| catalog.project(projects, n))
+            .filter(|p| p.converted_to.is_none())
             .map(|p| p.id.clone()),
     }
 }
