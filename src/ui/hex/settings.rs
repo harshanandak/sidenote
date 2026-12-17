@@ -1,6 +1,8 @@
 //! Settings layout and destinations. Hex keys are routed, never renamed or migrated.
 use super::*;
-use crate::ui::{ai_notes, cards, icons, kit::tokens::Space, nav, tasks, widgets::ButtonDisabled};
+use crate::ui::{
+    ai_notes, cards, icons, import, kit::tokens::Space, nav, tasks, widgets::ButtonDisabled,
+};
 use sidenote::core::{
     CHANNEL, Channel, Feature as AppFeature, TaskGrouping, TasksLayout, UiPrefs, Who,
 };
@@ -727,6 +729,14 @@ fn app_index() -> Vec<Destination> {
             "Sidenote theme mode",
             "appearance light dark match windows system color",
             Page::Appearance,
+            0,
+            false,
+        ),
+        entry(
+            import::KEY,
+            "Import meetings",
+            "granola csv export hex folder",
+            Page::General,
             0,
             false,
         ),
@@ -2819,6 +2829,13 @@ fn body(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>, page: Page, tab: us
                 "Sidebar features",
                 feature(s, k, AppFeature::Tasks, "Tasks", "Show Tasks in the sidebar.", p),
                 p,
+            ))
+            .child(card(
+                "Import meetings",
+                import::section(s, p)
+                    .key(import::KEY)
+                    .fill(highlight(s, import::KEY, p)),
+                p,
             )),
         (Page::Meetings, 0) => col()
             .w_full()
@@ -3337,7 +3354,7 @@ pub fn scene(s: &mut State, name: &str) {
         settings.engine = "app".into();
     }
     let (page, tab) = match name.trim_end_matches("-expanded") {
-        "settings-general" => (Page::General, 0),
+        "settings-general" | "settings-import" => (Page::General, 0),
         "settings-experimental" => (Page::Experimental, 0),
         "settings-work-tasks" => (Page::Tasks, 0),
         "settings-recording" => (Page::Meetings, 0),
@@ -3389,6 +3406,9 @@ pub fn scene(s: &mut State, name: &str) {
         s.config.notes = s.ai_notes.settings.clone();
     }
     navigate(s, page, tab);
+    if name == "settings-import" {
+        import::scene(s);
+    }
     if name.starts_with("settings-mcp-") {
         super::super::mcp_connect::scene(s, name);
     }
@@ -3500,7 +3520,7 @@ pub fn scene(s: &mut State, name: &str) {
     }
 }
 #[cfg(test)]
-pub(super) mod tests {
+pub(in crate::ui) mod tests {
     use super::*;
     use crate::ui::isolated_process;
     use sidenote::core::ThemeMode;
