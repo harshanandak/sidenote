@@ -195,7 +195,7 @@ struct Saved {
     notes_job: Option<String>,
 }
 
-fn read_text(path: &Path) -> io::Result<Option<String>> {
+pub(super) fn read_text(path: &Path) -> io::Result<Option<String>> {
     match file_reads::text(path, live::ROLLING_MAX_BYTES) {
         Ok(text) => Ok(Some(text)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -322,14 +322,15 @@ impl<'a> Target<'a> {
             .iter()
             .map(|id| {
                 let folder = self.recordings.join(id);
+                let (routed, waiting) = meeting_router::jobs::reading(self.state, id)?;
                 Ok(PartFiles {
                     id: id.clone(),
                     live: read_text(&folder.join(LIVE))?,
                     original: read_text(&folder.join(ORIGINAL))?,
                     readable: read_text(&folder.join(READABLE))?,
-                    routed: read_text(&meeting_router::jobs::destination(self.state, id))?,
+                    routed,
                     source: read_text(&notes::source::path(self.state, id))?,
-                    waiting: meeting_router::jobs::waiting(self.state, id),
+                    waiting,
                 })
             })
             .collect::<io::Result<_>>()?;

@@ -245,6 +245,20 @@ fn acknowledge(root: &Path, id: &str, path: &Path, bytes: &[u8]) -> Result<()> {
     }
     Ok(())
 }
+/// Records `job` as done and removes its request, unless a transcript swap took the request back.
+fn finish(root: &Path, job: &Job, path: &Path, bytes: &[u8]) -> Result<()> {
+    if let Some(_request) = hold_request(root, &job.id, path, bytes)? {
+        complete_automatic(root, &job.id, &job.input_revision)?;
+        fs::remove_file(path)?;
+    }
+    Ok(())
+}
+/// The saved reading and whether a request still waits, as one moment has them.
+pub(in crate::core) fn reading(root: &Path, id: &str) -> io::Result<(Option<String>, bool)> {
+    let _lock = pending_lock(root, id)?;
+    let reading = crate::core::retranscribe::read_text(&destination(root, id))?;
+    Ok((reading, waiting(root, id)))
+}
 pub(in crate::core) fn waiting(root: &Path, id: &str) -> bool {
     queue(root).join(format!("{id}.json")).is_file()
 }
@@ -1299,8 +1313,7 @@ fn run_pending_in(
                 {
                     continue;
                 }
-                complete_automatic(&root, &job.id, &job.input_revision)?;
-                acknowledge(&root, &job.id, &path, &bytes)?;
+                finish(&root, &job, &path, &bytes)?;
                 continue;
             }
             if !labs
@@ -1310,8 +1323,7 @@ fn run_pending_in(
                 && old.input_checksum == job.input_revision
                 && !old.degraded()
             {
-                complete_automatic(&root, &job.id, &job.input_revision)?;
-                acknowledge(&root, &job.id, &path, &bytes)?;
+                finish(&root, &job, &path, &bytes)?;
                 continue;
             }
             let work = root.join("local/router-work").join(&job.id);
@@ -1500,8 +1512,7 @@ fn run_pending_in(
                 return Err("FATAL: Hex selection check failed; pending retained".into());
             }
             if successful {
-                complete_automatic(&root, &job.id, &job.input_revision)?;
-                acknowledge(&root, &job.id, &path, &bytes)?;
+                finish(&root, &job, &path, &bytes)?;
             }
         }
         if !found {
@@ -2161,6 +2172,41 @@ mod publication_tests {
         assert_eq!(next_retry_at(root.path(), 1_000), Some(2_000));
         assert_eq!(next_retry_at(root.path(), 2_000), Some(2_000));
         assert_eq!(next_retry_at(root.path(), 2_500), Some(2_500));
+    }
+
+    #[test]
+    fn a_request_taken_back_leaves_no_completion_receipt() {
+        let root = tempfile::tempdir().unwrap();
+        let (root, id) = (root.path(), "100-1");
+        let folder = root.join("meetings").join(id);
+        fs::create_dir_all(&folder).unwrap();
+        let manifest = r#"{"status":"complete","duration_ms":20000}"#;
+        fs::write(folder.join("manifest.json"), manifest).unwrap();
+        let row = r#"{"source":"system","start_ms":0,"end_ms":900,"text":"Words"}"#;
+        fs::write(folder.join("transcript.ndjson"), row).unwrap();
+        crate::core::recording_guard::keep_in(root, id).unwrap();
+        let job = snapshot_in(root, &root.join("meetings"), id)
+            .unwrap()
+            .unwrap();
+        let path = queue(root).join(format!("{id}.json"));
+        let request = |generation| {
+            let id = id.into();
+            store_io::write(&path, &Pending { id, generation }).unwrap();
+            fs::read(&path).unwrap()
+        };
+        let old = request(1);
+        swap_reading(root, &root.join("meetings"), id, Some("restored"), false).unwrap();
+        finish(root, &job, &path, &old).unwrap();
+        assert_eq!(automatic_revision(root, id).unwrap(), None);
+        let new = request(2);
+        finish(root, &job, &path, &old).unwrap();
+        assert!(path.is_file() && automatic_revision(root, id).unwrap().is_none());
+        finish(root, &job, &path, &new).unwrap();
+        assert!(!path.exists());
+        assert_eq!(
+            automatic_revision(root, id).unwrap(),
+            Some(job.input_revision)
+        );
     }
 
     #[test]
