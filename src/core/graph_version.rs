@@ -8,7 +8,7 @@ use std::{fs, io, path::Path};
 const GRAPH_FORMAT: u32 = 1;
 const CHAT_FORMAT: u32 = 0;
 
-// device.json* is excluded by existing Syncthing shares; format markers must use another name.
+/// `device.json*` is excluded by existing Syncthing shares; format markers must use another name.
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Marker {
@@ -60,6 +60,7 @@ pub(super) fn record(root: &Path, own: &DeviceSettings) -> io::Result<()> {
     )
 }
 
+/// Old installations have no marker. Recent journal arrival still makes them visible.
 fn outdated_reason(root: &Path, own: &str) -> io::Result<Option<String>> {
     let now = chrono::Utc::now().timestamp();
     let entries = match fs::read_dir(root.join("state")) {
@@ -79,7 +80,6 @@ fn outdated_reason(root: &Path, own: &str) -> io::Result<Option<String>> {
         let mut seen = marker
             .as_ref()
             .map_or(folder_seen, |m| m.seen_at.max(folder_seen));
-        // Old installations have no marker. Recent journal arrival still makes them visible.
         for folder in fs::read_dir(entry.path())? {
             let folder = folder?;
             if !folder.file_type()?.is_dir() {
