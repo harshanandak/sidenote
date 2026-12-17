@@ -389,9 +389,9 @@ pub(crate) mod tests {
         lengths
     }
 
+    /// The 60 ms dips between bursts are never long enough to be a pause.
     #[test]
     fn speech_without_a_pause_is_cut_before_the_maximum() {
-        // The 60 ms dips between bursts are never long enough to be a pause.
         let found = pieces(&utterance(&[(150_000, 0)], -70.0));
         assert!(found.len() >= 6, "{found:?}");
         assert!(found.iter().all(|piece| *piece <= 28_000), "{found:?}");
@@ -410,6 +410,7 @@ pub(crate) mod tests {
         assert!((25_000..=25_200).contains(&ms(found[0])), "{found:?}");
     }
 
+    /// The last piece already holds silence, so a long piece's 300 ms pause ends it.
     #[test]
     fn long_silence_is_cut_below_the_workers_limit_and_later_speech_still_pauses() {
         let mut audio = vec![0.0; SAMPLE_RATE * 130];
@@ -418,7 +419,6 @@ pub(crate) mod tests {
         let lengths = pieces(&audio);
         assert!(lengths.iter().all(|piece| *piece <= 28_000), "{lengths:?}");
         let found = cuts(&audio, FRAME_SAMPLES);
-        // The piece already holds silence, so a long piece's 300 ms pause ends it.
         assert_eq!(ms(*found.last().unwrap()), 134_150, "{found:?}");
     }
 

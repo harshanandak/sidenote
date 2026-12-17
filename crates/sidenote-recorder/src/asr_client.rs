@@ -576,13 +576,14 @@ impl Transcriber for WorkerTranscriber {
         }
     }
 
+    /// Silence never reaches the worker: it costs a full model run and can come
+    /// back as invented words.
     fn transcribe(
         &mut self,
         chunk: &Chunk<'_>,
         hint: &LanguageHint,
     ) -> Result<Transcript, TranscribeError> {
         validate_audio(chunk.samples, chunk.sample_rate)?;
-        // Silence costs a full model run and can come back as invented words.
         if crate::chunk_level::silent(chunk.samples) {
             return Ok(Transcript::default());
         }
@@ -751,6 +752,7 @@ mod tests {
         assert!(matches!(result, Err(TranscribeError::InvalidAudio(_))));
     }
 
+    /// One frame at -54 dBFS, as quiet as a whisper, still needs the worker.
     #[test]
     fn silence_is_an_empty_transcript_without_a_worker() {
         let mut worker = test_worker(ModelKind::Parakeet);
@@ -768,7 +770,6 @@ mod tests {
         };
         let mut samples = vec![0.0_f32; 16_000];
         assert_eq!(transcribe(&samples).unwrap(), Transcript::default());
-        // One frame at -54 dBFS, as quiet as a whisper, still needs the worker.
         samples[..320].fill(0.002);
         assert!(transcribe(&samples).is_err());
     }
