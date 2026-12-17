@@ -268,8 +268,12 @@ fn process_path(pid: u32) -> Option<std::path::PathBuf> {
 /// The applications with an active render session now. A WebView2 helper is
 /// its host app, and a browser's own children share its executable, so the new
 /// Teams is listed as `ms-teams.exe` and captured with its whole tree. A
-/// WebView2 helper with no host in the snapshot is not listed at all.
+/// WebView2 helper with no host in the snapshot is not listed at all, and a
+/// Windows that cannot capture one app lists none.
 pub(crate) fn playing_apps() -> Vec<SourceEntry> {
+    if !super::process_loopback::supported() {
+        return Vec::new();
+    }
     let Ok(pids) = active_session_pids() else {
         return Vec::new();
     };

@@ -1,18 +1,20 @@
 //! Windows per-application audio capture through WASAPI process loopback.
 //!
 //! Adapted from Hex `src/meeting/windows/process_loopback.rs` (MIT); see ADR
-//! 0011. Sidenote simplifies Hex's per-root restart machinery away: when the
-//! app's root processes change, every stream is reopened in place; when a
-//! stream fails, the source reports `Failed` once and its supervisor reopens
-//! it. An app that is not running yields silence and is picked up when it
-//! starts; the choice never falls back to all computer audio.
+//! 0011. Each of the app's root processes has its own stream, which opens on
+//! its own thread so [`AudioSource::recv`] never waits for one. A root that
+//! fails is retried alone while the others keep recording; the source reports
+//! `Failed` only when every root has failed. An app that is not running
+//! yields silence and is picked up when it starts; the choice never falls
+//! back to all computer audio.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, SyncSender};
+use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TryRecvError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use windows::Wdk::System::SystemServices::RtlGetVersion;
 use windows::Win32::Foundation::{CloseHandle, E_FAIL, HANDLE, WAIT_FAILED};
 use windows::Win32::Media::Audio::{
     AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
@@ -31,6 +33,7 @@ use windows::Win32::System::Com::StructuredStorage::{
 use windows::Win32::System::Com::{
     BLOB, COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize, IAgileObject, IAgileObject_Impl,
 };
+use windows::Win32::System::SystemInformation::OSVERSIONINFOW;
 use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 use windows::Win32::System::Variant::VT_BLOB;
 use windows::core::{HRESULT, IUnknown, Interface, PCWSTR, Ref, implement};
@@ -41,14 +44,23 @@ use super::mixer::Mixer;
 use super::{AudioSource, Packet, SourceEvent};
 use crate::{ASR_SAMPLE_RATE, RecorderError, Source};
 
+/// The first Windows build Microsoft documents process loopback for
+/// (`AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS`, minimum supported client).
+const MIN_BUILD: u32 = 20_348;
 /// Audio buffered for the source, however many roots the app has.
 const QUEUE_CAPACITY: usize = 512;
 /// How often the source checks that the app's processes have not changed.
 const ROUTE_CHECK: Duration = Duration::from_secs(2);
 /// How long one ActivateAudioInterfaceAsync may take to complete.
 const ACTIVATION_TIMEOUT: Duration = Duration::from_secs(3);
+/// How often a waiting activation checks whether its stream was given up.
+const STOP_CHECK: Duration = Duration::from_millis(50);
 /// How long opening one root, activation included, may take.
 const OPEN_TIMEOUT: Duration = Duration::from_secs(6);
+/// The wait before a failed root is opened again. It doubles up to the
+/// longest, and starts over once a stream has run for that long.
+const RETRY_INITIAL: Duration = Duration::from_millis(500);
+const RETRY_MAX: Duration = Duration::from_secs(30);
 /// The stream's buffer, and shared mode's periodicity.
 const BUFFER_HNS: i64 = 200_000;
 const PERIODICITY_HNS: i64 = 0;
@@ -61,21 +73,39 @@ const BITS_PER_SAMPLE: u16 = 16;
 /// converts into, and 44.1 kHz stands in for a device that refuses 48 kHz.
 const RATES: [u32; 2] = [48_000, 44_100];
 
+/// Whether this Windows can capture one application's audio.
+pub(crate) fn supported() -> bool {
+    windows_build() >= MIN_BUILD
+}
+
+/// The running Windows build, or 0 when it cannot be read. `RtlGetVersion`
+/// reports the real one; `GetVersionEx` answers for the app's manifest.
+fn windows_build() -> u32 {
+    let mut version = OSVERSIONINFOW {
+        dwOSVersionInfoSize: std::mem::size_of::<OSVERSIONINFOW>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: The structure is this call's own and carries its size.
+    if unsafe { RtlGetVersion(&mut version) }.is_ok() {
+        version.dwBuildNumber
+    } else {
+        0
+    }
+}
+
 /// The system track's audio from one application, through WASAPI process
 /// loopback. Packets are mono at [`ASR_SAMPLE_RATE`].
 pub struct ProcessLoopbackCapture {
     /// The application's executable file name, lowercased.
     id: String,
-    /// The process-tree roots this source opened, in sorted order.
-    roots: Vec<u32>,
-    /// One slot per root. `None` means that root failed to open; the pending
-    /// error it queued fails this simplified source once.
-    captures: Vec<Option<Capture>>,
-    /// Kept while no capture runs, so the channel never disconnects.
-    sender: SyncSender<(usize, Vec<f32>)>,
-    buffers: Receiver<(usize, Vec<f32>)>,
-    error_sender: SyncSender<(usize, String)>,
-    errors: Receiver<(usize, String)>,
+    /// The app's process-tree roots, each with its own stream.
+    roots: Vec<Root>,
+    /// Runs one root's stream on its own thread.
+    run: RunStream,
+    /// Every stream's native-rate audio, by root pid. The sender is kept for
+    /// new streams, so the channel never disconnects.
+    sender: SyncSender<(u32, Vec<f32>)>,
+    buffers: Receiver<(u32, Vec<f32>)>,
     /// Shared capture clock packet arrivals are stamped on.
     clock: Instant,
     route_checked: Instant,
@@ -88,21 +118,33 @@ pub struct ProcessLoopbackCapture {
 }
 
 impl ProcessLoopbackCapture {
-    /// Opens one process loopback per current root of `id`, or an empty source
-    /// when the application is not running. Opening failures are reported as
-    /// source failures on the first `recv`, never widened to all audio.
+    /// Starts one process loopback per current root of `id`, or an empty
+    /// source when the application is not running. Opening failures are
+    /// reported by `recv`, never widened to all audio. A Windows without
+    /// process loopback is refused here.
     pub fn open(id: &str, clock: Instant) -> Result<Self, RecorderError> {
-        let roots = root_processes(id).unwrap_or_default();
+        Self::open_on(windows_build(), id, clock, capture)
+    }
+
+    fn open_on(
+        build: u32,
+        id: &str,
+        clock: Instant,
+        run: RunStream,
+    ) -> Result<Self, RecorderError> {
+        if build < MIN_BUILD {
+            return Err(RecorderError::Unavailable(
+                "recording one app needs Windows 11; choose All system audio in Settings"
+                    .to_owned(),
+            ));
+        }
         let (sender, buffers) = mpsc::sync_channel(QUEUE_CAPACITY);
-        let (error_sender, errors) = mpsc::sync_channel(roots.len().max(1));
         let mut source = Self {
             id: id.to_owned(),
-            roots,
-            captures: Vec::new(),
+            roots: Vec::new(),
+            run,
             sender,
             buffers,
-            error_sender,
-            errors,
             clock,
             route_checked: Instant::now(),
             mixer: Mixer::new(clock),
@@ -110,24 +152,58 @@ impl ProcessLoopbackCapture {
             stopped: false,
             failed: false,
         };
-        source.open_roots();
+        source.set_roots(&root_processes(id).unwrap_or_default());
         Ok(source)
     }
 
-    /// Opens streams for the current `roots` list. This runs when the source
-    /// is created and when an absent application appears.
-    fn open_roots(&mut self) {
-        for (index, pid) in self.roots.iter().copied().enumerate() {
-            let capture =
-                Capture::start(pid, index, self.sender.clone(), self.error_sender.clone());
-            match capture {
-                Ok(capture) => self.captures.push(Some(capture)),
-                Err(error) => {
-                    let _ = self.error_sender.try_send((index, error));
-                    self.captures.push(None);
-                }
+    /// Starts streams for new roots and ends those of roots that exited,
+    /// leaving the rest running. Returns the audio the ended ones left.
+    fn set_roots(&mut self, pids: &[u32]) -> Vec<f32> {
+        let tail = if self.roots.iter().any(|root| !pids.contains(&root.pid)) {
+            self.mix(true)
+        } else {
+            Vec::new()
+        };
+        self.roots.retain(|root| {
+            let running = pids.contains(&root.pid);
+            if !running {
+                root.give_up();
+            }
+            running
+        });
+        for &pid in pids {
+            if !self.roots.iter().any(|root| root.pid == pid) {
+                self.roots
+                    .push(Root::start(pid, self.run, self.sender.clone()));
             }
         }
+        tail
+    }
+
+    /// Moves every root along: finished opens start running, failed streams
+    /// wait, and waiting ones open again. Returns audio a failed one left.
+    fn advance(&mut self) -> Vec<f32> {
+        let mut tail = Vec::new();
+        for index in 0..self.roots.len() {
+            if let Some(error) = self.roots[index].poll() {
+                if matches!(self.roots[index].state, State::Running { .. }) {
+                    tail.extend(self.mix(true));
+                }
+                self.roots[index].fail(error);
+            }
+            self.roots[index].retry(self.run, &self.sender);
+        }
+        tail
+    }
+
+    /// Why nothing is being recorded, once every root has failed.
+    fn all_failed(&self) -> Option<String> {
+        let errors = self.roots.iter().map(|root| root.error.as_ref());
+        errors
+            .collect::<Option<Vec<_>>>()?
+            .first()
+            .cloned()
+            .cloned()
     }
 
     /// Ends every stream and reports `message` once.
@@ -137,33 +213,45 @@ impl ProcessLoopbackCapture {
         SourceEvent::Failed(message)
     }
 
+    /// Ends every stream. Running ones are joined; one still opening ends by
+    /// itself without recording, so a slow open cannot delay a stop.
     fn stop_captures(&mut self) {
-        for capture in &mut self.captures {
-            if let Some(capture) = capture.as_mut() {
-                capture.end();
+        for root in &self.roots {
+            root.give_up();
+        }
+        for root in self.roots.drain(..) {
+            if matches!(root.state, State::Running { .. })
+                && let Some(worker) = root.worker
+            {
+                let _ = worker.join();
             }
         }
-        self.captures.clear();
     }
 
     /// Adds one native-rate buffer to its root's pending 16 kHz audio.
-    fn take(&mut self, index: usize, samples: &[f32]) {
-        if let Some(Some(capture)) = self.captures.get_mut(index) {
-            let resampled = capture.resample.push(samples);
-            capture.pending.extend(resampled);
+    fn take(&mut self, pid: u32, samples: &[f32]) {
+        let Some(root) = self.roots.iter_mut().find(|root| root.pid == pid) else {
+            return;
+        };
+        // A stream says it started before it sends audio, so this finds its rate.
+        root.poll_open();
+        if let State::Running { resample, pending } = &mut root.state {
+            pending.extend(resample.push(samples));
         }
     }
 
     /// Mixes what has been captured: the part that is ready, or `all` of it.
     fn mix(&mut self, all: bool) -> Vec<f32> {
-        while let Ok((index, samples)) = self.buffers.try_recv() {
-            self.take(index, &samples);
+        while let Ok((pid, samples)) = self.buffers.try_recv() {
+            self.take(pid, &samples);
         }
         let mut pending = self
-            .captures
+            .roots
             .iter_mut()
-            .flatten()
-            .map(|capture| &mut capture.pending)
+            .filter_map(|root| match &mut root.state {
+                State::Running { pending, .. } => Some(pending),
+                State::Opening | State::Waiting => None,
+            })
             .collect::<Vec<_>>();
         let now = Instant::now();
         if all {
@@ -197,45 +285,32 @@ impl AudioSource for ProcessLoopbackCapture {
         if let Some(error) = self.failure.take() {
             return self.fail(error);
         }
-        if let Ok((_index, error)) = self.errors.try_recv() {
-            let samples = self.mix(true);
-            if samples.is_empty() {
+        let mut tail = self.advance();
+        if let Some(error) = self.all_failed() {
+            if tail.is_empty() {
                 return self.fail(error);
             }
             self.failure = Some(error);
-            return self.packet(samples);
+            return self.packet(tail);
         }
         if self.route_checked.elapsed() >= ROUTE_CHECK {
             self.route_checked = Instant::now();
-            if let Some(roots) = root_processes(&self.id)
-                && roots != self.roots
-            {
-                let samples = self.mix(true);
-                self.stop_captures();
-                while self.buffers.try_recv().is_ok() {}
-                while self.errors.try_recv().is_ok() {}
-                self.roots = roots;
-                self.open_roots();
-                if !samples.is_empty() {
-                    return self.packet(samples);
-                }
+            if let Some(pids) = root_processes(&self.id) {
+                tail.extend(self.set_roots(&pids));
             }
+        }
+        if !tail.is_empty() {
+            return self.packet(tail);
         }
         let deadline = Instant::now() + timeout;
         loop {
             let remaining = deadline.saturating_duration_since(Instant::now());
             let idle = match self.buffers.recv_timeout(remaining) {
-                Ok((index, first)) => {
-                    self.take(index, &first);
+                Ok((pid, first)) => {
+                    self.take(pid, &first);
                     false
                 }
-                Err(mpsc::RecvTimeoutError::Timeout) => true,
-                Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    if let Ok((_index, error)) = self.errors.try_recv() {
-                        return self.fail(error);
-                    }
-                    return self.fail("the application's audio loopback disconnected".to_string());
-                }
+                Err(_) => true,
             };
             let now = Instant::now();
             let samples = self.mix(timeout.is_zero() || (idle && self.mixer.stalled(now)));
@@ -260,85 +335,154 @@ impl Drop for ProcessLoopbackCapture {
     }
 }
 
-/// One root's running process loopback stream and the audio it has not mixed.
-struct Capture {
+/// Opens and runs one root's stream until it is told to stop or fails.
+type RunStream = fn(u32, &Link);
+
+/// What a stream's thread shares with the source.
+struct Link {
+    audio: SyncSender<(u32, Vec<f32>)>,
+    /// The stream's rate once it runs, then why it failed.
+    status: Sender<Result<u32, String>>,
+    stop: Arc<AtomicBool>,
+}
+
+/// One of the app's root processes and its stream.
+struct Root {
+    pid: u32,
+    state: State,
+    /// Why the last stream failed, until another one runs.
+    error: Option<String>,
+    status: Receiver<Result<u32, String>>,
     stop: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
-    resample: To16k,
-    pending: Vec<f32>,
+    /// When the state began.
+    since: Instant,
+    retry_delay: Duration,
 }
 
-impl Capture {
-    /// Opens the pid's process loopback on its own thread, returning it once
-    /// the stream runs.
-    fn start(
-        pid: u32,
-        index: usize,
-        sender: SyncSender<(usize, Vec<f32>)>,
-        errors: SyncSender<(usize, String)>,
-    ) -> Result<Self, String> {
+enum State {
+    Opening,
+    Running {
+        resample: To16k,
+        /// 16 kHz audio not mixed yet.
+        pending: Vec<f32>,
+    },
+    /// Failed, and opened again after the retry delay.
+    Waiting,
+}
+
+impl Root {
+    /// Starts the root's stream on its own thread, without waiting for it.
+    fn start(pid: u32, run: RunStream, audio: SyncSender<(u32, Vec<f32>)>) -> Self {
+        let (status_sender, status) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
-        let thread_stop = stop.clone();
-        let (ready, started) = mpsc::sync_channel(1);
+        let link = Link {
+            audio,
+            status: status_sender.clone(),
+            stop: stop.clone(),
+        };
         let worker = thread::Builder::new()
             .name("sidenote-app-loopback".into())
-            .spawn(move || capture(pid, index, sender, errors, &thread_stop, ready))
-            .map_err(|error| format!("could not start the app loopback thread: {error}"))?;
-        let rate = match started.recv_timeout(OPEN_TIMEOUT) {
-            Ok(Ok(rate)) => rate,
-            Ok(Err(error)) => {
-                stop.store(true, Ordering::Relaxed);
-                let _ = worker.join();
-                return Err(error);
-            }
-            Err(_) => {
-                stop.store(true, Ordering::Relaxed);
-                let _ = worker.join();
-                return Err("the app's loopback stream did not start in time".to_owned());
-            }
-        };
-        let Some(resample) = To16k::new(rate) else {
-            stop.store(true, Ordering::Relaxed);
-            let _ = worker.join();
-            return Err(format!("unsupported process loopback sample rate {rate}"));
-        };
-        Ok(Self {
+            .spawn(move || run(pid, &link))
+            .map_err(|error| {
+                let _ = status_sender.send(Err(format!(
+                    "could not start the app loopback thread: {error}"
+                )));
+            })
+            .ok();
+        Self {
+            pid,
+            state: State::Opening,
+            error: None,
+            status,
             stop,
-            worker: Some(worker),
-            resample,
-            pending: Vec::new(),
-        })
-    }
-
-    /// Ends this capture, joining its thread so nothing outlives the source.
-    fn end(&mut self) {
-        self.pending.clear();
-        self.stop.store(true, Ordering::Relaxed);
-        if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
+            worker,
+            since: Instant::now(),
+            retry_delay: RETRY_INITIAL,
         }
     }
-}
 
-impl Drop for Capture {
-    fn drop(&mut self) {
-        self.end();
+    /// Why the stream just failed, if it did.
+    fn poll(&mut self) -> Option<String> {
+        if let Some(error) = self.poll_open() {
+            return Some(error);
+        }
+        if !matches!(self.state, State::Running { .. }) {
+            return None;
+        }
+        match self.status.try_recv() {
+            Ok(Err(error)) => Some(error),
+            Err(TryRecvError::Disconnected) => {
+                Some("the app's loopback stream ended unexpectedly".to_owned())
+            }
+            Ok(Ok(_)) | Err(TryRecvError::Empty) => None,
+        }
+    }
+
+    /// Starts taking audio from a stream that finished opening. Returns why
+    /// it could not open.
+    fn poll_open(&mut self) -> Option<String> {
+        if !matches!(self.state, State::Opening) {
+            return None;
+        }
+        match self.status.try_recv() {
+            Ok(Ok(rate)) => {
+                let Some(resample) = To16k::new(rate) else {
+                    return Some(format!("unsupported process loopback sample rate {rate}"));
+                };
+                self.state = State::Running {
+                    resample,
+                    pending: Vec::new(),
+                };
+                self.since = Instant::now();
+                self.error = None;
+                None
+            }
+            Ok(Err(error)) => Some(error),
+            Err(TryRecvError::Empty) if self.since.elapsed() < OPEN_TIMEOUT => None,
+            Err(_) => Some("the app's loopback stream did not start in time".to_owned()),
+        }
+    }
+
+    /// Gives the stream up and waits before another.
+    fn fail(&mut self, error: String) {
+        self.give_up();
+        if matches!(self.state, State::Running { .. }) && self.since.elapsed() >= RETRY_MAX {
+            self.retry_delay = RETRY_INITIAL;
+        }
+        self.state = State::Waiting;
+        self.since = Instant::now();
+        self.error = Some(error);
+    }
+
+    /// Opens a failed root again once its wait is over and its last stream's
+    /// thread has ended, so a hung open never piles up threads.
+    fn retry(&mut self, run: RunStream, audio: &SyncSender<(u32, Vec<f32>)>) {
+        if matches!(self.state, State::Waiting)
+            && self.since.elapsed() >= self.retry_delay
+            && self.worker.as_ref().is_none_or(JoinHandle::is_finished)
+        {
+            *self = Self {
+                error: self.error.take(),
+                retry_delay: self.retry_delay.saturating_mul(2).min(RETRY_MAX),
+                ..Self::start(self.pid, run, audio.clone())
+            };
+        }
+    }
+
+    fn give_up(&self) {
+        self.stop.store(true, Ordering::Relaxed);
     }
 }
 
 /// Runs one root's process loopback: activation, initialization, and its
 /// packets, all in this thread's COM apartment.
-fn capture(
-    pid: u32,
-    index: usize,
-    sender: SyncSender<(usize, Vec<f32>)>,
-    errors: SyncSender<(usize, String)>,
-    stop: &AtomicBool,
-    ready: SyncSender<Result<u32, String>>,
-) {
+fn capture(pid: u32, link: &Link) {
     // SAFETY: Joins this thread to the multithreaded apartment. A thread already in it gets S_FALSE, which still needs the CoUninitialize below.
     let initialized = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
-    run_capture(pid, index, &sender, &errors, stop, &ready);
+    if let Err(error) = run_capture(pid, link) {
+        let _ = link.status.send(Err(error));
+    }
     if initialized {
         // SAFETY: Balances the successful CoInitializeEx above on this thread, after every COM object this thread made has dropped.
         unsafe { CoUninitialize() };
@@ -347,36 +491,13 @@ fn capture(
 
 /// Records one root until it stops or fails, dropping its COM objects before
 /// it returns.
-fn run_capture(
-    pid: u32,
-    index: usize,
-    sender: &SyncSender<(usize, Vec<f32>)>,
-    errors: &SyncSender<(usize, String)>,
-    stop: &AtomicBool,
-    ready: &SyncSender<Result<u32, String>>,
-) {
-    let opened = match open(pid) {
-        Ok(opened) => opened,
-        Err(error) => {
-            let _ = ready.try_send(Err(error));
-            return;
-        }
-    };
-    if ready.send(Ok(opened.format.nSamplesPerSec)).is_err() {
-        return;
-    }
-    if let Err(error) = pump(
-        &opened.capture,
-        &opened.format,
-        opened.event.0,
-        index,
-        sender,
-        stop,
-    ) {
-        let _ = errors.try_send((index, error));
-    }
+fn run_capture(pid: u32, link: &Link) -> Result<(), String> {
+    let opened = open(pid, &link.stop)?;
+    let _ = link.status.send(Ok(opened.format.nSamplesPerSec));
+    let result = pump(&opened.capture, &opened.format, opened.event.0, pid, link);
     // SAFETY: Stops this thread's own initialized stream before it drops.
     let _ = unsafe { opened.client.Stop() };
+    result
 }
 
 /// A root's open stream: its client, its capture service, the event its
@@ -389,10 +510,13 @@ struct Opened {
 }
 
 /// Opens process loopback of the pid and starts it, trying each requested
-/// rate.
-fn open(pid: u32) -> Result<Opened, String> {
+/// rate until `stop`.
+fn open(pid: u32, stop: &AtomicBool) -> Result<Opened, String> {
     let mut last = "the process could not be captured".to_owned();
     for rate in RATES {
+        if stop.load(Ordering::Relaxed) {
+            break;
+        }
         let format = pcm_format(rate);
         // SAFETY: A fresh event owned by OwnedEvent, closed on drop.
         let event = match unsafe { CreateEventW(None, false, false, PCWSTR::null()) } {
@@ -402,7 +526,7 @@ fn open(pid: u32) -> Result<Opened, String> {
                 continue;
             }
         };
-        let client = match activate(pid) {
+        let client = match activate(pid, stop) {
             Ok(client) => client,
             Err(error) => {
                 last = error;
@@ -455,18 +579,17 @@ fn open(pid: u32) -> Result<Opened, String> {
     Err(last)
 }
 
-/// Delivers the stream's packets to the sender until stop or a failure.
+/// Delivers the stream's packets to the source until stop or a failure.
 fn pump(
     capture: &IAudioCaptureClient,
     format: &WAVEFORMATEX,
     event: HANDLE,
-    index: usize,
-    sender: &SyncSender<(usize, Vec<f32>)>,
-    stop: &AtomicBool,
+    pid: u32,
+    link: &Link,
 ) -> Result<(), String> {
     let block = usize::from(format.nBlockAlign);
     let channels = usize::from(format.nChannels);
-    while !stop.load(Ordering::Relaxed) {
+    while !link.stop.load(Ordering::Relaxed) {
         // SAFETY: Waits on this stream's own event, with a bounded timeout so a stop is noticed without one.
         if unsafe { WaitForSingleObject(event, EVENT_WAIT_MS) } == WAIT_FAILED {
             return Err("the app's audio loopback event failed".into());
@@ -496,7 +619,7 @@ fn pump(
             if samples.is_empty() {
                 continue;
             }
-            let _ = sender.try_send((index, samples));
+            let _ = link.audio.try_send((pid, samples));
         }
     }
     Ok(())
@@ -534,7 +657,7 @@ fn mono_i16(bytes: &[u8], channels: usize) -> Vec<f32> {
 }
 
 /// Activates a process loopback IAudioClient for the pid and waits for it.
-fn activate(pid: u32) -> Result<IAudioClient, String> {
+fn activate(pid: u32, stop: &AtomicBool) -> Result<IAudioClient, String> {
     let (sender, done) = mpsc::channel();
     let handler: IActivateAudioInterfaceCompletionHandler = ActivationDone(sender).into();
     let mut params = AUDIOCLIENT_ACTIVATION_PARAMS {
@@ -557,8 +680,13 @@ fn activate(pid: u32) -> Result<IAudioClient, String> {
         )
     };
     activation.map_err(|error| hresult("ActivateAudioInterfaceAsync", &error))?;
-    done.recv_timeout(ACTIVATION_TIMEOUT)
-        .map_err(|_| "the app's loopback activation did not complete in time".to_owned())?
+    let deadline = Instant::now() + ACTIVATION_TIMEOUT;
+    while !stop.load(Ordering::Relaxed) && Instant::now() < deadline {
+        if let Ok(result) = done.recv_timeout(STOP_CHECK) {
+            return result;
+        }
+    }
+    Err("the app's loopback activation did not complete in time".to_owned())
 }
 
 /// The VT_BLOB PROPVARIANT naming the activation parameters, which
@@ -679,6 +807,7 @@ fn hresult(step: &str, error: &windows::core::Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::AtomicU32;
 
     fn process(pid: u32, parent: u32, name: &str) -> RunningProcess {
         RunningProcess {
@@ -750,21 +879,153 @@ mod tests {
         assert!((mono[1] - -0.49997).abs() < 0.001);
     }
 
-    fn source_with_one_stream() -> ProcessLoopbackCapture {
-        let mut source = ProcessLoopbackCapture::open("no-such-app.exe", Instant::now()).unwrap();
-        source.captures.push(Some(Capture {
+    const HEALTHY: u32 = 1;
+    const REFUSED: u32 = 2;
+    const HUNG: u32 = 3;
+    const FLAKY: u32 = 4;
+
+    /// Stands in for WASAPI: each pid names how its stream behaves.
+    fn fake_stream(pid: u32, link: &Link) {
+        static FLAKY_OPENS: AtomicU32 = AtomicU32::new(0);
+        match pid {
+            REFUSED => return link.status.send(Err("refused".to_owned())).unwrap(),
+            HUNG => return thread::sleep(Duration::from_secs(4)),
+            FLAKY if FLAKY_OPENS.fetch_add(1, Ordering::Relaxed) == 0 => {
+                return link.status.send(Err("not yet".to_owned())).unwrap();
+            }
+            _ => {}
+        }
+        let _ = link.status.send(Ok(48_000));
+        while !link.stop.load(Ordering::Relaxed) {
+            let _ = link.audio.try_send((pid, vec![0.25; 480]));
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// A source of fake streams that never looks at the real process list.
+    fn source_with_roots(pids: &[u32]) -> ProcessLoopbackCapture {
+        let mut source = ProcessLoopbackCapture::open_on(
+            MIN_BUILD,
+            "no-such-app.exe",
+            Instant::now(),
+            fake_stream,
+        )
+        .unwrap();
+        source.route_checked = Instant::now() + Duration::from_secs(3_600);
+        source.set_roots(pids);
+        source
+    }
+
+    fn samples_within(source: &mut ProcessLoopbackCapture, time: Duration) -> usize {
+        let until = Instant::now() + time;
+        let mut samples = 0;
+        while Instant::now() < until {
+            match source.recv(Duration::from_millis(20)) {
+                SourceEvent::Packet(packet) => samples += packet.samples.len(),
+                SourceEvent::Timeout => {}
+                event => panic!("the healthy root stopped: {event:?}"),
+            }
+        }
+        samples
+    }
+
+    #[test]
+    fn a_root_that_refuses_loopback_does_not_stop_a_healthy_one() {
+        let mut source = source_with_roots(&[REFUSED, HEALTHY]);
+        assert!(samples_within(&mut source, Duration::from_millis(1_500)) > 1_600);
+        assert_eq!(source.roots[0].error.as_deref(), Some("refused"));
+        assert!(matches!(source.roots[1].state, State::Running { .. }));
+    }
+
+    #[test]
+    fn only_the_failed_root_is_opened_again() {
+        let mut source = source_with_roots(&[FLAKY, HEALTHY]);
+        let until = Instant::now() + Duration::from_secs(10);
+        while !matches!(source.roots[0].state, State::Running { .. }) && Instant::now() < until {
+            samples_within(&mut source, Duration::from_millis(50));
+        }
+        assert!(matches!(source.roots[0].state, State::Running { .. }));
+        assert_eq!(source.roots[0].error, None);
+        assert_eq!(source.roots[1].retry_delay, RETRY_INITIAL);
+    }
+
+    #[test]
+    fn the_source_fails_once_every_root_has_failed() {
+        let mut source = source_with_roots(&[REFUSED]);
+        let event = loop {
+            match source.recv(Duration::from_millis(5)) {
+                SourceEvent::Timeout => {}
+                event => break event,
+            }
+        };
+        assert_eq!(event, SourceEvent::Failed("refused".to_owned()));
+        assert_eq!(source.recv(Duration::ZERO), SourceEvent::Ended);
+    }
+
+    #[test]
+    fn a_slow_open_blocks_neither_the_capture_loop_nor_a_stop() {
+        let started = Instant::now();
+        let mut source = source_with_roots(&[HUNG, HUNG + 100]);
+        assert!(samples_within(&mut source, Duration::from_millis(500)) > 0);
+        source.stop();
+        assert!(started.elapsed() < Duration::from_secs(3));
+        assert_eq!(source.recv(Duration::ZERO), SourceEvent::Ended);
+    }
+
+    #[test]
+    fn a_root_that_exits_leaves_the_others_running() {
+        let mut source = source_with_roots(&[HEALTHY, 50]);
+        samples_within(&mut source, Duration::from_millis(200));
+        let since = source.roots[0].since;
+        source.set_roots(&[HEALTHY, 60]);
+        samples_within(&mut source, Duration::from_millis(200));
+        let pids = source.roots.iter().map(|root| root.pid).collect::<Vec<_>>();
+        assert_eq!(pids, [HEALTHY, 60]);
+        assert_eq!(source.roots[0].since, since, "not opened again");
+    }
+
+    #[test]
+    fn windows_before_the_documented_build_is_refused() {
+        for (build, refused) in [(0, true), (19_045, true), (20_347, true), (20_348, false)] {
+            let opened =
+                ProcessLoopbackCapture::open_on(build, "x.exe", Instant::now(), fake_stream);
+            assert_eq!(
+                matches!(opened, Err(RecorderError::Unavailable(_))),
+                refused,
+                "{build}"
+            );
+        }
+        assert!(windows_build() > 0);
+    }
+
+    /// A source with one running stream the test feeds through the returned
+    /// sender.
+    fn source_with_one_stream() -> (ProcessLoopbackCapture, Sender<Result<u32, String>>) {
+        let mut source = source_with_roots(&[]);
+        let (status_sender, status) = mpsc::channel();
+        source.roots.push(Root {
+            pid: 0,
+            state: State::Running {
+                resample: To16k::new(48_000).unwrap(),
+                pending: Vec::new(),
+            },
+            error: None,
+            status,
             stop: Arc::new(AtomicBool::new(false)),
             worker: None,
-            resample: To16k::new(48_000).unwrap(),
-            pending: Vec::new(),
-        }));
-        source
+            since: Instant::now(),
+            retry_delay: RETRY_INITIAL,
+        });
+        (source, status_sender)
     }
 
     #[test]
     fn a_short_burst_is_kept_when_audio_stops_arriving() {
-        let mut source = source_with_one_stream();
-        source.captures[0].as_mut().unwrap().pending = vec![0.25; 640];
+        let (mut source, _status) = source_with_one_stream();
+        let State::Running { pending, .. } = &mut source.roots[0].state else {
+            panic!("expected a running stream");
+        };
+        *pending = vec![0.25; 640];
         thread::sleep(Duration::from_millis(300));
         let SourceEvent::Packet(packet) = source.recv(Duration::from_millis(1)) else {
             panic!("expected the burst");
@@ -774,9 +1035,9 @@ mod tests {
 
     #[test]
     fn audio_queued_before_a_stream_fails_is_kept() {
-        let mut source = source_with_one_stream();
+        let (mut source, status) = source_with_one_stream();
         source.sender.send((0, vec![0.25; 48_000])).unwrap();
-        source.error_sender.send((0, "gone".to_owned())).unwrap();
+        status.send(Err("gone".to_owned())).unwrap();
         let SourceEvent::Packet(packet) = source.recv(Duration::ZERO) else {
             panic!("expected the queued audio");
         };
@@ -801,7 +1062,7 @@ mod tests {
             .expect("explorer.exe must be running for the real loopback test");
         // SAFETY: The test thread joins the multithreaded apartment before it owns COM objects; a second join is harmless and still balanced below.
         let initialized = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
-        let opened = open(pid).map(|opened| {
+        let opened = open(pid, &AtomicBool::new(false)).map(|opened| {
             // SAFETY: This test owns the started client.
             let _ = unsafe { opened.client.Stop() };
             drop(opened);
