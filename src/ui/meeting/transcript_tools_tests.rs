@@ -1,0 +1,235 @@
+//! Naming speakers and transcribing again, through the real window and the real files.
+use super::*;
+use crate::ui::{hex, isolated_process, theme, view};
+use rune::{Env, Runtime, text::TextSystem};
+use sidenote::core::retranscribe::Language;
+
+const ID: &str = "1800000000244-1";
+const TRANSCRIPT: &str = concat!(
+    r#"{"source":"system","start_ms":1000,"end_ms":2000,"text":"Print the map."}"#,
+    "\n",
+    r#"{"source":"microphone","start_ms":60000,"end_ms":61000,"text":"Add the route."}"#,
+    "\n",
+    r#"{"source":"system","start_ms":120000,"end_ms":121000,"text":"Check the labels."}"#,
+    "\n",
+);
+const READABLE: &str = "\
+[00:00:01.000] Them (English): Print the map.
+[00:01:00.000] You (English): Add the route.
+[00:02:00.000] Them (English): Check the labels.
+";
+
+fn isolated() -> bool {
+    if isolated_process::run(
+        "SIDENOTE_TRANSCRIPT_TOOLS_TEST",
+        std::thread::current().name().unwrap(),
+        |_| {},
+    ) {
+        return true;
+    }
+    crate::test_paths::isolate();
+    false
+}
+
+fn page(audio: bool) -> Runtime<State> {
+    let folder = core::meetings_dir().join(ID);
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(
+        folder.join("manifest.json"),
+        r#"{"status":"complete","created_at_ms":1800000000244,"duration_ms":180000}"#,
+    )
+    .unwrap();
+    std::fs::write(folder.join("transcript.ndjson"), TRANSCRIPT).unwrap();
+    std::fs::write(folder.join("english-transcript.md"), READABLE).unwrap();
+    std::fs::write(folder.join("english-summary.json"), "{}").unwrap();
+    core::recording_guard::keep_in(&core::state_dir(), ID).unwrap();
+    if audio {
+        std::fs::write(folder.join("system.wav"), [0; 64]).unwrap();
+    }
+    let detect = hex::SKIP_INSTALL_DETECT.replace(true);
+    let mut state = State::new_in(None, false);
+    hex::SKIP_INSTALL_DETECT.set(detect);
+    state.meeting_ui.tabs = false;
+    state.meetings = core::scan().0;
+    state.selected = Some(ID.into());
+    state.load_saved();
+    state.set_meeting_tab(Tab::Transcript);
+    let mut rt = Runtime::with_text(
+        state,
+        view,
+        (1320.0, 820.0),
+        Env::default(),
+        TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+    );
+    settle(&mut rt);
+    rt
+}
+
+fn settle(rt: &mut Runtime<State>) {
+    rt.settle_all();
+    for _ in 0..100 {
+        rt.frame(0.05);
+        if !rt.elements().iter().any(|e| e.exiting) {
+            break;
+        }
+    }
+    rt.settle_all();
+    rt.frame(0.0);
+}
+
+fn tap(rt: &mut Runtime<State>, key: &str) {
+    let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    settle(rt);
+}
+
+fn speakers(rt: &mut Runtime<State>) -> Vec<String> {
+    rt.update(|s, _| s.meetings = core::scan().0);
+    settle(rt);
+    let meeting = rt.state.current().unwrap();
+    meeting.lines.iter().map(|line| line.who.clone()).collect()
+}
+
+fn name(rt: &mut Runtime<State>, row: &str, name: &str) {
+    tap(rt, &format!("{row}/transcript-speaker"));
+    assert!(rt.find("speaker-name").is_some());
+    rt.update(|s, _| {
+        s.meeting_ui.naming.as_mut().unwrap().edit = TextEdit::new(name);
+    });
+    settle(rt);
+}
+
+#[test]
+fn a_speaker_is_named_everywhere_here_and_back_again() {
+    if isolated() {
+        return;
+    }
+    let mut rt = page(false);
+    assert_eq!(speakers(&mut rt), ["Them", "You", "Them"]);
+
+    name(&mut rt, "line-0", "Asha");
+    assert!(rt.find("speaker-reset").is_none());
+    tap(&mut rt, "speaker-save");
+    assert!(rt.find("speaker-name").is_none());
+    assert_eq!(speakers(&mut rt), ["Asha", "You", "Asha"]);
+
+    name(&mut rt, "line-2", "Ravi");
+    tap(&mut rt, "speaker-here");
+    tap(&mut rt, "speaker-save");
+    assert_eq!(speakers(&mut rt), ["Asha", "You", "Ravi"]);
+
+    name(&mut rt, "line-0", "   ");
+    tap(&mut rt, "speaker-save");
+    assert!(rt.find("speaker-name-error").is_some());
+    tap(&mut rt, "speaker-cancel");
+    assert!(rt.find("speaker-name").is_none());
+
+    name(&mut rt, "line-0", "");
+    tap(&mut rt, "speaker-reset");
+    assert_eq!(speakers(&mut rt)[0], "Them");
+    for (file, kept) in [
+        ("transcript.ndjson", TRANSCRIPT),
+        ("english-transcript.md", READABLE),
+    ] {
+        let saved = std::fs::read_to_string(core::meetings_dir().join(ID).join(file));
+        assert_eq!(saved.unwrap(), kept, "naming leaves {file} alone");
+    }
+    isolated_process::acknowledge_pass();
+}
+
+#[test]
+fn another_devices_speakers_are_not_pressable() {
+    if isolated() {
+        return;
+    }
+    let mut rt = page(false);
+    rt.update(|s, _| {
+        s.meetings[0].device = Some("Studio".into());
+        *s.meeting_ui.transcript_window.borrow_mut() = None;
+    });
+    settle(&mut rt);
+    tap(&mut rt, "line-0/transcript-speaker");
+    assert!(rt.state.meeting_ui.naming.is_none());
+    isolated_process::acknowledge_pass();
+}
+
+#[test]
+fn the_language_picker_needs_a_choice_and_narrows_as_you_type() {
+    if isolated() {
+        return;
+    }
+    let mut rt = page(true);
+    let more = format!("more-meeting-{ID}-button");
+    tap(&mut rt, &more);
+    assert!(
+        rt.find("transcribe-restore").is_none(),
+        "nothing to restore"
+    );
+    tap(&mut rt, "transcribe-again");
+    assert!(rt.find("transcribe-dialog").is_some());
+    let languages = [("hi", "Hindi"), ("ta", "Tamil"), ("te", "Telugu")]
+        .map(|(code, name)| Language { code, name });
+    rt.update(|s, _| {
+        s.transcribe_message(transcribe_again::Msg::Languages(languages.into()));
+    });
+    settle(&mut rt);
+    let disabled = |rt: &Runtime<State>| {
+        rt.elements()
+            .iter()
+            .find(|e| e.key.as_deref() == Some("transcribe-start"))
+            .unwrap()
+            .disabled
+    };
+    assert!(disabled(&rt));
+    tap(&mut rt, "transcribe-language-hi");
+    assert!(!disabled(&rt));
+    for (search, stopped) in [("t", true), ("tel", false), ("", false)] {
+        rt.update(|s, _| {
+            s.transcribe.picker.as_mut().unwrap().search = TextEdit::new(search);
+        });
+        settle(&mut rt);
+        assert_eq!(disabled(&rt), stopped, "searching {search:?}");
+    }
+    rt.key(Key::Escape.into());
+    settle(&mut rt);
+    assert!(rt.find("transcribe-dialog").is_none());
+    isolated_process::acknowledge_pass();
+}
+
+#[test]
+fn a_meeting_without_its_recording_can_only_restore() {
+    if isolated() {
+        return;
+    }
+    let mut rt = page(false);
+    let previous = core::meetings_dir()
+        .join(ID)
+        .join("previous-transcript.json");
+    std::fs::write(previous, "{}").unwrap();
+    tap(&mut rt, &format!("more-meeting-{ID}-button"));
+    assert!(rt.find("transcribe-again").is_none());
+    assert!(rt.find("transcribe-restore").is_some());
+    isolated_process::acknowledge_pass();
+}
+
+#[test]
+fn speakers_without_times_are_not_pressable() {
+    if isolated() {
+        return;
+    }
+    let mut rt = page(false);
+    rt.update(|s, _| {
+        let mut lines = s.meetings[0].lines.to_vec();
+        for line in &mut lines {
+            line.seconds = None;
+            line.who = "Speaker A".into();
+        }
+        s.meetings[0].lines = lines.into();
+    });
+    settle(&mut rt);
+    tap(&mut rt, "line-0/transcript-speaker");
+    assert!(rt.state.meeting_ui.naming.is_none());
+    isolated_process::acknowledge_pass();
+}

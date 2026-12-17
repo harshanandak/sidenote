@@ -422,11 +422,24 @@ fn resolve_for_prompt(
     selection: Option<&transcript::Selection>,
     raw: String,
 ) -> String {
+    super::speaker_labels::Labels::load(folder).render(resolve_recorded_for_prompt(
+        root, hex, id, folder, selection, raw,
+    ))
+}
+
+fn resolve_recorded_for_prompt(
+    root: &Path,
+    hex: &Path,
+    id: &str,
+    folder: &Path,
+    selection: Option<&transcript::Selection>,
+    raw: String,
+) -> String {
     if !raw.contains("] s") {
         return raw;
     }
     let Ok(Some(session)) = super::meeting_parts::read(root, id) else {
-        return super::speakers::resolve_saved_transcript(folder, raw);
+        return super::speakers::resolve_recorded(folder, raw);
     };
     let resolved = match selection {
         Some(selection) => joined::resolve_part_speakers(hex, &selection.part_spans, &raw),

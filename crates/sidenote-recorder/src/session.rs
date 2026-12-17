@@ -17,7 +17,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Condvar, Mutex, MutexGuard,
-        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering},
         mpsc::{self, Receiver, SyncSender},
     },
     thread::{self, JoinHandle},
@@ -43,6 +43,8 @@ use crate::segment::{FRAME_SAMPLES, PauseSegmenter, SpeechFrames};
 use crate::track::TrackWriter;
 use crate::transcriber::{Chunk, LanguageHint, TranscribeError, Transcriber};
 use crate::warning::{TrackWarning, TrackWarnings};
+
+pub mod retranscribe;
 
 /// Chunks queued for the transcription worker before capture waits.
 const CHUNK_QUEUE_CAPACITY: usize = 32;
@@ -374,6 +376,8 @@ impl FinishingShared {
 struct TranscriptionProgress {
     state: Mutex<TranscriptionProgressState>,
     changed: Condvar,
+    /// Chunks taken up so far, whatever became of them.
+    chunks_taken: AtomicUsize,
 }
 
 struct TranscriptionProgressState {
@@ -397,6 +401,7 @@ impl TranscriptionProgress {
                 worker_ended: false,
             }),
             changed: Condvar::new(),
+            chunks_taken: AtomicUsize::new(0),
         }
     }
 
@@ -1057,19 +1062,7 @@ impl NativeRecorder {
                 ));
             }
         }
-        entries.sort_by_key(|entry| (entry.start_ms, source_order(entry.source)));
-        let (kept, suppressed) =
-            crate::echo_words::suppress_echo(entries, |start, end| envelope.assess(start, end));
-        let kept: Vec<TranscriptEntry> = kept
-            .into_iter()
-            .filter(|entry| {
-                !crate::announcements::is_call_announcement(
-                    entry.source,
-                    entry.start_ms,
-                    &entry.text,
-                )
-            })
-            .collect();
+        let (coalesced, suppressed) = final_entries(entries, &envelope);
         manifest.extra.insert(
             "echo_suppressed_utterances".to_owned(),
             serde_json::Value::from(suppressed),
@@ -1079,7 +1072,7 @@ impl NativeRecorder {
                 .extra
                 .insert("microphone_warning".to_owned(), serde_json::json!(warning));
         }
-        let no_speech = kept.is_empty()
+        let no_speech = coalesced.is_empty()
             && suppressed == 0
             && first_error.is_none()
             && transcription_warnings.is_empty();
@@ -1106,7 +1099,7 @@ impl NativeRecorder {
             folder,
             levels,
             base: manifest,
-            coalesced: coalesce_transcript(kept),
+            coalesced,
             capture_error,
             transcription_error,
             has_audio,
@@ -1733,6 +1726,22 @@ fn default_title(created_at_ms: u64) -> String {
         (seconds % 3_600) / 60,
         seconds % 60
     )
+}
+
+/// Turns the pass's entries into the final transcript: in order, without
+/// speaker echo and call announcements, and joined into turns. Also returns
+/// how many echoed utterances were dropped.
+fn final_entries(
+    mut entries: Vec<TranscriptEntry>,
+    envelope: &EchoEnvelope,
+) -> (Vec<TranscriptEntry>, u64) {
+    entries.sort_by_key(|entry| (entry.start_ms, source_order(entry.source)));
+    let (kept, suppressed) =
+        crate::echo_words::suppress_echo(entries, |start, end| envelope.assess(start, end));
+    let kept = kept.into_iter().filter(|entry| {
+        !crate::announcements::is_call_announcement(entry.source, entry.start_ms, &entry.text)
+    });
+    (coalesce_transcript(kept), suppressed)
 }
 
 /// Sort order for same-start entries: the remote side first.
@@ -2463,6 +2472,7 @@ fn run_transcription(
             }
             continue;
         };
+        progress.chunks_taken.fetch_add(1, Ordering::Release);
         let _backlog_job = if startup_backlog_remaining > 0 {
             startup_backlog_remaining -= 1;
             Some(BacklogJobProgress {

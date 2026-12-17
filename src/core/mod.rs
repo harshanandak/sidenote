@@ -37,6 +37,8 @@ pub mod provider;
 pub mod recording_guard;
 pub mod recording_source;
 pub mod relay_preview;
+pub mod retranscribe;
+pub mod speaker_labels;
 mod speakers;
 #[cfg(windows)]
 pub mod speech_host;
