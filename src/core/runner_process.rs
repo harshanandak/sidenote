@@ -1124,8 +1124,9 @@ mod tests {
             line.push(b'\n');
             let lines = STDOUT_CAP / 1024 + 1;
             assert_eq!(capture(line.repeat(lines)), (lines * 1023, false));
-            line.resize(STDOUT_CAP + 1, b'x');
-            assert_eq!(capture(line), (0, true));
+            let mut long = start.to_vec();
+            long.resize(STDOUT_CAP + 1, b'x');
+            assert_eq!(capture(long), (0, true));
         }
     }
     #[test]

@@ -503,6 +503,7 @@ jobs:
             core::notes::long_meetings_tests:: \
             core::notes::tests::admission::combined_contention_keeps_generate_failure_retryable \
             core::notes::tests::corruption:: core::notes::tests::review:: core::notes::tests::routing:: \
+            core::notes::tests::partial:: \
             core::notes::tests::translation::busy:: core::notes::tests::translation::failed:: \
             core::notes::tests::translation::producer:: core::relay_preview:: core::speech_host:: \
             listener::pipeline_tests:: listener::notes_environment::tests:: \
