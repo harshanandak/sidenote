@@ -635,7 +635,6 @@ fn report_prompt(
     };
     let mut inputs = Vec::new();
     for meeting in meetings {
-        // A recent meeting can still be waiting for its notes.
         let summary = || {
             if meeting.has_summary() {
                 serde_json::from_str::<Value>(&meeting.summary_raw)
@@ -1328,16 +1327,19 @@ mod reliability_tests {
     }
     #[test]
     fn prompt_keeps_a_meeting_that_has_no_summary_yet() {
-        let (data, counts) =
-            prompt_data(&[("ready", r#"{"title":"Ready"}"#), ("waiting", "")]).unwrap();
+        let (data, counts) = prompt_data(&[
+            ("1796000000000-1", r#"{"title":"Ready"}"#),
+            ("1796000000001-1", ""),
+        ])
+        .unwrap();
         assert_eq!(counts.meetings_in, 2);
         assert_eq!(data["meetings"][0]["summary"], json!({"title":"Ready"}));
-        assert_eq!(data["meetings"][1]["id"], "waiting");
+        assert_eq!(data["meetings"][1]["id"], "1796000000001-1");
         assert!(data["meetings"][1]["summary"].is_null());
     }
     #[test]
     fn prompt_still_rejects_a_damaged_summary() {
-        let error = prompt_data(&[("damaged", "{")]).unwrap_err();
+        let error = prompt_data(&[("1796000000002-1", "{")]).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
     }
 
