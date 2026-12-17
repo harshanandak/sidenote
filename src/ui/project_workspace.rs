@@ -39,7 +39,9 @@ pub enum ProjectTab {
 pub struct ProjectWorkspaceUi {
     pub tab: ProjectTab,
     pub editing_context: bool,
-    pub saving_context: bool,
+    pub next_save_id: u64,
+    pub pending_save_id: Option<u64>,
+    pub submitted_draft: Option<(String, String)>,
     pub save_error: Option<String>,
     pub editing_project_id: Option<String>,
     pub description_input: TextEdit,
@@ -50,16 +52,23 @@ pub struct ProjectWorkspaceUi {
 }
 
 impl ProjectWorkspaceUi {
-    pub(super) fn context_save_finished(&mut self, result: Result<(), String>) {
-        if !self.saving_context {
+    pub(super) fn context_save_finished(&mut self, id: u64, result: Result<(), String>) {
+        if self.pending_save_id != Some(id) {
             return;
         }
-        self.saving_context = false;
+        self.pending_save_id = None;
+        let submitted = self.submitted_draft.take();
         match result {
             Ok(()) => {
-                self.editing_context = false;
-                self.editing_project_id = None;
                 self.save_error = None;
+                let unchanged = submitted.is_some_and(|(desc, instr)| {
+                    self.description_input.text.trim() == desc
+                        && self.instructions_input.text.trim() == instr
+                });
+                if unchanged {
+                    self.editing_context = false;
+                    self.editing_project_id = None;
+                }
             }
             Err(error) => {
                 self.save_error = Some(error);
@@ -85,7 +94,8 @@ impl State {
         let mut desc_edit = TextEdit::new(&desc);
         desc_edit.focused = true;
         self.project_workspace.editing_context = true;
-        self.project_workspace.saving_context = false;
+        self.project_workspace.pending_save_id = None;
+        self.project_workspace.submitted_draft = None;
         self.project_workspace.save_error = None;
         self.project_workspace.editing_project_id = Some(project_id.to_string());
         self.project_workspace.description_input = desc_edit;
@@ -94,13 +104,14 @@ impl State {
 
     pub fn cancel_edit_project_context(&mut self) {
         self.project_workspace.editing_context = false;
-        self.project_workspace.saving_context = false;
+        self.project_workspace.pending_save_id = None;
+        self.project_workspace.submitted_draft = None;
         self.project_workspace.save_error = None;
         self.project_workspace.editing_project_id = None;
     }
 
     pub fn save_project_context(&mut self) {
-        if !self.config.features.projects || self.project_workspace.saving_context {
+        if !self.config.features.projects || self.project_workspace.pending_save_id.is_some() {
             return;
         }
         let Some(project_id) = self
@@ -134,9 +145,13 @@ impl State {
             return;
         }
         let store = self.tasks.store.clone();
-        self.project_workspace.saving_context = true;
+        self.project_workspace.next_save_id = self.project_workspace.next_save_id.wrapping_add(1);
+        let save_id = self.project_workspace.next_save_id;
+        self.project_workspace.pending_save_id = Some(save_id);
+        self.project_workspace.submitted_draft = Some((description.clone(), instructions.clone()));
         self.project_workspace.save_error = None;
-        self.publish_edit(edit_worker::Job::ProjectMeta {
+        self.publish_edit(edit_worker::Job::ProjectContext {
+            id: save_id,
             store,
             run: Box::new(move |ts| {
                 let _ = ts.update_project_core(&project_id, |core| {
@@ -270,7 +285,7 @@ fn context_card(s: &State, entry: &ProjectEntry, k: &Kit, p: Palette) -> El {
                     .items_center()
                     .child(
                         button(
-                            if s.project_workspace.saving_context {
+                            if s.project_workspace.pending_save_id.is_some() {
                                 "Saving..."
                             } else {
                                 "Save context"
@@ -909,7 +924,7 @@ mod tests {
             "Keep answers crisp and cite dates".into();
         state.save_project_context();
         assert!(state.project_workspace.editing_context);
-        assert!(state.project_workspace.saving_context);
+        assert!(state.project_workspace.pending_save_id.is_some());
 
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
@@ -924,7 +939,7 @@ mod tests {
             }
         }
         assert!(!state.project_workspace.editing_context);
-        assert!(!state.project_workspace.saving_context);
+        assert!(state.project_workspace.pending_save_id.is_none());
         assert!(state.notice.is_none(), "{:?}", state.notice);
         let cat = state.tasks.projects.area_catalog().unwrap();
         let meta = &cat.project_meta[&id];
@@ -935,6 +950,25 @@ mod tests {
         assert_eq!(
             meta.instructions.as_ref().unwrap().data.instructions,
             "Keep answers crisp and cite dates"
+        );
+
+        state.start_edit_project_context(&id);
+        state.project_workspace.description_input.text = "First draft".into();
+        state.save_project_context();
+        let pending = state.project_workspace.pending_save_id.unwrap();
+        state
+            .project_workspace
+            .context_save_finished(pending.wrapping_add(99), Ok(()));
+        assert!(state.project_workspace.editing_context);
+        assert_eq!(state.project_workspace.pending_save_id, Some(pending));
+        state.project_workspace.description_input.text = "Newer edit while saving".into();
+        state
+            .project_workspace
+            .context_save_finished(pending, Ok(()));
+        assert!(state.project_workspace.editing_context);
+        assert_eq!(
+            state.project_workspace.description_input.text,
+            "Newer edit while saving"
         );
     }
 

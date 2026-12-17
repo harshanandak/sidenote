@@ -213,6 +213,12 @@ pub enum Job {
         store: TaskStore,
         run: ProjectsAction,
     },
+    /// Correlated context save for `project_workspace` (`4b`).
+    ProjectContext {
+        id: u64,
+        store: TaskStore,
+        run: ProjectsAction,
+    },
     MemoryComment {
         store: MemoryStore,
         id: String,
@@ -238,7 +244,8 @@ impl Job {
             | Self::Redo { .. }
             | Self::Graph { .. }
             | Self::Org { .. }
-            | Self::ProjectMeta { .. } => Target::Tick,
+            | Self::ProjectMeta { .. }
+            | Self::ProjectContext { .. } => Target::Tick,
             Self::Move { .. } => self
                 .checkbox()
                 .cloned()
@@ -296,6 +303,10 @@ pub enum Completion {
     Graph(Result<Arc<core::graph::GraphSnapshot>, String>),
     Org(Result<Arc<core::orgs::OrgsSnapshot>, String>),
     ProjectMeta(Result<Box<core::Projects>, String>),
+    ProjectContext {
+        id: u64,
+        result: Result<Box<core::Projects>, String>,
+    },
     MemoryComment {
         id: String,
         comment: String,
@@ -315,7 +326,8 @@ impl Completion {
             | Self::Redo(_)
             | Self::Graph(_)
             | Self::Org(_)
-            | Self::ProjectMeta(_) => Target::Tick,
+            | Self::ProjectMeta(_)
+            | Self::ProjectContext { .. } => Target::Tick,
             Self::Task {
                 row,
                 index,
@@ -596,6 +608,10 @@ impl State {
                     Job::ProjectMeta { store, run } => {
                         Completion::ProjectMeta(run(&store).map(Box::new).map_err(hub_error))
                     }
+                    Job::ProjectContext { id, store, run } => Completion::ProjectContext {
+                        id,
+                        result: run(&store).map(Box::new).map_err(hub_error),
+                    },
                     Job::MemoryComment { store, id, comment } => {
                         let result = store.comment_proposal(&id, &comment).map_err(|e| {
                             core::validation_message(&e)
@@ -903,13 +919,21 @@ impl State {
             Completion::ProjectMeta(result) => match result {
                 Ok(projects) => {
                     self.tasks.projects = *projects;
-                    self.project_workspace.context_save_finished(Ok(()));
+                    self.refresh_areas();
+                    self.notice = None;
+                }
+                Err(error) => self.notice = Some(error),
+            },
+            Completion::ProjectContext { id, result } => match result {
+                Ok(projects) => {
+                    self.tasks.projects = *projects;
+                    self.project_workspace.context_save_finished(id, Ok(()));
                     self.refresh_areas();
                     self.notice = None;
                 }
                 Err(error) => {
                     self.project_workspace
-                        .context_save_finished(Err(error.clone()));
+                        .context_save_finished(id, Err(error.clone()));
                     self.notice = Some(error);
                 }
             },
