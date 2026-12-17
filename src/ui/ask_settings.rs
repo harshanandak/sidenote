@@ -413,6 +413,8 @@ impl State {
         }
     }
 
+    /// A running answer is compared even when the choice did not change: a one-question pick has
+    /// already gone back to the default while its answer is still streaming.
     pub fn choose_ask_pick_with_feedback(
         &mut self,
         name: String,
@@ -422,7 +424,7 @@ impl State {
         let before = (self.ask_runner_name().map(str::to_owned), self.ask_model());
         self.choose_ask_pick(name, model);
         let after = (self.ask_runner_name().map(str::to_owned), self.ask_model());
-        if before != after {
+        if before != after || self.asks.contains_key(&self.ask_key()) {
             self.ask_switch_feedback(tx);
         }
     }
@@ -445,7 +447,7 @@ impl State {
         let before = (self.ask_runner_name().map(str::to_owned), self.ask_model());
         self.choose_ask_default();
         let after = (self.ask_runner_name().map(str::to_owned), self.ask_model());
-        if before != after {
+        if before != after || self.asks.contains_key(&self.ask_key()) {
             self.ask_switch_feedback(tx);
         }
     }

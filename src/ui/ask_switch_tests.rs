@@ -2953,6 +2953,13 @@ fn ask_switch_feedback_matches_pending_idle_and_empty_threads() {
         "switching back to the running agent makes no toast"
     );
     assert!(rt.state.ask_switch_toast.is_none());
+    rt.update(|s, _| s.choose_ask_pick(codex.clone(), codex_model.clone()));
+    rt.update(|s, tx| s.choose_ask_pick_with_feedback(codex.clone(), codex_model.clone(), tx));
+    assert_eq!(
+        rt.state.ask_switch_toast.as_deref(),
+        Some(MEETING),
+        "picking the next agent again still offers the switch"
+    );
     rt.update(|s, _| {
         s.asks.remove(MEETING);
     });
