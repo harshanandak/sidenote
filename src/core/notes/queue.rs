@@ -353,7 +353,41 @@ fn job_input(
         _ => Ok(None),
     }
 }
+#[cfg(all(test, windows))]
+thread_local! {
+    static TEST_NOW: std::cell::Cell<Option<i64>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(all(test, windows))]
+pub(super) struct ClockGuard(Option<i64>);
+
+#[cfg(all(test, windows))]
+impl ClockGuard {
+    pub(super) fn set(now_ms: i64) -> Self {
+        Self(TEST_NOW.replace(Some(now_ms)))
+    }
+
+    pub(super) fn advance(&self, delta_ms: i64) {
+        let next = TEST_NOW
+            .get()
+            .expect("test clock not set")
+            .saturating_add(delta_ms);
+        TEST_NOW.set(Some(next));
+    }
+}
+
+#[cfg(all(test, windows))]
+impl Drop for ClockGuard {
+    fn drop(&mut self) {
+        TEST_NOW.set(self.0);
+    }
+}
+
 fn now() -> i64 {
+    #[cfg(all(test, windows))]
+    if let Some(now_ms) = TEST_NOW.get() {
+        return now_ms;
+    }
     chrono::Utc::now().timestamp_millis()
 }
 fn jobs(root: &Path) -> PathBuf {
@@ -1702,6 +1736,7 @@ pub(super) fn drain_locked(
                 );
                 before.message = WAITING_FOR_TRANSCRIPT.into();
                 store_io::write(&job_path(root, &id), &before)?;
+                deferred.insert(id);
                 continue;
             }
             before.transcript_revision = job.transcript_revision;

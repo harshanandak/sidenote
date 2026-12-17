@@ -293,7 +293,7 @@
 
   "src/core/notes/tests/attempt.rs": "25a8bc5a4befed14582042d18d40312f9a9c33f1bbdfc832367c80d31db32aef",
 
-  "src/core/notes/tests/corruption.rs": "46c2c136d70d391b418b8f7ebcb3153ca538dd1dea92cfeb0ae86d2d2f0f09c7",
+  "src/core/notes/tests/corruption.rs": "d48400d4db6732cee632c4d871402b3493162895cd902e406d29e246841ffc0b",
 
   "src/core/notes/tests/edited_summary.rs": "38401d29976c56363ce32955889c4f53cf418dc11c99f6ba325fffade16235cb",
 
@@ -305,7 +305,7 @@
 
   "src/core/notes/tests/passes.rs": "9dd4532e83041496af279c83077c7f927a2362103fbeacf46251e3e854b51665",
 
-  "src/core/notes/tests/review.rs": "857fcf69160dfae6a0741873e6ce298b255b0f35dff05969f61510fccb2487fd",
+  "src/core/notes/tests/review.rs": "756f7083c89b1ffee3d99e85777e0d395a6eb56872c4031fca7f7df9ce51d9ad",
 
   "src/core/notes/tests/routing.rs": "c6baec4837e12da2be5af49ecb96495c6f87f69d54e4ef61ca71676c46e6c62b",
 
