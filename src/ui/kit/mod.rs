@@ -6,6 +6,7 @@ pub mod avatar;
 pub mod button;
 pub mod card;
 pub mod chip;
+pub mod dialog;
 pub mod empty_state;
 pub mod icon_button;
 pub mod list_row;
@@ -22,4 +23,4 @@ pub mod tabs;
 pub mod toast;
 pub mod tokens;
 
-pub use rune_kit::State as ControlState;
+pub use rune_kit::{Kit, State as ControlState};

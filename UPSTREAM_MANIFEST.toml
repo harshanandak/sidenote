@@ -155,6 +155,11 @@ upstream = [
 ported = ["3c39a2ef3de40048088335c9e22f86084e57ce4b", "b09efa75e0becc094ecad1067b54ea73dd21279e", "80b2f786e4b040e903d80ce06b99e8acd9a42b5e", "f6c628d5cca4f8017a814e4b93229b817ac5b8fd", "220f9d4fbff3b10371851949fc669e64920e4824", "7acd38de591aa2ae7bc2238ddd12e22afbe5d6ce"]
 
 [[files]]
+local = "crates/sidenote-recorder/src/session/retranscribe.rs"
+upstream = ["src/meeting/retranscribe.rs@687607537b2811c9ce6b7694671c4d829f2a5245"]
+ported = ["687607537b2811c9ce6b7694671c4d829f2a5245"]
+
+[[files]]
 local = "crates/sidenote-recorder/src/silence_phrase.rs"
 upstream = ["src/transcription/subtitle_credits.rs@fdc7ac86d009f8409d1b6aff4608352504299d1b"]
 

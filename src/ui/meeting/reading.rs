@@ -29,7 +29,7 @@ pub fn return_key(origin: &str) -> String {
     }
 }
 
-pub fn menu_items(_s: &State, m: &Meeting, menu: El, p: Palette) -> El {
+pub fn menu_items(s: &State, m: &Meeting, menu: El, p: Palette) -> El {
     let id = m.id.clone();
     let has_transcript = !m.lines.is_empty();
     menu.child(
@@ -46,6 +46,7 @@ pub fn menu_items(_s: &State, m: &Meeting, menu: El, p: Palette) -> El {
         );
         s.question.focused = true;
     }))
+    .children(super::transcribe_again::menu_rows(s, m, p))
 }
 
 fn fact(icon: &'static rune::Icon, p: Palette) -> El {
@@ -359,6 +360,7 @@ fn header(
         facts_items.push(people_fact(people.join(", "), p));
     }
     facts_items.extend(project::reading_chip(s, k, &m.id, p, layer));
+    facts_items.extend(super::transcribe_again::progress(s, m, p));
     note_frame::NoteFrame {
         key_prefix: "meeting",
         title: &m.title,
