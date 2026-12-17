@@ -634,6 +634,22 @@ fn saving_and_cancelling_exclude_each_other() {
 }
 
 #[test]
+fn an_empty_list_of_languages_has_a_reason() {
+    assert_eq!(languages_of(&[], false), Err(NoLanguages::NoModel));
+    assert_eq!(languages_of(&[], true), Err(NoLanguages::Unknown));
+    let model = SpeechModel {
+        id: "whisper",
+        languages: &["hi"],
+        path: PathBuf::new(),
+    };
+    for unchecked in [false, true] {
+        let found = languages_of(std::slice::from_ref(&model), unchecked).unwrap();
+        assert_eq!(found.len(), 1, "a model that was found is still offered");
+        assert_eq!(found[0].code, "hi");
+    }
+}
+
+#[test]
 fn a_model_that_obeys_the_language_goes_first() {
     let model = |id, languages| SpeechModel {
         id,
