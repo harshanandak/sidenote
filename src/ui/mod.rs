@@ -1224,6 +1224,27 @@ impl State {
         }
     }
 
+    pub(crate) fn sync_partial_summary(&mut self) -> bool {
+        let target = self
+            .selected
+            .as_deref()
+            .and_then(|id| self.meetings.iter().find(|m| m.id == id))
+            .filter(|m| {
+                m.device.is_none()
+                    && !self.live_open
+                    && !self.check_open
+                    && !self.memory_open
+                    && !self.hex_open
+                    && self.view == tasks::View::Meetings
+                    && self.meeting_tab == meeting::Tab::Summary
+                    && notes_status::job_running(self, m)
+            })
+            .map(|m| m.id.clone());
+        self.meeting_ui
+            .partial
+            .sync(target.as_deref(), &self.store.root, self.scan_tx.as_ref())
+    }
+
     pub fn select(&mut self, id: &str, tx: &mut Tx) {
         if self.launch_preview.is_some() {
             return;
@@ -2773,6 +2794,9 @@ fn apply_pending(s: &mut State, headless: bool, tx: &mut Tx) -> (bool, usize) {
             changed |= s.apply_memory_result(memory);
         }
     }
+    if let Some((id, generation, text)) = s.scan_tx.as_ref().and_then(|h| h.take_partial()) {
+        changed |= s.meeting_ui.partial.apply(id, generation, text);
+    }
     let mut events = 0;
     for _ in 0..8 {
         if !headless && events > 0 && Instant::now() >= deadline {
@@ -2834,6 +2858,7 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         *now = clock;
     }
     let (mut changed, _) = apply_pending(s, headless, tx);
+    changed |= s.sync_partial_summary();
     if let Some(handle) = &s.scan_tx {
         handle.watch([s.selected.as_deref(), hex::recording_id(s).as_deref()]);
     }
