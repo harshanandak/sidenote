@@ -349,20 +349,43 @@ fn meeting_project_id(
         .and_then(|v| v.get("project"))
         .and_then(Value::as_str)
         .map(Assignment::Project);
-    catalog
-        .resolve_target(
-            projects,
-            &key,
-            &baseline,
-            retained,
-            raw.as_deref().unwrap_or(UNSORTED),
-        )
-        .and_then(|t| t.project_id)
-        .or_else(|| {
-            raw.as_deref()
-                .and_then(|n| catalog.project(projects, n))
-                .map(|p| p.id.clone())
-        })
+    match catalog.resolve_target(
+        projects,
+        &key,
+        &baseline,
+        retained,
+        raw.as_deref().unwrap_or(UNSORTED),
+    ) {
+        Some(target) => target.project_id,
+        None => raw
+            .as_deref()
+            .and_then(|n| catalog.project(projects, n))
+            .map(|p| p.id.clone()),
+    }
+}
+
+fn extract_meeting_ref(reference: &str) -> Option<&str> {
+    let t = reference.trim();
+    if let Some(inner) = t.strip_prefix("[[").and_then(|s| s.strip_suffix("]]")) {
+        let (id, ts) = inner
+            .split_once('@')
+            .map_or((inner, None), |(i, ts)| (i, Some(ts)));
+        let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+        let ok_id = id
+            .split_once('-')
+            .is_some_and(|(a, b)| digits(a) && digits(b));
+        let ok_ts = ts.is_none_or(|t| {
+            t.split_once(':').is_some_and(|(m, s)| {
+                digits(m) && s.len() == 2 && s.parse::<u8>().is_ok_and(|n| n < 60)
+            })
+        });
+        return (ok_id && ok_ts).then_some(id);
+    }
+    (!t.is_empty()
+        && !t.contains(['[', ']', '@'])
+        && t.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')))
+    .then_some(t)
 }
 
 fn authorized_refs(meetings: &[&Meeting]) -> BTreeSet<String> {
@@ -376,7 +399,9 @@ fn authorized_refs(meetings: &[&Meeting]) -> BTreeSet<String> {
 
 fn sources_allowed(r: &MemoryRecord, allowed: &BTreeSet<String>) -> bool {
     r.sources.iter().all(|s| match s {
-        MemorySource::Meeting { reference } => allowed.contains(reference),
+        MemorySource::Meeting { reference } => {
+            extract_meeting_ref(reference).is_some_and(|id| allowed.contains(id))
+        }
         MemorySource::Kb { .. } => true,
     })
 }
@@ -384,9 +409,10 @@ fn sources_allowed(r: &MemoryRecord, allowed: &BTreeSet<String>) -> bool {
 fn filter_memory<'a>(memory: &[&'a MemoryRecord], meetings: &[&Meeting]) -> Vec<&'a MemoryRecord> {
     let allowed = authorized_refs(meetings);
     let cites = |r: &MemoryRecord| {
-        r.sources.iter().any(
-            |s| matches!(s, MemorySource::Meeting { reference } if allowed.contains(reference)),
-        )
+        r.sources.iter().any(|s| {
+            matches!(s, MemorySource::Meeting { reference }
+                if extract_meeting_ref(reference).is_some_and(|id| allowed.contains(id)))
+        })
     };
     memory
         .iter()

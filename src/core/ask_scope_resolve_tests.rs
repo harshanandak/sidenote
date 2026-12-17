@@ -129,6 +129,8 @@ fn canary_resolve_scope_isolates_meetings_instructions_and_memory_per_scope() {
     let m_dismissed = mk_meeting("1700000000006-1", "Dismissed", "CANARY_DISMISSED", "TRX_D");
     let m_suppressed = mk_meeting("1700000000007-1", "Deleted", "CANARY_SUPPRESSED", "TRX_S");
 
+    let m_area_only = mk_meeting("1700000000008-1", "Area Only", "CANARY_AREA_ONLY", "TRX_AO");
+
     let mut projects = Projects::default();
     let proj_a = add_project(
         &mut projects,
@@ -137,6 +139,18 @@ fn canary_resolve_scope_isolates_meetings_instructions_and_memory_per_scope() {
         "INSTR_PROJ_A",
     );
     let _proj_b = add_project(&mut projects, "Beta", areas::Status::Active, "INSTR_PROJ_B");
+    projects.other.insert(
+        "area:area-1".into(),
+        serde_json::to_value(areas::Area {
+            schema_version: 1,
+            id: "area-1".into(),
+            name: "Operations".into(),
+            aliases: Default::default(),
+            status: areas::Status::Active,
+            extra: Default::default(),
+        })
+        .unwrap(),
+    );
     projects
         .meeting_projects
         .insert(m_proj_a.id.clone(), "Alpha".into());
@@ -146,6 +160,24 @@ fn canary_resolve_scope_isolates_meetings_instructions_and_memory_per_scope() {
     projects
         .meeting_projects
         .insert(m_suppressed.id.clone(), "Alpha".into());
+    projects
+        .meeting_projects
+        .insert(m_area_only.id.clone(), "Alpha".into());
+    let area_only_baseline =
+        areas::meeting_baseline(&projects, &Pipeline::default(), &m_area_only.id);
+    projects.other.insert(
+        format!("area-link:{}", areas::meeting_key(&m_area_only.id)),
+        serde_json::to_value(areas::Link {
+            schema_version: 1,
+            target: areas::Target {
+                area_id: "area-1".into(),
+                project_id: None,
+            },
+            baseline: area_only_baseline,
+            extra: Default::default(),
+        })
+        .unwrap(),
+    );
 
     let mut graph = GraphSnapshot::default();
     graph.teams.insert(
@@ -276,24 +308,32 @@ fn canary_resolve_scope_isolates_meetings_instructions_and_memory_per_scope() {
         ),
     );
 
+    let cite_a = format!("[[{}@00:05]]", m_proj_a.id);
+    let cite_b = format!("[[{}]]", m_proj_b.id);
+    let cite_team = format!("[[{}@01:20]]", m_team_a.id);
+    let cite_org = format!("[[{}]]", m_org_a.id);
+    let cite_person = format!("[[{}@00:42]]", m_person_a.id);
+    let cite_suppressed = format!("[[{}@00:10]]", m_suppressed.id);
+    let cite_multi = format!("[[{}]] [[{}]]", m_proj_a.id, m_proj_b.id);
     let memory = vec![
-        mk_memory("m1", "MEM_PROJ_A_OK", Some("Alpha"), &[&m_proj_a.id]),
+        mk_memory("m1", "MEM_PROJ_A_OK", Some("Alpha"), &[&cite_a]),
         mk_memory(
             "m2",
             "MEM_CROSS_SCOPE_LEAK",
             Some("Alpha"),
-            &[&m_proj_a.id, &m_proj_b.id],
+            &[&cite_a, &cite_b],
         ),
         mk_memory(
             "m3",
             "MEM_SUPPRESSED_LEAK",
             Some("Alpha"),
-            &[&m_suppressed.id],
+            &[&cite_suppressed],
         ),
-        mk_memory("m4", "MEM_TEAM_A_OK", None, &[&m_team_a.id]),
-        mk_memory("m5", "MEM_ORG_A_OK", None, &[&m_org_a.id]),
-        mk_memory("m6", "MEM_PERSON_A_OK", None, &[&m_person_a.id]),
-        mk_memory("m7", "MEM_OTHER_LEAK", Some("Beta"), &[&m_proj_b.id]),
+        mk_memory("m4", "MEM_TEAM_A_OK", None, &[&cite_team]),
+        mk_memory("m5", "MEM_ORG_A_OK", None, &[&cite_org]),
+        mk_memory("m6", "MEM_PERSON_A_OK", None, &[&cite_person]),
+        mk_memory("m7", "MEM_OTHER_LEAK", Some("Beta"), &[&cite_b]),
+        mk_memory("m8", "MEM_MULTI_LEAK", Some("Alpha"), &[&cite_multi]),
     ];
 
     let all_meetings = vec![
@@ -304,6 +344,7 @@ fn canary_resolve_scope_isolates_meetings_instructions_and_memory_per_scope() {
         m_person_a.clone(),
         m_dismissed.clone(),
         m_suppressed.clone(),
+        m_area_only.clone(),
     ];
     let suppressed = BTreeSet::from([m_suppressed.id.clone()]);
     let pipeline = Pipeline::default();
