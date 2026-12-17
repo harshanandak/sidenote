@@ -685,6 +685,7 @@ mod tests {
         let meeting = Meeting {
             folder: Default::default(),
             device: None,
+            source_device_id: None,
             id: "100-1".into(),
             title: "Launch".into(),
             diary_title: "Launch".into(),

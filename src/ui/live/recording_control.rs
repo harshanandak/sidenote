@@ -2466,6 +2466,7 @@ mod tests {
         .save(&core::state_dir())
         .unwrap();
         state.meetings.push(core::Meeting {
+            source_device_id: None,
             id: SAVED_ID.into(),
             folder: core::meetings_dir().join(SAVED_ID),
             device: None,
@@ -2730,6 +2731,7 @@ mod tests {
         session.save(&core::state_dir()).unwrap();
         if !state.meetings.iter().any(|m| m.id == id) {
             state.meetings.push(core::Meeting {
+                source_device_id: None,
                 id: id.clone(),
                 folder: core::meetings_dir().join(&id),
                 device: None,

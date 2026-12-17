@@ -36,6 +36,7 @@ fn page(lines: Vec<core::Line>, size: (f32, f32), dark: bool) -> Runtime<State> 
     state.theme_mode = core::ThemeMode::System;
     scene_agents(&mut state, &["codex"]);
     state.meetings = vec![Meeting {
+        source_device_id: None,
         id: ID.into(),
         folder: core::meetings_dir().join(ID),
         title: "Map workshop".into(),

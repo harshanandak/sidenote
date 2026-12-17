@@ -468,6 +468,7 @@ mod tests {
         Meeting {
             folder: Default::default(),
             device: None,
+            source_device_id: None,
             id: "synthetic-meeting".into(),
             title: "Paper workshop".into(),
             diary_title: "Paper workshop".into(),

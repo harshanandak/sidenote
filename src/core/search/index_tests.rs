@@ -15,6 +15,7 @@ fn meeting(id: &str, title: &str, summary: &str, notes: &str, raw: &str, line: &
     Meeting {
         folder: Default::default(),
         device: None,
+        source_device_id: None,
         id: id.into(),
         title: title.into(),
         diary_title: title.into(),
