@@ -85,6 +85,15 @@ fn tap(rt: &mut Runtime<State>, key: &str) {
     settle(rt);
 }
 
+/// What the picker says in place of its languages.
+fn picker_words(rt: &Runtime<State>) -> String {
+    let elements = rt.elements();
+    let empty = elements
+        .iter()
+        .find(|e| e.key.as_deref() == Some("transcribe-empty"));
+    empty.and_then(|e| e.text.clone()).unwrap().to_string()
+}
+
 fn speakers(rt: &mut Runtime<State>) -> Vec<String> {
     rt.update(|s, _| s.meetings = core::scan().0);
     settle(rt);
@@ -195,6 +204,30 @@ fn the_language_picker_needs_a_choice_and_narrows_as_you_type() {
     rt.key(Key::Escape.into());
     settle(&mut rt);
     assert!(rt.find("transcribe-dialog").is_none());
+    isolated_process::acknowledge_pass();
+}
+
+/// Nothing sits beside the test binary, so the real lookup finds no speech worker.
+#[test]
+fn the_language_picker_says_when_the_speech_worker_is_missing() {
+    if isolated() {
+        return;
+    }
+    let mut rt = page(true);
+    tap(&mut rt, &format!("more-meeting-{ID}-button"));
+    tap(&mut rt, "transcribe-again");
+    let found = loop {
+        let wait = std::time::Duration::from_secs(30);
+        if let crate::ui::Event::TranscribeAgain(found) =
+            rt.state.events_rx.recv_timeout(wait).unwrap()
+        {
+            break found;
+        }
+    };
+    rt.update(|s, _| s.transcribe_message(found));
+    settle(&mut rt);
+    let words = picker_words(&rt);
+    assert!(words.contains("speech worker is missing"), "{words}");
     isolated_process::acknowledge_pass();
 }
 
