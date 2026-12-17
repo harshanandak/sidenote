@@ -495,18 +495,20 @@ impl<'a> Target<'a> {
     }
 }
 
-fn next_readable(target: &Target<'_>, parts: &[PartFiles]) -> Option<String> {
-    let Some(s) = &target.session else {
-        return parts.first()?.readable.clone();
+fn next_readable(t: &Target<'_>, rec_dir: &Path, parts: &[PartFiles]) -> Option<(String, String)> {
+    let Some(s) = &t.session else {
+        let raw = parts.first()?.readable.clone()?;
+        let rec = super::speakers::resolve_recorded(&t.folder, raw.clone());
+        return Some((raw, rec));
     };
-    let (mut out, mut off) = (String::new(), 0u64);
+    let (mut raw, mut off) = (String::new(), 0u64);
     for (p, m) in parts.iter().zip(&s.parts) {
-        if let Some(t) = p.live.as_deref().map(notes::render_joined_transcript) {
-            out.push_str(&notes::shift_transcript(&t, off).ok()?);
+        if let Some(txt) = p.live.as_deref().map(notes::render_joined_transcript) {
+            raw.push_str(&notes::shift_transcript(&txt, off).ok()?);
         }
         off = off.saturating_add(m.duration_ms);
     }
-    Some(out)
+    Some((raw.clone(), s.prepared_text(rec_dir, raw)))
 }
 
 /// Only one run or restore at a time, in this process or another.
@@ -630,14 +632,19 @@ fn run_in(
         })
         .collect::<io::Result<_>>()
         .map_err(|_| SAVE_FAILED)?;
-    let next_raw = next_readable(&target, &parts);
+    let next_pair = next_readable(&target, recordings, &parts);
+    let next_ref = next_pair.as_ref().map(|(r, c)| (r.as_str(), c.as_str()));
+    let labels = match speaker_labels::Labels::without_lines(&target.folder, next_ref) {
+        Ok(bytes) => bytes.and_then(|b| String::from_utf8(b).ok()),
+        Err(e) if e.kind() == io::ErrorKind::Unsupported => {
+            return Err("Update Sidenote on this device to transcribe this meeting again.".into());
+        }
+        Err(_) => None,
+    };
     let next = Saved {
         parts,
         joined: None,
-        labels: speaker_labels::Labels::without_lines(&target.folder, next_raw.as_deref())
-            .ok()
-            .flatten()
-            .and_then(|labels| String::from_utf8(labels).ok()),
+        labels,
         notes_job: None,
     };
     if !handle.start_saving() {

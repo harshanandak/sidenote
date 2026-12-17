@@ -893,3 +893,16 @@ fn retranscribe_keeps_matching_undiarized_person_id_and_drops_line_links() {
     f.restore(&after).unwrap();
     assert_eq!(text(folder.join(speaker_labels::FILE)), saved_labels);
 }
+
+#[test]
+fn retranscribe_aborts_on_future_speaker_labels_schema_without_clearing_file() {
+    let f = Fixture::new();
+    let meeting = f.plain();
+    let folder = meeting.folder.clone();
+    let future = r#"{"schema":99,"names":{"Them":"Future"}}"#;
+    fs::write(folder.join(speaker_labels::FILE), future).unwrap();
+    let err = f.run(&meeting, "naye shabd").unwrap_err();
+    assert!(matches!(err, Failure::Failed(ref m) if m.contains("Update Sidenote")));
+    assert_eq!(text(folder.join(speaker_labels::FILE)), future);
+    assert_eq!(text(folder.join(READABLE)), OLD_READABLE);
+}
