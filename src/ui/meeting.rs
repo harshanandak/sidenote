@@ -18,6 +18,7 @@ use sidenote::core::{self, Meeting, Point};
 use std::{borrow::Cow, collections::HashMap, ops::Range, rc::Rc, sync::Arc};
 pub(super) mod note_frame;
 pub(super) mod paragraphs;
+pub(in crate::ui) mod partial;
 pub(super) mod reading;
 mod sections;
 pub(super) mod speaker_names;
@@ -34,6 +35,7 @@ pub struct ReadingUi {
     transcript_window: std::cell::RefCell<Option<Rc<TranscriptWindow>>>,
     transcript_anchor: Option<(String, bool, String)>,
     naming: Option<speaker_names::Naming>,
+    pub(in crate::ui) partial: partial::Preview,
     pub window_h: std::cell::Cell<f32>,
 }
 impl ReadingUi {
@@ -55,6 +57,7 @@ impl ReadingUi {
             transcript_window: Default::default(),
             transcript_anchor: None,
             naming: None,
+            partial: partial::Preview::default(),
             window_h: std::cell::Cell::new(800.0),
         }
     }
@@ -1424,16 +1427,17 @@ fn summary_fingerprint(m: &Meeting, summary: &core::Summary) -> u64 {
 }
 
 fn summary_sections(s: &State, m: &Meeting, p: Palette, mut body: El) -> El {
-    let draft = draft_summary(m);
+    let live = partial::shown(s, m);
+    let draft = live.map(partial::as_summary).or_else(|| draft_summary(m));
     let is_draft = draft.is_some();
     let summary = draft.as_ref().unwrap_or(&m.summary);
     if is_draft {
-        body = body.child(
-            roles::META
-                .wrap(DRAFT_NOTICE, p.soft)
-                .key("draft-summary-notice")
-                .mt(16.0),
-        );
+        let (notice, key) = if live.is_some() {
+            (partial::UNFINISHED_NOTICE, "partial-summary-notice")
+        } else {
+            (DRAFT_NOTICE, "draft-summary-notice")
+        };
+        body = body.child(roles::META.wrap(notice, p.soft).key(key).mt(Space::X16));
     }
     if !m.has_summary() && !is_draft {
         if !m.lines.is_empty() {

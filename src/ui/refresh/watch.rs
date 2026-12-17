@@ -103,12 +103,20 @@ pub(super) fn event_hint(path: &Path, roots: &Roots) -> Option<Hint> {
     hint(path, roots)
 }
 
+pub(super) fn is_partial_path(path: &Path, state: &Path) -> bool {
+    path.strip_prefix(state)
+        .is_ok_and(|relative| relative.starts_with("local/notes-partial"))
+}
+
 fn hint(path: &Path, roots: &Roots) -> Option<Hint> {
     if roots.all().iter().any(|root| root.starts_with(path)) {
         return Some(Hint::AllRoots);
     }
     if path.starts_with(&roots.meetings) {
         return Some(Hint::AllRoots);
+    }
+    if is_partial_path(path, &roots.state) {
+        return None;
     }
     if meeting_state_path(path, &roots.state) {
         return Some(Hint::Root(roots.meetings.clone()));
@@ -170,6 +178,7 @@ mod tests {
             Some(Hint::AllRoots)
         ));
         assert!(event_hint(Path::new("/outside/file.json"), &roots).is_none());
+        assert!(event_hint(Path::new("/state/local/notes-partial/1.json"), &roots).is_none());
         assert!(metadata_path(
             Path::new("/state/memory/memory.json"),
             &roots.state

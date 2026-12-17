@@ -582,11 +582,10 @@ fn legacy_comments(s: &State, p: Palette) -> Option<El> {
                     .child(
                         button("Edit", format!("memory-legacy-edit-{id}"), false, p).on_press(
                             move |s: &mut State| {
-                                if s.block_comment_change(None) {
+                                if !s.try_open_memory_detail(&edit, false) {
                                     return;
                                 }
                                 s.memory.tab = Tab::All;
-                                s.open_memory_detail(&edit, false);
                                 s.memory_edit_start(&edit);
                             },
                         ),
