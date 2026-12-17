@@ -119,7 +119,7 @@ impl GraphSnapshot {
     }
 
     fn walk(&self, start: &str) -> (String, Option<Vec<String>>) {
-        let (mut cur, mut path) = (start.to_string(), Vec::new());
+        let (mut cur, mut path) = (start.to_string(), Vec::<String>::new());
         while let Some(m) = self.merges.get(&cur).filter(|r| r.data.active) {
             if let Some(pos) = path.iter().position(|id| id == &cur) {
                 let mut cyc = path[pos..].to_vec();
