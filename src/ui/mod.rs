@@ -25,6 +25,7 @@ mod home;
 mod icons;
 #[cfg(any(test, all(windows, feature = "idle-cpu-proof")))]
 mod idle_cpu;
+mod import;
 #[cfg(test)]
 #[path = "../../tests/common/isolated_process.rs"]
 mod isolated_process;
@@ -211,6 +212,7 @@ pub enum Event {
     Hex(hex::Msg),
     Models(models::Msg),
     McpConnected(mcp_connect::Update),
+    Import(import::Msg),
     /// The scan, its errors, and the pipeline's `tasks.json` of each meeting.
     Refreshed(refresh::Result),
     Progress {
@@ -438,6 +440,7 @@ pub struct State {
     pub hex: hex::HexState,
     recording_timing: recording_timing::Last,
     pub connection: mcp_connect::Connection,
+    import: import::Import,
     pub tasks: tasks::TasksState,
     /// Under 820 points wide. The view records it for handlers.
     pub narrow: Cell<bool>,
@@ -893,6 +896,7 @@ impl State {
             hex: hex::HexState::default(),
             recording_timing: recording_timing::Last::default(),
             connection: mcp_connect::Connection::default(),
+            import: import::Import::default(),
             tasks,
             narrow: Cell::new(false),
             viewport_h: Cell::new(600.0),
@@ -2045,6 +2049,7 @@ impl State {
             Event::Hex(msg) => self.hex_apply(msg),
             Event::Models(msg) => self.model_event(msg),
             Event::Annotations(msg) => self.apply_annotations(msg),
+            Event::Import(msg) => self.import_event(msg),
             Event::McpConnected(result) => {
                 self.connection.busy = false;
                 self.connection.agents = result.agents;
@@ -2701,6 +2706,7 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         s.memory.bulk_toast_action = action;
         changed = true;
     }
+    changed |= s.import_tick(tx);
     let minute = s
         .last_updated
         .map(|at| at.elapsed().as_secs() / 60)
@@ -4417,6 +4423,9 @@ fn core_spec() -> AppSpec<State> {
             }),
             ("settings-general", |s| {
                 hex::settings::scene(s, "settings-general")
+            }),
+            ("settings-import", |s| {
+                hex::settings::scene(s, "settings-import")
             }),
             ("settings-experimental", |s| {
                 hex::settings::scene(s, "settings-experimental")

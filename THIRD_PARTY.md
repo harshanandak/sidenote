@@ -274,6 +274,7 @@ below are an inference from those terms and the package declarations.
 | objc2-symbols | 0.2.2 | MIT | Compatible permissive option |
 | objc2-ui-kit | 0.2.2 | MIT | Compatible permissive option |
 | objc2-uniform-type-identifiers | 0.2.2 | MIT | Compatible permissive option |
+| objc2-uniform-type-identifiers | 0.3.2 | Zlib OR Apache-2.0 OR MIT | Compatible permissive option |
 | objc2-user-notifications | 0.2.2 | MIT | Compatible permissive option |
 | once_cell | 1.21.4 | MIT OR Apache-2.0 | Compatible permissive option |
 | orbclient | 0.3.55 | MIT | Compatible permissive option |
@@ -335,6 +336,7 @@ below are an inference from those terms and the package declarations.
 | regex-automata | 0.4.18 | MIT OR Apache-2.0 | Compatible permissive option |
 | regex-syntax | 0.8.11 | MIT OR Apache-2.0 | Compatible permissive option |
 | renderdoc-sys | 1.1.0 | MIT OR Apache-2.0 | Compatible permissive option |
+| rfd | 0.18.0 | MIT | Compatible permissive option |
 | ring | 0.17.14 | Apache-2.0 AND ISC | Compatible, retain both notices |
 | rmcp | 3.9.0 | Apache-2.0 | Compatible permissive option |
 | rune | 0.0.1 | MIT | Compatible permissive option |
