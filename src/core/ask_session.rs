@@ -21,6 +21,7 @@ const IDLE: Duration = Duration::from_secs(600);
 const MEETING_IDLE: Duration = Duration::from_secs(120);
 const WARMUP: &str = "Reply exactly Ready. This is a synthetic connection warm-up. Do not use tools, read files, or take actions.";
 const CAP: usize = 4 * 1024 * 1024;
+/// A session past this starts over, unless one full prompt is itself so large that it would restart every turn.
 const PROMPT_SESSION_CAP: usize = 400_000;
 static ACTOR: OnceLock<mpsc::Sender<Work>> = OnceLock::new();
 static CLOSED: AtomicBool = AtomicBool::new(true);
@@ -410,7 +411,6 @@ fn plan_turn(session: &Session, prompt: &Prompt, target: &Answerer) -> TurnPlan 
     };
     let sent = session.sent_chars.saturating_add(text.chars().count());
     if !fresh_session && sent > PROMPT_SESSION_CAP {
-        // A prompt that is itself near the cap would otherwise restart the agent on every turn.
         let whole = full();
         if sent > whole.chars().count().saturating_mul(2) {
             text = whole;
