@@ -16,7 +16,7 @@ fn digest(data: &Revision) -> io::Result<String> {
 fn valid_id(id: &str) -> bool {
     id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit())
 }
-fn validate(data: &Revision) -> io::Result<()> {
+fn validate(data: &Revision, allow_legacy_status: bool) -> io::Result<()> {
     let t = &data.transcript;
     if t.schema != "transcript.segments.v1"
         || t.input_checksum.is_empty()
@@ -93,15 +93,29 @@ fn validate(data: &Revision) -> io::Result<()> {
     }
     if let Some(mut coverage) = coverage {
         let recorded = serde_json::to_value(&coverage)?;
+        let reasons = super::super::fallback::read(data)?;
         let mut expected = data.clone();
         expected.transcript.segments = data.alternatives.clone();
         super::reconciliation::reconcile(&mut expected.transcript, &t.baseline, &mut coverage);
-        super::super::fallback::attach(&mut expected, &super::super::fallback::read(data)?)?;
+        super::super::fallback::attach(&mut expected, &reasons)?;
         if serde_json::to_value(&coverage)? != recorded {
             return Err(store_io::invalid("Invalid overlap receipt"));
         }
         super::gaps::validate(data, &mut expected, &coverage)
             .map_err(|_| store_io::invalid("Invalid marked gap evidence"))?;
+        if allow_legacy_status {
+            for (rebuilt, stored) in expected.transcript.segments.iter_mut().zip(&t.segments) {
+                if rebuilt.status != stored.status
+                    && super::super::fallback::accepts_stored_status(
+                        &rebuilt.status,
+                        &stored.status,
+                        &reasons,
+                    )
+                {
+                    rebuilt.status = stored.status.clone();
+                }
+            }
+        }
         check = expected.transcript;
     } else {
         reconcile(&mut check, &t.baseline);
@@ -131,7 +145,7 @@ fn write_revision(dir: &Path, data: &Revision, select: bool) -> io::Result<Strin
     if current.to_string() != data.generation {
         return Err(store_io::invalid("Stale routing generation"));
     }
-    validate(data)?;
+    validate(data, false)?;
     let revision = digest(data)?;
     let bytes = serde_json::to_vec(data)?;
     if bytes.len() as u64 > MAX {
@@ -211,7 +225,7 @@ pub fn load(dir: &Path, chosen: Option<&str>) -> io::Result<Option<(String, Revi
     if digest(&data)? != id {
         return Err(store_io::invalid("Revision checksum mismatch"));
     }
-    validate(&data)?;
+    validate(&data, true)?;
     Ok(Some((id, data)))
 }
 
@@ -270,5 +284,168 @@ mod tests {
         data.generation = "2".into();
         commit(dir, &data).unwrap();
         assert_eq!(std::fs::read(dir.join(SELECTED)).unwrap(), legacy);
+    }
+
+    #[test]
+    fn legacy_retained_status_revisions_still_load_and_validate() {
+        use crate::core::meeting_router::{batches, fallback, pieces, ranges};
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let baseline = vec![
+            Chunk {
+                id: "b1".into(),
+                start: 0.0,
+                end: 1.0,
+                track: "system".into(),
+                speaker: None,
+                turn: None,
+                english: "Fallback words".into(),
+                audio_start: None,
+                words: Vec::new(),
+            },
+            Chunk {
+                id: "b2".into(),
+                start: 2.0,
+                end: 4.0,
+                track: "system".into(),
+                speaker: None,
+                turn: None,
+                english: "Partial coverage words".into(),
+                audio_start: None,
+                words: Vec::new(),
+            },
+        ];
+        let range = batches::Range {
+            track: "system".into(),
+            piece: "p0".into(),
+            wav: std::path::PathBuf::from("r1.wav"),
+            range: ranges::AsrRange {
+                context: (24_000, 48_000),
+                members: vec![(0, (24_000, 48_000))],
+                language: Some("hi".into()),
+            },
+            model_id: "indicconformer-hi-ctc".into(),
+            model_sha256: "0".repeat(64),
+        };
+        let reading = serde_json::json!({ "text": "routed part" });
+        let routed_part = super::segment("r1", &range, 0, &reading).unwrap();
+        let manifest = pieces::PieceManifest {
+            source_revision: "src".into(),
+            config_checksum: "cfg".into(),
+            tracks: vec![pieces::TrackManifest {
+                track: "system".into(),
+                origin_sample: 0,
+                sample_count: 80_000,
+                pieces: Vec::new(),
+            }],
+        };
+        let mut hi_batch = BTreeMap::new();
+        hi_batch.insert("r1".into(), range);
+        let mut plan_batches = BTreeMap::new();
+        plan_batches.insert("hi".into(), hi_batch);
+        let plan = Plan {
+            revision: "plan".into(),
+            batches: plan_batches,
+        };
+        let reason = fallback::RoutingFallback {
+            reason: fallback::Reason::GuardRejected,
+            interval: Some(fallback::Interval {
+                track: "system".into(),
+                start: 0.0,
+                end: 1.0,
+            }),
+        };
+        let mut coverage = super::reconciliation::Coverage {
+            preserve_baseline: true,
+            ..Default::default()
+        };
+        let mut transcript = english_fallback(&baseline, &Default::default(), "input".into(), "");
+        transcript.segments = vec![routed_part.clone()];
+        super::reconciliation::reconcile(&mut transcript, &baseline, &mut coverage);
+        let mut evidence = BTreeMap::new();
+        evidence.insert("r1".into(), reading);
+        let mut data = Revision {
+            generation: "1".into(),
+            plan_revision: "plan".into(),
+            transcript,
+            alternatives: vec![routed_part],
+            evidence,
+            provenance: serde_json::json!({
+                "plan": serde_json::to_value(&plan).unwrap(),
+                "pieces": serde_json::to_value(&manifest).unwrap(),
+                "no_speech": {},
+                "english_transport": {"ranges": {}}
+            }),
+        };
+        fallback::attach(&mut data, std::slice::from_ref(&reason)).unwrap();
+        let expected_coverage = super::reconciliation::from_router_records(
+            &plan,
+            &manifest,
+            &BTreeMap::new(),
+            std::slice::from_ref(&reason),
+            &data.provenance["english_transport"],
+        )
+        .unwrap();
+        coverage.fallback_required = expected_coverage.fallback_required;
+        data.provenance["assembly_coverage"] = serde_json::to_value(&coverage).unwrap();
+
+        let mut legacy = data.clone();
+        let fallback_index = legacy
+            .transcript
+            .segments
+            .iter()
+            .position(|s| {
+                s.status
+                    .starts_with("captured transcript retained: Language confidence")
+            })
+            .expect("retained fallback segment");
+        let partial_index = legacy
+            .transcript
+            .segments
+            .iter()
+            .position(|s| s.status == fallback::PARTIAL_COVERAGE_STATUS)
+            .expect("retained partial-coverage segment");
+        legacy.transcript.segments[fallback_index].status =
+            "captured Hex retained: Language confidence was too low. Notes use the captured Hex transcript for that speech."
+                .into();
+        legacy.transcript.segments[partial_index].status =
+            "captured Hex retained: routed text covers only part of this entry".into();
+        let id = digest(&legacy).unwrap();
+        let bytes = serde_json::to_vec(&legacy).unwrap();
+        store_io::publish(&dir.join("revisions").join(format!("{id}.json")), &bytes).unwrap();
+        store_io::write(
+            &dir.join(SELECTED),
+            &Selected {
+                revision: id.clone(),
+                data: legacy.clone(),
+            },
+        )
+        .unwrap();
+
+        let (loaded_id, loaded) = load(dir, Some(&id)).unwrap().unwrap();
+        assert_eq!(loaded_id, id);
+        assert_eq!(
+            loaded.transcript.segments[fallback_index].status,
+            legacy.transcript.segments[fallback_index].status
+        );
+        assert_eq!(
+            loaded.transcript.segments[partial_index].status,
+            legacy.transcript.segments[partial_index].status
+        );
+        assert_eq!(load(dir, None).unwrap().unwrap().0, id);
+
+        begin(dir, 1).unwrap();
+        assert!(commit(dir, &legacy).is_err());
+
+        let mut forged = legacy;
+        forged.transcript.segments[fallback_index].status = "captured Hex retained: forged".into();
+        let forged_id = digest(&forged).unwrap();
+        let forged_bytes = serde_json::to_vec(&forged).unwrap();
+        store_io::publish(
+            &dir.join("revisions").join(format!("{forged_id}.json")),
+            &forged_bytes,
+        )
+        .unwrap();
+        assert!(load(dir, Some(&forged_id)).is_err());
     }
 }

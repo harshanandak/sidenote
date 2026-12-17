@@ -5,11 +5,13 @@
 
   "crates/sidenote-recorder/src/asr_client.rs": "5f519c2159537672484a6c39d2bcfb41123c5b3ff5045793570ee3a90f3bdded",
 
+  "crates/sidenote-recorder/src/capture/app_scope.rs": "042d7dc17e74c81f2cc8d338f87a3362b9df36f9e8be3686da873fedbc974579",
+
   "crates/sidenote-recorder/src/capture/pipewire.rs": "9c4396708fcc9148c8c8284abb03ceb4c4d48950562afac65b70b63b903f0a47",
 
   "crates/sidenote-recorder/src/capture/pipewire/graph.rs": "4babbee882a0dc55b2213f05e62b210659d9adae5e5eb68dde6d5e81f28ab270",
 
-  "crates/sidenote-recorder/src/capture/process_loopback.rs": "b2d3170e2e11ef9bfbbf1d2ded48330d66ac6a131247405ba53553f1f0f08711",
+  "crates/sidenote-recorder/src/capture/process_loopback.rs": "3e0de8e8b6b5fa90b06b83cfbe235445dd9779f0435b18be3939cb90f69e4da8",
 
   "crates/sidenote-recorder/src/capture/supervisor.rs": "ea705a6616ccc580945e85888acc652a729b9a6c0c24dac97339d0ad85160cdf",
 
@@ -23,7 +25,7 @@
 
   "crates/sidenote-recorder/src/models.rs": "8b25984a59854ad897e75d3ca6b64d9f2136e7da4d620617dd9a07d6c210e1d6",
 
-  "crates/sidenote-recorder/src/session.rs": "5ba47ed94f515f426aba769c9273a3356bd29f5f153a5aea8681b0bd60dffd40",
+  "crates/sidenote-recorder/src/session.rs": "ee8108946ef9af9c763fb9dc89ae9f20935aaefc3591e7e735ae054f55b80386",
 
   "crates/sidenote-recorder/src/session/retranscribe.rs": "a47764f35d29d729c24b442a0afb09359399f213c39392578502eb2841ac5d5d",
 
@@ -89,7 +91,7 @@
 
   "src/core/ask.rs": "87027aaf1b177ddf6d38b2f3b39c5ff64c056adf23a20c60c48f1fc351d177dc",
 
-  "src/core/ask_all.rs": "c69f4395973276b08b7fd1eb8751cd298c219ae77d1c4fb64817c7fa1a7e056a",
+  "src/core/ask_all.rs": "e1fd9513703bcd21b8f774de22f4d56b20b4a77bfed0f79c608ab0dde51870ed",
 
   "src/core/ask_options.rs": "9d43723aa5a20dd4e12b39ab01421cdd815e39614ae6df91735f6501feb2f50e",
 
@@ -207,7 +209,7 @@
 
   "src/core/meeting_router/inputs.rs": "6cfe7b902fc72d6ec7b24b80590cf95f2d906644622d28ff290d69f4ad2197c7",
 
-  "src/core/meeting_router/jobs.rs": "2180b6965f4439fba5f71a66c83a7c4688ba268a93a45d4c9333ee1cd18420a7",
+  "src/core/meeting_router/jobs.rs": "990e9587ce27794bc4b6233f83515f8a9c731d510904fcac4794a5a5345f753f",
 
   "src/core/meeting_router/jobs/handoff.rs": "72363e9e8d36f378a511d61bef70771c893c8ac2a19e07d104ee0af551924eec",
 
@@ -277,6 +279,8 @@
 
   "src/core/notes/knowledge_fixture_tests.rs": "04efccd8d570e86fe60d3fee224dd39903b22ca4ed7fd0486eb2fe71ccf06e8b",
 
+  "src/core/notes/partial.rs": "6b9a7a2e36a0f581dd34f422aa76d53cc1898299b8f3637a43b8d130e057f38f",
+
   "src/core/notes/queue.rs": "31d196f8e2e7c6039c4d47c12ce9efa035d4efd19a56d289be606a1853bcd25a",
 
   "src/core/notes/source.rs": "9d8254ca385ca626605954802ef193781b6d0c2f31193b997d828ae99a8c3a84",
@@ -296,6 +300,8 @@
   "src/core/notes/tests/english_first.rs": "2dfb4d25f12286d689d99d8f472697322ddeaabc21929e508fc8a023b8d3537b",
 
   "src/core/notes/tests/idle.rs": "5a9f7e399354226ebbcd7e416864bdc7d5b25360d0332e3156aaaa6347486331",
+
+  "src/core/notes/tests/partial.rs": "33ef00b9829ded0eed02323159c9ea05b4853eda09e9a52ce492c65eb7626346",
 
   "src/core/notes/tests/passes.rs": "9dd4532e83041496af279c83077c7f927a2362103fbeacf46251e3e854b51665",
 
@@ -320,6 +326,10 @@
   "src/core/notes/tests/translation/qualification.rs": "1c990da814a4ecd3e75ce5956636d29035d2d02058a4bf13f62b446550c632d1",
 
   "src/core/notes/transcript.rs": "161481bc897e4f1f7a41e9f038b1dcd0904ddbcba94f882bfed655e8731cc7a3",
+
+  "src/core/orgs/mod.rs": "b4b8c2435e59fa9382f6ec8fe8a169216916ab4b41e73344c6702344b793ba69",
+
+  "src/core/orgs/tests.rs": "af543f05a9efab52485b87ae55508efb2f61c1f9057ce929cfa6dc836d6c1beb",
 
   "src/core/people.rs": "5f35876fadb6dd80ef4f8b51a6d94942332a73ab25dc84c4fe32d0b40258479d",
 

@@ -706,6 +706,11 @@ pub(super) fn metadata() -> (Metadata, Metadata) {
         ),
     )
 }
+const PARTIAL_EVERY: Duration = Duration::from_millis(350);
+
+type PartialTarget = (String, PathBuf, u64);
+type PartialUpdate = (String, u64, Option<core::notes::partial::Text>);
+
 #[derive(Clone)]
 pub(super) struct Handle {
     tx: Arc<mpsc::Sender<Trigger>>,
@@ -720,10 +725,25 @@ pub(super) struct Handle {
     scheduled: Arc<Mutex<DirtySet>>,
     relay_slot: Arc<Mutex<Option<RelayResult>>>,
     memory_slot: Arc<Mutex<Option<MemoryResult>>>,
+    partial_target: Arc<Mutex<Option<PartialTarget>>>,
+    partial_slot: Arc<Mutex<Option<PartialUpdate>>>,
     dirty: Arc<AtomicBool>,
     watched: Arc<Mutex<Watched>>,
 }
 impl Handle {
+    pub(super) fn watch_partial(&self, target: Option<PartialTarget>) {
+        let mut current = self.partial_target.lock().unwrap();
+        if *current != target {
+            *current = target;
+            *self.partial_slot.lock().unwrap() = None;
+            let _ = self.tx.send(Trigger::Partial);
+        }
+    }
+
+    pub(super) fn take_partial(&self) -> Option<PartialUpdate> {
+        self.partial_slot.lock().unwrap().take()
+    }
+
     pub(super) fn watch(&self, ids: [Option<&str>; 2]) {
         let mut watched = self.watched.lock().unwrap();
         for (current, id) in watched.iter_mut().zip(ids) {
@@ -898,6 +918,7 @@ enum Trigger {
     Request,
     Watch,
     WatchFailed,
+    Partial,
 }
 
 #[derive(Clone, Copy)]
@@ -958,6 +979,7 @@ fn native_watcher(
                     }
                     let mut scheduled = scheduled.lock().unwrap();
                     let mut relevant = event.paths.is_empty();
+                    let mut partial_hit = false;
                     let mut lost = false;
                     if event.paths.is_empty() {
                         scheduled.event(now, Hint::AllRoots);
@@ -968,18 +990,28 @@ fn native_watcher(
                                 lost |= root_is_lost(&event.kind, index == 0);
                             }
                         }
-                        if let Some(hint) = watch::event_hint(path, &roots) {
+                        if watch::is_partial_path(path, &roots.state) {
+                            partial_hit = true;
+                        } else if let Some(hint) = watch::event_hint(path, &roots) {
                             relevant = true;
                             scheduled.event(now, hint);
                         }
                     }
-                    if !relevant {
+                    if !relevant && !partial_hit {
                         return;
+                    }
+                    if partial_hit
+                        && relevant
+                        && let Some(tx) = tx.upgrade()
+                    {
+                        let _ = tx.send(Trigger::Partial);
                     }
                     if lost {
                         Trigger::WatchFailed
-                    } else {
+                    } else if relevant {
                         Trigger::Watch
+                    } else {
+                        Trigger::Partial
                     }
                 }
                 Err(_) => {
@@ -1105,6 +1137,10 @@ fn start_worker(
     let worker_relay_slot = relay_slot.clone();
     let memory_slot = Arc::new(Mutex::new(None));
     let worker_memory_slot = memory_slot.clone();
+    let partial_target: Arc<Mutex<Option<PartialTarget>>> = Arc::new(Mutex::new(None));
+    let worker_partial_target = partial_target.clone();
+    let partial_slot: Arc<Mutex<Option<PartialUpdate>>> = Arc::new(Mutex::new(None));
+    let worker_partial_slot = partial_slot.clone();
     let dirty = Arc::new(AtomicBool::new(true));
     let worker_dirty = dirty.clone();
     let watched = Arc::new(Mutex::new(Watched::default()));
@@ -1122,6 +1158,9 @@ fn start_worker(
         let start = Instant::now();
         let mut next_meeting = Some(start);
         let mut next_background = Some(start);
+        let mut partial_probe: Option<(String, PathBuf, u64, super::meeting::partial::Probe)> =
+            None;
+        let mut next_partial: Option<Instant> = None;
         let mut first_iteration = true;
         let mut ready_now = true;
         let mut not_ready_at = start;
@@ -1134,6 +1173,7 @@ fn start_worker(
                     retry.due,
                     next_meeting,
                     next_background,
+                    next_partial,
                 ]
                 .into_iter()
                 .flatten()
@@ -1157,11 +1197,13 @@ fn start_worker(
             first_iteration = false;
             let mut requested = false;
             let mut watcher_failed = false;
+            let mut partial_triggered = false;
             for trigger in first.into_iter().chain(rx.try_iter()) {
                 match trigger {
                     Trigger::Request => requested = true,
                     Trigger::Watch => {}
                     Trigger::WatchFailed => watcher_failed = true,
+                    Trigger::Partial => partial_triggered = true,
                 }
             }
             let now = Instant::now();
@@ -1186,6 +1228,32 @@ fn start_worker(
                 continue;
             }
             ready_now = true;
+            match worker_partial_target.lock().unwrap().clone() {
+                None => {
+                    partial_probe = None;
+                    next_partial = None;
+                }
+                Some((id, root, generation)) => {
+                    let same = partial_probe
+                        .as_ref()
+                        .is_some_and(|(p_id, p_root, p_gen, _)| {
+                            *p_id == id && *p_root == root && *p_gen == generation
+                        });
+                    let due = !same || partial_triggered || next_partial.is_none_or(|at| now >= at);
+                    if !same {
+                        let probe = super::meeting::partial::Probe::new(root.clone(), id.clone());
+                        partial_probe = Some((id, root, generation, probe));
+                    }
+                    if due && let Some((p_id, _, p_gen, probe)) = partial_probe.as_mut() {
+                        if let Some(text) = probe.step() {
+                            *worker_partial_slot.lock().unwrap() =
+                                Some((p_id.clone(), *p_gen, text));
+                            waker();
+                        }
+                        next_partial = Some(now + PARTIAL_EVERY);
+                    }
+                }
+            }
             let scan_all = requested || retry.ready_at(now);
             let mut scan_meetings = scan_all;
             let mut scan_background = scan_all;
@@ -1395,6 +1463,8 @@ fn start_worker(
         scheduled,
         relay_slot,
         memory_slot,
+        partial_target,
+        partial_slot,
         dirty,
         watched,
     }
@@ -1416,6 +1486,8 @@ pub(super) fn observing_handle() -> (Handle, Arc<AtomicBool>) {
             scheduled: Arc::new(Mutex::new(DirtySet::default())),
             relay_slot: Arc::new(Mutex::new(None)),
             memory_slot: Arc::new(Mutex::new(None)),
+            partial_target: Arc::new(Mutex::new(None)),
+            partial_slot: Arc::new(Mutex::new(None)),
             dirty: dirty.clone(),
             watched: Default::default(),
         },

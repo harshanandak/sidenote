@@ -30,12 +30,15 @@ use std::{
     rc::Rc,
 };
 pub(super) mod bulk;
+pub(super) mod close_guard;
 mod deck;
 mod landing;
 mod layout;
 mod ledger;
 mod matrix;
 pub(super) mod settled;
+#[cfg(test)]
+mod unsaved_close_tests;
 
 /// A claim not confirmed for this many days is suggested for review. Information only: age
 /// never changes a claim.
@@ -109,8 +112,8 @@ pub struct MemState {
     pub filter_menu: bool,
     filters_loaded: bool,
     collapsed: Vec<RecordType>,
-    comment_for: Option<String>,
-    comment: TextEdit,
+    pub(super) comment_for: Option<String>,
+    pub(super) comment: TextEdit,
     rewrites: HashMap<String, Rewrite>,
     earlier_wording: Option<String>,
     pub result: Option<String>,
@@ -144,12 +147,13 @@ pub struct MemState {
     pub editing: bool,
     pub edit: TextEdit,
     pub edit_base: Option<MemoryRecord>,
-    edit_sent: Option<String>,
+    pub(super) edit_sent: Option<String>,
     pub editor_generation: u64,
     pub ask: Option<Ask>,
     /// Why an action failed, by record, proposal or `migration`.
     pub errors: HashMap<String, String>,
     record_retries: HashMap<String, RecordWrite>,
+    pub(super) close_guard: close_guard::CloseGuard,
     pub notice: Option<String>,
     pub refresh_pending: bool,
     snapshot_loaded: bool,
@@ -233,6 +237,7 @@ impl Default for MemState {
             ask: None,
             errors: HashMap::new(),
             record_retries: HashMap::new(),
+            close_guard: close_guard::CloseGuard::default(),
             notice: None,
             refresh_pending: false,
             snapshot_loaded: false,
@@ -592,14 +597,14 @@ impl MemState {
         })
     }
 
-    fn dirty_proposal(&self) -> Option<&PendingProposal> {
+    pub(super) fn dirty_proposal(&self) -> Option<&PendingProposal> {
         let id = self.comment_for.as_ref()?;
         self.proposals.iter().find(|p| {
             p.proposal.id == *id && self.comment.text != p.comment.as_deref().unwrap_or_default()
         })
     }
 
-    fn cancel_comment(&mut self) {
+    pub(super) fn cancel_comment(&mut self) {
         self.comment_for = None;
         self.comment = TextEdit::default();
         self.notice = None;
@@ -632,7 +637,7 @@ impl MemState {
                 .is_some_and(|v| v.candidates.iter().any(|c| c.record.id == id))
     }
 
-    fn record(&self, id: &str) -> Option<&MemoryRecord> {
+    pub(super) fn record(&self, id: &str) -> Option<&MemoryRecord> {
         self.records.iter().find(|r| r.id == id).or_else(|| {
             self.edit_base
                 .as_ref()
@@ -765,7 +770,7 @@ impl MemState {
 }
 
 impl State {
-    fn memory_store(&self) -> MemoryStore {
+    pub(super) fn memory_store(&self) -> MemoryStore {
         MemoryStore::new(self.store.root.clone())
     }
 
@@ -992,13 +997,17 @@ impl State {
     }
 
     fn open_memory_detail(&mut self, id: &str, diary_claim: bool) {
+        let _ = self.try_open_memory_detail(id, diary_claim);
+    }
+
+    pub(super) fn try_open_memory_detail(&mut self, id: &str, diary_claim: bool) -> bool {
         if self.block_comment_change(None) {
-            return;
+            return false;
         }
         if self.memory.editing {
             self.memory.notice =
                 Some("Your draft is kept. Save or cancel it before opening another claim.".into());
-            return;
+            return false;
         }
         self.memory.editor_generation += 1;
         self.memory.diary_claim_only = diary_claim;
@@ -1007,6 +1016,7 @@ impl State {
         self.memory.editing = false;
         self.memory.ask = None;
         self.memory.edit = TextEdit::default();
+        true
     }
 
     pub fn close_record(&mut self) {
@@ -1116,6 +1126,9 @@ impl State {
         self.memory.edit_sent = None;
     }
     pub fn memory_edit_start(&mut self, id: &str) {
+        if self.memory.editing || self.memory.cursor.as_deref() != Some(id) {
+            return;
+        }
         let Some(text) = self.memory.record(id).and_then(|r| r.text.clone()) else {
             return;
         };
@@ -1156,7 +1169,7 @@ impl State {
         }
         self.memory.edit_sent = Some(text.clone());
         self.publish_edit(super::edit_worker::Job::Memory {
-            store: MemoryStore::default(),
+            store: self.memory_store(),
             base: Box::new(base),
             text,
             session: self.memory.editor_generation,
@@ -1245,7 +1258,7 @@ impl State {
         }
     }
 
-    fn cancel_rewrite(&mut self, id: &str) {
+    pub(super) fn cancel_rewrite(&mut self, id: &str) {
         if let Some(worker) = self.memory.rewrites.get_mut(id) {
             worker.cancel.stop();
             worker.next = None;
@@ -1259,7 +1272,7 @@ impl State {
         }
     }
 
-    fn start_rewrite(&mut self, id: &str, request: RevisionRequest) {
+    pub(super) fn start_rewrite(&mut self, id: &str, request: RevisionRequest) {
         if !self.config.features.memory {
             return;
         }
@@ -3026,6 +3039,15 @@ pub(super) fn sample_proposal() -> PendingProposal {
     .unwrap()
 }
 
+/// Waits for Memory workers' own events so a slow runner cannot fail on a clock.
+#[cfg(test)]
+pub(super) fn wait_for_workers(rt: &mut rune::Runtime<State>) {
+    while rt.state.memory.refresh_pending || rt.state.memory.preview_running {
+        let event = rt.state.events_rx.recv().unwrap();
+        rt.update(|s, _| s.apply_event(event));
+    }
+}
+
 #[cfg(test)]
 mod refresh_tests {
     use super::*;
@@ -4274,10 +4296,7 @@ mod refresh_tests {
 
     /// Waits for the workers' own results, so a slow machine cannot fail it.
     fn wait_memory(rt: &mut Runtime<State>) {
-        while rt.state.memory.refresh_pending || rt.state.memory.preview_running {
-            let event = rt.state.events_rx.recv().unwrap();
-            rt.update(|s, _| s.apply_event(event));
-        }
+        wait_for_workers(rt);
         rt.settle_all();
         rt.frame(0.0);
     }

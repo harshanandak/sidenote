@@ -4,6 +4,7 @@ use sidenote::core::{Meeting, Summary};
 
 const NAME: &str = "saved-meeting-baseline";
 const NO_TASKS_NAME: &str = "saved-meeting-without-tasks";
+const STREAMING_NAME: &str = "streaming-summary";
 const ID: &str = "1793955600000-666";
 const SUMMARY: &str = r#"{
     "schema": 2,
@@ -22,7 +23,11 @@ const NO_TASKS_SUMMARY: &str = r#"{
     "topics": [{"title": "Route maps", "points": [{"text": "Print the revised map for both entrances."}]}]
 }"#;
 
-pub(in crate::ui) const SCENES: &[Scene] = &[(NAME, baseline), (NO_TASKS_NAME, without_tasks)];
+pub(in crate::ui) const SCENES: &[Scene] = &[
+    (NAME, baseline),
+    (NO_TASKS_NAME, without_tasks),
+    (STREAMING_NAME, streaming_summary),
+];
 
 fn baseline(s: &mut State) {
     saved_meeting(s, SUMMARY);
@@ -30,6 +35,27 @@ fn baseline(s: &mut State) {
 
 fn without_tasks(s: &mut State) {
     saved_meeting(s, NO_TASKS_SUMMARY);
+}
+
+fn streaming_summary(s: &mut State) {
+    saved_meeting(s, "{}");
+    if let Some(m) = s.meetings.iter_mut().find(|m| m.id == ID) {
+        m.title = "Meeting at 14:30".into();
+        m.summary = Summary::default();
+        m.summary_raw.clear();
+    }
+    s.ai_notes.jobs.insert(
+        ID.into(),
+        crate::ui::notes_status::Job {
+            state: sidenote::core::notes::JobState::Running,
+            ..crate::ui::notes_status::Job::queued()
+        },
+    );
+    let preview: sidenote::core::notes::partial::Text = serde_json::from_str(
+        r#"{"title":"Open house volunteer briefing","context":["Coordinators reviewed entrance staffing and route maps for Saturday."],"topics":[{"title":"Welcome desk","points":[{"type":"decided","text":"Print two waterproof route maps for each entrance."},{"type":"fact","text":"Morning shift volunteers arrive twenty minutes early."}]}]}"#,
+    )
+    .unwrap();
+    s.meeting_ui.partial.set_scene(ID.into(), preview);
 }
 
 fn saved_meeting(s: &mut State, raw: &'static str) {

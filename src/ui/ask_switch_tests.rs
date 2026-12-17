@@ -7333,7 +7333,7 @@ fn meeting_status_shows_language_facts_and_the_settings_link() {
     let texts: Vec<_> = elements.iter().filter_map(|e| e.text.as_deref()).collect();
     // S4 status change: these facts were only inside the popover; now they are visible in the status control.
     assert!(texts.contains(&"English-only transcript. Hindi or Telugu parts may be missing."));
-    assert!(texts.contains(&"Hindi and Telugu models are not installed yet; download them once in Settings, Models (about 567 MB). 2 of 4 ready. Notes use the captured Hex transcript."));
+    assert!(texts.contains(&"Hindi and Telugu models are not installed yet; download them once in Settings, Models (about 567 MB). 2 of 4 ready. Notes use the recorded transcript."));
     tap(&mut rt, "meeting-status");
     tap(&mut rt, "meeting-status-settings");
     assert!(rt.state.hex_open);
@@ -8772,12 +8772,7 @@ fn home_and_tasks_keep_the_shared_ask_placement() {
 
 fn wait_for_memory_startup(rt: &mut Runtime<State>) {
     // Dev starts a Memory refresh at startup whose reply replaces the record list.
-    let deadline = Instant::now() + Duration::from_secs(2);
-    while rt.state.memory.refresh_pending || rt.state.memory.preview_running {
-        assert!(Instant::now() < deadline, "Memory update timed out");
-        std::thread::sleep(Duration::from_millis(1));
-        rt.update_if(|s, tx| poll(s, 0.0, tx));
-    }
+    memory::wait_for_workers(rt);
 }
 
 fn ask_memory_fixture(size: (f32, f32)) -> Runtime<State> {
