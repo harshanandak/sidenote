@@ -23,6 +23,8 @@ fn fence_local_mutation() -> u64 {
 
 type Key = Vec<String>;
 type Items = BTreeMap<Key, Value>;
+const COMPACT_FILES: usize = 512;
+const COMPACT_BYTES: u64 = 32 * 1024 * 1024;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Change {
@@ -75,6 +77,11 @@ impl Register {
         (self.at, &self.device, &self.id)
     }
 }
+struct OwnJournalFile {
+    path: PathBuf,
+    id: String,
+    bytes: u64,
+}
 #[derive(Default)]
 struct View {
     items: BTreeMap<Key, Register>,
@@ -82,6 +89,7 @@ struct View {
     sources: BTreeSet<String>,
     warnings: Vec<String>,
     own_bad: bool,
+    own_files: Vec<OwnJournalFile>,
 }
 impl View {
     fn merge(&mut self, journal: &Journal) {
@@ -93,13 +101,7 @@ impl View {
         );
         for change in &journal.changes {
             // A losing text register can still hold versions absent from the winner.
-            if journal.store == super::summary_edits::FILE
-                && let [kind, _] = change.key.as_slice()
-                && kind == "edits"
-                && let Some(value) = &change.value
-                && super::summary_edits::Edit::deserialize(value).is_ok()
-                && let Some(history) = value["history"].as_array()
-            {
+            if let Some(history) = summary_history(&journal.store, &change.key, &change.value) {
                 let snapshots = self.summary_history.entry(change.key.clone()).or_default();
                 for snapshot in history {
                     snapshots
@@ -156,6 +158,20 @@ impl View {
                 .ok_or_else(|| invalid("State clock exhausted"))?,
         ))
     }
+}
+fn summary_history<'a>(
+    store: &str,
+    key: &[String],
+    value: &'a Option<Value>,
+) -> Option<&'a [Value]> {
+    if store != super::summary_edits::FILE || !matches!(key, [kind, _] if kind == "edits") {
+        return None;
+    }
+    let value = value.as_ref()?;
+    if super::summary_edits::Edit::deserialize(value).is_err() {
+        return None;
+    }
+    value["history"].as_array().map(Vec::as_slice)
 }
 fn hash(bytes: &[u8]) -> String {
     blake3::hash(bytes).to_hex().to_string()
@@ -220,7 +236,10 @@ fn supported(store: &str) -> bool {
 }
 fn read_journal(path: &Path, owner: &str, store: Option<&str>) -> io::Result<Journal> {
     let bytes = store_io::read_bounded(path, super::file_reads::JOURNAL_MAX)?;
-    let j: Journal = serde_json::from_slice(&bytes)?;
+    parse_journal(&bytes, owner, store)
+}
+fn parse_journal(bytes: &[u8], owner: &str, store: Option<&str>) -> io::Result<Journal> {
+    let j: Journal = serde_json::from_slice(bytes)?;
     if j.version != 2
         || j.device != owner
         || !device::valid_id(owner)
@@ -249,6 +268,17 @@ fn entries(path: &Path) -> io::Result<Vec<std::sync::Arc<fs::DirEntry>>> {
     })
 }
 fn read_view(root: &Path, store: &str, own: &str) -> io::Result<View> {
+    let retry = !super::file_reads::refreshing();
+    for attempt in 0..3 {
+        let again = retry && attempt < 2;
+        match read_view_once(root, store, own, again) {
+            Err(error) if again && error.kind() == io::ErrorKind::NotFound => continue,
+            result => return result,
+        }
+    }
+    unreachable!()
+}
+fn read_view_once(root: &Path, store: &str, own: &str, retry_missing: bool) -> io::Result<View> {
     let mut view = View::default();
     let mut files = Vec::new();
     let mut total = 0u64;
@@ -278,18 +308,35 @@ fn read_view(root: &Path, store: &str, own: &str) -> io::Result<View> {
             if entry.path().extension().is_none_or(|e| e != "json") {
                 continue;
             }
+            let mut bytes = 0;
             if let Ok(meta) = super::file_reads::checked_metadata(&entry.path()) {
+                bytes = meta.len();
                 total = total
-                    .checked_add(meta.len())
+                    .checked_add(bytes)
                     .filter(|n| *n <= super::file_reads::STORE_MAX)
                     .ok_or_else(|| invalid("Store byte limit exceeded"))?;
+            }
+            if name == own {
+                view.own_files.push(OwnJournalFile {
+                    id: entry
+                        .file_name()
+                        .to_string_lossy()
+                        .strip_suffix(".json")
+                        .unwrap_or_default()
+                        .into(),
+                    path: entry.path(),
+                    bytes,
+                });
             }
             files.push((entry.path(), name.clone()));
         }
     }
+    view.own_files
+        .sort_by(|a, b| a.id.cmp(&b.id).then_with(|| a.path.cmp(&b.path)));
     for (path, name) in files {
         match read_journal(&path, &name, Some(store)) {
             Ok(j) => view.merge(&j),
+            Err(e) if retry_missing && e.kind() == io::ErrorKind::NotFound => return Err(e),
             Err(e) => {
                 super::file_reads::error(&path, &e);
                 view.own_bad |= name == own;
@@ -298,6 +345,262 @@ fn read_view(root: &Path, store: &str, own: &str) -> io::Result<View> {
         }
     }
     Ok(view)
+}
+
+type CompactOrder = (u64, String, std::cmp::Reverse<usize>);
+#[derive(Clone)]
+struct CompactChange {
+    change: Change,
+    bytes: usize,
+}
+struct InputJournal {
+    path: PathBuf,
+    journal: Journal,
+    bytes: u64,
+}
+struct ChunkPlan {
+    changes: Vec<CompactChange>,
+    sources: BTreeSet<String>,
+    len: usize,
+}
+impl ChunkPlan {
+    fn new(shell: usize) -> Self {
+        Self {
+            changes: Vec::new(),
+            sources: BTreeSet::new(),
+            len: shell,
+        }
+    }
+    fn fits(&self, bytes: usize, count: usize) -> bool {
+        self.len + bytes + usize::from(count > 0) <= super::file_reads::JOURNAL_MAX as usize
+    }
+    fn add_change(&mut self, change: CompactChange) {
+        self.len += change.bytes + usize::from(!self.changes.is_empty());
+        self.changes.push(change);
+    }
+    fn add_source(&mut self, source: String, bytes: usize) {
+        self.len += bytes + usize::from(!self.sources.is_empty());
+        self.sources.insert(source);
+    }
+}
+struct CompactionOutcome {
+    files: Vec<OwnJournalFile>,
+    bytes: u64,
+}
+enum CompactStage {
+    Chunk,
+    Published,
+    Unlinked,
+}
+fn compaction_outcome(inputs: &[InputJournal]) -> CompactionOutcome {
+    CompactionOutcome {
+        files: inputs
+            .iter()
+            .map(|input| OwnJournalFile {
+                path: input.path.clone(),
+                id: input.journal.id.clone(),
+                bytes: input.bytes,
+            })
+            .collect(),
+        bytes: inputs.iter().map(|input| input.bytes).sum(),
+    }
+}
+fn compact_store(
+    root: &Path,
+    store: &str,
+    own: &str,
+    force: bool,
+    mut stopped: impl FnMut(CompactStage) -> io::Result<()>,
+) -> io::Result<CompactionOutcome> {
+    let folder = root.join("state").join(own).join(hash(store.as_bytes()));
+    let mut inputs = Vec::new();
+    for entry in entries(&folder)? {
+        if entry.path().extension().is_none_or(|e| e != "json") {
+            continue;
+        }
+        let bytes = store_io::read_bounded(&entry.path(), super::file_reads::JOURNAL_MAX)?;
+        let journal = parse_journal(&bytes, own, Some(store))?;
+        inputs.push(InputJournal {
+            path: entry.path(),
+            journal,
+            bytes: bytes.len() as u64,
+        });
+    }
+    inputs.sort_by(|a, b| a.journal.id.cmp(&b.journal.id));
+    let current = compaction_outcome(&inputs);
+    let count_trigger = inputs.len() >= COMPACT_FILES;
+    let byte_trigger = current.bytes >= COMPACT_BYTES;
+    if inputs.is_empty() || !force && !count_trigger && !byte_trigger {
+        return Ok(current);
+    }
+    let mut by_key: BTreeMap<Key, Vec<(CompactOrder, Change)>> = BTreeMap::new();
+    let mut sources = BTreeSet::new();
+    for input in &inputs {
+        sources.extend(input.journal.sources.iter().cloned());
+        for (index, change) in input.journal.changes.iter().enumerate() {
+            by_key.entry(change.key.clone()).or_default().push((
+                (
+                    change.at,
+                    input.journal.id.clone(),
+                    std::cmp::Reverse(index),
+                ),
+                change.clone(),
+            ));
+        }
+    }
+    let mut selected = Vec::new();
+    for versions in by_key.values_mut() {
+        versions.sort_by(|a, b| a.0.cmp(&b.0));
+        let winner = versions
+            .last()
+            .ok_or_else(|| invalid("Missing state register"))?;
+        selected.push((winner.0.clone(), winner.1.clone()));
+        if store != super::summary_edits::FILE {
+            continue;
+        }
+        let mut kept: BTreeSet<String> = summary_history(store, &winner.1.key, &winner.1.value)
+            .unwrap_or_default()
+            .iter()
+            .map(super::summary_edits::snapshot_id)
+            .collect();
+        for (order, change) in versions[..versions.len() - 1].iter().rev() {
+            let ids: Vec<_> = summary_history(store, &change.key, &change.value)
+                .unwrap_or_default()
+                .iter()
+                .map(super::summary_edits::snapshot_id)
+                .collect();
+            if ids.iter().any(|id| !kept.contains(id)) {
+                kept.extend(ids);
+                selected.push((order.clone(), change.clone()));
+            }
+        }
+    }
+    selected.sort_by(|a, b| a.0.cmp(&b.0));
+    let shell = serde_json::to_vec(&Journal {
+        version: 2,
+        device: own.into(),
+        id: "0".repeat(32),
+        store: store.into(),
+        changes: Vec::new(),
+        sources: BTreeSet::new(),
+        checksum: "0".repeat(64),
+    })?
+    .len();
+    let cap = super::file_reads::JOURNAL_MAX as usize;
+    let mut prepared = Vec::new();
+    for (_order, change) in selected {
+        let bytes = serde_json::to_vec(&change)?.len();
+        if shell + bytes > cap {
+            return Err(invalid("A state change exceeds the journal limit"));
+        }
+        prepared.push(CompactChange { change, bytes });
+    }
+    let mut chunks = vec![ChunkPlan::new(shell)];
+    for change in prepared {
+        if !chunks
+            .last()
+            .is_some_and(|chunk| chunk.fits(change.bytes, chunk.changes.len()))
+        {
+            chunks.push(ChunkPlan::new(shell));
+        }
+        chunks
+            .last_mut()
+            .ok_or_else(|| invalid("Missing journal chunk"))?
+            .add_change(change);
+    }
+    for source in sources {
+        let bytes = serde_json::to_vec(&source)?.len();
+        if shell + bytes > cap {
+            return Err(invalid("A state source exceeds the journal limit"));
+        }
+        let mut target = None;
+        for (index, chunk) in chunks.iter_mut().enumerate() {
+            if chunk.fits(bytes, chunk.sources.len()) {
+                target = Some(index);
+                break;
+            }
+        }
+        let index = match target {
+            Some(index) => index,
+            None => {
+                chunks.push(ChunkPlan::new(shell));
+                chunks.len() - 1
+            }
+        };
+        chunks[index].add_source(source, bytes);
+    }
+    let max = inputs
+        .iter()
+        .map(|input| input.journal.id.as_str())
+        .max()
+        .ok_or_else(|| invalid("Missing device journal"))?;
+    let mut next = u128::from_str_radix(max, 16).map_err(|_| invalid("Invalid device journal"))?;
+    let mut publications = Vec::new();
+    for mut plan in chunks {
+        next = next
+            .checked_add(1)
+            .ok_or_else(|| invalid("Journal identities exhausted"))?;
+        let id = format!("{next:032x}");
+        plan.changes.reverse();
+        let mut journal = Journal {
+            version: 2,
+            device: own.into(),
+            id: id.clone(),
+            store: store.into(),
+            changes: plan
+                .changes
+                .into_iter()
+                .map(|prepared| prepared.change)
+                .collect(),
+            sources: plan.sources,
+            checksum: String::new(),
+        };
+        journal.checksum = journal.checksum()?;
+        let bytes = journal.bytes()?;
+        if bytes.len() != plan.len {
+            return Err(invalid("Journal compaction sizing failed"));
+        }
+        publications.push((folder.join(format!("{id}.json")), journal, bytes));
+    }
+    let compacted_bytes = publications
+        .iter()
+        .map(|(_, _, bytes)| bytes.len() as u64)
+        .sum::<u64>();
+    let useful = (!count_trigger || publications.len() * 2 <= inputs.len())
+        && (!byte_trigger || compacted_bytes <= current.bytes - current.bytes / 4);
+    if !force && !useful {
+        return Ok(current);
+    }
+    for (path, _, bytes) in publications.iter().rev() {
+        store_io::publish(path, bytes)?;
+        stopped(CompactStage::Chunk)?;
+    }
+    stopped(CompactStage::Published)?;
+    for (path, journal, bytes) in &publications {
+        let read = read_journal(path, own, Some(store))?;
+        if read.bytes()? != *bytes || read.checksum != journal.checksum {
+            return Err(invalid("Journal compaction verification failed"));
+        }
+    }
+    for input in &inputs {
+        match fs::remove_file(&input.path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        stopped(CompactStage::Unlinked)?;
+    }
+    Ok(CompactionOutcome {
+        files: publications
+            .iter()
+            .map(|(path, journal, bytes)| OwnJournalFile {
+                path: path.clone(),
+                id: journal.id.clone(),
+                bytes: bytes.len() as u64,
+            })
+            .collect(),
+        bytes: compacted_bytes,
+    })
 }
 
 struct Session {
@@ -405,8 +708,37 @@ impl Session {
             .join(format!("{}.json", j.id));
         let bytes = j.bytes()?;
         store_io::publish(&path, &bytes)?;
+        self.view.own_files.push(OwnJournalFile {
+            path,
+            id: j.id.clone(),
+            bytes: bytes.len() as u64,
+        });
         self.view.merge(&j);
+        if let Err(_) = self.compact_journals() {
+            self.view
+                .warnings
+                .push("Could not compact device journals; original files were retained".into());
+        }
         fence_local_mutation();
+        Ok(())
+    }
+    fn compact_journals(&mut self) -> io::Result<()> {
+        if self.read_only
+            || super::file_reads::refreshing()
+            || self.view.own_bad
+            || self.view.own_files.len() < COMPACT_FILES
+                && self
+                    .view
+                    .own_files
+                    .iter()
+                    .map(|file| file.bytes)
+                    .sum::<u64>()
+                    < COMPACT_BYTES
+        {
+            return Ok(());
+        }
+        let outcome = compact_store(&self.root, &self.store, &self.own, false, |_| Ok(()))?;
+        self.view.own_files = outcome.files;
         Ok(())
     }
     fn import_legacy(&mut self) -> io::Result<()> {

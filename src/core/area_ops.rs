@@ -756,15 +756,23 @@ impl TaskStore {
                 },
             )
         })();
-        if result.is_err() {
-            let _ = fs::remove_file(&backup);
-            let _ = fs::remove_dir(
-                backup
-                    .parent()
-                    .ok_or_else(|| invalid("Invalid backup folder"))?,
-            );
-        }
-        let projects = result?;
+        let projects = match result {
+            Ok(projects) => projects,
+            Err(error) => {
+                let key = format!("area-operation:{id}");
+                let remove = sync_state::load::<Projects>(&self.root, "projects.json")
+                    .is_ok_and(|projects| !projects.other.contains_key(&key));
+                if remove {
+                    let _ = fs::remove_file(&backup);
+                    let _ = fs::remove_dir(
+                        backup
+                            .parent()
+                            .ok_or_else(|| invalid("Invalid backup folder"))?,
+                    );
+                }
+                return Err(error);
+            }
+        };
         proof_boundary(&self.root, "published")?;
         let _ = cleanup_backups(&self.root, &projects);
         Ok(projects)
