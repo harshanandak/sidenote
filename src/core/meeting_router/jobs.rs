@@ -62,6 +62,8 @@ const SPEECH_PACK_REFUSED: &str = "speech_pack_refused";
 const PAUSED_RECORDING: &str = "paused: recording";
 const PAUSED_STATUS_UNKNOWN: &str = "paused: recording status unknown";
 const RECORDING_POLL: Duration = Duration::from_secs(2);
+const SETUP_RETRY_BASE_MS: i64 = 30_000;
+const SETUP_RETRY_MAX_MS: i64 = 300_000;
 
 struct RecordingWatch<'a> {
     probe: Option<&'a mut dyn FnMut(Duration) -> hex_bridge::HexResult<bool>>,
@@ -1254,17 +1256,17 @@ fn run_pending_in(
             if edited || candidate {
                 continue;
             }
+            if automatic && !retry_ready(&root, &pending) {
+                continue;
+            }
             found = true;
             let mut job = match snapshot_in(&root, meetings, &pending.id) {
                 Ok(Some(job)) => job,
                 Ok(None) => continue,
                 Err(_) => {
-                    store_io::write(
-                        &root
-                            .join("local/router-work")
-                            .join(&pending.id)
-                            .join("attempt.json"),
-                        &serde_json::json!({"generation":pending.generation,"setup_failed":true,"pending_retained":true,"child":{"success":false,"exit_code":null,"timed_out":false,"error":"setup_failed"}}),
+                    record_setup_failure(
+                        &root.join("local/router-work").join(&pending.id),
+                        pending.generation,
                     )?;
                     continue;
                 }
@@ -1273,9 +1275,6 @@ fn run_pending_in(
             let labs = notes_enabled(&root)?;
             if completed(&root, &job)? {
                 acknowledge(&root, &job.id, &path, &bytes)?;
-                continue;
-            }
-            if automatic && !retry_ready(&root, &pending) {
                 continue;
             }
             if !labs
@@ -1338,8 +1337,7 @@ fn run_pending_in(
                 }
                 // A locked cache file holds back only this meeting, not the whole queue.
                 if bind_readings(&work.join("batches"), &job.routes).is_err() {
-                    let failed = serde_json::json!({"generation":pending.generation,"setup_failed":true,"pending_retained":true,"child":{"success":false,"exit_code":null,"timed_out":false,"error":"setup_failed"}});
-                    store_io::write(&work.join("attempt.json"), &failed)?;
+                    record_setup_failure(&work, pending.generation)?;
                     continue;
                 }
             }
@@ -1546,20 +1544,58 @@ fn publish_attempt(
     }
     Ok(false)
 }
-fn retry_ready(root: &Path, pending: &Pending) -> bool {
-    let receipt = root
-        .join("local/router-work")
-        .join(&pending.id)
-        .join("attempt.json");
-    !fs::read(receipt)
+fn read_attempt(work: &Path) -> Option<serde_json::Value> {
+    fs::read(work.join("attempt.json"))
         .ok()
         .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
-        .is_some_and(|v| {
-            v["generation"].as_u64().map(u128::from) == Some(pending.generation)
-                && v["retry_after_ms"]
-                    .as_i64()
-                    .is_some_and(|t| t > chrono::Utc::now().timestamp_millis())
+}
+
+fn record_setup_failure_at(work: &Path, generation: u128, now_ms: i64) -> io::Result<i64> {
+    let previous = read_attempt(work)
+        .filter(|v| {
+            v["generation"].as_u64().map(u128::from) == Some(generation)
+                && v["setup_failed"] == true
         })
+        .and_then(|v| v["setup_failures"].as_u64())
+        .unwrap_or(0);
+    let failures = previous.saturating_add(1);
+    let shift = u32::try_from(failures.saturating_sub(1).min(4)).unwrap_or(4);
+    let delay_ms = SETUP_RETRY_BASE_MS
+        .saturating_mul(1_i64 << shift)
+        .min(SETUP_RETRY_MAX_MS);
+    let retry_after_ms = now_ms.saturating_add(delay_ms);
+    let failed = serde_json::json!({
+        "generation": generation,
+        "setup_failed": true,
+        "setup_failures": failures,
+        "pending_retained": true,
+        "retry_after_ms": retry_after_ms,
+        "child": {
+            "success": false,
+            "exit_code": null,
+            "timed_out": false,
+            "error": "setup_failed",
+        },
+    });
+    store_io::write(&work.join("attempt.json"), &failed)?;
+    Ok(retry_after_ms)
+}
+
+fn record_setup_failure(work: &Path, generation: u128) -> io::Result<()> {
+    record_setup_failure_at(work, generation, chrono::Utc::now().timestamp_millis())?;
+    Ok(())
+}
+
+fn retry_ready(root: &Path, pending: &Pending) -> bool {
+    retry_ready_at(root, pending, chrono::Utc::now().timestamp_millis())
+}
+
+fn retry_ready_at(root: &Path, pending: &Pending, now_ms: i64) -> bool {
+    let work = root.join("local/router-work").join(&pending.id);
+    !read_attempt(&work).is_some_and(|v| {
+        v["generation"].as_u64().map(u128::from) == Some(pending.generation)
+            && v["retry_after_ms"].as_i64().is_some_and(|t| t > now_ms)
+    })
 }
 /// Earliest retry timestamp among queued meetings. A retry that is already due
 /// counts as due at `now_ms`, so it is never lost.
@@ -1579,13 +1615,8 @@ pub(crate) fn next_retry_at(root: &Path, now_ms: i64) -> Option<i64> {
         else {
             continue;
         };
-        let receipt = root
-            .join("local/router-work")
-            .join(&pending.id)
-            .join("attempt.json");
-        let retry_at = fs::read(receipt)
-            .ok()
-            .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+        let work = root.join("local/router-work").join(&pending.id);
+        let retry_at = read_attempt(&work)
             .filter(|v| v["generation"].as_u64().map(u128::from) == Some(pending.generation))
             .and_then(|v| v["retry_after_ms"].as_i64())
             .map(|at| at.max(now_ms));
@@ -1608,8 +1639,9 @@ pub fn start_worker() -> io::Result<()> {
                 let Some(pending) = pending else {
                     return true;
                 };
-                snapshot(&super::super::state_dir(), &pending.id).is_ok_and(|job| job.is_some())
-                    && retry_ready(&super::super::state_dir(), &pending)
+                retry_ready(&super::super::state_dir(), &pending)
+                    && snapshot(&super::super::state_dir(), &pending.id)
+                        .is_ok_and(|job| job.is_some())
             })
         })
     {
@@ -2244,6 +2276,117 @@ mod publication_tests {
         assert!(!publish_attempt(&dest, &fallback, false, true).unwrap());
         assert!(publish_attempt(&dest, &good, true, true).is_ok());
         assert_eq!(fs::read(&dest).unwrap(), original);
+    }
+
+    #[test]
+    fn setup_failed_writes_bounded_retry_backoff_and_gates_automatic_relaunch() {
+        let root = tempfile::tempdir().unwrap();
+        let state = root.path().join("state");
+        let meetings = root.path().join("meetings");
+        fs::create_dir_all(meetings.join("100-1")).unwrap();
+        fs::create_dir_all(meetings.join("200-1")).unwrap();
+        let mut config = super::super::super::Config::default();
+        config.features.indic_engine = true;
+        config.labs.after_stop_language_routing = true;
+        config.pipeline.profile = "experimental".into();
+        config.pipeline.language_mode = "forced:hi".into();
+        store_io::write(&state.join("config.json"), &config).unwrap();
+
+        fs::write(meetings.join("100-1/manifest.json"), b"not valid json").unwrap();
+        let pending_100 = Pending {
+            id: "100-1".into(),
+            generation: 1,
+        };
+        store_io::write(&queue(&state).join("100-1.json"), &pending_100).unwrap();
+
+        let before_ms = chrono::Utc::now().timestamp_millis();
+        let mut watch = RecordingWatch::default();
+        run_pending_in(
+            state.clone(),
+            &meetings,
+            &[],
+            true,
+            |_, _| panic!("setup failure launched a worker"),
+            &mut watch,
+        )
+        .unwrap();
+
+        let receipt_100 = state.join("local/router-work/100-1/attempt.json");
+        let attempt_100: serde_json::Value =
+            serde_json::from_slice(&fs::read(&receipt_100).unwrap()).unwrap();
+        assert_eq!(attempt_100["setup_failed"], true);
+        let retry_100 = attempt_100["retry_after_ms"]
+            .as_i64()
+            .expect("setup_failed receipt missing retry_after_ms");
+        assert!(retry_100 >= before_ms + 30_000);
+        assert!(!retry_ready(&state, &pending_100));
+        assert_eq!(next_retry_at(&state, before_ms), Some(retry_100));
+
+        let first_bytes = fs::read(&receipt_100).unwrap();
+        run_pending_in(
+            state.clone(),
+            &meetings,
+            &[],
+            true,
+            |_, _| panic!("backed-off setup failure launched a worker"),
+            &mut watch,
+        )
+        .unwrap();
+        assert_eq!(fs::read(&receipt_100).unwrap(), first_bytes);
+
+        let text = "Synthetic words ".repeat(15);
+        let row = format!(
+            "{{\"source\":\"system\",\"start_ms\":0,\"end_ms\":100,\"text\":\"{text}\"}}\n"
+        );
+        fs::write(
+            meetings.join("200-1/manifest.json"),
+            r#"{"status":"complete","duration_ms":90000}"#,
+        )
+        .unwrap();
+        fs::write(meetings.join("200-1/transcript.ndjson"), row.repeat(2)).unwrap();
+        let work_200 = state.join("local/router-work/200-1");
+        fs::create_dir_all(&work_200).unwrap();
+        fs::write(work_200.join("batches"), b"blocker file").unwrap();
+        let pending_200 = Pending {
+            id: "200-1".into(),
+            generation: 1,
+        };
+        store_io::write(&queue(&state).join("200-1.json"), &pending_200).unwrap();
+
+        let before_200_ms = chrono::Utc::now().timestamp_millis();
+        run_pending_in(
+            state.clone(),
+            &meetings,
+            &[],
+            true,
+            |_, _| panic!("bind_readings setup failure launched a worker"),
+            &mut watch,
+        )
+        .unwrap();
+        let attempt_200: serde_json::Value =
+            serde_json::from_slice(&fs::read(work_200.join("attempt.json")).unwrap()).unwrap();
+        assert_eq!(attempt_200["setup_failed"], true);
+        let retry_200 = attempt_200["retry_after_ms"]
+            .as_i64()
+            .expect("bind_readings setup_failed receipt missing retry_after_ms");
+        assert!(retry_200 >= before_200_ms + 30_000);
+        assert!(!retry_ready(&state, &pending_200));
+
+        let work_backoff = state.join("local/router-work/300-1");
+        let pending_300 = Pending {
+            id: "300-1".into(),
+            generation: 1,
+        };
+        let mut clock = 1_000_000_i64;
+        for expected_delay in [30_000_i64, 60_000, 120_000, 240_000, 300_000, 300_000] {
+            let until = record_setup_failure_at(&work_backoff, 1, clock).unwrap();
+            assert_eq!(until, clock + expected_delay);
+            assert!(!retry_ready_at(&state, &pending_300, until - 1));
+            assert!(retry_ready_at(&state, &pending_300, until));
+            clock = until;
+        }
+        let reset = record_setup_failure_at(&work_backoff, 2, clock).unwrap();
+        assert_eq!(reset, clock + 30_000);
     }
 }
 
