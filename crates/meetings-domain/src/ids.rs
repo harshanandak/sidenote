@@ -1,4 +1,4 @@
-use crate::entity::{Entity, Meeting};
+use crate::entity::{Entity, Meeting, Workspace};
 use serde::{Deserialize, Serialize};
 use std::{fmt, hash::Hash, marker::PhantomData, str::FromStr};
 use uuid::Uuid;
@@ -84,6 +84,12 @@ impl<T> FromStr for Id<T> {
 /// Derived once as UUIDv5(URL, "https://hex-meetings.org/ns/<kind>").
 pub const NS_MEETING: Uuid = Uuid::from_u128(0xfc0741d8aaa8556d943cdcd2b014143e);
 pub const NS_THREAD: Uuid = Uuid::from_u128(0xe0817569d3585e5098e387f2c203e3c8);
+pub const NS_TEAM: Uuid = Uuid::from_u128(0xeb327ad08996581bb50284f384327e0a);
+pub const NS_ORGANIZATION: Uuid = Uuid::from_u128(0x2a3493f03b3553e0a20c372a6c12af30);
+
+/// Canonical personal workspace identity shared by every installation.
+pub const PERSONAL_WORKSPACE_ID: Id<Workspace> =
+    Id::from_uuid(Uuid::from_u128(0x7820d25619a654ad9533e83df1e2b4d0));
 
 impl<T: Entity> Id<T> {
     /// Import an external key under the entity kind's permanent namespace.
@@ -113,4 +119,17 @@ pub fn meeting_id(device_id: &str, folder: &str) -> Result<Id<Meeting>, InvalidM
         &NS_MEETING,
         format!("hex/{device_id}/{folder}").as_bytes(),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn personal_workspace_id_is_the_stable_workspace_key() {
+        assert_eq!(
+            PERSONAL_WORKSPACE_ID,
+            Id::<Workspace>::from_key(b"personal")
+        );
+    }
 }
