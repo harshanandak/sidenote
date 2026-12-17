@@ -78,8 +78,53 @@ impl Options {
         chat: &str,
         progress: &impl Fn(super::AskProgress),
     ) -> Result<String, String> {
+        let (scope, access) = if chat == super::ALL_KEY {
+            (
+                super::ask_scope::AskScope::AllMeetings,
+                super::ask_scope::RunnerAccess::AllMeetings,
+            )
+        } else {
+            (
+                super::ask_scope::AskScope::Meeting(chat.into()),
+                super::ask_scope::RunnerAccess::Scoped(Vec::new()),
+            )
+        };
+        let rev = prompt.stable_hash();
+        self.run_scoped(
+            name,
+            prompt,
+            meetings_domain::PERSONAL_WORKSPACE_ID.to_string(),
+            chat.into(),
+            scope.hash(),
+            rev,
+            access,
+            false,
+            false,
+            progress,
+        )
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn run_scoped(
+        &self,
+        name: &str,
+        prompt: super::ask::Prompt,
+        workspace_id: String,
+        thread_id: String,
+        scope_hash: String,
+        context_revision: String,
+        access: super::ask_scope::RunnerAccess,
+        local_only: bool,
+        allow_cloud_fallback: bool,
+        progress: &impl Fn(super::AskProgress),
+    ) -> Result<String, String> {
         let prompt = std::sync::Arc::new(prompt);
         if let Some(settings) = &self.connection {
+            if local_only
+                && !allow_cloud_fallback
+                && !super::ask_scope::is_local_connection(settings)
+            {
+                return Err(super::ask_scope::local_fallback_refused());
+            }
             let target = super::ask::Answerer::provider(&settings.model);
             return super::provider::chat(
                 settings.clone(),
@@ -96,14 +141,38 @@ impl Options {
             } else {
                 super::ask::pick_runner(name)?
             };
-            let runner = options.runner(super::ask::read_only_runner(runner)?)?;
-            super::ask_session::run(&runner, prompt.clone(), chat, progress)
+            if local_only
+                && !allow_cloud_fallback
+                && !super::ask_scope::is_local_runner(&runner, options.model.as_deref())
+            {
+                return Err(super::ask_scope::local_fallback_refused());
+            }
+            let runner = options.runner(super::ask::read_only_runner_for(runner, &access)?)?;
+            let key = super::ask_session::SessionKey {
+                workspace_id: workspace_id.clone(),
+                thread_id: thread_id.clone(),
+                scope_hash: scope_hash.clone(),
+                runner,
+                context_revision: context_revision.clone(),
+            };
+            super::ask_session::run_with_key(key, access.clone(), prompt.clone(), progress)
         };
-        self.try_fallback(name, progress, execute)
+        self.try_fallback_with(name, local_only, allow_cloud_fallback, progress, execute)
     }
+    #[cfg(test)]
     fn try_fallback(
         &self,
         name: &str,
+        progress: &impl Fn(super::AskProgress),
+        execute: impl FnMut(&str, &Self) -> Result<String, String>,
+    ) -> Result<String, String> {
+        self.try_fallback_with(name, false, false, progress, execute)
+    }
+    fn try_fallback_with(
+        &self,
+        name: &str,
+        local_only: bool,
+        allow_cloud_fallback: bool,
         progress: &impl Fn(super::AskProgress),
         mut execute: impl FnMut(&str, &Self) -> Result<String, String>,
     ) -> Result<String, String> {
@@ -113,6 +182,27 @@ impl Options {
             && !super::ask::stop_requested()
             && let Some(fallback) = &self.fallback
         {
+            let primary_local = local_only
+                || self
+                    .connection
+                    .as_ref()
+                    .is_some_and(super::ask_scope::is_local_connection)
+                || self
+                    .model
+                    .as_deref()
+                    .is_some_and(super::ask_scope::is_local_model_id)
+                || super::ask::pick_runner(name)
+                    .is_ok_and(|r| super::ask_scope::is_local_runner(&r, self.model.as_deref()));
+            let lower = fallback.runner.to_ascii_lowercase();
+            let fallback_local = fallback
+                .model
+                .as_deref()
+                .is_some_and(super::ask_scope::is_local_model_id)
+                && !lower.contains("claude")
+                && !lower.contains("codex");
+            if primary_local && !fallback_local && !allow_cloud_fallback {
+                return result;
+            }
             progress(super::AskProgress::Fallback {
                 runner: fallback.runner.clone(),
             });
@@ -772,5 +862,26 @@ mod tests {
                 .any(|e| matches!(e, super::super::AskProgress::Fallback { .. })),
             "local model failure must not emit cloud Fallback event"
         );
+
+        let cloud_on_local_thread = Options {
+            connection: Some(super::super::provider::Settings {
+                enabled: true,
+                ..super::super::provider::Settings::openrouter()
+            }),
+            ..Default::default()
+        };
+        let refused = cloud_on_local_thread.run_scoped(
+            "unused",
+            "Synthetic".into(),
+            meetings_domain::PERSONAL_WORKSPACE_ID.to_string(),
+            "thread-1".into(),
+            super::super::ask_scope::AskScope::Project("p1".into()).hash(),
+            "rev-1".into(),
+            super::super::ask_scope::RunnerAccess::Scoped(Vec::new()),
+            true,
+            false,
+            &|_| panic!("local-only thread must fail before running a cloud endpoint"),
+        );
+        assert!(refused.unwrap_err().contains("local model"));
     }
 }

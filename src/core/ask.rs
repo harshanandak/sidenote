@@ -360,8 +360,14 @@ pub(super) fn pick_runner(name: &str) -> Result<Runner, String> {
         .find(|r| r.name == name)
         .ok_or_else(|| "The selected runner is not configured".into())
 }
-/// Every Ask is read only, including if peer folders arrive while a runner is active.
-pub(super) fn read_only_runner(mut runner: Runner) -> Result<Runner, String> {
+/// Every Ask is read only. Non-AllMeetings scopes never receive meetings_dir or peers_dir.
+pub(super) fn read_only_runner(runner: Runner) -> Result<Runner, String> {
+    read_only_runner_for(runner, &super::ask_scope::RunnerAccess::Scoped(Vec::new()))
+}
+pub(super) fn read_only_runner_for(
+    mut runner: Runner,
+    access: &super::ask_scope::RunnerAccess,
+) -> Result<Runner, String> {
     match super::runners::kind(&runner)? {
         "claude" => {
             if !runner.tools {
@@ -389,12 +395,14 @@ pub(super) fn read_only_runner(mut runner: Runner) -> Result<Runner, String> {
             }
             runner.stdin = true;
             runner.tools = true;
-            for root in [super::meetings_dir(), super::peers_dir()]
-                .into_iter()
-                .filter(|p| p.is_dir())
-            {
-                runner.args.push("--add-dir".into());
-                runner.args.push(root.to_string_lossy().into_owned());
+            if matches!(access, super::ask_scope::RunnerAccess::AllMeetings) {
+                for root in [super::meetings_dir(), super::peers_dir()]
+                    .into_iter()
+                    .filter(|p| p.is_dir())
+                {
+                    runner.args.push("--add-dir".into());
+                    runner.args.push(root.to_string_lossy().into_owned());
+                }
             }
         }
         "codex" => {
@@ -435,7 +443,12 @@ pub(super) fn read_only_runner(mut runner: Runner) -> Result<Runner, String> {
 
 /// Prepares a transport without sending meeting content or making a model request.
 pub fn prewarm(runner: Runner, options: &super::ask_options::Options, chat: String) {
-    if let Ok(runner) = read_only_runner(runner).and_then(|r| options.runner(r)) {
+    let access = if chat == super::ALL_KEY {
+        super::ask_scope::RunnerAccess::AllMeetings
+    } else {
+        super::ask_scope::RunnerAccess::Scoped(Vec::new())
+    };
+    if let Ok(runner) = read_only_runner_for(runner, &access).and_then(|r| options.runner(r)) {
         super::ask_session::warm(runner, chat);
     }
 }
@@ -812,7 +825,10 @@ mod tests {
                 .into_iter()
                 .find(|r| super::super::runners::kind(r) == Ok("claude") && r.tools)
                 .unwrap();
-        let prepared = read_only_runner(claude).unwrap();
+        let prepared = read_only_runner(claude.clone()).unwrap();
+        let all_meetings =
+            read_only_runner_for(claude, &super::super::ask_scope::RunnerAccess::AllMeetings)
+                .unwrap();
         super::super::restore_test_scoped_paths(prev);
         let meetings_str = meetings.to_string_lossy().into_owned();
         let peers_str = peers.to_string_lossy().into_owned();
@@ -823,6 +839,11 @@ mod tests {
                 .any(|arg| arg == &meetings_str || arg == &peers_str),
             "scoped read_only_runner must not expose raw meetings_dir or peers_dir: {:?}",
             prepared.args
+        );
+        assert!(
+            all_meetings.args.iter().any(|arg| arg == &meetings_str)
+                && all_meetings.args.iter().any(|arg| arg == &peers_str),
+            "explicit AllMeetings must keep meetings_dir and peers_dir access"
         );
     }
 }
