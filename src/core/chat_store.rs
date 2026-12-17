@@ -966,10 +966,15 @@ mod tests {
             "id": "future-1",
             "title": "Future"
         });
+        let peer_dev = DeviceSettings {
+            id: "b".repeat(32),
+            ..Default::default()
+        };
+        crate::core::graph_version::record(&store.root, &peer_dev).unwrap();
         let peer_dir = store
             .root
             .join("state")
-            .join("b".repeat(32))
+            .join(&peer_dev.id)
             .join(blake3::hash(b.as_bytes()).to_hex().to_string());
         fs::create_dir_all(&peer_dir).unwrap();
         let changes = json!([{"key": ["thread_meta:future-1"], "at": 100u64, "value": future}]);
