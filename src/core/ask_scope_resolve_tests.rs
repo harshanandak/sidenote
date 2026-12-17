@@ -676,3 +676,63 @@ fn canary_empty_deleted_unresolved_and_cross_workspace_scopes_fail_closed() {
         ScopeError::InvalidTarget,
     );
 }
+
+#[test]
+fn canary_foreign_workspace_project_metadata_fails_closed() {
+    let m1 = mk_meeting("1700000000081-1", "Foreign Proj", "CANARY_FOREIGN_P", "T");
+    let meetings = vec![m1];
+    let suppressed = BTreeSet::new();
+    let pipeline = Pipeline::default();
+    let mut projects = Projects::default();
+    let pid = add_project(&mut projects, "ForeignWork", areas::Status::Active, "");
+    projects
+        .meeting_projects
+        .insert("1700000000081-1".into(), "ForeignWork".into());
+    projects.other.insert(
+        format!("project_instructions:{pid}"),
+        serde_json::to_value(Register::new(
+            other_workspace(),
+            ProjectInstructions {
+                project_id: pid.clone(),
+                instructions: "SECRET_OTHER_WS_INST".into(),
+                updated_at: "2026-12-17T00:00:00Z".into(),
+            },
+        ))
+        .unwrap(),
+    );
+    let inputs = ScopeInputs {
+        active_workspace_id: PERSONAL_WORKSPACE_ID,
+        meetings: &meetings,
+        suppressed_meeting_ids: &suppressed,
+        tasks: &[],
+        pipeline: &pipeline,
+        projects: &projects,
+        graph: None,
+        orgs: None,
+        memory: &[],
+        today: today(),
+    };
+    let req = ScopeRequest {
+        workspace_id: PERSONAL_WORKSPACE_ID,
+        thread_id: "t-foreign-proj".into(),
+        scope: AskScope::Project(pid.clone()),
+    };
+    assert_eq!(
+        resolve_scope(&req, &inputs).err().unwrap(),
+        ScopeError::WrongWorkspace
+    );
+
+    let mut corrupt = projects.clone();
+    corrupt.other.insert(
+        format!("project_instructions:{pid}"),
+        serde_json::json!({"schema_version": 1, "project_id": pid, "instructions": "bad"}),
+    );
+    let corrupt_inputs = ScopeInputs {
+        projects: &corrupt,
+        ..inputs
+    };
+    assert_eq!(
+        resolve_scope(&req, &corrupt_inputs).err().unwrap(),
+        ScopeError::StoreUnavailable
+    );
+}

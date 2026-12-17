@@ -7,6 +7,7 @@ use crate::core::{
     graph::{GraphSnapshot, ParticipantState, meeting_identity},
     memory::{MemoryRecord, MemorySource, RecordStatus},
     orgs::OrgsSnapshot,
+    project_meta::ProjectMeta,
     recording_guard,
 };
 use chrono::NaiveDate;
@@ -148,9 +149,7 @@ pub fn resolve_scope<'a>(
             if found.len() > 1 {
                 return Err(ScopeError::InvalidTarget);
             }
-            let Some(m) = found.first() else {
-                return Err(ScopeError::Unresolved);
-            };
+            let m = found.first().ok_or(ScopeError::Unresolved)?;
             let hdr = format!(
                 "Scope: meeting {} ({}). Answer only from this meeting.",
                 m.id, m.title
@@ -244,6 +243,46 @@ pub fn resolve_scope<'a>(
     }
 }
 
+fn check_project_meta_ws(
+    projects: &Projects,
+    project_id: &str,
+    meta: Option<&ProjectMeta>,
+    ws: Id<Workspace>,
+) -> Result<(), ScopeError> {
+    let facets = [
+        (
+            "project_core:",
+            meta.and_then(|m| m.core.as_ref().map(|r| r.workspace_id)),
+        ),
+        (
+            "project_instructions:",
+            meta.and_then(|m| m.instructions.as_ref().map(|r| r.workspace_id)),
+        ),
+        (
+            "project_pin:",
+            meta.and_then(|m| m.pin.as_ref().map(|r| r.workspace_id)),
+        ),
+    ];
+    for (prefix, decoded_ws) in facets {
+        if decoded_ws.is_some_and(|w| w != ws) {
+            return Err(ScopeError::WrongWorkspace);
+        }
+        if let Some(raw) = projects.other.get(&format!("{prefix}{project_id}")) {
+            if raw
+                .get("workspace_id")
+                .and_then(|v| serde_json::from_value::<Id<Workspace>>(v.clone()).ok())
+                .is_some_and(|w| w != ws)
+            {
+                return Err(ScopeError::WrongWorkspace);
+            }
+            if decoded_ws.is_none() {
+                return Err(ScopeError::StoreUnavailable);
+            }
+        }
+    }
+    Ok(())
+}
+
 fn resolve_project<'a>(
     project_id: &str,
     ws: Id<Workspace>,
@@ -268,21 +307,26 @@ fn resolve_project<'a>(
     if project.status == Status::Retired || project.converted_to.is_some() {
         return Err(ScopeError::Deleted);
     }
-    let mut inst = None;
-    if let Some(meta) = catalog.project_meta.get(&project.id) {
-        let ws_of = [
-            meta.core.as_ref().map(|r| r.workspace_id),
-            meta.instructions.as_ref().map(|r| r.workspace_id),
-            meta.pin.as_ref().map(|r| r.workspace_id),
-        ];
-        if ws_of.into_iter().flatten().any(|w| w != ws) {
-            return Err(ScopeError::WrongWorkspace);
-        }
-        inst = meta
-            .instructions
-            .as_ref()
-            .and_then(|r| trim_opt(&r.data.instructions));
+    if project
+        .extra
+        .get("workspace_id")
+        .and_then(|v| serde_json::from_value::<Id<Workspace>>(v.clone()).ok())
+        .is_some_and(|w| w != ws)
+    {
+        return Err(ScopeError::WrongWorkspace);
     }
+    for id in seen
+        .iter()
+        .copied()
+        .chain(std::iter::once(project.id.as_str()))
+    {
+        check_project_meta_ws(inputs.projects, id, catalog.project_meta.get(id), ws)?;
+    }
+    let inst = catalog
+        .project_meta
+        .get(&project.id)
+        .and_then(|m| m.instructions.as_ref())
+        .and_then(|r| trim_opt(&r.data.instructions));
     let found: Vec<_> = visible
         .iter()
         .copied()
