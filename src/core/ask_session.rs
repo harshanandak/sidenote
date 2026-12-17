@@ -5,6 +5,7 @@ use crate::platform::CommandExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
+    cell::Cell,
     collections::BTreeMap,
     io::{BufRead, BufReader, Read, Write},
     process::{Child, Command, Stdio},
@@ -424,7 +425,7 @@ fn plan_turn(session: &Session, prompt: &Prompt, target: &Answerer) -> TurnPlan 
 }
 
 fn retry_dead_session(
-    session: &mut Session,
+    session: &Session,
     error: &str,
     reused: bool,
     fresh_session: bool,
@@ -437,7 +438,7 @@ fn retry_dead_session(
         && error != ask::STOPPED
         && !cancel.load(Ordering::SeqCst)
         && !ask::stop_requested()
-        && !session.alive()
+        && session.closed.get()
 }
 
 fn serve(rx: Receiver<Work>) {
@@ -527,7 +528,7 @@ fn serve(rx: Receiver<Work>) {
                         session = None;
                         session = Some(Session::start(&key, &cancel)?);
                     }
-                    let streamed = std::cell::Cell::new(false);
+                    let streamed = Cell::new(false);
                     let progress = |event| {
                         if matches!(&event, AskProgress::Text { text } if !text.is_empty()) {
                             streamed.set(true);
@@ -541,7 +542,7 @@ fn serve(rx: Receiver<Work>) {
                             .turn(&key.runner, plan.text, &cancel, &progress);
                     match first {
                         Err(error)
-                            if session.as_mut().is_some_and(|session| {
+                            if session.as_ref().is_some_and(|session| {
                                 retry_dead_session(
                                     session,
                                     &error,
@@ -616,6 +617,8 @@ struct Session {
     answered: bool,
     sent_chars: usize,
     carried: Option<Carried>,
+    /// Its pipes closed. The process itself may still count as running for a moment after that.
+    closed: Cell<bool>,
     /// The model the agent reported when it opened the conversation, if it did.
     model: Option<String>,
 }
@@ -737,6 +740,7 @@ impl Session {
             answered: false,
             sent_chars: 0,
             carried: None,
+            closed: Cell::new(false),
             model: None,
         })
     }
@@ -754,7 +758,10 @@ impl Session {
             .as_ref()
             .ok_or("Agent input closed.")?
             .send(bytes)
-            .map_err(|_| "The agent session closed. Try again.".into())
+            .map_err(|_| {
+                self.closed.set(true);
+                "The agent session closed. Try again.".into()
+            })
     }
     fn event(
         &self,
@@ -775,7 +782,10 @@ impl Session {
         {
             Ok(Stream::Event(event, bytes)) => Ok(Some((event, bytes))),
             Err(mpsc::RecvTimeoutError::Timeout) => Ok(None),
-            _ => Err("The agent session closed. Check its sign-in and try again.".into()),
+            _ => {
+                self.closed.set(true);
+                Err("The agent session closed. Check its sign-in and try again.".into())
+            }
         }
     }
     fn rpc(&mut self, method: &str, params: Value, cancel: &AtomicBool) -> Result<Value, String> {
@@ -1301,6 +1311,7 @@ mod tests {
             answered: true,
             sent_chars: 0,
             carried: Some(Carried::after(&prompt, "answer two")),
+            closed: Cell::new(false),
             model: None,
         };
         let elsewhere = [
@@ -1371,24 +1382,14 @@ mod tests {
             .turn(&runner, "die".into(), &cancel, &|_| {})
             .unwrap_err();
         assert!(retry_dead_session(
-            &mut session,
-            &error,
-            true,
-            false,
-            false,
-            &cancel
+            &session, &error, true, false, false, &cancel
         ));
         let cancelled = AtomicBool::new(true);
         assert!(!retry_dead_session(
-            &mut session,
-            &error,
-            true,
-            false,
-            false,
-            &cancelled
+            &session, &error, true, false, false, &cancelled
         ));
         assert!(!retry_dead_session(
-            &mut session,
+            &session,
             ask::STOPPED,
             true,
             false,
