@@ -142,10 +142,8 @@ impl Labels {
     }
 
     pub(crate) fn is_empty(&self) -> bool {
-        self.names.is_empty()
-            && self.lines.is_empty()
-            && self.people.is_empty()
-            && self.line_people.is_empty()
+        let whole = self.names.is_empty() && self.people.is_empty();
+        whole && self.lines.is_empty() && self.line_people.is_empty()
     }
 
     fn shown<'a>(&'a self, sec: u64, raw: Option<&str>, rec: &'a str) -> &'a str {
@@ -262,21 +260,28 @@ impl Labels {
                     && (self.names.contains_key(*id)
                         || self.lines.get(sec).is_some_and(|m| m.contains_key(*id)))
             });
-            let key = want.or(owned).unwrap_or(label).to_owned();
-            let to = val.0.unwrap_or(label).to_owned();
-            let names = self.lines.entry(*sec).or_default();
-            names.remove(&key);
-            if label != &to || self.names.contains_key(&key) || self.names.contains_key(label) {
-                names.insert(key.clone(), to);
-            }
-            set_opt(self.line_people.entry(*sec).or_default(), &key, val.1);
+            let key = want.or(owned).unwrap_or(label);
+            let to = val.0.unwrap_or(label);
+            let keep =
+                label != to || self.names.contains_key(key) || self.names.contains_key(label);
+            set_opt(self.lines.entry(*sec).or_default(), key, keep.then_some(to));
+            set_opt(self.line_people.entry(*sec).or_default(), key, val.1);
         }
         found
     }
 
     /// A line whose speaker still has a name everywhere keeps the recorded label as its own name.
-    fn reset(&mut self, shown: &str, want: Option<&str>) {
+    fn reset(&mut self, lines: (&[SpLine], &[SpLine]), shown: &str, want: Option<&str>) {
         let hit = |k: &String, n: &String| n == shown && want.is_none_or(|w| k == w);
+        let rec_for = |sec: u64, k: &str| -> String {
+            let mut pairs = lines.0.iter().zip(lines.1).filter(|((_, sp), _)| sp == k);
+            pairs
+                .clone()
+                .find(|((s, _), _)| *s == sec)
+                .or_else(|| pairs.next())
+                .map_or(if speakers::hex_id(k) { THEM } else { k }, |(_, (_, r))| r)
+                .to_owned()
+        };
         self.names.retain(|k, n| {
             let drop = hit(k, n);
             if drop {
@@ -296,7 +301,7 @@ impl Labels {
                 }
                 let keep = self.names.contains_key(k);
                 if keep {
-                    *n = if speakers::hex_id(k) { THEM } else { k }.to_owned();
+                    *n = rec_for(*sec, k);
                 }
                 keep
             });
@@ -399,16 +404,18 @@ pub fn is_given(folder: &Path, shown: &str) -> bool {
 pub fn person_id(folder: &Path, sec: Option<u64>, raw: Option<&str>, rec: &str) -> Option<String> {
     let l = Labels::load(folder);
     let keys = [raw.filter(|id| speakers::hex_id(id)), Some(rec)];
-    if let Some((lm, pm)) = sec.map(|s| (l.lines.get(&s), l.line_people.get(&s))) {
+    let at = sec.map(|s| (l.lines.get(&s), l.line_people.get(&s)));
+    for (nm, pm) in [at, Some((Some(&l.names), Some(&l.people)))]
+        .into_iter()
+        .flatten()
+    {
         for k in keys.into_iter().flatten() {
-            if lm.is_some_and(|m| m.contains_key(k)) || pm.is_some_and(|m| m.contains_key(k)) {
+            if nm.is_some_and(|m| m.contains_key(k)) || pm.is_some_and(|m| m.contains_key(k)) {
                 return pm?.get(k).cloned();
             }
         }
     }
-    keys.into_iter()
-        .flatten()
-        .find_map(|k| l.people.get(k).cloned())
+    None
 }
 
 /// Held while the names, or the transcript they belong to, are written.
@@ -489,10 +496,8 @@ fn change_target_in(
             .ok_or_else(|| "Type a name other than You, Them, Speaker or Notes.".to_owned())
     };
     let folder = &m.folder;
-    let _claim = meeting_delete::claim_write(state, &m.id)
-        .ok()
-        .flatten()
-        .ok_or(FAILED)?;
+    let claim = meeting_delete::claim_write(state, &m.id).ok();
+    let _claim = claim.flatten().ok_or(FAILED)?;
     let _lock = lock(state, &m.id).map_err(|_| FAILED)?;
     if retranscribe::swap_pending(folder) {
         return Err(retranscribe::RESTORE_FIRST.into());
@@ -518,36 +523,32 @@ fn change_target_in(
     if bad_want || ((diff || want.is_some()) && !seen) {
         return Err(CHANGED.into());
     }
-    let person = person_id.map(|s| s.trim().to_owned());
-    if person.as_deref().is_some_and(|s| {
+    let person = person_id.map(str::trim);
+    if person.is_some_and(|s| {
         s.is_empty() || s.len() > 128 || s.contains(':') || s.chars().any(char::is_control)
     }) {
         return Err("Could not link this person record.".into());
     }
     let lines = (&raw_lines[..], &rec_lines[..]);
-    let line_res = match change {
+    match change {
         Change::Everywhere(_) if t.shown == YOU && want.is_none() => {
             return Err("Your own lines can be named one at a time.".into());
         }
-        Change::Everywhere(to) => {
-            l.rename(&t.shown, &name(&to)?, want, person.as_deref());
-            true
+        Change::Everywhere(to) => l.rename(&t.shown, &name(&to)?, want, person),
+        Change::Reset => l.reset(lines, &t.shown, want),
+        Change::ResetLines(s) if !l.name_lines(lines, t, &s, (None, None)) => {
+            return Err(CHANGED.into());
         }
-        Change::Reset => {
-            l.reset(&t.shown, want);
-            true
-        }
-        Change::ResetLines(s) => l.name_lines(lines, t, &s, (None, None)),
+        Change::ResetLines(_) => {}
         Change::Lines(s, to) => {
             let to = match to.trim() {
                 to if (to == YOU || to == THEM) && person.is_none() => to.to_owned(),
                 to => name(to)?,
             };
-            l.name_lines(lines, t, &s, (Some(&to), person.as_deref()))
+            if !l.name_lines(lines, t, &s, (Some(&to), person)) {
+                return Err(CHANGED.into());
+            }
         }
-    };
-    if !line_res {
-        return Err(CHANGED.into());
     }
     l.meeting_uuid = graph::meeting_identity(m).ok().map(|id| id.to_string());
     l.words_fingerprint = Some(words.hex());
@@ -930,7 +931,6 @@ mod tests {
         let routed_who: Vec<_> = routed.original_lines().into_iter().map(|l| l.who).collect();
         assert_eq!(routed_who, ["Priya", "Them"]);
 
-        // Resetting only s2's line at second 2 leaves s2 at second 5 and s3 untouched.
         let t_priya = Target {
             shown: "Priya".into(),
             raw_speaker: Some("s2".into()),
@@ -949,7 +949,6 @@ mod tests {
             Some("person-priya")
         );
 
-        // Naming only s2 at second 2 never renames s3 in the same second.
         let mut f2 = Fixture::with_transcript(raw);
         f2.change_target(
             &t_s2,
@@ -996,7 +995,6 @@ mod tests {
         }
         assert_eq!(f.speakers(), ["Priya", "Ravi", "Meera"]);
 
-        // Swap s1 and s2 while keeping words identical; s3 stays put.
         fs::write(f.meeting.folder.join("english-transcript.md"), swapped).unwrap();
         let stale_edit = Target {
             shown: "Priya".into(),
@@ -1020,7 +1018,6 @@ mod tests {
             Some("person-meera")
         );
 
-        // without_lines keeps only matching cluster ids (s3) and drops swapped s1/s2.
         let kept = Labels::without_lines(&f.meeting.folder, Some(swapped))
             .unwrap()
             .unwrap();
@@ -1032,7 +1029,6 @@ mod tests {
             Some("person-meera")
         );
 
-        // Re-transcribing with same cluster map keeps all whole-speaker person_ids.
         let same_clusters = "[00:00:02.000] s1 (English): Namaste\n\
                              [00:00:05.000] s2 (English): Duniya\n\
                              [00:00:09.000] s3 (English): Alvida\n";
@@ -1079,7 +1075,6 @@ mod tests {
         assert_eq!(person_id(&f.meeting.folder, None, Some("s2"), "Them"), None);
         assert_eq!(person_id(&f.meeting.folder, None, Some("s3"), "Them"), None);
 
-        // Future schema refuses writes without clobbering the file.
         let future = r#"{"schema":99,"names":{"Them":"Future"}}"#;
         fs::write(f.meeting.folder.join(FILE), future).unwrap();
         assert!(f.change("Future", Change::Reset).is_err());
@@ -1144,5 +1139,71 @@ mod tests {
             person_id(&f.meeting.folder, Some(5), Some("s2"), "Them"),
             None
         );
+    }
+
+    #[test]
+    fn unlinked_cluster_name_shadows_recorded_label_person_link() {
+        let raw = "[00:00:02.000] s2 (English): First\n[00:00:05.000] s3 (English): Second\n";
+        let mut f = Fixture::with_transcript(raw);
+        let them = Target {
+            shown: "Them".into(),
+            raw_speaker: None,
+            words: Words::of(raw),
+            diarization: Some(Diarization::of(raw)),
+        };
+        f.change_target(
+            &them,
+            Change::Everywhere("Priya".into()),
+            Some("person-priya"),
+        )
+        .unwrap();
+        let s2 = Target {
+            shown: "Priya".into(),
+            raw_speaker: Some("s2".into()),
+            words: Words::of(raw),
+            diarization: Some(Diarization::of(raw)),
+        };
+        f.change_target(&s2, Change::Everywhere("Ravi".into()), None)
+            .unwrap();
+        let who: Vec<_> = f.meeting.lines.iter().map(|l| l.who.as_str()).collect();
+        assert_eq!(who, ["Ravi", "Priya"]);
+        assert_eq!(person_id(&f.meeting.folder, None, Some("s2"), "Them"), None);
+        assert_eq!(
+            person_id(&f.meeting.folder, Some(2), Some("s2"), "Them"),
+            None
+        );
+        assert_eq!(
+            person_id(&f.meeting.folder, None, Some("s3"), "Them").as_deref(),
+            Some("person-priya")
+        );
+        assert_eq!(
+            person_id(&f.meeting.folder, Some(5), Some("s3"), "Them").as_deref(),
+            Some("person-priya")
+        );
+    }
+
+    #[test]
+    fn reset_overridden_line_restores_manifest_recorded_cluster_name() {
+        let raw = "[00:00:02.000] s2 (English): First\n[00:00:09.000] s2 (English): Second\n";
+        let mut f = Fixture::with_transcript(raw);
+        fs::write(
+            f.meeting.folder.join("manifest.json"),
+            r#"{"status":"complete","speakers":[{"id":"s2","name":"Ana"}]}"#,
+        )
+        .unwrap();
+        f.meeting = Meeting::load(&f.meeting.folder).unwrap();
+        let s2 = Target {
+            shown: "Ana".into(),
+            raw_speaker: Some("s2".into()),
+            words: Words::of(&f.meeting.transcript_raw),
+            diarization: Some(Diarization::of(raw)),
+        };
+        f.change_target(&s2, Change::Everywhere("Priya".into()), None)
+            .unwrap();
+        f.change("Priya", Change::Lines(2..=2, "Ravi".into()))
+            .unwrap();
+        f.change("Ravi", Change::Reset).unwrap();
+        let who: Vec<_> = f.meeting.lines.iter().map(|l| l.who.as_str()).collect();
+        assert_eq!(who, ["Ana", "Priya"]);
     }
 }

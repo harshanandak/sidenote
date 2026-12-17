@@ -501,10 +501,8 @@ fn next_readable(target: &Target<'_>, parts: &[PartFiles]) -> Option<String> {
     };
     let (mut out, mut off) = (String::new(), 0u64);
     for (p, m) in parts.iter().zip(&s.parts) {
-        if let Some(live) = &p.live {
-            out.push_str(
-                &notes::shift_transcript(&notes::render_joined_transcript(live), off).ok()?,
-            );
+        if let Some(t) = p.live.as_deref().map(notes::render_joined_transcript) {
+            out.push_str(&notes::shift_transcript(&t, off).ok()?);
         }
         off = off.saturating_add(m.duration_ms);
     }
