@@ -1823,15 +1823,16 @@ pub(super) fn refresh_recorder_apps(s: &mut State) {
     }
 }
 
-/// Lists microphones once, when the Recording tab is shown; never on every frame.
+/// Lists microphones once, off the UI thread, when the Recording tab is
+/// shown. The answer arrives as `Msg::RecordingMicrophones`.
 pub(super) fn refresh_recorder_microphones(s: &mut State) {
-    show_recorder_microphones(s, sidenote::recorder::microphone_devices());
+    s.hex.shell.recorder_microphones_loaded = true;
+    s.hex_spawn(|_| Msg::RecordingMicrophones(sidenote::recorder::microphone_devices()));
 }
 
 /// Shows the listed microphones. A failed listing says nothing about the
 /// saved one, so it is kept.
-fn show_recorder_microphones(s: &mut State, devices: Option<Vec<(String, String)>>) {
-    s.hex.shell.recorder_microphones_loaded = true;
+pub(super) fn show_recorder_microphones(s: &mut State, devices: Option<Vec<(String, String)>>) {
     if let Some(devices) = devices {
         s.hex.shell.recorder_microphones = devices;
         clear_saved_microphone_if_absent(s);
@@ -5842,6 +5843,21 @@ pub(in crate::ui) mod tests {
         show_recorder_microphones(&mut state, Some(devices));
         assert_eq!(state.hex.recorder_microphone, None);
         assert_eq!(UiPrefs::load(root.path()).recorder_microphone, None);
+    }
+
+    #[test]
+    fn microphones_are_listed_in_the_background_once() {
+        let mut state = State::new();
+        (state.events_tx, state.events_rx) = std::sync::mpsc::channel();
+        state.hex.recorder_microphone = Some("mic-1".to_owned());
+        refresh_recorder_microphones(&mut state);
+        assert!(state.hex.shell.recorder_microphones_loaded);
+        assert_eq!(state.hex.recorder_microphone.as_deref(), Some("mic-1"));
+        let answer = state.events_rx.recv_timeout(Duration::from_secs(30));
+        assert!(matches!(
+            answer,
+            Ok(crate::ui::Event::Hex(Msg::RecordingMicrophones(_)))
+        ));
     }
 
     #[test]

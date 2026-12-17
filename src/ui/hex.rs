@@ -183,6 +183,8 @@ pub enum Msg {
     Meetings(Result<(Instant, EngineState), HexError>),
     Installation(Installation, Option<&'static str>),
     RecordingApps(Vec<sidenote_recorder::capture::audio_source::SourceEntry>),
+    /// The microphones as `(id, name)`, or `None` when they could not be listed.
+    RecordingMicrophones(Option<Vec<(String, String)>>),
     ObservedStatus(StatusSample),
     RecoveryStatus(StatusSample),
     RecordingRecovered {
@@ -1003,6 +1005,9 @@ impl State {
             }
             Msg::Installation(installation, error) => {
                 self.hex_installation_checked(installation, error);
+            }
+            Msg::RecordingMicrophones(devices) => {
+                settings::show_recorder_microphones(self, devices);
             }
             Msg::RecordingApps(apps) => {
                 self.hex.shell.recorder_apps = apps;
