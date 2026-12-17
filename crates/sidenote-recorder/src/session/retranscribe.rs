@@ -6,6 +6,8 @@
 //! it over the live pass, so cutting, quiet-microphone gain, echo and
 //! announcement handling match what a recording gets.
 
+use std::{collections::VecDeque, fs::File, io, path::Path};
+
 use super::*;
 
 /// Unread chunks the transcriber may fall behind before reading the tracks

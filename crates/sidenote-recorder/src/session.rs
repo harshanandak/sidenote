@@ -11,13 +11,10 @@
 
 use std::{
     any::Any,
-    collections::VecDeque,
-    fs::{self, File, OpenOptions},
-    io::{self, Read, Seek, SeekFrom, Write},
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{
         Arc, Condvar, Mutex, MutexGuard,
-        atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
         mpsc::{self, Receiver, SyncSender},
     },
     thread::{self, JoinHandle},
@@ -44,13 +41,15 @@ use crate::track::TrackWriter;
 use crate::transcriber::{Chunk, LanguageHint, TranscribeError, Transcriber};
 use crate::warning::{TrackWarning, TrackWarnings};
 
+mod backlog;
+mod progress;
 pub mod retranscribe;
+
+use backlog::{BACKLOG_MEMORY_BYTES, ChunkBacklog, ChunkJob};
+use progress::{BacklogJobProgress, TranscriptionProgress};
 
 /// Chunks queued for the transcription worker before capture waits.
 const CHUNK_QUEUE_CAPACITY: usize = 32;
-/// Chunk audio the transcription backlog keeps in memory before it spools to
-/// disk (about four minutes of two-track audio).
-const BACKLOG_MEMORY_BYTES: usize = 32 * 1024 * 1024;
 /// Capture poll timeout per source.
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
 /// How long a queued chunk waits before the capture thread re-checks the
@@ -119,171 +118,6 @@ impl LevelShared {
             system: f32::from_bits(self.system.load(Ordering::Relaxed)),
         }
     }
-}
-
-/// One chunk queued for the transcription worker.
-struct ChunkJob {
-    source: Source,
-    start_ms: u64,
-    end_ms: u64,
-    samples: Vec<f32>,
-}
-
-/// A chunk waiting behind the in-memory backlog. Its audio is in the spool
-/// file, or `audio` says why it could not be written.
-struct SpooledChunk {
-    source: Source,
-    start_ms: u64,
-    end_ms: u64,
-    audio: Result<SpoolSpan, String>,
-}
-
-/// Where one chunk's little-endian `f32` samples sit in the spool file.
-struct SpoolSpan {
-    offset: u64,
-    bytes: usize,
-}
-
-/// A chunk whose audio never reached the transcriber.
-struct LostChunk {
-    source: Source,
-    error: String,
-}
-
-/// The transcription FIFO. The oldest chunks stay in memory up to `limit`
-/// bytes; everything newer waits in a spool file in the meeting folder, so a
-/// transcriber slower than capture costs disk instead of memory.
-struct ChunkBacklog {
-    memory: VecDeque<ChunkJob>,
-    memory_bytes: usize,
-    limit: usize,
-    spooled: VecDeque<SpooledChunk>,
-    folder: PathBuf,
-    file: Option<File>,
-    file_end: u64,
-}
-
-impl ChunkBacklog {
-    fn new(folder: &Path, limit: usize) -> Self {
-        Self {
-            memory: VecDeque::new(),
-            memory_bytes: 0,
-            limit,
-            spooled: VecDeque::new(),
-            folder: folder.to_path_buf(),
-            file: None,
-            file_end: 0,
-        }
-    }
-
-    fn len(&self) -> usize {
-        self.memory.len() + self.spooled.len()
-    }
-
-    /// The memory one chunk's audio holds, including unused capacity.
-    fn resident_bytes(job: &ChunkJob) -> usize {
-        job.samples.capacity() * size_of::<f32>()
-    }
-
-    /// Queues `job` last. Once anything is spooled, later chunks follow it to
-    /// disk so the order holds.
-    fn push_back(&mut self, job: ChunkJob) {
-        let bytes = Self::resident_bytes(&job);
-        if self.spooled.is_empty() && self.memory_bytes + bytes <= self.limit {
-            self.memory_bytes += bytes;
-            self.memory.push_back(job);
-            return;
-        }
-        let audio = self
-            .spool(&job.samples)
-            .map_err(|error| format!("could not spool audio: {error}"));
-        self.spooled.push_back(SpooledChunk {
-            source: job.source,
-            start_ms: job.start_ms,
-            end_ms: job.end_ms,
-            audio,
-        });
-    }
-
-    fn pop_front(&mut self) -> Option<Result<ChunkJob, LostChunk>> {
-        if let Some(job) = self.memory.pop_front() {
-            self.memory_bytes -= Self::resident_bytes(&job);
-            return Some(Ok(job));
-        }
-        let chunk = self.spooled.pop_front()?;
-        let samples = chunk.audio.and_then(|span| {
-            self.unspool(&span)
-                .map_err(|error| format!("could not read spooled audio: {error}"))
-        });
-        if self.spooled.is_empty() {
-            self.file_end = 0;
-            if let Some(file) = &self.file {
-                let _ = file.set_len(0);
-            }
-        }
-        Some(match samples {
-            Ok(samples) => Ok(ChunkJob {
-                source: chunk.source,
-                start_ms: chunk.start_ms,
-                end_ms: chunk.end_ms,
-                samples,
-            }),
-            Err(error) => Err(LostChunk {
-                source: chunk.source,
-                error,
-            }),
-        })
-    }
-
-    /// Appends `samples`. `file_end` moves only after a full write, so the
-    /// next chunk overwrites a torn one.
-    fn spool(&mut self, samples: &[f32]) -> io::Result<SpoolSpan> {
-        if self.file.is_none() {
-            self.file = Some(open_spool(&self.folder)?);
-        }
-        let file = self.file.as_mut().expect("the spool was just opened");
-        let data: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
-        file.seek(SeekFrom::Start(self.file_end))?;
-        file.write_all(&data)?;
-        let span = SpoolSpan {
-            offset: self.file_end,
-            bytes: data.len(),
-        };
-        self.file_end += data.len() as u64;
-        Ok(span)
-    }
-
-    fn unspool(&mut self, span: &SpoolSpan) -> io::Result<Vec<f32>> {
-        let file = self.file.as_mut().ok_or(io::ErrorKind::NotFound)?;
-        let mut data = vec![0_u8; span.bytes];
-        file.seek(SeekFrom::Start(span.offset))?;
-        file.read_exact(&mut data)?;
-        Ok(data
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|bytes| f32::from_le_bytes(*bytes))
-            .collect())
-    }
-}
-
-/// Opens the spool so the system removes it when the handle closes, even if
-/// the recorder crashes.
-fn open_spool(folder: &Path) -> io::Result<File> {
-    let path = folder.join("transcription-backlog.tmp");
-    let mut options = OpenOptions::new();
-    options.read(true).write(true).create(true).truncate(true);
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
-        options.custom_flags(FILE_FLAG_DELETE_ON_CLOSE);
-    }
-    let file = options.open(&path)?;
-    if cfg!(not(windows)) {
-        fs::remove_file(&path)?;
-    }
-    Ok(file)
 }
 
 /// What the capture thread hands back when it ends.
@@ -366,146 +200,6 @@ impl FinishingShared {
                 .wait(guard)
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
         }
-    }
-}
-
-/// Transcription startup progress shared by the transcription worker and
-/// `finish`. The worker continuously owns and drains `jobs`; these fields only
-/// tell stop when loading finished and whether the startup backlog is making
-/// progress.
-struct TranscriptionProgress {
-    state: Mutex<TranscriptionProgressState>,
-    changed: Condvar,
-    /// Chunks taken up so far, whatever became of them.
-    chunks_taken: AtomicUsize,
-}
-
-struct TranscriptionProgressState {
-    factory_started_at: Instant,
-    factory_finished: bool,
-    backlog_total: usize,
-    backlog_completed: usize,
-    backlog_progress_at: Option<Instant>,
-    worker_ended: bool,
-}
-
-impl TranscriptionProgress {
-    fn new() -> Self {
-        Self {
-            state: Mutex::new(TranscriptionProgressState {
-                factory_started_at: Instant::now(),
-                factory_finished: false,
-                backlog_total: 0,
-                backlog_completed: 0,
-                backlog_progress_at: None,
-                worker_ended: false,
-            }),
-            changed: Condvar::new(),
-            chunks_taken: AtomicUsize::new(0),
-        }
-    }
-
-    fn note_factory_started(&self) {
-        let mut state = lock(&self.state);
-        state.factory_started_at = Instant::now();
-        drop(state);
-        self.changed.notify_all();
-    }
-
-    fn note_factory_done(&self, backlog_total: usize) {
-        let mut state = lock(&self.state);
-        state.factory_finished = true;
-        state.backlog_total = backlog_total;
-        if backlog_total > 0 {
-            state.backlog_progress_at = Some(Instant::now());
-        }
-        drop(state);
-        self.changed.notify_all();
-    }
-
-    fn note_backlog_completed(&self) {
-        let mut state = lock(&self.state);
-        state.backlog_completed += 1;
-        state.backlog_progress_at = Some(Instant::now());
-        drop(state);
-        self.changed.notify_all();
-    }
-
-    fn note_worker_ended(&self) {
-        let mut state = lock(&self.state);
-        state.worker_ended = true;
-        drop(state);
-        self.changed.notify_all();
-    }
-
-    fn finish_guard(self: &Arc<Self>) -> TranscriptionProgressGuard {
-        TranscriptionProgressGuard {
-            progress: Arc::clone(self),
-        }
-    }
-
-    /// Waits for factory completion, bounded by the existing worker Load
-    /// timeout, then waits for the startup backlog to drain. The backlog
-    /// inactivity clock is the worker's own completion timestamp: it starts
-    /// when draining starts after the load and resets whenever a chunk
-    /// finishes. The result is false when either bound is consumed, so the
-    /// caller does not wait the same bound again.
-    fn wait_for_startup(&self, load_timeout: Duration, inactivity_timeout: Duration) -> bool {
-        let mut guard = lock(&self.state);
-        loop {
-            if guard.factory_finished || guard.worker_ended {
-                break;
-            }
-            let elapsed = guard.factory_started_at.elapsed();
-            if elapsed >= load_timeout {
-                return false;
-            }
-            let remaining = load_timeout - elapsed;
-            let (next, _) = self
-                .changed
-                .wait_timeout(guard, remaining)
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            guard = next;
-        }
-        loop {
-            if guard.worker_ended || guard.backlog_completed >= guard.backlog_total {
-                return true;
-            }
-            let progress_at = guard.backlog_progress_at.unwrap_or_else(Instant::now);
-            let inactive = progress_at.elapsed();
-            if inactive >= inactivity_timeout {
-                return false;
-            }
-            let remaining = inactivity_timeout - inactive;
-            let (next, _) = self
-                .changed
-                .wait_timeout(guard, remaining)
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            guard = next;
-        }
-    }
-}
-
-/// Marks transcription ended even when the worker thread unwinds.
-struct TranscriptionProgressGuard {
-    progress: Arc<TranscriptionProgress>,
-}
-
-impl Drop for TranscriptionProgressGuard {
-    fn drop(&mut self) {
-        self.progress.note_worker_ended();
-    }
-}
-
-/// Marks one startup-backlog chunk as attempted when its loop iteration
-/// finishes, including every early-continue path.
-struct BacklogJobProgress<'a> {
-    progress: &'a TranscriptionProgress,
-}
-
-impl Drop for BacklogJobProgress<'_> {
-    fn drop(&mut self) {
-        self.progress.note_backlog_completed();
     }
 }
 
@@ -2782,6 +2476,7 @@ mod tests {
     use super::*;
     use crate::capture::FixtureSource;
     use crate::transcriber::{TranscribeError, Transcript};
+    use std::{collections::VecDeque, fs, path::Path};
 
     fn backlog_job(index: usize, samples: usize) -> ChunkJob {
         ChunkJob {

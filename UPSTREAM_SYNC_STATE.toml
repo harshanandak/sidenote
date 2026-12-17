@@ -3,6 +3,7 @@
 # each in PR order so parallel ports rarely conflict. Ports made before this file
 # existed are in the `ported` lists of UPSTREAM_MANIFEST.toml.
 
-cursor = "3583bf2eeacdbceccf4f6acc91376942ee973d0a"
+cursor = "ca09423efa4a176e4e0fceefedf59d024c238e16"
 
 [commits]
+b8c538f81349583cc2b8ccc72a35692011a74c99 = { pr = 4107, status = "skipped", note = "Extends a Lab Sidenote never ported to Hex's Windows dictation loop; Sidenote has no dictation of its own" }
