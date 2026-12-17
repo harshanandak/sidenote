@@ -1,7 +1,7 @@
 use super::{tests::*, *};
 use rune::{Runtime, rune_a11y::Live};
 use serde_json::json;
-use std::{fs, sync::mpsc, time::Instant};
+use std::{fs, time::Instant};
 
 fn saved_page(rt: &mut Runtime<State>, id: &str) {
     rt.update(|s, tx| s.select(id, tx));
@@ -128,10 +128,8 @@ fn saved_page_delete_moves_without_a_confirm_and_offers_eight_second_undo() {
     let summary = json!({"title": "Synthetic evidence"});
     write(&member.join("english-summary.json"), summary.clone());
     let hash = hex_hash(&id);
-    let (release, held) = mpsc::channel();
-    let hex = hex_status_with("idle", &id, move || {
-        held.recv_timeout(Duration::from_secs(2)).unwrap()
-    });
+    let release = hold_recycle(&mut rt);
+    let hex = hex_status("idle", &id);
     delete(&mut rt, &id);
     assert_eq!(rt.state.deleting_meeting(), Some(id.as_str()));
     assert_eq!(rt.state.notice.as_deref(), Some("Deleting…"));
@@ -174,7 +172,6 @@ fn immediate_delete_refuses_busy_unknown_and_unsaved_targets() {
     saved_page(&mut rt, &id);
     let root = rt.state.store.root.clone();
     let hash = hex_hash(&id);
-    let recorder = reason(DeleteError::Refused(Eligibility::Recording));
     let processing = reason(DeleteError::Refused(Eligibility::Processing));
     let assert_refused = |rt: &Runtime<State>, message: &str| {
         assert_eq!(rt.state.notice.as_deref(), Some(message));
@@ -189,19 +186,19 @@ fn immediate_delete_refuses_busy_unknown_and_unsaved_targets() {
     delete(&mut rt, &id);
     assert_refused(&rt, "Wait for your changes to save, then try again.");
     rt.state.edit_busy = false;
-    for (version, state) in [
-        (5, "idle"),
-        (6, "unknown"),
-        (6, "recording"),
-        (6, "starting"),
+    for (version, state, refusal) in [
+        (5, "idle", Eligibility::StatusUnknown),
+        (6, "unknown", Eligibility::StatusUnknown),
+        (6, "recording", Eligibility::Recording),
+        (6, "starting", Eligibility::Recording),
     ] {
         let reply =
             json!({"status":"status", "version":version, "meeting":{"state":state,"id":id}});
-        let hex = hex_replies([("status", reply)], || {});
+        let hex = hex_replies([("status", reply)]);
         delete(&mut rt, &id);
         wait_recycle(&mut rt);
         hex.join().unwrap();
-        assert_refused(&rt, &recorder);
+        assert_refused(&rt, &reason(DeleteError::Refused(refusal)));
     }
     for path in ["notes-jobs", "router-queue"] {
         let lock = root.join(format!("local/{path}/{id}.lock"));
@@ -273,10 +270,8 @@ fn immediate_delete_preserves_late_navigation_and_ignores_duplicate_results() {
     assert!(rt.find("delete-undo").is_some());
 
     saved_page(&mut rt, &second);
-    let (release, held) = mpsc::channel();
-    let hex = hex_status_with("idle", &second, move || {
-        held.recv_timeout(Duration::from_secs(2)).unwrap()
-    });
+    let release = hold_recycle(&mut rt);
+    let hex = hex_status("idle", &second);
     delete(&mut rt, &second);
     let generation = rt.state.delete_ui.generation;
     delete(&mut rt, &second);

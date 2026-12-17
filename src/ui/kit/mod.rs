@@ -12,6 +12,7 @@ pub mod icon_button;
 pub mod list_row;
 pub mod live_pill;
 pub mod menu;
+pub mod motion;
 pub mod nav_item;
 pub mod notice;
 pub mod search_field;

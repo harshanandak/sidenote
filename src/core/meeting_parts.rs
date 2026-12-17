@@ -1139,8 +1139,11 @@ pub fn any_pending(root: &Path) -> io::Result<bool> {
 
 #[path = "meeting_parts_input.rs"]
 mod input;
-pub use input::{EndedNotes, NotesIntent};
+pub use input::{EndedNotes, LeftOut, NotesBlocked, NotesIntent, PreparedNotes};
 
+#[cfg(test)]
+#[path = "meeting_parts_left_out_tests.rs"]
+mod left_out_tests;
 #[cfg(test)]
 #[path = "meeting_parts_tests.rs"]
 mod tests;

@@ -1,3 +1,4 @@
+use super::ledger::{Fact, PANE_AT, PANE_W, fact_row};
 use super::*;
 use crate::ui::kit::tokens::{Radius, Space};
 use chrono::NaiveDate;
@@ -5,6 +6,7 @@ use std::collections::HashMap;
 
 const NAME_W: f32 = 196.0;
 const CELL_MIN_W: f32 = 68.0;
+const CELL_BESIDE_W: f32 = 60.0;
 const CELL_MAX_W: f32 = 140.0;
 const CELL_H: f32 = 30.0;
 const ALL_W: f32 = 48.0;
@@ -15,6 +17,8 @@ const COMPACT_AT: f32 = 700.0;
 const PROJECT_AT: f32 = 800.0;
 const MIX_BASE: f32 = 0.15;
 const MIX_SPREAD: f32 = 0.30;
+const GROUP_ROWS: usize = 6;
+const PANE_MIN_W: f32 = 300.0;
 
 type Counts = HashMap<String, [CellCounts; 6]>;
 
@@ -355,6 +359,192 @@ pub(super) fn moved(
     (row, next.unwrap_or(col))
 }
 
+fn cell_facts<'a>(
+    m: &'a MemState,
+    data: &MatrixData,
+    line: &MatrixRow,
+    kind: RecordType,
+) -> (Vec<&'a PendingProposal>, Vec<&'a MemoryRecord>) {
+    let in_row = |note: &str| {
+        if line.folded {
+            !note.is_empty() && !data.rows.iter().any(|r| !r.folded && r.note == note)
+        } else {
+            note == line.note
+        }
+    };
+    let waiting = layout::matching_proposals(m, m.kind, Some(m.tab))
+        .filter(|pp| pp.proposal.record_type == kind && in_row(deck::note(pp)))
+        .collect();
+    let query = m.search.text.trim().to_lowercase();
+    let remembered = if layout::pending_only(m.tab) {
+        Vec::new()
+    } else {
+        m.records
+            .iter()
+            .filter(|r| {
+                r.record_type == kind
+                    && m.record_matches_tab(r, m.tab)
+                    && m.record_matches_filters(r, &query)
+                    && in_row(deck::first_meeting_id(&r.sources))
+            })
+            .collect()
+    };
+    (waiting, remembered)
+}
+
+fn cell_accepts(m: &MemState, waiting: &[&PendingProposal]) -> Vec<PendingProposal> {
+    waiting
+        .iter()
+        .filter(|pp| bulk::acceptable(m, pp))
+        .map(|pp| (*pp).clone())
+        .collect()
+}
+
+fn fact_group(
+    line: &MatrixRow,
+    kind: RecordType,
+    name: &str,
+    facts: &[Fact<'_>],
+    p: Palette,
+) -> Option<El> {
+    if facts.is_empty() {
+        return None;
+    }
+    let (note, folded) = (line.note.clone(), line.folded);
+    let more = facts.len().saturating_sub(GROUP_ROWS);
+    let mut group = col()
+        .w_full()
+        .gap(Space::X2)
+        .child(group_head(name, facts.len(), p))
+        .children(
+            facts
+                .iter()
+                .take(GROUP_ROWS)
+                .map(|fact| fact_row(fact, "memory-matrix-fact", p)),
+        );
+    if more > 0 {
+        group = group.child(
+            pressable(roles::META.line(format!("{more} more in List"), p.soft))
+                .key(format!("memory-matrix-more-{name}"))
+                .label(format!("Open {more} more {name} facts in List"))
+                .on_press(move |s: &mut State| open_cell(s, &note, kind, folded)),
+        );
+    }
+    Some(group)
+}
+
+fn cell_pane(s: &State, data: &MatrixData, at: (usize, usize), p: Palette) -> El {
+    let m = &s.memory;
+    let line = &data.rows[at.0];
+    let kind = data.columns[at.1];
+    let cell = line.cells[at.1];
+    let (waiting, remembered) = cell_facts(m, data, line, kind);
+    let when = if line.date.is_empty() {
+        line.title.clone()
+    } else {
+        line.date.clone()
+    };
+    let kind_count = plural(
+        cell.total(),
+        &kind_one(kind).to_lowercase(),
+        &match kind {
+            RecordType::Story => "stories".to_string(),
+            _ => kind_label(kind).to_lowercase(),
+        },
+    );
+    let disagree = match cell.disagrees {
+        0 => "none disagree".to_string(),
+        1 => "1 disagrees".to_string(),
+        n => format!("{n} disagree"),
+    };
+    let waiting_facts: Vec<Fact<'_>> = waiting.iter().copied().map(Fact::Waiting).collect();
+    let remembered_facts: Vec<Fact<'_>> =
+        remembered.iter().copied().map(Fact::Remembered).collect();
+    let dismiss: Vec<PendingProposal> = waiting.iter().map(|pp| (*pp).clone()).collect();
+    let accept = cell_accepts(m, &waiting);
+    let (dismiss_count, accept_count) = (dismiss.len(), accept.len());
+    let label = line.title.clone();
+    let mut foot = row()
+        .key("memory-matrix-cell-foot")
+        .w_full()
+        .pt(Space::X8)
+        .gap(Space::X8)
+        .items_center()
+        .flex_wrap();
+    if accept_count > 0 {
+        foot = foot.child(
+            bulk::action_button(
+                format!("Accept {accept_count}"),
+                "memory-matrix-cell-accept",
+                true,
+                m.bulk_busy,
+                bulk::Request {
+                    accept: true,
+                    items: accept,
+                    label: label.clone(),
+                    staying: dismiss_count - accept_count,
+                    from_key: false,
+                },
+                p,
+            )
+            .label(format!("Accept {accept_count} waiting facts from {label}")),
+        );
+    }
+    if dismiss_count > 0 {
+        foot = foot.child(
+            bulk::action_button(
+                format!("Dismiss {dismiss_count}"),
+                "memory-matrix-cell-dismiss",
+                false,
+                m.bulk_busy,
+                bulk::Request {
+                    accept: false,
+                    items: dismiss,
+                    label: label.clone(),
+                    staying: 0,
+                    from_key: false,
+                },
+                p,
+            )
+            .label(format!(
+                "Dismiss {dismiss_count} waiting facts from {label}"
+            )),
+        );
+    }
+    col()
+        .key("memory-matrix-pane")
+        .w_full()
+        .min_w(Space::X0)
+        .gap(Space::X12)
+        .px(Space::X12)
+        .py(Space::X12)
+        .radius(Radius::CARD)
+        .fill(p.card)
+        .border(Space::X1, p.line)
+        .child(
+            col()
+                .w_full()
+                .gap(Space::X4)
+                .child(
+                    roles::META.line(format!("{} \u{b7} {}", kind_one(kind), line.title), p.faint),
+                )
+                .child(roles::NAME.wrap(format!("{} from {when}", kind_count), p.ink))
+                .child(roles::META.line(
+                    format!(
+                        "{} waiting \u{b7} {} remembered \u{b7} {disagree}",
+                        cell.waiting, cell.remembered
+                    ),
+                    p.soft,
+                )),
+        )
+        .children(fact_group(line, kind, "Waiting", &waiting_facts, p))
+        .children(fact_group(line, kind, "Remembered", &remembered_facts, p))
+        .children(
+            (dismiss_count > 0)
+                .then(|| col().w_full().pt(Space::X4).child(hairline(p)).child(foot)),
+        )
+}
+
 fn cell_key(cursor: (usize, usize)) -> String {
     format!("memory-matrix-cell:{}:{}", cursor.0, cursor.1)
 }
@@ -453,6 +643,7 @@ fn cell_el(
     is_selected: bool,
     cell_w: f32,
     p: Palette,
+    wide: bool,
 ) -> El {
     let line = &data.rows[row_index];
     let kind = data.columns[col_index];
@@ -474,8 +665,9 @@ fn cell_el(
     }
     let note = line.note.clone();
     let folded = line.folded;
+    let at = (row_index, col_index);
     let mut cell = pressable(content)
-        .key(cell_key((row_index, col_index)))
+        .key(cell_key(at))
         .label(cell_label(line, kind, cell))
         .focusable(false)
         .checked(is_selected)
@@ -483,7 +675,13 @@ fn cell_el(
         .h(CELL_H)
         .radius(Radius::ROW)
         .fill(cell_fill(cell, data.max_waiting, p))
-        .on_press(move |s: &mut State| open_cell(s, &note, kind, folded));
+        .on_press(move |s: &mut State| {
+            if wide {
+                s.memory.matrix_cursor = at;
+            } else {
+                open_cell(s, &note, kind, folded);
+            }
+        });
     if is_selected {
         let focus_ring = p.accent;
         cell = cell.outline(Space::X2, Space::X0, focus_ring);
@@ -522,9 +720,16 @@ pub(super) fn body(s: &State, width: f32, p: Palette) -> El {
     );
     let columns = data.columns.len() as f32;
     let fixed_w = NAME_W + ALL_W + Space::X6 * (columns + 1.0) + Space::X8 * 2.0;
-    let cell_w = ((width - fixed_w) / columns)
+    let pane_w = (width - Space::X12 - fixed_w - CELL_BESIDE_W * columns).min(PANE_W);
+    let beside = width >= PANE_AT && pane_w >= PANE_MIN_W;
+    let (grid_w, cell_min) = if beside {
+        (width - pane_w - Space::X12, CELL_BESIDE_W)
+    } else {
+        (width, CELL_MIN_W)
+    };
+    let cell_w = ((grid_w - fixed_w) / columns)
         .floor()
-        .clamp(CELL_MIN_W, CELL_MAX_W);
+        .clamp(cell_min, CELL_MAX_W);
     let inner_w = fixed_w + cell_w * columns;
     let mut header = row()
         .w_full()
@@ -609,14 +814,19 @@ pub(super) fn body(s: &State, width: f32, p: Palette) -> El {
                 cursor == (row_index, col_index),
                 cell_w,
                 p,
+                beside,
             ));
         }
         line = line.child(
-            row().w(ALL_W).center().child(
-                roles::SMALL
-                    .bold()
-                    .line(matrix_row.total.to_string(), p.soft),
-            ),
+            row()
+                .key(format!("memory-matrix-total-{row_index}"))
+                .w(ALL_W)
+                .center()
+                .child(
+                    roles::SMALL
+                        .bold()
+                        .line(matrix_row.total.to_string(), p.soft),
+                ),
         );
         grid = grid.child(line);
     }
@@ -691,7 +901,7 @@ pub(super) fn body(s: &State, width: f32, p: Palette) -> El {
             )
             .children(accept_btn)
     });
-    col()
+    let matrix = col()
         .key("memory-matrix")
         .w_full()
         .min_w(Space::X0)
@@ -711,7 +921,21 @@ pub(super) fn body(s: &State, width: f32, p: Palette) -> El {
                 .child(grid),
         )
         .child(legend)
-        .children(multi_bar)
+        .children(multi_bar);
+    if !beside {
+        return matrix;
+    }
+    row()
+        .w_full()
+        .gap(Space::X12)
+        .items_start()
+        .child(col().w(Space::X0).grow(1.0).min_w(Space::X0).child(matrix))
+        .child(
+            col()
+                .w(pane_w)
+                .min_w(Space::X0)
+                .child(cell_pane(s, &data, cursor, p)),
+        )
 }
 
 #[cfg(test)]
@@ -741,6 +965,7 @@ mod tests {
 
     fn meeting(id: &str, title: &str, started: &str) -> sidenote::core::Meeting {
         sidenote::core::Meeting {
+            source_device_id: None,
             folder: Default::default(),
             device: None,
             id: id.into(),
@@ -1090,5 +1315,107 @@ mod tests {
         rt.state.memory.matrix_notes.insert("hidden-folded".into());
         rt.frame(0.0);
         assert!(rt.find("memory-matrix-multi").is_none());
+    }
+
+    fn click(rt: &mut Runtime<State>, key: &str) {
+        rt.click(key);
+        rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(0.0);
+    }
+
+    #[test]
+    fn cell_facts_match_the_cell_counts_for_normal_folded_and_no_source_rows() {
+        let root = tempfile::tempdir().unwrap();
+        let mut state = page_state(root.path());
+        for i in 0..9 {
+            let note = format!("note-c{i}");
+            let started = format!("2026-10-{:02}T10:00:00Z", i + 1);
+            state
+                .meetings
+                .push(meeting(&note, &format!("Older {i}"), &started));
+            state
+                .memory
+                .records
+                .push(record(format!("r-c{i}"), RecordType::Decision, &note));
+        }
+        let data = data(&state.memory, &state.meetings);
+        let folded = data.rows.iter().position(|r| r.folded).unwrap();
+        let none = data
+            .rows
+            .iter()
+            .position(|r| !r.folded && r.note.is_empty());
+        for row_index in [0, 1, folded, none.unwrap()] {
+            let line = &data.rows[row_index];
+            for (index, kind) in data.columns.iter().enumerate() {
+                let (waiting, remembered) = cell_facts(&state.memory, &data, line, *kind);
+                let cell = line.cells[index];
+                assert_eq!(waiting.len(), cell.waiting, "{} {kind:?}", line.title);
+                assert_eq!(remembered.len(), cell.remembered, "{} {kind:?}", line.title);
+            }
+        }
+    }
+
+    #[test]
+    fn wide_cell_press_moves_the_pane_and_stays_in_the_matrix() {
+        let root = tempfile::tempdir().unwrap();
+        let mut rt = render(page_state(root.path()), 1320.0);
+        assert!(rt.find("memory-matrix-fact-p-b1").is_none());
+        click(&mut rt, "memory-matrix-cell:0:1");
+        assert_eq!(rt.state.memory.matrix_cursor, (0, 1));
+        assert!(rt.find("memory-matrix-fact-p-b1").is_some());
+        click(&mut rt, "memory-matrix-cell:1:1");
+        assert_eq!(rt.state.memory.matrix_cursor, (1, 1));
+        assert!(rt.find("memory-matrix-fact-p-b1").is_none());
+        assert!(rt.find("memory-matrix-fact-p-a1").is_some());
+        assert!(rt.find("memory-matrix").is_some());
+        assert_ne!(rt.state.memory.layout_choice, layout::LayoutChoice::List);
+        assert_eq!(rt.state.memory.meeting, None);
+
+        let mut narrow = render(page_state(root.path()), 360.0);
+        assert!(narrow.find("memory-matrix-pane").is_none());
+        click(&mut narrow, "memory-matrix-cell:1:0");
+        assert_eq!(
+            narrow.state.memory.layout_choice,
+            layout::LayoutChoice::List
+        );
+        assert_eq!(narrow.state.memory.meeting.as_deref(), Some("note-a"));
+    }
+
+    #[test]
+    fn pane_leaves_every_column_in_view() {
+        let root = tempfile::tempdir().unwrap();
+        let mut state = page_state(root.path());
+        for (i, kind) in KINDS.into_iter().enumerate() {
+            let record = record(format!("r-all-{i}"), kind, "note-b");
+            state.memory.records.push(record);
+        }
+        let rt = render(state, 1320.0);
+        assert!(rt.find("memory-matrix-pane").is_some());
+        let info = |key: &str| {
+            let mut all = rt.elements().into_iter();
+            all.find(|e| e.key.as_deref() == Some(key)).unwrap()
+        };
+        let total = info("memory-matrix-total-0");
+        assert_eq!(total.visible, total.rect);
+        let [x, _, w, _] = total.rect;
+        assert!(x + w <= info("memory-matrix-pane").rect[0]);
+    }
+
+    #[test]
+    fn cell_accept_skips_supersede_and_commented_proposals() {
+        let memory = MemState {
+            migrated: true,
+            tab: Tab::All,
+            ..Default::default()
+        };
+        let plain = proposal("plain".into(), RecordType::Decision, "note-a", false);
+        let supersede = proposal("supersede".into(), RecordType::Decision, "note-a", true);
+        let mut commented = proposal("commented".into(), RecordType::Decision, "note-a", false);
+        commented.comment = Some("Check the date".into());
+        let waiting = [&plain, &supersede, &commented];
+        let accept = cell_accepts(&memory, &waiting);
+        let ids: Vec<&str> = accept.iter().map(|pp| pp.proposal.id.as_str()).collect();
+        assert_eq!(ids, ["plain"]);
     }
 }

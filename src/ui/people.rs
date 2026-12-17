@@ -680,7 +680,7 @@ fn tabs(s: &State, p: Palette, people: &[Person]) -> El {
     tabs_row(entries.map(|(tab_value, label, count)| {
         let selected = s.people.tab == tab_value;
         let noun = if count == 1 { "person" } else { "people" };
-        tab(label, Some(count.to_string()), selected, p)
+        tab("people", label, Some(count.to_string()), selected, p)
             .key(format!("settings-tab-{tab_value}"))
             .description(format!("{count} {noun}"))
             .focus_selected(selected)

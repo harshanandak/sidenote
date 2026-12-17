@@ -319,11 +319,28 @@ latest_write() {
 
 public_api="https://api.github.com/repos/$repo"
 public_release_page="https://github.com/$repo/releases/tag/latest-main"
+public_downloads="https://github.com/$repo/releases/download/latest-main"
 public_read() {
+    local headers="$readback_dir/public-read-headers" status=0
+    : > "$headers" || return 1
     GH_TOKEN= GITHUB_TOKEN= GH_ENTERPRISE_TOKEN= GITHUB_ENTERPRISE_TOKEN= \
-        curl --disable --fail --silent --location --proto '=https' --proto-redir '=https' \
-        --retry 2 --retry-max-time 30 --max-time 45 -H 'Cache-Control: no-cache' -H "Accept: ${2:-application/vnd.github+json}" "$1" ||
-        { printf 'Public Latest read failed for %s.\n' "${1##*/}" >&2; return 1; }
+        curl --disable --fail --silent --location --proto '=https' --proto-redir '=https' --dump-header "$headers" \
+        --retry 2 --retry-max-time 30 --max-time 45 -H 'Cache-Control: no-cache' -H "Accept: $2" "$1" || status=$?
+    (( status != 0 )) || return 0
+    printf 'Public Latest read failed for %s: curl exit %d, %s.\n' "${1##*/}" "$status" \
+        "$(describe_public_response "$headers")" >&2
+    return 1
+}
+
+# Print only the last response's status and rate-limit headers; other headers stay out of the log.
+describe_public_response() {
+    LC_ALL=C awk '
+        { sub(/\r$/, "") }
+        /^HTTP\/[0-9.]+ [0-9][0-9][0-9]( |$)/ { status = "HTTP " $2; limits = ""; next }
+        tolower($1) ~ /^(retry-after|x-ratelimit-(limit|remaining|reset|resource)):$/ && NF == 2 && $2 ~ /^[a-z0-9_]+$/ && length($2) <= 20 {
+            limits = limits ", " tolower($1) " " $2
+        }
+        END { print (status ? status limits : "no HTTP response") }' "$1"
 }
 
 latest_asset_read() {
@@ -492,9 +509,15 @@ verify_public_latest() {
     printf '%s\n' "$meta"
 }
 
-check_public_latest_page() {
+check_public_latest_access() {
+    local package="sidenote-$1-latest-full.nupkg" proof=$2 checksum
     readback_step='public release page'
-    public_read "$public_release_page" text/html >/dev/null
+    public_read "$public_release_page" text/html >/dev/null || return 1
+    # Only the package name is unique to its version; the shared names can serve a cached older file.
+    readback_step="public download $package"
+    checksum=$(public_read "$public_downloads/$package" application/octet-stream | sha256sum) || return 1
+    jq -e --arg name "$package" --arg digest "sha256:${checksum%% *}" \
+        'any(.[]; .name == $name and .digest == $digest)' <<< "$proof" >/dev/null
 }
 
 readonly LATEST_READBACK_ATTEMPTS=4 LATEST_READBACK_DEADLINE=60 LATEST_READBACK_PAUSE=5
@@ -504,7 +527,7 @@ observe_latest_candidate() {
     local observation_failure_file="$readback_dir/last-failure"
     for ((attempt=1; attempt<=LATEST_READBACK_ATTEMPTS; attempt++)); do
         if verify_public_latest "${tag#v}" "$sha" "$readback_dir/candidate-$attempt" "$proof" "$notes_file" "$asset_dir" >/dev/null &&
-            check_public_latest_page; then
+            check_public_latest_access "${tag#v}" "$proof"; then
             return 0
         fi
         record_latest_readback_failure "$readback_step"
@@ -518,11 +541,11 @@ verify_latest_candidate() {
     [[ $DRY_RUN == 0 ]] || return 0
     local proof status=0 failure='no completed observation'
     proof=$(latest_file_proof "${assets[@]}") || { echo 'Could not hash the proved Latest assets.' >&2; return 1; }
-    export tag sha readback_dir notes_file asset_dir public_api public_release_page
+    export tag sha readback_dir notes_file asset_dir public_api public_release_page public_downloads
     export LATEST_READBACK_ATTEMPTS LATEST_READBACK_PAUSE
     export -f observe_latest_candidate verify_public_latest check_public_latest_identity latest_release_observation \
         record_latest_readback_failure latest_ref public_read authenticated_latest_read latest_asset_read \
-        check_public_latest_page latest_file_proof
+        check_public_latest_access describe_public_response latest_file_proof
     timeout -k 1s "${LATEST_READBACK_DEADLINE}s" bash -O nullglob -euo pipefail -c 'observe_latest_candidate "$1"' bash "$proof" || status=$?
     if (( status != 0 )); then
         if [[ -f $readback_dir/last-failure ]]; then failure=$(<"$readback_dir/last-failure"); fi
@@ -578,7 +601,8 @@ restore_latest_baseline() {
     done
     public_meta=$(
         if verify_public_latest "$published_version" "${baseline_ref##* }" "$readback_dir/restored" \
-                "$baseline_proof" "$snapshot_notes" "$previous" "$baseline_ref" && check_public_latest_page; then exit 0; fi
+                "$baseline_proof" "$snapshot_notes" "$previous" "$baseline_ref" &&
+            check_public_latest_access "$published_version" "$baseline_proof"; then exit 0; fi
         printf 'Public Latest restore observation failed at %s.\n' "$readback_step" >&2
         exit 1
     ) &&

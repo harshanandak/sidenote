@@ -23,6 +23,8 @@ fn fence_local_mutation() -> u64 {
 
 type Key = Vec<String>;
 type Items = BTreeMap<Key, Value>;
+const COMPACT_FILES: usize = 512;
+const COMPACT_BYTES: u64 = 32 * 1024 * 1024;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Change {
@@ -75,6 +77,11 @@ impl Register {
         (self.at, &self.device, &self.id)
     }
 }
+struct OwnJournalFile {
+    path: PathBuf,
+    id: String,
+    bytes: u64,
+}
 #[derive(Default)]
 struct View {
     items: BTreeMap<Key, Register>,
@@ -82,6 +89,9 @@ struct View {
     sources: BTreeSet<String>,
     warnings: Vec<String>,
     own_bad: bool,
+    own_files: Vec<OwnJournalFile>,
+    /// Bytes of this store in peer journals and legacy files.
+    other_bytes: u64,
 }
 impl View {
     fn merge(&mut self, journal: &Journal) {
@@ -93,13 +103,7 @@ impl View {
         );
         for change in &journal.changes {
             // A losing text register can still hold versions absent from the winner.
-            if journal.store == super::summary_edits::FILE
-                && let [kind, _] = change.key.as_slice()
-                && kind == "edits"
-                && let Some(value) = &change.value
-                && super::summary_edits::Edit::deserialize(value).is_ok()
-                && let Some(history) = value["history"].as_array()
-            {
+            if let Some(history) = summary_history(&journal.store, &change.key, &change.value) {
                 let snapshots = self.summary_history.entry(change.key.clone()).or_default();
                 for snapshot in history {
                     snapshots
@@ -156,6 +160,20 @@ impl View {
                 .ok_or_else(|| invalid("State clock exhausted"))?,
         ))
     }
+}
+fn summary_history<'a>(
+    store: &str,
+    key: &[String],
+    value: &'a Option<Value>,
+) -> Option<&'a [Value]> {
+    if store != super::summary_edits::FILE || !matches!(key, [kind, _] if kind == "edits") {
+        return None;
+    }
+    let value = value.as_ref()?;
+    if super::summary_edits::Edit::deserialize(value).is_err() {
+        return None;
+    }
+    value["history"].as_array().map(Vec::as_slice)
 }
 fn hash(bytes: &[u8]) -> String {
     blake3::hash(bytes).to_hex().to_string()
@@ -220,7 +238,10 @@ fn supported(store: &str) -> bool {
 }
 fn read_journal(path: &Path, owner: &str, store: Option<&str>) -> io::Result<Journal> {
     let bytes = store_io::read_bounded(path, super::file_reads::JOURNAL_MAX)?;
-    let j: Journal = serde_json::from_slice(&bytes)?;
+    parse_journal(&bytes, owner, store)
+}
+fn parse_journal(bytes: &[u8], owner: &str, store: Option<&str>) -> io::Result<Journal> {
+    let j: Journal = serde_json::from_slice(bytes)?;
     if j.version != 2
         || j.device != owner
         || !device::valid_id(owner)
@@ -249,6 +270,22 @@ fn entries(path: &Path) -> io::Result<Vec<std::sync::Arc<fs::DirEntry>>> {
     })
 }
 fn read_view(root: &Path, store: &str, own: &str) -> io::Result<View> {
+    let mut failed = BTreeSet::new();
+    loop {
+        if let Some(view) = read_view_once(root, store, own, &mut failed)? {
+            return Ok(view);
+        }
+    }
+}
+/// Compaction can remove a journal before or during its read, after publishing a replacement. A
+/// first failure therefore asks for a new listing (`None`). A journal that is still listed and
+/// fails again is reported as unreadable.
+fn read_view_once(
+    root: &Path,
+    store: &str,
+    own: &str,
+    failed: &mut BTreeSet<PathBuf>,
+) -> io::Result<Option<View>> {
     let mut view = View::default();
     let mut files = Vec::new();
     let mut total = 0u64;
@@ -278,18 +315,40 @@ fn read_view(root: &Path, store: &str, own: &str) -> io::Result<View> {
             if entry.path().extension().is_none_or(|e| e != "json") {
                 continue;
             }
+            let mut bytes = 0;
             if let Ok(meta) = super::file_reads::checked_metadata(&entry.path()) {
+                bytes = meta.len();
                 total = total
-                    .checked_add(meta.len())
+                    .checked_add(bytes)
                     .filter(|n| *n <= super::file_reads::STORE_MAX)
                     .ok_or_else(|| invalid("Store byte limit exceeded"))?;
+            }
+            if name == own {
+                view.own_files.push(OwnJournalFile {
+                    id: entry
+                        .file_name()
+                        .to_string_lossy()
+                        .strip_suffix(".json")
+                        .unwrap_or_default()
+                        .into(),
+                    path: entry.path(),
+                    bytes,
+                });
             }
             files.push((entry.path(), name.clone()));
         }
     }
+    view.other_bytes = total - view.own_files.iter().map(|file| file.bytes).sum::<u64>();
+    view.own_files
+        .sort_by(|a, b| a.id.cmp(&b.id).then_with(|| a.path.cmp(&b.path)));
+    let mut again = false;
     for (path, name) in files {
         match read_journal(&path, &name, Some(store)) {
             Ok(j) => view.merge(&j),
+            Err(_) if failed.insert(path.clone()) => {
+                super::file_reads::forget(&path);
+                again = true;
+            }
             Err(e) => {
                 super::file_reads::error(&path, &e);
                 view.own_bad |= name == own;
@@ -297,7 +356,260 @@ fn read_view(root: &Path, store: &str, own: &str) -> io::Result<View> {
             }
         }
     }
-    Ok(view)
+    Ok((!again).then_some(view))
+}
+
+type CompactOrder = (u64, String, std::cmp::Reverse<usize>);
+#[derive(Clone)]
+struct CompactChange {
+    change: Change,
+    bytes: usize,
+}
+struct InputJournal {
+    path: PathBuf,
+    journal: Journal,
+    bytes: u64,
+}
+struct ChunkPlan {
+    changes: Vec<CompactChange>,
+    sources: BTreeSet<String>,
+    len: usize,
+}
+impl ChunkPlan {
+    fn new(shell: usize) -> Self {
+        Self {
+            changes: Vec::new(),
+            sources: BTreeSet::new(),
+            len: shell,
+        }
+    }
+    fn fits(&self, bytes: usize, count: usize) -> bool {
+        self.len + bytes + usize::from(count > 0) <= super::file_reads::JOURNAL_MAX as usize
+    }
+    fn add_change(&mut self, change: CompactChange) {
+        self.len += change.bytes + usize::from(!self.changes.is_empty());
+        self.changes.push(change);
+    }
+    fn add_source(&mut self, source: String, bytes: usize) {
+        self.len += bytes + usize::from(!self.sources.is_empty());
+        self.sources.insert(source);
+    }
+}
+enum CompactStage {
+    Chunk,
+    Published,
+    Unlinked,
+}
+fn own_files(inputs: &[InputJournal]) -> Vec<OwnJournalFile> {
+    inputs
+        .iter()
+        .map(|input| OwnJournalFile {
+            path: input.path.clone(),
+            id: input.journal.id.clone(),
+            bytes: input.bytes,
+        })
+        .collect()
+}
+/// An interruption can leave the old and new files together, so both must fit the read limits.
+fn compact_store(
+    root: &Path,
+    store: &str,
+    own: &str,
+    other_bytes: u64,
+    force: bool,
+    mut stopped: impl FnMut(CompactStage) -> io::Result<()>,
+) -> io::Result<Vec<OwnJournalFile>> {
+    let folder = root.join("state").join(own).join(hash(store.as_bytes()));
+    let mut inputs = Vec::new();
+    for entry in entries(&folder)? {
+        if entry.path().extension().is_none_or(|e| e != "json") {
+            continue;
+        }
+        let bytes = store_io::read_bounded(&entry.path(), super::file_reads::JOURNAL_MAX)?;
+        let journal = parse_journal(&bytes, own, Some(store))?;
+        inputs.push(InputJournal {
+            path: entry.path(),
+            journal,
+            bytes: bytes.len() as u64,
+        });
+    }
+    inputs.sort_by(|a, b| a.journal.id.cmp(&b.journal.id));
+    let count_trigger = inputs.len() >= COMPACT_FILES;
+    let current_bytes = inputs.iter().map(|input| input.bytes).sum::<u64>();
+    let byte_trigger = current_bytes >= COMPACT_BYTES;
+    if inputs.is_empty() || !force && !count_trigger && !byte_trigger {
+        return Ok(own_files(&inputs));
+    }
+    let mut by_key: BTreeMap<Key, Vec<(CompactOrder, Change)>> = BTreeMap::new();
+    let mut sources = BTreeSet::new();
+    for input in &inputs {
+        sources.extend(input.journal.sources.iter().cloned());
+        for (index, change) in input.journal.changes.iter().enumerate() {
+            by_key.entry(change.key.clone()).or_default().push((
+                (
+                    change.at,
+                    input.journal.id.clone(),
+                    std::cmp::Reverse(index),
+                ),
+                change.clone(),
+            ));
+        }
+    }
+    let mut selected = Vec::new();
+    for versions in by_key.values_mut() {
+        versions.sort_by(|a, b| a.0.cmp(&b.0));
+        let winner = versions
+            .last()
+            .ok_or_else(|| invalid("Missing state register"))?;
+        selected.push((winner.0.clone(), winner.1.clone()));
+        if store != super::summary_edits::FILE {
+            continue;
+        }
+        let mut kept: BTreeSet<String> = summary_history(store, &winner.1.key, &winner.1.value)
+            .unwrap_or_default()
+            .iter()
+            .map(super::summary_edits::snapshot_id)
+            .collect();
+        for (order, change) in versions[..versions.len() - 1].iter().rev() {
+            let ids: Vec<_> = summary_history(store, &change.key, &change.value)
+                .unwrap_or_default()
+                .iter()
+                .map(super::summary_edits::snapshot_id)
+                .collect();
+            if ids.iter().any(|id| !kept.contains(id)) {
+                kept.extend(ids);
+                selected.push((order.clone(), change.clone()));
+            }
+        }
+    }
+    selected.sort_by(|a, b| a.0.cmp(&b.0));
+    let shell = serde_json::to_vec(&Journal {
+        version: 2,
+        device: own.into(),
+        id: "0".repeat(32),
+        store: store.into(),
+        changes: Vec::new(),
+        sources: BTreeSet::new(),
+        checksum: "0".repeat(64),
+    })?
+    .len();
+    let cap = super::file_reads::JOURNAL_MAX as usize;
+    let mut prepared = Vec::new();
+    for (_order, change) in selected {
+        let bytes = serde_json::to_vec(&change)?.len();
+        if shell + bytes > cap {
+            return Err(invalid("A state change exceeds the journal limit"));
+        }
+        prepared.push(CompactChange { change, bytes });
+    }
+    let mut chunks = vec![ChunkPlan::new(shell)];
+    for change in prepared {
+        if !chunks
+            .last()
+            .is_some_and(|chunk| chunk.fits(change.bytes, chunk.changes.len()))
+        {
+            chunks.push(ChunkPlan::new(shell));
+        }
+        chunks
+            .last_mut()
+            .ok_or_else(|| invalid("Missing journal chunk"))?
+            .add_change(change);
+    }
+    for source in sources {
+        let bytes = serde_json::to_vec(&source)?.len();
+        if shell + bytes > cap {
+            return Err(invalid("A state source exceeds the journal limit"));
+        }
+        let mut target = None;
+        for (index, chunk) in chunks.iter_mut().enumerate() {
+            if chunk.fits(bytes, chunk.sources.len()) {
+                target = Some(index);
+                break;
+            }
+        }
+        let index = match target {
+            Some(index) => index,
+            None => {
+                chunks.push(ChunkPlan::new(shell));
+                chunks.len() - 1
+            }
+        };
+        chunks[index].add_source(source, bytes);
+    }
+    let max = inputs
+        .iter()
+        .map(|input| input.journal.id.as_str())
+        .max()
+        .ok_or_else(|| invalid("Missing device journal"))?;
+    let mut next = u128::from_str_radix(max, 16).map_err(|_| invalid("Invalid device journal"))?;
+    let mut publications = Vec::new();
+    for mut plan in chunks {
+        next = next
+            .checked_add(1)
+            .ok_or_else(|| invalid("Journal identities exhausted"))?;
+        let id = format!("{next:032x}");
+        plan.changes.reverse();
+        let mut journal = Journal {
+            version: 2,
+            device: own.into(),
+            id: id.clone(),
+            store: store.into(),
+            changes: plan
+                .changes
+                .into_iter()
+                .map(|prepared| prepared.change)
+                .collect(),
+            sources: plan.sources,
+            checksum: String::new(),
+        };
+        journal.checksum = journal.checksum()?;
+        let bytes = journal.bytes()?;
+        if bytes.len() != plan.len {
+            return Err(invalid("Journal compaction sizing failed"));
+        }
+        publications.push((folder.join(format!("{id}.json")), journal, bytes));
+    }
+    let compacted_bytes = publications
+        .iter()
+        .map(|(_, _, bytes)| bytes.len() as u64)
+        .sum::<u64>();
+    let useful = count_trigger && publications.len() * 2 <= inputs.len()
+        || byte_trigger && compacted_bytes <= current_bytes - current_bytes / 4;
+    let recoverable = other_bytes + current_bytes + compacted_bytes <= super::file_reads::STORE_MAX
+        && inputs.len() + publications.len() < super::file_reads::ENTRIES_MAX;
+    if !recoverable || !force && !useful {
+        return Ok(own_files(&inputs));
+    }
+    for (path, _, bytes) in publications.iter().rev() {
+        store_io::publish(path, bytes)?;
+        stopped(CompactStage::Chunk)?;
+    }
+    stopped(CompactStage::Published)?;
+    for (path, journal, bytes) in &publications {
+        let read = read_journal(path, own, Some(store))?;
+        if read.bytes()? != *bytes || read.checksum != journal.checksum {
+            return Err(invalid("Journal compaction verification failed"));
+        }
+    }
+    let mut kept = None;
+    for input in &inputs {
+        match fs::remove_file(&input.path) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => kept = Some(error),
+            _ => {}
+        }
+        stopped(CompactStage::Unlinked)?;
+    }
+    if let Some(error) = kept {
+        return Err(error);
+    }
+    Ok(publications
+        .into_iter()
+        .map(|(path, journal, bytes)| OwnJournalFile {
+            path,
+            id: journal.id,
+            bytes: bytes.len() as u64,
+        })
+        .collect())
 }
 
 struct Session {
@@ -405,8 +717,45 @@ impl Session {
             .join(format!("{}.json", j.id));
         let bytes = j.bytes()?;
         store_io::publish(&path, &bytes)?;
+        self.view.own_files.push(OwnJournalFile {
+            path,
+            id: j.id.clone(),
+            bytes: bytes.len() as u64,
+        });
         self.view.merge(&j);
+        if self.compact_journals().is_err() {
+            self.view
+                .warnings
+                .push("Could not compact device journals; original files were retained".into());
+        }
         fence_local_mutation();
+        Ok(())
+    }
+    /// Turning the relay preview off requires the exact files saved when it was turned on.
+    fn compact_journals(&mut self) -> io::Result<()> {
+        if self.read_only
+            || self.preview.is_some()
+            || super::file_reads::refreshing()
+            || self.view.own_bad
+            || self.view.own_files.len() < COMPACT_FILES
+                && self
+                    .view
+                    .own_files
+                    .iter()
+                    .map(|file| file.bytes)
+                    .sum::<u64>()
+                    < COMPACT_BYTES
+        {
+            return Ok(());
+        }
+        self.view.own_files = compact_store(
+            &self.root,
+            &self.store,
+            &self.own,
+            self.view.other_bytes,
+            false,
+            |_| Ok(()),
+        )?;
         Ok(())
     }
     fn import_legacy(&mut self) -> io::Result<()> {
@@ -896,8 +1245,24 @@ pub(super) fn settle_versions(root: &Path, store: &str) -> io::Result<BTreeMap<K
         .view
         .items
         .iter()
-        .map(|(key, value)| Ok((key.clone(), serde_json::to_string(&value.version())?)))
+        .map(|(key, value)| {
+            let value_hash = hash(&serde_json::to_vec(&value.value)?);
+            Ok((
+                key.clone(),
+                serde_json::to_string(&(value.at, &value.device, value_hash))?,
+            ))
+        })
         .collect()
+}
+
+/// Versions saved before compaction existed end in a journal id, which compaction replaces. A device
+/// never reuses a time within a store, so the time and device still identify the same edit.
+pub(super) fn same_settle_version(saved: &str, current: &str) -> bool {
+    let parse = |version| serde_json::from_str::<(u64, String, String)>(version).ok();
+    saved == current
+        || parse(saved)
+            .zip(parse(current))
+            .is_some_and(|(old, new)| device::valid_id(&old.2) && (old.0, old.1) == (new.0, new.1))
 }
 
 pub(super) fn settle_locks(root: &Path, stores: &BTreeSet<String>) -> io::Result<Vec<fs::File>> {
@@ -1473,7 +1838,8 @@ pub(super) fn reconcile(root: &Path) -> Vec<String> {
                 }
                 for file in entries(&folder.path())? {
                     if file.path().extension().is_some_and(|e| e == "json")
-                        && read_journal(&file.path(), &name, None).is_err()
+                        && read_journal(&file.path(), &name, None)
+                            .is_err_and(|e| e.kind() != io::ErrorKind::NotFound)
                     {
                         warnings.push(
                             "Unreadable or incomplete device journal; file retained for retry"
@@ -1868,6 +2234,714 @@ mod tests {
         let session = Session::open(root.path(), "people/graph.json")?;
         assert!(session.view.items.is_empty());
         assert!(!session.view.warnings.is_empty());
+        Ok(())
+    }
+
+    fn write_journal_sources(
+        root: &Path,
+        device: &str,
+        journal_id: &str,
+        store: &str,
+        changes: Vec<Change>,
+        sources: BTreeSet<String>,
+    ) {
+        let mut journal = Journal {
+            version: 2,
+            device: device.into(),
+            id: journal_id.into(),
+            store: store.into(),
+            changes,
+            sources,
+            checksum: String::new(),
+        };
+        journal.checksum = journal.checksum().unwrap();
+        let path = root
+            .join("state")
+            .join(device)
+            .join(hash(store.as_bytes()))
+            .join(format!("{journal_id}.json"));
+        store_io::publish(&path, &journal.bytes().unwrap()).unwrap();
+    }
+
+    fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
+        fs::create_dir_all(to)?;
+        for entry in fs::read_dir(from)? {
+            let entry = entry?;
+            let target = to.join(entry.file_name());
+            if entry.file_type()?.is_dir() {
+                copy_tree(&entry.path(), &target)?;
+            } else if entry.file_type()?.is_file() {
+                fs::copy(entry.path(), target)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn projection(view: &View) -> BTreeMap<Key, (u64, String, Option<Value>)> {
+        view.items
+            .iter()
+            .map(|(key, register)| {
+                (
+                    key.clone(),
+                    (register.at, register.device.clone(), register.value.clone()),
+                )
+            })
+            .collect()
+    }
+
+    fn assert_same_view(actual: &View, expected: &View) {
+        assert_eq!(projection(actual), projection(expected));
+        assert_eq!(actual.sources, expected.sources);
+        assert_eq!(actual.summary_history, expected.summary_history);
+    }
+
+    fn own_journal_paths(root: &Path, own: &str, store: &str) -> Vec<PathBuf> {
+        let folder = root.join("state").join(own).join(hash(store.as_bytes()));
+        let mut paths: Vec<_> = fs::read_dir(folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
+            .collect();
+        paths.sort();
+        paths
+    }
+
+    fn compact_for_test(root: &Path, store: &str, own: &str, force: bool) -> io::Result<()> {
+        let _lock = store_io::lock(
+            &root
+                .join("local/locks")
+                .join(format!("{}.lock", hash(store.as_bytes()))),
+        )?;
+        compact_store(root, store, own, 0, force, |_| Ok(()))?;
+        Ok(())
+    }
+
+    #[test]
+    fn compaction_of_a_thousand_transactions_matches_uncompacted_replay() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let own = DeviceSettings::load_in(root.path())?.id;
+        for index in 0..1000_u64 {
+            let key = format!("task-{}", index % 100);
+            let mut sources = BTreeSet::new();
+            if index % 100 == 0 {
+                sources.insert(format!("source-{}", index / 100));
+            }
+            write_journal_sources(
+                root.path(),
+                &own,
+                &format!("{index:032x}"),
+                "all.json",
+                vec![Change {
+                    key: vec!["checked".into(), key.clone()],
+                    at: index + 1,
+                    value: (index % 3 != 2).then(|| json!(key)),
+                }],
+                sources,
+            );
+        }
+        let copy = tempfile::tempdir()?;
+        copy_tree(root.path(), copy.path())?;
+        let expected = read_view(copy.path(), "all.json", &own)?;
+        compact_for_test(root.path(), "all.json", &own, false)?;
+        let compacted = read_view(root.path(), "all.json", &own)?;
+        assert_same_view(&compacted, &expected);
+        assert!(
+            projection(&compacted)
+                .values()
+                .any(|(_, _, value)| value.is_none())
+        );
+        assert!(compacted.sources.len() >= 10);
+        assert!(own_journal_paths(root.path(), &own, "all.json").len() < 512);
+        Ok(())
+    }
+
+    #[test]
+    fn live_data_over_four_mebibytes_compacts_into_valid_chunks() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let own = DeviceSettings::load_in(root.path())?.id;
+        for index in 0..5_u64 {
+            write_journal(
+                root.path(),
+                &own,
+                &format!("{index:032x}"),
+                "all.json",
+                vec![Change {
+                    key: vec!["checked".into(), format!("large-{index}")],
+                    at: index + 1,
+                    value: Some(json!("x".repeat(1_000_000))),
+                }],
+            );
+        }
+        let expected = read_view(root.path(), "all.json", &own)?;
+        compact_for_test(root.path(), "all.json", &own, true)?;
+        let paths = own_journal_paths(root.path(), &own, "all.json");
+        assert!(paths.len() > 1);
+        for path in &paths {
+            assert!(fs::metadata(path)?.len() <= super::super::file_reads::JOURNAL_MAX);
+            read_journal(path, &own, Some("all.json"))?;
+        }
+        assert_same_view(&read_view(root.path(), "all.json", &own)?, &expected);
+        Ok(())
+    }
+
+    fn interruption_fixture(payload: usize) -> io::Result<(tempfile::TempDir, String, View)> {
+        let root = tempfile::tempdir()?;
+        let own = DeviceSettings::load_in(root.path())?.id;
+        let big_a = "a".repeat(payload);
+        let big_b = "b".repeat(payload);
+        let journals = [
+            (
+                1_u64,
+                vec![
+                    Change {
+                        key: vec!["checked".into(), "big-a".into()],
+                        at: 1,
+                        value: Some(json!(big_a)),
+                    },
+                    Change {
+                        key: vec!["checked".into(), "tie".into()],
+                        at: 10,
+                        value: Some(json!("loser")),
+                    },
+                ],
+            ),
+            (
+                2,
+                vec![Change {
+                    key: vec!["checked".into(), "tie".into()],
+                    at: 10,
+                    value: Some(json!("winner")),
+                }],
+            ),
+            (
+                3,
+                vec![Change {
+                    key: vec!["checked".into(), "big-b".into()],
+                    at: 2,
+                    value: Some(json!(big_b)),
+                }],
+            ),
+        ];
+        for (id, changes) in journals {
+            write_journal(
+                root.path(),
+                &own,
+                &format!("{id:032x}"),
+                "all.json",
+                changes,
+            );
+        }
+        let baseline = read_view(root.path(), "all.json", &own)?;
+        assert_eq!(
+            baseline.items[&vec!["checked".into(), "tie".into()]].value,
+            Some(json!("winner"))
+        );
+        Ok((root, own, baseline))
+    }
+
+    #[test]
+    fn interruption_after_the_first_chunk_preserves_the_view() -> io::Result<()> {
+        let (root, own, baseline) = interruption_fixture(2_050_000)?;
+        let mut chunks = 0;
+        let result = compact_store(root.path(), "all.json", &own, 0, true, |stage| {
+            if matches!(stage, CompactStage::Chunk) {
+                chunks += 1;
+                if chunks == 1 {
+                    return Err(io::Error::other("stop after first chunk"));
+                }
+            }
+            Ok(())
+        });
+        assert!(result.is_err());
+        assert_same_view(&read_view(root.path(), "all.json", &own)?, &baseline);
+        compact_for_test(root.path(), "all.json", &own, true)?;
+        assert_same_view(&read_view(root.path(), "all.json", &own)?, &baseline);
+        Ok(())
+    }
+
+    #[test]
+    fn interruption_after_all_chunks_preserves_the_view() -> io::Result<()> {
+        let (root, own, baseline) = interruption_fixture(2_050_000)?;
+        let result = compact_store(root.path(), "all.json", &own, 0, true, |stage| {
+            if matches!(stage, CompactStage::Published) {
+                return Err(io::Error::other("stop after publish"));
+            }
+            Ok(())
+        });
+        assert!(result.is_err());
+        assert!(own_journal_paths(root.path(), &own, "all.json").len() > 3);
+        assert_same_view(&read_view(root.path(), "all.json", &own)?, &baseline);
+        compact_for_test(root.path(), "all.json", &own, true)?;
+        assert_same_view(&read_view(root.path(), "all.json", &own)?, &baseline);
+        Ok(())
+    }
+
+    #[test]
+    fn interruption_after_each_unlink_preserves_the_view_and_recovers() -> io::Result<()> {
+        for target in 0..3 {
+            let (root, own, baseline) = interruption_fixture(16)?;
+            let mut unlinked = 0;
+            let result = compact_store(root.path(), "all.json", &own, 0, true, |stage| {
+                if matches!(stage, CompactStage::Unlinked) {
+                    if unlinked == target {
+                        unlinked += 1;
+                        return Err(io::Error::other("stop during unlink"));
+                    }
+                    unlinked += 1;
+                }
+                Ok(())
+            });
+            assert!(result.is_err(), "target {target}");
+            assert_same_view(&read_view(root.path(), "all.json", &own)?, &baseline);
+            compact_for_test(root.path(), "all.json", &own, true)?;
+            assert_same_view(&read_view(root.path(), "all.json", &own)?, &baseline);
+        }
+        Ok(())
+    }
+
+    fn snapshot(text: &str) -> Value {
+        json!({
+            "text": text,
+            "by": "you",
+            "request": Value::Null,
+            "at": "2024-01-01T00:00:00Z",
+        })
+    }
+
+    fn summary_edit(text: &str, history: Vec<Value>) -> Value {
+        json!({
+            "meeting": "m",
+            "field": "title",
+            "base": "base",
+            "text": text,
+            "history": history,
+        })
+    }
+
+    #[test]
+    fn the_next_write_completes_an_interrupted_compaction() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let own = DeviceSettings::load_in(root.path())?.id;
+        for index in 0..512_u64 {
+            let value = if index < 2 {
+                json!("x".repeat(2_050_000))
+            } else {
+                json!("small")
+            };
+            write_journal(
+                root.path(),
+                &own,
+                &format!("{index:032x}"),
+                "all.json",
+                vec![Change {
+                    key: vec!["checked".into(), format!("task-{index}")],
+                    at: index + 1,
+                    value: Some(value),
+                }],
+            );
+        }
+        let baseline = read_view(root.path(), "all.json", &own)?;
+        let baseline_projection = projection(&baseline);
+        let mut chunks = 0;
+        let result = compact_store(root.path(), "all.json", &own, 0, true, |stage| {
+            if matches!(stage, CompactStage::Chunk) {
+                chunks += 1;
+                return Err(io::Error::other("stop after first chunk"));
+            }
+            Ok(())
+        });
+        assert!(result.is_err());
+        assert_eq!(chunks, 1);
+
+        let new_key = vec!["checked".into(), "next-write".into()];
+        let mut session = Session::open(root.path(), "all.json")?;
+        let at = session.view.next_time()?;
+        session.publish(
+            vec![Change {
+                key: new_key.clone(),
+                at,
+                value: Some(json!("done")),
+            }],
+            BTreeSet::new(),
+        )?;
+
+        let compacted = read_view(root.path(), "all.json", &own)?;
+        let mut compacted_projection = projection(&compacted);
+        assert_eq!(
+            compacted_projection.remove(&new_key),
+            Some((at, own.clone(), Some(json!("done"))))
+        );
+        assert_eq!(compacted_projection, baseline_projection);
+        assert_eq!(compacted.sources, baseline.sources);
+        assert!(own_journal_paths(root.path(), &own, "all.json").len() < 512);
+        for index in 0..512_u64 {
+            assert!(
+                !root
+                    .path()
+                    .join("state")
+                    .join(&own)
+                    .join(hash(b"all.json"))
+                    .join(format!("{index:032x}.json"))
+                    .try_exists()?
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn summary_edit_snapshots_survive_compaction_and_a_tombstone() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let own = DeviceSettings::load_in(root.path())?.id;
+        let first = snapshot("first");
+        let second = snapshot("second");
+        let third = snapshot("third");
+        let key_one = vec!["edits".into(), "m:title".into()];
+        let key_two = vec!["edits".into(), "m:other".into()];
+        for (id, at, key, value) in [
+            (
+                1_u64,
+                1,
+                key_one.clone(),
+                Some(summary_edit("loser", vec![first.clone()])),
+            ),
+            (
+                2,
+                2,
+                key_one.clone(),
+                Some(summary_edit("winner", vec![second.clone()])),
+            ),
+            (
+                3,
+                1,
+                key_two.clone(),
+                Some(summary_edit("kept", vec![third.clone()])),
+            ),
+            (4, 2, key_two.clone(), None),
+        ] {
+            write_journal(
+                root.path(),
+                &own,
+                &format!("{id:032x}"),
+                super::super::summary_edits::FILE,
+                vec![Change { key, at, value }],
+            );
+        }
+        let expected = read_view(root.path(), super::super::summary_edits::FILE, &own)?;
+        compact_for_test(root.path(), super::super::summary_edits::FILE, &own, true)?;
+        let compacted = read_view(root.path(), super::super::summary_edits::FILE, &own)?;
+        assert_same_view(&compacted, &expected);
+        for (key, snapshot) in [(&key_one, &first), (&key_one, &second), (&key_two, &third)] {
+            assert!(
+                compacted.summary_history[key]
+                    .contains_key(&super::super::summary_edits::snapshot_id(snapshot))
+            );
+        }
+        assert!(compacted.items[&key_two].value.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn compaction_never_touches_peer_files_and_bad_own_input_blocks_deletion() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let own = DeviceSettings::load_in(root.path())?.id;
+        let peer = "b".repeat(32);
+        write_journal(
+            root.path(),
+            &peer,
+            &"c".repeat(32),
+            "all.json",
+            vec![Change {
+                key: vec!["checked".into(), "peer".into()],
+                at: 1,
+                value: Some(json!("peer")),
+            }],
+        );
+        write_journal(
+            root.path(),
+            &own,
+            &format!("{:032x}", 1),
+            "all.json",
+            vec![Change {
+                key: vec!["checked".into(), "own".into()],
+                at: 2,
+                value: Some(json!("own")),
+            }],
+        );
+        let peer_path = root
+            .path()
+            .join("state")
+            .join(&peer)
+            .join(hash(b"all.json"))
+            .join(format!("{}.json", "c".repeat(32)));
+        let peer_before = fs::read(&peer_path)?;
+        compact_for_test(root.path(), "all.json", &own, true)?;
+        assert_eq!(fs::read(&peer_path)?, peer_before);
+
+        let bad_root = tempfile::tempdir()?;
+        let bad_own = DeviceSettings::load_in(bad_root.path())?.id;
+        write_journal(
+            bad_root.path(),
+            &bad_own,
+            &format!("{:032x}", 1),
+            "all.json",
+            vec![Change {
+                key: vec!["checked".into(), "own".into()],
+                at: 1,
+                value: Some(json!("own")),
+            }],
+        );
+        let folder = bad_root
+            .path()
+            .join("state")
+            .join(&bad_own)
+            .join(hash(b"all.json"));
+        fs::write(folder.join(format!("{}.json", "f".repeat(32))), b"not json")?;
+        let before: BTreeMap<_, _> = fs::read_dir(&folder)?
+            .map(|entry| {
+                let path = entry?.path();
+                Ok((
+                    path.file_name().unwrap().to_string_lossy().into_owned(),
+                    fs::read(path)?,
+                ))
+            })
+            .collect::<io::Result<_>>()?;
+        assert!(compact_for_test(bad_root.path(), "all.json", &bad_own, true).is_err());
+        let after: BTreeMap<_, _> = fs::read_dir(&folder)?
+            .map(|entry| {
+                let path = entry?.path();
+                Ok((
+                    path.file_name().unwrap().to_string_lossy().into_owned(),
+                    fs::read(path)?,
+                ))
+            })
+            .collect::<io::Result<_>>()?;
+        assert_eq!(after, before);
+        Ok(())
+    }
+
+    #[test]
+    fn byte_trigger_with_mostly_live_data_does_not_rewrite() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let own = DeviceSettings::load_in(root.path())?.id;
+        for index in 0..9_u64 {
+            write_journal(
+                root.path(),
+                &own,
+                &format!("{index:032x}"),
+                "all.json",
+                vec![Change {
+                    key: vec!["checked".into(), format!("live-{index}")],
+                    at: index + 1,
+                    value: Some(json!("x".repeat(3_800_000))),
+                }],
+            );
+        }
+        let before: BTreeMap<_, _> = own_journal_paths(root.path(), &own, "all.json")
+            .into_iter()
+            .map(|path| {
+                let name = path.file_name().unwrap().to_owned();
+                fs::read(path).map(|bytes| (name, hash(&bytes)))
+            })
+            .collect::<io::Result<_>>()?;
+        compact_for_test(root.path(), "all.json", &own, false)?;
+        let after: BTreeMap<_, _> = own_journal_paths(root.path(), &own, "all.json")
+            .into_iter()
+            .map(|path| {
+                let name = path.file_name().unwrap().to_owned();
+                fs::read(path).map(|bytes| (name, hash(&bytes)))
+            })
+            .collect::<io::Result<_>>()?;
+        assert_eq!(after, before);
+        Ok(())
+    }
+
+    #[test]
+    fn many_small_files_compact_even_when_most_bytes_are_live() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let own = DeviceSettings::load_in(root.path())?.id;
+        for index in 0..COMPACT_FILES {
+            let size = if index < 9 { 3_800_000 } else { 1 };
+            write_journal(
+                root.path(),
+                &own,
+                &format!("{index:032x}"),
+                "all.json",
+                vec![Change {
+                    key: vec!["checked".into(), format!("live-{index}")],
+                    at: index as u64 + 1,
+                    value: Some(json!("x".repeat(size))),
+                }],
+            );
+        }
+        let expected = read_view(root.path(), "all.json", &own)?;
+        compact_for_test(root.path(), "all.json", &own, false)?;
+        assert!(own_journal_paths(root.path(), &own, "all.json").len() < 20);
+        assert_same_view(&read_view(root.path(), "all.json", &own)?, &expected);
+        Ok(())
+    }
+
+    #[test]
+    fn compaction_waits_when_both_copies_would_exceed_the_store_limit() -> io::Result<()> {
+        let (root, own, baseline) = interruption_fixture(16)?;
+        let before = own_journal_paths(root.path(), &own, "all.json");
+        let full = super::super::file_reads::STORE_MAX - 1;
+        compact_store(root.path(), "all.json", &own, full, true, |_| Ok(()))?;
+        assert_eq!(own_journal_paths(root.path(), &own, "all.json"), before);
+        assert_same_view(&read_view(root.path(), "all.json", &own)?, &baseline);
+
+        let peer = "b".repeat(32);
+        write_journal(root.path(), &peer, &"c".repeat(32), "all.json", Vec::new());
+        let folder = root
+            .path()
+            .join("state")
+            .join(&peer)
+            .join(hash(b"all.json"));
+        let peer_bytes = fs::metadata(folder.join(format!("{}.json", "c".repeat(32))))?.len();
+        let view = read_view(root.path(), "all.json", &own)?;
+        assert_eq!(view.other_bytes, peer_bytes);
+        Ok(())
+    }
+
+    #[cfg(all(windows, feature = "dev"))]
+    #[test]
+    fn compaction_waits_while_the_relay_preview_may_be_turned_off() -> anyhow::Result<()> {
+        use super::super::relay_preview::{Settings, disconnect};
+        let root = tempfile::tempdir()?;
+        let own = DeviceSettings::load_in(root.path())?.id;
+        let store = "123-1.json";
+        for index in 0..COMPACT_FILES {
+            let task = format!("task-{index}");
+            write_journal(
+                root.path(),
+                &own,
+                &format!("{index:032x}"),
+                store,
+                vec![Change {
+                    key: vec!["checked".into(), task.clone()],
+                    at: index as u64 + 1,
+                    value: Some(json!(task)),
+                }],
+            );
+        }
+        let mut settings = Settings::load(root.path())?;
+        settings.enabled = true;
+        settings.save(root.path())?;
+        let mut session = Session::open(root.path(), store)?;
+        let at = session.view.next_time()?;
+        session.publish(
+            vec![Change {
+                key: vec!["messages".into(), "m1".into()],
+                at,
+                value: Some(json!({"id": "m1", "text": "hello"})),
+            }],
+            BTreeSet::new(),
+        )?;
+        drop(session);
+        assert_eq!(
+            own_journal_paths(root.path(), &own, store).len(),
+            COMPACT_FILES + 1
+        );
+        let mut settings = Settings::load(root.path())?;
+        settings.enabled = false;
+        settings.save(root.path())?;
+        disconnect(root.path())?;
+        Ok(())
+    }
+
+    #[test]
+    fn settle_versions_are_stable_across_compaction() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let own = DeviceSettings::load_in(root.path())?.id;
+        for index in 0..2_u64 {
+            write_journal(
+                root.path(),
+                &own,
+                &format!("{index:032x}"),
+                "all.json",
+                vec![Change {
+                    key: vec!["checked".into(), format!("task-{index}")],
+                    at: index + 1,
+                    value: (index == 0).then(|| json!("task")),
+                }],
+            );
+        }
+        let before = settle_versions(root.path(), "all.json")?;
+        compact_for_test(root.path(), "all.json", &own, true)?;
+        assert_eq!(settle_versions(root.path(), "all.json")?, before);
+        Ok(())
+    }
+
+    #[test]
+    fn a_refresh_with_a_listing_from_before_compaction_reads_the_new_files() -> io::Result<()> {
+        let (root, own, baseline) = interruption_fixture(16)?;
+        let folder = root.path().join("state").join(&own).join(hash(b"all.json"));
+        let scope = super::super::file_reads::Scope::begin();
+        assert_eq!(entries(&folder)?.len(), 3);
+        let compact_root = root.path().to_owned();
+        let compact_own = own.clone();
+        std::thread::spawn(move || compact_for_test(&compact_root, "all.json", &compact_own, true))
+            .join()
+            .map_err(|_| io::Error::other("compaction worker panicked"))??;
+        let view = read_view(root.path(), "all.json", &own)?;
+        assert!(!view.own_bad && view.warnings.is_empty());
+        assert_same_view(&view, &baseline);
+        assert!(scope.failed().is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn readers_racing_compaction_do_not_report_the_store_unreadable() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let own = DeviceSettings::load_in(root.path())?.id;
+        for index in 0..100_u64 {
+            write_journal(
+                root.path(),
+                &own,
+                &format!("{index:032x}"),
+                "all.json",
+                vec![Change {
+                    key: vec!["checked".into(), format!("task-{index}")],
+                    at: index + 1,
+                    value: Some(json!("task")),
+                }],
+            );
+        }
+        let baseline = read_view(root.path(), "all.json", &own)?;
+        let compact_root = root.path().to_owned();
+        let compact_own = own.clone();
+        let (ready, wait) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let lock_path = compact_root
+                .join("local/locks")
+                .join(format!("{}.lock", hash(b"all.json")));
+            let _lock = store_io::lock(&lock_path)?;
+            let mut signaled = false;
+            compact_store(&compact_root, "all.json", &compact_own, 0, true, |stage| {
+                if matches!(stage, CompactStage::Unlinked) {
+                    if !signaled {
+                        signaled = true;
+                        ready
+                            .send(())
+                            .map_err(|_| io::Error::other("reader stopped"))?;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                Ok(())
+            })?;
+            Ok::<(), io::Error>(())
+        });
+        wait.recv_timeout(std::time::Duration::from_secs(10))
+            .map_err(|error| io::Error::other(error.to_string()))?;
+        let mut reads = 0;
+        while reads < 50 || !worker.is_finished() {
+            let view = read_view(root.path(), "all.json", &own)?;
+            assert!(!view.own_bad && view.warnings.is_empty());
+            assert_same_view(&view, &baseline);
+            reads += 1;
+        }
+        worker
+            .join()
+            .map_err(|_| io::Error::other("compaction worker panicked"))??;
         Ok(())
     }
 }

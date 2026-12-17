@@ -142,7 +142,8 @@ fn scope(naming: &Naming, p: Palette) -> El {
     const REGULAR: SegmentedVariant = SegmentedVariant::Regular;
     let choices = [(false, "Every line"), (true, "Only here")].map(|(here, name)| {
         let on = naming.here == here;
-        segment(segment_label(name, on, REGULAR, p), None, on, REGULAR, p)
+        let label = segment_label(name, on, REGULAR, p);
+        segment("speaker-scope", label, None, on, REGULAR, p)
             .key(if here { "speaker-here" } else { "speaker-all" })
             .label(name)
             .focus_selected(on)

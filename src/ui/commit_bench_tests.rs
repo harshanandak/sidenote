@@ -29,6 +29,7 @@ const N: usize = 30;
 
 fn synthetic(id: &str, title: &str, started: Option<chrono::DateTime<chrono::Local>>) -> Meeting {
     Meeting {
+        source_device_id: None,
         folder: std::path::PathBuf::from(format!("synthetic/{id}")),
         device: None,
         id: id.into(),

@@ -9,7 +9,11 @@ use crate::transcriber::{Chunk, LanguageHint, TranscribeError, Transcriber, Tran
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+    mpsc::{self, Receiver, Sender},
+};
 use std::time::{Duration, Instant};
 
 /// How long the worker may take to answer the Hello handshake.
@@ -17,6 +21,9 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// How long the worker may take to load a model after Load.
 pub(crate) const LOAD_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// How soon a wait for the worker notices that it was cancelled.
+const CANCEL_POLL: Duration = Duration::from_millis(50);
 
 /// Largest stderr tail kept from one worker.
 const WORKER_STDERR_TAIL_BYTES: usize = 4 * 1024;
@@ -65,6 +72,19 @@ fn deadline_after(timeout: Duration) -> Instant {
 /// Time left until `deadline`, or zero once it has passed.
 fn remaining_until(deadline: Instant) -> Duration {
     deadline.saturating_duration_since(Instant::now())
+}
+
+/// The worker's next answer, or `None` once it is gone, late or no longer wanted.
+fn wait_for<T>(receiver: &Receiver<T>, deadline: Instant, cancel: &AtomicBool) -> Option<T> {
+    while !cancel.load(Ordering::Acquire) {
+        let left = remaining_until(deadline);
+        match receiver.recv_timeout(left.min(CANCEL_POLL)) {
+            Ok(answer) => return Some(answer),
+            Err(mpsc::RecvTimeoutError::Timeout) if left > CANCEL_POLL => {}
+            Err(_) => return None,
+        }
+    }
+    None
 }
 
 /// How long a speech detect of `samples_len` samples may take.
@@ -132,6 +152,7 @@ pub struct WorkerTranscriber {
     next_id: u64,
     engine_id: String,
     backends: Vec<String>,
+    cancel: Arc<AtomicBool>,
 }
 
 impl WorkerTranscriber {
@@ -142,6 +163,18 @@ impl WorkerTranscriber {
         model: &Path,
         kind: ModelKind,
         vocabulary: Vec<String>,
+    ) -> Result<Self, TranscribeError> {
+        Self::spawn_cancellable(exe, model, kind, vocabulary, Arc::default())
+    }
+
+    /// Like [`Self::spawn`]. Setting `cancel` ends any wait for the worker, the model load
+    /// included, and the worker has exited before the call that was waiting fails.
+    pub fn spawn_cancellable(
+        exe: &Path,
+        model: &Path,
+        kind: ModelKind,
+        vocabulary: Vec<String>,
+        cancel: Arc<AtomicBool>,
     ) -> Result<Self, TranscribeError> {
         if !exe.is_file() {
             return Err(TranscribeError::Engine(format!(
@@ -165,6 +198,7 @@ impl WorkerTranscriber {
             next_id: 1,
             engine_id: format!("sidenote-asr:{}", kind_name(kind)),
             backends: Vec::new(),
+            cancel,
         };
         worker.start_worker()?;
         Ok(worker)
@@ -324,6 +358,9 @@ impl WorkerTranscriber {
     fn start_worker_inner(&mut self) -> Result<(), TranscribeError> {
         self.kill();
         self.stderr_tail = None;
+        if self.cancel.load(Ordering::Acquire) {
+            return Err(TranscribeError::WorkerExited);
+        }
         let mut command = Command::new(&self.exe);
         command
             .stdin(Stdio::piped())
@@ -497,13 +534,9 @@ impl WorkerTranscriber {
             self.kill();
             return Err(TranscribeError::WorkerExited);
         }
-        match ack_rx.recv_timeout(remaining_until(deadline)) {
-            Ok(Ok(())) => Ok(()),
-            Ok(Err(_)) => {
-                self.kill();
-                Err(TranscribeError::WorkerExited)
-            }
-            Err(_) => {
+        match wait_for(&ack_rx, deadline, &self.cancel) {
+            Some(Ok(())) => Ok(()),
+            Some(Err(_)) | None => {
                 self.kill();
                 Err(TranscribeError::WorkerExited)
             }
@@ -514,26 +547,21 @@ impl WorkerTranscriber {
         let Some(reader) = self.reader.as_ref() else {
             return Err(TranscribeError::WorkerExited);
         };
-        let received = reader.recv_timeout(remaining_until(deadline));
-        match received {
-            Ok(Ok(Some(response))) => Ok(response),
-            Ok(Ok(None)) => {
+        match wait_for(reader, deadline, &self.cancel) {
+            Some(Ok(Some(response))) => Ok(response),
+            Some(Ok(None)) | None => {
                 self.kill();
                 Err(TranscribeError::WorkerExited)
             }
-            Ok(Err(error)) if error.kind() == io::ErrorKind::UnexpectedEof => {
+            Some(Err(error)) if error.kind() == io::ErrorKind::UnexpectedEof => {
                 self.kill();
                 Err(TranscribeError::WorkerExited)
             }
-            Ok(Err(error)) => {
+            Some(Err(error)) => {
                 self.kill();
                 Err(TranscribeError::Engine(format!(
                     "ASR worker frame: {error}"
                 )))
-            }
-            Err(mpsc::RecvTimeoutError::Timeout | mpsc::RecvTimeoutError::Disconnected) => {
-                self.kill();
-                Err(TranscribeError::WorkerExited)
             }
         }
     }
@@ -706,6 +734,7 @@ mod tests {
             next_id: 1,
             engine_id: format!("sidenote-asr:{}", kind_name(kind)),
             backends: Vec::new(),
+            cancel: Arc::default(),
         }
     }
 

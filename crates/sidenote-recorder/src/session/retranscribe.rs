@@ -158,7 +158,8 @@ impl SavedTrack {
 /// Transcribes the tracks saved in `folder` again. `scratch` is an existing
 /// empty directory the pass may write to and the caller removes. `progress`
 /// gets the milliseconds of audio taken up so far and in all. Blocks until
-/// the pass ends; setting `cancel` ends it after the chunk being read.
+/// the pass ends; setting `cancel` ends it after the chunk being read, or at once when
+/// the transcriber watches the same flag.
 pub fn retranscribe(
     folder: &Path,
     scratch: &Path,

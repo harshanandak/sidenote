@@ -217,6 +217,20 @@ pub fn text(path: &Path, cap: u64) -> io::Result<String> {
     String::from_utf8(read(path, cap)?.to_vec())
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "Invalid text"))
 }
+/// Forget a failed read and the listing that named the file, so both can be tried again.
+pub(super) fn forget(path: &Path) {
+    CACHE.with(|c| {
+        if let Some(c) = c.borrow_mut().as_mut() {
+            c.files.remove(path);
+            c.failed.retain(|failed| failed != path);
+            if let Some(folder) = path.parent() {
+                c.dirs.remove(folder);
+            }
+        }
+    });
+}
+/// List a folder. When an entry disappears meanwhile, start again, because its replacement may be
+/// absent from this listing. Every restart needs another missing name, so this always ends.
 pub fn entries(path: &Path) -> io::Result<Vec<Arc<fs::DirEntry>>> {
     if let Some(cached) =
         CACHE.with(|c| c.borrow().as_ref().and_then(|c| c.dirs.get(path).cloned()))
@@ -233,17 +247,28 @@ pub fn entries(path: &Path) -> io::Result<Vec<Arc<fs::DirEntry>>> {
             Ok(_) => {}
         }
         let mut out = Vec::new();
-        for (n, e) in fs::read_dir(path)?.enumerate() {
+        let mut missing = HashSet::new();
+        let mut listing = fs::read_dir(path)?.enumerate();
+        while let Some((n, e)) = listing.next() {
             if n >= ENTRIES_MAX {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
                     "Folder entry limit exceeded",
                 ));
             }
-            let e = e?;
-            let m = fs::symlink_metadata(e.path())?;
+            let entry = e?;
+            let m = match fs::symlink_metadata(entry.path()) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    if missing.insert(entry.file_name()) {
+                        out.clear();
+                        listing = fs::read_dir(path)?.enumerate();
+                    }
+                    continue;
+                }
+                m => m?,
+            };
             if !crate::platform::linked(&m) && (m.is_file() || m.is_dir()) {
-                out.push(Arc::new(e));
+                out.push(Arc::new(entry));
             } else {
                 skipped();
             }

@@ -16,8 +16,8 @@ use super::{
     theme::{BODY, BODY_LH, Palette},
 };
 use rune::{
-    Align, Color, Cursor, El, Icon, Key, Link, LinkPaint, ScrollSpec, Side, Span, TextStyle,
-    Transition, col, el, row, text,
+    Align, Color, Cursor, El, Icon, Key, Link, LinkPaint, ScrollSpec, Side, Span, TextStyle, col,
+    el, row, text,
 };
 use rune_kit::Kit;
 use sidenote::core::{self, Point};
@@ -91,10 +91,6 @@ pub fn menu_surface(
         .w_full()
         .shrink()
         .min_h(0.0);
-    let origin = rune_motion::Vec2::new(
-        if align == Align::End { 1.0 } else { 0.0 },
-        if side == Side::Top { 1.0 } else { 0.0 },
-    );
     let frame = super::kit::menu::menu_surface(p)
         .key(format!("{key}-menu"))
         .w(width.clamp(220.0, 300.0))
@@ -107,7 +103,7 @@ pub fn menu_surface(
         .focus_group()
         .child(scroll)
         .anchored_fit(trigger, side, align, 6.0)
-        .transition(Transition::scale_anchor(0.96, origin).springs(rune_motion::tokens::pair::SNAP))
+        .transition(super::kit::motion::popover(side, align))
         .token_motion(k.motion.overlay)
         .focus_return(trigger)
         .modal(true, close);
@@ -767,15 +763,13 @@ pub fn toast(
         .pin(Some(0.0), None, Some(0.0), Some(bottom))
         .px(12.0)
         .items_center()
-        .child(
-            super::kit::toast::toast(
-                message,
-                Some(label("\u{2713}", 13.0, 700.0, on_toast.ok)),
-                action,
-                p,
-            )
-            .transition(super::ask::rise(8.0)),
-        )
+        .transition(super::kit::motion::toast())
+        .child(super::kit::toast::toast(
+            message,
+            Some(label("\u{2713}", 13.0, 700.0, on_toast.ok)),
+            action,
+            p,
+        ))
 }
 
 #[cfg(test)]
