@@ -1856,9 +1856,10 @@ fn reconcile_installed(
     let pipeline_deadline = deadline - INSTALL_HOOK_RECOVERY_RESERVE;
     let preflight =
         || task(ListenerTaskMode::Preflight, pipeline_deadline).map_err(ListenerTaskError::message);
-    let fast = matches!(budget, ReconciliationBudget::FastUpdate);
     // Fresh installs can reject a foreign task before touching install state.
-    if fast || !install_state::pipeline_deferred(directory) {
+    if matches!(budget, ReconciliationBudget::InstallOrRecovery)
+        && !install_state::pipeline_deferred(directory)
+    {
         preflight()?;
     }
     let mut guard = InstallGuard::acquire(directory).map_err(InstallAdmission::message)?;
@@ -3432,6 +3433,57 @@ $script:migrated = $false
             assert_eq!(install_state::listener_pending(path), !ready_at_startup);
             assert_eq!(read_saved_status(path).error, error);
         }
+    }
+
+    #[test]
+    fn fast_update_fits_its_limit_when_task_commands_are_slow() {
+        let root = tempfile::tempdir().unwrap();
+        let started = Instant::now();
+        let clock = std::cell::Cell::new(started);
+        let result = reconcile_installed(
+            root.path(),
+            started,
+            ReconciliationBudget::FastUpdate,
+            |_, deadline| {
+                let finished = clock.get() + Duration::from_millis(3600);
+                clock.set(finished.min(deadline));
+                if finished > deadline {
+                    Err(ListenerTaskError::TimedOut)
+                } else {
+                    Ok(())
+                }
+            },
+            |_| panic!("the fast hook must defer the pipeline"),
+            |_| panic!("the fast hook must not wait for readiness"),
+            |status| serde_json::json!(status),
+        );
+        assert!(
+            result.is_ok(),
+            "slow task commands failed the hook: {result:?}"
+        );
+        assert!(clock.get() - started <= UPDATE_HOOK_WORK_LIMIT);
+    }
+
+    #[test]
+    fn fast_update_refuses_a_task_that_changes_after_its_check() {
+        let root = tempfile::tempdir().unwrap();
+        let result = reconcile_installed(
+            root.path(),
+            Instant::now(),
+            ReconciliationBudget::FastUpdate,
+            |mode, _| {
+                let task = match mode {
+                    ListenerTaskMode::Preflight => "none",
+                    _ => "foreign-owner",
+                };
+                mock_install_task(root.path(), task, mode)
+            },
+            |_| panic!("the fast hook must defer the pipeline"),
+            |_| panic!("the fast hook must not wait for readiness"),
+            |status| serde_json::json!(status),
+        );
+        assert!(result.is_err());
+        assert!(!root.path().join("task-operations").exists());
     }
 
     #[test]
