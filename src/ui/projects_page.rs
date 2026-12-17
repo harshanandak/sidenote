@@ -61,7 +61,6 @@ pub struct ProjectsPageUi {
 pub(super) struct ProjectEntry {
     pub id: String,
     pub name: String,
-    pub area_id: Option<String>,
     pub area_name: Option<String>,
     pub description: String,
     pub color_token: Option<String>,
@@ -137,7 +136,6 @@ pub(super) fn project_entries(s: &State) -> Vec<ProjectEntry> {
         entries.push(ProjectEntry {
             id: project.id.clone(),
             name: project.name.clone(),
-            area_id: project.area_id.clone(),
             area_name,
             description,
             color_token,
@@ -164,7 +162,6 @@ pub(super) fn project_entries(s: &State) -> Vec<ProjectEntry> {
         entries.push(ProjectEntry {
             id,
             name: name.clone(),
-            area_id: None,
             area_name: None,
             description: String::new(),
             color_token: None,
