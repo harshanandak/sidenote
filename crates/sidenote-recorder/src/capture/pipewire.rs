@@ -154,6 +154,8 @@ struct ProcessProps {
     pid: Option<i32>,
     binary: Option<String>,
     name: Option<String>,
+    /// The Flatpak application, as the sound server found it.
+    flatpak: Option<String>,
 }
 
 impl ProcessProps {
@@ -167,6 +169,7 @@ impl ProcessProps {
             }),
             binary: text("application.process.binary"),
             name: text("application.name"),
+            flatpak: text("pipewire.access.portal.app_id"),
         }
     }
 
@@ -175,8 +178,51 @@ impl ProcessProps {
             pid: self.pid.or(other.pid),
             binary: self.binary.clone().or_else(|| other.binary.clone()),
             name: self.name.clone().or_else(|| other.name.clone()),
+            flatpak: self.flatpak.clone().or_else(|| other.flatpak.clone()),
         }
     }
+
+    /// The identity a choice is saved under: the Flatpak application, else
+    /// the executable's path, so programs that share a name stay apart. The
+    /// pid comes from the program, and means another process outside a
+    /// sandbox, so the path counts only when it ends in the binary's name.
+    /// `name:` marks a program known by its name alone.
+    fn app_id(&self, exe_of: impl Fn(i32) -> Option<String>) -> Option<String> {
+        if let Some(flatpak) = &self.flatpak {
+            return Some(format!("flatpak:{flatpak}"));
+        }
+        let name = self.binary.as_ref().or(self.name.as_ref())?;
+        let path = self.pid.and_then(exe_of).filter(|path| {
+            path.rsplit_once('/')
+                .is_some_and(|(_, file)| file == name.as_str())
+        });
+        Some(path.map_or_else(|| format!("name:{name}"), |path| without_versions(&path)))
+    }
+}
+
+/// `path` with what changes between updates and starts of one app replaced:
+/// folders that are only a version, as in `/snap/spotify/75`, and the random
+/// end of an AppImage's mount folder.
+fn without_versions(path: &str) -> String {
+    let part = |part: &str| {
+        let version = part.contains(|c: char| c.is_ascii_digit())
+            && part.chars().all(|c| c.is_ascii_digit() || c == '.');
+        if version {
+            return "*".to_owned();
+        }
+        match part.char_indices().rev().nth(5) {
+            Some((end, _)) if part.starts_with(".mount_") => format!("{}*", &part[..end]),
+            _ => part.to_owned(),
+        }
+    };
+    path.split('/').map(part).collect::<Vec<_>>().join("/")
+}
+
+/// The path of the program `pid` runs, also after an update replaced it.
+fn exe_path(pid: i32) -> Option<String> {
+    let path = std::fs::read_link(format!("/proc/{pid}/exe")).ok()?;
+    let path = path.to_str()?;
+    Some(path.strip_suffix(" (deleted)").unwrap_or(path).to_owned())
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -191,7 +237,11 @@ struct Node {
 
 /// Parses the playing applications from one `pw-dump` JSON array. This is a
 /// pure function so its graph edge cases are tested without PipeWire.
-fn parse_playing_applications(objects: &[Value], own_pid: i32) -> Vec<PlayingApplication> {
+fn parse_playing_applications(
+    objects: &[Value],
+    own_pid: i32,
+    exe_of: impl Fn(i32) -> Option<String>,
+) -> Vec<PlayingApplication> {
     let mut nodes = HashMap::new();
     let mut clients = HashMap::new();
     for object in objects {
@@ -240,7 +290,7 @@ fn parse_playing_applications(objects: &[Value], own_pid: i32) -> Vec<PlayingApp
         if is_sidenote_output(&process, node.node_name.as_deref(), own_pid, parent_pid) {
             continue;
         }
-        let Some(id) = process.binary.clone().or_else(|| process.name.clone()) else {
+        let Some(id) = process.app_id(&exe_of) else {
             continue;
         };
         let target = node.serial.clone().unwrap_or_else(|| node_id.to_string());
@@ -251,7 +301,8 @@ fn parse_playing_applications(objects: &[Value], own_pid: i32) -> Vec<PlayingApp
     let mut applications: Vec<PlayingApplication> = applications
         .into_iter()
         .map(|(id, (names, targets))| {
-            let name = names.into_iter().next().unwrap_or_else(|| id.clone());
+            let file = id.rsplit(['/', ':']).next().unwrap_or(&id);
+            let name = names.into_iter().next().unwrap_or_else(|| file.to_owned());
             PlayingApplication {
                 id,
                 name,
@@ -312,7 +363,7 @@ pub fn playing_apps() -> Vec<SourceEntry> {
     let Ok(graph) = dump_graph() else {
         return Vec::new();
     };
-    parse_playing_applications(&graph, std::process::id() as i32)
+    parse_playing_applications(&graph, std::process::id() as i32, exe_path)
         .into_iter()
         .map(|app| SourceEntry {
             id: app.id,
@@ -325,7 +376,7 @@ pub fn playing_apps() -> Vec<SourceEntry> {
 /// the graph cannot be read. An unreadable graph keeps running captures.
 fn app_targets(id: &str) -> Option<Vec<Target>> {
     let graph = dump_graph().ok()?;
-    let applications = parse_playing_applications(&graph, std::process::id() as i32);
+    let applications = parse_playing_applications(&graph, std::process::id() as i32, exe_path);
     Some(
         applications
             .iter()
@@ -559,6 +610,11 @@ pub struct SystemCapture {
 impl SystemCapture {
     /// Opens system audio for `choice`.
     pub fn open(choice: SourceChoice, clock: Instant) -> Result<Self, RecorderError> {
+        if choice.app_id().is_some_and(|id| !id.contains(['/', ':'])) {
+            return Err(RecorderError::Unavailable(
+                "choose the app to record again in Settings".to_owned(),
+            ));
+        }
         let executable = pw_record()?;
         let (sender, events) = mpsc::sync_channel(QUEUE_CAPACITY);
         let mut source = Self {
@@ -757,7 +813,8 @@ impl SystemCapture {
         if let Some(result) = self.graph.take()
             && let Ok(objects) = result
         {
-            let applications = parse_playing_applications(&objects, std::process::id() as i32);
+            let applications =
+                parse_playing_applications(&objects, std::process::id() as i32, exe_path);
             let targets = applications
                 .iter()
                 .find(|app| app.id == *id)
@@ -920,11 +977,82 @@ mod tests {
                        "application.process.binary": "zoom"}),
             ),
         ];
-        let apps = parse_playing_applications(&graph, 999);
+        let apps = parse_playing_applications(&graph, 999, |_| None);
         assert_eq!(apps.len(), 1);
-        assert_eq!(apps[0].id, "firefox");
+        assert_eq!(apps[0].id, "name:firefox");
         assert_eq!(apps[0].name, "Firefox");
         assert_eq!(apps[0].targets, vec!["101", "102"]);
+    }
+
+    #[test]
+    fn programs_that_share_a_name_are_different_applications() {
+        let stream = |pid: i32, binary: &str| {
+            node(
+                pid as u64,
+                "running",
+                json!({"media.class": OUTPUT_STREAM, "object.serial": pid,
+                       "application.process.binary": binary, "application.process.id": pid}),
+            )
+        };
+        let mut sandboxed = stream(24, "player");
+        sandboxed["info"]["props"]["pipewire.access.portal.app_id"] = json!("org.example.Player");
+        let graph = [
+            stream(20, "player"),
+            stream(21, "player"),
+            stream(22, "player"),
+            stream(23, "player"),
+            sandboxed,
+        ];
+        let exe_of = |pid| {
+            let path = match pid {
+                20 | 24 => "/usr/bin/player",
+                21 => "/opt/other/player",
+                22 => "/opt/other/unrelated",
+                _ => return None,
+            };
+            Some(path.to_owned())
+        };
+        let apps = parse_playing_applications(&graph, 999, exe_of);
+        let found = apps
+            .iter()
+            .map(|app| (app.id.as_str(), app.targets.join(" ")))
+            .collect::<BTreeMap<_, _>>();
+        let expected = [
+            ("/opt/other/player", "21"),
+            ("/usr/bin/player", "20"),
+            ("flatpak:org.example.Player", "24"),
+            ("name:player", "22 23"),
+        ];
+        assert_eq!(found, expected.map(|(id, to)| (id, to.to_owned())).into());
+    }
+
+    #[test]
+    fn an_updated_or_restarted_app_keeps_its_identity() {
+        for (path, id) in [
+            (
+                "/snap/spotify/75/usr/bin/spotify",
+                "/snap/spotify/*/usr/bin/spotify",
+            ),
+            ("/opt/zoom/6.2.1/zoom", "/opt/zoom/*/zoom"),
+            (
+                "/tmp/.mount_ObsidiAb12Cd/obsidian",
+                "/tmp/.mount_Obsidi*/obsidian",
+            ),
+            ("/usr/lib/firefox/firefox", "/usr/lib/firefox/firefox"),
+            ("/opt/app2/../app/app", "/opt/app2/../app/app"),
+        ] {
+            assert_eq!(without_versions(path), id);
+        }
+    }
+
+    #[test]
+    fn a_choice_saved_by_name_must_be_made_again() {
+        let choice = SourceChoice::App {
+            id: "firefox".into(),
+            name: "Firefox".into(),
+        };
+        let opened = SystemCapture::open(choice, Instant::now());
+        assert!(matches!(opened, Err(RecorderError::Unavailable(_))));
     }
 
     #[test]
@@ -937,7 +1065,7 @@ mod tests {
                    "application.process.binary": "sidenote", "application.process.id": own,
                    "application.name": "Sidenote"}),
         )];
-        assert!(parse_playing_applications(&graph, own).is_empty());
+        assert!(parse_playing_applications(&graph, own, |_| None).is_empty());
     }
 
     #[test]
@@ -952,9 +1080,9 @@ mod tests {
                 "application.process.binary": "chrome", "application.name": "Chrome"
             }}}),
         ];
-        let apps = parse_playing_applications(&graph, 999);
+        let apps = parse_playing_applications(&graph, 999, |_| None);
         assert_eq!(apps.len(), 1);
-        assert_eq!(apps[0].id, "chrome");
+        assert_eq!(apps[0].id, "name:chrome");
         assert_eq!(apps[0].targets, vec!["101"]);
     }
 
@@ -1014,7 +1142,7 @@ mod tests {
 
     fn app() -> SourceChoice {
         SourceChoice::App {
-            id: "firefox".into(),
+            id: "/usr/lib/firefox/firefox".into(),
             name: "Firefox".into(),
         }
     }
