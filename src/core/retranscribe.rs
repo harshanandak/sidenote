@@ -495,6 +495,22 @@ impl<'a> Target<'a> {
     }
 }
 
+fn next_readable(target: &Target<'_>, parts: &[PartFiles]) -> Option<String> {
+    let Some(s) = &target.session else {
+        return parts.first()?.readable.clone();
+    };
+    let (mut out, mut off) = (String::new(), 0u64);
+    for (p, m) in parts.iter().zip(&s.parts) {
+        if let Some(live) = &p.live {
+            out.push_str(
+                &notes::shift_transcript(&notes::render_joined_transcript(live), off).ok()?,
+            );
+        }
+        off = off.saturating_add(m.duration_ms);
+    }
+    Some(out)
+}
+
 /// Only one run or restore at a time, in this process or another.
 fn exclusive(state: &Path) -> Result<meeting_delete::MeetingClaim, Failure> {
     meeting_delete::MeetingClaim::try_lock(&state.join("local/retranscribe.lock")).map_err(|_| {
@@ -590,35 +606,37 @@ fn run_in(
     target.check_idle()?;
     let _labels = speaker_labels::lock(state, &target.id).map_err(|_| SAVE_FAILED)?;
     let current = target.read().map_err(|_| SAVE_FAILED)?;
-    let next = Saved {
-        parts: current
-            .parts
-            .iter()
-            .zip(&lines)
-            .map(|(part, entries)| {
-                let mut old = [&part.live, &part.original].into_iter().flatten();
-                if entries.is_empty() && old.any(|text| !text.trim().is_empty()) {
-                    complete = false;
-                    return Ok(part.clone());
-                }
-                let mut raw = String::new();
-                for entry in entries {
-                    raw.push_str(&serde_json::to_string(entry)?);
-                    raw.push('\n');
-                }
-                Ok(PartFiles {
-                    id: part.id.clone(),
-                    original: part.original.is_some().then(|| raw.clone()),
-                    readable: (target.session.is_none() || part.readable.is_some())
-                        .then(|| notes::render_joined_transcript(&raw)),
-                    live: Some(raw),
-                    ..PartFiles::default()
-                })
+    let parts: Vec<_> = current
+        .parts
+        .iter()
+        .zip(&lines)
+        .map(|(part, entries)| {
+            let mut old = [&part.live, &part.original].into_iter().flatten();
+            if entries.is_empty() && old.any(|text| !text.trim().is_empty()) {
+                complete = false;
+                return Ok(part.clone());
+            }
+            let mut raw = String::new();
+            for entry in entries {
+                raw.push_str(&serde_json::to_string(entry)?);
+                raw.push('\n');
+            }
+            Ok(PartFiles {
+                id: part.id.clone(),
+                original: part.original.is_some().then(|| raw.clone()),
+                readable: (target.session.is_none() || part.readable.is_some())
+                    .then(|| notes::render_joined_transcript(&raw)),
+                live: Some(raw),
+                ..PartFiles::default()
             })
-            .collect::<io::Result<_>>()
-            .map_err(|_| SAVE_FAILED)?,
+        })
+        .collect::<io::Result<_>>()
+        .map_err(|_| SAVE_FAILED)?;
+    let next_raw = next_readable(&target, &parts);
+    let next = Saved {
+        parts,
         joined: None,
-        labels: speaker_labels::Labels::without_lines(&target.folder)
+        labels: speaker_labels::Labels::without_lines(&target.folder, next_raw.as_deref())
             .ok()
             .flatten()
             .and_then(|labels| String::from_utf8(labels).ok()),

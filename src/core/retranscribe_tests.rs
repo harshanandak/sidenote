@@ -824,12 +824,14 @@ fn retranscribe_drops_mismatched_cluster_person_links_and_restore_recovers_them(
     fs::write(folder.join(READABLE), readable).unwrap();
     let schema2 = serde_json::json!({
         "schema": 2,
-        "names": { "Them": "Fallback" },
+        "names": { "s1": "Priya", "s2": "Ravi", "Them": "Fallback" },
         "lines": {},
-        "name_people": { "Them": "person-fallback" },
-        "clusters": {
-            "s1": { "name": "Priya", "person_id": "person-priya" },
-            "s2": { "name": "Ravi", "person_id": "person-ravi" }
+        "words_fingerprint": speaker_labels::Words::of(readable).hex(),
+        "diarization_fingerprint": speaker_labels::Diarization::of(readable).hex(),
+        "people": {
+            "s1": "person-priya",
+            "s2": "person-ravi",
+            "Them": "person-fallback"
         }
     });
     let saved_labels = serde_json::to_string_pretty(&schema2).unwrap();
@@ -842,13 +844,52 @@ fn retranscribe_drops_mismatched_cluster_person_links_and_restore_recovers_them(
     assert!(!after_labels.contains("person-priya"));
     assert!(!after_labels.contains("person-ravi"));
     assert!(!after_labels.contains("person-fallback"));
+    assert_eq!(
+        speaker_labels::person_id(&folder, None, Some("s1"), "Them"),
+        None
+    );
     let after = Meeting::load(&folder).unwrap();
     assert!(after.lines.iter().all(|line| line.who == "Them"));
 
     f.restore(&after).unwrap();
     assert_eq!(text(folder.join(speaker_labels::FILE)), saved_labels);
     assert_eq!(text(folder.join(READABLE)), readable);
+    assert_eq!(
+        speaker_labels::person_id(&folder, None, Some("s1"), "Them").as_deref(),
+        Some("person-priya")
+    );
     let restored = Meeting::load(&folder).unwrap();
     let who: Vec<_> = restored.lines.iter().map(|l| l.who.as_str()).collect();
     assert_eq!(who, ["Priya", "Ravi"]);
+}
+
+#[test]
+fn retranscribe_keeps_matching_undiarized_person_id_and_drops_line_links() {
+    let f = Fixture::new();
+    let meeting = f.plain();
+    let folder = meeting.folder.clone();
+    let schema2 = serde_json::json!({
+        "schema": 2,
+        "names": { "Them": "Asha" },
+        "lines": { "0": { "Them": "Ravi" } },
+        "people": { "Them": "person-asha" },
+        "line_people": { "0": { "Them": "person-ravi" } }
+    });
+    let saved_labels = serde_json::to_string_pretty(&schema2).unwrap();
+    fs::write(folder.join(speaker_labels::FILE), &saved_labels).unwrap();
+
+    assert_eq!(f.run(&meeting, "naye shabd"), Ok(true));
+    assert_eq!(
+        speaker_labels::person_id(&folder, None, None, "Them").as_deref(),
+        Some("person-asha")
+    );
+    let after_labels = read_text(&folder.join(speaker_labels::FILE))
+        .unwrap()
+        .unwrap_or_default();
+    assert!(!after_labels.contains("person-ravi"));
+    let after = Meeting::load(&folder).unwrap();
+    assert!(after.lines.iter().all(|line| line.who == "Asha"));
+
+    f.restore(&after).unwrap();
+    assert_eq!(text(folder.join(speaker_labels::FILE)), saved_labels);
 }
