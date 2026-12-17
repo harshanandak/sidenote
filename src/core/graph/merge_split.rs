@@ -60,11 +60,16 @@ pub(super) fn prune_backups(root: &Path, keep: &str) {
             continue;
         };
         if m.is_dir() {
-            let seq = store_io::read_bounded(&e.path().join("backup.json"), BACKUP_MAX)
+            let Some(seq) = store_io::read_bounded(&e.path().join("backup.json"), BACKUP_MAX)
                 .ok()
                 .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
                 .and_then(|v| v["seq"].as_u64())
-                .unwrap_or(0);
+            else {
+                if name != keep {
+                    let _ = fs::remove_dir(e.path());
+                }
+                continue;
+            };
             dirs.push((
                 m.modified().unwrap_or(std::time::UNIX_EPOCH),
                 seq,
@@ -155,11 +160,15 @@ pub(super) fn finish_pub(
     res: io::Result<Store>,
 ) -> io::Result<String> {
     if let Err(err) = res {
-        let landed = sync_state::load::<Store>(root, GRAPH_STORE)
-            .ok()
-            .is_some_and(|s| s.contains_key(op_key));
-        if !landed {
+        let confirmed_absent = matches!(
+            sync_state::load_report::<Store>(root, GRAPH_STORE),
+            Ok((s, false)) if !s.contains_key(op_key)
+        );
+        if confirmed_absent {
             let _ = fs::remove_file(path);
+            if let Some(dir) = path.parent() {
+                let _ = fs::remove_dir(dir);
+            }
         }
         return Err(err);
     }
