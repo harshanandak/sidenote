@@ -32,6 +32,7 @@ pub struct ScopedContext {
     pub to: Option<NaiveDate>,
     pub today: NaiveDate,
     pub access: RunnerAccess,
+    pub(super) all_context: Option<ask_all::AllContext>,
 }
 
 impl ScopedContext {
@@ -76,25 +77,49 @@ impl ScopedContextBuilder {
     ) -> Result<ScopedContext, ScopeError> {
         let auth = resolve_scope(req, inputs)?;
         let scope_hash = req.scope.hash();
-        let mut text = build_prefix(
+        let prefix = build_prefix(
             auth.header.as_deref(),
             auth.instructions.as_deref(),
             &auth.memory,
             self.cap / 2,
         );
-        let budget = self.cap.saturating_sub(text.chars().count());
-        let (body, included, left_out, from, to) = build_blocks(
-            &auth.meetings,
-            &auth.visible_tasks,
-            inputs.pipeline,
-            inputs.projects,
-            budget,
-            auth.all_meetings,
-        );
-        if included.is_empty() {
-            return Err(ScopeError::EmptyMeetings);
-        }
-        text.push_str(&body);
+        let budget = self.cap.saturating_sub(prefix.chars().count());
+        let (text, included, left_out, from, to, all_context) = if auth.all_meetings {
+            let owned_meetings: Vec<_> = auth.meetings.iter().map(|m| (*m).clone()).collect();
+            let owned_tasks: Vec<_> = auth.visible_tasks.iter().map(|t| (*t).clone()).collect();
+            let mut all_ctx = ask_all::all_context(
+                &owned_meetings,
+                &owned_tasks,
+                inputs.pipeline,
+                inputs.projects,
+                inputs.today,
+                budget,
+            );
+            if all_ctx.included == 0 {
+                return Err(ScopeError::EmptyMeetings);
+            }
+            if !prefix.is_empty() {
+                all_ctx.text.insert_str(0, &prefix);
+            }
+            let text = all_ctx.text.clone();
+            let included = auth.meetings[..all_ctx.included].to_vec();
+            let (left_out, from, to) = (all_ctx.left_out, all_ctx.from, all_ctx.to);
+            (text, included, left_out, from, to, Some(all_ctx))
+        } else {
+            let (body, included, left_out, from, to) = build_blocks(
+                &auth.meetings,
+                &auth.visible_tasks,
+                inputs.pipeline,
+                inputs.projects,
+                budget,
+            );
+            if included.is_empty() {
+                return Err(ScopeError::EmptyMeetings);
+            }
+            let mut text = prefix;
+            text.push_str(&body);
+            (text, included, left_out, from, to, None)
+        };
         let authorized_meeting_ids: Vec<_> = included.iter().map(|m| m.id.clone()).collect();
         let context_revision =
             context_rev(&req.workspace_id.to_string(), &scope_hash, &text, &included);
@@ -125,6 +150,7 @@ impl ScopedContextBuilder {
             to,
             today: inputs.today,
             access,
+            all_context,
         })
     }
 }
@@ -165,7 +191,6 @@ fn build_blocks<'a>(
     pipeline: &Pipeline,
     projects: &Projects,
     cap: usize,
-    all_meetings: bool,
 ) -> (
     String,
     Vec<&'a Meeting>,
@@ -189,11 +214,7 @@ fn build_blocks<'a>(
             "todo": items.iter().map(|t| ask_all::todo(t, proj.as_deref())).collect::<Vec<_>>(),
             "to_settle": m.summary.to_settle.iter().map(|q| q.waits_on.as_ref().map_or_else(|| json!({"question": q.question}), |w| json!({"question": q.question, "waits_on": w}))).collect::<Vec<_>>(),
         });
-        let path = if all_meetings {
-            m.folder.join("english-transcript.md").display().to_string()
-        } else {
-            format!("authorized-meetings/{}/english-transcript.md", m.id)
-        };
+        let path = format!("authorized-meetings/{}/english-transcript.md", m.id);
         let mut block = format!(
             "=== Meeting {} ===\nTitle: {}\nTranscript file (read only): {path}\n",
             m.id, m.title
@@ -262,17 +283,42 @@ fn context_rev(workspace_id: &str, scope_hash: &str, text: &str, meetings: &[&Me
     h.finalize().to_hex().to_string()
 }
 
-/// Builds the Ask prompt for a resolved `ScopedContext`.
-pub fn prompt(rules: &str, context: &ScopedContext, messages: &[Message]) -> Prompt {
+fn prompt_with_text(rules: &str, today: NaiveDate, text: &str, messages: &[Message]) -> Prompt {
     Prompt::new(
         format!(
             "{rules}\n\nToday is {} ({}).\n\nThe meeting blocks give each read-only transcript file path. Open only an authorized meeting's transcript when exact wording is needed.\n\n<meetings>\n{}</meetings>\n\nConversation so far (answer the last message from Me):\n\n",
-            context.today.format("%A %-d %B %Y"),
-            context.today,
-            context.text
+            today.format("%A %-d %B %Y"),
+            today,
+            text
         ),
         messages,
     )
+}
+
+/// Builds the Ask prompt for a resolved `ScopedContext`.
+pub fn prompt(rules: &str, context: &ScopedContext, messages: &[Message]) -> Prompt {
+    prompt_with_text(rules, context.today, &context.text, messages)
+}
+
+fn authorize_live(context: &ScopedContext, options: &Options) -> Result<(), String> {
+    if context.scope == AskScope::AllMeetings {
+        return Ok(());
+    }
+    let allowed = |id: &str| context.authorized_meeting_ids.iter().any(|m| m == id);
+    if let Some(id) = &options.live_aggregate
+        && !allowed(id)
+    {
+        return Err("Live meeting is outside this Ask scope.".into());
+    }
+    if let Some(source) = &options.live
+        && (!source.explicit_only || !source.hint.as_deref().is_some_and(allowed))
+    {
+        return Err("Live meeting is outside this Ask scope.".into());
+    }
+    if options.live_notes.is_some() && options.live.is_none() && options.live_aggregate.is_none() {
+        return Err("Live notes require an authorized live meeting in this Ask scope.".into());
+    }
+    Ok(())
 }
 
 /// Blocking scoped Ask entry point enforcing session isolation, bounded retrieval, and local policy.
@@ -285,16 +331,28 @@ pub fn ask_with_options(
 ) -> Result<String, String> {
     let result = (|| {
         check_question(history)?;
-        if context.included == 0 && run.options.live.is_none() {
+        if context.included == 0 {
             return Err(ScopeError::EmptyMeetings.to_string());
         }
-        std::fs::create_dir_all(crate::core::state_dir())
-            .map_err(|_| "Could not open app state folder")?;
+        authorize_live(context, &run.options)?;
+        let folder = crate::core::state_dir();
+        std::fs::create_dir_all(&folder).map_err(|_| "Could not open app state folder")?;
+        let rules = ask_all::rules();
+        let (built, _lease) = if let Some(all_ctx) = &context.all_context
+            && run.options.connection.is_none()
+        {
+            let (prepared, _, lease) = ask_all::prepare_context_in(&folder, all_ctx)?;
+            (
+                prompt_with_text(&rules, context.today, &prepared, history),
+                Some(lease),
+            )
+        } else {
+            (prompt(&rules, context, history), None)
+        };
         let local_only = run.local_only || thread_started_local(history);
         run.options.run_scoped(
             runner_name,
-            run.options
-                .prompt(prompt(&ask_all::rules(), context, history))?,
+            run.options.prompt(built)?,
             context.workspace_id.to_string(),
             context.thread_id.clone(),
             context.scope_hash.clone(),

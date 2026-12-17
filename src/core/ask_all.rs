@@ -26,7 +26,7 @@ static IN_FLIGHT: LazyLock<Mutex<HashMap<PathBuf, usize>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 #[derive(Debug, Default)]
-struct CacheLease(Vec<PathBuf>);
+pub(super) struct CacheLease(Vec<PathBuf>);
 
 impl CacheLease {
     fn pin(&mut self, path: PathBuf) {
@@ -525,7 +525,7 @@ fn prune_cache_at(
 /// Materializes resolved transcript copies on the Ask worker thread only for meetings whose
 /// saved `english-transcript.md` differs from the resolved speaker text, reusing content-addressed
 /// files across questions so the saved export stays untouched and unchanged meetings copy nothing.
-fn prepare_context_in<'a>(
+pub(super) fn prepare_context_in<'a>(
     state: &Path,
     context: &'a AllContext,
 ) -> Result<(Cow<'a, str>, usize, CacheLease), String> {
