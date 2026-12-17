@@ -588,7 +588,7 @@ fn reading_intro(
         );
     let message = row()
         .flex_wrap()
-        .gaps(3.0, 0.0)
+        .gaps(3.0, Space::X4)
         .min_w(0.0)
         .grow(1.0)
         .child(hint)

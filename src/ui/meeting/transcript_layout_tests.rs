@@ -121,6 +121,10 @@ fn desktop_transcript_aligns_time_speaker_and_text_columns() {
             element(&rt, "transcript-example").text.as_deref(),
             Some("Try “when did we talk about the courier window?”")
         );
+        let [hint_x, hint_y, hint_w, _] = element(&rt, "transcript-ask-hint").rect;
+        let [example_x, example_y, ..] = element(&rt, "transcript-example").rect;
+        assert_eq!(example_y, hint_y);
+        assert!(example_x >= hint_x + hint_w + 4.0);
         assert!(element(&rt, "transcript-time-toggle").rect[3] <= 28.0);
         for key in [
             "transcript-top-rule",
