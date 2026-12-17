@@ -1832,7 +1832,6 @@ mod tests {
             ["name-research"]
         );
         assert!(rt.find("person-design person 00").is_none());
-        // Deleting and recreating the name resets the fold.
         edit_team(&mut rt, Some(renamed.clone()), None);
         edit_team(&mut rt, None, Some(renamed));
         assert!(rt.state.people.folded_teams.is_empty());
