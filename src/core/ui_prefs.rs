@@ -3,6 +3,7 @@
 //! preference never travels to another device.
 use super::store_io;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use sidenote_recorder::capture::audio_source::SourceChoice;
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
@@ -208,6 +209,10 @@ pub struct UiPrefs {
     /// Whether a built-in recording in which nobody spoke moves to Deleted notes on Stop.
     #[serde(default = "default_true", deserialize_with = "deserialize_or_true")]
     pub recorder_discard_no_speech: bool,
+    /// Which system audio the built-in recorder captures. Malformed or unknown
+    /// values decode to all system audio.
+    #[serde(deserialize_with = "deserialize_or_default")]
+    pub recorder_system_source: SourceChoice,
 }
 
 impl Default for UiPrefs {
@@ -246,6 +251,7 @@ impl Default for UiPrefs {
             recorder_microphone: None,
             recorder_system_audio: true,
             recorder_discard_no_speech: true,
+            recorder_system_source: SourceChoice::All,
         }
     }
 }
@@ -378,6 +384,7 @@ impl UiPrefs {
             "recorder_microphone",
             "recorder_system_audio",
             "recorder_discard_no_speech",
+            "recorder_system_source",
         ] {
             if let Some(value) = latest.get(key) {
                 saved[key] = value.clone();
@@ -419,6 +426,13 @@ impl UiPrefs {
 
     pub fn save_recorder_discard_no_speech(root: &Path, discard: bool) -> std::io::Result<()> {
         Self::save_preference(root, "recorder_discard_no_speech", discard)
+    }
+
+    pub fn save_recorder_system_source(
+        root: &Path,
+        system_source: SourceChoice,
+    ) -> std::io::Result<()> {
+        Self::save_preference(root, "recorder_system_source", system_source)
     }
 
     fn save_preference(root: &Path, key: &str, value: impl Serialize) -> std::io::Result<()> {
@@ -944,8 +958,13 @@ mod tests {
         let mut prefs: UiPrefs = serde_json::from_str(r#"{"show_full_titles":true}"#).unwrap();
         assert_eq!(prefs.recorder_microphone, None);
         assert!(prefs.recorder_system_audio);
+        assert_eq!(prefs.recorder_system_source, SourceChoice::All);
         prefs.recorder_microphone = Some("mic-1".into());
         prefs.recorder_system_audio = false;
+        prefs.recorder_system_source = SourceChoice::App {
+            id: "ms-teams.exe".into(),
+            name: "Microsoft Teams".into(),
+        };
         let text = serde_json::to_string(&prefs).unwrap();
         assert!(text.contains(r#""recorder_microphone":"mic-1""#), "{text}");
         assert!(text.contains(r#""recorder_system_audio":false"#), "{text}");
@@ -956,6 +975,9 @@ mod tests {
         )
         .unwrap();
         assert!(unknown.recorder_system_audio && unknown.recorder_discard_no_speech);
+        let malformed: UiPrefs =
+            serde_json::from_str(r#"{"recorder_system_source":{"future":true}}"#).unwrap();
+        assert_eq!(malformed.recorder_system_source, SourceChoice::All);
     }
     #[test]
     fn a_saved_recorder_choice_from_an_older_version_is_ignored() {
@@ -989,12 +1011,31 @@ mod tests {
         UiPrefs::save_recorder_system_audio(root, false).unwrap();
         assert!(UiPrefs::load(root).recorder_discard_no_speech);
         UiPrefs::save_recorder_discard_no_speech(root, false).unwrap();
+        UiPrefs::save_recorder_system_source(
+            root,
+            SourceChoice::App {
+                id: "chrome.exe".into(),
+                name: "Chrome".into(),
+            },
+        )
+        .unwrap();
         let prefs = UiPrefs::load(root);
         assert!(!prefs.recorder_discard_no_speech);
         assert_eq!(prefs.recorder_microphone.as_deref(), Some("mic-9"));
         assert!(!prefs.recorder_system_audio);
+        assert_eq!(
+            prefs.recorder_system_source,
+            SourceChoice::App {
+                id: "chrome.exe".into(),
+                name: "Chrome".into(),
+            }
+        );
         let saved: serde_json::Value = store_io::read(&path(root)).unwrap();
         assert_eq!(saved["recorder_microphone"], "mic-9");
         assert_eq!(saved["recorder_system_audio"], false);
+        assert_eq!(
+            saved["recorder_system_source"],
+            serde_json::json!({"app":{"id":"chrome.exe","name":"Chrome"}})
+        );
     }
 }

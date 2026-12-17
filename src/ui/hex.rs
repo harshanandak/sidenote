@@ -182,6 +182,9 @@ pub enum Msg {
     },
     Meetings(Result<(Instant, EngineState), HexError>),
     Installation(Installation, Option<&'static str>),
+    RecordingApps(Vec<sidenote_recorder::capture::audio_source::SourceEntry>),
+    /// The microphones as `(id, name)`, or `None` when they could not be listed.
+    RecordingMicrophones(Option<Vec<(String, String)>>),
     ObservedStatus(StatusSample),
     RecoveryStatus(StatusSample),
     RecordingRecovered {
@@ -498,6 +501,8 @@ pub struct HexState {
     pub(super) recorder_discard_no_speech: bool,
     /// The recording whose silent microphone was already announced.
     warned_recording: Option<String>,
+    /// Which system audio the built-in recorder captures.
+    pub(super) recorder_system_source: sidenote_recorder::capture::audio_source::SourceChoice,
     /// The live built-in recorder, kept while its recording runs.
     pub(super) native_recorder: Option<Arc<dyn sidenote::recorder::RecorderBackend>>,
     /// The latest watcher-published native snapshot.
@@ -594,6 +599,7 @@ impl Default for HexState {
             recorder_system_audio: true,
             recorder_discard_no_speech: true,
             warned_recording: None,
+            recorder_system_source: sidenote_recorder::capture::audio_source::SourceChoice::All,
             native_recorder: None,
             native_live: None,
             native_watcher: None,
@@ -999,6 +1005,14 @@ impl State {
             }
             Msg::Installation(installation, error) => {
                 self.hex_installation_checked(installation, error);
+            }
+            Msg::RecordingMicrophones(devices) => {
+                settings::show_recorder_microphones(self, devices);
+            }
+            Msg::RecordingApps(apps) => {
+                self.hex.shell.recorder_apps = apps;
+                self.hex.shell.recorder_apps_loaded = true;
+                self.hex.shell.recorder_apps_loading = false;
             }
             Msg::ObservedStatus(sample) => {
                 self.hex_observed_event(sample);
@@ -2334,6 +2348,7 @@ impl State {
             title: None,
             microphone: self.hex.recorder_microphone.clone(),
             system_audio: self.hex.recorder_system_audio,
+            system_source: self.hex.recorder_system_source.clone(),
         };
         self.hex_spawn_record_command(RecordCommand::Start(sequence), move |_engine| {
             Msg::StartDone(sequence, map_native_start(backend.start(&request)))

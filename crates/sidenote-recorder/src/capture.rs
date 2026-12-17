@@ -8,7 +8,15 @@ use crate::{Source, warning::TrackWarning};
 use std::{collections::VecDeque, time::Duration};
 
 #[cfg(windows)]
+pub mod app_sessions;
+pub mod audio_source;
+#[cfg(windows)]
 pub mod loopback;
+pub mod mixer;
+#[cfg(target_os = "linux")]
+pub mod pipewire;
+#[cfg(windows)]
+pub mod process_loopback;
 pub mod supervisor;
 #[cfg(windows)]
 pub mod wasapi;
@@ -49,7 +57,8 @@ pub enum SourceEvent {
 pub trait AudioSource: Send {
     /// Which track this source feeds.
     fn source(&self) -> Source;
-    /// Waits up to `timeout` for the next event.
+    /// Waits up to `timeout` for the next event. A zero wait is the last read
+    /// before a stop, so a source returns everything it still holds.
     fn recv(&mut self, timeout: Duration) -> SourceEvent;
     /// Stops capture and releases the device. Later calls to `recv` return `Ended`.
     fn stop(&mut self);
