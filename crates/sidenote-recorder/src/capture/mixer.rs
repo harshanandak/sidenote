@@ -158,7 +158,7 @@ impl Mixer {
         }
         let mut samples = vec![0.0_f32; (end - start) as usize];
         for lane in lanes {
-            if lane.start >= end {
+            if lane.is_empty() || lane.start >= end {
                 continue;
             }
             let take = lane.samples.len().min((end - lane.start) as usize);
@@ -310,6 +310,9 @@ mod tests {
         let mixed = mixer.mix(lanes, ms(clock, 500)).unwrap();
         assert_eq!(mixed.samples.len(), 4_000);
         assert_eq!(mixed.finished_us, 250_000);
+        let mixed = mixer.mix(lanes, ms(clock, 600)).unwrap();
+        assert_eq!(mixed.samples, [0.25; 800]);
+        assert_eq!(mixed.finished_us, 300_000);
     }
 
     #[test]
