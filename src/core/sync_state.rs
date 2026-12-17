@@ -212,11 +212,17 @@ fn report_store(store: &str) -> bool {
         .and_then(|s| s.strip_suffix(".json"))
         .is_some_and(|s| NaiveDate::parse_from_str(s, "%Y-%m-%d").is_ok_and(|d| d.to_string() == s))
 }
+fn chat_bucket_store(store: &str) -> bool {
+    store
+        .strip_prefix("chats/b-")
+        .and_then(|s| s.strip_suffix(".json"))
+        .is_some_and(|hex| hex.len() == 2 && u8::from_str_radix(hex, 16).is_ok_and(|n| n < 64))
+}
 pub(super) fn flat_store(store: &str) -> bool {
     matches!(
         store,
         "people/graph.json" | "people/meeting-links.json" | "organizations.json"
-    )
+    ) || chat_bucket_store(store)
 }
 fn supported(store: &str) -> bool {
     meeting_store(store)
@@ -949,15 +955,26 @@ impl Session {
         }
         super::area_version::guard_changes(&self.root, &self.store, &edits)?;
         if !edits.is_empty() {
-            super::graph_version::guard_changes(
-                &self.root,
-                &self.store,
-                latest
-                    .items
-                    .values()
-                    .filter_map(|r| r.value.as_ref())
-                    .chain(after.values()),
-            )?;
+            if chat_bucket_store(&self.store) {
+                super::graph_version::guard_changes(
+                    &self.root,
+                    &self.store,
+                    edits
+                        .iter()
+                        .filter_map(|e| latest.items.get(&e.key).and_then(|r| r.value.as_ref()))
+                        .chain(edits.iter().filter_map(|e| e.value.as_ref())),
+                )?;
+            } else {
+                super::graph_version::guard_changes(
+                    &self.root,
+                    &self.store,
+                    latest
+                        .items
+                        .values()
+                        .filter_map(|r| r.value.as_ref())
+                        .chain(after.values()),
+                )?;
+            }
         }
         if let Some(preview) = &self.preview {
             let selected = |key: &Key| {
