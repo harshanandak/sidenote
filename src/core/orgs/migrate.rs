@@ -156,10 +156,10 @@ fn returning_companies(
 }
 impl TaskStore {
     pub fn migrate_legacy_orgs(&self) -> io::Result<MigrationReport> {
-        let companies = Companies::load(&self.root)?;
-        let bytes = serde_json::to_vec(&companies.catalog)?;
         let cur: Store = sync_state::load(&self.root, ORGS_STORE)?;
         if let Some(m) = read_marker(&cur) {
+            let companies = Companies::load(&self.root)?;
+            let bytes = serde_json::to_vec(&companies.catalog)?;
             let mut r = MigrationReport::from_marker(m.clone());
             if m.source_hash != hash_hex(&bytes) {
                 r.returning_legacy_companies =
@@ -167,6 +167,8 @@ impl TaskStore {
             }
             return Ok(r);
         }
+        let companies = Companies::migrate(&self.root)?;
+        let bytes = serde_json::to_vec(&companies.catalog)?;
         let (stamp, mut planned) = (now(), BTreeMap::new());
         for c in companies.catalog.records.values() {
             let k = format!("{ORG_PREFIX}{}", legacy_org_id(c));

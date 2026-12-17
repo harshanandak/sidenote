@@ -287,6 +287,7 @@ mod tests {
                 aliases: vec![],
             },
         )?;
+        Companies::migrate(root.path())?;
         Companies::link(
             root.path(),
             "Avery Reed",
@@ -345,6 +346,35 @@ mod tests {
         let done_again = store.migrate_legacy_graph()?;
         assert_eq!(done_again.migrated_registers, 0);
         assert_eq!(done_again.skipped_existing, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn unmigrated_ui_and_people_json_companies_initialize_before_org_and_graph_migration()
+    -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        write_device(root.path(), &"4".repeat(32))?;
+        fs::create_dir_all(root.path().join("local"))?;
+        fs::write(
+            root.path().join("local/ui.json"),
+            serde_json::to_vec(&json!({
+                "people_companies": {"sam patel": "Contoso"},
+                "people_emails": {"sam patel": "sam@contoso.io"},
+            }))?,
+        )?;
+        let store = TaskStore::new(root.path().to_path_buf());
+        let report = store.migrate_legacy_all()?;
+        assert_eq!(report.migrated_orgs, 1);
+        let orgs = store.orgs_snapshot()?;
+        assert_eq!(orgs.orgs.len(), 1);
+        let contoso_id = orgs.orgs.keys().next().unwrap().clone();
+        assert_eq!(orgs.orgs[&contoso_id].data.name, "Contoso");
+        let snap = store.graph_snapshot()?;
+        let (sam_id, _) = person_id("Sam Patel").unwrap();
+        assert_eq!(
+            snap.person_orgs[&sam_id].data.org_id.as_deref(),
+            Some(contoso_id.as_str())
+        );
         Ok(())
     }
 
