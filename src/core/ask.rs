@@ -361,10 +361,42 @@ pub(super) fn pick_runner(name: &str) -> Result<Runner, String> {
         .ok_or_else(|| "The selected runner is not configured".into())
 }
 /// Every Ask is read only, including if peer folders arrive while a runner is active.
-pub(super) fn read_only_runner(mut runner: Runner) -> Result<Runner, String> {
+pub(super) fn read_only_runner(runner: Runner) -> Result<Runner, String> {
+    read_only_runner_scoped(runner, None)
+}
+
+/// Read-only runner optionally restricted to an explicit set of authorized meeting folders.
+pub(super) fn read_only_runner_scoped(
+    mut runner: Runner,
+    allowed_dirs: Option<&[std::path::PathBuf]>,
+) -> Result<Runner, String> {
+    let dirs = super::ask_scope::scoped_runner_dirs(allowed_dirs);
+    let restricted = allowed_dirs.is_some();
     match super::runners::kind(&runner)? {
         "claude" => {
-            if !runner.tools {
+            if !runner.tools || (restricted && dirs.is_empty()) {
+                runner.tools = false;
+                if restricted {
+                    runner.args = [
+                        "-p",
+                        "--tools",
+                        "",
+                        "--strict-mcp-config",
+                        "--permission-prompts",
+                        "none",
+                        "--no-session-persistence",
+                        "--output-format",
+                        "stream-json",
+                        "--verbose",
+                    ]
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect();
+                    if runner.model.is_some() {
+                        runner.args.extend(["--model".into(), "{model}".into()]);
+                    }
+                    runner.stdin = true;
+                }
                 return Ok(runner);
             }
             runner.args = [
@@ -389,10 +421,7 @@ pub(super) fn read_only_runner(mut runner: Runner) -> Result<Runner, String> {
             }
             runner.stdin = true;
             runner.tools = true;
-            for root in [super::meetings_dir(), super::peers_dir()]
-                .into_iter()
-                .filter(|p| p.is_dir())
-            {
+            for root in dirs {
                 runner.args.push("--add-dir".into());
                 runner.args.push(root.to_string_lossy().into_owned());
             }
@@ -416,7 +445,7 @@ pub(super) fn read_only_runner(mut runner: Runner) -> Result<Runner, String> {
             }
             runner.args.push("-".into());
             runner.stdin = true;
-            runner.tools = true;
+            runner.tools = !restricted;
         }
         "opencode" => {
             runner.args = ["run", "--format", "json", "--agent", "plan"]
@@ -427,6 +456,9 @@ pub(super) fn read_only_runner(mut runner: Runner) -> Result<Runner, String> {
                 runner.args.extend(["--model".into(), "{model}".into()]);
             }
             runner.stdin = true;
+            if restricted {
+                runner.tools = false;
+            }
         }
         _ => unreachable!(),
     }

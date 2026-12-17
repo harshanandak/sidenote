@@ -78,6 +78,17 @@ impl Options {
         chat: &str,
         progress: &impl Fn(super::AskProgress),
     ) -> Result<String, String> {
+        self.run_scoped(name, prompt, chat, None, false, progress)
+    }
+    pub(super) fn run_scoped(
+        &self,
+        name: &str,
+        prompt: super::ask::Prompt,
+        chat: &str,
+        scoped_dirs: Option<&[std::path::PathBuf]>,
+        block_cloud_fallback: bool,
+        progress: &impl Fn(super::AskProgress),
+    ) -> Result<String, String> {
         let prompt = std::sync::Arc::new(prompt);
         if let Some(settings) = &self.connection {
             let target = super::ask::Answerer::provider(&settings.model);
@@ -96,19 +107,22 @@ impl Options {
             } else {
                 super::ask::pick_runner(name)?
             };
-            let runner = options.runner(super::ask::read_only_runner(runner)?)?;
+            let runner =
+                options.runner(super::ask::read_only_runner_scoped(runner, scoped_dirs)?)?;
             super::ask_session::run(&runner, prompt.clone(), chat, progress)
         };
-        self.try_fallback(name, progress, execute)
+        self.try_fallback(name, block_cloud_fallback, progress, execute)
     }
     fn try_fallback(
         &self,
         name: &str,
+        block_cloud_fallback: bool,
         progress: &impl Fn(super::AskProgress),
         mut execute: impl FnMut(&str, &Self) -> Result<String, String>,
     ) -> Result<String, String> {
         let result = execute(name, self);
         if result.is_err()
+            && !block_cloud_fallback
             && !super::ask::cancel_requested()
             && !super::ask::stop_requested()
             && let Some(fallback) = &self.fallback

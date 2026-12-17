@@ -7,6 +7,7 @@ pub mod areas;
 pub mod ask;
 pub mod ask_all;
 pub mod ask_options;
+pub mod ask_scope;
 pub mod ask_session;
 mod channel;
 pub use channel::{CHANNEL, Channel};
