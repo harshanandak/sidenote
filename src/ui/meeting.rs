@@ -588,7 +588,7 @@ fn reading_intro(
         );
     let message = row()
         .flex_wrap()
-        .gaps(3.0, 0.0)
+        .gaps(3.0, Space::X4)
         .min_w(0.0)
         .grow(1.0)
         .child(hint)
@@ -1707,6 +1707,7 @@ mod tests {
     fn summary_sections_rebuild_when_the_summary_is_edited() {
         crate::test_paths::isolate();
         let meeting = |text: &str| Meeting {
+            source_device_id: None,
             folder: std::path::PathBuf::from("synthetic/perf-summary"),
             device: None,
             id: "1800000000000-1".into(),

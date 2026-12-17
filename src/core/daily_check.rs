@@ -1344,6 +1344,7 @@ mod reliability_tests {
         Meeting {
             folder: root.join(id),
             device: None,
+            source_device_id: None,
             id: id.into(),
             title: "Synthetic meeting".into(),
             diary_title: "Synthetic meeting".into(),

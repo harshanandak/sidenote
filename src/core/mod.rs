@@ -17,6 +17,7 @@ pub(crate) mod corpus_watch;
 pub mod engine_settings;
 pub mod export;
 pub(crate) mod failure;
+pub mod graph;
 pub mod graph_version;
 pub mod growing_wav;
 #[cfg(any(windows, test))]
@@ -60,6 +61,7 @@ mod paths;
 ))]
 pub(crate) use paths::ReadOnlyScope;
 pub mod project_merge;
+pub mod project_meta;
 pub mod prompt_library;
 pub mod settle;
 #[cfg(target_os = "linux")]

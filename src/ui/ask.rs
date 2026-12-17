@@ -1461,7 +1461,7 @@ pub(super) fn picker_label(s: &State) -> String {
 }
 
 /// "Codex \u{b7} GPT-6.1-Sol", or "Codex \u{b7} provider default" when no model is set.
-fn choice_label(s: &State, name: Option<&str>, model: Option<&str>) -> String {
+pub(super) fn choice_label(s: &State, name: Option<&str>, model: Option<&str>) -> String {
     let Some(name) = name else {
         return "Choose a model".into();
     };
@@ -1609,7 +1609,7 @@ fn picker_agents(s: &State, p: Palette, selected: Option<&str>) -> AskMenu {
     menu.item(
         auto.key(PICKER_DEFAULT_KEY)
             .child(icons::draw(icons::provider_mark("auto"), 16.0, p.soft).a11y_hidden())
-            .on_press(|s: &mut State| s.choose_ask_default()),
+            .on_press(|s: &mut State, tx: &mut Tx| s.choose_ask_default_with_feedback(tx)),
     );
     if checking_runners(s) && s.runner_found.is_empty() {
         menu.item(
@@ -1687,7 +1687,7 @@ fn runner_choice(s: &State, p: Palette) -> AskMenu {
                             open_picker_models(s, tx, agent, 0);
                             return;
                         };
-                        s.choose_ask_pick(group.1, model.clone());
+                        s.choose_ask_pick_with_feedback(group.1, model.clone(), tx);
                         if level != s.ask_thinking() {
                             s.set_ask_thinking(level);
                         }
@@ -1731,9 +1731,9 @@ fn runner_choice(s: &State, p: Palette) -> AskMenu {
                 })
             } else {
                 let runner = runner.clone();
-                row.on_press(move |s: &mut State| {
+                row.on_press(move |s: &mut State, tx: &mut Tx| {
                     if !checking_runners(s) && s.runner_error.is_none() {
-                        s.choose_ask_pick(runner.clone(), id.clone());
+                        s.choose_ask_pick_with_feedback(runner.clone(), id.clone(), tx);
                     }
                 })
             };
@@ -1767,7 +1767,7 @@ fn runner_choice(s: &State, p: Palette) -> AskMenu {
         menu.item(
             ask_menu_row("Use Auto", p, None)
                 .key(format!("{PICKER_KEY}-use-auto"))
-                .on_press(State::choose_ask_default),
+                .on_press(|s: &mut State, tx: &mut Tx| s.choose_ask_default_with_feedback(tx)),
         );
     }
     menu

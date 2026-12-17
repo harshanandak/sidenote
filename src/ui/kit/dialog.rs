@@ -1,5 +1,6 @@
 //! The locked modal: a scrim with the centred dialog sheet, and the text field used inside it.
 use super::{
+    motion,
     sheet::{SheetVariant, sheet},
     tokens::{Elevation, Radius, Size, Space},
 };
@@ -16,7 +17,11 @@ pub fn dialog(
     layer: &mut Vec<El>,
 ) {
     let edge = Some(Space::X0);
-    layer.push(rune_kit::scrim(format!("{key}-scrim"), close).fill(p.scrim));
+    layer.push(
+        rune_kit::scrim(format!("{key}-scrim"), close)
+            .fill(p.scrim)
+            .transition(motion::scrim()),
+    );
     layer.push(
         col()
             .key(format!("{key}-overlay"))
@@ -24,6 +29,7 @@ pub fn dialog(
             .px(Space::X16)
             .items_center()
             .justify_center()
+            .transition(motion::dialog())
             .child(
                 sheet(children, SheetVariant::Dialog, p)
                     .key(key)

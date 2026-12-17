@@ -93,7 +93,7 @@
 
   "src/core/ask_options.rs": "9d43723aa5a20dd4e12b39ab01421cdd815e39614ae6df91735f6501feb2f50e",
 
-  "src/core/ask_session.rs": "30d959733b740b7228fd79e17fbaf33e8b8b2e7cd06ca37248be228d13c854ba",
+  "src/core/ask_session.rs": "4f06d2f6735b74552e16dbc9465287e7ca87c6a19c5086f8007b18e381414811",
 
   "src/core/asr/onnx.rs": "9eabfde1e8c244ad3c1d78458c0851db93b5fabe1ebc4c0034bf43f2a3aff715",
 
@@ -329,6 +329,8 @@
 
   "src/core/project_merge.rs": "878c64dac8b8bd30e9a1a03a5d6f7ad732e83619eb1d604969d33d000dd64e0b",
 
+  "src/core/project_meta.rs": "a2929b57dba7cdafd2a9a831ae5b46c3f595a5afc22486e9046245ccac703ce2",
+
   "src/core/provider.rs": "32d7948ba91589e4a1932eec767cf5ccf76a5fbf6706a0ab0170ed07521d5726",
 
   "src/core/provider/local_models.rs": "3b5b587c87173ae4af6ff298a9215126cb228c2cef0fb97ffcd168a61b8b865f",
@@ -361,7 +363,7 @@
 
   "src/core/retranscribe.rs": "4e35b8015e301f5d46a77069bc85a1904af10b6f379fdb8b3f0d50b8b1dcab1b",
 
-  "src/core/retranscribe_tests.rs": "ff5db2b97a7f0cb7d857b0ca5d26efb2c37d72ca33faa10fc9eafd7c21db9ca8",
+  "src/core/retranscribe_tests.rs": "e7dba7387b961096b5cbcbce0f3260032983b1b1ebb1e64871c2576cc13509b8",
 
   "src/core/runner_process.rs": "8c9ffef07925b2892b406ed325e3166263fc7890292d41af0425bd15dbe4fc06",
 
@@ -403,7 +405,7 @@
 
   "src/core/summary_edits.rs": "6df7641cfe3f2ff44bdc97a8b4be19904f6c7be9e864b387cb26d8f104ff6062",
 
-  "src/core/sync_state.rs": "a3737563ed4a2ae70a8251927bd59fdb221b7f5a08c24a9749a12edf02994758",
+  "src/core/sync_state.rs": "6795e48216f050b17b36839dcc59cbd0cbda57c73cf522b86c81066012f5fedb",
 
   "src/core/tasks.rs": "c58059a65dc60c9cb36b067613f3a4e1ce5072de3226103339eeb53ffe9d37f1",
 
@@ -477,7 +479,7 @@
 
   "src/platform/windows/update_processes.rs": "1d0788b311d32fc0a43e58fa0a38f1ce4220686777e0e4be419a82163c16abde",
 
-  "src/recorder.rs": "7d9a4c48381e81cb6ac068652a1c9581318aafd5c062f9da6e9e30d6c5260c45",
+  "src/recorder.rs": "c332ab20dc2c885fe079e798e909c58262b27f7c245234c43adf70a42c3dc1f7",
 
   "src/recorder/hex_backend.rs": "239893ac0c1dd0e00325ea605ee219be0ca8cdfc5ec97b526fe4d922116a4804",
 
@@ -615,7 +617,7 @@
 
   "src/ui/window.rs": "9cfd35ea51a591439715cb51196734c225321884e1c4446bc9e0f405208cef46",
 
-  "src/updates_windows.rs": "51eeba2d4d863608c19c8a73029c7002b7a93c97035da180a484f9b85037e46b",
+  "src/updates_windows.rs": "f80f4047c118052ed9e35e92e5413bbcb89dc21286672c401777a4687a359908",
 
   "src/updates_windows/activity.rs": "558fec6f2c9661b0591bf45c0d3ba0aef40c5d988c2c2498637605766a1cdd8e",
 

@@ -181,6 +181,7 @@ mod tests {
         Meeting {
             folder: PathBuf::new(),
             device: None,
+            source_device_id: None,
             id: "1800000000000-1".into(),
             title: "Northwind: onboarding review / launch".into(),
             diary_title: "Northwind: onboarding review / launch".into(),

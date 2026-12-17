@@ -6,8 +6,8 @@ use std::collections::{BTreeSet, HashMap};
 
 const ROW_H: f32 = 42.0;
 const BAR_MAX_W: f32 = 210.0;
-const PANE_AT: f32 = 860.0;
-const PANE_W: f32 = 372.0;
+pub(super) const PANE_AT: f32 = 860.0;
+pub(super) const PANE_W: f32 = 372.0;
 const MENU_W: f32 = 260.0;
 const WAIT_W: f32 = 84.0;
 const DIS_W: f32 = 84.0;
@@ -334,7 +334,7 @@ fn person_row_el(
     shell
 }
 
-enum Fact<'a> {
+pub(super) enum Fact<'a> {
     Waiting(&'a PendingProposal),
     Remembered(&'a MemoryRecord),
 }
@@ -447,7 +447,7 @@ fn conflict_box(s: &State, pp: &PendingProposal, p: Palette) -> El {
     shell
 }
 
-fn fact_row(fact: &Fact<'_>, p: Palette) -> El {
+pub(super) fn fact_row(fact: &Fact<'_>, key: &str, p: Palette) -> El {
     let id = fact.id().to_owned();
     let claim = fact.claim();
     let state_name = if fact.waiting() {
@@ -455,6 +455,7 @@ fn fact_row(fact: &Fact<'_>, p: Palette) -> El {
     } else {
         "remembered"
     };
+    let disagrees = matches!(fact, Fact::Waiting(pp) if pp.proposal.op == ProposalOp::Supersede);
     pressable(
         col()
             .w_full()
@@ -465,9 +466,16 @@ fn fact_row(fact: &Fact<'_>, p: Palette) -> El {
             .child(roles::META.line(
                 format!("{} \u{b7} {state_name}", kind_one(fact.kind())),
                 p.faint,
-            )),
+            ))
+            .children(disagrees.then(|| {
+                row()
+                    .gap(Space::X6)
+                    .items_center()
+                    .child(dot(Space::X7, p.warn).a11y_hidden())
+                    .child(roles::META.line("Disagrees with what is remembered", p.warn))
+            })),
     )
-    .key(format!("memory-ledger-fact-{id}"))
+    .key(format!("{key}-{id}"))
     .label(format!("Open the claim: {claim}"))
     .radius(Radius::ROW)
     .hover(p.hit)
@@ -598,9 +606,11 @@ fn pane(s: &State, entry: &PersonRow, p: Palette) -> El {
         }
         shell = shell.child(head);
         shell = shell.child(
-            col()
-                .w_full()
-                .children(items.iter().map(|item| fact_row(item, p))),
+            col().w_full().children(
+                items
+                    .iter()
+                    .map(|item| fact_row(item, "memory-ledger-fact", p)),
+            ),
         );
     }
     if !proposals.is_empty() {
@@ -919,6 +929,7 @@ mod tests {
 
     fn meeting(id: &str, title: &str, started: &str) -> sidenote::core::Meeting {
         sidenote::core::Meeting {
+            source_device_id: None,
             folder: Default::default(),
             device: None,
             id: id.into(),
