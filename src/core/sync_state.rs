@@ -386,25 +386,20 @@ impl ChunkPlan {
         self.sources.insert(source);
     }
 }
-struct CompactionOutcome {
-    files: Vec<OwnJournalFile>,
-}
 enum CompactStage {
     Chunk,
     Published,
     Unlinked,
 }
-fn compaction_outcome(inputs: &[InputJournal]) -> CompactionOutcome {
-    CompactionOutcome {
-        files: inputs
-            .iter()
-            .map(|input| OwnJournalFile {
-                path: input.path.clone(),
-                id: input.journal.id.clone(),
-                bytes: input.bytes,
-            })
-            .collect(),
-    }
+fn own_files(inputs: &[InputJournal]) -> Vec<OwnJournalFile> {
+    inputs
+        .iter()
+        .map(|input| OwnJournalFile {
+            path: input.path.clone(),
+            id: input.journal.id.clone(),
+            bytes: input.bytes,
+        })
+        .collect()
 }
 fn compact_store(
     root: &Path,
@@ -412,7 +407,7 @@ fn compact_store(
     own: &str,
     force: bool,
     mut stopped: impl FnMut(CompactStage) -> io::Result<()>,
-) -> io::Result<CompactionOutcome> {
+) -> io::Result<Vec<OwnJournalFile>> {
     let folder = root.join("state").join(own).join(hash(store.as_bytes()));
     let mut inputs = Vec::new();
     for entry in entries(&folder)? {
@@ -432,7 +427,7 @@ fn compact_store(
     let current_bytes = inputs.iter().map(|input| input.bytes).sum::<u64>();
     let byte_trigger = current_bytes >= COMPACT_BYTES;
     if inputs.is_empty() || !force && !count_trigger && !byte_trigger {
-        return Ok(compaction_outcome(&inputs));
+        return Ok(own_files(&inputs));
     }
     let mut by_key: BTreeMap<Key, Vec<(CompactOrder, Change)>> = BTreeMap::new();
     let mut sources = BTreeSet::new();
@@ -567,10 +562,10 @@ fn compact_store(
         .iter()
         .map(|(_, _, bytes)| bytes.len() as u64)
         .sum::<u64>();
-    let useful = (!count_trigger || publications.len() * 2 <= inputs.len())
-        && (!byte_trigger || compacted_bytes <= current_bytes - current_bytes / 4);
+    let useful = count_trigger && publications.len() * 2 <= inputs.len()
+        || byte_trigger && compacted_bytes <= current_bytes - current_bytes / 4;
     if !force && !useful {
-        return Ok(compaction_outcome(&inputs));
+        return Ok(own_files(&inputs));
     }
     for (path, _, bytes) in publications.iter().rev() {
         store_io::publish(path, bytes)?;
@@ -583,24 +578,25 @@ fn compact_store(
             return Err(invalid("Journal compaction verification failed"));
         }
     }
+    let mut kept = None;
     for input in &inputs {
         match fs::remove_file(&input.path) {
-            Ok(()) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
+            Err(error) if error.kind() != io::ErrorKind::NotFound => kept = Some(error),
+            _ => {}
         }
         stopped(CompactStage::Unlinked)?;
     }
-    Ok(CompactionOutcome {
-        files: publications
-            .iter()
-            .map(|(path, journal, bytes)| OwnJournalFile {
-                path: path.clone(),
-                id: journal.id.clone(),
-                bytes: bytes.len() as u64,
-            })
-            .collect(),
-    })
+    if let Some(error) = kept {
+        return Err(error);
+    }
+    Ok(publications
+        .into_iter()
+        .map(|(path, journal, bytes)| OwnJournalFile {
+            path,
+            id: journal.id,
+            bytes: bytes.len() as u64,
+        })
+        .collect())
 }
 
 struct Session {
@@ -737,8 +733,7 @@ impl Session {
         {
             return Ok(());
         }
-        let outcome = compact_store(&self.root, &self.store, &self.own, false, |_| Ok(()))?;
-        self.view.own_files = outcome.files;
+        self.view.own_files = compact_store(&self.root, &self.store, &self.own, false, |_| Ok(()))?;
         Ok(())
     }
     fn import_legacy(&mut self) -> io::Result<()> {
@@ -1811,7 +1806,8 @@ pub(super) fn reconcile(root: &Path) -> Vec<String> {
                 }
                 for file in entries(&folder.path())? {
                     if file.path().extension().is_some_and(|e| e == "json")
-                        && read_journal(&file.path(), &name, None).is_err()
+                        && read_journal(&file.path(), &name, None)
+                            .is_err_and(|e| e.kind() != io::ErrorKind::NotFound)
                     {
                         warnings.push(
                             "Unreadable or incomplete device journal; file retained for retry"
@@ -2724,6 +2720,31 @@ mod tests {
             })
             .collect::<io::Result<_>>()?;
         assert_eq!(after, before);
+        Ok(())
+    }
+
+    #[test]
+    fn many_small_files_compact_even_when_most_bytes_are_live() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let own = DeviceSettings::load_in(root.path())?.id;
+        for index in 0..COMPACT_FILES {
+            let size = if index < 9 { 3_800_000 } else { 1 };
+            write_journal(
+                root.path(),
+                &own,
+                &format!("{index:032x}"),
+                "all.json",
+                vec![Change {
+                    key: vec!["checked".into(), format!("live-{index}")],
+                    at: index as u64 + 1,
+                    value: Some(json!("x".repeat(size))),
+                }],
+            );
+        }
+        let expected = read_view(root.path(), "all.json", &own)?;
+        compact_for_test(root.path(), "all.json", &own, false)?;
+        assert!(own_journal_paths(root.path(), &own, "all.json").len() < 20);
+        assert_same_view(&read_view(root.path(), "all.json", &own)?, &expected);
         Ok(())
     }
 
