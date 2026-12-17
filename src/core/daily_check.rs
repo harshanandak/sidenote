@@ -635,7 +635,14 @@ fn report_prompt(
     };
     let mut inputs = Vec::new();
     for meeting in meetings {
-        let summary = || serde_json::from_str::<Value>(&meeting.summary_raw);
+        // A recent meeting can still be waiting for its notes.
+        let summary = || {
+            if meeting.has_summary() {
+                serde_json::from_str::<Value>(&meeting.summary_raw)
+            } else {
+                Ok(Value::Null)
+            }
+        };
         let date = meeting.started.map(|d| d.to_rfc3339());
         if meeting.started.is_none_or(|s| s.date_naive() >= from) {
             let path = meeting.folder.join("tasks.json");
@@ -1094,7 +1101,7 @@ fn execute(runner_name: &str, dry_run: bool, force: bool) -> io::Result<Option<D
     let (meetings, scan_warnings) = super::scan();
     // Keep scan diagnostics in the report. Never silently treat unreadable meetings as no work.
     warnings.extend(scan_warnings);
-    if meetings.is_empty() {
+    if !meetings.iter().any(Meeting::has_summary) {
         return Err(Stage::CheckInput.error(invalid("No summarised meetings could be read")));
     }
     let (memory_file, memory) = MemoryStore::default().snapshot().at(Stage::CheckInput)?;
