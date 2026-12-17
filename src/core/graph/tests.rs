@@ -128,7 +128,7 @@ fn offline_edits_to_separate_registers_merge_in_either_order() -> io::Result<()>
             )?;
         }
         let store = graph(merged.path())?;
-        let alias = hashed_key::<PersonAlias>("p1", "avery")?.name().to_string();
+        let alias = hashed_key::<PersonAlias>("p1", "avery")?.name.to_string();
         assert_eq!(store[&alias]["value"], json!("Avery"), "reverse {reverse}");
         assert_eq!(
             store["person_org:p1"]["cleared_manually"],
@@ -195,6 +195,21 @@ fn meeting_identity_is_canonical_and_unknown_or_ambiguous_peers_refuse_links() -
     let local_scan = scan_one(&state, &local, &peers);
     assert_eq!(local_scan.source_device_id.as_deref(), Some(a_id.as_str()));
     let local_identity = meeting_identity(&local_scan)?;
+    let team_link = link_key::<MeetingTeamLink>(&local_scan, "t1")?;
+    let team_link_name = team_link.name.clone();
+    TaskStore::new(state.clone()).update_meeting_link(team_link, |link| {
+        link.active = true;
+    })?;
+    let links: Store = super::super::sync_state::load(&state, LINK_STORE)?;
+    assert!(links.contains_key(&team_link_name));
+    assert!(graph(&state)?.is_empty());
+    let snapshot = TaskStore::new(state.clone()).graph_snapshot()?;
+    assert!(
+        snapshot
+            .links
+            .teams
+            .contains_key(&format!("{local_identity}:t1"))
+    );
 
     let peer = tempfile::tempdir()?;
     let peer_state = peer.path().join("state");

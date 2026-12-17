@@ -2209,6 +2209,7 @@ mod tests {
     fn invented_meeting() -> sidenote::core::Meeting {
         let title = "Invented identity standup";
         sidenote::core::Meeting {
+            source_device_id: None,
             folder: std::path::PathBuf::from(format!("synthetic/{INVENTED_MEETING_ID}")),
             device: None,
             id: INVENTED_MEETING_ID.into(),

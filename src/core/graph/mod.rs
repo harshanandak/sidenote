@@ -8,7 +8,7 @@ pub use records::*;
 pub use snapshot::*;
 
 use super::TaskStore;
-use std::io;
+use std::{io, sync::Arc};
 
 impl TaskStore {
     pub fn update_graph<T: GraphPayload>(
@@ -27,7 +27,7 @@ impl TaskStore {
         records::update_register(&self.root, LINK_STORE, key, change)
     }
 
-    pub fn graph_snapshot(&self) -> io::Result<std::sync::Arc<GraphSnapshot>> {
+    pub fn graph_snapshot(&self) -> io::Result<Arc<GraphSnapshot>> {
         GraphSnapshot::load(&self.root)
     }
 }

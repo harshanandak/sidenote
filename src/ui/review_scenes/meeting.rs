@@ -39,6 +39,7 @@ fn saved_meeting(s: &mut State, raw: &'static str) {
     );
     let summary: Summary = serde_json::from_str(raw).unwrap();
     s.meetings.push(Meeting {
+        source_device_id: None,
         folder: s.store.root.join("review-saved-meeting").join(ID),
         device: None,
         id: ID.into(),

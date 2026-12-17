@@ -6,7 +6,7 @@ use meetings_domain::{
     ids::{Id, meeting_id},
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::{collections::BTreeMap, io, marker::PhantomData, path::Path};
 
 pub const GRAPH_STORE: &str = "people/graph.json";
@@ -48,95 +48,49 @@ pub enum MembershipRole {
     Guest,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ParticipantState {
+    #[default]
     Confirmed,
     Dismissed,
 }
-impl Default for ParticipantState {
-    fn default() -> Self {
-        Self::Confirmed
-    }
-}
 
-payload!(PersonCore, "person_core:", 1, false, GraphPayload, {
-    is_self: bool,
-    hidden: bool,
-});
-payload!(PersonName, "person_name:", 1, false, GraphPayload, {
-    display_name: String,
-    locked: bool,
-});
-payload!(PersonRole, "person_role:", 1, false, GraphPayload, {
-    role_title: String,
-});
-payload!(PersonNotes, "person_notes:", 1, false, GraphPayload, {
-    notes: String,
-});
+payload!(PersonCore, "person_core:", 1, false, GraphPayload, { is_self: bool, hidden: bool });
+payload!(PersonName, "person_name:", 1, false, GraphPayload, { display_name: String, locked: bool });
+payload!(PersonRole, "person_role:", 1, false, GraphPayload, { role_title: String });
+payload!(PersonNotes, "person_notes:", 1, false, GraphPayload, { notes: String });
 payload!(PersonOrg, "person_org:", 1, false, GraphPayload, {
-    #[serde(default)]
-    org_id: Option<String>,
-    cleared_manually: bool,
-    locked: bool,
-    authority: Authority,
-    revision: String,
+    #[serde(default)] org_id: Option<String>, cleared_manually: bool,
+    locked: bool, authority: Authority, revision: String,
 });
 payload!(PersonSide, "person_side:", 1, false, GraphPayload, {
-    #[serde(default)]
-    side: Option<Side>,
-    cleared_manually: bool,
-    locked: bool,
-    authority: Authority,
-    revision: String,
+    #[serde(default)] side: Option<Side>, cleared_manually: bool,
+    locked: bool, authority: Authority, revision: String,
 });
 payload!(PersonAlias, "person_alias:", 2, true, GraphPayload, {
-    value: String,
-    normalized: String,
-    source: String,
-    active: bool,
-    locked: bool,
+    value: String, normalized: String, source: String, active: bool, locked: bool,
 });
 payload!(PersonEmail, "person_email:", 2, true, GraphPayload, {
-    address_norm: String,
-    source: String,
-    primary: bool,
-    active: bool,
-    locked: bool,
+    address_norm: String, source: String, primary: bool, active: bool, locked: bool,
 });
 payload!(TeamCore, "team_core:", 1, false, GraphPayload, {
-    name: String,
-    slug: String,
-    #[serde(default)]
-    color_token: Option<String>,
-    archived: bool,
+    name: String, slug: String,
+    #[serde(default)] color_token: Option<String>, archived: bool,
 });
 payload!(TeamOrg, "team_org:", 1, false, GraphPayload, {
-    #[serde(default)]
-    org_id: Option<String>,
+    #[serde(default)] org_id: Option<String>,
 });
-payload!(TeamDescription, "team_description:", 1, false, GraphPayload, {
-    description: String,
-});
-payload!(TeamInstructions, "team_instructions:", 1, false, GraphPayload, {
-    instructions: String,
-});
+payload!(TeamDescription, "team_description:", 1, false, GraphPayload, { description: String });
+payload!(TeamInstructions, "team_instructions:", 1, false, GraphPayload, { instructions: String });
 payload!(Membership, "membership:", 2, false, GraphPayload, {
-    role: MembershipRole,
-    source: String,
-    active: bool,
-    locked: bool,
+    role: MembershipRole, source: String, active: bool, locked: bool,
 });
 payload!(MeetingPersonLink, "mlink_part:", 2, false, LinkPayload, {
-    state: ParticipantState,
-    locked: bool,
+    state: ParticipantState, locked: bool,
 });
-payload!(MeetingTeamLink, "mlink_team:", 2, false, LinkPayload, {
-    active: bool,
-});
-payload!(MeetingOrgLink, "mlink_org:", 2, false, LinkPayload, {
-    active: bool,
-});
+payload!(MeetingTeamLink, "mlink_team:", 2, false, LinkPayload, { active: bool });
+payload!(MeetingOrgLink, "mlink_org:", 2, false, LinkPayload, { active: bool });
 
 pub trait Payload: Clone + Default + PartialEq + Serialize + DeserializeOwned {
     const PREFIX: &'static str;
@@ -147,21 +101,12 @@ pub trait GraphPayload: Payload {}
 pub trait LinkPayload: Payload {}
 
 pub struct Key<T> {
-    name: String,
+    pub(super) name: String,
     marker: PhantomData<fn() -> T>,
-}
-impl<T> Key<T> {
-    pub fn name(&self) -> &str {
-        &self.name
-    }
-}
-
-fn valid_id(id: &str) -> bool {
-    !id.is_empty() && !id.contains(':')
 }
 
 fn build<T: Payload>(ids: &[&str]) -> io::Result<Key<T>> {
-    if ids.len() != T::IDS || ids.iter().any(|id| !valid_id(id)) {
+    if ids.len() != T::IDS || ids.iter().any(|id| id.is_empty() || id.contains(':')) {
         return Err(store_io::invalid(
             "Graph register ids must be nonempty and contain no ':'",
         ));
@@ -232,9 +177,7 @@ pub(super) fn update_register<T: Payload>(
             .ok_or_else(|| store_io::invalid("Invalid graph register"))?
             .insert(
                 "updated_at".into(),
-                Value::String(
-                    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
-                ),
+                json!(chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)),
             );
         state.insert(key.name.clone(), value);
         Ok(())

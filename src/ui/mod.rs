@@ -508,6 +508,7 @@ fn stub_meetings(snapshot: &core::launch_snapshot::Snapshot) -> Vec<Meeting> {
         .rows
         .iter()
         .map(|row| Meeting {
+            source_device_id: None,
             folder: std::path::PathBuf::from(&row.folder),
             device: row.device.clone(),
             id: row.id.clone(),
@@ -3981,6 +3982,7 @@ fn perf_meeting(
     summary: core::Summary,
 ) -> Meeting {
     Meeting {
+        source_device_id: None,
         folder: std::path::PathBuf::from(format!("synthetic/{id}")),
         device: None,
         title: title.clone(),

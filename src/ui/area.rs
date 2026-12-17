@@ -111,6 +111,7 @@ impl State {
             self.meetings
                 .iter()
                 .map(|m| core::Meeting {
+                    source_device_id: m.source_device_id.clone(),
                     id: m.id.clone(),
                     title: m.title.clone(),
                     diary_title: m.diary_title.clone(),

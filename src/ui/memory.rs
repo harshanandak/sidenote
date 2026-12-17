@@ -3549,6 +3549,7 @@ mod refresh_tests {
             let mut state = memory_page_state(true);
             state.memory.meeting = Some(MEETING_ID.into());
             state.meetings = vec![sidenote::core::Meeting {
+                source_device_id: None,
                 folder: Default::default(),
                 device: None,
                 id: MEETING_ID.into(),
@@ -4063,6 +4064,7 @@ mod refresh_tests {
 
     fn synthetic_meeting(id: &str, title: &str, started: &str) -> sidenote::core::Meeting {
         sidenote::core::Meeting {
+            source_device_id: None,
             folder: Default::default(),
             device: None,
             id: id.into(),

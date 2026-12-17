@@ -1071,14 +1071,8 @@ fn scan_catalog_with(
         return (vec![], vec![SUPPRESSION_ERROR.into()]);
     };
     let own_source = own_source_device(state);
-    let (mut meetings, mut errors) = scan_sources_filtered(
-        state,
-        local,
-        peers,
-        &suppressed,
-        own_source.as_deref(),
-        skipped.as_deref_mut(),
-    );
+    let (mut meetings, mut errors) =
+        scan_sources_filtered(state, local, peers, &suppressed, skipped.as_deref_mut());
     match super::meeting_parts::list(state) {
         Ok(parts) => {
             meetings.retain(|m| {
@@ -1129,15 +1123,7 @@ pub fn scan_sources(local: &Path, peers: &Path) -> (Vec<Meeting>, Vec<String>) {
     let Ok(suppressed) = super::meeting_delete::suppressed_ids(&state) else {
         return (vec![], vec![SUPPRESSION_ERROR.into()]);
     };
-    let own_source = own_source_device(&state);
-    scan_sources_filtered(
-        &state,
-        local,
-        peers,
-        &suppressed,
-        own_source.as_deref(),
-        None,
-    )
+    scan_sources_filtered(&state, local, peers, &suppressed, None)
 }
 
 fn scan_sources_filtered(
@@ -1145,13 +1131,13 @@ fn scan_sources_filtered(
     local: &Path,
     peers: &Path,
     suppressed: &BTreeSet<String>,
-    own_source: Option<&str>,
     mut skipped: Option<&mut usize>,
 ) -> (Vec<Meeting>, Vec<String>) {
     let (mut meetings, mut errors) =
         scan_in_filtered(state, local, true, suppressed, skipped.as_deref_mut());
+    let own_source = own_source_device(state);
     for meeting in &mut meetings {
-        meeting.source_device_id = own_source.map(str::to_owned);
+        meeting.source_device_id = own_source.clone();
     }
     let mut ids: BTreeSet<String> = meetings.iter().map(|m| m.id.clone()).collect();
     if let Ok(entries) = super::file_reads::dir_iter(local) {
