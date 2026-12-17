@@ -1341,7 +1341,11 @@ fn checking_runners(s: &State) -> bool {
 }
 
 fn no_agent(s: &State, pending: bool) -> bool {
-    !s.has_agent() && !pending && s.runner_error.is_none() && !checking_runners(s)
+    !s.has_agent()
+        && !pending
+        && !s.launch_runners_pending
+        && s.runner_error.is_none()
+        && !checking_runners(s)
 }
 
 fn options_button(s: &State, k: &Kit, p: Palette, icon_only: bool, layer: &mut Vec<El>) -> El {
