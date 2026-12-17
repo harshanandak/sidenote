@@ -399,11 +399,15 @@ impl OfflineGgufSession {
         if run_counts_as_recent(&result, kind) {
             self.last_run = Some(Instant::now());
         }
-        let recreated = self.model.session_with(&self.options);
-        (
-            keep_result_after_session_recovery(result, recreated, &mut self.session),
-            salvaged,
-        )
+        (result, salvaged)
+    }
+
+    /// Creates the next run's session, so that run does not wait for it. A
+    /// failure leaves the slot empty and [`Self::run`] tries again.
+    fn prepare_session(&mut self) {
+        if self.session.is_none() {
+            self.session = self.model.session_with(&self.options).ok();
+        }
     }
 
     /// Transcribes `samples` in runs the model takes whole, offsetting word
@@ -445,7 +449,7 @@ impl OfflineGgufSession {
                 Cow::Borrowed(part)
             };
             let (run_result, part_salvaged) = self.run(&padded, options, RunKind::Transcript);
-            let transcript = match run_result {
+            let mut transcript = match run_result {
                 Ok(transcript) => transcript,
                 Err(error) => match error.partial() {
                     Some(partial) => {
@@ -459,6 +463,7 @@ impl OfflineGgufSession {
             if unheard && sidenote_recorder::silence_phrase::is_silence_phrase(&transcript.text) {
                 continue;
             }
+            drop_subtitle_credit(&mut transcript);
             if timed.language.is_none() {
                 timed.language = transcript.language.clone();
             }
@@ -553,26 +558,6 @@ fn speech_level(samples: &[f32]) -> bool {
         };
         run >= VOICED_RUN_FRAMES
     })
-}
-
-/// Keeps the run's own result whatever recreating the next session did: a
-/// failed recreation leaves the slot empty for the lazy recreation at the
-/// next run, and never discards a transcript that already succeeded.
-fn keep_result_after_session_recovery<R, S>(
-    result: Result<R, Error>,
-    recreated: Result<S, Error>,
-    slot: &mut Option<S>,
-) -> Result<R, Error> {
-    match recreated {
-        Ok(session) => {
-            *slot = Some(session);
-            result
-        }
-        Err(_) => {
-            *slot = None;
-            result
-        }
-    }
 }
 
 /// Drops prompt echo from a successful transcript and from the partial a
@@ -802,6 +787,56 @@ fn drop_prompt_echo(transcript: &mut transcribe_cpp::Transcript, prompt: &str) {
     transcript.segments = segments;
 }
 
+/// Removes a subtitle credit the model appended to the end of the clip
+/// (`silence_phrase`, Hex #1141) from the text, the last segments, and their
+/// words. The credit is found in the whole text, so one split across segments
+/// goes too.
+fn drop_subtitle_credit(transcript: &mut transcribe_cpp::Transcript) {
+    use sidenote_recorder::silence_phrase::{strip, token_count, without_last_tokens};
+    let Some((text, mut removed)) = strip(&transcript.text) else {
+        return;
+    };
+    transcript.text = text;
+    while removed > 0
+        && let Some(segment) = transcript.segments.last_mut()
+    {
+        let tokens = token_count(&segment.text);
+        if tokens > removed {
+            segment.text = without_last_tokens(&segment.text, removed);
+            break;
+        }
+        removed -= tokens;
+        let first = (segment.first_word.max(0) as usize).min(transcript.words.len());
+        transcript.words.truncate(first);
+        transcript.segments.pop();
+    }
+    if transcript.segments.is_empty() && transcript.text.is_empty() {
+        transcript.words.clear();
+        return;
+    }
+    let last_segment = transcript.segments.last_mut();
+    let floor = last_segment
+        .as_ref()
+        .map_or(0, |segment| segment.first_word.max(0) as usize);
+    let mut popped = 0;
+    while removed > 0 && transcript.words.len() > floor {
+        let Some(word) = transcript.words.last_mut() else {
+            break;
+        };
+        let tokens = token_count(&word.text);
+        if tokens > removed {
+            word.text = without_last_tokens(&word.text, removed);
+            break;
+        }
+        removed -= tokens;
+        transcript.words.pop();
+        popped += 1;
+    }
+    if let Some(segment) = last_segment {
+        segment.n_words = (segment.n_words - popped).max(0);
+    }
+}
+
 /// The one ASR model a worker process holds, loaded for a `Load` request and
 /// replaced only by a later `Load` naming the same role.
 pub(crate) struct AsrEngine {
@@ -939,11 +974,12 @@ impl AsrEngine {
     /// a warm model, not a failed device.
     fn warm_on_silence(&mut self) -> Result<(), Error> {
         let options = self.base_options.clone();
-        match self
+        let warmed = self
             .session
             .run(&vec![0.0; PREWARM_SAMPLES], &options, RunKind::Warmup)
-            .0
-        {
+            .0;
+        self.session.prepare_session();
+        match warmed {
             Ok(_) => Ok(()),
             Err(Error::OutputTruncated { .. }) => Ok(()),
             Err(error) => Err(error),
@@ -1003,8 +1039,15 @@ impl AsrEngine {
         self.prewarm();
     }
 
+    /// Readies the session for the next request. The worker calls this once a
+    /// response is sent, so a transcript never waits for it.
+    pub(crate) fn prepare_next_run(&mut self) {
+        self.session.prepare_session();
+    }
+
     /// Transcribes 16 kHz mono `samples`; word times are relative to their
-    /// start. A model idle past [`RECENT_RUN`] is warmed first.
+    /// start. An idle model is not warmed first: the run itself brings the
+    /// weights back, and a silent run before it would only delay the result.
     pub(crate) fn transcribe(
         &mut self,
         samples: &[f32],
@@ -1012,11 +1055,6 @@ impl AsrEngine {
         vad: Option<&mut SpeechDetector>,
     ) -> Result<ChunkedTranscript, TranscribeFailure> {
         let hint = self.language_hint(language)?;
-        if !self.session.ran_recently(false) {
-            match self.warm_on_silence() {
-                Ok(()) | Err(_) => {}
-            }
-        }
         let options = RunOptions {
             timestamps: self.finest_timestamps,
             language: hint,
@@ -1262,6 +1300,42 @@ mod tests {
     }
 
     #[test]
+    fn a_trailing_subtitle_credit_is_dropped_from_text_segments_and_words() {
+        let mut own = transcript(&["On se voit demain.", "Sous-titrage Société Radio-Canada"]);
+        drop_subtitle_credit(&mut own);
+        assert_eq!(own.text, "On se voit demain.");
+        assert_eq!(own.segments.len(), 1);
+        assert_eq!(words(&own), ["On", "se", "voit", "demain."]);
+
+        let mut joined = transcript(&["On se voit demain. Sous-titrage Société Radio-Canada"]);
+        drop_subtitle_credit(&mut joined);
+        assert_eq!(joined.text, "On se voit demain.");
+        assert_eq!(joined.segments[0].text, "On se voit demain.");
+        assert_eq!(joined.segments[0].n_words, 4);
+        assert_eq!(words(&joined), ["On", "se", "voit", "demain."]);
+
+        let mut split = transcript(&["On se voit demain. Sous-titrage", "Société Radio-Canada"]);
+        drop_subtitle_credit(&mut split);
+        assert_eq!(split.text, "On se voit demain.");
+        assert_eq!(split.segments.len(), 1);
+        assert_eq!(split.segments[0].text, "On se voit demain.");
+        assert_eq!(split.segments[0].n_words, 4);
+        assert_eq!(words(&split), ["On", "se", "voit", "demain."]);
+
+        let mut spaceless = transcript(&["会议改到明天。谢谢观看。"]);
+        drop_subtitle_credit(&mut spaceless);
+        assert_eq!(spaceless.text, "会议改到明天。");
+        assert_eq!(spaceless.segments[0].text, "会议改到明天。");
+        assert_eq!(spaceless.segments[0].n_words, 1);
+        assert_eq!(words(&spaceless), ["会议改到明天。"]);
+
+        let mut speech = transcript(&["Sous-titrage Société Radio-Canada, c'est la fin."]);
+        let before = speech.clone();
+        drop_subtitle_credit(&mut speech);
+        assert_eq!(speech, before);
+    }
+
+    #[test]
     fn speech_containing_the_hints_is_kept() {
         let mut speech = transcript(&["We shipped T3 Code today"]);
         let before = speech.clone();
@@ -1330,27 +1404,6 @@ mod tests {
             result.unwrap_err().partial().unwrap().text,
             "Let's ship it."
         );
-    }
-
-    #[test]
-    fn failed_session_recreation_never_discards_a_result() {
-        let mut slot = Some("stale".to_string());
-        let kept = keep_result_after_session_recovery(
-            Ok("send it".to_string()),
-            Err::<String, Error>(Error::Other("no session".into())),
-            &mut slot,
-        );
-        assert_eq!(kept.unwrap(), "send it");
-        assert!(slot.is_none());
-
-        let mut slot = Some("stale".to_string());
-        let kept = keep_result_after_session_recovery(
-            Err::<String, Error>(Error::Other("run failed".into())),
-            Ok("fresh".to_string()),
-            &mut slot,
-        );
-        assert!(matches!(kept, Err(Error::Other(_))));
-        assert_eq!(slot.as_deref(), Some("fresh"));
     }
 
     #[test]

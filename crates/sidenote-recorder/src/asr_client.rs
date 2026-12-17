@@ -239,7 +239,6 @@ impl WorkerTranscriber {
         chunk: &Chunk<'_>,
         hint: &LanguageHint,
     ) -> Result<Transcript, TranscribeError> {
-        validate_audio(chunk.samples, chunk.sample_rate)?;
         self.ensure_running()?;
         let id = self.take_id();
         let count = sample_count(chunk.samples.len())?;
@@ -577,11 +576,17 @@ impl Transcriber for WorkerTranscriber {
         }
     }
 
+    /// Silence never reaches the worker: it costs a full model run and can come
+    /// back as invented words.
     fn transcribe(
         &mut self,
         chunk: &Chunk<'_>,
         hint: &LanguageHint,
     ) -> Result<Transcript, TranscribeError> {
+        validate_audio(chunk.samples, chunk.sample_rate)?;
+        if crate::chunk_level::silent(chunk.samples) {
+            return Ok(Transcript::default());
+        }
         match self.transcribe_once(chunk, hint) {
             Err(TranscribeError::WorkerExited) => {
                 self.start_worker()?;
@@ -745,6 +750,28 @@ mod tests {
         };
         let result = worker.transcribe(&chunk, &LanguageHint::default());
         assert!(matches!(result, Err(TranscribeError::InvalidAudio(_))));
+    }
+
+    /// One frame at -54 dBFS, as quiet as a whisper, still needs the worker.
+    #[test]
+    fn silence_is_an_empty_transcript_without_a_worker() {
+        let mut worker = test_worker(ModelKind::Parakeet);
+        worker.exe = PathBuf::from("no-such-worker");
+        let mut transcribe = |samples: &[f32]| {
+            worker.transcribe(
+                &Chunk {
+                    samples,
+                    sample_rate: crate::ASR_SAMPLE_RATE,
+                    start_ms: 0,
+                    source: Source::System,
+                },
+                &LanguageHint::default(),
+            )
+        };
+        let mut samples = vec![0.0_f32; 16_000];
+        assert_eq!(transcribe(&samples).unwrap(), Transcript::default());
+        samples[..320].fill(0.002);
+        assert!(transcribe(&samples).is_err());
     }
 
     #[test]

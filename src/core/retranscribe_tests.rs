@@ -373,6 +373,160 @@ fn a_part_that_loses_its_words_keeps_the_old_ones() {
 }
 
 #[test]
+fn a_copy_too_long_once_the_parts_are_joined_undoes_the_swap() {
+    const WORDS: &str = "naye shabd jo purane shabdon se kahin zyada lambe hain";
+    let f = Fixture::new();
+    let parts = [f.part("100-1"), f.part("200-2")];
+    let mut session = meeting_parts::Meeting {
+        id: "100-1".into(),
+        parts: ["100-1", "200-2"]
+            .map(|id| Part {
+                id: id.into(),
+                started_ms: 100,
+                duration_ms: 20_000,
+            })
+            .into(),
+        phase: Phase::Ended,
+        ..Default::default()
+    };
+    session.save(f.root.path()).unwrap();
+    let view = session
+        .prepare_notes(f.root.path(), &f.recordings())
+        .unwrap();
+    fs::write(view.join("english-summary.json"), "{}").unwrap();
+    let meeting = Meeting::load(&view).unwrap();
+    let joined = text(view.join(READABLE));
+    assert_eq!(f.run(&meeting, WORDS), Ok(true));
+    let recordings = f.recordings();
+    let target = Target::open(f.root.path(), &recordings, &meeting)
+        .ok()
+        .unwrap();
+    let long = snapshot(&target.read().unwrap()).unwrap().len() as u64;
+    drop(target);
+    f.restore(&meeting).unwrap();
+
+    TEST_MAX.set(long - 1);
+    assert_eq!(f.run(&meeting, WORDS), Err(TOO_LONG.into()));
+    assert!(parts.iter().all(|part| text(part.join(LIVE)) == OLD));
+    assert_eq!(text(view.join(READABLE)), joined);
+    assert!(!swap_pending(&view));
+
+    TEST_MAX.set(long);
+    assert_eq!(f.run(&meeting, WORDS), Ok(true));
+    f.restore(&meeting).unwrap();
+    assert_eq!(text(view.join(READABLE)), joined);
+}
+
+/// A process being started holds copies of every open file until it execs.
+#[cfg(unix)]
+#[test]
+fn a_finished_run_frees_the_lock_while_a_process_is_starting() {
+    use std::{
+        io::{Read, Write},
+        os::unix::{net::UnixStream, process::CommandExt},
+        process::Command,
+    };
+    let root = tempfile::tempdir().unwrap();
+    let run = exclusive(root.path()).ok().unwrap();
+    let (mut forked, child_forked) = UnixStream::pair().unwrap();
+    let (mut finish, child_finish) = UnixStream::pair().unwrap();
+    let starting = std::thread::spawn(move || {
+        let mut command = Command::new("true");
+        // SAFETY: the closure only reads and writes sockets opened before the fork.
+        unsafe {
+            command.pre_exec(move || {
+                (&child_forked).write_all(&[1])?;
+                (&child_finish).read_exact(&mut [0])
+            });
+        }
+        command.status().unwrap()
+    });
+    forked.read_exact(&mut [0]).unwrap();
+    let held = exclusive(root.path()).is_err();
+    drop(run);
+    let next = exclusive(root.path()).map(drop);
+    finish.write_all(&[1]).unwrap();
+    assert!(starting.join().unwrap().success());
+    assert!(held);
+    assert_eq!(next, Ok(()));
+}
+
+/// A meeting the router takes, with routing on for `languages`.
+fn routable(f: &Fixture, languages: &[&str], mode: &str) -> Meeting {
+    let (root, meeting) = (f.root.path(), f.plain());
+    let mut config = crate::core::Config::default();
+    config.features.indic_engine = true;
+    config.labs.after_stop_language_routing = false;
+    config.pipeline.profile = "experimental".into();
+    config.pipeline.language_mode = mode.into();
+    store_io::write(&root.join("config.json"), &config).unwrap();
+    let languages: Vec<_> = languages.iter().map(|l| (*l).to_owned()).collect();
+    model_catalog::save_meeting_languages(root, &languages).unwrap();
+    recording_guard::keep_in(root, &meeting.id).unwrap();
+    meeting
+}
+
+/// How many meetings the router started a worker for.
+fn drain_router(f: &Fixture) -> usize {
+    let mut started = 0;
+    meeting_router::jobs::drain_fake_route(f.root.path(), &f.recordings(), |_, _| {
+        started += 1;
+        Ok(std::process::Command::new("false"))
+    })
+    .unwrap();
+    started
+}
+
+#[test]
+fn routing_asked_for_before_a_restore_leaves_the_restored_reading() {
+    use meeting_router::jobs;
+    let f = Fixture::new();
+    let meeting = routable(&f, &["en"], "auto");
+    let (root, id) = (f.root.path(), meeting.id.as_str());
+    let routed = jobs::destination(root, id);
+    fs::create_dir_all(routed.parent().unwrap()).unwrap();
+    fs::write(&routed, "routed").unwrap();
+    assert_eq!(f.run(&meeting, "naye shabd"), Ok(true));
+    jobs::enqueue_in(root, &f.recordings(), id).unwrap();
+    assert!(jobs::waiting(root, id));
+    f.restore(&meeting).unwrap();
+    drain_router(&f);
+    assert_eq!(text(routed.clone()), "routed");
+
+    jobs::enqueue_automatic_in(root, &f.recordings(), id).unwrap();
+    drain_router(&f);
+    assert_eq!(text(routed), "routed", "finding the files again");
+
+    f.restore(&meeting).unwrap();
+    assert!(jobs::waiting(root, id), "the new transcript still waits");
+}
+
+#[test]
+fn a_new_transcript_is_routed_after_the_old_one_was_tracked() {
+    use meeting_router::jobs;
+    for original in [false, true] {
+        let f = Fixture::new();
+        let meeting = routable(&f, &["hi"], "forced:hi");
+        let (root, id) = (f.root.path(), meeting.id.as_str());
+        if original {
+            let path = meeting.folder.join(ORIGINAL);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, OLD).unwrap();
+        }
+        let sweep = || notes::source::sweep_meeting(root, &f.recordings(), id).unwrap();
+        sweep();
+        let tracked = text(notes::source::path(root, id));
+        assert_eq!(f.run(&meeting, "naye shabd"), Ok(true));
+        sweep();
+        sweep();
+        jobs::enqueue_in(root, &f.recordings(), id).unwrap();
+        assert_eq!(drain_router(&f), 1, "original: {original}");
+        f.restore(&meeting).unwrap();
+        assert_eq!(text(notes::source::path(root, id)), tracked);
+    }
+}
+
+#[test]
 fn a_failed_swap_keeps_both_transcripts() {
     let f = Fixture::new();
     let meeting = f.plain();

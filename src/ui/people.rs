@@ -65,6 +65,11 @@ pub struct TeamEditor {
     pub remove_confirm: bool,
     pub member_search: TextEdit,
 }
+#[derive(Clone, Copy)]
+pub struct TeamExpansion {
+    limit: Option<usize>,
+    folded: bool,
+}
 pub struct PeopleUi {
     history_pages: std::cell::RefCell<pane::HistoryPages>,
     pub affiliations: core::people::Affiliations,
@@ -83,22 +88,50 @@ pub struct PeopleUi {
     visible_per_team: BTreeMap<String, usize>,
     folded_teams: BTreeSet<String>,
 }
+fn freeze(
+    root: &Path,
+    meetings: &[core::Meeting],
+    prefs: &mut core::UiPrefs,
+    config: &core::Config,
+) -> Option<String> {
+    let failed = config.features.people
+        && core::people::initialize(prefs, meetings)
+        && prefs.save(root).is_err();
+    failed.then(|| {
+        prefs.people_existing_meetings = None;
+        "Could not remember the existing meetings. People will stay hidden until this can be saved."
+            .into()
+    })
+}
+
 impl PeopleUi {
-    pub fn load(
+    /// Records the meetings that existed before People, once the real catalog is known.
+    pub fn freeze_existing(
+        &mut self,
         root: &Path,
         meetings: &[core::Meeting],
+        config: &core::Config,
+    ) {
+        if !config.features.people
+            || (self.prefs.people_existing_meetings.is_some()
+                && self.prefs.people_since_ms.is_some())
+        {
+            return;
+        }
+        let mut prefs = core::UiPrefs::load(root);
+        self.notice = freeze(root, meetings, &mut prefs, config).or(self.notice.take());
+        self.prefs.people_existing_meetings = prefs.people_existing_meetings;
+        self.prefs.people_since_ms = prefs.people_since_ms;
+    }
+
+    /// `meetings` is `None` while a launch preview stands in for the catalog.
+    pub fn load(
+        root: &Path,
+        meetings: Option<&[core::Meeting]>,
         prefs: &mut core::UiPrefs,
         config: &core::Config,
     ) -> Self {
-        let notice = if config.features.people
-            && core::people::initialize(prefs, meetings)
-            && prefs.save(root).is_err()
-        {
-            prefs.people_existing_meetings = None;
-            Some("Could not remember the existing meetings. People will stay hidden until this can be saved.".into())
-        } else {
-            None
-        };
+        let notice = meetings.and_then(|meetings| freeze(root, meetings, prefs, config));
         Self {
             history_pages: Default::default(),
             affiliations: core::people::Affiliations::identity(config),
@@ -128,22 +161,31 @@ impl PeopleUi {
         self.tab != 2 && self.team_editor.is_some() && !self.team_editor_hidden
     }
 
-    pub(super) fn team_expansion(&self, team: &core::Team) -> Option<usize> {
-        self.visible_per_team
-            .get(&team_group_key(&team.id, &team.name))
-            .copied()
+    /// What a team shows now, so a rename (which can change its key) can carry it over.
+    pub(super) fn team_expansion(&self, team: &core::Team) -> Option<TeamExpansion> {
+        let key = team_group_key(&team.id, &team.name);
+        let expansion = TeamExpansion {
+            limit: self.visible_per_team.get(&key).copied(),
+            folded: self.folded_teams.contains(&key),
+        };
+        (expansion.limit.is_some() || expansion.folded).then_some(expansion)
     }
 
     pub(super) fn reconcile_team_expansion(
         &mut self,
         teams: &core::Teams,
-        renamed: Option<(String, usize)>,
+        renamed: Option<(String, TeamExpansion)>,
     ) {
-        if let Some((new_name, limit)) = renamed
+        if let Some((new_name, expansion)) = renamed
             && let Some(team) = teams.teams.iter().find(|team| team.name == new_name)
         {
-            self.visible_per_team
-                .insert(team_group_key(&team.id, &team.name), limit);
+            let key = team_group_key(&team.id, &team.name);
+            if let Some(limit) = expansion.limit {
+                self.visible_per_team.insert(key.clone(), limit);
+            }
+            if expansion.folded {
+                self.folded_teams.insert(key);
+            }
         }
         let mut live = BTreeSet::from([UNASSIGNED_KEY.to_owned(), String::new()]);
         live.extend(teams.teams.iter().map(|t| team_group_key(&t.id, &t.name)));
@@ -1762,6 +1804,88 @@ mod tests {
         (root, rt)
     }
 
+    fn edit_team(
+        rt: &mut Runtime<State>,
+        original: Option<core::Team>,
+        replacement: Option<core::Team>,
+    ) {
+        finish_work(rt, |s, deadline| {
+            let rename = matches!((&original, &replacement), (Some(_), Some(_)));
+            s.publish_edit(Job::TeamEdit {
+                store: s.tasks.store.clone(),
+                original,
+                replacement,
+            });
+            if rename {
+                // Let refresh observe the saved rename before the editor completion does.
+                let saved = loop {
+                    let event = next_event(s, deadline);
+                    if matches!(event, Event::Edited(_)) {
+                        break event;
+                    }
+                    s.apply_event(event);
+                };
+                s.refresh_areas();
+                while s.areas.refresh_pending {
+                    let event = next_event(s, deadline);
+                    s.apply_event(event);
+                }
+                assert_eq!(s.tasks.teams.teams[0].name, "Research");
+                s.apply_event(saved);
+            }
+        });
+        assert_eq!(rt.state.tasks.teams_notice.as_deref(), Some("Teams saved"));
+    }
+
+    fn legacy_team_fixture() -> (tempfile::TempDir, Runtime<State>, core::Team, core::Team) {
+        let (root, mut rt) = team_store_fixture();
+        let mut teams = rt.state.tasks.teams.clone();
+        teams.teams[0].id.clear();
+        refresh_teams(&mut rt, &teams);
+        let original = rt.state.tasks.teams.teams[0].clone();
+        let mut renamed = original.clone();
+        renamed.name = "Research".into();
+        (root, rt, original, renamed)
+    }
+
+    #[test]
+    fn people_rename_keeps_a_folded_team_folded_without_a_visible_limit() {
+        let (_root, mut rt, original, renamed) = legacy_team_fixture();
+        tap(&mut rt, "people-group-name-design");
+        assert!(rt.state.people.folded_teams.contains("name-design"));
+        assert!(!rt.state.people.visible_per_team.contains_key("name-design"));
+        edit_team(&mut rt, Some(original), Some(renamed.clone()));
+        assert_eq!(
+            rt.state.people.folded_teams.iter().collect::<Vec<_>>(),
+            ["name-research"]
+        );
+        assert!(rt.find("person-design person 00").is_none());
+        edit_team(&mut rt, Some(renamed.clone()), None);
+        edit_team(&mut rt, None, Some(renamed));
+        assert!(rt.state.people.folded_teams.is_empty());
+        assert!(rt.find("person-design person 00").is_some());
+    }
+
+    #[test]
+    fn people_rename_keeps_a_folded_team_folded_with_a_visible_limit() {
+        let (_root, mut rt, original, renamed) = legacy_team_fixture();
+        tap(&mut rt, "people-more-name-design");
+        tap(&mut rt, "people-group-name-design");
+        edit_team(&mut rt, Some(original), Some(renamed.clone()));
+        assert!(rt.state.people.folded_teams.contains("name-research"));
+        assert!(
+            rt.state
+                .people
+                .visible_per_team
+                .contains_key("name-research")
+        );
+        assert!(!rt.state.people.folded_teams.contains("name-design"));
+        edit_team(&mut rt, Some(renamed.clone()), None);
+        edit_team(&mut rt, None, Some(renamed));
+        assert!(rt.state.people.folded_teams.is_empty());
+        assert!(rt.state.people.visible_per_team.is_empty());
+    }
+
     #[test]
     fn people_expansion_follows_saved_legacy_rename_and_resets_after_recreation() {
         let (_root, mut rt) = team_store_fixture();
@@ -1773,40 +1897,12 @@ mod tests {
         let original = rt.state.tasks.teams.teams[0].clone();
         let mut renamed = original.clone();
         renamed.name = "Research".into();
-        let edit = |rt: &mut rune::Runtime<State>, original, replacement| {
-            finish_work(rt, |s, deadline| {
-                let rename = matches!((&original, &replacement), (Some(_), Some(_)));
-                s.publish_edit(Job::TeamEdit {
-                    store: s.tasks.store.clone(),
-                    original,
-                    replacement,
-                });
-                if rename {
-                    // Let refresh observe the saved rename before the editor completion does.
-                    let saved = loop {
-                        let event = next_event(s, deadline);
-                        if matches!(event, Event::Edited(_)) {
-                            break event;
-                        }
-                        s.apply_event(event);
-                    };
-                    s.refresh_areas();
-                    while s.areas.refresh_pending {
-                        let event = next_event(s, deadline);
-                        s.apply_event(event);
-                    }
-                    assert_eq!(s.tasks.teams.teams[0].name, "Research");
-                    s.apply_event(saved);
-                }
-            });
-            assert_eq!(rt.state.tasks.teams_notice.as_deref(), Some("Teams saved"));
-        };
-        edit(&mut rt, Some(original), Some(renamed.clone()));
+        edit_team(&mut rt, Some(original), Some(renamed.clone()));
         assert!(rt.find("people-more-name-research").is_some());
         assert!(rt.find("person-design person 24").is_some());
-        edit(&mut rt, Some(renamed.clone()), None);
+        edit_team(&mut rt, Some(renamed.clone()), None);
         assert!(rt.find("people-group-name-research").is_none());
-        edit(&mut rt, None, Some(renamed));
+        edit_team(&mut rt, None, Some(renamed));
         assert!(rt.find("person-design person 09").is_some());
         assert!(rt.find("person-design person 10").is_none());
     }

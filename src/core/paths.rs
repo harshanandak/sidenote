@@ -102,6 +102,16 @@ pub fn is_proof_path(path: &std::path::Path, name: &str) -> bool {
 }
 
 pub fn configure_paths(args: &[OsString]) -> Result<(), String> {
+    let paths = parse_paths(args, crate::env_var)?;
+    PATHS
+        .set(paths)
+        .map_err(|_| "Folder overrides were already configured".into())
+}
+
+/// Overrides are made absolute here, once: file watchers report absolute event paths, so a
+/// relative root would never match them.
+fn parse_paths(args: &[OsString], env: impl Fn(&str) -> Option<OsString>) -> Result<Paths, String> {
+    let env_path = |name: &str| env(name).filter(|s| !s.is_empty()).map(PathBuf::from);
     let mut paths = Paths::default();
     let mut args = args.iter();
     while let Some(arg) = args.next() {
@@ -126,10 +136,17 @@ pub fn configure_paths(args: &[OsString]) -> Result<(), String> {
     }
     paths.meetings = paths.meetings.or_else(|| env_path("SIDENOTE_HEX_DIR"));
     paths.peers = paths.peers.or_else(|| env_path("SIDENOTE_PEERS_DIR"));
-    PATHS
-        .set(paths)
-        .map_err(|_| "Folder overrides were already configured".into())
+    for slot in [&mut paths.data, &mut paths.meetings, &mut paths.peers] {
+        if let Some(path) = slot.take() {
+            *slot = Some(
+                std::path::absolute(&path)
+                    .map_err(|e| format!("Could not resolve folder {}: {e}", path.display()))?,
+            );
+        }
+    }
+    Ok(paths)
 }
+#[cfg(not(test))]
 fn env_path(name: &str) -> Option<PathBuf> {
     crate::env_var(name)
         .filter(|s| !s.is_empty())
@@ -215,7 +232,62 @@ pub(super) fn prefer_legacy_path(current: PathBuf, old: PathBuf) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use super::is_proof_path;
+    use super::{is_proof_path, parse_paths};
+    use std::{ffi::OsString, path::PathBuf};
+
+    fn parse(args: &[&str], env: &[(&str, &str)]) -> super::Paths {
+        let args: Vec<OsString> = args.iter().map(OsString::from).collect();
+        parse_paths(&args, |name| {
+            env.iter()
+                .find(|(k, _)| *k == name)
+                .map(|(_, v)| OsString::from(v))
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn relative_flags_become_absolute_under_the_current_directory() {
+        let cwd = std::env::current_dir().unwrap();
+        let paths = parse(
+            &[
+                "--data-dir",
+                "rel-data/state",
+                "--meetings-dir",
+                "rel-meetings",
+                "--peers-dir",
+                "rel-peers",
+            ],
+            &[],
+        );
+        assert_eq!(paths.data, Some(cwd.join("rel-data/state")));
+        assert_eq!(paths.meetings, Some(cwd.join("rel-meetings")));
+        assert_eq!(paths.peers, Some(cwd.join("rel-peers")));
+        assert!(paths.data.unwrap().starts_with(&cwd));
+    }
+
+    #[test]
+    fn relative_env_values_become_absolute() {
+        let cwd = std::env::current_dir().unwrap();
+        let paths = parse(
+            &[],
+            &[
+                ("SIDENOTE_DATA_DIR", "env-data"),
+                ("SIDENOTE_HEX_DIR", "env-meetings"),
+                ("SIDENOTE_PEERS_DIR", "env-peers"),
+            ],
+        );
+        assert_eq!(paths.data, Some(cwd.join("env-data")));
+        assert_eq!(paths.meetings, Some(cwd.join("env-meetings")));
+        assert_eq!(paths.peers, Some(cwd.join("env-peers")));
+    }
+
+    #[test]
+    fn absolute_paths_are_unchanged_and_need_not_exist() {
+        let missing: PathBuf = std::env::temp_dir().join("paths-test-missing/never/created");
+        assert!(!missing.exists());
+        let paths = parse(&["--data-dir", missing.to_str().unwrap()], &[]);
+        assert_eq!(paths.data, Some(missing));
+    }
 
     #[test]
     fn proof_paths_resolve_temp_aliases_and_confine_fresh_descendants() {

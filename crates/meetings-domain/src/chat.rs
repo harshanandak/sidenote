@@ -1,8 +1,10 @@
 use crate::{
-    entity::{BlobId, Device, Meeting, Project, entity},
+    entity::{BlobId, Device, Entity, Meeting, Organization, Person, Project, Team, entity},
     ids::Id,
+    version::SchemaError,
 };
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::fmt;
 use uuid::Uuid;
 
@@ -77,6 +79,9 @@ pub enum ChatScope {
     Meeting(Id<Meeting>),
     AllMeetings,
     Project(Id<Project>),
+    Team(Id<Team>),
+    Organization(Id<Organization>),
+    Person(Id<Person>),
     None,
 }
 
@@ -124,9 +129,91 @@ pub struct ChatMessage {
     pub citations: Vec<Citation>,
 }
 
-entity!(ChatThread, "chat_thread", crate::ids::NS_THREAD);
+impl Entity for ChatThread {
+    const KIND: &'static str = "chat_thread";
+    const NAMESPACE: Uuid = crate::ids::NS_THREAD;
+    const SCHEMA: u16 = 2;
+
+    fn upgrade(schema: u16, data: Value) -> Result<Value, SchemaError> {
+        match schema {
+            1 | 2 => Ok(data),
+            n if n > Self::SCHEMA => Err(SchemaError::Newer {
+                kind: Self::KIND,
+                found: n,
+                supported: Self::SCHEMA,
+            }),
+            found => Err(SchemaError::Unsupported {
+                kind: Self::KIND,
+                found,
+            }),
+        }
+    }
+}
 entity!(
     ChatMessage,
     "chat_message",
     Uuid::from_u128(0xa1834656f2b756258efdee8afcb202af)
 );
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn thread(scope: ChatScope) -> ChatThread {
+        ChatThread {
+            title: "Thread".into(),
+            title_source: TitleSource::Auto,
+            scope,
+            pinned: false,
+            archived: false,
+        }
+    }
+
+    fn key<T>() -> Id<T> {
+        Id::new_v5(&Uuid::NAMESPACE_URL, b"chat-test")
+    }
+
+    #[test]
+    fn every_v1_scope_upgrades_losslessly() {
+        for scope in [
+            ChatScope::Meeting(key()),
+            ChatScope::AllMeetings,
+            ChatScope::Project(key()),
+            ChatScope::None,
+        ] {
+            let data = serde_json::to_value(thread(scope)).unwrap();
+            assert_eq!(ChatThread::upgrade(1, data.clone()).unwrap(), data);
+        }
+    }
+
+    #[test]
+    fn v2_scope_variants_round_trip() {
+        for scope in [
+            ChatScope::Team(key()),
+            ChatScope::Organization(key()),
+            ChatScope::Person(key()),
+        ] {
+            let value = serde_json::to_value(thread(scope.clone())).unwrap();
+            assert_eq!(
+                serde_json::from_value::<ChatThread>(value).unwrap(),
+                thread(scope)
+            );
+        }
+    }
+
+    #[test]
+    fn newer_and_zero_chat_schemas_are_refused() {
+        assert!(matches!(
+            ChatThread::upgrade(3, Value::Null),
+            Err(SchemaError::Newer {
+                found: 3,
+                supported: 2,
+                ..
+            })
+        ));
+        assert!(matches!(
+            ChatThread::upgrade(0, Value::Null),
+            Err(SchemaError::Unsupported { found: 0, .. })
+        ));
+    }
+}
