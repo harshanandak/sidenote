@@ -451,3 +451,7 @@ pub(in crate::ui) fn scene(s: &mut State, running: bool) {
         chosen: Some(languages[4]),
     });
 }
+
+#[cfg(test)]
+#[path = "transcribe_toast_tests.rs"]
+mod toast_tests;
