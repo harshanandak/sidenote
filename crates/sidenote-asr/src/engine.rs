@@ -836,11 +836,12 @@ fn drop_subtitle_credit(transcript: &mut transcribe_cpp::Transcript) {
         .map_or(0, |segment| segment.first_word.max(0) as usize);
     let mut popped = 0;
     while removed > 0 && transcript.words.len() > floor {
-        let Some(word) = transcript.words.last() else {
+        let Some(word) = transcript.words.last_mut() else {
             break;
         };
         let tokens = token_count(&word.text);
         if tokens > removed {
+            word.text = without_last_tokens(&word.text, removed);
             break;
         }
         removed -= tokens;
@@ -1333,6 +1334,13 @@ mod tests {
         assert_eq!(split.segments[0].text, "On se voit demain.");
         assert_eq!(split.segments[0].n_words, 4);
         assert_eq!(words(&split), ["On", "se", "voit", "demain."]);
+
+        let mut spaceless = transcript(&["会议改到明天。谢谢观看。"]);
+        drop_subtitle_credit(&mut spaceless);
+        assert_eq!(spaceless.text, "会议改到明天。");
+        assert_eq!(spaceless.segments[0].text, "会议改到明天。");
+        assert_eq!(spaceless.segments[0].n_words, 1);
+        assert_eq!(words(&spaceless), ["会议改到明天。"]);
 
         let mut speech = transcript(&["Sous-titrage Société Radio-Canada, c'est la fin."]);
         let before = speech.clone();
