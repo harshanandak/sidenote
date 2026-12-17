@@ -4201,13 +4201,12 @@ mod tests {
     #[test]
     fn tail_only_audio_still_lands_on_the_track() {
         let root = tempfile::tempdir().unwrap();
+        let (ended, capture_ended) = mpsc::channel();
         let recorder = fixture_recorder(
             root.path(),
-            Some(Box::new(FixtureSource::new(
-                Source::Microphone,
-                48_000,
-                &[0.2_f32; 48],
-                48,
+            Some(Box::new(ObservedEndSource::new(
+                FixtureSource::new(Source::Microphone, 48_000, &[0.2_f32; 48], 48),
+                ended,
             ))),
             None,
         );
@@ -4219,6 +4218,10 @@ mod tests {
                 ..StartRequest::default()
             })
             .unwrap();
+        // Stop discards packets that capture has not taken yet.
+        capture_ended
+            .recv_timeout(Duration::from_secs(10))
+            .expect("capture to take the packet");
         recorder.stop(&id).unwrap();
         let manifest = read_manifest(&root.path().join(id.as_str()));
         assert!(manifest.microphone.samples > 0, "{manifest:?}");
