@@ -5,7 +5,9 @@
 
   "crates/sidenote-recorder/src/asr_client.rs": "5f519c2159537672484a6c39d2bcfb41123c5b3ff5045793570ee3a90f3bdded",
 
-  "crates/sidenote-recorder/src/capture/pipewire.rs": "ecdaec49256fa367bba367649af494d906633b55bec1d0b9c9d0c06d5716d2be",
+  "crates/sidenote-recorder/src/capture/pipewire.rs": "9c4396708fcc9148c8c8284abb03ceb4c4d48950562afac65b70b63b903f0a47",
+
+  "crates/sidenote-recorder/src/capture/pipewire/graph.rs": "4babbee882a0dc55b2213f05e62b210659d9adae5e5eb68dde6d5e81f28ab270",
 
   "crates/sidenote-recorder/src/capture/process_loopback.rs": "b2d3170e2e11ef9bfbbf1d2ded48330d66ac6a131247405ba53553f1f0f08711",
 
