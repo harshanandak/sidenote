@@ -3435,6 +3435,58 @@ $script:migrated = $false
     }
 
     #[test]
+    fn fast_update_fits_its_limit_when_task_commands_are_slow() {
+        let root = tempfile::tempdir().unwrap();
+        let started = Instant::now();
+        let clock = std::cell::Cell::new(started);
+        let result = reconcile_installed(
+            root.path(),
+            started,
+            ReconciliationBudget::FastUpdate,
+            |_, deadline| {
+                // Measured on a laptop: each PowerShell task command took about 3.6 s.
+                let finished = clock.get() + Duration::from_millis(3600);
+                clock.set(finished.min(deadline));
+                if finished > deadline {
+                    Err(ListenerTaskError::TimedOut)
+                } else {
+                    Ok(())
+                }
+            },
+            |_| panic!("the fast hook must defer the pipeline"),
+            |_| panic!("the fast hook must not wait for readiness"),
+            |status| serde_json::json!(status),
+        );
+        assert!(
+            result.is_ok(),
+            "slow task commands failed the hook: {result:?}"
+        );
+        assert!(clock.get() - started <= UPDATE_HOOK_WORK_LIMIT);
+    }
+
+    #[test]
+    fn fast_update_refuses_a_task_that_changes_after_its_check() {
+        let root = tempfile::tempdir().unwrap();
+        let result = reconcile_installed(
+            root.path(),
+            Instant::now(),
+            ReconciliationBudget::FastUpdate,
+            |mode, _| {
+                let task = match mode {
+                    ListenerTaskMode::Preflight => "none",
+                    _ => "foreign-owner",
+                };
+                mock_install_task(root.path(), task, mode)
+            },
+            |_| panic!("the fast hook must defer the pipeline"),
+            |_| panic!("the fast hook must not wait for readiness"),
+            |status| serde_json::json!(status),
+        );
+        assert!(result.is_err());
+        assert!(!root.path().join("task-operations").exists());
+    }
+
+    #[test]
     fn fast_update_still_fails_on_task_rejection_or_io() {
         for (scenario, expected) in [
             ("preflight", ListenerTaskError::OtherUser.message()),
