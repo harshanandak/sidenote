@@ -720,6 +720,11 @@ fn workspace_switcher_section(s: &State, p: Palette) -> El {
     } else {
         core::SidebarMode::Chats
     };
+    let seg_p = Palette {
+        bg: p.sel,
+        segment_on: p.sel,
+        ..p
+    };
     let header = if projects_on {
         let segs = [
             (core::SidebarMode::Projects, "Projects", "nav-mode-projects"),
@@ -730,11 +735,11 @@ fn workspace_switcher_section(s: &State, p: Palette) -> El {
             let selected = mode == target;
             segment(
                 "nav-workspace-mode",
-                segment_label(label, selected, SegmentedVariant::Compact, p),
+                segment_label(label, selected, SegmentedVariant::Compact, seg_p),
                 None,
                 selected,
                 SegmentedVariant::Compact,
-                p,
+                seg_p,
             )
             .key(key)
             .grow(Space::X1)
@@ -742,7 +747,7 @@ fn workspace_switcher_section(s: &State, p: Palette) -> El {
             .help("Switch with Ctrl+Shift+L")
             .on_press(move |s: &mut State| s.set_sidebar_mode(target))
         });
-        segmented_track(segs, SegmentedVariant::Compact, p).w_full()
+        segmented_track(segs, SegmentedVariant::Compact, seg_p).w_full()
     } else {
         row()
             .w_full()
