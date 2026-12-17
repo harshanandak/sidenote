@@ -101,6 +101,136 @@ fn text(path: PathBuf) -> String {
     fs::read_to_string(path).unwrap()
 }
 
+const SUMMARY: &str = r#"{"title":"Map","verify":["Print the map"]}"#;
+
+fn notes_settings() -> notes::NotesSettings {
+    notes::NotesSettings {
+        helper: Some(notes::Helper::Claude),
+        enabled_at_ms: Some(1),
+        ..Default::default()
+    }
+}
+
+/// A summary whose regeneration failed and is due to run again.
+fn due_retry(f: &Fixture, meeting: &Meeting) -> PathBuf {
+    let root = f.root.path();
+    fs::write(meeting.folder.join("english-summary.json"), SUMMARY).unwrap();
+    recording_guard::keep_in(root, &meeting.id).unwrap();
+    regenerate(f, meeting).unwrap();
+    let path = root.join(format!("local/notes-jobs/{}.json", meeting.id));
+    let mut job: serde_json::Value = serde_json::from_str(&text(path.clone())).unwrap();
+    assert_eq!(job["replace_summary"], true);
+    job["state"] = "backend_error".into();
+    job["next_try_ms"] = 1.into();
+    job["exit"] = serde_json::Value::Null;
+    job["next_try_at"] = 1.into();
+    fs::write(&path, job.to_string()).unwrap();
+    path
+}
+
+fn regenerate(f: &Fixture, meeting: &Meeting) -> io::Result<notes::Admission> {
+    let mode = Some(notes::Request::TryAgain);
+    let (root, settings) = (f.root.path(), notes_settings());
+    notes::queue::enqueue_request(root, &f.recordings(), &meeting.id, mode, &settings, true)
+}
+
+/// Leaves the meeting as a stop would after `next` is written and before the swap is finished.
+fn stop_midway(f: &Fixture, meeting: &Meeting, words: &str) {
+    let recordings = f.recordings();
+    let target = Target::open(f.root.path(), &recordings, meeting)
+        .ok()
+        .unwrap();
+    let nowhere = PartFiles {
+        id: "100-1/manifest.json".into(),
+        live: Some("no folder to put this in".into()),
+        ..PartFiles::default()
+    };
+    let (mut current, mut next) = (target.read().unwrap(), target.read().unwrap());
+    next.parts[0].live = Some(words.into());
+    next.parts.push(nowhere.clone());
+    current.parts.insert(0, nowhere);
+    assert!(target.replace(&current, &next, "failed").is_err());
+    drop(target);
+    let swapping = meeting.folder.join(SWAPPING);
+    let mut saved: Saved = serde_json::from_str(&text(swapping.clone())).unwrap();
+    saved.parts.remove(0);
+    fs::write(swapping, serde_json::to_vec(&saved).unwrap()).unwrap();
+    assert_eq!(text(meeting.folder.join(LIVE)), words);
+}
+
+#[test]
+fn a_stopped_swap_is_undone_without_losing_the_older_transcript() {
+    let f = Fixture::new();
+    let meeting = f.plain();
+    let folder = &meeting.folder;
+    assert_eq!(f.run(&meeting, "naye shabd"), Ok(true));
+    let shown = text(folder.join(LIVE));
+    stop_midway(&f, &meeting, "half");
+    assert!(has_previous(&meeting));
+    f.restore(&meeting).unwrap();
+    assert_eq!(text(folder.join(LIVE)), shown);
+    assert!(!folder.join(SWAPPING).exists());
+    f.restore(&meeting).unwrap();
+    assert_eq!(text(folder.join(LIVE)), OLD);
+
+    stop_midway(&f, &meeting, "half");
+    assert_eq!(f.run(&meeting, "aur shabd"), Ok(true));
+    f.restore(&meeting).unwrap();
+    assert_eq!(text(folder.join(LIVE)), OLD);
+}
+
+#[test]
+fn a_notes_retry_waits_for_a_stopped_swap() {
+    let f = Fixture::new();
+    let meeting = f.plain();
+    let root = f.root.path();
+    let job = due_retry(&f, &meeting);
+    let summary = || text(meeting.folder.join("english-summary.json"));
+    let work = || {
+        notes::queue::drain_fake_summary(root, &f.recordings(), &notes_settings()).unwrap();
+    };
+    stop_midway(&f, &meeting, &OLD.repeat(2));
+    work();
+    assert_eq!(summary(), SUMMARY);
+    assert!(regenerate(&f, &meeting).is_err());
+    work();
+    assert_eq!(summary(), SUMMARY);
+
+    f.restore(&meeting).unwrap();
+    assert!(text(job).contains("backend_error"));
+    work();
+    assert!(summary().contains("Synthetic"), "the retry runs afterwards");
+}
+
+#[test]
+fn a_failed_swap_keeps_a_waiting_notes_retry() {
+    let f = Fixture::new();
+    let meeting = f.plain();
+    let job = due_retry(&f, &meeting);
+    let recordings = f.recordings();
+    let target = Target::open(f.root.path(), &recordings, &meeting)
+        .ok()
+        .unwrap();
+    let current = target.read().unwrap();
+    let mut broken = current.clone();
+    broken.parts.push(PartFiles {
+        id: "100-1/manifest.json".into(),
+        live: Some("no folder to put this in".into()),
+        ..PartFiles::default()
+    });
+    assert!(target.replace(&current, &broken, "failed").is_err());
+    drop(target);
+    let after: serde_json::Value = serde_json::from_str(&text(job.clone())).unwrap();
+    assert_eq!(after["state"], "backend_error");
+    assert_eq!(after["next_try_ms"], 1);
+    assert_eq!(after["replace_summary"], true);
+    let revision = super::super::recording_source::revision::input(&meeting.folder).unwrap();
+    assert_eq!(after["input_revision"], revision);
+
+    assert_eq!(f.run(&meeting, "naye shabd"), Ok(true));
+    assert!(text(job).contains("\"done\""), "a new transcript ends it");
+}
+
 #[test]
 fn a_new_transcript_keeps_notes_and_names_and_can_be_undone() {
     let f = Fixture::new();
@@ -117,6 +247,7 @@ fn a_new_transcript_keeps_notes_and_names_and_can_be_undone() {
     assert_eq!(f.run_with(&meeting, "naye shabd", &handle), Ok(true));
     assert_eq!(handle.percent(), 100);
     let after = Meeting::load(&folder).unwrap();
+    assert!(!after.lines.is_empty());
     assert!(after.lines.iter().all(|line| line.text.contains("naye")));
     assert!(after.lines.iter().all(|line| line.who == "Asha"));
     assert!(!text(folder.join(LIVE)).contains("Old words"));
@@ -197,6 +328,48 @@ fn every_part_of_a_resumed_meeting_is_replaced() {
     assert_eq!(text(view.join(READABLE)), shown);
     f.restore(&meeting).unwrap();
     assert_eq!(text(view.join(READABLE)), joined);
+}
+
+#[test]
+fn a_part_that_loses_its_words_keeps_the_old_ones() {
+    let f = Fixture::new();
+    let (first, second) = (f.part("100-1"), f.part("200-2"));
+    let mut session = meeting_parts::Meeting {
+        id: "100-1".into(),
+        parts: ["100-1", "200-2"]
+            .map(|id| Part {
+                id: id.into(),
+                started_ms: 100,
+                duration_ms: 20_000,
+            })
+            .into(),
+        phase: Phase::Ended,
+        ..Default::default()
+    };
+    session.save(f.root.path()).unwrap();
+    let view = session
+        .prepare_notes(f.root.path(), &f.recordings())
+        .unwrap();
+    fs::write(view.join("english-summary.json"), "{}").unwrap();
+    let meeting = Meeting::load(&view).unwrap();
+    let parts = std::cell::Cell::new(0);
+    let made = run_in(
+        f.root.path(),
+        &f.recordings(),
+        &meeting,
+        "hi",
+        &Handle::default(),
+        &|| {
+            parts.set(parts.get() + 1);
+            let words = if parts.get() == 1 { "naye shabd" } else { "" };
+            Box::new(move || Ok(Box::new(Speaks(words))))
+        },
+    );
+    assert_eq!(made, Ok(false), "the user is told some audio was missed");
+    assert!(text(first.join(LIVE)).contains("naye shabd"));
+    assert_eq!(text(second.join(LIVE)), OLD);
+    let joined = text(view.join(READABLE));
+    assert!(joined.contains("naye shabd") && joined.contains("Old words"));
 }
 
 #[test]

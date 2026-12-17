@@ -459,5 +459,19 @@ mod tests {
         labels.apply_routed(&mut routed);
         let who: Vec<_> = routed.original_lines().into_iter().map(|l| l.who).collect();
         assert_eq!(who, ["Asha", "Ravi"]);
+
+        routed.segments[0].sources[0].chunk.speaker = Some("Ana_Lee".into());
+        labels.rename("Ana Lee", "Meera");
+        labels.apply_routed(&mut routed);
+        assert_eq!(routed.original_lines()[0].who, "Meera");
+    }
+
+    #[test]
+    fn a_recorded_name_with_a_colon_is_read_whole() {
+        let label = |line: &'static str| split_line(line).map(|(_, label)| &line[label]);
+        assert_eq!(label("[00:00:01] Ana:_PM (English): Hi"), Some("Ana:_PM"));
+        assert_eq!(label("[00:00:01] Them: Hi (again)"), Some("Them"));
+        assert_eq!(label("[00:00:01] Them: (laughs)"), Some("Them"));
+        assert_eq!(label("[00:00:01] Them (English): Hi"), Some("Them"));
     }
 }
