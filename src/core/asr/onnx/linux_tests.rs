@@ -38,6 +38,11 @@ pub(crate) fn fetch(name: &str, url: &str, sha: &str) -> Vec<u8> {
     if let Some(bytes) = valid_cached(&cached, sha) {
         return bytes;
     }
+    assert!(
+        std::env::var_os("SIDENOTE_TEST_FIXTURES_OFFLINE").is_none(),
+        "pinned {name} cache is missing or mismatched at {}",
+        cached.display()
+    );
     let response = ureq::get(url)
         .config()
         .http_status_as_error(false)
@@ -106,32 +111,10 @@ pub(crate) fn silero_store() -> (tempfile::TempDir, ModelStore) {
     (temp, store)
 }
 
-fn pinned_wav_path() -> PathBuf {
-    fixtures().join(format!("test_silero_vad.{}.wav", WAV.1))
-}
-
 pub(crate) fn test_wav() -> Vec<f32> {
-    let cached = pinned_wav_path();
-    if valid_cached(&cached, WAV.1).is_none() {
-        assert!(
-            std::env::var_os("SIDENOTE_TEST_WAV_OFFLINE").is_none(),
-            "pinned test_silero_vad.wav cache is missing or mismatched at {}",
-            cached.display()
-        );
-        let bytes = fetch(
-            "test_silero_vad.wav",
-            &format!("{RELEASE}/{}", WAV.0),
-            WAV.1,
-        );
-        crate::core::store_io::atomic_write(&cached, &bytes).unwrap();
-    }
-    let bytes = fs::read(&cached).unwrap();
-    assert_eq!(
-        sha256(&bytes),
-        WAV.1,
-        "cached test_silero_vad.wav does not match its pinned sha256"
-    );
-    read_wav(&cached).unwrap()
+    let name = format!("test_silero_vad.{}.wav", WAV.1);
+    fetch(&name, &format!("{RELEASE}/{}", WAV.0), WAV.1);
+    read_wav(&fixtures().join(name)).unwrap()
 }
 
 #[test]

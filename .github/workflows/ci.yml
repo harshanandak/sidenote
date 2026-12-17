@@ -19,6 +19,10 @@ env:
   CARGO_CACHE_SCHEMA: v6
   VAD_WAV_URL: https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/test_silero_vad.wav
   VAD_WAV_SHA256: 89f17d9c94c4b31eb320f424628bcbc920abaddbee6e2760fd868bfb1d9a2e47
+  ORT_TARBALL_URL: https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.1/sherpa-onnx-v2.0.1-linux-x64-shared-no-tts.tar.bz2
+  ORT_TARBALL_SHA256: b3b095f619059d54914027ff38f8a0a132ea3bbc5df32a212a9743a8bd1467b2
+  VAD_MODEL_URL: https://huggingface.co/handy-computer/silero-vad-v6.2-gguf/resolve/a9b2d61c20ae4ddf3644edb34969e8185a485448/silero-vad-v6.2-F32.gguf
+  VAD_MODEL_SHA256: 0d871a800c420fdd5d1b17a3aea4296d1c39608f0ff4a9295eb76457eb1c88e6
 
 jobs:
   changes:
@@ -64,38 +68,16 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Restore public VAD wav cache
+      - name: Restore public test fixture cache
         uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
         id: vad-wav-cache
         with:
-          path: target/l1-fixtures/test_silero_vad.${{ env.VAD_WAV_SHA256 }}.wav
-          key: vad-wav-${{ env.VAD_WAV_SHA256 }}
-      - name: Verify cached public VAD wav
-        if: steps.vad-wav-cache.outputs.cache-hit == 'true'
-        shell: bash
-        run: |
-          python3 - <<'PY'
-          import hashlib
-          import os
-          from pathlib import Path
-          import sys
-
-          expected = os.environ["VAD_WAV_SHA256"]
-          path = Path("target/l1-fixtures") / f"test_silero_vad.{expected}.wav"
-          if not path.is_file():
-              raise SystemExit(f"cached test_silero_vad.wav is missing at {path}")
-          body = path.read_bytes()
-          actual = hashlib.sha256(body).hexdigest()
-          if actual != expected:
-              print(
-                  f"cached test_silero_vad.wav hash mismatch: bytes={len(body)} "
-                  f"sha256={actual} expected={expected}",
-                  file=sys.stderr,
-              )
-              raise SystemExit(1)
-          print(f"cached test_silero_vad.wav verified: bytes={len(body)} sha256={actual}")
-          PY
-      - name: Fetch and verify public VAD wav
+          path: &fixture-paths |
+            target/l1-fixtures/test_silero_vad.${{ env.VAD_WAV_SHA256 }}.wav
+            target/l1-fixtures/runtime.tar.bz2
+            target/l1-fixtures/silero-vad-v6.2-F32.gguf
+          key: linux-fixtures-${{ env.VAD_WAV_SHA256 }}-${{ env.ORT_TARBALL_SHA256 }}-${{ env.VAD_MODEL_SHA256 }}
+      - name: Fetch and verify public test fixtures
         if: steps.vad-wav-cache.outputs.cache-hit != 'true'
         shell: bash
         run: |
@@ -103,56 +85,82 @@ jobs:
           import hashlib
           import os
           from pathlib import Path
-          import sys
           import urllib.error
           import urllib.request
 
-          expected = os.environ["VAD_WAV_SHA256"]
-          request = urllib.request.Request(
-              os.environ["VAD_WAV_URL"], headers={"User-Agent": "sidenote-ci"}
-          )
-          try:
-              response = urllib.request.urlopen(request, timeout=30)
-          except urllib.error.HTTPError as error:
-              response = error
-          except Exception as error:
-              raise SystemExit(f"test_silero_vad.wav download failed before hash verification: {error}")
-          with response:
-              status = response.getcode()
-              content_type = response.headers.get("content-type", "<missing>")
-              body = response.read((256 << 20) + 1)
-          if len(body) > 256 << 20:
-              raise SystemExit("test_silero_vad.wav exceeds the 256 MiB fixture limit")
-          actual = hashlib.sha256(body).hexdigest()
-          if actual != expected:
-              print(
-                  "test_silero_vad.wav hash mismatch: "
-                  f"status={status} content-type={content_type} bytes={len(body)} "
-                  f"sha256={actual} expected={expected}",
-                  file=sys.stderr,
-              )
-              raise SystemExit(1)
-          out = Path("target/l1-fixtures") / f"test_silero_vad.{expected}.wav"
-          out.parent.mkdir(parents=True, exist_ok=True)
-          temporary = out.with_name(out.name + ".tmp")
-          temporary.write_bytes(body)
-          os.replace(temporary, out)
-          print(f"test_silero_vad.wav verified: bytes={len(body)} sha256={actual}")
+          env = os.environ
+          fixtures = {
+              f"test_silero_vad.{env['VAD_WAV_SHA256']}.wav": (env["VAD_WAV_URL"], env["VAD_WAV_SHA256"]),
+              "runtime.tar.bz2": (env["ORT_TARBALL_URL"], env["ORT_TARBALL_SHA256"]),
+              "silero-vad-v6.2-F32.gguf": (env["VAD_MODEL_URL"], env["VAD_MODEL_SHA256"]),
+          }
+          folder = Path("target/l1-fixtures")
+          folder.mkdir(parents=True, exist_ok=True)
+          for name, (url, expected) in fixtures.items():
+              request = urllib.request.Request(url, headers={"User-Agent": "sidenote-ci"})
+              try:
+                  response = urllib.request.urlopen(request, timeout=30)
+              except urllib.error.HTTPError as error:
+                  response = error
+              except Exception as error:
+                  raise SystemExit(f"{name} download failed before hash verification: {error}")
+              with response:
+                  status = response.getcode()
+                  content_type = response.headers.get("content-type", "<missing>")
+                  body = response.read((256 << 20) + 1)
+              if len(body) > 256 << 20:
+                  raise SystemExit(f"{name} exceeds the 256 MiB fixture limit")
+              actual = hashlib.sha256(body).hexdigest()
+              if actual != expected:
+                  raise SystemExit(
+                      f"{name} hash mismatch: status={status} content-type={content_type} "
+                      f"bytes={len(body)} sha256={actual} expected={expected}"
+                  )
+              temporary = folder / f"{name}.tmp"
+              temporary.write_bytes(body)
+              os.replace(temporary, folder / name)
+              print(f"{name} fetched: bytes={len(body)} sha256={actual}")
           PY
-      - name: Save public VAD wav cache
+      - name: Verify public test fixtures
+        shell: bash
+        run: &verify-fixtures |
+          python3 - <<'PY'
+          import hashlib
+          import os
+          from pathlib import Path
+
+          env = os.environ
+          fixtures = {
+              f"test_silero_vad.{env['VAD_WAV_SHA256']}.wav": env["VAD_WAV_SHA256"],
+              "runtime.tar.bz2": env["ORT_TARBALL_SHA256"],
+              "silero-vad-v6.2-F32.gguf": env["VAD_MODEL_SHA256"],
+          }
+          for name, expected in fixtures.items():
+              path = Path("target/l1-fixtures") / name
+              if not path.is_file():
+                  raise SystemExit(f"{name} is missing at {path}")
+              body = path.read_bytes()
+              actual = hashlib.sha256(body).hexdigest()
+              if actual != expected:
+                  raise SystemExit(
+                      f"{name} hash mismatch: bytes={len(body)} sha256={actual} expected={expected}"
+                  )
+              print(f"{name} verified: bytes={len(body)} sha256={actual}")
+          PY
+      - name: Save public test fixture cache
         uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
         if: >-
           success() && github.event_name == 'push' &&
           github.ref == 'refs/heads/main' &&
           steps.vad-wav-cache.outputs.cache-hit != 'true'
         with:
-          path: target/l1-fixtures/test_silero_vad.${{ env.VAD_WAV_SHA256 }}.wav
+          path: *fixture-paths
           key: ${{ steps.vad-wav-cache.outputs.cache-primary-key }}
-      - name: Publish public VAD wav
+      - name: Publish public test fixtures
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: vad-test-wav-${{ env.VAD_WAV_SHA256 }}
-          path: target/l1-fixtures/test_silero_vad.${{ env.VAD_WAV_SHA256 }}.wav
+          name: linux-test-fixtures
+          path: *fixture-paths
           if-no-files-found: error
           retention-days: 7
 
@@ -170,40 +178,19 @@ jobs:
       RUSTUP_TOOLCHAIN: stable
       CARGO_BUILD_TARGET: x86_64-unknown-linux-gnu
       CI_TEST_SHARD: ${{ matrix.shard }}
-      SIDENOTE_TEST_WAV_OFFLINE: '1'
+      SIDENOTE_TEST_FIXTURES_OFFLINE: '1'
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
-      - name: Restore public VAD wav fixture
+      - name: Restore public test fixtures
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: vad-test-wav-${{ env.VAD_WAV_SHA256 }}
+          name: linux-test-fixtures
           path: target/l1-fixtures
-      - name: Verify public VAD wav fixture
+      - name: Verify downloaded test fixtures
         shell: bash
-        run: |
-          python3 - <<'PY'
-          import hashlib
-          import os
-          from pathlib import Path
-          import sys
-
-          expected = os.environ["VAD_WAV_SHA256"]
-          path = Path("target/l1-fixtures") / f"test_silero_vad.{expected}.wav"
-          if not path.is_file():
-              raise SystemExit(f"downloaded test_silero_vad.wav is missing at {path}")
-          body = path.read_bytes()
-          actual = hashlib.sha256(body).hexdigest()
-          if actual != expected:
-              print(
-                  f"downloaded test_silero_vad.wav hash mismatch: bytes={len(body)} "
-                  f"sha256={actual} expected={expected}",
-                  file=sys.stderr,
-              )
-              raise SystemExit(1)
-          print(f"downloaded test_silero_vad.wav verified: bytes={len(body)} sha256={actual}")
-          PY
+        run: *verify-fixtures
       - name: Check Linux process and filesystem boundaries
         # Keep the Linux checks on baseline when the stable ASR test shard is omitted.
         if: &linux_checks >-
