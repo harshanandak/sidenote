@@ -1855,6 +1855,14 @@ fn clear_saved_microphone_if_absent(s: &mut State) {
 
 const ALL_SYSTEM_AUDIO: &str = "All system audio";
 
+/// The system-source row's help. Windows records the chosen app's whole
+/// process tree, and both platforms know an app only by its file name.
+const SYSTEM_SOURCE_HELP: &str = if cfg!(windows) {
+    "Capture all system audio, or one application playing now. Programs that app starts, or others with the same file name, may be recorded too."
+} else {
+    "Capture all system audio, or one application playing now. Other programs with the same file name may be recorded too."
+};
+
 /// Select labels for `devices`, keyed by endpoint id: duplicate names are
 /// disambiguated with their id so picking a label always picks one device.
 fn microphone_options(devices: &[(String, String)]) -> Vec<String> {
@@ -2071,7 +2079,7 @@ fn recording_audio(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
                 s,
                 "recorder-system-source-row",
                 "System audio source",
-                "Capture all system audio, or only one application playing now.",
+                SYSTEM_SOURCE_HELP,
                 system_source_select,
                 true,
                 p,
@@ -5932,6 +5940,13 @@ pub(in crate::ui) mod tests {
         state.hex.shell.recorder_apps_loaded = true;
         let mut rt = settings_runtime(state, (1334.0, 900.0));
         assert!(rt.find("recorder-system-source-row").is_some());
+        let says = |text: &str| {
+            rt.elements()
+                .iter()
+                .any(|e| e.text.as_deref().is_some_and(|shown| shown.contains(text)))
+        };
+        assert!(says("same file name"));
+        assert_eq!(says("Programs that app starts"), cfg!(windows));
         tap_key(&mut rt, "recorder-system-audio-toggle");
         assert!(rt.find("recorder-system-source-row").is_none());
         tap_key(&mut rt, "recorder-system-audio-toggle");
