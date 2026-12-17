@@ -35,21 +35,18 @@ fn isolated(command: &mut Command, script: &mut String, home: &Path) {
 }
 
 fn fast_hook(directory: &Path) -> Result<bool, String> {
-    let started = std::cell::Cell::new(false);
-    let result = reconcile_installed(
+    reconcile_installed(
         directory,
         Run::new("after_update_fast", Instant::now()),
         ReconciliationBudget::FastUpdate,
         |mode, _| {
-            started.set(started.get() || matches!(mode, ListenerTaskMode::Start));
+            assert!(matches!(mode, ListenerTaskMode::Preflight));
             Ok(())
         },
         |_| panic!("fast hook launched the pipeline installer"),
         |_| panic!("fast hook waited for listener readiness"),
         |_| serde_json::Value::Null,
-    );
-    assert!(started.get(), "fast hook did not start the listener");
-    result
+    )
 }
 
 fn restarted_hook(
