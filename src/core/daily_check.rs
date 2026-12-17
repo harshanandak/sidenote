@@ -563,6 +563,28 @@ struct PromptCounts {
     /// Past reports dropped to fit the input limit.
     reports_cut: usize,
 }
+impl PromptCounts {
+    /// Notes on what was left out: gaps that make the comparison incomplete, then the rest.
+    /// Without the newest past report the model cannot name the findings it would resolve.
+    fn omissions(&self) -> (Vec<String>, Vec<String>) {
+        let (mut gaps, mut notes) = (Vec::new(), Vec::new());
+        if self.meetings_cut > 0 {
+            gaps.push(MEETINGS_CUT.into());
+        }
+        if self.reports_cut > 0 {
+            let target = if self.reports == 0 {
+                &mut gaps
+            } else {
+                &mut notes
+            };
+            target.push(format!(
+                "{} older daily reports were left out because this check reached its input limit.",
+                self.reports_cut
+            ));
+        }
+        (gaps, notes)
+    }
+}
 
 /// The meeting a `[[id@m:ss]]` citation names.
 fn cited_meeting(source: &str) -> Option<&str> {
@@ -1148,16 +1170,16 @@ fn execute(runner_name: &str, dry_run: bool, force: bool) -> io::Result<Option<D
         .at(Stage::CheckInput)?;
     let (prompt_bytes, task_count) = (prompt.len(), sent.tasks);
     log_line(&format!(
-        "prompt meetings in={} (older, summary only={}) out={}; tasks={task_count}; over the limit: meetings={} past reports={}",
+        "prompt meetings in={} (older, summary only={}) out={}; tasks={task_count}; past reports in={} out={}; meetings over the limit={}",
         sent.meetings_in,
         sent.summaries_only,
         sent.meetings_out,
-        sent.meetings_cut,
-        sent.reports_cut
+        sent.reports,
+        sent.reports_cut,
+        sent.meetings_cut
     ));
-    if sent.meetings_cut > 0 {
-        warnings.push(MEETINGS_CUT.into());
-    }
+    let (gaps, notes) = sent.omissions();
+    warnings.extend(gaps);
     let runner = daily_runner(runner_name, &kb.path, &memory_dir)
         .map_err(|e| Stage::CheckRunner.error(invalid(&e)))?;
     if dry_run {
@@ -1214,19 +1236,12 @@ fn execute(runner_name: &str, dry_run: bool, force: bool) -> io::Result<Option<D
         },
         log_line,
     )?;
-    let mut coverage_warnings = warnings.clone();
-    if sent.reports_cut > 0 {
-        coverage_warnings.push(format!(
-            "{} older daily reports were left out because this check reached its input limit.",
-            sent.reports_cut
-        ));
-    }
     content.coverage = Coverage {
         meeting_count: sent.meetings_in,
         task_count,
         kb_revision: kb.revision.clone(),
         kb_captured_at: kb.captured_at.clone(),
-        warnings: coverage_warnings,
+        warnings: warnings.iter().cloned().chain(notes).collect(),
     };
     let memory_updated = false;
     let report = DailyCheck {
@@ -1459,6 +1474,23 @@ mod reliability_tests {
         assert_eq!((counts.meetings_in, counts.meetings_cut), (2, 1));
         assert_eq!(counts.reports, 1);
         assert_eq!(data["input_warnings"], json!([MEETINGS_CUT]));
+    }
+    #[test]
+    fn prompt_omissions_only_make_the_comparison_incomplete_when_input_is_missing() {
+        let omissions = |meetings_cut, reports, reports_cut| {
+            let (gaps, notes) = PromptCounts {
+                meetings_cut,
+                reports,
+                reports_cut,
+                ..PromptCounts::default()
+            }
+            .omissions();
+            (gaps.len(), notes.len())
+        };
+        assert_eq!(omissions(0, 7, 0), (0, 0));
+        assert_eq!(omissions(0, 5, 2), (0, 1));
+        assert_eq!(omissions(0, 0, 2), (1, 0));
+        assert_eq!(omissions(1, 5, 0), (1, 0));
     }
     #[test]
     fn prompt_counts_characters_not_bytes() {
