@@ -756,15 +756,25 @@ impl TaskStore {
                 },
             )
         })();
-        if result.is_err() {
-            let _ = fs::remove_file(&backup);
-            let _ = fs::remove_dir(
-                backup
-                    .parent()
-                    .ok_or_else(|| invalid("Invalid backup folder"))?,
-            );
-        }
-        let projects = result?;
+        let projects = match result {
+            Ok(projects) => projects,
+            Err(error) => {
+                let key = format!("area-operation:{id}");
+                let remove = sync_state::load_report::<Projects>(&self.root, "projects.json")
+                    .is_ok_and(|(projects, warning)| {
+                        !warning && !projects.other.contains_key(&key)
+                    });
+                if remove {
+                    let _ = fs::remove_file(&backup);
+                    let _ = fs::remove_dir(
+                        backup
+                            .parent()
+                            .ok_or_else(|| invalid("Invalid backup folder"))?,
+                    );
+                }
+                return Err(error);
+            }
+        };
         proof_boundary(&self.root, "published")?;
         let _ = cleanup_backups(&self.root, &projects);
         Ok(projects)
@@ -1052,4 +1062,145 @@ pub fn proof_boundary(root: &Path, stage: &str) -> io::Result<()> {
         std::thread::sleep(std::time::Duration::from_millis(2));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct ScopedPaths {
+        previous: Option<super::super::TestScopedPaths>,
+        _meetings: tempfile::TempDir,
+        _peers: tempfile::TempDir,
+    }
+    impl ScopedPaths {
+        fn begin(root: &Path) -> io::Result<Self> {
+            let meetings = tempfile::tempdir()?;
+            let peers = tempfile::tempdir()?;
+            let previous = super::super::set_test_scoped_paths((
+                Some(root.to_owned()),
+                Some(meetings.path().to_owned()),
+                Some(peers.path().to_owned()),
+            ));
+            Ok(Self {
+                previous,
+                _meetings: meetings,
+                _peers: peers,
+            })
+        }
+    }
+    impl Drop for ScopedPaths {
+        fn drop(&mut self) {
+            super::super::restore_test_scoped_paths(self.previous.take());
+        }
+    }
+
+    fn create_preview(store: &TaskStore) -> io::Result<Preview> {
+        store.preview_area(Action::Create {
+            name: "Fault tolerance".into(),
+        })
+    }
+
+    fn operation_backups(root: &Path) -> Vec<PathBuf> {
+        let base = root.join("local/area-operations");
+        let entries = match fs::read_dir(base) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Vec::new(),
+            Err(error) => panic!("backup folder should be readable: {error}"),
+        };
+        entries
+            .map(|entry| entry.unwrap().path().join("backup.json"))
+            .filter(|path| path.is_file())
+            .collect()
+    }
+
+    #[test]
+    fn post_link_publication_failure_keeps_the_area_backup() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let _scoped = ScopedPaths::begin(root.path())?;
+        let store = TaskStore::new(root.path().to_owned());
+        let preview = create_preview(&store)?;
+        store_io::publish_fault::arm();
+        let error = store.apply_area(&preview).unwrap_err();
+        assert_eq!(error.to_string(), "simulated post-link publish failure");
+        assert_eq!(operation_backups(root.path()).len(), 1);
+        let projects = store.load_projects()?;
+        assert!(
+            projects
+                .other
+                .keys()
+                .any(|key| key.starts_with("area-operation:"))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn pre_link_publication_failure_removes_the_area_backup() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let _scoped = ScopedPaths::begin(root.path())?;
+        let store = TaskStore::new(root.path().to_owned());
+        let preview = create_preview(&store)?;
+        store_io::publish_fault::arm_before_link();
+        let error = store.apply_area(&preview).unwrap_err();
+        assert_eq!(error.to_string(), "simulated pre-link publish failure");
+        assert!(operation_backups(root.path()).is_empty());
+        let projects = store.load_projects()?;
+        assert!(
+            !projects
+                .other
+                .keys()
+                .any(|key| key.starts_with("area-operation:"))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn publication_failure_with_an_incomplete_reload_keeps_the_area_backup() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let _scoped = ScopedPaths::begin(root.path())?;
+        let peer = "b".repeat(32);
+        let folder = root
+            .path()
+            .join("state")
+            .join(&peer)
+            .join(blake3::hash(b"projects.json").to_hex().to_string());
+        fs::create_dir_all(&folder)?;
+        let seen_at = chrono::Utc::now().timestamp();
+        for (file, marker) in [
+            (
+                "graph-format.json",
+                json!({
+                    "device": peer,
+                    "name": "peer",
+                    "app_version": env!("CARGO_PKG_VERSION"),
+                    "graph_format": 1,
+                    "chat_format": 0,
+                    "seen_at": seen_at,
+                }),
+            ),
+            (
+                "area-format.json",
+                json!({
+                    "device": peer,
+                    "name": "peer",
+                    "app_version": env!("CARGO_PKG_VERSION"),
+                    "area_format": 1,
+                    "seen_at": seen_at,
+                }),
+            ),
+        ] {
+            fs::write(
+                folder.parent().unwrap().join(file),
+                serde_json::to_vec(&marker)?,
+            )?;
+        }
+        fs::write(folder.join(format!("{}.json", "c".repeat(32))), b"not json")?;
+        let store = TaskStore::new(root.path().to_owned());
+        let preview = create_preview(&store)?;
+        store_io::publish_fault::arm_before_link();
+        let error = store.apply_area(&preview).unwrap_err();
+        assert_eq!(error.to_string(), "simulated pre-link publish failure");
+        assert_eq!(operation_backups(root.path()).len(), 1);
+        Ok(())
+    }
 }
