@@ -232,7 +232,6 @@ fn routing_pending_defers_within_the_current_drain_even_when_time_passes_next_tr
         let pass = passes.get() + 1;
         passes.set(pass);
         if pass > 1 {
-            // Simulate a slow write + queue scan that exceeds the 1 s next_try_at delay.
             clock.advance(2_000);
         }
         Ok(settings.clone())
