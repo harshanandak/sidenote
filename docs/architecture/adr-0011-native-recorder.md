@@ -98,6 +98,11 @@ Silero VAD; Vulkan with CPU fallback; no VC++ Redistributable.
 WASAPI microphone capture and loopback use the `windows` crate and `cpal` (Windows-only
 dependency), both of which build on windows-gnu. No `cpal` on Linux, so CI needs no ALSA.
 
+Windows records one application's system audio through WASAPI process loopback; Linux
+uses PipeWire's `pw-record` and `pw-dump` child processes for microphones, all system
+audio, and per-application output streams, linking no PipeWire library. A chosen
+application never falls back to all computer audio.
+
 ### D5. Hex is no longer a recording backend (amended 2026-12-12)
 
 Owner decision 2026-12-12: Sidenote records only with the built-in engine
@@ -106,7 +111,7 @@ Hex is never a recording backend, and no Hex install state, pin, connection,
 status, "Meetings in Hex" setting or auto-launch gates recording. Recording
 readiness keys off the built-in recorder alone: the speech worker beside the
 app, a GGUF model (Sidenote's own, or shared read-only from Hex's models
-folder), and Windows capture. This replaces the earlier "Hex stays, opt-in
+folder), and Windows or Linux capture. This replaces the earlier "Hex stays, opt-in
 only" decision. Sidenote keeps reading Hex's models
 (`sidenote_recorder::hex_models`) and meetings from `meetings_dir()`; the
 folder format in D1 is unchanged, so ingestion needs no change. There is no

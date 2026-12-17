@@ -935,6 +935,7 @@ impl State {
         s.hex.recorder_microphone = prefs.recorder_microphone.clone();
         s.hex.recorder_system_audio = prefs.recorder_system_audio;
         s.hex.recorder_discard_no_speech = prefs.recorder_discard_no_speech;
+        s.hex.recorder_system_source = prefs.recorder_system_source.clone();
         match core::relay_preview::Settings::load(&s.store.root) {
             Ok(settings) => {
                 s.hex.shell.relay_address = TextEdit::new(&settings.address);

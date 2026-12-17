@@ -3808,6 +3808,7 @@ version = "0.1.0"
 dependencies = [
  "cpal",
  "hound",
+ "libc",
  "rubato",
  "serde",
  "serde_json",

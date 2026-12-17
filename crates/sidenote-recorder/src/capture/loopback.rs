@@ -242,7 +242,7 @@ fn loopback<T: SizedSample + Send + 'static>(
 /// interpolation, emitting output on every pushed buffer. Loopback packets
 /// are stamped on arrival, so the rubato [`crate::dsp::Resampler`], which
 /// buffers a whole chunk and delays its output, is not used here.
-struct To16k {
+pub(crate) struct To16k {
     /// Input samples per output sample.
     step: f32,
     /// The device already runs at [`crate::ASR_SAMPLE_RATE`].
@@ -256,7 +256,7 @@ struct To16k {
 
 impl To16k {
     /// Returns `None` for a zero device rate.
-    fn new(rate: u32) -> Option<Self> {
+    pub(crate) fn new(rate: u32) -> Option<Self> {
         if rate == 0 {
             return None;
         }
@@ -269,7 +269,7 @@ impl To16k {
     }
 
     /// Resamples `samples`; the final input sample is held for the next call.
-    fn push(&mut self, samples: &[f32]) -> Vec<f32> {
+    pub(crate) fn push(&mut self, samples: &[f32]) -> Vec<f32> {
         if self.passthrough {
             return samples.to_vec();
         }
