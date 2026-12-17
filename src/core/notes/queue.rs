@@ -1035,6 +1035,7 @@ fn process(
                 parts: &capture.parts,
                 frames: &frames,
                 transcript: capture.transcript()?,
+                left_out: &capture.left_out,
             };
             let reading = joined::chosen_with(
                 root,

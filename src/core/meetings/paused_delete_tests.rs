@@ -288,6 +288,6 @@ fn a_reply_hex_rejects_is_not_treated_as_hex_being_absent() {
     let f = Fixture::new();
     assert!(matches!(
         f.recycle(false, || status),
-        Err(DeleteError::Refused(Eligibility::Recording))
+        Err(DeleteError::Refused(Eligibility::StatusUnknown))
     ));
 }

@@ -54,6 +54,16 @@ impl<'a> PreparedSnapshot<'a> {
     }
 }
 
+/// Ids of the parts a prepared manifest says notes were made without.
+pub(crate) fn left_out(manifest: &serde_json::Value) -> Vec<String> {
+    manifest["left_out_parts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|id| id.as_str().map(str::to_owned))
+        .collect()
+}
+
 /// Returns the exact UTF-8 payload for each saved part, in snapshot order.
 pub(crate) fn frames(bytes: &[u8], part_count: usize) -> io::Result<Vec<&str>> {
     if bytes.len() as u64 > MAX_BYTES {
@@ -94,6 +104,7 @@ pub(crate) struct Capture {
     pub(super) parts: Vec<Part>,
     transcript: Vec<u8>,
     pub(crate) baselines: Vec<u8>,
+    pub(crate) left_out: Vec<String>,
 }
 
 impl Capture {
@@ -120,12 +131,20 @@ impl Capture {
         valid_transcript(&transcript)?;
         let baselines = snapshot.baselines()?.ok_or(io::ErrorKind::NotFound)?;
         frames(&baselines, parts.len())?;
+        let left_out = left_out(&parsed);
+        if left_out
+            .iter()
+            .any(|id| !parts.iter().any(|part| &part.id == id))
+        {
+            return Err(store_io::invalid("Prepared recording input changed"));
+        }
         Ok(Self {
             manifest,
             ordered,
             parts,
             transcript,
             baselines,
+            left_out,
         })
     }
 
