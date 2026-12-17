@@ -2842,6 +2842,7 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         changed = true;
     }
     changed |= s.apply_recycle_result(tx);
+    changed |= s.memory_close_tick(tx);
     #[cfg(windows)]
     if window::meeting_icon::poll(s) {
         changed = true;
@@ -3628,6 +3629,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     meeting_delete::overlay(s, p, &mut layer);
     meeting::speaker_names::overlay(s, &k, p, &mut layer);
     meeting::transcribe_again::overlay(s, &k, p, &mut layer);
+    memory::close_guard::overlay(s, p, &mut layer);
     layer.extend(updates::notice(s, p));
     let root = rune_kit::root(app, layer).on_window_focus(window_focus);
     let root = if s.launch_preview.is_some() {
