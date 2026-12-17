@@ -164,7 +164,16 @@ curl() {
         https://github.com/fixture/sidenote/releases/tag/latest-main)
             [[ ${MOCK_AUTHENTICATED:-0} != 1 ]] || return 1
             if [[ -n ${REMOTE_STATE:-} ]]; then printf 'anonymous\n' >> "$REMOTE_STATE/release-page-reads"; fi
-            [[ ${RELEASE_PAGE_FAULT:-0} != 1 ]] || return 1
+            if [[ ${RELEASE_PAGE_FAULT:-0} == 1 ]]; then
+                while (( $# > 1 )); do
+                    if [[ $1 == --dump-header ]]; then
+                        printf '%s\r\n' 'HTTP/2 302' 'x-ratelimit-remaining: 41' '' 'HTTP/2 403' \
+                            'set-cookie: fixture-header-canary' 'X-RateLimit-Limit: 60' 'x-ratelimit-remaining: 0' '' > "$2"
+                    fi
+                    shift
+                done
+                return 22
+            fi
             printf 'Latest release page\n' ;;
         https://api.github.com/repos/fixture/sidenote/releases/assets/*|\
         https://github.com/fixture/sidenote/releases/download/latest-main/*)
@@ -188,6 +197,9 @@ curl() {
                 if [[ -n ${STALE_ALIAS_MANIFEST:-} && -s $WRITE_LOG ]]; then
                     printf '%s %s\n' "$id" "$name" >> "$REMOTE_STATE/asset-id-reads"
                 fi
+            elif [[ -n ${PUBLIC_DOWNLOAD_FAULT:-} && $name == *-latest-full.nupkg && "$*" == *--dump-header* ]]; then
+                if [[ $PUBLIC_DOWNLOAD_FAULT == refused ]]; then return 22; fi
+                printf 'not the proved package\n'; return
             elif [[ -n ${STALE_ALIAS_MANIFEST:-} || ${READBACK_FAULT:-} == unknown-id:* ]]; then
                 printf '%s\n' "$name" >> "$REMOTE_STATE/asset-alias-reads"
                 if [[ $name == SHA256SUMS && -s $WRITE_LOG && -n ${STALE_ALIAS_MANIFEST:-} ]]; then
@@ -1006,7 +1018,9 @@ baseline_advance_cases() {
 
 assert_asset_id_reads() {
     local asset name id
-    [[ ! -e $state/asset-alias-reads && -s $state/asset-id-reads ]]
+    local -a package=("$1"/*-latest-full.nupkg)
+    # Only the uniquely named package may be read through its public download link.
+    [[ $(<"$state/asset-alias-reads") == "${package[0]##*/}" && -s $state/asset-id-reads ]]
     for asset in "$1"/*; do
         name=${asset##*/}
         id=$(stat -c %i -- "$remote/$name")
@@ -1283,6 +1297,22 @@ $'x-accepted-github-permissions: contents=write; contents=write, workflows=write
         ASSET_DIR="$candidate" RELEASE_PAGE_FAULT=1
     [[ $(wc -l < "$state/release-page-reads") == 4 && $(<"$state/readback-pauses") == $'5\n5\n5' ]]
     echo "Passed: $name"
+
+    name=public-read-failure-names-status-and-limits
+    seed_readback_case
+    run_retention_attempt 1 \
+        'Public Latest read failed for latest-main: curl exit 22, HTTP 403, x-ratelimit-limit: 60, x-ratelimit-remaining: 0.' \
+        "$writes"$'\nPATCH\nedit' ASSET_DIR="$candidate" RELEASE_PAGE_FAULT=1
+    echo "Passed: $name"
+
+    local access package="sidenote-${RELEASE_TAG#v}-latest-full.nupkg"
+    for access in refused altered; do
+        name="public-readback-requires-public-download/$access"
+        seed_readback_case
+        run_retention_attempt 1 "Public Latest readback failed for the proved generation at public download $package." \
+            "$writes"$'\nPATCH\nedit' ASSET_DIR="$candidate" PUBLIC_DOWNLOAD_FAULT="$access"
+        echo "Passed: $name"
+    done
 
     name=public-readback-attempt-cap
     seed_readback_case
