@@ -19,8 +19,11 @@ use sidenote_recorder::{Availability, StartRequest};
 use std::io::Read;
 use std::path::PathBuf;
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::Arc;
 use std::sync::mpsc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 use std::time::Duration;
 use std::time::Instant;
 
@@ -328,23 +331,27 @@ pub fn worker_transcriber() -> Result<Box<dyn Transcriber>, RecorderError> {
 
 /// A factory for one worker that reads saved audio with the catalogue model
 /// `id` at `model`. Unlike a recording it captures nothing, so it runs on
-/// every platform.
+/// every platform. Setting `cancel` ends any wait for the worker.
 pub(crate) fn saved_audio_transcriber(
     worker: PathBuf,
     model: PathBuf,
     id: &str,
+    cancel: Arc<AtomicBool>,
 ) -> sidenote_recorder::session::TranscriberFactory {
     let kind = model_kind(id);
-    Box::new(
-        move || match WorkerTranscriber::spawn(&worker, &model, kind, Vec::new()) {
+    Box::new(move || {
+        let cancelled = Arc::clone(&cancel);
+        match WorkerTranscriber::spawn_cancellable(&worker, &model, kind, Vec::new(), cancelled) {
             Ok(worker) => Ok(Box::new(worker)),
             Err(error) => {
                 let error = RecorderError::Unavailable(error.to_string());
-                log_worker_startup_error(&error);
+                if !cancel.load(Ordering::Acquire) {
+                    log_worker_startup_error(&error);
+                }
                 Err(error)
             }
-        },
-    )
+        }
+    })
 }
 
 /// Lists microphone capture endpoints as `(id, name)`; `None` where they cannot be listed.

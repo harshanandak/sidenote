@@ -518,7 +518,10 @@ pub fn run(meeting: &Meeting, code: &str, handle: &Handle) -> Result<bool, Failu
         meeting,
         code,
         handle,
-        &|| recorder::saved_audio_transcriber(worker.clone(), model.path.clone(), model.id),
+        &|| {
+            let (worker, path) = (worker.clone(), model.path.clone());
+            recorder::saved_audio_transcriber(worker, path, model.id, handle.cancel.clone())
+        },
     )?;
     let _ = meeting_router::jobs::enqueue(&meeting.id);
     Ok(complete)
