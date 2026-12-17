@@ -471,8 +471,8 @@ impl<'a> Target<'a> {
 }
 
 /// Only one run or restore at a time, in this process or another.
-fn exclusive(state: &Path) -> Result<std::fs::File, Failure> {
-    store_io::try_lock(&state.join("local/retranscribe.lock")).map_err(|_| {
+fn exclusive(state: &Path) -> Result<meeting_delete::MeetingClaim, Failure> {
+    meeting_delete::MeetingClaim::try_lock(&state.join("local/retranscribe.lock")).map_err(|_| {
         "Another meeting is being transcribed again. Try this one when it finishes.".into()
     })
 }
