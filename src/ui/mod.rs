@@ -1585,7 +1585,9 @@ impl State {
         let run = self.asks.remove(&id).unwrap();
         response_time::superseded(run.response_time);
         core::ask_session::reset(&id);
+        let draft = std::mem::replace(&mut self.question, TextEdit::new(""));
         self.send_question(&text, Some(&message_id));
+        self.question = draft;
     }
 
     fn cancel_stale_asks(&mut self, visibility: u64) -> bool {

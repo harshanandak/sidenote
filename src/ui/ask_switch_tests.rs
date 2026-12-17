@@ -2844,8 +2844,10 @@ fn handing_over_mid_stream_reasks_one_question_and_keeps_only_the_new_answer() {
             .0
             .ends_with("answers next.")
     );
+    rt.update(|s, _| s.question = TextEdit::new("my next question"));
     tap(&mut rt, "ask-switch-now");
     assert_eq!(rt.state.asks[MEETING].runner, b);
+    assert_eq!(rt.state.question.text, "my next question");
     GATE.store(true, SeqCst);
     finish_answer(&mut rt);
     let messages = &rt.state.saved.messages;
