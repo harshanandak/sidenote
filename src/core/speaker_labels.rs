@@ -1,7 +1,9 @@
 //! Speaker names the user gives a meeting's transcript. They live in their own file beside the
 //! transcript and are laid over it when it is read, so the recording's files never change and
 //! naming someone does not make the notes again.
-use super::{Meeting, file_reads, meeting_delete, meeting_parts, meetings, speakers, store_io};
+use super::{
+    Meeting, file_reads, meeting_delete, meeting_parts, meetings, retranscribe, speakers, store_io,
+};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -106,11 +108,11 @@ impl Labels {
             .map(|source| &mut source.chunk)
         {
             let recorded = match chunk.speaker.as_deref() {
-                Some(speaker) if !speakers::hex_id(speaker) => speaker,
-                _ if chunk.track == "microphone" => YOU,
-                _ => THEM,
+                Some(speaker) if !speakers::hex_id(speaker) => speaker.replace('_', " "),
+                _ if chunk.track == "microphone" => YOU.into(),
+                _ => THEM.into(),
             };
-            let shown = self.shown(chunk.start as u64, recorded);
+            let shown = self.shown(chunk.start as u64, &recorded);
             if shown != recorded {
                 chunk.speaker = Some(shown.to_owned());
             }
@@ -181,9 +183,13 @@ fn split_line(line: &str) -> Option<(u64, Range<usize>)> {
     let (stamp, rest) = line[open + 1..].split_once("] ")?;
     let second = meetings::seconds(stamp)?;
     let start = line.len() - rest.len();
-    let length = rest.find([' ', ':']).filter(|length| *length > 0)?;
-    let suffix = &rest[length..];
-    (suffix.starts_with(" (") || suffix.starts_with(':')).then_some((second, start..start + length))
+    let (token, after) = rest.split_once(' ').unwrap_or((rest, ""));
+    let length = if after.starts_with('(') && !token.ends_with(':') {
+        token.len()
+    } else {
+        token.find(':')?
+    };
+    (length > 0).then_some((second, start..start + length))
 }
 
 /// What naming a speaker changes.
@@ -256,6 +262,9 @@ fn change_in(
         .flatten()
         .ok_or(FAILED)?;
     let _lock = lock(state, &meeting.id).map_err(|_| FAILED)?;
+    if retranscribe::swap_pending(folder) {
+        return Err(retranscribe::RESTORE_FIRST.into());
+    }
     let mut labels =
         Labels::read(folder).map_err(|_| "Could not read this meeting's speaker names.")?;
     let (seconds, to) = match change {

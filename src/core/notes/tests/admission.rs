@@ -344,7 +344,8 @@ fn keeping_notes_ends_a_retry_that_would_replace_them() {
     let meetings = folder.parent().unwrap();
     queue::regenerate_in(&root.0, meetings, ID, &settings_fixture()).unwrap();
     assert!(queue::read(&root.0, ID).unwrap().unwrap().replace_summary);
-    queue::keep_notes(&root.0, &folder, ID).unwrap();
+    let retry = fs::read_to_string(queue::job_path(&root.0, ID)).unwrap();
+    queue::put_back(&root.0, &folder, ID, Some(&retry), true).unwrap();
     let job = queue::read(&root.0, ID).unwrap().unwrap();
     assert!(matches!(job.state, JobState::Done { .. }));
     assert!(!job.replace_summary);

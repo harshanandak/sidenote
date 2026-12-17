@@ -359,7 +359,7 @@ fn now() -> i64 {
 fn jobs(root: &Path) -> PathBuf {
     root.join("local/notes-jobs")
 }
-fn job_path(root: &Path, id: &str) -> PathBuf {
+pub(in crate::core) fn job_path(root: &Path, id: &str) -> PathBuf {
     jobs(root).join(format!("{id}.json"))
 }
 pub(super) fn job_owned(root: &Path, id: &str) -> io::Result<bool> {
@@ -658,8 +658,11 @@ pub(crate) fn enqueue_request(
     if let Some(job) = previous.as_ref().filter(|job| keep(job, &revision)) {
         return Ok(Admission::Existing(job.generation.clone()));
     }
-    if mode.is_none() && core::retranscribe::swap_pending(&meetings.join(id)) {
-        return Ok(Admission::Skipped);
+    if core::retranscribe::swap_pending(&meetings.join(id)) {
+        return match mode {
+            None => Ok(Admission::Skipped),
+            Some(_) => Err(store_io::invalid(core::retranscribe::RESTORE_FIRST)),
+        };
     }
     if bound {
         return Err(store_io::invalid(
@@ -752,16 +755,28 @@ fn preserved(
     job
 }
 
-/// Counts the transcript now in `folder` as the one its notes were made from, so replacing it on
-/// purpose does not remake them. A retry still waiting from before ends too. The caller holds the
-/// job claim across the replacement.
-pub(in crate::core) fn keep_notes(root: &Path, folder: &Path, id: &str) -> io::Result<()> {
-    if !folder.join("english-summary.json").is_file() || summary_is_blank(folder) {
-        return Ok(());
-    }
+/// Puts back the job a transcript swap took away, for the transcript now in `folder`. Notes made
+/// from a transcript that was `replaced` on purpose count as made from the new one, which ends a
+/// retry. The caller holds the job claim for the whole swap.
+pub(in crate::core) fn put_back(
+    root: &Path,
+    folder: &Path,
+    id: &str,
+    job: Option<&str>,
+    replaced: bool,
+) -> io::Result<()> {
+    let job = job.map(serde_json::from_str::<Job>).transpose()?;
     let revision = core::recording_source::revision::input(folder)?;
-    let settings = NotesSettings::default();
-    let job = preserved(folder, &settings, revision, read(root, id)?);
+    let has_notes = folder.join("english-summary.json").is_file() && !summary_is_blank(folder);
+    let job = match job {
+        Some(mut job) if !replaced => {
+            job.input_revision = Some(revision);
+            job
+        }
+        job if has_notes => preserved(folder, &NotesSettings::default(), revision, job),
+        Some(job) => job,
+        None => return Ok(()),
+    };
     store_io::write(&job_path(root, id), &job)
 }
 

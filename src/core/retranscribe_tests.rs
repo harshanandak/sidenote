@@ -416,7 +416,7 @@ fn automatic_notes_are_not_remade_from_the_new_transcript() {
     let saved = r#"{"title":"Map","verify":["Print the map"]}"#;
     fs::write(&summary, saved).unwrap();
     recording_guard::keep_in(root, &meeting.id).unwrap();
-    notes::queue::keep_notes(root, &meeting.folder, &meeting.id).unwrap();
+    notes::queue::put_back(root, &meeting.folder, &meeting.id, None, true).unwrap();
     let enqueue = || {
         let settings = notes::NotesSettings::default();
         let recordings = f.recordings();
