@@ -124,10 +124,7 @@ pub(super) fn project_entries(s: &State) -> Vec<ProjectEntry> {
                 }
             }
         }
-        let active = s.areas.activity.projects.contains(&project.id)
-            || open_tasks > 0
-            || meetings > 0
-            || pinned;
+        let active = s.areas.activity.projects.contains(&project.id) || open_tasks > 0 || pinned;
         let area_name = project
             .area_id
             .as_ref()
@@ -148,6 +145,11 @@ pub(super) fn project_entries(s: &State) -> Vec<ProjectEntry> {
         });
     }
     for name in &s.tasks.names {
+        if let Some(existing) = cat.project(&s.tasks.projects, name)
+            && seen_ids.contains(&existing.id)
+        {
+            continue;
+        }
         let id = core::areas::project_id(name);
         if seen_ids.contains(&id) {
             continue;
@@ -159,6 +161,7 @@ pub(super) fn project_entries(s: &State) -> Vec<ProjectEntry> {
             .iter()
             .filter(|t| !t.done && t.project.eq_ignore_ascii_case(name))
             .count();
+        let active = s.areas.activity.projects.contains(&id) || open_tasks > 0;
         entries.push(ProjectEntry {
             id,
             name: name.clone(),
@@ -167,7 +170,7 @@ pub(super) fn project_entries(s: &State) -> Vec<ProjectEntry> {
             color_token: None,
             pinned: false,
             pin_order: i64::MAX,
-            active: meetings > 0 || open_tasks > 0,
+            active,
             meetings,
             open_tasks,
             overdue_tasks: 0,

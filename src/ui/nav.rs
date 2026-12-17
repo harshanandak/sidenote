@@ -299,9 +299,7 @@ impl State {
         }
         self.sidebar_mode = resolved;
         if rune::tooling::headless_run().is_none() {
-            let mut prefs = UiPrefs::load(&self.store.root);
-            prefs.sidebar_mode = resolved;
-            let _ = prefs.save(&self.store.root);
+            let _ = UiPrefs::save_sidebar_mode(&self.store.root, resolved);
         }
     }
 
