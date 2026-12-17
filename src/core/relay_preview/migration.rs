@@ -194,6 +194,9 @@ pub(super) fn enable_shared(root: &Path, settings: &mut Settings) -> io::Result<
         "projects.json".into(),
         "memory/records.json".into(),
         "task-overrides.json".into(),
+        "people/graph.json".into(),
+        "people/meeting-links.json".into(),
+        "organizations.json".into(),
     ]);
     stores.sort();
     stores.dedup();

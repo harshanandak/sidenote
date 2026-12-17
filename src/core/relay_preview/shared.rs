@@ -18,6 +18,9 @@ pub(crate) fn domain(store: &str) -> Option<String> {
         "task-overrides.json" => "tasks".into(),
         s if s.starts_with("$manual:") && s.len() <= 264 => "tasks".into(),
         "teams.json" | "people.json" => "people".into(),
+        "people/graph.json" => "people_graph".into(),
+        "people/meeting-links.json" => "meeting_links".into(),
+        "organizations.json" => "organizations".into(),
         "profile.json" => "settings".into(),
         _ => {
             let id = store.strip_suffix(".json")?;
@@ -44,6 +47,9 @@ pub(crate) fn defaults(store: &str) -> io::Result<Value> {
             "task-overrides.json" => serde_json::to_value(super::super::Overrides::default())?,
             "teams.json" => serde_json::json!({"teams":[]}),
             "people.json" => serde_json::json!({"sides":{}}),
+            "people/graph.json" | "people/meeting-links.json" | "organizations.json" => {
+                serde_json::json!({})
+            }
             "profile.json" => serde_json::json!({"your_name":""}),
             _ => serde_json::to_value(super::super::Saved::default())?,
         },
@@ -133,8 +139,12 @@ fn flatten(value: &Value) -> anyhow::Result<Fields> {
             path.len() <= 32 && out.len() < 100_000,
             "shared store limit"
         );
-        let atomic = path.iter().any(|p| p.starts_with("o:area-operation:"))
-            || (path.len() >= 2 && path[path.len() - 2] == "o:merges")
+        let atomic = path.iter().any(|p| {
+            p.starts_with("o:area-operation:")
+                || p.starts_with("o:org_op:")
+                || p.starts_with("o:graph_op:")
+                || p.starts_with("o:migration_meta:")
+        }) || (path.len() >= 2 && path[path.len() - 2] == "o:merges")
             || path.iter().any(|p| p == "o:undo");
         let kind = if atomic {
             'v'
@@ -558,6 +568,9 @@ impl Preview {
                         "memory/records.json" => "Memory",
                         "teams.json" => "Teams",
                         "people.json" => "People",
+                        "people/graph.json" => "People and teams",
+                        "people/meeting-links.json" => "Meeting links",
+                        "organizations.json" => "Organizations",
                         "profile.json" => "You",
                         "task-overrides.json" => "Meeting task edits",
                         s if s.starts_with("$manual:") => "Task subtasks",

@@ -121,6 +121,8 @@
 
   "src/core/file_reads.rs": "62d24f85186544aa1a6c7741a42a61ef9eaa3fed620400ac14529ab2cda7ddc5",
 
+  "src/core/graph/migrate.rs": "bd3744e6ee990ad8a1343c01548328e091a8dab4906e0002b6f5bfbcaad3c1df",
+
   "src/core/graph_version.rs": "3fdf1285610466ed1e0df071831e23c0fc9480950807a45b9668264ce7a81997",
 
   "src/core/growing_wav.rs": "3e0665ac2a0e96663a46fa73cf650912ffa667ff5690afeebc8972026e8c054d",
@@ -320,6 +322,8 @@
   "src/core/notes/tests/translation/qualification.rs": "1c990da814a4ecd3e75ce5956636d29035d2d02058a4bf13f62b446550c632d1",
 
   "src/core/notes/transcript.rs": "161481bc897e4f1f7a41e9f038b1dcd0904ddbcba94f882bfed655e8731cc7a3",
+
+  "src/core/orgs/migrate.rs": "9ccbcad77a56d9ffdfb869b851f489151a534e77e18308fa2e8bf8dc36a10111",
 
   "src/core/orgs/mod.rs": "b4b8c2435e59fa9382f6ec8fe8a169216916ab4b41e73344c6702344b793ba69",
 

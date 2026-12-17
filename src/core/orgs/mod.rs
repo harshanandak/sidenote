@@ -1,4 +1,5 @@
 //! Multi-domain organization registers, immutable merge redirects and compaction-safe Undo.
+pub mod migrate;
 #[cfg(test)]
 mod tests;
 
@@ -84,7 +85,7 @@ pub struct OrgsSnapshot {
 fn ensure(ok: bool, msg: &str) -> io::Result<()> {
     ok.then_some(()).ok_or_else(|| store_io::invalid(msg))
 }
-fn now() -> String {
+pub(crate) fn now() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
 }
 fn valid_id(id: &str) -> bool {
@@ -144,7 +145,7 @@ fn decode<T: DeserializeOwned>(value: &Value) -> io::Result<Register<T>> {
 fn decode_at<T: DeserializeOwned>(store: &Store, key: &str, msg: &str) -> io::Result<Register<T>> {
     decode(store.get(key).ok_or_else(|| store_io::invalid(msg))?)
 }
-fn stamped<T: Serialize>(reg: &Register<T>, stamp: &str) -> io::Result<Value> {
+pub(crate) fn stamped<T: Serialize>(reg: &Register<T>, stamp: &str) -> io::Result<Value> {
     let mut val = serde_json::to_value(reg)?;
     val.as_object_mut()
         .ok_or_else(|| store_io::invalid("Invalid org"))?
