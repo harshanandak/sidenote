@@ -270,20 +270,20 @@ fn entries(path: &Path) -> io::Result<Vec<std::sync::Arc<fs::DirEntry>>> {
     })
 }
 fn read_view(root: &Path, store: &str, own: &str) -> io::Result<View> {
-    let mut relisted = BTreeSet::new();
+    let mut missing = BTreeSet::new();
     loop {
-        if let Some(view) = read_view_once(root, store, own, &mut relisted)? {
+        if let Some(view) = read_view_once(root, store, own, &mut missing)? {
             return Ok(view);
         }
     }
 }
-/// Compaction publishes replacements before it removes a journal. A missing journal therefore asks
-/// for a new listing (`None`); one missing from a folder already in `relisted` is superseded.
+/// Compaction publishes replacements before it removes a journal, so a newly missing journal asks
+/// for a new listing (`None`). One that a new listing still names is reported as unreadable.
 fn read_view_once(
     root: &Path,
     store: &str,
     own: &str,
-    relisted: &mut BTreeSet<PathBuf>,
+    missing: &mut BTreeSet<PathBuf>,
 ) -> io::Result<Option<View>> {
     let mut view = View::default();
     let mut files = Vec::new();
@@ -343,13 +343,11 @@ fn read_view_once(
     for (path, name) in files {
         match read_journal(&path, &name, Some(store)) {
             Ok(j) => view.merge(&j),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                if let Some(folder) = path.parent()
-                    && relisted.insert(folder.into())
-                {
+            Err(e) if e.kind() == io::ErrorKind::NotFound && missing.insert(path.clone()) => {
+                if let Some(folder) = path.parent() {
                     super::file_reads::forget_entries(folder);
-                    return Ok(None);
                 }
+                return Ok(None);
             }
             Err(e) => {
                 super::file_reads::error(&path, &e);

@@ -225,8 +225,8 @@ pub(super) fn forget_entries(path: &Path) {
         }
     });
 }
-/// List a folder. If an entry disappears meanwhile, list once more: the writer that removed it
-/// had already published its replacement, so entries missing from the second listing are skipped.
+/// List a folder. When an entry disappears meanwhile, start again, because its replacement may be
+/// absent from this listing. Every restart needs another missing name, so this always ends.
 pub fn entries(path: &Path) -> io::Result<Vec<Arc<fs::DirEntry>>> {
     if let Some(cached) =
         CACHE.with(|c| c.borrow().as_ref().and_then(|c| c.dirs.get(path).cloned()))
@@ -243,7 +243,7 @@ pub fn entries(path: &Path) -> io::Result<Vec<Arc<fs::DirEntry>>> {
             Ok(_) => {}
         }
         let mut out = Vec::new();
-        let mut relisted = false;
+        let mut missing = HashSet::new();
         let mut listing = fs::read_dir(path)?.enumerate();
         while let Some((n, e)) = listing.next() {
             if n >= ENTRIES_MAX {
@@ -252,11 +252,10 @@ pub fn entries(path: &Path) -> io::Result<Vec<Arc<fs::DirEntry>>> {
                     "Folder entry limit exceeded",
                 ));
             }
-            let e = e?;
-            let m = match fs::symlink_metadata(e.path()) {
+            let entry = e?;
+            let m = match fs::symlink_metadata(entry.path()) {
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                    if !relisted {
-                        relisted = true;
+                    if missing.insert(entry.file_name()) {
                         out.clear();
                         listing = fs::read_dir(path)?.enumerate();
                     }
@@ -265,7 +264,7 @@ pub fn entries(path: &Path) -> io::Result<Vec<Arc<fs::DirEntry>>> {
                 m => m?,
             };
             if !crate::platform::linked(&m) && (m.is_file() || m.is_dir()) {
-                out.push(Arc::new(e));
+                out.push(Arc::new(entry));
             } else {
                 skipped();
             }
