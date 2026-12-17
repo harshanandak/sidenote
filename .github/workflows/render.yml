@@ -156,7 +156,7 @@ jobs:
           key: ${{ env.CARGO_CACHE_SCHEMA }}-${{ runner.os }}-${{ runner.arch }}-windows-latest-${{ env.CARGO_BUILD_TARGET }}-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('source/Cargo.lock', 'source/**/Cargo.toml', 'source/.cargo/config.toml') }}
       - name: Build base
         working-directory: source
-        run: cargo build --locked --features dev -p sidenote --bin sidenote
+        run: cargo build --locked --features dev,rune/keys-overlay -p sidenote --bin sidenote
       - name: Render before pictures
         id: before
         continue-on-error: false
@@ -188,7 +188,7 @@ jobs:
         id: build-head
         if: ${{ !cancelled() && steps.checkout-head.outcome == 'success' }}
         working-directory: source
-        run: cargo build --locked --features dev -p sidenote --bin sidenote
+        run: cargo build --locked --features dev,rune/keys-overlay -p sidenote --bin sidenote
       - name: Render after pictures
         id: after
         continue-on-error: false
