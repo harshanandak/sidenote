@@ -184,7 +184,7 @@ enum Stream {
 const STDOUT_CAP: usize = 4 * 1024 * 1024;
 /// Claude wraps every few letters of an answer in the first of these, then repeats the whole
 /// answer in the second before its result. Only the answer is kept, and it has the same cap,
-/// so these lines do not use it up.
+/// so these lines do not use it up. One that cannot be read is kept, under that cap too.
 const REPEATED: [&[u8]; 2] = [br#"{"type":"stream_event","#, br#"{"type":"assistant","#];
 
 fn forward_stdout(stdout: impl Read, sender: mpsc::SyncSender<Stream>) {
@@ -235,6 +235,9 @@ pub(super) struct Output {
     pub(super) model: Option<String>,
 }
 impl Output {
+    fn too_large(&self) -> bool {
+        self.final_text.len().max(self.plain.trim_end().len()) > STDOUT_CAP
+    }
     fn reported(&mut self, raw: Option<&str>, progress: &impl Fn(AskProgress)) {
         if let Some(model) = raw.and_then(runners::reported_model)
             && self.model.as_deref() != Some(model.as_str())
@@ -747,7 +750,7 @@ pub(super) fn run_classified(
                         });
                 if !tool_rejected {
                     output.line(&line, harness, structured, &progress);
-                    too_large = output.final_text.len() > STDOUT_CAP;
+                    too_large = output.too_large();
                 }
             }
             Ok(Stream::TooLarge) => too_large = true,
@@ -1147,6 +1150,23 @@ mod tests {
         let total = repeated.len() + result.len();
         let stream = format!("{repeated}\n{result}\n").into_bytes();
         assert_eq!(capture(stream), (total, false));
+    }
+    #[test]
+    fn unreadable_lines_that_look_repeated_are_still_capped() {
+        for start in REPEATED {
+            let mut line = String::from_utf8(start.to_vec()).unwrap();
+            line.push_str(&"x".repeat(STDOUT_CAP / 4));
+            let mut output = Output::default();
+            for _ in 0..3 {
+                output.line(&line, "claude", true, &|_| {});
+            }
+            assert!(!output.too_large());
+            output.line(&line, "claude", true, &|_| {});
+            assert!(output.too_large());
+        }
+        let mut whole = Output::default();
+        whole.line(&"x".repeat(STDOUT_CAP), "codex", false, &|_| {});
+        assert!(!whole.too_large());
     }
     #[test]
     fn cancelling_bounded_stdout_does_not_leave_the_reader_blocked() {
