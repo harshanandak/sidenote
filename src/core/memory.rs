@@ -3,6 +3,7 @@ mod revision;
 #[cfg(test)]
 mod undo_tests;
 use super::{
+    recording_guard::SourceVisibility,
     state_dir,
     store_io::{self, fingerprint, invalid},
 };
@@ -434,20 +435,22 @@ impl MemoryStore {
         self.snapshot().map(|(_, text)| text)
     }
     pub fn visible_file(&self, mut file: MemoryFile) -> MemoryFile {
-        file.records.retain(|r| self.sources_visible(&r.sources));
-        file.proposals
-            .retain(|p| self.sources_visible(&p.proposal.sources));
+        let shown = self.source_filter();
+        file.records.retain(|r| shown(&r.sources));
+        file.proposals.retain(|p| shown(&p.proposal.sources));
         file
     }
     fn sources_visible(&self, sources: &[MemorySource]) -> bool {
-        super::recording_guard::sources_visible(
-            &self.root,
-            &super::meetings_dir(),
-            sources.iter().map(MemorySource::reference),
-        )
+        self.source_filter()(sources)
+    }
+    /// Checks rows for one pass, deciding each cited meeting once.
+    fn source_filter(&self) -> impl Fn(&[MemorySource]) -> bool + '_ {
+        let visible = SourceVisibility::new(&self.root, super::meetings_dir());
+        move |sources| visible.all(sources.iter().map(MemorySource::reference))
     }
 
     pub fn history_rows(&self, file: &MemoryFile) -> Vec<HistoryRow> {
+        let shown = self.source_filter();
         file.events
             .iter()
             .map(|event| {
@@ -472,7 +475,7 @@ impl MemoryStore {
                             sources: p.proposal.sources.clone(),
                         })
                     })
-                    .filter(|d| !blocked(file, &d.sources) && self.sources_visible(&d.sources));
+                    .filter(|d| !blocked(file, &d.sources) && shown(&d.sources));
                 let comment_label = decision.as_ref().filter(|d| d.comment.is_some()).map(|d| {
                     if d.comment_used {
                         "Your comment was used"
@@ -497,6 +500,7 @@ impl MemoryStore {
     }
 
     pub fn comments_not_used(&self, file: &MemoryFile) -> Vec<(String, String)> {
+        let shown = self.source_filter();
         file.events
             .iter()
             .filter_map(|event| {
@@ -520,8 +524,8 @@ impl MemoryStore {
                     && record.status == RecordStatus::Active
                     && updated <= accepted
                     && !blocked(file, &p.proposal.sources)
-                    && self.sources_visible(&p.proposal.sources)
-                    && self.sources_visible(&record.sources))
+                    && shown(&p.proposal.sources)
+                    && shown(&record.sources))
                 .then(|| (record.id.clone(), comment.clone()))
             })
             .collect()
