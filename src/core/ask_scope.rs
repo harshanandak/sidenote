@@ -196,22 +196,44 @@ fn resolve_live_project<'a>(
 }
 
 fn in_project(m: &Meeting, project: &Project, src: &ScopeSources<'_>) -> bool {
-    if let Some(link) = src.catalog.links.get(&super::areas::meeting_key(&m.id)) {
-        return link.target.project_id.as_deref() == Some(project.id.as_str());
+    let items: Vec<&TaskItem> = src
+        .tasks
+        .iter()
+        .filter(|t| !t.manual && t.meeting_id == m.id)
+        .collect();
+    let raw = src
+        .projects
+        .meeting_projects
+        .get(&m.id)
+        .cloned()
+        .or_else(|| dominant_project(items.iter().copied()))
+        .or_else(|| {
+            src.pipeline
+                .get(&m.id)
+                .and_then(|f| f.meeting_project.clone())
+        });
+    let key = super::areas::meeting_key(&m.id);
+    let baseline = super::areas::meeting_baseline(src.projects, src.pipeline, &m.id);
+    let assignment = src
+        .projects
+        .other
+        .get(&format!("assignment:{key}"))
+        .and_then(|v| v.get("project"))
+        .and_then(Value::as_str)
+        .map(super::areas::Assignment::Project);
+    if let Some(target) = src.catalog.resolve_target(
+        src.projects,
+        &key,
+        &baseline,
+        assignment,
+        raw.as_deref().unwrap_or(UNSORTED),
+    ) {
+        return target.project_id.as_deref() == Some(project.id.as_str());
     }
-    if let Some(assigned) = src.projects.meeting_projects.get(&m.id) {
-        let resolved = src.projects.resolve(assigned);
-        return resolved != UNSORTED && resolved.eq_ignore_ascii_case(&project.name);
-    }
-    let items: Vec<&TaskItem> = src.tasks.iter().filter(|t| t.meeting_id == m.id).collect();
-    let dominant = dominant_project(items.iter().copied()).or_else(|| {
-        src.pipeline
-            .get(&m.id)
-            .and_then(|f| f.meeting_project.as_deref())
-            .map(|p| src.projects.resolve(p))
-            .filter(|p| !p.is_empty() && p != UNSORTED)
-    });
-    dominant.is_some_and(|name| name.eq_ignore_ascii_case(&project.name))
+    raw.as_deref()
+        .filter(|name| *name != UNSORTED)
+        .and_then(|name| src.catalog.project(src.projects, name))
+        .is_some_and(|resolved| resolved.id == project.id)
 }
 
 fn meeting_uuid(m: &Meeting) -> Option<String> {
@@ -544,6 +566,29 @@ fn scoped_prompt(rules: &str, context: &ScopedContext, history: &[Message]) -> P
     )
 }
 
+/// Rejects live-meeting prompt sources that are not authorized by the active scope.
+pub fn authorize_live_options(context: &ScopedContext, options: &Options) -> Result<(), String> {
+    if !context.restricts_filesystem() {
+        return Ok(());
+    }
+    let has_live =
+        options.live.is_some() || options.live_aggregate.is_some() || options.live_notes.is_some();
+    if !has_live {
+        return Ok(());
+    }
+    if options.live.is_none()
+        && let AskScope::Meeting(mid) = &context.scope
+        && context.authorized_meeting_ids.contains(mid)
+        && options
+            .live_aggregate
+            .as_deref()
+            .is_none_or(|live_id| live_id == mid)
+    {
+        return Ok(());
+    }
+    Err("Live meeting context cannot be mixed into this scope.".into())
+}
+
 /// Executes a scoped Ask turn with strict session isolation and bounded runner dirs.
 pub fn ask_scoped(
     thread_id: &str,
@@ -557,9 +602,10 @@ pub fn ask_scoped(
     let result = (|| {
         check_question(history)?;
         enforce_local_lock(thread_started_local, options)?;
-        if context.included == 0 && options.live.is_none() {
+        if context.included == 0 {
             return Err("No meetings in this scope yet.".into());
         }
+        authorize_live_options(context, options)?;
         let scoped_dirs = context
             .restricts_filesystem()
             .then_some(context.authorized_folders.as_slice());
@@ -869,11 +915,11 @@ mod tests {
     }
 
     #[test]
-    fn scoped_claude_runner_exposes_only_authorized_dirs_never_meetings_root() {
+    fn scoped_runners_enforce_no_tool_boundary_and_pass_validation() {
         let dir = tempfile::tempdir().unwrap();
         let allowed = dir.path().join("only-this-meeting");
         fs::create_dir_all(&allowed).unwrap();
-        let runner = Runner {
+        let claude = Runner {
             name: "Claude".into(),
             program: "claude".into(),
             args: vec!["-p".into()],
@@ -882,22 +928,124 @@ mod tests {
             tools: true,
         };
         let scoped = crate::core::ask::read_only_runner_scoped(
-            runner.clone(),
+            claude.clone(),
             Some(std::slice::from_ref(&allowed)),
         )
         .unwrap();
-        let added: Vec<String> = scoped
-            .args
-            .windows(2)
-            .filter(|w| w[0] == "--add-dir")
-            .map(|w| w[1].clone())
-            .collect();
-        assert_eq!(added, vec![allowed.to_string_lossy().into_owned()]);
+        assert!(!scoped.tools);
+        assert!(!scoped.args.iter().any(|a| a == "--add-dir"));
+        assert!(crate::core::runners::validate(&scoped).is_ok());
         assert!(folder_authorized(&allowed, std::slice::from_ref(&allowed)));
 
-        let no_dirs = crate::core::ask::read_only_runner_scoped(runner, Some(&[])).unwrap();
-        assert!(!no_dirs.tools);
-        assert!(!no_dirs.args.iter().any(|a| a == "--add-dir"));
+        let codex = Runner {
+            name: "Codex".into(),
+            program: "codex".into(),
+            args: vec!["exec".into(), "--sandbox".into(), "read-only".into()],
+            model: None,
+            stdin: true,
+            tools: true,
+        };
+        assert!(
+            crate::core::ask::read_only_runner_scoped(codex, Some(std::slice::from_ref(&allowed)))
+                .is_err()
+        );
+
+        let opencode = Runner {
+            name: "OpenCode".into(),
+            program: "opencode".into(),
+            args: vec!["run".into()],
+            model: None,
+            stdin: true,
+            tools: true,
+        };
+        assert!(
+            crate::core::ask::read_only_runner_scoped(
+                opencode,
+                Some(std::slice::from_ref(&allowed))
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn reassigned_meeting_overrides_stale_area_link_and_live_context_is_gated() {
+        let dir = tempfile::tempdir().unwrap();
+        let dev = "2".repeat(32);
+        let settings = DeviceSettings {
+            id: dev.clone(),
+            ..Default::default()
+        };
+        fs::write(
+            dir.path().join("device.json"),
+            serde_json::to_vec(&settings).unwrap(),
+        )
+        .unwrap();
+        let store = TaskStore::new(dir.path().to_path_buf());
+        store
+            .update_projects(|p| {
+                p.projects.push("Alpha".into());
+                p.projects.push("Beta".into());
+                p.meeting_projects.insert("2-1".into(), "Alpha".into());
+                p.other.insert(
+                    format!("area-link:{}", crate::core::areas::meeting_key("2-1")),
+                    json!({
+                        "schema_version": 1,
+                        "target": {"area_id": "area-1", "project_id": project_id("Alpha")},
+                        "baseline": ["Alpha", null]
+                    }),
+                );
+            })
+            .unwrap();
+        store.assign_meeting("2-1", "Beta").unwrap();
+
+        let meeting = sample_meeting(
+            "2-1",
+            "Moved Sync",
+            "CANARY_MOVED_TO_BETA",
+            dir.path().join("m21"),
+            &dev,
+        );
+        let projects = store.load_projects().unwrap();
+        let catalog = projects.area_catalog().unwrap();
+        let graph = store.graph_snapshot().unwrap();
+        let orgs = store.orgs_snapshot().unwrap();
+        let meetings = vec![meeting];
+        let suppressed = BTreeSet::new();
+        let pipeline = Pipeline::default();
+        let today = NaiveDate::from_ymd_opt(2026, 12, 18).unwrap();
+        let src = ScopeSources::personal(
+            &meetings,
+            &suppressed,
+            &[],
+            &pipeline,
+            &projects,
+            &catalog,
+            &graph,
+            &orgs,
+            today,
+        );
+
+        let ctx_a = build_scoped_context(AskScope::Project(project_id("Alpha")), &src);
+        assert_eq!(ctx_a.included, 0);
+        assert!(!ctx_a.text.contains("CANARY_MOVED_TO_BETA"));
+
+        let ctx_b = build_scoped_context(AskScope::Project(project_id("Beta")), &src);
+        assert_eq!(ctx_b.included, 1);
+        assert!(ctx_b.text.contains("CANARY_MOVED_TO_BETA"));
+
+        let with_live = Options {
+            live_notes: Some("Unrelated live meeting notes".into()),
+            ..Default::default()
+        };
+        assert!(authorize_live_options(&ctx_b, &with_live).is_err());
+
+        let ctx_meeting = build_scoped_context(AskScope::Meeting("2-1".into()), &src);
+        assert!(authorize_live_options(&ctx_meeting, &with_live).is_ok());
+        let wrong_agg = Options {
+            live_aggregate: Some("9-9".into()),
+            ..Default::default()
+        };
+        assert!(authorize_live_options(&ctx_meeting, &wrong_agg).is_err());
     }
 
     #[test]

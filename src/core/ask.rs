@@ -365,38 +365,38 @@ pub(super) fn read_only_runner(runner: Runner) -> Result<Runner, String> {
     read_only_runner_scoped(runner, None)
 }
 
-/// Read-only runner optionally restricted to an explicit set of authorized meeting folders.
+/// Read-only runner optionally restricted to an explicit scoped boundary.
 pub(super) fn read_only_runner_scoped(
     mut runner: Runner,
     allowed_dirs: Option<&[std::path::PathBuf]>,
 ) -> Result<Runner, String> {
-    let dirs = super::ask_scope::scoped_runner_dirs(allowed_dirs);
     let restricted = allowed_dirs.is_some();
     match super::runners::kind(&runner)? {
         "claude" => {
-            if !runner.tools || (restricted && dirs.is_empty()) {
+            if restricted {
                 runner.tools = false;
-                if restricted {
-                    runner.args = [
-                        "-p",
-                        "--tools",
-                        "",
-                        "--strict-mcp-config",
-                        "--permission-prompts",
-                        "none",
-                        "--no-session-persistence",
-                        "--output-format",
-                        "stream-json",
-                        "--verbose",
-                    ]
-                    .into_iter()
-                    .map(str::to_owned)
-                    .collect();
-                    if runner.model.is_some() {
-                        runner.args.extend(["--model".into(), "{model}".into()]);
-                    }
-                    runner.stdin = true;
+                runner.args = [
+                    "-p",
+                    "--tools",
+                    "",
+                    "--strict-mcp-config",
+                    "--permission-prompts",
+                    "none",
+                    "--no-session-persistence",
+                    "--output-format",
+                    "stream-json",
+                    "--verbose",
+                ]
+                .into_iter()
+                .map(str::to_owned)
+                .collect();
+                if runner.model.is_some() {
+                    runner.args.extend(["--model".into(), "{model}".into()]);
                 }
+                runner.stdin = true;
+                return Ok(runner);
+            }
+            if !runner.tools {
                 return Ok(runner);
             }
             runner.args = [
@@ -421,12 +421,18 @@ pub(super) fn read_only_runner_scoped(
             }
             runner.stdin = true;
             runner.tools = true;
-            for root in dirs {
+            for root in super::ask_scope::scoped_runner_dirs(None) {
                 runner.args.push("--add-dir".into());
                 runner.args.push(root.to_string_lossy().into_owned());
             }
         }
         "codex" => {
+            if restricted {
+                return Err(
+                    "Scoped Ask requires Claude or a Chat completions connection because Codex cannot disable filesystem tools yet."
+                        .into(),
+                );
+            }
             runner.args = [
                 "exec",
                 "--sandbox",
@@ -445,9 +451,15 @@ pub(super) fn read_only_runner_scoped(
             }
             runner.args.push("-".into());
             runner.stdin = true;
-            runner.tools = !restricted;
+            runner.tools = true;
         }
         "opencode" => {
+            if restricted {
+                return Err(
+                    "Scoped Ask requires Claude or a Chat completions connection because OpenCode cannot disable filesystem tools yet."
+                        .into(),
+                );
+            }
             runner.args = ["run", "--format", "json", "--agent", "plan"]
                 .into_iter()
                 .map(str::to_owned)
@@ -456,9 +468,6 @@ pub(super) fn read_only_runner_scoped(
                 runner.args.extend(["--model".into(), "{model}".into()]);
             }
             runner.stdin = true;
-            if restricted {
-                runner.tools = false;
-            }
         }
         _ => unreachable!(),
     }
