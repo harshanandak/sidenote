@@ -90,6 +90,8 @@ struct View {
     warnings: Vec<String>,
     own_bad: bool,
     own_files: Vec<OwnJournalFile>,
+    /// Bytes of this store in peer journals and legacy files.
+    other_bytes: u64,
 }
 impl View {
     fn merge(&mut self, journal: &Journal) {
@@ -333,6 +335,7 @@ fn read_view_once(root: &Path, store: &str, own: &str, retry_missing: bool) -> i
             files.push((entry.path(), name.clone()));
         }
     }
+    view.other_bytes = total - view.own_files.iter().map(|file| file.bytes).sum::<u64>();
     view.own_files
         .sort_by(|a, b| a.id.cmp(&b.id).then_with(|| a.path.cmp(&b.path)));
     for (path, name) in files {
@@ -405,10 +408,12 @@ fn own_files(inputs: &[InputJournal]) -> Vec<OwnJournalFile> {
         })
         .collect()
 }
+/// An interruption can leave the old and new files together, so both must fit the read limits.
 fn compact_store(
     root: &Path,
     store: &str,
     own: &str,
+    other_bytes: u64,
     force: bool,
     mut stopped: impl FnMut(CompactStage) -> io::Result<()>,
 ) -> io::Result<Vec<OwnJournalFile>> {
@@ -568,7 +573,9 @@ fn compact_store(
         .sum::<u64>();
     let useful = count_trigger && publications.len() * 2 <= inputs.len()
         || byte_trigger && compacted_bytes <= current_bytes - current_bytes / 4;
-    if !force && !useful {
+    let recoverable = other_bytes + current_bytes + compacted_bytes <= super::file_reads::STORE_MAX
+        && inputs.len() + publications.len() < super::file_reads::ENTRIES_MAX;
+    if !recoverable || !force && !useful {
         return Ok(own_files(&inputs));
     }
     for (path, _, bytes) in publications.iter().rev() {
@@ -737,7 +744,14 @@ impl Session {
         {
             return Ok(());
         }
-        self.view.own_files = compact_store(&self.root, &self.store, &self.own, false, |_| Ok(()))?;
+        self.view.own_files = compact_store(
+            &self.root,
+            &self.store,
+            &self.own,
+            self.view.other_bytes,
+            false,
+            |_| Ok(()),
+        )?;
         Ok(())
     }
     fn import_legacy(&mut self) -> io::Result<()> {
@@ -2284,7 +2298,7 @@ mod tests {
                 .join("local/locks")
                 .join(format!("{}.lock", hash(store.as_bytes()))),
         )?;
-        compact_store(root, store, own, force, |_| Ok(()))?;
+        compact_store(root, store, own, 0, force, |_| Ok(()))?;
         Ok(())
     }
 
@@ -2415,7 +2429,7 @@ mod tests {
     fn interruption_after_the_first_chunk_preserves_the_view() -> io::Result<()> {
         let (root, own, baseline) = interruption_fixture(2_050_000)?;
         let mut chunks = 0;
-        let result = compact_store(root.path(), "all.json", &own, true, |stage| {
+        let result = compact_store(root.path(), "all.json", &own, 0, true, |stage| {
             if matches!(stage, CompactStage::Chunk) {
                 chunks += 1;
                 if chunks == 1 {
@@ -2434,7 +2448,7 @@ mod tests {
     #[test]
     fn interruption_after_all_chunks_preserves_the_view() -> io::Result<()> {
         let (root, own, baseline) = interruption_fixture(2_050_000)?;
-        let result = compact_store(root.path(), "all.json", &own, true, |stage| {
+        let result = compact_store(root.path(), "all.json", &own, 0, true, |stage| {
             if matches!(stage, CompactStage::Published) {
                 return Err(io::Error::other("stop after publish"));
             }
@@ -2453,7 +2467,7 @@ mod tests {
         for target in 0..3 {
             let (root, own, baseline) = interruption_fixture(16)?;
             let mut unlinked = 0;
-            let result = compact_store(root.path(), "all.json", &own, true, |stage| {
+            let result = compact_store(root.path(), "all.json", &own, 0, true, |stage| {
                 if matches!(stage, CompactStage::Unlinked) {
                     if unlinked == target {
                         unlinked += 1;
@@ -2515,7 +2529,7 @@ mod tests {
         let baseline = read_view(root.path(), "all.json", &own)?;
         let baseline_projection = projection(&baseline);
         let mut chunks = 0;
-        let result = compact_store(root.path(), "all.json", &own, true, |stage| {
+        let result = compact_store(root.path(), "all.json", &own, 0, true, |stage| {
             if matches!(stage, CompactStage::Chunk) {
                 chunks += 1;
                 return Err(io::Error::other("stop after first chunk"));
@@ -2753,6 +2767,28 @@ mod tests {
     }
 
     #[test]
+    fn compaction_waits_when_both_copies_would_exceed_the_store_limit() -> io::Result<()> {
+        let (root, own, baseline) = interruption_fixture(16)?;
+        let before = own_journal_paths(root.path(), &own, "all.json");
+        let full = super::super::file_reads::STORE_MAX - 1;
+        compact_store(root.path(), "all.json", &own, full, true, |_| Ok(()))?;
+        assert_eq!(own_journal_paths(root.path(), &own, "all.json"), before);
+        assert_same_view(&read_view(root.path(), "all.json", &own)?, &baseline);
+
+        let peer = "b".repeat(32);
+        write_journal(root.path(), &peer, &"c".repeat(32), "all.json", Vec::new());
+        let folder = root
+            .path()
+            .join("state")
+            .join(&peer)
+            .join(hash(b"all.json"));
+        let peer_bytes = fs::metadata(folder.join(format!("{}.json", "c".repeat(32))))?.len();
+        let view = read_view(root.path(), "all.json", &own)?;
+        assert_eq!(view.other_bytes, peer_bytes);
+        Ok(())
+    }
+
+    #[test]
     fn settle_versions_are_stable_across_compaction() -> io::Result<()> {
         let root = tempfile::tempdir()?;
         let own = DeviceSettings::load_in(root.path())?.id;
@@ -2819,7 +2855,7 @@ mod tests {
                 .join(format!("{}.lock", hash(b"all.json")));
             let _lock = store_io::lock(&lock_path)?;
             let mut signaled = false;
-            compact_store(&compact_root, "all.json", &compact_own, true, |stage| {
+            compact_store(&compact_root, "all.json", &compact_own, 0, true, |stage| {
                 if matches!(stage, CompactStage::Unlinked) && !signaled {
                     signaled = true;
                     ready
