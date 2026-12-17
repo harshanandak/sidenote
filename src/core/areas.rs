@@ -1,5 +1,8 @@
 //! Additive area registers live beside project registers. Legacy names and source bytes stay intact.
-use super::{Meeting, Pipeline, Projects, TaskItem, project_merge::normalized_name, store_io};
+use super::{
+    Meeting, Pipeline, Projects, TaskItem, project_merge::normalized_name,
+    project_meta::ProjectMeta, store_io,
+};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -86,6 +89,7 @@ pub struct Catalog {
     pub projects: BTreeMap<String, Project>,
     pub legacy_aliases: BTreeMap<String, LegacyAlias>,
     pub links: BTreeMap<String, Link>,
+    pub project_meta: BTreeMap<String, ProjectMeta>,
     pub problems: Vec<String>,
     pub read_only: bool,
     pub redirects: BTreeMap<String, String>,
@@ -329,6 +333,7 @@ impl Projects {
             &mut catalog.problems,
             &mut catalog.read_only,
         );
+        catalog.project_meta = super::project_meta::read_project_meta(self, &mut catalog.problems);
         let identities = catalog.projects.clone();
         catalog.unreadable_receipts = self
             .other

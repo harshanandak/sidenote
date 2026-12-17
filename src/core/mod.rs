@@ -60,6 +60,7 @@ mod paths;
 ))]
 pub(crate) use paths::ReadOnlyScope;
 pub mod project_merge;
+pub mod project_meta;
 pub mod prompt_library;
 pub mod settle;
 #[cfg(target_os = "linux")]
