@@ -1,7 +1,13 @@
 use super::*;
 use crate::core::meeting_parts::{Part, Phase};
-use sidenote_recorder::{Chunk, TranscribeError, Transcriber, Transcript};
-use std::fs;
+use sidenote_recorder::{
+    Chunk, TranscribeError, Transcriber, Transcript,
+    protocol::{self, Response},
+};
+use std::{
+    fs,
+    time::{Duration, Instant},
+};
 
 const OLD: &str = "{\"source\":\"system\",\"start_ms\":0,\"end_ms\":900,\"text\":\"Old words\"}\n";
 const OLD_READABLE: &str = "[00:00:00.000] Them (English): Old words\n";
@@ -449,6 +455,133 @@ fn a_finished_run_frees_the_lock_while_a_process_is_starting() {
     assert!(starting.join().unwrap().success());
     assert!(held);
     assert_eq!(next, Ok(()));
+}
+
+/// A speech worker that answers with `replies` and nothing more. `up` appears once it has.
+struct StuckWorker {
+    folder: tempfile::TempDir,
+    exe: PathBuf,
+}
+
+impl StuckWorker {
+    fn new(replies: &[Response]) -> Self {
+        let folder = tempfile::tempdir().unwrap();
+        let mut sent = Vec::new();
+        for reply in replies {
+            protocol::write_frame(&mut sent, reply, &[]).unwrap();
+        }
+        fs::write(folder.path().join("replies"), sent).unwrap();
+        fs::write(folder.path().join("model.gguf"), []).unwrap();
+        let exe = Self::script(folder.path());
+        Self { folder, exe }
+    }
+
+    /// `exec` keeps the shell's process id, which `up` holds.
+    #[cfg(unix)]
+    fn script(folder: &Path) -> PathBuf {
+        let exe = folder.join("worker");
+        let lines = [
+            "#!/bin/sh",
+            "cd \"${0%/*}\"",
+            "cat replies",
+            "echo $$ > pid",
+            "mv pid up",
+            "exec sleep 600",
+        ];
+        // A process another test is starting would hold a copy of a file written here, and a
+        // file open for writing can't be run. So a shell writes it.
+        let written = std::process::Command::new("/bin/sh")
+            .args(["-c", "printf %s \"$1\" > \"$2\" && chmod 700 \"$2\"", "sh"])
+            .arg(lines.join("\n"))
+            .arg(&exe)
+            .status()
+            .unwrap();
+        assert!(written.success());
+        exe
+    }
+
+    /// The batch file keeps `up` open for as long as it runs.
+    #[cfg(windows)]
+    fn script(folder: &Path) -> PathBuf {
+        let exe = folder.join("worker.cmd");
+        let lines = [
+            "@echo off",
+            "cd /d \"%~dp0\"",
+            "type replies",
+            "call :wait 3>up",
+            ":wait",
+            "set /p line=",
+            "goto wait",
+        ];
+        fs::write(&exe, lines.join("\r\n")).unwrap();
+        exe
+    }
+
+    fn wait_until_up(&self) {
+        let started = Instant::now();
+        while !self.folder.path().join("up").exists() {
+            assert!(started.elapsed() < Duration::from_secs(25), "no worker");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[cfg(unix)]
+    fn running(&self) -> bool {
+        let pid = text(self.folder.path().join("up"));
+        // SAFETY: signal 0 only asks whether the process exists.
+        unsafe { libc::kill(pid.trim().parse().unwrap(), 0) == 0 }
+    }
+
+    /// Windows does not delete a file that a process has open.
+    #[cfg(windows)]
+    fn running(&self) -> bool {
+        fs::remove_file(self.folder.path().join("up")).is_err()
+    }
+}
+
+#[test]
+fn cancel_ends_a_wait_for_the_speech_worker_and_the_worker() {
+    let ready = || Response::Ready {
+        version: protocol::PROTOCOL_VERSION,
+        backends: vec!["cpu".into()],
+    };
+    let loaded = Response::Loaded {
+        kind: protocol::ModelKind::Whisper,
+        backend: "cpu".into(),
+    };
+    for (replies, waiting_for) in [
+        (vec![ready()], "the model to load"),
+        (vec![ready(), loaded], "a chunk's words"),
+    ] {
+        let f = Fixture::new();
+        let meeting = f.plain();
+        let worker = StuckWorker::new(&replies);
+        let model = worker.folder.path().join("model.gguf");
+        let handle = Handle::default();
+        let factory =
+            || recorder::saved_audio_transcriber(worker.exe.clone(), model.clone(), "whisper");
+        let (result, took, running) = std::thread::scope(|scope| {
+            let run = scope.spawn(|| {
+                let (state, recordings) = (f.root.path(), f.recordings());
+                let result = run_in(state, &recordings, &meeting, "hi", &handle, &factory);
+                (result, worker.running())
+            });
+            worker.wait_until_up();
+            assert!(worker.running());
+            let pressed = Instant::now();
+            handle.cancel();
+            let (result, running) = run.join().unwrap();
+            (result, pressed.elapsed(), running)
+        });
+        assert_eq!(result, Err(Failure::Cancelled), "{waiting_for}");
+        // Without the cancel, the shortest wait for either answer is 60 s.
+        assert!(took < Duration::from_secs(20), "{waiting_for}: {took:?}");
+        assert!(!running, "{waiting_for}: the worker outlived the run");
+        assert_eq!(text(meeting.folder.join(LIVE)), OLD);
+        assert_eq!(text(meeting.folder.join(READABLE)), OLD_READABLE);
+        assert!(!has_previous(&meeting));
+        assert_eq!(f.run(&meeting, "naye shabd"), Ok(true), "the lock is free");
+    }
 }
 
 /// A meeting the router takes, with routing on for `languages`.
