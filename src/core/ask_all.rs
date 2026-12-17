@@ -10,17 +10,66 @@ use chrono::NaiveDate;
 use serde_json::{Map, Value, json};
 use std::{
     borrow::Cow,
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     io,
     ops::Range,
     path::{Path, PathBuf},
-    sync::mpsc::Receiver,
+    sync::{LazyLock, Mutex, mpsc::Receiver},
     time::{Duration, SystemTime},
 };
 
 const TRANSCRIPTS_DIR: &str = "local/ask-transcripts";
 const CACHE_TTL: Duration = Duration::from_secs(600);
 const CACHE_MAX_FILES: usize = 256;
+
+static IN_FLIGHT: LazyLock<Mutex<HashMap<PathBuf, usize>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+#[derive(Debug)]
+struct CacheLease(Vec<PathBuf>);
+
+impl CacheLease {
+    fn acquire(paths: Vec<PathBuf>) -> Self {
+        if !paths.is_empty() {
+            let mut active = IN_FLIGHT
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for path in &paths {
+                *active.entry(path.clone()).or_insert(0) += 1;
+            }
+        }
+        Self(paths)
+    }
+}
+
+impl Drop for CacheLease {
+    fn drop(&mut self) {
+        if self.0.is_empty() {
+            return;
+        }
+        let mut active = IN_FLIGHT
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for path in &self.0 {
+            if let Some(count) = active.get_mut(path) {
+                if *count <= 1 {
+                    active.remove(path);
+                } else {
+                    *count -= 1;
+                }
+            }
+        }
+    }
+}
+
+fn in_flight_snapshot() -> HashSet<PathBuf> {
+    IN_FLIGHT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .keys()
+        .cloned()
+        .collect()
+}
 
 /// About how much summary text one question carries, in characters. Older meetings that do not
 /// fit are left out, and the prompt says so.
@@ -388,6 +437,7 @@ fn prune_cache_at(
         .into_iter()
         .map(|id| safe_id(&id))
         .collect();
+    let pinned = in_flight_snapshot();
     let Ok(meeting_dirs) = std::fs::read_dir(&cache_dir) else {
         return;
     };
@@ -416,7 +466,14 @@ fn prune_cache_at(
                 continue;
             }
             let file_path = file_entry.path();
-            if suppressed.contains(entry_id) || active_ids.contains(entry_id) {
+            if suppressed.contains(entry_id) {
+                let _ = std::fs::remove_file(&file_path);
+                continue;
+            }
+            if pinned.contains(&file_path) {
+                continue;
+            }
+            if active_ids.contains(entry_id) {
                 let _ = std::fs::remove_file(&file_path);
                 continue;
             }
@@ -440,9 +497,6 @@ fn prune_cache_at(
             let _ = std::fs::remove_dir(dir_path);
         }
     }
-    if keep.is_empty() {
-        let _ = std::fs::remove_dir(&cache_dir);
-    }
 }
 
 /// Materializes resolved transcript copies on the Ask worker thread only for meetings whose
@@ -451,7 +505,7 @@ fn prune_cache_at(
 fn prepare_context_in<'a>(
     state: &Path,
     context: &'a AllContext,
-) -> Result<(Cow<'a, str>, usize), String> {
+) -> Result<(Cow<'a, str>, usize, CacheLease), String> {
     let cache_dir = state.join(TRANSCRIPTS_DIR);
     let suppressed: HashSet<String> = super::meeting_delete::suppressed_ids(state)
         .unwrap_or_default()
@@ -461,6 +515,7 @@ fn prepare_context_in<'a>(
     let mut keep = HashSet::new();
     let mut active_ids = HashSet::with_capacity(context.transcripts.len());
     let mut replacements: Vec<(Range<usize>, String)> = Vec::new();
+    let mut leased: Vec<PathBuf> = Vec::new();
     let prefix = context.text.len().checked_sub(context.raw_len);
     let mut dir_ready = false;
     let mut written = 0usize;
@@ -485,8 +540,11 @@ fn prepare_context_in<'a>(
                     Ok(Some(claim)) => Some(claim),
                     Ok(None) => continue,
                     Err(error) if error.kind() == io::ErrorKind::InvalidInput => None,
-                    Err(error) if super::meeting_delete::busy(&error) => continue,
-                    Err(_) => return Err("Could not prepare meeting transcripts for Ask.".into()),
+                    Err(_) => {
+                        return Err(
+                            "Could not prepare meeting transcripts for Ask. Try again.".into()
+                        );
+                    }
                 }
             } else {
                 None
@@ -503,6 +561,7 @@ fn prepare_context_in<'a>(
             written += 1;
         }
         keep.insert((id_key, file_name));
+        leased.push(cache_path.clone());
         if let Some(offset) = prefix {
             let range = (offset + slot.path_range.start)..(offset + slot.path_range.end);
             if context.text.get(range.clone()) == Some(slot.raw_path.as_str()) {
@@ -511,10 +570,11 @@ fn prepare_context_in<'a>(
         }
     }
 
+    let lease = CacheLease::acquire(leased);
     prune_cache_at(state, &keep, &active_ids, now);
 
     if replacements.is_empty() {
-        return Ok((Cow::Borrowed(&context.text), written));
+        return Ok((Cow::Borrowed(&context.text), written, lease));
     }
     let mut out = String::with_capacity(context.text.len());
     let mut cursor = 0;
@@ -524,7 +584,7 @@ fn prepare_context_in<'a>(
         cursor = range.end;
     }
     out.push_str(&context.text[cursor..]);
-    Ok((Cow::Owned(out), written))
+    Ok((Cow::Owned(out), written, lease))
 }
 
 fn prompt_parts_with_text(
@@ -550,17 +610,16 @@ fn prepare_prompt_in(
     context: &AllContext,
     messages: &[Message],
     materialize: bool,
-) -> Result<super::ask::Prompt, String> {
-    let text = if materialize {
-        prepare_context_in(state, context)?.0
+) -> Result<(super::ask::Prompt, CacheLease), String> {
+    let (text, lease) = if materialize {
+        let (text, _, lease) = prepare_context_in(state, context)?;
+        (text, lease)
     } else {
-        Cow::Borrowed(context.text.as_str())
+        (Cow::Borrowed(context.text.as_str()), CacheLease(Vec::new()))
     };
-    Ok(prompt_parts_with_text(
-        rules,
-        context.today,
-        &text,
-        messages,
+    Ok((
+        prompt_parts_with_text(rules, context.today, &text, messages),
+        lease,
     ))
 }
 
@@ -592,7 +651,7 @@ pub fn ask_with_options(
         }
         let folder: PathBuf = super::state_dir();
         std::fs::create_dir_all(&folder).map_err(|_| "Could not open app state folder")?;
-        let prompt = prepare_prompt_in(
+        let (prompt, _lease) = prepare_prompt_in(
             &folder,
             &rules(),
             context,
@@ -760,15 +819,15 @@ mod tests {
         );
         assert!(cache_files(root).is_empty());
 
-        let prepared = prepare_prompt_in(
+        let (prepared, _lease) = prepare_prompt_in(
             root,
             "Rules",
             &context,
             &question("Who owns the release?"),
             true,
         )
-        .unwrap()
-        .full();
+        .unwrap();
+        let prepared = prepared.full();
         let paths = transcript_paths(&prepared);
         assert_eq!(paths.len(), 1);
         assert_ne!(paths[0], folder.join("english-transcript.md"));
@@ -850,15 +909,15 @@ mod tests {
             today(),
             CONTEXT_CAP,
         );
-        let prepared = prepare_prompt_in(
+        let (prepared, _lease) = prepare_prompt_in(
             root,
             "Rules",
             &context,
             &question("Who made each decision?"),
             true,
         )
-        .unwrap()
-        .full();
+        .unwrap();
+        let prepared = prepared.full();
         let paths = transcript_paths(&prepared);
         assert_eq!(paths.len(), 1);
 
@@ -897,8 +956,9 @@ mod tests {
             today(),
             CONTEXT_CAP,
         );
-        let first_prompt =
+        let (first_prompt, first_lease) =
             prepare_prompt_in(root, "Rules", &first_context, &question("First?"), true).unwrap();
+        drop(first_lease);
         let first_path = transcript_paths(&first_prompt.full()).pop().unwrap();
         assert_eq!(cache_files(root), vec![first_path.clone()]);
 
@@ -917,7 +977,7 @@ mod tests {
             today(),
             CONTEXT_CAP,
         );
-        let renamed_prompt = prepare_prompt_in(
+        let (renamed_prompt, renamed_lease) = prepare_prompt_in(
             root,
             "Rules",
             &renamed_context,
@@ -925,6 +985,7 @@ mod tests {
             true,
         )
         .unwrap();
+        drop(renamed_lease);
         assert_ne!(first_prompt.stable_hash(), renamed_prompt.stable_hash());
         let renamed_path = transcript_paths(&renamed_prompt.full()).pop().unwrap();
         assert_ne!(renamed_path, first_path);
@@ -997,7 +1058,7 @@ mod tests {
             .text
             .insert_str(0, "Scope: company Synthetic Corp.\n");
 
-        let (first_text, first_writes) = prepare_context_in(root, &context).unwrap();
+        let (first_text, first_writes, _) = prepare_context_in(root, &context).unwrap();
         assert_eq!(first_writes, 1);
         assert_eq!(cache_files(root).len(), 1);
         let paths = transcript_paths(&first_text);
@@ -1006,15 +1067,17 @@ mod tests {
         assert!(paths[1].starts_with(root.join(TRANSCRIPTS_DIR)));
         assert!(first_text.contains(&spoofed_summary));
 
-        let (second_text, second_writes) = prepare_context_in(root, &context).unwrap();
+        let (second_text, second_writes, _) = prepare_context_in(root, &context).unwrap();
         assert_eq!(second_writes, 0);
         assert_eq!(second_text, first_text);
         assert_eq!(
             prepare_prompt_in(root, "Rules", &context, &question("One?"), true)
                 .unwrap()
+                .0
                 .stable_hash(),
             prepare_prompt_in(root, "Rules", &context, &question("Two?"), true)
                 .unwrap()
+                .0
                 .stable_hash()
         );
     }
@@ -1052,13 +1115,13 @@ mod tests {
         assert!(cache_files(root).is_empty());
 
         let cold_start = Instant::now();
-        let (_, cold_writes) = prepare_context_in(root, &context).unwrap();
+        let (_, cold_writes, _) = prepare_context_in(root, &context).unwrap();
         let cold_elapsed = cold_start.elapsed();
         assert_eq!(cold_writes, context.included);
         assert_eq!(cache_files(root).len(), context.included);
 
         let warm_start = Instant::now();
-        let (_, warm_writes) = prepare_context_in(root, &context).unwrap();
+        let (_, warm_writes, _) = prepare_context_in(root, &context).unwrap();
         let warm_elapsed = warm_start.elapsed();
         assert_eq!(warm_writes, 0);
         eprintln!(
@@ -1116,6 +1179,9 @@ mod tests {
         assert!(cache_files(&state).is_empty());
         assert!(!state.join(TRANSCRIPTS_DIR).join("1000-1").exists());
 
+        prune_expired(&state);
+        assert!(state.join(TRANSCRIPTS_DIR).is_dir());
+
         storage.restore(&receipt).unwrap();
         assert_eq!(cache_files(&state), cached);
 
@@ -1170,11 +1236,12 @@ mod tests {
         let later = SystemTime::now() + CACHE_TTL + Duration::from_secs(1);
         prune_cache_at(root, &HashSet::new(), &HashSet::new(), later);
         assert!(cache_files(root).is_empty());
-        assert!(!root.join(TRANSCRIPTS_DIR).exists());
+        assert!(!root.join(TRANSCRIPTS_DIR).join("1000-1").exists());
+        assert!(root.join(TRANSCRIPTS_DIR).is_dir());
     }
 
     #[test]
-    fn reusing_cached_transcript_refreshes_expiry_against_prune_expired() {
+    fn reusing_cached_transcript_refreshes_expiry_and_pins_while_in_flight() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         let hex = root.join("hex");
@@ -1208,11 +1275,48 @@ mod tests {
             .set_modified(nearly_expired)
             .unwrap();
 
-        let (_, writes) = prepare_context_in(root, &context).unwrap();
+        let (_, writes, lease) = prepare_context_in(root, &context).unwrap();
         assert_eq!(writes, 0);
 
+        let far_future = SystemTime::now() + CACHE_TTL + Duration::from_secs(600);
+        prune_cache_at(root, &HashSet::new(), &HashSet::new(), far_future);
+        assert_eq!(cache_files(root), cached);
+
+        drop(lease);
         let past_old_expiry = SystemTime::now() + Duration::from_secs(30);
         prune_cache_at(root, &HashSet::new(), &HashSet::new(), past_old_expiry);
         assert_eq!(cache_files(root), cached);
+
+        prune_cache_at(root, &HashSet::new(), &HashSet::new(), far_future);
+        assert!(cache_files(root).is_empty());
+    }
+
+    #[test]
+    fn claim_contention_fails_closed_instead_of_returning_raw_transcript() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let hex = root.join("hex");
+        let raw = "[00:00:01.000] s1 (English): Release decision\n";
+        let folder = write_single_meeting(
+            &hex,
+            "1000-1",
+            1_700_000_000_000,
+            json!([{"id": "s1", "name": "Alice", "from": "call_app"}]),
+            "Release check",
+            raw,
+        );
+        let meeting = Meeting::load(&folder).unwrap();
+        let context = all_context(
+            &[meeting],
+            &[],
+            &Pipeline::default(),
+            &Projects::default(),
+            today(),
+            CONTEXT_CAP,
+        );
+        let _exclusive = super::super::meeting_delete::writer_claim(root, "1000-1").unwrap();
+        let err = prepare_context_in(root, &context).unwrap_err();
+        assert!(err.contains("Could not prepare meeting transcripts for Ask"));
+        assert!(cache_files(root).is_empty());
     }
 }
