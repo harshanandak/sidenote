@@ -2,6 +2,7 @@ use super::{
     Helper,
     external_baselines::Capture,
     helper::{Failure, Run},
+    partial::Partial,
     schema::{self, Summary, Team},
 };
 use crate::core::agent_instructions::{self as instructions, Agent};
@@ -205,6 +206,8 @@ pub(super) struct Call<'a> {
     pub helper: Helper,
     pub model: &'a str,
     pub timeout: Duration,
+    /// Where the answer may be shown while it is written.
+    pub partial: Option<&'a Partial>,
 }
 impl Call<'_> {
     pub fn ladder<T>(
@@ -244,7 +247,12 @@ impl Call<'_> {
             if let Some(source) = self.source {
                 source.check(self.root)?;
             }
-            let raw = run.run(self.helper, self.model, prompt, self.timeout)?;
+            let raw = match self.partial {
+                Some(partial) => {
+                    run.run_shown(self.helper, self.model, prompt, self.timeout, partial)
+                }
+                None => run.run(self.helper, self.model, prompt, self.timeout),
+            }?;
             match validate(&raw) {
                 Ok(value) => {
                     return Ok(Answer {
@@ -253,7 +261,12 @@ impl Call<'_> {
                         custom: custom && !fallback,
                     });
                 }
-                Err(error) => reason = Some(error),
+                Err(error) => {
+                    if let Some(partial) = self.partial {
+                        partial.clear();
+                    }
+                    reason = Some(error);
+                }
             }
         }
         Err(Failure::BadOutput)

@@ -180,24 +180,30 @@ enum Stream {
     Done,
 }
 const STDOUT_CAP: usize = 4 * 1024 * 1024;
+/// Claude wraps every few letters of an answer in one of these. Only the letters are
+/// kept, and they have the same cap, so the wrapping does not use it up.
+const PARTIAL: &[u8] = br#"{"type":"stream_event","#;
 
 fn forward_stdout(stdout: impl Read, sender: mpsc::SyncSender<Stream>) {
-    let mut reader = BufReader::new(stdout.take((STDOUT_CAP + 1) as u64));
+    let mut reader = BufReader::new(stdout);
     let mut total = 0;
     let mut bytes = Vec::new();
     loop {
         bytes.clear();
-        let Ok(n) = reader.read_until(b'\n', &mut bytes) else {
+        let left = (STDOUT_CAP + 1 - total) as u64;
+        let Ok(n) = reader.by_ref().take(left).read_until(b'\n', &mut bytes) else {
             let _ = sender.send(Stream::Invalid);
             return;
         };
         if n == 0 {
             break;
         }
-        total += n;
-        if total > STDOUT_CAP {
+        if total + n > STDOUT_CAP {
             let _ = sender.send(Stream::TooLarge);
             return;
+        }
+        if !bytes.starts_with(PARTIAL) {
+            total += n;
         }
         let Ok(line) = String::from_utf8(bytes.clone()) else {
             let _ = sender.send(Stream::Invalid);
@@ -734,6 +740,7 @@ pub(super) fn run_classified(
                         });
                 if !tool_rejected {
                     output.line(&line, harness, structured, &progress);
+                    too_large = output.final_text.len() > STDOUT_CAP;
                 }
             }
             Ok(Stream::TooLarge) => too_large = true,
@@ -1110,6 +1117,13 @@ mod tests {
         );
         assert!(limited);
         assert!(total <= STDOUT_CAP);
+        let mut partial = PARTIAL.to_vec();
+        partial.resize(1023, b'x');
+        partial.push(b'\n');
+        let lines = STDOUT_CAP / 1024 + 1;
+        assert_eq!(capture(partial.repeat(lines)), (lines * 1023, false));
+        partial.resize(STDOUT_CAP + 1, b'x');
+        assert_eq!(capture(partial), (0, true));
     }
     #[test]
     fn cancelling_bounded_stdout_does_not_leave_the_reader_blocked() {

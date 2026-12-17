@@ -380,6 +380,7 @@ impl Storage {
             ("router-queue", "completed"),
             ("notes-jobs", "json"),
             ("notes-jobs", "lock"),
+            ("notes-partial", "json"),
             ("draft-summaries", "json"),
             ("draft-outcomes", "json"),
             ("recording-guard", "json"),

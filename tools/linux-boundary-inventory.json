@@ -277,6 +277,8 @@
 
   "src/core/notes/knowledge_fixture_tests.rs": "04efccd8d570e86fe60d3fee224dd39903b22ca4ed7fd0486eb2fe71ccf06e8b",
 
+  "src/core/notes/partial.rs": "6b9a7a2e36a0f581dd34f422aa76d53cc1898299b8f3637a43b8d130e057f38f",
+
   "src/core/notes/queue.rs": "31d196f8e2e7c6039c4d47c12ce9efa035d4efd19a56d289be606a1853bcd25a",
 
   "src/core/notes/source.rs": "9d8254ca385ca626605954802ef193781b6d0c2f31193b997d828ae99a8c3a84",
@@ -296,6 +298,8 @@
   "src/core/notes/tests/english_first.rs": "2dfb4d25f12286d689d99d8f472697322ddeaabc21929e508fc8a023b8d3537b",
 
   "src/core/notes/tests/idle.rs": "5a9f7e399354226ebbcd7e416864bdc7d5b25360d0332e3156aaaa6347486331",
+
+  "src/core/notes/tests/partial.rs": "33ef00b9829ded0eed02323159c9ea05b4853eda09e9a52ce492c65eb7626346",
 
   "src/core/notes/tests/passes.rs": "9dd4532e83041496af279c83077c7f927a2362103fbeacf46251e3e854b51665",
 
