@@ -980,8 +980,8 @@ mod tests {
     #[test]
     fn flat_store_versions_share_transaction_stamp_and_advance_on_subsequent_edits()
     -> anyhow::Result<()> {
-        let mut doc = Automerge::new();
         let before = json!({});
+        let mut doc = seed("organizations.json", &before)?;
         let after = json!({
             "org_merge:a": {"into_org_id": "b", "op_id": "op1", "active": true},
             "org_op:op1": {"from_org_id": "a", "into_org_id": "b"}
