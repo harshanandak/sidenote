@@ -374,8 +374,13 @@ impl Cli<'_> {
         if partial.is_some() {
             runner = streaming(runner);
         }
+        let invocation = if partial.is_some() {
+            runner_process::Invocation::Streamed(&runner)
+        } else {
+            runner_process::Invocation::General(&runner, None)
+        };
         runner_process::run_classified(
-            runner_process::Invocation::General(&runner, None),
+            invocation,
             prompt,
             &scratch.0,
             timeout,

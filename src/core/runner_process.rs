@@ -15,6 +15,8 @@ mod translation;
 #[derive(Clone, Copy)]
 pub(super) enum Invocation<'a> {
     General(&'a Runner, Option<&'a dyn Fn() -> bool>),
+    /// A Claude stream whose text counts only once its final result has arrived.
+    Streamed(&'a Runner),
     Translation {
         model: &'a str,
         capability: Option<&'a str>,
@@ -226,6 +228,8 @@ pub(super) struct Output {
     pub(super) plain: String,
     pub(super) failed: bool,
     pub(super) read_only_background: bool,
+    /// Claude sent its final result.
+    ended: bool,
     pub(super) tool_seen: std::collections::BTreeSet<String>,
     /// The model the helper last reported for this answer.
     pub(super) model: Option<String>,
@@ -305,6 +309,7 @@ impl Output {
                 self.plain.push_str(line);
             }
             if kind == "result" {
+                self.ended = true;
                 if let Some(text) = event.get("result").and_then(|v| v.as_str()) {
                     self.final_text = text.into();
                     self.text(text.into(), progress);
@@ -473,7 +478,7 @@ pub(super) fn run_classified(
     let expired = || deadline.is_some_and(|end| deadline::now() >= end);
     let mut prepared;
     let (runner, text_only) = match invocation {
-        Invocation::General(r, _) => {
+        Invocation::General(r, _) | Invocation::Streamed(r) => {
             runners::validate(r)?;
             (r, false)
         }
@@ -686,6 +691,7 @@ pub(super) fn run_classified(
         plain: String::new(),
         failed: false,
         read_only_background,
+        ended: false,
         tool_seen: Default::default(),
         model: None,
     };
@@ -826,7 +832,8 @@ pub(super) fn run_classified(
     } else {
         output.plain.trim()
     };
-    if !status.is_some_and(|s| s.success()) || output.failed || answer.is_empty() {
+    let unended = matches!(invocation, Invocation::Streamed(_)) && !output.ended;
+    if !status.is_some_and(|s| s.success()) || output.failed || answer.is_empty() || unended {
         let detail = format!("{error_text}\n{}\n{}", output.plain, output.final_text);
         return Err(RunnerFailure {
             category: category(&detail),
@@ -932,6 +939,7 @@ mod tests {
             plain: String::new(),
             failed: false,
             read_only_background: false,
+            ended: false,
             tool_seen: Default::default(),
             model: None,
         };

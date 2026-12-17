@@ -243,6 +243,7 @@ mod cli {
                 eprintln!("{}", result(summary()));
             }
             "cut" => delta(HALF),
+            "unended" => delta(&summary()),
             "tasks" => eprintln!("{}", result(sorted())),
             "codex" => eprintln!(
                 "{}",
@@ -333,16 +334,21 @@ mod cli {
     }
 
     #[test]
-    fn a_stream_that_stops_early_is_rejected() {
-        let root = Temp::new();
-        let folder = meeting(&root.0, PRIVATE);
-        run(&root.0, Helper::Claude, |args| {
-            assert!(streams(args));
-            "cut"
-        });
-        assert_eq!(state(&root.0), JobState::BadOutput);
-        assert!(!folder.join("english-summary.json").exists());
-        assert!(!partial::path(&root.0, ID).exists());
+    fn a_stream_without_its_final_result_is_rejected() {
+        for mode in ["cut", "unended"] {
+            let root = Temp::new();
+            let folder = meeting(&root.0, PRIVATE);
+            run(&root.0, Helper::Claude, move |args| {
+                assert!(streams(args));
+                mode
+            });
+            assert!(
+                matches!(state(&root.0), JobState::BackendError { .. }),
+                "{mode}"
+            );
+            assert!(!folder.join("english-summary.json").exists(), "{mode}");
+            assert!(!partial::path(&root.0, ID).exists(), "{mode}");
+        }
     }
 
     #[test]
