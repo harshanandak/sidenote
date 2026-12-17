@@ -19,7 +19,8 @@ use super::app_scope::app_id;
 use super::audio_source::SourceEntry;
 
 /// The pids with an active (`AudioSessionStateActive`) session on any active
-/// render endpoint.
+/// render endpoint. Fails when any of them cannot be read: a missing one could
+/// be another app playing inside the chosen app's tree.
 pub(super) fn active_session_pids() -> Result<Vec<u32>, String> {
     struct ComGuard(bool);
     impl Drop for ComGuard {
@@ -32,6 +33,7 @@ pub(super) fn active_session_pids() -> Result<Vec<u32>, String> {
             }
         }
     }
+    let unread = |error| format!("could not read the audio sessions: {error}");
     // SAFETY: Joins this thread to the multithreaded apartment. RPC_E_CHANGED_MODE is an error and leaves the caller's existing apartment untouched.
     let _com = ComGuard(unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok());
     // SAFETY: Plain COM calls on interfaces this function owns.
@@ -48,29 +50,21 @@ pub(super) fn active_session_pids() -> Result<Vec<u32>, String> {
             .map_err(|error| format!("could not count audio endpoints: {error}"))?;
         let mut pids = Vec::new();
         for index in 0..count {
-            let Ok(device) = devices.Item(index) else {
-                continue;
-            };
-            let Ok(manager) = device.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None) else {
-                continue;
-            };
-            let Ok(sessions) = manager.GetSessionEnumerator() else {
-                continue;
-            };
-            let Ok(session_count) = sessions.GetCount() else {
-                continue;
-            };
-            for session in 0..session_count {
-                let Ok(control) = sessions.GetSession(session) else {
-                    continue;
-                };
-                if control.GetState().ok() != Some(AudioSessionStateActive) {
+            let sessions = devices
+                .Item(index)
+                .and_then(|device| device.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None))
+                .and_then(|manager| manager.GetSessionEnumerator())
+                .map_err(unread)?;
+            for session in 0..sessions.GetCount().map_err(unread)? {
+                let control = sessions.GetSession(session).map_err(unread)?;
+                if control.GetState().map_err(unread)? != AudioSessionStateActive {
                     continue;
                 }
-                if let Ok(control) = control.cast::<IAudioSessionControl2>()
-                    && let Ok(pid) = control.GetProcessId()
-                    && pid != 0
-                {
+                let pid = control
+                    .cast::<IAudioSessionControl2>()
+                    .and_then(|control| control.GetProcessId())
+                    .map_err(unread)?;
+                if pid != 0 {
                     pids.push(pid);
                 }
             }

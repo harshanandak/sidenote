@@ -50,8 +50,8 @@ pub(super) struct Check {
 /// Finds an application's trees now.
 pub(super) type FindRoots = fn(&str) -> Vec<u32>;
 
-/// Checks the trees every [`CHECK_EVERY`] on its own thread, until the
-/// returned sender drops.
+/// Checks the trees every [`CHECK_EVERY`] on its own thread, and at once when
+/// the returned sender sends, until that sender drops.
 pub(super) fn watch(id: &str, find: FindRoots) -> (Receiver<Check>, Sender<()>) {
     let (checks, receiver) = mpsc::channel();
     let (keep, kept) = mpsc::channel::<()>();
@@ -60,13 +60,14 @@ pub(super) fn watch(id: &str, find: FindRoots) -> (Receiver<Check>, Sender<()>) 
         .name("sidenote-app-watch".into())
         .spawn(move || {
             while checks.send(check(&id, find)).is_ok()
-                && kept.recv_timeout(CHECK_EVERY) == Err(RecvTimeoutError::Timeout)
-            {}
+                && kept.recv_timeout(CHECK_EVERY) != Err(RecvTimeoutError::Disconnected)
+            {
+            }
         });
     (receiver, keep)
 }
 
-pub(super) fn check(id: &str, find: FindRoots) -> Check {
+fn check(id: &str, find: FindRoots) -> Check {
     let at = Instant::now();
     Check {
         at,

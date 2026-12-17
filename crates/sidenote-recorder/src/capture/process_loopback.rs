@@ -99,11 +99,8 @@ fn windows_build() -> u32 {
 /// The system track's audio from one application, through WASAPI process
 /// loopback. Packets are mono at [`ASR_SAMPLE_RATE`].
 pub struct ProcessLoopbackCapture {
-    /// The application's [`app_scope::app_id`].
-    id: String,
-    find: FindRoots,
     checks: Receiver<Check>,
-    /// Keeps the checks coming.
+    /// Keeps the checks coming, and asks for one at once.
     watch: Option<Sender<()>>,
     /// When the app's trees were last checked. Audio is mixed up to here.
     checked: Instant,
@@ -156,8 +153,6 @@ impl ProcessLoopbackCapture {
         let (sender, buffers) = mpsc::sync_channel(QUEUE_CAPACITY);
         let (checks, watch) = app_scope::watch(id, find);
         Ok(Self {
-            id: id.to_owned(),
-            find,
             checks,
             watch: Some(watch),
             checked: Instant::now(),
@@ -198,12 +193,6 @@ impl ProcessLoopbackCapture {
                 self.roots
                     .push(Root::start(pid, self.run, self.sender.clone()));
             }
-        }
-    }
-
-    fn apply_queued(&mut self) {
-        while let Ok(check) = self.checks.try_recv() {
-            self.apply(&check);
         }
     }
 
@@ -275,12 +264,19 @@ impl ProcessLoopbackCapture {
         }
     }
 
-    /// Checks the trees once more and mixes everything left. Checks still
-    /// queued come first: one may have found another app playing.
+    /// Checks the trees once more and mixes everything left. The watch does
+    /// this check too, so it comes after every earlier one.
     fn rest(&mut self) -> Option<SourceEvent> {
-        let last = app_scope::check(&self.id, self.find);
-        self.apply_queued();
-        self.apply(&last);
+        let asked = Instant::now();
+        if let Some(watch) = &self.watch {
+            let _ = watch.send(());
+        }
+        while let Ok(check) = self.checks.recv_timeout(CHECK_TIMEOUT) {
+            self.apply(&check);
+            if check.at >= asked {
+                break;
+            }
+        }
         self.mix(true)
     }
 
@@ -337,7 +333,9 @@ impl AudioSource for ProcessLoopbackCapture {
         }
         let deadline = Instant::now() + timeout;
         loop {
-            self.apply_queued();
+            while let Ok(check) = self.checks.try_recv() {
+                self.apply(&check);
+            }
             if let Some(mixed) = self.mix(false) {
                 return mixed;
             }
@@ -1065,7 +1063,10 @@ mod tests {
         source.apply(&check(&[HEALTHY]));
         samples_within(&mut source, Duration::from_millis(300));
         assert!(!source.roots[0].held.is_empty());
-        checks.send(check(&[])).unwrap();
+        for roots in [&[][..], &[HEALTHY]] {
+            checks.send(check(roots)).unwrap();
+        }
+        drop(checks);
         assert_eq!(source.recv(Duration::ZERO), SourceEvent::Timeout);
     }
 
