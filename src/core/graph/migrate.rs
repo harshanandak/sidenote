@@ -142,8 +142,10 @@ impl TaskStore {
             }
         }
         let stamp = now();
-        let mut plan = Plan::default();
-        plan.stamp = &stamp;
+        let mut plan = Plan {
+            stamp: &stamp,
+            ..Default::default()
+        };
         for t in &teams.teams {
             plan.add_team(t)?;
         }
@@ -183,8 +185,10 @@ impl TaskStore {
         }
         for (pid, display_name) in std::mem::take(&mut plan.names) {
             plan.put(key(&[&pid])?, PersonCore::default())?;
-            let mut n = PersonName::default();
-            n.display_name = display_name;
+            let n = PersonName {
+                display_name,
+                ..Default::default()
+            };
             plan.put(key(&[&pid])?, n)?;
         }
         let target = (GRAPH_STORE, "graph");

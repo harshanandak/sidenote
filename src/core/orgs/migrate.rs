@@ -91,8 +91,8 @@ pub(crate) fn commit_migration(
             }
             Ok(())
         })?;
-        report.migrated_registers += cm;
-        report.skipped_existing += cs;
+        (report.migrated_registers, report.skipped_existing) =
+            (report.migrated_registers + cm, report.skipped_existing + cs);
     }
     Ok(report)
 }
@@ -126,11 +126,14 @@ fn returning_companies(
             Some(b) => b.records.get(id) != Some(c),
             None => build_org(c).is_some_and(|w| {
                 let k = format!("{ORG_PREFIX}{}", legacy_org_id(c));
-                let cur = store.get(&k).and_then(|v| decode::<Organization>(v).ok());
-                cur.is_none_or(|r| {
-                    let miss = w.domains.iter().any(|d| !r.data.domains.contains(d));
-                    r.data.name != w.name || r.data.notes != w.notes || miss
-                })
+                store
+                    .get(&k)
+                    .and_then(|v| decode::<Organization>(v).ok())
+                    .is_none_or(|r| {
+                        r.data.name != w.name
+                            || r.data.notes != w.notes
+                            || w.domains.iter().any(|d| !r.data.domains.contains(d))
+                    })
             }),
         };
         if drifted {
