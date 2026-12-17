@@ -400,7 +400,7 @@ mod tests {
                     &merged.path().join("state").join(id),
                 )?;
             }
-            sync_state::load(&merged.path(), "projects.json")
+            sync_state::load(merged.path(), "projects.json")
         };
         for reverse in [false, true] {
             let projects = merge(reverse)?;
@@ -659,6 +659,34 @@ mod tests {
         let before = count();
         store.update_project_pin(&project_id, |pin| pin.pinned = true)?;
         assert_eq!(count(), before);
+        Ok(())
+    }
+
+    #[test]
+    fn project_meta_keys_do_not_enter_area_scans() -> io::Result<()> {
+        let project_id = "project-synthetic";
+        let mut projects = Projects::default();
+        projects.other.insert(
+            format!("{CORE_PREFIX}{project_id}"),
+            wire_core(project_id, "Core"),
+        );
+        projects.other.insert(
+            format!("{INSTRUCTIONS_PREFIX}{project_id}"),
+            wire_instructions(project_id, "Instructions"),
+        );
+        projects.other.insert(
+            format!("{PIN_PREFIX}{project_id}"),
+            wire_pin(project_id, true),
+        );
+        let catalog = projects.area_catalog()?;
+        assert!(catalog.areas.is_empty());
+        assert!(catalog.projects.is_empty());
+        assert!(catalog.legacy_aliases.is_empty());
+        assert!(catalog.links.is_empty());
+        assert_eq!(catalog.unreadable_receipts, 0);
+        assert!(!catalog.read_only);
+        assert!(catalog.project_meta.contains_key(project_id));
+        assert!(projects.area_receipts()?.is_empty());
         Ok(())
     }
 

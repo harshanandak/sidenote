@@ -321,6 +321,8 @@
 
   "src/core/project_merge.rs": "878c64dac8b8bd30e9a1a03a5d6f7ad732e83619eb1d604969d33d000dd64e0b",
 
+  "src/core/project_meta.rs": "a2929b57dba7cdafd2a9a831ae5b46c3f595a5afc22486e9046245ccac703ce2",
+
   "src/core/provider.rs": "32d7948ba91589e4a1932eec767cf5ccf76a5fbf6706a0ab0170ed07521d5726",
 
   "src/core/provider/local_models.rs": "3b5b587c87173ae4af6ff298a9215126cb228c2cef0fb97ffcd168a61b8b865f",
