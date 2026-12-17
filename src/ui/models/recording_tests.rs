@@ -127,7 +127,6 @@ fn fixture(status: Option<FakeStatus>, prepare: impl FnOnce(&Path)) -> Fixture {
     state.models.languages = vec!["en".into(), "hi".into()];
     let (tx, installs) = mpsc::channel();
     state.models.install_fixture = Some(tx);
-    // Default to Hex absent so tests prove Hex never gates language-pack downloads.
     state.hex.status = Some(Err(HexError::HexNotRunning));
     let recorder = status.map(FakeRecorder::new);
     if let Some(backend) = &recorder {
@@ -346,7 +345,6 @@ fn recording_between_pack_one_and_two_stops_the_queue_and_keeps_pack_one() {
     let [first, second, ..] = model_catalog::CPU_LANGUAGE_PACKS;
     assert_eq!(f.installs.recv_timeout(WAIT).unwrap(), first);
 
-    // Pack 1 finishes with its receipt, then a built-in recording starts before pack 2 begins.
     plant_receipt(f.root.path(), first);
     let recorder = FakeRecorder::new(recording_status());
     f.runtime.state.hex.native_recorder = Some(recorder as Arc<dyn RecorderBackend>);
