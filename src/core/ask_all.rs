@@ -137,7 +137,7 @@ fn stamps(at: &[String]) -> Vec<&str> {
     at.iter().map(|a| short(a)).collect()
 }
 
-fn point(p: &super::Point) -> Value {
+pub(super) fn point(p: &super::Point) -> Value {
     let mut o = Map::new();
     o.insert("type".into(), json!(p.kind));
     o.insert("text".into(), json!(p.text));
@@ -150,7 +150,7 @@ fn point(p: &super::Point) -> Value {
     Value::Object(o)
 }
 
-fn todo(t: &TaskItem, meeting_project: Option<&str>) -> Value {
+pub(super) fn todo(t: &TaskItem, meeting_project: Option<&str>) -> Value {
     let mut o = Map::new();
     o.insert("task".into(), json!(t.task));
     if let Some(owner) = &t.owner {
@@ -174,7 +174,7 @@ fn todo(t: &TaskItem, meeting_project: Option<&str>) -> Value {
 
 /// The meeting's project: the one most of its to-dos are in, which already follows the owner's
 /// edits and the aliases, else the pipeline's project for the meeting.
-fn project_of(
+pub(super) fn project_of(
     id: &str,
     items: &[&TaskItem],
     pipeline: &Pipeline,
