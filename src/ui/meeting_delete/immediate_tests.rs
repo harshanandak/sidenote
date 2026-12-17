@@ -174,7 +174,6 @@ fn immediate_delete_refuses_busy_unknown_and_unsaved_targets() {
     saved_page(&mut rt, &id);
     let root = rt.state.store.root.clone();
     let hash = hex_hash(&id);
-    let recorder = reason(DeleteError::Refused(Eligibility::Recording));
     let processing = reason(DeleteError::Refused(Eligibility::Processing));
     let assert_refused = |rt: &Runtime<State>, message: &str| {
         assert_eq!(rt.state.notice.as_deref(), Some(message));
@@ -189,11 +188,11 @@ fn immediate_delete_refuses_busy_unknown_and_unsaved_targets() {
     delete(&mut rt, &id);
     assert_refused(&rt, "Wait for your changes to save, then try again.");
     rt.state.edit_busy = false;
-    for (version, state) in [
-        (5, "idle"),
-        (6, "unknown"),
-        (6, "recording"),
-        (6, "starting"),
+    for (version, state, refusal) in [
+        (5, "idle", Eligibility::StatusUnknown),
+        (6, "unknown", Eligibility::StatusUnknown),
+        (6, "recording", Eligibility::Recording),
+        (6, "starting", Eligibility::Recording),
     ] {
         let reply =
             json!({"status":"status", "version":version, "meeting":{"state":state,"id":id}});
@@ -201,7 +200,7 @@ fn immediate_delete_refuses_busy_unknown_and_unsaved_targets() {
         delete(&mut rt, &id);
         wait_recycle(&mut rt);
         hex.join().unwrap();
-        assert_refused(&rt, &recorder);
+        assert_refused(&rt, &reason(DeleteError::Refused(refusal)));
     }
     for path in ["notes-jobs", "router-queue"] {
         let lock = root.join(format!("local/{path}/{id}.lock"));
