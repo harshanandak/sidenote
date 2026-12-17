@@ -542,6 +542,8 @@ pub struct HexState {
     /// The note under the top bar, on every page: why Record or Stop failed.
     pub error: Option<&'static str>,
     pub(super) notes_error: Option<(String, &'static str)>,
+    /// A notes message that carries a part's saved reason, so it cannot be `'static`.
+    pub(super) parts_notice: Option<(String, String)>,
     pub(super) summary_refusal: Option<(String, &'static str)>,
     row_errors: HashMap<String, String>,
     vocab_error: Option<&'static str>,
@@ -632,6 +634,7 @@ impl Default for HexState {
             data_loading: false,
             error: None,
             notes_error: None,
+            parts_notice: None,
             summary_refusal: None,
             row_errors: HashMap::new(),
             vocab_error: None,
@@ -3040,8 +3043,13 @@ pub fn error_bar(s: &State, p: Palette) -> Option<El> {
         [s.hex.notes_error.as_ref(), s.hex.summary_refusal.as_ref()]
             .into_iter()
             .flatten()
-            .find_map(|(id, error)| (meeting == Some(id)).then_some(*error))?
+            .find_map(|(id, error)| (meeting == Some(id)).then_some(*error as &str))
+            .or_else(|| {
+                let (id, text) = s.hex.parts_notice.as_ref()?;
+                (meeting == Some(id)).then_some(text.as_str())
+            })?
     };
+    let summary_starting = note == super::ai_notes::SUMMARY_STARTING;
     if note == START_CONFIRMATION_MISSING
         && super::live::RecordingStatus::for_live(s, s.live.as_ref())
             == super::live::RecordingStatus::Starting
@@ -3102,10 +3110,11 @@ pub fn error_bar(s: &State, p: Palette) -> Option<El> {
                             s.parts_retry_start_retirement();
                         } else if retry {
                             retry_failed_start(s);
-                        } else if note == super::ai_notes::SUMMARY_STARTING {
+                        } else if summary_starting {
                             s.hex.summary_refusal = None;
                         } else if s.hex.error.take().is_none() {
                             s.hex.notes_error = None;
+                            s.hex.parts_notice = None;
                         }
                     }),
             ),

@@ -1,7 +1,7 @@
 //! Ported from Hex `src/transcription/found_models.rs` (@007218615, MIT; see `THIRD_PARTY_NOTICES.md` at the repository root), with the header-profile check from Hex `src/transcription/custom_models.rs`.
 //! Adapted to Sidenote types; Hex-default behaviour is preserved. Adopting a found catalog file, forgetting it, and GPU-memory sizing are not ported in this slice: Sidenote downloads catalog models through its app model store, and GPU enumeration lives in the `sidenote-asr` worker.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 use std::time::SystemTime;
@@ -273,7 +273,9 @@ pub fn scan() -> Vec<Found> {
 
 fn scan_in(hub: &Path) -> Vec<Found> {
     let mut found = Vec::new();
+    let mut seen = HashSet::new();
     let Ok(repositories) = std::fs::read_dir(hub) else {
+        prune(hub, &seen);
         return found;
     };
     for repository in repositories.flatten() {
@@ -295,12 +297,16 @@ fn scan_in(hub: &Path) -> Vec<Found> {
                 if path.extension().is_none_or(|extension| extension != "gguf") {
                     continue;
                 }
+                if path.is_file() {
+                    seen.insert(path.clone());
+                }
                 if let Some(model) = read(&path, &repository_name, &revision) {
                     found.push(model);
                 }
             }
         }
     }
+    prune(hub, &seen);
     found.sort_by(|left, right| {
         left.catalog
             .is_none()
@@ -309,6 +315,16 @@ fn scan_in(hub: &Path) -> Vec<Found> {
             .then_with(|| left.path.cmp(&right.path))
     });
     found
+}
+
+/// Keep only this scan's files for this hub, including unreadable headers.
+/// A removed snapshot (or a dangling blob link) must release its metadata.
+fn prune(hub: &Path, seen: &HashSet<PathBuf>) {
+    CACHE
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .files
+        .retain(|path, _| !path.starts_with(hub) || seen.contains(path));
 }
 
 fn stamp(path: &Path) -> Option<Stamp> {
@@ -661,6 +677,44 @@ mod tests {
         let header = crate::gguf_header::tests::read_header(bytes);
         let profile = profile_of(&header, "granite.gguf").unwrap();
         assert_eq!(profile.architecture, "granite_speech5_ctc");
+    }
+
+    #[test]
+    fn scans_release_removed_snapshots_and_missing_hubs() {
+        let hub = temporary("prune");
+        for revision in 0..100 {
+            let path = cache(
+                &hub,
+                "someone/model",
+                &revision.to_string(),
+                "model.gguf",
+                &"ab".repeat(32),
+                Some(b"not a gguf"),
+                0,
+            );
+            assert!(scan_in(&hub).is_empty());
+            let count = || {
+                CACHE
+                    .lock()
+                    .unwrap()
+                    .files
+                    .keys()
+                    .filter(|p| p.starts_with(&hub))
+                    .count()
+            };
+            assert_eq!(count(), 1, "old snapshot metadata must not accumulate");
+            fs::remove_file(path).unwrap();
+        }
+        fs::remove_dir_all(&hub).unwrap();
+        assert!(scan_in(&hub).is_empty());
+        assert!(
+            !CACHE
+                .lock()
+                .unwrap()
+                .files
+                .keys()
+                .any(|p| p.starts_with(&hub))
+        );
     }
 
     #[test]

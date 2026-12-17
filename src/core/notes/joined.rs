@@ -22,6 +22,8 @@ pub(super) struct Retained<'a> {
     pub parts: &'a [Part],
     pub frames: &'a [&'a str],
     pub transcript: &'a str,
+    /// Parts notes were made without; they have no baseline and no routing.
+    pub left_out: &'a [String],
 }
 
 #[cfg(all(test, windows))]
@@ -140,16 +142,21 @@ pub(super) fn chosen_with(
     if !core::meeting_router::jobs::notes_enabled(root)? {
         return Ok(None);
     }
-    let requested = if let Some(retained) = retained {
-        retained.requested_ms
+    let manifest_left_out: Vec<String>;
+    let (requested, left_out) = if let Some(retained) = retained {
+        (retained.requested_ms, retained.left_out)
     } else {
         let manifest: serde_json::Value = serde_json::from_slice(&file_reads::read(
             &folder.join("manifest.json"),
             1024 * 1024,
         )?)?;
-        manifest["notes_requested_at_ms"]
-            .as_i64()
-            .unwrap_or(ended_ms)
+        manifest_left_out = super::external_baselines::left_out(&manifest);
+        (
+            manifest["notes_requested_at_ms"]
+                .as_i64()
+                .unwrap_or(ended_ms),
+            manifest_left_out.as_slice(),
+        )
     };
     if let Some(pin) = chosen {
         if let Some(reading) = pinned(root, id, pin)? {
@@ -213,6 +220,10 @@ pub(super) fn chosen_with(
     for (index, part) in parts.iter().enumerate() {
         if !queue::valid_id(&part.id) {
             return Err(store_io::invalid("Invalid meeting part"));
+        }
+        if left_out.contains(&part.id) {
+            offset = offset.saturating_add(part.duration_ms);
+            continue;
         }
         let selection = match retained {
             Some(input) => transcript::chosen_part_sized(

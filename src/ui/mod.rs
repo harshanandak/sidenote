@@ -832,6 +832,14 @@ impl State {
         };
         let mut prefs = core::UiPrefs::load(&store.root);
         let people = people::PeopleUi::load(&store.root, known, &mut prefs, &config);
+        let recent = if previewing {
+            None
+        } else {
+            core::ask_options::recent_meeting(
+                &core::meetings_dir(),
+                chrono::Local::now().timestamp_millis(),
+            )
+        };
         let mut s = Self {
             #[cfg(target_os = "linux")]
             turn_lock_budget: None,
@@ -897,7 +905,7 @@ impl State {
             ask_open_pending: None,
             ask_scroll: ask::DockScroll::default(),
             runner_open: false,
-            ask_settings: ask_settings::AskSettings::new(&prefs),
+            ask_settings: ask_settings::AskSettings::new(&prefs, recent),
             thread_hidden: false,
             ask_hidden: false,
             asks: HashMap::new(),
@@ -6283,7 +6291,7 @@ mod launch_snapshot_tests {
             folder.join("manifest.json"),
             format!(
                 r#"{{"created_at_ms":{},"status":"complete","title":"Launch","duration_ms":60000}}"#,
-                chrono::Local::now().timestamp_millis() - 3_600_000
+                chrono::Local::now().timestamp_millis() - 120_000
             ),
         )
         .unwrap();
@@ -6316,6 +6324,10 @@ mod launch_snapshot_tests {
 
         let mut state = State::new_in_preview(None, true, Some(empty_preview(0)));
         assert!(state.tasks.notice.is_none());
+        assert!(
+            state.ask_settings.last_end_ms.is_none(),
+            "a preview read every meeting's manifest"
+        );
         assert!(
             core::UiPrefs::load(&root)
                 .people_existing_meetings
@@ -6369,6 +6381,10 @@ mod launch_snapshot_tests {
                 .as_deref()
                 .is_some_and(|notice| notice.contains("tasks-settings.json")),
             "an unreadable task store was not reported"
+        );
+        assert!(
+            state.ask_settings.last_end_ms.is_some(),
+            "the meeting that just ended did not arrive with the first refresh"
         );
         assert_eq!(state.saved.messages.len(), 1);
         assert!(

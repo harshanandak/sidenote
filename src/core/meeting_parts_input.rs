@@ -18,6 +18,49 @@ pub enum EndedNotes<A> {
     Prepared(Option<io::Error>),
     Admitted(A),
 }
+/// A final part that notes were made without.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LeftOut {
+    pub id: String,
+    /// The reason the recorder saved, or None when it saved none.
+    pub reason: Option<String>,
+}
+#[derive(Debug)]
+pub struct PreparedNotes {
+    pub folder: PathBuf,
+    pub left_out: Vec<LeftOut>,
+}
+/// Why notes cannot be made yet or at all. Carried inside an `io::Error`; read it with [`NotesBlocked::of`].
+#[derive(Debug)]
+pub enum NotesBlocked {
+    /// A part is still being recorded or transcribed.
+    Waiting,
+    /// Every part is final and none can be used.
+    Unusable(Vec<LeftOut>),
+}
+impl NotesBlocked {
+    pub fn of(error: &io::Error) -> Option<&Self> {
+        error.get_ref()?.downcast_ref()
+    }
+}
+impl std::fmt::Display for NotesBlocked {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Waiting => "Wait for the recorder to finish the transcript",
+            Self::Unusable(_) => "No part of the recording can be used",
+        })
+    }
+}
+impl std::error::Error for NotesBlocked {}
+const REASON_MAX: usize = 200;
+fn saved_reason(manifest: &Value) -> Option<String> {
+    let reason = manifest["error"]
+        .as_str()?
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    (!reason.is_empty()).then(|| reason.chars().take(REASON_MAX).collect())
+}
 #[cfg(test)]
 type LegacyClassificationHook = Box<dyn FnOnce(&Path, &Path)>;
 
@@ -91,7 +134,7 @@ impl Meeting {
         else {
             return Ok(EndedNotes::Refused);
         };
-        if let Err(error) = saved.prepare_locked(root, hex, &record) {
+        if let Err(error) = saved.prepare_locked(root, hex, &record, false) {
             return Ok(EndedNotes::Waiting(error));
         }
         Ok(match admit(intent, &inputs(root), &saved.id) {
@@ -102,6 +145,16 @@ impl Meeting {
     }
     /// Snapshot all finished parts, retaining the previous notes until replacement succeeds.
     pub fn prepare_notes(&mut self, root: &Path, hex: &Path) -> io::Result<PathBuf> {
+        self.prepare_notes_leaving_out(root, hex, false)
+            .map(|prepared| prepared.folder)
+    }
+    /// As `prepare_notes`, but notes skip parts that failed or were interrupted, and say which.
+    pub fn prepare_notes_leaving_out(
+        &mut self,
+        root: &Path,
+        hex: &Path,
+        leave_out: bool,
+    ) -> io::Result<PreparedNotes> {
         let _claim = self.claim(root)?;
         let record = path(root, &self.id)?;
         let _lock = store_io::lock(&record.with_extension("lock"))?;
@@ -110,16 +163,34 @@ impl Meeting {
             return Err(store_io::invalid("The saved recording changed"));
         }
         if saved.terminal_reason.is_none() && self.terminal_reason.is_none() {
-            return self.prepare_locked(root, hex, &record);
+            return self.prepare_locked(root, hex, &record, leave_out);
         }
         if !saved.ended_in_hex() || !self.ended_in_hex() {
             return Err(store_io::invalid("The saved recording changed"));
         }
-        let folder = saved.prepare_locked(root, hex, &record)?;
+        let prepared = saved.prepare_locked(root, hex, &record, leave_out)?;
         *self = saved;
-        Ok(folder)
+        Ok(prepared)
     }
-    fn prepare_locked(&mut self, root: &Path, hex: &Path, record: &Path) -> io::Result<PathBuf> {
+    fn prepare_locked(
+        &mut self,
+        root: &Path,
+        hex: &Path,
+        record: &Path,
+        leave_out: bool,
+    ) -> io::Result<PreparedNotes> {
+        let mut left_out = Vec::new();
+        let folder = self.prepare_inner(root, hex, record, leave_out, &mut left_out)?;
+        Ok(PreparedNotes { folder, left_out })
+    }
+    fn prepare_inner(
+        &mut self,
+        root: &Path,
+        hex: &Path,
+        record: &Path,
+        leave_out: bool,
+        left_out: &mut Vec<LeftOut>,
+    ) -> io::Result<PathBuf> {
         if self.parts.is_empty() {
             return Err(store_io::invalid("No recording part yet"));
         }
@@ -150,19 +221,54 @@ impl Meeting {
         {
             hook(&folder, hex);
         }
+        let mut manifests = Vec::with_capacity(self.parts.len());
+        for part in &self.parts {
+            manifests.push(serde_json::from_slice::<Value>(&Snapshot::read_file(
+                &hex.join(&part.id).join("manifest.json"),
+                1024 * 1024,
+            )?)?);
+        }
+        let mut usable = Vec::with_capacity(manifests.len());
+        for (part, manifest) in self.parts.iter().zip(&manifests) {
+            let ok = match manifest["status"].as_str() {
+                Some("complete") => true,
+                Some("failed" | "interrupted") if leave_out => false,
+                _ => {
+                    return Err(if leave_out {
+                        io::Error::new(io::ErrorKind::InvalidData, NotesBlocked::Waiting)
+                    } else {
+                        store_io::invalid("Wait for the recorder to finish the transcript")
+                    });
+                }
+            };
+            if !ok {
+                left_out.push(LeftOut {
+                    id: part.id.clone(),
+                    reason: saved_reason(manifest),
+                });
+            }
+            usable.push(ok);
+        }
+        if left_out.len() == self.parts.len() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                NotesBlocked::Unusable(std::mem::take(left_out)),
+            ));
+        }
         let mut transcript = String::new();
         let mut baselines = Vec::new();
         let mut offset = 0u64;
-        for part in &mut self.parts {
+        for ((part, manifest), usable) in self.parts.iter_mut().zip(&manifests).zip(usable) {
             let input = hex.join(&part.id);
-            let manifest: Value = serde_json::from_slice(&Snapshot::read_file(
-                &input.join("manifest.json"),
-                1024 * 1024,
-            )?)?;
-            if manifest["status"] != "complete" {
-                return Err(store_io::invalid(
-                    "Wait for the recorder to finish the transcript",
-                ));
+            if !usable {
+                if external {
+                    baselines.extend_from_slice(&0u64.to_le_bytes());
+                }
+                if let Some(duration) = manifest["duration_ms"].as_f64().filter(|d| *d >= 0.0) {
+                    part.duration_ms = duration as u64;
+                }
+                offset = offset.saturating_add(part.duration_ms);
+                continue;
             }
             if let Some(duration) = manifest["duration_ms"].as_f64().filter(|d| *d >= 0.0) {
                 part.duration_ms = duration as u64;
@@ -216,6 +322,9 @@ impl Meeting {
         let mut manifest = serde_json::json!({"schema_version":1,"status":"complete",
             "created_at_ms":self.parts[0].started_ms,"duration_ms":self.elapsed_ms(),
             "ended_at_ms": self.parts.last().map(|p| p.started_ms.saturating_add(p.duration_ms as i64))});
+        if !left_out.is_empty() {
+            manifest["left_out_parts"] = left_out.iter().map(|part| part.id.as_str()).collect();
+        }
         let snapshot = external_baselines::PreparedSnapshot::new(&folder);
         if reuse {
             let saved: Value = match &verified {

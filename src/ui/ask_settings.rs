@@ -72,11 +72,8 @@ pub struct AskSettings {
     pub overrides: HashMap<(String, bool), Thinking>,
 }
 impl AskSettings {
-    pub fn new(prefs: &UiPrefs) -> Self {
-        let recent = ask_options::recent_meeting(
-            &core::meetings_dir(),
-            chrono::Local::now().timestamp_millis(),
-        );
+    /// `recent` is the meeting that just ended. Finding it reads every meeting's manifest.
+    pub fn new(prefs: &UiPrefs, recent: Option<(i64, ask_options::LiveSource)>) -> Self {
         Self {
             connection: super::cloud_ask::Connection::new(),
             local_picker: local_picker::LocalPicker::default(),
