@@ -1421,9 +1421,12 @@ fn run_capture(sources: SourcePair, context: CaptureContext) {
                         }
                         continue;
                     }
-                    packet.arrival_us = packet
-                        .arrival_us
-                        .saturating_sub(pause_clock.total_us.load(Ordering::Acquire));
+                    if !pause_clock.exclude_paused(&mut packet) {
+                        if packet.resumed {
+                            pipeline.resampler_stale = true;
+                        }
+                        continue;
+                    }
                     pipeline.origin_us = origin_us;
                     pipeline.handle_packet(
                         packet,
@@ -4906,10 +4909,14 @@ mod tests {
         }
 
         fn push_resumed(&self, arrival_us: u64, samples: usize, resumed: bool) {
+            self.push_packet(arrival_us, vec![0.2; samples], resumed);
+        }
+
+        fn push_packet(&self, arrival_us: u64, samples: Vec<f32>, resumed: bool) {
             let mut shared = self.shared.lock().unwrap();
             shared.0.push_back(Packet {
                 source: Source::Microphone,
-                samples: vec![0.2; samples],
+                samples,
                 sample_rate: ASR_SAMPLE_RATE,
                 pts_us: None,
                 arrival_us,
@@ -5738,6 +5745,49 @@ mod tests {
         assert_eq!(
             wav_samples(&folder.join("microphone.wav")),
             audio.len() as u64
+        );
+    }
+
+    #[test]
+    fn delayed_audio_captured_during_a_pause_is_excluded_after_resume() {
+        let root = tempfile::tempdir().unwrap();
+        let source = QueuedSource::default();
+        let clock = Arc::new(AtomicU64::new(0));
+        let reader = Arc::clone(&clock);
+        let recorder = custom_recorder(
+            root.path(),
+            Some(Box::new(source.clone())),
+            None,
+            Box::new(|| Ok(Box::new(FakeTranscriber) as Box<dyn Transcriber>)),
+        )
+        .with_capture_clock(Arc::new(move || reader.load(Ordering::Acquire)));
+        let id = recorder.start(&StartRequest::default()).unwrap();
+        source.push_packet(950_000, vec![0.1; 15_200], false);
+        source.wait_handled();
+        clock.store(1_000_000, Ordering::Release);
+        recorder.pause(&id).unwrap();
+        clock.store(1_100_000, Ordering::Release);
+        recorder.resume(&id).unwrap();
+        source.push_packet(1_080_000, vec![0.9; 1_280], false);
+        let mut spanning = vec![0.1; 800];
+        spanning.extend(vec![0.9; 1_600]);
+        spanning.extend(vec![0.2; 800]);
+        source.push_packet(1_150_000, spanning, false);
+        source.wait_handled();
+        recorder.stop(&id).unwrap();
+        let folder = root.path().join(id.as_str());
+        let manifest = read_manifest(&folder);
+        assert_eq!(manifest.microphone.samples, 16_800, "{manifest:?}");
+        assert!(manifest.microphone.gaps.is_empty(), "{manifest:?}");
+        let written: Vec<i16> = hound::WavReader::open(folder.join("microphone.wav"))
+            .unwrap()
+            .samples::<i16>()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(written.len(), 16_800);
+        assert!(
+            written.iter().all(|&sample| sample.abs() < 15_000),
+            "paused samples leaked into the track"
         );
     }
 }

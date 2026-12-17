@@ -204,6 +204,9 @@ impl ProcessProps {
 /// folders that are only a version, as in `/snap/spotify/75`, and the random
 /// end of an AppImage's mount folder.
 fn without_versions(path: &str) -> String {
+    let Some((folder, file)) = path.rsplit_once('/') else {
+        return path.to_owned();
+    };
     let part = |part: &str| {
         let version = part.contains(|c: char| c.is_ascii_digit())
             && part.chars().all(|c| c.is_ascii_digit() || c == '.');
@@ -215,7 +218,8 @@ fn without_versions(path: &str) -> String {
             _ => part.to_owned(),
         }
     };
-    path.split('/').map(part).collect::<Vec<_>>().join("/")
+    let folder = folder.split('/').map(part).collect::<Vec<_>>().join("/");
+    format!("{folder}/{file}")
 }
 
 /// The path of the program `pid` runs, also after an update replaced it.
@@ -1040,6 +1044,9 @@ mod tests {
             ),
             ("/usr/lib/firefox/firefox", "/usr/lib/firefox/firefox"),
             ("/opt/app2/../app/app", "/opt/app2/../app/app"),
+            ("/opt/tools/123", "/opt/tools/123"),
+            ("/opt/tools/456", "/opt/tools/456"),
+            ("/opt/tools/2.0/123", "/opt/tools/*/123"),
         ] {
             assert_eq!(without_versions(path), id);
         }
