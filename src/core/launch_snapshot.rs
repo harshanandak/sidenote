@@ -119,6 +119,19 @@ pub fn capture(
 }
 
 impl Snapshot {
+    /// A first screen with no saved rows, for a launch that has no usable snapshot.
+    pub fn empty() -> Self {
+        Self {
+            version: VERSION,
+            generation: 0,
+            window_width: 0.0,
+            window_height: 0.0,
+            theme_mode: "system".into(),
+            sidebar_collapsed: None,
+            rows: Vec::new(),
+        }
+    }
+
     pub fn window_size(&self) -> Option<(f32, f32)> {
         let (w, h) = (self.window_width, self.window_height);
         (w.is_finite()
