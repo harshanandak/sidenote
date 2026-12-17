@@ -204,6 +204,9 @@ impl ProcessProps {
 /// folders that are only a version, as in `/snap/spotify/75`, and the random
 /// end of an AppImage's mount folder.
 fn without_versions(path: &str) -> String {
+    let Some((folder, file)) = path.rsplit_once('/') else {
+        return path.to_owned();
+    };
     let part = |part: &str| {
         let version = part.contains(|c: char| c.is_ascii_digit())
             && part.chars().all(|c| c.is_ascii_digit() || c == '.');
@@ -215,7 +218,8 @@ fn without_versions(path: &str) -> String {
             _ => part.to_owned(),
         }
     };
-    path.split('/').map(part).collect::<Vec<_>>().join("/")
+    let folder = folder.split('/').map(part).collect::<Vec<_>>().join("/");
+    format!("{folder}/{file}")
 }
 
 /// The path of the program `pid` runs, also after an update replaced it.
@@ -827,6 +831,16 @@ impl SystemCapture {
             self.graph.start();
         }
     }
+    fn packet(samples: Vec<f32>, arrival_us: u64) -> Packet {
+        Packet {
+            source: Source::System,
+            samples,
+            sample_rate: ASR_SAMPLE_RATE,
+            pts_us: None,
+            arrival_us,
+            resumed: false,
+        }
+    }
 }
 
 impl AudioSource for SystemCapture {
@@ -839,6 +853,10 @@ impl AudioSource for SystemCapture {
             return SourceEvent::Ended;
         }
         if let Some(error) = self.failure.take() {
+            if let Some((samples, arrival_us)) = self.mix(true) {
+                self.failure = Some(error);
+                return SourceEvent::Packet(Self::packet(samples, arrival_us));
+            }
             return self.fail(error);
         }
         match self.events.recv_timeout(timeout) {
@@ -857,14 +875,7 @@ impl AudioSource for SystemCapture {
         let mixed = self.mix(timeout.is_zero());
         self.restart_closed();
         if let Some((samples, arrival_us)) = mixed {
-            return SourceEvent::Packet(Packet {
-                source: Source::System,
-                samples,
-                sample_rate: ASR_SAMPLE_RATE,
-                pts_us: None,
-                arrival_us,
-                resumed: false,
-            });
+            return SourceEvent::Packet(Self::packet(samples, arrival_us));
         }
         match self.failure.take() {
             Some(error) => self.fail(error),
@@ -875,6 +886,14 @@ impl AudioSource for SystemCapture {
     fn stop(&mut self) {
         self.stopped = true;
         self.stop_captures();
+    }
+
+    fn drain_pending(&mut self) -> Vec<Packet> {
+        let mut out = Vec::new();
+        while let Some((samples, arrival_us)) = self.mix(true) {
+            out.push(Self::packet(samples, arrival_us));
+        }
+        out
     }
 }
 
@@ -1040,6 +1059,9 @@ mod tests {
             ),
             ("/usr/lib/firefox/firefox", "/usr/lib/firefox/firefox"),
             ("/opt/app2/../app/app", "/opt/app2/../app/app"),
+            ("/opt/tools/123", "/opt/tools/123"),
+            ("/opt/tools/456", "/opt/tools/456"),
+            ("/opt/tools/2.0/123", "/opt/tools/*/123"),
         ] {
             assert_eq!(without_versions(path), id);
         }

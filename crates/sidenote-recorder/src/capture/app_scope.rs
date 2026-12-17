@@ -41,14 +41,15 @@ pub(crate) fn app_id(path: &Path) -> String {
     format!("{id}{rest}\\{file}")
 }
 
-/// The trees that held only the application's audio when they were checked.
+/// The trees that held only the application's audio when they were checked,
+/// or why the check could not read them.
 pub(super) struct Check {
     pub(super) at: Instant,
-    pub(super) roots: Vec<u32>,
+    pub(super) roots: Result<Vec<u32>, String>,
 }
 
 /// Finds an application's trees now.
-pub(super) type FindRoots = fn(&str) -> Vec<u32>;
+pub(super) type FindRoots = fn(&str) -> Result<Vec<u32>, String>;
 
 /// Checks the trees every [`CHECK_EVERY`] on its own thread, and at once when
 /// the returned sender sends, until that sender drops.
@@ -75,13 +76,12 @@ fn check(id: &str, find: FindRoots) -> Check {
     }
 }
 
-/// The application's trees now. When Windows cannot say what is playing,
-/// none are safe to capture.
-pub(super) fn find_roots(id: &str) -> Vec<u32> {
-    let Ok(playing) = active_session_pids() else {
-        return Vec::new();
-    };
-    let processes = running_processes().unwrap_or_default();
+/// The application's trees now. Returns `Err` when Windows cannot say which
+/// sessions or processes are running, so persistent failures are surfaced.
+pub(super) fn find_roots(id: &str) -> Result<Vec<u32>, String> {
+    let playing = active_session_pids()?;
+    let processes =
+        running_processes().ok_or_else(|| "could not list running processes".to_owned())?;
     let file = id.rsplit('\\').next().unwrap_or(id);
     let is_app = |process: &RunningProcess| {
         process.name.to_lowercase() == file
@@ -92,18 +92,30 @@ pub(super) fn find_roots(id: &str) -> Vec<u32> {
         .filter(|process| is_app(process))
         .map(|process| process.pid)
         .collect::<Vec<_>>();
-    separable_roots(&app, &processes, &playing, std::process::id())
+    Ok(separable_roots(
+        &app,
+        &processes,
+        &playing,
+        std::process::id(),
+    ))
 }
 
 /// The largest trees among `processes` that belong to the `app` pids and hold
 /// no other application that is `playing`. Sidenote itself is always another
-/// application.
+/// application, and an active pid missing from `processes` makes every tree
+/// unsafe because its lineage cannot be established.
 fn separable_roots(
     app: &[u32],
     processes: &[RunningProcess],
     playing: &[u32],
     own_pid: u32,
 ) -> Vec<u32> {
+    if playing
+        .iter()
+        .any(|pid| !processes.iter().any(|process| process.pid == *pid))
+    {
+        return Vec::new();
+    }
     let belongs = |pid: u32| {
         pid != own_pid
             && lineage(pid, processes)
@@ -242,11 +254,18 @@ mod tests {
     }
 
     #[test]
+    fn an_exited_playing_process_missing_from_the_snapshot_makes_every_tree_unsafe() {
+        let processes = [process(10, 4, "steam.exe")];
+        assert_eq!(separable_roots(&[10], &processes, &[10, 12], OWN), [0; 0]);
+        assert_eq!(separable_roots(&[10], &processes, &[10], OWN), [10]);
+    }
+
+    #[test]
     fn the_trees_are_checked_until_the_watch_is_dropped() {
-        let (checks, keep) = watch("1", |id| vec![id.parse().unwrap()]);
+        let (checks, keep) = watch("1", |id| Ok(vec![id.parse().unwrap()]));
         for _ in 0..2 {
             let check = checks.recv_timeout(Duration::from_secs(5)).unwrap();
-            assert_eq!(check.roots, [1]);
+            assert_eq!(check.roots, Ok(vec![1]));
         }
         drop(keep);
         let until = Instant::now() + Duration::from_secs(5);

@@ -68,6 +68,11 @@ pub trait AudioSource: Send {
     fn warning(&self) -> Option<TrackWarning> {
         None
     }
+    /// Extra buffered packets left after a zero-wait [`recv`](Self::recv)
+    /// before a stop (for example, sparse bursts separated by a long gap).
+    fn drain_pending(&mut self) -> Vec<Packet> {
+        Vec::new()
+    }
 }
 
 /// A source that replays fixed samples, for tests and headless qualification.
