@@ -402,7 +402,8 @@ pub(super) fn reconcile(t: &mut Transcript, baseline: &[Chunk], coverage: &mut C
             }
             if routed.iter().any(|reading| overlaps(&s, reading)) {
                 s.status =
-                    "captured Hex retained: routed text covers only part of this entry".into();
+                    "captured transcript retained: routed text covers only part of this entry"
+                        .into();
                 if let Some(parts) = timed_fallback(unit, &routed) {
                     t.segments.extend(
                         parts

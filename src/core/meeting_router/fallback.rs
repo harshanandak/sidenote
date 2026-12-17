@@ -28,46 +28,46 @@ impl Reason {
     pub fn message(self) -> Cow<'static, str> {
         match self {
             Self::GuardRejected => {
-                "Language confidence was too low. Notes use the captured Hex transcript for that speech."
+                "Language confidence was too low. Notes use the recorded transcript for that speech."
             }
             Self::Uncalibrated => {
-                "Language routing was not calibrated for this language set. Notes use captured Hex text."
+                "Language routing was not calibrated for this language set. Notes use the recorded transcript."
             }
             Self::InvalidScores => {
-                "Language detection returned invalid scores. Notes use captured Hex text."
+                "Language detection returned invalid scores. Notes use the recorded transcript."
             }
             Self::PinnedRevisionUnavailable | Self::SelectedRevisionUnavailable => {
-                "The routed transcript was missing or damaged. Notes use the captured Hex transcript."
+                "The routed transcript was missing or damaged. Notes use the recorded transcript."
             }
             Self::PendingRecordInvalid => {
-                "The language-routing request record was damaged. Notes use the captured Hex transcript."
+                "The language-routing request record was damaged. Notes use the recorded transcript."
             }
-            Self::RoutingFailed => "A language pass failed. Notes use the captured Hex transcript.",
+            Self::RoutingFailed => "A language pass failed. Notes use the recorded transcript.",
             Self::PausedForRecording => {
-                "A new meeting started, so the Hindi and Telugu passes paused. Notes use the English Hex captured."
+                "A new meeting started, so the Hindi and Telugu passes paused. Notes use the recorded English transcript."
             }
             Self::RecordingStatusUnknown => {
-                "Hex recording status could not be checked, so the Hindi and Telugu passes paused. Notes use the English Hex captured."
+                "Recording status could not be checked, so the Hindi and Telugu passes paused. Notes use the recorded English transcript."
             }
             Self::CpuLanguageAssetsUnavailable => {
-                "CPU language passes are unavailable because the ONNX runtime or a verified model pack is missing. Notes use the captured Hex transcript."
+                "CPU language passes are unavailable because the ONNX runtime or a verified model pack is missing. Notes use the recorded transcript."
             }
             Self::SpeechPackRefused => {
-                "A language pack failed its checks, so no language pass ran. Notes use the captured Hex transcript."
+                "A language pack failed its checks, so no language pass ran. Notes use the recorded transcript."
             }
             Self::CpuLanguageModelsMissing { ready: ready @ 0..=3 } => {
                 return format!(
-                    "Hindi and Telugu models are not installed yet; download them once in Settings, Models (about 567 MB). {ready} of 4 ready. Notes use the captured Hex transcript."
+                    "Hindi and Telugu models are not installed yet; download them once in Settings, Models (about 567 MB). {ready} of 4 ready. Notes use the recorded transcript."
                 ).into();
             }
             Self::CpuLanguageModelsMissing { .. } => {
                 return Self::CpuLanguageAssetsUnavailable.message();
             }
             Self::DeadlineExpired => {
-                "Language routing missed the Stop deadline. Notes use the captured Hex transcript."
+                "Language routing missed the Stop deadline. Notes use the recorded transcript."
             }
             Self::EnglishFirst => {
-                "Notes use the English Hex captured, not Hindi and Telugu passes."
+                "Notes use the recorded English transcript, not Hindi and Telugu passes."
             }
         }.into()
     }
@@ -128,9 +128,41 @@ pub(crate) fn attach(data: &mut Revision, reasons: &[RoutingFallback]) -> serde_
                     .as_ref()
                     .is_none_or(|i| i.track == s.track && i.start < s.end && s.start < i.end)
             {
-                s.status = format!("captured Hex retained: {text}");
+                s.status = format!("captured transcript retained: {text}");
             }
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Reason;
+
+    #[test]
+    fn fallback_messages_never_name_hex() {
+        let reasons = [
+            Reason::GuardRejected,
+            Reason::Uncalibrated,
+            Reason::InvalidScores,
+            Reason::PinnedRevisionUnavailable,
+            Reason::SelectedRevisionUnavailable,
+            Reason::PendingRecordInvalid,
+            Reason::RoutingFailed,
+            Reason::PausedForRecording,
+            Reason::RecordingStatusUnknown,
+            Reason::CpuLanguageAssetsUnavailable,
+            Reason::SpeechPackRefused,
+            Reason::CpuLanguageModelsMissing { ready: 0 },
+            Reason::CpuLanguageModelsMissing { ready: 2 },
+            Reason::CpuLanguageModelsMissing { ready: 4 },
+            Reason::DeadlineExpired,
+            Reason::EnglishFirst,
+        ];
+        for reason in reasons {
+            let text = reason.message();
+            assert!(!text.is_empty(), "{reason:?}");
+            assert!(!text.to_lowercase().contains("hex"), "{reason:?}: {text}");
+        }
+    }
 }

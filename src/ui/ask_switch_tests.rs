@@ -7333,7 +7333,7 @@ fn meeting_status_shows_language_facts_and_the_settings_link() {
     let texts: Vec<_> = elements.iter().filter_map(|e| e.text.as_deref()).collect();
     // S4 status change: these facts were only inside the popover; now they are visible in the status control.
     assert!(texts.contains(&"English-only transcript. Hindi or Telugu parts may be missing."));
-    assert!(texts.contains(&"Hindi and Telugu models are not installed yet; download them once in Settings, Models (about 567 MB). 2 of 4 ready. Notes use the captured Hex transcript."));
+    assert!(texts.contains(&"Hindi and Telugu models are not installed yet; download them once in Settings, Models (about 567 MB). 2 of 4 ready. Notes use the recorded transcript."));
     tap(&mut rt, "meeting-status");
     tap(&mut rt, "meeting-status-settings");
     assert!(rt.state.hex_open);
