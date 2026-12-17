@@ -158,11 +158,8 @@ pub(super) fn render_saved<'a>(
 
 /// The saved transcript as the user reads it: recorded names, then the ones they gave.
 pub(super) fn resolve_saved_transcript(folder: &Path, raw: String) -> String {
-    let labels = super::speaker_labels::Labels::load(folder);
-    if labels.is_empty() {
-        return resolve_recorded(folder, raw);
-    }
-    labels.render_with_raw(&raw, resolve_recorded(folder, raw.clone()))
+    let rec = resolve_recorded(folder, raw.clone());
+    super::speaker_labels::Labels::load(folder).render_with_raw(&raw, rec)
 }
 
 pub(super) fn resolve_recorded(folder: &Path, raw: String) -> String {
