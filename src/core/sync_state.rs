@@ -731,8 +731,10 @@ impl Session {
         fence_local_mutation();
         Ok(())
     }
+    /// Turning the relay preview off requires the exact files saved when it was turned on.
     fn compact_journals(&mut self) -> io::Result<()> {
         if self.read_only
+            || self.preview.is_some()
             || super::file_reads::refreshing()
             || self.view.own_bad
             || self.view.own_files.len() < COMPACT_FILES
@@ -2787,6 +2789,52 @@ mod tests {
         let peer_bytes = fs::metadata(folder.join(format!("{}.json", "c".repeat(32))))?.len();
         let view = read_view(root.path(), "all.json", &own)?;
         assert_eq!(view.other_bytes, peer_bytes);
+        Ok(())
+    }
+
+    #[cfg(all(windows, feature = "dev"))]
+    #[test]
+    fn compaction_waits_while_the_relay_preview_may_be_turned_off() -> anyhow::Result<()> {
+        use super::super::relay_preview::{Settings, disconnect};
+        let root = tempfile::tempdir()?;
+        let own = DeviceSettings::load_in(root.path())?.id;
+        let store = "123-1.json";
+        for index in 0..COMPACT_FILES {
+            let task = format!("task-{index}");
+            write_journal(
+                root.path(),
+                &own,
+                &format!("{index:032x}"),
+                store,
+                vec![Change {
+                    key: vec!["checked".into(), task.clone()],
+                    at: index as u64 + 1,
+                    value: Some(json!(task)),
+                }],
+            );
+        }
+        let mut settings = Settings::load(root.path())?;
+        settings.enabled = true;
+        settings.save(root.path())?;
+        let mut session = Session::open(root.path(), store)?;
+        let at = session.view.next_time()?;
+        session.publish(
+            vec![Change {
+                key: vec!["messages".into(), "m1".into()],
+                at,
+                value: Some(json!({"id": "m1", "text": "hello"})),
+            }],
+            BTreeSet::new(),
+        )?;
+        drop(session);
+        assert_eq!(
+            own_journal_paths(root.path(), &own, store).len(),
+            COMPACT_FILES + 1
+        );
+        let mut settings = Settings::load(root.path())?;
+        settings.enabled = false;
+        settings.save(root.path())?;
+        disconnect(root.path())?;
         Ok(())
     }
 
