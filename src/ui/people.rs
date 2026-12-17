@@ -66,7 +66,7 @@ pub struct TeamEditor {
     pub member_search: TextEdit,
 }
 #[derive(Clone, Copy)]
-pub(super) struct TeamExpansion {
+pub struct TeamExpansion {
     limit: Option<usize>,
     folded: bool,
 }

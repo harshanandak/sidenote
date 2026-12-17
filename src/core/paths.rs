@@ -102,7 +102,7 @@ pub fn is_proof_path(path: &std::path::Path, name: &str) -> bool {
 }
 
 pub fn configure_paths(args: &[OsString]) -> Result<(), String> {
-    let paths = parse_paths(args, |name| crate::env_var(name))?;
+    let paths = parse_paths(args, crate::env_var)?;
     PATHS
         .set(paths)
         .map_err(|_| "Folder overrides were already configured".into())
