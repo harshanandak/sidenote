@@ -199,14 +199,14 @@ fn choice_chip(label: &str, key: String, selected: bool, disabled: bool, p: Pale
         .radius(Radius::CHIP)
         .fill(if selected { p.sel } else { p.chip })
         .hover(p.button_hover)
-        .children(selected.then(|| icons::draw(&icons::CHECK, icons::INLINE, p.accent)))
+        .children(selected.then(|| icons::draw(&icons::CHECK, icons::INLINE, p.ink)))
         .child(if selected {
             roles::CONTROL.medium().line(label, p.ink)
         } else {
             roles::CONTROL.line(label, p.soft)
         });
     if selected {
-        chip = chip.border(Elevation::RING_SPREAD, p.accent);
+        chip = chip.border(Elevation::RING_SPREAD, p.field_line);
     }
     pressable(chip)
         .key(key)
