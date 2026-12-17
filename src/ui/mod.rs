@@ -75,6 +75,7 @@ use std::{
     cell::Cell,
     collections::{HashMap, HashSet},
     sync::{
+        Arc,
         atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, Sender},
     },
@@ -351,6 +352,10 @@ pub struct State {
     transcribe: meeting::transcribe_again::TranscribeUi,
     pub people: people::PeopleUi,
     pub companies: companies::CompanyUi,
+    pub hub: nav::HubNav,
+    pub graph: Arc<core::graph::GraphSnapshot>,
+    pub orgs: Arc<core::orgs::OrgsSnapshot>,
+    pub chats_index: Arc<refresh::ChatsIndex>,
     pub updates: updates::Updates,
     pub models: models::Models,
     pub config: core::Config,
@@ -698,7 +703,15 @@ impl State {
                 if (!f.tasks && self.view == tasks::View::Tasks)
                     || (!f.memory && (self.memory_open || self.memory_back))
                     || ((!f.daily_check || !f.memory) && (self.check_open || self.check_back))
-                    || (!f.people && (self.view == tasks::View::People || self.companies.open))
+                    || (!f.people
+                        && (self.view == tasks::View::People
+                            || self.companies.open
+                            || self.hub.open == Some(nav::HubPage::TeamDetail)))
+                    || (!f.projects
+                        && matches!(
+                            self.hub.open,
+                            Some(nav::HubPage::Projects | nav::HubPage::ProjectDetail)
+                        ))
                     || (!f.annotations && self.annotations.open)
                 {
                     self.go_meetings();
@@ -856,6 +869,10 @@ impl State {
             transcribe: Default::default(),
             people,
             companies,
+            hub: nav::HubNav::default(),
+            graph: Arc::default(),
+            orgs: Arc::default(),
+            chats_index: Arc::default(),
             updates: updates::Updates::default(),
             models: if previewing {
                 models::Models::default()
@@ -1202,6 +1219,7 @@ impl State {
         }
         self.cancel_annotation_note();
         self.annotations.open = false;
+        self.hub.open = None;
         self.view = tasks::View::Meetings;
         self.brief_expanded = false;
         self.check_open = false;
@@ -1234,6 +1252,7 @@ impl State {
         response_time::superseded(std::mem::take(&mut self.tasks_response_time));
         self.companies.open = false;
         self.annotations.open = false;
+        self.hub.open = None;
         self.view = tasks::View::Meetings;
         self.brief_expanded = false;
         self.check_open = false;
@@ -1482,6 +1501,10 @@ impl State {
             nav::Page::Annotations => self.open_annotations(),
             // The sidebar's own entry: checks the People switch and reloads the catalog.
             nav::Page::Companies => self.open_company(self.companies.selected.clone()),
+            nav::Page::TeamDetail => self.open_team_detail(self.hub.team_id.clone()),
+            nav::Page::Projects => self.open_projects(),
+            nav::Page::ProjectDetail => self.open_project_detail(self.hub.project_id.clone()),
+            nav::Page::Chats => self.open_chats(self.hub.chat_id.clone()),
         }
     }
 
@@ -2592,6 +2615,35 @@ impl State {
         self.last_updated = refresh::updated_at(self.last_updated, result.shared, changed);
         changed
     }
+    fn apply_hub_result(&mut self, result: refresh::HubResult) -> bool {
+        if !result
+            .options
+            .same_without_check_date(self.refresh_options())
+        {
+            self.request_refresh();
+            return false;
+        }
+        if result.generation != core::mutation_generation() {
+            if let Some(handle) = &self.scan_tx {
+                handle.invalidate();
+            }
+            return false;
+        }
+        let mut changed = false;
+        if let Some(graph) = result.graph {
+            self.graph = graph;
+            changed = true;
+        }
+        if let Some(orgs) = result.orgs {
+            self.orgs = orgs;
+            changed = true;
+        }
+        if *self.chats_index != *result.chats {
+            self.chats_index = result.chats;
+            changed = true;
+        }
+        changed
+    }
     pub fn request_refresh(&self) {
         if let Some(handle) = &self.scan_tx {
             handle.invalidate();
@@ -2771,6 +2823,9 @@ fn apply_pending(s: &mut State, headless: bool, tx: &mut Tx) -> (bool, usize) {
         }
         if let Some(memory) = s.scan_tx.as_ref().and_then(|h| h.take_memory()) {
             changed |= s.apply_memory_result(memory);
+        }
+        if let Some(hub) = s.scan_tx.as_ref().and_then(|h| h.take_hub()) {
+            changed |= s.apply_hub_result(hub);
         }
     }
     let mut events = 0;
@@ -3178,6 +3233,35 @@ fn page_actions(s: &State, p: theme::Palette) -> Option<El> {
 
 const TITLEBAR_H: f32 = 48.0;
 
+fn hub_placeholder(s: &State, p: theme::Palette, hub: nav::HubPage) -> El {
+    let (key, title, detail) = match hub {
+        nav::HubPage::TeamDetail => (
+            "hub-team-detail",
+            "Team workspace",
+            s.hub.team_id.as_deref().unwrap_or("No team selected"),
+        ),
+        nav::HubPage::Projects => ("hub-projects", "Projects", "Projects directory"),
+        nav::HubPage::ProjectDetail => (
+            "hub-project-detail",
+            "Project workspace",
+            s.hub.project_id.as_deref().unwrap_or("No project selected"),
+        ),
+        nav::HubPage::Chats => (
+            "hub-chats",
+            "Chats",
+            s.hub.chat_id.as_deref().unwrap_or("No chat selected"),
+        ),
+    };
+    col()
+        .key(key)
+        .grow(kit::tokens::Space::X1)
+        .px(kit::tokens::Space::X32)
+        .py(kit::tokens::Space::X20)
+        .gap(kit::tokens::Space::X8)
+        .child(roles::SECTION.wrap(title, p.ink))
+        .child(roles::META.wrap(detail, p.faint))
+}
+
 /// Names the page on screen. A new name plays the page entrance; moving within a page does not.
 fn route_key(s: &State) -> &'static str {
     use nav::Page;
@@ -3186,6 +3270,10 @@ fn route_key(s: &State) -> &'static str {
         Page::Tasks => "route-tasks",
         Page::People => "route-people",
         Page::Companies => "route-companies",
+        Page::TeamDetail => "route-team",
+        Page::Projects => "route-projects",
+        Page::ProjectDetail => "route-project",
+        Page::Chats => "route-chats",
         Page::Annotations => "route-annotations",
         Page::Memory => "route-memory",
         Page::Check => "route-check",
@@ -3389,7 +3477,13 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             mask |= bit(TimedAction::Annotations);
         } else if on_hex {
             mask |= bit(TimedAction::Settings);
-        } else if !(on_home || people_view || on_live || on_check || on_memory || s.companies.open)
+        } else if !(on_home
+            || people_view
+            || on_live
+            || on_check
+            || on_memory
+            || s.companies.open
+            || s.hub.open.is_some())
         {
             if home {
                 mask |= bit(TimedAction::Search);
@@ -3406,7 +3500,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         }
         response_time::view(mask);
     }
-    let content = if s.companies.open {
+    let content = if let Some(hub) = s.hub.open {
+        hub_placeholder(s, p, hub)
+    } else if s.companies.open {
         companies::pane(s, &k, p, narrow, &mut layer)
     } else if tasks_view {
         tasks::pane(s, &k, p, narrow, &mut layer)
@@ -6893,5 +6989,76 @@ mod tasks_advanced_scene_tests {
                 .any(|e| e.text.as_deref().is_some_and(|t| t.contains("[unclear]"))),
             "transcript quote containing [unclear]"
         );
+    }
+
+    #[test]
+    fn hub_snapshots_stay_lazy_in_constructor_and_hydrate_on_background_result() {
+        let root = tempfile::tempdir().unwrap();
+        let dev = serde_json::json!({"id": "9".repeat(32), "name": "dev-9"});
+        std::fs::write(
+            root.path().join("device.json"),
+            serde_json::to_vec(&dev).unwrap(),
+        )
+        .unwrap();
+        let ts = core::TaskStore::new(root.path().to_path_buf());
+        ts.update_graph(
+            core::graph::key::<core::graph::PersonCore>(&["p-init"]).unwrap(),
+            |_| {},
+        )
+        .unwrap();
+        ts.update_org("o-init", |o| o.name = "Northwind".into())
+            .unwrap();
+
+        let detect = hex::SKIP_INSTALL_DETECT.replace(true);
+        let mut state = State::new_in(Some(StateStore::new(root.path().to_path_buf())), false);
+        hex::SKIP_INSTALL_DETECT.set(detect);
+        assert!(state.graph.people.is_empty());
+        assert!(state.orgs.orgs.is_empty());
+        assert!(state.chats_index.threads.is_empty());
+
+        state.config.features.people = true;
+        let opts = state.refresh_options();
+        let generation = core::mutation_generation();
+        let stale = refresh::HubResult::read(root.path(), generation.wrapping_sub(1), opts);
+        assert!(!state.apply_hub_result(stale));
+        assert!(state.graph.people.is_empty());
+
+        let fresh = refresh::HubResult::read(root.path(), generation, opts);
+        assert!(state.apply_hub_result(fresh));
+        assert!(state.graph.people.contains_key("p-init"));
+        assert_eq!(state.orgs.orgs["o-init"].data.name, "Northwind");
+    }
+
+    #[test]
+    fn hub_routes_feature_gates_and_citation_restore_work() {
+        let root = tempfile::tempdir().unwrap();
+        let detect = hex::SKIP_INSTALL_DETECT.replace(true);
+        let mut state = State::new_in(Some(StateStore::new(root.path().to_path_buf())), false);
+        hex::SKIP_INSTALL_DETECT.set(detect);
+
+        state.config.features.people = false;
+        state.open_team_detail(Some("t-1".into()));
+        assert!(state.page() != nav::Page::TeamDetail);
+
+        state.config.features.people = true;
+        state.open_team_detail(Some("t-1".into()));
+        assert!(state.page() == nav::Page::TeamDetail);
+        assert_eq!(route_key(&state), "route-team");
+        state.go_home();
+        assert!(state.page() == nav::Page::Home);
+        state.restore_citation_origin(nav::Page::TeamDetail);
+        assert!(state.page() == nav::Page::TeamDetail);
+        assert_eq!(state.hub.team_id.as_deref(), Some("t-1"));
+
+        state.config.features.projects = true;
+        state.open_projects();
+        assert!(state.page() == nav::Page::Projects);
+        assert_eq!(route_key(&state), "route-projects");
+        state.open_project_detail(Some("proj-1".into()));
+        assert!(state.page() == nav::Page::ProjectDetail);
+        assert_eq!(route_key(&state), "route-project");
+        state.open_chats(Some("chat-1".into()));
+        assert!(state.page() == nav::Page::Chats);
+        assert_eq!(route_key(&state), "route-chats");
     }
 }
