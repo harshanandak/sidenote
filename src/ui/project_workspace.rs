@@ -1,0 +1,815 @@
+//! Project detail workspace: Overview, Meetings, Tasks, Decisions, context editing and meeting linking (Slice 4b).
+use super::{
+    State, cards, edit_worker, icons,
+    kit::{
+        Kit,
+        button::{ButtonVariant, button},
+        chip::{ChipVariant, chip},
+        dialog::dialog_field,
+        empty_state::empty_state,
+        tabs::{tab, tabs_row},
+        tokens::{Radius, Space},
+    },
+    projects_page::{ProjectEntry, project_dot_color, project_entries},
+    roles,
+    theme::{self, Palette},
+    widgets::{dot, pressable, screen_header, wide_page_shell},
+};
+use rune::{El, TextEdit, Tx, col, row, text};
+use sidenote::core::{self, Meeting, TaskItem};
+use std::collections::BTreeSet;
+
+/// Active tab inside the Project detail workspace.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ProjectTab {
+    #[default]
+    Overview,
+    Meetings,
+    Tasks,
+    Decisions,
+}
+
+/// Session state for the Project detail workspace.
+#[derive(Default)]
+pub struct ProjectWorkspaceUi {
+    pub tab: ProjectTab,
+    pub editing_context: bool,
+    pub editing_project_id: Option<String>,
+    pub description_input: TextEdit,
+    pub instructions_input: TextEdit,
+    pub linking_meeting: bool,
+}
+
+impl State {
+    pub fn start_edit_project_context(&mut self, project_id: &str) {
+        if !self.config.features.projects {
+            return;
+        }
+        let meta = self.areas.catalog.project_meta.get(project_id);
+        let desc = meta
+            .and_then(|m| m.core.as_ref())
+            .map(|c| c.data.description.clone())
+            .unwrap_or_default();
+        let instr = meta
+            .and_then(|m| m.instructions.as_ref())
+            .map(|i| i.data.instructions.clone())
+            .unwrap_or_default();
+        let mut desc_edit = TextEdit::new(&desc);
+        desc_edit.focused = true;
+        self.project_workspace.editing_context = true;
+        self.project_workspace.editing_project_id = Some(project_id.to_string());
+        self.project_workspace.description_input = desc_edit;
+        self.project_workspace.instructions_input = TextEdit::new(&instr);
+    }
+
+    pub fn cancel_edit_project_context(&mut self) {
+        self.project_workspace.editing_context = false;
+        self.project_workspace.editing_project_id = None;
+    }
+
+    pub fn save_project_context(&mut self) {
+        if !self.config.features.projects {
+            return;
+        }
+        let Some(project_id) = self
+            .project_workspace
+            .editing_project_id
+            .clone()
+            .or_else(|| self.hub.project_id.clone())
+        else {
+            return;
+        };
+        let description = self
+            .project_workspace
+            .description_input
+            .text
+            .trim()
+            .to_string();
+        let instructions = self
+            .project_workspace
+            .instructions_input
+            .text
+            .trim()
+            .to_string();
+        let store = self.tasks.store.clone();
+        self.project_workspace.editing_context = false;
+        self.project_workspace.editing_project_id = None;
+        self.publish_edit(edit_worker::Job::ProjectMeta {
+            store,
+            run: Box::new(move |ts| {
+                let _ = ts.update_project_core(&project_id, |core| {
+                    core.description = description;
+                })?;
+                ts.update_project_instructions(&project_id, |meta| {
+                    meta.instructions = instructions;
+                })
+            }),
+        });
+    }
+}
+
+fn resolve_entry(s: &State) -> Option<ProjectEntry> {
+    let entries = project_entries(s);
+    if let Some(id) = s.hub.project_id.as_deref()
+        && let Some(found) = entries
+            .iter()
+            .find(|e| e.id == id || e.name.eq_ignore_ascii_case(id))
+    {
+        return Some(found.clone());
+    }
+    entries.into_iter().next()
+}
+
+fn project_meetings<'a>(s: &'a State, entry: &ProjectEntry) -> Vec<&'a Meeting> {
+    s.meetings
+        .iter()
+        .filter(|m| {
+            s.nav
+                .meeting_project
+                .get(&m.id)
+                .is_some_and(|n| n.eq_ignore_ascii_case(&entry.name))
+                || s.areas
+                    .activity
+                    .meetings
+                    .get(&m.id)
+                    .and_then(|t| t.project_id.as_deref())
+                    == Some(entry.id.as_str())
+        })
+        .collect()
+}
+
+fn project_tasks<'a>(s: &'a State, entry: &ProjectEntry) -> Vec<&'a TaskItem> {
+    s.tasks
+        .all
+        .iter()
+        .filter(|t| t.project.eq_ignore_ascii_case(&entry.name))
+        .collect()
+}
+
+fn stat_card(label: &str, value: usize, warn: bool, p: Palette) -> El {
+    cards::panel(p)
+        .grow(Space::X1)
+        .px(Space::X14)
+        .py(Space::X12)
+        .gap(Space::X2)
+        .child(roles::METRIC.line(value.to_string(), if warn { p.warn } else { p.ink }))
+        .child(roles::META.line(label, p.faint))
+}
+
+fn context_card(s: &State, entry: &ProjectEntry, k: &Kit, p: Palette) -> El {
+    let meta = s.areas.catalog.project_meta.get(&entry.id);
+    let description = meta
+        .and_then(|m| m.core.as_ref())
+        .map(|c| c.data.description.trim())
+        .unwrap_or("");
+    let instructions = meta
+        .and_then(|m| m.instructions.as_ref())
+        .map(|i| i.data.instructions.trim())
+        .unwrap_or("");
+
+    let editing_this = s.project_workspace.editing_context
+        && s.project_workspace
+            .editing_project_id
+            .as_deref()
+            .is_none_or(|id| id == entry.id);
+
+    if editing_this {
+        let desc_field = dialog_field(
+            &s.project_workspace.description_input,
+            ("project-desc-input", "Short project description"),
+            |s| &mut s.project_workspace.description_input,
+            |s, _tx: &mut Tx| s.save_project_context(),
+            k,
+            p,
+        );
+        let instr_field = dialog_field(
+            &s.project_workspace.instructions_input,
+            (
+                "project-instr-input",
+                "Project context & instructions for Ask and Chats",
+            ),
+            |s| &mut s.project_workspace.instructions_input,
+            |s, _tx: &mut Tx| s.save_project_context(),
+            k,
+            p,
+        );
+        return cards::panel(p)
+            .key("project-context-editor")
+            .w_full()
+            .px(Space::X16)
+            .py(Space::X14)
+            .gap(Space::X10)
+            .child(roles::NAV.bold().line("Project context", p.ink))
+            .child(roles::META.line("Description", p.faint))
+            .child(desc_field)
+            .child(roles::META.line("Instructions for Ask & Chats", p.faint))
+            .child(instr_field)
+            .child(
+                row()
+                    .gap(Space::X8)
+                    .items_center()
+                    .child(
+                        button("Save context", ButtonVariant::Primary, p)
+                            .key("project-context-save")
+                            .on_press(|s: &mut State| s.save_project_context()),
+                    )
+                    .child(
+                        button("Cancel", ButtonVariant::Ghost, p)
+                            .key("project-context-cancel")
+                            .on_press(|s: &mut State| s.cancel_edit_project_context()),
+                    ),
+            );
+    }
+
+    let edit_id = entry.id.clone();
+    cards::panel(p)
+        .key("project-context-card")
+        .w_full()
+        .px(Space::X16)
+        .py(Space::X14)
+        .gap(Space::X10)
+        .child(
+            row()
+                .w_full()
+                .items_center()
+                .gap(Space::X8)
+                .child(
+                    roles::NAV
+                        .bold()
+                        .line("Project context", p.ink)
+                        .grow(Space::X1),
+                )
+                .child(
+                    button("Edit context", ButtonVariant::Ghost, p)
+                        .key("project-context-edit")
+                        .on_press(move |s: &mut State| s.start_edit_project_context(&edit_id)),
+                ),
+        )
+        .child(roles::SMALL.wrap(
+            if description.is_empty() {
+                "No description added yet."
+            } else {
+                description
+            },
+            if description.is_empty() {
+                p.faint
+            } else {
+                p.body
+            },
+        ))
+        .child(roles::META.line("Ask & Chat instructions", p.faint))
+        .child(roles::SMALL.wrap(
+            if instructions.is_empty() {
+                "Add instructions here to guide Ask and Chats whenever scoped to this project."
+            } else {
+                instructions
+            },
+            if instructions.is_empty() {
+                p.faint
+            } else {
+                p.body
+            },
+        ))
+}
+
+fn link_meetings_panel(
+    s: &State,
+    entry: &ProjectEntry,
+    linked_ids: &BTreeSet<&str>,
+    p: Palette,
+) -> El {
+    let candidates: Vec<&Meeting> = s
+        .meetings
+        .iter()
+        .filter(|m| !linked_ids.contains(m.id.as_str()))
+        .take(6)
+        .collect();
+    let mut panel = cards::panel(p)
+        .key("project-link-meetings")
+        .w_full()
+        .px(Space::X16)
+        .py(Space::X14)
+        .gap(Space::X8)
+        .child(
+            row()
+                .w_full()
+                .items_center()
+                .gap(Space::X8)
+                .child(
+                    roles::NAV
+                        .bold()
+                        .line("Link meetings to this project", p.ink)
+                        .grow(Space::X1),
+                )
+                .child(
+                    button(
+                        if s.project_workspace.linking_meeting {
+                            "Done"
+                        } else {
+                            "Link meeting"
+                        },
+                        ButtonVariant::Neutral,
+                        p,
+                    )
+                    .key("project-toggle-link-meetings")
+                    .on_press(|s: &mut State| {
+                        s.project_workspace.linking_meeting = !s.project_workspace.linking_meeting;
+                    }),
+                ),
+        );
+    if !s.project_workspace.linking_meeting {
+        return panel;
+    }
+    if candidates.is_empty() {
+        return panel
+            .child(roles::META.line("Every recent meeting is already linked here.", p.faint));
+    }
+    for m in candidates {
+        let mid = m.id.clone();
+        let pname = entry.name.clone();
+        let date = m
+            .started
+            .map(|at| at.format("%-d %b %H:%M").to_string())
+            .unwrap_or_default();
+        panel = panel.child(
+            row()
+                .w_full()
+                .items_center()
+                .gap(Space::X8)
+                .py(Space::X4)
+                .child(
+                    col()
+                        .grow(Space::X1)
+                        .min_w(Space::X0)
+                        .gap(Space::X2)
+                        .child(roles::NAME.line(m.title.clone(), p.ink))
+                        .children((!date.is_empty()).then(|| roles::META.line(date, p.faint))),
+                )
+                .child(
+                    button("Link", ButtonVariant::Neutral, p)
+                        .key(format!("project-link-meeting-{}", m.id))
+                        .on_press(move |s: &mut State| s.set_meeting_project(&mid, &pname)),
+                ),
+        );
+    }
+    panel
+}
+
+fn meeting_row(m: &Meeting, p: Palette) -> El {
+    let open_id = m.id.clone();
+    let unlink_id = m.id.clone();
+    let date = m
+        .started
+        .map(|at| at.format("%a %-d %b · %H:%M").to_string())
+        .unwrap_or_default();
+    let snippet = m.summary.context.trim();
+    cards::panel(p).w_full().child(
+        row()
+            .w_full()
+            .items_center()
+            .gap(Space::X8)
+            .px(Space::X14)
+            .py(Space::X10)
+            .child(
+                pressable(
+                    col()
+                        .grow(Space::X1)
+                        .min_w(Space::X0)
+                        .gap(Space::X2)
+                        .child(roles::NAME.line(m.title.clone(), p.ink))
+                        .children((!date.is_empty()).then(|| roles::META.line(date, p.faint)))
+                        .children(
+                            (!snippet.is_empty()).then(|| roles::SMALL.wrap(snippet, p.soft)),
+                        ),
+                )
+                .key(format!("project-meeting-{}", m.id))
+                .label(format!("Open meeting {}", m.title))
+                .grow(Space::X1)
+                .radius(Radius::ROW)
+                .hover(p.chip)
+                .on_press_tx(move |s: &mut State, tx| s.select(&open_id, tx)),
+            )
+            .child(
+                button("Unlink", ButtonVariant::Ghost, p)
+                    .key(format!("project-unlink-meeting-{}", m.id))
+                    .on_press(move |s: &mut State| {
+                        s.set_meeting_project(&unlink_id, core::UNSORTED)
+                    }),
+            ),
+    )
+}
+
+fn task_row(task: &TaskItem, today: chrono::NaiveDate, p: Palette) -> El {
+    let mid = task.meeting_id.clone();
+    let idx = task.index;
+    let overdue = !task.done && task.is_overdue(today);
+    let mut facts = Vec::new();
+    if let Some(owner) = &task.owner
+        && !owner.trim().is_empty()
+    {
+        facts.push(owner.clone());
+    }
+    if let Some(due) = &task.due
+        && !due.trim().is_empty()
+    {
+        facts.push(due.clone());
+    }
+    let meta = facts.join(" \u{b7} ");
+    cards::panel(p).w_full().child(
+        pressable(
+            row()
+                .w_full()
+                .items_center()
+                .gap(Space::X10)
+                .px(Space::X14)
+                .py(Space::X10)
+                .child(
+                    icons::draw(
+                        if task.done {
+                            &icons::DONE
+                        } else {
+                            &icons::CIRCLE
+                        },
+                        icons::ROW,
+                        if task.done { p.ok } else { p.faint },
+                    )
+                    .a11y_hidden(),
+                )
+                .child(
+                    col()
+                        .grow(Space::X1)
+                        .min_w(Space::X0)
+                        .gap(Space::X2)
+                        .child(
+                            roles::SMALL
+                                .wrap(task.task.clone(), if task.done { p.faint } else { p.ink }),
+                        )
+                        .children((!meta.is_empty()).then(|| {
+                            roles::META.line(meta, if overdue { p.warn } else { p.faint })
+                        })),
+                ),
+        )
+        .key(format!("project-task-{}-{}", task.meeting_id, task.index))
+        .label(format!("Open task {}", task.task))
+        .radius(Radius::CARD)
+        .hover(p.chip)
+        .on_press(move |s: &mut State| {
+            let _ = s.open_task(&mid, idx);
+        }),
+    )
+}
+
+fn decisions_list(meetings: &[&Meeting], p: Palette) -> El {
+    let mut decided = Vec::new();
+    let mut open_questions = Vec::new();
+    for m in meetings {
+        for point in m.points().filter(|pt| pt.kind == "decided") {
+            decided.push((m.id.clone(), m.title.clone(), point.text.clone()));
+        }
+        for q in &m.summary.to_settle {
+            open_questions.push((m.id.clone(), m.title.clone(), q.question.clone()));
+        }
+    }
+    if decided.is_empty() && open_questions.is_empty() {
+        return empty_state(
+            "No decisions yet",
+            "Decisions and open questions from linked meetings will appear here.",
+            None,
+            p,
+        );
+    }
+    let mut list = col().w_full().gap(Space::X12);
+    if !decided.is_empty() {
+        let mut group =
+            col()
+                .w_full()
+                .gap(Space::X8)
+                .child(roles::section("Decided", Some(decided.len()), p));
+        for (i, (mid, title, text_copy)) in decided.into_iter().enumerate() {
+            group = group.child(
+                cards::panel(p).w_full().child(
+                    pressable(
+                        row()
+                            .w_full()
+                            .items_start()
+                            .gap(Space::X8)
+                            .px(Space::X14)
+                            .py(Space::X10)
+                            .child(dot(Space::X6, p.ok).mt(Space::X6).a11y_hidden())
+                            .child(
+                                col()
+                                    .grow(Space::X1)
+                                    .min_w(Space::X0)
+                                    .gap(Space::X2)
+                                    .child(roles::SMALL.wrap(text_copy, p.ink))
+                                    .child(roles::META.line(title, p.faint)),
+                            ),
+                    )
+                    .key(format!("project-decision-{i}"))
+                    .radius(Radius::CARD)
+                    .hover(p.chip)
+                    .on_press_tx(move |s: &mut State, tx| s.select(&mid, tx)),
+                ),
+            );
+        }
+        list = list.child(group);
+    }
+    if !open_questions.is_empty() {
+        let mut group = col().w_full().gap(Space::X8).child(roles::section(
+            "Still open",
+            Some(open_questions.len()),
+            p,
+        ));
+        for (i, (mid, title, question)) in open_questions.into_iter().enumerate() {
+            group = group.child(
+                cards::panel(p).w_full().child(
+                    pressable(
+                        row()
+                            .w_full()
+                            .items_start()
+                            .gap(Space::X8)
+                            .px(Space::X14)
+                            .py(Space::X10)
+                            .child(dot(Space::X6, p.open).mt(Space::X6).a11y_hidden())
+                            .child(
+                                col()
+                                    .grow(Space::X1)
+                                    .min_w(Space::X0)
+                                    .gap(Space::X2)
+                                    .child(roles::SMALL.wrap(question, p.ink))
+                                    .child(roles::META.line(title, p.faint)),
+                            ),
+                    )
+                    .key(format!("project-open-{i}"))
+                    .radius(Radius::CARD)
+                    .hover(p.chip)
+                    .on_press_tx(move |s: &mut State, tx| s.select(&mid, tx)),
+                ),
+            );
+        }
+        list = list.child(group);
+    }
+    list
+}
+
+/// Renders the Project detail workspace page.
+pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool) -> El {
+    let Some(entry) = resolve_entry(s) else {
+        return wide_page_shell(
+            narrow,
+            empty_state(
+                "No project selected",
+                "Open the Projects directory to pick or create a project.",
+                Some(
+                    button("All projects", ButtonVariant::Primary, p)
+                        .key("project-back-empty")
+                        .on_press(State::open_projects),
+                ),
+                p,
+            ),
+            p,
+        );
+    };
+
+    let meetings = project_meetings(s, &entry);
+    let linked_ids: BTreeSet<&str> = meetings.iter().map(|m| m.id.as_str()).collect();
+    let tasks = project_tasks(s, &entry);
+    let decision_count: usize = meetings
+        .iter()
+        .map(|m| m.points().filter(|pt| pt.kind == "decided").count() + m.summary.to_settle.len())
+        .sum();
+    let mut participants = BTreeSet::new();
+    for m in &meetings {
+        for person in &m.summary.people {
+            let trimmed = person.trim();
+            if !trimmed.is_empty() {
+                participants.insert(trimmed.to_string());
+            }
+        }
+    }
+
+    let pin_id = entry.id.clone();
+    let next_pinned = !entry.pinned;
+    let dot_color = project_dot_color(entry.color_token.as_deref(), entry.active, p);
+    let breadcrumb = pressable(
+        row()
+            .items_center()
+            .gap(Space::X4)
+            .child(icons::draw(&icons::CHEVRON_LEFT, icons::INLINE, p.faint).a11y_hidden())
+            .child(roles::META.line("Projects", p.soft)),
+    )
+    .key("project-breadcrumb-back")
+    .label("Back to Projects")
+    .radius(Radius::ROW)
+    .hover(p.chip)
+    .on_press(State::open_projects);
+
+    let title_row = row()
+        .items_center()
+        .gap(Space::X10)
+        .child(dot(Space::X10, dot_color).a11y_hidden())
+        .child(
+            text(entry.name.clone())
+                .font(theme::display(theme::PAGE_TITLE))
+                .color(p.ink),
+        )
+        .children(
+            entry
+                .area_name
+                .as_ref()
+                .map(|area| chip(area.clone(), ChipVariant::Quiet, p)),
+        );
+
+    let actions = vec![
+        button(
+            if entry.pinned { "Pinned" } else { "Pin" },
+            ButtonVariant::Neutral,
+            p,
+        )
+        .key("project-detail-pin")
+        .on_press(move |s: &mut State| s.toggle_project_pin(pin_id.clone(), next_pinned)),
+        button("Ask project", ButtonVariant::Primary, p)
+            .key("project-detail-ask")
+            .on_press(|s: &mut State| s.open_chats(None)),
+    ];
+
+    let tabs = tabs_row([
+        tab(
+            "project-tabs",
+            "Overview",
+            None::<String>,
+            s.project_workspace.tab == ProjectTab::Overview,
+            p,
+        )
+        .key("project-tab-overview")
+        .on_press(|s: &mut State| s.project_workspace.tab = ProjectTab::Overview),
+        tab(
+            "project-tabs",
+            "Meetings",
+            Some(meetings.len().to_string()),
+            s.project_workspace.tab == ProjectTab::Meetings,
+            p,
+        )
+        .key("project-tab-meetings")
+        .on_press(|s: &mut State| s.project_workspace.tab = ProjectTab::Meetings),
+        tab(
+            "project-tabs",
+            "Tasks",
+            Some(tasks.len().to_string()),
+            s.project_workspace.tab == ProjectTab::Tasks,
+            p,
+        )
+        .key("project-tab-tasks")
+        .on_press(|s: &mut State| s.project_workspace.tab = ProjectTab::Tasks),
+        tab(
+            "project-tabs",
+            "Decisions",
+            Some(decision_count.to_string()),
+            s.project_workspace.tab == ProjectTab::Decisions,
+            p,
+        )
+        .key("project-tab-decisions")
+        .on_press(|s: &mut State| s.project_workspace.tab = ProjectTab::Decisions),
+    ]);
+
+    let tab_body = match s.project_workspace.tab {
+        ProjectTab::Overview => {
+            let stats = row()
+                .w_full()
+                .gap(Space::X10)
+                .child(stat_card("Meetings", meetings.len(), false, p))
+                .child(stat_card(
+                    "Open tasks",
+                    entry.open_tasks,
+                    entry.overdue_tasks > 0,
+                    p,
+                ))
+                .child(stat_card("Decisions", decision_count, false, p))
+                .child(stat_card("People", participants.len(), false, p));
+            let people_row = (!participants.is_empty()).then(|| {
+                row().w_full().flex_wrap().gap(Space::X6).children(
+                    participants
+                        .iter()
+                        .take(10)
+                        .map(|name| chip(name.clone(), ChipVariant::Quiet, p)),
+                )
+            });
+            col()
+                .w_full()
+                .gap(Space::X14)
+                .child(stats)
+                .children(people_row)
+                .child(context_card(s, &entry, k, p))
+                .child(link_meetings_panel(s, &entry, &linked_ids, p))
+        }
+        ProjectTab::Meetings => {
+            let mut list = col().w_full().gap(Space::X10).child(link_meetings_panel(
+                s,
+                &entry,
+                &linked_ids,
+                p,
+            ));
+            if meetings.is_empty() {
+                list = list.child(empty_state(
+                    "No meetings linked yet",
+                    "Use Link meeting above to connect meetings and notes to this project.",
+                    None,
+                    p,
+                ));
+            } else {
+                for m in meetings {
+                    list = list.child(meeting_row(m, p));
+                }
+            }
+            list
+        }
+        ProjectTab::Tasks => {
+            if tasks.is_empty() {
+                empty_state(
+                    "No tasks in this project",
+                    "Tasks extracted from linked meetings will show up here.",
+                    None,
+                    p,
+                )
+            } else {
+                let mut list = col().w_full().gap(Space::X8);
+                for task in tasks {
+                    list = list.child(task_row(task, s.tasks.today, p));
+                }
+                list
+            }
+        }
+        ProjectTab::Decisions => decisions_list(&meetings, p),
+    };
+
+    let body = col()
+        .key("project-workspace")
+        .w_full()
+        .gap(Space::X14)
+        .pb(Space::X32)
+        .child(breadcrumb)
+        .child(screen_header(title_row, None, actions, p))
+        .child(tabs)
+        .child(tab_body);
+
+    wide_page_shell(narrow, body, p)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::Event;
+    use sidenote::core::StateStore;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn editing_and_saving_project_context_persists_core_and_instructions() {
+        let dir = tempfile::tempdir().unwrap();
+        let dev = serde_json::json!({"id": "5".repeat(32), "name": "dev-5"});
+        std::fs::write(
+            dir.path().join("device.json"),
+            serde_json::to_vec(&dev).unwrap(),
+        )
+        .unwrap();
+        let detect = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
+        let mut state = State::new_in(Some(StateStore::new(dir.path().to_path_buf())), false);
+        crate::ui::hex::SKIP_INSTALL_DETECT.set(detect);
+        state.config.features.projects = true;
+
+        let projects = state.tasks.store.add_project("Apollo").unwrap();
+        state.tasks.projects = projects;
+        state.areas.catalog = state.tasks.projects.area_catalog().unwrap();
+        let id = core::areas::project_id("Apollo");
+        state.open_project_detail(Some(id.clone()));
+
+        state.start_edit_project_context(&id);
+        state.project_workspace.description_input.text = "Core launch workstream".into();
+        state.project_workspace.instructions_input.text =
+            "Keep answers crisp and cite dates".into();
+        state.save_project_context();
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let rem = deadline.saturating_duration_since(Instant::now());
+            if let Event::Edited(completion) = state
+                .events_rx
+                .recv_timeout(rem)
+                .expect("project context save")
+            {
+                state.edit_finished(completion);
+                break;
+            }
+        }
+        assert!(state.notice.is_none(), "{:?}", state.notice);
+        let cat = state.tasks.projects.area_catalog().unwrap();
+        let meta = &cat.project_meta[&id];
+        assert_eq!(
+            meta.core.as_ref().unwrap().data.description,
+            "Core launch workstream"
+        );
+        assert_eq!(
+            meta.instructions.as_ref().unwrap().data.instructions,
+            "Keep answers crisp and cite dates"
+        );
+    }
+}
