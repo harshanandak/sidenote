@@ -1061,3 +1061,94 @@ pub fn proof_boundary(root: &Path, stage: &str) -> io::Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct ScopedPaths {
+        previous: Option<super::super::TestScopedPaths>,
+        _meetings: tempfile::TempDir,
+        _peers: tempfile::TempDir,
+    }
+    impl ScopedPaths {
+        fn begin(root: &Path) -> io::Result<Self> {
+            let meetings = tempfile::tempdir()?;
+            let peers = tempfile::tempdir()?;
+            let previous = super::super::set_test_scoped_paths((
+                Some(root.to_owned()),
+                Some(meetings.path().to_owned()),
+                Some(peers.path().to_owned()),
+            ));
+            Ok(Self {
+                previous,
+                _meetings: meetings,
+                _peers: peers,
+            })
+        }
+    }
+    impl Drop for ScopedPaths {
+        fn drop(&mut self) {
+            super::super::restore_test_scoped_paths(self.previous.take());
+        }
+    }
+
+    fn create_preview(store: &TaskStore) -> io::Result<Preview> {
+        store.preview_area(Action::Create {
+            name: "Fault tolerance".into(),
+        })
+    }
+
+    fn operation_backups(root: &Path) -> Vec<PathBuf> {
+        let base = root.join("local/area-operations");
+        let entries = match fs::read_dir(base) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Vec::new(),
+            Err(error) => panic!("backup folder should be readable: {error}"),
+        };
+        entries
+            .map(|entry| entry.unwrap().path().join("backup.json"))
+            .filter(|path| path.is_file())
+            .collect()
+    }
+
+    #[test]
+    fn post_link_publication_failure_keeps_the_area_backup() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let _scoped = ScopedPaths::begin(root.path())?;
+        let store = TaskStore::new(root.path().to_owned());
+        let preview = create_preview(&store)?;
+        store_io::publish_fault::arm();
+        let error = store.apply_area(&preview).unwrap_err();
+        assert_eq!(error.to_string(), "simulated post-link publish failure");
+        assert_eq!(operation_backups(root.path()).len(), 1);
+        let projects = store.load_projects()?;
+        assert!(
+            projects
+                .other
+                .keys()
+                .any(|key| key.starts_with("area-operation:"))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn pre_link_publication_failure_removes_the_area_backup() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let _scoped = ScopedPaths::begin(root.path())?;
+        let store = TaskStore::new(root.path().to_owned());
+        let preview = create_preview(&store)?;
+        store_io::publish_fault::arm_before_link();
+        let error = store.apply_area(&preview).unwrap_err();
+        assert_eq!(error.to_string(), "simulated pre-link publish failure");
+        assert!(operation_backups(root.path()).is_empty());
+        let projects = store.load_projects()?;
+        assert!(
+            !projects
+                .other
+                .keys()
+                .any(|key| key.starts_with("area-operation:"))
+        );
+        Ok(())
+    }
+}
