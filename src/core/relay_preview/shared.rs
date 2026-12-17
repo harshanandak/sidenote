@@ -295,6 +295,12 @@ pub(crate) fn project(doc: &Automerge, store: &str, default: Value) -> anyhow::R
         .unwrap_or(default))
 }
 
+fn preserve_empty_import(store: &str) -> bool {
+    matches!(
+        store,
+        "people/graph.json" | "people/meeting-links.json" | "organizations.json"
+    )
+}
 pub(crate) fn apply(
     doc: &mut Automerge,
     store: &str,
@@ -322,7 +328,11 @@ pub(crate) fn apply(
             value: Value::Null,
             order: 0,
         });
-        if import && next.kind == 'v' && (next.value.is_null() || next.value.as_str() == Some("")) {
+        if import
+            && !preserve_empty_import(store)
+            && next.kind == 'v'
+            && (next.value.is_null() || next.value.as_str() == Some(""))
+        {
             continue;
         }
         let current = node(doc, store, path)?;
@@ -861,6 +871,32 @@ mod tests {
         let tasks = super::super::project(&a)?;
         assert_eq!(tasks[0].subtasks[0].title, "Edited title");
         assert!(tasks[0].subtasks[0].done);
+        Ok(())
+    }
+    #[test]
+    fn graph_relay_import_preserves_required_empty_string_fields() -> anyhow::Result<()> {
+        let original = json!({
+            "person_side:p1": {
+                "schema_version": 1,
+                "workspace_id": "personal",
+                "side": "our_team",
+                "cleared_manually": false,
+                "locked": false,
+                "authority": "user",
+                "revision": "",
+                "updated_at": "2026-12-17T00:00:00Z"
+            },
+            "person_notes:p1": {
+                "schema_version": 1,
+                "workspace_id": "personal",
+                "notes": "",
+                "updated_at": "2026-12-17T00:00:00Z"
+            }
+        });
+        let doc = seed("people/graph.json", &original)?;
+        let projected = project(&doc, "people/graph.json", json!({}))?;
+        assert_eq!(projected["person_side:p1"]["revision"], json!(""));
+        assert_eq!(projected["person_notes:p1"]["notes"], json!(""));
         Ok(())
     }
 }

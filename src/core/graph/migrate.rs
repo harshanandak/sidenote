@@ -423,6 +423,13 @@ mod tests {
             root.path().join("local/ui.json"),
             serde_json::to_vec(&json!({"people_sides": {"kai": "our_team"}}))?,
         )?;
+        let (mina_id, _) = person_id("Mina").unwrap();
+        ts.update_graph(key::<PersonSide>(&[&mina_id])?, |s| {
+            s.side = Some(Side::External);
+        })?;
+        ts.update_graph(key::<PersonNotes>(&[&mina_id])?, |n| {
+            n.notes = String::new();
+        })?;
         let mut settings = relay_preview::Settings::load(root.path())?;
         settings.enabled = true;
         settings.save(root.path())?;
@@ -430,9 +437,13 @@ mod tests {
         let report = ts.migrate_legacy_all()?;
         assert!(report.migrated_registers > 0);
         let snap = ts.graph_snapshot()?;
+        assert!(snap.problems.is_empty());
         assert!(snap.teams.contains_key("relay-t1"));
         let (kai_id, _) = person_id("Kai").unwrap();
         assert_eq!(snap.person_sides[&kai_id].data.side, Some(Side::OurTeam));
+        assert_eq!(snap.person_sides[&mina_id].data.side, Some(Side::External));
+        assert_eq!(snap.person_sides[&mina_id].data.revision, "");
+        assert_eq!(snap.person_notes[&mina_id].data.notes, "");
         relay_preview::disconnect(root.path())?;
         Ok(())
     }
