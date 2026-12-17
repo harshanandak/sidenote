@@ -370,7 +370,6 @@ impl Storage {
             "router-work",
             "evidence",
             "joined-transcripts",
-            "ask-transcripts",
         ] {
             let relative = PathBuf::from("local").join(directory).join(id);
             self.member(relative, false, members)?;
@@ -959,6 +958,9 @@ impl Storage {
         let eligibility = eligibility(&selected.ids)?;
         if eligibility != Eligibility::Ready {
             return Err(DeleteError::Refused(eligibility));
+        }
+        for id in &selected.ids {
+            super::ask_all::discard(&self.state, id);
         }
         let Inventory {
             ids,

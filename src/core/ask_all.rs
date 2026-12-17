@@ -424,6 +424,24 @@ fn ensure_real_dir(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Removes disposable cached transcripts for `id` before `meeting_delete` builds its inventory.
+pub(super) fn discard(state: &Path, id: &str) {
+    let dir = state.join(TRANSCRIPTS_DIR).join(safe_id(id));
+    if !super::file_reads::directory(&dir) {
+        return;
+    }
+    let Ok(files) = std::fs::read_dir(&dir) else {
+        return;
+    };
+    for entry in files.take(super::file_reads::ENTRIES_MAX).flatten() {
+        let name = entry.file_name();
+        if name.to_str().is_some_and(is_hash_file) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+    let _ = std::fs::remove_dir(&dir);
+}
+
 /// Removes suppressed or expired cached transcripts independently of Ask requests.
 pub(super) fn prune_expired(state: &Path) {
     prune_cache_at(state, &HashSet::new(), &HashSet::new(), SystemTime::now());
@@ -1139,7 +1157,7 @@ mod tests {
     }
 
     #[test]
-    fn deleting_a_meeting_recycles_and_purges_cached_transcript_without_another_ask() {
+    fn deleting_a_meeting_discards_cached_transcript_safely_with_concurrent_prune_and_restore() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         let state = root.join("state");
@@ -1170,6 +1188,14 @@ mod tests {
         assert!(cached[0].starts_with(state.join(TRANSCRIPTS_DIR).join("1000-1")));
 
         let storage = super::super::meeting_delete::Storage::new(&hex, &state).unwrap();
+        assert!(
+            storage
+                .inventory("1000-1")
+                .unwrap()
+                .members
+                .iter()
+                .all(|member| !member.relative.starts_with(TRANSCRIPTS_DIR))
+        );
         let deleted_ms = 1_700_000_060_000i64;
         let receipt = storage
             .delete(
@@ -1177,38 +1203,30 @@ mod tests {
                 "Meeting 1000-1".into(),
                 deleted_ms,
                 |_| Ok(super::super::meeting_delete::Eligibility::Ready),
-                |_| Ok(()),
+                |event| {
+                    if event == super::super::meeting_delete::MoveEvent::Suppressed {
+                        prune_expired(&state);
+                    }
+                    Ok(())
+                },
             )
             .unwrap();
         assert!(cache_files(&state).is_empty());
         assert!(!state.join(TRANSCRIPTS_DIR).join("1000-1").exists());
 
         prune_expired(&state);
-        assert!(state.join(TRANSCRIPTS_DIR).is_dir());
-
         storage.restore(&receipt).unwrap();
-        assert_eq!(cache_files(&state), cached);
-
-        let receipt = storage
-            .delete(
-                "1000-1",
-                "Meeting 1000-1".into(),
-                deleted_ms,
-                |_| Ok(super::super::meeting_delete::Eligibility::Ready),
-                |_| Ok(()),
-            )
-            .unwrap();
         assert!(cache_files(&state).is_empty());
-        let thirty_days_ms = 30 * 24 * 60 * 60 * 1000i64;
+
+        let (rebuilt_text, rebuilt_writes, _lease) = prepare_context_in(&state, &context).unwrap();
+        assert_eq!(rebuilt_writes, 1);
+        assert_eq!(cache_files(&state), cached);
+        let rebuilt_path = transcript_paths(&rebuilt_text).pop().unwrap();
         assert!(
-            storage
-                .purge(&receipt, deleted_ms + thirty_days_ms)
+            fs::read_to_string(rebuilt_path)
                 .unwrap()
+                .contains("[00:00:01.000] Alice (English): Release decision")
         );
-        let recycled_tx = state.join("local/deleted-meetings").join(&receipt);
-        for entry in fs::read_dir(recycled_tx).unwrap().flatten() {
-            assert_eq!(entry.file_name(), "receipt.json");
-        }
     }
 
     #[test]
