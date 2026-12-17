@@ -362,7 +362,7 @@ fn meeting_row(m: &Meeting, p: Palette) -> El {
         .started
         .map(|at| at.format("%a %-d %b · %H:%M").to_string())
         .unwrap_or_default();
-    let snippet = m.summary.context.trim();
+    let snippet = m.summary.context.first().map(|s| s.trim()).unwrap_or("");
     cards::panel(p).w_full().child(
         row()
             .w_full()
