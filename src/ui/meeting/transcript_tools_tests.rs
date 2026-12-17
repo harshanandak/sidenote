@@ -2,7 +2,7 @@
 use super::*;
 use crate::ui::{hex, isolated_process, theme, view};
 use rune::{Env, Runtime, text::TextSystem};
-use sidenote::core::retranscribe::Language;
+use sidenote::core::retranscribe::{Language, NoLanguages};
 
 const ID: &str = "1800000000244-1";
 const TRANSCRIPT: &str = concat!(
@@ -181,7 +181,7 @@ fn the_language_picker_needs_a_choice_and_narrows_as_you_type() {
     let languages = [("hi", "Hindi"), ("ta", "Tamil"), ("te", "Telugu")]
         .map(|(code, name)| Language { code, name });
     rt.update(|s, _| {
-        s.transcribe_message(transcribe_again::Msg::Languages(languages.into()));
+        s.transcribe_message(transcribe_again::Msg::Languages(Ok(languages.into())));
     });
     settle(&mut rt);
     let disabled = |rt: &Runtime<State>| {
@@ -209,7 +209,7 @@ fn the_language_picker_needs_a_choice_and_narrows_as_you_type() {
 
 /// Nothing sits beside the test binary, so the real lookup finds no speech worker.
 #[test]
-fn the_language_picker_says_when_the_speech_worker_is_missing() {
+fn the_language_picker_says_why_it_is_empty() {
     if isolated() {
         return;
     }
@@ -228,6 +228,15 @@ fn the_language_picker_says_when_the_speech_worker_is_missing() {
     settle(&mut rt);
     let words = picker_words(&rt);
     assert!(words.contains("speech worker is missing"), "{words}");
+    for (reason, said) in [
+        (NoLanguages::NoModel, "No speech model is downloaded"),
+        (NoLanguages::Unknown, "Could not check your speech models"),
+    ] {
+        rt.update(|s, _| s.transcribe_message(transcribe_again::Msg::Languages(Err(reason))));
+        settle(&mut rt);
+        let words = picker_words(&rt);
+        assert!(words.contains(said), "{reason:?}: {words}");
+    }
     isolated_process::acknowledge_pass();
 }
 

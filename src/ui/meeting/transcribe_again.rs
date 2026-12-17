@@ -14,7 +14,7 @@ use crate::ui::{
     widgets::menu_row,
 };
 use rune::ScrollSpec;
-use sidenote::core::retranscribe::{self, Failure, Handle, Language};
+use sidenote::core::retranscribe::{self, Failure, Handle, Language, NoLanguages};
 use std::{thread, time::Duration};
 
 const FIELD: &str = "transcribe-search";
@@ -28,7 +28,7 @@ pub(super) struct Picker {
     meeting: String,
     trigger: String,
     /// `None` until the downloaded models have been looked up.
-    languages: Option<Vec<Language>>,
+    languages: Option<Result<Vec<Language>, NoLanguages>>,
     pub(super) search: TextEdit,
     chosen: Option<Language>,
 }
@@ -49,7 +49,7 @@ pub(in crate::ui) struct TranscribeUi {
 }
 
 pub enum Msg {
-    Languages(Vec<Language>),
+    Languages(Result<Vec<Language>, NoLanguages>),
     Finished(Result<bool, Failure>),
     Restored(Result<(), Failure>),
 }
@@ -92,7 +92,7 @@ impl State {
             chosen: None,
         });
         if !self.transcribe_work(|| Msg::Languages(retranscribe::available_languages())) {
-            self.transcribe_message(Msg::Languages(Vec::new()));
+            self.transcribe_message(Msg::Languages(Err(NoLanguages::Unknown)));
         }
     }
 
@@ -225,6 +225,7 @@ fn matching(picker: &Picker) -> impl Iterator<Item = Language> {
         .languages
         .iter()
         .flatten()
+        .flatten()
         .copied()
         .filter(move |language| language.name.to_lowercase().contains(&wanted))
 }
@@ -342,13 +343,19 @@ pub(in crate::ui) fn overlay(s: &State, k: &DialogKit, p: Palette, layer: &mut V
         .collect();
     let empty = match &picker.languages {
         None => Some("Checking your speech models\u{2026}"),
-        Some(languages) if languages.is_empty() => {
+        Some(Err(NoLanguages::NoModel)) => {
             Some("No speech model is downloaded. Get one in Settings, then come back.")
         }
-        Some(_) if rows.is_empty() => {
+        Some(Err(NoLanguages::NoWorker)) => {
+            Some("Sidenote's speech worker is missing. Reinstall Sidenote, then come back.")
+        }
+        Some(Err(NoLanguages::Unknown)) => {
+            Some("Could not check your speech models. Close this and try again.")
+        }
+        Some(Ok(_)) if rows.is_empty() => {
             Some("No language matches. Another speech model may have it.")
         }
-        Some(_) => None,
+        Some(Ok(_)) => None,
     };
     let list = match empty {
         Some(words) => roles::SMALL
@@ -439,7 +446,7 @@ pub(in crate::ui) fn scene(s: &mut State, running: bool) {
     s.transcribe.picker = Some(Picker {
         trigger: format!("more-meeting-{id}-button"),
         meeting: id,
-        languages: Some(languages.into()),
+        languages: Some(Ok(languages.into())),
         search: TextEdit::new(""),
         chosen: Some(languages[4]),
     });
