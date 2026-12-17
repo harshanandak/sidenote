@@ -41,7 +41,7 @@
   },
   "src/ui/ask.rs": {
     "kit_mut": 0,
-    "literals": 86,
+    "literals": 74,
     "rune_kit": 7
   },
   "src/ui/ask_settings.rs": {
@@ -86,7 +86,7 @@
   },
   "src/ui/hex.rs": {
     "kit_mut": 0,
-    "literals": 31,
+    "literals": 24,
     "rune_kit": 5
   },
   "src/ui/hex/readable.rs": {
@@ -96,7 +96,7 @@
   },
   "src/ui/hex/settings.rs": {
     "kit_mut": 6,
-    "literals": 67,
+    "literals": 60,
     "rune_kit": 1
   },
   "src/ui/hex/settings/appearance.rs": {
@@ -106,18 +106,13 @@
   },
   "src/ui/hex/settings/engine.rs": {
     "kit_mut": 0,
-    "literals": 21,
+    "literals": 9,
     "rune_kit": 4
   },
   "src/ui/hex/settings/host.rs": {
     "kit_mut": 0,
-    "literals": 4,
+    "literals": 2,
     "rune_kit": 2
-  },
-  "src/ui/hex/setup.rs": {
-    "kit_mut": 0,
-    "literals": 24,
-    "rune_kit": 0
   },
   "src/ui/home.rs": {
     "kit_mut": 0,
@@ -136,7 +131,7 @@
   },
   "src/ui/live.rs": {
     "kit_mut": 0,
-    "literals": 52,
+    "literals": 43,
     "rune_kit": 2
   },
   "src/ui/live/pill.rs": {
@@ -151,12 +146,12 @@
   },
   "src/ui/mcp_connect.rs": {
     "kit_mut": 0,
-    "literals": 8,
+    "literals": 4,
     "rune_kit": 0
   },
   "src/ui/meeting.rs": {
     "kit_mut": 0,
-    "literals": 67,
+    "literals": 65,
     "rune_kit": 2
   },
   "src/ui/meeting/note_frame.rs": {
@@ -166,7 +161,7 @@
   },
   "src/ui/meeting/reading.rs": {
     "kit_mut": 2,
-    "literals": 62,
+    "literals": 59,
     "rune_kit": 2
   },
   "src/ui/meeting/sections.rs": {
@@ -186,12 +181,12 @@
   },
   "src/ui/memory/deck.rs": {
     "kit_mut": 0,
-    "literals": 9,
+    "literals": 6,
     "rune_kit": 0
   },
   "src/ui/memory/landing.rs": {
     "kit_mut": 0,
-    "literals": 24,
+    "literals": 15,
     "rune_kit": 0
   },
   "src/ui/memory/layout.rs": {
@@ -221,7 +216,7 @@
   },
   "src/ui/nav.rs": {
     "kit_mut": 0,
-    "literals": 33,
+    "literals": 24,
     "rune_kit": 0
   },
   "src/ui/notes_status.rs": {
@@ -231,12 +226,12 @@
   },
   "src/ui/people.rs": {
     "kit_mut": 2,
-    "literals": 39,
+    "literals": 32,
     "rune_kit": 3
   },
   "src/ui/people/pane.rs": {
     "kit_mut": 0,
-    "literals": 41,
+    "literals": 30,
     "rune_kit": 1
   },
   "src/ui/project.rs": {
@@ -286,7 +281,7 @@
   },
   "src/ui/teams.rs": {
     "kit_mut": 0,
-    "literals": 10,
+    "literals": 7,
     "rune_kit": 2
   },
   "src/ui/todo.rs": {
@@ -301,8 +296,8 @@
   },
   "src/ui/widgets.rs": {
     "kit_mut": 0,
-    "literals": 78,
-    "rune_kit": 10
+    "literals": 71,
+    "rune_kit": 9
   },
   "src/ui/widgets/page.rs": {
     "kit_mut": 0,

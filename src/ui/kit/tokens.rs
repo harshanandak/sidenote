@@ -2,7 +2,7 @@
 //! Colours stay in `theme::Palette`; elevation functions only place those colours in the
 //! benchmark's shadow geometry.
 use rune::{Color, Shadow};
-use rune_motion::Spring;
+use rune_motion::{Spring, SpringPair};
 
 /// Spacing scale, in points.
 pub struct Space;
@@ -182,6 +182,14 @@ impl Motion {
     pub const SNAP: Spring = rune_motion::tokens::SNAP;
     pub const SETTLE: Spring = rune_motion::tokens::SETTLE;
     pub const POP: Spring = rune_motion::tokens::POP;
+
+    /// Enter and exit springs for [`super::motion`]. An exit is never the longer one.
+    pub const POPOVER: SpringPair = SpringPair::new(Spring::new(0.16, 0.0), Spring::new(0.12, 0.0));
+    pub const DIALOG: SpringPair = SpringPair::new(Self::CONTROL, Spring::new(0.15, 0.0));
+    pub const TOAST: SpringPair = SpringPair::new(Self::DISCLOSURE, Self::CONTROL);
+    pub const PANEL: SpringPair = rune_motion::tokens::pair::GLIDE;
+    /// How far a button shrinks while it is held.
+    pub const PRESS: f32 = 0.97;
 }
 
 #[cfg(test)]

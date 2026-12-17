@@ -2777,7 +2777,11 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     changed |= s.hex_connection_tick(tx);
     changed |= s.discard_no_speech(tx);
     changed |= s.warn_silent_microphone(tx);
-    changed |= s.expire_toast();
+    if s.expire_toast() {
+        // Nothing the user did caused this commit, and a toast should still leave as it came.
+        tx.animated();
+        changed = true;
+    }
     changed |= s.transcribe_tick(tx);
     if s.delete_ui.undo.is_none()
         && let Some((message, id, redo)) = s.memory.settle_pending_toast.take()
@@ -3106,6 +3110,24 @@ const TITLEBAR_H: f32 = 48.0;
 /// True while an ordinary or Settings drawer covers the page in a narrow window. Both
 /// drawers stay below the title bar at y=48; the header paints a sidebar-coloured patch
 /// above them so the column reads as one continuous sidebar.
+/// Names the page on screen. A new name plays the page entrance; moving within a page does not.
+fn route_key(s: &State) -> &'static str {
+    use nav::Page;
+    match s.page() {
+        Page::Home => "route-home",
+        Page::Tasks => "route-tasks",
+        Page::People => "route-people",
+        Page::Companies => "route-companies",
+        Page::Annotations => "route-annotations",
+        Page::Memory => "route-memory",
+        Page::Check => "route-check",
+        Page::Hex => "route-settings",
+        Page::Meetings if s.on_live() => "route-live",
+        Page::Meetings if s.selected.is_some() => "route-meeting",
+        Page::Meetings => "route-meetings",
+    }
+}
+
 pub(crate) fn narrow_drawer_open(s: &State) -> bool {
     s.sidebar_is_open() && !s.sidebar_docked()
 }
@@ -3344,6 +3366,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .min_w(0.0)
         .h_full()
         .min_h(0.0)
+        // Text wraps once when the sidebar slides, not on every frame of it.
+        .hold_landing_width()
         .fill(p.bg)
         .children(beside)
         .children((!on_hex).then(|| page_actions(s, p)).flatten())
@@ -3407,7 +3431,15 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     } else {
         main
     };
-    let main = main.child(content);
+    let main = main.child(
+        col()
+            .key(route_key(s))
+            .w_full()
+            .grow(1.0)
+            .min_h(kit::tokens::Space::X0)
+            .transition(kit::motion::route())
+            .child(content),
+    );
     let mut app = col().key("app").w_full().h_full().fill(p.bg);
     let open = s.sidebar_is_open();
     // A hidden sidebar has no width and so no edge; the recording rail keeps its own.
@@ -3446,6 +3478,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                     .key("nav-scrim")
                     .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
                     .fill(p.shadow)
+                    .transition(kit::motion::scrim())
                     .on_press(|s: &mut State| s.drawer_open.set(false)),
             )
             .child(

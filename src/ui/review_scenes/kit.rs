@@ -493,10 +493,11 @@ fn chip_gallery(p: Palette) -> El {
     page("Chip", content, p)
 }
 
-fn segmented_sample(variant: SegmentedVariant, p: Palette) -> El {
+fn segmented_sample(group: &str, variant: SegmentedVariant, p: Palette) -> El {
     row().child(segmented_track(
         [
             segment(
+                group,
                 segment_label("Summary", true, variant, p),
                 None,
                 true,
@@ -505,6 +506,7 @@ fn segmented_sample(variant: SegmentedVariant, p: Palette) -> El {
             )
             .label("Summary"),
             segment(
+                group,
                 segment_label("Transcript", false, variant, p),
                 None,
                 false,
@@ -513,6 +515,7 @@ fn segmented_sample(variant: SegmentedVariant, p: Palette) -> El {
             )
             .label("Transcript"),
             segment(
+                group,
                 segment_label("Steps", false, variant, p),
                 None,
                 false,
@@ -532,12 +535,12 @@ fn segmented_gallery(p: Palette) -> El {
         .gap(roles::SECTION_GAP)
         .child(section(
             "Regular",
-            segmented_sample(SegmentedVariant::Regular, p),
+            segmented_sample("regular", SegmentedVariant::Regular, p),
             p,
         ))
         .child(section(
             "Compact",
-            segmented_sample(SegmentedVariant::Compact, p),
+            segmented_sample("compact", SegmentedVariant::Compact, p),
             p,
         ));
     page("Segmented", content, p)
@@ -547,9 +550,9 @@ fn tabs_gallery(p: Palette) -> El {
     let content = col().w_full().gap(roles::SECTION_GAP).child(section(
         "Tabs",
         tabs_row([
-            tab("Summary", None::<String>, true, p),
-            tab("Transcript", Some("12"), false, p),
-            tab("Steps", None::<String>, false, p),
+            tab("tabs", "Summary", None::<String>, true, p),
+            tab("tabs", "Transcript", Some("12"), false, p),
+            tab("tabs", "Steps", None::<String>, false, p),
         ]),
         p,
     ));

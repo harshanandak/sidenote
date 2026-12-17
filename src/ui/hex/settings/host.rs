@@ -167,6 +167,7 @@ pub(super) fn card(s: &State, k: &Kit, p: Palette) -> El {
         let selected = form.mode == mode;
         segments.push(
             segment(
+                "speech-host-mode",
                 segment_label(label, selected, SegmentedVariant::Regular, p),
                 None,
                 selected,

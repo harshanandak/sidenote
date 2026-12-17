@@ -4,7 +4,9 @@
 //! It folds to a recording rail during a call and hides fully otherwise.
 //! Lucide entries live in icons.rs; the app mark keeps its original colours.
 use super::{
-    State, hex, icons, roles,
+    State, hex, icons,
+    kit::{motion, tokens::Motion},
+    roles,
     tasks::View,
     theme::Palette,
     widgets::{dot, menu_row, menu_separator, menu_surface, menu_trigger, pressable},
@@ -304,6 +306,12 @@ fn rail_item(place: Place, icon: El, p: Palette) -> El {
 pub(super) fn press_toggle(s: &mut State, tx: &mut rune::Tx) {
     let on_toggle = matches!(tx.focused(), Some("sidebar-toggle" | "nav-collapse"));
     s.toggle_sidebar();
+    // The page moves on the sidebar's own spring, so their shared edge stays closed.
+    tx.motion(if s.sidebar_is_open() {
+        Motion::PANEL.enter
+    } else {
+        Motion::PANEL.exit
+    });
     if on_toggle {
         let key = if s.sidebar_docked() {
             "nav-collapse"
@@ -563,6 +571,7 @@ pub fn sidebar(s: &State, p: Palette, page: Palette, wide: bool, layer: &mut Vec
 
     let mut pane = col()
         .key("nav")
+        .transition(motion::drawer())
         .w(if wide { WIDE } else { RAIL })
         .h_full()
         .min_h(0.0)
@@ -1206,6 +1215,47 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn the_sidebar_and_page_slide_on_one_edge_then_the_window_idles() {
+        const FRAME: f64 = 1.0 / 60.0;
+        let mut rt = new_meeting_runtime(1334.0, true);
+        rt.state.sidebar_open.set(true);
+        settle(&mut rt);
+        let (x, y) = rt.find("nav-collapse").unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        let mut moving = 0;
+        for _ in 0..60 {
+            rt.frame(FRAME);
+            let main = rt.presented("main").unwrap().0[0];
+            let Some((nav, _)) = rt.presented("nav") else {
+                break;
+            };
+            moving += usize::from(main > 1.0 && main < WIDE);
+            let gap = main - (nav[0] + nav[2]);
+            assert!((-2.0..=2.0).contains(&gap), "edge open by {gap}");
+        }
+        assert!(moving > 3, "the page jumped instead of sliding");
+        settle(&mut rt);
+        assert!(rt.presented("nav").is_none());
+        assert_eq!(rt.presented("main").unwrap().0[0], 0.0);
+    }
+
+    #[test]
+    fn changing_page_keeps_one_page_laid_out() {
+        let mut rt = new_meeting_runtime(1334.0, true);
+        rt.state.sidebar_open.set(true);
+        rt.update(|s, _| s.go_meetings());
+        settle(&mut rt);
+        assert!(rt.presented("route-meetings").is_some());
+        let (x, y) = rt.find("nav-home").unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1.0 / 60.0);
+        assert!(rt.presented("route-meetings").is_none());
+        assert!(rt.presented("route-home").is_some());
     }
 
     #[test]
