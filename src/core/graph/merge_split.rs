@@ -289,7 +289,20 @@ impl TaskStore {
                         state.insert(mkey, stamped(&m, &stamp)?);
                     }
                     GraphOpKind::SplitPerson => {
-                        return Err(store_io::invalid("Use Guided Split to adjust split people"));
+                        ensure(
+                            !bak["has_meeting_links"].as_bool().unwrap_or(false),
+                            "Split moved meeting links; use Guided Split",
+                        )?;
+                        let before = bak["before_graph"]
+                            .as_object()
+                            .ok_or_else(|| store_io::invalid("Missing split backup"))?;
+                        for (k, v) in before {
+                            if v.is_null() {
+                                state.remove(k);
+                            } else {
+                                state.insert(k.clone(), v.clone());
+                            }
+                        }
                     }
                 }
                 op_reg.data.undone_at = Some(stamp.clone());
