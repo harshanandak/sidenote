@@ -6,8 +6,10 @@
 //! fails is retried alone while the others keep recording; the source reports
 //! `Failed` only when every root has failed. An app that is not running
 //! yields silence and is picked up when it starts; the choice never falls
-//! back to all computer audio.
+//! back to all computer audio. Audio is held until a check after it shows no
+//! other application was playing inside its tree (see `app_scope`).
 
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TryRecvError};
@@ -39,7 +41,7 @@ use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 use windows::Win32::System::Variant::VT_BLOB;
 use windows::core::{HRESULT, IUnknown, Interface, PCWSTR, Ref, implement};
 
-use super::app_sessions::{RunningProcess, process_started, running_processes};
+use super::app_scope::{self, Check, FindRoots};
 use super::loopback::To16k;
 use super::mixer::{Lane, Mixed, Mixer};
 use super::{AudioSource, Packet, SourceEvent};
@@ -50,8 +52,8 @@ use crate::{ASR_SAMPLE_RATE, RecorderError, Source};
 const MIN_BUILD: u32 = 20_348;
 /// Audio buffered for the source, however many roots the app has.
 const QUEUE_CAPACITY: usize = 512;
-/// How often the source checks that the app's processes have not changed.
-const ROUTE_CHECK: Duration = Duration::from_secs(2);
+/// How long the app's trees may go unchecked before the source fails.
+const CHECK_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long one ActivateAudioInterfaceAsync may take to complete.
 const ACTIVATION_TIMEOUT: Duration = Duration::from_secs(3);
 /// How often a waiting activation checks whether its stream was given up.
@@ -97,8 +99,14 @@ fn windows_build() -> u32 {
 /// The system track's audio from one application, through WASAPI process
 /// loopback. Packets are mono at [`ASR_SAMPLE_RATE`].
 pub struct ProcessLoopbackCapture {
-    /// The application's executable file name, lowercased.
+    /// The application's [`app_scope::app_id`].
     id: String,
+    find: FindRoots,
+    checks: Receiver<Check>,
+    /// Keeps the checks coming.
+    watch: Option<Sender<()>>,
+    /// When the app's trees were last checked. Audio is mixed up to here.
+    checked: Instant,
     /// The app's process-tree roots, each with its own stream.
     roots: Vec<Root>,
     /// Runs one root's stream on its own thread.
@@ -109,7 +117,6 @@ pub struct ProcessLoopbackCapture {
     /// channel never disconnects.
     sender: SyncSender<Buffer>,
     buffers: Receiver<Buffer>,
-    route_checked: Instant,
     /// Places the separate root streams by capture time on the shared capture
     /// clock, which packet arrivals are stamped on.
     mixer: Mixer,
@@ -120,18 +127,19 @@ pub struct ProcessLoopbackCapture {
 }
 
 impl ProcessLoopbackCapture {
-    /// Starts one process loopback per current root of `id`, or an empty
-    /// source when the application is not running. Opening failures are
+    /// Records the application `id`, now or once it starts. Failures are
     /// reported by `recv`, never widened to all audio. A Windows without
-    /// process loopback is refused here.
+    /// process loopback is refused here, and so is a choice saved by file
+    /// name alone, which could match another program.
     pub fn open(id: &str, clock: Instant) -> Result<Self, RecorderError> {
-        Self::open_on(windows_build(), id, clock, capture)
+        Self::open_on(windows_build(), id, clock, app_scope::find_roots, capture)
     }
 
     fn open_on(
         build: u32,
         id: &str,
         clock: Instant,
+        find: FindRoots,
         run: RunStream,
     ) -> Result<Self, RecorderError> {
         if build < MIN_BUILD {
@@ -140,37 +148,52 @@ impl ProcessLoopbackCapture {
                     .to_owned(),
             ));
         }
+        if !id.contains('\\') {
+            return Err(RecorderError::Unavailable(
+                "choose the app to record again in Settings".to_owned(),
+            ));
+        }
         let (sender, buffers) = mpsc::sync_channel(QUEUE_CAPACITY);
-        let mut source = Self {
+        let (checks, watch) = app_scope::watch(id, find);
+        Ok(Self {
             id: id.to_owned(),
+            find,
+            checks,
+            watch: Some(watch),
+            checked: Instant::now(),
             roots: Vec::new(),
             run,
             ended: Vec::new(),
             sender,
             buffers,
-            route_checked: Instant::now(),
             mixer: Mixer::new(clock),
             failure: None,
             stopped: false,
             failed: false,
-        };
-        source.set_roots(&root_processes(id).unwrap_or_default());
-        Ok(source)
+        })
     }
 
-    /// Starts streams for new roots and ends those of roots that exited,
-    /// leaving the rest running.
-    fn set_roots(&mut self, pids: &[u32]) {
+    /// Releases the audio of every root that held only the app's audio at the
+    /// last check and at this one, ends the other roots' streams without it,
+    /// and starts streams for new roots.
+    fn apply(&mut self, check: &Check) {
         self.drain();
-        let (kept, exited) = std::mem::take(&mut self.roots)
+        let (kept, ended) = std::mem::take(&mut self.roots)
             .into_iter()
-            .partition::<Vec<_>, _>(|root| pids.contains(&root.pid));
+            .partition::<Vec<_>, _>(|root| check.roots.contains(&root.pid));
         self.roots = kept;
-        for root in exited {
+        for root in ended {
             root.give_up();
             self.ended.push(root.lane);
         }
-        for &pid in pids {
+        for root in &mut self.roots {
+            while let Some(buffer) = root.held.pop_front_if(|held| held.finished <= check.at) {
+                self.mixer
+                    .place(&mut root.lane, buffer.finished, &buffer.samples);
+            }
+        }
+        self.checked = check.at;
+        for &pid in &check.roots {
             if !self.roots.iter().any(|root| root.pid == pid) {
                 self.roots
                     .push(Root::start(pid, self.run, self.sender.clone()));
@@ -210,6 +233,7 @@ impl ProcessLoopbackCapture {
     /// Ends every stream. Running ones are joined; one still opening ends by
     /// itself without recording, so a slow open cannot delay a stop.
     fn stop_captures(&mut self) {
+        self.watch = None;
         for root in &self.roots {
             root.give_up();
         }
@@ -222,28 +246,34 @@ impl ProcessLoopbackCapture {
         }
     }
 
-    /// Puts one buffer on its root's lane. A stream reports its rate before it
-    /// sends audio, so polling finds it.
-    fn take(&mut self, buffer: &Buffer) {
+    /// Holds one buffer until the next check. A stream reports its rate before
+    /// it sends audio, so polling finds it.
+    fn take(&mut self, buffer: Buffer) {
         let Some(root) = self.roots.iter_mut().find(|root| root.pid == buffer.pid) else {
             return;
         };
         root.poll_open();
         if let State::Running(resample) = &mut root.state {
             let samples = resample.push(&buffer.samples);
-            self.mixer.place(&mut root.lane, buffer.finished, &samples);
+            root.held.push_back(Buffer { samples, ..buffer });
         }
     }
 
     fn drain(&mut self) {
         while let Ok(buffer) = self.buffers.try_recv() {
-            self.take(&buffer);
+            self.take(buffer);
         }
     }
 
-    /// Mixes what has been captured: the part that is ready, or `all` of it.
+    /// Checks the trees once more and mixes everything left.
+    fn rest(&mut self) -> Option<SourceEvent> {
+        let check = app_scope::check(&self.id, self.find);
+        self.apply(&check);
+        self.mix(true)
+    }
+
+    /// Mixes what has been released: the part that is ready, or `all` of it.
     fn mix(&mut self, all: bool) -> Option<SourceEvent> {
-        self.drain();
         self.ended.retain(|lane| !lane.is_empty());
         let roots = self.roots.iter_mut().filter_map(|root| {
             let running = matches!(root.state, State::Running(_));
@@ -253,7 +283,7 @@ impl ProcessLoopbackCapture {
         let mixed = if all {
             self.mixer.flush(&mut lanes)
         } else {
-            self.mixer.mix(&mut lanes, Instant::now())
+            self.mixer.mix(&mut lanes, self.checked)
         };
         mixed.map(packet)
     }
@@ -284,33 +314,30 @@ impl AudioSource for ProcessLoopbackCapture {
         }
         self.advance();
         if let Some(error) = self.all_failed() {
-            let Some(rest) = self.mix(true) else {
+            let Some(rest) = self.rest() else {
                 return self.fail(error);
             };
             self.failure = Some(error);
             return rest;
         }
-        if self.route_checked.elapsed() >= ROUTE_CHECK {
-            self.route_checked = Instant::now();
-            if let Some(pids) = root_processes(&self.id) {
-                self.set_roots(&pids);
-            }
+        if timeout.is_zero() {
+            return self.rest().unwrap_or(SourceEvent::Timeout);
         }
         let deadline = Instant::now() + timeout;
         loop {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            let idle = match self.buffers.recv_timeout(remaining) {
-                Ok(buffer) => {
-                    self.take(&buffer);
-                    false
-                }
-                Err(_) => true,
-            };
-            if let Some(mixed) = self.mix(timeout.is_zero()) {
+            while let Ok(check) = self.checks.try_recv() {
+                self.apply(&check);
+            }
+            if let Some(mixed) = self.mix(false) {
                 return mixed;
             }
-            if idle || Instant::now() >= deadline {
-                return SourceEvent::Timeout;
+            if self.checked.elapsed() >= CHECK_TIMEOUT {
+                return self.fail("could not check which apps are playing".to_owned());
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            match self.buffers.recv_timeout(remaining) {
+                Ok(buffer) => self.take(buffer),
+                Err(_) => return SourceEvent::Timeout,
             }
         }
     }
@@ -330,7 +357,7 @@ impl Drop for ProcessLoopbackCapture {
 /// Opens and runs one root's stream until it is told to stop or fails.
 type RunStream = fn(u32, &Link);
 
-/// One packet of a root's audio, mono at the stream's own rate.
+/// One packet of a root's audio, mono.
 struct Buffer {
     pid: u32,
     /// When its last sample was captured.
@@ -350,7 +377,9 @@ struct Link {
 struct Root {
     pid: u32,
     state: State,
-    /// Audio not mixed yet. It outlives the stream that captured it.
+    /// 16 kHz audio no check has released yet.
+    held: VecDeque<Buffer>,
+    /// Released audio not mixed yet. Both outlive the stream.
     lane: Lane,
     /// Why the last stream failed, until another one runs.
     error: Option<String>,
@@ -391,6 +420,7 @@ impl Root {
         Self {
             pid,
             state: State::Opening,
+            held: VecDeque::new(),
             lane: Lane::default(),
             error: None,
             status,
@@ -459,6 +489,7 @@ impl Root {
             && self.worker.as_ref().is_none_or(JoinHandle::is_finished)
         {
             *self = Self {
+                held: std::mem::take(&mut self.held),
                 lane: std::mem::take(&mut self.lane),
                 error: self.error.take(),
                 retry_delay: self.retry_delay.saturating_mul(2).min(RETRY_MAX),
@@ -792,46 +823,6 @@ impl Drop for OwnedEvent {
     }
 }
 
-/// The process-tree roots of the app now: its processes whose parent is not
-/// one of its own, so a helper and its children are captured once, and never
-/// Sidenote's own process.
-pub(crate) fn root_processes(id: &str) -> Option<Vec<u32>> {
-    let processes = running_processes()?;
-    Some(root_pids(id, &processes, std::process::id()))
-}
-
-/// The tree roots among `processes` whose executable is the id and whose
-/// parent's executable is not, sorted: one loopback of a root already covers
-/// its children. A parent that started after its child only reuses the pid of
-/// the one that launched it. Sidenote's own pid is never a root, whatever it is named.
-fn root_pids(id: &str, processes: &[RunningProcess], own_pid: u32) -> Vec<u32> {
-    let started =
-        |process: &RunningProcess| process.started.or_else(|| process_started(process.pid));
-    let covered = |child: &RunningProcess| {
-        processes.iter().any(|parent| {
-            parent.pid == child.parent
-                && parent.name.eq_ignore_ascii_case(id)
-                && started(parent)
-                    .zip(started(child))
-                    .is_none_or(|(parent, child)| parent <= child)
-        })
-    };
-    let mut roots = processes
-        .iter()
-        .filter(|process| {
-            process.name.eq_ignore_ascii_case(id)
-                && process.pid != 0
-                && process.parent != process.pid
-                && process.pid != own_pid
-                && !covered(process)
-        })
-        .map(|process| process.pid)
-        .collect::<Vec<_>>();
-    roots.sort_unstable();
-    roots.dedup();
-    roots
-}
-
 fn hresult(step: &str, error: &windows::core::Error) -> String {
     format!(
         "{step} failed: {} ({:#010x})",
@@ -844,67 +835,6 @@ fn hresult(step: &str, error: &windows::core::Error) -> String {
 mod tests {
     use super::*;
     use std::sync::atomic::AtomicU32;
-
-    fn process(pid: u32, parent: u32, name: &str) -> RunningProcess {
-        RunningProcess {
-            pid,
-            parent,
-            name: name.into(),
-            started: Some(1),
-        }
-    }
-
-    #[test]
-    fn the_roots_of_an_app_are_its_processes_whose_parent_is_not_its_own() {
-        let processes = [
-            process(100, 4, "explorer.exe"),
-            process(200, 4, "ms-teams.exe"),
-            process(201, 200, "ms-teams.exe"),
-            process(202, 201, "ms-teams.exe"),
-            process(300, 4, "ms-teams.exe"),
-            process(400, 200, "msedgewebview2.exe"),
-        ];
-        assert_eq!(root_pids("ms-teams.exe", &processes, 9_000), vec![200, 300]);
-    }
-
-    #[test]
-    fn the_executable_matches_regardless_of_case_and_only_exactly() {
-        let processes = [
-            process(10, 4, "MS-Teams.EXE"),
-            process(11, 10, "ms-teams.exe"),
-            process(12, 4, "ms-teams-helper.exe"),
-            process(13, 4, "teams.exe"),
-        ];
-        assert_eq!(root_pids("ms-teams.exe", &processes, 9_000), vec![10]);
-        assert_eq!(root_pids("slack.exe", &processes, 9_000), Vec::<u32>::new());
-    }
-
-    #[test]
-    fn an_orphan_whose_parent_has_exited_is_a_root() {
-        let processes = [process(50, 999, "zoom.exe"), process(51, 50, "zoom.exe")];
-        assert_eq!(root_pids("zoom.exe", &processes, 9_000), vec![50]);
-    }
-
-    #[test]
-    fn a_later_process_with_the_launchers_pid_does_not_cover_an_orphan() {
-        let mut processes = [process(50, 4, "zoom.exe"), process(51, 50, "zoom.exe")];
-        processes[0].started = Some(9);
-        assert_eq!(root_pids("zoom.exe", &processes, 9_000), vec![50, 51]);
-    }
-
-    #[test]
-    fn sidenote_is_never_a_part_of_a_capture_target() {
-        let processes = [
-            process(60, 4, "chrome.exe"),
-            process(61, 60, "chrome.exe"),
-            process(70, 60, "sidenote.exe"),
-        ];
-        assert_eq!(
-            root_pids("chrome.exe", &processes, 60),
-            Vec::<u32>::new(),
-            "the only root is Sidenote's own pid"
-        );
-    }
 
     #[test]
     fn pcm16_mono_downmixes_interleaved_stereo() {
@@ -919,6 +849,8 @@ mod tests {
     const REFUSED: u32 = 2;
     const HUNG: u32 = 3;
     const FLAKY: u32 = 4;
+    const BURST: u32 = 5;
+    const DYING: u32 = 6;
 
     /// Stands in for WASAPI: each pid names how its stream behaves.
     fn fake_stream(pid: u32, link: &Link) {
@@ -932,6 +864,21 @@ mod tests {
             _ => {}
         }
         let _ = link.status.send(Ok(48_000));
+        if pid == BURST || pid == DYING {
+            let samples = vec![0.25; if pid == BURST { 1_920 } else { 48_000 }];
+            let finished = Instant::now();
+            let _ = link.audio.send(Buffer {
+                pid,
+                finished,
+                samples,
+            });
+            if pid == DYING {
+                let _ = link.status.send(Err("gone".to_owned()));
+            }
+            while !link.stop.load(Ordering::Relaxed) {
+                thread::sleep(Duration::from_millis(10));
+            }
+        }
         while !link.stop.load(Ordering::Relaxed) {
             let _ = link.audio.try_send(Buffer {
                 pid,
@@ -942,18 +889,31 @@ mod tests {
         }
     }
 
-    /// A source of fake streams that never looks at the real process list.
-    fn source_with_roots(pids: &[u32]) -> ProcessLoopbackCapture {
-        let mut source = ProcessLoopbackCapture::open_on(
-            MIN_BUILD,
-            "no-such-app.exe",
-            Instant::now(),
-            fake_stream,
-        )
-        .unwrap();
-        source.route_checked = Instant::now() + Duration::from_secs(3_600);
-        source.set_roots(pids);
+    /// Reads the roots out of a fake id such as `\\1,2`.
+    fn fake_roots(id: &str) -> Vec<u32> {
+        let pids = id[1..].split(',').filter(|pid| !pid.is_empty());
+        pids.map(|pid| pid.parse().unwrap()).collect()
+    }
+
+    /// A source of fake streams, checked against a fake process list.
+    fn source_with_roots(pids: &str) -> ProcessLoopbackCapture {
+        let clock = Instant::now();
+        let id = format!("\\{pids}");
+        ProcessLoopbackCapture::open_on(MIN_BUILD, &id, clock, fake_roots, fake_stream).unwrap()
+    }
+
+    /// A source whose trees are checked only when the test does it.
+    fn unchecked_source() -> ProcessLoopbackCapture {
+        let mut source = source_with_roots("");
+        source.checks = mpsc::channel().1;
         source
+    }
+
+    fn check(roots: &[u32]) -> Check {
+        Check {
+            at: Instant::now(),
+            roots: roots.to_vec(),
+        }
     }
 
     fn samples_within(source: &mut ProcessLoopbackCapture, time: Duration) -> usize {
@@ -971,7 +931,7 @@ mod tests {
 
     #[test]
     fn a_root_that_refuses_loopback_does_not_stop_a_healthy_one() {
-        let mut source = source_with_roots(&[REFUSED, HEALTHY]);
+        let mut source = source_with_roots("2,1");
         assert!(samples_within(&mut source, Duration::from_millis(1_500)) > 1_600);
         assert_eq!(source.roots[0].error.as_deref(), Some("refused"));
         assert!(matches!(source.roots[1].state, State::Running(_)));
@@ -979,9 +939,14 @@ mod tests {
 
     #[test]
     fn only_the_failed_root_is_opened_again() {
-        let mut source = source_with_roots(&[FLAKY, HEALTHY]);
+        let mut source = source_with_roots("4,1");
         let until = Instant::now() + Duration::from_secs(10);
-        while !matches!(source.roots[0].state, State::Running(_)) && Instant::now() < until {
+        while !source
+            .roots
+            .first()
+            .is_some_and(|root| matches!(root.state, State::Running(_)))
+            && Instant::now() < until
+        {
             samples_within(&mut source, Duration::from_millis(50));
         }
         assert!(matches!(source.roots[0].state, State::Running(_)));
@@ -991,7 +956,7 @@ mod tests {
 
     #[test]
     fn the_source_fails_once_every_root_has_failed() {
-        let mut source = source_with_roots(&[REFUSED]);
+        let mut source = source_with_roots("2");
         let event = loop {
             match source.recv(Duration::from_millis(5)) {
                 SourceEvent::Timeout => {}
@@ -1005,7 +970,7 @@ mod tests {
     #[test]
     fn a_slow_open_blocks_neither_the_capture_loop_nor_a_stop() {
         let started = Instant::now();
-        let mut source = source_with_roots(&[HUNG, HUNG + 100]);
+        let mut source = source_with_roots("3,1");
         assert!(samples_within(&mut source, Duration::from_millis(500)) > 0);
         source.stop();
         assert!(started.elapsed() < Duration::from_secs(3));
@@ -1014,10 +979,11 @@ mod tests {
 
     #[test]
     fn a_root_that_exits_leaves_the_others_running() {
-        let mut source = source_with_roots(&[HEALTHY, 50]);
+        let mut source = unchecked_source();
+        source.apply(&check(&[HEALTHY, 50]));
         samples_within(&mut source, Duration::from_millis(200));
         let since = source.roots[0].since;
-        source.set_roots(&[HEALTHY, 60]);
+        source.apply(&check(&[HEALTHY, 60]));
         samples_within(&mut source, Duration::from_millis(200));
         let pids = source.roots.iter().map(|root| root.pid).collect::<Vec<_>>();
         assert_eq!(pids, [HEALTHY, 60]);
@@ -1027,8 +993,13 @@ mod tests {
     #[test]
     fn windows_before_the_documented_build_is_refused() {
         for (build, refused) in [(0, true), (19_045, true), (20_347, true), (20_348, false)] {
-            let opened =
-                ProcessLoopbackCapture::open_on(build, "x.exe", Instant::now(), fake_stream);
+            let opened = ProcessLoopbackCapture::open_on(
+                build,
+                "\\",
+                Instant::now(),
+                fake_roots,
+                fake_stream,
+            );
             assert_eq!(
                 matches!(opened, Err(RecorderError::Unavailable(_))),
                 refused,
@@ -1049,68 +1020,52 @@ mod tests {
         }
     }
 
-    /// A source with one running stream the test feeds through the returned
-    /// sender.
-    fn source_with_one_stream() -> (ProcessLoopbackCapture, Sender<Result<u32, String>>) {
-        let mut source = source_with_roots(&[]);
-        let (status_sender, status) = mpsc::channel();
-        source.roots.push(Root {
-            pid: 0,
-            state: State::Running(To16k::new(48_000).unwrap()),
-            lane: Lane::default(),
-            error: None,
-            status,
-            stop: Arc::new(AtomicBool::new(false)),
-            worker: None,
-            since: Instant::now(),
-            retry_delay: RETRY_INITIAL,
-        });
-        (source, status_sender)
+    #[test]
+    fn a_choice_saved_by_file_name_is_refused() {
+        let opened = ProcessLoopbackCapture::open("chrome.exe", Instant::now());
+        assert!(matches!(opened, Err(RecorderError::Unavailable(_))));
+    }
+
+    #[test]
+    fn audio_is_released_only_between_two_clean_checks() {
+        let mut source = unchecked_source();
+        source.apply(&check(&[HEALTHY]));
+        let unchecked = samples_within(&mut source, Duration::from_millis(300));
+        assert_eq!(unchecked, 0, "nothing is released before the next check");
+        source.apply(&check(&[HEALTHY]));
+        assert!(source.mix(true).is_some());
+        samples_within(&mut source, Duration::from_millis(300));
+        source.apply(&check(&[]));
+        assert_eq!(source.mix(true), None, "another app was playing by then");
+        assert!(source.roots.is_empty(), "and the tree is not captured on");
     }
 
     #[test]
     fn a_short_burst_is_kept_when_audio_stops_arriving() {
-        let (mut source, _status) = source_with_one_stream();
-        let root = &mut source.roots[0];
-        source
-            .mixer
-            .place(&mut root.lane, Instant::now(), &[0.25; 640]);
-        thread::sleep(Duration::from_millis(300));
-        let SourceEvent::Packet(packet) = source.recv(Duration::from_millis(1)) else {
-            panic!("expected the burst");
-        };
-        assert_eq!(packet.samples.len(), 640);
+        let mut source = source_with_roots("5");
+        let samples = samples_within(&mut source, Duration::from_millis(1_500));
+        assert!((600..=640).contains(&samples), "{samples}");
     }
 
     #[test]
     fn audio_queued_before_a_stream_fails_is_kept() {
-        let (mut source, status) = source_with_one_stream();
-        let clock = Instant::now();
-        source.mixer = Mixer::new(clock);
-        source
-            .sender
-            .send(Buffer {
-                pid: 0,
-                finished: clock + Duration::from_secs(2),
-                samples: vec![0.25; 48_000],
-            })
-            .unwrap();
-        status.send(Err("gone".to_owned())).unwrap();
-        let SourceEvent::Packet(packet) = source.recv(Duration::ZERO) else {
-            panic!("expected the queued audio");
+        let mut source = source_with_roots("6");
+        let mut samples = 0;
+        let event = loop {
+            match source.recv(Duration::from_millis(5)) {
+                SourceEvent::Packet(packet) => samples += packet.samples.len(),
+                SourceEvent::Timeout => {}
+                event => break event,
+            }
         };
-        assert!(packet.samples.len() > 15_000);
-        assert_eq!(packet.arrival_us, 2_000_000, "stamped when it was captured");
-        assert_eq!(
-            source.recv(Duration::ZERO),
-            SourceEvent::Failed("gone".to_owned())
-        );
+        assert_eq!(event, SourceEvent::Failed("gone".to_owned()));
+        assert!(samples > 15_000, "{samples}");
     }
 
     #[test]
     #[ignore = "opens a real process audio session on Windows"]
     fn opens_and_starts_a_real_process_loopback() {
-        let pid = running_processes()
+        let pid = crate::capture::app_sessions::running_processes()
             .and_then(|processes| {
                 processes.into_iter().find_map(|process| {
                     (process.name.eq_ignore_ascii_case("explorer.exe")

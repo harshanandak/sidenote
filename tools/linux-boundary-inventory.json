@@ -5,6 +5,8 @@
 
   "crates/sidenote-recorder/src/asr_client.rs": "5f519c2159537672484a6c39d2bcfb41123c5b3ff5045793570ee3a90f3bdded",
 
+  "crates/sidenote-recorder/src/capture/app_scope.rs": "042d7dc17e74c81f2cc8d338f87a3362b9df36f9e8be3686da873fedbc974579",
+
   "crates/sidenote-recorder/src/capture/pipewire.rs": "ecdaec49256fa367bba367649af494d906633b55bec1d0b9c9d0c06d5716d2be",
 
   "crates/sidenote-recorder/src/capture/process_loopback.rs": "3e0de8e8b6b5fa90b06b83cfbe235445dd9779f0435b18be3939cb90f69e4da8",

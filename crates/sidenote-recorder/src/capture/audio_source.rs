@@ -10,8 +10,8 @@ use serde::{Deserialize, Serialize};
 /// One audio source the settings window offers.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SourceEntry {
-    /// The platform's stable identity. Windows: a lowercase executable file
-    /// name such as `ms-teams.exe`; Linux: PipeWire's
+    /// The platform's stable identity. Windows: the executable's lowercase
+    /// path without folder versions, such as `c:\\slack\\app-*\\slack.exe`; Linux: PipeWire's
     /// `application.process.binary` (else `application.name`).
     pub id: String,
     /// What the window shows.

@@ -8,6 +8,8 @@ use crate::{Source, warning::TrackWarning};
 use std::{collections::VecDeque, time::Duration};
 
 #[cfg(windows)]
+mod app_scope;
+#[cfg(windows)]
 pub mod app_sessions;
 pub mod audio_source;
 #[cfg(windows)]
