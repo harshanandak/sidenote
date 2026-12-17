@@ -111,9 +111,17 @@ impl Options {
                 options.runner(super::ask::read_only_runner_scoped(runner, scoped_dirs)?)?;
             super::ask_session::run(&runner, prompt.clone(), chat, progress)
         };
-        self.try_fallback(name, block_cloud_fallback, progress, execute)
+        self.try_fallback_scoped(name, block_cloud_fallback, progress, execute)
     }
     fn try_fallback(
+        &self,
+        name: &str,
+        progress: &impl Fn(super::AskProgress),
+        execute: impl FnMut(&str, &Self) -> Result<String, String>,
+    ) -> Result<String, String> {
+        self.try_fallback_scoped(name, false, progress, execute)
+    }
+    fn try_fallback_scoped(
         &self,
         name: &str,
         block_cloud_fallback: bool,

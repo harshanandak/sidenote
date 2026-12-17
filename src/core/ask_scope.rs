@@ -653,7 +653,7 @@ mod tests {
             title: title.into(),
             diary_title: String::new(),
             summary: Summary {
-                context: format!("Context with {canary}"),
+                context: vec![format!("Context with {canary}")],
                 ..Default::default()
             },
             summary_raw: String::new(),
