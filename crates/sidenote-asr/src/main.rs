@@ -256,6 +256,12 @@ impl Worker {
             asr.keep_discrete_gpu_warm(now);
         }
     }
+
+    fn prepare_next_run(&mut self) {
+        if let Some(asr) = self.asr.as_mut() {
+            asr.prepare_next_run();
+        }
+    }
 }
 
 enum Incoming {
@@ -306,6 +312,7 @@ fn run_loop<W>(
     mut keepwarm_wait: impl FnMut(&W, Instant) -> Option<Duration>,
     mut on_keepwarm: impl FnMut(&mut W, Instant),
     mut handle: impl FnMut(&mut W, Request, Vec<f32>) -> Option<Response>,
+    mut after_response: impl FnMut(&mut W),
 ) -> io::Result<()> {
     loop {
         let now = Instant::now();
@@ -333,6 +340,7 @@ fn run_loop<W>(
                     break;
                 };
                 write_frame(&mut *output, &response, &[])?;
+                after_response(worker);
             }
             Incoming::Eof => break,
             Incoming::IoError(error) => return Err(error),
@@ -372,6 +380,7 @@ fn main() -> io::Result<()> {
         Worker::discrete_gpu_keepwarm_wait,
         Worker::keep_discrete_gpu_warm,
         Worker::handle,
+        Worker::prepare_next_run,
     )
 }
 
@@ -563,6 +572,7 @@ mod tests {
                 let _ = warmed_tx.try_send(());
             },
             Worker::handle,
+            Worker::prepare_next_run,
         )
         .unwrap();
         sender.join().unwrap();
@@ -602,6 +612,7 @@ mod tests {
                 warmups += 1;
             },
             |(worker, _), request, audio| worker.handle(request, audio),
+            |_| {},
         )
         .unwrap();
         assert_eq!(warmups, 1);
@@ -628,8 +639,58 @@ mod tests {
             Worker::discrete_gpu_keepwarm_wait,
             |_, _| warmups += 1,
             Worker::handle,
+            Worker::prepare_next_run,
         )
         .unwrap();
         assert_eq!(warmups, 0);
+    }
+
+    #[test]
+    fn a_response_is_sent_before_the_next_run_is_prepared() {
+        use std::{cell::RefCell, rc::Rc};
+
+        #[derive(Clone, Default)]
+        struct Wire(Rc<RefCell<(Vec<u8>, bool)>>);
+        impl Write for Wire {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                let mut wire = self.0.borrow_mut();
+                wire.0.extend_from_slice(bytes);
+                wire.1 = false;
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                self.0.borrow_mut().1 = true;
+                Ok(())
+            }
+        }
+
+        let (tx, rx) = mpsc::sync_channel(2);
+        tx.send(Incoming::Frame(
+            Request::Hello {
+                version: PROTOCOL_VERSION,
+            },
+            Vec::new(),
+        ))
+        .unwrap();
+        tx.send(Incoming::Eof).unwrap();
+        let wire = Wire::default();
+        let mut prepared = 0;
+        run_loop(
+            &rx,
+            &mut wire.clone(),
+            &mut Worker::default(),
+            |_, _| None,
+            |_, _| {},
+            Worker::handle,
+            |_| {
+                prepared += 1;
+                let wire = wire.0.borrow();
+                assert!(wire.1, "the response must be flushed first");
+                let response: Response = read_header(&mut wire.0.as_slice()).unwrap().unwrap();
+                assert!(matches!(response, Response::Ready { .. }));
+            },
+        )
+        .unwrap();
+        assert_eq!(prepared, 1);
     }
 }

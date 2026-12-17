@@ -505,6 +505,8 @@ pub(super) fn publish_artifact(
     if replace {
         crate::platform::replace_file(&temp.path, &target)?;
     } else {
+        #[cfg(test)]
+        publish_fault::fail_before_link(path)?;
         crate::platform::publish_file(&temp.path, &target)?;
         #[cfg(test)]
         publish_fault::fail_after_link(path)?;
@@ -533,25 +535,60 @@ pub(super) fn publish_artifact(
 #[cfg(test)]
 pub(super) mod publish_fault {
     use std::{cell::Cell, io, path::Path};
-    thread_local! { static FAULT: Cell<bool> = const { Cell::new(false) }; }
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Fault {
+        BeforeLink,
+        AfterLink,
+    }
+    thread_local! { static FAULT: Cell<Option<Fault>> = const { Cell::new(None) }; }
     /// Arm a one-shot post-link publication failure for the next meeting record.
     pub(crate) fn arm() {
-        FAULT.set(true);
+        FAULT.set(Some(Fault::AfterLink));
+    }
+    pub(crate) fn arm_before_link() {
+        FAULT.set(Some(Fault::BeforeLink));
+    }
+    fn targeted(path: &Path) -> bool {
+        if path.extension().is_none_or(|name| name != "json") {
+            return false;
+        }
+        let meeting_record = path.parent().is_some_and(|parent| {
+            parent
+                .file_name()
+                .is_some_and(|name| name == "meeting-parts")
+        });
+        let state_journal = path.parent().and_then(Path::parent).is_some_and(|device| {
+            device
+                .file_name()
+                .is_some_and(|name| super::super::device::valid_id(&name.to_string_lossy()))
+                && device
+                    .parent()
+                    .is_some_and(|state| state.file_name().is_some_and(|name| name == "state"))
+        });
+        meeting_record || state_journal
+    }
+    fn fail(path: &Path, fault: Fault, message: &'static str) -> io::Result<()> {
+        if FAULT.get() == Some(fault) && targeted(path) {
+            FAULT.set(None);
+            return Err(io::Error::other(message));
+        }
+        Ok(())
+    }
+    pub(crate) fn fail_before_link(path: &Path) -> io::Result<()> {
+        fail(
+            path,
+            Fault::BeforeLink,
+            "simulated pre-link publish failure",
+        )
     }
     /// Fail after the destination link succeeds, modelling a parent-directory
     /// sync failure. The linked record stays; the caller owns cleanup.
     pub(crate) fn fail_after_link(path: &Path) -> io::Result<()> {
-        let record = path.extension().is_some_and(|name| name == "json")
-            && path.parent().is_some_and(|parent| {
-                parent
-                    .file_name()
-                    .is_some_and(|name| name == "meeting-parts")
-            });
-        if FAULT.get() && record {
-            FAULT.set(false);
-            return Err(io::Error::other("simulated post-link publish failure"));
-        }
-        Ok(())
+        fail(
+            path,
+            Fault::AfterLink,
+            "simulated post-link publish failure",
+        )
     }
 }
 

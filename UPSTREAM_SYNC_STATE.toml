@@ -6,4 +6,9 @@
 cursor = "ca09423efa4a176e4e0fceefedf59d024c238e16"
 
 [commits]
+f902ed7fa545c0a4a998af8d766e1dbbd4790b1b = { pr = 2479, status = "ported", note = "fix(models): release metadata for removed cache files (#2479)" }
+be0fe9fc6e2f6db44b1c3ee503b0c8bcda310bb1 = { pr = 3316, status = "ported", note = "Echo estimates only: cache unfinished blocks, drop stale ones; the rolling view, voiceprint, capsule and tab-probe parts touch Hex code Sidenote does not have" }
+5025c6806f96b4946c20f49b221fd98f2d049853 = { pr = 3471, status = "skipped", note = "Guards Hex's job that trashes expired WAVs; Sidenote has no such job, only the age rules" }
+5f009c91640a81c1442cc560d1c3a8433e5c8c58 = { pr = 3885, status = "ported", note = "fix(transcription): drop Norwegian Whisper subtitle credits (#3883) (#3885)" }
+1c821a53cc639c2291d43cd7d50f6f1aa537a011 = { pr = 3891, status = "skipped", note = "session.rs already holds and decodes again while the joined text still ends in a question mark" }
 b8c538f81349583cc2b8ccc72a35692011a74c99 = { pr = 4107, status = "skipped", note = "Extends a Lab Sidenote never ported to Hex's Windows dictation loop; Sidenote has no dictation of its own" }

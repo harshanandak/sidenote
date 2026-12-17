@@ -254,26 +254,35 @@ pub struct TasksState {
 }
 
 impl TasksState {
-    pub fn load(meetings: &[Meeting], root: PathBuf) -> Self {
+    pub(super) fn unread_notice(projects: bool, overrides: bool, cutoff: bool) -> Option<String> {
+        if cutoff {
+            Some("Could not read tasks-settings.json. Old tasks are not cleared.".into())
+        } else if overrides {
+            Some("Could not read task-overrides.json. Your task edits are not shown.".into())
+        } else {
+            projects.then(|| "Could not read projects.json. Project names may be missing.".into())
+        }
+    }
+
+    /// `meetings` is `None` while a launch preview waits for the first refresh, which brings
+    /// the stored task data with it.
+    pub fn load(meetings: Option<&[Meeting]>, root: PathBuf) -> Self {
         let store = TaskStore::new(root);
-        let mut notice = None;
-        let projects = store.load_projects().unwrap_or_else(|_| {
-            notice = Some("Could not read projects.json. Project names may be missing.".into());
-            Projects::default()
-        });
-        let overrides = store.load_overrides().unwrap_or_else(|_| {
-            notice =
-                Some("Could not read task-overrides.json. Your task edits are not shown.".into());
-            Overrides::default()
-        });
-        let cutoff = store
-            .load_settings()
-            .unwrap_or_else(|_| {
-                notice =
-                    Some("Could not read tasks-settings.json. Old tasks are not cleared.".into());
-                core::TasksSettings::default()
-            })
-            .cutoff();
+        let (projects, overrides, cutoff, notice) = if meetings.is_some() {
+            let projects = store.load_projects();
+            let overrides = store.load_overrides();
+            let settings = store.load_settings();
+            let notice =
+                Self::unread_notice(projects.is_err(), overrides.is_err(), settings.is_err());
+            (
+                projects.unwrap_or_default(),
+                overrides.unwrap_or_default(),
+                settings.unwrap_or_default().cutoff(),
+                notice,
+            )
+        } else {
+            (Projects::default(), Overrides::default(), None, None)
+        };
         let prefs = core::UiPrefs::load(&store.root);
         Self {
             teams: core::Teams::default(),
@@ -285,7 +294,7 @@ impl TasksState {
             subtask_input: TextEdit::new(""),
             waiting_input: TextEdit::new(""),
             store: store.clone(),
-            pipeline: core::load_pipeline(meetings),
+            pipeline: core::load_pipeline(meetings.unwrap_or_default()),
             projects,
             overrides,
             checked: HashMap::new(),

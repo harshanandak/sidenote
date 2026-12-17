@@ -3773,6 +3773,7 @@ dependencies = [
  "kaldi-fbank",
  "libc",
  "log",
+ "meetings-domain",
  "native-tls",
  "notify",
  "ort",

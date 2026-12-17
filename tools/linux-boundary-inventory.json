@@ -5,7 +5,9 @@
 
   "crates/sidenote-recorder/src/asr_client.rs": "5f519c2159537672484a6c39d2bcfb41123c5b3ff5045793570ee3a90f3bdded",
 
-  "crates/sidenote-recorder/src/capture/pipewire.rs": "ecdaec49256fa367bba367649af494d906633b55bec1d0b9c9d0c06d5716d2be",
+  "crates/sidenote-recorder/src/capture/pipewire.rs": "9c4396708fcc9148c8c8284abb03ceb4c4d48950562afac65b70b63b903f0a47",
+
+  "crates/sidenote-recorder/src/capture/pipewire/graph.rs": "4babbee882a0dc55b2213f05e62b210659d9adae5e5eb68dde6d5e81f28ab270",
 
   "crates/sidenote-recorder/src/capture/process_loopback.rs": "b2d3170e2e11ef9bfbbf1d2ded48330d66ac6a131247405ba53553f1f0f08711",
 
@@ -91,13 +93,13 @@
 
   "src/core/ask_options.rs": "9d43723aa5a20dd4e12b39ab01421cdd815e39614ae6df91735f6501feb2f50e",
 
-  "src/core/ask_session.rs": "30d959733b740b7228fd79e17fbaf33e8b8b2e7cd06ca37248be228d13c854ba",
+  "src/core/ask_session.rs": "4f06d2f6735b74552e16dbc9465287e7ca87c6a19c5086f8007b18e381414811",
 
   "src/core/asr/onnx.rs": "9eabfde1e8c244ad3c1d78458c0851db93b5fabe1ebc4c0034bf43f2a3aff715",
 
   "src/core/asr/onnx/indic_tests.rs": "4b17ace8ef158174d37f689d5a0c833f6757ba7d405d72b241d6b258bccae811",
 
-  "src/core/asr/onnx/linux_tests.rs": "d1ad528c17d3d759942045af1436a86d553e42725cd2e78857822fdfb1a66e03",
+  "src/core/asr/onnx/linux_tests.rs": "bb41e9c389699faaa8fa3327add46e8faf7d7fdada239153ec7a3e1b03a06f63",
 
   "src/core/background_tests.rs": "44caf8f5c692a942868b59a4cc94dab842826cede10703930e7e6aae49182c03",
 
@@ -118,6 +120,8 @@
   "src/core/engine_settings/recovery_tests.rs": "825f218c59f6347de0890ab2b694b35abf0ee35b001e23c85c4a99e4775a0a6d",
 
   "src/core/file_reads.rs": "62d24f85186544aa1a6c7741a42a61ef9eaa3fed620400ac14529ab2cda7ddc5",
+
+  "src/core/graph_version.rs": "3fdf1285610466ed1e0df071831e23c0fc9480950807a45b9668264ce7a81997",
 
   "src/core/growing_wav.rs": "3e0665ac2a0e96663a46fa73cf650912ffa667ff5690afeebc8972026e8c054d",
 
@@ -171,7 +175,9 @@
 
   "src/core/meeting_parts.rs": "db3c7b1778142fa1c7b457b11c407051927a9e7e513e3098943ad375e901e269",
 
-  "src/core/meeting_parts_input.rs": "8dabbdab85e3360df65b1d9a56b97c146dfd3ef0009c17eb502a20162809267b",
+  "src/core/meeting_parts_input.rs": "f10b10f1504bd0fbea34a1986e136a118c9a59e0856c81ec3af7508e40409fe8",
+
+  "src/core/meeting_parts_left_out_tests.rs": "b2956c9c6c36de44cf1c67c30e6b10c2d13c2d4a1b295f8991581bec600318bd",
 
   "src/core/meeting_parts_tests.rs": "6b22635465907258e95fb269fca167cfa351f1fbe591b043a536dd3d96f318ae",
 
@@ -265,6 +271,8 @@
 
   "src/core/notes/freshness.rs": "7e78c6e292e3d9c21eca9ad44690516b825de3ae2322f4ac4fc4187aedca1001",
 
+  "src/core/notes/helper.rs": "e82acbec60bccc10c4a0624c55e1ca430949dbfa25774d5d8f9b4fa2550ca434",
+
   "src/core/notes/joined.rs": "0356178fd105b0f629a721813770c829a546f7edf3b0d359582db7e73850a6d1",
 
   "src/core/notes/knowledge_fixture_tests.rs": "04efccd8d570e86fe60d3fee224dd39903b22ca4ed7fd0486eb2fe71ccf06e8b",
@@ -317,6 +325,8 @@
 
   "src/core/project_merge.rs": "878c64dac8b8bd30e9a1a03a5d6f7ad732e83619eb1d604969d33d000dd64e0b",
 
+  "src/core/project_meta.rs": "a2929b57dba7cdafd2a9a831ae5b46c3f595a5afc22486e9046245ccac703ce2",
+
   "src/core/provider.rs": "32d7948ba91589e4a1932eec767cf5ccf76a5fbf6706a0ab0170ed07521d5726",
 
   "src/core/provider/local_models.rs": "3b5b587c87173ae4af6ff298a9215126cb228c2cef0fb97ffcd168a61b8b865f",
@@ -349,9 +359,9 @@
 
   "src/core/retranscribe.rs": "4e35b8015e301f5d46a77069bc85a1904af10b6f379fdb8b3f0d50b8b1dcab1b",
 
-  "src/core/retranscribe_tests.rs": "598edbd78d9bd23ca3436c4d3469a4867a61a8862549c2a8bee9b64325cfd13e",
+  "src/core/retranscribe_tests.rs": "ff5db2b97a7f0cb7d857b0ca5d26efb2c37d72ca33faa10fc9eafd7c21db9ca8",
 
-  "src/core/runner_process.rs": "5a6ed6ea48af949ce1453468f807a548d470b5df5ce33c93ecb6944f8888f58c",
+  "src/core/runner_process.rs": "8c9ffef07925b2892b406ed325e3166263fc7890292d41af0425bd15dbe4fc06",
 
   "src/core/runners.rs": "2d90c95a143dbaef917a192ddd944f02e43f6221cbbaee56a7e2af7eb0da8737",
 
@@ -391,7 +401,7 @@
 
   "src/core/summary_edits.rs": "6df7641cfe3f2ff44bdc97a8b4be19904f6c7be9e864b387cb26d8f104ff6062",
 
-  "src/core/sync_state.rs": "a3737563ed4a2ae70a8251927bd59fdb221b7f5a08c24a9749a12edf02994758",
+  "src/core/sync_state.rs": "6795e48216f050b17b36839dcc59cbd0cbda57c73cf522b86c81066012f5fedb",
 
   "src/core/tasks.rs": "c58059a65dc60c9cb36b067613f3a4e1ce5072de3226103339eeb53ffe9d37f1",
 
@@ -557,7 +567,7 @@
 
   "src/ui/live.rs": "760bf58e42b1ae9ab438211c0bc638db47c7996b96ee91e532d92075f8472573",
 
-  "src/ui/live/parts.rs": "753703bd151a6de49c613064c35a8de30131307b151705d27b11ed5de3c2f6ec",
+  "src/ui/live/parts.rs": "328cfb640e663edc52a450ab2a634ce7f49c761b900ba0dd8c94de461bb55f7d",
 
   "src/ui/mcp_connect.rs": "32d6578dcff6bc56acab4ee26112c89174dca7c5f38f3ab89460a4142928f6a9",
 

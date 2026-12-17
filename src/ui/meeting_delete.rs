@@ -149,7 +149,10 @@ fn restore_error(root: &Path, id: &str) -> &'static str {
 fn reason(error: DeleteError) -> Cow<'static, str> {
     match error {
         DeleteError::Refused(Eligibility::Recording) => {
-            "Check that the recorder is running and this meeting has stopped recording, then try again."
+            "A recording is in progress. Stop that recording first, then try again."
+        }
+        DeleteError::Refused(Eligibility::StatusUnknown) => {
+            "The recorder's state could not be read. Check that the recorder is running, then try again."
         }
         DeleteError::Refused(Eligibility::Paused) => "End this paused meeting before deleting it.",
         DeleteError::Refused(Eligibility::Processing) | DeleteError::RefusedBusy(_) => {
@@ -302,6 +305,7 @@ impl State {
                     (cause, "target")
                 }
                 Eligibility::Recording => ("recording", "target"),
+                Eligibility::StatusUnknown => ("status_unknown", "unknown"),
                 Eligibility::Paused => ("paused_session", "target"),
                 Eligibility::Processing => ("live_or_transcript_processing", "target"),
                 Eligibility::UnsavedNotes => ("unsaved_notes", "target"),
@@ -1098,7 +1102,16 @@ mod tests {
         use io::ErrorKind::{PermissionDenied as Denied, *};
         let stage = DeleteStage::HexFingerprint;
         let mut errors = Vec::from(
-            [Ready, Recording, Paused, Processing, UnsavedNotes, Peer].map(DeleteError::Refused),
+            [
+                Ready,
+                Recording,
+                StatusUnknown,
+                Paused,
+                Processing,
+                UnsavedNotes,
+                Peer,
+            ]
+            .map(DeleteError::Refused),
         );
         errors.push(stage.error(io::Error::from_raw_os_error(32)).into());
         let kinds = [NotFound, InvalidData, Denied, CrossesDevices, Other];
@@ -1110,7 +1123,8 @@ mod tests {
         let actual: Vec<_> = errors.into_iter().map(reason).collect();
         let expected = [
             "Ready meeting refused. Internal error.",
-            "Check that the recorder is running and this meeting has stopped recording, then try again.",
+            "A recording is in progress. Stop that recording first, then try again.",
+            "The recorder's state could not be read. Check that the recorder is running, then try again.",
             "End this paused meeting before deleting it.",
             "This meeting is still processing. Try again when it finishes.",
             "Save your notes before deleting this meeting.",

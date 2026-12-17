@@ -72,11 +72,8 @@ pub struct AskSettings {
     pub overrides: HashMap<(String, bool), Thinking>,
 }
 impl AskSettings {
-    pub fn new(prefs: &UiPrefs) -> Self {
-        let recent = ask_options::recent_meeting(
-            &core::meetings_dir(),
-            chrono::Local::now().timestamp_millis(),
-        );
+    /// `recent` is the meeting that just ended. Finding it reads every meeting's manifest.
+    pub fn new(prefs: &UiPrefs, recent: Option<(i64, ask_options::LiveSource)>) -> Self {
         Self {
             connection: super::cloud_ask::Connection::new(),
             local_picker: local_picker::LocalPicker::default(),
@@ -415,6 +412,23 @@ impl State {
             super::ask::close_model_picker(self);
         }
     }
+
+    /// A running answer is compared even when the choice did not change: a one-question pick has
+    /// already gone back to the default while its answer is still streaming.
+    pub fn choose_ask_pick_with_feedback(
+        &mut self,
+        name: String,
+        model: Option<String>,
+        tx: &mut rune::Tx,
+    ) {
+        let before = (self.ask_runner_name().map(str::to_owned), self.ask_model());
+        self.choose_ask_pick(name, model);
+        let after = (self.ask_runner_name().map(str::to_owned), self.ask_model());
+        if before != after || self.asks.contains_key(&self.ask_key()) {
+            self.ask_switch_feedback(tx);
+        }
+    }
+
     /// Back to what Settings say.
     pub fn choose_ask_default(&mut self) {
         super::ask::close_model_picker(self);
@@ -426,6 +440,44 @@ impl State {
             core::ask_session::release();
         } else {
             self.ask_settings.pick = None;
+        }
+    }
+
+    pub fn choose_ask_default_with_feedback(&mut self, tx: &mut rune::Tx) {
+        let before = (self.ask_runner_name().map(str::to_owned), self.ask_model());
+        self.choose_ask_default();
+        let after = (self.ask_runner_name().map(str::to_owned), self.ask_model());
+        if before != after || self.asks.contains_key(&self.ask_key()) {
+            self.ask_switch_feedback(tx);
+        }
+    }
+
+    fn ask_switch_feedback(&mut self, tx: &mut rune::Tx) {
+        let id = self.ask_key();
+        let Some(name) = self.ask_runner_name().map(str::to_owned) else {
+            return;
+        };
+        let new = super::ask::choice_label(self, Some(&name), self.ask_model().as_deref());
+        if let Some(run) = self.asks.get(&id) {
+            if run.runner == name && run.model == self.ask_model() {
+                if self.ask_switch_toast.as_deref() == Some(id.as_str()) {
+                    self.ask_switch_toast = None;
+                    self.toast = None;
+                }
+                return;
+            }
+            let old = super::ask::choice_label(self, Some(&run.runner), run.model.as_deref());
+            self.show_toast_for(
+                format!("{old} is finishing. {new} answers next."),
+                std::time::Duration::from_secs(8),
+                tx,
+            );
+            self.ask_switch_toast = Some(id);
+        } else if !self.saved.messages.is_empty() {
+            self.show_toast(
+                format!("{new} answers next and gets this conversation."),
+                tx,
+            );
         }
     }
     pub fn save_ask_model(&mut self) {
