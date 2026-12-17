@@ -103,6 +103,11 @@ pub(super) fn event_hint(path: &Path, roots: &Roots) -> Option<Hint> {
     hint(path, roots)
 }
 
+pub(super) fn is_partial_path(path: &Path, state: &Path) -> bool {
+    path.strip_prefix(state)
+        .is_ok_and(|relative| relative.starts_with("local/notes-partial"))
+}
+
 fn hint(path: &Path, roots: &Roots) -> Option<Hint> {
     if roots.all().iter().any(|root| root.starts_with(path)) {
         return Some(Hint::AllRoots);
@@ -110,10 +115,7 @@ fn hint(path: &Path, roots: &Roots) -> Option<Hint> {
     if path.starts_with(&roots.meetings) {
         return Some(Hint::AllRoots);
     }
-    if path
-        .strip_prefix(&roots.state)
-        .is_ok_and(|relative| relative.starts_with("local/notes-partial"))
-    {
+    if is_partial_path(path, &roots.state) {
         return None;
     }
     if meeting_state_path(path, &roots.state) {

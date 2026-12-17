@@ -241,8 +241,6 @@ pub enum Event {
     Import(import::Msg),
     /// The scan, its errors, and the pipeline's `tasks.json` of each meeting.
     Refreshed(refresh::Result),
-    /// Unfinished summary text for the open meeting while its notes job is running.
-    PartialSummary(String, u64, Option<core::notes::partial::Text>),
     Progress {
         id: String,
         generation: u64,
@@ -1242,12 +1240,9 @@ impl State {
                     && notes_status::job_running(self, m)
             })
             .map(|m| m.id.clone());
-        self.meeting_ui.partial.sync(
-            target.as_deref(),
-            &self.store.root,
-            &self.events_tx,
-            self.waker.as_ref(),
-        )
+        self.meeting_ui
+            .partial
+            .sync(target.as_deref(), &self.store.root, self.scan_tx.as_ref())
     }
 
     pub fn select(&mut self, id: &str, tx: &mut Tx) {
@@ -2201,9 +2196,6 @@ impl State {
             Event::Models(msg) => self.model_event(msg),
             Event::Annotations(msg) => self.apply_annotations(msg),
             Event::Import(msg) => self.import_event(msg),
-            Event::PartialSummary(id, gen_id, text) => {
-                self.meeting_ui.partial.apply(id, gen_id, text);
-            }
             Event::McpConnected(result) => {
                 self.connection.busy = false;
                 self.connection.agents = result.agents;
@@ -2802,6 +2794,9 @@ fn apply_pending(s: &mut State, headless: bool, tx: &mut Tx) -> (bool, usize) {
             changed |= s.apply_memory_result(memory);
         }
     }
+    if let Some((id, generation, text)) = s.scan_tx.as_ref().and_then(|h| h.take_partial()) {
+        changed |= s.meeting_ui.partial.apply(id, generation, text);
+    }
     let mut events = 0;
     for _ in 0..8 {
         if !headless && events > 0 && Instant::now() >= deadline {
@@ -2813,9 +2808,6 @@ fn apply_pending(s: &mut State, headless: bool, tx: &mut Tx) -> (bool, usize) {
                     Event::Hex(hex::Msg::ObservedStatus(sample)) => s.hex_observed_event(sample),
                     Event::Hex(hex::Msg::Installation(installation, error)) => {
                         s.hex_installation_checked(installation, error)
-                    }
-                    Event::PartialSummary(id, gen_id, text) => {
-                        s.meeting_ui.partial.apply(id, gen_id, text)
                     }
                     event => {
                         apply(s, event, tx);

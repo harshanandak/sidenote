@@ -1,33 +1,18 @@
-//! Live unfinished summary preview watched in the background while a notes job runs.
+//! Live unfinished summary preview watched on the refresh worker while a notes job runs.
 //! Kept apart from `Meeting` so exports, Ask, Memory, tasks and sync never see it.
-use crate::ui::{Event, State, notes_status};
-use rune::Waker;
+use crate::ui::{State, notes_status, refresh};
 use sidenote::core::{
     self, Meeting,
     notes::{attempt, partial},
 };
 use std::{
     path::{Path, PathBuf},
-    sync::{Arc, Condvar, Mutex, mpsc::Sender},
-    time::{Duration, SystemTime},
+    time::SystemTime,
 };
 
 pub(super) const UNFINISHED_NOTICE: &str =
     "Unfinished summary — still writing. Tasks and source links appear when it is checked.";
-const CHECK_EVERY: Duration = Duration::from_millis(250);
 type Stamp = (u64, Option<SystemTime>);
-
-struct Watch {
-    id: String,
-    root: PathBuf,
-    stop: Arc<(Mutex<bool>, Condvar)>,
-}
-impl Drop for Watch {
-    fn drop(&mut self) {
-        *self.stop.0.lock().unwrap_or_else(|e| e.into_inner()) = true;
-        self.stop.1.notify_all();
-    }
-}
 
 /// Checks one meeting's partial summary file, reading it only when its metadata changes
 /// and returning `Some(...)` only when the displayed text changes.
@@ -113,7 +98,7 @@ impl Probe<attempt::Identity> {
 #[derive(Default)]
 pub(in crate::ui) struct Preview {
     generation: u64,
-    watching: Option<Watch>,
+    watching: Option<(String, PathBuf)>,
     shown: Option<(String, partial::Text)>,
 }
 impl Preview {
@@ -121,68 +106,33 @@ impl Preview {
         &mut self,
         target: Option<&str>,
         root: &Path,
-        events: &Sender<Event>,
-        waker: Option<&Waker>,
+        refresh: Option<&refresh::Handle>,
     ) -> bool {
         let Some(id) = target else {
             let had = self.shown.take().is_some();
             if self.watching.take().is_some() || had {
                 self.generation = self.generation.wrapping_add(1);
+                if let Some(handle) = refresh {
+                    handle.watch_partial(None);
+                }
             }
             return had;
         };
         if self
             .watching
             .as_ref()
-            .is_some_and(|w| w.id == id && w.root == root)
+            .is_some_and(|(w_id, w_root)| w_id == id && w_root == root)
         {
             return false;
         }
         let changed = self.shown.take_if(|(shown_id, _)| shown_id != id).is_some();
         self.watching = None;
-        let Some(waker) = waker.cloned() else {
+        let Some(handle) = refresh else {
             return changed;
         };
         self.generation = self.generation.wrapping_add(1);
-        let generation = self.generation;
-        let stop = Arc::new((Mutex::new(false), Condvar::new()));
-        let (w_stop, w_root, w_id, tx) = (
-            stop.clone(),
-            root.to_path_buf(),
-            id.to_owned(),
-            events.clone(),
-        );
-        let _ = std::thread::Builder::new()
-            .name("sidenote-partial".into())
-            .spawn(move || {
-                let mut probe = Probe::new(w_root, w_id.clone());
-                loop {
-                    if let Some(text) = probe.step() {
-                        if tx
-                            .send(Event::PartialSummary(w_id.clone(), generation, text))
-                            .is_err()
-                        {
-                            break;
-                        }
-                        waker();
-                    }
-                    let g = w_stop.0.lock().unwrap_or_else(|e| e.into_inner());
-                    if *g
-                        || *w_stop
-                            .1
-                            .wait_timeout(g, CHECK_EVERY)
-                            .unwrap_or_else(|e| e.into_inner())
-                            .0
-                    {
-                        break;
-                    }
-                }
-            });
-        self.watching = Some(Watch {
-            id: id.to_owned(),
-            root: root.to_path_buf(),
-            stop,
-        });
+        handle.watch_partial(Some((id.to_owned(), root.to_path_buf(), self.generation)));
+        self.watching = Some((id.to_owned(), root.to_path_buf()));
         changed
     }
     pub(in crate::ui) fn apply(
@@ -191,7 +141,9 @@ impl Preview {
         generation: u64,
         text: Option<partial::Text>,
     ) -> bool {
-        if generation != self.generation || self.watching.as_ref().is_some_and(|w| w.id != id) {
+        if generation != self.generation
+            || self.watching.as_ref().is_some_and(|(w_id, _)| w_id != &id)
+        {
             return false;
         }
         let next = text.map(|t| (id, t));
@@ -202,7 +154,7 @@ impl Preview {
     }
     #[cfg(test)]
     pub(in crate::ui) fn watching_id(&self) -> Option<&str> {
-        self.watching.as_ref().map(|w| w.id.as_str())
+        self.watching.as_ref().map(|(id, _)| id.as_str())
     }
 }
 

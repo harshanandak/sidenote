@@ -4206,14 +4206,13 @@ mod tests {
         assert_eq!(real_probe.step(), None);
         assert_eq!(real_probe.reads(), 1);
 
-        let (tx, _rx) = std::sync::mpsc::channel();
         let mut preview = super::partial::Preview::default();
-        assert!(!preview.sync(None, &dir, &tx, None));
+        assert!(!preview.sync(None, &dir, None));
         assert!(preview.watching_id().is_none());
         assert!(preview.apply(id.into(), 0, Some(first.clone())));
         assert!(!preview.apply(id.into(), 0, Some(first.clone())));
         assert!(!preview.apply(id.into(), 99, Some(second)));
-        assert!(preview.sync(None, &dir, &tx, None));
+        assert!(preview.sync(None, &dir, None));
         assert!(preview.watching_id().is_none());
 
         let _ = std::fs::remove_dir_all(&dir);
