@@ -2,20 +2,20 @@ use super::routing::{dir, selected};
 use super::*;
 use crate::core::meeting_router::{jobs, revision};
 
-fn expire(root: &Path, folder: &Path) -> i64 {
-    let ended = chrono::Utc::now().timestamp_millis() - 400_000;
+fn set_ended_at(folder: &Path, ended_ms: i64) {
     let path = folder.join("manifest.json");
     let mut m: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    m["ended_at_ms"] = ended.into();
+    m["ended_at_ms"] = ended_ms.into();
     fs::write(path, m.to_string()).unwrap();
-    let mut job = queue::read(root, ID).unwrap().unwrap();
-    job.next_try_at = None;
-    store_io::write(
-        &root.join("local/notes-jobs").join(format!("{ID}.json")),
-        &job,
-    )
-    .unwrap();
-    ended
+}
+
+fn released_completed_ms(root: &Path) -> i64 {
+    let release = root
+        .join("local/router-work")
+        .join(ID)
+        .join("released.json");
+    let released: serde_json::Value = serde_json::from_slice(&fs::read(release).unwrap()).unwrap();
+    released["completed_ms"].as_i64().unwrap()
 }
 
 #[test]
@@ -23,6 +23,9 @@ fn labs_on_busy_pin_corruption_waits_then_uses_hex_without_adopting_a_later_rout
     for kind in ["truncated", "missing", "checksum"] {
         let (root, folder, settings) = routing_setup();
         let (pin, data) = selected(&root.0, &folder);
+        let base_ms = released_completed_ms(&root.0);
+        let clock = queue::ClockGuard::set(base_ms);
+        set_ended_at(&folder, base_ms);
         enqueue(&root.0, &settings, None);
         drain(&root.0, &settings, &mut Fake::new(vec![Err(Failure::Busy)]));
         assert_eq!(
@@ -69,7 +72,7 @@ fn labs_on_busy_pin_corruption_waits_then_uses_hex_without_adopting_a_later_rout
                 .as_deref(),
             Some(pin.as_str())
         );
-        let ended = expire(&root.0, &folder);
+        clock.advance(400_000);
         // Make the unrelated release eligible too: the damaged pin still must choose Hex.
         let release = root
             .0
@@ -78,7 +81,7 @@ fn labs_on_busy_pin_corruption_waits_then_uses_hex_without_adopting_a_later_rout
             .join("released.json");
         let mut released: serde_json::Value =
             serde_json::from_slice(&fs::read(&release).unwrap()).unwrap();
-        released["completed_ms"] = (ended + 1).into();
+        released["completed_ms"] = (base_ms + 1).into();
         fs::write(release, released.to_string()).unwrap();
         drain(&root.0, &settings, &mut Fake::new(vec![Err(Failure::Busy)]));
         let retained_pin = queue::read(&root.0, ID)
@@ -150,6 +153,9 @@ fn labs_on_malformed_pending_waits_then_uses_hex_and_retains_the_record() {
         serde_json::json!({"id":ID,"generation":0}).to_string(),
     ] {
         let (root, folder, settings) = routing_setup();
+        let base_ms = 1_793_946_600_000;
+        let clock = queue::ClockGuard::set(base_ms);
+        set_ended_at(&folder, base_ms);
         enqueue(&root.0, &settings, None);
         let pending = root.0.join("local/router-queue").join(format!("{ID}.json"));
         fs::create_dir_all(pending.parent().unwrap()).unwrap();
@@ -158,7 +164,7 @@ fn labs_on_malformed_pending_waits_then_uses_hex_and_retains_the_record() {
         drain(&root.0, &settings, &mut waiting);
         assert!(waiting.calls.is_empty());
         assert!(matches!(state(&root.0), JobState::Queued));
-        expire(&root.0, &folder);
+        clock.advance(400_000);
         drain(&root.0, &settings, &mut Fake::new(vec![Err(Failure::Busy)]));
         let retained_pin = queue::read(&root.0, ID)
             .unwrap()
@@ -207,6 +213,40 @@ fn labs_on_malformed_pending_waits_then_uses_hex_and_retains_the_record() {
                 .after_stop_language_routing
         );
     }
+}
+
+#[test]
+fn routing_pending_defers_within_the_current_drain_even_when_time_passes_next_try() {
+    let (root, folder, settings) = routing_setup();
+    let base_ms = 1_793_946_600_000;
+    let clock = queue::ClockGuard::set(base_ms);
+    set_ended_at(&folder, base_ms);
+    enqueue(&root.0, &settings, None);
+    let pending = root.0.join("local/router-queue").join(format!("{ID}.json"));
+    fs::create_dir_all(pending.parent().unwrap()).unwrap();
+    fs::write(&pending, "{truncated").unwrap();
+
+    let passes = std::cell::Cell::new(0usize);
+    let mut waiting = Fake::new(vec![]);
+    queue::drain(&root.0, &root.0.join("meetings"), &mut waiting, || {
+        let pass = passes.get() + 1;
+        passes.set(pass);
+        if pass > 1 {
+            clock.advance(2_000);
+        }
+        Ok(settings.clone())
+    })
+    .unwrap();
+
+    assert_eq!(
+        passes.get(),
+        2,
+        "deferred routing_pending job must not spin"
+    );
+    assert!(waiting.calls.is_empty());
+    let job = queue::read(&root.0, ID).unwrap().unwrap();
+    assert_eq!(job.state, JobState::Queued);
+    assert_eq!(job.next_try_at, Some(base_ms + 1_000));
 }
 
 fn export_status(root: &Path, folder: &Path, case: &str) {
