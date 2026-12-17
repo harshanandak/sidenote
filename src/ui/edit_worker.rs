@@ -128,6 +128,9 @@ impl Target {
         }
     }
 }
+pub(super) type StoreAction = Box<dyn FnOnce(&TaskStore) -> io::Result<()> + Send>;
+pub(super) type ProjectsAction = Box<dyn FnOnce(&TaskStore) -> io::Result<core::Projects> + Send>;
+
 pub enum Job {
     Company {
         root: PathBuf,
@@ -194,19 +197,19 @@ pub enum Job {
     #[allow(dead_code)]
     Graph {
         store: TaskStore,
-        run: Box<dyn FnOnce(&TaskStore) -> io::Result<()> + Send>,
+        run: StoreAction,
     },
     /// Staged Slice 3.0 routing hub job for Organization edits (`3b`).
     #[allow(dead_code)]
     Org {
         store: TaskStore,
-        run: Box<dyn FnOnce(&TaskStore) -> io::Result<()> + Send>,
+        run: StoreAction,
     },
     /// Staged Slice 3.0 routing hub job for Project metadata edits (`4a`, `4b`).
     #[allow(dead_code)]
     ProjectMeta {
         store: TaskStore,
-        run: Box<dyn FnOnce(&TaskStore) -> io::Result<core::Projects> + Send>,
+        run: ProjectsAction,
     },
 }
 impl Job {
