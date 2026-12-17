@@ -234,7 +234,7 @@ fn paused_page_saves_before_recycle_and_undo_restores_session() {
     assert!(rt.find("meeting-resume").is_none());
     assert!(meeting_parts::read(&root, id).unwrap().is_none());
 
-    let recorder = hex_replies([("status", status("recording", Some(PART)))], || {});
+    let recorder = hex_replies([("status", status("recording", Some(PART)))]);
     let late = sample_status(|| HexEngine::new().status());
     recorder.join().unwrap();
     rt.state.hex_apply(Msg::ObservedStatus(late));
