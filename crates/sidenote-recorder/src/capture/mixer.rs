@@ -25,11 +25,46 @@ pub(crate) struct Lane {
     /// Where `samples` begins on the mixer's sample clock.
     start: u64,
     samples: Vec<f32>,
+    /// Where the stream last resumed, and how much silence was put before it.
+    resumed: u64,
+    silence: u64,
 }
 
 impl Lane {
     fn end(&self) -> u64 {
         self.start + self.samples.len() as u64
+    }
+
+    /// Adds `samples` right after the earlier audio, for a stream nothing is
+    /// mixed with.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn append(&mut self, samples: &[f32]) {
+        self.samples.extend_from_slice(samples);
+    }
+
+    /// Takes everything out without mixing it.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn take(&mut self) -> Vec<f32> {
+        std::mem::take(&mut self.samples)
+    }
+
+    /// Takes back up to `early` samples of the silence before the last
+    /// resume, as far as it has not been mixed.
+    fn shorten_silence(&mut self, early: u64, mixed_to: u64) {
+        let early = early
+            .min(self.silence)
+            .min(self.resumed.saturating_sub(mixed_to));
+        if early == 0 {
+            return;
+        }
+        if self.start == self.resumed {
+            self.start -= early;
+        } else {
+            let end = (self.resumed - self.start) as usize;
+            self.samples.drain(end - early as usize..end);
+        }
+        self.resumed -= early;
+        self.silence -= early;
     }
 
     /// Whether everything placed here has been mixed.
@@ -66,22 +101,29 @@ impl Mixer {
     /// Puts `samples`, whose capture finished at `finished`, on `lane`: right
     /// after its earlier audio, or later when the stream had paused. Audio
     /// older than what is already mixed is moved up to it, never dropped.
+    ///
+    /// A buffer read late looks like a pause. The ones read right after it
+    /// show the real time, and shorten the silence again.
     pub(crate) fn place(&self, lane: &mut Lane, finished: Instant, samples: &[f32]) {
         if samples.is_empty() {
             return;
         }
         let captured = self.position(finished).saturating_sub(samples.len() as u64);
-        let next = lane.end();
-        let start = if captured > next + PAUSE {
-            captured
-        } else {
-            next
-        };
         if lane.is_empty() {
-            lane.start = start.max(self.mixed_to);
-        } else {
-            let silence = usize::try_from(start - next).unwrap_or(0);
-            lane.samples.resize(lane.samples.len() + silence, 0.0);
+            lane.start = lane.start.max(self.mixed_to);
+        }
+        let next = lane.end();
+        if captured > next + PAUSE {
+            lane.resumed = captured;
+            lane.silence = captured - next;
+            if lane.is_empty() {
+                lane.start = captured;
+            } else {
+                let length = lane.samples.len() + lane.silence as usize;
+                lane.samples.resize(length, 0.0);
+            }
+        } else if captured < next {
+            lane.shorten_silence(next - captured, self.mixed_to);
         }
         lane.samples.extend_from_slice(samples);
     }
@@ -221,6 +263,25 @@ mod tests {
         }
         let mixed = mixer.flush(&mut [&mut lane]).unwrap();
         assert_eq!(mixed.samples, vec![0.25; 5 * CHUNK]);
+    }
+
+    #[test]
+    fn buffers_read_late_in_a_burst_are_not_moved_later() {
+        for playing in [false, true] {
+            let clock = Instant::now();
+            let mut mixer = Mixer::new(clock);
+            let mut lane = Lane::default();
+            mixer.place(&mut lane, ms(clock, 100), &[0.25; CHUNK]);
+            if !playing {
+                mixer.flush(&mut [&mut lane]).unwrap();
+            }
+            for late in [600, 600, 600, 600, 600, 700] {
+                mixer.place(&mut lane, ms(clock, late), &[0.25; CHUNK]);
+            }
+            let mixed = mixer.flush(&mut [&mut lane]).unwrap();
+            assert_eq!(mixed.finished_us, 700_000);
+            assert!(mixed.samples.iter().all(|sample| *sample == 0.25));
+        }
     }
 
     #[test]

@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 
 use super::audio_source::{SourceChoice, SourceEntry};
-use super::mixer::Mixer;
+use super::mixer::{Lane, Mixer};
 use super::{AudioSource, Packet, SourceEvent};
 use crate::{ASR_SAMPLE_RATE, RecorderError, Source};
 
@@ -523,7 +523,7 @@ struct OutputSlot {
     retry_at: Option<Instant>,
     /// Audio not mixed yet. It outlives `capture`, so a stream that ends
     /// still has its last audio recorded.
-    pending: Vec<f32>,
+    pending: Lane,
 }
 
 impl OutputSlot {
@@ -612,7 +612,7 @@ impl SystemCapture {
             capture,
             generation,
             retry_at: error.as_ref().map(|_| Instant::now() + RESTART_WAIT),
-            pending: Vec::new(),
+            pending: Lane::default(),
         };
         if index == self.outputs.len() {
             self.outputs.push(output);
@@ -647,12 +647,16 @@ impl SystemCapture {
                 slot,
                 generation,
                 samples,
-                ..
+                read_at,
             } => {
                 if let Some(output) = self.outputs.get_mut(slot)
                     && output.current(generation)
                 {
-                    output.pending.extend(samples);
+                    if self.choice.is_all() {
+                        output.pending.append(&samples);
+                    } else {
+                        self.mixer.place(&mut output.pending, read_at, &samples);
+                    }
                 }
             }
             CaptureEvent::Closed { slot, generation } => {
@@ -720,9 +724,16 @@ impl SystemCapture {
         }
     }
 
-    /// Mixes the audio that is ready, or `all` of it. With no stream running
-    /// there is nothing to wait for.
-    fn mix(&mut self, all: bool) -> Vec<f32> {
+    /// The audio that is ready, or `all` of it, and when its capture
+    /// finished on the shared clock. An application's streams are mixed by
+    /// capture time, and with none running there is nothing to wait for. All
+    /// computer audio is one stream, which goes out as it came.
+    fn mix(&mut self, all: bool) -> Option<(Vec<f32>, u64)> {
+        if self.choice.is_all() {
+            let samples = self.outputs.first_mut()?.pending.take();
+            let now = u64::try_from(self.clock.elapsed().as_micros()).unwrap_or(u64::MAX);
+            return (!samples.is_empty()).then_some((samples, now));
+        }
         let running = self.outputs.iter().any(|output| output.capture.is_some());
         let mut pending = self
             .outputs
@@ -730,12 +741,12 @@ impl SystemCapture {
             .filter(|output| output.capture.is_some() || !output.pending.is_empty())
             .map(|output| &mut output.pending)
             .collect::<Vec<_>>();
-        let now = Instant::now();
-        if all || !running {
-            self.mixer.flush(&mut pending, now)
+        let mixed = if all || !running {
+            self.mixer.flush(&mut pending)
         } else {
-            self.mixer.mix(&mut pending, now)
-        }
+            self.mixer.mix(&mut pending, Instant::now())
+        };
+        mixed.map(|mixed| (mixed.samples, mixed.finished_us))
     }
 
     /// Runs the nonblocking application-graph check.
@@ -773,30 +784,28 @@ impl AudioSource for SystemCapture {
         if let Some(error) = self.failure.take() {
             return self.fail(error);
         }
-        let idle = match self.events.recv_timeout(timeout) {
+        match self.events.recv_timeout(timeout) {
             Ok(first) => {
                 self.take(first);
                 while let Ok(next) = self.events.try_recv() {
                     self.take(next);
                 }
-                false
             }
-            Err(RecvTimeoutError::Timeout) => true,
+            Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => {
                 return self.fail("the system audio capture disconnected".to_owned());
             }
-        };
+        }
         self.check_app_graph();
-        let released = idle && self.mixer.stalled(Instant::now());
-        let samples = self.mix(timeout.is_zero() || released);
+        let mixed = self.mix(timeout.is_zero());
         self.restart_closed();
-        if !samples.is_empty() {
+        if let Some((samples, arrival_us)) = mixed {
             return SourceEvent::Packet(Packet {
                 source: Source::System,
                 samples,
                 sample_rate: ASR_SAMPLE_RATE,
                 pts_us: None,
-                arrival_us: u64::try_from(self.clock.elapsed().as_micros()).unwrap_or(u64::MAX),
+                arrival_us,
                 resumed: false,
             });
         }
@@ -989,7 +998,7 @@ mod tests {
                 capture: Some(OwnedChild(child)),
                 generation: 1,
                 retry_at: None,
-                pending: Vec::new(),
+                pending: Lane::default(),
             }],
             sender,
             events,
@@ -1039,7 +1048,8 @@ mod tests {
     fn a_short_burst_is_kept_at_a_stop_and_when_audio_stops_arriving() {
         for wait in [Duration::ZERO, Duration::from_millis(1)] {
             let mut system = system_with_one_stream(app(), Instant::now());
-            system.outputs[0].pending = vec![0.25; 640];
+            let pending = &mut system.outputs[0].pending;
+            system.mixer.place(pending, Instant::now(), &[0.25; 640]);
             if !wait.is_zero() {
                 thread::sleep(Duration::from_millis(300));
             }
@@ -1047,6 +1057,21 @@ mod tests {
                 panic!("expected the burst");
             };
             assert_eq!(packet.samples.len(), 640);
+        }
+    }
+
+    #[test]
+    fn an_apps_resumed_stream_lands_when_it_was_captured() {
+        let clock = Instant::now();
+        let mut system = system_with_one_stream(app(), clock);
+        for second in [1, 5] {
+            let read_at = clock + Duration::from_secs(second);
+            system.sender.send(audio(1, 1_600, read_at)).unwrap();
+            let SourceEvent::Packet(packet) = system.recv(Duration::ZERO) else {
+                panic!("expected the queued audio");
+            };
+            assert_eq!(packet.arrival_us, second * 1_000_000);
+            assert_eq!(packet.samples.len(), 1_600);
         }
     }
 
