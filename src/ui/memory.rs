@@ -1467,11 +1467,14 @@ fn proposal_row(s: &State, pp: &PendingProposal, lay: Lay, p: Palette) -> El {
     let pr = &pp.proposal;
     let selected = m.panel && m.cursor.as_deref() == Some(pr.id.as_str());
     let at_cursor = m.keyboard && m.cursor.as_deref() == Some(pr.id.as_str()) && !selected;
-    let claim = plain(&pr.text);
+    let claim = plain(pp.revision_text().unwrap_or(&pr.text));
     let project = pr.project.clone().unwrap_or_default();
     let sources = plural(pr.sources.len(), "source", "sources");
     let date = parse_day(&pp.created_at).map_or(String::new(), |d| d.format("%-d %b").to_string());
     let mut meta_parts = vec![kind_one(pr.record_type).to_string()];
+    if pp.revision_text().is_some() {
+        meta_parts.push("Revised".to_string());
+    }
     if !project.is_empty() {
         meta_parts.push(project);
     }
@@ -1514,7 +1517,12 @@ fn proposal_row(s: &State, pp: &PendingProposal, lay: Lay, p: Palette) -> El {
         pr.id.clone(),
         p,
     );
-    if !m.migrated || unapplied_comment(pp) || lay.compact {
+    if !m.migrated
+        || unapplied_comment(pp)
+        || pp.revision_text().is_some()
+        || pr.op == ProposalOp::Supersede
+        || lay.compact
+    {
         return main_row;
     }
     let shown = pp.clone();
@@ -4937,5 +4945,43 @@ mod refresh_tests {
         });
         let rt = render_memory_page(state, 1000.0);
         assert!(page_rect(&rt, "memory-bulk-confirm")[1] > page_rect(&rt, "memory-landing")[1]);
+    }
+
+    #[test]
+    fn proposal_row_shows_revised_text_and_defers_inline_accept_for_rewrites_and_conflicts() {
+        const ORIGINAL: &str = "Original suggested wording.";
+        const REVISED: &str = "Revised wording from comment.";
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+
+        let mut plain = sample_proposal();
+        plain.proposal.id = "plain-add".into();
+        plain.proposal.text = "Straightforward new memory.".into();
+
+        let mut revised = sample_proposal();
+        revised.proposal.id = "rewritten-add".into();
+        revised.proposal.text = ORIGINAL.into();
+        revised.comment = Some("Make it clearer".into());
+
+        let mut conflict = sample_proposal();
+        conflict.proposal.id = "supersede-conflict".into();
+        conflict.proposal.op = ProposalOp::Supersede;
+        conflict.proposal.text = "Conflicting update wording.".into();
+
+        let mut file = migrated_snapshot().file.file;
+        file.proposals = vec![plain, revised.clone(), conflict];
+        let store = seed_memory(root, &file);
+        let request = revised.revision_request().unwrap();
+        assert!(store.save_revision(&request, REVISED).unwrap());
+
+        let mut rt = open_memory_fixture(root);
+        force_list(&mut rt);
+
+        assert!(rt.find("mprop-accept-plain-add").is_some());
+        assert!(rt.find("mprop-reject-plain-add").is_some());
+        assert!(has_text(&rt, REVISED));
+        assert!(!has_text(&rt, ORIGINAL));
+        assert!(rt.find("mprop-accept-rewritten-add").is_none());
+        assert!(rt.find("mprop-accept-supersede-conflict").is_none());
     }
 }
