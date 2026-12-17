@@ -17,7 +17,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Condvar, Mutex, MutexGuard,
-        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering},
         mpsc::{self, Receiver, SyncSender},
     },
     thread::{self, JoinHandle},
@@ -42,6 +42,9 @@ use crate::folder::{
 use crate::segment::{FRAME_SAMPLES, PauseSegmenter, SpeechFrames};
 use crate::track::TrackWriter;
 use crate::transcriber::{Chunk, LanguageHint, TranscribeError, Transcriber};
+use crate::warning::{TrackWarning, TrackWarnings};
+
+pub mod retranscribe;
 
 /// Chunks queued for the transcription worker before capture waits.
 const CHUNK_QUEUE_CAPACITY: usize = 32;
@@ -98,6 +101,7 @@ struct PauseClock {
 struct LevelShared {
     microphone: AtomicU32,
     system: AtomicU32,
+    warnings: TrackWarnings,
 }
 
 impl LevelShared {
@@ -372,6 +376,8 @@ impl FinishingShared {
 struct TranscriptionProgress {
     state: Mutex<TranscriptionProgressState>,
     changed: Condvar,
+    /// Chunks taken up so far, whatever became of them.
+    chunks_taken: AtomicUsize,
 }
 
 struct TranscriptionProgressState {
@@ -395,6 +401,7 @@ impl TranscriptionProgress {
                 worker_ended: false,
             }),
             changed: Condvar::new(),
+            chunks_taken: AtomicUsize::new(0),
         }
     }
 
@@ -516,6 +523,8 @@ struct PendingFinish {
     interrupted_by_drop: bool,
     transcribing_write_error: Option<String>,
     duration_ms: u64,
+    /// Nobody spoke, and no transcription trouble could be hiding speech.
+    no_speech: bool,
 }
 
 /// Why one finishing attempt did not succeed.
@@ -824,11 +833,8 @@ impl NativeRecorder {
             interrupted_by_drop,
             transcribing_write_error,
             duration_ms,
+            no_speech,
         } = *pending;
-        let report = StopReport {
-            id: id.clone(),
-            duration_ms: Some(duration_ms),
-        };
         let rebuild = |base: MeetingManifest,
                        capture_error: Option<String>,
                        transcription_error: Option<String>,
@@ -847,6 +853,7 @@ impl NativeRecorder {
                 interrupted_by_drop,
                 transcribing_write_error,
                 duration_ms,
+                no_speech,
             })
         };
         let mut manifest = base.clone();
@@ -915,7 +922,11 @@ impl NativeRecorder {
                 retryable: true,
             });
         }
-        Ok(report)
+        Ok(StopReport {
+            id: id.clone(),
+            duration_ms: Some(duration_ms),
+            no_speech: no_speech && manifest.status == MeetingStatus::Complete,
+        })
     }
 
     /// Applies a finishing attempt's outcome to the recorder state and any
@@ -1051,23 +1062,20 @@ impl NativeRecorder {
                 ));
             }
         }
-        entries.sort_by_key(|entry| (entry.start_ms, source_order(entry.source)));
-        let (kept, suppressed) =
-            crate::echo_words::suppress_echo(entries, |start, end| envelope.assess(start, end));
-        let kept: Vec<TranscriptEntry> = kept
-            .into_iter()
-            .filter(|entry| {
-                !crate::announcements::is_call_announcement(
-                    entry.source,
-                    entry.start_ms,
-                    &entry.text,
-                )
-            })
-            .collect();
+        let (coalesced, suppressed) = final_entries(entries, &envelope);
         manifest.extra.insert(
             "echo_suppressed_utterances".to_owned(),
             serde_json::Value::from(suppressed),
         );
+        if let Some(warning) = levels.warnings.persisted() {
+            manifest
+                .extra
+                .insert("microphone_warning".to_owned(), serde_json::json!(warning));
+        }
+        let no_speech = coalesced.is_empty()
+            && suppressed == 0
+            && first_error.is_none()
+            && transcription_warnings.is_empty();
         if let Some(error) = &first_error {
             manifest.extra.insert(
                 "live_transcription_error".to_owned(),
@@ -1091,13 +1099,14 @@ impl NativeRecorder {
             folder,
             levels,
             base: manifest,
-            coalesced: coalesce_transcript(kept),
+            coalesced,
             capture_error,
             transcription_error,
             has_audio,
             interrupted_by_drop,
             transcribing_write_error: transcribing_write.err().map(|e| e.to_string()),
             duration_ms,
+            no_speech,
         });
         let attempt = Self::attempt_finish(pending);
         self.settle_finish(attempt, &shared)
@@ -1424,6 +1433,7 @@ impl RecorderBackend for NativeRecorder {
                     return Ok(StopReport {
                         id: id.clone(),
                         duration_ms,
+                        no_speech: false,
                     });
                 }
                 Action::Missing => return Err(RecorderError::NotRecording),
@@ -1472,6 +1482,15 @@ impl RecorderBackend for NativeRecorder {
             }
             State::Recording { active } => Some(active.levels.levels()),
         })
+    }
+
+    fn warning(&self) -> Option<TrackWarning> {
+        match &*lock(&self.state) {
+            State::Recording { active } if !active.paused.load(Ordering::Acquire) => {
+                active.levels.warnings.live()
+            }
+            _ => None,
+        }
     }
 }
 
@@ -1632,6 +1651,22 @@ fn default_title(created_at_ms: u64) -> String {
         (seconds % 3_600) / 60,
         seconds % 60
     )
+}
+
+/// Turns the pass's entries into the final transcript: in order, without
+/// speaker echo and call announcements, and joined into turns. Also returns
+/// how many echoed utterances were dropped.
+fn final_entries(
+    mut entries: Vec<TranscriptEntry>,
+    envelope: &EchoEnvelope,
+) -> (Vec<TranscriptEntry>, u64) {
+    entries.sort_by_key(|entry| (entry.start_ms, source_order(entry.source)));
+    let (kept, suppressed) =
+        crate::echo_words::suppress_echo(entries, |start, end| envelope.assess(start, end));
+    let kept = kept.into_iter().filter(|entry| {
+        !crate::announcements::is_call_announcement(entry.source, entry.start_ms, &entry.text)
+    });
+    (coalesce_transcript(kept), suppressed)
 }
 
 /// Sort order for same-start entries: the remote side first.
@@ -2081,7 +2116,13 @@ fn run_capture(
                 continue;
             }
             let event = match pipeline.audio.as_mut() {
-                Some(audio) => audio.recv(wait),
+                Some(audio) => {
+                    let event = audio.recv(wait);
+                    if pipeline.source == Source::Microphone {
+                        levels.warnings.set(audio.warning());
+                    }
+                    event
+                }
                 None => {
                     pipeline.ended = true;
                     continue;
@@ -2356,6 +2397,7 @@ fn run_transcription(
             }
             continue;
         };
+        progress.chunks_taken.fetch_add(1, Ordering::Release);
         let _backlog_job = if startup_backlog_remaining > 0 {
             startup_backlog_remaining -= 1;
             Some(BacklogJobProgress {
@@ -2514,6 +2556,13 @@ fn run_transcription(
                 let unheard = !speech_level(&job.samples);
                 let text = crate::silence_phrase::drop_silence_phrase(unheard, text);
                 if text.is_empty() {
+                    if transcript.salvaged {
+                        warnings.push(format!(
+                            "could not transcribe a {} chunk at {} ms; its audio is kept",
+                            source_label(job.source),
+                            job.start_ms
+                        ));
+                    }
                     continue;
                 }
                 if crate::announcements::is_call_announcement(job.source, job.start_ms, &text) {
@@ -3386,8 +3435,8 @@ mod tests {
         }
     }
 
-    /// Answers every non-silent chunk as a salvaged partial.
-    struct SalvagingTranscriber;
+    /// Answers every non-silent chunk as a salvaged partial with this text.
+    struct SalvagingTranscriber(&'static str);
 
     impl Transcriber for SalvagingTranscriber {
         fn id(&self) -> &str {
@@ -3407,7 +3456,7 @@ mod tests {
                 return Ok(Transcript::default());
             }
             Ok(Transcript {
-                text: "partial words".to_owned(),
+                text: self.0.to_owned(),
                 salvaged: true,
                 ..Transcript::default()
             })
@@ -4810,7 +4859,9 @@ mod tests {
                 1_600,
             ))),
             None,
-            Box::new(|| Ok(Box::new(SalvagingTranscriber) as Box<dyn Transcriber>)),
+            Box::new(
+                || Ok(Box::new(SalvagingTranscriber("partial words")) as Box<dyn Transcriber>),
+            ),
         );
         let id = recorder
             .start(&StartRequest {
@@ -4830,6 +4881,25 @@ mod tests {
         assert!(warnings.contains("salvaged"), "{warnings}");
         let transcript = fs::read_to_string(folder.join("transcript.ndjson")).unwrap();
         assert!(transcript.contains("partial words"), "{transcript}");
+    }
+
+    #[test]
+    fn audio_the_model_could_not_decode_is_not_reported_as_no_speech() {
+        let root = tempfile::tempdir().unwrap();
+        let recorder = repeating_speech_recorder(
+            root.path(),
+            Box::new(|| Ok(Box::new(SalvagingTranscriber("")) as Box<dyn Transcriber>)),
+        );
+        let id = recorder.start(&StartRequest::default()).unwrap();
+        let folder = root.path().join(id.as_str());
+        wait_until("the microphone track to be written", || {
+            wav_samples(&folder.join("microphone.wav")) > u64::from(ASR_SAMPLE_RATE)
+        });
+        assert!(!recorder.stop(&id).unwrap().no_speech);
+        let manifest = read_manifest(&folder);
+        assert_eq!(manifest.status, MeetingStatus::Complete);
+        let warnings = warnings_text(&manifest);
+        assert!(warnings.contains("could not transcribe"), "{warnings}");
     }
 
     #[test]
@@ -5042,7 +5112,7 @@ mod tests {
         wait_until("the system track to be written", || {
             wav_samples(&folder.join("system.wav")) > 0
         });
-        recorder.stop(&id).unwrap();
+        assert!(!recorder.stop(&id).unwrap().no_speech);
         let manifest = read_manifest(&folder);
         assert_eq!(manifest.status, MeetingStatus::Complete);
         let transcript = fs::read_to_string(folder.join("transcript.ndjson")).unwrap();
@@ -5084,7 +5154,7 @@ mod tests {
         wait_until("the system track to be written", || {
             wav_samples(&folder.join("system.wav")) > 0
         });
-        recorder.stop(&id).unwrap();
+        assert!(!recorder.stop(&id).unwrap().no_speech);
         let manifest = read_manifest(&folder);
         assert_eq!(manifest.status, MeetingStatus::Complete);
         let suppressed = manifest.extra["echo_suppressed_utterances"]
@@ -5216,12 +5286,14 @@ mod tests {
             interrupted_by_drop: false,
             transcribing_write_error: Some("intermediate write failed".to_owned()),
             duration_ms: 1_000,
+            no_speech: true,
         });
         let report = match NativeRecorder::attempt_finish(pending) {
             Ok(report) => report,
             Err(failure) => panic!("finish must succeed: {:?}", failure.error),
         };
         assert_eq!(report.id, id);
+        assert!(report.no_speech);
         let manifest = read_manifest(folder.path());
         assert_eq!(manifest.status, MeetingStatus::Complete);
         assert_eq!(manifest.error, None);
@@ -5239,7 +5311,7 @@ mod tests {
         wait_until("the microphone track to be written", || {
             wav_samples(&folder.join("microphone.wav")) > 0
         });
-        recorder.stop(&id).unwrap();
+        assert!(!recorder.stop(&id).unwrap().no_speech);
         assert_eq!(recorder.status().unwrap(), RecorderStatus::Idle);
         let manifest = read_manifest(&folder);
         assert_eq!(manifest.status, MeetingStatus::Interrupted);
@@ -5313,6 +5385,71 @@ mod tests {
         fn stop(&mut self) {
             self.sent = u32::MAX;
         }
+    }
+
+    /// A microphone that opened dead: exact zeros, with its warning showing.
+    struct DeadMicrophone {
+        packets: FixtureSource,
+        warned: Arc<AtomicBool>,
+    }
+
+    impl AudioSource for DeadMicrophone {
+        fn source(&self) -> Source {
+            Source::Microphone
+        }
+
+        fn recv(&mut self, timeout: Duration) -> SourceEvent {
+            match self.packets.recv(timeout) {
+                SourceEvent::Ended => {
+                    thread::sleep(timeout);
+                    SourceEvent::Timeout
+                }
+                event => event,
+            }
+        }
+
+        fn stop(&mut self) {}
+
+        fn warning(&self) -> Option<TrackWarning> {
+            self.warned
+                .load(Ordering::Acquire)
+                .then_some(TrackWarning::DigitalSilence)
+        }
+    }
+
+    #[test]
+    fn a_dead_microphone_warns_while_recording_and_finishes_without_speech() {
+        let root = tempfile::tempdir().unwrap();
+        let warned = Arc::new(AtomicBool::new(true));
+        let recorder = custom_recorder(
+            root.path(),
+            Some(Box::new(DeadMicrophone {
+                packets: FixtureSource::new(
+                    Source::Microphone,
+                    ASR_SAMPLE_RATE,
+                    &[0.0; 32_000],
+                    1_600,
+                ),
+                warned: Arc::clone(&warned),
+            })),
+            None,
+            Box::new(|| Ok(Box::new(FakeTranscriber) as Box<dyn Transcriber>)),
+        );
+        assert_eq!(recorder.warning(), None);
+        let id = recorder.start(&StartRequest::default()).unwrap();
+        wait_until("the warning to show", || recorder.warning().is_some());
+        recorder.pause(&id).unwrap();
+        assert_eq!(recorder.warning(), None);
+        recorder.resume(&id).unwrap();
+        assert!(recorder.warning().is_some());
+        warned.store(false, Ordering::Release);
+        wait_until("the warning to clear", || recorder.warning().is_none());
+        let report = recorder.stop(&id).unwrap();
+        assert!(report.no_speech);
+        assert!(!recorder.stop(&id).unwrap().no_speech);
+        let manifest = read_manifest(&root.path().join(id.as_str()));
+        assert_eq!(manifest.status, MeetingStatus::Complete);
+        assert_eq!(manifest.extra["microphone_warning"], "digital_silence");
     }
 
     #[test]

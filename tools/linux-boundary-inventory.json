@@ -19,6 +19,8 @@
 
   "crates/sidenote-recorder/src/session.rs": "5ba47ed94f515f426aba769c9273a3356bd29f5f153a5aea8681b0bd60dffd40",
 
+  "crates/sidenote-recorder/src/session/retranscribe.rs": "a47764f35d29d729c24b442a0afb09359399f213c39392578502eb2841ac5d5d",
+
   "crates/sidenote-recorder/src/track.rs": "859b1e4b55eb3dc60eb8875daf0c3321da57f8686502b127906d37f6cac42ba4",
 
   "crates/sidenote-recorder/src/watcher.rs": "cd6c0cf6883658b0c355600b5ba161faffa893a5acb8b7676287772ded2d51e7",
@@ -271,7 +273,7 @@
 
   "src/core/notes/tests.rs": "7769d90fbb4bf51b3eec3c96455d1997813f56b4eea4fa4956f870f63a661928",
 
-  "src/core/notes/tests/admission.rs": "5e9317dc570702d53bd954f3273f65fe512312cfd6d6c9e7b8709aa1c31d8091",
+  "src/core/notes/tests/admission.rs": "0b55b073964f529766e725c75391512c85fa22111cecf1fecb04428765a05942",
 
   "src/core/notes/tests/attempt.rs": "25a8bc5a4befed14582042d18d40312f9a9c33f1bbdfc832367c80d31db32aef",
 
@@ -341,6 +343,10 @@
 
   "src/core/relay_preview/test_driver.rs": "a25c75c4f3d8898ff5956378ca96817bc9258898172f681f5afe42974e576215",
 
+  "src/core/retranscribe.rs": "4e35b8015e301f5d46a77069bc85a1904af10b6f379fdb8b3f0d50b8b1dcab1b",
+
+  "src/core/retranscribe_tests.rs": "2bacb49136767f3c7287405f64ea0c216ad5ba814cb62d31880f4fd43ebedee8",
+
   "src/core/runner_process.rs": "5a6ed6ea48af949ce1453468f807a548d470b5df5ce33c93ecb6944f8888f58c",
 
   "src/core/runners.rs": "2d90c95a143dbaef917a192ddd944f02e43f6221cbbaee56a7e2af7eb0da8737",
@@ -356,6 +362,8 @@
   "src/core/settle.rs": "9bcf1d6d6ee7e2225437534c8c005515e5e8d560434d148e9e4042b196ffceec",
 
   "src/core/settle/tests.rs": "5d4fd71a75b21409da057c04e6df61f5618255521c52905203d2fc1ae729dcfd",
+
+  "src/core/speaker_labels.rs": "ff9da41cf2c14df06e4e53a379fb33d32e5636597160f8908976733d474454ec",
 
   "src/core/speakers.rs": "a9ef2552ce495b06750f39de4eff77192ad6623fdf4ea47878ff7aaa6c2eec07",
 
@@ -453,7 +461,7 @@
 
   "src/platform/windows/update_processes.rs": "1d0788b311d32fc0a43e58fa0a38f1ce4220686777e0e4be419a82163c16abde",
 
-  "src/recorder.rs": "c332ab20dc2c885fe079e798e909c58262b27f7c245234c43adf70a42c3dc1f7",
+  "src/recorder.rs": "7d9a4c48381e81cb6ac068652a1c9581318aafd5c062f9da6e9e30d6c5260c45",
 
   "src/recorder/hex_backend.rs": "239893ac0c1dd0e00325ea605ee219be0ca8cdfc5ec97b526fe4d922116a4804",
 
@@ -541,11 +549,17 @@
 
   "src/ui/idle_cpu/measurement.rs": "9868a1714818bc830c16ff2a1a74cfdf3d8604be59844c1ea428fa1b6e59b6e0",
 
+  "src/ui/import.rs": "533ddaa7c3ef42fa5ebe90a5f63335fa0ef914311e9ab1578ba2383e55dca112",
+
   "src/ui/live.rs": "760bf58e42b1ae9ab438211c0bc638db47c7996b96ee91e532d92075f8472573",
 
   "src/ui/live/parts.rs": "753703bd151a6de49c613064c35a8de30131307b151705d27b11ed5de3c2f6ec",
 
   "src/ui/mcp_connect.rs": "32d6578dcff6bc56acab4ee26112c89174dca7c5f38f3ab89460a4142928f6a9",
+
+  "src/ui/meeting/transcribe_again.rs": "042d7dc17e74c81f2cc8d338f87a3362b9df36f9e8be3686da873fedbc974579",
+
+  "src/ui/meeting/transcript_tools_tests.rs": "ef773b6ef1e226c99b024458982a736e3a3883f99198d08e46a34a173c7a907e",
 
   "src/ui/meeting_delete.rs": "f8f32b7038fd72fd24f64bfd77f7d49470be47a62630569e2a17cb8c0e32012f",
 

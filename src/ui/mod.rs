@@ -25,6 +25,7 @@ mod home;
 mod icons;
 #[cfg(any(test, all(windows, feature = "idle-cpu-proof")))]
 mod idle_cpu;
+mod import;
 #[cfg(test)]
 #[path = "../../tests/common/isolated_process.rs"]
 mod isolated_process;
@@ -167,6 +168,7 @@ pub enum Event {
     MemoryBulkDone(memory::bulk::BulkDone),
     MemoryBulkUndone(memory::bulk::UndoDone),
     Annotations(annotations::Msg),
+    TranscribeAgain(meeting::transcribe_again::Msg),
     AiNotes {
         generation: u64,
         worker: std::thread::ThreadId,
@@ -211,6 +213,7 @@ pub enum Event {
     Hex(hex::Msg),
     Models(models::Msg),
     McpConnected(mcp_connect::Update),
+    Import(import::Msg),
     /// The scan, its errors, and the pipeline's `tasks.json` of each meeting.
     Refreshed(refresh::Result),
     Progress {
@@ -320,6 +323,7 @@ pub struct State {
     theme_mode: core::ThemeMode,
     pub annotations: annotations::Annotations,
     pub meeting_ui: meeting::ReadingUi,
+    transcribe: meeting::transcribe_again::TranscribeUi,
     pub people: people::PeopleUi,
     pub companies: companies::CompanyUi,
     pub updates: updates::Updates,
@@ -334,6 +338,9 @@ pub struct State {
     pub selected: Option<String>,
     pub search: TextEdit,
     pub groups: Vec<ListGroup>,
+    /// Counts list rebuilds, so values worked out from the meetings know when to run again.
+    list_rev: u64,
+    week_stats: Cell<Option<list::KeptWeekStats>>,
     pub cursor: usize,
     /// The meetings-list row under the pointer, keyed by meeting id.
     hovered_meeting: Option<String>,
@@ -435,6 +442,7 @@ pub struct State {
     pub hex: hex::HexState,
     recording_timing: recording_timing::Last,
     pub connection: mcp_connect::Connection,
+    import: import::Import,
     pub tasks: tasks::TasksState,
     /// Under 820 points wide. The view records it for handlers.
     pub narrow: Cell<bool>,
@@ -793,6 +801,7 @@ impl State {
             theme_mode: prefs.theme_mode,
             annotations: annotations::Annotations::default().with_view(prefs.annotations_view),
             meeting_ui: meeting::ReadingUi::new(&store.root),
+            transcribe: Default::default(),
             people,
             companies,
             updates: updates::Updates::default(),
@@ -815,6 +824,8 @@ impl State {
             },
             search: TextEdit::new(""),
             groups: Vec::new(),
+            list_rev: 0,
+            week_stats: Cell::new(None),
             cursor: 0,
             hovered_meeting: None,
             store,
@@ -888,6 +899,7 @@ impl State {
             hex: hex::HexState::default(),
             recording_timing: recording_timing::Last::default(),
             connection: mcp_connect::Connection::default(),
+            import: import::Import::default(),
             tasks,
             narrow: Cell::new(false),
             viewport_h: Cell::new(600.0),
@@ -922,6 +934,7 @@ impl State {
         s.hex.shell.device_name = TextEdit::new(&device_name);
         s.hex.recorder_microphone = prefs.recorder_microphone.clone();
         s.hex.recorder_system_audio = prefs.recorder_system_audio;
+        s.hex.recorder_discard_no_speech = prefs.recorder_discard_no_speech;
         match core::relay_preview::Settings::load(&s.store.root) {
             Ok(settings) => {
                 s.hex.shell.relay_address = TextEdit::new(&settings.address);
@@ -1011,6 +1024,7 @@ impl State {
 
     /// Rebuilds the grouped list from the search box.
     pub fn refresh_list(&mut self) {
+        self.list_rev += 1;
         let query = self.search.text.trim().to_string();
         let hits: HashMap<String, SearchHit> = if query.is_empty() {
             HashMap::new()
@@ -1042,6 +1056,18 @@ impl State {
             })
             .collect();
         self.cursor = self.cursor.min(self.row_count().saturating_sub(1));
+    }
+
+    /// The note Ctrl+Shift+C copies: the open one, or the list row under the keyboard cursor.
+    fn copy_target(&self) -> Option<String> {
+        if self.page() != nav::Page::Meetings || self.on_live() {
+            return None;
+        }
+        self.selected.clone().or_else(|| {
+            self.row_at(self.cursor)
+                .filter(|_| self.keyboard)
+                .map(|row| self.meetings[row.index].id.clone())
+        })
     }
 
     pub fn row_count(&self) -> usize {
@@ -1997,6 +2023,7 @@ impl State {
             }
             Event::MemoryRewritten { id, result } => self.memory_rewritten(&id, result),
             Event::Edited(result) => self.edit_finished(result),
+            Event::TranscribeAgain(message) => self.transcribe_message(message),
             Event::MeetingRecycle { generation, result } => {
                 self.recycle_finished(generation, result)
             }
@@ -2026,6 +2053,7 @@ impl State {
             Event::Hex(msg) => self.hex_apply(msg),
             Event::Models(msg) => self.model_event(msg),
             Event::Annotations(msg) => self.apply_annotations(msg),
+            Event::Import(msg) => self.import_event(msg),
             Event::McpConnected(result) => {
                 self.connection.busy = false;
                 self.connection.agents = result.agents;
@@ -2660,7 +2688,10 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         changed = true;
     }
     changed |= s.hex_connection_tick(tx);
+    changed |= s.discard_no_speech(tx);
+    changed |= s.warn_silent_microphone(tx);
     changed |= s.expire_toast();
+    changed |= s.transcribe_tick(tx);
     if s.delete_ui.undo.is_none()
         && let Some((message, id, redo)) = s.memory.settle_pending_toast.take()
     {
@@ -2680,6 +2711,7 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         s.memory.bulk_toast_action = action;
         changed = true;
     }
+    changed |= s.import_tick(tx);
     let minute = s
         .last_updated
         .map(|at| at.elapsed().as_secs() / 60)
@@ -2836,6 +2868,22 @@ fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if s.finder.is_some() {
         return finder::key(s, e, tx);
+    }
+    if e.is_command('n') && !e.mods.shift && !e.mods.alt && !s.delete_ui.asking() {
+        if !tx.key_repeat() {
+            nav::start_meeting_key(s, tx);
+        }
+        return true;
+    }
+    if e.is_command('c')
+        && e.mods.shift
+        && !e.mods.alt
+        && let Some(id) = s.copy_target()
+    {
+        if !tx.key_repeat() {
+            s.copy_part_of(&id, more::Part::Notes, tx);
+        }
+        return true;
     }
     if !typing && matches!(&e.key, Key::Text(t) if t == "/") {
         if s.on_hex() {
@@ -3352,6 +3400,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     layer.extend(header_layer);
     meeting_delete::overlay(s, p, &mut layer);
+    meeting::speaker_names::overlay(s, &k, p, &mut layer);
+    meeting::transcribe_again::overlay(s, &k, p, &mut layer);
     layer.extend(updates::notice(s, p));
     let root = rune_kit::root(app, layer).on_window_focus(window_focus);
     let root = if s.launch_preview.is_some() {
@@ -4381,6 +4431,9 @@ fn core_spec() -> AppSpec<State> {
             ("settings-general", |s| {
                 hex::settings::scene(s, "settings-general")
             }),
+            ("settings-import", |s| {
+                hex::settings::scene(s, "settings-import")
+            }),
             ("settings-experimental", |s| {
                 hex::settings::scene(s, "settings-experimental")
             }),
@@ -4682,6 +4735,18 @@ fn core_spec() -> AppSpec<State> {
             ("screens-more-menu", |s| {
                 scene_screens(s);
                 s.more_menu = Some(format!("more-meeting-{SCREENS_MEETING}"));
+            }),
+            ("screens-name-speaker", |s| {
+                scene_screens(s);
+                meeting::speaker_names::scene(s);
+            }),
+            ("screens-transcribe-again", |s| {
+                scene_screens(s);
+                meeting::transcribe_again::scene(s, false);
+            }),
+            ("screens-transcribing", |s| {
+                scene_screens(s);
+                meeting::transcribe_again::scene(s, true);
             }),
             ("screens-toast", |s| {
                 scene_screens(s);

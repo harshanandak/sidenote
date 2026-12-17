@@ -68,7 +68,7 @@ pub(super) fn hex_id(speaker: &str) -> bool {
         .is_some_and(|id| format!("s{id}") == speaker)
 }
 
-fn clean_name(raw: &str) -> Option<String> {
+pub(super) fn clean_name(raw: &str) -> Option<String> {
     let visible: String = raw
         .chars()
         .filter_map(|c| {
@@ -156,7 +156,12 @@ pub(super) fn render_saved<'a>(
     rendered
 }
 
+/// The saved transcript as the user reads it: recorded names, then the ones they gave.
 pub(super) fn resolve_saved_transcript(folder: &Path, raw: String) -> String {
+    super::speaker_labels::Labels::load(folder).render(resolve_recorded(folder, raw))
+}
+
+pub(super) fn resolve_recorded(folder: &Path, raw: String) -> String {
     if !raw.contains("] s") {
         return raw;
     }

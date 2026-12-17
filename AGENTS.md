@@ -75,21 +75,21 @@ not confuse that with the `RUNE_FRAME_LOG` jsonl above.
 
 ## Port a change from Hex
 
-`UPSTREAM_MANIFEST.toml` maps each file adapted from Hex to its source and
-revision. List what upstream changed since, with one patch per file:
+Start in a clean worktree on the latest `main`:
 
 ```
-python3 tools/hex_upstream_watch.py --patches artifacts/hex-patches
+python3 tools/hex_sync.py status       # Hex PRs since the cursor, by class
+python3 tools/hex_sync.py apply 4107   # new branch; lands what fits, lists the rest
+python3 tools/hex_sync.py mark 4107 ported   # or: skipped --note "why"
 ```
 
-Port into the mapped file, then add the Hex commit to its `ported` list (a new
-port needs a `[[files]]` entry). Port crates must not use the app's `src/core`
-or `src/ui`; put Sidenote-specific behaviour in `src/`. CI does not run this
-check yet, so run it yourself:
-
-```
-python3 tools/check_upstream_seam.py
-```
+`apply` records the PR itself when nothing is left to do by hand; it never
+commits. Most ported files have been rewritten, so expect `adapt-seam`. Decisions
+live in `UPSTREAM_SYNC_STATE.toml`; a newly ported Hex file also needs a
+`[[files]]` entry in `UPSTREAM_MANIFEST.toml`. `drift` ranks the ported files with
+the most Sidenote-only code. Port crates must not use the app's `src/core` or
+`src/ui`; put Sidenote-specific behaviour in `src/`. CI checks that with
+`tools/check_upstream_seam.py`.
 
 ## Traps
 

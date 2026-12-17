@@ -160,31 +160,27 @@ pub fn menu(s: &State, k: &Kit, m: &Meeting, scope: &str, p: Palette, layer: &mu
     let open = s.more_menu.as_deref() == Some(key.as_str());
     let toggle = key.clone();
     let trigger_key = format!("{key}-button");
-    let trigger = if scope == "row" {
-        super::widgets::quiet_button("More", &trigger_key, p)
+    let trigger = super::widgets::icon_button(
+        &super::icons::MORE,
+        "More actions",
+        &trigger_key,
+        super::widgets::ButtonRole::Ghost,
+        p,
+    );
+    let trigger = if scope == "meeting" {
+        trigger.size(28.0, 28.0).px(6.0)
     } else {
-        let button = super::widgets::icon_button(
-            &super::icons::MORE,
-            "More actions",
-            &trigger_key,
-            super::widgets::ButtonRole::Ghost,
-            p,
-        );
-        if scope == "meeting" {
-            button.size(28.0, 28.0).px(6.0)
-        } else {
-            button
-        }
+        trigger
     };
     let trigger = menu_trigger(trigger, open, p, move |s| {
         let same = s.more_menu.as_deref() == Some(toggle.as_str());
         s.more_menu = (!same).then(|| toggle.clone());
     });
     if open {
-        let copy = |label: &str, part: Part, enabled: bool| {
+        let copy = |label: &str, part: Part, enabled: bool, shortcut: Option<&str>| {
             let id = m.id.clone();
             let detail = (!enabled).then_some("None in this meeting");
-            menu_row(label, p, detail, None, None)
+            menu_row(label, p, detail, None, shortcut)
                 .focusable(enabled)
                 .disabled(!enabled)
                 .layer_opacity(if enabled { 1.0 } else { 0.5 })
@@ -198,7 +194,12 @@ pub fn menu(s: &State, k: &Kit, m: &Meeting, scope: &str, p: Palette, layer: &mu
             menu_row(label, p, detail, None, None)
                 .on_press(move |s: &mut State, tx: &mut rune::Tx| s.export_meeting(&export_id, tx))
         };
-        let summary = col().child(copy("Copy summary", Part::Notes, true));
+        let summary = col().child(copy(
+            "Copy summary",
+            Part::Notes,
+            true,
+            Some("Ctrl+Shift+C"),
+        ));
         let menu = if scope == "meeting" {
             super::meeting::reading::menu_items(s, m, summary, p)
                 .child(export("Export as Markdown", None))
@@ -216,8 +217,14 @@ pub fn menu(s: &State, k: &Kit, m: &Meeting, scope: &str, p: Palette, layer: &mu
                     "Copy decisions",
                     Part::Decisions,
                     !export::decisions_markdown(m).is_empty(),
+                    None,
                 ))
-                .child(copy("Copy tasks", Part::Todos, !m.summary.todo.is_empty()))
+                .child(copy(
+                    "Copy tasks",
+                    Part::Todos,
+                    !m.summary.todo.is_empty(),
+                    None,
+                ))
                 .child(menu_separator(p))
                 .child(folder)
                 .child(export(

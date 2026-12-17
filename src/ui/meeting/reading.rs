@@ -29,7 +29,7 @@ pub fn return_key(origin: &str) -> String {
     }
 }
 
-pub fn menu_items(_s: &State, m: &Meeting, menu: El, p: Palette) -> El {
+pub fn menu_items(s: &State, m: &Meeting, menu: El, p: Palette) -> El {
     let id = m.id.clone();
     let has_transcript = !m.lines.is_empty();
     menu.child(
@@ -46,6 +46,7 @@ pub fn menu_items(_s: &State, m: &Meeting, menu: El, p: Palette) -> El {
         );
         s.question.focused = true;
     }))
+    .children(super::transcribe_again::menu_rows(s, m, p))
 }
 
 fn fact(icon: &'static rune::Icon, p: Palette) -> El {
@@ -359,6 +360,7 @@ fn header(
         facts_items.push(people_fact(people.join(", "), p));
     }
     facts_items.extend(project::reading_chip(s, k, &m.id, p, layer));
+    facts_items.extend(super::transcribe_again::progress(s, m, p));
     note_frame::NoteFrame {
         key_prefix: "meeting",
         title: &m.title,
@@ -2270,6 +2272,7 @@ mod tests {
             Some("Generate notes")
         );
         press_visible(&mut rt, "meeting-empty-summary-generate");
+        finish_notes_request(&mut rt);
         assert_ne!(
             rt.state.hex.error,
             Some("This meeting is no longer available.")
@@ -2316,6 +2319,7 @@ mod tests {
         set_device(&mut rt, None);
         rt.update(|s, _| s.meeting_generate_for(&id));
         settle_reading(&mut rt);
+        finish_notes_request(&mut rt);
         assert!(rt.state.hex.error.is_none());
         assert!(
             job.is_file(),
@@ -3477,6 +3481,21 @@ mod tests {
         rt.pointer_move(x + w / 2.0, y + h / 2.0);
         rt.pointer_down(x + w / 2.0, y + h / 2.0);
         rt.pointer_up(x + w / 2.0, y + h / 2.0);
+        settle_reading(rt);
+    }
+
+    /// The notes request runs on a worker thread, so settling the page does not wait for it.
+    fn finish_notes_request(rt: &mut Runtime<State>) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        rt.update(|s, _| {
+            while s.ai_notes.pending.is_some() {
+                let event = s
+                    .events_rx
+                    .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+                    .expect("notes request completed");
+                s.apply_event(event);
+            }
+        });
         settle_reading(rt);
     }
 

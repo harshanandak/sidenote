@@ -147,6 +147,11 @@ fn block(m: &Meeting, items: &[&TaskItem], project: Option<&str>) -> String {
         "Transcript file (read only): {}\n",
         m.folder.join("english-transcript.md").display()
     ));
+    if let Some(names) = super::speaker_labels::Labels::load(&m.folder).for_prompt() {
+        out.push_str(&format!(
+            "Speaker names the user gave the labels in that file (JSON): {names}\n"
+        ));
+    }
     if let Some(at) = m.started {
         out.push_str(&format!("Date: {}\n", at.format("%a %Y-%m-%d %H:%M")));
     }

@@ -331,3 +331,22 @@ fn combined_contention_keeps_generate_failure_retryable() {
     assert_eq!(reconcile().unwrap().unwrap().phase, Phase::Paused);
     assert_eq!(saved().phase, Phase::Paused);
 }
+
+#[test]
+fn keeping_notes_ends_a_retry_that_would_replace_them() {
+    let root = Temp::new();
+    let folder = meeting(&root.0, PRIVATE);
+    fs::write(
+        folder.join("english-summary.json"),
+        r#"{"title":"Map","verify":["Print the map"]}"#,
+    )
+    .unwrap();
+    let meetings = folder.parent().unwrap();
+    queue::regenerate_in(&root.0, meetings, ID, &settings_fixture()).unwrap();
+    assert!(queue::read(&root.0, ID).unwrap().unwrap().replace_summary);
+    let retry = fs::read_to_string(queue::job_path(&root.0, ID)).unwrap();
+    queue::put_back(&root.0, &folder, ID, Some(&retry), true).unwrap();
+    let job = queue::read(&root.0, ID).unwrap().unwrap();
+    assert!(matches!(job.state, JobState::Done { .. }));
+    assert!(!job.replace_summary);
+}

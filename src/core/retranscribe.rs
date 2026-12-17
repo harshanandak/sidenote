@@ -1,0 +1,629 @@
+//! Transcribes a finished meeting's saved audio again in another language. The meeting keeps its
+//! transcript until the whole new one is ready, and keeps the old one afterwards so it can come
+//! back. The user's notes and the recordings are never touched.
+use super::{
+    Meeting, file_reads, live, meeting_delete, meeting_parts, meeting_router,
+    model_catalog::{self, ModelStore, Role, Runtime},
+    notes, recording_guard, speaker_labels, store_io,
+};
+use crate::recorder;
+use serde::{Deserialize, Serialize};
+use sidenote_recorder::{
+    LanguageHint, languages,
+    session::{
+        TranscriberFactory,
+        retranscribe::{RetranscribeError, retranscribe},
+    },
+};
+use std::{
+    io,
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicBool, AtomicU8, Ordering},
+    },
+};
+
+/// The transcript a run replaced, in the meeting's own folder.
+const PREVIOUS: &str = "previous-transcript.json";
+/// Everything a swap changes, as it was before. It is written first and removed last, so it
+/// outlives only a swap that stopped halfway, which [`Target::settle`] then undoes.
+const SWAPPING: &str = "previous-transcript.swap.json";
+const PREVIOUS_MAX: u64 = 4 * live::ROLLING_MAX_BYTES;
+const LIVE: &str = "transcript.ndjson";
+const ORIGINAL: &str = "hex-original/transcript.ndjson";
+const READABLE: &str = "english-transcript.md";
+
+const SAVE_FAILED: &str =
+    "Could not save the new transcript. The meeting still has the one it had.";
+pub(super) const RESTORE_FIRST: &str =
+    "A change of transcript did not finish. Choose Restore previous transcript first.";
+const BUSY: &str = "Sidenote is still working on this meeting. Try again when it finishes.";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Language {
+    pub code: &'static str,
+    pub name: &'static str,
+}
+
+/// What the window and the run share.
+#[derive(Clone, Debug, Default)]
+pub struct Handle {
+    cancel: Arc<AtomicBool>,
+    percent: Arc<AtomicU8>,
+    saving: Arc<Mutex<bool>>,
+}
+
+impl Handle {
+    /// Does nothing once the new transcript is being saved.
+    pub fn cancel(&self) {
+        let saving = self.saving.lock().unwrap_or_else(PoisonError::into_inner);
+        if !*saving {
+            self.cancel.store(true, Ordering::Release);
+        }
+    }
+    pub fn saving(&self) -> bool {
+        *self.saving.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+    /// False when the run was cancelled first.
+    fn start_saving(&self) -> bool {
+        let mut saving = self.saving.lock().unwrap_or_else(PoisonError::into_inner);
+        *saving = !self.cancelled();
+        if *saving {
+            self.percent.store(100, Ordering::Release);
+        }
+        *saving
+    }
+    pub fn cancelled(&self) -> bool {
+        self.cancel.load(Ordering::Acquire)
+    }
+    pub fn percent(&self) -> u8 {
+        self.percent.load(Ordering::Acquire)
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Failure {
+    Cancelled,
+    /// Words for the user.
+    Failed(String),
+}
+
+impl From<&str> for Failure {
+    fn from(words: &str) -> Self {
+        Self::Failed(words.into())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct SpeechModel {
+    id: &'static str,
+    languages: &'static [&'static str],
+    path: PathBuf,
+}
+
+impl SpeechModel {
+    /// Whisper calls Filipino "tl", which has its own row.
+    fn knows(&self, code: &str) -> bool {
+        self.languages.contains(&code) || (self.languages.contains(&"*") && code != "fil")
+    }
+}
+
+/// The downloaded models the speech worker runs, in catalogue order.
+fn installed_models() -> Vec<SpeechModel> {
+    let store = ModelStore::default();
+    let shared = recorder::hex_gguf_models();
+    model_catalog::catalog()
+        .iter()
+        .filter(|model| model.runtime == Runtime::TranscribeCpp && model.role == Role::Asr)
+        .filter_map(|model| {
+            let own = store.installed_paths(model.id).ok().flatten();
+            let path = own
+                .into_iter()
+                .flatten()
+                .find(|path| {
+                    path.extension()
+                        .is_some_and(|kind| kind == "gguf" || kind == "bin")
+                })
+                .or_else(|| {
+                    let (_, path) = shared.iter().find(|(id, _)| *id == model.id)?;
+                    Some(path.clone())
+                })?;
+            Some(SpeechModel {
+                id: model.id,
+                languages: model.languages,
+                path,
+            })
+        })
+        .collect()
+}
+
+/// A model that knows every language is told which one to write, so it goes first for anything
+/// but English. The others only recognise the languages they were made for.
+fn model_for<'a>(models: &'a [SpeechModel], code: &str) -> Option<&'a SpeechModel> {
+    let mut known = models.iter().filter(|model| model.knows(code));
+    let first = known.clone().next();
+    if code == "en" {
+        return first;
+    }
+    known.find(|model| model.languages.contains(&"*")).or(first)
+}
+
+fn offered(models: &[SpeechModel]) -> Vec<Language> {
+    languages::named()
+        .filter(|(code, _)| model_for(models, code).is_some())
+        .map(|(code, name)| Language { code, name })
+        .collect()
+}
+
+/// The languages the downloaded models can transcribe. Reads the disk.
+pub fn available_languages() -> Vec<Language> {
+    if recorder::worker_exe().is_none() {
+        return Vec::new();
+    }
+    offered(&installed_models())
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+struct PartFiles {
+    id: String,
+    live: Option<String>,
+    original: Option<String>,
+    readable: Option<String>,
+    routed: Option<String>,
+}
+
+/// Everything a run replaces.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+struct Saved {
+    parts: Vec<PartFiles>,
+    /// The text a meeting of several parts shows, which can be another reading than the parts'.
+    joined: Option<String>,
+    labels: Option<String>,
+    /// The notes job, which is off the disk during a swap so that no retry can run in it.
+    #[serde(default)]
+    notes_job: Option<String>,
+}
+
+fn read_text(path: &Path) -> io::Result<Option<String>> {
+    match file_reads::text(path, live::ROLLING_MAX_BYTES) {
+        Ok(text) => Ok(Some(text)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn put_text(path: &Path, text: Option<&str>) -> io::Result<()> {
+    match text {
+        Some(text) => store_io::atomic_write(path, text.as_bytes()),
+        None => match std::fs::remove_file(path) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+            _ => Ok(()),
+        },
+    }
+}
+
+/// `saved` as kept for [`restore`], or `None` when it is too long to read back.
+fn snapshot(saved: &Saved) -> Option<Vec<u8>> {
+    let texts = saved.parts.iter().flat_map(|part| {
+        [&part.live, &part.original, &part.readable, &part.routed]
+            .into_iter()
+            .flatten()
+    });
+    if texts
+        .chain(&saved.joined)
+        .any(|text| text.len() as u64 > live::ROLLING_MAX_BYTES)
+    {
+        return None;
+    }
+    let bytes = serde_json::to_vec(saved).ok()?;
+    (bytes.len() as u64 <= PREVIOUS_MAX).then_some(bytes)
+}
+
+/// An error after the file has moved still counts as moved.
+fn promote(swapping: &Path, previous: &Path) -> io::Result<()> {
+    crate::platform::replace_file(swapping, previous).or_else(|error| {
+        if swapping.try_exists().unwrap_or(true) {
+            Err(error)
+        } else {
+            Ok(())
+        }
+    })
+}
+
+/// One meeting and where its parts live, with every part held against deletion.
+struct Target<'a> {
+    state: &'a Path,
+    recordings: &'a Path,
+    folder: PathBuf,
+    id: String,
+    session: Option<meeting_parts::Meeting>,
+    parts: Vec<String>,
+    _claims: Vec<meeting_delete::MeetingClaim>,
+}
+
+impl<'a> Target<'a> {
+    fn open(state: &'a Path, recordings: &'a Path, meeting: &Meeting) -> Result<Self, Failure> {
+        const UNREADABLE: &str = "Could not read this meeting's recording. Try again.";
+        if meeting.device.is_some() {
+            return Err(
+                "This meeting is from another device. Transcribe it again on that device.".into(),
+            );
+        }
+        let id = meeting.id.clone();
+        let session = meeting_parts::read(state, &id).map_err(|_| UNREADABLE)?;
+        let parts = match &session {
+            None => vec![id.clone()],
+            Some(session) if session.ended_in_hex() => {
+                return Err(
+                    "This recording was ended outside Sidenote, so its transcript can't be replaced."
+                        .into(),
+                );
+            }
+            Some(session) if session.phase != meeting_parts::Phase::Ended => {
+                return Err("Finish this meeting first, then transcribe it again.".into());
+            }
+            Some(session) => session.parts.iter().map(|part| part.id.clone()).collect(),
+        };
+        let mut claims = Vec::new();
+        for id in parts.iter().chain(session.is_some().then_some(&id)) {
+            let claim = meeting_delete::claim_write(state, id).map_err(|_| BUSY)?;
+            claims.push(claim.ok_or("This meeting was deleted.")?);
+        }
+        let target = Self {
+            state,
+            recordings,
+            folder: meeting.folder.clone(),
+            id,
+            session,
+            parts,
+            _claims: claims,
+        };
+        for part in &target.parts {
+            let raw = file_reads::read(
+                &recordings.join(part).join("manifest.json"),
+                file_reads::SUMMARY_MAX,
+            )
+            .map_err(|_| UNREADABLE)?;
+            let manifest: serde_json::Value =
+                serde_json::from_slice(&raw).map_err(|_| UNREADABLE)?;
+            if manifest["status"] != "complete" {
+                return Err("Wait for this meeting's transcript to finish first.".into());
+            }
+        }
+        target.check_idle()?;
+        Ok(target)
+    }
+
+    fn check_idle(&self) -> Result<(), Failure> {
+        match notes::queue::active(self.state, &self.id) {
+            Ok(false) => Ok(()),
+            _ => Err(BUSY.into()),
+        }
+    }
+
+    fn routed(&self, part: &str) -> PathBuf {
+        meeting_router::jobs::destination(self.state, part)
+    }
+
+    fn read(&self) -> io::Result<Saved> {
+        let parts = self
+            .parts
+            .iter()
+            .map(|id| {
+                let folder = self.recordings.join(id);
+                Ok(PartFiles {
+                    id: id.clone(),
+                    live: read_text(&folder.join(LIVE))?,
+                    original: read_text(&folder.join(ORIGINAL))?,
+                    readable: read_text(&folder.join(READABLE))?,
+                    routed: read_text(&self.routed(id))?,
+                })
+            })
+            .collect::<io::Result<_>>()?;
+        let joined = match self.session {
+            Some(_) => read_text(&self.folder.join(READABLE))?,
+            None => None,
+        };
+        Ok(Saved {
+            parts,
+            joined,
+            labels: read_text(&self.folder.join(speaker_labels::FILE))?,
+            notes_job: None,
+        })
+    }
+
+    fn kept(&self, path: &Path) -> Option<Saved> {
+        let bytes = file_reads::read(path, PREVIOUS_MAX).ok()?;
+        let saved: Saved = serde_json::from_slice(&bytes).ok()?;
+        let parts = saved.parts.iter().map(|part| &part.id);
+        parts.eq(self.parts.iter()).then_some(saved)
+    }
+
+    fn put(&self, saved: &Saved) -> io::Result<()> {
+        for part in &saved.parts {
+            let folder = self.recordings.join(&part.id);
+            put_text(&folder.join(LIVE), part.live.as_deref())?;
+            put_text(&folder.join(ORIGINAL), part.original.as_deref())?;
+            put_text(&folder.join(READABLE), part.readable.as_deref())?;
+            put_text(&self.routed(&part.id), part.routed.as_deref())?;
+        }
+        put_text(
+            &self.folder.join(speaker_labels::FILE),
+            saved.labels.as_deref(),
+        )?;
+        if let Some(mut session) = self.session.clone() {
+            session.prepare_notes(self.state, self.recordings)?;
+        }
+        match &saved.joined {
+            Some(text) => put_text(&self.folder.join(READABLE), Some(text)),
+            None => Ok(()),
+        }
+    }
+
+    fn put_back_notes(&self, before: &Saved, replaced: bool) -> io::Result<()> {
+        let job = before.notes_job.as_deref();
+        notes::queue::put_back(self.state, &self.folder, &self.id, job, replaced)
+    }
+
+    /// Doing this twice, or after a stop partway through, ends the same.
+    fn undo(&self, before: &Saved) -> io::Result<()> {
+        self.put(before)?;
+        self.put_back_notes(before, false)?;
+        put_text(&self.folder.join(SWAPPING), None)
+    }
+
+    /// Undoes a swap that stopped halfway. The previous transcript stays the one from before it.
+    /// False when there is none. The caller holds the speaker names.
+    fn settle(&self, failed: &str) -> Result<bool, Failure> {
+        let swapping = self.folder.join(SWAPPING);
+        if !swapping.is_file() {
+            return Ok(false);
+        }
+        let _notes =
+            notes::queue::try_job_claim(self.state, &self.id).map_err(|_| Failure::from(BUSY))?;
+        let before = self.kept(&swapping).ok_or(failed)?;
+        self.undo(&before).map_err(|_| failed)?;
+        Ok(true)
+    }
+
+    /// Puts `next` in place of `current` and keeps `current` as the previous transcript. On
+    /// failure everything is as it was, and the user is told `failed`. The meeting stays in the
+    /// list and its notes are not remade, either way.
+    fn replace(&self, current: &Saved, next: &Saved, failed: &str) -> Result<(), Failure> {
+        let _notes =
+            notes::queue::try_job_claim(self.state, &self.id).map_err(|_| Failure::from(BUSY))?;
+        self.check_idle()?;
+        let (swapping, previous) = (self.folder.join(SWAPPING), self.folder.join(PREVIOUS));
+        let job = notes::queue::job_path(self.state, &self.id);
+        let before = Saved {
+            notes_job: read_text(&job).map_err(|_| failed)?,
+            ..current.clone()
+        };
+        let (Some(saved), Some(_)) = (snapshot(&before), snapshot(next)) else {
+            return Err(
+                "This transcript is too long to keep a copy of, so it was not replaced.".into(),
+            );
+        };
+        if !recording_guard::hidden(self.state, &self.folder, &self.id) {
+            recording_guard::keep_in(self.state, &self.id).map_err(|_| failed)?;
+        }
+        store_io::atomic_write(&swapping, &saved).map_err(|_| {
+            let _ = std::fs::remove_file(&swapping);
+            failed
+        })?;
+        let swapped = put_text(&job, None)
+            .and_then(|()| self.put(next))
+            .and_then(|()| self.put_back_notes(&before, true))
+            .and_then(|()| promote(&swapping, &previous));
+        swapped.map_err(|error| {
+            let undone = self.undo(&before);
+            crate::listener::log(&format!(
+                "retranscribe publish failed kind={:?} restored={}",
+                error.kind(),
+                undone.is_ok()
+            ));
+            if undone.is_ok() {
+                failed.into()
+            } else {
+                "Could not save the new transcript. Choose Restore previous transcript to get the old one back."
+                    .into()
+            }
+        })
+    }
+}
+
+/// Only one run or restore at a time, in this process or another.
+fn exclusive(state: &Path) -> Result<std::fs::File, Failure> {
+    store_io::try_lock(&state.join("local/retranscribe.lock")).map_err(|_| {
+        "Another meeting is being transcribed again. Try this one when it finishes.".into()
+    })
+}
+
+/// Transcribes `meeting` again in the language `code` and replaces its transcript. Blocks for as
+/// long as that takes, so call it from a worker thread. False when some audio was skipped.
+pub fn run(meeting: &Meeting, code: &str, handle: &Handle) -> Result<bool, Failure> {
+    let models = installed_models();
+    let (Some(worker), Some(model)) = (recorder::worker_exe(), model_for(&models, code)) else {
+        return Err("No downloaded speech model can transcribe this language.".into());
+    };
+    let _activity = crate::updates::activity(crate::updates::ActivityKind::HelperCommand)
+        .map_err(|_| "Sidenote is installing an update. Try again when it finishes.")?;
+    let complete = run_in(
+        &super::state_dir(),
+        &super::meetings_dir(),
+        meeting,
+        code,
+        handle,
+        &|| recorder::saved_audio_transcriber(worker.clone(), model.path.clone(), model.id),
+    )?;
+    let _ = meeting_router::jobs::enqueue(&meeting.id);
+    Ok(complete)
+}
+
+fn run_in(
+    state: &Path,
+    recordings: &Path,
+    meeting: &Meeting,
+    code: &str,
+    handle: &Handle,
+    transcriber: &dyn Fn() -> TranscriberFactory,
+) -> Result<bool, Failure> {
+    let _run = exclusive(state)?;
+    let target = Target::open(state, recordings, meeting)?;
+    {
+        let _labels = speaker_labels::lock(state, &target.id).map_err(|_| SAVE_FAILED)?;
+        target.settle(SAVE_FAILED)?;
+    }
+    let count = target.parts.len();
+    let mut lines = Vec::with_capacity(count);
+    let mut complete = true;
+    for (index, part) in target.parts.iter().enumerate() {
+        let scratch = tempfile::Builder::new()
+            .prefix("sidenote-retranscribe-")
+            .tempdir()
+            .map_err(|_| SAVE_FAILED)?;
+        let hint = LanguageHint {
+            declared: vec![code.to_owned()],
+            forced: Some(code.to_owned()),
+        };
+        let made = retranscribe(
+            &recordings.join(part),
+            scratch.path(),
+            hint,
+            transcriber(),
+            &handle.cancel,
+            |done, total| {
+                let part = (done * 100).checked_div(total).unwrap_or(0) as usize;
+                let percent = (index * 100 + part) / count;
+                handle
+                    .percent
+                    .store(percent.min(99) as u8, Ordering::Release);
+            },
+        )
+        .map_err(|error| match error {
+            RetranscribeError::Cancelled => Failure::Cancelled,
+            RetranscribeError::NoAudio => {
+                "This meeting has no saved audio, so it can't be transcribed again.".into()
+            }
+            RetranscribeError::Audio(error) | RetranscribeError::Engine(error) => {
+                crate::listener::log(&format!("retranscribe failed: {error}"));
+                "Could not transcribe this meeting again. Its transcript has not changed.".into()
+            }
+        })?;
+        for warning in &made.warnings {
+            crate::listener::log(&format!("retranscribe incomplete: {warning}"));
+            complete = false;
+        }
+        lines.push(made.entries);
+    }
+    if lines.iter().all(Vec::is_empty) {
+        return Err("No speech was found in this language. The transcript has not changed.".into());
+    }
+
+    target.check_idle()?;
+    let _labels = speaker_labels::lock(state, &target.id).map_err(|_| SAVE_FAILED)?;
+    let current = target.read().map_err(|_| SAVE_FAILED)?;
+    let next = Saved {
+        parts: current
+            .parts
+            .iter()
+            .zip(&lines)
+            .map(|(part, entries)| {
+                let mut old = [&part.live, &part.original].into_iter().flatten();
+                if entries.is_empty() && old.any(|text| !text.trim().is_empty()) {
+                    complete = false;
+                    return Ok(part.clone());
+                }
+                let mut raw = String::new();
+                for entry in entries {
+                    raw.push_str(&serde_json::to_string(entry)?);
+                    raw.push('\n');
+                }
+                Ok(PartFiles {
+                    id: part.id.clone(),
+                    original: part.original.is_some().then(|| raw.clone()),
+                    readable: (target.session.is_none() || part.readable.is_some())
+                        .then(|| notes::render_joined_transcript(&raw)),
+                    live: Some(raw),
+                    routed: None,
+                })
+            })
+            .collect::<io::Result<_>>()
+            .map_err(|_| SAVE_FAILED)?,
+        joined: None,
+        labels: speaker_labels::Labels::without_lines(&target.folder)
+            .ok()
+            .flatten()
+            .and_then(|labels| String::from_utf8(labels).ok()),
+        notes_job: None,
+    };
+    if !handle.start_saving() {
+        return Err(Failure::Cancelled);
+    }
+    target.replace(&current, &next, SAVE_FAILED)?;
+    Ok(complete)
+}
+
+/// Whether [`run`] can read the meeting: it ended here, and this device still has a recording of
+/// every part. A few metadata reads.
+pub fn has_audio(meeting: &Meeting) -> bool {
+    if meeting.device.is_some() {
+        return false;
+    }
+    let parts = meeting_parts::read(&super::state_dir(), &meeting.id)
+        .ok()
+        .flatten()
+        .map_or_else(
+            || vec![meeting.id.clone()],
+            |session| match session.ended_in_hex() {
+                true => Vec::new(),
+                false => session.parts.into_iter().map(|part| part.id).collect(),
+            },
+        );
+    let recordings = super::meetings_dir();
+    !parts.is_empty()
+        && parts.iter().all(|part| {
+            ["microphone.wav", "system.wav"].iter().any(|track| {
+                std::fs::metadata(recordings.join(part).join(track))
+                    .is_ok_and(|file| file.len() > 0)
+            })
+        })
+}
+
+/// Whether a swap stopped halfway. The meeting's notes and names wait until it is settled.
+pub(super) fn swap_pending(folder: &Path) -> bool {
+    folder.join(SWAPPING).is_file()
+}
+
+/// Whether [`restore`] has a transcript to bring back. Two metadata reads.
+pub fn has_previous(meeting: &Meeting) -> bool {
+    meeting.device.is_none()
+        && (swap_pending(&meeting.folder) || meeting.folder.join(PREVIOUS).is_file())
+}
+
+/// Swaps the transcript with the one the last run replaced, so restoring twice changes nothing.
+/// After a swap that stopped halfway it only undoes that one.
+/// The routed text comes back too, so this does not ask for routing.
+pub fn restore(meeting: &Meeting) -> Result<(), Failure> {
+    restore_in(&super::state_dir(), &super::meetings_dir(), meeting)
+}
+
+/// A saved list of other parts is not this meeting's, as an ended meeting gets no
+/// more parts.
+fn restore_in(state: &Path, recordings: &Path, meeting: &Meeting) -> Result<(), Failure> {
+    const FAILED: &str = "Could not restore the previous transcript. Try again.";
+    let _run = exclusive(state)?;
+    let target = Target::open(state, recordings, meeting)?;
+    let _labels = speaker_labels::lock(state, &target.id).map_err(|_| FAILED)?;
+    if target.settle(FAILED)? {
+        return Ok(());
+    }
+    let previous = target.kept(&target.folder.join(PREVIOUS)).ok_or(FAILED)?;
+    let current = target.read().map_err(|_| FAILED)?;
+    target.replace(&current, &previous, FAILED)
+}
+
+#[cfg(test)]
+#[path = "retranscribe_tests.rs"]
+mod tests;
