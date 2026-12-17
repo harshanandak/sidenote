@@ -8772,12 +8772,7 @@ fn home_and_tasks_keep_the_shared_ask_placement() {
 
 fn wait_for_memory_startup(rt: &mut Runtime<State>) {
     // Dev starts a Memory refresh at startup whose reply replaces the record list.
-    let deadline = Instant::now() + Duration::from_secs(2);
-    while rt.state.memory.refresh_pending || rt.state.memory.preview_running {
-        assert!(Instant::now() < deadline, "Memory update timed out");
-        std::thread::sleep(Duration::from_millis(1));
-        rt.update_if(|s, tx| poll(s, 0.0, tx));
-    }
+    memory::wait_for_workers(rt);
 }
 
 fn ask_memory_fixture(size: (f32, f32)) -> Runtime<State> {

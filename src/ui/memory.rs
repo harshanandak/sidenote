@@ -3026,6 +3026,15 @@ pub(super) fn sample_proposal() -> PendingProposal {
     .unwrap()
 }
 
+/// Waits for Memory workers' own events so a slow runner cannot fail on a clock.
+#[cfg(test)]
+pub(super) fn wait_for_workers(rt: &mut rune::Runtime<State>) {
+    while rt.state.memory.refresh_pending || rt.state.memory.preview_running {
+        let event = rt.state.events_rx.recv().unwrap();
+        rt.update(|s, _| s.apply_event(event));
+    }
+}
+
 #[cfg(test)]
 mod refresh_tests {
     use super::*;
@@ -4274,10 +4283,7 @@ mod refresh_tests {
 
     /// Waits for the workers' own results, so a slow machine cannot fail it.
     fn wait_memory(rt: &mut Runtime<State>) {
-        while rt.state.memory.refresh_pending || rt.state.memory.preview_running {
-            let event = rt.state.events_rx.recv().unwrap();
-            rt.update(|s, _| s.apply_event(event));
-        }
+        wait_for_workers(rt);
         rt.settle_all();
         rt.frame(0.0);
     }
