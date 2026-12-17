@@ -49,14 +49,14 @@ fn round_trip<E: Entity + Eq>(payload: E, deleted: bool) {
         entity: record,
     };
     let wire = serde_json::to_value(&versioned).unwrap();
-    assert_eq!(wire["entity"]["schema"], 1);
+    assert_eq!(wire["entity"]["schema"], E::SCHEMA);
     assert_eq!(wire["entity"]["deleted"], deleted);
     assert_eq!(
         serde_json::from_value::<Versioned<E>>(wire.clone()).unwrap(),
         versioned
     );
     let mut newer = wire["entity"].clone();
-    newer["schema"] = json!(2);
+    newer["schema"] = json!(E::SCHEMA + 1);
     newer["data"] = json!("new shape unknown to this reader");
     assert!(
         serde_json::from_value::<Envelope<E>>(newer)

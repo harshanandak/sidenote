@@ -97,7 +97,7 @@
 
   "src/core/asr/onnx/indic_tests.rs": "4b17ace8ef158174d37f689d5a0c833f6757ba7d405d72b241d6b258bccae811",
 
-  "src/core/asr/onnx/linux_tests.rs": "d1ad528c17d3d759942045af1436a86d553e42725cd2e78857822fdfb1a66e03",
+  "src/core/asr/onnx/linux_tests.rs": "bb41e9c389699faaa8fa3327add46e8faf7d7fdada239153ec7a3e1b03a06f63",
 
   "src/core/background_tests.rs": "44caf8f5c692a942868b59a4cc94dab842826cede10703930e7e6aae49182c03",
 
@@ -118,6 +118,8 @@
   "src/core/engine_settings/recovery_tests.rs": "825f218c59f6347de0890ab2b694b35abf0ee35b001e23c85c4a99e4775a0a6d",
 
   "src/core/file_reads.rs": "62d24f85186544aa1a6c7741a42a61ef9eaa3fed620400ac14529ab2cda7ddc5",
+
+  "src/core/graph_version.rs": "3fdf1285610466ed1e0df071831e23c0fc9480950807a45b9668264ce7a81997",
 
   "src/core/growing_wav.rs": "3e0665ac2a0e96663a46fa73cf650912ffa667ff5690afeebc8972026e8c054d",
 

@@ -37,7 +37,7 @@ fn knowledge_chat_fixtures_use_c1_wire_shapes() {
         assert!(envelope.data.text.as_inline().is_some());
     }
     for envelope in threads.values() {
-        assert_eq!(envelope.schema(), 1);
+        assert_eq!(envelope.schema(), ChatThread::SCHEMA);
         assert_eq!(envelope.id.to_string().len(), 36);
         assert_eq!(envelope.workspace_id.to_string().len(), 36);
         assert!(matches!(&envelope.created_by, Actor::Device(_)));
