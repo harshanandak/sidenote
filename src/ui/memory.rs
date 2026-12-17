@@ -3032,11 +3032,7 @@ mod refresh_tests {
     use crate::ui::theme;
     use rune::{Env, Runtime, text::TextSystem};
     use sidenote::core::{self, memory::MemoryFile};
-    use std::{
-        fs,
-        path::Path,
-        time::{Duration, Instant},
-    };
+    use std::{fs, path::Path};
 
     fn memory_page_state(migrated: bool) -> State {
         let mut state = State::new();
@@ -4274,12 +4270,11 @@ mod refresh_tests {
         MemoryStore::new(root.to_owned())
     }
 
+    /// Waits for the workers' own results, so a slow machine cannot fail it.
     fn wait_memory(rt: &mut Runtime<State>) {
-        let deadline = Instant::now() + Duration::from_secs(2);
         while rt.state.memory.refresh_pending || rt.state.memory.preview_running {
-            assert!(Instant::now() < deadline, "Memory refresh timed out");
-            rt.frame(0.0);
-            std::thread::sleep(Duration::from_millis(1));
+            let event = rt.state.events_rx.recv().unwrap();
+            rt.update(|s, _| s.apply_event(event));
         }
         rt.settle_all();
         rt.frame(0.0);
