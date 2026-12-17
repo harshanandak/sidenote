@@ -1221,6 +1221,7 @@ mod tests {
     fn the_sidebar_and_page_slide_on_one_edge_then_the_window_idles() {
         const FRAME: f64 = 1.0 / 60.0;
         let mut rt = new_meeting_runtime(1334.0, true);
+        own_prefs(&mut rt);
         rt.state.sidebar_open.set(true);
         settle(&mut rt);
         let (x, y) = rt.find("nav-collapse").unwrap();
