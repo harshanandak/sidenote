@@ -225,6 +225,8 @@ pub(super) fn forget_entries(path: &Path) {
         }
     });
 }
+/// List a folder. If an entry disappears meanwhile, list once more: the writer that removed it
+/// had already published its replacement, so entries missing from the second listing are skipped.
 pub fn entries(path: &Path) -> io::Result<Vec<Arc<fs::DirEntry>>> {
     if let Some(cached) =
         CACHE.with(|c| c.borrow().as_ref().and_then(|c| c.dirs.get(path).cloned()))
@@ -241,7 +243,9 @@ pub fn entries(path: &Path) -> io::Result<Vec<Arc<fs::DirEntry>>> {
             Ok(_) => {}
         }
         let mut out = Vec::new();
-        for (n, e) in fs::read_dir(path)?.enumerate() {
+        let mut relisted = false;
+        let mut listing = fs::read_dir(path)?.enumerate();
+        while let Some((n, e)) = listing.next() {
             if n >= ENTRIES_MAX {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
@@ -249,7 +253,17 @@ pub fn entries(path: &Path) -> io::Result<Vec<Arc<fs::DirEntry>>> {
                 ));
             }
             let e = e?;
-            let m = fs::symlink_metadata(e.path())?;
+            let m = match fs::symlink_metadata(e.path()) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    if !relisted {
+                        relisted = true;
+                        out.clear();
+                        listing = fs::read_dir(path)?.enumerate();
+                    }
+                    continue;
+                }
+                m => m?,
+            };
             if !crate::platform::linked(&m) && (m.is_file() || m.is_dir()) {
                 out.push(Arc::new(e));
             } else {

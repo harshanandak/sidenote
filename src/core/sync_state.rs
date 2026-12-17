@@ -262,7 +262,7 @@ fn parse_journal(bytes: &[u8], owner: &str, store: Option<&str>) -> io::Result<J
 fn entries(path: &Path) -> io::Result<Vec<std::sync::Arc<fs::DirEntry>>> {
     store_io::reject_reparse(path)?;
     super::file_reads::entries(path).map_err(|e| {
-        if matches!(e.raw_os_error(), Some(32 | 33)) || e.kind() == io::ErrorKind::NotFound {
+        if matches!(e.raw_os_error(), Some(32 | 33)) {
             e
         } else {
             invalid("Could not read the saved data")
@@ -270,19 +270,21 @@ fn entries(path: &Path) -> io::Result<Vec<std::sync::Arc<fs::DirEntry>>> {
     })
 }
 fn read_view(root: &Path, store: &str, own: &str) -> io::Result<View> {
-    for attempt in 0..3 {
-        let again = attempt < 2;
-        match read_view_once(root, store, own, again) {
-            Err(error) if again && error.kind() == io::ErrorKind::NotFound => continue,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                return Err(invalid("Could not read the saved data"));
-            }
-            result => return result,
+    let mut relisted = BTreeSet::new();
+    loop {
+        if let Some(view) = read_view_once(root, store, own, &mut relisted)? {
+            return Ok(view);
         }
     }
-    unreachable!()
 }
-fn read_view_once(root: &Path, store: &str, own: &str, retry_missing: bool) -> io::Result<View> {
+/// Compaction publishes replacements before it removes a journal. A missing journal therefore asks
+/// for a new listing (`None`); one missing from a folder already in `relisted` is superseded.
+fn read_view_once(
+    root: &Path,
+    store: &str,
+    own: &str,
+    relisted: &mut BTreeSet<PathBuf>,
+) -> io::Result<Option<View>> {
     let mut view = View::default();
     let mut files = Vec::new();
     let mut total = 0u64;
@@ -341,11 +343,13 @@ fn read_view_once(root: &Path, store: &str, own: &str, retry_missing: bool) -> i
     for (path, name) in files {
         match read_journal(&path, &name, Some(store)) {
             Ok(j) => view.merge(&j),
-            Err(e) if retry_missing && e.kind() == io::ErrorKind::NotFound => {
-                if let Some(folder) = path.parent() {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                if let Some(folder) = path.parent()
+                    && relisted.insert(folder.into())
+                {
                     super::file_reads::forget_entries(folder);
+                    return Ok(None);
                 }
-                return Err(e);
             }
             Err(e) => {
                 super::file_reads::error(&path, &e);
@@ -354,7 +358,7 @@ fn read_view_once(root: &Path, store: &str, own: &str, retry_missing: bool) -> i
             }
         }
     }
-    Ok(view)
+    Ok(Some(view))
 }
 
 type CompactOrder = (u64, String, std::cmp::Reverse<usize>);
@@ -2846,6 +2850,7 @@ mod tests {
                 }],
             );
         }
+        let baseline = read_view(root.path(), "all.json", &own)?;
         let compact_root = root.path().to_owned();
         let compact_own = own.clone();
         let (ready, wait) = std::sync::mpsc::channel();
@@ -2856,12 +2861,14 @@ mod tests {
             let _lock = store_io::lock(&lock_path)?;
             let mut signaled = false;
             compact_store(&compact_root, "all.json", &compact_own, 0, true, |stage| {
-                if matches!(stage, CompactStage::Unlinked) && !signaled {
-                    signaled = true;
-                    ready
-                        .send(())
-                        .map_err(|_| io::Error::other("reader stopped"))?;
-                    std::thread::sleep(std::time::Duration::from_millis(25));
+                if matches!(stage, CompactStage::Unlinked) {
+                    if !signaled {
+                        signaled = true;
+                        ready
+                            .send(())
+                            .map_err(|_| io::Error::other("reader stopped"))?;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(1));
                 }
                 Ok(())
             })?;
@@ -2869,8 +2876,12 @@ mod tests {
         });
         wait.recv_timeout(std::time::Duration::from_secs(10))
             .map_err(|error| io::Error::other(error.to_string()))?;
-        for _ in 0..50 {
-            read_view(root.path(), "all.json", &own)?;
+        let mut reads = 0;
+        while reads < 50 || !worker.is_finished() {
+            let view = read_view(root.path(), "all.json", &own)?;
+            assert!(!view.own_bad && view.warnings.is_empty());
+            assert_same_view(&view, &baseline);
+            reads += 1;
         }
         worker
             .join()
