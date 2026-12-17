@@ -366,12 +366,23 @@ fn unreadable_peer_blocks_merge_and_undo_and_backup_guards_preserve_on_uncertain
     assert!(store.undo_org_merge(&op_ab).is_err());
 
     fs::remove_file(&corrupt)?;
+    fs::remove_dir_all(root.path().join("state").join(device(2)))?;
     super::super::store_io::publish_fault::arm();
-    assert!(store.merge_orgs("b", "c").is_err());
+    let err = store.merge_orgs("b", "c").unwrap_err();
+    assert_eq!(err.to_string(), "simulated post-link publish failure");
     let backups: Vec<_> = fs::read_dir(root.path().join("local/org-ops"))?
         .flatten()
         .collect();
     assert_eq!(backups.len(), 2);
+
+    store.update_org("d", |o| o.name = "Delta".into())?;
+    super::super::store_io::publish_fault::arm_before_link();
+    let pre_err = store.merge_orgs("c", "d").unwrap_err();
+    assert_eq!(pre_err.to_string(), "simulated pre-link publish failure");
+    let backups_after_pre: Vec<_> = fs::read_dir(root.path().join("local/org-ops"))?
+        .flatten()
+        .collect();
+    assert_eq!(backups_after_pre.len(), 2);
 
     let oversized = vec![b'x'; BACKUP_MAX as usize + 1];
     assert!(write_verified_backup(root.path(), "oversized-op", &oversized).is_err());

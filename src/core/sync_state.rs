@@ -3006,7 +3006,15 @@ mod tests {
             )
             .unwrap_err();
         assert!(err.to_string().contains("Store byte limit exceeded"));
-        assert!(own_journal_paths(root.path(), &session.own, "organizations.json").is_empty());
+        let dir = root
+            .path()
+            .join("state")
+            .join(&session.own)
+            .join(hash("organizations.json".as_bytes()));
+        assert!(
+            !dir.exists()
+                || own_journal_paths(root.path(), &session.own, "organizations.json").is_empty()
+        );
         Ok(())
     }
 }
