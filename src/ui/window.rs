@@ -97,6 +97,16 @@ pub(super) fn request_close(state: &mut State, tx: &mut rune::Tx) -> bool {
     safe
 }
 
+#[cfg(test)]
+pub(super) fn reset_close_accepted() {
+    CLOSE_ACCEPTED.set(false);
+}
+
+#[cfg(test)]
+pub(super) fn close_accepted() -> bool {
+    CLOSE_ACCEPTED.get()
+}
+
 fn rune_close(state: &mut State, tx: &mut rune::Tx) {
     // Rune hides a kept-alive window before invoking its close hook.
     if !request_close(state, tx)
@@ -115,60 +125,109 @@ pub(super) fn shown() -> bool {
     WINDOW.get().is_none_or(rune::AppHandle::is_visible)
 }
 
-#[cfg(all(windows, test))]
+#[cfg(test)]
 mod close_tests {
     use super::*;
+    #[cfg(windows)]
     use crate::ui::live::{Live, Phase};
-    use std::{
-        fs,
-        os::windows::process::CommandExt,
-        path::{Path, PathBuf},
-        process::Command,
-    };
+    use std::{fs, path::PathBuf, process::Command};
+    #[cfg(windows)]
+    use std::{os::windows::process::CommandExt, path::Path};
+    #[cfg(not(windows))]
+    trait CreationFlags {
+        fn creation_flags(&mut self, _: u32) -> &mut Self;
+    }
+    #[cfg(not(windows))]
+    impl CreationFlags for Command {
+        fn creation_flags(&mut self, _: u32) -> &mut Self {
+            self
+        }
+    }
+    #[cfg(windows)]
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DestroyWindow, HWND_MESSAGE, SendMessageW, WM_CLOSE,
     };
 
     const DRAFT: &str = "Workshop notes with an unsaved edit";
 
+    #[derive(Clone, Copy)]
+    enum DraftKind {
+        #[cfg(windows)]
+        Live {
+            refuse_save: bool,
+        },
+        MemoryComment,
+    }
+
+    #[test]
+    fn accessible_close_reopens_with_an_unsaved_memory_comment() {
+        run_offscreen(
+            "accessible_close_reopens_with_an_unsaved_memory_comment",
+            false,
+            DraftKind::MemoryComment,
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn native_close_keeps_the_unsaved_memory_comment_open() {
+        run_offscreen(
+            "native_close_keeps_the_unsaved_memory_comment_open",
+            true,
+            DraftKind::MemoryComment,
+        );
+    }
+
+    #[cfg(windows)]
     #[test]
     fn accessible_close_reopens_with_an_unsaved_draft() {
         run_offscreen(
             "accessible_close_reopens_with_an_unsaved_draft",
             false,
-            true,
+            DraftKind::Live { refuse_save: true },
         );
     }
 
+    #[cfg(windows)]
     #[test]
     fn native_close_keeps_the_unsaved_draft_open() {
-        run_offscreen("native_close_keeps_the_unsaved_draft_open", true, true);
+        run_offscreen(
+            "native_close_keeps_the_unsaved_draft_open",
+            true,
+            DraftKind::Live { refuse_save: true },
+        );
     }
 
+    #[cfg(windows)]
     #[test]
     fn accessible_close_accepts_a_saved_draft_without_reopening() {
         run_offscreen(
             "accessible_close_accepts_a_saved_draft_without_reopening",
             false,
-            false,
+            DraftKind::Live { refuse_save: false },
         );
     }
 
+    #[cfg(windows)]
     #[test]
     fn native_close_accepts_a_saved_draft_without_reopening() {
         run_offscreen(
             "native_close_accepts_a_saved_draft_without_reopening",
             true,
-            false,
+            DraftKind::Live { refuse_save: false },
         );
     }
 
+    #[cfg(windows)]
     #[test]
     fn accepted_close_requests_quit_and_saves_only_once() {
         CLOSE_ACCEPTED.set(false);
         crate::test_paths::isolate();
         let root = tempfile::tempdir().unwrap();
-        let mut state = draft_state(root.path().to_owned());
+        let mut state = draft_state(
+            root.path().to_owned(),
+            DraftKind::Live { refuse_save: false },
+        );
         let mut first = rune::Tx::default();
         let mut quit = rune::Tx::default();
         quit.quit();
@@ -186,14 +245,28 @@ mod close_tests {
         CLOSE_ACCEPTED.set(false);
     }
 
-    fn draft_state(root: PathBuf) -> State {
+    fn draft_state(root: PathBuf, kind: DraftKind) -> State {
         let mut state = State::new();
         state.store.root = root;
-        state.live = Some(Live::scene(Phase::Recording, None));
-        state.live_notes = rune::TextEdit::new(DRAFT);
+        match kind {
+            #[cfg(windows)]
+            DraftKind::Live { .. } => {
+                state.live = Some(Live::scene(Phase::Recording, None));
+                state.live_notes = rune::TextEdit::new(DRAFT);
+            }
+            DraftKind::MemoryComment => {
+                state.go_home();
+                state.config.features.memory = true;
+                state.memory_open = true;
+                state.memory.migrated = true;
+                state.memory.proposals = vec![crate::ui::memory::sample_proposal()];
+                state.memory.set_unsaved_comment_for_test("sample", DRAFT);
+            }
+        }
         state
     }
 
+    #[cfg(windows)]
     fn saved_drafts(root: &Path) -> Vec<String> {
         fs::read_dir(root.join("unsaved-notes"))
             .unwrap()
@@ -201,7 +274,7 @@ mod close_tests {
             .collect()
     }
 
-    fn run_offscreen(test: &str, native: bool, refuse_save: bool) {
+    fn run_offscreen(test: &str, native: bool, kind: DraftKind) {
         const FLAG: &str = "SIDENOTE_CLOSE_ROUTE_TEST";
         if std::env::var(FLAG).as_deref() != Ok(test) {
             let output = Command::new(std::env::current_exe().unwrap())
@@ -226,13 +299,20 @@ mod close_tests {
         CLOSE_ACCEPTED.set(false);
         crate::test_paths::isolate();
         let root = tempfile::tempdir().unwrap();
-        if refuse_save {
-            fs::write(
-                root.path().join("unsaved-notes"),
-                "block the recovery directory",
-            )
-            .unwrap();
-        }
+        let refuse_save = match kind {
+            #[cfg(windows)]
+            DraftKind::Live { refuse_save } => {
+                if refuse_save {
+                    fs::write(
+                        root.path().join("unsaved-notes"),
+                        "block the recovery directory",
+                    )
+                    .unwrap();
+                }
+                refuse_save
+            }
+            DraftKind::MemoryComment => true,
+        };
         let backdrop = root.path().join("backdrop.png");
         fs::write(
             &backdrop,
@@ -241,46 +321,63 @@ mod close_tests {
         .unwrap();
         let tree = root.path().join("close-tree.json");
         let state_root = root.path().to_owned();
-        let mut spec = rune::AppSpec::new("Close test", (300.0, 150.0), State::new, |state, _| {
-            rune::el().child(rune::text(
-                if state.live.as_ref().is_some_and(|live| live.close_failed) {
-                    state.live_notes.text.clone()
-                } else {
-                    String::new()
-                },
-            ))
-        });
+        let mut spec = match kind {
+            #[cfg(windows)]
+            DraftKind::Live { .. } => {
+                rune::AppSpec::new("Close test", (300.0, 150.0), State::new, |state, _| {
+                    rune::el().child(rune::text(
+                        if state.live.as_ref().is_some_and(|live| live.close_failed) {
+                            state.live_notes.text.clone()
+                        } else {
+                            String::new()
+                        },
+                    ))
+                })
+            }
+            DraftKind::MemoryComment => {
+                rune::AppSpec::new("Close test", (900.0, 640.0), State::new, crate::ui::view)
+            }
+        };
         spec.setup = Some(if native {
-            |_, _| {
-                let handle = WINDOW.get().unwrap();
-                let class: Vec<u16> = "STATIC".encode_utf16().chain([0]).collect();
-                // A message-only window executes the actual subclass without a visible desktop.
-                unsafe {
-                    let hwnd = CreateWindowExW(
-                        0,
-                        class.as_ptr(),
-                        std::ptr::null(),
-                        0,
-                        0,
-                        0,
-                        0,
-                        0,
-                        HWND_MESSAGE,
-                        std::ptr::null_mut(),
-                        std::ptr::null_mut(),
-                        std::ptr::null(),
-                    );
-                    assert!(!hwnd.is_null());
-                    protect_close(hwnd as isize, handle).unwrap();
-                    SendMessageW(hwnd, WM_CLOSE, 0, 0);
-                    assert_ne!(DestroyWindow(hwnd), 0);
+            #[cfg(windows)]
+            {
+                |_, _| {
+                    let handle = WINDOW.get().unwrap();
+                    let class: Vec<u16> = "STATIC".encode_utf16().chain([0]).collect();
+                    unsafe {
+                        let hwnd = CreateWindowExW(
+                            0,
+                            class.as_ptr(),
+                            std::ptr::null(),
+                            0,
+                            0,
+                            0,
+                            0,
+                            0,
+                            HWND_MESSAGE,
+                            std::ptr::null_mut(),
+                            std::ptr::null_mut(),
+                            std::ptr::null(),
+                        );
+                        assert!(!hwnd.is_null());
+                        protect_close(hwnd as isize, handle).unwrap();
+                        SendMessageW(hwnd, WM_CLOSE, 0, 0);
+                        assert_ne!(DestroyWindow(hwnd), 0);
+                    }
                 }
             }
+            #[cfg(not(windows))]
+            unreachable!("native close test is Windows-only")
         } else {
             |_, _| WINDOW.get().unwrap().update(|_, tx| tx.close_window())
         });
-        let app = rune::App::new(spec).init(move || draft_state(state_root));
+        let app = rune::App::new(spec).init(move || draft_state(state_root, kind));
         let handle = app.handle();
+        let size = match kind {
+            #[cfg(windows)]
+            DraftKind::Live { .. } => "400x250",
+            DraftKind::MemoryComment => "900x640",
+        };
         let report = configure(app)
             .args([
                 "sidenote".into(),
@@ -289,7 +386,7 @@ mod close_tests {
                 "--tree".into(),
                 tree.to_string_lossy().into_owned(),
                 "--size".into(),
-                "400x250".into(),
+                size.into(),
                 "--scale".into(),
                 "1".into(),
             ])
@@ -301,8 +398,8 @@ mod close_tests {
             assert!(!CLOSE_ACCEPTED.get());
         } else {
             assert!(CLOSE_ACCEPTED.get());
+            #[cfg(windows)]
             assert_eq!(saved_drafts(root.path()), [DRAFT]);
-            // A virtual desktop runs Close but leaves Tx::quit to its host.
             assert_eq!(handle.is_visible(), native);
             let frames = report
                 .expect("desktop run returns headless report")

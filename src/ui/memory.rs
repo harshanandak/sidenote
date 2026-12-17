@@ -36,6 +36,8 @@ mod layout;
 mod ledger;
 mod matrix;
 pub(super) mod settled;
+#[cfg(test)]
+mod unsaved_close_tests;
 
 /// A claim not confirmed for this many days is suggested for review. Information only: age
 /// never changes a claim.
