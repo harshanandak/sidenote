@@ -30,6 +30,10 @@ const PREVIOUS: &str = "previous-transcript.json";
 /// outlives only a swap that stopped halfway, which [`Target::settle`] then undoes.
 const SWAPPING: &str = "previous-transcript.swap.json";
 const PREVIOUS_MAX: u64 = 4 * live::ROLLING_MAX_BYTES;
+#[cfg(test)]
+thread_local! {
+    static TEST_MAX: std::cell::Cell<u64> = const { std::cell::Cell::new(PREVIOUS_MAX) };
+}
 const LIVE: &str = "transcript.ndjson";
 const ORIGINAL: &str = "hex-original/transcript.ndjson";
 const READABLE: &str = "english-transcript.md";
@@ -38,6 +42,7 @@ const SAVE_FAILED: &str =
     "Could not save the new transcript. The meeting still has the one it had.";
 pub(super) const RESTORE_FIRST: &str =
     "A change of transcript did not finish. Choose Restore previous transcript first.";
+const TOO_LONG: &str = "This transcript is too long to keep a copy of, so it was not replaced.";
 const BUSY: &str = "Sidenote is still working on this meeting. Try again when it finishes.";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -171,6 +176,11 @@ struct PartFiles {
     original: Option<String>,
     readable: Option<String>,
     routed: Option<String>,
+    /// Which transcript the router last saw, and whether it was edited.
+    source: Option<String>,
+    /// The router still had to read this transcript.
+    #[serde(default)]
+    waiting: bool,
 }
 
 /// Everything a run replaces.
@@ -193,7 +203,7 @@ fn read_text(path: &Path) -> io::Result<Option<String>> {
     }
 }
 
-fn put_text(path: &Path, text: Option<&str>) -> io::Result<()> {
+pub(super) fn put_text(path: &Path, text: Option<&str>) -> io::Result<()> {
     match text {
         Some(text) => store_io::atomic_write(path, text.as_bytes()),
         None => match std::fs::remove_file(path) {
@@ -217,7 +227,11 @@ fn snapshot(saved: &Saved) -> Option<Vec<u8>> {
         return None;
     }
     let bytes = serde_json::to_vec(saved).ok()?;
-    (bytes.len() as u64 <= PREVIOUS_MAX).then_some(bytes)
+    #[cfg(not(test))]
+    let max = PREVIOUS_MAX;
+    #[cfg(test)]
+    let max = TEST_MAX.get();
+    (bytes.len() as u64 <= max).then_some(bytes)
 }
 
 /// An error after the file has moved still counts as moved.
@@ -302,10 +316,6 @@ impl<'a> Target<'a> {
         }
     }
 
-    fn routed(&self, part: &str) -> PathBuf {
-        meeting_router::jobs::destination(self.state, part)
-    }
-
     fn read(&self) -> io::Result<Saved> {
         let parts = self
             .parts
@@ -317,7 +327,9 @@ impl<'a> Target<'a> {
                     live: read_text(&folder.join(LIVE))?,
                     original: read_text(&folder.join(ORIGINAL))?,
                     readable: read_text(&folder.join(READABLE))?,
-                    routed: read_text(&self.routed(id))?,
+                    routed: read_text(&meeting_router::jobs::destination(self.state, id))?,
+                    source: read_text(&notes::source::path(self.state, id))?,
+                    waiting: meeting_router::jobs::waiting(self.state, id),
                 })
             })
             .collect::<io::Result<_>>()?;
@@ -346,7 +358,17 @@ impl<'a> Target<'a> {
             put_text(&folder.join(LIVE), part.live.as_deref())?;
             put_text(&folder.join(ORIGINAL), part.original.as_deref())?;
             put_text(&folder.join(READABLE), part.readable.as_deref())?;
-            put_text(&self.routed(&part.id), part.routed.as_deref())?;
+            put_text(
+                &notes::source::path(self.state, &part.id),
+                part.source.as_deref(),
+            )?;
+            meeting_router::jobs::swap_reading(
+                self.state,
+                self.recordings,
+                &part.id,
+                part.routed.as_deref(),
+                part.waiting,
+            )?;
         }
         put_text(
             &self.folder.join(speaker_labels::FILE),
@@ -364,6 +386,19 @@ impl<'a> Target<'a> {
     fn put_back_notes(&self, before: &Saved, replaced: bool) -> io::Result<()> {
         let job = before.notes_job.as_deref();
         notes::queue::put_back(self.state, &self.folder, &self.id, job, replaced)
+    }
+
+    /// Whether [`restore`] can keep a copy of what is now on disk, which for a meeting of several
+    /// parts includes joined text that was not there before the swap.
+    fn check_restorable(&self) -> io::Result<()> {
+        let saved = Saved {
+            notes_job: read_text(&notes::queue::job_path(self.state, &self.id))?,
+            ..self.read()?
+        };
+        match snapshot(&saved) {
+            Some(_) => Ok(()),
+            None => Err(io::ErrorKind::FileTooLarge.into()),
+        }
     }
 
     /// Doing this twice, or after a stop partway through, ends the same.
@@ -401,9 +436,7 @@ impl<'a> Target<'a> {
             ..current.clone()
         };
         let (Some(saved), Some(_)) = (snapshot(&before), snapshot(next)) else {
-            return Err(
-                "This transcript is too long to keep a copy of, so it was not replaced.".into(),
-            );
+            return Err(TOO_LONG.into());
         };
         if !recording_guard::hidden(self.state, &self.folder, &self.id) {
             recording_guard::keep_in(self.state, &self.id).map_err(|_| failed)?;
@@ -415,6 +448,7 @@ impl<'a> Target<'a> {
         let swapped = put_text(&job, None)
             .and_then(|()| self.put(next))
             .and_then(|()| self.put_back_notes(&before, true))
+            .and_then(|()| self.check_restorable())
             .and_then(|()| promote(&swapping, &previous));
         swapped.map_err(|error| {
             let undone = self.undo(&before);
@@ -423,7 +457,9 @@ impl<'a> Target<'a> {
                 error.kind(),
                 undone.is_ok()
             ));
-            if undone.is_ok() {
+            if undone.is_ok() && error.kind() == io::ErrorKind::FileTooLarge {
+                TOO_LONG.into()
+            } else if undone.is_ok() {
                 failed.into()
             } else {
                 "Could not save the new transcript. Choose Restore previous transcript to get the old one back."
@@ -546,7 +582,7 @@ fn run_in(
                     readable: (target.session.is_none() || part.readable.is_some())
                         .then(|| notes::render_joined_transcript(&raw)),
                     live: Some(raw),
-                    routed: None,
+                    ..PartFiles::default()
                 })
             })
             .collect::<io::Result<_>>()

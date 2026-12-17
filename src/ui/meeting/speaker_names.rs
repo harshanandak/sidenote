@@ -6,7 +6,7 @@ use crate::ui::kit::{
     dialog::{dialog, dialog_field},
     segmented::{SegmentedVariant, segment, segment_label, segmented_track},
 };
-use sidenote::core::speaker_labels::{self, Change};
+use sidenote::core::speaker_labels::{self, Change, Words};
 use std::ops::RangeInclusive;
 
 const MAX_SUGGESTED: usize = 6;
@@ -14,6 +14,7 @@ const MAX_SUGGESTED: usize = 6;
 pub(in crate::ui) struct Naming {
     meeting: String,
     shown: String,
+    words: Words,
     /// The seconds the pressed paragraph covers, when its lines have times to find them by.
     seconds: Option<RangeInclusive<u64>>,
     here: bool,
@@ -79,6 +80,7 @@ impl State {
             meeting: m.id.clone(),
             given: speaker_labels::is_given(&m.folder, shown),
             shown: shown.into(),
+            words: Words::of(&m.transcript_raw),
             here: you,
             seconds,
             others,
@@ -103,7 +105,7 @@ impl State {
             Some(seconds) if naming.here => Change::Lines(seconds.clone(), name),
             _ => Change::Everywhere(name),
         };
-        match speaker_labels::change(m, &naming.shown, change) {
+        match speaker_labels::change(m, &naming.shown, naming.words, change) {
             Ok(()) => {
                 self.meeting_ui.naming = None;
                 self.request_refresh();
