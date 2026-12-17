@@ -1359,6 +1359,7 @@ impl State {
                 true
             }
             Err(error) => {
+                eprintln!("DEBUGXX {error:?}");
                 if let Some(meeting_parts::NotesBlocked::Unusable(parts)) =
                     meeting_parts::NotesBlocked::of(&error)
                 {
