@@ -307,6 +307,24 @@ fn malformed_registers_are_reported_and_the_rest_of_the_snapshot_loads() -> io::
     assert!(!snapshot.teams.contains_key("t1"));
     assert_eq!(snapshot.problems.len(), 1);
     assert!(snapshot.problems[0].contains("team_core:t1"));
+
+    let peer_graph = root
+        .path()
+        .join("state")
+        .join(device(2))
+        .join(blake3::hash(GRAPH_STORE.as_bytes()).to_hex().as_str());
+    fs::create_dir_all(&peer_graph)?;
+    fs::write(peer_graph.join("bad.json"), b"{")?;
+    let snapshot = store.graph_snapshot()?;
+    assert!(snapshot.people.contains_key("p1"));
+    assert!(
+        snapshot
+            .problems
+            .iter()
+            .any(|problem| problem.contains(GRAPH_STORE)),
+        "{:?}",
+        snapshot.problems
+    );
     Ok(())
 }
 

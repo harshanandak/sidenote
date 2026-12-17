@@ -67,9 +67,19 @@ fn read<T: Payload>(
 
 impl GraphSnapshot {
     pub fn load(root: &Path) -> io::Result<Arc<Self>> {
-        let graph: Store = super::super::sync_state::load(root, GRAPH_STORE)?;
-        let links: Store = super::super::sync_state::load(root, LINK_STORE)?;
+        let (graph, graph_incomplete): (Store, bool) =
+            super::super::sync_state::load_report(root, GRAPH_STORE)?;
+        let (links, links_incomplete): (Store, bool) =
+            super::super::sync_state::load_report(root, LINK_STORE)?;
         let mut problems = Vec::new();
+        for (incomplete, store) in [
+            (graph_incomplete, GRAPH_STORE),
+            (links_incomplete, LINK_STORE),
+        ] {
+            if incomplete {
+                problems.push(format!("Some synced records in {store} could not be read"));
+            }
+        }
         Ok(Arc::new(Self {
             people: read(&graph, &mut problems, false),
             person_names: read(&graph, &mut problems, false),
