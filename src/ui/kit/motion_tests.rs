@@ -19,11 +19,13 @@ struct Demo {
 
 type View = fn(&Demo, &mut Cx<Demo>) -> El;
 
+/// `settle_all` lands the next commit, so a frame must use it up before a test acts.
 fn runtime(view: View) -> Runtime<Demo> {
     let text = TextSystem::new(theme::fonts(), (theme::SANS, "Inter"));
     let mut rt = Runtime::with_text(Demo::default(), view, (400.0, 300.0), Env::default(), text);
     rt.frame(0.0);
     rt.settle_all();
+    rt.frame(0.0);
     rt
 }
 
