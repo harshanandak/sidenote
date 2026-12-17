@@ -359,6 +359,10 @@ impl AudioSource for ProcessLoopbackCapture {
         if let Some(error) = self.failure.take()
             && self.all_failed().is_some()
         {
+            if let Some(rest) = self.mix(true) {
+                self.failure = Some(error);
+                return rest;
+            }
             return self.fail(error);
         }
         if self.all_failed().is_some() {
@@ -402,6 +406,14 @@ impl AudioSource for ProcessLoopbackCapture {
     fn stop(&mut self) {
         self.stopped = true;
         self.stop_captures();
+    }
+
+    fn drain_pending(&mut self) -> Vec<Packet> {
+        let mut out = Vec::new();
+        while let Some(SourceEvent::Packet(packet)) = self.mix(true) {
+            out.push(packet);
+        }
+        out
     }
 }
 
@@ -1224,6 +1236,35 @@ mod tests {
             source.recv(Duration::from_millis(50)),
             SourceEvent::Failed("session read failed".to_owned())
         );
+    }
+
+    #[test]
+    fn stop_drains_every_sparse_burst_without_rechecking_the_watch() {
+        let mut source = unchecked_source();
+        let clock = Instant::now();
+        source.mixer = Mixer::new(clock);
+        let mut lane = Lane::default();
+        source.mixer.place(
+            &mut lane,
+            clock + Duration::from_millis(500),
+            &[0.25; 1_600],
+        );
+        source.mixer.place(
+            &mut lane,
+            clock + Duration::from_millis(5_500),
+            &[0.25; 1_600],
+        );
+        source.ended.push(lane);
+        let first = match source.recv(Duration::ZERO) {
+            SourceEvent::Packet(packet) => packet,
+            other => panic!("expected first sparse burst, got {other:?}"),
+        };
+        let rest = source.drain_pending();
+        assert_eq!(first.samples.len(), 1_600);
+        assert_eq!(first.arrival_us, 500_000);
+        assert_eq!(rest.len(), 1);
+        assert_eq!(rest[0].samples.len(), 1_600);
+        assert_eq!(rest[0].arrival_us, 5_500_000);
     }
 
     #[test]

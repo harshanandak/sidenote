@@ -1411,34 +1411,9 @@ fn run_capture(sources: SourcePair, context: CaptureContext) {
                     continue;
                 }
             };
+            let mut packets = Vec::new();
             match event {
-                SourceEvent::Packet(mut packet) => {
-                    if paused.load(Ordering::Acquire) {
-                        levels.store(pipeline.source, 0.0);
-                        pipeline.interrupted = None;
-                        if packet.resumed {
-                            pipeline.resampler_stale = true;
-                        }
-                        continue;
-                    }
-                    if !pause_clock.exclude_paused(&mut packet) {
-                        if packet.resumed {
-                            pipeline.resampler_stale = true;
-                        }
-                        continue;
-                    }
-                    pipeline.origin_us = origin_us;
-                    pipeline.handle_packet(
-                        packet,
-                        &mut envelope,
-                        &jobs,
-                        &mut jobs_open,
-                        &levels,
-                        &mut capture_error,
-                    );
-                    let began = |writer: &TrackWriter| writer.manifest().first_arrival_us;
-                    origin_us = origin_us.or(pipeline.writer.as_ref().and_then(began));
-                }
+                SourceEvent::Packet(packet) => packets.push(packet),
                 SourceEvent::Timeout => {}
                 SourceEvent::Interrupted(message) => {
                     pipeline.interrupted = Some(message);
@@ -1456,6 +1431,39 @@ fn run_capture(sources: SourcePair, context: CaptureContext) {
                 SourceEvent::Ended => {
                     pipeline.finish_audio(&jobs, &mut jobs_open, &mut envelope, &mut capture_error);
                 }
+            }
+            if stopping
+                && !pipeline.ended
+                && let Some(audio) = pipeline.audio.as_mut()
+            {
+                packets.extend(audio.drain_pending());
+            }
+            for mut packet in packets {
+                if paused.load(Ordering::Acquire) {
+                    levels.store(pipeline.source, 0.0);
+                    pipeline.interrupted = None;
+                    if packet.resumed {
+                        pipeline.resampler_stale = true;
+                    }
+                    continue;
+                }
+                if !pause_clock.exclude_paused(&mut packet) {
+                    if packet.resumed {
+                        pipeline.resampler_stale = true;
+                    }
+                    continue;
+                }
+                pipeline.origin_us = origin_us;
+                pipeline.handle_packet(
+                    packet,
+                    &mut envelope,
+                    &jobs,
+                    &mut jobs_open,
+                    &levels,
+                    &mut capture_error,
+                );
+                let began = |writer: &TrackWriter| writer.manifest().first_arrival_us;
+                origin_us = origin_us.or(pipeline.writer.as_ref().and_then(began));
             }
         }
         if stopping {
@@ -5789,5 +5797,60 @@ mod tests {
             written.iter().all(|&sample| sample.abs() < 15_000),
             "paused samples leaked into the track"
         );
+    }
+
+    #[test]
+    fn stop_drains_extra_sparse_packets_before_finalizing_the_track() {
+        struct SparseStopSource {
+            sent_first: bool,
+            extra: Vec<Packet>,
+        }
+        impl AudioSource for SparseStopSource {
+            fn source(&self) -> Source {
+                Source::Microphone
+            }
+            fn recv(&mut self, timeout: Duration) -> SourceEvent {
+                if timeout.is_zero() && !self.sent_first {
+                    self.sent_first = true;
+                    return SourceEvent::Packet(Packet {
+                        source: Source::Microphone,
+                        samples: vec![0.2; 1_600],
+                        sample_rate: ASR_SAMPLE_RATE,
+                        pts_us: None,
+                        arrival_us: 500_000,
+                        resumed: false,
+                    });
+                }
+                thread::sleep(timeout.min(Duration::from_millis(5)));
+                SourceEvent::Timeout
+            }
+            fn stop(&mut self) {}
+            fn drain_pending(&mut self) -> Vec<Packet> {
+                std::mem::take(&mut self.extra)
+            }
+        }
+        let root = tempfile::tempdir().unwrap();
+        let source = SparseStopSource {
+            sent_first: false,
+            extra: vec![Packet {
+                source: Source::Microphone,
+                samples: vec![0.2; 1_600],
+                sample_rate: ASR_SAMPLE_RATE,
+                pts_us: None,
+                arrival_us: 5_500_000,
+                resumed: false,
+            }],
+        };
+        let recorder = custom_recorder(
+            root.path(),
+            Some(Box::new(source)),
+            None,
+            Box::new(|| Ok(Box::new(FakeTranscriber) as Box<dyn Transcriber>)),
+        );
+        let id = recorder.start(&StartRequest::default()).unwrap();
+        recorder.stop(&id).unwrap();
+        let manifest = read_manifest(&root.path().join(id.as_str()));
+        assert_eq!(manifest.microphone.samples, 5_000 * 16, "{manifest:?}");
+        assert_eq!(manifest.microphone.gaps.len(), 1, "{manifest:?}");
     }
 }

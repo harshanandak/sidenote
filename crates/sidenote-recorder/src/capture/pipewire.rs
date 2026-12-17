@@ -831,6 +831,16 @@ impl SystemCapture {
             self.graph.start();
         }
     }
+    fn packet(samples: Vec<f32>, arrival_us: u64) -> Packet {
+        Packet {
+            source: Source::System,
+            samples,
+            sample_rate: ASR_SAMPLE_RATE,
+            pts_us: None,
+            arrival_us,
+            resumed: false,
+        }
+    }
 }
 
 impl AudioSource for SystemCapture {
@@ -843,6 +853,10 @@ impl AudioSource for SystemCapture {
             return SourceEvent::Ended;
         }
         if let Some(error) = self.failure.take() {
+            if let Some((samples, arrival_us)) = self.mix(true) {
+                self.failure = Some(error);
+                return SourceEvent::Packet(Self::packet(samples, arrival_us));
+            }
             return self.fail(error);
         }
         match self.events.recv_timeout(timeout) {
@@ -861,14 +875,7 @@ impl AudioSource for SystemCapture {
         let mixed = self.mix(timeout.is_zero());
         self.restart_closed();
         if let Some((samples, arrival_us)) = mixed {
-            return SourceEvent::Packet(Packet {
-                source: Source::System,
-                samples,
-                sample_rate: ASR_SAMPLE_RATE,
-                pts_us: None,
-                arrival_us,
-                resumed: false,
-            });
+            return SourceEvent::Packet(Self::packet(samples, arrival_us));
         }
         match self.failure.take() {
             Some(error) => self.fail(error),
@@ -879,6 +886,14 @@ impl AudioSource for SystemCapture {
     fn stop(&mut self) {
         self.stopped = true;
         self.stop_captures();
+    }
+
+    fn drain_pending(&mut self) -> Vec<Packet> {
+        let mut out = Vec::new();
+        while let Some((samples, arrival_us)) = self.mix(true) {
+            out.push(Self::packet(samples, arrival_us));
+        }
+        out
     }
 }
 
