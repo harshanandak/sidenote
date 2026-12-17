@@ -145,9 +145,7 @@ pub(super) fn project_entries(s: &State) -> Vec<ProjectEntry> {
         });
     }
     for name in &s.tasks.names {
-        if let Some(existing) = cat.project(&s.tasks.projects, name)
-            && seen_ids.contains(&existing.id)
-        {
+        if cat.project(&s.tasks.projects, name).is_some() {
             continue;
         }
         let id = core::areas::project_id(name);
