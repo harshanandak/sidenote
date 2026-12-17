@@ -97,9 +97,9 @@ impl Track {
         self.anchor_ms + self.samples_since_anchor * 1_000 / u64::from(self.rate.max(1))
     }
 
-    fn push(&mut self, start_ms: u64, samples: &[f32], rate: u32) {
+    fn push(&mut self, start_ms: u64, samples: &[f32], rate: u32) -> bool {
         if rate == 0 || samples.is_empty() {
-            return;
+            return false;
         }
         if self.rate != rate || self.expected_ms().abs_diff(start_ms) > DISCONTINUITY_MS {
             self.anchor_ms = start_ms;
@@ -108,6 +108,7 @@ impl Track {
             self.sum = 0.0;
             self.count = 0;
         }
+        let mut rewound = false;
         let frame_len = (rate as usize * FRAME_MS as usize / 1_000).max(1);
         for &sample in samples {
             self.sum += f64::from(sample) * f64::from(sample);
@@ -117,6 +118,9 @@ impl Track {
                 let frame_start_ms = self.anchor_ms
                     + (self.samples_since_anchor - frame_len as u64) * 1_000 / u64::from(rate);
                 let index = (frame_start_ms / FRAME_MS) as usize;
+                if index + 1 < self.frames.len() {
+                    rewound = true;
+                }
                 if self.frames.len() <= index {
                     self.frames.resize(index + 1, SILENT_DB);
                 }
@@ -125,6 +129,7 @@ impl Track {
                 self.count = 0;
             }
         }
+        rewound
     }
 
     fn at(&self, frame: i64) -> f32 {
@@ -140,20 +145,30 @@ impl Track {
 #[derive(Debug, Default)]
 pub struct EchoEnvelope {
     tracks: [Track; 2],
-    /// Envelope correlation and lag per coupling block.
+    /// Envelope correlation and lag per finalized coupling block.
     couplings: RefCell<HashMap<i64, Option<(f32, i64)>>>,
+    /// The same for unfinalized tail blocks, cleared when new frames land.
+    live_couplings: RefCell<HashMap<i64, Option<(f32, i64)>>>,
 }
 
 impl EchoEnvelope {
     /// Appends audio that starts at `start_ms` on the timeline.
     pub fn push(&mut self, source: Source, start_ms: u64, samples: &[f32], rate: u32) {
-        self.tracks[index(source)].push(start_ms, samples, rate);
+        let prev_len = self.tracks[index(source)].frames.len();
+        let rewound = self.tracks[index(source)].push(start_ms, samples, rate);
+        if rewound || self.tracks[index(source)].frames.len() != prev_len {
+            self.live_couplings.get_mut().clear();
+        }
+        if rewound {
+            self.couplings.get_mut().clear();
+        }
     }
 
     /// Forgets one source, before rebuilding it from its recording.
     pub fn clear(&mut self, source: Source) {
         self.tracks[index(source)] = Track::default();
         self.couplings.get_mut().clear();
+        self.live_couplings.get_mut().clear();
     }
 
     /// The best envelope correlation and lag, in frames, of the microphone
@@ -165,17 +180,26 @@ impl EchoEnvelope {
         if let Some(coupling) = self.couplings.borrow().get(&block) {
             return *coupling;
         }
+        if let Some(coupling) = self.live_couplings.borrow().get(&block) {
+            return *coupling;
+        }
         let [system, microphone] = &self.tracks;
         let center = block * COUPLING_BLOCK_FRAMES + COUPLING_BLOCK_FRAMES / 2;
         let reach = (COUPLING_CONTEXT_MS / FRAME_MS) as i64;
+        let start = (center - reach).max(0);
         let end = center + reach;
+        let window_end = end.min(microphone.frames.len() as i64);
         let recorded = microphone.frames.len().min(system.frames.len()) as i64;
         let mut best: Option<(f32, i64)> = None;
+        let mut pairs = Vec::with_capacity((window_end - start).max(0) as usize);
         for lag in LAG_MIN_FRAMES..=LAG_MAX_FRAMES {
-            let pairs = ((center - reach).max(0)..end.min(microphone.frames.len() as i64))
-                .map(|frame| (microphone.at(frame), system.at(frame - lag)))
-                .filter(|(_, system)| *system > SYSTEM_ACTIVE_DB)
-                .collect::<Vec<_>>();
+            pairs.clear();
+            for frame in start..window_end {
+                let sys_db = system.at(frame - lag);
+                if sys_db > SYSTEM_ACTIVE_DB {
+                    pairs.push((microphone.at(frame), sys_db));
+                }
+            }
             if pairs.len() < MIN_SYSTEM_FRAMES {
                 continue;
             }
@@ -186,6 +210,8 @@ impl EchoEnvelope {
         }
         if end + LAG_MAX_FRAMES <= recorded {
             self.couplings.borrow_mut().insert(block, best);
+        } else {
+            self.live_couplings.borrow_mut().insert(block, best);
         }
         best
     }
@@ -540,5 +566,41 @@ mod tests {
         assert_eq!(track.frames.len(), 51);
         assert!(track.frames[0] > -30.0 && track.frames[50] > -30.0);
         assert_eq!(track.frames[25], SILENT_DB);
+    }
+
+    /// A tail block's estimate is kept between assessments, so new audio has
+    /// to drop it, and rewritten audio has to drop the finished ones too.
+    #[test]
+    fn cached_coupling_never_outlives_the_audio_it_came_from() {
+        let system = speech(200.0, 1);
+        let microphone = bleed(&system, 120, 0.2);
+        let mut live = EchoEnvelope::default();
+        for (second, (far, near)) in system
+            .chunks(RATE as usize)
+            .zip(microphone.chunks(RATE as usize))
+            .enumerate()
+        {
+            let start_ms = second as u64 * 1_000;
+            live.push(Source::System, start_ms, far, RATE);
+            live.push(Source::Microphone, start_ms, near, RATE);
+            live.assess(start_ms.saturating_sub(2_000), start_ms);
+        }
+        let whole = envelope(&system, &microphone);
+        for start_ms in (0..195_000).step_by(5_000) {
+            assert_eq!(
+                live.assess(start_ms, start_ms + 3_000),
+                whole.assess(start_ms, start_ms + 3_000),
+                "at {start_ms} ms"
+            );
+        }
+        assert!(!live.couplings.borrow().is_empty());
+        live.push(
+            Source::Microphone,
+            10_000,
+            &microphone[..RATE as usize],
+            RATE,
+        );
+        assert!(live.couplings.borrow().is_empty());
+        assert!(live.live_couplings.borrow().is_empty());
     }
 }
