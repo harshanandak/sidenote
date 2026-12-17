@@ -10,7 +10,7 @@ use std::{
     time::Instant,
 };
 
-use super::{CaptureOutcome, TranscriptionOutcome, TranscriptionProgress, lock};
+use super::{CaptureProgress, TranscriptionOutcome, TranscriptionProgress, lock};
 use crate::Source;
 use crate::backend::{Levels, RecorderError, RecordingId, StopReport};
 use crate::folder::{MeetingFolder, MeetingManifest, TranscriptEntry};
@@ -197,8 +197,9 @@ pub(super) struct Active {
     pub(super) _sleep_guard: Option<crate::idle_sleep::PreventSleep>,
     pub(super) levels: Arc<LevelShared>,
     pub(super) shared_entries: Arc<Mutex<Vec<TranscriptEntry>>>,
+    pub(super) capture_progress: Arc<CaptureProgress>,
     pub(super) transcription_progress: Arc<TranscriptionProgress>,
-    pub(super) capture: Option<JoinHandle<CaptureOutcome>>,
+    pub(super) capture: Option<JoinHandle<()>>,
     pub(super) transcribe: Option<JoinHandle<TranscriptionOutcome>>,
 }
 
