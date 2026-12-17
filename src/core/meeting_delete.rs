@@ -961,6 +961,7 @@ impl Storage {
         }
         for id in &selected.ids {
             super::notes::partial::discard(&self.state, id);
+            super::ask_all::discard(&self.state, id);
         }
         let Inventory {
             ids,
