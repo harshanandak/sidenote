@@ -1423,18 +1423,23 @@ fn start_worker(
                     startup::observe(startup::REFRESH_DEFERRED_MEMORY_END, Instant::now());
                     read
                 });
-                let hub = std::panic::catch_unwind(|| HubResult::read(&root, generation, options));
+                let hub = std::panic::catch_unwind(|| {
+                    let scope = core::file_reads::Scope::begin();
+                    let read = HubResult::read(&root, generation, options);
+                    (read, scope.stats().temporary)
+                });
                 let revision_after = core::relay_preview::revision(&root).ok().flatten();
                 let memory_temporary = memory
                     .as_ref()
                     .and_then(|read| read.as_ref().ok())
                     .is_some_and(|(_, _, temporary)| *temporary);
+                let hub_temporary = hub.as_ref().ok().is_some_and(|(_, temporary)| *temporary);
                 let panics = usize::from(relay.is_err())
                     + usize::from(affiliations.is_err())
                     + usize::from(memory.as_ref().is_some_and(|read| read.is_err()))
                     + usize::from(hub.is_err());
                 if let Some(failed) = scan_failure.as_mut() {
-                    *failed |= panics > 0 || memory_temporary;
+                    *failed |= panics > 0 || memory_temporary || hub_temporary;
                 }
                 if panics > 0 {
                     PANICS.fetch_add(panics, Ordering::Relaxed);
@@ -1462,7 +1467,7 @@ fn start_worker(
                         drop(old);
                         published = true;
                     }
-                    if let Ok(read) = hub {
+                    if let Ok((read, _)) = hub {
                         let old = worker_hub_slot.lock().unwrap().replace(read);
                         drop(old);
                         published = true;
