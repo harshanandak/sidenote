@@ -412,24 +412,34 @@ impl Projects {
         }
         // A rename keeps its identity. A recorded merge chooses the target identity explicitly.
         let mut redirects = BTreeMap::new();
-        for (from, merge) in self.merges.iter().filter(|(_, m)| m.active) {
-            let name = self.resolve(&merge.into);
-            let mut before_merge = self.clone();
-            before_merge.aliases.remove(from);
+        let mut before_merge = self.clone();
+        before_merge
+            .aliases
+            .retain(|from, _| !self.merges.get(from).is_some_and(|m| m.active));
+        for merge in self.merges.values().filter(|m| m.active) {
+            let mut into = merge.into.as_str();
+            let mut seen = BTreeSet::new();
+            while seen.insert(into) {
+                let next = self.merges.get(&before_merge.resolve(into));
+                let Some(next) = next.filter(|m| m.active) else {
+                    break;
+                };
+                into = &next.into;
+            }
+            let name = self.resolve(into);
             let survivor = identities
                 .values()
                 .find(|p| {
-                    p.name == merge.into
-                        || before_merge.resolve(&p.name) == before_merge.resolve(&merge.into)
+                    p.name == into || before_merge.resolve(&p.name) == before_merge.resolve(into)
                 })
                 .map(|p| p.id.clone())
                 .or_else(|| {
                     self.other
-                        .get(&format!("area-identity:{}", merge.into))
+                        .get(&format!("area-identity:{into}"))
                         .and_then(Value::as_str)
                         .map(str::to_owned)
                 })
-                .unwrap_or_else(|| project_id(&merge.into));
+                .unwrap_or_else(|| project_id(into));
             let mut target = catalog.projects.get(&survivor).cloned().unwrap_or(Project {
                 schema_version: 1,
                 id: survivor.clone(),

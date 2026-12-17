@@ -615,17 +615,21 @@ mod tests {
     #[test]
     fn a_merged_project_writes_the_surviving_register() -> io::Result<()> {
         for identity in ["area record", "identity only", "name only"] {
-            merged_project_writes_the_survivor(identity)?;
+            merged_project_writes_the_survivor(identity, &["From", "Into"])?;
+            merged_project_writes_the_survivor(identity, &["Z", "A", "B"])?;
         }
         Ok(())
     }
 
-    fn merged_project_writes_the_survivor(identity: &str) -> io::Result<()> {
-        let (_dir, store, _) = store_with_project(&["From", "Into"])?;
-        let from = super::super::areas::project_id("From");
-        let into = super::super::areas::project_id("Into");
+    fn merged_project_writes_the_survivor(identity: &str, chain: &[&str]) -> io::Result<()> {
+        let (_dir, store, _) = store_with_project(chain)?;
+        let ids: Vec<_> = chain
+            .iter()
+            .map(|name| super::super::areas::project_id(name))
+            .collect();
+        let (into, merged) = ids.split_last().unwrap();
         store.update_projects(|p| {
-            for (id, name) in [(&from, "From"), (&into, "Into")] {
+            for (id, name) in ids.iter().zip(chain) {
                 if identity == "identity only" {
                     p.other
                         .insert(format!("area-identity:{name}"), json!(id.as_str()));
@@ -643,32 +647,38 @@ mod tests {
                     }),
                 );
             }
-            p.aliases.insert("From".into(), "Into".into());
-            p.merges.insert(
-                "From".into(),
-                crate::core::project_merge::ProjectMerge {
-                    id: "merge".into(),
-                    into: "Into".into(),
-                    active: true,
-                    backup: "merge/backup.json".into(),
-                    checksum: String::new(),
-                    previous: None,
-                    assignment_baseline: None,
-                    baseline_version: None,
-                    area_changes: Default::default(),
-                },
-            );
+            for pair in chain.windows(2) {
+                p.aliases.insert(pair[0].into(), pair[1].into());
+                p.merges.insert(
+                    pair[0].into(),
+                    crate::core::project_merge::ProjectMerge {
+                        id: "merge".into(),
+                        into: pair[1].into(),
+                        active: true,
+                        backup: "merge/backup.json".into(),
+                        checksum: String::new(),
+                        previous: None,
+                        assignment_baseline: None,
+                        baseline_version: None,
+                        area_changes: Default::default(),
+                    },
+                );
+            }
         })?;
-        store.update_project_pin(&from, |pin| pin.pinned = true)?;
-        let projects = store.load_projects()?;
-        assert!(
-            !projects.other.contains_key(&format!("{PIN_PREFIX}{from}")),
-            "{identity}"
-        );
-        assert_eq!(
-            projects.other[&format!("{PIN_PREFIX}{into}")]["pinned"],
-            json!(true)
-        );
+        for (position, id) in ids.iter().enumerate() {
+            let pinned = position % 2 == 0;
+            store.update_project_pin(id, |pin| pin.pinned = pinned)?;
+            let projects = store.load_projects()?;
+            for old in merged {
+                let key = format!("{PIN_PREFIX}{old}");
+                assert!(!projects.other.contains_key(&key), "{identity} {chain:?}");
+            }
+            assert_eq!(
+                projects.other[&format!("{PIN_PREFIX}{into}")]["pinned"],
+                json!(pinned),
+                "{identity} {chain:?}"
+            );
+        }
         Ok(())
     }
 
