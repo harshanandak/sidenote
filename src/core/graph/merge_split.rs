@@ -81,7 +81,11 @@ pub(super) fn prune_backups(root: &Path, keep: &str) {
     dirs.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
     let mut drop_n = dirs.len().saturating_sub(MAX_BACKUPS);
     for (_, _, name, dir) in dirs {
-        if drop_n > 0 && name != keep && fs::remove_dir_all(&dir).is_ok() {
+        if drop_n > 0
+            && name != keep
+            && !dir.join("pending_links.json").exists()
+            && fs::remove_dir_all(&dir).is_ok()
+        {
             drop_n -= 1;
         }
     }
@@ -122,6 +126,64 @@ fn has_non_cyclic_later_merge(store: &Store, from: &str, into: &str) -> io::Resu
         cur = next.data.into_person_id;
     }
     Ok(true)
+}
+fn has_extra_person_refs(
+    root: &Path,
+    state: &Store,
+    np: &str,
+    allowed: &BTreeSet<String>,
+    op_key: &str,
+) -> io::Result<bool> {
+    let prefix_id = format!("{np}:");
+    let suffix_id = format!(":{np}");
+    for (k, v) in state {
+        if k == op_key || allowed.contains(k) {
+            continue;
+        }
+        let direct = [
+            PersonCore::PREFIX,
+            PersonName::PREFIX,
+            PersonRole::PREFIX,
+            PersonNotes::PREFIX,
+            PersonOrg::PREFIX,
+            PersonSide::PREFIX,
+            PersonMerge::PREFIX,
+        ]
+        .iter()
+        .any(|p| k.strip_prefix(p) == Some(np));
+        let compound = [PersonAlias::PREFIX, PersonEmail::PREFIX]
+            .iter()
+            .any(|p| k.strip_prefix(p).is_some_and(|r| r.starts_with(&prefix_id)))
+            || k.strip_prefix(Membership::PREFIX)
+                .is_some_and(|r| r.ends_with(&suffix_id));
+        if direct || compound {
+            return Ok(true);
+        }
+        if k.starts_with(PersonMerge::PREFIX)
+            && decode::<PersonMerge>(v)
+                .map(|m| m.data.active && m.data.into_person_id == np)
+                .unwrap_or(true)
+        {
+            return Ok(true);
+        }
+        if k.starts_with(GraphOp::PREFIX)
+            && decode::<GraphOp>(v)
+                .map(|o| {
+                    o.data.undone_at.is_none()
+                        && (o.data.from_person_id == np || o.data.into_person_id == np)
+                })
+                .unwrap_or(true)
+        {
+            return Ok(true);
+        }
+    }
+    let (links, incomplete): (Store, bool) = sync_state::load_report(root, LINK_STORE)?;
+    if incomplete {
+        return Ok(true);
+    }
+    Ok(links
+        .keys()
+        .any(|k| k.starts_with(MeetingPersonLink::PREFIX) && k.ends_with(&suffix_id)))
 }
 fn check_versions(root: &Path, op_key: &str, exp: &BTreeMap<String, String>) -> io::Result<()> {
     let vers = sync_state::settle_versions(root, GRAPH_STORE)?;
@@ -167,6 +229,7 @@ pub(super) fn finish_pub(
         if confirmed_absent {
             let _ = fs::remove_file(path);
             if let Some(dir) = path.parent() {
+                let _ = fs::remove_file(dir.join("pending_links.json"));
                 let _ = fs::remove_dir(dir);
             }
         }
@@ -296,6 +359,17 @@ impl TaskStore {
                         let before = bak["before_graph"]
                             .as_object()
                             .ok_or_else(|| store_io::invalid("Missing split backup"))?;
+                        let allowed: BTreeSet<String> = before.keys().cloned().collect();
+                        ensure(
+                            !has_extra_person_refs(
+                                &self.root,
+                                state,
+                                &op.into_person_id,
+                                &allowed,
+                                &op_key,
+                            )?,
+                            "Split person has later records; Undo refused",
+                        )?;
                         for (k, v) in before {
                             if v.is_null() {
                                 state.remove(k);
@@ -311,6 +385,20 @@ impl TaskStore {
             },
             |before: &Store| {
                 let op = decode_at::<GraphOp>(before, &op_key, "Graph receipt not found")?.data;
+                if op.kind == GraphOpKind::SplitPerson {
+                    let allowed: BTreeSet<String> =
+                        op.expected_post_versions.keys().cloned().collect();
+                    ensure(
+                        !has_extra_person_refs(
+                            &self.root,
+                            before,
+                            &op.into_person_id,
+                            &allowed,
+                            &op_key,
+                        )?,
+                        "Split person has later records; Undo refused",
+                    )?;
+                }
                 check_versions(&self.root, &op_key, &op.expected_post_versions)
             },
         )

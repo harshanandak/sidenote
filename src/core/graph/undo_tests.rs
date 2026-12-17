@@ -313,3 +313,104 @@ fn graph_only_guided_split_undoes_atomically_and_refuses_if_edited() -> io::Resu
     assert!(ts.undo_graph_op(&op2).is_err());
     Ok(())
 }
+
+#[test]
+fn split_undo_refuses_when_new_person_acquires_later_notes_or_links() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let dev = "5".repeat(32);
+    write_device(root.path(), &dev)?;
+    let ts = TaskStore::new(root.path().to_path_buf());
+    seed_person(&ts, "s1", "Sam One")?;
+
+    let op_note = ts.split_person(&SplitSpec {
+        source_person_id: "s1".into(),
+        new_person_id: "s2".into(),
+        new_display_name: "Sam Two".into(),
+        ..Default::default()
+    })?;
+    ts.update_graph(key::<PersonNotes>(&["s2"])?, |n| {
+        n.notes = "Later note on split person".into();
+    })?;
+    assert!(ts.undo_graph_op(&op_note).is_err());
+    assert!(ts.graph_snapshot()?.people.contains_key("s2"));
+
+    let op_link = ts.split_person(&SplitSpec {
+        source_person_id: "s1".into(),
+        new_person_id: "s3".into(),
+        new_display_name: "Sam Three".into(),
+        ..Default::default()
+    })?;
+    let mid = meeting_id(&dev, "1700000000000-2").unwrap().to_string();
+    sync_state::update_checked(root.path(), LINK_STORE, |s: &mut Store| {
+        let k = format!("{}{mid}:s3", MeetingPersonLink::PREFIX);
+        let reg = meetings_domain::entity::Register::new(
+            meetings_domain::PERSONAL_WORKSPACE_ID,
+            MeetingPersonLink {
+                state: ParticipantState::Confirmed,
+                ..Default::default()
+            },
+        );
+        s.insert(k, serde_json::to_value(reg)?);
+        Ok(())
+    })?;
+    assert!(ts.undo_graph_op(&op_link).is_err());
+    assert!(ts.graph_snapshot()?.people.contains_key("s3"));
+    Ok(())
+}
+
+#[test]
+fn interrupted_split_meeting_link_phase_resumes_idempotently() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let dev = "6".repeat(32);
+    write_device(root.path(), &dev)?;
+    let ts = TaskStore::new(root.path().to_path_buf());
+    seed_person(&ts, "p1", "Priya One")?;
+    seed_person(&ts, "p2", "Priya Two")?;
+    ts.merge_people("p2", "p1")?;
+    let mid = meeting_id(&dev, "1700000000000-3").unwrap().to_string();
+    sync_state::update_checked(root.path(), LINK_STORE, |s: &mut Store| {
+        let k = format!("{}{mid}:p2", MeetingPersonLink::PREFIX);
+        let reg = meetings_domain::entity::Register::new(
+            meetings_domain::PERSONAL_WORKSPACE_ID,
+            MeetingPersonLink {
+                state: ParticipantState::Confirmed,
+                ..Default::default()
+            },
+        );
+        s.insert(k, serde_json::to_value(reg)?);
+        Ok(())
+    })?;
+
+    let bad_link = root
+        .path()
+        .join("state")
+        .join(&dev)
+        .join(blake3::hash(LINK_STORE.as_bytes()).to_hex().as_str())
+        .join("bad.json");
+    fs::write(&bad_link, b"{")?;
+    assert!(
+        ts.split_person(&SplitSpec {
+            source_person_id: "p1".into(),
+            new_person_id: "p3".into(),
+            new_display_name: "Priya Split".into(),
+            meeting_uuids: vec![mid.clone()],
+            ..Default::default()
+        })
+        .is_err()
+    );
+    assert!(ts.graph_snapshot()?.people.contains_key("p3"));
+
+    fs::remove_file(&bad_link)?;
+    assert_eq!(ts.resume_pending_split_links()?, 1);
+    assert_eq!(ts.resume_pending_split_links()?, 0);
+    let after = ts.graph_snapshot()?;
+    assert_eq!(
+        after.links.people[&format!("{mid}:p3")].data.state,
+        ParticipantState::Confirmed
+    );
+    assert_eq!(
+        after.links.people[&format!("{mid}:p2")].data.state,
+        ParticipantState::Dismissed
+    );
+    Ok(())
+}
