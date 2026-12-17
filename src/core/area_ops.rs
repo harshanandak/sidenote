@@ -760,8 +760,10 @@ impl TaskStore {
             Ok(projects) => projects,
             Err(error) => {
                 let key = format!("area-operation:{id}");
-                let remove = sync_state::load::<Projects>(&self.root, "projects.json")
-                    .is_ok_and(|projects| !projects.other.contains_key(&key));
+                let remove = sync_state::load_report::<Projects>(&self.root, "projects.json")
+                    .is_ok_and(|(projects, warning)| {
+                        !warning && !projects.other.contains_key(&key)
+                    });
                 if remove {
                     let _ = fs::remove_file(&backup);
                     let _ = fs::remove_dir(
@@ -1149,6 +1151,56 @@ mod tests {
                 .keys()
                 .any(|key| key.starts_with("area-operation:"))
         );
+        Ok(())
+    }
+
+    #[test]
+    fn publication_failure_with_an_incomplete_reload_keeps_the_area_backup() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let _scoped = ScopedPaths::begin(root.path())?;
+        let peer = "b".repeat(32);
+        let folder = root
+            .path()
+            .join("state")
+            .join(&peer)
+            .join(blake3::hash(b"projects.json").to_hex().to_string());
+        fs::create_dir_all(&folder)?;
+        let seen_at = chrono::Utc::now().timestamp();
+        for (file, marker) in [
+            (
+                "graph-format.json",
+                json!({
+                    "device": peer,
+                    "name": "peer",
+                    "app_version": env!("CARGO_PKG_VERSION"),
+                    "graph_format": 1,
+                    "chat_format": 0,
+                    "seen_at": seen_at,
+                }),
+            ),
+            (
+                "area-format.json",
+                json!({
+                    "device": peer,
+                    "name": "peer",
+                    "app_version": env!("CARGO_PKG_VERSION"),
+                    "area_format": 1,
+                    "seen_at": seen_at,
+                }),
+            ),
+        ] {
+            fs::write(
+                folder.parent().unwrap().join(file),
+                serde_json::to_vec(&marker)?,
+            )?;
+        }
+        fs::write(folder.join(format!("{}.json", "c".repeat(32))), b"not json")?;
+        let store = TaskStore::new(root.path().to_owned());
+        let preview = create_preview(&store)?;
+        store_io::publish_fault::arm_before_link();
+        let error = store.apply_area(&preview).unwrap_err();
+        assert_eq!(error.to_string(), "simulated pre-link publish failure");
+        assert_eq!(operation_backups(root.path()).len(), 1);
         Ok(())
     }
 }
