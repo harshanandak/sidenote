@@ -237,7 +237,7 @@ pub enum Completion {
     },
     Preferences {
         teams: Option<core::Teams>,
-        renamed_expansion: Option<(String, usize)>,
+        renamed_expansion: Option<(String, super::people::TeamExpansion)>,
         result: Result<(), SaveError>,
     },
     Tick {
@@ -400,7 +400,7 @@ impl State {
             } => self
                 .people
                 .team_expansion(original)
-                .map(|limit| (replacement.name.clone(), limit)),
+                .map(|expansion| (replacement.name.clone(), expansion)),
             _ => None,
         };
         self.tasks.checkbox_running = job.checkbox().is_some();
