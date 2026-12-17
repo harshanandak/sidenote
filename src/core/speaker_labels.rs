@@ -534,4 +534,107 @@ mod tests {
         assert_eq!(label("[00:00:01] Them: (laughs)"), Some("Them"));
         assert_eq!(label("[00:00:01] Them (English): Hi"), Some("Them"));
     }
+
+    fn test_fingerprints(raw: &str) -> (String, BTreeMap<String, String>) {
+        let mut diar = blake3::Hasher::new();
+        let mut per_speaker: BTreeMap<String, blake3::Hasher> = BTreeMap::new();
+        let mut second_counts: BTreeMap<u64, u32> = BTreeMap::new();
+        for line in raw.split_inclusive('\n') {
+            if let Some((second, label)) = split_line(line) {
+                let speaker = line[label].replace('_', " ");
+                diar.update(&second.to_le_bytes());
+                diar.update(&(speaker.len() as u32).to_le_bytes());
+                diar.update(speaker.as_bytes());
+                let slot = second_counts.entry(second).or_insert(0);
+                let ord = *slot;
+                *slot += 1;
+                let hasher = per_speaker.entry(speaker).or_default();
+                hasher.update(&second.to_le_bytes());
+                hasher.update(&ord.to_le_bytes());
+            }
+        }
+        let clusters = per_speaker
+            .into_iter()
+            .map(|(k, h)| (k, h.finalize().to_hex().to_string()))
+            .collect();
+        (diar.finalize().to_hex().to_string(), clusters)
+    }
+
+    #[test]
+    fn schema_1_files_read_without_loss() {
+        let f = Fixture::new();
+        fs::write(
+            f.meeting.folder.join(FILE),
+            r#"{"schema":1,"names":{"Them":"Asha"},"lines":{"2":{"Them":"Ravi"}}}"#,
+        )
+        .unwrap();
+        let meeting = Meeting::load(&f.meeting.folder).unwrap();
+        let who: Vec<_> = meeting.lines.iter().map(|l| l.who.as_str()).collect();
+        assert_eq!(who, ["You", "Ravi", "Asha"]);
+    }
+
+    #[test]
+    fn naming_s2_cluster_never_renames_s3_even_in_the_same_second() {
+        let raw = "[00:00:02.000] s2 (English): Hi from two\n\
+                   [00:00:02.400] s3 (English): Hi from three\n\
+                   [00:00:05.000] s2 (English): Again two\n\
+                   [00:00:05.500] s3 (English): Again three\n";
+        let f = Fixture::new();
+        fs::write(f.meeting.folder.join("english-transcript.md"), raw).unwrap();
+        let (diar, clusters) = test_fingerprints(raw);
+        let schema2 = serde_json::json!({
+            "schema": 2,
+            "names": {},
+            "lines": {},
+            "words_fingerprint": Words::of(raw).0.to_hex().as_str(),
+            "diarization_fingerprint": diar,
+            "cluster_fingerprints": clusters,
+            "clusters": {
+                "s2": { "name": "Priya", "person_id": "person-priya" }
+            }
+        });
+        fs::write(
+            f.meeting.folder.join(FILE),
+            serde_json::to_vec_pretty(&schema2).unwrap(),
+        )
+        .unwrap();
+        let meeting = Meeting::load(&f.meeting.folder).unwrap();
+        let who: Vec<_> = meeting.lines.iter().map(|l| l.who.as_str()).collect();
+        assert_eq!(who, ["Priya", "Them", "Priya", "Them"]);
+    }
+
+    #[test]
+    fn swapped_clusters_with_identical_words_drop_affected_links() {
+        let before = "[00:00:02.000] s1 (English): Hello\n\
+                      [00:00:05.000] s2 (English): World\n\
+                      [00:00:09.000] s3 (English): Bye\n";
+        let swapped = "[00:00:02.000] s2 (English): Hello\n\
+                       [00:00:05.000] s1 (English): World\n\
+                       [00:00:09.000] s3 (English): Bye\n";
+        assert_eq!(Words::of(before), Words::of(swapped));
+        let f = Fixture::new();
+        let (diar, clusters) = test_fingerprints(before);
+        let schema2 = serde_json::json!({
+            "schema": 2,
+            "names": {},
+            "lines": {},
+            "words_fingerprint": Words::of(before).0.to_hex().as_str(),
+            "diarization_fingerprint": diar,
+            "cluster_fingerprints": clusters,
+            "clusters": {
+                "s1": { "name": "Priya", "person_id": "person-priya" },
+                "s2": { "name": "Ravi", "person_id": "person-ravi" },
+                "s3": { "name": "Meera", "person_id": "person-meera" }
+            }
+        });
+        fs::write(
+            f.meeting.folder.join(FILE),
+            serde_json::to_vec_pretty(&schema2).unwrap(),
+        )
+        .unwrap();
+        fs::write(f.meeting.folder.join("english-transcript.md"), swapped).unwrap();
+        let meeting = Meeting::load(&f.meeting.folder).unwrap();
+        let who: Vec<_> = meeting.lines.iter().map(|l| l.who.as_str()).collect();
+        assert_eq!(who, ["Them", "Them", "Meera"]);
+    }
 }
