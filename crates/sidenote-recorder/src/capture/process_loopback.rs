@@ -54,6 +54,9 @@ const MIN_BUILD: u32 = 20_348;
 const QUEUE_CAPACITY: usize = 512;
 /// How long the app's trees may go unchecked before the source fails.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a stop or flush waits for one final tree check, staying well
+/// under the recorder's 5 s capture join timeout.
+const FINAL_CHECK_TIMEOUT: Duration = Duration::from_secs(1);
 /// How long one ActivateAudioInterfaceAsync may take to complete.
 const ACTIVATION_TIMEOUT: Duration = Duration::from_secs(3);
 /// How often a waiting activation checks whether its stream was given up.
@@ -119,6 +122,8 @@ pub struct ProcessLoopbackCapture {
     mixer: Mixer,
     /// A failure behind audio already returned; reported next.
     failure: Option<String>,
+    /// The latest check error while checks are failing.
+    check_error: Option<String>,
     stopped: bool,
     failed: bool,
 }
@@ -163,6 +168,7 @@ impl ProcessLoopbackCapture {
             buffers,
             mixer: Mixer::new(clock),
             failure: None,
+            check_error: None,
             stopped: false,
             failed: false,
         })
@@ -170,12 +176,28 @@ impl ProcessLoopbackCapture {
 
     /// Releases the audio of every root that held only the app's audio at the
     /// last check and at this one, ends the other roots' streams without it,
-    /// and starts streams for new roots.
+    /// and starts streams for new roots. A failed check drops every active
+    /// root without advancing `checked`, so repeated failures trip
+    /// [`CHECK_TIMEOUT`].
     fn apply(&mut self, check: &Check) {
         self.drain();
+        let roots = match &check.roots {
+            Ok(roots) => {
+                self.check_error = None;
+                roots.as_slice()
+            }
+            Err(error) => {
+                self.check_error = Some(error.clone());
+                for root in self.roots.drain(..) {
+                    root.give_up();
+                    self.ended.push(root.lane);
+                }
+                return;
+            }
+        };
         let (kept, ended) = std::mem::take(&mut self.roots)
             .into_iter()
-            .partition::<Vec<_>, _>(|root| check.roots.contains(&root.pid));
+            .partition::<Vec<_>, _>(|root| roots.contains(&root.pid));
         self.roots = kept;
         for root in ended {
             root.give_up();
@@ -188,11 +210,17 @@ impl ProcessLoopbackCapture {
             }
         }
         self.checked = check.at;
-        for &pid in &check.roots {
+        for &pid in roots {
             if !self.roots.iter().any(|root| root.pid == pid) {
                 self.roots
                     .push(Root::start(pid, self.run, self.sender.clone()));
             }
+        }
+    }
+
+    fn apply_queued(&mut self) {
+        while let Ok(check) = self.checks.try_recv() {
+            self.apply(&check);
         }
     }
 
@@ -264,17 +292,26 @@ impl ProcessLoopbackCapture {
         }
     }
 
-    /// Checks the trees once more and mixes everything left. The watch does
-    /// this check too, so it comes after every earlier one.
+    /// Checks the trees once more within [`FINAL_CHECK_TIMEOUT`] and mixes
+    /// everything approved so far. The watch does this check too, so it comes
+    /// after every earlier one; if the watch stalls, unapproved audio stays
+    /// held and is not released.
     fn rest(&mut self) -> Option<SourceEvent> {
         let asked = Instant::now();
+        let deadline = asked + FINAL_CHECK_TIMEOUT;
         if let Some(watch) = &self.watch {
             let _ = watch.send(());
         }
-        while let Ok(check) = self.checks.recv_timeout(CHECK_TIMEOUT) {
-            self.apply(&check);
-            if check.at >= asked {
-                break;
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            match self.checks.recv_timeout(remaining) {
+                Ok(check) => {
+                    self.apply(&check);
+                    if check.at >= asked {
+                        break;
+                    }
+                }
+                Err(_) => break,
             }
         }
         self.mix(true)
@@ -317,30 +354,46 @@ impl AudioSource for ProcessLoopbackCapture {
         if self.stopped || self.failed {
             return SourceEvent::Ended;
         }
-        if let Some(error) = self.failure.take() {
+        self.apply_queued();
+        self.advance();
+        if let Some(error) = self.failure.take()
+            && self.all_failed().is_some()
+        {
+            if let Some(rest) = self.mix(true) {
+                self.failure = Some(error);
+                return rest;
+            }
             return self.fail(error);
         }
-        self.advance();
-        if let Some(error) = self.all_failed() {
-            let Some(rest) = self.rest() else {
-                return self.fail(error);
-            };
-            self.failure = Some(error);
-            return rest;
+        if self.all_failed().is_some() {
+            let rest = self.rest();
+            self.advance();
+            if let Some(error) = self.all_failed() {
+                let Some(rest) = rest else {
+                    return self.fail(error);
+                };
+                self.failure = Some(error);
+                return rest;
+            }
+            if let Some(rest) = rest {
+                return rest;
+            }
         }
         if timeout.is_zero() {
             return self.rest().unwrap_or(SourceEvent::Timeout);
         }
         let deadline = Instant::now() + timeout;
         loop {
-            while let Ok(check) = self.checks.try_recv() {
-                self.apply(&check);
-            }
+            self.apply_queued();
             if let Some(mixed) = self.mix(false) {
                 return mixed;
             }
             if self.checked.elapsed() >= CHECK_TIMEOUT {
-                return self.fail("could not check which apps are playing".to_owned());
+                let message = self
+                    .check_error
+                    .clone()
+                    .unwrap_or_else(|| "could not check which apps are playing".to_owned());
+                return self.fail(message);
             }
             let remaining = deadline.saturating_duration_since(Instant::now());
             match self.buffers.recv_timeout(remaining) {
@@ -353,6 +406,14 @@ impl AudioSource for ProcessLoopbackCapture {
     fn stop(&mut self) {
         self.stopped = true;
         self.stop_captures();
+    }
+
+    fn drain_pending(&mut self) -> Vec<Packet> {
+        let mut out = Vec::new();
+        while let Some(SourceEvent::Packet(packet)) = self.mix(true) {
+            out.push(packet);
+        }
+        out
     }
 }
 
@@ -905,9 +966,9 @@ mod tests {
     }
 
     /// Reads the roots out of a fake id such as `\\1,2`.
-    fn fake_roots(id: &str) -> Vec<u32> {
+    fn fake_roots(id: &str) -> Result<Vec<u32>, String> {
         let pids = id[1..].split(',').filter(|pid| !pid.is_empty());
-        pids.map(|pid| pid.parse().unwrap()).collect()
+        Ok(pids.map(|pid| pid.parse().unwrap()).collect())
     }
 
     /// A source of fake streams, checked against a fake process list.
@@ -927,7 +988,7 @@ mod tests {
     fn check(roots: &[u32]) -> Check {
         Check {
             at: Instant::now(),
-            roots: roots.to_vec(),
+            roots: Ok(roots.to_vec()),
         }
     }
 
@@ -1108,6 +1169,102 @@ mod tests {
         };
         assert_eq!(event, SourceEvent::Failed("gone".to_owned()));
         assert!(samples > 15_000, "{samples}");
+    }
+
+    #[test]
+    fn a_stalled_watch_does_not_exceed_the_stop_budget_or_release_held_audio() {
+        let mut source = unchecked_source();
+        let (_keep_open, checks) = mpsc::channel();
+        source.checks = checks;
+        source.apply(&check(&[HEALTHY]));
+        samples_within(&mut source, Duration::from_millis(300));
+        assert!(!source.roots[0].held.is_empty());
+        let started = Instant::now();
+        assert_eq!(source.recv(Duration::ZERO), SourceEvent::Timeout);
+        assert!(started.elapsed() < Duration::from_secs(3));
+    }
+
+    #[test]
+    fn a_replacement_root_from_a_check_clears_a_previous_roots_failure() {
+        let mut source = unchecked_source();
+        let (checks, queued) = mpsc::channel();
+        source.checks = queued;
+        source.apply(&check(&[REFUSED]));
+        while source.roots[0].error.is_none() {
+            source.advance();
+            thread::sleep(Duration::from_millis(5));
+        }
+        checks.send(check(&[HEALTHY])).unwrap();
+        let event = source.recv(Duration::from_millis(50));
+        assert!(!matches!(event, SourceEvent::Failed(_)), "{event:?}");
+        assert_eq!(source.roots.len(), 1);
+        assert_eq!(source.roots[0].pid, HEALTHY);
+        source.failure = Some("stale".to_owned());
+        let event = source.recv(Duration::from_millis(50));
+        assert!(!matches!(event, SourceEvent::Failed(_)), "{event:?}");
+        source.apply(&check(&[REFUSED]));
+        while source.roots[0].error.is_none() {
+            source.advance();
+            thread::sleep(Duration::from_millis(5));
+        }
+        let sender = checks.clone();
+        let replacer = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(30));
+            let _ = sender.send(check(&[HEALTHY]));
+        });
+        let event = source.recv(Duration::from_millis(100));
+        replacer.join().unwrap();
+        assert!(!matches!(event, SourceEvent::Failed(_)), "{event:?}");
+        assert_eq!(source.roots.len(), 1);
+        assert_eq!(source.roots[0].pid, HEALTHY);
+    }
+
+    #[test]
+    fn repeated_check_errors_fail_after_timeout_instead_of_looking_idle() {
+        let mut source = unchecked_source();
+        let (checks, queued) = mpsc::channel();
+        source.checks = queued;
+        source.apply(&check(&[HEALTHY]));
+        source.checked = Instant::now() - CHECK_TIMEOUT;
+        checks
+            .send(Check {
+                at: Instant::now(),
+                roots: Err("session read failed".to_owned()),
+            })
+            .unwrap();
+        assert_eq!(
+            source.recv(Duration::from_millis(50)),
+            SourceEvent::Failed("session read failed".to_owned())
+        );
+    }
+
+    #[test]
+    fn stop_drains_every_sparse_burst_without_rechecking_the_watch() {
+        let mut source = unchecked_source();
+        let clock = Instant::now();
+        source.mixer = Mixer::new(clock);
+        let mut lane = Lane::default();
+        source.mixer.place(
+            &mut lane,
+            clock + Duration::from_millis(500),
+            &[0.25; 1_600],
+        );
+        source.mixer.place(
+            &mut lane,
+            clock + Duration::from_millis(5_500),
+            &[0.25; 1_600],
+        );
+        source.ended.push(lane);
+        let first = match source.recv(Duration::ZERO) {
+            SourceEvent::Packet(packet) => packet,
+            other => panic!("expected first sparse burst, got {other:?}"),
+        };
+        let rest = source.drain_pending();
+        assert_eq!(first.samples.len(), 1_600);
+        assert_eq!(first.arrival_us, 500_000);
+        assert_eq!(rest.len(), 1);
+        assert_eq!(rest[0].samples.len(), 1_600);
+        assert_eq!(rest[0].arrival_us, 5_500_000);
     }
 
     #[test]
