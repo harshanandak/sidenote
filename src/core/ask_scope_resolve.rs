@@ -1,0 +1,396 @@
+//! Fail-closed Ask scope and memory resolution across workspaces, projects, teams, orgs, and people.
+use super::{AskScope, ScopeError};
+use crate::core::{
+    Meeting, Pipeline, Projects, TaskItem, UNSORTED,
+    areas::{self, Assignment, Status},
+    dominant_project,
+    graph::{GraphSnapshot, ParticipantState, meeting_identity},
+    memory::{MemoryRecord, MemorySource, RecordStatus},
+    orgs::OrgsSnapshot,
+    recording_guard,
+};
+use chrono::NaiveDate;
+use meetings_domain::{
+    entity::{Register, Workspace},
+    ids::Id,
+};
+use serde_json::Value;
+use std::collections::BTreeSet;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScopeRequest {
+    pub workspace_id: Id<Workspace>,
+    pub thread_id: String,
+    pub scope: AskScope,
+}
+
+pub struct ScopeInputs<'a> {
+    pub active_workspace_id: Id<Workspace>,
+    pub meetings: &'a [Meeting],
+    pub suppressed_meeting_ids: &'a BTreeSet<String>,
+    pub tasks: &'a [TaskItem],
+    pub pipeline: &'a Pipeline,
+    pub projects: &'a Projects,
+    pub graph: Option<&'a GraphSnapshot>,
+    pub orgs: Option<&'a OrgsSnapshot>,
+    pub memory: &'a [MemoryRecord],
+    pub today: NaiveDate,
+}
+
+/// Authorized meetings, entity instructions, and memory records resolved for one Ask request.
+#[derive(Clone)]
+pub struct AuthorizedScope<'a> {
+    pub header: Option<String>,
+    pub instructions: Option<String>,
+    pub meetings: Vec<&'a Meeting>,
+    pub visible_tasks: Vec<&'a TaskItem>,
+    pub memory: Vec<&'a MemoryRecord>,
+    pub all_meetings: bool,
+}
+
+fn check_ws<T>(reg: Option<&Register<T>>, ws: Id<Workspace>) -> Result<&Register<T>, ScopeError> {
+    let reg = reg.ok_or(ScopeError::Unresolved)?;
+    (reg.workspace_id == ws)
+        .then_some(reg)
+        .ok_or(ScopeError::WrongWorkspace)
+}
+fn non_empty(id: &str) -> Result<&str, ScopeError> {
+    (!id.trim().is_empty())
+        .then_some(id)
+        .ok_or(ScopeError::Unresolved)
+}
+fn trim_opt(s: &str) -> Option<String> {
+    let t = s.trim();
+    (!t.is_empty()).then(|| t.to_owned())
+}
+
+/// Resolves an Ask scope fail-closed. Empty, deleted, unresolved, or foreign-workspace scopes error.
+pub fn resolve_scope<'a>(
+    req: &ScopeRequest,
+    inputs: &ScopeInputs<'a>,
+) -> Result<AuthorizedScope<'a>, ScopeError> {
+    if req.workspace_id != inputs.active_workspace_id {
+        return Err(ScopeError::WrongWorkspace);
+    }
+    if req.thread_id.trim().is_empty() {
+        return Err(ScopeError::InvalidTarget);
+    }
+    let sup = inputs.suppressed_meeting_ids;
+    let visible: Vec<_> = inputs
+        .meetings
+        .iter()
+        .filter(|m| !sup.contains(&m.id))
+        .collect();
+    let tasks: Vec<_> = inputs
+        .tasks
+        .iter()
+        .filter(|t| !sup.contains(&t.meeting_id))
+        .collect();
+    let memory: Vec<_> = inputs
+        .memory
+        .iter()
+        .filter(|r| {
+            r.status == RecordStatus::Active
+                && !r.sources.iter().any(|s| {
+                    matches!(s, MemorySource::Meeting { reference } if recording_guard::source_suppressed(reference, sup))
+                })
+        })
+        .collect();
+    let ws = req.workspace_id;
+    let finish = |header: String,
+                  instructions: Option<String>,
+                  meetings: Vec<&'a Meeting>,
+                  tasks: Vec<&'a TaskItem>| {
+        if meetings.is_empty() {
+            return Err(ScopeError::EmptyMeetings);
+        }
+        let mem = filter_memory(&memory, &meetings);
+        Ok(AuthorizedScope {
+            header: Some(header),
+            instructions,
+            meetings,
+            visible_tasks: tasks,
+            memory: mem,
+            all_meetings: false,
+        })
+    };
+    let by_graph = |pred: &dyn Fn(&str) -> bool| -> Vec<&'a Meeting> {
+        visible
+            .iter()
+            .copied()
+            .filter(|m| meeting_identity(m).is_ok_and(|u| pred(&u.to_string())))
+            .collect()
+    };
+    match &req.scope {
+        AskScope::None => Err(ScopeError::EmptyScope),
+        AskScope::AllMeetings => {
+            if visible.is_empty() {
+                return Err(ScopeError::EmptyMeetings);
+            }
+            Ok(AuthorizedScope {
+                header: None,
+                instructions: None,
+                meetings: visible,
+                visible_tasks: tasks,
+                memory,
+                all_meetings: true,
+            })
+        }
+        AskScope::Meeting(id) => {
+            let target = non_empty(id)?;
+            let found: Vec<_> = visible
+                .iter()
+                .copied()
+                .filter(|m| {
+                    m.id == target || meeting_identity(m).is_ok_and(|u| u.to_string() == target)
+                })
+                .collect();
+            if found.len() > 1 {
+                return Err(ScopeError::InvalidTarget);
+            }
+            let Some(m) = found.first() else {
+                return Err(ScopeError::Unresolved);
+            };
+            let hdr = format!(
+                "Scope: meeting {} ({}). Answer only from this meeting.",
+                m.id, m.title
+            );
+            finish(hdr, None, found, tasks)
+        }
+        AskScope::Project(id) => {
+            resolve_project(non_empty(id)?, ws, inputs, &visible, tasks, &memory)
+        }
+        AskScope::Team(id) => {
+            let tid = non_empty(id)?;
+            let graph = inputs.graph.ok_or(ScopeError::Unresolved)?;
+            let team = check_ws(graph.teams.get(tid), ws)?;
+            if team.data.archived {
+                return Err(ScopeError::Deleted);
+            }
+            let inst = graph
+                .team_instructions
+                .get(tid)
+                .filter(|r| r.workspace_id == ws)
+                .and_then(|r| trim_opt(&r.data.instructions));
+            let found = by_graph(&|u| {
+                graph
+                    .links
+                    .teams
+                    .get(&format!("{u}:{tid}"))
+                    .is_some_and(|l| l.workspace_id == ws && l.data.active)
+            });
+            let hdr = format!(
+                "Scope: team {}. Answer only from its authorized meetings.",
+                team.data.name
+            );
+            finish(hdr, inst, found, tasks)
+        }
+        AskScope::Organization(id) => {
+            let oid = non_empty(id)?;
+            let orgs = inputs.orgs.ok_or(ScopeError::Unresolved)?;
+            let graph = inputs.graph.ok_or(ScopeError::Unresolved)?;
+            let (canon, cycle) = orgs.resolve_org_id(oid);
+            if cycle {
+                return Err(ScopeError::Unresolved);
+            }
+            let org = check_ws(orgs.orgs.get(&canon), ws)?;
+            if org.data.archived {
+                return Err(ScopeError::Deleted);
+            }
+            let found = by_graph(&|u| {
+                let p = format!("{u}:");
+                graph.links.orgs.iter().any(|(k, l)| {
+                    k.strip_prefix(&p).is_some_and(|o| {
+                        l.workspace_id == ws
+                            && l.data.active
+                            && orgs.resolve_org_id(o) == (canon.clone(), false)
+                    })
+                })
+            });
+            let hdr = format!(
+                "Scope: organization {}. Answer only from its authorized meetings.",
+                org.data.name
+            );
+            finish(hdr, trim_opt(&org.data.instructions), found, tasks)
+        }
+        AskScope::Person(id) => {
+            let pid = non_empty(id)?;
+            let graph = inputs.graph.ok_or(ScopeError::Unresolved)?;
+            let person = check_ws(graph.people.get(pid), ws)?;
+            if person.data.hidden {
+                return Err(ScopeError::Deleted);
+            }
+            let name = graph
+                .person_names
+                .get(pid)
+                .filter(|r| r.workspace_id == ws)
+                .map(|r| r.data.display_name.as_str())
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(pid);
+            let found = by_graph(&|u| {
+                graph
+                    .links
+                    .people
+                    .get(&format!("{u}:{pid}"))
+                    .is_some_and(|l| {
+                        l.workspace_id == ws && l.data.state == ParticipantState::Confirmed
+                    })
+            });
+            let hdr = format!(
+                "Scope: person {name}. Answer only from authorized meetings with this person."
+            );
+            finish(hdr, None, found, tasks)
+        }
+    }
+}
+
+fn resolve_project<'a>(
+    project_id: &str,
+    ws: Id<Workspace>,
+    inputs: &ScopeInputs<'a>,
+    visible: &[&'a Meeting],
+    tasks: Vec<&'a TaskItem>,
+    memory: &[&'a MemoryRecord],
+) -> Result<AuthorizedScope<'a>, ScopeError> {
+    let catalog = inputs
+        .projects
+        .area_catalog()
+        .map_err(|_| ScopeError::StoreUnavailable)?;
+    let mut cur = project_id;
+    let mut seen = BTreeSet::new();
+    while seen.insert(cur) {
+        let Some(next) = catalog.redirects.get(cur) else {
+            break;
+        };
+        cur = next.as_str();
+    }
+    let project = catalog.projects.get(cur).ok_or(ScopeError::Unresolved)?;
+    if project.status == Status::Retired || project.converted_to.is_some() {
+        return Err(ScopeError::Deleted);
+    }
+    let mut inst = None;
+    if let Some(meta) = catalog.project_meta.get(&project.id) {
+        let ws_of = [
+            meta.core.as_ref().map(|r| r.workspace_id),
+            meta.instructions.as_ref().map(|r| r.workspace_id),
+            meta.pin.as_ref().map(|r| r.workspace_id),
+        ];
+        if ws_of.into_iter().flatten().any(|w| w != ws) {
+            return Err(ScopeError::WrongWorkspace);
+        }
+        inst = meta
+            .instructions
+            .as_ref()
+            .and_then(|r| trim_opt(&r.data.instructions));
+    }
+    let found: Vec<_> = visible
+        .iter()
+        .copied()
+        .filter(|m| {
+            meeting_project_id(m, &tasks, inputs.pipeline, inputs.projects, &catalog).as_deref()
+                == Some(project.id.as_str())
+        })
+        .collect();
+    if found.is_empty() {
+        return Err(ScopeError::EmptyMeetings);
+    }
+    let allowed = authorized_refs(&found);
+    let mem = memory
+        .iter()
+        .copied()
+        .filter(|r| {
+            let pid = r.assignment.as_ref().and_then(|a| a.project_id.as_deref());
+            let matched = pid.map(|i| catalog.redirects.get(i).map(String::as_str).unwrap_or(i))
+                == Some(project.id.as_str())
+                || (r.assignment.is_none()
+                    && r.project
+                        .as_deref()
+                        .and_then(|n| catalog.project(inputs.projects, n))
+                        .is_some_and(|p| p.id == project.id));
+            matched && sources_allowed(r, &allowed)
+        })
+        .collect();
+    Ok(AuthorizedScope {
+        header: Some(format!(
+            "Scope: project {}. Answer only from its authorized meetings.",
+            project.name
+        )),
+        instructions: inst,
+        meetings: found,
+        visible_tasks: tasks,
+        memory: mem,
+        all_meetings: false,
+    })
+}
+
+fn meeting_project_id(
+    m: &Meeting,
+    tasks: &[&TaskItem],
+    pipeline: &Pipeline,
+    projects: &Projects,
+    catalog: &areas::Catalog,
+) -> Option<String> {
+    let items: Vec<_> = tasks
+        .iter()
+        .copied()
+        .filter(|t| !t.manual && t.meeting_id == m.id)
+        .collect();
+    let raw = projects
+        .meeting_projects
+        .get(&m.id)
+        .cloned()
+        .or_else(|| dominant_project(items.iter().copied()))
+        .or_else(|| pipeline.get(&m.id).and_then(|f| f.meeting_project.clone()));
+    let key = areas::meeting_key(&m.id);
+    let baseline = areas::meeting_baseline(projects, pipeline, &m.id);
+    let retained = projects
+        .other
+        .get(&format!("assignment:{key}"))
+        .and_then(|v| v.get("project"))
+        .and_then(Value::as_str)
+        .map(Assignment::Project);
+    catalog
+        .resolve_target(
+            projects,
+            &key,
+            &baseline,
+            retained,
+            raw.as_deref().unwrap_or(UNSORTED),
+        )
+        .and_then(|t| t.project_id)
+        .or_else(|| {
+            raw.as_deref()
+                .and_then(|n| catalog.project(projects, n))
+                .map(|p| p.id.clone())
+        })
+}
+
+fn authorized_refs(meetings: &[&Meeting]) -> BTreeSet<String> {
+    meetings
+        .iter()
+        .flat_map(|m| {
+            std::iter::once(m.id.clone()).chain(meeting_identity(m).ok().map(|u| u.to_string()))
+        })
+        .collect()
+}
+
+fn sources_allowed(r: &MemoryRecord, allowed: &BTreeSet<String>) -> bool {
+    r.sources.iter().all(|s| match s {
+        MemorySource::Meeting { reference } => allowed.contains(reference),
+        MemorySource::Kb { .. } => true,
+    })
+}
+
+fn filter_memory<'a>(memory: &[&'a MemoryRecord], meetings: &[&Meeting]) -> Vec<&'a MemoryRecord> {
+    let allowed = authorized_refs(meetings);
+    let cites = |r: &MemoryRecord| {
+        r.sources.iter().any(
+            |s| matches!(s, MemorySource::Meeting { reference } if allowed.contains(reference)),
+        )
+    };
+    memory
+        .iter()
+        .copied()
+        .filter(|r| cites(r) && sources_allowed(r, &allowed))
+        .collect()
+}

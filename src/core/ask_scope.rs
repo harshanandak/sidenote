@@ -1,4 +1,11 @@
 //! Fail-closed Ask scope types, isolated runner views, and local-model failover policy.
+#[path = "ask_scope_resolve.rs"]
+mod resolve;
+pub use resolve::*;
+#[cfg(test)]
+#[path = "ask_scope_resolve_tests.rs"]
+mod resolve_tests;
+
 use super::{Message, Runner, provider, runners};
 use meetings_domain::chat::ChatScope;
 use std::{fmt, path::Path};

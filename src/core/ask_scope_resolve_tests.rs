@@ -1,0 +1,637 @@
+use super::*;
+use crate::core::{
+    Meeting, Pipeline, Projects, Summary, TaskItem, areas,
+    graph::{
+        GraphSnapshot, MeetingLinksSnapshot, MeetingOrgLink, MeetingPersonLink, MeetingTeamLink,
+        ParticipantState, PersonCore, PersonName, TeamCore, TeamInstructions, meeting_identity,
+    },
+    memory::{Basis, MemoryRecord, MemorySource, RecordStatus, RecordType},
+    orgs::{OrgKind, OrgMerge, Organization, OrgsSnapshot},
+    project_meta::ProjectInstructions,
+};
+use chrono::NaiveDate;
+use meetings_domain::{
+    PERSONAL_WORKSPACE_ID,
+    entity::{Register, Workspace},
+    ids::Id,
+};
+use std::{collections::BTreeSet, path::PathBuf};
+
+fn today() -> NaiveDate {
+    NaiveDate::from_ymd_opt(2026, 12, 17).unwrap()
+}
+
+fn other_workspace() -> Id<Workspace> {
+    Id::<Workspace>::from_key(b"work-workspace-test")
+}
+
+fn mk_meeting(id: &str, title: &str, summary_canary: &str, transcript_canary: &str) -> Meeting {
+    let summary = Summary {
+        title: title.into(),
+        context: vec![summary_canary.into()],
+        ..Default::default()
+    };
+    Meeting {
+        folder: PathBuf::from(format!("/raw-meetings-root/{id}")),
+        device: None,
+        source_device_id: Some("00000000000000000000000000000001".into()),
+        id: id.into(),
+        title: title.into(),
+        diary_title: title.into(),
+        summary,
+        summary_raw: summary_canary.into(),
+        draft_raw: String::new(),
+        transcript_raw: format!("[00:00:01] You: {transcript_canary}"),
+        routed: None,
+        routed_revision: String::new(),
+        summary_language: None,
+        notes_freshness: Default::default(),
+        notes: String::new(),
+        lines: Vec::new().into(),
+        started: None,
+        minutes: Some(15),
+        export_path: None,
+        tags: Vec::new(),
+        search: String::new(),
+    }
+}
+
+fn mk_memory(id: &str, text: &str, project: Option<&str>, meeting_refs: &[&str]) -> MemoryRecord {
+    MemoryRecord {
+        assignment: None,
+        id: id.into(),
+        record_type: RecordType::Decision,
+        text: Some(text.into()),
+        project: project.map(str::to_owned),
+        people: Vec::new(),
+        sources: meeting_refs
+            .iter()
+            .map(|r| MemorySource::Meeting {
+                reference: (*r).into(),
+            })
+            .collect(),
+        first_seen: None,
+        last_confirmed: None,
+        status: RecordStatus::Active,
+        basis: Basis::OwnerConfirmed,
+        supersedes: None,
+        updated_at: "2026-12-17T00:00:00Z".into(),
+        source_fingerprint: format!("fp-{id}"),
+        source_fingerprints: Vec::new(),
+    }
+}
+
+fn add_project(
+    projects: &mut Projects,
+    name: &str,
+    status: areas::Status,
+    instructions: &str,
+) -> String {
+    let pid = areas::project_id(name);
+    projects.projects.push(name.into());
+    projects.other.insert(
+        format!("area-project:{pid}"),
+        serde_json::to_value(areas::Project {
+            schema_version: 1,
+            id: pid.clone(),
+            name: name.into(),
+            area_id: None,
+            status,
+            converted_to: None,
+            extra: Default::default(),
+        })
+        .unwrap(),
+    );
+    if !instructions.is_empty() {
+        projects.other.insert(
+            format!("project_instructions:{pid}"),
+            serde_json::to_value(Register::new(
+                PERSONAL_WORKSPACE_ID,
+                ProjectInstructions {
+                    project_id: pid.clone(),
+                    instructions: instructions.into(),
+                    updated_at: "2026-12-17T00:00:00Z".into(),
+                },
+            ))
+            .unwrap(),
+        );
+    }
+    pid
+}
+
+#[test]
+fn canary_resolve_scope_isolates_meetings_instructions_and_memory_per_scope() {
+    let m_proj_a = mk_meeting("1700000000001-1", "Alpha", "CANARY_PROJ_A", "TRX_A");
+    let m_proj_b = mk_meeting("1700000000002-1", "Beta", "CANARY_PROJ_B", "TRX_B");
+    let m_team_a = mk_meeting("1700000000003-1", "Team", "CANARY_TEAM_A", "TRX_T");
+    let m_org_a = mk_meeting("1700000000004-1", "Org", "CANARY_ORG_A", "TRX_O");
+    let m_person_a = mk_meeting("1700000000005-1", "Priya", "CANARY_PERSON_A", "TRX_P");
+    let m_dismissed = mk_meeting("1700000000006-1", "Dismissed", "CANARY_DISMISSED", "TRX_D");
+    let m_suppressed = mk_meeting("1700000000007-1", "Deleted", "CANARY_SUPPRESSED", "TRX_S");
+
+    let mut projects = Projects::default();
+    let proj_a = add_project(
+        &mut projects,
+        "Alpha",
+        areas::Status::Active,
+        "INSTR_PROJ_A",
+    );
+    let _proj_b = add_project(&mut projects, "Beta", areas::Status::Active, "INSTR_PROJ_B");
+    projects
+        .meeting_projects
+        .insert(m_proj_a.id.clone(), "Alpha".into());
+    projects
+        .meeting_projects
+        .insert(m_proj_b.id.clone(), "Beta".into());
+    projects
+        .meeting_projects
+        .insert(m_suppressed.id.clone(), "Alpha".into());
+
+    let mut graph = GraphSnapshot::default();
+    graph.teams.insert(
+        "team-a".into(),
+        Register::new(
+            PERSONAL_WORKSPACE_ID,
+            TeamCore {
+                name: "Platform".into(),
+                slug: "platform".into(),
+                color_token: None,
+                archived: false,
+                updated_at: "2026-12-17T00:00:00Z".into(),
+            },
+        ),
+    );
+    graph.team_instructions.insert(
+        "team-a".into(),
+        Register::new(
+            PERSONAL_WORKSPACE_ID,
+            TeamInstructions {
+                instructions: "INSTR_TEAM_A".into(),
+                updated_at: "2026-12-17T00:00:00Z".into(),
+            },
+        ),
+    );
+    graph.people.insert(
+        "person-a".into(),
+        Register::new(
+            PERSONAL_WORKSPACE_ID,
+            PersonCore {
+                is_self: false,
+                hidden: false,
+                updated_at: "2026-12-17T00:00:00Z".into(),
+            },
+        ),
+    );
+    graph.person_names.insert(
+        "person-a".into(),
+        Register::new(
+            PERSONAL_WORKSPACE_ID,
+            PersonName {
+                display_name: "Priya".into(),
+                locked: true,
+                updated_at: "2026-12-17T00:00:00Z".into(),
+            },
+        ),
+    );
+    let mut links = MeetingLinksSnapshot::default();
+    for (m, active) in [
+        (&m_team_a, true),
+        (&m_dismissed, false),
+        (&m_suppressed, true),
+    ] {
+        let u = meeting_identity(m).unwrap();
+        links.teams.insert(
+            format!("{u}:team-a"),
+            Register::new(
+                PERSONAL_WORKSPACE_ID,
+                MeetingTeamLink {
+                    active,
+                    updated_at: "2026-12-17T00:00:00Z".into(),
+                },
+            ),
+        );
+    }
+    for (m, state) in [
+        (&m_person_a, ParticipantState::Confirmed),
+        (&m_dismissed, ParticipantState::Dismissed),
+        (&m_suppressed, ParticipantState::Confirmed),
+    ] {
+        let u = meeting_identity(m).unwrap();
+        links.people.insert(
+            format!("{u}:person-a"),
+            Register::new(
+                PERSONAL_WORKSPACE_ID,
+                MeetingPersonLink {
+                    state,
+                    locked: false,
+                    updated_at: "2026-12-17T00:00:00Z".into(),
+                },
+            ),
+        );
+    }
+    for (m, org_key, active) in [
+        (&m_org_a, "org-old", true),
+        (&m_dismissed, "org-a", false),
+        (&m_suppressed, "org-a", true),
+    ] {
+        let u = meeting_identity(m).unwrap();
+        links.orgs.insert(
+            format!("{u}:{org_key}"),
+            Register::new(
+                PERSONAL_WORKSPACE_ID,
+                MeetingOrgLink {
+                    active,
+                    updated_at: "2026-12-17T00:00:00Z".into(),
+                },
+            ),
+        );
+    }
+    graph.links = links;
+
+    let mut orgs = OrgsSnapshot::default();
+    orgs.orgs.insert(
+        "org-a".into(),
+        Register::new(
+            PERSONAL_WORKSPACE_ID,
+            Organization {
+                name: "Northwind".into(),
+                kind: OrgKind::Customer,
+                instructions: "INSTR_ORG_A".into(),
+                archived: false,
+                updated_at: "2026-12-17T00:00:00Z".into(),
+                ..Default::default()
+            },
+        ),
+    );
+    orgs.merges.insert(
+        "org-old".into(),
+        Register::new(
+            PERSONAL_WORKSPACE_ID,
+            OrgMerge {
+                into_org_id: "org-a".into(),
+                op_id: "op-1".into(),
+                active: true,
+                updated_at: "2026-12-17T00:00:00Z".into(),
+            },
+        ),
+    );
+
+    let memory = vec![
+        mk_memory("m1", "MEM_PROJ_A_OK", Some("Alpha"), &[&m_proj_a.id]),
+        mk_memory(
+            "m2",
+            "MEM_CROSS_SCOPE_LEAK",
+            Some("Alpha"),
+            &[&m_proj_a.id, &m_proj_b.id],
+        ),
+        mk_memory(
+            "m3",
+            "MEM_SUPPRESSED_LEAK",
+            Some("Alpha"),
+            &[&m_suppressed.id],
+        ),
+        mk_memory("m4", "MEM_TEAM_A_OK", None, &[&m_team_a.id]),
+        mk_memory("m5", "MEM_ORG_A_OK", None, &[&m_org_a.id]),
+        mk_memory("m6", "MEM_PERSON_A_OK", None, &[&m_person_a.id]),
+        mk_memory("m7", "MEM_OTHER_LEAK", Some("Beta"), &[&m_proj_b.id]),
+    ];
+
+    let all_meetings = vec![
+        m_proj_a.clone(),
+        m_proj_b.clone(),
+        m_team_a.clone(),
+        m_org_a.clone(),
+        m_person_a.clone(),
+        m_dismissed.clone(),
+        m_suppressed.clone(),
+    ];
+    let suppressed = BTreeSet::from([m_suppressed.id.clone()]);
+    let pipeline = Pipeline::default();
+    let tasks: Vec<TaskItem> = Vec::new();
+    let inputs = ScopeInputs {
+        active_workspace_id: PERSONAL_WORKSPACE_ID,
+        meetings: &all_meetings,
+        suppressed_meeting_ids: &suppressed,
+        tasks: &tasks,
+        pipeline: &pipeline,
+        projects: &projects,
+        graph: Some(&graph),
+        orgs: Some(&orgs),
+        memory: &memory,
+        today: today(),
+    };
+
+    let cases: Vec<(AskScope, &str, Option<&str>, &str)> = vec![
+        (
+            AskScope::Project(proj_a),
+            &m_proj_a.id,
+            Some("INSTR_PROJ_A"),
+            "MEM_PROJ_A_OK",
+        ),
+        (
+            AskScope::Team("team-a".into()),
+            &m_team_a.id,
+            Some("INSTR_TEAM_A"),
+            "MEM_TEAM_A_OK",
+        ),
+        (
+            AskScope::Organization("org-a".into()),
+            &m_org_a.id,
+            Some("INSTR_ORG_A"),
+            "MEM_ORG_A_OK",
+        ),
+        (
+            AskScope::Organization("org-old".into()),
+            &m_org_a.id,
+            Some("INSTR_ORG_A"),
+            "MEM_ORG_A_OK",
+        ),
+        (
+            AskScope::Person("person-a".into()),
+            &m_person_a.id,
+            None,
+            "MEM_PERSON_A_OK",
+        ),
+        (
+            AskScope::Meeting(m_proj_a.id.clone()),
+            &m_proj_a.id,
+            None,
+            "MEM_PROJ_A_OK",
+        ),
+    ];
+
+    for (scope, want_id, want_instr, want_mem) in cases {
+        let auth = resolve_scope(
+            &ScopeRequest {
+                workspace_id: PERSONAL_WORKSPACE_ID,
+                thread_id: "t1".into(),
+                scope: scope.clone(),
+            },
+            &inputs,
+        )
+        .unwrap();
+        assert!(!auth.all_meetings);
+        let ids: Vec<_> = auth.meetings.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, [want_id], "scope {scope:?} resolved wrong meetings");
+        assert_eq!(auth.instructions.as_deref(), want_instr);
+        let mem_texts: Vec<_> = auth
+            .memory
+            .iter()
+            .filter_map(|r| r.text.as_deref())
+            .collect();
+        assert_eq!(mem_texts, [want_mem], "scope {scope:?} leaked memory");
+    }
+}
+
+#[test]
+fn canary_empty_deleted_unresolved_and_cross_workspace_scopes_fail_closed() {
+    let m1 = mk_meeting("1700000000010-1", "Live", "CANARY_NEVER_LEAK", "TRX");
+    let mut projects = Projects::default();
+    let retired = add_project(&mut projects, "OldProj", areas::Status::Retired, "");
+    let empty_proj = add_project(&mut projects, "EmptyProj", areas::Status::Active, "");
+
+    let mut graph = GraphSnapshot::default();
+    graph.teams.insert(
+        "archived-team".into(),
+        Register::new(
+            PERSONAL_WORKSPACE_ID,
+            TeamCore {
+                name: "Old".into(),
+                slug: "old".into(),
+                color_token: None,
+                archived: true,
+                updated_at: "2026-12-17T00:00:00Z".into(),
+            },
+        ),
+    );
+    graph.teams.insert(
+        "empty-team".into(),
+        Register::new(
+            PERSONAL_WORKSPACE_ID,
+            TeamCore {
+                name: "Empty".into(),
+                slug: "empty".into(),
+                color_token: None,
+                archived: false,
+                updated_at: "2026-12-17T00:00:00Z".into(),
+            },
+        ),
+    );
+    graph.teams.insert(
+        "other-ws-team".into(),
+        Register::new(
+            other_workspace(),
+            TeamCore {
+                name: "Foreign".into(),
+                slug: "foreign".into(),
+                color_token: None,
+                archived: false,
+                updated_at: "2026-12-17T00:00:00Z".into(),
+            },
+        ),
+    );
+    graph.people.insert(
+        "hidden-person".into(),
+        Register::new(
+            PERSONAL_WORKSPACE_ID,
+            PersonCore {
+                is_self: false,
+                hidden: true,
+                updated_at: "2026-12-17T00:00:00Z".into(),
+            },
+        ),
+    );
+    graph.people.insert(
+        "empty-person".into(),
+        Register::new(
+            PERSONAL_WORKSPACE_ID,
+            PersonCore {
+                is_self: false,
+                hidden: false,
+                updated_at: "2026-12-17T00:00:00Z".into(),
+            },
+        ),
+    );
+
+    let mut orgs = OrgsSnapshot::default();
+    orgs.orgs.insert(
+        "archived-org".into(),
+        Register::new(
+            PERSONAL_WORKSPACE_ID,
+            Organization {
+                name: "Old Org".into(),
+                archived: true,
+                updated_at: "2026-12-17T00:00:00Z".into(),
+                ..Default::default()
+            },
+        ),
+    );
+    orgs.orgs.insert(
+        "empty-org".into(),
+        Register::new(
+            PERSONAL_WORKSPACE_ID,
+            Organization {
+                name: "Empty Org".into(),
+                archived: false,
+                updated_at: "2026-12-17T00:00:00Z".into(),
+                ..Default::default()
+            },
+        ),
+    );
+    for (from, into) in [("cyc-a", "cyc-b"), ("cyc-b", "cyc-a")] {
+        orgs.merges.insert(
+            from.into(),
+            Register::new(
+                PERSONAL_WORKSPACE_ID,
+                OrgMerge {
+                    into_org_id: into.into(),
+                    op_id: "op-c".into(),
+                    active: true,
+                    updated_at: "2026-12-17T00:00:00Z".into(),
+                },
+            ),
+        );
+    }
+
+    let meetings = vec![m1];
+    let suppressed = BTreeSet::new();
+    let pipeline = Pipeline::default();
+    let tasks = Vec::new();
+    let inputs = ScopeInputs {
+        active_workspace_id: PERSONAL_WORKSPACE_ID,
+        meetings: &meetings,
+        suppressed_meeting_ids: &suppressed,
+        tasks: &tasks,
+        pipeline: &pipeline,
+        projects: &projects,
+        graph: Some(&graph),
+        orgs: Some(&orgs),
+        memory: &[],
+        today: today(),
+    };
+    let check = |ws: Id<Workspace>, thread: &str, scope: AskScope, expected: ScopeError| {
+        assert_eq!(
+            resolve_scope(
+                &ScopeRequest {
+                    workspace_id: ws,
+                    thread_id: thread.into(),
+                    scope: scope.clone(),
+                },
+                &inputs
+            )
+            .err()
+            .unwrap(),
+            expected,
+            "scope {scope:?} did not fail closed with {expected:?}"
+        );
+    };
+
+    check(
+        PERSONAL_WORKSPACE_ID,
+        "t1",
+        AskScope::None,
+        ScopeError::EmptyScope,
+    );
+    check(
+        PERSONAL_WORKSPACE_ID,
+        "t1",
+        AskScope::Meeting("999-1".into()),
+        ScopeError::Unresolved,
+    );
+    check(
+        PERSONAL_WORKSPACE_ID,
+        "t1",
+        AskScope::Project("missing".into()),
+        ScopeError::Unresolved,
+    );
+    check(
+        PERSONAL_WORKSPACE_ID,
+        "t1",
+        AskScope::Project(retired),
+        ScopeError::Deleted,
+    );
+    check(
+        PERSONAL_WORKSPACE_ID,
+        "t1",
+        AskScope::Project(empty_proj),
+        ScopeError::EmptyMeetings,
+    );
+    check(
+        PERSONAL_WORKSPACE_ID,
+        "t1",
+        AskScope::Team("missing".into()),
+        ScopeError::Unresolved,
+    );
+    check(
+        PERSONAL_WORKSPACE_ID,
+        "t1",
+        AskScope::Team("archived-team".into()),
+        ScopeError::Deleted,
+    );
+    check(
+        PERSONAL_WORKSPACE_ID,
+        "t1",
+        AskScope::Team("empty-team".into()),
+        ScopeError::EmptyMeetings,
+    );
+    check(
+        PERSONAL_WORKSPACE_ID,
+        "t1",
+        AskScope::Team("other-ws-team".into()),
+        ScopeError::WrongWorkspace,
+    );
+    check(
+        PERSONAL_WORKSPACE_ID,
+        "t1",
+        AskScope::Organization("missing".into()),
+        ScopeError::Unresolved,
+    );
+    check(
+        PERSONAL_WORKSPACE_ID,
+        "t1",
+        AskScope::Organization("archived-org".into()),
+        ScopeError::Deleted,
+    );
+    check(
+        PERSONAL_WORKSPACE_ID,
+        "t1",
+        AskScope::Organization("empty-org".into()),
+        ScopeError::EmptyMeetings,
+    );
+    check(
+        PERSONAL_WORKSPACE_ID,
+        "t1",
+        AskScope::Organization("cyc-a".into()),
+        ScopeError::Unresolved,
+    );
+    check(
+        PERSONAL_WORKSPACE_ID,
+        "t1",
+        AskScope::Person("missing".into()),
+        ScopeError::Unresolved,
+    );
+    check(
+        PERSONAL_WORKSPACE_ID,
+        "t1",
+        AskScope::Person("hidden-person".into()),
+        ScopeError::Deleted,
+    );
+    check(
+        PERSONAL_WORKSPACE_ID,
+        "t1",
+        AskScope::Person("empty-person".into()),
+        ScopeError::EmptyMeetings,
+    );
+    check(
+        other_workspace(),
+        "t1",
+        AskScope::AllMeetings,
+        ScopeError::WrongWorkspace,
+    );
+    check(
+        PERSONAL_WORKSPACE_ID,
+        "   ",
+        AskScope::AllMeetings,
+        ScopeError::InvalidTarget,
+    );
+}
