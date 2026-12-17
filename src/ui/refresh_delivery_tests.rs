@@ -279,6 +279,7 @@ fn refreshed_handler_defers_relay_reads_and_applies_worker_snapshot() {
             settings: Some(core::relay_preview::Settings::default()),
             ..RelayRead::default()
         },
+        affiliations: None,
     };
     assert!(state.apply_relay_result(relay_result()));
     assert!(
@@ -384,6 +385,7 @@ fn startup_refresh_applies_when_options_change_mid_scan() {
         generation: core::mutation_generation(),
         options: current_options,
         read: RelayRead::default(),
+        affiliations: None,
     }));
     let mut relay_applied = false;
     for _ in 0..5 {
