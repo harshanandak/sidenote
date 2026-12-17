@@ -224,13 +224,31 @@ pub(crate) fn lock(state: &Path, id: &str) -> io::Result<std::fs::File> {
     )
 }
 
-/// Applies `change` to the speaker shown as `shown`. The words of an error are for the user.
-pub fn change(meeting: &Meeting, shown: &str, change: Change) -> Result<(), String> {
+/// Identifies a transcript by its times and words, whoever is named as saying them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Words(blake3::Hash);
+
+impl Words {
+    pub fn of(transcript: &str) -> Self {
+        let mut hash = blake3::Hasher::new();
+        for line in transcript.split_inclusive('\n') {
+            let label = split_line(line).map_or(0..0, |(_, label)| label);
+            hash.update(&line.as_bytes()[..label.start]);
+            hash.update(&line.as_bytes()[label.end..]);
+        }
+        Self(hash.finalize())
+    }
+}
+
+/// Applies `change` to the speaker shown as `shown` while the transcript still has the `words` it
+/// was shown with. The words of an error are for the user.
+pub fn change(meeting: &Meeting, shown: &str, words: Words, change: Change) -> Result<(), String> {
     change_in(
         &super::state_dir(),
         &super::meetings_dir(),
         meeting,
         shown,
+        words,
         change,
     )
 }
@@ -243,9 +261,11 @@ fn change_in(
     hex: &Path,
     meeting: &Meeting,
     shown: &str,
+    words: Words,
     change: Change,
 ) -> Result<(), String> {
     const FAILED: &str = "Could not save the speaker name. Try again.";
+    const CHANGED: &str = "That line changed. Reopen the meeting and try again.";
     if meeting.device.is_some() {
         return Err(
             "This meeting is from another device, so its speakers can't be named here.".into(),
@@ -264,6 +284,11 @@ fn change_in(
     let _lock = lock(state, &meeting.id).map_err(|_| FAILED)?;
     if retranscribe::swap_pending(folder) {
         return Err(retranscribe::RESTORE_FIRST.into());
+    }
+    let recorded = recorded_transcript(state, hex, folder, &meeting.id)
+        .map_err(|_| "Could not read the meeting transcript. Try again.")?;
+    if Words::of(&recorded) != words {
+        return Err(CHANGED.into());
     }
     let mut labels =
         Labels::read(folder).map_err(|_| "Could not read this meeting's speaker names.")?;
@@ -288,26 +313,28 @@ fn change_in(
             (Some(seconds), Some(to))
         }
     };
-    if let Some(seconds) = seconds {
-        let recorded = recorded_transcript(state, hex, folder, &meeting.id)
-            .map_err(|_| "Could not read the meeting transcript. Try again.")?;
-        if !labels.name_lines(&recorded, &seconds, shown, to.as_deref()) {
-            return Err("That line changed. Reopen the meeting and try again.".into());
-        }
+    if let Some(seconds) = seconds
+        && !labels.name_lines(&recorded, &seconds, shown, to.as_deref())
+    {
+        return Err(CHANGED.into());
     }
     labels.save(folder).map_err(|_| FAILED.into())
 }
 
-/// The transcript as recorded, with the recording's own names but none the user gave.
+/// The transcript as recorded, with the recording's own names but none the user gave. Empty when
+/// there is no saved text, as in [`Meeting::load`].
 fn recorded_transcript(state: &Path, hex: &Path, folder: &Path, id: &str) -> io::Result<String> {
     let session = meeting_parts::read(state, id)?;
     if let Some(session) = session.as_ref().filter(|s| s.shows_linked_text()) {
         return session.view_text(hex);
     }
-    let raw = file_reads::text(
+    let raw = match file_reads::text(
         &folder.join("english-transcript.md"),
         super::live::ROLLING_MAX_BYTES,
-    )?;
+    ) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
+        raw => raw?,
+    };
     Ok(match session {
         Some(session) => session.prepared_text(hex, raw),
         None => speakers::resolve_recorded(folder, raw),
@@ -340,7 +367,8 @@ mod tests {
 
         fn change(&mut self, shown: &str, change: Change) -> Result<(), String> {
             let hex = self.root.path().join("meetings");
-            change_in(self.root.path(), &hex, &self.meeting, shown, change)?;
+            let words = Words::of(&self.meeting.transcript_raw);
+            change_in(self.root.path(), &hex, &self.meeting, shown, words, change)?;
             self.meeting = Meeting::load(&self.meeting.folder).unwrap();
             Ok(())
         }
@@ -438,6 +466,29 @@ mod tests {
         assert!(!f.meeting.folder.join(FILE).exists());
         f.meeting.device = Some("other".into());
         assert!(f.change("Them", Change::Everywhere("Asha".into())).is_err());
+    }
+
+    #[test]
+    fn a_name_is_refused_after_the_transcript_is_swapped() {
+        let mut f = Fixture::new();
+        f.change("Them", Change::Everywhere("Asha".into())).unwrap();
+        let transcript = f.meeting.folder.join("english-transcript.md");
+        let labels = fs::read(f.meeting.folder.join(FILE)).unwrap();
+        fs::write(&transcript, RAW.replace("Hello", "Namaste")).unwrap();
+        for change in [
+            Change::Lines(2..=2, "Ravi".into()),
+            Change::Everywhere("Ravi".into()),
+            Change::ResetLines(2..=2),
+            Change::Reset,
+        ] {
+            let refused = f.change("Asha", change).unwrap_err();
+            assert!(refused.starts_with("That line changed"));
+        }
+        assert_eq!(fs::read(f.meeting.folder.join(FILE)).unwrap(), labels);
+        fs::write(&transcript, RAW).unwrap();
+        f.change("Asha", Change::Lines(2..=2, "Ravi".into()))
+            .unwrap();
+        assert_eq!(f.speakers(), ["You", "Ravi", "Asha"]);
     }
 
     #[test]

@@ -201,7 +201,7 @@
 
   "src/core/meeting_router/inputs.rs": "6cfe7b902fc72d6ec7b24b80590cf95f2d906644622d28ff290d69f4ad2197c7",
 
-  "src/core/meeting_router/jobs.rs": "c77de2e52c94c2111bffe495435e3ced5134ce5334338d33aa2781744c4d4a43",
+  "src/core/meeting_router/jobs.rs": "2180b6965f4439fba5f71a66c83a7c4688ba268a93a45d4c9333ee1cd18420a7",
 
   "src/core/meeting_router/jobs/handoff.rs": "72363e9e8d36f378a511d61bef70771c893c8ac2a19e07d104ee0af551924eec",
 
@@ -349,7 +349,7 @@
 
   "src/core/retranscribe.rs": "4e35b8015e301f5d46a77069bc85a1904af10b6f379fdb8b3f0d50b8b1dcab1b",
 
-  "src/core/retranscribe_tests.rs": "2bacb49136767f3c7287405f64ea0c216ad5ba814cb62d31880f4fd43ebedee8",
+  "src/core/retranscribe_tests.rs": "598edbd78d9bd23ca3436c4d3469a4867a61a8862549c2a8bee9b64325cfd13e",
 
   "src/core/runner_process.rs": "5a6ed6ea48af949ce1453468f807a548d470b5df5ce33c93ecb6944f8888f58c",
 
@@ -367,7 +367,7 @@
 
   "src/core/settle/tests.rs": "5d4fd71a75b21409da057c04e6df61f5618255521c52905203d2fc1ae729dcfd",
 
-  "src/core/speaker_labels.rs": "ff9da41cf2c14df06e4e53a379fb33d32e5636597160f8908976733d474454ec",
+  "src/core/speaker_labels.rs": "0aca63d975b0ebaef6f7d5e45b5dee25ba978e059d633f4a946fa3c39a98525f",
 
   "src/core/speakers.rs": "a9ef2552ce495b06750f39de4eff77192ad6623fdf4ea47878ff7aaa6c2eec07",
 
@@ -401,7 +401,7 @@
 
   "src/core/tls12.rs": "e74799a8719a6f4ed8c5384c5af365c07e6dcfebed052a9721c49b6c9c69d6fc",
 
-  "src/core/ui_prefs.rs": "335848d3385c2d396c7c7b5e2c7c22fe2963c1506cd2feb905e2b68da6f8ecd6",
+  "src/core/ui_prefs.rs": "648da1fb2a937974cd83048770024e0f997cfb3b1a13b40f0f9760736aa3e411",
 
   "src/desktop/startup.rs": "78c96cf9dd9d501ec7fdc81ef7b91f79bd9e1cbc700418717ee696f4d4bf2830",
 
@@ -453,7 +453,7 @@
 
   "src/platform.rs": "520fafe90f1977905bd2f590afaebfa4ed2a3fba67d45952f71728c11c3ada63",
 
-  "src/platform/desktop_lock.rs": "6a5495e93a5dab3186211856d8c71ab9f3f506af0fd039e0c87393ef0acdf9b4",
+  "src/platform/desktop_lock.rs": "5a31d2bef20498745dc008cb9df92b50c14f10583c32101f4d2d068967d05e6a",
 
   "src/platform/unix.rs": "6569f49a9bc9b2cc02561f1a9e4c081ba832209025115794a20352f5c9387b12",
 
@@ -545,7 +545,7 @@
 
   "src/ui/hex/connection/stop_tests/timing.rs": "6b56183ec3ff4130702baf68a8720373c0f555304adcb4cdfd6f44fb8a98b4cb",
 
-  "src/ui/hex/settings.rs": "d76e26e17189d3fc7c35e50deaa7d1383f8825df984b8cc4f8008a4d6d70e769",
+  "src/ui/hex/settings.rs": "16f41fb7be857fd20718ac0ba04ffdaf08317218bcfa93411767fa1589067082",
 
   "src/ui/icons.rs": "b0a2bb8146e7fff559bc407c7690a3ede0d9c52f4b6d197c023fda5e36a12390",
 

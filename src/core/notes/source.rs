@@ -27,7 +27,7 @@ fn revision(bytes: &[u8]) -> String {
     format!("t1:{}", blake3::hash(bytes).to_hex())
 }
 
-fn path(state: &Path, id: &str) -> PathBuf {
+pub(crate) fn path(state: &Path, id: &str) -> PathBuf {
     state.join(format!("local/transcript-source/{id}.json"))
 }
 
