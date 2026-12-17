@@ -509,7 +509,7 @@ fn meeting_row(m: &Meeting, p: Palette) -> El {
                 .grow(Space::X1)
                 .radius(Radius::ROW)
                 .hover(p.chip)
-                .on_press_tx(move |s: &mut State, tx| s.select(&open_id, tx)),
+                .on_press(move |s: &mut State, tx: &mut Tx| s.select(&open_id, tx)),
             )
             .child(
                 button("Unlink", ButtonVariant::Ghost, p)
@@ -632,7 +632,7 @@ fn decisions_list(meetings: &[&Meeting], p: Palette) -> El {
                     .key(format!("project-decision-{i}"))
                     .radius(Radius::CARD)
                     .hover(p.chip)
-                    .on_press_tx(move |s: &mut State, tx| s.select(&mid, tx)),
+                    .on_press(move |s: &mut State, tx: &mut Tx| s.select(&mid, tx)),
                 ),
             );
         }
@@ -667,7 +667,7 @@ fn decisions_list(meetings: &[&Meeting], p: Palette) -> El {
                     .key(format!("project-open-{i}"))
                     .radius(Radius::CARD)
                     .hover(p.chip)
-                    .on_press_tx(move |s: &mut State, tx| s.select(&mid, tx)),
+                    .on_press(move |s: &mut State, tx: &mut Tx| s.select(&mid, tx)),
                 ),
             );
         }
