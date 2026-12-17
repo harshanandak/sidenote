@@ -1,5 +1,8 @@
 //! Additive area registers live beside project registers. Legacy names and source bytes stay intact.
-use super::{Meeting, Pipeline, Projects, TaskItem, project_merge::normalized_name, store_io};
+use super::{
+    Meeting, Pipeline, Projects, TaskItem, project_merge::normalized_name,
+    project_meta::ProjectMeta, store_io,
+};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -86,6 +89,7 @@ pub struct Catalog {
     pub projects: BTreeMap<String, Project>,
     pub legacy_aliases: BTreeMap<String, LegacyAlias>,
     pub links: BTreeMap<String, Link>,
+    pub project_meta: BTreeMap<String, ProjectMeta>,
     pub problems: Vec<String>,
     pub read_only: bool,
     pub redirects: BTreeMap<String, String>,
@@ -329,6 +333,7 @@ impl Projects {
             &mut catalog.problems,
             &mut catalog.read_only,
         );
+        catalog.project_meta = super::project_meta::read_project_meta(self, &mut catalog.problems);
         let identities = catalog.projects.clone();
         catalog.unreadable_receipts = self
             .other
@@ -407,24 +412,34 @@ impl Projects {
         }
         // A rename keeps its identity. A recorded merge chooses the target identity explicitly.
         let mut redirects = BTreeMap::new();
-        for (from, merge) in self.merges.iter().filter(|(_, m)| m.active) {
-            let name = self.resolve(&merge.into);
-            let mut before_merge = self.clone();
-            before_merge.aliases.remove(from);
+        let mut before_merge = self.clone();
+        before_merge
+            .aliases
+            .retain(|from, _| !self.merges.get(from).is_some_and(|m| m.active));
+        for merge in self.merges.values().filter(|m| m.active) {
+            let mut into = merge.into.as_str();
+            let mut seen = BTreeSet::new();
+            while seen.insert(into) {
+                let next = self.merges.get(&before_merge.resolve(into));
+                let Some(next) = next.filter(|m| m.active) else {
+                    break;
+                };
+                into = &next.into;
+            }
+            let name = self.resolve(into);
             let survivor = identities
                 .values()
                 .find(|p| {
-                    p.name == merge.into
-                        || before_merge.resolve(&p.name) == before_merge.resolve(&merge.into)
+                    p.name == into || before_merge.resolve(&p.name) == before_merge.resolve(into)
                 })
                 .map(|p| p.id.clone())
                 .or_else(|| {
                     self.other
-                        .get(&format!("area-identity:{}", merge.into))
+                        .get(&format!("area-identity:{into}"))
                         .and_then(Value::as_str)
                         .map(str::to_owned)
                 })
-                .unwrap_or_else(|| project_id(&merge.into));
+                .unwrap_or_else(|| project_id(into));
             let mut target = catalog.projects.get(&survivor).cloned().unwrap_or(Project {
                 schema_version: 1,
                 id: survivor.clone(),
