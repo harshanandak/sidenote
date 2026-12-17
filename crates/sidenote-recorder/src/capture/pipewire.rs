@@ -7,6 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Read;
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, Stdio};
@@ -34,6 +35,8 @@ const ROUTE_CHECK: Duration = Duration::from_secs(2);
 const RESTART_WAIT: Duration = Duration::from_millis(500);
 /// How long starting one child may take before its owner reports failure.
 const SPAWN_TIMEOUT: Duration = Duration::from_secs(3);
+/// How long one `pw-dump` may take before it is ended and tried again later.
+const DUMP_TIMEOUT: Duration = Duration::from_secs(2);
 #[cfg(test)]
 const INPUT_STREAM: &str = "Stream/Input/Audio";
 const OUTPUT_STREAM: &str = "Stream/Output/Audio";
@@ -65,7 +68,12 @@ fn find_executable(name: &str) -> Option<PathBuf> {
         .flat_map(|path| std::env::split_paths(&path).collect::<Vec<_>>())
         .chain(["/usr/bin".into(), "/bin".into()])
         .map(|directory| directory.join(name))
-        .find(|candidate| candidate.is_file())
+        .find(|candidate| is_executable(candidate))
+}
+
+fn is_executable(path: &Path) -> bool {
+    path.metadata()
+        .is_ok_and(|file| file.is_file() && file.permissions().mode() & 0o111 != 0)
 }
 
 /// Ends `command`'s process when the thread that spawned it dies.
@@ -342,16 +350,40 @@ fn parent_pid(pid: i32) -> Option<i32> {
 
 /// Runs one-shot `pw-dump` and parses its object array.
 fn dump_graph() -> Result<Vec<Value>, String> {
-    let output = Command::new("pw-dump")
-        .arg("--no-colors")
+    let output = bounded_output(Command::new("pw-dump").arg("--no-colors"), DUMP_TIMEOUT)
+        .map_err(|error| format!("pw-dump {error}"))?;
+    serde_json::from_slice(&output).map_err(|error| format!("bad pw-dump JSON: {error}"))
+}
+
+/// What `command` prints, ending it if it runs past `limit`.
+fn bounded_output(command: &mut Command, limit: Duration) -> Result<Vec<u8>, String> {
+    let deadline = Instant::now() + limit;
+    let mut child = command
         .stdin(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .output()
-        .map_err(|error| format!("could not run pw-dump: {error}"))?;
-    if !output.status.success() {
-        return Err(format!("pw-dump exited with {}", output.status));
+        .spawn()
+        .map(OwnedChild)
+        .map_err(|error| format!("could not run: {error}"))?;
+    let mut stdout = child.0.stdout.take().ok_or("has no output")?;
+    let (sender, output) = mpsc::channel();
+    thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = sender.send(stdout.read_to_end(&mut bytes).map(|_| bytes));
+    });
+    let output = output
+        .recv_timeout(limit)
+        .map_err(|_| "did not answer in time")?
+        .map_err(|error| format!("could not be read: {error}"))?;
+    loop {
+        match child.0.try_wait() {
+            Ok(Some(status)) if status.success() => return Ok(output),
+            Ok(Some(status)) => return Err(format!("exited with {status}")),
+            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(5)),
+            Ok(None) => return Err("did not exit in time".to_owned()),
+            Err(error) => return Err(format!("could not be waited for: {error}")),
+        }
     }
-    serde_json::from_slice(&output.stdout).map_err(|error| format!("bad pw-dump JSON: {error}"))
 }
 
 /// The microphones PipeWire lists, as `(id, name)` pairs.
@@ -409,14 +441,14 @@ fn next_generation() -> u64 {
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
-/// One running `pw-record`, ended on drop.
+/// One running child process, ended on drop.
 ///
-/// Its reader thread is not joined: with a full queue the reader waits for
+/// A `pw-record`'s reader thread is not joined: with a full queue the reader waits for
 /// the capture owner, which is the thread dropping this. It ends by itself
 /// once the child is gone and the queue is drained or dropped.
-struct CaptureProcess(Child);
+struct OwnedChild(Child);
 
-impl Drop for CaptureProcess {
+impl Drop for OwnedChild {
     fn drop(&mut self) {
         let _ = self.0.kill();
         let _ = self.0.wait();
@@ -466,7 +498,7 @@ fn spawn_capture(
     slot: usize,
     generation: u64,
     sender: SyncSender<CaptureEvent>,
-) -> Result<CaptureProcess, String> {
+) -> Result<OwnedChild, String> {
     let (ready, spawned) = mpsc::channel();
     let executable = executable.to_owned();
     thread::Builder::new()
@@ -476,8 +508,7 @@ fn spawn_capture(
         })
         .map_err(|error| format!("could not start the pw-record reader: {error}"))?;
     match spawned.recv_timeout(SPAWN_TIMEOUT) {
-        Ok(Ok(child)) => Ok(CaptureProcess(child)),
-        Ok(Err(error)) => Err(error),
+        Ok(started) => started,
         Err(_) => Err("pw-record did not start in time".to_owned()),
     }
 }
@@ -488,7 +519,7 @@ fn spawn_and_read(
     slot: usize,
     generation: u64,
     sender: SyncSender<CaptureEvent>,
-    ready: mpsc::Sender<Result<Child, String>>,
+    ready: mpsc::Sender<Result<OwnedChild, String>>,
 ) {
     let rate = ASR_SAMPLE_RATE.to_string();
     let mut command = Command::new(executable);
@@ -512,26 +543,18 @@ fn spawn_and_read(
         .stderr(Stdio::null());
     tied_to_thread(&mut command);
     let mut child = match command.spawn() {
-        Ok(child) => child,
+        Ok(child) => OwnedChild(child),
         Err(error) => {
             let _ = ready.send(Err(format!("could not start pw-record: {error}")));
             return;
         }
     };
-    let Some(stdout) = child.stdout.take() else {
-        let _ = child.kill();
-        let _ = child.wait();
+    let Some(stdout) = child.0.stdout.take() else {
         let _ = ready.send(Err("pw-record has no output".to_owned()));
         return;
     };
-    match ready.send(Ok(child)) {
-        Ok(()) => read_capture(stdout, slot, generation, sender),
-        Err(error) => {
-            if let Ok(mut child) = error.0 {
-                let _ = child.kill();
-                let _ = child.wait();
-            }
-        }
+    if ready.send(Ok(child)).is_ok() {
+        read_capture(stdout, slot, generation, sender);
     }
 }
 
@@ -592,7 +615,7 @@ fn read_capture(
 /// Linux microphone capture: one `pw-record`, targeted when an id is chosen
 /// and otherwise following PipeWire's default source.
 pub struct MicrophoneCapture {
-    capture: Option<CaptureProcess>,
+    capture: Option<OwnedChild>,
     events: Receiver<CaptureEvent>,
     generation: u64,
     clock: Instant,
@@ -739,7 +762,7 @@ impl GraphProbe {
 
 struct OutputSlot {
     target: Option<Target>,
-    capture: Option<CaptureProcess>,
+    capture: Option<OwnedChild>,
     generation: u64,
     retry_at: Option<Instant>,
     /// Audio not mixed yet. It outlives `capture`, so a stream that ends
@@ -941,8 +964,9 @@ impl SystemCapture {
         }
     }
 
-    /// Mixes the audio that is ready; all of it once no stream is running.
-    fn mix(&mut self) -> Vec<f32> {
+    /// Mixes the audio that is ready, or `all` of it. With no stream running
+    /// there is nothing to wait for.
+    fn mix(&mut self, all: bool) -> Vec<f32> {
         let running = self.outputs.iter().any(|output| output.capture.is_some());
         let mut pending = self
             .outputs
@@ -951,10 +975,10 @@ impl SystemCapture {
             .map(|output| &mut output.pending)
             .collect::<Vec<_>>();
         let now = Instant::now();
-        if running {
-            self.mixer.mix(&mut pending, now)
-        } else {
+        if all || !running {
             self.mixer.flush(&mut pending, now)
+        } else {
+            self.mixer.mix(&mut pending, now)
         }
     }
 
@@ -993,20 +1017,22 @@ impl AudioSource for SystemCapture {
         if let Some(error) = self.failure.take() {
             return self.fail(error);
         }
-        match self.events.recv_timeout(timeout) {
+        let idle = match self.events.recv_timeout(timeout) {
             Ok(first) => {
                 self.take(first);
                 while let Ok(next) = self.events.try_recv() {
                     self.take(next);
                 }
+                false
             }
-            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Timeout) => true,
             Err(RecvTimeoutError::Disconnected) => {
                 return self.fail("the system audio capture disconnected".to_owned());
             }
-        }
+        };
         self.check_app_graph();
-        let samples = self.mix();
+        let released = idle && self.mixer.stalled(Instant::now());
+        let samples = self.mix(timeout.is_zero() || released);
         self.restart_closed();
         if !samples.is_empty() {
             return SourceEvent::Packet(Packet {
@@ -1200,7 +1226,7 @@ mod tests {
         let stdout = child.stdout.take().unwrap();
         let reader = thread::spawn(move || read_capture(stdout, 0, 1, sender));
         thread::sleep(Duration::from_millis(200));
-        drop(CaptureProcess(child));
+        drop(OwnedChild(child));
         assert!(
             !reader.is_finished(),
             "the full queue still holds the reader"
@@ -1288,7 +1314,7 @@ mod tests {
             executable: PathBuf::new(),
             outputs: vec![OutputSlot {
                 target: Some(Target::Node("77".into())),
-                capture: Some(CaptureProcess(child)),
+                capture: Some(OwnedChild(child)),
                 generation: 1,
                 retry_at: None,
                 pending: Vec::new(),
@@ -1313,7 +1339,7 @@ mod tests {
     }
 
     fn received(system: &mut SystemCapture) -> usize {
-        match system.recv(Duration::ZERO) {
+        match system.recv(Duration::from_millis(1)) {
             SourceEvent::Packet(packet) => packet.samples.len(),
             event => panic!("expected the queued audio, got {event:?}"),
         }
@@ -1335,6 +1361,61 @@ mod tests {
             let next = system.recv(Duration::ZERO);
             assert_eq!(matches!(next, SourceEvent::Failed(_)), all);
         }
+    }
+
+    #[test]
+    fn a_short_burst_is_kept_at_a_stop_and_when_audio_stops_arriving() {
+        for wait in [Duration::ZERO, Duration::from_millis(1)] {
+            let mut system = system_with_one_stream(app(), Instant::now());
+            system.outputs[0].pending = vec![0.25; 640];
+            if !wait.is_zero() {
+                thread::sleep(Duration::from_millis(300));
+            }
+            let SourceEvent::Packet(packet) = system.recv(wait) else {
+                panic!("expected the burst");
+            };
+            assert_eq!(packet.samples.len(), 640);
+        }
+    }
+
+    #[test]
+    fn a_graph_query_that_hangs_is_ended() {
+        let started = Instant::now();
+        let limit = Duration::from_millis(100);
+        assert!(bounded_output(Command::new("sleep").arg("30"), limit).is_err());
+        assert!(started.elapsed() < Duration::from_secs(10));
+        let printed = bounded_output(Command::new("echo").arg("[]"), DUMP_TIMEOUT);
+        assert_eq!(printed.unwrap(), b"[]\n");
+    }
+
+    #[test]
+    fn a_capture_nobody_claims_is_ended() {
+        const WRITE_SCRIPT: &str = r#"printf '#!/bin/sh\n[ "$1" = --help ] && exit 0\necho $$ > %s\nexec sleep 30\n' "$2" > "$1" && chmod 755 "$1""#;
+        let directory = tempfile::tempdir().unwrap();
+        let script = directory.path().join("pw-record");
+        let pid_file = directory.path().join("pid");
+        let written = Command::new("sh")
+            .args(["-c", WRITE_SCRIPT, "sh"])
+            .args([&script, &pid_file])
+            .status()
+            .unwrap();
+        assert!(written.success());
+        assert!(is_executable(&script) && !is_executable(directory.path()));
+        let (ready, spawned) = mpsc::channel();
+        let (sender, _events) = mpsc::sync_channel(1);
+        thread::spawn(move || spawn_and_read(&script, String::new(), 0, 1, sender, ready));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let pid = loop {
+            let text = std::fs::read_to_string(&pid_file).unwrap_or_default();
+            if let Ok(pid) = text.trim().parse::<u32>() {
+                break pid;
+            }
+            assert!(Instant::now() < deadline, "the capture never started");
+            thread::sleep(Duration::from_millis(10));
+        };
+        thread::sleep(Duration::from_millis(100));
+        drop(spawned);
+        assert!(!Path::new(&format!("/proc/{pid}")).exists());
     }
 
     #[test]

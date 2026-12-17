@@ -125,7 +125,7 @@ pub(crate) fn running_processes() -> Option<Vec<RunningProcess>> {
 
 /// When `pid` started, in Windows FILETIME ticks, or `None` when it cannot
 /// be opened.
-fn process_started(pid: u32) -> Option<u64> {
+pub(crate) fn process_started(pid: u32) -> Option<u64> {
     use windows::Win32::Foundation::{CloseHandle, FILETIME};
     use windows::Win32::System::Threading::{
         GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,

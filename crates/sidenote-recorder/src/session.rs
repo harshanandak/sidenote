@@ -1599,7 +1599,7 @@ fn open_system(
         }
         crate::capture::audio_source::SourceChoice::App { id, .. } => {
             crate::capture::process_loopback::ProcessLoopbackCapture::open(id, clock)
-                .map(|capture| late_start(Box::new(capture), clock))
+                .map(|capture| Box::new(capture) as Box<dyn AudioSource>)
         }
     }
 }
@@ -1613,13 +1613,7 @@ fn open_system(
     clock: Instant,
 ) -> Result<Box<dyn AudioSource>, RecorderError> {
     crate::capture::pipewire::SystemCapture::open(choice.clone(), clock)
-        .map(|capture| late_start(Box::new(capture), clock))
-}
-
-/// Wraps a source that may start playing long after it opens.
-#[cfg(any(windows, target_os = "linux"))]
-fn late_start(capture: Box<dyn AudioSource>, clock: Instant) -> Box<dyn AudioSource> {
-    Box::new(crate::capture::late_start::LateStart::new(capture, clock))
+        .map(|capture| Box::new(capture) as Box<dyn AudioSource>)
 }
 
 /// Opens and supervises the real captures for one recording.
@@ -1794,6 +1788,8 @@ struct Pipeline {
     /// Silence the track writer padded in for device gaps, in ASR samples;
     /// added to `fed` positions so transcript and echo times match the track.
     padded: usize,
+    /// When the recording's first track began, once one has.
+    origin_us: Option<u64>,
     last_arrival_us: u64,
     flushed: bool,
     ended: bool,
@@ -1833,6 +1829,7 @@ impl Pipeline {
             chunk_start: 0,
             fed: 0,
             padded: 0,
+            origin_us: None,
             last_arrival_us: 0,
             flushed: false,
             ended,
@@ -1924,6 +1921,9 @@ impl Pipeline {
         let Some(writer) = self.writer.as_mut() else {
             return Ok(());
         };
+        if let Some(origin_us) = self.origin_us {
+            writer.begin_at(origin_us, packet);
+        }
         let before = writer.manifest().samples;
         writer.push(packet)?;
         let written = writer.manifest().samples.saturating_sub(before);
@@ -2176,6 +2176,7 @@ fn run_capture(
     let mut envelope = EchoEnvelope::default();
     let mut capture_error: Option<String> = None;
     let mut jobs_open = true;
+    let mut origin_us = None;
     loop {
         let stopping = stop.load(Ordering::Acquire);
         if pipelines.iter().all(|pipeline| pipeline.ended) {
@@ -2216,6 +2217,7 @@ fn run_capture(
                     packet.arrival_us = packet
                         .arrival_us
                         .saturating_sub(pause_clock.total_us.load(Ordering::Acquire));
+                    pipeline.origin_us = origin_us;
                     pipeline.handle_packet(
                         packet,
                         &mut envelope,
@@ -2224,6 +2226,8 @@ fn run_capture(
                         &levels,
                         &mut capture_error,
                     );
+                    let began = |writer: &TrackWriter| writer.manifest().first_arrival_us;
+                    origin_us = origin_us.or(pipeline.writer.as_ref().and_then(began));
                 }
                 SourceEvent::Timeout => {}
                 SourceEvent::Interrupted(message) => {
@@ -5735,6 +5739,59 @@ mod tests {
         let manifest = read_manifest(&root.path().join(id.as_str()));
         assert_eq!(manifest.microphone.samples, 32_000, "{manifest:?}");
         assert!(manifest.microphone.gaps.is_empty(), "{manifest:?}");
+    }
+
+    /// The system track of a recording whose microphone began at 200 ms.
+    fn system_track_after(pause: bool, system_us: &[u64]) -> TrackManifest {
+        let root = tempfile::tempdir().unwrap();
+        let (microphone, system) = (QueuedSource::default(), QueuedSource::default());
+        let clock = Arc::new(AtomicU64::new(0));
+        let reader = Arc::clone(&clock);
+        let recorder = custom_recorder(
+            root.path(),
+            Some(Box::new(microphone.clone())),
+            Some(Box::new(system.clone())),
+            Box::new(|| Ok(Box::new(FakeTranscriber) as Box<dyn Transcriber>)),
+        )
+        .with_capture_clock(Arc::new(move || reader.load(Ordering::Acquire)));
+        let id = recorder.start(&StartRequest::default()).unwrap();
+        microphone.push(200_000, 1_600);
+        microphone.wait_handled();
+        let (last, earlier) = system_us.split_last().unwrap();
+        if pause {
+            clock.store(10_000_000, Ordering::Release);
+            recorder.pause(&id).unwrap();
+        }
+        for at in earlier {
+            system.push(*at, 1_600);
+            system.wait_handled();
+        }
+        if pause {
+            clock.store(20_000_000, Ordering::Release);
+            recorder.resume(&id).unwrap();
+        }
+        system.push(*last, 1_600);
+        system.wait_handled();
+        recorder.stop(&id).unwrap();
+        read_manifest(&root.path().join(id.as_str())).system
+    }
+
+    #[test]
+    fn a_track_that_starts_late_is_padded_from_the_recordings_start() {
+        for (arrival_us, samples) in [(30_200_000, 480_000), (1_300_000, 17_600)] {
+            let track = system_track_after(false, &[arrival_us]);
+            assert_eq!(track.samples, samples, "{track:?}");
+            assert_eq!(track.first_arrival_us, Some(200_000));
+        }
+        let prompt = system_track_after(false, &[400_000]);
+        assert_eq!(prompt.samples, 1_600, "{prompt:?}");
+        assert_eq!(prompt.first_arrival_us, Some(400_000));
+    }
+
+    #[test]
+    fn a_track_that_starts_in_a_pause_is_padded_by_the_time_recorded() {
+        let track = system_track_after(true, &[15_000_000, 30_200_000]);
+        assert_eq!(track.samples, 320_000, "{track:?}");
     }
 
     #[test]

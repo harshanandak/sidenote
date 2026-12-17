@@ -148,6 +148,18 @@ impl TrackWriter {
         })
     }
 
+    /// Counts an empty track from `origin_us`, when the recording's other
+    /// track began, if `packet` starts at least one padded gap after it.
+    pub fn begin_at(&mut self, origin_us: u64, packet: &Packet) {
+        if self.manifest.first_arrival_us.is_some() {
+            return;
+        }
+        self.manifest.first_arrival_us = Some(origin_us);
+        if missing_samples(&self.manifest, packet) == 0 {
+            self.manifest.first_arrival_us = None;
+        }
+    }
+
     /// Writes `packet`, first padding any gap of at least one second since
     /// the previous packet on the shared capture clock.
     pub fn push(&mut self, packet: &Packet) -> io::Result<()> {

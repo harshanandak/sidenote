@@ -1825,9 +1825,17 @@ pub(super) fn refresh_recorder_apps(s: &mut State) {
 
 /// Lists microphones once, when the Recording tab is shown; never on every frame.
 pub(super) fn refresh_recorder_microphones(s: &mut State) {
-    s.hex.shell.recorder_microphones = sidenote::recorder::microphone_devices();
+    show_recorder_microphones(s, sidenote::recorder::microphone_devices());
+}
+
+/// Shows the listed microphones. A failed listing says nothing about the
+/// saved one, so it is kept.
+fn show_recorder_microphones(s: &mut State, devices: Option<Vec<(String, String)>>) {
     s.hex.shell.recorder_microphones_loaded = true;
-    clear_saved_microphone_if_absent(s);
+    if let Some(devices) = devices {
+        s.hex.shell.recorder_microphones = devices;
+        clear_saved_microphone_if_absent(s);
+    }
 }
 
 /// Clears the saved microphone when its endpoint id is absent from the
@@ -1844,6 +1852,8 @@ fn clear_saved_microphone_if_absent(s: &mut State) {
         set_recorder_microphone(s, None);
     }
 }
+
+const ALL_SYSTEM_AUDIO: &str = "All system audio";
 
 /// Select labels for `devices`, keyed by endpoint id: duplicate names are
 /// disambiguated with their id so picking a label always picks one device.
@@ -1885,12 +1895,14 @@ fn microphone_current_label<'a>(
         .map_or("System default", String::as_str)
 }
 
+/// An app's label in the system-source select. Its id is added unless the
+/// name alone can only mean this app.
 fn app_label(
     apps: &[sidenote_recorder::capture::audio_source::SourceEntry],
     app: &sidenote_recorder::capture::audio_source::SourceEntry,
 ) -> String {
     let duplicated = apps.iter().filter(|other| other.name == app.name).count() > 1;
-    if duplicated {
+    if duplicated || app.name == ALL_SYSTEM_AUDIO || app.name.ends_with(')') {
         format!("{} ({})", app.name, app.id)
     } else {
         app.name.clone()
@@ -1904,7 +1916,7 @@ fn system_source_options(
     saved: &sidenote_recorder::capture::audio_source::SourceChoice,
 ) -> Vec<String> {
     use sidenote_recorder::capture::audio_source::SourceChoice;
-    let mut options = vec!["All system audio".to_owned()];
+    let mut options = vec![ALL_SYSTEM_AUDIO.to_owned()];
     options.extend(apps.iter().map(|app| app_label(apps, app)));
     if let SourceChoice::App { id, name } = saved
         && !apps.iter().any(|app| app.id == *id)
@@ -1922,7 +1934,7 @@ fn system_source_for_label(
     label: &str,
 ) -> sidenote_recorder::capture::audio_source::SourceChoice {
     use sidenote_recorder::capture::audio_source::SourceChoice;
-    if label == "All system audio" {
+    if label == ALL_SYSTEM_AUDIO {
         return SourceChoice::All;
     }
     for app in apps {
@@ -1941,7 +1953,7 @@ fn system_source_for_label(
             name: name.clone(),
         };
     }
-    SourceChoice::All
+    saved.clone()
 }
 
 /// The label the saved system-source choice currently selects.
@@ -1951,7 +1963,7 @@ fn system_source_current_label(
 ) -> String {
     use sidenote_recorder::capture::audio_source::SourceChoice;
     match saved {
-        SourceChoice::All => "All system audio".to_owned(),
+        SourceChoice::All => ALL_SYSTEM_AUDIO.to_owned(),
         SourceChoice::App { id, name } => apps
             .iter()
             .find(|app| app.id == *id)
@@ -5817,10 +5829,33 @@ pub(in crate::ui) mod tests {
         let mut state = State::new();
         state.store.root = root.path().to_path_buf();
         state.hex.recorder_microphone = Some("gone".to_owned());
-        state.hex.shell.recorder_microphones = devices;
-        clear_saved_microphone_if_absent(&mut state);
+        show_recorder_microphones(&mut state, None);
+        assert_eq!(state.hex.recorder_microphone.as_deref(), Some("gone"));
+        show_recorder_microphones(&mut state, Some(devices));
         assert_eq!(state.hex.recorder_microphone, None);
         assert_eq!(UiPrefs::load(root.path()).recorder_microphone, None);
+    }
+
+    #[test]
+    fn an_app_is_never_mistaken_for_another_source() {
+        use sidenote_recorder::capture::audio_source::{SourceChoice, SourceEntry};
+        let apps = [
+            ("1", "Calls"),
+            ("2", "Calls"),
+            ("3", "Calls (1)"),
+            ("4", ALL_SYSTEM_AUDIO),
+        ]
+        .map(|(id, name)| SourceEntry {
+            id: id.to_owned(),
+            name: name.to_owned(),
+        });
+        for app in &apps {
+            let label = app_label(&apps, app);
+            let choice = system_source_for_label(&apps, &SourceChoice::All, &label);
+            assert_eq!(choice.app_id(), Some(app.id.as_str()), "{label}");
+        }
+        let saved = system_source_for_label(&apps, &SourceChoice::All, "Calls (2)");
+        assert_eq!(system_source_for_label(&apps, &saved, "gone"), saved);
     }
 
     #[test]

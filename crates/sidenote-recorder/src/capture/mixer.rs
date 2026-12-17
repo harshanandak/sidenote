@@ -45,7 +45,7 @@ impl Mixer {
             .unwrap_or(0);
         let length = if available > MIX_HOLD {
             available - MIX_HOLD
-        } else if now.saturating_duration_since(self.advanced) >= STALL {
+        } else if self.stalled(now) {
             pending
                 .iter()
                 .map(|samples| samples.len())
@@ -74,9 +74,18 @@ impl Mixer {
             .map(|samples| samples.len())
             .max()
             .unwrap_or(0);
+        if length == 0 {
+            return Vec::new();
+        }
         self.emitted += length;
         self.advanced = now;
         drain(pending, length)
+    }
+
+    /// Whether nothing has been mixed for long enough that audio held back
+    /// for another stream should be released.
+    pub(crate) fn stalled(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.advanced) >= STALL
     }
 }
 

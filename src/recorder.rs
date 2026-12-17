@@ -347,19 +347,19 @@ pub(crate) fn saved_audio_transcriber(
     )
 }
 
-/// Lists microphone capture endpoints as `(id, name)`; empty where none can be listed.
-pub fn microphone_devices() -> Vec<(String, String)> {
+/// Lists microphone capture endpoints as `(id, name)`; `None` where they cannot be listed.
+pub fn microphone_devices() -> Option<Vec<(String, String)>> {
     #[cfg(windows)]
     {
-        sidenote_recorder::capture::wasapi::MicrophoneCapture::devices().unwrap_or_default()
+        sidenote_recorder::capture::wasapi::MicrophoneCapture::devices().ok()
     }
     #[cfg(target_os = "linux")]
     {
-        sidenote_recorder::capture::pipewire::microphone_devices().unwrap_or_default()
+        sidenote_recorder::capture::pipewire::microphone_devices().ok()
     }
     #[cfg(not(any(windows, target_os = "linux")))]
     {
-        Vec::new()
+        None
     }
 }
 
