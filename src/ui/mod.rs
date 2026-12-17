@@ -2322,7 +2322,9 @@ impl State {
                     refresh::launched();
                     observe_refreshed(RefreshedStage::PreviewCleared);
                     self.tasks.notice = self.tasks.notice.take().or(tasks_unread);
-                    if !saved.contains_key(&self.ask_key()) {
+                    if saved.contains_key(&self.ask_key()) {
+                        self.show_latest_question();
+                    } else {
                         self.load_saved();
                     }
                     self.people
@@ -6230,6 +6232,16 @@ mod launch_snapshot_tests {
             }
         }
         store.add_project("Launch project").unwrap();
+        core::StateStore::default()
+            .append_message(
+                core::ALL_KEY,
+                Message {
+                    role: "user".into(),
+                    text: "What changed?".into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
 
         let mut state = State::new_in_preview(None, true, Some(empty_preview(0)));
         assert!(state.tasks.notice.is_none());
@@ -6286,6 +6298,11 @@ mod launch_snapshot_tests {
                 .as_deref()
                 .is_some_and(|notice| notice.contains("tasks-settings.json")),
             "an unreadable task store was not reported"
+        );
+        assert_eq!(state.saved.messages.len(), 1);
+        assert!(
+            state.pending_thread.is_some(),
+            "the saved Ask thread did not open at its latest question"
         );
         assert_eq!(
             core::UiPrefs::load(&root)
