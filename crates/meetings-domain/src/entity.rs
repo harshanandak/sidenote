@@ -2,7 +2,87 @@ use crate::{ids::Id, provenance::Provenance, version::SchemaError};
 use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
 use serde_json::Value;
+use std::collections::BTreeMap;
 use uuid::Uuid;
+
+pub const REGISTER_SCHEMA: u16 = 1;
+pub const REGISTER_EXTRA_MAX: usize = 64 * 1024;
+
+/// Flat sync record envelope. `T` must not itself use serde flatten.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "Wire<T>")]
+pub struct Register<T> {
+    schema_version: u16,
+    pub workspace_id: Id<Workspace>,
+    #[serde(flatten)]
+    pub data: T,
+    #[serde(flatten)]
+    extra: BTreeMap<String, Value>,
+}
+
+impl<T> Register<T> {
+    pub fn new(workspace_id: Id<Workspace>, data: T) -> Self {
+        Self {
+            schema_version: REGISTER_SCHEMA,
+            workspace_id,
+            data,
+            extra: BTreeMap::new(),
+        }
+    }
+
+    pub fn extra(&self) -> &BTreeMap<String, Value> {
+        &self.extra
+    }
+}
+
+fn register_schema<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u16, D::Error> {
+    let schema = u16::deserialize(deserializer)?;
+    if schema == REGISTER_SCHEMA {
+        return Ok(schema);
+    }
+    let error = if schema > REGISTER_SCHEMA {
+        SchemaError::Newer {
+            kind: "register",
+            found: schema,
+            supported: REGISTER_SCHEMA,
+        }
+    } else {
+        SchemaError::Unsupported {
+            kind: "register",
+            found: schema,
+        }
+    };
+    Err(serde::de::Error::custom(error))
+}
+
+#[derive(Deserialize)]
+struct Wire<T> {
+    #[serde(deserialize_with = "register_schema")]
+    schema_version: u16,
+    workspace_id: Id<Workspace>,
+    #[serde(flatten)]
+    data: T,
+    #[serde(flatten)]
+    extra: BTreeMap<String, Value>,
+}
+
+impl<T> TryFrom<Wire<T>> for Register<T> {
+    type Error = String;
+
+    fn try_from(wire: Wire<T>) -> Result<Self, Self::Error> {
+        if serde_json::to_vec(&wire.extra).map_or(usize::MAX, |bytes| bytes.len())
+            > REGISTER_EXTRA_MAX
+        {
+            return Err("Register extra exceeds 64 KiB".into());
+        }
+        Ok(Self {
+            schema_version: wire.schema_version,
+            workspace_id: wire.workspace_id,
+            data: wire.data,
+            extra: wire.extra,
+        })
+    }
+}
 
 /// Schema is independent of the sync engine and Store API version.
 pub trait Entity: Clone + std::fmt::Debug + PartialEq + Serialize + DeserializeOwned {
@@ -189,6 +269,16 @@ pub struct Project {
     pub name: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Team {
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Organization {
+    pub name: String,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MemoryKind {
@@ -313,6 +403,8 @@ entity!(
     "project",
     Uuid::from_u128(0x59907228564650039b0edea85cb4234f)
 );
+entity!(Team, "team", crate::ids::NS_TEAM);
+entity!(Organization, "organization", crate::ids::NS_ORGANIZATION);
 entity!(
     MemoryRecord,
     "memory_record",
@@ -338,3 +430,69 @@ entity!(
     "daily_report",
     Uuid::from_u128(0x34555730d45054f5b520316a207f2e94)
 );
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn team_and_organization_namespaces_match_the_fixed_url_derivation() {
+        for (namespace, kind) in [
+            (Team::NAMESPACE, "team"),
+            (Organization::NAMESPACE, "organization"),
+        ] {
+            assert_eq!(
+                namespace,
+                Uuid::new_v5(
+                    &Uuid::NAMESPACE_URL,
+                    format!("https://hex-meetings.org/ns/{kind}").as_bytes()
+                )
+            );
+        }
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    struct Payload {
+        name: String,
+    }
+
+    #[test]
+    fn register_preserves_unknown_fields_for_an_old_reader() {
+        let wire = json!({
+            "schema_version": 1,
+            "workspace_id": crate::ids::PERSONAL_WORKSPACE_ID,
+            "name": "Ada",
+            "future": {"nested": [1, 2]},
+        });
+        let register: Register<Payload> = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(register.data.name, "Ada");
+        assert_eq!(register.extra()["future"], json!({"nested": [1, 2]}));
+        assert_eq!(serde_json::to_value(register).unwrap(), wire);
+        assert!(
+            Register::new(
+                crate::ids::PERSONAL_WORKSPACE_ID,
+                Payload { name: "Ada".into() }
+            )
+            .extra()
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn register_refuses_newer_zero_and_oversized_extra() {
+        let workspace = crate::ids::PERSONAL_WORKSPACE_ID;
+        let newer = json!({"schema_version": 2, "workspace_id": workspace});
+        let error = serde_json::from_value::<Register<Payload>>(newer).unwrap_err();
+        assert!(error.to_string().contains("register schema 2"));
+        let zero = json!({"schema_version": 0, "workspace_id": workspace});
+        assert!(serde_json::from_value::<Register<Payload>>(zero).is_err());
+        let large = json!({
+            "schema_version": 1,
+            "workspace_id": workspace,
+            "name": "Ada",
+            "future": "x".repeat(REGISTER_EXTRA_MAX),
+        });
+        assert!(serde_json::from_value::<Register<Payload>>(large).is_err());
+    }
+}

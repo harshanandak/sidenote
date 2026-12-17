@@ -99,7 +99,7 @@
 
   "src/core/asr/onnx/indic_tests.rs": "4b17ace8ef158174d37f689d5a0c833f6757ba7d405d72b241d6b258bccae811",
 
-  "src/core/asr/onnx/linux_tests.rs": "d1ad528c17d3d759942045af1436a86d553e42725cd2e78857822fdfb1a66e03",
+  "src/core/asr/onnx/linux_tests.rs": "bb41e9c389699faaa8fa3327add46e8faf7d7fdada239153ec7a3e1b03a06f63",
 
   "src/core/background_tests.rs": "44caf8f5c692a942868b59a4cc94dab842826cede10703930e7e6aae49182c03",
 
@@ -120,6 +120,8 @@
   "src/core/engine_settings/recovery_tests.rs": "825f218c59f6347de0890ab2b694b35abf0ee35b001e23c85c4a99e4775a0a6d",
 
   "src/core/file_reads.rs": "62d24f85186544aa1a6c7741a42a61ef9eaa3fed620400ac14529ab2cda7ddc5",
+
+  "src/core/graph_version.rs": "3fdf1285610466ed1e0df071831e23c0fc9480950807a45b9668264ce7a81997",
 
   "src/core/growing_wav.rs": "3e0665ac2a0e96663a46fa73cf650912ffa667ff5690afeebc8972026e8c054d",
 
@@ -267,6 +269,8 @@
 
   "src/core/notes/freshness.rs": "7e78c6e292e3d9c21eca9ad44690516b825de3ae2322f4ac4fc4187aedca1001",
 
+  "src/core/notes/helper.rs": "e82acbec60bccc10c4a0624c55e1ca430949dbfa25774d5d8f9b4fa2550ca434",
+
   "src/core/notes/joined.rs": "0356178fd105b0f629a721813770c829a546f7edf3b0d359582db7e73850a6d1",
 
   "src/core/notes/knowledge_fixture_tests.rs": "04efccd8d570e86fe60d3fee224dd39903b22ca4ed7fd0486eb2fe71ccf06e8b",
@@ -351,9 +355,9 @@
 
   "src/core/retranscribe.rs": "4e35b8015e301f5d46a77069bc85a1904af10b6f379fdb8b3f0d50b8b1dcab1b",
 
-  "src/core/retranscribe_tests.rs": "598edbd78d9bd23ca3436c4d3469a4867a61a8862549c2a8bee9b64325cfd13e",
+  "src/core/retranscribe_tests.rs": "ff5db2b97a7f0cb7d857b0ca5d26efb2c37d72ca33faa10fc9eafd7c21db9ca8",
 
-  "src/core/runner_process.rs": "5a6ed6ea48af949ce1453468f807a548d470b5df5ce33c93ecb6944f8888f58c",
+  "src/core/runner_process.rs": "8c9ffef07925b2892b406ed325e3166263fc7890292d41af0425bd15dbe4fc06",
 
   "src/core/runners.rs": "2d90c95a143dbaef917a192ddd944f02e43f6221cbbaee56a7e2af7eb0da8737",
 

@@ -399,11 +399,15 @@ impl OfflineGgufSession {
         if run_counts_as_recent(&result, kind) {
             self.last_run = Some(Instant::now());
         }
-        let recreated = self.model.session_with(&self.options);
-        (
-            keep_result_after_session_recovery(result, recreated, &mut self.session),
-            salvaged,
-        )
+        (result, salvaged)
+    }
+
+    /// Creates the next run's session, so that run does not wait for it. A
+    /// failure leaves the slot empty and [`Self::run`] tries again.
+    fn prepare_session(&mut self) {
+        if self.session.is_none() {
+            self.session = self.model.session_with(&self.options).ok();
+        }
     }
 
     /// Transcribes `samples` in runs the model takes whole, offsetting word
@@ -554,26 +558,6 @@ fn speech_level(samples: &[f32]) -> bool {
         };
         run >= VOICED_RUN_FRAMES
     })
-}
-
-/// Keeps the run's own result whatever recreating the next session did: a
-/// failed recreation leaves the slot empty for the lazy recreation at the
-/// next run, and never discards a transcript that already succeeded.
-fn keep_result_after_session_recovery<R, S>(
-    result: Result<R, Error>,
-    recreated: Result<S, Error>,
-    slot: &mut Option<S>,
-) -> Result<R, Error> {
-    match recreated {
-        Ok(session) => {
-            *slot = Some(session);
-            result
-        }
-        Err(_) => {
-            *slot = None;
-            result
-        }
-    }
 }
 
 /// Drops prompt echo from a successful transcript and from the partial a
@@ -990,11 +974,12 @@ impl AsrEngine {
     /// a warm model, not a failed device.
     fn warm_on_silence(&mut self) -> Result<(), Error> {
         let options = self.base_options.clone();
-        match self
+        let warmed = self
             .session
             .run(&vec![0.0; PREWARM_SAMPLES], &options, RunKind::Warmup)
-            .0
-        {
+            .0;
+        self.session.prepare_session();
+        match warmed {
             Ok(_) => Ok(()),
             Err(Error::OutputTruncated { .. }) => Ok(()),
             Err(error) => Err(error),
@@ -1054,8 +1039,15 @@ impl AsrEngine {
         self.prewarm();
     }
 
+    /// Readies the session for the next request. The worker calls this once a
+    /// response is sent, so a transcript never waits for it.
+    pub(crate) fn prepare_next_run(&mut self) {
+        self.session.prepare_session();
+    }
+
     /// Transcribes 16 kHz mono `samples`; word times are relative to their
-    /// start. A model idle past [`RECENT_RUN`] is warmed first.
+    /// start. An idle model is not warmed first: the run itself brings the
+    /// weights back, and a silent run before it would only delay the result.
     pub(crate) fn transcribe(
         &mut self,
         samples: &[f32],
@@ -1063,11 +1055,6 @@ impl AsrEngine {
         vad: Option<&mut SpeechDetector>,
     ) -> Result<ChunkedTranscript, TranscribeFailure> {
         let hint = self.language_hint(language)?;
-        if !self.session.ran_recently(false) {
-            match self.warm_on_silence() {
-                Ok(()) | Err(_) => {}
-            }
-        }
         let options = RunOptions {
             timestamps: self.finest_timestamps,
             language: hint,
@@ -1417,27 +1404,6 @@ mod tests {
             result.unwrap_err().partial().unwrap().text,
             "Let's ship it."
         );
-    }
-
-    #[test]
-    fn failed_session_recreation_never_discards_a_result() {
-        let mut slot = Some("stale".to_string());
-        let kept = keep_result_after_session_recovery(
-            Ok("send it".to_string()),
-            Err::<String, Error>(Error::Other("no session".into())),
-            &mut slot,
-        );
-        assert_eq!(kept.unwrap(), "send it");
-        assert!(slot.is_none());
-
-        let mut slot = Some("stale".to_string());
-        let kept = keep_result_after_session_recovery(
-            Err::<String, Error>(Error::Other("run failed".into())),
-            Ok("fresh".to_string()),
-            &mut slot,
-        );
-        assert!(matches!(kept, Err(Error::Other(_))));
-        assert_eq!(slot.as_deref(), Some("fresh"));
     }
 
     #[test]

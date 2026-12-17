@@ -110,6 +110,30 @@ fn found_runners(runners: &[Runner]) -> HashSet<String> {
         .collect()
 }
 
+/// What finishing interrupted saves and deletions at launch could not repair.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StoreRecovery {
+    settle_failed: bool,
+    delete_failed: bool,
+}
+
+impl StoreRecovery {
+    /// Finishes interrupted settles and deletions. The catalog must be read after this.
+    fn run(delete_enabled: bool) -> Self {
+        Self {
+            settle_failed: core::settle::Store::default().recover().is_err(),
+            delete_failed: delete_enabled && meeting_delete::maintain(&core::state_dir()).is_err(),
+        }
+    }
+
+    fn run_caught(delete_enabled: bool) -> Self {
+        std::panic::catch_unwind(|| Self::run(delete_enabled)).unwrap_or(Self {
+            settle_failed: true,
+            delete_failed: delete_enabled,
+        })
+    }
+}
+
 type RunnerDiscovery = Result<(Vec<Runner>, HashSet<String>), String>;
 
 fn discover_runners(runners: Result<Vec<Runner>, String>) -> RunnerDiscovery {
@@ -156,6 +180,7 @@ pub struct DeferredInit {
 
 pub enum Event {
     DeferredInit(Box<DeferredInit>),
+    StoresRecovered(StoreRecovery),
     CloudModels(Result<Vec<String>, String>),
     RelayPair {
         generation: u64,
@@ -390,6 +415,8 @@ pub struct State {
     pub ask_errors: HashMap<String, String>,
     pub generation: u64,
     launch_preview: Option<u64>,
+    /// The launch search for AI tools has not answered yet.
+    launch_runners_pending: bool,
     launch_deferred_done: bool,
     launch_guard: core::launch_snapshot::GenerationGuard,
     /// The sidebar is open (else a rail of icons). The view folds it once for a narrow window,
@@ -577,7 +604,17 @@ impl State {
         }
     }
 
+    fn stores_recovered(&mut self, recovery: StoreRecovery) {
+        self.delete_recovery_failed |= recovery.delete_failed;
+        if recovery.settle_failed {
+            self.notice = Some(
+                "Some settled changes could not be recovered. Reopen Sidenote to try again.".into(),
+            );
+        }
+    }
+
     fn apply_deferred_init(&mut self, init: DeferredInit) {
+        self.launch_runners_pending = false;
         if self.runners.is_empty() && self.runner_error.is_none() {
             if self.runner.is_none() {
                 self.runner = init.default_runner;
@@ -585,6 +622,7 @@ impl State {
             self.runner_found = init.runner_found;
             self.runners = init.runners;
             self.runner_error = init.runner_error;
+            self.agents_rechecked = !self.has_agent();
         }
         if !self.models.is_busy() {
             self.models = init.models;
@@ -693,7 +731,7 @@ impl State {
                     let root = &self.store.root;
                     self.people = people::PeopleUi::load(
                         root,
-                        &self.meetings,
+                        Some(&self.meetings),
                         &mut core::UiPrefs::load(root),
                         &self.config,
                     );
@@ -743,9 +781,11 @@ impl State {
         #[cfg(test)]
         crate::test_paths::isolate();
         let previewing = preview.is_some();
-        let settle_recovery_error = core::settle::Store::default().recover().err();
-        let delete_recovery_failed =
-            delete_enabled && meeting_delete::maintain(&core::state_dir()).is_err();
+        let recovery = if previewing {
+            StoreRecovery::default()
+        } else {
+            StoreRecovery::run(delete_enabled)
+        };
         let (meetings, scan_errors) = match &preview {
             Some(snapshot) => (stub_meetings(snapshot), Vec::new()),
             None => core::scan(),
@@ -781,14 +821,23 @@ impl State {
                 Some(edit_worker::SaveError::from(&error).message().into()),
             ),
         };
-        let tasks = tasks::TasksState::load(&meetings, store.root.clone());
+        let known = (!previewing).then_some(meetings.as_slice());
+        let tasks = tasks::TasksState::load(known, store.root.clone());
         let companies = if config.features.people {
             companies::CompanyUi::load(&store.root)
         } else {
             companies::CompanyUi::default()
         };
         let mut prefs = core::UiPrefs::load(&store.root);
-        let people = people::PeopleUi::load(&store.root, &meetings, &mut prefs, &config);
+        let people = people::PeopleUi::load(&store.root, known, &mut prefs, &config);
+        let recent = if previewing {
+            None
+        } else {
+            core::ask_options::recent_meeting(
+                &core::meetings_dir(),
+                chrono::Local::now().timestamp_millis(),
+            )
+        };
         let mut s = Self {
             #[cfg(target_os = "linux")]
             turn_lock_budget: None,
@@ -815,7 +864,7 @@ impl State {
             selected: None,
             meetings,
             scan_errors,
-            delete_recovery_failed,
+            delete_recovery_failed: false,
             short_recordings: if previewing {
                 Vec::new()
             } else {
@@ -830,9 +879,7 @@ impl State {
             hovered_meeting: None,
             store,
             saved: Saved::default(),
-            notice: settle_recovery_error.map(|_| {
-                "Some settled changes could not be recovered. Reopen Sidenote to try again.".into()
-            }),
+            notice: None,
             transcript_original: false,
             transcript_filter: TextEdit::new(""),
             transcript_jump: TextEdit::new(""),
@@ -855,13 +902,14 @@ impl State {
             ask_open_pending: None,
             ask_scroll: ask::DockScroll::default(),
             runner_open: false,
-            ask_settings: ask_settings::AskSettings::new(&prefs),
+            ask_settings: ask_settings::AskSettings::new(&prefs, recent),
             thread_hidden: false,
             ask_hidden: false,
             asks: HashMap::new(),
             ask_errors: HashMap::new(),
             generation: 0,
             launch_preview: preview.as_ref().map(|s| s.generation),
+            launch_runners_pending: previewing,
             launch_deferred_done: !previewing,
             launch_guard: core::launch_snapshot::GenerationGuard::new(
                 preview.as_ref().map_or(0, |s| s.generation),
@@ -921,6 +969,7 @@ impl State {
             #[cfg(test)]
             poll_budget_started: None,
         };
+        s.stores_recovered(recovery);
         if !previewing && s.config.features.annotations {
             s.load_annotation_options();
         }
@@ -946,14 +995,20 @@ impl State {
             }
         }
         s.rebuild_nav();
-        s.refresh_areas();
+        if !previewing {
+            s.refresh_areas();
+        }
         s.refresh_list();
-        s.load_saved();
+        if previewing {
+            s.ask_settings.loaded_scope = s.ask_key();
+        } else {
+            s.load_saved();
+        }
         s.refresh_ask_model_input();
         if !previewing && s.config.features.enabled(core::Feature::DailyCheck) {
             s.check.refresh();
         }
-        if s.config.features.memory {
+        if !previewing && s.config.features.memory {
             s.refresh_memory(true);
         }
         response_time::startup_ready();
@@ -1992,6 +2047,7 @@ impl State {
     fn apply_event(&mut self, event: Event) {
         match event {
             Event::DeferredInit(init) => self.apply_deferred_init(*init),
+            Event::StoresRecovered(recovery) => self.stores_recovered(recovery),
             Event::CloudModels(result) => {
                 self.ask_settings.connection.catalogue_busy = false;
                 match result {
@@ -2136,7 +2192,6 @@ impl State {
                     shared,
                     projects,
                     companies,
-                    affiliations,
                     overrides,
                     cutoff,
                     saved,
@@ -2194,10 +2249,6 @@ impl State {
                         self.ai_notes.name = TextEdit::new(profile.your_name);
                     }
                 }
-                if let Some(affiliations) = affiliations {
-                    content_changed |= self.people.affiliations != affiliations;
-                    self.people.affiliations = affiliations;
-                }
                 if !self.ask_settings.recording
                     && let Some((ended, source)) = recent_meeting
                     && self.ask_settings.last_end_ms.is_none_or(|old| ended > old)
@@ -2211,6 +2262,11 @@ impl State {
                     content_changed |= self.companies.apply_catalog_read(companies);
                 }
                 observe_refreshed(RefreshedStage::Profile);
+                let tasks_unread = tasks::TasksState::unread_notice(
+                    projects.is_none(),
+                    overrides.is_none(),
+                    cutoff.is_none(),
+                );
                 if let Some(projects) = projects {
                     content_changed |= self.tasks.projects != projects;
                     if !self.memory.refresh_pending {
@@ -2271,7 +2327,19 @@ impl State {
                 startup::observe(startup::DATA_LOADED, Instant::now());
                 let was_preview = self.launch_preview.take();
                 if was_preview.is_some() {
+                    refresh::launched();
                     observe_refreshed(RefreshedStage::PreviewCleared);
+                    self.tasks.notice = self.tasks.notice.take().or(tasks_unread);
+                    if saved.contains_key(&self.ask_key()) {
+                        self.show_latest_question();
+                    } else {
+                        self.load_saved();
+                    }
+                    self.people
+                        .freeze_existing(&self.store.root, &self.meetings, &self.config);
+                    if self.config.features.memory {
+                        self.refresh_memory(true);
+                    }
                 }
                 if was_preview.is_some() || content_changed {
                     self.capture_launch_snapshot();
@@ -2415,7 +2483,12 @@ impl State {
             }
             return false;
         }
-        self.apply_relay_read(result.read)
+        let mut changed = self.apply_relay_read(result.read);
+        if let Some(affiliations) = result.affiliations {
+            changed |= self.people.affiliations != affiliations;
+            self.people.affiliations = affiliations;
+        }
+        changed
     }
     fn apply_memory_result(&mut self, result: refresh::MemoryResult) -> bool {
         if !result
@@ -2556,22 +2629,43 @@ fn setup(s: &mut State, waker: Waker) {
         hex::scene(s, false);
         return;
     }
-    s.refresh_ai_notes();
+    let previewing = s.launch_preview.is_some();
+    if previewing {
+        s.load_ai_notes();
+    } else {
+        s.refresh_ai_notes();
+    }
     if !startup::probe::active() {
         s.updates_start();
         s.hex_boot();
     }
-    s.scan_tx = Some(refresh::start(waker, s.refresh_options()));
+    let options = s.refresh_options();
+    s.scan_tx = Some(if previewing {
+        let delete_enabled = core::Config::default()
+            .features
+            .enabled(core::Feature::Delete);
+        let events = s.events_tx.clone();
+        refresh::launch(waker, options, move || {
+            let recovery = StoreRecovery::run_caught(delete_enabled);
+            if recovery != StoreRecovery::default() {
+                let _ = events.send(Event::StoresRecovered(recovery));
+            }
+        })
+    } else {
+        refresh::start(waker, options)
+    });
+    if previewing {
+        s.launch_deferred_init();
+    }
     startup::probe::mark(startup::probe::Stage::SetupComplete, Instant::now);
 }
 
+/// A launch preview already started its refresh in `setup`, so only a window that opened on
+/// real data asks for one here.
 fn first_frame_launch(s: &mut State) {
-    first_frame_launch_with(s, State::launch_deferred_init);
-}
-
-fn first_frame_launch_with(s: &mut State, deferred_init: impl FnOnce(&mut State)) {
-    s.request_refresh();
-    deferred_init(s);
+    if !refresh::launch_started() {
+        s.request_refresh();
+    }
 }
 
 fn apply_pending(s: &mut State, headless: bool, tx: &mut Tx) -> (bool, usize) {
@@ -3097,7 +3191,9 @@ fn page_header(
 fn window_focus(s: &mut State, focused: bool, _: &mut Tx) {
     if focused {
         s.hex_trigger_probe();
-        s.request_refresh();
+        if s.launch_preview.is_none() {
+            s.request_refresh();
+        }
         s.acknowledge_floating_draft();
         if s.annotations.open {
             s.refresh_annotations();
@@ -4092,6 +4188,8 @@ pub fn spec() -> AppSpec<State> {
     spec
 }
 
+/// The saved first screen, or an empty one when none can be read, so a real window never waits
+/// for the meeting scan. `None` means the caller needs real data in its first frame.
 fn launch_snapshot_cached() -> Option<core::launch_snapshot::Snapshot> {
     static SNAPSHOT: std::sync::OnceLock<Option<core::launch_snapshot::Snapshot>> =
         std::sync::OnceLock::new();
@@ -4104,7 +4202,10 @@ fn launch_snapshot_cached() -> Option<core::launch_snapshot::Snapshot> {
             {
                 None
             } else {
-                core::launch_snapshot::Snapshot::load_default()
+                Some(
+                    core::launch_snapshot::Snapshot::load_default()
+                        .unwrap_or_else(core::launch_snapshot::Snapshot::empty),
+                )
             }
         })
         .clone()
@@ -6103,33 +6204,142 @@ mod launch_snapshot_tests {
     }
 
     #[test]
-    fn first_refresh_request_precedes_deferred_init() {
+    fn launch_refresh_recovers_then_publishes_before_the_first_frame() {
+        let name = std::thread::current().name().unwrap().to_owned();
+        if super::isolated_process::run("SIDENOTE_LAUNCH_REFRESH_TEST", &name, |_| {}) {
+            return;
+        }
         crate::test_paths::isolate();
-        let (ready_send, ready) = mpsc::channel();
-        let handle = refresh::start_when(
-            std::sync::Arc::new(|| {}),
-            refresh::Options::default(),
+        let root = core::state_dir();
+        let mut config = core::Config::load_in(&root).unwrap();
+        config.features.people = true;
+        config.save(&root).unwrap();
+        let folder = corpus_folder(1);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(
+            folder.join("manifest.json"),
+            format!(
+                r#"{{"created_at_ms":{},"status":"complete","title":"Launch","duration_ms":60000}}"#,
+                chrono::Local::now().timestamp_millis() - 120_000
+            ),
+        )
+        .unwrap();
+        std::fs::write(folder.join("summary.md"), "# Launch meeting\n\nReady.\n").unwrap();
+
+        let store = core::TaskStore::new(root.clone());
+        store
+            .set_cutoff(Some(chrono::Local::now().date_naive()))
+            .unwrap();
+        let own = core::DeviceSettings::load().unwrap().id;
+        for entry in std::fs::read_dir(root.join("state").join(own)).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                for file in std::fs::read_dir(path).unwrap() {
+                    std::fs::write(file.unwrap().path(), "{").unwrap();
+                }
+            }
+        }
+        store.add_project("Launch project").unwrap();
+        core::StateStore::default()
+            .append_message(
+                core::ALL_KEY,
+                Message {
+                    role: "user".into(),
+                    text: "What changed?".into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+
+        let mut state = State::new_in_preview(None, true, Some(empty_preview(0)));
+        assert!(state.tasks.notice.is_none());
+        assert!(
+            state.ask_settings.last_end_ms.is_none(),
+            "a preview read every meeting's manifest"
+        );
+        assert!(
+            core::UiPrefs::load(&root)
+                .people_existing_meetings
+                .is_none(),
+            "a preview recorded its placeholder rows as the existing meetings"
+        );
+        let (entered_tx, entered) = mpsc::channel();
+        let (release, released) = mpsc::channel::<()>();
+        let (wake_tx, wake) = mpsc::channel();
+        let handle = refresh::launch(
+            std::sync::Arc::new(move || {
+                let _ = wake_tx.send(());
+            }),
+            state.refresh_options(),
             move || {
-                let _ = ready_send.send(());
-                false
+                entered_tx.send(()).unwrap();
+                released.recv().unwrap();
             },
         );
-        ready
-            .recv_timeout(Duration::from_secs(10))
-            .expect("refresh worker did not make its initial readiness check");
-        let mut state = State::new_in_preview(None, true, Some(empty_preview(30)));
-        state.scan_tx = Some(handle);
-        let (probe_send, probe) = mpsc::channel();
-
-        first_frame_launch_with(&mut state, move |_| {
-            let requested = ready.recv_timeout(Duration::from_secs(5)).is_ok();
-            probe_send.send(requested).unwrap();
-        });
-
-        assert!(
-            probe.recv_timeout(Duration::from_secs(10)).unwrap(),
-            "deferred init began before the first refresh request"
+        entered.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!(
+            handle.completed_scans(),
+            0,
+            "the catalog was read too early"
         );
+        release.send(()).unwrap();
+        let result = loop {
+            wake.recv_timeout(Duration::from_secs(10))
+                .expect("the launch refresh waited for a frame that never came");
+            if let Some(result) = handle.take().filter(|result| result.data.is_some()) {
+                break result;
+            }
+        };
+
+        state.apply_event(Event::Refreshed(result));
+        assert!(state.launch_preview.is_none());
+        assert_eq!(state.meetings.len(), 1);
+        assert!(
+            state
+                .tasks
+                .projects
+                .projects
+                .iter()
+                .any(|p| p == "Launch project"),
+            "the stored projects did not arrive with the first refresh"
+        );
+        assert!(
+            state
+                .tasks
+                .notice
+                .as_deref()
+                .is_some_and(|notice| notice.contains("tasks-settings.json")),
+            "an unreadable task store was not reported"
+        );
+        assert!(
+            state.ask_settings.last_end_ms.is_some(),
+            "the meeting that just ended did not arrive with the first refresh"
+        );
+        assert_eq!(state.saved.messages.len(), 1);
+        assert!(
+            state.pending_thread.is_some(),
+            "the saved Ask thread did not open at its latest question"
+        );
+        assert_eq!(
+            core::UiPrefs::load(&root)
+                .people_existing_meetings
+                .map(|ids| ids.len()),
+            Some(1),
+            "the real catalog was not recorded for People"
+        );
+        super::isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn failed_recovery_reaches_the_window() {
+        crate::test_paths::isolate();
+        let mut state = State::new_in_preview(None, true, Some(empty_preview(0)));
+        state.apply_event(Event::StoresRecovered(StoreRecovery {
+            settle_failed: true,
+            delete_failed: true,
+        }));
+        assert!(state.delete_recovery_failed);
+        assert!(state.notice.is_some());
     }
 
     const CORPUS_MEETINGS: usize = 185;

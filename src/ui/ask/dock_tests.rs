@@ -47,6 +47,15 @@ pub(super) fn focus_question(rt: &mut Runtime<State>) {
 }
 
 #[test]
+fn missing_ai_tools_wait_for_the_launch_search() {
+    let mut state = home((900.0, 480.0)).state;
+    scene_agents(&mut state, &[]);
+    assert!(super::no_agent(&state, false));
+    state.launch_runners_pending = true;
+    assert!(!super::no_agent(&state, false));
+}
+
+#[test]
 fn focused_ask_hides_unavailable_controls_and_typing_enables_send() {
     if isolated_process::run(
         "SIDENOTE_ASK_FOCUS_TEST",

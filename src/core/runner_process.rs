@@ -437,6 +437,11 @@ pub(super) fn fixture_active() -> bool {
     TEST_CHILD.with_borrow(Option::is_some)
 }
 
+/// How long a CLI that has exited may leave its output open. A process it
+/// started can hold the pipe, and the answer must not wait for that process.
+/// Past this, nothing joins the pipe readers either.
+const EXITED_GRACE: Duration = Duration::from_secs(2);
+
 struct ClearActivity<'a>(&'a crate::updates::ActivityGuard);
 impl Drop for ClearActivity<'_> {
     fn drop(&mut self) {
@@ -679,6 +684,7 @@ pub(super) fn run_classified(
     };
     let mut done = false;
     let mut status = None;
+    let mut exited_at = None;
     let mut too_large = false;
     let mut tool_rejected = false;
     let _clear_stage = activity.map(|activity| {
@@ -742,6 +748,13 @@ pub(super) fn run_classified(
                 Err(_) => break Err("Could not read the CLI status".into()),
             }
         }
+        if !claude
+            && !done
+            && status.is_some()
+            && exited_at.get_or_insert_with(Instant::now).elapsed() >= EXITED_GRACE
+        {
+            break Ok(());
+        }
         #[cfg(test)]
         if claude && !done {
             use deadline::fixture::{Phase, reach};
@@ -759,7 +772,7 @@ pub(super) fn run_classified(
                 Ok(())
             };
         }
-        if claude && done {
+        if done {
             std::thread::sleep(wait.min(Duration::from_millis(5)));
         }
     };
@@ -791,8 +804,15 @@ pub(super) fn run_classified(
         return Err(error);
     }
     child.stop().map_err(|_| "Could not stop the CLI process")?;
-    let _ = reader.join();
-    let error_text = errors.join().unwrap_or_default();
+    drop(receiver);
+    if done {
+        let _ = reader.join();
+    }
+    let error_text = if done || errors.is_finished() {
+        errors.join().unwrap_or_default()
+    } else {
+        String::new()
+    };
     let answer = if structured {
         output.final_text.trim()
     } else {
@@ -970,6 +990,40 @@ mod tests {
                 text: "OpenCode".into()
             })
         );
+    }
+    /// The fixture's background `sleep` keeps both pipes open; fixtures answer on stderr.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_answer_does_not_wait_for_a_process_the_cli_left_behind() {
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                TEST_CHILD.with(|c| c.take());
+            }
+        }
+        let root = tempfile::tempdir().unwrap();
+        let _reset = Reset;
+        TEST_CHILD.with(|c| {
+            c.replace(Some(Box::new(|_| {
+                let mut command = std::process::Command::new("sh");
+                command.args([
+                    "-c",
+                    r#"cat >/dev/null; sleep 20 & echo '{"type":"item.completed","item":{"id":"1","type":"agent_message","text":"Notes"}}' >&2"#,
+                ]);
+                command
+            })))
+        });
+        let runner = crate::core::notes::helper::runner(crate::core::notes::Helper::Codex, "");
+        let answer = run_classified(
+            Invocation::General(&runner, None),
+            "synthetic".into(),
+            root.path(),
+            Duration::from_secs(12),
+            false,
+            |_| {},
+            None,
+        );
+        assert_eq!(answer.map_err(|e| e.message), Ok("Notes".into()));
     }
     fn capture(bytes: Vec<u8>) -> (usize, bool) {
         let (sender, receiver) = mpsc::sync_channel(8);

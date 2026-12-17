@@ -194,9 +194,16 @@ fn report_store(store: &str) -> bool {
         .and_then(|s| s.strip_suffix(".json"))
         .is_some_and(|s| NaiveDate::parse_from_str(s, "%Y-%m-%d").is_ok_and(|d| d.to_string() == s))
 }
+pub(super) fn flat_store(store: &str) -> bool {
+    matches!(
+        store,
+        "people/graph.json" | "people/meeting-links.json" | "organizations.json"
+    )
+}
 fn supported(store: &str) -> bool {
     meeting_store(store)
         || report_store(store)
+        || flat_store(store)
         || matches!(
             store,
             "projects.json"
@@ -319,12 +326,15 @@ impl Session {
         if !supported(store) {
             return Err(invalid("Unsupported shared store"));
         }
-        let own = if read_only {
+        let settings = if read_only {
             DeviceSettings::read_in(root)?
         } else {
             DeviceSettings::load_in(root)?
+        };
+        if !read_only && !super::file_reads::refreshing() {
+            super::graph_version::record(root, &settings)?;
         }
-        .id;
+        let own = settings.id;
         // This lock is machine-local. No peer lock is ever opened or synchronized.
         let lock = if read_only {
             None
@@ -549,9 +559,15 @@ impl Session {
             return Err(invalid("Own journal changed or is unreadable"));
         }
         let at = latest.next_time()?;
-        self.publish_diff(before, after, at)
+        self.publish_diff(before, after, at, &latest)
     }
-    fn publish_diff(&mut self, mut before: Items, mut after: Items, at: u64) -> io::Result<()> {
+    fn publish_diff(
+        &mut self,
+        mut before: Items,
+        mut after: Items,
+        at: u64,
+        latest: &View,
+    ) -> io::Result<()> {
         let keys: BTreeSet<_> = before.keys().chain(after.keys()).cloned().collect();
         let edits: Vec<_> = keys
             .iter()
@@ -583,6 +599,17 @@ impl Session {
             return Ok(());
         }
         super::area_version::guard_changes(&self.root, &self.store, &edits)?;
+        if !edits.is_empty() {
+            super::graph_version::guard_changes(
+                &self.root,
+                &self.store,
+                latest
+                    .items
+                    .values()
+                    .filter_map(|r| r.value.as_ref())
+                    .chain(after.values()),
+            )?;
+        }
         if let Some(preview) = &self.preview {
             let selected = |key: &Key| {
                 self.store != "task-overrides.json" || key.first().is_none_or(|k| k != "manual")
@@ -962,6 +989,7 @@ pub(super) fn update_checked_validated<T: Serialize + DeserializeOwned + Default
         flatten(store, before)?,
         flatten(store, serde_json::to_value(&value)?)?,
         at,
+        &final_view,
     )?;
     fence_local_mutation();
     Ok(value)
@@ -1001,6 +1029,7 @@ pub(super) fn update_merged_validated<T: Serialize + DeserializeOwned + Default>
             flatten(store, before)?,
             flatten(store, serde_json::to_value(&value)?)?,
             latest.next_time()?,
+            &latest,
         )?;
         let generation = fence_local_mutation();
         return Ok(EditView { value, generation });
@@ -1090,6 +1119,9 @@ fn validate_legacy(store: &str, value: &Value) -> io::Result<()> {
             serde_json::from_value::<super::check_state::TriageFile>(value.clone())?;
         }
         "checks/state.json" => {}
+        _ if flat_store(store) => {
+            return Err(invalid("No legacy state exists for this store"));
+        }
         _ if report_store(store) => {
             serde_json::from_value::<super::daily_check::DailyCheck>(value.clone())?;
         }
@@ -1151,7 +1183,40 @@ fn legacy_items(store: &str, mut value: Value, namespace: &str) -> io::Result<It
     }
     flatten(store, value)
 }
+fn valid_register_name(name: &str) -> bool {
+    let segments: Vec<_> = name.split(':').collect();
+    matches!(segments.len(), 2 | 3) && segments.iter().all(|part| !part.is_empty())
+}
+fn flatten_flat(value: Value) -> io::Result<Items> {
+    let object = value
+        .as_object()
+        .ok_or_else(|| invalid("Flat state must be an object"))?;
+    let mut out = Items::new();
+    for (name, record) in object {
+        if !valid_register_name(name) || !record.is_object() {
+            return Err(invalid("Invalid flat register"));
+        }
+        out.insert(vec![name.clone()], record.clone());
+    }
+    Ok(out)
+}
+fn inflate_flat(items: Items) -> io::Result<Value> {
+    let mut root = serde_json::Map::new();
+    for (key, record) in items {
+        let [name] = key.as_slice() else {
+            return Err(invalid("Invalid flat register depth"));
+        };
+        if !valid_register_name(name) || !record.is_object() {
+            return Err(invalid("Invalid flat register"));
+        }
+        root.insert(name.clone(), record);
+    }
+    Ok(Value::Object(root))
+}
 fn flatten(store: &str, value: Value) -> io::Result<Items> {
+    if flat_store(store) {
+        return flatten_flat(value);
+    }
     if value.is_null() {
         return Ok(Items::new());
     }
@@ -1248,6 +1313,9 @@ fn flatten(store: &str, value: Value) -> io::Result<Items> {
     Ok(out)
 }
 fn inflate(store: &str, items: Items, mut default: Value) -> io::Result<Value> {
+    if flat_store(store) {
+        return inflate_flat(items);
+    }
     if report_store(store) {
         return Ok(items
             .get(&vec!["report".into()])
@@ -1318,7 +1386,12 @@ fn inflate(store: &str, items: Items, mut default: Value) -> io::Result<Value> {
 /// List logical stores, including read-only legacy input and immutable device journals.
 pub(super) fn stores(root: &Path) -> io::Result<Vec<String>> {
     let mut stores = BTreeSet::new();
-    for folder in [root.to_owned(), root.join("memory"), root.join("checks")] {
+    for folder in [
+        root.to_owned(),
+        root.join("memory"),
+        root.join("checks"),
+        root.join("people"),
+    ] {
         for entry in entries(&folder)? {
             if !super::file_reads::checked_metadata(&entry.path()).is_ok() {
                 continue;
@@ -1476,5 +1549,325 @@ mod tests {
         )
         .unwrap();
         assert_eq!(items.len(), 3);
+    }
+
+    type Flat = serde_json::Map<String, Value>;
+
+    fn write_journal(
+        root: &Path,
+        device: &str,
+        journal_id: &str,
+        store: &str,
+        changes: Vec<Change>,
+    ) {
+        let mut journal = Journal {
+            version: 2,
+            device: device.into(),
+            id: journal_id.into(),
+            store: store.into(),
+            changes,
+            sources: BTreeSet::new(),
+            checksum: String::new(),
+        };
+        journal.checksum = journal.checksum().unwrap();
+        let path = root
+            .join("state")
+            .join(device)
+            .join(hash(store.as_bytes()))
+            .join(format!("{journal_id}.json"));
+        store_io::publish(&path, &journal.bytes().unwrap()).unwrap();
+    }
+
+    fn write_graph_marker(root: &Path, device: &str, graph_format: u32) {
+        let directory = root.join("state").join(device);
+        fs::create_dir_all(&directory).unwrap();
+        fs::write(
+            directory.join("graph-format.json"),
+            serde_json::to_vec(&json!({
+                "device": device,
+                "name": "peer",
+                "app_version": env!("CARGO_PKG_VERSION"),
+                "graph_format": graph_format,
+                "chat_format": 0,
+                "seen_at": chrono::Utc::now().timestamp(),
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn flat_codec_round_trips_and_refuses_hostile_shapes() {
+        let value = json!({
+            "projects:project-1": {
+                "schema_version": 1,
+                "workspace_id": "workspace",
+                "messages": [{"not": "a collection"}],
+                "future": {"kept": true},
+            },
+            "messages:message-1": {
+                "schema_version": 1,
+                "workspace_id": "workspace",
+                "projects": ["not flattened"],
+            },
+            "unknown-prefix:id:subkey": {"unknown": Value::Null},
+        });
+        let flat = flatten("people/graph.json", value.clone()).unwrap();
+        assert!(flat.keys().all(|key| key.len() == 1));
+        assert_eq!(
+            inflate("people/graph.json", flat, Value::Null).unwrap(),
+            value
+        );
+
+        for name in [
+            "projects",
+            "messages",
+            "person_core",
+            "person_core:",
+            ":person",
+            "person:id:",
+            "person:id:subkey:extra",
+        ] {
+            assert!(
+                flatten("people/graph.json", json!({name: {}})).is_err(),
+                "{name:?}"
+            );
+        }
+        let mut seed = 0x5eed_u64;
+        for _ in 0..128 {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+            let len = (seed >> 59) as usize + 1;
+            let mut name = String::new();
+            for index in 0..len {
+                seed = seed
+                    .wrapping_mul(2862933555777941757)
+                    .wrapping_add(3037000493);
+                name.push(match (seed >> 60) % 4 {
+                    0 => ':',
+                    1 => char::from(b'a' + (index % 26) as u8),
+                    2 => char::from(b'0' + (index % 10) as u8),
+                    _ => '-',
+                });
+            }
+            if !valid_register_name(&name) {
+                assert!(
+                    flatten("people/graph.json", json!({name.clone(): {}})).is_err(),
+                    "{name:?}"
+                );
+            }
+        }
+        assert!(flatten("people/graph.json", json!({"person_core:p": []})).is_err());
+        for depth in [2, 3] {
+            let key = vec!["person_core:p".into(); depth];
+            assert!(
+                inflate(
+                    "people/graph.json",
+                    BTreeMap::from([(key, json!({}))]),
+                    Value::Null
+                )
+                .is_err(),
+                "depth {depth}"
+            );
+        }
+    }
+
+    #[test]
+    fn flat_update_preserves_other_registers_unknown_prefixes_and_fields() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        update::<Flat>(root.path(), "people/graph.json", |value| {
+            value.insert(
+                "person_core:p1".into(),
+                json!({
+                    "schema_version": 1,
+                    "workspace_id": "personal",
+                    "name": "before",
+                    "future": {"kept": [1, 2]},
+                }),
+            );
+            value.insert(
+                "unknown-prefix:id:subkey".into(),
+                json!({"schema_version": 1, "unknown": "kept"}),
+            );
+            value.insert(
+                "projects:p1".into(),
+                json!({"schema_version": 1, "messages": [{"not": "collection"}]}),
+            );
+        })?;
+        let before = load::<Flat>(root.path(), "people/graph.json")?;
+        let after = update::<Flat>(root.path(), "people/graph.json", |value| {
+            value.get_mut("person_core:p1").unwrap()["name"] = json!("after");
+        })?;
+        assert_eq!(after["person_core:p1"]["name"], json!("after"));
+        assert_eq!(
+            after["person_core:p1"]["future"],
+            before["person_core:p1"]["future"]
+        );
+        for key in ["unknown-prefix:id:subkey", "projects:p1"] {
+            assert_eq!(after[key], before[key], "{key}");
+        }
+        let own = DeviceSettings::read_in(root.path())?.id;
+        assert!(
+            root.path()
+                .join("state")
+                .join(own)
+                .join("graph-format.json")
+                .exists()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn shuffled_flat_journals_merge_to_the_same_view_with_tombstones() {
+        let change = |at, value| Change {
+            key: vec!["person_core:p".into()],
+            at,
+            value,
+        };
+        let mut journals = Vec::new();
+        for (index, (device, at, value)) in [
+            (
+                "a".repeat(32),
+                10,
+                Some(json!({"schema_version": 1, "name": "a"})),
+            ),
+            (
+                "b".repeat(32),
+                20,
+                Some(json!({"schema_version": 1, "name": "b"})),
+            ),
+            ("c".repeat(32), 30, None),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            journals.push(Journal {
+                version: 2,
+                device,
+                id: format!("{:x}", index + 1).repeat(32),
+                store: "people/graph.json".into(),
+                changes: vec![change(at, value)],
+                sources: BTreeSet::new(),
+                checksum: String::new(),
+            });
+        }
+        let merge = |order: &[usize]| {
+            let mut view = View::default();
+            for index in order {
+                view.merge(&journals[*index]);
+            }
+            view
+        };
+        let expected = merge(&[0, 1, 2]);
+        assert!(
+            expected.items[&vec!["person_core:p".into()]]
+                .value
+                .is_none()
+        );
+        let mut order = vec![0, 1, 2];
+        let mut seed = 42_u64;
+        for _ in 0..24 {
+            for index in (1..order.len()).rev() {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+                let swap = (seed >> 32) as usize % (index + 1);
+                order.swap(index, swap);
+            }
+            assert!(merge(&order).items == expected.items, "{order:?}");
+        }
+    }
+
+    #[test]
+    fn mixed_versions_guard_flat_writes_but_not_reads_noops_or_other_stores() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let peer = "d".repeat(32);
+        write_journal(
+            root.path(),
+            &peer,
+            &"e".repeat(32),
+            "people/graph.json",
+            vec![Change {
+                key: vec!["person_core:peer".into()],
+                at: 1,
+                value: Some(json!({"schema_version": 1})),
+            }],
+        );
+        update::<Flat>(root.path(), "people/graph.json", |_| {})?;
+        let error = update::<Flat>(root.path(), "people/graph.json", |value| {
+            value.insert("person_core:new".into(), json!({"schema_version": 1}));
+        })
+        .unwrap_err();
+        assert!(error.to_string().contains("Update Sidenote on"));
+        load::<Flat>(root.path(), "people/graph.json")?;
+
+        write_graph_marker(root.path(), &peer, 0);
+        assert!(
+            update::<Flat>(root.path(), "people/graph.json", |value| {
+                value.insert("person_core:new".into(), json!({"schema_version": 1}));
+            })
+            .is_err()
+        );
+        write_graph_marker(root.path(), &peer, 1);
+        update::<Flat>(root.path(), "people/graph.json", |value| {
+            value.insert("person_core:new".into(), json!({"schema_version": 1}));
+        })?;
+
+        let missing_peer = "f".repeat(32);
+        write_journal(
+            root.path(),
+            &missing_peer,
+            &"1".repeat(32),
+            "organizations.json",
+            vec![Change {
+                key: vec!["org:o".into()],
+                at: 1,
+                value: Some(json!({"schema_version": 1})),
+            }],
+        );
+        update::<super::super::Saved>(root.path(), "all.json", |saved| {
+            saved.checked.insert("non-flat write".into());
+        })?;
+        Ok(())
+    }
+
+    #[test]
+    fn newer_live_register_refuses_a_write_and_stays_intact() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let own = DeviceSettings::load_in(root.path())?.id;
+        let newer = json!({"schema_version": 2, "workspace_id": "w", "name": "future"});
+        write_journal(
+            root.path(),
+            &own,
+            &"2".repeat(32),
+            "people/graph.json",
+            vec![Change {
+                key: vec!["person_core:future".into()],
+                at: 1,
+                value: Some(newer.clone()),
+            }],
+        );
+        let error = update::<Flat>(root.path(), "people/graph.json", |value| {
+            value.insert("person_core:other".into(), json!({"schema_version": 1}));
+        })
+        .unwrap_err();
+        assert_eq!(error.to_string(), "Update Sidenote on this device");
+        let after = load::<Flat>(root.path(), "people/graph.json")?;
+        assert_eq!(after["person_core:future"], newer);
+        assert!(!after.contains_key("person_core:other"));
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_input_for_a_flat_store_is_refused_not_read_as_saved() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        fs::create_dir_all(root.path().join("people"))?;
+        fs::write(
+            root.path().join("people/graph.json"),
+            serde_json::to_vec(&json!({"checked": ["task"], "messages": []}))?,
+        )?;
+        assert!(validate_legacy("people/graph.json", &json!({})).is_err());
+        assert!(stores(root.path())?.contains(&"people/graph.json".into()));
+        let session = Session::open(root.path(), "people/graph.json")?;
+        assert!(session.view.items.is_empty());
+        assert!(!session.view.warnings.is_empty());
+        Ok(())
     }
 }
