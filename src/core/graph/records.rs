@@ -56,6 +56,14 @@ pub enum ParticipantState {
     Dismissed,
 }
 
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum GraphOpKind {
+    #[default]
+    MergePeople,
+    SplitPerson,
+}
+
 payload!(PersonCore, "person_core:", 1, false, GraphPayload, { is_self: bool, hidden: bool });
 payload!(PersonName, "person_name:", 1, false, GraphPayload, { display_name: String, locked: bool });
 payload!(PersonRole, "person_role:", 1, false, GraphPayload, { role_title: String });
@@ -73,6 +81,22 @@ payload!(PersonAlias, "person_alias:", 2, true, GraphPayload, {
 });
 payload!(PersonEmail, "person_email:", 2, true, GraphPayload, {
     address_norm: String, source: String, primary: bool, active: bool, locked: bool,
+});
+payload!(PersonMerge, "person_merge:", 1, false, GraphPayload, {
+    into_person_id: String, op_id: String, active: bool,
+});
+payload!(GraphOp, "graph_op:", 1, false, GraphPayload, {
+    kind: GraphOpKind,
+    label: String,
+    device_id: String,
+    from_person_id: String,
+    into_person_id: String,
+    created_at: String,
+    #[serde(default)] expected_post_versions: BTreeMap<String, String>,
+    #[serde(default)] depends_on_ops: Vec<String>,
+    backup_rel: String,
+    backup_blake3: String,
+    #[serde(default)] undone_at: Option<String>,
 });
 payload!(TeamCore, "team_core:", 1, false, GraphPayload, {
     name: String, slug: String,
