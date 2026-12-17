@@ -1,4 +1,5 @@
 //! One Ask transport, owned by a worker. No meeting text is written to disk or command lines.
+use super::ask::{Answerer, Prompt};
 use super::{AskProgress, Runner, ask, runner_process::Output, runners};
 use crate::platform::CommandExt;
 use serde::{Deserialize, Serialize};
@@ -20,6 +21,7 @@ const IDLE: Duration = Duration::from_secs(600);
 const MEETING_IDLE: Duration = Duration::from_secs(120);
 const WARMUP: &str = "Reply exactly Ready. This is a synthetic connection warm-up. Do not use tools, read files, or take actions.";
 const CAP: usize = 4 * 1024 * 1024;
+const PROMPT_SESSION_CAP: usize = 400_000;
 static ACTOR: OnceLock<mpsc::Sender<Work>> = OnceLock::new();
 static CLOSED: AtomicBool = AtomicBool::new(true);
 static WARMING: AtomicUsize = AtomicUsize::new(0);
@@ -206,7 +208,7 @@ enum Work {
     Reset(String),
     Ask {
         key: Key,
-        prompt: String,
+        prompt: std::sync::Arc<Prompt>,
         cancel: std::sync::Arc<AtomicBool>,
         reply: SyncSender<Reply>,
     },
@@ -278,21 +280,27 @@ pub type StandIn = fn(&Runner, &str, &dyn Fn(AskProgress)) -> Result<String, Str
 /// Blocking on an Ask worker, never the UI thread. Cancellation also stops an in-flight transport.
 pub fn run(
     runner: &Runner,
-    prompt: String,
+    prompt: std::sync::Arc<Prompt>,
     chat: &str,
     progress: impl Fn(AskProgress),
 ) -> Result<String, String> {
+    let target = Answerer::runner(runner);
     #[cfg(debug_assertions)]
     if let Some(stand_in) = *STAND_IN.lock().unwrap() {
         progress(AskProgress::Started {
             runner: runner.name.clone(),
         });
-        return stand_in(runner, &prompt, &progress);
+        return stand_in(runner, &prompt.full_for(Some(&target)), &progress);
     }
     let _activity = crate::updates::activity(crate::updates::ActivityKind::Ask)
         .map_err(|_| "An update is being installed. Try again after restart.")?;
     if !runner.stdin || !matches!(runners::kind(runner)?, "claude" | "codex") {
-        return super::run_runner(runner, prompt, &super::state_dir(), progress);
+        return super::run_runner(
+            runner,
+            prompt.full_for(Some(&target)),
+            &super::state_dir(),
+            progress,
+        );
     }
     let cancel = std::sync::Arc::new(AtomicBool::new(false));
     if let Some(event) = starting(runner) {
@@ -351,6 +359,80 @@ impl Lifetime {
         }
         self.recording = recording;
     }
+}
+
+struct Carried {
+    stable_hash: String,
+    live_notes: Option<String>,
+    live_transcript: Option<String>,
+    history_count: usize,
+    history_hash: String,
+}
+impl Carried {
+    fn after(prompt: &Prompt, answer: &str) -> Self {
+        Self {
+            stable_hash: prompt.stable_hash(),
+            live_notes: prompt.live_notes.clone(),
+            live_transcript: prompt.live_transcript.clone(),
+            history_count: prompt.history_len() + 1,
+            history_hash: prompt.carried_hash(answer),
+        }
+    }
+}
+struct TurnPlan {
+    text: String,
+    fresh_session: bool,
+}
+fn plan_turn(session: &Session, prompt: &Prompt, target: &Answerer) -> TurnPlan {
+    let full = || prompt.full_for(Some(target));
+    let Some(carried) = &session.carried else {
+        return TurnPlan {
+            text: full(),
+            fresh_session: false,
+        };
+    };
+    let prefix = prompt.history_len() >= carried.history_count
+        && prompt.history_hash(carried.history_count) == carried.history_hash;
+    let (mut text, mut fresh_session) = if !prefix {
+        (full(), true)
+    } else if carried.stable_hash != prompt.stable_hash() {
+        (full(), false)
+    } else {
+        (
+            prompt.followup(
+                carried.history_count,
+                &carried.live_notes,
+                &carried.live_transcript,
+                Some(target),
+            ),
+            false,
+        )
+    };
+    if session.sent_chars.saturating_add(text.chars().count()) > PROMPT_SESSION_CAP {
+        text = full();
+        fresh_session = true;
+    }
+    TurnPlan {
+        text,
+        fresh_session,
+    }
+}
+
+fn retry_dead_session(
+    session: &mut Session,
+    error: &str,
+    reused: bool,
+    fresh_session: bool,
+    streamed: bool,
+    cancel: &AtomicBool,
+) -> bool {
+    reused
+        && !fresh_session
+        && !streamed
+        && error != ask::STOPPED
+        && !cancel.load(Ordering::SeqCst)
+        && !ask::stop_requested()
+        && !session.alive()
 }
 
 fn serve(rx: Receiver<Work>) {
@@ -423,17 +505,65 @@ fn serve(rx: Receiver<Work>) {
                 }
                 desired = Some(key.clone());
                 let result = (|| {
-                    if session.as_mut().is_none_or(|s| !s.alive()) {
+                    let target = Answerer::runner(&key.runner);
+                    let reused = session.as_mut().is_some_and(|s| s.alive());
+                    if !reused {
                         session = Some(Session::start(&key, &cancel)?);
                     }
+                    let plan = if reused {
+                        plan_turn(session.as_ref().unwrap(), &prompt, &target)
+                    } else {
+                        TurnPlan {
+                            text: prompt.full_for(Some(&target)),
+                            fresh_session: false,
+                        }
+                    };
+                    if plan.fresh_session {
+                        session = None;
+                        session = Some(Session::start(&key, &cancel)?);
+                    }
+                    let streamed = std::cell::Cell::new(false);
                     let progress = |event| {
+                        if matches!(&event, AskProgress::Text { text } if !text.is_empty()) {
+                            streamed.set(true);
+                        }
                         let _ = reply.send(Reply::Progress(event));
                     };
-                    session
-                        .as_mut()
-                        .unwrap()
-                        .turn(&key.runner, prompt, &cancel, &progress)
+                    let first =
+                        session
+                            .as_mut()
+                            .unwrap()
+                            .turn(&key.runner, plan.text, &cancel, &progress);
+                    match first {
+                        Err(error)
+                            if session.as_mut().is_some_and(|session| {
+                                retry_dead_session(
+                                    session,
+                                    &error,
+                                    reused,
+                                    plan.fresh_session,
+                                    streamed.get(),
+                                    &cancel,
+                                )
+                            }) =>
+                        {
+                            session = None;
+                            session = Some(Session::start(&key, &cancel)?);
+                            session.as_mut().unwrap().turn(
+                                &key.runner,
+                                prompt.full_for(Some(&target)),
+                                &cancel,
+                                &progress,
+                            )
+                        }
+                        result => result,
+                    }
                 })();
+                if let Ok(answer) = &result
+                    && let Some(session) = session.as_mut()
+                {
+                    session.carried = Some(Carried::after(&prompt, answer));
+                }
                 if result.is_err() {
                     session = None;
                     retry_at = Instant::now() + Duration::from_secs(5);
@@ -479,6 +609,8 @@ struct Session {
     thread_id: Option<String>,
     next_id: u64,
     answered: bool,
+    sent_chars: usize,
+    carried: Option<Carried>,
     /// The model the agent reported when it opened the conversation, if it did.
     model: Option<String>,
 }
@@ -598,6 +730,8 @@ impl Session {
             thread_id: None,
             next_id: 0,
             answered: false,
+            sent_chars: 0,
+            carried: None,
             model: None,
         })
     }
@@ -746,6 +880,7 @@ impl Session {
         progress: &impl Fn(AskProgress),
         deadline: Instant,
     ) -> Result<String, String> {
+        let prompt_chars = prompt.chars().count();
         progress(AskProgress::Started {
             runner: runner.name.clone(),
         });
@@ -828,6 +963,7 @@ impl Session {
             return Err("The agent returned no answer. Try again.".into());
         }
         self.answered = true;
+        self.sent_chars = self.sent_chars.saturating_add(prompt_chars);
         Ok(output.final_text.trim().into())
     }
 }
@@ -1027,6 +1163,214 @@ mod tests {
         }
     }
 
+    fn protocol_session(root: &std::path::Path, kind: &str) -> Session {
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "core::ask_session::tests::streaming_session_reuses_one_process_then_recovers_from_death_and_cancels",
+            ])
+            .current_dir(root)
+            .env_clear()
+            .env("SIDENOTE_DATA_DIR", root)
+            .env("SIDENOTE_ASK_PROTOCOL_FIXTURE", "1")
+            .creation_flags(0x08000000)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let output = child.stderr.take().unwrap();
+        let status = child.stdout.take().unwrap();
+        Session::from_child(child, None, output, status, kind).unwrap()
+    }
+
+    fn fixture_runner(kind: &str) -> Runner {
+        serde_json::from_str::<Vec<Runner>>(include_str!("../../default-runners.json"))
+            .unwrap()
+            .into_iter()
+            .find(|r| runners::kind(r) == Ok(kind))
+            .unwrap()
+    }
+
+    fn message(role: &str, text: &str) -> super::super::Message {
+        super::super::Message {
+            role: role.into(),
+            text: text.into(),
+            ..Default::default()
+        }
+    }
+
+    fn prompt_for(stable: &str, history: &[super::super::Message], transcript: &str) -> Prompt {
+        let mut prompt = Prompt::new(stable.into(), history);
+        prompt.live_transcript = Some(transcript.into());
+        prompt
+    }
+
+    #[test]
+    fn followup_turns_send_only_added_messages_and_live_lines() {
+        let root = tempfile::tempdir().unwrap();
+        for kind in ["claude", "codex"] {
+            let runner = fixture_runner(kind);
+            let target = Answerer::runner(&runner);
+            let cancel = AtomicBool::new(false);
+            let mut session = protocol_session(root.path(), kind);
+            session.initialize(&runner, &cancel).unwrap();
+            let stable = "rules\n\n<summary>summary one</summary>\n\n<transcript>stable transcript</transcript>\n\nConversation so far (answer the last message from Me):\n\n";
+            let first_history = [message("user", "What happened?")];
+            let first_prompt = prompt_for(stable, &first_history, "[00:01] first line\n");
+            let first = session
+                .turn(
+                    &runner,
+                    first_prompt.full_for(Some(&target)),
+                    &cancel,
+                    &|_| {},
+                )
+                .unwrap();
+            assert_eq!(first, "answer 1");
+            session.carried = Some(Carried::after(&first_prompt, &first));
+
+            let second_history = [
+                message("user", "What happened?"),
+                message("assistant", "answer 1"),
+                message("user", "What next?"),
+            ];
+            let second_prompt = prompt_for(stable, &second_history, "[00:01] first line\n");
+            let plan = plan_turn(&session, &second_prompt, &target);
+            assert!(!plan.fresh_session);
+            assert_eq!(plan.text, "Me: What next?\n\nYou:");
+            assert!(!plan.text.contains("stable transcript"));
+            assert!(!plan.text.contains("What happened?"));
+            let second = session
+                .turn(&runner, plan.text.clone(), &cancel, &|_| {})
+                .unwrap();
+            assert_eq!(second, "answer 2");
+            assert_eq!(
+                std::fs::read_to_string(root.path().join("prompt-2.txt")).unwrap(),
+                plan.text
+            );
+            session.carried = Some(Carried::after(&second_prompt, &second));
+
+            let third_history = [
+                message("user", "What happened?"),
+                message("assistant", "answer 1"),
+                message("user", "What next?"),
+                message("assistant", "answer 2"),
+                message("user", "Anything new?"),
+            ];
+            let third_prompt = prompt_for(
+                stable,
+                &third_history,
+                "[00:01] first line\n[00:02] added line\n",
+            );
+            let plan = plan_turn(&session, &third_prompt, &target);
+            assert!(!plan.fresh_session);
+            assert!(plan.text.contains("The live transcript adds these lines:"));
+            assert!(plan.text.contains("[00:02] added line"));
+            assert!(!plan.text.contains("[00:01] first line"));
+            assert!(!plan.text.contains("stable transcript"));
+        }
+    }
+
+    #[test]
+    fn followup_plan_covers_elsewhere_answers_stable_changes_deletion_and_cap() {
+        let runner = fixture_runner("claude");
+        let target = Answerer::runner(&runner);
+        let base = [
+            message("user", "one"),
+            message("assistant", "answer one"),
+            message("user", "two"),
+        ];
+        let stable = "rules\n\n<summary>one</summary>\n\nConversation:\n\n";
+        let prompt = Prompt::new(stable.into(), &base);
+        let mut session = Session {
+            child: Command::new(if cfg!(windows) { "cmd" } else { "sh" })
+                .spawn()
+                .unwrap(),
+            job: None,
+            input: None,
+            events: None,
+            threads: Vec::new(),
+            kind: "claude".into(),
+            thread_id: None,
+            next_id: 0,
+            answered: true,
+            sent_chars: 0,
+            carried: Some(Carried::after(&prompt, "answer two")),
+            model: None,
+        };
+        let elsewhere = [
+            message("user", "one"),
+            message("assistant", "answer one"),
+            message("user", "two"),
+            message("assistant", "answer two"),
+            message("user", "asked elsewhere"),
+            super::super::Message {
+                runner: Some("OpenCode".into()),
+                ..message("assistant", "answered elsewhere")
+            },
+            message("user", "back here"),
+        ];
+        let followup = Prompt::new(stable.into(), &elsewhere);
+        let plan = plan_turn(&session, &followup, &target);
+        assert!(!plan.fresh_session);
+        assert!(plan.text.contains("asked elsewhere"));
+        assert!(plan.text.contains("OpenCode: answered elsewhere"));
+        assert!(plan.text.contains("back here"));
+        assert!(!plan.text.contains("answer one"));
+
+        let changed = Prompt::new(
+            "rules\n\n<summary>two</summary>\n\nConversation:\n\n".into(),
+            &elsewhere,
+        );
+        let plan = plan_turn(&session, &changed, &target);
+        assert!(!plan.fresh_session);
+        assert!(plan.text.contains("<summary>two</summary>"));
+        let deleted = Prompt::new(stable.into(), &[message("user", "a new thread")]);
+        assert!(plan_turn(&session, &deleted, &target).fresh_session);
+        session.sent_chars = PROMPT_SESSION_CAP;
+        assert!(plan_turn(&session, &followup, &target).fresh_session);
+    }
+
+    #[test]
+    fn a_reused_dead_process_can_retry_once_but_cancellation_never_retries() {
+        let root = tempfile::tempdir().unwrap();
+        let runner = fixture_runner("claude");
+        let cancel = AtomicBool::new(false);
+        let mut session = protocol_session(root.path(), "claude");
+        session.initialize(&runner, &cancel).unwrap();
+        session
+            .turn(&runner, "first".into(), &cancel, &|_| {})
+            .unwrap();
+        let error = session
+            .turn(&runner, "die".into(), &cancel, &|_| {})
+            .unwrap_err();
+        assert!(retry_dead_session(
+            &mut session,
+            &error,
+            true,
+            false,
+            false,
+            &cancel
+        ));
+        let cancelled = AtomicBool::new(true);
+        assert!(!retry_dead_session(
+            &mut session,
+            &error,
+            true,
+            false,
+            false,
+            &cancelled
+        ));
+        assert!(!retry_dead_session(
+            &mut session,
+            ask::STOPPED,
+            true,
+            false,
+            false,
+            &cancel
+        ));
+    }
+
     fn agent_fixture() {
         let stdin = std::io::stdin();
         let mut output = std::io::stderr().lock();
@@ -1050,9 +1394,13 @@ mod tests {
                     json!({"id":event["id"],"result":{"thread":{"id":"fixture-thread"},"model":"fixture-codex-model"}}),
                 ]
             } else if event["type"] == "user" || method == "turn/start" {
-                if event["message"]["content"] == "die"
-                    || event["params"]["input"][0]["text"] == "die"
-                {
+                let prompt = if method == "turn/start" {
+                    event["params"]["input"][0]["text"].as_str().unwrap_or("")
+                } else {
+                    event["message"]["content"].as_str().unwrap_or("")
+                };
+                std::fs::write(format!("prompt-{}.txt", turn + 1), prompt).unwrap();
+                if prompt == "die" {
                     std::process::exit(3);
                 }
                 turn += 1;
