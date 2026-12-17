@@ -392,6 +392,10 @@ impl State {
             self.reload_runners();
             self.agents_rechecked = !self.has_agent();
         }
+        self.load_ai_notes();
+    }
+    /// Reads the saved summary settings on a worker, without searching for AI tools.
+    pub(super) fn load_ai_notes(&mut self) {
         self.notes_work(Work::Load, "Loading Meeting summary...");
     }
     #[cfg(windows)]
