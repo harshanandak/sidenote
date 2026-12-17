@@ -11,7 +11,7 @@
 
 use std::collections::VecDeque;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TryRecvError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -201,6 +201,12 @@ impl ProcessLoopbackCapture {
         }
     }
 
+    fn apply_queued(&mut self) {
+        while let Ok(check) = self.checks.try_recv() {
+            self.apply(&check);
+        }
+    }
+
     /// Moves every root along: finished opens start running, failed streams
     /// wait, and waiting ones open again.
     fn advance(&mut self) {
@@ -249,7 +255,11 @@ impl ProcessLoopbackCapture {
     /// Holds one buffer until the next check. A stream reports its rate before
     /// it sends audio, so polling finds it.
     fn take(&mut self, buffer: Buffer) {
-        let Some(root) = self.roots.iter_mut().find(|root| root.pid == buffer.pid) else {
+        let Some(root) = self
+            .roots
+            .iter_mut()
+            .find(|root| root.stream == buffer.stream)
+        else {
             return;
         };
         root.poll_open();
@@ -265,10 +275,12 @@ impl ProcessLoopbackCapture {
         }
     }
 
-    /// Checks the trees once more and mixes everything left.
+    /// Checks the trees once more and mixes everything left. Checks still
+    /// queued come first: one may have found another app playing.
     fn rest(&mut self) -> Option<SourceEvent> {
-        let check = app_scope::check(&self.id, self.find);
-        self.apply(&check);
+        let last = app_scope::check(&self.id, self.find);
+        self.apply_queued();
+        self.apply(&last);
         self.mix(true)
     }
 
@@ -325,9 +337,7 @@ impl AudioSource for ProcessLoopbackCapture {
         }
         let deadline = Instant::now() + timeout;
         loop {
-            while let Ok(check) = self.checks.try_recv() {
-                self.apply(&check);
-            }
+            self.apply_queued();
             if let Some(mixed) = self.mix(false) {
                 return mixed;
             }
@@ -359,7 +369,8 @@ type RunStream = fn(u32, &Link);
 
 /// One packet of a root's audio, mono.
 struct Buffer {
-    pid: u32,
+    /// The stream it came from. A stream that was given up can still send.
+    stream: u64,
     /// When its last sample was captured.
     finished: Instant,
     samples: Vec<f32>,
@@ -367,6 +378,7 @@ struct Buffer {
 
 /// What a stream's thread shares with the source.
 struct Link {
+    stream: u64,
     audio: SyncSender<Buffer>,
     /// The stream's rate once it runs, then why it failed.
     status: Sender<Result<u32, String>>,
@@ -376,6 +388,8 @@ struct Link {
 /// One of the app's root processes and its stream.
 struct Root {
     pid: u32,
+    /// Which stream its audio comes from; every start is a new one.
+    stream: u64,
     state: State,
     /// 16 kHz audio no check has released yet.
     held: VecDeque<Buffer>,
@@ -401,9 +415,12 @@ enum State {
 impl Root {
     /// Starts the root's stream on its own thread, without waiting for it.
     fn start(pid: u32, run: RunStream, audio: SyncSender<Buffer>) -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let stream = NEXT.fetch_add(1, Ordering::Relaxed);
         let (status_sender, status) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
         let link = Link {
+            stream,
             audio,
             status: status_sender.clone(),
             stop: stop.clone(),
@@ -419,6 +436,7 @@ impl Root {
             .ok();
         Self {
             pid,
+            stream,
             state: State::Opening,
             held: VecDeque::new(),
             lane: Lane::default(),
@@ -522,7 +540,7 @@ fn capture(pid: u32, link: &Link) {
 fn run_capture(pid: u32, link: &Link) -> Result<(), String> {
     let opened = open(pid, &link.stop)?;
     let _ = link.status.send(Ok(opened.format.nSamplesPerSec));
-    let result = pump(&opened.capture, &opened.format, opened.event.0, pid, link);
+    let result = pump(&opened.capture, &opened.format, opened.event.0, link);
     // SAFETY: Stops this thread's own initialized stream before it drops.
     let _ = unsafe { opened.client.Stop() };
     result
@@ -612,7 +630,6 @@ fn pump(
     capture: &IAudioCaptureClient,
     format: &WAVEFORMATEX,
     event: HANDLE,
-    pid: u32,
     link: &Link,
 ) -> Result<(), String> {
     let block = usize::from(format.nBlockAlign);
@@ -656,7 +673,7 @@ fn pump(
                 continue;
             }
             let _ = link.audio.try_send(Buffer {
-                pid,
+                stream: link.stream,
                 finished,
                 samples,
             });
@@ -868,7 +885,7 @@ mod tests {
             let samples = vec![0.25; if pid == BURST { 1_920 } else { 48_000 }];
             let finished = Instant::now();
             let _ = link.audio.send(Buffer {
-                pid,
+                stream: link.stream,
                 finished,
                 samples,
             });
@@ -881,7 +898,7 @@ mod tests {
         }
         while !link.stop.load(Ordering::Relaxed) {
             let _ = link.audio.try_send(Buffer {
-                pid,
+                stream: link.stream,
                 finished: Instant::now(),
                 samples: vec![0.25; 480],
             });
@@ -1038,6 +1055,36 @@ mod tests {
         source.apply(&check(&[]));
         assert_eq!(source.mix(true), None, "another app was playing by then");
         assert!(source.roots.is_empty(), "and the tree is not captured on");
+    }
+
+    #[test]
+    fn another_app_found_by_a_queued_check_is_not_released_at_a_stop() {
+        let mut source = source_with_roots("1");
+        let (checks, queued) = mpsc::channel();
+        source.checks = queued;
+        source.apply(&check(&[HEALTHY]));
+        samples_within(&mut source, Duration::from_millis(300));
+        assert!(!source.roots[0].held.is_empty());
+        checks.send(check(&[])).unwrap();
+        assert_eq!(source.recv(Duration::ZERO), SourceEvent::Timeout);
+    }
+
+    #[test]
+    fn a_stream_that_was_given_up_adds_nothing_to_the_next_one() {
+        let mut source = unchecked_source();
+        source.apply(&check(&[HEALTHY]));
+        let stream = source.roots[0].stream;
+        source.apply(&check(&[]));
+        source.apply(&check(&[HEALTHY]));
+        while !matches!(source.roots[0].state, State::Running(_)) {
+            assert_eq!(source.roots[0].poll_open(), None);
+        }
+        source.take(Buffer {
+            stream,
+            finished: Instant::now(),
+            samples: vec![0.25; 480],
+        });
+        assert!(source.roots[0].held.is_empty());
     }
 
     #[test]
