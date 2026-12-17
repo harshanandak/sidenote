@@ -1,10 +1,11 @@
 use super::{PIPELINE_INSTALL_ERROR, VERSION, log_writer};
+use crate::platform::update_processes::live_creation_time;
 use std::{
     cell::RefCell,
     fs::File,
     io::{self, Read},
     path::Path,
-    time::Instant,
+    time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
 const STAGES: &str = "initialize mutex input profile settings bundle pointer_selection pointer_read \
@@ -137,6 +138,35 @@ impl Run {
         }
         let wait = failed || (detail.0 == "child_exit" && self.mode == "after_update_fast");
         self.write(&self.format(&detail, exit, now), wait);
+    }
+
+    /// Log how long the process ran before the hook: a new executable can be slow to load.
+    pub fn hook_started(&self) {
+        const FILETIME_TO_UNIX_EPOCH_MS: u128 = 11_644_473_600_000;
+        let created = live_creation_time(std::process::id()).ok().flatten();
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).ok();
+        let age = created.zip(now).map_or_else(
+            || "-".into(),
+            |(created, now)| {
+                (now.as_millis() + FILETIME_TO_UNIX_EPOCH_MS)
+                    .saturating_sub(u128::from(created) / 10_000)
+                    .to_string()
+            },
+        );
+        self.write_hook(&format!(
+            "mode={} stage=hook reason=start process_age_ms={age}",
+            self.mode
+        ));
+    }
+
+    pub fn step(&self, stage: &'static str, ok: bool) {
+        let reason = if ok { "complete" } else { "failed" };
+        self.write_hook(&self.format(&Detail(stage, reason, "-", None), None, Instant::now()));
+    }
+
+    /// The fast hook's process exits as soon as it returns, so its lines wait for the write.
+    fn write_hook(&self, fields: &str) {
+        self.write(fields, self.mode == "after_update_fast");
     }
 
     fn write(&self, fields: &str, wait: bool) {

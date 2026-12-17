@@ -3,7 +3,7 @@
 use super::note_frame::title_style;
 use super::*;
 use crate::ui::roles::{CONTROL, META, READ};
-use crate::ui::{icons, notes_status, rows, tasks, widgets};
+use crate::ui::{icons, kit::motion, notes_status, rows, tasks, widgets};
 use rune::KeyEvent;
 use rune_kit::{Placement, Popover};
 use sidenote::core::{self, TaskItem, TaskStatus, Urgency, people::Side};
@@ -163,7 +163,7 @@ fn view_switch(s: &State, k: &Kit, m: &Meeting, p: Palette) -> El {
                 .map(|(index, name)| {
                     let on = index == selected;
                     let enabled = index != 2 || !m.lines.is_empty();
-                    let control = row()
+                    let mut control = row()
                         .key(READING_TAB_KEYS[index].to_owned())
                         .role("radio")
                         .label(name)
@@ -177,8 +177,6 @@ fn view_switch(s: &State, k: &Kit, m: &Meeting, p: Palette) -> El {
                         .px(12.0)
                         .center()
                         .radius(7.0)
-                        .fill(p.card.alpha(if on { 1.0 } else { 0.0 }))
-                        .shadow(1.0, 2.0, p.shadow.alpha(if on { p.shadow.a } else { 0.0 }))
                         .token_motion(k.motion.control)
                         .hover(p.button_hover)
                         .on_press(move |s: &mut State| {
@@ -194,6 +192,12 @@ fn view_switch(s: &State, k: &Kit, m: &Meeting, p: Palette) -> El {
                                 .key(format!("meeting-view-label-{index}"))
                                 .a11y_hidden(),
                         );
+                    if on {
+                        control =
+                            motion::selected_with(control, "meeting-view", 7.0, p.card, |pill| {
+                                pill.shadow(1.0, 2.0, p.shadow)
+                            });
+                    }
                     if enabled { control } else { control.inert() }
                 }),
         )

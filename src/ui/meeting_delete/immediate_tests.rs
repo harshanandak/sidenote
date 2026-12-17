@@ -1,7 +1,7 @@
 use super::{tests::*, *};
 use rune::{Runtime, rune_a11y::Live};
 use serde_json::json;
-use std::{fs, sync::mpsc, time::Instant};
+use std::{fs, time::Instant};
 
 fn saved_page(rt: &mut Runtime<State>, id: &str) {
     rt.update(|s, tx| s.select(id, tx));
@@ -128,10 +128,8 @@ fn saved_page_delete_moves_without_a_confirm_and_offers_eight_second_undo() {
     let summary = json!({"title": "Synthetic evidence"});
     write(&member.join("english-summary.json"), summary.clone());
     let hash = hex_hash(&id);
-    let (release, held) = mpsc::channel();
-    let hex = hex_status_with("idle", &id, move || {
-        held.recv_timeout(Duration::from_secs(2)).unwrap()
-    });
+    let release = hold_recycle(&mut rt);
+    let hex = hex_status("idle", &id);
     delete(&mut rt, &id);
     assert_eq!(rt.state.deleting_meeting(), Some(id.as_str()));
     assert_eq!(rt.state.notice.as_deref(), Some("Deleting…"));
@@ -196,7 +194,7 @@ fn immediate_delete_refuses_busy_unknown_and_unsaved_targets() {
     ] {
         let reply =
             json!({"status":"status", "version":version, "meeting":{"state":state,"id":id}});
-        let hex = hex_replies([("status", reply)], || {});
+        let hex = hex_replies([("status", reply)]);
         delete(&mut rt, &id);
         wait_recycle(&mut rt);
         hex.join().unwrap();
@@ -272,10 +270,8 @@ fn immediate_delete_preserves_late_navigation_and_ignores_duplicate_results() {
     assert!(rt.find("delete-undo").is_some());
 
     saved_page(&mut rt, &second);
-    let (release, held) = mpsc::channel();
-    let hex = hex_status_with("idle", &second, move || {
-        held.recv_timeout(Duration::from_secs(2)).unwrap()
-    });
+    let release = hold_recycle(&mut rt);
+    let hex = hex_status("idle", &second);
     delete(&mut rt, &second);
     let generation = rt.state.delete_ui.generation;
     delete(&mut rt, &second);

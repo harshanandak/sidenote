@@ -1,9 +1,12 @@
 //! The locked tab primitive: a filled selected tab, no underline.
+use super::motion;
 use super::tokens::{Radius, Size, Space};
 use crate::ui::theme::Palette;
 use rune::{Cursor, El, IntoTextStr, TextStyle, row, text};
 
+/// One tab of `group`. The selected fill slides over from the tab selected before.
 pub fn tab(
+    group: &str,
     label: impl Into<String>,
     detail: Option<impl IntoTextStr>,
     selected: bool,
@@ -27,7 +30,7 @@ pub fn tab(
         )
         .label(label);
     if selected {
-        tab = tab.fill(p.sel);
+        tab = motion::selected(tab, group, Radius::TAB, p.sel);
     } else {
         tab = tab.hover(p.chip);
     }
@@ -62,8 +65,8 @@ mod tests {
             let p = *p;
             col().child(
                 tabs_row([
-                    tab("Summary", None::<String>, true, p).key("tab-on"),
-                    tab("Transcript", Some("3"), false, p).key("tab-off"),
+                    tab("demo", "Summary", None::<String>, true, p).key("tab-on"),
+                    tab("demo", "Transcript", Some("3"), false, p).key("tab-off"),
                 ])
                 .key("tabs"),
             )
@@ -83,9 +86,11 @@ mod tests {
         let on = rt
             .elements()
             .into_iter()
-            .find(|e| e.key.as_deref() == Some("tab-on"))
-            .expect("tab-on");
+            .find(|e| e.key.as_deref() == Some("demo-selected"))
+            .expect("selected pill");
         assert_eq!(on.fill, p.sel);
+        assert_eq!(on.radius, Radius::TAB);
+        assert_eq!(on.rect, rt.presented("tab-on").expect("tab-on").0);
         let off = rt.presented("tab-off").expect("tab-off").0;
         let on_rect = rt.presented("tab-on").expect("tab-on").0;
         assert_eq!(off[0] - (on_rect[0] + on_rect[2]), Space::X2);

@@ -114,15 +114,20 @@ impl SpeechModel {
     }
 }
 
-/// The downloaded models the speech worker runs, in catalogue order.
-fn installed_models() -> Vec<SpeechModel> {
+/// The downloaded models the speech worker runs, in catalogue order, and whether one of them
+/// could not be checked.
+fn installed_models() -> (Vec<SpeechModel>, bool) {
     let store = ModelStore::default();
     let shared = recorder::hex_gguf_models();
-    model_catalog::catalog()
+    let mut unchecked = false;
+    let models = model_catalog::catalog()
         .iter()
         .filter(|model| model.runtime == Runtime::TranscribeCpp && model.role == Role::Asr)
         .filter_map(|model| {
-            let own = store.installed_paths(model.id).ok().flatten();
+            let own = store.installed_paths(model.id).unwrap_or_else(|_| {
+                unchecked = true;
+                None
+            });
             let path = own
                 .into_iter()
                 .flatten()
@@ -140,7 +145,8 @@ fn installed_models() -> Vec<SpeechModel> {
                 path,
             })
         })
-        .collect()
+        .collect();
+    (models, unchecked)
 }
 
 /// A model that knows every language is told which one to write, so it goes first for anything
@@ -161,12 +167,31 @@ fn offered(models: &[SpeechModel]) -> Vec<Language> {
         .collect()
 }
 
-/// The languages the downloaded models can transcribe. Reads the disk.
-pub fn available_languages() -> Vec<Language> {
+/// Why there is no language to pick.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NoLanguages {
+    NoModel,
+    NoWorker,
+    /// The models could not be looked up.
+    Unknown,
+}
+
+/// The languages the downloaded models can transcribe, at least one. Reads the disk.
+pub fn available_languages() -> Result<Vec<Language>, NoLanguages> {
     if recorder::worker_exe().is_none() {
-        return Vec::new();
+        return Err(NoLanguages::NoWorker);
     }
-    offered(&installed_models())
+    let (models, unchecked) = installed_models();
+    languages_of(&models, unchecked)
+}
+
+fn languages_of(models: &[SpeechModel], unchecked: bool) -> Result<Vec<Language>, NoLanguages> {
+    let languages = offered(models);
+    match languages.is_empty() {
+        false => Ok(languages),
+        true if unchecked => Err(NoLanguages::Unknown),
+        true => Err(NoLanguages::NoModel),
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
@@ -480,10 +505,11 @@ fn exclusive(state: &Path) -> Result<meeting_delete::MeetingClaim, Failure> {
 /// Transcribes `meeting` again in the language `code` and replaces its transcript. Blocks for as
 /// long as that takes, so call it from a worker thread. False when some audio was skipped.
 pub fn run(meeting: &Meeting, code: &str, handle: &Handle) -> Result<bool, Failure> {
-    let models = installed_models();
-    let (Some(worker), Some(model)) = (recorder::worker_exe(), model_for(&models, code)) else {
-        return Err("No downloaded speech model can transcribe this language.".into());
-    };
+    let worker = recorder::worker_exe()
+        .ok_or("Sidenote's speech worker is missing. Reinstall Sidenote, then try again.")?;
+    let (models, _) = installed_models();
+    let model = model_for(&models, code)
+        .ok_or("No downloaded speech model can transcribe this language.")?;
     let _activity = crate::updates::activity(crate::updates::ActivityKind::HelperCommand)
         .map_err(|_| "Sidenote is installing an update. Try again when it finishes.")?;
     let complete = run_in(
@@ -492,7 +518,10 @@ pub fn run(meeting: &Meeting, code: &str, handle: &Handle) -> Result<bool, Failu
         meeting,
         code,
         handle,
-        &|| recorder::saved_audio_transcriber(worker.clone(), model.path.clone(), model.id),
+        &|| {
+            let (worker, path) = (worker.clone(), model.path.clone());
+            recorder::saved_audio_transcriber(worker, path, model.id, handle.cancel.clone())
+        },
     )?;
     let _ = meeting_router::jobs::enqueue(&meeting.id);
     Ok(complete)

@@ -1,7 +1,10 @@
 //! Settings layout and destinations. Hex keys are routed, never renamed or migrated.
 use super::*;
 use crate::ui::{
-    ai_notes, cards, icons, import, kit::tokens::Space, nav, tasks, widgets::ButtonDisabled,
+    ai_notes, cards, icons, import,
+    kit::{motion, tokens::Space},
+    nav, tasks,
+    widgets::ButtonDisabled,
 };
 use sidenote::core::{
     CHANNEL, Channel, Feature as AppFeature, TaskGrouping, TasksLayout, UiPrefs, Who,
@@ -3315,6 +3318,7 @@ pub fn pane(
             rune::el()
                 .key("settings-modal-host")
                 .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                .transition(motion::scrim())
                 .child(
                     rune::el()
                         .key("settings-scrim")
@@ -3329,6 +3333,7 @@ pub fn pane(
                         .role("dialog")
                         .label("Settings pages")
                         .pin(Some(0.0), top, None, Some(0.0))
+                        .transition(motion::drawer())
                         .focus_return("sidebar-toggle")
                         .modal_tx(true, |s, tx| {
                             if !nav::dismiss_titlebar_start_notice(s, tx) {

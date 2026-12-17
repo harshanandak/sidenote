@@ -86,6 +86,7 @@ pub(super) fn layout_control(s: &State, narrow: bool, p: Palette) -> El {
             _ => None,
         };
         segment(
+            "memory-layout",
             segment_label(*name, selected, SegmentedVariant::Compact, p).a11y_hidden(),
             trailing,
             selected,

@@ -4,7 +4,10 @@ use super::meeting_state::recording_elapsed_secs;
 use super::*;
 use crate::ui::{
     ask::DOCK_BUTTON,
-    kit::tokens::{Size, Space},
+    kit::{
+        motion::AMBIENT_FPS,
+        tokens::{Size, Space},
+    },
     widgets::{ButtonDisabled, ButtonRole, button, dot},
 };
 use rune_motion::{Beat, Easing, Sequence};
@@ -298,7 +301,7 @@ fn pause_logo(p: Palette, status: RecordingStatus) -> El {
         .help("Pause")
         .help_above()
         .child(if status == RecordingStatus::Recording {
-            graphic.sequence(Sequence::new(WAVE_PULSE).repeating())
+            graphic.sequence(Sequence::new(WAVE_PULSE).repeating().fps(AMBIENT_FPS))
         } else {
             graphic
         })

@@ -382,22 +382,50 @@ pub fn source_suppressed(source: &str, suppressed: &std::collections::BTreeSet<S
         .any(|citation| suppressed.contains(&citation[1]))
 }
 
+/// Decides each cited meeting once, so a pass over many rows reads its files once.
+/// Keep one only for a single pass: it does not see later deletions.
+pub struct SourceVisibility<'a> {
+    root: &'a Path,
+    meetings: PathBuf,
+    suppressed: std::cell::OnceCell<Option<std::collections::BTreeSet<String>>>,
+    visible: std::cell::RefCell<BTreeMap<String, bool>>,
+}
+impl<'a> SourceVisibility<'a> {
+    pub fn new(root: &'a Path, meetings: PathBuf) -> Self {
+        Self {
+            root,
+            meetings,
+            suppressed: Default::default(),
+            visible: Default::default(),
+        }
+    }
+    pub fn all<'s>(&self, sources: impl IntoIterator<Item = &'s str>) -> bool {
+        sources.into_iter().all(|source| {
+            CITATION
+                .captures_iter(source)
+                .all(|citation| self.meeting(&citation[1]))
+        })
+    }
+    fn meeting(&self, id: &str) -> bool {
+        if let Some(&visible) = self.visible.borrow().get(id) {
+            return visible;
+        }
+        let visible = self
+            .suppressed
+            .get_or_init(|| super::meeting_delete::suppressed_ids(self.root).ok())
+            .as_ref()
+            .is_some_and(|ids| !ids.contains(id))
+            && !hidden(self.root, &self.meetings.join(id), id);
+        self.visible.borrow_mut().insert(id.into(), visible);
+        visible
+    }
+}
 pub fn sources_visible<'a>(
     root: &Path,
     meetings: &Path,
     sources: impl IntoIterator<Item = &'a str>,
 ) -> bool {
-    let suppressed = std::cell::OnceCell::new();
-    sources.into_iter().all(|source| {
-        CITATION.captures_iter(source).all(|citation| {
-            let id = &citation[1];
-            suppressed
-                .get_or_init(|| super::meeting_delete::suppressed_ids(root))
-                .as_ref()
-                .is_ok_and(|ids| !ids.contains(id))
-                && !hidden(root, &meetings.join(id), id)
-        })
-    })
+    SourceVisibility::new(root, meetings.into()).all(sources)
 }
 #[derive(Clone)]
 pub struct ShortRecording {
@@ -936,7 +964,13 @@ mod tests {
             eligibility(&root, &meetings, ID).unwrap(),
             Eligibility::Short
         );
+        let pass = SourceVisibility::new(&root, meetings.clone());
+        assert!(!pass.all([citation.as_str()]));
         keep_in(&root, ID).unwrap();
+        assert!(
+            !pass.all([citation.as_str()]),
+            "one pass reads a meeting once"
+        );
         assert!(sources_visible(&root, &meetings, [citation.as_str()]));
     }
     #[test]

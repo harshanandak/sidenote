@@ -79,6 +79,9 @@ pub(super) struct DeleteUi {
     no_speech: Option<String>,
     #[cfg(test)]
     enabled_in_fixture: bool,
+    /// The next worker waits here before it starts, so before it contacts Hex.
+    #[cfg(test)]
+    hold: Option<std::sync::mpsc::Receiver<()>>,
 }
 
 fn storage(root: &Path) -> io::Result<Storage> {
@@ -508,9 +511,15 @@ impl State {
         });
         let events = self.events_tx.clone();
         let waker = self.waker.clone();
+        #[cfg(test)]
+        let hold = self.delete_ui.hold.take();
         if let Err(error) = std::thread::Builder::new()
             .name("meeting-recycle".into())
             .spawn(move || {
+                #[cfg(test)]
+                if let Some(hold) = hold {
+                    let _ = hold.recv();
+                }
                 let result = std::panic::catch_unwind(work)
                     .unwrap_or_else(|_| worker_failed(deleting, None));
                 let _ = events.send(Event::MeetingRecycle { generation, result });
@@ -940,23 +949,15 @@ mod tests {
     }
 
     fn wait_tasks(state: &mut State) {
-        let deadline = Instant::now() + Duration::from_secs(2);
         while state.areas.refresh_pending {
-            let event = state
-                .events_rx
-                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-                .unwrap();
+            let event = state.events_rx.recv().unwrap();
             state.apply_event(event);
         }
     }
 
     pub(super) fn next_recycle_event(state: &mut State) -> Event {
-        let deadline = Instant::now() + Duration::from_secs(2);
         loop {
-            let event = state
-                .events_rx
-                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-                .expect("recycle worker finished");
+            let event = state.events_rx.recv().unwrap();
             if matches!(event, Event::MeetingRecycle { .. }) {
                 return event;
             }
@@ -1027,22 +1028,21 @@ mod tests {
 
     // One status reply per confirm, on an OS-assigned port under this test process's roots.
     pub(super) fn hex_status(status: &str, id: &str) -> JoinHandle<()> {
-        hex_status_with(status, id, || {})
-    }
-
-    pub(super) fn hex_status_with(
-        status: &str,
-        id: &str,
-        before_reply: impl FnOnce() + Send + 'static,
-    ) -> JoinHandle<()> {
         let body = json!({"status": "status", "version": sidenote::hex_engine::PROTOCOL,
             "meeting": {"state": status, "id": id}});
-        hex_replies([("status", body)], before_reply)
+        hex_replies([("status", body)])
     }
 
-    pub(super) fn hex_replies<F: FnOnce() + Send + 'static>(
+    /// Keeps the next delete pending until the sender fires. No Hex request is open
+    /// meanwhile, so the test may take any time without hitting the status timeout.
+    pub(super) fn hold_recycle(rt: &mut Runtime<State>) -> std::sync::mpsc::Sender<()> {
+        let (release, hold) = std::sync::mpsc::channel();
+        rt.state.delete_ui.hold = Some(hold);
+        release
+    }
+
+    pub(super) fn hex_replies(
         replies: impl IntoIterator<Item = (&'static str, serde_json::Value)> + Send + 'static,
-        before_reply: F,
     ) -> JoinHandle<()> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         write(
@@ -1054,7 +1054,7 @@ mod tests {
                 "port": listener.local_addr().unwrap().port(), "token": "fixture"
             }),
         );
-        let reply = move |command: &str, body: serde_json::Value, before_reply: Option<F>| {
+        let reply = move |command: &str, body: serde_json::Value| {
             let (mut stream, _) = listener.accept().unwrap();
             stream
                 .set_read_timeout(Some(Duration::from_millis(750)))
@@ -1077,9 +1077,6 @@ mod tests {
                 serde_json::from_slice::<serde_json::Value>(&body_bytes).unwrap()["command"],
                 command
             );
-            if let Some(before_reply) = before_reply {
-                before_reply();
-            }
             let body = body.to_string();
             write!(
                 stream,
@@ -1089,9 +1086,8 @@ mod tests {
             .unwrap();
         };
         thread::spawn(move || {
-            let mut before_reply = Some(before_reply);
             for (command, body) in replies {
-                reply(command, body, before_reply.take());
+                reply(command, body);
             }
         })
     }
@@ -1460,7 +1456,7 @@ mod tests {
         ] {
             let reply = json!({"status":"status", "version":version,
                 "meeting":{"state":status,"id":owner}});
-            replies.push(hex_replies([("status", reply)], || {}));
+            replies.push(hex_replies([("status", reply)]));
             rt.update(|s, _| s.confirm_delete());
             wait_recycle(&mut rt);
         }
@@ -1537,10 +1533,8 @@ mod tests {
             Some(Dialog::Confirm { .. })
         ));
 
-        let (release, held) = std::sync::mpsc::channel();
-        let hex = hex_status_with("idle", &first, move || {
-            held.recv_timeout(Duration::from_millis(500)).unwrap();
-        });
+        let release = hold_recycle(&mut rt);
+        let hex = hex_status("idle", &first);
         rt.update(|s, _| s.confirm_delete());
         let generation = rt.state.delete_ui.generation;
         assert!(rt.state.delete_ui.pending.is_some());
@@ -1586,10 +1580,8 @@ mod tests {
 
         tap(&mut rt, &format!("more-row-{second}-button"));
         tap(&mut rt, "delete-meeting");
-        let (release, held) = std::sync::mpsc::channel();
-        let hex = hex_status_with("idle", &second, move || {
-            held.recv_timeout(Duration::from_millis(500)).unwrap();
-        });
+        let release = hold_recycle(&mut rt);
+        let hex = hex_status("idle", &second);
         rt.update(|s, _| s.confirm_delete());
         let newer_generation = rt.state.delete_ui.generation;
         assert_ne!(newer_generation, generation);

@@ -2149,6 +2149,7 @@ fn live_tab_row(s: &State, k: &Kit, p: Palette) -> El {
                     .a11y_hidden()
             });
             crate::ui::kit::segmented::segment(
+                "live-view",
                 label,
                 trailing,
                 on,

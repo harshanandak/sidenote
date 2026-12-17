@@ -1,5 +1,5 @@
 //! The locked switch primitive: a 34 by 20 track with a 16 point knob.
-use super::tokens::{Elevation, Radius, Size, Space};
+use super::tokens::{Elevation, Motion, Radius, Size, Space};
 use crate::ui::theme::Palette;
 use rune::{Cursor, El, el};
 
@@ -17,6 +17,7 @@ pub fn switch(on: bool, p: Palette) -> El {
         .size(Size::SWITCH_W, Size::SWITCH_H)
         .radius(Radius::SWITCH)
         .fill(track)
+        .motion(Motion::CONTROL)
         .role("switch")
         .focusable(true)
         .cursor(Cursor::Pointer)
@@ -24,6 +25,7 @@ pub fn switch(on: bool, p: Palette) -> El {
             el().size(Size::SWITCH_KNOB, Size::SWITCH_KNOB)
                 .radius(Size::SWITCH_KNOB / 2.0)
                 .fill(knob_fill)
+                .motion(Motion::CONTROL)
                 .pin(Some(knob_left), Some(Space::X2), None, None),
         );
     if !on {

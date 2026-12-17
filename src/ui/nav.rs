@@ -4,7 +4,9 @@
 //! It folds to a recording rail during a call and hides fully otherwise.
 //! Lucide entries live in icons.rs; the app mark keeps its original colours.
 use super::{
-    State, hex, icons, roles,
+    State, hex, icons,
+    kit::{motion, tokens::Motion},
+    roles,
     tasks::View,
     theme::Palette,
     widgets::{dot, menu_row, menu_separator, menu_surface, menu_trigger, pressable},
@@ -300,10 +302,16 @@ fn rail_item(place: Place, icon: El, p: Palette) -> El {
 }
 
 /// Opens or folds the sidebar. A toggle that had focus unmounts as it flips, so focus moves to
-/// the one shown next.
+/// the one shown next. The page moves on the sidebar's own spring, so their shared edge stays
+/// closed.
 pub(super) fn press_toggle(s: &mut State, tx: &mut rune::Tx) {
     let on_toggle = matches!(tx.focused(), Some("sidebar-toggle" | "nav-collapse"));
     s.toggle_sidebar();
+    tx.motion(if s.sidebar_is_open() {
+        Motion::PANEL.enter
+    } else {
+        Motion::PANEL.exit
+    });
     if on_toggle {
         let key = if s.sidebar_docked() {
             "nav-collapse"
@@ -563,6 +571,7 @@ pub fn sidebar(s: &State, p: Palette, page: Palette, wide: bool, layer: &mut Vec
 
     let mut pane = col()
         .key("nav")
+        .transition(motion::drawer())
         .w(if wide { WIDE } else { RAIL })
         .h_full()
         .min_h(0.0)
@@ -576,7 +585,12 @@ pub fn sidebar(s: &State, p: Palette, page: Palette, wide: bool, layer: &mut Vec
             pane = pane.child(search_field(p).mb(8.0));
         }
     } else {
-        pane = pane.pt(10.0);
+        let header = if super::header_over_body(s) {
+            super::header_height(s)
+        } else {
+            0.0
+        };
+        pane = pane.pt(10.0 + header);
     }
     pane = pane
         .child(top)
@@ -1206,6 +1220,102 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn the_sidebar_and_page_slide_on_one_edge_then_the_window_idles() {
+        const FRAME: f64 = 1.0 / 60.0;
+        let mut rt = new_meeting_runtime(1334.0, true);
+        own_prefs(&mut rt);
+        rt.state.sidebar_open.set(true);
+        settle(&mut rt);
+        let (x, y) = rt.find("nav-collapse").unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        let mut moving = 0;
+        for _ in 0..60 {
+            rt.frame(FRAME);
+            let main = rt.presented("main").unwrap().0[0];
+            let Some((nav, _)) = rt.presented("nav") else {
+                break;
+            };
+            moving += usize::from(main > 1.0 && main < WIDE);
+            let gap = main - (nav[0] + nav[2]);
+            assert!((-2.0..=2.0).contains(&gap), "edge open by {gap}");
+        }
+        assert!(moving > 3, "the page jumped instead of sliding");
+        settle(&mut rt);
+        assert!(rt.presented("nav").is_none());
+        assert_eq!(rt.presented("main").unwrap().0[0], 0.0);
+    }
+
+    fn set_recording(s: &mut State) {
+        s.hex.status = Some(Ok(sidenote::hex_engine::EngineState {
+            running: true,
+            version: "test".into(),
+            protocol: 1,
+            recording: Some(sidenote::hex_engine::Recording {
+                id: None,
+                title: None,
+                since: None,
+                elapsed_seconds: Some(60),
+                started_at_ms: None,
+            }),
+            meeting_state: "recording".into(),
+            dictating: Some(false),
+            capture_state: "idle".into(),
+            model: sidenote::hex_engine::ModelState {
+                id: None,
+                name: None,
+                language: None,
+                installed: None,
+                preparing: None,
+                downloaded_bytes: None,
+            },
+            labs: Box::default(),
+        }));
+    }
+
+    #[test]
+    fn folding_the_sidebar_never_moves_the_page_up_or_down() {
+        for rail in [false, true] {
+            let mut rt = new_meeting_runtime(1334.0, true);
+            own_prefs(&mut rt);
+            rt.state.sidebar_open.set(true);
+            if rail {
+                rt.update(|s, _| set_recording(s));
+            }
+            settle(&mut rt);
+            let tops = |rt: &rune::Runtime<State>| {
+                ["page-header", "home-greeting"].map(|key| rt.presented(key).expect(key).0[1])
+            };
+            let rest = tops(&rt);
+            for toggle in ["nav-collapse", "sidebar-toggle"] {
+                let (x, y) = rt.find(toggle).unwrap();
+                rt.pointer_down(x, y);
+                rt.pointer_up(x, y);
+                for frame in 0..40 {
+                    rt.frame(1.0 / 60.0);
+                    assert_eq!(tops(&rt), rest, "rail={rail} {toggle} frame {frame}");
+                }
+                settle(&mut rt);
+            }
+        }
+    }
+
+    #[test]
+    fn changing_page_keeps_one_page_laid_out() {
+        let mut rt = new_meeting_runtime(1334.0, true);
+        rt.state.sidebar_open.set(true);
+        rt.update(|s, _| s.go_meetings());
+        settle(&mut rt);
+        assert!(rt.presented("route-meetings").is_some());
+        let (x, y) = rt.find("nav-home").unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1.0 / 60.0);
+        assert!(rt.presented("route-meetings").is_none());
+        assert!(rt.presented("route-home").is_some());
     }
 
     #[test]
@@ -2506,30 +2616,7 @@ mod tests {
                 rt.update(|_, tx| assert_eq!(tx.focused(), Some(open_toggle)));
                 assert!(el(&rt, open_toggle).focus_visible);
                 rt.update(|s, _| {
-                    s.hex.status = Some(Ok(sidenote::hex_engine::EngineState {
-                        running: true,
-                        version: "test".into(),
-                        protocol: 1,
-                        recording: Some(sidenote::hex_engine::Recording {
-                            id: None,
-                            title: None,
-                            since: None,
-                            elapsed_seconds: Some(60),
-                            started_at_ms: None,
-                        }),
-                        meeting_state: "recording".into(),
-                        dictating: Some(false),
-                        capture_state: "idle".into(),
-                        model: sidenote::hex_engine::ModelState {
-                            id: None,
-                            name: None,
-                            language: None,
-                            installed: None,
-                            preparing: None,
-                            downloaded_bytes: None,
-                        },
-                        labs: Box::default(),
-                    }));
+                    set_recording(s);
                 });
                 ensure_open(&mut rt);
                 assert_full_identity(&rt, width);

@@ -1,5 +1,5 @@
 //! The locked push-button primitive.
-use super::tokens::{Elevation, Radius, Size, Space};
+use super::tokens::{Elevation, Motion, Radius, Size, Space};
 use crate::ui::{icons, roles, theme::Palette};
 use rune::{Color, Cursor, El, el, row};
 use rune_kit::State as ControlState;
@@ -61,6 +61,7 @@ pub(crate) fn stateful_shell(
         .fill(paint.fill)
         .hover(paint.hover)
         .press(paint.pressed)
+        .press_scale(Motion::PRESS)
         .focus_ring(2.0, 2.0, p.accent);
     if let Some(border) = paint.border {
         e = e.border(Elevation::RING_SPREAD, border);

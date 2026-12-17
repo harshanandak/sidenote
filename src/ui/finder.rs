@@ -5,6 +5,7 @@
 //! to the Ask bar. A feature that is switched off in Settings never appears here.
 use super::{
     State, hex,
+    kit::motion,
     list::{people_line, snippet},
     nav::Page,
     roles,
@@ -12,7 +13,7 @@ use super::{
     theme::Palette,
     widgets::{ButtonRole, button, hairline, keycap, pressable},
 };
-use rune::{El, Key, KeyEvent, ScrollSpec, TextEdit, Tx, col, el, row};
+use rune::{Align, El, Key, KeyEvent, ScrollSpec, Side, TextEdit, Tx, col, el, row};
 use rune_kit::{Kit, TextInput};
 use sidenote::core::{self, SearchHit};
 
@@ -499,7 +500,7 @@ pub fn overlay(s: &State, k: &Kit, p: Palette, narrow: bool) -> Option<El> {
         .fill(p.card)
         .border(1.0, p.line)
         .shadow(12.0, 40.0, p.shadow)
-        .transition(super::ask::rise(10.0))
+        .transition(motion::popover(Side::Bottom, Align::Center))
         .child(input)
         .child(hairline(p))
         .child(
@@ -519,6 +520,7 @@ pub fn overlay(s: &State, k: &Kit, p: Palette, narrow: bool) -> Option<El> {
         col()
             .key("finder")
             .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+            .transition(motion::scrim())
             .child(
                 el().key("finder-scrim")
                     .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))

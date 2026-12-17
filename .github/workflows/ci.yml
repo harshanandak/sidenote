@@ -505,6 +505,7 @@ jobs:
             core::notes::tests::corruption:: core::notes::tests::review:: core::notes::tests::routing:: \
             core::notes::tests::translation::busy:: core::notes::tests::translation::failed:: \
             core::notes::tests::translation::producer:: core::relay_preview:: core::speech_host:: \
+            core::retranscribe::tests::cancel_ \
             listener::pipeline_tests:: listener::notes_environment::tests:: \
             service::tests::exclusively_locked_device_file_falls_back_once \
             core::meeting_parts::tests::guard2_ \
