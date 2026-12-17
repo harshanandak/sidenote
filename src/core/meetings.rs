@@ -1011,6 +1011,7 @@ pub fn scan() -> (Vec<Meeting>, Vec<String>) {
     if !super::file_reads::refreshing() {
         errors.extend(super::sync_state::reconcile(&state));
     }
+    super::ask_all::prune_expired(&state);
     (meetings, errors)
 }
 

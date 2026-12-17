@@ -1,7 +1,7 @@
-use super::Helper;
+use super::{Helper, partial::Partial};
 use crate::core::{
     runner_process,
-    runners::{self, Runner},
+    runners::{self, AskProgress, Runner},
 };
 use std::{
     fs,
@@ -95,6 +95,19 @@ pub(in crate::core) fn runner(helper: Helper, model: &str) -> Runner {
     }
 }
 
+/// The same Claude request, with the answer sent as it is written.
+fn streaming(mut runner: Runner) -> Runner {
+    for arg in &mut runner.args {
+        if arg == "json" {
+            *arg = "stream-json".into();
+        }
+    }
+    runner
+        .args
+        .extend(["--verbose", "--include-partial-messages"].map(str::to_owned));
+    runner
+}
+
 pub(super) use crate::core::meeting_job::Failure;
 
 /// The test seam never launches a CLI or inspects the host's helper installation.
@@ -118,6 +131,17 @@ pub(super) trait Run {
         prompt: String,
         timeout: Duration,
     ) -> Result<String, Failure>;
+    /// As `run`, but may show the unfinished answer. Only the returned answer counts.
+    fn run_shown(
+        &mut self,
+        helper: Helper,
+        model: &str,
+        prompt: String,
+        timeout: Duration,
+        _partial: &Partial,
+    ) -> Result<String, Failure> {
+        self.run(helper, model, prompt, timeout)
+    }
     /// Asks for the quick title and hands the reply to `publish`. The notes do
     /// not need it, so a real CLI answers on its own thread while they are written.
     fn title(
@@ -306,6 +330,30 @@ impl Run for Cli<'_> {
         prompt: String,
         timeout: Duration,
     ) -> Result<String, Failure> {
+        self.invoke(helper, model, prompt, timeout, None)
+    }
+    /// Only Claude streams. The other helpers send whole messages, with nothing to show early.
+    fn run_shown(
+        &mut self,
+        helper: Helper,
+        model: &str,
+        prompt: String,
+        timeout: Duration,
+        partial: &Partial,
+    ) -> Result<String, Failure> {
+        let partial = (helper == Helper::Claude).then_some(partial);
+        self.invoke(helper, model, prompt, timeout, partial)
+    }
+}
+impl Cli<'_> {
+    fn invoke(
+        &self,
+        helper: Helper,
+        model: &str,
+        prompt: String,
+        timeout: Duration,
+        partial: Option<&Partial>,
+    ) -> Result<String, Failure> {
         if !helper.offered() {
             return Err(Failure::Consent);
         }
@@ -322,13 +370,26 @@ impl Run for Cli<'_> {
             return Err(Failure::Missing);
         }
         let scratch = Scratch::new().map_err(|_| Failure::Backend { exit: None })?;
+        let mut runner = runner(helper, model);
+        if partial.is_some() {
+            runner = streaming(runner);
+        }
+        let invocation = if partial.is_some() {
+            runner_process::Invocation::Streamed(&runner)
+        } else {
+            runner_process::Invocation::General(&runner, None)
+        };
         runner_process::run_classified(
-            runner_process::Invocation::General(&runner(helper, model), None),
+            invocation,
             prompt,
             &scratch.0,
             timeout,
             false,
-            |_| {},
+            |progress| {
+                if let (Some(partial), AskProgress::Text { text }) = (partial, &progress) {
+                    partial.show(text);
+                }
+            },
             self.activity,
         )
         .map_err(|error| {

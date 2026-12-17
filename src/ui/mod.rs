@@ -1242,6 +1242,27 @@ impl State {
         }
     }
 
+    pub(crate) fn sync_partial_summary(&mut self) -> bool {
+        let target = self
+            .selected
+            .as_deref()
+            .and_then(|id| self.meetings.iter().find(|m| m.id == id))
+            .filter(|m| {
+                m.device.is_none()
+                    && !self.live_open
+                    && !self.check_open
+                    && !self.memory_open
+                    && !self.hex_open
+                    && self.view == tasks::View::Meetings
+                    && self.meeting_tab == meeting::Tab::Summary
+                    && notes_status::job_running(self, m)
+            })
+            .map(|m| m.id.clone());
+        self.meeting_ui
+            .partial
+            .sync(target.as_deref(), &self.store.root, self.scan_tx.as_ref())
+    }
+
     pub fn select(&mut self, id: &str, tx: &mut Tx) {
         if self.launch_preview.is_some() {
             return;
@@ -2828,6 +2849,9 @@ fn apply_pending(s: &mut State, headless: bool, tx: &mut Tx) -> (bool, usize) {
             changed |= s.apply_hub_result(hub);
         }
     }
+    if let Some((id, generation, text)) = s.scan_tx.as_ref().and_then(|h| h.take_partial()) {
+        changed |= s.meeting_ui.partial.apply(id, generation, text);
+    }
     let mut events = 0;
     for _ in 0..8 {
         if !headless && events > 0 && Instant::now() >= deadline {
@@ -2889,6 +2913,7 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         *now = clock;
     }
     let (mut changed, _) = apply_pending(s, headless, tx);
+    changed |= s.sync_partial_summary();
     if let Some(handle) = &s.scan_tx {
         handle.watch([s.selected.as_deref(), hex::recording_id(s).as_deref()]);
     }
@@ -2897,6 +2922,7 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         changed = true;
     }
     changed |= s.apply_recycle_result(tx);
+    changed |= s.memory_close_tick(tx);
     #[cfg(windows)]
     if window::meeting_icon::poll(s) {
         changed = true;
@@ -2909,19 +2935,14 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         changed = true;
     }
     changed |= s.transcribe_tick(tx);
-    if s.delete_ui.undo.is_none()
+    if s.toast_slot_free()
         && let Some((message, id, redo)) = s.memory.settle_pending_toast.take()
     {
-        s.show_toast(message, tx);
+        s.show_toast_for(message, std::time::Duration::from_secs(8), tx);
         s.memory.settle_toast_action = Some((id, redo));
-        if let Some((_, until)) = &mut s.toast {
-            *until = std::time::Instant::now() + std::time::Duration::from_secs(8);
-        }
-        tx.wake_after(std::time::Duration::from_secs(8));
         changed = true;
     }
-    if s.delete_ui.undo.is_none()
-        && s.memory.settle_toast_action.is_none()
+    if s.toast_slot_free()
         && let Some((message, action)) = s.memory.bulk_pending_toast.take()
     {
         s.show_toast_for(message, std::time::Duration::from_secs(30), tx);
@@ -3729,6 +3750,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     meeting_delete::overlay(s, p, &mut layer);
     meeting::speaker_names::overlay(s, &k, p, &mut layer);
     meeting::transcribe_again::overlay(s, &k, p, &mut layer);
+    memory::close_guard::overlay(s, p, &mut layer);
     layer.extend(updates::notice(s, p));
     let root = rune_kit::root(app, layer).on_window_focus(window_focus);
     let root = if s.launch_preview.is_some() {
