@@ -40,6 +40,12 @@ pub fn single_instance() -> io::Result<Option<Instance>> {
     #[cfg(not(target_os = "linux"))]
     Err(super::unavailable())
 }
+/// Calls `opened` with the launcher's activation token whenever Sidenote is started again while
+/// this process holds the desktop lock. Does nothing in a process without the lock.
+#[cfg(target_os = "linux")]
+pub fn on_second_launch(opened: impl Fn(String) + Send + 'static) {
+    desktop_lock::on_second_launch(opened);
+}
 #[cfg(target_os = "linux")]
 fn worker_executable(pid: u32) -> io::Result<PathBuf> {
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
