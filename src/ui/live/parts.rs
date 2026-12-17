@@ -11,6 +11,8 @@ const NOTES_FAILURE_RECHECK: Duration = Duration::from_millis(250);
 const RECOVERY_SAVE_ERROR: &str = "Could not restore the recording.";
 pub(in crate::ui) const PART_FINISHING_WAIT: &str =
     "Wait for the recorder to finish the stopped part.";
+const WAIT_FOR_PARTS: &str =
+    "Wait for the recorder to finish all parts, then Generate notes again.";
 
 fn restore_candidates(root: &Path) -> std::io::Result<(Vec<Meeting>, bool)> {
     let skipped = meeting_parts::restore_skips(root);
@@ -1235,10 +1237,7 @@ impl State {
             return;
         };
         if meeting.pending_start_ms.is_some() || meeting.parts.is_empty() {
-            self.hex.notes_error = Some((
-                rendered_id.into(),
-                "Wait for the recorder to finish all parts, then Generate notes again.",
-            ));
+            self.hex.notes_error = Some((rendered_id.into(), WAIT_FOR_PARTS));
             return;
         }
         if let Some(active) = hex::recording_id(self).filter(|id| !id.is_empty())
@@ -1286,10 +1285,15 @@ impl State {
         let id = prepared.id.clone();
         let unprepared = prepared.requested_parts != prepared.parts.len();
         let preparation = if prepared.phase != SavedPhase::Ended || unprepared {
-            prepared.prepare_notes(&root, &core::meetings_dir())
+            self.hex.parts_notice.take_if(|(meeting, _)| meeting == &id);
+            super::super::recording_end::close_lost_meeting_parts(self, &prepared);
+            prepared.prepare_notes_leaving_out(&root, &core::meetings_dir(), true)
         } else if retry {
             // Retry submitting input that this request already prepared.
-            Ok(meeting_parts::inputs(&root).join(&id))
+            Ok(meeting_parts::PreparedNotes {
+                folder: meeting_parts::inputs(&root).join(&id),
+                left_out: Vec::new(),
+            })
         } else {
             return false;
         };
@@ -1299,7 +1303,10 @@ impl State {
             .and_then(|live| live.session.as_ref())
             .is_some_and(|meeting| meeting.id == id);
         match preparation {
-            Ok(folder) => {
+            Ok(meeting_parts::PreparedNotes { folder, left_out }) => {
+                if !left_out.is_empty() {
+                    self.hex.parts_notice = Some((id.clone(), left_out_notice(&left_out)));
+                }
                 let requested_parts = prepared.requested_parts;
                 if let Some(live) = self.live.as_mut().filter(|_| owns_live) {
                     live.session = Some(prepared);
@@ -1351,10 +1358,20 @@ impl State {
                 true
             }
             Err(error) => {
+                if let Some(meeting_parts::NotesBlocked::Unusable(parts)) =
+                    meeting_parts::NotesBlocked::of(&error)
+                {
+                    if owns_live {
+                        self.hex.error.take_if(|error| *error == WAIT_FOR_PARTS);
+                    }
+                    self.hex.notes_error.take_if(|(meeting, _)| meeting == &id);
+                    self.hex.parts_notice = Some((id, unusable_notice(parts)));
+                    return false;
+                }
                 let message = if error.kind() == std::io::ErrorKind::WouldBlock {
                     "Notes are still being written. Update them when they finish."
                 } else {
-                    "Wait for the recorder to finish all parts, then Generate notes again."
+                    WAIT_FOR_PARTS
                 };
                 if owns_live {
                     self.hex.error = Some(message);
@@ -1365,6 +1382,33 @@ impl State {
             }
         }
     }
+}
+
+const NO_SAVED_REASON: &str = "the recorder saved no reason";
+
+fn first_reason(parts: &[meeting_parts::LeftOut]) -> &str {
+    parts
+        .iter()
+        .find_map(|part| part.reason.as_deref())
+        .unwrap_or(NO_SAVED_REASON)
+        .trim_end_matches('.')
+}
+
+/// Said when notes go ahead without some parts.
+fn left_out_notice(parts: &[meeting_parts::LeftOut]) -> String {
+    let which = match parts.len() {
+        1 => "a part".to_string(),
+        n => format!("{n} parts"),
+    };
+    format!(
+        "Notes leave out {which} that could not be used: {}.",
+        first_reason(parts)
+    )
+}
+
+/// Said when every part is final and none can be used.
+fn unusable_notice(parts: &[meeting_parts::LeftOut]) -> String {
+    format!("Notes can't be made: {}.", first_reason(parts))
 }
 
 #[cfg(test)]
@@ -1435,4 +1479,158 @@ fn entering_making_restamps_stopped_so_the_summary_is_not_immediately_slow() {
         "entering Making restamps stopped, even after an old pause stamp"
     );
     let _submission = work.try_recv().expect("summary submission");
+}
+
+#[cfg(test)]
+mod left_out_tests {
+    use super::*;
+
+    const FIRST: &str = "1765262401000-8";
+    const SECOND: &str = "1765262402000-9";
+
+    fn write_part(id: &str, status: &str, error: Option<&str>) {
+        let folder = core::meetings_dir().join(id);
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut manifest = serde_json::json!({"status": status, "duration_ms": 4000});
+        if let Some(error) = error {
+            manifest["error"] = error.into();
+        }
+        std::fs::write(folder.join("manifest.json"), manifest.to_string()).unwrap();
+        let row = r#"{"start_ms":0,"end_ms":1000,"text":"Synthetic words","source":"microphone"}"#;
+        std::fs::write(folder.join("transcript.ndjson"), format!("{row}\n")).unwrap();
+    }
+
+    fn state_with_paused_meeting() -> (State, Meeting) {
+        let root = core::state_dir();
+        let mut meeting = Meeting::begin(&root, FIRST, 1_765_262_401_000).unwrap();
+        meeting.pause(&root).unwrap();
+        meeting.resume(&root, SECOND, 1_765_262_402_000).unwrap();
+        meeting.pause(&root).unwrap();
+        let mut state = State::new();
+        let mut live = Live::scene(Phase::Paused, None);
+        live.session = Some(meeting.clone());
+        state.live = Some(live);
+        state.selected = Some(meeting.id.clone());
+        (state, meeting)
+    }
+
+    #[test]
+    fn a_failed_part_is_left_out_and_the_user_is_told_why() {
+        let _scope = crate::test_paths::scoped();
+        let (mut state, meeting) = state_with_paused_meeting();
+        write_part(FIRST, "failed", Some("no meeting audio was captured"));
+        write_part(SECOND, "complete", None);
+        state.generate_meeting_notes(meeting.clone(), true);
+        let notice = state.hex.parts_notice.clone().expect("a notice");
+        assert_eq!(notice.0, meeting.id);
+        assert_eq!(
+            notice.1,
+            "Notes leave out a part that could not be used: no meeting audio was captured."
+        );
+        assert_eq!(state.hex.error, None);
+        let saved = meeting_parts::read(&core::state_dir(), &meeting.id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved.parts.len(), 2);
+    }
+
+    #[test]
+    fn an_interrupted_part_without_a_reason_gets_a_plain_fallback() {
+        let _scope = crate::test_paths::scoped();
+        let (mut state, meeting) = state_with_paused_meeting();
+        write_part(FIRST, "complete", None);
+        write_part(SECOND, "interrupted", None);
+        state.generate_meeting_notes(meeting, true);
+        assert_eq!(
+            state.hex.parts_notice.map(|(_, text)| text).as_deref(),
+            Some("Notes leave out a part that could not be used: the recorder saved no reason.")
+        );
+    }
+
+    #[test]
+    fn notes_are_refused_with_the_saved_reason_when_no_part_can_be_used() {
+        let _scope = crate::test_paths::scoped();
+        let (mut state, meeting) = state_with_paused_meeting();
+        write_part(FIRST, "failed", Some("no meeting audio was captured"));
+        write_part(SECOND, "transcribing", None);
+        assert!(!state.generate_meeting_notes(meeting.clone(), true));
+        assert_eq!(state.hex.error, Some(WAIT_FOR_PARTS));
+        write_part(SECOND, "interrupted", None);
+        assert!(!state.generate_meeting_notes(meeting.clone(), true));
+        assert_eq!(
+            state.hex.parts_notice,
+            Some((
+                meeting.id,
+                "Notes can't be made: no meeting audio was captured.".to_string()
+            ))
+        );
+        assert_eq!(state.hex.error, None);
+    }
+
+    #[test]
+    fn a_part_still_recording_keeps_the_wait_message_even_with_a_failed_part() {
+        let _scope = crate::test_paths::scoped();
+        let (mut state, meeting) = state_with_paused_meeting();
+        write_part(FIRST, "failed", Some("no meeting audio was captured"));
+        write_part(SECOND, "transcribing", None);
+        assert!(!state.generate_meeting_notes(meeting, true));
+        assert_eq!(
+            state.hex.error,
+            Some("Wait for the recorder to finish all parts, then Generate notes again.")
+        );
+        assert_eq!(state.hex.parts_notice, None);
+    }
+
+    #[test]
+    fn a_repair_that_failed_is_tried_again_when_generate_notes_is_pressed() {
+        let _scope = crate::test_paths::scoped();
+        const LOST: &str = "1765262402000-4000000";
+        let root = core::state_dir();
+        let mut meeting = Meeting::begin(&root, FIRST, 1_765_262_401_000).unwrap();
+        meeting.pause(&root).unwrap();
+        meeting.resume(&root, LOST, 1_765_262_402_000).unwrap();
+        meeting.pause(&root).unwrap();
+        let mut state = State::new();
+        let mut live = Live::scene(Phase::Paused, None);
+        live.session = Some(meeting.clone());
+        state.live = Some(live);
+        state.selected = Some(meeting.id.clone());
+        write_part(FIRST, "complete", None);
+        let folder = core::meetings_dir().join(LOST);
+        std::fs::create_dir_all(&folder).unwrap();
+        let track = |file| serde_json::json!({"file":file,"samples":0,"dropped_packets":0});
+        let manifest = serde_json::json!({
+            "schema_version": 1, "id": LOST, "title": "", "status": "recording",
+            "created_at_ms": 1_765_262_402_000_i64, "system": track("system.wav"),
+            "microphone": track("microphone.wav"),
+        });
+        std::fs::write(folder.join("manifest.json"), manifest.to_string()).unwrap();
+        let mut wav =
+            b"RIFF\0\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\0\0\0\0\0\0\0\0\x02\0\x10\0data\0\0\0\0"
+                .to_vec();
+        wav[24..28].copy_from_slice(&16_000u32.to_le_bytes());
+        wav[28..32].copy_from_slice(&32_000u32.to_le_bytes());
+        wav.extend([0u8; 32_000]);
+        std::fs::write(folder.join("system.wav"), wav).unwrap();
+        let blocker = folder.join("transcript.ndjson.tmp");
+        std::fs::create_dir(&blocker).unwrap();
+
+        assert!(!state.generate_meeting_notes(meeting.clone(), true));
+        assert_eq!(
+            state.hex.error,
+            Some("Wait for the recorder to finish all parts, then Generate notes again.")
+        );
+        let status = || {
+            let raw = std::fs::read(folder.join("manifest.json")).unwrap();
+            serde_json::from_slice::<serde_json::Value>(&raw).unwrap()["status"].clone()
+        };
+        assert_eq!(status(), "recording");
+
+        std::fs::remove_dir(&blocker).unwrap();
+        state.hex.error = None;
+        state.generate_meeting_notes(meeting, true);
+        assert_eq!(status(), "complete");
+        assert_eq!(state.hex.error, None);
+        assert_eq!(state.hex.parts_notice, None);
+    }
 }

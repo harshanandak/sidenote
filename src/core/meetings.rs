@@ -813,7 +813,7 @@ pub fn log_delete_refusal(
     use super::meeting_delete::Eligibility::*;
     let eligibility = match eligibility {
         Ready => "ready",
-        Recording => "recording",
+        Recording | StatusUnknown => "recording",
         Paused => "paused",
         Processing => "processing",
         UnsavedNotes => "unsaved_notes",
@@ -912,7 +912,7 @@ fn recycle_meeting_in(
                     } else {
                         "protocol_mismatch"
                     };
-                    return refuse(Eligibility::Recording, cause, "unknown");
+                    return refuse(Eligibility::StatusUnknown, cause, "unknown");
                 }
                 match status["meeting_state"].as_str() {
                     Some("starting") => return refuse(Eligibility::Recording, "starting", scope),
@@ -926,7 +926,7 @@ fn recycle_meeting_in(
                         "recording" | "paused" | "finishing" | "stopping" | "transcribing" | "idle"
                         | "stopped" | "finished" | "complete",
                     ) => {}
-                    _ => return refuse(Eligibility::Recording, "status_unknown", "unknown"),
+                    _ => return refuse(Eligibility::StatusUnknown, "status_unknown", "unknown"),
                 }
             }
             let mut grouped = false;
@@ -1808,7 +1808,7 @@ mod recycle_tests {
         };
         assert!(matches!(
             recycle(7),
-            Err(DeleteError::Refused(Eligibility::Recording))
+            Err(DeleteError::Refused(Eligibility::StatusUnknown))
         ));
         assert_eq!(
             fs::read(source.join("transcript.ndjson")).unwrap(),
@@ -1909,7 +1909,7 @@ mod recycle_tests {
         fs::remove_file(source.join("final.pending")).unwrap();
         assert!(matches!(
             recycle(Some(serde_json::json!({}))),
-            Err(DeleteError::Refused(Eligibility::Recording))
+            Err(DeleteError::Refused(Eligibility::StatusUnknown))
         ));
         let held = notes_write_lock.lock().unwrap();
         assert!(matches!(

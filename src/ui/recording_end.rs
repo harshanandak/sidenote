@@ -89,17 +89,28 @@ pub(super) fn close_lost_parts(state: &State) {
     if !restoring || state.native_recording_active() {
         return;
     }
-    let hex = core::meetings_dir();
     let Ok(meetings) = meeting_parts::list(&core::state_dir()) else {
         return;
     };
-    for part in meetings
-        .iter()
-        .filter(|meeting| {
-            meeting.phase != meeting_parts::Phase::Ended || meeting.terminal_reason.is_some()
-        })
-        .flat_map(|meeting| &meeting.parts)
-    {
+    for meeting in &meetings {
+        close_open_parts(meeting);
+    }
+}
+
+/// Tries the repair again for one meeting, when its Generate notes is pressed. A repair that
+/// failed on a file error at startup would otherwise wait for the next restart.
+pub(super) fn close_lost_meeting_parts(state: &State, meeting: &meeting_parts::Meeting) {
+    if !state.native_recording_active() {
+        close_open_parts(meeting);
+    }
+}
+
+fn close_open_parts(meeting: &meeting_parts::Meeting) {
+    if meeting.phase == meeting_parts::Phase::Ended && meeting.terminal_reason.is_none() {
+        return;
+    }
+    let hex = core::meetings_dir();
+    for part in &meeting.parts {
         if let Err(error) = close_lost_part(&hex, &part.id) {
             sidenote::listener::log(&format!("could not close a lost recording: {error}"));
         }

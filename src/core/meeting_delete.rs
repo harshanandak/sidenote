@@ -423,6 +423,8 @@ pub enum Eligibility {
     #[default]
     Ready,
     Recording,
+    /// The recorder's state could not be read, so a recording cannot be ruled out.
+    StatusUnknown,
     Paused,
     Processing,
     UnsavedNotes,

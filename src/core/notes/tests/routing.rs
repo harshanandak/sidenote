@@ -83,6 +83,7 @@ fn routed_fallback_renders_preferred_bytes_with_or_without_an_override() {
         parts: &parts,
         frames: &frames,
         transcript: &aggregate,
+        left_out: &[],
     };
     let rendered = |at| {
         super::super::joined::chosen(&root.0, hex, ID, &prepared, None, 0, at)
