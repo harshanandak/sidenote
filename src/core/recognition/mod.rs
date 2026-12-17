@@ -2,6 +2,7 @@
 //! Writes strictly to `<state>/local/recognition.json` with content-hash no-op write skipping
 //! and never auto-links people or mutates synced stores.
 pub mod denylists;
+pub mod scorer;
 #[cfg(test)]
 mod tests;
 
@@ -154,4 +155,26 @@ pub fn collect_signals(
         signals.extend(src.extract(meeting, ctx));
     }
     signals
+}
+
+/// Runs explicit signal sources and scores every meeting in suggestion-only mode.
+pub fn analyze_with(
+    meetings: &[Meeting],
+    ctx: &SignalContext<'_>,
+    extractors: &[Box<dyn ParticipantSignalSource>],
+) -> RecognitionCache {
+    let mut out = RecognitionCache {
+        schema: SCHEMA,
+        ..Default::default()
+    };
+    for m in meetings {
+        let signals = collect_signals(m, ctx, extractors);
+        let scored = scorer::score_meeting(m, &signals, ctx);
+        if !scored.is_empty() {
+            out.meetings.insert(m.id.clone(), scored);
+        }
+    }
+    out.merge_suggestions = scorer::fuzzy_merge_suggestions(ctx.graph);
+    out.content_hash = out.compute_hash().unwrap_or_default();
+    out
 }
