@@ -680,7 +680,7 @@ fn decisions_list(meetings: &[&Meeting], p: Palette) -> El {
 pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool) -> El {
     let Some(entry) = resolve_entry(s) else {
         let missing = s.hub.project_id.is_some();
-        return wide_page_shell(
+        let shell = wide_page_shell(
             narrow,
             empty_state(
                 if missing {
@@ -702,6 +702,13 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool) -> El {
             ),
             p,
         );
+        let viewport = super::ask::page_scroll(s, shell, "project-workspace-scroll");
+        return col()
+            .key("project-workspace-pane")
+            .grow(Space::X1)
+            .min_w(Space::X0)
+            .min_h(Space::X0)
+            .child(viewport);
     };
 
     let meetings = project_meetings(s, &entry);
@@ -883,7 +890,17 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool) -> El {
         .child(tabs)
         .child(tab_body);
 
-    wide_page_shell(narrow, body, p)
+    let viewport = super::ask::page_scroll(
+        s,
+        wide_page_shell(narrow, body, p),
+        "project-workspace-scroll",
+    );
+    col()
+        .key("project-workspace-pane")
+        .grow(Space::X1)
+        .min_w(Space::X0)
+        .min_h(Space::X0)
+        .child(viewport)
 }
 
 #[cfg(test)]
