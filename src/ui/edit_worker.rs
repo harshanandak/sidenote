@@ -1002,6 +1002,10 @@ mod tests {
         )
         .unwrap();
         let store = TaskStore::new(root.path().to_path_buf());
+        store
+            .update_projects(|p| p.projects.push("Alpha".into()))
+            .unwrap();
+        let alpha_id = sidenote::core::areas::project_id("Alpha");
         let detect = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
         let mut state = State::new_in(
             Some(sidenote::core::StateStore::new(root.path().to_path_buf())),
@@ -1023,10 +1027,11 @@ mod tests {
             store: store.clone(),
             run: Box::new(|ts| ts.update_org("o1", |o| o.name = "Acme".into()).map(drop)),
         });
+        let pin_id = alpha_id.clone();
         state.publish_edit(super::Job::ProjectMeta {
             store: store.clone(),
-            run: Box::new(|ts| {
-                ts.update_project_pin("alpha", |p| {
+            run: Box::new(move |ts| {
+                ts.update_project_pin(&pin_id, |p| {
                     p.pinned = true;
                     p.pin_order = Some(1);
                 })
@@ -1047,9 +1052,21 @@ mod tests {
             }
         }
         assert!(!state.edit_busy);
+        assert!(
+            state.notice.is_none(),
+            "unexpected notice: {:?}",
+            state.notice
+        );
         assert_eq!(state.graph.person_names["p1"].data.display_name, "Avery");
         assert_eq!(state.orgs.orgs["o1"].data.name, "Acme");
         let cat = state.tasks.projects.area_catalog().unwrap();
-        assert!(cat.project_meta["alpha"].pin.as_ref().unwrap().data.pinned);
+        assert!(
+            cat.project_meta[&alpha_id]
+                .pin
+                .as_ref()
+                .unwrap()
+                .data
+                .pinned
+        );
     }
 }
