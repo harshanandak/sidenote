@@ -57,13 +57,6 @@ impl Labels {
         Ok(Some(serde_json::to_vec_pretty(&labels)?))
     }
 
-    /// The names as data for a prompt that points at the saved transcript instead of quoting it.
-    pub(crate) fn for_prompt(&self) -> Option<String> {
-        (!self.is_empty()).then(|| {
-            serde_json::json!({"names": self.names, "from_second": self.lines}).to_string()
-        })
-    }
-
     fn is_empty(&self) -> bool {
         self.names.is_empty() && self.lines.is_empty()
     }
