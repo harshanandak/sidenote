@@ -157,8 +157,13 @@ impl TaskStore {
                 plan.put(key(&[&pid])?, s)?;
             }
         }
+        let mut catalog_people = BTreeSet::new();
         for (raw, link) in &companies.catalog.people {
-            if let Some(pid) = plan.person(raw) {
+            if let Some((pid, _)) = person_id(raw) {
+                catalog_people.insert(pid.clone());
+                if link.company_id.is_some() || link.email.is_some() {
+                    plan.person(raw);
+                }
                 if let Some(cid) = &link.company_id {
                     let mapped = companies.catalog.records.get(cid).map(legacy_org_id);
                     let oid = orgs.resolve_org_id(mapped.as_deref().unwrap_or(cid)).0;
@@ -173,13 +178,18 @@ impl TaskStore {
         }
         for (raw, co) in &ui_cos {
             if let Some(oid) = org_names.get(&people::key(co))
+                && let Some((pid, _)) = person_id(raw)
+                && !catalog_people.contains(&pid)
                 && let Some(pid) = plan.person(raw)
             {
                 plan.org(&pid, oid.clone())?;
             }
         }
         for (raw, email) in &ui_emails {
-            if let Some(pid) = plan.person(raw) {
+            if let Some((pid, _)) = person_id(raw)
+                && !catalog_people.contains(&pid)
+                && let Some(pid) = plan.person(raw)
+            {
                 plan.email(&pid, email)?;
             }
         }
@@ -263,8 +273,8 @@ mod tests {
             root.path().join("local/ui.json"),
             serde_json::to_vec(&json!({
                 "people_sides": {"avery reed": "our_team", "sam patel": "external"},
-                "people_companies": {"sam patel": "Northwind"},
-                "people_emails": {"avery reed": "Avery@Company.IO"},
+                "people_companies": {"sam patel": "Northwind", "avery reed": "Northwind"},
+                "people_emails": {"avery reed": "old-avery@company.io"},
             }))?,
         )?;
         Companies::save_company(
@@ -276,6 +286,12 @@ mod tests {
                 notes: None,
                 aliases: vec![],
             },
+        )?;
+        Companies::link(
+            root.path(),
+            "Avery Reed",
+            None,
+            Some("new-avery@company.io".into()),
         )?;
 
         let (avery_id, _) = person_id("Avery Reed").unwrap();
@@ -304,6 +320,15 @@ mod tests {
         );
         assert!(snap.person_names[&avery_id].data.locked);
         assert_eq!(snap.person_sides[&avery_id].data.side, Some(Side::OurTeam));
+        assert!(!snap.person_orgs.contains_key(&avery_id));
+        let avery_prefix = format!("{avery_id}:");
+        let avery_emails: Vec<_> = snap
+            .person_emails
+            .iter()
+            .filter(|(k, _)| k.starts_with(&avery_prefix))
+            .map(|(_, e)| e.data.address_norm.as_str())
+            .collect();
+        assert_eq!(avery_emails, vec!["new-avery@company.io"]);
         let (sam_id, _) = person_id("Sam Patel").unwrap();
         assert_eq!(
             snap.person_orgs[&sam_id].data.org_id.as_deref(),

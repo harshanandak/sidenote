@@ -9,7 +9,11 @@ use crate::core::{
 use meetings_domain::{PERSONAL_WORKSPACE_ID, entity::Register};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::{collections::BTreeMap, io, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io,
+    path::Path,
+};
 
 pub(crate) const META_KEY: &str = "migration_meta:legacy_v1";
 const CHUNK_LIMIT: usize = 500;
@@ -120,22 +124,30 @@ fn returning_companies(
         .flatten()
         .filter(|b| hash_hex(b) == m.source_hash)
         .and_then(|b| serde_json::from_slice::<Catalog>(&b).ok());
+    if let Some(b) = &base {
+        return b
+            .records
+            .keys()
+            .chain(cat.records.keys())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .filter(|id| b.records.get(*id) != cat.records.get(*id))
+            .cloned()
+            .collect();
+    }
     let mut out = Vec::new();
     for (id, c) in &cat.records {
-        let drifted = match &base {
-            Some(b) => b.records.get(id) != Some(c),
-            None => build_org(c).is_some_and(|w| {
-                let k = format!("{ORG_PREFIX}{}", legacy_org_id(c));
-                store
-                    .get(&k)
-                    .and_then(|v| decode::<Organization>(v).ok())
-                    .is_none_or(|r| {
-                        r.data.name != w.name
-                            || r.data.notes != w.notes
-                            || w.domains.iter().any(|d| !r.data.domains.contains(d))
-                    })
-            }),
-        };
+        let drifted = build_org(c).is_some_and(|w| {
+            let k = format!("{ORG_PREFIX}{}", legacy_org_id(c));
+            store
+                .get(&k)
+                .and_then(|v| decode::<Organization>(v).ok())
+                .is_none_or(|r| {
+                    r.data.name != w.name
+                        || r.data.notes != w.notes
+                        || w.domains.iter().any(|d| !r.data.domains.contains(d))
+                })
+        });
         if drifted {
             out.push(id.clone());
         }
@@ -243,9 +255,14 @@ mod tests {
                 aliases: vec![],
             },
         )?;
+        Companies::merge(root.path(), "c-0001", "c-0002")?;
         let drift = store.migrate_legacy_orgs()?;
-        assert_eq!(drift.returning_legacy_companies, vec!["c-late"]);
+        assert_eq!(
+            drift.returning_legacy_companies,
+            vec!["c-0001", "c-0002", "c-late"]
+        );
         assert!(!store.orgs_snapshot()?.orgs.contains_key("c-late"));
+        assert!(store.orgs_snapshot()?.orgs.contains_key("c-0001"));
         Ok(())
     }
 }
