@@ -15,7 +15,7 @@ use crate::ui::{
 };
 use rune::ScrollSpec;
 use sidenote::core::retranscribe::{self, Failure, Handle, Language, NoLanguages};
-use std::{thread, time::Duration};
+use std::{collections::VecDeque, thread, time::Duration};
 
 const FIELD: &str = "transcribe-search";
 const TOAST_FOR: Duration = Duration::from_secs(6);
@@ -45,7 +45,7 @@ pub(in crate::ui) struct TranscribeUi {
     pub(super) picker: Option<Picker>,
     run: Option<Run>,
     restoring: bool,
-    finished: Option<String>,
+    finished: VecDeque<String>,
 }
 
 pub enum Msg {
@@ -194,28 +194,27 @@ impl State {
                 }
             }
         };
-        self.transcribe.finished = Some(words);
+        self.transcribe.finished.push_back(words);
         self.request_refresh();
     }
 
-    /// Shows how a run ended once no toast with an Undo is up, and redraws while one is going.
+    /// Shows the next finished message once no toast is up, and redraws while a run is going.
     /// True when the window changed.
     pub(in crate::ui) fn transcribe_tick(&mut self, tx: &mut Tx) -> bool {
-        let undo = self.toast.is_some()
-            && (self.delete_ui.undo.is_some()
-                || self.memory.settle_toast_action.is_some()
-                || self.memory.bulk_toast_action);
-        if !undo && let Some(words) = self.transcribe.finished.take() {
+        let mut changed = false;
+        if self.toast_slot_free()
+            && let Some(words) = self.transcribe.finished.pop_front()
+        {
             tx.announce(words.as_str(), rune::LiveRegion::Polite);
             self.show_toast_for(words, TOAST_FOR, tx);
-            return true;
+            changed = true;
         }
-        let Some(run) = &mut self.transcribe.run else {
-            return false;
-        };
-        tx.wake_after(PROGRESS_EVERY);
-        let percent = run.handle.percent();
-        std::mem::replace(&mut run.shown, percent) != percent
+        if let Some(run) = &mut self.transcribe.run {
+            tx.wake_after(PROGRESS_EVERY);
+            let percent = run.handle.percent();
+            changed |= std::mem::replace(&mut run.shown, percent) != percent;
+        }
+        changed
     }
 }
 
@@ -451,3 +450,7 @@ pub(in crate::ui) fn scene(s: &mut State, running: bool) {
         chosen: Some(languages[4]),
     });
 }
+
+#[cfg(test)]
+#[path = "transcribe_toast_tests.rs"]
+mod toast_tests;

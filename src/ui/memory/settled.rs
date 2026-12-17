@@ -45,6 +45,10 @@ impl State {
             return;
         }
         self.memory.settle_busy = true;
+        if self.memory.settle_toast_action.is_some() {
+            self.toast = None;
+            self.memory.settle_toast_action = None;
+        }
         self.memory.errors.remove("settle");
         let events = self.events_tx.clone();
         let waker = self.waker.clone();
