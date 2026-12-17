@@ -3,7 +3,6 @@ use super::{
     dock_tests::{element, focus_question, home, settle},
 };
 use rune::{Key, Runtime};
-use std::time::{Duration, Instant};
 
 #[test]
 fn page_scroll_keeps_the_pill_fixed_through_focus_and_typing() {
@@ -19,15 +18,7 @@ fn page_scroll_keeps_the_pill_fixed_through_focus_and_typing() {
             open(s);
         });
         // Migration preparation can queue another refresh after Memory first loads.
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while rt.state.memory.refresh_pending || rt.state.memory.preview_running {
-            assert!(
-                Instant::now() < deadline,
-                "{viewport}: Memory update timed out"
-            );
-            std::thread::sleep(Duration::from_millis(1));
-            rt.frame(0.0);
-        }
+        crate::ui::memory::wait_for_workers(&mut rt);
         if viewport == "memory-scroll" {
             rt.update(|s, _| {
                 let mut loaded = crate::ui::memory::MemoryView::default();

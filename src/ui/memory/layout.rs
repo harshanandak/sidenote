@@ -498,10 +498,7 @@ mod tests {
         self,
         memory::{MemoryEvent, MemoryFile, MigrationInfo},
     };
-    use std::{
-        fs,
-        time::{Duration, Instant},
-    };
+    use std::fs;
 
     #[test]
     fn toolbar_reuses_filter_count_search_until_inputs_change() {
@@ -691,12 +688,7 @@ mod tests {
             settle(rt);
         };
         let wait_for_refresh = |rt: &mut Runtime<State>| {
-            let deadline = Instant::now() + Duration::from_secs(2);
-            while rt.state.memory.refresh_pending {
-                assert!(Instant::now() < deadline, "Memory refresh timed out");
-                std::thread::sleep(Duration::from_millis(1));
-                rt.frame(0.0);
-            }
+            super::wait_for_workers(rt);
             settle(rt);
         };
         let assert_count = |rt: &Runtime<State>, filter: &str, count: usize| {

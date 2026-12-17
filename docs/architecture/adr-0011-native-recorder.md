@@ -101,7 +101,9 @@ dependency), both of which build on windows-gnu. No `cpal` on Linux, so CI needs
 Windows records one application's system audio through WASAPI process loopback; Linux
 uses PipeWire's `pw-record` and `pw-dump` child processes for microphones, all system
 audio, and per-application output streams, linking no PipeWire library. A chosen
-application never falls back to all computer audio.
+application never falls back to all computer audio. Process loopback needs Windows build
+20348, the minimum Microsoft documents (Windows 11 or Server 2022); an older Windows lists
+no applications and refuses a saved one.
 
 ### D5. Hex is no longer a recording backend (amended 2026-12-12)
 
