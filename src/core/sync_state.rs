@@ -702,7 +702,6 @@ pub(super) fn folder_shared(root: &Path, store: &str) -> io::Result<Value> {
         "projects.json" => read::<super::Projects>(root, store),
         "task-overrides.json" => read::<super::Overrides>(root, store),
         "memory/records.json" => read::<super::memory::MemoryFile>(root, store),
-        _ if flat_store(store) => Err(invalid("Flat stores have no relay backup format")),
         _ => read::<super::Saved>(root, store),
     }
 }

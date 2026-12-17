@@ -36,12 +36,13 @@ pub(super) fn record(root: &Path, own: &DeviceSettings) -> io::Result<()> {
     let path = root.join("state").join(&own.id).join("graph-format.json");
     store_io::reject_reparse(&path)?;
     let now = chrono::Utc::now().timestamp();
+    let name: String = own.name.chars().take(80).collect();
     if let Some(marker) = read_marker(&path)
         && marker.device == own.id
         && marker.app_version == env!("CARGO_PKG_VERSION")
         && marker.graph_format == GRAPH_FORMAT
         && marker.chat_format == CHAT_FORMAT
-        && marker.name == own.name
+        && marker.name == name
         && marker.seen_at > now - 3600
     {
         return Ok(());
@@ -50,7 +51,7 @@ pub(super) fn record(root: &Path, own: &DeviceSettings) -> io::Result<()> {
         &path,
         &Marker {
             device: own.id.clone(),
-            name: own.name.chars().take(80).collect(),
+            name,
             app_version: env!("CARGO_PKG_VERSION").into(),
             graph_format: GRAPH_FORMAT,
             chat_format: CHAT_FORMAT,
@@ -61,7 +62,11 @@ pub(super) fn record(root: &Path, own: &DeviceSettings) -> io::Result<()> {
 
 fn outdated_reason(root: &Path, own: &str) -> io::Result<Option<String>> {
     let now = chrono::Utc::now().timestamp();
-    for entry in fs::read_dir(root.join("state"))? {
+    let entries = match fs::read_dir(root.join("state")) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        entries => entries?,
+    };
+    for entry in entries {
         let entry = entry?;
         let id = entry.file_name().to_string_lossy().into_owned();
         if !device::valid_id(&id) || id == own || !entry.file_type()?.is_dir() {
@@ -111,10 +116,7 @@ fn outdated_reason(root: &Path, own: &str) -> io::Result<Option<String>> {
 
 pub fn ensure(root: &Path) -> io::Result<()> {
     let own = DeviceSettings::load_in(root)?;
-    if let Some(reason) = outdated_reason(root, &own.id)? {
-        return Err(store_io::invalid(&reason));
-    }
-    Ok(())
+    outdated_reason(root, &own.id)?.map_or(Ok(()), |reason| Err(store_io::invalid(&reason)))
 }
 
 pub fn read_only_reason(root: &Path) -> io::Result<Option<String>> {
@@ -133,8 +135,7 @@ pub(super) fn guard_changes<'a>(
     if records.into_iter().any(|record| {
         record
             .get("schema_version")
-            .and_then(Value::as_u64)
-            .is_some_and(|schema| schema > u64::from(REGISTER_SCHEMA))
+            .is_some_and(|v| v.as_u64().is_none_or(|n| n > u64::from(REGISTER_SCHEMA)))
     }) {
         return Err(store_io::invalid("Update Sidenote on this device"));
     }
@@ -208,6 +209,26 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn a_fresh_profile_is_writable_and_a_long_name_does_not_rewrite_the_marker() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        assert_eq!(read_only_reason(root.path())?, None);
+        let mut own = DeviceSettings::load_in(root.path())?;
+        own.name = "n".repeat(100);
+        record(root.path(), &own)?;
+        let path = root
+            .path()
+            .join("state")
+            .join(&own.id)
+            .join("graph-format.json");
+        let mut marker = read_marker(&path).unwrap();
+        marker.seen_at -= 60;
+        store_io::write(&path, &marker)?;
+        record(root.path(), &own)?;
+        assert_eq!(read_marker(&path).unwrap().seen_at, marker.seen_at);
+        Ok(())
+    }
+
     #[cfg(unix)]
     #[test]
     fn peers_not_seen_for_thirty_days_do_not_block() -> io::Result<()> {
@@ -230,6 +251,8 @@ mod tests {
         let newer = json!({"schema_version": REGISTER_SCHEMA + 1, "workspace_id": "w"});
         let error = guard_changes(root.path(), "people/graph.json", [&newer]).unwrap_err();
         assert_eq!(error.to_string(), "Update Sidenote on this device");
+        let malformed = json!({"schema_version": "2"});
+        assert!(guard_changes(root.path(), "people/graph.json", [&malformed]).is_err());
         let current = json!({"schema_version": REGISTER_SCHEMA, "workspace_id": "w"});
         guard_changes(root.path(), "people/graph.json", [&current])?;
         guard_changes(
