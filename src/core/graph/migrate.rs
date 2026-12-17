@@ -444,6 +444,14 @@ mod tests {
         assert_eq!(snap.person_sides[&mina_id].data.side, Some(Side::External));
         assert_eq!(snap.person_sides[&mina_id].data.revision, "");
         assert_eq!(snap.person_notes[&mina_id].data.notes, "");
+        ts.update_org("org-a", |o| o.name = "Alpha".into())?;
+        ts.update_org("org-b", |o| o.name = "Beta".into())?;
+        let op_id = ts.merge_orgs("org-a", "org-b")?;
+        ts.undo_org_merge(&op_id)?;
+        assert_eq!(
+            ts.orgs_snapshot()?.resolve_org_id("org-a"),
+            ("org-a".into(), false)
+        );
         relay_preview::disconnect(root.path())?;
         Ok(())
     }

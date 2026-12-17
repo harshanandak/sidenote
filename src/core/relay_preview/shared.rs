@@ -142,7 +142,9 @@ fn flatten(value: &Value) -> anyhow::Result<Fields> {
         let atomic = path.iter().any(|p| {
             p.starts_with("o:area-operation:")
                 || p.starts_with("o:org_op:")
+                || p.starts_with("o:org_merge:")
                 || p.starts_with("o:graph_op:")
+                || p.starts_with("o:person_merge:")
                 || p.starts_with("o:migration_meta:")
         }) || (path.len() >= 2 && path[path.len() - 2] == "o:merges")
             || path.iter().any(|p| p == "o:undo");
@@ -301,6 +303,24 @@ fn preserve_empty_import(store: &str) -> bool {
         "people/graph.json" | "people/meeting-links.json" | "organizations.json"
     )
 }
+fn next_stamp() -> String {
+    static LAST: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+    let now = chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0);
+    let mut prev = LAST.load(std::sync::atomic::Ordering::Relaxed);
+    let ns = loop {
+        let next = now.max(prev.saturating_add(1));
+        match LAST.compare_exchange_weak(
+            prev,
+            next,
+            std::sync::atomic::Ordering::Relaxed,
+            std::sync::atomic::Ordering::Relaxed,
+        ) {
+            Ok(_) => break next,
+            Err(cur) => prev = cur,
+        }
+    };
+    chrono::DateTime::from_timestamp_nanos(ns).to_rfc3339()
+}
 pub(crate) fn apply(
     doc: &mut Automerge,
     store: &str,
@@ -351,12 +371,13 @@ pub(crate) fn apply(
         }
         changes.push((key, next));
     }
+    let stamp = next_stamp();
     let mut tx = doc.transaction();
     for (key, next) in changes {
         let choice = Choice {
             value: serde_json::to_value(next)?,
             device: name.into(),
-            at: chrono::Utc::now().to_rfc3339(),
+            at: stamp.clone(),
             source: format!("{}:{author}", if import { "import" } else { "device" }),
         };
         tx.put(
@@ -370,10 +391,67 @@ pub(crate) fn apply(
     Ok(())
 }
 
+pub(crate) fn versions_from_doc(
+    doc: &Automerge,
+    store: &str,
+) -> anyhow::Result<BTreeMap<Vec<String>, String>> {
+    if doc.get(ROOT, ready(store))?.is_none() {
+        return Ok(BTreeMap::new());
+    }
+    let projected = project(doc, store, defaults(store)?)?;
+    let Some(map) = projected.as_object() else {
+        return Ok(BTreeMap::new());
+    };
+    let mut stamps: BTreeMap<String, (u64, String)> = BTreeMap::new();
+    for key in doc.keys(ROOT) {
+        let [scope, raw_path]: [String; 2] = serde_json::from_str(&key)?;
+        if scope != prefix(store) || raw_path == "$ready" {
+            continue;
+        }
+        let path: Vec<String> = serde_json::from_str(&raw_path)?;
+        let Some(top) = path.first().and_then(|p| p.strip_prefix("o:")) else {
+            continue;
+        };
+        let Some((val, _)) = doc.get(ROOT, &key)? else {
+            continue;
+        };
+        let choice = versions::decode(val.as_str().ok_or_else(|| anyhow::anyhow!("field"))?)?;
+        let at = chrono::DateTime::parse_from_rfc3339(&choice.at)
+            .ok()
+            .and_then(|d| d.timestamp_nanos_opt())
+            .and_then(|n| u64::try_from(n).ok())
+            .unwrap_or(0);
+        let dev = choice
+            .source
+            .split_once(':')
+            .map(|(_, id)| id)
+            .unwrap_or(&choice.source)
+            .to_string();
+        let entry = stamps.entry(top.to_string()).or_insert((0, String::new()));
+        if (at, &dev) > (entry.0, &entry.1) {
+            *entry = (at, dev);
+        }
+    }
+    let mut out = BTreeMap::new();
+    for (k, v) in map {
+        let (at, dev) = stamps.remove(k).unwrap_or_default();
+        let digest = blake3::hash(&serde_json::to_vec(&Some(v))?)
+            .to_hex()
+            .to_string();
+        out.insert(vec![k.clone()], serde_json::to_string(&(at, dev, digest))?);
+    }
+    Ok(out)
+}
+
 impl Preview {
     pub(crate) fn shared_value(&self, store: &str, default: Value) -> io::Result<Value> {
         let domain = domain(store).ok_or_else(|| failed("shared domain"))?;
         project(&self.device.load(&domain).map_err(failed)?, store, default)
+            .map_err(|_| category(io::ErrorKind::InvalidData, "relay_decode", None))
+    }
+    pub(crate) fn shared_versions(&self, store: &str) -> io::Result<BTreeMap<Vec<String>, String>> {
+        let domain = domain(store).ok_or_else(|| failed("shared domain"))?;
+        versions_from_doc(&self.device.load(&domain).map_err(failed)?, store)
             .map_err(|_| category(io::ErrorKind::InvalidData, "relay_decode", None))
     }
     pub(crate) fn shared_edit(&self, store: &str, before: &Value, after: &Value) -> io::Result<()> {
@@ -897,6 +975,54 @@ mod tests {
         let projected = project(&doc, "people/graph.json", json!({}))?;
         assert_eq!(projected["person_side:p1"]["revision"], json!(""));
         assert_eq!(projected["person_notes:p1"]["notes"], json!(""));
+        Ok(())
+    }
+    #[test]
+    fn flat_store_versions_share_transaction_stamp_and_advance_on_subsequent_edits()
+    -> anyhow::Result<()> {
+        let mut doc = Automerge::new();
+        let before = json!({});
+        let after = json!({
+            "org_merge:a": {"into_org_id": "b", "op_id": "op1", "active": true},
+            "org_op:op1": {"from_org_id": "a", "into_org_id": "b"}
+        });
+        apply(
+            &mut doc,
+            "organizations.json",
+            &before,
+            &after,
+            "A",
+            "dev1",
+            false,
+        )?;
+        let vers = versions_from_doc(&doc, "organizations.json")?;
+        let (op_at, op_dev, _): (u64, String, String) =
+            serde_json::from_str(&vers[&vec!["org_op:op1".into()]])?;
+        let (m_at, m_dev, m_hash): (u64, String, String) =
+            serde_json::from_str(&vers[&vec!["org_merge:a".into()]])?;
+        assert_eq!((op_at, op_dev.as_str()), (m_at, m_dev.as_str()));
+        assert_eq!(
+            m_hash,
+            blake3::hash(&serde_json::to_vec(&Some(&after["org_merge:a"]))?)
+                .to_hex()
+                .to_string()
+        );
+        let mut edited = after.clone();
+        edited["org_merge:a"]["into_org_id"] = json!("c");
+        apply(
+            &mut doc,
+            "organizations.json",
+            &after,
+            &edited,
+            "A",
+            "dev1",
+            false,
+        )?;
+        let vers2 = versions_from_doc(&doc, "organizations.json")?;
+        let (m_at2, _, m_hash2): (u64, String, String) =
+            serde_json::from_str(&vers2[&vec!["org_merge:a".into()]])?;
+        assert!(m_at2 > m_at);
+        assert_ne!(m_hash2, m_hash);
         Ok(())
     }
 }

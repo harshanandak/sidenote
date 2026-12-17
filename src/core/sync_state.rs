@@ -1242,6 +1242,14 @@ pub(super) fn settle_fence() {
 
 pub(super) fn settle_versions(root: &Path, store: &str) -> io::Result<BTreeMap<Key, String>> {
     let session = Session::open_mode(root, store, true)?;
+    if let Some(preview) = &session.preview
+        && matches!(
+            store,
+            "people/graph.json" | "people/meeting-links.json" | "organizations.json"
+        )
+    {
+        return preview.shared_versions(store);
+    }
     session
         .view
         .items
