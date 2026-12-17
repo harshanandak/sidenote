@@ -3,7 +3,7 @@ use crate::core::notes::{
     attempt,
     partial::{self, Partial},
 };
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, time::Instant};
 
 const HALF: &str = r#"{"title":"Plan the delivery","context":["The kit is late."],"topics":[{"title":"Lamp","points":[{"type":"decided","text":"Print three samples."},{"type":"fact","text":"Cost is fo"#;
 
@@ -68,7 +68,9 @@ impl Run for Showing<'_> {
         let path = partial::path(self.root, ID);
         assert!(!path.exists(), "text from a rejected answer was kept");
         let before = all_files(self.root);
-        partial.show(HALF);
+        let first = Instant::now();
+        let after = |ms| move || first + Duration::from_millis(ms);
+        partial.show_by(HALF, after(0));
         let text = partial::read(self.root, ID).unwrap().unwrap();
         assert_eq!(text.title, "Plan the delivery");
         assert_eq!(text.topics[0].points.len(), 1);
@@ -78,13 +80,11 @@ impl Run for Showing<'_> {
 
         fs::remove_file(&path).unwrap();
         let more = format!("{HALF}ur cents.\"");
-        partial.show(&more);
+        partial.show_by(&more, after(499));
         assert!(!path.exists(), "written again inside the interval");
-        partial.end_interval();
-        partial.show(HALF);
+        partial.show_by(HALF, after(500));
         assert!(!path.exists(), "unchanged text was written again");
-        partial.end_interval();
-        partial.show(&more);
+        partial.show_by(&more, after(1000));
         let text = partial::read(self.root, ID).unwrap().unwrap();
         assert_eq!(text.topics[0].points[1].text, "Cost is four cents.");
         self.shown += 1;
@@ -203,7 +203,7 @@ mod cli {
     use super::*;
     use crate::core::{notes::helper, runner_process::TEST_CHILD};
     use serde_json::json;
-    use std::{process::Command, time::Instant};
+    use std::process::Command;
 
     fn wait_for(what: &str, mut ready: impl FnMut() -> bool) {
         let start = Instant::now();

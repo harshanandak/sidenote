@@ -95,15 +95,21 @@ impl Partial {
             shown: RefCell::default(),
         }
     }
-    /// `answer` is everything received so far. Writes at most once per interval,
-    /// and only when another line has finished.
+    /// `answer` is everything received so far. Writes only when another line has finished,
+    /// and waits an interval after each look, so a slow disk is not written back to back.
     pub fn show(&self, answer: &str) {
+        self.show_by(answer, Instant::now);
+    }
+    pub fn show_by(&self, answer: &str, clock: impl Fn() -> Instant) {
         let mut shown = self.shown.borrow_mut();
-        if shown.0.is_some_and(|at| at.elapsed() < INTERVAL) {
+        if shown.0.is_some_and(|due| clock() < due) {
             return;
         }
-        shown.0 = Some(Instant::now());
-        let Some(text) = extract(answer).filter(|text| *text != shown.1) else {
+        self.publish(answer, &mut shown.1);
+        shown.0 = Some(clock() + INTERVAL);
+    }
+    fn publish(&self, answer: &str, shown: &mut Text) {
+        let Some(text) = extract(answer).filter(|text| text != shown) else {
             return;
         };
         if self.attempt.cancelled(&self.root).unwrap_or(true) {
@@ -116,12 +122,8 @@ impl Partial {
         if serde_json::to_vec(&saved)
             .is_ok_and(|bytes| store_io::atomic_write(&self.path, &bytes).is_ok())
         {
-            shown.1 = saved.text;
+            *shown = saved.text;
         }
-    }
-    #[cfg(test)]
-    pub fn end_interval(&self) {
-        self.shown.borrow_mut().0 = None;
     }
     pub fn clear(&self) {
         *self.shown.borrow_mut() = Default::default();
