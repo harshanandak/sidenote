@@ -264,6 +264,7 @@ impl State {
             return;
         }
         self.reset_navigation();
+        self.sidebar_mode = core::SidebarMode::Projects;
         self.hub.open = Some(HubPage::Projects);
         self.nav_done();
     }
@@ -273,6 +274,7 @@ impl State {
             return;
         }
         self.reset_navigation();
+        self.sidebar_mode = core::SidebarMode::Projects;
         self.hub.project_id = id;
         self.hub.open = Some(HubPage::ProjectDetail);
         self.nav_done();
@@ -280,9 +282,35 @@ impl State {
 
     pub fn open_chats(&mut self, id: Option<String>) {
         self.reset_navigation();
+        self.sidebar_mode = core::SidebarMode::Chats;
         self.hub.chat_id = id;
         self.hub.open = Some(HubPage::Chats);
         self.nav_done();
+    }
+
+    pub fn set_sidebar_mode(&mut self, mode: core::SidebarMode) {
+        let resolved = if !self.config.features.projects {
+            core::SidebarMode::Chats
+        } else {
+            mode
+        };
+        if self.sidebar_mode == resolved {
+            return;
+        }
+        self.sidebar_mode = resolved;
+        if rune::tooling::headless_run().is_none() {
+            let mut prefs = UiPrefs::load(&self.store.root);
+            prefs.sidebar_mode = resolved;
+            let _ = prefs.save(&self.store.root);
+        }
+    }
+
+    pub fn toggle_sidebar_mode(&mut self) {
+        let next = match self.sidebar_mode {
+            core::SidebarMode::Projects => core::SidebarMode::Chats,
+            core::SidebarMode::Chats => core::SidebarMode::Projects,
+        };
+        self.set_sidebar_mode(next);
     }
 }
 
@@ -605,7 +633,9 @@ pub fn sidebar(s: &State, p: Palette, page: Palette, wide: bool, layer: &mut Vec
         });
     }
 
-    let middle = col().grow(1.0);
+    let workspace_switcher = wide.then(|| workspace_switcher_section(s, p));
+
+    let middle = col().grow(crate::ui::kit::tokens::Space::X1);
 
     let devices = peers.filter(|_| wide).map(|place| {
         let icon = place.icon(p, PLACE_ICON);
@@ -666,6 +696,7 @@ pub fn sidebar(s: &State, p: Palette, page: Palette, wide: bool, layer: &mut Vec
     }
     pane = pane
         .child(top)
+        .children(workspace_switcher)
         .children(devices)
         .child(middle)
         .child(footer);
@@ -677,6 +708,160 @@ pub fn sidebar(s: &State, p: Palette, page: Palette, wide: bool, layer: &mut Vec
 
 pub(crate) fn workspace_row(p: Palette, controls: bool) -> El {
     workspace_header(p, controls, false)
+}
+
+fn workspace_switcher_section(s: &State, p: Palette) -> El {
+    use super::kit::{
+        nav_item::{NavItemState, NavItemVariant, nav_item},
+        segmented::{SegmentedVariant, segment, segment_label, segmented_track},
+        tokens::{Size, Space},
+    };
+    let projects_on = s.config.features.projects;
+    let mode = if projects_on {
+        s.sidebar_mode
+    } else {
+        core::SidebarMode::Chats
+    };
+    let header = if projects_on {
+        let segs = [
+            (core::SidebarMode::Projects, "Projects", "nav-mode-projects"),
+            (core::SidebarMode::Chats, "Chats", "nav-mode-chats"),
+        ]
+        .into_iter()
+        .map(|(target, label, key)| {
+            let selected = mode == target;
+            segment(
+                "nav-workspace-mode",
+                segment_label(label, selected, SegmentedVariant::Compact, p),
+                None,
+                selected,
+                SegmentedVariant::Compact,
+                p,
+            )
+            .key(key)
+            .grow(Space::X1)
+            .justify_center()
+            .help("Switch with Ctrl+Shift+L")
+            .on_press(move |s: &mut State| s.set_sidebar_mode(target))
+        });
+        segmented_track(segs, SegmentedVariant::Compact, p).w_full()
+    } else {
+        row()
+            .w_full()
+            .h(Size::SEGMENT_COMPACT)
+            .px(Space::X10)
+            .items_center()
+            .child(roles::META.line("Chats", p.faint))
+    };
+
+    let mut rows = Vec::with_capacity(4);
+    let page = s.page();
+    match mode {
+        core::SidebarMode::Projects => {
+            let entries = super::projects_page::project_entries(s);
+            let total = entries.len();
+            for entry in entries.iter().take(3) {
+                let id = entry.id.clone();
+                let selected =
+                    page == Page::ProjectDetail && s.hub.project_id.as_deref() == Some(id.as_str());
+                let dot_color = super::projects_page::project_dot_color(
+                    entry.color_token.as_deref(),
+                    entry.active,
+                    p,
+                );
+                rows.push(
+                    nav_item(
+                        entry.name.clone(),
+                        Some(dot(Space::X6, dot_color).a11y_hidden()),
+                        None,
+                        NavItemVariant::Compact,
+                        if selected {
+                            NavItemState::Selected
+                        } else {
+                            NavItemState::Rest
+                        },
+                        p,
+                    )
+                    .key(format!("nav-project-{}", entry.id))
+                    .on_press(move |s: &mut State| s.open_project_detail(Some(id.clone()))),
+                );
+            }
+            while rows.len() < 3 {
+                rows.push(el().w_full().h(Size::CONTROL));
+            }
+            let all_label = format!("All projects ({total})");
+            rows.push(
+                nav_item(
+                    all_label,
+                    Some(icons::draw(&icons::FOLDER, PLACE_ICON, p.faint).a11y_hidden()),
+                    None,
+                    NavItemVariant::Compact,
+                    if page == Page::Projects {
+                        NavItemState::Selected
+                    } else {
+                        NavItemState::Rest
+                    },
+                    p,
+                )
+                .key("nav-all-projects")
+                .on_press(State::open_projects),
+            );
+        }
+        core::SidebarMode::Chats => {
+            let threads = &s.chats_index.threads;
+            let total = threads.len();
+            for thread in threads.iter().take(3) {
+                let id = thread.id.clone();
+                let selected = page == Page::Chats && s.hub.chat_id.as_deref() == Some(id.as_str());
+                rows.push(
+                    nav_item(
+                        thread.title.clone(),
+                        Some(
+                            icons::draw(&icons::MESSAGE_SQUARE, PLACE_ICON, p.faint).a11y_hidden(),
+                        ),
+                        None,
+                        NavItemVariant::Compact,
+                        if selected {
+                            NavItemState::Selected
+                        } else {
+                            NavItemState::Rest
+                        },
+                        p,
+                    )
+                    .key(format!("nav-chat-{}", thread.id))
+                    .on_press(move |s: &mut State| s.open_chats(Some(id.clone()))),
+                );
+            }
+            while rows.len() < 3 {
+                rows.push(el().w_full().h(Size::CONTROL));
+            }
+            let all_label = format!("All chats ({total})");
+            rows.push(
+                nav_item(
+                    all_label,
+                    Some(icons::draw(&icons::MESSAGE_SQUARE, PLACE_ICON, p.faint).a11y_hidden()),
+                    None,
+                    NavItemVariant::Compact,
+                    if page == Page::Chats && s.hub.chat_id.is_none() {
+                        NavItemState::Selected
+                    } else {
+                        NavItemState::Rest
+                    },
+                    p,
+                )
+                .key("nav-all-chats")
+                .on_press(|s: &mut State| s.open_chats(None)),
+            );
+        }
+    }
+
+    col()
+        .key("nav-workspace-switcher")
+        .w_full()
+        .mt(roles::SECTION_GAP)
+        .gap(Space::X6)
+        .child(header)
+        .child(col().w_full().gap(ROW_GAP).children(rows))
 }
 
 fn workspace_header(p: Palette, controls: bool, in_sidebar: bool) -> El {
@@ -3196,5 +3381,28 @@ mod tests {
             assert_eq!(count(&rt, "phone-drawer-titlebar-patch"), 0, "{context}");
             assert_eq!(focused_key(&rt).as_deref(), Some("nav-search"), "{context}");
         }
+    }
+
+    #[test]
+    fn sidebar_projects_chats_switcher_has_zero_vertical_shift() {
+        let mut rt = new_meeting_runtime(1320.0, false);
+        rt.update(|s, _| {
+            s.sidebar_open.set(true);
+            s.config.features.projects = true;
+            s.sidebar_mode = core::SidebarMode::Projects;
+            s.tasks.names = vec!["Alpha".into()];
+        });
+        settle(&mut rt);
+        let projects_rect = el(&rt, "nav-workspace-switcher").rect;
+        assert_eq!(count(&rt, "nav-all-projects"), 1);
+        assert_eq!(count(&rt, "nav-all-chats"), 0);
+
+        rt.update(|s, _| s.set_sidebar_mode(core::SidebarMode::Chats));
+        settle(&mut rt);
+        let chats_rect = el(&rt, "nav-workspace-switcher").rect;
+        assert_eq!(count(&rt, "nav-all-chats"), 1);
+        assert_eq!(count(&rt, "nav-all-projects"), 0);
+        assert_eq!(projects_rect[1], chats_rect[1]);
+        assert_eq!(projects_rect[3], chats_rect[3]);
     }
 }

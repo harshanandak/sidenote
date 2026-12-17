@@ -1,0 +1,538 @@
+//! Projects and Areas directory page (Slice 4a).
+use super::{
+    State, cards, edit_worker, icons,
+    kit::{
+        Kit,
+        button::{ButtonVariant, button},
+        chip::{ChipVariant, chip},
+        dialog::dialog_field,
+        empty_state::empty_state,
+        segmented::{SegmentedVariant, segment, segment_label, segmented_track},
+        tokens::{Radius, Size, Space},
+    },
+    nav::Filter,
+    roles,
+    theme::{self, Palette},
+    widgets::{dot, pressable, screen_header, wide_page_shell},
+};
+use rune::{Color, El, TextEdit, Tx, col, row, text};
+use sidenote::core::{self, areas::Status};
+use std::collections::BTreeMap;
+
+/// Filter tabs for the Projects & Areas directory.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ProjectsFilter {
+    #[default]
+    Active,
+    Quiet,
+    All,
+}
+
+impl ProjectsFilter {
+    const ALL: [Self; 3] = [Self::Active, Self::Quiet, Self::All];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Active => "Active",
+            Self::Quiet => "Quiet",
+            Self::All => "All",
+        }
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            Self::Active => "projects-filter-active",
+            Self::Quiet => "projects-filter-quiet",
+            Self::All => "projects-filter-all",
+        }
+    }
+}
+
+/// Session UI state for the Projects & Areas directory.
+#[derive(Default)]
+pub struct ProjectsPageUi {
+    pub filter: ProjectsFilter,
+    pub creating: bool,
+    pub new_name: TextEdit,
+}
+
+/// Summary row built from catalog, project metadata, tasks, and meeting counts.
+#[derive(Clone, Debug)]
+pub(super) struct ProjectEntry {
+    pub id: String,
+    pub name: String,
+    pub area_id: Option<String>,
+    pub area_name: Option<String>,
+    pub description: String,
+    pub color_token: Option<String>,
+    pub pinned: bool,
+    pub pin_order: i64,
+    pub active: bool,
+    pub meetings: usize,
+    pub open_tasks: usize,
+    pub overdue_tasks: usize,
+}
+
+/// Resolves a project's optional color token to a palette color.
+pub(super) fn project_dot_color(token: Option<&str>, active: bool, p: Palette) -> Color {
+    match token {
+        Some("accent" | "green" | "olive") => p.accent,
+        Some("warn" | "amber" | "orange") => p.warn,
+        Some("ok" | "teal" | "mint") => p.ok,
+        Some("danger" | "red" | "rose") => p.danger,
+        Some("open" | "blue" | "sky") => p.open,
+        _ if active => p.accent,
+        _ => p.faint,
+    }
+}
+
+/// Collects live, non-retired projects for both the sidebar switcher and the directory.
+pub(super) fn project_entries(s: &State) -> Vec<ProjectEntry> {
+    let cat = &s.areas.catalog;
+    let today = s.tasks.today;
+    let mut entries = Vec::new();
+    let mut seen_ids = std::collections::BTreeSet::new();
+    for project in cat.projects.values() {
+        if project.converted_to.is_some() || project.status == Status::Retired {
+            continue;
+        }
+        seen_ids.insert(project.id.clone());
+        let meta = cat.project_meta.get(&project.id);
+        let description = meta
+            .and_then(|m| m.core.as_ref())
+            .map(|c| c.data.description.trim().to_string())
+            .unwrap_or_default();
+        let color_token = meta
+            .and_then(|m| m.core.as_ref())
+            .and_then(|c| c.data.color_token.clone());
+        let (pinned, pin_order) = meta
+            .and_then(|m| m.pin.as_ref())
+            .map(|pin| (pin.data.pinned, pin.data.pin_order.unwrap_or(i64::MAX)))
+            .unwrap_or((false, i64::MAX));
+        let meetings = s
+            .nav
+            .project_counts
+            .get(&project.name)
+            .copied()
+            .unwrap_or(0);
+        let mut open_tasks = 0usize;
+        let mut overdue_tasks = 0usize;
+        for task in &s.tasks.all {
+            if !task.done && task.project.eq_ignore_ascii_case(&project.name) {
+                open_tasks += 1;
+                if task.is_overdue(today) {
+                    overdue_tasks += 1;
+                }
+            }
+        }
+        let active = s.areas.activity.projects.contains(&project.id)
+            || open_tasks > 0
+            || meetings > 0
+            || pinned;
+        let area_name = project
+            .area_id
+            .as_ref()
+            .and_then(|id| cat.areas.get(id))
+            .map(|a| a.name.clone());
+        entries.push(ProjectEntry {
+            id: project.id.clone(),
+            name: project.name.clone(),
+            area_id: project.area_id.clone(),
+            area_name,
+            description,
+            color_token,
+            pinned,
+            pin_order,
+            active,
+            meetings,
+            open_tasks,
+            overdue_tasks,
+        });
+    }
+    for name in &s.tasks.names {
+        let id = core::areas::project_id(name);
+        if seen_ids.contains(&id) {
+            continue;
+        }
+        let meetings = s.nav.project_counts.get(name).copied().unwrap_or(0);
+        let open_tasks = s
+            .tasks
+            .all
+            .iter()
+            .filter(|t| !t.done && t.project.eq_ignore_ascii_case(name))
+            .count();
+        entries.push(ProjectEntry {
+            id,
+            name: name.clone(),
+            area_id: None,
+            area_name: None,
+            description: String::new(),
+            color_token: None,
+            pinned: false,
+            pin_order: i64::MAX,
+            active: meetings > 0 || open_tasks > 0,
+            meetings,
+            open_tasks,
+            overdue_tasks: 0,
+        });
+    }
+    entries.sort_by(|a, b| {
+        b.pinned
+            .cmp(&a.pinned)
+            .then_with(|| a.pin_order.cmp(&b.pin_order))
+            .then_with(|| b.active.cmp(&a.active))
+            .then_with(|| b.meetings.cmp(&a.meetings))
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+    entries
+}
+
+impl State {
+    pub fn start_new_project_in_directory(&mut self) {
+        if !self.config.features.projects {
+            return;
+        }
+        self.projects_page.creating = true;
+        let mut edit = TextEdit::new("");
+        edit.focused = true;
+        self.projects_page.new_name = edit;
+    }
+
+    pub fn cancel_new_project_in_directory(&mut self) {
+        self.projects_page.creating = false;
+        self.projects_page.new_name = TextEdit::new("");
+    }
+
+    pub fn submit_new_project_in_directory(&mut self) {
+        if !self.config.features.projects {
+            return;
+        }
+        let name = self.projects_page.new_name.text.trim().to_string();
+        if name.is_empty() {
+            return;
+        }
+        let store = self.tasks.store.clone();
+        let target_id = core::areas::project_id(&name);
+        match store.add_project(&name) {
+            Ok(projects) => {
+                self.tasks.names = core::project_names(&projects, &self.tasks.all);
+                self.tasks.projects = projects;
+                self.projects_page.creating = false;
+                self.projects_page.new_name = TextEdit::new("");
+                self.refresh_areas();
+                self.open_project_detail(Some(target_id));
+            }
+            Err(error) => {
+                self.notice = Some(error.to_string());
+            }
+        }
+    }
+
+    pub fn toggle_project_pin(&mut self, project_id: String, pinned: bool) {
+        if !self.config.features.projects {
+            return;
+        }
+        let store = self.tasks.store.clone();
+        self.publish_edit(edit_worker::Job::ProjectMeta {
+            store,
+            run: Box::new(move |ts| {
+                ts.update_project_pin(&project_id, |pin| {
+                    pin.pinned = pinned;
+                })
+            }),
+        });
+    }
+}
+
+fn create_card(s: &State, k: &Kit, p: Palette) -> El {
+    let field = dialog_field(
+        &s.projects_page.new_name,
+        ("projects-create-input", "New project name"),
+        |s| &mut s.projects_page.new_name,
+        |s, _tx: &mut Tx| s.submit_new_project_in_directory(),
+        k,
+        p,
+    );
+    let actions = row()
+        .gap(Space::X8)
+        .items_center()
+        .child(
+            button("Create project", ButtonVariant::Primary, p)
+                .key("projects-create-submit")
+                .on_press(|s: &mut State| s.submit_new_project_in_directory()),
+        )
+        .child(
+            button("Cancel", ButtonVariant::Ghost, p)
+                .key("projects-create-cancel")
+                .on_press(|s: &mut State| s.cancel_new_project_in_directory()),
+        );
+    cards::panel(p)
+        .key("projects-create-card")
+        .px(Space::X16)
+        .py(Space::X14)
+        .gap(Space::X10)
+        .child(roles::NAV.bold().line("Create a project", p.ink))
+        .child(field)
+        .child(actions)
+}
+
+fn project_card(entry: &ProjectEntry, p: Palette) -> El {
+    let open_id = entry.id.clone();
+    let pin_id = entry.id.clone();
+    let next_pinned = !entry.pinned;
+    let dot_color = project_dot_color(entry.color_token.as_deref(), entry.active, p);
+    let status_label = if entry.active { "Active" } else { "Quiet" };
+    let mut stats = vec![
+        format!(
+            "{} {}",
+            entry.meetings,
+            if entry.meetings == 1 {
+                "meeting"
+            } else {
+                "meetings"
+            }
+        ),
+        format!(
+            "{} open {}",
+            entry.open_tasks,
+            if entry.open_tasks == 1 {
+                "task"
+            } else {
+                "tasks"
+            }
+        ),
+    ];
+    if entry.overdue_tasks > 0 {
+        stats.push(format!("{} overdue", entry.overdue_tasks));
+    }
+    let stats_line = stats.join(" \u{b7} ");
+    let subtitle = if entry.description.is_empty() {
+        "No description yet".to_string()
+    } else {
+        entry.description.clone()
+    };
+    let pin_btn = button(
+        if entry.pinned { "Pinned" } else { "Pin" },
+        if entry.pinned {
+            ButtonVariant::Neutral
+        } else {
+            ButtonVariant::Ghost
+        },
+        p,
+    )
+    .key(format!("project-pin-{}", entry.id))
+    .on_press(move |s: &mut State| s.toggle_project_pin(pin_id.clone(), next_pinned));
+
+    let header = row()
+        .w_full()
+        .items_center()
+        .gap(Space::X8)
+        .child(dot(Space::X8, dot_color).a11y_hidden())
+        .child(roles::NAME.line(entry.name.clone(), p.ink).grow(Space::X1))
+        .child(chip(status_label, ChipVariant::Quiet, p))
+        .child(pin_btn);
+
+    let open_row = pressable(
+        col()
+            .w_full()
+            .gap(Space::X6)
+            .child(header)
+            .child(roles::SMALL.wrap(subtitle, p.soft))
+            .child(roles::META.line(
+                stats_line,
+                if entry.overdue_tasks > 0 {
+                    p.warn
+                } else {
+                    p.faint
+                },
+            )),
+    )
+    .key(format!("project-card-{}", entry.id))
+    .label(format!("Open project {}", entry.name))
+    .px(Space::X16)
+    .py(Space::X14)
+    .radius(Radius::CARD)
+    .hover(p.chip)
+    .on_press(move |s: &mut State| s.open_project_detail(Some(open_id.clone())));
+
+    cards::panel(p).w_full().child(open_row)
+}
+
+fn filter_bar(s: &State, p: Palette) -> El {
+    let segs = ProjectsFilter::ALL.into_iter().map(|f| {
+        let selected = s.projects_page.filter == f;
+        segment(
+            "projects-filter",
+            segment_label(f.label(), selected, SegmentedVariant::Regular, p),
+            None,
+            selected,
+            SegmentedVariant::Regular,
+            p,
+        )
+        .key(f.key())
+        .on_press(move |s: &mut State| s.projects_page.filter = f)
+    });
+    let mut bar = row()
+        .w_full()
+        .items_center()
+        .gap(Space::X12)
+        .child(segmented_track(segs, SegmentedVariant::Regular, p));
+    if !s.areas.catalog.areas.is_empty() || !s.areas.receipts.is_empty() {
+        bar = bar.child(
+            button("Manage areas", ButtonVariant::Ghost, p)
+                .key("projects-manage-areas")
+                .on_press(|s: &mut State| s.set_filter(Filter::Areas)),
+        );
+    }
+    bar
+}
+
+/// Renders the Projects & Areas directory page.
+pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool) -> El {
+    let all = project_entries(s);
+    let filtered: Vec<&ProjectEntry> = all
+        .iter()
+        .filter(|entry| match s.projects_page.filter {
+            ProjectsFilter::Active => entry.active,
+            ProjectsFilter::Quiet => !entry.active,
+            ProjectsFilter::All => true,
+        })
+        .collect();
+
+    let count_copy = format!(
+        "{} {}",
+        all.len(),
+        if all.len() == 1 {
+            "project"
+        } else {
+            "projects"
+        }
+    );
+    let new_btn = button("New project", ButtonVariant::Primary, p)
+        .key("projects-new-button")
+        .on_press(|s: &mut State| s.start_new_project_in_directory());
+
+    let mut body = col()
+        .key("projects-page")
+        .w_full()
+        .gap(Space::X16)
+        .pb(Space::X32)
+        .child(screen_header(
+            text("Projects")
+                .font(theme::display(theme::PAGE_TITLE))
+                .color(p.ink),
+            Some(roles::META.line(count_copy, p.faint)),
+            vec![new_btn],
+            p,
+        ))
+        .child(filter_bar(s, p));
+
+    if s.projects_page.creating {
+        body = body.child(create_card(s, k, p));
+    }
+
+    if filtered.is_empty() {
+        let cta = (!s.projects_page.creating).then(|| {
+            button("Create your first project", ButtonVariant::Primary, p)
+                .key("projects-empty-create")
+                .on_press(|s: &mut State| s.start_new_project_in_directory())
+        });
+        body = body.child(empty_state(
+            if all.is_empty() {
+                "No projects yet"
+            } else {
+                "No matching projects"
+            },
+            if all.is_empty() {
+                "Create a project to group meetings, tasks, decisions, and instructions."
+            } else {
+                "Switch to All to see quiet projects or create a new one."
+            },
+            cta,
+            p,
+        ));
+    } else {
+        let mut grouped: BTreeMap<String, Vec<&ProjectEntry>> = BTreeMap::new();
+        let mut unassigned = Vec::new();
+        for entry in filtered {
+            match &entry.area_name {
+                Some(area) => grouped.entry(area.clone()).or_default().push(entry),
+                None => unassigned.push(entry),
+            }
+        }
+        for (area_name, items) in grouped {
+            let mut section = col().w_full().gap(Space::X8).child(
+                row()
+                    .items_center()
+                    .gap(Space::X6)
+                    .child(icons::draw(&icons::FOLDERS, Size::AVATAR, p.faint).a11y_hidden())
+                    .child(roles::section(&area_name, Some(items.len()), p)),
+            );
+            for item in items {
+                section = section.child(project_card(item, p));
+            }
+            body = body.child(section);
+        }
+        if !unassigned.is_empty() {
+            let mut section = col().w_full().gap(Space::X8).child(
+                row()
+                    .items_center()
+                    .gap(Space::X6)
+                    .child(icons::draw(&icons::FOLDER, Size::AVATAR, p.faint).a11y_hidden())
+                    .child(roles::section(
+                        if s.areas.catalog.areas.is_empty() {
+                            "All projects"
+                        } else {
+                            "No area"
+                        },
+                        Some(unassigned.len()),
+                        p,
+                    )),
+            );
+            for item in unassigned {
+                section = section.child(project_card(item, p));
+            }
+            body = body.child(section);
+        }
+    }
+
+    wide_page_shell(narrow, body, p)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::nav::Page;
+    use sidenote::core::StateStore;
+
+    #[test]
+    fn directory_creates_project_and_opens_project_detail() {
+        let dir = tempfile::tempdir().unwrap();
+        let dev = serde_json::json!({"id": "4".repeat(32), "name": "dev-4"});
+        std::fs::write(
+            dir.path().join("device.json"),
+            serde_json::to_vec(&dev).unwrap(),
+        )
+        .unwrap();
+        let detect = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
+        let mut state = State::new_in(Some(StateStore::new(dir.path().to_path_buf())), false);
+        crate::ui::hex::SKIP_INSTALL_DETECT.set(detect);
+        state.config.features.projects = true;
+
+        state.open_projects();
+        assert!(state.page() == Page::Projects);
+        state.start_new_project_in_directory();
+        assert!(state.projects_page.creating);
+        state.projects_page.new_name.text = "Launch Q1".into();
+        state.submit_new_project_in_directory();
+
+        assert!(!state.projects_page.creating);
+        assert!(state.page() == Page::ProjectDetail);
+        assert_eq!(
+            state.hub.project_id.as_deref(),
+            Some(core::areas::project_id("Launch Q1").as_str())
+        );
+        let entries = project_entries(&state);
+        assert!(entries.iter().any(|e| e.name == "Launch Q1"));
+    }
+}
