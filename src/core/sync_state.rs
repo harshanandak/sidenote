@@ -1255,6 +1255,16 @@ pub(super) fn settle_versions(root: &Path, store: &str) -> io::Result<BTreeMap<K
         .collect()
 }
 
+/// Versions saved before compaction existed end in a journal id, which compaction replaces. A device
+/// never reuses a time within a store, so the time and device still identify the same edit.
+pub(super) fn same_settle_version(saved: &str, current: &str) -> bool {
+    let parse = |version| serde_json::from_str::<(u64, String, String)>(version).ok();
+    saved == current
+        || parse(saved)
+            .zip(parse(current))
+            .is_some_and(|(old, new)| device::valid_id(&old.2) && (old.0, old.1) == (new.0, new.1))
+}
+
 pub(super) fn settle_locks(root: &Path, stores: &BTreeSet<String>) -> io::Result<Vec<fs::File>> {
     stores
         .iter()
