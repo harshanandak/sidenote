@@ -13,7 +13,6 @@ const WAIT_W: f32 = 84.0;
 const DIS_W: f32 = 84.0;
 const NAME_MIN_W: f32 = 64.0;
 const COMPACT_AT: f32 = 700.0;
-const PROJECT_AT: f32 = 800.0;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct PersonRow {
@@ -478,7 +477,7 @@ pub(super) fn fact_row(fact: &Fact<'_>, key: &str, p: Palette) -> El {
     .key(format!("{key}-{id}"))
     .label(format!("Open the claim: {claim}"))
     .radius(Radius::ROW)
-    .hover(p.hit)
+    .hover(p.chip)
     .on_press(move |s: &mut State| s.open_memory_detail(&id, s.memory.diary_claim_only))
 }
 
@@ -530,16 +529,11 @@ fn pane(s: &State, entry: &PersonRow, p: Palette) -> El {
         "{} waiting \u{b7} {} remembered",
         entry.waiting, entry.remembered
     );
-    let mut shell = col()
+    let mut shell = crate::ui::cards::panel(p)
         .key("memory-ledger-pane")
-        .w_full()
-        .min_w(Space::X0)
         .gap(Space::X12)
-        .px(Space::X12)
-        .py(Space::X12)
-        .radius(Radius::CARD)
-        .fill(p.card)
-        .border(Space::X1, p.line)
+        .px(Space::X14)
+        .py(Space::X14)
         .child(
             row()
                 .w_full()
@@ -714,7 +708,6 @@ pub(super) fn body(s: &State, width: f32, p: Palette) -> El {
     if rows.is_empty() {
         let lay = Lay {
             compact: width < COMPACT_AT,
-            project: width >= PROJECT_AT,
         };
         return if layout::pending_only(m.tab) {
             deck::body(s, lay, width, p)
@@ -802,6 +795,7 @@ pub(super) fn body(s: &State, width: f32, p: Palette) -> El {
         .w_full()
         .min_w(Space::X0)
         .mt(Space::X10)
+        .gap(Space::X8)
         .focusable(true)
         .role("group")
         .label(format!(
@@ -810,6 +804,10 @@ pub(super) fn body(s: &State, width: f32, p: Palette) -> El {
         ))
         .focus_return("memory-layout-Ledger")
         .on_key(key)
+        .child(roles::META.wrap(
+            "Memories grouped by person. Select someone to inspect or approve what SideNote remembers.",
+            p.soft,
+        ))
         .child(inner)
 }
 
@@ -1049,7 +1047,7 @@ mod tests {
         );
         assert_eq!(
             layout::effective_layout(memory.layout_choice, memory.tab, false),
-            layout::EffectiveLayout::Matrix
+            layout::EffectiveLayout::List
         );
     }
 
