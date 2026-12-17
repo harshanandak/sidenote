@@ -302,9 +302,35 @@ fn is_hash_file(name: &str) -> bool {
         .is_some_and(|hash| hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
-fn cached_matches(path: &Path, expected_len: u64) -> bool {
-    super::file_reads::checked_metadata(path)
-        .is_ok_and(|meta| super::file_reads::regular(&meta) && meta.len() == expected_len)
+fn reuse_cached(path: &Path, expected_len: u64, now: SystemTime) -> bool {
+    let Ok(meta) = super::file_reads::checked_metadata(path) else {
+        return false;
+    };
+    if !super::file_reads::regular(&meta) || meta.len() != expected_len {
+        return false;
+    }
+    let mut open = std::fs::OpenOptions::new();
+    open.write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        open.custom_flags(libc::O_NOFOLLOW);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        open.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let Ok(file) = open.open(path) else {
+        return false;
+    };
+    let Ok(opened) = file.metadata() else {
+        return false;
+    };
+    if !super::file_reads::regular(&opened) || opened.len() != expected_len {
+        return false;
+    }
+    file.set_modified(now).is_ok()
 }
 
 fn raw_matches_resolved(raw_path: &Path, resolved: &str) -> bool {
@@ -439,6 +465,7 @@ fn prepare_context_in<'a>(
     let mut dir_ready = false;
     let mut written = 0usize;
 
+    let now = SystemTime::now();
     for slot in &context.transcripts {
         let id_key = safe_id(&slot.id);
         active_ids.insert(id_key.clone());
@@ -448,7 +475,7 @@ fn prepare_context_in<'a>(
         let file_name = format!("{}.md", content_hash(&slot.id, &slot.resolved));
         let meeting_dir = cache_dir.join(&id_key);
         let cache_path = meeting_dir.join(&file_name);
-        if !cached_matches(&cache_path, slot.resolved.len() as u64) {
+        if !reuse_cached(&cache_path, slot.resolved.len() as u64, now) {
             let raw_path = slot.folder.join("english-transcript.md");
             if raw_matches_resolved(&raw_path, &slot.resolved) {
                 continue;
@@ -484,7 +511,7 @@ fn prepare_context_in<'a>(
         }
     }
 
-    prune_cache_at(state, &keep, &active_ids, SystemTime::now());
+    prune_cache_at(state, &keep, &active_ids, now);
 
     if replacements.is_empty() {
         return Ok((Cow::Borrowed(&context.text), written));
@@ -1144,5 +1171,48 @@ mod tests {
         prune_cache_at(root, &HashSet::new(), &HashSet::new(), later);
         assert!(cache_files(root).is_empty());
         assert!(!root.join(TRANSCRIPTS_DIR).exists());
+    }
+
+    #[test]
+    fn reusing_cached_transcript_refreshes_expiry_against_prune_expired() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let hex = root.join("hex");
+        let raw = "[00:00:01.000] s1 (English): Release decision\n";
+        let folder = write_single_meeting(
+            &hex,
+            "1000-1",
+            1_700_000_000_000,
+            json!([{"id": "s1", "name": "Alice", "from": "call_app"}]),
+            "Release check",
+            raw,
+        );
+        let meeting = Meeting::load(&folder).unwrap();
+        let context = all_context(
+            &[meeting],
+            &[],
+            &Pipeline::default(),
+            &Projects::default(),
+            today(),
+            CONTEXT_CAP,
+        );
+        prepare_context_in(root, &context).unwrap();
+        let cached = cache_files(root);
+        assert_eq!(cached.len(), 1);
+
+        let nearly_expired = SystemTime::now() - CACHE_TTL + Duration::from_secs(5);
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&cached[0])
+            .unwrap()
+            .set_modified(nearly_expired)
+            .unwrap();
+
+        let (_, writes) = prepare_context_in(root, &context).unwrap();
+        assert_eq!(writes, 0);
+
+        let past_old_expiry = SystemTime::now() + Duration::from_secs(30);
+        prune_cache_at(root, &HashSet::new(), &HashSet::new(), past_old_expiry);
+        assert_eq!(cache_files(root), cached);
     }
 }
