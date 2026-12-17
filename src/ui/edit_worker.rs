@@ -1013,11 +1013,12 @@ mod tests {
                     sidenote::core::graph::key::<sidenote::core::graph::PersonName>(&["p1"])?,
                     |n| n.display_name = "Avery".into(),
                 )
+                .map(drop)
             }),
         });
         state.publish_edit(super::Job::Org {
             store: store.clone(),
-            run: Box::new(|ts| ts.update_org("o1", |o| o.name = "Acme".into())),
+            run: Box::new(|ts| ts.update_org("o1", |o| o.name = "Acme".into()).map(drop)),
         });
         state.publish_edit(super::Job::ProjectMeta {
             store: store.clone(),
