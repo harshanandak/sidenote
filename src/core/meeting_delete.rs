@@ -370,6 +370,7 @@ impl Storage {
             "router-work",
             "evidence",
             "joined-transcripts",
+            "ask-transcripts",
         ] {
             let relative = PathBuf::from("local").join(directory).join(id);
             self.member(relative, false, members)?;

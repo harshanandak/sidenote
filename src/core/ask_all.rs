@@ -49,6 +49,7 @@ pub const SUGGESTIONS: &[&str] = &[
 #[derive(Clone, Debug)]
 struct TranscriptSlot {
     id: String,
+    local: bool,
     folder: PathBuf,
     resolved: String,
     raw_path: String,
@@ -189,6 +190,7 @@ fn block(m: &Meeting, items: &[&TaskItem], project: Option<&str>) -> (String, Tr
     out.push_str(&format!("Summary (JSON): {summary}\n"));
     let slot = TranscriptSlot {
         id: m.id.clone(),
+        local: m.device.is_none(),
         folder: m.folder.clone(),
         resolved: m.transcript_raw.clone(),
         raw_path,
@@ -295,11 +297,9 @@ fn content_hash(id: &str, resolved: &str) -> String {
     hash.finalize().to_hex()[..16].to_owned()
 }
 
-fn parse_cache_name(name: &str) -> Option<&str> {
-    let stem = name.strip_suffix(".md")?;
-    let (id, hash) = stem.rsplit_once('-')?;
-    (!id.is_empty() && hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_hexdigit()))
-        .then_some(id)
+fn is_hash_file(name: &str) -> bool {
+    name.strip_suffix(".md")
+        .is_some_and(|hash| hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 fn cached_matches(path: &Path, expected_len: u64) -> bool {
@@ -318,11 +318,11 @@ fn raw_matches_resolved(raw_path: &Path, resolved: &str) -> bool {
         .is_ok_and(|bytes| bytes.as_ref() == resolved.as_bytes())
 }
 
-fn ensure_cache_dir(cache_dir: &Path) -> io::Result<()> {
-    if super::file_reads::directory(cache_dir) {
+fn ensure_real_dir(dir: &Path) -> io::Result<()> {
+    if super::file_reads::directory(dir) {
         return Ok(());
     }
-    match std::fs::symlink_metadata(cache_dir) {
+    match std::fs::symlink_metadata(dir) {
         Ok(_) => {
             return Err(super::store_io::invalid(
                 "Unsafe Ask transcript cache folder",
@@ -331,8 +331,8 @@ fn ensure_cache_dir(cache_dir: &Path) -> io::Result<()> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(error),
     }
-    std::fs::create_dir_all(cache_dir)?;
-    if !super::file_reads::directory(cache_dir) {
+    std::fs::create_dir_all(dir)?;
+    if !super::file_reads::directory(dir) {
         return Err(super::store_io::invalid(
             "Unsafe Ask transcript cache folder",
         ));
@@ -340,16 +340,21 @@ fn ensure_cache_dir(cache_dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Removes suppressed or expired cached transcripts independently of Ask requests.
+pub(super) fn prune_expired(state: &Path) {
+    prune_cache_at(state, &HashSet::new(), &HashSet::new(), SystemTime::now());
+}
+
 /// Removes deleted, superseded, expired, or excess cached transcript copies without touching
 /// in-flight temporary files written by `store_io::atomic_write`.
-fn prune_cache(
+fn prune_cache_at(
     state: &Path,
-    cache_dir: &Path,
-    keep: &HashSet<String>,
+    keep: &HashSet<(String, String)>,
     active_ids: &HashSet<String>,
     now: SystemTime,
 ) {
-    if !super::file_reads::directory(cache_dir) {
+    let cache_dir = state.join(TRANSCRIPTS_DIR);
+    if !super::file_reads::directory(&cache_dir) {
         return;
     }
     let suppressed: HashSet<String> = super::meeting_delete::suppressed_ids(state)
@@ -357,42 +362,60 @@ fn prune_cache(
         .into_iter()
         .map(|id| safe_id(&id))
         .collect();
-    let Ok(entries) = std::fs::read_dir(cache_dir) else {
+    let Ok(meeting_dirs) = std::fs::read_dir(&cache_dir) else {
         return;
     };
-    let mut deferred: Vec<(SystemTime, PathBuf)> = Vec::new();
-    for entry in entries.take(super::file_reads::ENTRIES_MAX).flatten() {
-        let name = entry.file_name();
-        let Some(name) = name.to_str() else {
+    let mut deferred: Vec<(SystemTime, PathBuf, PathBuf)> = Vec::new();
+    for dir_entry in meeting_dirs.take(super::file_reads::ENTRIES_MAX).flatten() {
+        let dir_path = dir_entry.path();
+        if !super::file_reads::directory(&dir_path) {
+            continue;
+        }
+        let dir_name = dir_entry.file_name();
+        let Some(entry_id) = dir_name.to_str() else {
             continue;
         };
-        if keep.contains(name) {
-            continue;
-        }
-        let Some(entry_id) = parse_cache_name(name) else {
+        let Ok(files) = std::fs::read_dir(&dir_path) else {
             continue;
         };
-        let path = entry.path();
-        if suppressed.contains(entry_id) || active_ids.contains(entry_id) {
-            let _ = std::fs::remove_file(&path);
-            continue;
+        for file_entry in files.take(super::file_reads::ENTRIES_MAX).flatten() {
+            let file_name = file_entry.file_name();
+            let Some(file_name) = file_name.to_str() else {
+                continue;
+            };
+            if !is_hash_file(file_name) {
+                continue;
+            }
+            if keep.contains(&(entry_id.to_owned(), file_name.to_owned())) {
+                continue;
+            }
+            let file_path = file_entry.path();
+            if suppressed.contains(entry_id) || active_ids.contains(entry_id) {
+                let _ = std::fs::remove_file(&file_path);
+                continue;
+            }
+            let modified = file_entry
+                .metadata()
+                .and_then(|meta| meta.modified())
+                .unwrap_or(SystemTime::UNIX_EPOCH);
+            if now.duration_since(modified).unwrap_or_default() >= CACHE_TTL {
+                let _ = std::fs::remove_file(&file_path);
+            } else {
+                deferred.push((modified, file_path, dir_path.clone()));
+            }
         }
-        let modified = entry
-            .metadata()
-            .and_then(|meta| meta.modified())
-            .unwrap_or(SystemTime::UNIX_EPOCH);
-        if now.duration_since(modified).unwrap_or_default() >= CACHE_TTL {
-            let _ = std::fs::remove_file(&path);
-        } else {
-            deferred.push((modified, path));
-        }
+        let _ = std::fs::remove_dir(&dir_path);
     }
     let total = keep.len() + deferred.len();
     if total > CACHE_MAX_FILES {
-        deferred.sort_by_key(|(modified, _)| *modified);
-        for (_, path) in deferred.into_iter().take(total - CACHE_MAX_FILES) {
-            let _ = std::fs::remove_file(path);
+        deferred.sort_by_key(|(modified, _, _)| *modified);
+        for (_, file_path, dir_path) in deferred.into_iter().take(total - CACHE_MAX_FILES) {
+            let _ = std::fs::remove_file(file_path);
+            let _ = std::fs::remove_dir(dir_path);
         }
+    }
+    if keep.is_empty() {
+        let _ = std::fs::remove_dir(&cache_dir);
     }
 }
 
@@ -404,6 +427,11 @@ fn prepare_context_in<'a>(
     context: &'a AllContext,
 ) -> Result<(Cow<'a, str>, usize), String> {
     let cache_dir = state.join(TRANSCRIPTS_DIR);
+    let suppressed: HashSet<String> = super::meeting_delete::suppressed_ids(state)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|id| safe_id(&id))
+        .collect();
     let mut keep = HashSet::new();
     let mut active_ids = HashSet::with_capacity(context.transcripts.len());
     let mut replacements: Vec<(Range<usize>, String)> = Vec::new();
@@ -414,26 +442,40 @@ fn prepare_context_in<'a>(
     for slot in &context.transcripts {
         let id_key = safe_id(&slot.id);
         active_ids.insert(id_key.clone());
-        if slot.resolved.is_empty() {
+        if slot.resolved.is_empty() || suppressed.contains(&id_key) {
             continue;
         }
-        let file_name = format!("{id_key}-{}.md", content_hash(&slot.id, &slot.resolved));
-        let cache_path = cache_dir.join(&file_name);
+        let file_name = format!("{}.md", content_hash(&slot.id, &slot.resolved));
+        let meeting_dir = cache_dir.join(&id_key);
+        let cache_path = meeting_dir.join(&file_name);
         if !cached_matches(&cache_path, slot.resolved.len() as u64) {
             let raw_path = slot.folder.join("english-transcript.md");
             if raw_matches_resolved(&raw_path, &slot.resolved) {
                 continue;
             }
+            let _claim = if slot.local {
+                match super::meeting_delete::claim_write(state, &slot.id) {
+                    Ok(Some(claim)) => Some(claim),
+                    Ok(None) => continue,
+                    Err(error) if error.kind() == io::ErrorKind::InvalidInput => None,
+                    Err(error) if super::meeting_delete::busy(&error) => continue,
+                    Err(_) => return Err("Could not prepare meeting transcripts for Ask.".into()),
+                }
+            } else {
+                None
+            };
             if !dir_ready {
-                ensure_cache_dir(&cache_dir)
+                ensure_real_dir(&cache_dir)
                     .map_err(|_| "Could not prepare meeting transcripts for Ask.")?;
                 dir_ready = true;
             }
+            ensure_real_dir(&meeting_dir)
+                .map_err(|_| "Could not prepare meeting transcripts for Ask.")?;
             super::store_io::atomic_write(&cache_path, slot.resolved.as_bytes())
                 .map_err(|_| "Could not prepare meeting transcripts for Ask.")?;
             written += 1;
         }
-        keep.insert(file_name);
+        keep.insert((id_key, file_name));
         if let Some(offset) = prefix {
             let range = (offset + slot.path_range.start)..(offset + slot.path_range.end);
             if context.text.get(range.clone()) == Some(slot.raw_path.as_str()) {
@@ -442,7 +484,7 @@ fn prepare_context_in<'a>(
         }
     }
 
-    prune_cache(state, &cache_dir, &keep, &active_ids, SystemTime::now());
+    prune_cache_at(state, &keep, &active_ids, SystemTime::now());
 
     if replacements.is_empty() {
         return Ok((Cow::Borrowed(&context.text), written));
@@ -640,11 +682,22 @@ mod tests {
         let Ok(entries) = fs::read_dir(dir) else {
             return Vec::new();
         };
-        let mut files: Vec<PathBuf> = entries
-            .flatten()
-            .map(|entry| entry.path())
-            .filter(|path| path.is_file())
-            .collect();
+        let mut files = Vec::new();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                if let Ok(nested) = fs::read_dir(path) {
+                    files.extend(
+                        nested
+                            .flatten()
+                            .map(|item| item.path())
+                            .filter(|item| item.is_file()),
+                    );
+                }
+            } else if path.is_file() {
+                files.push(path);
+            }
+        }
         files.sort();
         files
     }
@@ -989,5 +1042,107 @@ mod tests {
             warm_writes,
             warm_elapsed.as_secs_f64() * 1000.0,
         );
+    }
+
+    #[test]
+    fn deleting_a_meeting_recycles_and_purges_cached_transcript_without_another_ask() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let state = root.join("state");
+        let hex = root.join("hex");
+        fs::create_dir_all(&state).unwrap();
+        let raw = "[00:00:01.000] s1 (English): Release decision\n";
+        let folder = write_single_meeting(
+            &hex,
+            "1000-1",
+            1_700_000_000_000,
+            json!([{"id": "s1", "name": "Alice", "from": "call_app"}]),
+            "Release check",
+            raw,
+        );
+
+        let meeting = Meeting::load(&folder).unwrap();
+        let context = all_context(
+            &[meeting],
+            &[],
+            &Pipeline::default(),
+            &Projects::default(),
+            today(),
+            CONTEXT_CAP,
+        );
+        prepare_context_in(&state, &context).unwrap();
+        let cached = cache_files(&state);
+        assert_eq!(cached.len(), 1);
+        assert!(cached[0].starts_with(state.join(TRANSCRIPTS_DIR).join("1000-1")));
+
+        let storage = super::super::meeting_delete::Storage::new(&hex, &state).unwrap();
+        let deleted_ms = 1_700_000_060_000i64;
+        let receipt = storage
+            .delete(
+                "1000-1",
+                "Meeting 1000-1".into(),
+                deleted_ms,
+                |_| Ok(super::super::meeting_delete::Eligibility::Ready),
+                |_| Ok(()),
+            )
+            .unwrap();
+        assert!(cache_files(&state).is_empty());
+        assert!(!state.join(TRANSCRIPTS_DIR).join("1000-1").exists());
+
+        storage.restore(&receipt).unwrap();
+        assert_eq!(cache_files(&state), cached);
+
+        let receipt = storage
+            .delete(
+                "1000-1",
+                "Meeting 1000-1".into(),
+                deleted_ms,
+                |_| Ok(super::super::meeting_delete::Eligibility::Ready),
+                |_| Ok(()),
+            )
+            .unwrap();
+        assert!(cache_files(&state).is_empty());
+        let thirty_days_ms = 30 * 24 * 60 * 60 * 1000i64;
+        assert!(
+            storage
+                .purge(&receipt, deleted_ms + thirty_days_ms)
+                .unwrap()
+        );
+        let recycled_tx = state.join("local/deleted-meetings").join(&receipt);
+        for entry in fs::read_dir(recycled_tx).unwrap().flatten() {
+            assert_eq!(entry.file_name(), "receipt.json");
+        }
+    }
+
+    #[test]
+    fn prune_cache_at_removes_ttl_expired_entries_and_empty_cache_dir_without_ask() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let hex = root.join("hex");
+        let raw = "[00:00:01.000] s1 (English): Release decision\n";
+        let folder = write_single_meeting(
+            &hex,
+            "1000-1",
+            1_700_000_000_000,
+            json!([{"id": "s1", "name": "Alice", "from": "call_app"}]),
+            "Release check",
+            raw,
+        );
+        let meeting = Meeting::load(&folder).unwrap();
+        let context = all_context(
+            &[meeting],
+            &[],
+            &Pipeline::default(),
+            &Projects::default(),
+            today(),
+            CONTEXT_CAP,
+        );
+        prepare_context_in(root, &context).unwrap();
+        assert_eq!(cache_files(root).len(), 1);
+
+        let later = SystemTime::now() + CACHE_TTL + Duration::from_secs(1);
+        prune_cache_at(root, &HashSet::new(), &HashSet::new(), later);
+        assert!(cache_files(root).is_empty());
+        assert!(!root.join(TRANSCRIPTS_DIR).exists());
     }
 }
