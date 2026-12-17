@@ -12,11 +12,18 @@ fn shown(s: &mut State) -> Vec<String> {
     let mut shown = Vec::new();
     for _ in 0..8 {
         crate::ui::poll(s, 0.0, &mut Tx::default());
-        let Some((words, until)) = &mut s.toast else {
+        let Some((words, _)) = &s.toast else {
             break;
         };
-        shown.push(words.clone());
-        *until = Instant::now();
+        let words = words.clone();
+        crate::ui::poll(s, 0.0, &mut Tx::default());
+        assert_eq!(
+            s.toast.as_ref().map(|(shown, _)| shown.as_str()),
+            Some(words.as_str()),
+            "a live toast was replaced before it expired"
+        );
+        shown.push(words);
+        s.toast.as_mut().unwrap().1 = Instant::now();
     }
     shown
 }
@@ -60,7 +67,7 @@ fn a_result_and_the_memory_toasts_waiting_with_it_are_all_shown() {
     s.memory.settle_pending_toast = Some(("Settled".into(), "id".into(), false));
     s.memory.bulk_pending_toast = Some(("Accepted 3.".into(), true));
     let shown = shown(&mut s);
-    for words in ["Result", "Settled", "Accepted 3."] {
+    for words in ["Accepted 2.", "Result", "Settled", "Accepted 3."] {
         assert!(shown.iter().any(|shown| shown == words), "{shown:?}");
     }
     isolated_process::acknowledge_pass();

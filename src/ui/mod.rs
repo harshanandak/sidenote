@@ -2854,19 +2854,14 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         changed = true;
     }
     changed |= s.transcribe_tick(tx);
-    if s.delete_ui.undo.is_none()
+    if s.toast_slot_free()
         && let Some((message, id, redo)) = s.memory.settle_pending_toast.take()
     {
-        s.show_toast(message, tx);
+        s.show_toast_for(message, std::time::Duration::from_secs(8), tx);
         s.memory.settle_toast_action = Some((id, redo));
-        if let Some((_, until)) = &mut s.toast {
-            *until = std::time::Instant::now() + std::time::Duration::from_secs(8);
-        }
-        tx.wake_after(std::time::Duration::from_secs(8));
         changed = true;
     }
-    if s.delete_ui.undo.is_none()
-        && s.memory.settle_toast_action.is_none()
+    if s.toast_slot_free()
         && let Some((message, action)) = s.memory.bulk_pending_toast.take()
     {
         s.show_toast_for(message, std::time::Duration::from_secs(30), tx);
