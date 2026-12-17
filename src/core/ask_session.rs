@@ -408,9 +408,14 @@ fn plan_turn(session: &Session, prompt: &Prompt, target: &Answerer) -> TurnPlan 
             false,
         )
     };
-    if session.sent_chars.saturating_add(text.chars().count()) > PROMPT_SESSION_CAP {
-        text = full();
-        fresh_session = true;
+    let sent = session.sent_chars.saturating_add(text.chars().count());
+    if !fresh_session && sent > PROMPT_SESSION_CAP {
+        // A prompt that is itself near the cap would otherwise restart the agent on every turn.
+        let whole = full();
+        if sent > whole.chars().count().saturating_mul(2) {
+            text = whole;
+            fresh_session = true;
+        }
     }
     TurnPlan {
         text,
@@ -1329,6 +1334,27 @@ mod tests {
         assert!(plan_turn(&session, &deleted, &target).fresh_session);
         session.sent_chars = PROMPT_SESSION_CAP;
         assert!(plan_turn(&session, &followup, &target).fresh_session);
+
+        let large = "x".repeat(PROMPT_SESSION_CAP + 1);
+        session.carried = Some(Carried::after(
+            &Prompt::new(large.clone(), &base),
+            "answer two",
+        ));
+        session.sent_chars = large.len();
+        let plan = plan_turn(&session, &Prompt::new(large, &elsewhere), &target);
+        assert!(!plan.fresh_session, "a long meeting keeps its session");
+        assert!(plan.text.len() < 1_000);
+
+        session.carried = Some(Carried::after(&prompt, "answer two"));
+        session.sent_chars = 0;
+        let mut many = elsewhere[..4].to_vec();
+        many.extend((0..20).map(|_| message("user", &"y".repeat(4_000))));
+        let plan = plan_turn(&session, &Prompt::new(stable.into(), &many), &target);
+        assert!(!plan.fresh_session);
+        assert!(
+            plan.text
+                .contains("(8 earlier messages left out for size.)")
+        );
     }
 
     #[test]

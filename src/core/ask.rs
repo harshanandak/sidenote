@@ -138,7 +138,8 @@ impl Prompt {
         target: Option<&Answerer>,
     ) -> String {
         let mut out = String::new();
-        let added = render_history(&self.history, 0, start.max(self.left_out), target);
+        let from = start.max(self.left_out);
+        let added = render_history(&self.history, from - start, from, target);
         let notes_changed = self.live_notes != *old_notes;
         let transcript_changed = self.live_transcript != *old_transcript;
         if self.history.len().saturating_sub(start) > 1 || notes_changed || transcript_changed {
@@ -276,7 +277,8 @@ fn handoff(messages: &[Message], target: Option<&Answerer>) -> Option<String> {
         .runner
         .as_deref()
         .is_some_and(|runner| runner != target.name);
-    let model_differs = earlier.requested_model != target.requested_model;
+    let asked_for = |model: &Option<String>| model.clone().filter(|model| !model.trim().is_empty());
+    let model_differs = asked_for(&earlier.requested_model) != asked_for(&target.requested_model);
     if !agent_differs && !model_differs {
         return None;
     }
@@ -300,7 +302,7 @@ fn handoff(messages: &[Message], target: Option<&Answerer>) -> Option<String> {
     Some(format!(
         "<handoff>
 Earlier answers were written by {who}.
-{} is taking over; the context above is complete and authoritative.
+{} is taking over; trust the context in this prompt over those answers.
 {files}
 The goal is the last message.
 </handoff>",
