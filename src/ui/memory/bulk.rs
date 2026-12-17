@@ -381,6 +381,9 @@ impl State {
             .spawn_worker(move |store| crate::ui::Event::MemoryBulkUndone(run_undo(&store, &undo)))
         {
             self.memory.last_decision = rollback;
+        } else if self.memory.bulk_toast_action {
+            self.toast = None;
+            self.memory.bulk_toast_action = false;
         }
     }
 
@@ -403,6 +406,10 @@ impl State {
         let with_undo = !done.undo.is_empty();
         if with_undo {
             self.memory.last_decision = std::mem::take(&mut done.undo);
+        }
+        if self.memory.bulk_toast_action {
+            self.toast = None;
+            self.memory.bulk_toast_action = false;
         }
         self.memory.bulk_pending_toast = Some((text, with_undo));
         self.refresh_memory(false);

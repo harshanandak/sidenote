@@ -1572,7 +1572,7 @@ mod tests {
         use crate::ui::{self, isolated_process, memory::sample_proposal, theme};
         use rune::{Env, Runtime, text::TextSystem};
         use sidenote::core::memory::{MemoryFile, MigrationInfo, ProposalOp};
-        use std::{fs, time::Instant};
+        use std::fs;
 
         let name = format!("ui::diary::tests::{name}");
         if isolated_process::run("SIDENOTE_DIARY_PROPOSAL_TEST", &name, |root| {
@@ -1620,17 +1620,10 @@ mod tests {
             rt.update(|_, tx| tx.focus(key, true));
             rt.frame(0.0);
             rt.key(Key::Text(" ".into()).into());
-            let deadline = Instant::now() + std::time::Duration::from_secs(2);
-            loop {
-                rt.frame(0.0);
-                rt.settle_all();
-                rt.frame(0.0);
-                if !rt.state.memory.refresh_pending {
-                    break;
-                }
-                assert!(Instant::now() < deadline, "Memory refresh timed out");
-                std::thread::sleep(std::time::Duration::from_millis(1));
-            }
+            ui::memory::wait_for_workers(&mut rt);
+            rt.frame(0.0);
+            rt.settle_all();
+            rt.frame(0.0);
         }
         let (tab, id) = if mixed {
             (Tab::Review, "sample")

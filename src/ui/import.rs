@@ -298,13 +298,9 @@ impl State {
         };
     }
 
-    /// Shows the result once it would not replace an Undo toast. True when the window must
-    /// draw again.
+    /// Shows the result once no toast is up. True when the window must draw again.
     pub(super) fn import_tick(&mut self, tx: &mut Tx) -> bool {
-        if self.delete_ui.undo.is_some()
-            || self.memory.settle_toast_action.is_some()
-            || self.memory.bulk_toast_action
-        {
+        if !self.toast_slot_free() {
             return false;
         }
         let Some(text) = self.import.pending_toast.take() else {
