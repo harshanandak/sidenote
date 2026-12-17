@@ -449,7 +449,7 @@ impl OfflineGgufSession {
                 Cow::Borrowed(part)
             };
             let (run_result, part_salvaged) = self.run(&padded, options, RunKind::Transcript);
-            let transcript = match run_result {
+            let mut transcript = match run_result {
                 Ok(transcript) => transcript,
                 Err(error) => match error.partial() {
                     Some(partial) => {
@@ -463,6 +463,7 @@ impl OfflineGgufSession {
             if unheard && sidenote_recorder::silence_phrase::is_silence_phrase(&transcript.text) {
                 continue;
             }
+            drop_subtitle_credit(&mut transcript);
             if timed.language.is_none() {
                 timed.language = transcript.language.clone();
             }
@@ -784,6 +785,56 @@ fn drop_prompt_echo(transcript: &mut transcribe_cpp::Transcript, prompt: &str) {
         .collect::<Vec<_>>()
         .join(" ");
     transcript.segments = segments;
+}
+
+/// Removes a subtitle credit the model appended to the end of the clip
+/// (`silence_phrase`, Hex #1141) from the text, the last segments, and their
+/// words. The credit is found in the whole text, so one split across segments
+/// goes too.
+fn drop_subtitle_credit(transcript: &mut transcribe_cpp::Transcript) {
+    use sidenote_recorder::silence_phrase::{strip, token_count, without_last_tokens};
+    let Some((text, mut removed)) = strip(&transcript.text) else {
+        return;
+    };
+    transcript.text = text;
+    while removed > 0
+        && let Some(segment) = transcript.segments.last_mut()
+    {
+        let tokens = token_count(&segment.text);
+        if tokens > removed {
+            segment.text = without_last_tokens(&segment.text, removed);
+            break;
+        }
+        removed -= tokens;
+        let first = (segment.first_word.max(0) as usize).min(transcript.words.len());
+        transcript.words.truncate(first);
+        transcript.segments.pop();
+    }
+    if transcript.segments.is_empty() && transcript.text.is_empty() {
+        transcript.words.clear();
+        return;
+    }
+    let last_segment = transcript.segments.last_mut();
+    let floor = last_segment
+        .as_ref()
+        .map_or(0, |segment| segment.first_word.max(0) as usize);
+    let mut popped = 0;
+    while removed > 0 && transcript.words.len() > floor {
+        let Some(word) = transcript.words.last_mut() else {
+            break;
+        };
+        let tokens = token_count(&word.text);
+        if tokens > removed {
+            word.text = without_last_tokens(&word.text, removed);
+            break;
+        }
+        removed -= tokens;
+        transcript.words.pop();
+        popped += 1;
+    }
+    if let Some(segment) = last_segment {
+        segment.n_words = (segment.n_words - popped).max(0);
+    }
 }
 
 /// The one ASR model a worker process holds, loaded for a `Load` request and
@@ -1246,6 +1297,42 @@ mod tests {
         assert_eq!(mixed.text, "Let's ship it.");
         assert_eq!(mixed.segments.len(), 1);
         assert_eq!(words(&mixed), ["Let's", "ship", "it."]);
+    }
+
+    #[test]
+    fn a_trailing_subtitle_credit_is_dropped_from_text_segments_and_words() {
+        let mut own = transcript(&["On se voit demain.", "Sous-titrage Société Radio-Canada"]);
+        drop_subtitle_credit(&mut own);
+        assert_eq!(own.text, "On se voit demain.");
+        assert_eq!(own.segments.len(), 1);
+        assert_eq!(words(&own), ["On", "se", "voit", "demain."]);
+
+        let mut joined = transcript(&["On se voit demain. Sous-titrage Société Radio-Canada"]);
+        drop_subtitle_credit(&mut joined);
+        assert_eq!(joined.text, "On se voit demain.");
+        assert_eq!(joined.segments[0].text, "On se voit demain.");
+        assert_eq!(joined.segments[0].n_words, 4);
+        assert_eq!(words(&joined), ["On", "se", "voit", "demain."]);
+
+        let mut split = transcript(&["On se voit demain. Sous-titrage", "Société Radio-Canada"]);
+        drop_subtitle_credit(&mut split);
+        assert_eq!(split.text, "On se voit demain.");
+        assert_eq!(split.segments.len(), 1);
+        assert_eq!(split.segments[0].text, "On se voit demain.");
+        assert_eq!(split.segments[0].n_words, 4);
+        assert_eq!(words(&split), ["On", "se", "voit", "demain."]);
+
+        let mut spaceless = transcript(&["会议改到明天。谢谢观看。"]);
+        drop_subtitle_credit(&mut spaceless);
+        assert_eq!(spaceless.text, "会议改到明天。");
+        assert_eq!(spaceless.segments[0].text, "会议改到明天。");
+        assert_eq!(spaceless.segments[0].n_words, 1);
+        assert_eq!(words(&spaceless), ["会议改到明天。"]);
+
+        let mut speech = transcript(&["Sous-titrage Société Radio-Canada, c'est la fin."]);
+        let before = speech.clone();
+        drop_subtitle_credit(&mut speech);
+        assert_eq!(speech, before);
     }
 
     #[test]

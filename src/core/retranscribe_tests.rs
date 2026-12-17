@@ -417,6 +417,40 @@ fn a_copy_too_long_once_the_parts_are_joined_undoes_the_swap() {
     assert_eq!(text(view.join(READABLE)), joined);
 }
 
+/// A process being started holds copies of every open file until it execs.
+#[cfg(unix)]
+#[test]
+fn a_finished_run_frees_the_lock_while_a_process_is_starting() {
+    use std::{
+        io::{Read, Write},
+        os::unix::{net::UnixStream, process::CommandExt},
+        process::Command,
+    };
+    let root = tempfile::tempdir().unwrap();
+    let run = exclusive(root.path()).ok().unwrap();
+    let (mut forked, child_forked) = UnixStream::pair().unwrap();
+    let (mut finish, child_finish) = UnixStream::pair().unwrap();
+    let starting = std::thread::spawn(move || {
+        let mut command = Command::new("true");
+        // SAFETY: the closure only reads and writes sockets opened before the fork.
+        unsafe {
+            command.pre_exec(move || {
+                (&child_forked).write_all(&[1])?;
+                (&child_finish).read_exact(&mut [0])
+            });
+        }
+        command.status().unwrap()
+    });
+    forked.read_exact(&mut [0]).unwrap();
+    let held = exclusive(root.path()).is_err();
+    drop(run);
+    let next = exclusive(root.path()).map(drop);
+    finish.write_all(&[1]).unwrap();
+    assert!(starting.join().unwrap().success());
+    assert!(held);
+    assert_eq!(next, Ok(()));
+}
+
 /// A meeting the router takes, with routing on for `languages`.
 fn routable(f: &Fixture, languages: &[&str], mode: &str) -> Meeting {
     let (root, meeting) = (f.root.path(), f.plain());
