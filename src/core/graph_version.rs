@@ -20,10 +20,14 @@ struct Marker {
     seen_at: i64,
 }
 
-fn read_marker(path: &Path) -> Option<Marker> {
-    store_io::read_bounded(path, 4096)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+/// The marker, if it parses, and when its file last changed.
+fn read_marker(path: &Path) -> io::Result<Option<(Option<Marker>, i64)>> {
+    let modified = match fs::symlink_metadata(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        metadata => unix_seconds(metadata?.modified()?),
+    };
+    let bytes = store_io::read_bounded(path, 4096)?;
+    Ok(Some((serde_json::from_slice(&bytes).ok(), modified)))
 }
 
 fn unix_seconds(time: std::time::SystemTime) -> i64 {
@@ -37,7 +41,7 @@ pub(super) fn record(root: &Path, own: &DeviceSettings) -> io::Result<()> {
     store_io::reject_reparse(&path)?;
     let now = chrono::Utc::now().timestamp();
     let name: String = own.name.chars().take(80).collect();
-    if let Some(marker) = read_marker(&path)
+    if let Ok(Some((Some(marker), _))) = read_marker(&path)
         && marker.device == own.id
         && marker.app_version == env!("CARGO_PKG_VERSION")
         && marker.graph_format == GRAPH_FORMAT
@@ -74,9 +78,10 @@ fn outdated_reason(root: &Path, own: &str) -> io::Result<Option<String>> {
             continue;
         }
         store_io::reject_reparse(&entry.path())?;
-        let marker =
-            read_marker(&entry.path().join("graph-format.json")).filter(|m| m.device == id);
-        let folder_seen = unix_seconds(entry.metadata()?.modified()?);
+        let (marker, marker_seen) =
+            read_marker(&entry.path().join("graph-format.json"))?.unwrap_or_default();
+        let marker = marker.filter(|m| m.device == id);
+        let folder_seen = unix_seconds(entry.metadata()?.modified()?).max(marker_seen);
         let mut seen = marker
             .as_ref()
             .map_or(folder_seen, |m| m.seen_at.max(folder_seen));
@@ -132,11 +137,10 @@ pub(super) fn guard_changes<'a>(
     if !super::sync_state::flat_store(store) {
         return Ok(());
     }
-    if records.into_iter().any(|record| {
-        record
-            .get("schema_version")
-            .is_some_and(|v| v.as_u64().is_none_or(|n| n > u64::from(REGISTER_SCHEMA)))
-    }) {
+    if records
+        .into_iter()
+        .any(|record| record["schema_version"] != REGISTER_SCHEMA)
+    {
         return Err(store_io::invalid("Update Sidenote on this device"));
     }
     ensure(root)
@@ -221,11 +225,14 @@ mod tests {
             .join("state")
             .join(&own.id)
             .join("graph-format.json");
-        let mut marker = read_marker(&path).unwrap();
+        let mut marker = read_marker(&path)?.unwrap().0.unwrap();
         marker.seen_at -= 60;
         store_io::write(&path, &marker)?;
         record(root.path(), &own)?;
-        assert_eq!(read_marker(&path).unwrap().seen_at, marker.seen_at);
+        assert_eq!(
+            read_marker(&path)?.unwrap().0.unwrap().seen_at,
+            marker.seen_at
+        );
         Ok(())
     }
 
@@ -241,6 +248,18 @@ mod tests {
         fs::File::open(root.path().join("state").join(&old_peer))?.set_modified(old)?;
         ensure(root.path())?;
         assert_eq!(read_only_reason(root.path())?, None);
+
+        let directory = root.path().join("state").join(&old_peer);
+        let marker = directory.join("graph-format.json");
+        fs::write(&marker, b"{")?;
+        fs::File::open(&directory)?.set_modified(old)?;
+        assert!(ensure(root.path()).is_err(), "recent damaged marker");
+
+        fs::remove_file(&marker)?;
+        fs::create_dir(&marker)?;
+        fs::File::open(&marker)?.set_modified(old)?;
+        fs::File::open(&directory)?.set_modified(old)?;
+        assert!(ensure(root.path()).is_err(), "unreadable marker");
         Ok(())
     }
 
@@ -251,8 +270,16 @@ mod tests {
         let newer = json!({"schema_version": REGISTER_SCHEMA + 1, "workspace_id": "w"});
         let error = guard_changes(root.path(), "people/graph.json", [&newer]).unwrap_err();
         assert_eq!(error.to_string(), "Update Sidenote on this device");
-        let malformed = json!({"schema_version": "2"});
-        assert!(guard_changes(root.path(), "people/graph.json", [&malformed]).is_err());
+        for bad in [
+            json!({"schema_version": "1"}),
+            json!({"schema_version": 0}),
+            json!({}),
+        ] {
+            assert!(
+                guard_changes(root.path(), "people/graph.json", [&bad]).is_err(),
+                "{bad}"
+            );
+        }
         let current = json!({"schema_version": REGISTER_SCHEMA, "workspace_id": "w"});
         guard_changes(root.path(), "people/graph.json", [&current])?;
         guard_changes(

@@ -603,7 +603,11 @@ impl Session {
             super::graph_version::guard_changes(
                 &self.root,
                 &self.store,
-                latest.items.values().filter_map(|r| r.value.as_ref()),
+                latest
+                    .items
+                    .values()
+                    .filter_map(|r| r.value.as_ref())
+                    .chain(after.values()),
             )?;
         }
         if let Some(preview) = &self.preview {
