@@ -11,6 +11,8 @@ const NOTES_FAILURE_RECHECK: Duration = Duration::from_millis(250);
 const RECOVERY_SAVE_ERROR: &str = "Could not restore the recording.";
 pub(in crate::ui) const PART_FINISHING_WAIT: &str =
     "Wait for the recorder to finish the stopped part.";
+const WAIT_FOR_PARTS: &str =
+    "Wait for the recorder to finish all parts, then Generate notes again.";
 
 fn restore_candidates(root: &Path) -> std::io::Result<(Vec<Meeting>, bool)> {
     let skipped = meeting_parts::restore_skips(root);
@@ -1235,10 +1237,7 @@ impl State {
             return;
         };
         if meeting.pending_start_ms.is_some() || meeting.parts.is_empty() {
-            self.hex.notes_error = Some((
-                rendered_id.into(),
-                "Wait for the recorder to finish all parts, then Generate notes again.",
-            ));
+            self.hex.notes_error = Some((rendered_id.into(), WAIT_FOR_PARTS));
             return;
         }
         if let Some(active) = hex::recording_id(self).filter(|id| !id.is_empty())
@@ -1362,13 +1361,17 @@ impl State {
                 if let Some(meeting_parts::NotesBlocked::Unusable(parts)) =
                     meeting_parts::NotesBlocked::of(&error)
                 {
+                    if owns_live {
+                        self.hex.error.take_if(|error| *error == WAIT_FOR_PARTS);
+                    }
+                    self.hex.notes_error.take_if(|(meeting, _)| meeting == &id);
                     self.hex.parts_notice = Some((id, unusable_notice(parts)));
                     return false;
                 }
                 let message = if error.kind() == std::io::ErrorKind::WouldBlock {
                     "Notes are still being written. Update them when they finish."
                 } else {
-                    "Wait for the recorder to finish all parts, then Generate notes again."
+                    WAIT_FOR_PARTS
                 };
                 if owns_live {
                     self.hex.error = Some(message);
@@ -1549,6 +1552,9 @@ mod left_out_tests {
         let _scope = crate::test_paths::scoped();
         let (mut state, meeting) = state_with_paused_meeting();
         write_part(FIRST, "failed", Some("no meeting audio was captured"));
+        write_part(SECOND, "transcribing", None);
+        assert!(!state.generate_meeting_notes(meeting.clone(), true));
+        assert_eq!(state.hex.error, Some(WAIT_FOR_PARTS));
         write_part(SECOND, "interrupted", None);
         assert!(!state.generate_meeting_notes(meeting.clone(), true));
         assert_eq!(
