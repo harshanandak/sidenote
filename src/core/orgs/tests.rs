@@ -160,7 +160,9 @@ fn merge_unions_domains_and_guarded_undo_enforces_order_device_and_backup() -> i
         o.domains = vec!["acme.org".into()];
     })?;
 
+    let before_merge = journal_count(root.path(), &d1);
     let op_ab = store.merge_orgs("a", "b")?;
+    assert_eq!(journal_count(root.path(), &d1), before_merge + 1);
     let snap = store.orgs_snapshot()?;
     assert_eq!(snap.resolve_org_id("a"), ("b".into(), false));
     assert_eq!(
@@ -227,7 +229,7 @@ fn undo_survives_compaction_and_refuses_stale_redirect_versions() -> io::Result<
         merge.data.into_org_id = "b".into();
         state.insert(
             "org_merge:a".into(),
-            encode_stamped(&merge, "2099-01-01T00:00:00Z")?,
+            stamped(&merge, "2099-01-01T00:00:00Z")?,
         );
         Ok(())
     })?;
@@ -263,11 +265,11 @@ fn concurrent_offline_merge_cycle_resolves_deterministically_and_reports_conflic
             &target.join("state").join(&zero),
         )?;
     }
-    TaskStore::new(left.path().to_path_buf()).merge_orgs("org-a", "org-b")?;
+    let op_left = TaskStore::new(left.path().to_path_buf()).merge_orgs("org-a", "org-b")?;
     TaskStore::new(right.path().to_path_buf()).merge_orgs("org-b", "org-a")?;
 
     let merged = tempfile::tempdir()?;
-    write_device(merged.path(), &device(3))?;
+    write_device(merged.path(), &d1)?;
     for (src, id) in [
         (base.path(), &zero),
         (left.path(), &d1),
@@ -278,7 +280,9 @@ fn concurrent_offline_merge_cycle_resolves_deterministically_and_reports_conflic
             &merged.path().join("state").join(id),
         )?;
     }
-    let snap = TaskStore::new(merged.path().to_path_buf()).orgs_snapshot()?;
+    copy_tree(&left.path().join("local"), &merged.path().join("local"))?;
+    let merged_store = TaskStore::new(merged.path().to_path_buf());
+    let snap = merged_store.orgs_snapshot()?;
     assert_eq!(snap.resolve_org_id("org-a"), ("org-a".into(), true));
     assert_eq!(snap.resolve_org_id("org-b"), ("org-a".into(), true));
     assert_eq!(
@@ -289,6 +293,12 @@ fn concurrent_offline_merge_cycle_resolves_deterministically_and_reports_conflic
         snap.effective_domains("org-b"),
         BTreeSet::from(["alpha.io".into(), "beta.io".into()])
     );
+
+    merged_store.undo_org_merge(&op_left)?;
+    let resolved = merged_store.orgs_snapshot()?;
+    assert!(resolved.merge_conflicts.is_empty());
+    assert_eq!(resolved.resolve_org_id("org-b"), ("org-a".into(), false));
+    assert_eq!(resolved.resolve_org_id("org-a"), ("org-a".into(), false));
     Ok(())
 }
 

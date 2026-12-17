@@ -194,6 +194,22 @@ fn check_endpoints(store: &Store, from: &str, into: &str) -> io::Result<(String,
     ensure(ok, "Choose active organizations to merge")?;
     Ok((a.data.name, b.data.name))
 }
+fn has_non_cyclic_later_merge(store: &Store, from: &str, into: &str) -> io::Result<bool> {
+    if active_merge(store, into)?.is_none() {
+        return Ok(false);
+    }
+    let (mut seen, mut cur) = (BTreeSet::new(), into.to_string());
+    while seen.insert(cur.clone()) {
+        let Some(next) = active_merge(store, &cur)? else {
+            return Ok(true);
+        };
+        if next.data.into_org_id == from {
+            return Ok(false);
+        }
+        cur = next.data.into_org_id;
+    }
+    Ok(true)
+}
 
 impl OrgsSnapshot {
     pub fn load(root: &Path) -> io::Result<Arc<Self>> {
@@ -312,13 +328,15 @@ impl TaskStore {
             sync_state::new_id(&self.root)?,
         );
         let bak = serde_json::to_vec(&json!({
-            "schema_version": 1, "op_id": op_id, "from_org_id": from, "into_org_id": into, "previous_merge": cur.get(&mkey),
+            "schema_version": 1, "op_id": op_id, "from_org_id": from,
+            "into_org_id": into, "previous_merge": cur.get(&mkey),
         }))?;
         let (blake, path) = (hash_hex(&bak), backup_path(&self.root, &op_id)?);
         store_io::atomic_write(&path, &bak)?;
         let saved = store_io::read_bounded(&path, BACKUP_MAX)?;
         ensure(hash_hex(&saved) == blake, "Backup verification failed")?;
-        let stamp = now();
+        let (stamp, label) = (now(), format!("Merge {from_name} into {into_name}"));
+        let op_key = format!("{OP_PREFIX}{op_id}");
         let pub_res = sync_state::update_checked(&self.root, ORGS_STORE, |state: &mut Store| {
             check_endpoints(state, from, into)?;
             let mut m = state
@@ -327,43 +345,41 @@ impl TaskStore {
                 .transpose()?
                 .unwrap_or_else(|| Register::new(PERSONAL_WORKSPACE_ID, Default::default()));
             (m.data.into_org_id, m.data.op_id, m.data.active) = (into.into(), op_id.clone(), true);
-            state.insert(mkey.clone(), stamped(&m, &stamp)?);
+            let mval = stamped(&m, &stamp)?;
+            let mhash = hash_hex(&serde_json::to_vec(&Some(&mval))?);
+            let op = OrgOp {
+                kind: OrgOpKind::MergeOrg,
+                label: label.clone(),
+                device_id: own.id.clone(),
+                from_org_id: from.into(),
+                into_org_id: into.into(),
+                created_at: stamp.clone(),
+                expected_post_versions: BTreeMap::from([(mkey.clone(), mhash)]),
+                backup_rel: format!("{op_id}/backup.json"),
+                backup_blake3: blake.clone(),
+                undone_at: None,
+                updated_at: stamp.clone(),
+            };
+            let op_reg = Register::new(PERSONAL_WORKSPACE_ID, op);
+            state.insert(mkey.clone(), mval);
+            state.insert(op_key.clone(), stamped(&op_reg, &stamp)?);
             Ok(())
         });
         if let Err(err) = pub_res {
-            let live = sync_state::load::<Store>(&self.root, ORGS_STORE).ok();
-            let landed = live
-                .and_then(|s| active_merge(&s, from).ok().flatten())
-                .is_some_and(|m| m.data.op_id == op_id);
+            let landed = sync_state::load::<Store>(&self.root, ORGS_STORE)
+                .ok()
+                .is_some_and(|s| {
+                    s.contains_key(&op_key)
+                        || active_merge(&s, from)
+                            .ok()
+                            .flatten()
+                            .is_some_and(|m| m.data.op_id == op_id)
+                });
             if !landed {
                 let _ = fs::remove_file(&path);
             }
             return Err(err);
         }
-        let exp = sync_state::settle_versions(&self.root, ORGS_STORE)?
-            .remove(&vec![mkey.clone()])
-            .ok_or_else(|| store_io::invalid("Missing org merge version"))?;
-        let op = OrgOp {
-            kind: OrgOpKind::MergeOrg,
-            label: format!("Merge {from_name} into {into_name}"),
-            device_id: own.id,
-            from_org_id: from.into(),
-            into_org_id: into.into(),
-            created_at: stamp.clone(),
-            expected_post_versions: BTreeMap::from([(mkey, exp)]),
-            backup_rel: format!("{op_id}/backup.json"),
-            backup_blake3: blake,
-            undone_at: None,
-            updated_at: stamp.clone(),
-        };
-        sync_state::update_checked(&self.root, ORGS_STORE, |state: &mut Store| {
-            let live = active_merge(state, from)?
-                .is_some_and(|m| m.data.op_id == op_id && m.data.into_org_id == into);
-            ensure(live, "Organization merge changed before receipt")?;
-            let reg = Register::new(PERSONAL_WORKSPACE_ID, op.clone());
-            state.insert(format!("{OP_PREFIX}{op_id}"), stamped(&reg, &stamp)?);
-            Ok(())
-        })?;
         Ok(op_id)
     }
     pub fn undo_org_merge(&self, op_id: &str) -> io::Result<Store> {
@@ -389,17 +405,29 @@ impl TaskStore {
         ) == (Some(op_id), Some(&op.from_org_id), Some(&op.into_org_id));
         ensure(ok_bak, "Merge backup mismatch")?;
         let vers = sync_state::settle_versions(&self.root, ORGS_STORE)?;
+        let op_ver = vers
+            .get(&vec![op_key.clone()])
+            .ok_or_else(|| store_io::invalid("Missing org merge receipt version"))?;
+        let (op_at, op_dev, _): (u64, String, String) = serde_json::from_str(op_ver)
+            .map_err(|_| store_io::invalid("Invalid org merge receipt version"))?;
         let same = op.expected_post_versions.iter().all(|(k, exp)| {
-            vers.get(&vec![k.clone()])
-                .is_some_and(|c| sync_state::same_settle_version(exp, c))
+            let expected = serde_json::to_string(&(op_at, &op_dev, exp)).unwrap_or_default();
+            vers.get(&vec![k.clone()]).is_some_and(|c| {
+                sync_state::same_settle_version(&expected, c)
+                    || sync_state::same_settle_version(exp, c)
+            })
         });
         ensure(same, "Organization changed after merge; Undo refused")?;
         let (mkey, stamp) = (format!("{MERGE_PREFIX}{}", op.from_org_id), now());
         sync_state::update_checked(&self.root, ORGS_STORE, |state: &mut Store| {
             let mut op_reg = decode_at::<OrgOp>(state, &op_key, "Receipt not found")?;
             ensure(op_reg.data.undone_at.is_none(), "Merge already undone")?;
-            let no_later = active_merge(state, &op_reg.data.into_org_id)?.is_none();
-            ensure(no_later, "Undo the later organization merge first")?;
+            let blocked = has_non_cyclic_later_merge(
+                state,
+                &op_reg.data.from_org_id,
+                &op_reg.data.into_org_id,
+            )?;
+            ensure(!blocked, "Undo the later organization merge first")?;
             let mut m = decode_at::<OrgMerge>(state, &mkey, "Merge missing")?;
             let ok = m.data.active
                 && m.data.op_id == op_id
