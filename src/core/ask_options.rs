@@ -74,12 +74,18 @@ impl Options {
     pub(super) fn run(
         &self,
         name: &str,
-        prompt: String,
+        prompt: super::ask::Prompt,
         chat: &str,
         progress: &impl Fn(super::AskProgress),
     ) -> Result<String, String> {
+        let prompt = std::sync::Arc::new(prompt);
         if let Some(settings) = &self.connection {
-            return super::provider::chat(settings.clone(), prompt, progress);
+            let target = super::ask::Answerer::provider(&settings.model);
+            return super::provider::chat(
+                settings.clone(),
+                prompt.full_for(Some(&target)),
+                progress,
+            );
         }
         let execute = |name: &str, options: &Self| {
             let runner = if options.meeting_agent {
@@ -167,11 +173,16 @@ impl Options {
         }
         Ok(runner)
     }
-    pub(super) fn prompt(&self, prompt: String) -> Result<String, String> {
+    pub(super) fn prompt(&self, prompt: super::ask::Prompt) -> Result<super::ask::Prompt, String> {
         self.prompt_in(prompt, &super::meetings_dir())
     }
-    fn prompt_in(&self, mut prompt: String, root: &Path) -> Result<String, String> {
-        let boundary = prompt.find("\n\n").unwrap_or(prompt.len());
+    fn prompt_in(
+        &self,
+        prompt: super::ask::Prompt,
+        root: &Path,
+    ) -> Result<super::ask::Prompt, String> {
+        let mut prompt = prompt;
+        let boundary = prompt.stable.find("\n\n").unwrap_or(prompt.stable.len());
         let mut instructions = String::new();
         if self.meeting {
             instructions.push_str("\nDuring this meeting or its follow-up, answer in at most 5 lines. Lead with the answer. Use the live transcript so far when supplied.");
@@ -181,12 +192,8 @@ impl Options {
         } else if self.live_notes.is_some() {
             instructions.push_str("\nThe meeting transcript is not available yet. Use the live notes to answer, and do not infer the current meeting from older meetings.");
         }
-        prompt.insert_str(boundary, &instructions);
-        if let Some(notes) = &self.live_notes {
-            prompt.push_str("\n<live_notes>\n");
-            prompt.push_str(notes);
-            prompt.push_str("\n</live_notes>\n");
-        }
+        prompt.stable.insert_str(boundary, &instructions);
+        prompt.live_notes = self.live_notes.clone();
         if let Some(id) = &self.live_aggregate {
             let state = super::state_dir();
             let unavailable = "Could not read the live meeting transcript. Try again.";
@@ -199,10 +206,7 @@ impl Options {
                         && m.parts.iter().all(|part| !suppressed.contains(&part.id))
                 })
                 .ok_or(unavailable)?;
-            let text = aggregate.view_text(root).map_err(|_| unavailable)?;
-            prompt.push_str("\n<live_transcript>\n");
-            prompt.push_str(&text);
-            prompt.push_str("\n</live_transcript>\n");
+            prompt.live_transcript = Some(aggregate.view_text(root).map_err(|_| unavailable)?);
         } else if let Some(source) = &self.live {
             let state = super::state_dir();
             let suppressed = super::meeting_delete::suppressed_ids(&state)
@@ -224,7 +228,7 @@ impl Options {
                     recent_meeting_for(root, chrono::Local::now().timestamp_millis(), Some(start))?;
                 live::find_folder(root, recent.hint.as_deref(), recent.start_ms)
             });
-            prompt.push_str("\n<live_transcript>\n");
+            let mut text = String::new();
             if let Some(folder) = folder.filter(|folder| {
                 let id = folder.file_name().unwrap_or_default().to_string_lossy();
                 !suppressed.contains(id.as_ref())
@@ -246,7 +250,7 @@ impl Options {
                     Some(live::Read::Lines(lines, _)) => {
                         for line in lines {
                             let secs = line.seconds;
-                            prompt.push_str(&format!(
+                            text.push_str(&format!(
                                 "[{:02}:{:02}:{:02}] {}: {}\n",
                                 secs / 3600,
                                 secs / 60 % 60,
@@ -263,12 +267,10 @@ impl Options {
                     _ => {
                         let export = export.unwrap_or_else(saved);
                         match export {
-                            Ok(bytes) => {
-                                prompt.push_str(&super::speakers::resolve_saved_transcript(
-                                    &folder,
-                                    String::from_utf8_lossy(&bytes).into_owned(),
-                                ))
-                            }
+                            Ok(bytes) => text.push_str(&super::speakers::resolve_saved_transcript(
+                                &folder,
+                                String::from_utf8_lossy(&bytes).into_owned(),
+                            )),
                             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                             Err(_) => {
                                 return Err(
@@ -279,7 +281,7 @@ impl Options {
                     }
                 }
             }
-            prompt.push_str("</live_transcript>\n");
+            prompt.live_transcript = Some(text);
         }
         Ok(prompt)
     }

@@ -383,6 +383,8 @@ pub struct State {
     delete_ui: meeting_delete::DeleteUi,
     /// A confirmation such as "Copied summary", and when it goes away.
     pub toast: Option<(String, Instant)>,
+    /// The chat whose toast action hands a running answer to the newly picked agent.
+    pub ask_switch_toast: Option<String>,
     /// The Ctrl+K palette, and what is typed in its box.
     pub finder: Option<finder::Finder>,
     pub finder_query: TextEdit,
@@ -888,6 +890,7 @@ impl State {
             more_menu: None,
             delete_ui: meeting_delete::DeleteUi::default(),
             toast: None,
+            ask_switch_toast: None,
             finder: None,
             finder_query: TextEdit::new(""),
             highlight: None,
@@ -1589,6 +1592,60 @@ impl State {
         }
     }
 
+    /// Hands the live pending question to the newly picked agent without saving partial text.
+    pub fn hand_over_ask(&mut self, tx: &mut rune::Tx) {
+        let id = self.ask_key();
+        self.ask_switch_toast = None;
+        let Some(run) = self.asks.get(&id) else {
+            return;
+        };
+        let Some(new_runner) = self.ask_runner_name().map(str::to_owned) else {
+            return;
+        };
+        let new_model = self.ask_model();
+        if new_runner == run.runner && new_model == run.model {
+            return;
+        }
+        let old = ask::choice_label(self, Some(&run.runner), run.model.as_deref());
+        let new = ask::choice_label(self, Some(&new_runner), new_model.as_deref());
+        let configured = if new_runner == core::provider::NAME {
+            self.ask_settings.connection.settings.enabled
+        } else {
+            self.runners.iter().any(|r| r.name == new_runner)
+                && self.runner_found.contains(&new_runner)
+        };
+        if !configured {
+            self.show_toast(
+                format!("{new} is not available. {old} is still answering."),
+                tx,
+            );
+            return;
+        }
+        let question = run.submitted_message_id.as_deref().and_then(|message_id| {
+            self.store.load(&id).ok().and_then(|saved| {
+                saved
+                    .messages
+                    .iter()
+                    .find(|m| m.role == "user" && m.id.as_deref() == Some(message_id))
+                    .map(|m| (message_id.to_owned(), m.text.clone()))
+            })
+        });
+        let Some((message_id, text)) = question else {
+            self.show_toast(
+                format!("That question is no longer saved. {old} is still answering."),
+                tx,
+            );
+            return;
+        };
+        self.asks.get(&id).unwrap().cancel.stop();
+        let run = self.asks.remove(&id).unwrap();
+        response_time::superseded(run.response_time);
+        core::ask_session::reset(&id);
+        let draft = std::mem::replace(&mut self.question, TextEdit::new(""));
+        self.send_question(&text, Some(&message_id));
+        self.question = draft;
+    }
+
     fn cancel_stale_asks(&mut self, visibility: u64) -> bool {
         self.discard_asks(|_, run| run.visibility != visibility)
     }
@@ -1838,6 +1895,9 @@ impl State {
         };
         let fallback_model = options.fallback.as_ref().and_then(|f| f.model.clone());
         self.saved = saved.clone();
+        if self.ask_switch_toast.as_deref() == Some(id.as_str()) {
+            self.ask_switch_toast = None;
+        }
         self.question = TextEdit::new("");
         self.ask_errors.remove(&id);
         self.ask_settings.retry_questions.remove(&id);
@@ -1971,6 +2031,9 @@ impl State {
         failure: Option<String>,
         stopped_by_user: bool,
     ) {
+        if self.ask_switch_toast.as_deref() == Some(id) {
+            self.ask_switch_toast = None;
+        }
         self.refresh_areas();
         let outcome = match failure {
             Some(message) => Err(message),
@@ -3483,6 +3546,14 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                 widgets::action("Undo", on_toast)
                     .key("memory-bulk-toast-undo")
                     .on_press(|s: &mut State| s.memory_undo_last()),
+            )
+        } else if s.ask_switch_toast.as_deref() == Some(s.ask_key().as_str())
+            && s.asks.contains_key(&s.ask_key())
+        {
+            Some(
+                widgets::action("Switch now", on_toast)
+                    .key("ask-switch-now")
+                    .on_press(|s: &mut State, tx: &mut rune::Tx| s.hand_over_ask(tx)),
             )
         } else {
             None

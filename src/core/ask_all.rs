@@ -3,7 +3,7 @@
 //! the meetings folder when it needs exact wording.
 use super::{
     AskProgress, Meeting, Message, Pipeline, Projects, TaskItem, UNSORTED,
-    ask::{Cancel, chat, check_question, report, spawn_job},
+    ask::{Cancel, check_question, report, spawn_job},
     dominant_project, short,
 };
 use chrono::NaiveDate;
@@ -225,14 +225,20 @@ pub fn all_context(
     }
 }
 
-pub fn prompt(rules: &str, context: &AllContext, messages: &[Message]) -> String {
-    let chat = chat(messages);
-    format!(
-        "{rules}\n\nToday is {} ({}).\n\nThe meeting blocks give each read-only transcript file path. Each full transcript has lines like \"[hh:mm:ss] Who (Language): text\". If you can read files, open a meeting's transcript when you need its exact wording; if you cannot, say you could not check. The meetings below carry summaries only.\n\n<meetings>\n{}</meetings>\n\nConversation so far (answer the last message from Me):\n\n{chat}\n\nYou:",
-        context.today.format("%A %-d %B %Y"),
-        context.today,
-        context.text
+fn prompt_parts(rules: &str, context: &AllContext, messages: &[Message]) -> super::ask::Prompt {
+    super::ask::Prompt::new(
+        format!(
+            "{rules}\n\nToday is {} ({}).\n\nThe meeting blocks give each read-only transcript file path. Each full transcript has lines like \"[hh:mm:ss] Who (Language): text\". If you can read files, open a meeting's transcript when you need its exact wording; if you cannot, say you could not check. The meetings below carry summaries only.\n\n<meetings>\n{}</meetings>\n\nConversation so far (answer the last message from Me):\n\n",
+            context.today.format("%A %-d %B %Y"),
+            context.today,
+            context.text
+        ),
+        messages,
     )
+}
+
+pub fn prompt(rules: &str, context: &AllContext, messages: &[Message]) -> String {
+    prompt_parts(rules, context, messages).full()
 }
 
 /// Blocking final-answer API. UI callers should use `spawn`.
@@ -261,7 +267,7 @@ pub fn ask_with_options(
         std::fs::create_dir_all(&folder).map_err(|_| "Could not open app state folder")?;
         options.run(
             runner_name,
-            options.prompt(prompt(&rules(), context, history))?,
+            options.prompt(prompt_parts(&rules(), context, history))?,
             super::ALL_KEY,
             &progress,
         )

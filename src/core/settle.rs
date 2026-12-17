@@ -346,7 +346,12 @@ impl Store {
             return Ok(false);
         }
         for guard in &entry.target.guards {
-            if self.versions(&guard.store, &guard.prefixes)? != guard.versions {
+            let current = self.versions(&guard.store, &guard.prefixes)?;
+            let same = current.len() == guard.versions.len()
+                && guard.versions.iter().zip(&current).all(|(old, new)| {
+                    old.0 == new.0 && sync_state::same_settle_version(&old.1, &new.1)
+                });
+            if !same {
                 return Ok(false);
             }
         }

@@ -217,11 +217,15 @@ pub fn text(path: &Path, cap: u64) -> io::Result<String> {
     String::from_utf8(read(path, cap)?.to_vec())
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "Invalid text"))
 }
-/// Drop a cached listing that names a file which no longer exists.
-pub(super) fn forget_entries(path: &Path) {
+/// Forget a failed read and the listing that named the file, so both can be tried again.
+pub(super) fn forget(path: &Path) {
     CACHE.with(|c| {
         if let Some(c) = c.borrow_mut().as_mut() {
-            c.dirs.remove(path);
+            c.files.remove(path);
+            c.failed.retain(|failed| failed != path);
+            if let Some(folder) = path.parent() {
+                c.dirs.remove(folder);
+            }
         }
     });
 }

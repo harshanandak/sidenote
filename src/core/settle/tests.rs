@@ -130,6 +130,33 @@ fn recovery_keeps_later_edits_and_never_recreates_a_deleted_meeting() {
     assert!(f.store.recover().is_ok());
 }
 #[test]
+fn history_saved_with_journal_ids_still_allows_undo_until_a_later_edit() {
+    let f = Fixture::new();
+    let own = |owner: &str| {
+        super::super::sync_state::update(
+            &f.store.root,
+            "task-overrides.json",
+            |value: &mut Value| {
+                *value = json!({"tasks":{ID:{"id:task-2":{"owner":owner}}}});
+            },
+        )
+        .unwrap();
+    };
+    own("Alex");
+    let mut entry = f.publish(Kind::ProjectAssignment);
+    let mut rewritten = 0;
+    for (_, version) in entry.target.guards.iter_mut().flat_map(|g| &mut g.versions) {
+        let (at, device, value): (u64, String, String) = serde_json::from_str(version).unwrap();
+        assert_eq!(value.len(), 64);
+        *version = serde_json::to_string(&(at, device, "c".repeat(32))).unwrap();
+        rewritten += 1;
+    }
+    assert!(rewritten > 0);
+    assert!(f.store.guards_match(&entry).unwrap());
+    own("Jamie");
+    assert!(!f.store.guards_match(&entry).unwrap());
+}
+#[test]
 fn a_tombstone_and_recreated_identical_edit_still_block_undo() {
     let f = Fixture::new();
     let entry = f.publish(Kind::TaskProperties);

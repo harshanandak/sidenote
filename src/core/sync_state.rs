@@ -270,20 +270,21 @@ fn entries(path: &Path) -> io::Result<Vec<std::sync::Arc<fs::DirEntry>>> {
     })
 }
 fn read_view(root: &Path, store: &str, own: &str) -> io::Result<View> {
-    let mut missing = BTreeSet::new();
+    let mut failed = BTreeSet::new();
     loop {
-        if let Some(view) = read_view_once(root, store, own, &mut missing)? {
+        if let Some(view) = read_view_once(root, store, own, &mut failed)? {
             return Ok(view);
         }
     }
 }
-/// Compaction publishes replacements before it removes a journal, so a newly missing journal asks
-/// for a new listing (`None`). One that a new listing still names is reported as unreadable.
+/// Compaction can remove a journal before or during its read, after publishing a replacement. A
+/// first failure therefore asks for a new listing (`None`). A journal that is still listed and
+/// fails again is reported as unreadable.
 fn read_view_once(
     root: &Path,
     store: &str,
     own: &str,
-    missing: &mut BTreeSet<PathBuf>,
+    failed: &mut BTreeSet<PathBuf>,
 ) -> io::Result<Option<View>> {
     let mut view = View::default();
     let mut files = Vec::new();
@@ -340,14 +341,13 @@ fn read_view_once(
     view.other_bytes = total - view.own_files.iter().map(|file| file.bytes).sum::<u64>();
     view.own_files
         .sort_by(|a, b| a.id.cmp(&b.id).then_with(|| a.path.cmp(&b.path)));
+    let mut again = false;
     for (path, name) in files {
         match read_journal(&path, &name, Some(store)) {
             Ok(j) => view.merge(&j),
-            Err(e) if e.kind() == io::ErrorKind::NotFound && missing.insert(path.clone()) => {
-                if let Some(folder) = path.parent() {
-                    super::file_reads::forget_entries(folder);
-                }
-                return Ok(None);
+            Err(_) if failed.insert(path.clone()) => {
+                super::file_reads::forget(&path);
+                again = true;
             }
             Err(e) => {
                 super::file_reads::error(&path, &e);
@@ -356,7 +356,7 @@ fn read_view_once(
             }
         }
     }
-    Ok(Some(view))
+    Ok((!again).then_some(view))
 }
 
 type CompactOrder = (u64, String, std::cmp::Reverse<usize>);
@@ -731,8 +731,10 @@ impl Session {
         fence_local_mutation();
         Ok(())
     }
+    /// Turning the relay preview off requires the exact files saved when it was turned on.
     fn compact_journals(&mut self) -> io::Result<()> {
         if self.read_only
+            || self.preview.is_some()
             || super::file_reads::refreshing()
             || self.view.own_bad
             || self.view.own_files.len() < COMPACT_FILES
@@ -1251,6 +1253,16 @@ pub(super) fn settle_versions(root: &Path, store: &str) -> io::Result<BTreeMap<K
             ))
         })
         .collect()
+}
+
+/// Versions saved before compaction existed end in a journal id, which compaction replaces. A device
+/// never reuses a time within a store, so the time and device still identify the same edit.
+pub(super) fn same_settle_version(saved: &str, current: &str) -> bool {
+    let parse = |version| serde_json::from_str::<(u64, String, String)>(version).ok();
+    saved == current
+        || parse(saved)
+            .zip(parse(current))
+            .is_some_and(|(old, new)| device::valid_id(&old.2) && (old.0, old.1) == (new.0, new.1))
 }
 
 pub(super) fn settle_locks(root: &Path, stores: &BTreeSet<String>) -> io::Result<Vec<fs::File>> {
@@ -2787,6 +2799,52 @@ mod tests {
         let peer_bytes = fs::metadata(folder.join(format!("{}.json", "c".repeat(32))))?.len();
         let view = read_view(root.path(), "all.json", &own)?;
         assert_eq!(view.other_bytes, peer_bytes);
+        Ok(())
+    }
+
+    #[cfg(all(windows, feature = "dev"))]
+    #[test]
+    fn compaction_waits_while_the_relay_preview_may_be_turned_off() -> anyhow::Result<()> {
+        use super::super::relay_preview::{Settings, disconnect};
+        let root = tempfile::tempdir()?;
+        let own = DeviceSettings::load_in(root.path())?.id;
+        let store = "123-1.json";
+        for index in 0..COMPACT_FILES {
+            let task = format!("task-{index}");
+            write_journal(
+                root.path(),
+                &own,
+                &format!("{index:032x}"),
+                store,
+                vec![Change {
+                    key: vec!["checked".into(), task.clone()],
+                    at: index as u64 + 1,
+                    value: Some(json!(task)),
+                }],
+            );
+        }
+        let mut settings = Settings::load(root.path())?;
+        settings.enabled = true;
+        settings.save(root.path())?;
+        let mut session = Session::open(root.path(), store)?;
+        let at = session.view.next_time()?;
+        session.publish(
+            vec![Change {
+                key: vec!["messages".into(), "m1".into()],
+                at,
+                value: Some(json!({"id": "m1", "text": "hello"})),
+            }],
+            BTreeSet::new(),
+        )?;
+        drop(session);
+        assert_eq!(
+            own_journal_paths(root.path(), &own, store).len(),
+            COMPACT_FILES + 1
+        );
+        let mut settings = Settings::load(root.path())?;
+        settings.enabled = false;
+        settings.save(root.path())?;
+        disconnect(root.path())?;
         Ok(())
     }
 

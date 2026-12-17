@@ -2425,6 +2425,32 @@ fn fake_helper(
 }
 
 #[cfg(debug_assertions)]
+fn handover_helper(
+    runner: &core::Runner,
+    _prompt: &str,
+    progress: &dyn Fn(AskProgress),
+) -> Result<String, String> {
+    CALLS
+        .lock()
+        .unwrap()
+        .push((runner.name.clone(), runner.model.clone()));
+    if runner.name == "Codex" {
+        progress(AskProgress::Text {
+            text: "partial old answer".into(),
+        });
+        ENTERED.store(true, SeqCst);
+        let end = Instant::now() + WAIT;
+        while !GATE.load(SeqCst) && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        if !GATE.load(SeqCst) {
+            return Err("the gate never opened".into());
+        }
+    }
+    Ok(format!("answer from {}", runner.name))
+}
+
+#[cfg(debug_assertions)]
 fn wait_until_entered() {
     let end = Instant::now() + WAIT;
     while !ENTERED.load(SeqCst) && Instant::now() < end {
@@ -2791,6 +2817,154 @@ fn switching_helper_mid_answer_labels_each_answer_and_runs_the_next_on_the_new_o
     assert_eq!(labels[1].as_deref(), Some("OpenCode"));
     let calls = CALLS.lock().unwrap().clone();
     assert_eq!(calls, vec![(a, a_model), (b, b_model)]);
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn handing_over_mid_stream_reasks_one_question_and_keeps_only_the_new_answer() {
+    if in_parent("handing_over_mid_stream_reasks_one_question_and_keeps_only_the_new_answer") {
+        return;
+    }
+    *core::ask_session::STAND_IN.lock().unwrap() = Some(handover_helper);
+    let mut rt = page();
+    rt.update(|s, _| scene_agents(s, ALL_AGENTS));
+    let (a, a_model) = first_model(&rt.state, "Codex");
+    let (b, b_model) = first_model(&rt.state, "OpenCode");
+    rt.update(|s, _| s.choose_ask_pick(a.clone(), a_model.clone()));
+    rt.update(|s, _| s.send("What do I need to do next?"));
+    wait_until_entered();
+    let question_id = rt.state.saved.messages[0].id.clone();
+    rt.update(|s, tx| s.choose_ask_pick_with_feedback(b.clone(), b_model.clone(), tx));
+    rt.frame(0.0);
+    assert!(
+        rt.state
+            .toast
+            .as_ref()
+            .unwrap()
+            .0
+            .ends_with("answers next.")
+    );
+    rt.update(|s, _| s.question = TextEdit::new("my next question"));
+    tap(&mut rt, "ask-switch-now");
+    assert_eq!(rt.state.asks[MEETING].runner, b);
+    assert_eq!(rt.state.question.text, "my next question");
+    GATE.store(true, SeqCst);
+    finish_answer(&mut rt);
+    let messages = &rt.state.saved.messages;
+    assert_eq!(messages.iter().filter(|m| m.role == "user").count(), 1);
+    assert_eq!(messages[0].id, question_id);
+    let assistants: Vec<_> = messages.iter().filter(|m| m.role == "assistant").collect();
+    assert_eq!(assistants.len(), 1);
+    assert_eq!(assistants[0].text, format!("answer from {b}"));
+    assert_eq!(assistants[0].runner.as_deref(), Some(b.as_str()));
+    assert!(!messages.iter().any(|m| m.text.contains("partial old")));
+    assert_eq!(
+        *CALLS.lock().unwrap(),
+        vec![(a, a_model), (b.clone(), b_model.clone())]
+    );
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn an_unavailable_handover_choice_leaves_the_old_answer_running() {
+    if in_parent("an_unavailable_handover_choice_leaves_the_old_answer_running") {
+        return;
+    }
+    *core::ask_session::STAND_IN.lock().unwrap() = Some(handover_helper);
+    let mut rt = page();
+    rt.update(|s, _| scene_agents(s, ALL_AGENTS));
+    let (a, a_model) = first_model(&rt.state, "Codex");
+    let (b, b_model) = first_model(&rt.state, "OpenCode");
+    rt.update(|s, _| s.choose_ask_pick(a.clone(), a_model.clone()));
+    rt.update(|s, _| s.send("What do I need to do next?"));
+    wait_until_entered();
+    rt.update(|s, _| {
+        s.runner_found.remove(&b);
+    });
+    rt.update(|s, tx| s.choose_ask_pick_with_feedback(b.clone(), b_model.clone(), tx));
+    rt.frame(0.0);
+    tap(&mut rt, "ask-switch-now");
+    assert_eq!(rt.state.asks[MEETING].runner, a);
+    assert!(rt.state.toast.as_ref().unwrap().0.contains("not available"));
+    assert_eq!(*CALLS.lock().unwrap(), vec![(a.clone(), a_model.clone())]);
+    GATE.store(true, SeqCst);
+    finish_answer(&mut rt);
+    let assistants: Vec<_> = rt
+        .state
+        .saved
+        .messages
+        .iter()
+        .filter(|m| m.role == "assistant")
+        .collect();
+    assert_eq!(assistants.len(), 1);
+    assert_eq!(assistants[0].text, format!("answer from {a}"));
+}
+
+#[test]
+fn ask_switch_feedback_matches_pending_idle_and_empty_threads() {
+    if in_parent("ask_switch_feedback_matches_pending_idle_and_empty_threads") {
+        return;
+    }
+    let mut rt = page();
+    rt.update(|s, _| scene_agents(s, ALL_AGENTS));
+    let (codex, codex_model) = first_model(&rt.state, "Codex");
+    let (open, open_model) = first_model(&rt.state, "OpenCode");
+    rt.update(|s, tx| s.choose_ask_pick_with_feedback(codex.clone(), codex_model.clone(), tx));
+    assert!(
+        rt.state.toast.is_none(),
+        "empty threads have no switch toast"
+    );
+
+    rt.update(|s, _| {
+        s.saved.messages.push(Message {
+            role: "assistant".into(),
+            text: "earlier answer".into(),
+            ..Default::default()
+        })
+    });
+    rt.update(|s, tx| s.choose_ask_pick_with_feedback(open.clone(), open_model.clone(), tx));
+    assert!(
+        rt.state
+            .toast
+            .as_ref()
+            .unwrap()
+            .0
+            .ends_with("answers next and gets this conversation.")
+    );
+    assert!(rt.state.ask_switch_toast.is_none());
+
+    rt.update(|s, _| s.toast = None);
+    rt.update(|s, tx| s.choose_ask_pick_with_feedback(open.clone(), open_model.clone(), tx));
+    assert!(rt.state.toast.is_none(), "the same choice makes no toast");
+
+    let mut run = AskRun::stand_in("OpenCode", &[], 0);
+    run.model = open_model.clone();
+    rt.update(|s, _| {
+        s.asks.insert(MEETING.into(), run);
+    });
+    rt.update(|s, tx| s.choose_ask_pick_with_feedback(codex.clone(), codex_model.clone(), tx));
+    assert!(rt.state.toast.as_ref().unwrap().0.contains("is finishing."));
+    assert_eq!(rt.state.ask_switch_toast.as_deref(), Some(MEETING));
+    rt.frame(0.0);
+    assert!(rt.find("ask-switch-now").is_some());
+    rt.update(|s, tx| s.choose_ask_pick_with_feedback(open.clone(), open_model.clone(), tx));
+    assert!(
+        rt.state.toast.is_none(),
+        "switching back to the running agent makes no toast"
+    );
+    assert!(rt.state.ask_switch_toast.is_none());
+    rt.update(|s, _| s.choose_ask_pick(codex.clone(), codex_model.clone()));
+    rt.update(|s, tx| s.choose_ask_pick_with_feedback(codex.clone(), codex_model.clone(), tx));
+    assert_eq!(
+        rt.state.ask_switch_toast.as_deref(),
+        Some(MEETING),
+        "picking the next agent again still offers the switch"
+    );
+    rt.update(|s, _| {
+        s.asks.remove(MEETING);
+    });
+    rt.frame(0.0);
+    assert!(rt.find("ask-switch-now").is_none());
 }
 
 #[cfg(debug_assertions)]
