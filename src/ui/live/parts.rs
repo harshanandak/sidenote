@@ -1359,7 +1359,6 @@ impl State {
                 true
             }
             Err(error) => {
-                eprintln!("DEBUGXX {error:?}");
                 if let Some(meeting_parts::NotesBlocked::Unusable(parts)) =
                     meeting_parts::NotesBlocked::of(&error)
                 {
@@ -1499,7 +1498,6 @@ mod left_out_tests {
     }
 
     fn state_with_paused_meeting() -> (State, Meeting) {
-        crate::test_paths::isolate();
         let root = core::state_dir();
         let mut meeting = Meeting::begin(&root, FIRST, 1_765_262_401_000).unwrap();
         meeting.pause(&root).unwrap();
@@ -1515,6 +1513,7 @@ mod left_out_tests {
 
     #[test]
     fn a_failed_part_is_left_out_and_the_user_is_told_why() {
+        let _scope = crate::test_paths::scoped();
         let (mut state, meeting) = state_with_paused_meeting();
         write_part(FIRST, "failed", Some("no meeting audio was captured"));
         write_part(SECOND, "complete", None);
@@ -1534,6 +1533,7 @@ mod left_out_tests {
 
     #[test]
     fn an_interrupted_part_without_a_reason_gets_a_plain_fallback() {
+        let _scope = crate::test_paths::scoped();
         let (mut state, meeting) = state_with_paused_meeting();
         write_part(FIRST, "complete", None);
         write_part(SECOND, "interrupted", None);
@@ -1546,6 +1546,7 @@ mod left_out_tests {
 
     #[test]
     fn notes_are_refused_with_the_saved_reason_when_no_part_can_be_used() {
+        let _scope = crate::test_paths::scoped();
         let (mut state, meeting) = state_with_paused_meeting();
         write_part(FIRST, "failed", Some("no meeting audio was captured"));
         write_part(SECOND, "interrupted", None);
@@ -1562,6 +1563,7 @@ mod left_out_tests {
 
     #[test]
     fn a_part_still_recording_keeps_the_wait_message_even_with_a_failed_part() {
+        let _scope = crate::test_paths::scoped();
         let (mut state, meeting) = state_with_paused_meeting();
         write_part(FIRST, "failed", Some("no meeting audio was captured"));
         write_part(SECOND, "transcribing", None);
@@ -1575,8 +1577,8 @@ mod left_out_tests {
 
     #[test]
     fn a_repair_that_failed_is_tried_again_when_generate_notes_is_pressed() {
+        let _scope = crate::test_paths::scoped();
         const LOST: &str = "1765262402000-4000000";
-        crate::test_paths::isolate();
         let root = core::state_dir();
         let mut meeting = Meeting::begin(&root, FIRST, 1_765_262_401_000).unwrap();
         meeting.pause(&root).unwrap();
