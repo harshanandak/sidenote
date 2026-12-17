@@ -13,8 +13,8 @@ use std::{
     any::Any,
     path::PathBuf,
     sync::{
-        Arc, Condvar, Mutex, MutexGuard,
-        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
+        Arc, Mutex, MutexGuard,
+        atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, SyncSender},
     },
     thread::{self, JoinHandle},
@@ -39,14 +39,24 @@ use crate::folder::{
 use crate::segment::{FRAME_SAMPLES, PauseSegmenter, SpeechFrames};
 use crate::track::TrackWriter;
 use crate::transcriber::{Chunk, LanguageHint, TranscribeError, Transcriber};
-use crate::warning::{TrackWarning, TrackWarnings};
+use crate::warning::TrackWarning;
 
 mod backlog;
 mod progress;
 pub mod retranscribe;
+mod sources;
+mod state;
 
 use backlog::{BACKLOG_MEMORY_BYTES, ChunkBacklog, ChunkJob};
 use progress::{BacklogJobProgress, TranscriptionProgress};
+#[cfg(any(windows, target_os = "linux"))]
+pub use sources::open_device_sources;
+pub use sources::{SourceFactory, SourcePair};
+use sources::{device_capture_availability, open_default_sources};
+use state::{
+    Active, FinishFailure, FinishingShared, LevelShared, PauseClock, PendingFinish, StartingGuard,
+    StartingShared, State,
+};
 
 /// Chunks queued for the transcription worker before capture waits.
 const CHUNK_QUEUE_CAPACITY: usize = 32;
@@ -62,63 +72,15 @@ const DEFAULT_JOIN_TIMEOUT: Duration = Duration::from_secs(5);
 /// failures before the breaker trips are skipped with a warning.
 const MAX_CONSECUTIVE_CHUNK_FAILURES: usize = 5;
 
-/// The capture sources for one recording: the microphone track and, when
-/// system audio was requested and opened, the system track.
-pub struct SourcePair {
-    /// The microphone source, when the meeting records the local user.
-    pub microphone: Option<Box<dyn AudioSource>>,
-    /// The system-output source, when the meeting records remote audio.
-    pub system: Option<Box<dyn AudioSource>>,
-}
-
 /// Builds the transcriber for one recording. The factory runs on a loader
 /// thread owned by the recording's transcription worker, so a slow model load
 /// never blocks capture or the caller of [`RecorderBackend::start`].
 pub type TranscriberFactory =
     Box<dyn FnMut() -> Result<Box<dyn Transcriber>, RecorderError> + Send>;
 
-/// Opens the capture sources for one recording on the shared capture clock.
-pub type SourceFactory =
-    Box<dyn FnMut(&StartRequest, Instant) -> Result<SourcePair, RecorderError> + Send>;
-
 /// Reads the shared capture clock in microseconds, the clock sources stamp
 /// [`Packet::arrival_us`](crate::capture::Packet) on.
 pub type CaptureClock = Arc<dyn Fn() -> u64 + Send + Sync>;
-
-/// Paused time on the capture clock, shared with the capture thread so the
-/// tracks leave paused spans out instead of padding them as device gaps.
-#[derive(Default)]
-struct PauseClock {
-    /// When the current pause began.
-    started_us: AtomicU64,
-    /// Paused time of every finished pause.
-    total_us: AtomicU64,
-}
-
-/// Live levels shared between the capture thread and [`RecorderBackend::levels`].
-#[derive(Default)]
-struct LevelShared {
-    microphone: AtomicU32,
-    system: AtomicU32,
-    warnings: TrackWarnings,
-}
-
-impl LevelShared {
-    fn store(&self, source: Source, level: f32) {
-        let bits = level.to_bits();
-        match source {
-            Source::Microphone => self.microphone.store(bits, Ordering::Relaxed),
-            Source::System => self.system.store(bits, Ordering::Relaxed),
-        }
-    }
-
-    fn levels(&self) -> Levels {
-        Levels {
-            microphone: f32::from_bits(self.microphone.load(Ordering::Relaxed)),
-            system: f32::from_bits(self.system.load(Ordering::Relaxed)),
-        }
-    }
-}
 
 /// What the capture thread hands back when it ends.
 struct CaptureOutcome {
@@ -160,183 +122,6 @@ struct TranscriptionOutcome {
     /// into the manifest so a salvaged or partial transcript is never
     /// presented as clean. Adapted from Hex's manifest `warnings` (#3662).
     warnings: Vec<String>,
-}
-
-/// The outcome of one finishing attempt, shared with concurrent `stop`
-/// callers so they wait for it instead of returning early.
-struct FinishingShared {
-    outcome: Mutex<Option<Result<StopReport, String>>>,
-    ready: Condvar,
-}
-
-impl FinishingShared {
-    fn new() -> Self {
-        Self {
-            outcome: Mutex::new(None),
-            ready: Condvar::new(),
-        }
-    }
-
-    fn complete(&self, outcome: &Result<StopReport, RecorderError>) {
-        let stored = match outcome {
-            Ok(report) => Ok(report.clone()),
-            Err(error) => Err(error.to_string()),
-        };
-        *lock(&self.outcome) = Some(stored);
-        self.ready.notify_all();
-    }
-
-    fn wait(&self) -> Result<StopReport, RecorderError> {
-        let mut guard = lock(&self.outcome);
-        loop {
-            if let Some(outcome) = &*guard {
-                return match outcome {
-                    Ok(report) => Ok(report.clone()),
-                    Err(message) => Err(RecorderError::Other(message.clone())),
-                };
-            }
-            guard = self
-                .ready
-                .wait(guard)
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-        }
-    }
-}
-
-/// The resolved inputs of a finish, kept so a failed finalization can be
-/// retried by a repeated `stop` call.
-struct PendingFinish {
-    id: RecordingId,
-    folder: Arc<MeetingFolder>,
-    levels: Arc<LevelShared>,
-    base: MeetingManifest,
-    coalesced: Vec<TranscriptEntry>,
-    capture_error: Option<String>,
-    transcription_error: Option<String>,
-    has_audio: bool,
-    interrupted_by_drop: bool,
-    transcribing_write_error: Option<String>,
-    duration_ms: u64,
-    /// Nobody spoke, and no transcription trouble could be hiding speech.
-    no_speech: bool,
-}
-
-/// Why one finishing attempt did not succeed.
-struct FinishFailure {
-    pending: Box<PendingFinish>,
-    error: RecorderError,
-    retryable: bool,
-}
-
-/// The outcome of one in-flight start, shared with `stop` callers that
-/// arrive while the recorder is `Starting` so they wait for startup to
-/// resolve instead of reporting the recording missing.
-struct StartingShared {
-    outcome: Mutex<Option<Option<String>>>,
-    ready: Condvar,
-}
-
-impl StartingShared {
-    fn new() -> Self {
-        Self {
-            outcome: Mutex::new(None),
-            ready: Condvar::new(),
-        }
-    }
-
-    fn resolve(&self, failure: Option<String>) {
-        let mut guard = lock(&self.outcome);
-        if guard.is_none() {
-            *guard = Some(failure);
-        }
-        drop(guard);
-        self.ready.notify_all();
-    }
-
-    fn wait_outcome(&self) -> Option<String> {
-        let mut guard = lock(&self.outcome);
-        loop {
-            if let Some(outcome) = &*guard {
-                return outcome.clone();
-            }
-            guard = self
-                .ready
-                .wait(guard)
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-        }
-    }
-}
-
-/// Restores `Idle` when a start that entered `Starting` unwinds, such as a
-/// panicking factory, unless the start already moved on.
-struct StartingGuard<'a> {
-    state: &'a Mutex<State>,
-    id: RecordingId,
-    shared: Arc<StartingShared>,
-    last_finished: Option<(RecordingId, Option<u64>)>,
-    armed: bool,
-}
-
-impl Drop for StartingGuard<'_> {
-    fn drop(&mut self) {
-        if !self.armed {
-            return;
-        }
-        let mut state = lock(self.state);
-        if let State::Starting { id, .. } = &*state
-            && *id == self.id
-        {
-            *state = State::Idle {
-                last_finished: self.last_finished.take(),
-            };
-            drop(state);
-            self.shared
-                .resolve(Some("recording failed to start".to_owned()));
-        }
-    }
-}
-
-/// A recording whose threads are still owned by the recorder state.
-struct Active {
-    id: RecordingId,
-    folder: Arc<MeetingFolder>,
-    manifest: MeetingManifest,
-    clock: Instant,
-    stop: Arc<AtomicBool>,
-    paused: Arc<AtomicBool>,
-    pause_clock: Arc<PauseClock>,
-    _sleep_guard: Option<crate::idle_sleep::PreventSleep>,
-    levels: Arc<LevelShared>,
-    shared_entries: Arc<Mutex<Vec<TranscriptEntry>>>,
-    transcription_progress: Arc<TranscriptionProgress>,
-    capture: Option<JoinHandle<CaptureOutcome>>,
-    transcribe: Option<JoinHandle<TranscriptionOutcome>>,
-}
-
-/// The recorder's lifecycle state.
-enum State {
-    /// Nothing is recording; remembers the last finished recording so a
-    /// repeated stop stays idempotent.
-    Idle {
-        last_finished: Option<(RecordingId, Option<u64>)>,
-    },
-    /// A start was accepted and capture is being opened.
-    Starting {
-        id: RecordingId,
-        levels: Arc<LevelShared>,
-        shared: Arc<StartingShared>,
-    },
-    /// Capture and transcription threads are running.
-    Recording { active: Box<Active> },
-    /// Stop was accepted; the folder is being finalized.
-    Finishing {
-        id: RecordingId,
-        levels: Arc<LevelShared>,
-        shared: Arc<FinishingShared>,
-    },
-    /// Finalization failed and has not yet succeeded; a repeated stop
-    /// retries it instead of reporting the recording finished.
-    FinishFailed { pending: Box<PendingFinish> },
 }
 
 /// The native recorder: [`RecorderBackend`](crate::RecorderBackend) over the
@@ -817,30 +602,6 @@ impl NativeRecorder {
     }
 }
 
-/// Device capture availability for a recorder without an explicit probe.
-#[cfg(windows)]
-fn device_capture_availability() -> Availability {
-    Availability::Ready
-}
-
-/// Device capture availability for a recorder without an explicit probe.
-#[cfg(target_os = "linux")]
-fn device_capture_availability() -> Availability {
-    if crate::capture::pipewire::pw_record_available() {
-        Availability::Ready
-    } else {
-        Availability::Unavailable(crate::capture::pipewire::missing_pw_record_message())
-    }
-}
-
-/// Device capture availability for a recorder without an explicit probe.
-#[cfg(not(any(windows, target_os = "linux")))]
-fn device_capture_availability() -> Availability {
-    Availability::Unavailable(
-        "native audio capture is only available on Windows and Linux".to_owned(),
-    )
-}
-
 impl RecorderBackend for NativeRecorder {
     fn kind(&self) -> BackendKind {
         BackendKind::Native
@@ -1255,108 +1016,6 @@ impl Drop for NativeRecorder {
             }
             Taken::None => {}
         }
-    }
-}
-
-/// Opens one microphone capture for the recording's platform.
-#[cfg(windows)]
-fn open_microphone(
-    endpoint_id: Option<&str>,
-    clock: Instant,
-) -> Result<Box<dyn AudioSource>, RecorderError> {
-    crate::capture::wasapi::MicrophoneCapture::open(endpoint_id, clock)
-        .map(|capture| Box::new(capture) as Box<dyn AudioSource>)
-}
-
-/// Opens one microphone capture for the recording's platform.
-#[cfg(target_os = "linux")]
-fn open_microphone(
-    endpoint_id: Option<&str>,
-    clock: Instant,
-) -> Result<Box<dyn AudioSource>, RecorderError> {
-    crate::capture::pipewire::MicrophoneCapture::open(endpoint_id, clock)
-        .map(|capture| Box::new(capture) as Box<dyn AudioSource>)
-}
-
-/// Opens one system-audio capture for the recording's platform and source
-/// choice. Windows uses WASAPI process loopback for an app; Linux uses
-/// PipeWire for both choices.
-#[cfg(windows)]
-fn open_system(
-    choice: &crate::capture::audio_source::SourceChoice,
-    clock: Instant,
-) -> Result<Box<dyn AudioSource>, RecorderError> {
-    match choice {
-        crate::capture::audio_source::SourceChoice::All => {
-            crate::capture::loopback::SystemCapture::open(clock)
-                .map(|capture| Box::new(capture) as Box<dyn AudioSource>)
-        }
-        crate::capture::audio_source::SourceChoice::App { id, .. } => {
-            crate::capture::process_loopback::ProcessLoopbackCapture::open(id, clock)
-                .map(|capture| Box::new(capture) as Box<dyn AudioSource>)
-        }
-    }
-}
-
-/// Opens one system-audio capture for the recording's platform and source
-/// choice. Windows uses WASAPI process loopback for an app; Linux uses
-/// PipeWire for both choices.
-#[cfg(target_os = "linux")]
-fn open_system(
-    choice: &crate::capture::audio_source::SourceChoice,
-    clock: Instant,
-) -> Result<Box<dyn AudioSource>, RecorderError> {
-    crate::capture::pipewire::SystemCapture::open(choice.clone(), clock)
-        .map(|capture| Box::new(capture) as Box<dyn AudioSource>)
-}
-
-/// Opens and supervises the real captures for one recording.
-#[cfg(any(windows, target_os = "linux"))]
-pub fn open_device_sources(
-    request: &StartRequest,
-    clock: Instant,
-) -> Result<SourcePair, RecorderError> {
-    let microphone_id = request.microphone.clone();
-    let reopen_id = microphone_id.clone();
-    let microphone = open_microphone(microphone_id.as_deref(), clock)?;
-    let microphone = crate::capture::supervisor::Supervised::new(
-        microphone,
-        move || open_microphone(reopen_id.as_deref(), clock),
-        Some(crate::capture::supervisor::STALL_TIMEOUT),
-    );
-    let system = if request.system_audio {
-        let choice = request.system_source.clone();
-        let reopen_choice = choice.clone();
-        let capture = open_system(&choice, clock)?;
-        Some(Box::new(crate::capture::supervisor::Supervised::new(
-            capture,
-            move || open_system(&reopen_choice, clock),
-            None,
-        )) as Box<dyn AudioSource>)
-    } else {
-        None
-    };
-    Ok(SourcePair {
-        microphone: Some(Box::new(microphone)),
-        system,
-    })
-}
-
-/// Opens the real captures, or refuses on targets without native capture.
-fn open_default_sources(
-    request: &StartRequest,
-    clock: Instant,
-) -> Result<SourcePair, RecorderError> {
-    #[cfg(any(windows, target_os = "linux"))]
-    {
-        open_device_sources(request, clock)
-    }
-    #[cfg(not(any(windows, target_os = "linux")))]
-    {
-        let _ = (request, clock);
-        Err(RecorderError::Unavailable(
-            "native audio capture is only available on Windows and Linux".to_owned(),
-        ))
     }
 }
 
@@ -2476,7 +2135,15 @@ mod tests {
     use super::*;
     use crate::capture::FixtureSource;
     use crate::transcriber::{TranscribeError, Transcript};
-    use std::{collections::VecDeque, fs, path::Path};
+    use std::{
+        collections::VecDeque,
+        fs,
+        path::Path,
+        sync::{
+            Condvar,
+            atomic::{AtomicU32, AtomicU64},
+        },
+    };
 
     fn backlog_job(index: usize, samples: usize) -> ChunkJob {
         ChunkJob {
