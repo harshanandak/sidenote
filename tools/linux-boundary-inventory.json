@@ -273,7 +273,7 @@
 
   "src/core/notes/tests.rs": "7769d90fbb4bf51b3eec3c96455d1997813f56b4eea4fa4956f870f63a661928",
 
-  "src/core/notes/tests/admission.rs": "5e9317dc570702d53bd954f3273f65fe512312cfd6d6c9e7b8709aa1c31d8091",
+  "src/core/notes/tests/admission.rs": "0b55b073964f529766e725c75391512c85fa22111cecf1fecb04428765a05942",
 
   "src/core/notes/tests/attempt.rs": "25a8bc5a4befed14582042d18d40312f9a9c33f1bbdfc832367c80d31db32aef",
 
@@ -343,7 +343,7 @@
 
   "src/core/relay_preview/test_driver.rs": "a25c75c4f3d8898ff5956378ca96817bc9258898172f681f5afe42974e576215",
 
-  "src/core/retranscribe.rs": "0006453225dac2758a2887ddbca125ca88c03986f7f41ee291fa8e3b4f6b2021",
+  "src/core/retranscribe.rs": "4e35b8015e301f5d46a77069bc85a1904af10b6f379fdb8b3f0d50b8b1dcab1b",
 
   "src/core/retranscribe_tests.rs": "2bacb49136767f3c7287405f64ea0c216ad5ba814cb62d31880f4fd43ebedee8",
 
