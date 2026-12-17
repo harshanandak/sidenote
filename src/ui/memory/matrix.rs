@@ -359,8 +359,6 @@ pub(super) fn moved(
     (row, next.unwrap_or(col))
 }
 
-/// The waiting and remembered facts a cell counts, under the filters `compute_counts` uses.
-/// The folded row covers every older note, so it skips the notes that have a row of their own.
 fn cell_facts<'a>(
     m: &'a MemState,
     data: &MatrixData,
@@ -394,7 +392,6 @@ fn cell_facts<'a>(
     (waiting, remembered)
 }
 
-/// The waiting facts the footer may accept. Supersede and commented proposals keep their own review.
 fn cell_accepts(m: &MemState, waiting: &[&PendingProposal]) -> Vec<PendingProposal> {
     waiting
         .iter()
@@ -436,7 +433,6 @@ fn fact_group(
     Some(group)
 }
 
-/// The facts behind the selected cell, with accept and dismiss for its waiting facts.
 fn cell_pane(s: &State, data: &MatrixData, at: (usize, usize), p: Palette) -> El {
     let m = &s.memory;
     let line = &data.rows[at.0];
@@ -452,7 +448,6 @@ fn cell_pane(s: &State, data: &MatrixData, at: (usize, usize), p: Palette) -> El
         cell.total(),
         &kind_one(kind).to_lowercase(),
         &match kind {
-            // The label for this kind is already singular.
             RecordType::Story => "stories".to_string(),
             _ => kind_label(kind).to_lowercase(),
         },
@@ -681,7 +676,6 @@ fn cell_el(
         .radius(Radius::ROW)
         .fill(cell_fill(cell, data.max_waiting, p))
         .on_press(move |s: &mut State| {
-            // Beside the pane, a press only moves the cursor; the pane shows the cell.
             if wide {
                 s.memory.matrix_cursor = at;
             } else {
@@ -726,7 +720,6 @@ pub(super) fn body(s: &State, width: f32, p: Palette) -> El {
     );
     let columns = data.columns.len() as f32;
     let fixed_w = NAME_W + ALL_W + Space::X6 * (columns + 1.0) + Space::X8 * 2.0;
-    // The pane takes what the whole grid leaves, so it never pushes a column out of view.
     let pane_w = (width - Space::X12 - fixed_w - CELL_BESIDE_W * columns).min(PANE_W);
     let beside = width >= PANE_AT && pane_w >= PANE_MIN_W;
     let (grid_w, cell_min) = if beside {
