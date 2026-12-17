@@ -54,6 +54,8 @@ struct Fixture {
     collector: Collector,
     listener: TcpListener,
     server: Server,
+    /// The clock the jobs age by stands still here, so a slow run does not use up their budget.
+    captured_ms: i64,
     forward_ms: i64,
 }
 
@@ -85,6 +87,7 @@ impl Fixture {
             collector,
             listener,
             server: Server::default(),
+            captured_ms: 0,
             forward_ms: 0,
         }
     }
@@ -134,6 +137,7 @@ impl Fixture {
             job.queued_ms += 1;
             store_io::write(&dir.join("job.json"), &job).unwrap();
         }
+        self.captured_ms = chrono::Utc::now().timestamp_millis();
     }
 
     fn run(&mut self, mode: Mode) -> io::Result<()> {
@@ -177,7 +181,7 @@ impl Fixture {
                 &self.settings,
                 host,
                 &self.source,
-                || chrono::Utc::now().timestamp_millis() + self.forward_ms,
+                || self.captured_ms + self.forward_ms,
                 local,
             );
             drop(active);
