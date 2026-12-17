@@ -228,7 +228,6 @@ impl Meeting {
                 1024 * 1024,
             )?)?);
         }
-        // Failed and interrupted parts are final: no recorder will finish them.
         let mut usable = Vec::with_capacity(manifests.len());
         for (part, manifest) in self.parts.iter().zip(&manifests) {
             let ok = match manifest["status"].as_str() {
@@ -262,7 +261,6 @@ impl Meeting {
         for ((part, manifest), usable) in self.parts.iter_mut().zip(&manifests).zip(usable) {
             let input = hex.join(&part.id);
             if !usable {
-                // An empty frame keeps one baseline per part; later parts keep their offsets.
                 if external {
                     baselines.extend_from_slice(&0u64.to_le_bytes());
                 }

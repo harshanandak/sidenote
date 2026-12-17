@@ -1590,7 +1590,6 @@ mod left_out_tests {
         state.live = Some(live);
         state.selected = Some(meeting.id.clone());
         write_part(FIRST, "complete", None);
-        // A part a killed recorder left open: its track header sizes were never filled in.
         let folder = core::meetings_dir().join(LOST);
         std::fs::create_dir_all(&folder).unwrap();
         let track = |file| serde_json::json!({"file":file,"samples":0,"dropped_packets":0});
@@ -1607,7 +1606,6 @@ mod left_out_tests {
         wav[28..32].copy_from_slice(&32_000u32.to_le_bytes());
         wav.extend([0u8; 32_000]);
         std::fs::write(folder.join("system.wav"), wav).unwrap();
-        // A directory where the repair removes a leftover file makes the first repair fail.
         let blocker = folder.join("transcript.ndjson.tmp");
         std::fs::create_dir(&blocker).unwrap();
 

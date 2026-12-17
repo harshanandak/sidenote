@@ -813,7 +813,6 @@ pub fn log_delete_refusal(
     use super::meeting_delete::Eligibility::*;
     let eligibility = match eligibility {
         Ready => "ready",
-        // The log keeps one name for both; its cause says which.
         Recording | StatusUnknown => "recording",
         Paused => "paused",
         Processing => "processing",
