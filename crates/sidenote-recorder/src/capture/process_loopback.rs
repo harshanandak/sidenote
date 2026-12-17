@@ -17,15 +17,15 @@ use std::time::{Duration, Instant};
 use windows::Wdk::System::SystemServices::RtlGetVersion;
 use windows::Win32::Foundation::{CloseHandle, E_FAIL, HANDLE, WAIT_FAILED};
 use windows::Win32::Media::Audio::{
-    AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
-    AUDCLNT_STREAMFLAGS_EVENTCALLBACK, AUDCLNT_STREAMFLAGS_LOOPBACK,
-    AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, AUDIOCLIENT_ACTIVATION_PARAMS,
-    AUDIOCLIENT_ACTIVATION_PARAMS_0, AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
-    AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS, ActivateAudioInterfaceAsync,
-    IActivateAudioInterfaceAsyncOperation, IActivateAudioInterfaceCompletionHandler,
-    IActivateAudioInterfaceCompletionHandler_Impl, IAudioCaptureClient, IAudioClient,
-    PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE, VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK,
-    WAVE_FORMAT_PCM, WAVEFORMATEX,
+    AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR, AUDCLNT_SHAREMODE_SHARED,
+    AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM, AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+    AUDCLNT_STREAMFLAGS_LOOPBACK, AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
+    AUDIOCLIENT_ACTIVATION_PARAMS, AUDIOCLIENT_ACTIVATION_PARAMS_0,
+    AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK, AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS,
+    ActivateAudioInterfaceAsync, IActivateAudioInterfaceAsyncOperation,
+    IActivateAudioInterfaceCompletionHandler, IActivateAudioInterfaceCompletionHandler_Impl,
+    IAudioCaptureClient, IAudioClient, PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE,
+    VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK, WAVE_FORMAT_PCM, WAVEFORMATEX,
 };
 use windows::Win32::System::Com::StructuredStorage::{
     PROPVARIANT, PROPVARIANT_0, PROPVARIANT_0_0, PROPVARIANT_0_0_0,
@@ -33,6 +33,7 @@ use windows::Win32::System::Com::StructuredStorage::{
 use windows::Win32::System::Com::{
     BLOB, COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize, IAgileObject, IAgileObject_Impl,
 };
+use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 use windows::Win32::System::SystemInformation::OSVERSIONINFOW;
 use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 use windows::Win32::System::Variant::VT_BLOB;
@@ -40,7 +41,7 @@ use windows::core::{HRESULT, IUnknown, Interface, PCWSTR, Ref, implement};
 
 use super::app_sessions::{RunningProcess, process_started, running_processes};
 use super::loopback::To16k;
-use super::mixer::Mixer;
+use super::mixer::{Lane, Mixed, Mixer};
 use super::{AudioSource, Packet, SourceEvent};
 use crate::{ASR_SAMPLE_RATE, RecorderError, Source};
 
@@ -102,14 +103,15 @@ pub struct ProcessLoopbackCapture {
     roots: Vec<Root>,
     /// Runs one root's stream on its own thread.
     run: RunStream,
-    /// Every stream's native-rate audio, by root pid. The sender is kept for
-    /// new streams, so the channel never disconnects.
-    sender: SyncSender<(u32, Vec<f32>)>,
-    buffers: Receiver<(u32, Vec<f32>)>,
-    /// Shared capture clock packet arrivals are stamped on.
-    clock: Instant,
+    /// Audio left by roots that exited.
+    ended: Vec<Lane>,
+    /// Every stream's audio. The sender is kept for new streams, so the
+    /// channel never disconnects.
+    sender: SyncSender<Buffer>,
+    buffers: Receiver<Buffer>,
     route_checked: Instant,
-    /// Mixer clocked on wall time for the separate root streams.
+    /// Places the separate root streams by capture time on the shared capture
+    /// clock, which packet arrivals are stamped on.
     mixer: Mixer,
     /// A failure behind audio already returned; reported next.
     failure: Option<String>,
@@ -143,9 +145,9 @@ impl ProcessLoopbackCapture {
             id: id.to_owned(),
             roots: Vec::new(),
             run,
+            ended: Vec::new(),
             sender,
             buffers,
-            clock,
             route_checked: Instant::now(),
             mixer: Mixer::new(clock),
             failure: None,
@@ -157,43 +159,35 @@ impl ProcessLoopbackCapture {
     }
 
     /// Starts streams for new roots and ends those of roots that exited,
-    /// leaving the rest running. Returns the audio the ended ones left.
-    fn set_roots(&mut self, pids: &[u32]) -> Vec<f32> {
-        let tail = if self.roots.iter().any(|root| !pids.contains(&root.pid)) {
-            self.mix(true)
-        } else {
-            Vec::new()
-        };
-        self.roots.retain(|root| {
-            let running = pids.contains(&root.pid);
-            if !running {
-                root.give_up();
-            }
-            running
-        });
+    /// leaving the rest running.
+    fn set_roots(&mut self, pids: &[u32]) {
+        self.drain();
+        let (kept, exited) = std::mem::take(&mut self.roots)
+            .into_iter()
+            .partition::<Vec<_>, _>(|root| pids.contains(&root.pid));
+        self.roots = kept;
+        for root in exited {
+            root.give_up();
+            self.ended.push(root.lane);
+        }
         for &pid in pids {
             if !self.roots.iter().any(|root| root.pid == pid) {
                 self.roots
                     .push(Root::start(pid, self.run, self.sender.clone()));
             }
         }
-        tail
     }
 
     /// Moves every root along: finished opens start running, failed streams
-    /// wait, and waiting ones open again. Returns audio a failed one left.
-    fn advance(&mut self) -> Vec<f32> {
-        let mut tail = Vec::new();
+    /// wait, and waiting ones open again.
+    fn advance(&mut self) {
         for index in 0..self.roots.len() {
             if let Some(error) = self.roots[index].poll() {
-                if matches!(self.roots[index].state, State::Running { .. }) {
-                    tail.extend(self.mix(true));
-                }
+                self.drain();
                 self.roots[index].fail(error);
             }
             self.roots[index].retry(self.run, &self.sender);
         }
-        tail
     }
 
     /// Why nothing is being recorded, once every root has failed.
@@ -220,7 +214,7 @@ impl ProcessLoopbackCapture {
             root.give_up();
         }
         for root in self.roots.drain(..) {
-            if matches!(root.state, State::Running { .. })
+            if matches!(root.state, State::Running(_))
                 && let Some(worker) = root.worker
             {
                 let _ = worker.join();
@@ -228,49 +222,52 @@ impl ProcessLoopbackCapture {
         }
     }
 
-    /// Adds one native-rate buffer to its root's pending 16 kHz audio. A
-    /// stream reports its rate before it sends audio, so polling finds it.
-    fn take(&mut self, pid: u32, samples: &[f32]) {
-        let Some(root) = self.roots.iter_mut().find(|root| root.pid == pid) else {
+    /// Puts one buffer on its root's lane. A stream reports its rate before it
+    /// sends audio, so polling finds it.
+    fn take(&mut self, buffer: &Buffer) {
+        let Some(root) = self.roots.iter_mut().find(|root| root.pid == buffer.pid) else {
             return;
         };
         root.poll_open();
-        if let State::Running { resample, pending } = &mut root.state {
-            pending.extend(resample.push(samples));
+        if let State::Running(resample) = &mut root.state {
+            let samples = resample.push(&buffer.samples);
+            self.mixer.place(&mut root.lane, buffer.finished, &samples);
+        }
+    }
+
+    fn drain(&mut self) {
+        while let Ok(buffer) = self.buffers.try_recv() {
+            self.take(&buffer);
         }
     }
 
     /// Mixes what has been captured: the part that is ready, or `all` of it.
-    fn mix(&mut self, all: bool) -> Vec<f32> {
-        while let Ok((pid, samples)) = self.buffers.try_recv() {
-            self.take(pid, &samples);
-        }
-        let mut pending = self
-            .roots
-            .iter_mut()
-            .filter_map(|root| match &mut root.state {
-                State::Running { pending, .. } => Some(pending),
-                State::Opening | State::Waiting => None,
-            })
-            .collect::<Vec<_>>();
-        let now = Instant::now();
-        if all {
-            self.mixer.flush(&mut pending, now)
+    fn mix(&mut self, all: bool) -> Option<SourceEvent> {
+        self.drain();
+        self.ended.retain(|lane| !lane.is_empty());
+        let roots = self.roots.iter_mut().filter_map(|root| {
+            let running = matches!(root.state, State::Running(_));
+            (running || !root.lane.is_empty()).then_some(&mut root.lane)
+        });
+        let mut lanes = roots.chain(&mut self.ended).collect::<Vec<_>>();
+        let mixed = if all {
+            self.mixer.flush(&mut lanes)
         } else {
-            self.mixer.mix(&mut pending, now)
-        }
+            self.mixer.mix(&mut lanes, Instant::now())
+        };
+        mixed.map(packet)
     }
+}
 
-    fn packet(&self, samples: Vec<f32>) -> SourceEvent {
-        SourceEvent::Packet(Packet {
-            source: Source::System,
-            samples,
-            sample_rate: ASR_SAMPLE_RATE,
-            pts_us: None,
-            arrival_us: u64::try_from(self.clock.elapsed().as_micros()).unwrap_or(u64::MAX),
-            resumed: false,
-        })
-    }
+fn packet(mixed: Mixed) -> SourceEvent {
+    SourceEvent::Packet(Packet {
+        source: Source::System,
+        samples: mixed.samples,
+        sample_rate: ASR_SAMPLE_RATE,
+        pts_us: None,
+        arrival_us: mixed.finished_us,
+        resumed: false,
+    })
 }
 
 impl AudioSource for ProcessLoopbackCapture {
@@ -285,39 +282,34 @@ impl AudioSource for ProcessLoopbackCapture {
         if let Some(error) = self.failure.take() {
             return self.fail(error);
         }
-        let mut tail = self.advance();
+        self.advance();
         if let Some(error) = self.all_failed() {
-            if tail.is_empty() {
+            let Some(rest) = self.mix(true) else {
                 return self.fail(error);
-            }
+            };
             self.failure = Some(error);
-            return self.packet(tail);
+            return rest;
         }
         if self.route_checked.elapsed() >= ROUTE_CHECK {
             self.route_checked = Instant::now();
             if let Some(pids) = root_processes(&self.id) {
-                tail.extend(self.set_roots(&pids));
+                self.set_roots(&pids);
             }
-        }
-        if !tail.is_empty() {
-            return self.packet(tail);
         }
         let deadline = Instant::now() + timeout;
         loop {
             let remaining = deadline.saturating_duration_since(Instant::now());
             let idle = match self.buffers.recv_timeout(remaining) {
-                Ok((pid, first)) => {
-                    self.take(pid, &first);
+                Ok(buffer) => {
+                    self.take(&buffer);
                     false
                 }
                 Err(_) => true,
             };
-            let now = Instant::now();
-            let samples = self.mix(timeout.is_zero() || (idle && self.mixer.stalled(now)));
-            if !samples.is_empty() {
-                return self.packet(samples);
+            if let Some(mixed) = self.mix(timeout.is_zero()) {
+                return mixed;
             }
-            if idle || now >= deadline {
+            if idle || Instant::now() >= deadline {
                 return SourceEvent::Timeout;
             }
         }
@@ -338,9 +330,17 @@ impl Drop for ProcessLoopbackCapture {
 /// Opens and runs one root's stream until it is told to stop or fails.
 type RunStream = fn(u32, &Link);
 
+/// One packet of a root's audio, mono at the stream's own rate.
+struct Buffer {
+    pid: u32,
+    /// When its last sample was captured.
+    finished: Instant,
+    samples: Vec<f32>,
+}
+
 /// What a stream's thread shares with the source.
 struct Link {
-    audio: SyncSender<(u32, Vec<f32>)>,
+    audio: SyncSender<Buffer>,
     /// The stream's rate once it runs, then why it failed.
     status: Sender<Result<u32, String>>,
     stop: Arc<AtomicBool>,
@@ -350,6 +350,8 @@ struct Link {
 struct Root {
     pid: u32,
     state: State,
+    /// Audio not mixed yet. It outlives the stream that captured it.
+    lane: Lane,
     /// Why the last stream failed, until another one runs.
     error: Option<String>,
     status: Receiver<Result<u32, String>>,
@@ -362,18 +364,14 @@ struct Root {
 
 enum State {
     Opening,
-    Running {
-        resample: To16k,
-        /// 16 kHz audio not mixed yet.
-        pending: Vec<f32>,
-    },
+    Running(To16k),
     /// Failed, and opened again after the retry delay.
     Waiting,
 }
 
 impl Root {
     /// Starts the root's stream on its own thread, without waiting for it.
-    fn start(pid: u32, run: RunStream, audio: SyncSender<(u32, Vec<f32>)>) -> Self {
+    fn start(pid: u32, run: RunStream, audio: SyncSender<Buffer>) -> Self {
         let (status_sender, status) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
         let link = Link {
@@ -393,6 +391,7 @@ impl Root {
         Self {
             pid,
             state: State::Opening,
+            lane: Lane::default(),
             error: None,
             status,
             stop,
@@ -407,7 +406,7 @@ impl Root {
         if let Some(error) = self.poll_open() {
             return Some(error);
         }
-        if !matches!(self.state, State::Running { .. }) {
+        if !matches!(self.state, State::Running(_)) {
             return None;
         }
         match self.status.try_recv() {
@@ -430,10 +429,7 @@ impl Root {
                 let Some(resample) = To16k::new(rate) else {
                     return Some(format!("unsupported process loopback sample rate {rate}"));
                 };
-                self.state = State::Running {
-                    resample,
-                    pending: Vec::new(),
-                };
+                self.state = State::Running(resample);
                 self.since = Instant::now();
                 self.error = None;
                 None
@@ -447,7 +443,7 @@ impl Root {
     /// Gives the stream up and waits before another.
     fn fail(&mut self, error: String) {
         self.give_up();
-        if matches!(self.state, State::Running { .. }) && self.since.elapsed() >= RETRY_MAX {
+        if matches!(self.state, State::Running(_)) && self.since.elapsed() >= RETRY_MAX {
             self.retry_delay = RETRY_INITIAL;
         }
         self.state = State::Waiting;
@@ -457,12 +453,13 @@ impl Root {
 
     /// Opens a failed root again once its wait is over and its last stream's
     /// thread has ended, so a hung open never piles up threads.
-    fn retry(&mut self, run: RunStream, audio: &SyncSender<(u32, Vec<f32>)>) {
+    fn retry(&mut self, run: RunStream, audio: &SyncSender<Buffer>) {
         if matches!(self.state, State::Waiting)
             && self.since.elapsed() >= self.retry_delay
             && self.worker.as_ref().is_none_or(JoinHandle::is_finished)
         {
             *self = Self {
+                lane: std::mem::take(&mut self.lane),
                 error: self.error.take(),
                 retry_delay: self.retry_delay.saturating_mul(2).min(RETRY_MAX),
                 ..Self::start(self.pid, run, audio.clone())
@@ -589,6 +586,7 @@ fn pump(
 ) -> Result<(), String> {
     let block = usize::from(format.nBlockAlign);
     let channels = usize::from(format.nChannels);
+    let frequency = counter_frequency();
     while !link.stop.load(Ordering::Relaxed) {
         // SAFETY: Waits on this stream's own event, with a bounded timeout so a stop is noticed without one.
         if unsafe { WaitForSingleObject(event, EVENT_WAIT_MS) } == WAIT_FAILED {
@@ -604,8 +602,15 @@ fn pump(
             let mut data = std::ptr::null_mut();
             let mut frames = 0_u32;
             let mut flags = 0_u32;
-            unsafe { capture.GetBuffer(&mut data, &mut frames, &mut flags, None, None) }
-                .map_err(|error| hresult("GetBuffer", &error))?;
+            let mut counter = 0_u64;
+            unsafe {
+                capture.GetBuffer(&mut data, &mut frames, &mut flags, None, Some(&mut counter))
+            }
+            .map_err(|error| hresult("GetBuffer", &error))?;
+            let stamped = flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR.0 as u32 == 0;
+            let length =
+                Duration::from_secs_f64(f64::from(frames) / f64::from(format.nSamplesPerSec));
+            let finished = finished(stamped.then_some(counter), counter_now(frequency), length);
             let frames_count = frames as usize;
             let samples = if flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 || data.is_null() {
                 vec![0.0; frames_count]
@@ -619,10 +624,41 @@ fn pump(
             if samples.is_empty() {
                 continue;
             }
-            let _ = link.audio.try_send((pid, samples));
+            let _ = link.audio.try_send(Buffer {
+                pid,
+                finished,
+                samples,
+            });
         }
     }
     Ok(())
+}
+
+/// Performance counter ticks per second.
+fn counter_frequency() -> i64 {
+    let mut frequency = 0;
+    // SAFETY: Writes this call's own local, and cannot fail since Windows XP.
+    let _ = unsafe { QueryPerformanceFrequency(&mut frequency) };
+    frequency.max(1)
+}
+
+/// The performance counter in 100 ns units, as GetBuffer reports it.
+fn counter_now(frequency: i64) -> u64 {
+    let mut ticks = 0;
+    // SAFETY: Writes this call's own local, and cannot fail since Windows XP.
+    let _ = unsafe { QueryPerformanceCounter(&mut ticks) };
+    u64::try_from(i128::from(ticks) * 10_000_000 / i128::from(frequency)).unwrap_or(0)
+}
+
+/// When a packet's last sample was captured, from the counter at its first
+/// one. A packet without a usable counter counts as finished now.
+fn finished(first: Option<u64>, now: u64, length: Duration) -> Instant {
+    let age = first
+        .filter(|first| *first > 0)
+        .map_or(0, |first| now.saturating_sub(first));
+    let age = Duration::from_nanos(age.saturating_mul(100)).saturating_sub(length);
+    let instant = Instant::now();
+    instant.checked_sub(age).unwrap_or(instant)
 }
 
 /// The WAVEFORMATEX process loopback is opened with: a plain 16-bit stereo
@@ -897,7 +933,11 @@ mod tests {
         }
         let _ = link.status.send(Ok(48_000));
         while !link.stop.load(Ordering::Relaxed) {
-            let _ = link.audio.try_send((pid, vec![0.25; 480]));
+            let _ = link.audio.try_send(Buffer {
+                pid,
+                finished: Instant::now(),
+                samples: vec![0.25; 480],
+            });
             thread::sleep(Duration::from_millis(10));
         }
     }
@@ -934,17 +974,17 @@ mod tests {
         let mut source = source_with_roots(&[REFUSED, HEALTHY]);
         assert!(samples_within(&mut source, Duration::from_millis(1_500)) > 1_600);
         assert_eq!(source.roots[0].error.as_deref(), Some("refused"));
-        assert!(matches!(source.roots[1].state, State::Running { .. }));
+        assert!(matches!(source.roots[1].state, State::Running(_)));
     }
 
     #[test]
     fn only_the_failed_root_is_opened_again() {
         let mut source = source_with_roots(&[FLAKY, HEALTHY]);
         let until = Instant::now() + Duration::from_secs(10);
-        while !matches!(source.roots[0].state, State::Running { .. }) && Instant::now() < until {
+        while !matches!(source.roots[0].state, State::Running(_)) && Instant::now() < until {
             samples_within(&mut source, Duration::from_millis(50));
         }
-        assert!(matches!(source.roots[0].state, State::Running { .. }));
+        assert!(matches!(source.roots[0].state, State::Running(_)));
         assert_eq!(source.roots[0].error, None);
         assert_eq!(source.roots[1].retry_delay, RETRY_INITIAL);
     }
@@ -998,6 +1038,17 @@ mod tests {
         assert!(windows_build() > 0);
     }
 
+    #[test]
+    fn a_packet_is_stamped_from_the_counter_at_its_first_sample() {
+        let length = Duration::from_millis(10);
+        let age = |first| finished(first, 50_000_000, length).elapsed();
+        assert!(age(Some(20_000_000)) >= Duration::from_millis(2_990));
+        assert!(age(Some(20_000_000)) < Duration::from_millis(3_990));
+        for unusable in [None, Some(0), Some(60_000_000)] {
+            assert!(age(unusable) < Duration::from_secs(1), "{unusable:?}");
+        }
+    }
+
     /// A source with one running stream the test feeds through the returned
     /// sender.
     fn source_with_one_stream() -> (ProcessLoopbackCapture, Sender<Result<u32, String>>) {
@@ -1005,10 +1056,8 @@ mod tests {
         let (status_sender, status) = mpsc::channel();
         source.roots.push(Root {
             pid: 0,
-            state: State::Running {
-                resample: To16k::new(48_000).unwrap(),
-                pending: Vec::new(),
-            },
+            state: State::Running(To16k::new(48_000).unwrap()),
+            lane: Lane::default(),
             error: None,
             status,
             stop: Arc::new(AtomicBool::new(false)),
@@ -1022,10 +1071,10 @@ mod tests {
     #[test]
     fn a_short_burst_is_kept_when_audio_stops_arriving() {
         let (mut source, _status) = source_with_one_stream();
-        let State::Running { pending, .. } = &mut source.roots[0].state else {
-            panic!("expected a running stream");
-        };
-        *pending = vec![0.25; 640];
+        let root = &mut source.roots[0];
+        source
+            .mixer
+            .place(&mut root.lane, Instant::now(), &[0.25; 640]);
         thread::sleep(Duration::from_millis(300));
         let SourceEvent::Packet(packet) = source.recv(Duration::from_millis(1)) else {
             panic!("expected the burst");
@@ -1036,12 +1085,22 @@ mod tests {
     #[test]
     fn audio_queued_before_a_stream_fails_is_kept() {
         let (mut source, status) = source_with_one_stream();
-        source.sender.send((0, vec![0.25; 48_000])).unwrap();
+        let clock = Instant::now();
+        source.mixer = Mixer::new(clock);
+        source
+            .sender
+            .send(Buffer {
+                pid: 0,
+                finished: clock + Duration::from_secs(2),
+                samples: vec![0.25; 48_000],
+            })
+            .unwrap();
         status.send(Err("gone".to_owned())).unwrap();
         let SourceEvent::Packet(packet) = source.recv(Duration::ZERO) else {
             panic!("expected the queued audio");
         };
         assert!(packet.samples.len() > 15_000);
+        assert_eq!(packet.arrival_us, 2_000_000, "stamped when it was captured");
         assert_eq!(
             source.recv(Duration::ZERO),
             SourceEvent::Failed("gone".to_owned())

@@ -1,158 +1,264 @@
-//! A shared sample clock for asynchronously delivered capture streams.
+//! Mixes one application's separately captured streams by capture time.
 //!
-//! Adapted from Hex `src/meeting/capture/mixer.rs` (MIT); see ADR 0011.
+//! Adapted from Hex `src/meeting/capture/mixer.rs` (MIT); see ADR 0011. Hex
+//! mixes whatever has arrived; Sidenote places each buffer on one clock by
+//! when it was captured, so a stream that pauses resumes where it belongs.
 
 use crate::ASR_SAMPLE_RATE;
 use std::time::{Duration, Instant};
 
-/// Audio held back so a second stream started shortly after the first can
-/// join the mix instead of being padded away: 50 ms.
-pub(crate) const MIX_HOLD: usize = ASR_SAMPLE_RATE as usize / 20;
+/// How much of the newest audio is held back, so a stream whose buffers
+/// arrive a little later still joins the mix: 50 ms.
+const MIX_HOLD: u64 = ASR_SAMPLE_RATE as u64 / 20;
+/// How long the others wait for a stream that sends nothing.
 const STALL: Duration = Duration::from_millis(250);
+/// The shortest silence between two buffers of one stream that counts as a
+/// pause. Arrival jitter and clock drift stay below it: 100 ms.
+const PAUSE: u64 = ASR_SAMPLE_RATE as u64 / 10;
+/// A silence of every stream at least this long is left out of the mix, for
+/// the track writer to pad and record as a gap.
+const GAP: u64 = ASR_SAMPLE_RATE as u64;
 
-/// Mixes mono 16 kHz streams whose callbacks arrive independently. Emission
-/// follows one wall-clock sample clock, so bursty delivery cannot make a
-/// recording run ahead of time.
-pub(crate) struct Mixer {
-    started: Instant,
-    advanced: Instant,
-    emitted: usize,
+/// One stream's mono 16 kHz audio that has not been mixed yet.
+#[derive(Default)]
+pub(crate) struct Lane {
+    /// Where `samples` begins on the mixer's sample clock.
+    start: u64,
+    samples: Vec<f32>,
 }
 
-impl Default for Mixer {
-    fn default() -> Self {
-        Self::new(Instant::now())
+impl Lane {
+    fn end(&self) -> u64 {
+        self.start + self.samples.len() as u64
     }
+
+    /// Whether everything placed here has been mixed.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.samples.is_empty()
+    }
+}
+
+/// Mixed audio and when its last sample was captured.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Mixed {
+    pub(crate) samples: Vec<f32>,
+    /// Microseconds on the clock the mixer was given.
+    pub(crate) finished_us: u64,
+}
+
+/// Mixes lanes on one sample clock that starts at `clock`.
+pub(crate) struct Mixer {
+    clock: Instant,
+    /// Where the next mixed sample goes; 0 until something was mixed.
+    mixed_to: u64,
 }
 
 impl Mixer {
-    pub(crate) fn new(now: Instant) -> Self {
-        Self {
-            started: now,
-            advanced: now,
-            emitted: 0,
-        }
+    pub(crate) fn new(clock: Instant) -> Self {
+        Self { clock, mixed_to: 0 }
     }
 
-    /// Mixes up to the currently safe length from `pending`. While one stream
-    /// is silent, its absence is tolerated for [`STALL`]; after that the
-    /// streams that do have audio advance instead of stopping the track.
-    pub(crate) fn mix(&mut self, pending: &mut [&mut Vec<f32>], now: Instant) -> Vec<f32> {
-        let available = pending
-            .iter()
-            .map(|samples| samples.len())
-            .min()
-            .unwrap_or(0);
-        let length = if available > MIX_HOLD {
-            available - MIX_HOLD
-        } else if self.stalled(now) {
-            pending
-                .iter()
-                .map(|samples| samples.len())
-                .max()
-                .unwrap_or(0)
-                .saturating_sub(MIX_HOLD)
+    fn position(&self, at: Instant) -> u64 {
+        let elapsed = at.saturating_duration_since(self.clock).as_micros();
+        u64::try_from(elapsed * u128::from(ASR_SAMPLE_RATE) / 1_000_000).unwrap_or(u64::MAX)
+    }
+
+    /// Puts `samples`, whose capture finished at `finished`, on `lane`: right
+    /// after its earlier audio, or later when the stream had paused. Audio
+    /// older than what is already mixed is moved up to it, never dropped.
+    pub(crate) fn place(&self, lane: &mut Lane, finished: Instant, samples: &[f32]) {
+        if samples.is_empty() {
+            return;
+        }
+        let captured = self.position(finished).saturating_sub(samples.len() as u64);
+        let next = lane.end();
+        let start = if captured > next + PAUSE {
+            captured
         } else {
-            0
+            next
         };
-        let elapsed = (now.saturating_duration_since(self.started).as_micros()
-            * u128::from(ASR_SAMPLE_RATE)
-            / 1_000_000) as usize;
-        let length = length.min(elapsed.saturating_sub(self.emitted));
-        if length == 0 {
-            return Vec::new();
+        if lane.is_empty() {
+            lane.start = start.max(self.mixed_to);
+        } else {
+            let silence = usize::try_from(start - next).unwrap_or(0);
+            lane.samples.resize(lane.samples.len() + silence, 0.0);
         }
-        self.emitted += length;
-        self.advanced = now;
-        drain(pending, length)
+        lane.samples.extend_from_slice(samples);
     }
 
-    /// Mixes everything left in `pending`, for streams that will send no more.
-    pub(crate) fn flush(&mut self, pending: &mut [&mut Vec<f32>], now: Instant) -> Vec<f32> {
-        let length = pending
+    /// Mixes as far as every lane has audio. A lane that sends nothing holds
+    /// the others back for at most [`STALL`].
+    pub(crate) fn mix(&mut self, lanes: &mut [&mut Lane], now: Instant) -> Option<Mixed> {
+        let waited = self.position(now.checked_sub(STALL).unwrap_or(self.clock));
+        let ready = lanes
             .iter()
-            .map(|samples| samples.len())
-            .max()
-            .unwrap_or(0);
-        if length == 0 {
-            return Vec::new();
-        }
-        self.emitted += length;
-        self.advanced = now;
-        drain(pending, length)
+            .map(|lane| lane.end().saturating_sub(MIX_HOLD).max(waited))
+            .min()?;
+        self.mix_to(lanes, ready)
     }
 
-    /// Whether nothing has been mixed for long enough that audio held back
-    /// for another stream should be released.
-    pub(crate) fn stalled(&self, now: Instant) -> bool {
-        now.saturating_duration_since(self.advanced) >= STALL
+    /// Mixes everything left, for lanes that will get no more.
+    pub(crate) fn flush(&mut self, lanes: &mut [&mut Lane]) -> Option<Mixed> {
+        self.mix_to(lanes, u64::MAX)
     }
-}
 
-fn drain(pending: &mut [&mut Vec<f32>], length: usize) -> Vec<f32> {
-    let mut mixed = vec![0.0_f32; length];
-    for samples in pending {
-        let take = samples.len().min(length);
-        for (out, sample) in mixed.iter_mut().zip(samples.drain(..take)) {
-            *out += sample;
+    fn mix_to(&mut self, lanes: &mut [&mut Lane], ready: u64) -> Option<Mixed> {
+        let waiting = || lanes.iter().filter(|lane| !lane.is_empty());
+        let first = waiting().map(|lane| lane.start).min()?;
+        let end = waiting().map(|lane| lane.end()).max()?.min(ready);
+        let start = if self.mixed_to == 0 || first >= self.mixed_to + GAP {
+            first
+        } else {
+            self.mixed_to
+        };
+        if end <= first {
+            return None;
         }
+        let mut samples = vec![0.0_f32; (end - start) as usize];
+        for lane in lanes {
+            if lane.start >= end {
+                continue;
+            }
+            let take = lane.samples.len().min((end - lane.start) as usize);
+            let offset = (lane.start - start) as usize;
+            for (out, sample) in samples[offset..].iter_mut().zip(lane.samples.drain(..take)) {
+                *out += sample;
+            }
+            lane.start += take as u64;
+        }
+        for sample in &mut samples {
+            *sample = sample.clamp(-1.0, 1.0);
+        }
+        self.mixed_to = end;
+        Some(Mixed {
+            samples,
+            finished_us: end * 1_000_000 / u64::from(ASR_SAMPLE_RATE),
+        })
     }
-    for sample in &mut mixed {
-        *sample = sample.clamp(-1.0, 1.0);
-    }
-    mixed
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn staggered_streams_share_one_sample_clock() {
-        let start = Instant::now();
-        let mut mixer = Mixer::new(start);
-        let (mut a, mut b) = (Vec::new(), Vec::new());
-        let mut emitted = 0;
-        for tick in 1..=100 {
-            a.extend(vec![0.25; 1_600]);
-            emitted += mixer
-                .mix(
-                    &mut [&mut a, &mut b],
-                    start + Duration::from_millis(tick * 100),
-                )
-                .len();
-            b.extend(vec![0.25; 1_600]);
-            emitted += mixer
-                .mix(
-                    &mut [&mut a, &mut b],
-                    start + Duration::from_millis(tick * 100 + 60),
-                )
-                .len();
+    const CHUNK: usize = 1_600;
+
+    /// The mixed track with everything at its position on the clock.
+    #[derive(Default)]
+    struct Track(Vec<f32>);
+
+    impl Track {
+        fn add(&mut self, mixed: Option<Mixed>) {
+            let Some(mixed) = mixed else { return };
+            let end = (mixed.finished_us * 16 / 1_000) as usize;
+            let start = end - mixed.samples.len();
+            assert!(start >= self.0.len(), "the mix went back in time");
+            self.0.resize(start, 0.0);
+            self.0.extend(mixed.samples);
         }
-        assert_eq!(emitted, 160_000 - MIX_HOLD);
+
+        /// Where audio louder than one stream first appears, in ms.
+        fn both_from_ms(&self) -> usize {
+            self.0.iter().position(|sample| *sample > 0.3).unwrap() / 16
+        }
+    }
+
+    fn ms(clock: Instant, ms: u64) -> Instant {
+        clock + Duration::from_millis(ms)
     }
 
     #[test]
-    fn idle_output_advances_only_after_wall_clock_timeout() {
-        let start = Instant::now();
-        let mut mixer = Mixer::new(start);
-        let (mut a, mut b) = (vec![0.25; 4_800], Vec::new());
-        assert!(
-            mixer
-                .mix(&mut [&mut a, &mut b], start + Duration::from_millis(100))
-                .is_empty()
-        );
-        assert_eq!(mixer.mix(&mut [&mut a, &mut b], start + STALL).len(), 4_000);
+    fn a_stream_that_resumes_lands_when_it_was_captured() {
+        for phase in (0..100).step_by(5) {
+            let clock = Instant::now();
+            let mut mixer = Mixer::new(clock);
+            let (mut steady, mut paused) = (Lane::default(), Lane::default());
+            let mut track = Track::default();
+            for tick in 1..=120 {
+                let at = ms(clock, tick * 100);
+                mixer.place(&mut steady, at, &[0.25; CHUNK]);
+                track.add(mixer.mix(&mut [&mut steady, &mut paused], at));
+                if tick <= 20 || tick > 80 {
+                    let at = ms(clock, tick * 100 + phase);
+                    mixer.place(&mut paused, at, &[0.25; CHUNK]);
+                    track.add(mixer.mix(&mut [&mut steady, &mut paused], at));
+                }
+            }
+            track.add(mixer.flush(&mut [&mut steady, &mut paused]));
+            track.0.drain(..4_000 * 16);
+            let landed = track.both_from_ms() as u64 + 4_000;
+            assert_eq!(landed, 8_000 + phase);
+        }
+    }
+
+    #[test]
+    fn a_resumed_stream_is_not_moved_to_the_start_of_a_stalled_queue() {
+        let clock = Instant::now();
+        let mut mixer = Mixer::new(clock);
+        let (mut steady, mut resumed) = (Lane::default(), Lane::default());
+        for tick in 1..=100 {
+            mixer.place(&mut steady, ms(clock, tick * 100), &[0.25; CHUNK]);
+        }
+        for tick in 81..=100 {
+            mixer.place(&mut resumed, ms(clock, tick * 100), &[0.25; CHUNK]);
+        }
+        let mut track = Track::default();
+        let lanes = &mut [&mut steady, &mut resumed];
+        track.add(mixer.mix(lanes, ms(clock, 10_000)));
+        track.add(mixer.flush(lanes));
+        assert_eq!(track.both_from_ms(), 8_000);
+        assert_eq!(track.0.len(), 160_000);
+    }
+
+    #[test]
+    fn jitter_is_not_a_pause() {
+        let clock = Instant::now();
+        let mut mixer = Mixer::new(clock);
+        let mut lane = Lane::default();
+        for (tick, late) in [0, 60, 10, 90, 0].into_iter().enumerate() {
+            let at = ms(clock, (tick as u64 + 1) * 100 + late);
+            mixer.place(&mut lane, at, &[0.25; CHUNK]);
+        }
+        let mixed = mixer.flush(&mut [&mut lane]).unwrap();
+        assert_eq!(mixed.samples, vec![0.25; 5 * CHUNK]);
+    }
+
+    #[test]
+    fn a_long_silence_of_every_stream_is_left_for_the_track_writer() {
+        let clock = Instant::now();
+        let mut mixer = Mixer::new(clock);
+        let mut lane = Lane::default();
+        let mut lengths = Vec::new();
+        for at in [500, 1_000, 5_000] {
+            mixer.place(&mut lane, ms(clock, at), &[0.25; CHUNK]);
+            let mixed = mixer.flush(&mut [&mut lane]).unwrap();
+            assert_eq!(mixed.finished_us, at * 1_000);
+            lengths.push(mixed.samples.len());
+        }
+        assert_eq!(lengths, [CHUNK, 5 * CHUNK, CHUNK], "0.4 s of silence kept");
+    }
+
+    #[test]
+    fn a_silent_stream_holds_the_others_back_only_briefly() {
+        let clock = Instant::now();
+        let mut mixer = Mixer::new(clock);
+        let (mut playing, mut silent) = (Lane::default(), Lane::default());
+        mixer.place(&mut playing, ms(clock, 300), &[0.25; 3 * CHUNK]);
+        let lanes = &mut [&mut playing, &mut silent];
+        assert_eq!(mixer.mix(lanes, ms(clock, 250)), None);
+        let mixed = mixer.mix(lanes, ms(clock, 500)).unwrap();
+        assert_eq!(mixed.samples.len(), 4_000);
+        assert_eq!(mixed.finished_us, 250_000);
     }
 
     #[test]
     fn mixed_audio_is_clamped() {
-        let start = Instant::now();
-        let mut mixer = Mixer::new(start);
-        let (mut a, mut b) = (vec![0.75; 2_000], vec![0.75; 2_000]);
-        let mixed = mixer.mix(&mut [&mut a, &mut b], start + Duration::from_secs(1));
-        assert!(!mixed.is_empty());
-        assert!(mixed.iter().all(|sample| *sample <= 1.0));
-        assert!(mixed.contains(&1.0));
+        let clock = Instant::now();
+        let mut mixer = Mixer::new(clock);
+        let (mut a, mut b) = (Lane::default(), Lane::default());
+        mixer.place(&mut a, ms(clock, 200), &[0.75; 2_000]);
+        mixer.place(&mut b, ms(clock, 200), &[0.75; 2_000]);
+        let mixed = mixer.flush(&mut [&mut a, &mut b]).unwrap();
+        assert_eq!(mixed.samples, vec![1.0; 2_000]);
     }
 }
