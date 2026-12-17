@@ -127,6 +127,11 @@ pub fn hashed_key<T: GraphPayload>(person: &str, normalized: &str) -> io::Result
             "This graph register is not keyed by a hash",
         ));
     }
+    if normalized.is_empty() {
+        return Err(store_io::invalid(
+            "Graph register hash input must be nonempty",
+        ));
+    }
     let digest = blake3::hash(normalized.as_bytes()).to_hex();
     key::<T>(&[person, &digest.as_str()[..16]])
 }

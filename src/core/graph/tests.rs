@@ -234,6 +234,7 @@ fn meeting_identity_is_canonical_and_unknown_or_ambiguous_peers_refuse_links() -
     let unknown_state = unknown.path().join("state");
     let unknown_peers = unknown.path().join("peers");
     write_device(&unknown_state, &b_id)?;
+    write_marker(&unknown_state, &b_id, "Studio PC")?;
     write_recording(&unknown_peers.join("Studio PC").join(folder))?;
     let unknown_scan = scan_one(
         &unknown_state,
@@ -322,5 +323,6 @@ fn empty_or_colon_containing_ids_are_refused() {
     }
     assert!(hashed_key::<PersonAlias>("", "value").is_err());
     assert!(hashed_key::<PersonAlias>("a:b", "value").is_err());
+    assert!(hashed_key::<PersonAlias>("person", "").is_err());
     assert!(hashed_key::<Membership>("person", "value").is_err());
 }

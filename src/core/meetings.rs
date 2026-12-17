@@ -1044,14 +1044,18 @@ fn own_source_device(state: &Path) -> Option<String> {
         .and_then(|settings| (!settings.id.is_empty()).then_some(settings.id))
 }
 
-fn peer_source_device(folder: &str, markers: &[(String, String)]) -> Option<String> {
+fn peer_source_device(
+    folder: &str,
+    own: Option<&str>,
+    markers: &[(String, String)],
+) -> Option<String> {
     if super::device::valid_id(folder) {
-        return Some(folder.into());
+        return (own != Some(folder)).then(|| folder.into());
     }
     let folder = folder.to_lowercase();
     let mut matches = markers
         .iter()
-        .filter(|(_, name)| name.to_lowercase() == folder)
+        .filter(|(id, name)| own != Some(id.as_str()) && name.to_lowercase() == folder)
         .map(|(id, _)| id);
     let first = matches.next()?;
     matches.next().is_none().then(|| first.clone())
@@ -1178,7 +1182,7 @@ fn scan_sources_filtered(
                         .into_iter()
                         .map(|e| format!("from {device}: {e}")),
                 );
-                let source_device = peer_source_device(&device, &markers);
+                let source_device = peer_source_device(&device, own_source.as_deref(), &markers);
                 for mut meeting in peer_meetings {
                     if ids.insert(meeting.id.clone()) {
                         meeting.device = Some(device.clone());
