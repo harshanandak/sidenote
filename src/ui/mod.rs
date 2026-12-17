@@ -822,7 +822,7 @@ impl State {
             ),
         };
         let known = (!previewing).then_some(meetings.as_slice());
-        let tasks = tasks::TasksState::load(known.unwrap_or_default(), store.root.clone());
+        let tasks = tasks::TasksState::load(known, store.root.clone());
         let companies = if config.features.people {
             companies::CompanyUi::load(&store.root)
         } else {
@@ -991,7 +991,11 @@ impl State {
             s.refresh_areas();
         }
         s.refresh_list();
-        s.load_saved();
+        if previewing {
+            s.ask_settings.loaded_scope = s.ask_key();
+        } else {
+            s.load_saved();
+        }
         s.refresh_ask_model_input();
         if !previewing && s.config.features.enabled(core::Feature::DailyCheck) {
             s.check.refresh();
@@ -2250,6 +2254,11 @@ impl State {
                     content_changed |= self.companies.apply_catalog_read(companies);
                 }
                 observe_refreshed(RefreshedStage::Profile);
+                let tasks_unread = tasks::TasksState::unread_notice(
+                    projects.is_none(),
+                    overrides.is_none(),
+                    cutoff.is_none(),
+                );
                 if let Some(projects) = projects {
                     content_changed |= self.tasks.projects != projects;
                     if !self.memory.refresh_pending {
@@ -2312,6 +2321,10 @@ impl State {
                 if was_preview.is_some() {
                     refresh::launched();
                     observe_refreshed(RefreshedStage::PreviewCleared);
+                    self.tasks.notice = self.tasks.notice.take().or(tasks_unread);
+                    if !saved.contains_key(&self.ask_key()) {
+                        self.load_saved();
+                    }
                     self.people
                         .freeze_existing(&self.store.root, &self.meetings, &self.config);
                     if self.config.features.memory {
@@ -6203,7 +6216,23 @@ mod launch_snapshot_tests {
         .unwrap();
         std::fs::write(folder.join("summary.md"), "# Launch meeting\n\nReady.\n").unwrap();
 
+        let store = core::TaskStore::new(root.clone());
+        store
+            .set_cutoff(Some(chrono::Local::now().date_naive()))
+            .unwrap();
+        let own = core::DeviceSettings::load().unwrap().id;
+        for entry in std::fs::read_dir(root.join("state").join(own)).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                for file in std::fs::read_dir(path).unwrap() {
+                    std::fs::write(file.unwrap().path(), "{").unwrap();
+                }
+            }
+        }
+        store.add_project("Launch project").unwrap();
+
         let mut state = State::new_in_preview(None, true, Some(empty_preview(0)));
+        assert!(state.tasks.notice.is_none());
         assert!(
             core::UiPrefs::load(&root)
                 .people_existing_meetings
@@ -6241,6 +6270,23 @@ mod launch_snapshot_tests {
         state.apply_event(Event::Refreshed(result));
         assert!(state.launch_preview.is_none());
         assert_eq!(state.meetings.len(), 1);
+        assert!(
+            state
+                .tasks
+                .projects
+                .projects
+                .iter()
+                .any(|p| p == "Launch project"),
+            "the stored projects did not arrive with the first refresh"
+        );
+        assert!(
+            state
+                .tasks
+                .notice
+                .as_deref()
+                .is_some_and(|notice| notice.contains("tasks-settings.json")),
+            "an unreadable task store was not reported"
+        );
         assert_eq!(
             core::UiPrefs::load(&root)
                 .people_existing_meetings
