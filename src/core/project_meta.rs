@@ -146,7 +146,12 @@ pub(super) fn read_project_meta(
     out
 }
 
-fn live_project_id(catalog: &super::areas::Catalog, project_id: &str) -> Option<String> {
+/// A merged project without an `area-project:` record has no redirect, so it is found by name.
+fn live_project_id(
+    p: &Projects,
+    catalog: &super::areas::Catalog,
+    project_id: &str,
+) -> Option<String> {
     let mut id = project_id;
     let mut seen = BTreeSet::new();
     while seen.insert(id.to_string()) {
@@ -155,8 +160,22 @@ fn live_project_id(catalog: &super::areas::Catalog, project_id: &str) -> Option<
         };
         id = next;
     }
-    let project = catalog.projects.get(id)?;
-    (project.converted_to.is_none() && project.status != Status::Retired).then(|| id.to_string())
+    let merged = || {
+        let recorded = p.other.iter().find_map(|(key, value)| {
+            key.strip_prefix("area-identity:")
+                .filter(|_| value.as_str() == Some(id))
+        });
+        let name = recorded.or_else(|| {
+            let mut merges = p.merges.iter().filter(|(_, merge)| merge.active);
+            merges.find_map(|(from, _)| {
+                (super::areas::project_id(from) == id).then_some(from.as_str())
+            })
+        })?;
+        catalog.project(p, name)
+    };
+    let project = catalog.projects.get(id).or_else(merged)?;
+    (project.converted_to.is_none() && project.status != Status::Retired)
+        .then(|| project.id.clone())
 }
 
 fn update_register<T: Clone + PartialEq + Serialize + DeserializeOwned>(
@@ -169,7 +188,7 @@ fn update_register<T: Clone + PartialEq + Serialize + DeserializeOwned>(
 ) -> io::Result<Projects> {
     sync_state::update_checked(root, "projects.json", |p: &mut Projects| {
         let catalog = p.area_catalog()?;
-        let project_id = live_project_id(&catalog, project_id)
+        let project_id = live_project_id(p, &catalog, project_id)
             .ok_or_else(|| invalid("Choose an existing live project"))?;
         let key = format!("{prefix}{project_id}");
         let mut register = match p.other.get(&key) {
@@ -594,12 +613,26 @@ mod tests {
     }
 
     #[test]
-    fn merged_project_redirect_writes_the_surviving_register() -> io::Result<()> {
+    fn a_merged_project_writes_the_surviving_register() -> io::Result<()> {
+        for identity in ["area record", "identity only", "name only"] {
+            merged_project_writes_the_survivor(identity)?;
+        }
+        Ok(())
+    }
+
+    fn merged_project_writes_the_survivor(identity: &str) -> io::Result<()> {
         let (_dir, store, _) = store_with_project(&["From", "Into"])?;
         let from = super::super::areas::project_id("From");
         let into = super::super::areas::project_id("Into");
         store.update_projects(|p| {
             for (id, name) in [(&from, "From"), (&into, "Into")] {
+                if identity == "identity only" {
+                    p.other
+                        .insert(format!("area-identity:{name}"), json!(id.as_str()));
+                }
+                if identity != "area record" {
+                    continue;
+                }
                 p.other.insert(
                     format!("area-project:{id}"),
                     json!({
@@ -628,7 +661,10 @@ mod tests {
         })?;
         store.update_project_pin(&from, |pin| pin.pinned = true)?;
         let projects = store.load_projects()?;
-        assert!(!projects.other.contains_key(&format!("{PIN_PREFIX}{from}")));
+        assert!(
+            !projects.other.contains_key(&format!("{PIN_PREFIX}{from}")),
+            "{identity}"
+        );
         assert_eq!(
             projects.other[&format!("{PIN_PREFIX}{into}")]["pinned"],
             json!(true)
