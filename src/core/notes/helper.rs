@@ -118,6 +118,27 @@ pub(super) trait Run {
         prompt: String,
         timeout: Duration,
     ) -> Result<String, Failure>;
+    /// Asks for the quick title and hands the reply to `publish`. The notes do
+    /// not need it, so a real CLI answers on its own thread while they are written.
+    fn title(
+        &mut self,
+        helper: Helper,
+        model: &str,
+        prompt: String,
+        publish: impl FnOnce(Result<String, Failure>) + Send + 'static,
+    ) -> Background {
+        publish(self.run(helper, model, prompt, TITLE_TIMEOUT));
+        Background(None)
+    }
+}
+/// Work that must end before the meeting's claims are released: dropping this waits for it.
+pub(super) struct Background(Option<std::thread::JoinHandle<()>>);
+impl Drop for Background {
+    fn drop(&mut self) {
+        if let Some(thread) = self.0.take() {
+            let _ = thread.join();
+        }
+    }
 }
 pub(super) struct Cli<'a> {
     pub root: Option<PathBuf>,
@@ -171,6 +192,24 @@ impl Drop for Scratch {
     }
 }
 impl Run for Cli<'_> {
+    fn title(
+        &mut self,
+        helper: Helper,
+        model: &str,
+        prompt: String,
+        publish: impl FnOnce(Result<String, Failure>) + Send + 'static,
+    ) -> Background {
+        #[cfg(all(test, windows))]
+        if runner_process::fixture_active() {
+            publish(self.run(helper, model, prompt, TITLE_TIMEOUT));
+            return Background(None);
+        }
+        let mut cli = Cli::new(self.root.clone());
+        let model = model.to_owned();
+        Background(Some(std::thread::spawn(move || {
+            publish(cli.run(helper, &model, prompt, TITLE_TIMEOUT));
+        })))
+    }
     fn translate(
         &mut self,
         snapshot: &super::translation::Snapshot,
@@ -339,6 +378,20 @@ mod tests {
                 .windows(2)
                 .any(|a| a == ["--sandbox", "read-only"])
         );
+    }
+    #[test]
+    fn background_work_ends_before_its_owner_moves_on() {
+        let ended = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = ended.clone();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let work = Background(Some(std::thread::spawn(move || {
+            released.recv().unwrap();
+            flag.store(true, Ordering::SeqCst);
+        })));
+        assert!(!ended.load(Ordering::SeqCst));
+        release.send(()).unwrap();
+        drop(work);
+        assert!(ended.load(Ordering::SeqCst));
     }
     #[test]
     fn each_call_gets_an_empty_distinct_directory() {
