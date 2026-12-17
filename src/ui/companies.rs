@@ -1,15 +1,20 @@
 //! Companies reuse the Settings rows and the existing scoped Ask composer.
 use super::{
-    State, ask, cards, icons, people, roles,
+    State, ask, cards, icons,
+    kit::{
+        button::{ButtonVariant, button as kit_button},
+        tabs::{tab as kit_tab, tabs_row},
+        tokens::{Elevation, Radius, Size, Space},
+    },
+    people, roles,
     theme::Palette,
     widgets::{
-        COLUMN, SIDE_GUTTER, hairline, page_shell, screen_header,
+        ButtonDisabled, COLUMN, SIDE_GUTTER, hairline, page_shell, pressable, screen_header,
         state::{empty_state, error_state, loading_state},
     },
 };
-use crate::ui::widgets::ButtonDisabled;
 use rune::{El, TextEdit, col, row};
-use rune_kit::{Kit, SegmentedControl, TextInput};
+use rune_kit::{Kit, TextInput};
 use sidenote::core::{
     self,
     companies::{Companies, Company},
@@ -174,59 +179,118 @@ impl State {
 fn button(label: &str, key: &str, p: Palette) -> El {
     super::tasks::button(label, key, false, p)
 }
+fn native_field(input: El, focused: bool, p: Palette) -> El {
+    input
+        .w_full()
+        .border(
+            Elevation::RING_SPREAD,
+            if focused { p.accent } else { p.field_line },
+        )
+        .radius(Radius::ROW)
+        .fill(p.bg)
+}
+
+fn choice_chip(label: &str, key: String, selected: bool, disabled: bool, p: Palette) -> El {
+    let mut chip = row()
+        .h(Size::CHIP)
+        .px(Space::X10)
+        .gap(Space::X4)
+        .items_center()
+        .radius(Radius::CHIP)
+        .fill(if selected { p.sel } else { p.chip })
+        .hover(p.button_hover)
+        .children(selected.then(|| icons::draw(&icons::CHECK, icons::INLINE, p.accent)))
+        .child(if selected {
+            roles::CONTROL.medium().line(label, p.ink)
+        } else {
+            roles::CONTROL.line(label, p.soft)
+        });
+    if selected {
+        chip = chip.border(Elevation::RING_SPREAD, p.accent);
+    }
+    pressable(chip)
+        .key(key)
+        .label(label)
+        .role("radio")
+        .checked(selected)
+        .focus_ring(Space::X2, Space::X1, p.accent)
+        .button_disabled(disabled)
+}
+
 fn editor(s: &State, k: &Kit, p: Palette) -> El {
     cards::panel(p).key("company-editor").child(
         col()
-            .padding(14.0)
-            .gap(8.0)
+            .padding(Space::X16)
+            .gap(Space::X10)
             .w_full()
-            .child(roles::NAME.line("Edit company", p.ink))
-            .child(
+            .child(roles::TITLE.bold().line(
+                if s.companies.selected.is_some() {
+                    "Edit company"
+                } else {
+                    "New company"
+                },
+                p.ink,
+            ))
+            .child(native_field(
                 TextInput::new(&s.companies.name)
+                    .plain()
                     .label("Company name")
                     .placeholder("Company name")
                     .on_edit(|s: &mut State| &mut s.companies.name)
                     .disabled(s.edit_busy)
+                    .height(Size::ROW)
                     .build(k)
-                    .key("company-name")
-                    .w_full(),
-            )
-            .child(
+                    .key("company-name"),
+                s.companies.name.focused,
+                p,
+            ))
+            .child(native_field(
                 TextInput::new(&s.companies.domain)
+                    .plain()
                     .label("Domain (optional)")
                     .placeholder("Domain (optional)")
                     .on_edit(|s: &mut State| &mut s.companies.domain)
                     .disabled(s.edit_busy)
+                    .height(Size::ROW)
                     .build(k)
-                    .key("company-domain")
-                    .w_full(),
-            )
-            .child(
+                    .key("company-domain"),
+                s.companies.domain.focused,
+                p,
+            ))
+            .child(native_field(
                 TextInput::new(&s.companies.notes)
+                    .plain()
                     .label("Notes (optional)")
                     .placeholder("Notes (optional)")
                     .on_edit(|s: &mut State| &mut s.companies.notes)
                     .disabled(s.edit_busy)
+                    .height(Size::ROW)
                     .build(k)
-                    .key("company-notes")
-                    .w_full(),
-            )
-            .child(roles::META.wrap("Advanced: other names, separated by commas", p.soft))
-            .child(
+                    .key("company-notes"),
+                s.companies.notes.focused,
+                p,
+            ))
+            .child(roles::META.wrap("Other names, separated by commas", p.faint))
+            .child(native_field(
                 TextInput::new(&s.companies.aliases)
+                    .plain()
                     .label("Company aliases")
                     .placeholder("Other names")
                     .on_edit(|s: &mut State| &mut s.companies.aliases)
                     .disabled(s.edit_busy)
+                    .height(Size::ROW)
                     .build(k)
-                    .key("company-aliases")
-                    .w_full(),
-            )
+                    .key("company-aliases"),
+                s.companies.aliases.focused,
+                p,
+            ))
             .child(
                 row()
-                    .gap(8.0)
+                    .pt(Space::X4)
+                    .gap(Space::X8)
                     .child(
-                        button("Save", "company-save", p)
+                        kit_button("Save", ButtonVariant::Primary, p)
+                            .key("company-save")
                             .button_disabled(s.company_edit_blocked())
                             .on_press(|s: &mut State| {
                                 s.company_edit(Edit::Save(Company {
@@ -247,7 +311,8 @@ fn editor(s: &State, k: &Kit, p: Palette) -> El {
                             }),
                     )
                     .child(
-                        button("Cancel", "company-cancel", p)
+                        kit_button("Cancel", ButtonVariant::Neutral, p)
+                            .key("company-cancel")
                             .button_disabled(s.edit_busy)
                             .on_press(|s: &mut State| s.companies.editing = false),
                     ),
@@ -255,62 +320,82 @@ fn editor(s: &State, k: &Kit, p: Palette) -> El {
     )
 }
 pub(super) fn person_editor(s: &State, k: &Kit, p: Palette, notice: Option<El>) -> El {
-    let mut choices = row().w_full().flex_wrap().gap(6.0).child(
-        button("No company", "person-company-none", p)
-            .button_disabled(s.company_edit_blocked())
-            .on_press(|s: &mut State| s.companies.person_company = None),
+    let blocked = s.company_edit_blocked();
+    let mut choices = row().w_full().flex_wrap().gap(Space::X6).child(
+        choice_chip(
+            "No company",
+            "person-company-none".into(),
+            s.companies.person_company.is_none(),
+            blocked,
+            p,
+        )
+        .on_press(|s: &mut State| s.companies.person_company = None),
     );
     for c in s.companies.data.catalog.records.values() {
         let id = c.id.clone();
         choices = choices.child(
-            button(&c.name, &format!("person-company-{}", c.id), p)
-                .role("radio")
-                .checked(s.companies.person_company.as_ref() == Some(&c.id))
-                .button_disabled(s.company_edit_blocked())
-                .on_press(move |s: &mut State| s.companies.person_company = Some(id.clone())),
+            choice_chip(
+                &c.name,
+                format!("person-company-{}", c.id),
+                s.companies.person_company.as_ref() == Some(&c.id),
+                blocked,
+                p,
+            )
+            .on_press(move |s: &mut State| s.companies.person_company = Some(id.clone())),
         );
     }
-    col()
+    let in_detail_pane = s.page() == super::nav::Page::People && s.people.detail.is_some();
+    let form = col()
         .key("person-company-editor")
-        .child(super::widgets::breadcrumb(
-            "People",
-            s.companies.person.as_deref().unwrap_or("Person"),
-            "person-breadcrumb",
-            p,
-            |s| s.companies.person = None,
-        ))
         .w_full()
-        .padding(14.0)
-        .gap(8.0)
+        .padding(Space::X14)
+        .gap(Space::X10)
+        .children((!in_detail_pane).then(|| {
+            super::widgets::breadcrumb(
+                "People",
+                s.companies.person.as_deref().unwrap_or("Person"),
+                "person-breadcrumb",
+                p,
+                |s| s.companies.person = None,
+            )
+        }))
         .child(roles::NAME.wrap(
-            format!(
-                "Company for {}",
-                s.companies.person.as_deref().unwrap_or_default()
-            ),
+            if in_detail_pane {
+                "Company and email".to_string()
+            } else {
+                format!(
+                    "Company for {}",
+                    s.companies.person.as_deref().unwrap_or_default()
+                )
+            },
             p.ink,
         ))
         .child(choices)
-        .child(
+        .child(native_field(
             TextInput::new(&s.companies.email)
+                .plain()
                 .label("Email (optional, typed by you)")
                 .placeholder("Email (optional)")
                 .on_edit(|s: &mut State| &mut s.companies.email)
                 .disabled(s.edit_busy)
+                .height(Size::ROW)
                 .build(k)
-                .key("person-email")
-                .w_full(),
-        )
+                .key("person-email"),
+            s.companies.email.focused,
+            p,
+        ))
         .child(roles::META.wrap(
             "Sidenote only copies email addresses. It never sends mail.",
-            p.soft,
+            p.faint,
         ))
         .children(notice)
         .child(
             row()
-                .gap(8.0)
+                .gap(Space::X8)
                 .child(
-                    button("Save person", "person-company-save", p)
-                        .button_disabled(s.company_edit_blocked())
+                    kit_button("Save person", ButtonVariant::Primary, p)
+                        .key("person-company-save")
+                        .button_disabled(blocked)
                         .on_press(|s: &mut State| {
                             if let Some(person) = s.companies.person.clone() {
                                 s.company_edit(Edit::Link {
@@ -322,16 +407,19 @@ pub(super) fn person_editor(s: &State, k: &Kit, p: Palette, notice: Option<El>) 
                         }),
                 )
                 .child(
-                    button("Cancel", "person-company-cancel", p)
+                    kit_button("Cancel", ButtonVariant::Neutral, p)
+                        .key("person-company-cancel")
                         .button_disabled(s.edit_busy)
                         .on_press(|s: &mut State| s.companies.person = None),
                 ),
-        )
+        );
+    cards::panel(p).my(Space::X6).child(form)
 }
 fn merge_dialog(s: &State, p: Palette) -> El {
-    let mut out=col().key("company-merge-dialog").role("dialog").label("Merge companies").w_full().padding(14.0).gap(10.0)
+    let mut out=col().key("company-merge-dialog").role("dialog").label("Merge companies").w_full().padding(Space::X16).gap(Space::X10)
         .child(roles::SECTION.wrap("Merge companies",p.ink))
         .child(roles::SMALL.wrap("Choose the company to keep. People move with it. Names, domains and notes are kept. You can undo this merge.",p.soft));
+    let mut targets = row().w_full().flex_wrap().gap(Space::X6);
     for c in s
         .companies
         .data
@@ -341,23 +429,29 @@ fn merge_dialog(s: &State, p: Palette) -> El {
         .filter(|c| Some(&c.id) != s.companies.selected.as_ref())
     {
         let id = c.id.clone();
-        out = out.child(
-            button(&c.name, &format!("company-merge-target-{}", c.id), p)
-                .role("radio")
-                .checked(s.companies.merge_into.as_ref() == Some(&c.id))
-                .button_disabled(s.edit_busy)
-                .on_press(move |s: &mut State| s.companies.merge_into = Some(id.clone())),
+        targets = targets.child(
+            choice_chip(
+                &c.name,
+                format!("company-merge-target-{}", c.id),
+                s.companies.merge_into.as_ref() == Some(&c.id),
+                s.edit_busy,
+                p,
+            )
+            .on_press(move |s: &mut State| s.companies.merge_into = Some(id.clone())),
         );
     }
+    out = out.child(targets);
     if s.companies.data.catalog.records.len() < 2 {
         out = out.child(roles::SMALL.wrap("Add another company before merging.", p.soft));
     }
     out.child(
         row()
             .flex_wrap()
-            .gap(8.0)
+            .pt(Space::X4)
+            .gap(Space::X8)
             .child(
-                button("Merge into selected company", "company-merge-confirm", p)
+                kit_button("Merge into selected company", ButtonVariant::Primary, p)
+                    .key("company-merge-confirm")
                     .button_disabled(s.company_edit_blocked() || s.companies.merge_into.is_none())
                     .on_press(|s: &mut State| {
                         if let (Some(from), Some(into)) =
@@ -368,7 +462,8 @@ fn merge_dialog(s: &State, p: Palette) -> El {
                     }),
             )
             .child(
-                button("Cancel", "company-merge-cancel", p)
+                kit_button("Cancel", ButtonVariant::Neutral, p)
+                    .key("company-merge-cancel")
                     .button_disabled(s.edit_busy)
                     .on_press(|s: &mut State| s.companies.merging = false),
             ),
@@ -708,20 +803,27 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
             },
         ));
     }
-    doc = doc.child(shortcuts).child(
-        SegmentedControl::new(
-            &["Overview", "People", "Meetings", "Decisions"],
-            Some(s.companies.tab),
-        )
-        .label("Company tabs")
-        .width(Some(content_width.clamp(0.0, 460.0)))
-        .on_pick::<State>(|s, i, tx| {
-            s.companies.tab = i;
-            tx.scroll_to_y("companies-scroll", 0.0);
-        })
-        .build(k)
-        .key("company-tabs"),
-    );
+    let company_tabs = tabs_row(
+        ["Overview", "People", "Meetings", "Decisions"]
+            .into_iter()
+            .enumerate()
+            .map(|(i, label)| {
+                let selected = s.companies.tab == i;
+                kit_tab("company-tabs", label, None::<String>, selected, p)
+                    .key(format!("company-tab-{i}"))
+                    .focus_selected(selected)
+                    .focus_ring(Space::X2, Space::X1, p.accent)
+                    .on_press(move |s: &mut State, tx: &mut rune::Tx| {
+                        s.companies.tab = i;
+                        tx.scroll_to_y("companies-scroll", 0.0);
+                    })
+            }),
+    )
+    .key("company-tabs")
+    .role("tablist")
+    .label("Company tabs")
+    .focus_group();
+    doc = doc.child(shortcuts).child(company_tabs);
     match s.companies.tab {
         1 => {
             if data.people.is_empty() {

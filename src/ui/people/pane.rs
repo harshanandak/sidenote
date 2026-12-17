@@ -1,16 +1,17 @@
-use super::{Side, avatar, company_name, list, plain_enter, roster};
+use super::{Side, avatar_sized, company_name, list, plain_enter, roster, side_control};
 use crate::ui::{
     State, ask, companies, icons,
     kit::{
         ask_pill::ask_pill,
         chip::{ChipVariant, chip as kit_chip},
         list_row::{ListRowState, ListRowVariant, list_row},
-        tokens::{Elevation, Radius, Size, Space},
+        tokens::{Radius, Size, Space},
     },
     nav, roles, tasks, teams,
     theme::Palette,
     widgets::{
-        ButtonDisabled, ButtonRole, button, chip, pane_edge, pane_layout, pressable, spaced_caps,
+        ButtonDisabled, ButtonRole, button, hairline, pane_edge, pane_layout, pressable,
+        spaced_caps,
     },
 };
 use chrono::{Datelike, NaiveDate};
@@ -340,19 +341,35 @@ fn person_card(s: &State, person: &Person, k: &Kit, p: Palette, shown: [usize; 2
         .into_iter()
         .take(2)
         .flatten()
-        .map(|text| chip(text, p).wrap_anywhere().shrink().min_w(0.0))
-        .chain(recurring.map(|text| {
+        .map(|text| {
             row()
-                .gap(Space::X4)
+                .min_h(Size::CHIP)
                 .items_center()
                 .px(Space::X10)
                 .py(Space::X2)
-                .radius(Radius::PILL)
-                .border(Elevation::RING_SPREAD, p.line)
-                .child(icons::draw(&icons::DIARY, 12.0, p.soft))
-                .child(wrap(roles::META, text, p.soft).shrink().min_w(0.0))
+                .radius(Radius::CHIP)
+                .fill(p.chip)
+                .child(
+                    wrap(roles::META.medium(), text, p.soft)
+                        .shrink()
+                        .min_w(Space::X0),
+                )
                 .shrink()
-                .min_w(0.0)
+                .min_w(Space::X0)
+        })
+        .chain(recurring.map(|text| {
+            row()
+                .min_h(Size::CHIP)
+                .gap(Space::X5)
+                .items_center()
+                .px(Space::X10)
+                .py(Space::X2)
+                .radius(Radius::CHIP)
+                .fill(p.chip)
+                .child(icons::draw(&icons::DIARY, 12.0, p.soft))
+                .child(wrap(roles::META, text, p.soft).shrink().min_w(Space::X0))
+                .shrink()
+                .min_w(Space::X0)
         }));
     let name = person.name.clone();
     let company_label = format!("Choose company for {name}");
@@ -410,35 +427,37 @@ fn person_card(s: &State, person: &Person, k: &Kit, p: Palette, shown: [usize; 2
         .key("person-card")
         .w_full()
         .items_start()
-        .px(24.0)
-        .pb(24.0)
-        .gap(8.0)
+        .px(Space::X20)
+        .pb(Space::X20)
+        .gap(Space::X12)
         .child(
             row()
                 .w_full()
-                .gap(12.0)
+                .gap(Space::X12)
                 .items_center()
-                .child(avatar(&person.name, p).size(48.0, 48.0))
+                .child(avatar_sized(&person.name, 48.0, p))
                 .child(
                     col()
-                        .min_w(0.0)
+                        .min_w(Space::X0)
                         .grow(1.0)
-                        .gap(2.0)
+                        .gap(Space::X2)
                         .child(title.role("heading"))
                         .children(address.map(|line| line.w_full().selectable(true))),
                 ),
         )
-        .child(row().w_full().gap(6.0).flex_wrap().children(chips))
+        .child(row().w_full().gap(Space::X6).flex_wrap().children(chips))
+        .child(hairline(p))
         .child(
             col()
                 .w_full()
-                .gap(Space::X0)
+                .gap(Space::X2)
                 .child(property_row("Company", company, p))
                 .children(
                     (s.companies.person.as_deref() == Some(&person.name)).then(|| {
                         companies::person_editor(s, k, p, companies::company_notice(s, p))
                     }),
                 )
+                .child(property_row("Relationship", side_control(person, p), p))
                 .child(property("Meetings", meetings, p))
                 .children(
                     s.config
@@ -451,11 +470,12 @@ fn person_card(s: &State, person: &Person, k: &Kit, p: Palette, shown: [usize; 2
                         .then(|| property("Also known as", person.aliases.join(", "), p)),
                 ),
         )
+        .child(hairline(p))
         .child(
-            col().w_full().gap(6.0).mt(14.0).child(ask_field).child(
+            col().w_full().gap(Space::X8).child(ask_field).child(
                 row()
                     .w_full()
-                    .gap(6.0)
+                    .gap(Space::X6)
                     .flex_wrap()
                     .child(prompt(format!("Prep my next meeting with {first}")))
                     .child(prompt(format!("What am I waiting on from {first}?"))),
@@ -518,13 +538,13 @@ pub(in crate::ui) fn view(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &
         .child(list)
         .child(ask::overlay(s, k, p, scroll, layer));
     let detail = layout.detail.zip(body).map(|(detail, body)| {
-        let close = |s: &mut State, tx: &mut Tx| {
+        let close_action = |s: &mut State, tx: &mut Tx| {
             if !close_detail(s, tx) {
                 teams::cancel(s);
                 tx.blur();
             }
         };
-        let close = crate::ui::widgets::icon_button(
+        let close_btn = crate::ui::widgets::icon_button(
             &icons::X,
             "Close",
             "people-panel-close",
@@ -532,16 +552,32 @@ pub(in crate::ui) fn view(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &
             p,
         )
         .button_disabled(team && s.edit_busy)
-        .on_press(close)
-        .on_key(plain_enter(close));
+        .on_press(close_action)
+        .on_key(plain_enter(close_action));
         let top = row()
             .w_full()
-            .h(34.0)
-            .px(12.0)
+            .h(Size::ASK)
+            .px(Space::X16)
             .items_center()
             .justify_between()
-            .child(roles::META.line(if team { "Team" } else { "Person" }, p.faint))
-            .child(close);
+            .child(if covering {
+                pressable(
+                    roles::CONTROL
+                        .medium()
+                        .icon_label("\u{2039}  People", p.soft),
+                )
+                .key("people-panel-back")
+                .label("Back to People (Escape)")
+                .px(Space::X8)
+                .py(Space::X4)
+                .radius(Radius::ROW)
+                .hover(p.chip)
+                .on_press(close_action)
+                .on_key(plain_enter(close_action))
+            } else {
+                roles::META.line(if team { "Team" } else { "Person" }, p.faint)
+            })
+            .child(close_btn);
         let scroll = ask::detail_scroll(s, body, DETAIL_SCROLL, covering);
         // A new person gets a fresh viewport without changing the Ask scroll scope.
         let person_key = selected.unwrap_or("team-editor");

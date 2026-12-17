@@ -3,15 +3,13 @@ use super::{
     State, cards, icons,
     kit::{
         button::{ButtonVariant, button as kit_button},
-        tokens::Space,
+        tokens::{Elevation, Radius, Size, Space},
     },
     people::TeamEditor,
     roles,
-    tasks::button,
     theme::Palette,
-    widgets::hairline,
+    widgets::{ButtonDisabled, hairline, pressable},
 };
-use crate::ui::widgets::ButtonDisabled;
 use rune::{El, Key, KeyEvent, TextEdit, Tx, col, el, row};
 use rune_kit::{Kit, TextInput};
 use sidenote::core;
@@ -191,13 +189,38 @@ fn save(s: &mut State) {
         }),
     });
 }
+fn native_field(input: El, focused: bool, p: Palette) -> El {
+    input
+        .w_full()
+        .border(
+            Elevation::RING_SPREAD,
+            if focused { p.accent } else { p.field_line },
+        )
+        .radius(Radius::ROW)
+        .fill(p.bg)
+}
+
 pub(super) fn editor(s: &State, k: &Kit, p: Palette) -> El {
     let editor = s.people.team_editor.as_ref().unwrap();
+    let selected_count = s
+        .tasks
+        .team_members
+        .text
+        .split(',')
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .count();
+    let members_heading = if selected_count == 0 {
+        "Members".to_string()
+    } else {
+        format!("Members \u{b7} {selected_count} selected")
+    };
     let mut out = col()
         .key("team-editor")
         .w_full()
-        .padding(14.0)
-        .gap(8.0)
+        .px(Space::X16)
+        .py(Space::X14)
+        .gap(Space::X10)
         .children(
             s.tasks
                 .teams_notice
@@ -211,37 +234,47 @@ pub(super) fn editor(s: &State, k: &Kit, p: Palette) -> El {
                 }),
         )
         .child(
-            roles::NAME
+            roles::TITLE
+                .bold()
                 .wrap(
                     if editor.original.is_some() {
                         "Edit team"
                     } else {
-                        "Add team"
+                        "New team"
                     },
                     p.ink,
                 )
                 .key("team-editor-heading"),
         )
         .child(
-            roles::CONTROL
-                .wrap("Team name", p.soft)
-                .key("team-name-label"),
+            col()
+                .w_full()
+                .gap(Space::X4)
+                .child(
+                    roles::META
+                        .medium()
+                        .wrap("Team name", p.soft)
+                        .key("team-name-label"),
+                )
+                .child(native_field(
+                    TextInput::new(&s.tasks.team_name)
+                        .plain()
+                        .placeholder("Example: Design")
+                        .on_edit(|s: &mut State| &mut s.tasks.team_name)
+                        .on_key(form_key)
+                        .on_submit(|s: &mut State, _| save(s))
+                        .disabled(s.edit_busy)
+                        .height(Size::ROW)
+                        .build(k)
+                        .key("team-name"),
+                    s.tasks.team_name.focused,
+                    p,
+                )),
         )
         .child(
-            TextInput::new(&s.tasks.team_name)
-                .placeholder("Example: Design")
-                .on_edit(|s: &mut State| &mut s.tasks.team_name)
-                .on_key(form_key)
-                .on_submit(|s: &mut State, _| save(s))
-                .disabled(s.edit_busy)
-                .height(36.0)
-                .build(k)
-                .key("team-name")
-                .w_full(),
-        )
-        .child(
-            roles::CONTROL
-                .wrap("Members", p.soft)
+            roles::META
+                .medium()
+                .wrap(members_heading, p.soft)
                 .key("team-members-label"),
         );
     let people = core::people::roster(
@@ -261,20 +294,35 @@ pub(super) fn editor(s: &State, k: &Kit, p: Palette) -> El {
         names.insert(core::people::key(name), name.clone());
     }
     if names.len() > 12 {
-        out = out.child(
-            TextInput::new(&editor.member_search)
-                .placeholder("Find a member")
-                .leading_icon(&icons::SEARCH)
-                .leading_icon_size(16.0)
-                .on_edit(|s: &mut State| &mut s.people.team_editor.as_mut().unwrap().member_search)
-                .on_key(form_key)
-                .height(36.0)
-                .build(k)
-                .key("team-member-search")
-                .w_full(),
-        );
+        let mut search = TextInput::new(&editor.member_search)
+            .plain()
+            .placeholder("Find a member")
+            .leading_icon(&icons::SEARCH)
+            .leading_icon_size(icons::INLINE)
+            .on_edit(|s: &mut State| &mut s.people.team_editor.as_mut().unwrap().member_search)
+            .on_key(form_key)
+            .height(Size::CONTROL)
+            .build(k)
+            .key("team-member-search")
+            .radius(Radius::ROW)
+            .fill(p.chip)
+            .w_full();
+        if p.is_dark() {
+            search = search.border(Elevation::RING_SPREAD, p.field_line);
+        }
+        out = out.child(search);
     }
-    let mut choices = row().key("team-members").w_full().flex_wrap().gap(6.0);
+    let mut choices = row()
+        .key("team-members")
+        .w_full()
+        .flex_wrap()
+        .gap(Space::X6);
+    if names.is_empty() {
+        out = out.child(roles::META.wrap(
+            "Teammates appear here after meetings, or mark someone as Our team in People.",
+            p.faint,
+        ));
+    }
     for name in names.into_values().filter(|n| {
         n.to_lowercase()
             .contains(&editor.member_search.text.to_lowercase())
@@ -285,35 +333,48 @@ pub(super) fn editor(s: &State, k: &Kit, p: Palette) -> El {
             .text
             .split(',')
             .any(|m| m.trim().eq_ignore_ascii_case(&name));
+        let mut chip = row()
+            .h(Size::CHIP)
+            .px(Space::X10)
+            .gap(Space::X4)
+            .items_center()
+            .radius(Radius::CHIP)
+            .fill(if selected { p.sel } else { p.chip })
+            .hover(p.button_hover)
+            .children(selected.then(|| icons::draw(&icons::CHECK, icons::INLINE, p.accent)))
+            .child(if selected {
+                roles::CONTROL.medium().line(&name, p.ink)
+            } else {
+                roles::CONTROL.line(&name, p.soft)
+            });
+        if selected {
+            chip = chip.border(Elevation::RING_SPREAD, p.accent);
+        }
         choices = choices.child(
-            button(
-                &name,
-                format!("team-member-{}", core::people::key(&name)),
-                false,
-                p,
-            )
-            .border(1.0, if selected { p.ink } else { p.line })
-            .fill(if selected { p.sel } else { p.card })
-            .role("checkbox")
-            .checked(selected)
-            .button_disabled(s.edit_busy)
-            .on_press(move |s: &mut State| {
-                let mut members = s
-                    .tasks
-                    .team_members
-                    .text
-                    .split(',')
-                    .map(str::trim)
-                    .filter(|m| !m.is_empty())
-                    .map(str::to_string)
-                    .collect::<Vec<_>>();
-                if selected {
-                    members.retain(|m| !m.eq_ignore_ascii_case(&name));
-                } else {
-                    members.push(name.clone());
-                }
-                s.tasks.team_members = TextEdit::new(members.join(", "));
-            }),
+            pressable(chip)
+                .key(format!("team-member-{}", core::people::key(&name)))
+                .label(&name)
+                .role("checkbox")
+                .checked(selected)
+                .focus_ring(Space::X2, Space::X1, p.accent)
+                .button_disabled(s.edit_busy)
+                .on_press(move |s: &mut State| {
+                    let mut members = s
+                        .tasks
+                        .team_members
+                        .text
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|m| !m.is_empty())
+                        .map(str::to_string)
+                        .collect::<Vec<_>>();
+                    if selected {
+                        members.retain(|m| !m.eq_ignore_ascii_case(&name));
+                    } else {
+                        members.push(name.clone());
+                    }
+                    s.tasks.team_members = TextEdit::new(members.join(", "));
+                }),
         );
     }
     out = out.child(choices).child(
@@ -328,72 +389,79 @@ pub(super) fn editor(s: &State, k: &Kit, p: Palette) -> El {
     if editor.advanced {
         out = out
             .child(
-                roles::CONTROL
-                    .wrap("Other names for the same person", p.soft)
+                roles::META
+                    .medium()
+                    .wrap("Transcript aliases", p.soft)
                     .key("team-aliases-label"),
             )
             .child(
                 roles::META
                     .wrap(
-                        "For example, Alex C = Alex Chen. Separate pairs with commas. Each name on the right must be a member.",
-                        p.soft,
+                        "Link alternate spellings like Alex C = Alex Chen, separated by commas. Each name on the right must be a member above.",
+                        p.faint,
                     )
                     .key("team-aliases-help"),
             )
-            .child(
+            .child(native_field(
                 TextInput::new(&s.tasks.team_aliases)
+                    .plain()
                     .placeholder("Alex C = Alex Chen")
                     .on_edit(|s: &mut State| &mut s.tasks.team_aliases)
                     .on_key(form_key)
                     .on_submit(|s: &mut State, _| save(s))
                     .disabled(s.edit_busy)
-                    .height(36.0)
+                    .height(Size::ROW)
                     .build(k)
-                    .key("team-aliases")
-                    .w_full(),
-            );
-        if let Some(original) = &editor.original
-            && editor.remove_confirm
-        {
-            let original = original.clone();
-            out = out
+                    .key("team-aliases"),
+                s.tasks.team_aliases.focused,
+                p,
+            ));
+    }
+    if let Some(original) = &editor.original
+        && editor.remove_confirm
+    {
+        let original = original.clone();
+        out = out
+            .child(
+                roles::SMALL
+                    .wrap(
+                        "Remove this team and its member list? Meeting summaries and tasks stay intact.",
+                        p.warn,
+                    )
+                    .key("team-remove-warning"),
+            )
+            .child(
+                row()
+                    .key("team-remove-confirm-row")
+                    .gap(Space::X8)
                     .child(
-                        roles::SMALL
-                            .wrap(
-                                "Remove this team and its member list? Meeting summaries and tasks will stay.",
-                                p.warn,
-                            )
-                            .key("team-remove-warning"),
+                        kit_button("Keep team", ButtonVariant::Neutral, p)
+                            .key("team-keep")
+                            .on_press(|s: &mut State| {
+                                if let Some(e) = &mut s.people.team_editor {
+                                    e.remove_confirm = false;
+                                }
+                            }),
                     )
                     .child(
-                        row()
-                            .key("team-remove-confirm-row")
-                            .gap(8.0)
-                            .child(button("Keep team", "team-keep", true, p).on_press(
-                                |s: &mut State| {
-                                    if let Some(e) = &mut s.people.team_editor {
-                                        e.remove_confirm = false;
-                                    }
-                                },
-                            ))
-                            .child(
-                                button("Remove team", "team-remove-confirm", false, p)
-                                    .button_disabled(s.edit_busy)
-                                    .on_press(move |s: &mut State| {
-                                        s.publish_edit(super::edit_worker::Job::TeamEdit {
-                                            store: s.tasks.store.clone(),
-                                            original: Some(original.clone()),
-                                            replacement: None,
-                                        });
-                                    }),
-                            ),
-                    );
-        }
+                        kit_button("Remove team", ButtonVariant::Danger, p)
+                            .key("team-remove-confirm")
+                            .button_disabled(s.edit_busy)
+                            .on_press(move |s: &mut State| {
+                                s.publish_edit(super::edit_worker::Job::TeamEdit {
+                                    store: s.tasks.store.clone(),
+                                    original: Some(original.clone()),
+                                    replacement: None,
+                                });
+                            }),
+                    ),
+            );
     }
     let mut footer = row()
         .key("team-editor-footer")
         .w_full()
         .flex_wrap()
+        .pt(Space::X6)
         .gap(Space::X8)
         .child(
             kit_button("Save team", ButtonVariant::Primary, p)
@@ -407,7 +475,7 @@ pub(super) fn editor(s: &State, k: &Kit, p: Palette) -> El {
                 .button_disabled(s.edit_busy)
                 .on_press(cancel),
         );
-    if editor.advanced && editor.original.is_some() && !editor.remove_confirm {
+    if editor.original.is_some() && !editor.remove_confirm {
         footer = footer.child(el().grow(1.0)).child(
             kit_button("Remove team", ButtonVariant::Danger, p)
                 .key("team-remove")
@@ -423,6 +491,7 @@ pub(super) fn editor(s: &State, k: &Kit, p: Palette) -> El {
 }
 pub fn section(s: &State, k: &Kit, p: Palette) -> El {
     let inline = s.page() != super::nav::Page::People;
+    let count = s.tasks.teams.teams.len();
     let mut out = col()
         .key("settings-teams")
         .fill(super::hex::settings::group_highlight(
@@ -431,16 +500,24 @@ pub fn section(s: &State, k: &Kit, p: Palette) -> El {
             p,
         ))
         .w_full()
-        .mt(12.0)
-        .gap(8.0)
+        .mt(Space::X12)
+        .gap(Space::X8)
         .child(
             row()
                 .w_full()
                 .items_center()
                 .justify_between()
-                .child(roles::GROUP.wrap("Teams", p.soft))
                 .child(
-                    kit_button("Add team", ButtonVariant::Neutral, p)
+                    row()
+                        .gap(Space::X6)
+                        .items_center()
+                        .child(roles::GROUP.wrap("Teams", p.ink))
+                        .children(
+                            (count > 0).then(|| roles::META.line(count.to_string(), p.faint)),
+                        ),
+                )
+                .child(
+                    kit_button("Add team", ButtonVariant::Primary, p)
                         .key("team-add")
                         .button_disabled(s.edit_busy)
                         .on_press(|s: &mut State, tx: &mut rune::Tx| open_or_resume(s, None, tx)),
@@ -450,8 +527,11 @@ pub fn section(s: &State, k: &Kit, p: Palette) -> El {
     if s.tasks.teams.teams.is_empty() {
         panel = panel.child(
             roles::SMALL
-                .wrap("No teams yet. Add a team to group tasks by owner.", p.soft)
-                .padding(14.0),
+                .wrap(
+                    "No teams yet. Add a team to group teammates and link transcript spellings.",
+                    p.soft,
+                )
+                .padding(Space::X14),
         );
     }
     for (i, team) in s.tasks.teams.teams.iter().enumerate() {
@@ -469,15 +549,20 @@ pub fn section(s: &State, k: &Kit, p: Palette) -> El {
         let (action, chevron) = if opened {
             ("Close", &icons::CHEVRON_DOWN)
         } else {
-            ("Open", &icons::CHEVRON_RIGHT)
+            ("Edit", &icons::CHEVRON_RIGHT)
+        };
+        let summary = if team.members.is_empty() {
+            "No members yet".to_string()
+        } else {
+            team.members.join(", ")
         };
         panel = panel.child(
             cards::row_shell()
                 .key(format!("team-row-{i}"))
-                .child(cards::icon_tile(&icons::PEOPLE, p))
+                .items_center()
                 .child(cards::copy(
                     roles::NAME.wrap(&team.name, p.ink),
-                    &team.members.join(", "),
+                    &summary,
                     p,
                 ))
                 .child(
