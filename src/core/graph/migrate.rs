@@ -459,7 +459,7 @@ mod tests {
     #[cfg(all(windows, feature = "dev"))]
     #[test]
     fn already_enabled_relay_imports_newly_registered_graph_and_org_stores() -> io::Result<()> {
-        #[derive(serde::Serialize, serde::Deserialize)]
+        #[derive(Default, serde::Serialize, serde::Deserialize)]
         struct LegacyManifest {
             version: u32,
             files: BTreeMap<String, String>,
