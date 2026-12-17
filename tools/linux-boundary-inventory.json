@@ -121,7 +121,7 @@
 
   "src/core/file_reads.rs": "62d24f85186544aa1a6c7741a42a61ef9eaa3fed620400ac14529ab2cda7ddc5",
 
-  "src/core/graph/migrate.rs": "bd3744e6ee990ad8a1343c01548328e091a8dab4906e0002b6f5bfbcaad3c1df",
+  "src/core/graph/migrate.rs": "fcc9dcd1f47fe3d9e74c473e753c667c40d5a36a08e4dfff9557adb83ad6f8c3",
 
   "src/core/graph_version.rs": "3fdf1285610466ed1e0df071831e23c0fc9480950807a45b9668264ce7a81997",
 
@@ -355,7 +355,7 @@
 
   "src/core/relay_preview.rs": "e9f89ca49abb75263a0e88a15fa03e5b7db7e14e8302a2c50411fce40ccefe92",
 
-  "src/core/relay_preview/migration.rs": "cb8850f66183120de94e4df455789694ce0b8453acb75d537b264f21b7bf4b9b",
+  "src/core/relay_preview/migration.rs": "8cd08477ef414828b8dc54cea1a457d1f7a1cc69cf0e6ee76bfb7fa0494580aa",
 
   "src/core/relay_preview/operations.rs": "3693e4537c39f7db72b52cca517f62addd4022552e568945c44c8a15a9993b41",
 

@@ -455,4 +455,82 @@ mod tests {
         relay_preview::disconnect(root.path())?;
         Ok(())
     }
+
+    #[cfg(all(windows, feature = "dev"))]
+    #[test]
+    fn already_enabled_relay_imports_newly_registered_graph_and_org_stores() -> io::Result<()> {
+        #[derive(serde::Serialize, serde::Deserialize)]
+        struct LegacyManifest {
+            version: u32,
+            files: BTreeMap<String, String>,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            baseline: Option<Value>,
+        }
+        let root = tempfile::tempdir()?;
+        write_device(root.path(), &"5".repeat(32))?;
+        let mut settings = relay_preview::Settings::load(root.path())?;
+        settings.enabled = true;
+        settings.save(root.path())?;
+        let saved = relay_preview::Settings::load(root.path())?;
+        let old_dir = root
+            .path()
+            .join("local/relay/shared-backups")
+            .join(&saved.shared_backup);
+        let mut manifest: LegacyManifest = store_io::read(&old_dir.join("manifest.json"))?;
+        if let Some(base) = manifest.baseline.as_mut().and_then(Value::as_object_mut) {
+            for store in [GRAPH_STORE, LINK_STORE, ORGS_STORE] {
+                base.remove(store);
+            }
+        }
+        let manifest_bytes = serde_json::to_vec(&manifest)?;
+        let legacy_receipt = blake3::hash(&manifest_bytes).to_hex().to_string();
+        let legacy_dir = root
+            .path()
+            .join("local/relay/shared-backups")
+            .join(&legacy_receipt);
+        fn copy_dir(from: &std::path::Path, to: &std::path::Path) -> io::Result<()> {
+            fs::create_dir_all(to)?;
+            for entry in fs::read_dir(from)? {
+                let entry = entry?;
+                let dst = to.join(entry.file_name());
+                if entry.file_type()?.is_dir() {
+                    copy_dir(&entry.path(), &dst)?;
+                } else {
+                    fs::copy(entry.path(), dst)?;
+                }
+            }
+            Ok(())
+        }
+        copy_dir(&old_dir, &legacy_dir)?;
+        fs::write(legacy_dir.join("manifest.json"), &manifest_bytes)?;
+        relay_preview::disconnect(root.path())?;
+        let mut off = saved.clone();
+        off.enabled = false;
+        store_io::write(&root.path().join("local/relay/settings.json"), &off)?;
+
+        let ts = TaskStore::new(root.path().to_path_buf());
+        ts.update_org("pre-org", |o| o.name = "PreUpgrade Co".into())?;
+        ts.update_graph(key::<PersonName>(&["pre-p1"])?, |n| {
+            n.display_name = "PreUpgrade Person".into();
+        })?;
+
+        let mut upgraded = saved;
+        upgraded.shared_backup = legacy_receipt.clone();
+        store_io::write(&root.path().join("local/relay/settings.json"), &upgraded)?;
+
+        assert_eq!(
+            ts.orgs_snapshot()?.orgs["pre-org"].data.name,
+            "PreUpgrade Co"
+        );
+        assert_eq!(
+            ts.graph_snapshot()?.person_names["pre-p1"]
+                .data
+                .display_name,
+            "PreUpgrade Person"
+        );
+        let refreshed = relay_preview::Settings::load(root.path())?;
+        assert_ne!(refreshed.shared_backup, legacy_receipt);
+        relay_preview::disconnect(root.path())?;
+        Ok(())
+    }
 }

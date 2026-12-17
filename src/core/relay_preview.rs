@@ -233,7 +233,9 @@ impl Settings {
         } else if !next.enabled && prior.enabled {
             migration::verify(root, &prior.backup)?;
         }
-        if next.enabled && (!prior.enabled || prior.shared_backup.is_empty()) {
+        if next.enabled
+            && (!prior.enabled || migration::needs_shared_import(root, &prior.shared_backup))
+        {
             migration::enable_shared(root, &mut next)?;
         } else if !next.enabled && prior.enabled {
             migration::verify_shared(root, &prior.shared_backup)?;
@@ -460,7 +462,7 @@ impl Preview {
         if settings.backup.is_empty() {
             migration::enable(root, &mut settings)?;
         }
-        if settings.shared_backup.is_empty() {
+        if migration::needs_shared_import(root, &settings.shared_backup) {
             migration::enable_shared(root, &mut settings)?;
         }
         std::fs::create_dir_all(root.join("local/relay"))?;
