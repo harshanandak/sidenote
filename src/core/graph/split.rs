@@ -28,6 +28,10 @@ struct PendingSplitLinks {
     meeting_uuids: Vec<String>,
 }
 
+fn split_lock(root: &Path) -> io::Result<fs::File> {
+    store_io::lock(&root.join("local/locks/graph-split.lock"))
+}
+
 fn pending_links_path(root: &Path, op_id: &str) -> io::Result<PathBuf> {
     let path = root.join(BACKUP_DIR).join(op_id).join("pending_links.json");
     store_io::reject_reparse(&path)?;
@@ -153,6 +157,7 @@ impl TaskStore {
             "before_graph": before,
             "has_meeting_links": !spec.meeting_uuids.is_empty(),
         });
+        let _split_guard = split_lock(&self.root)?;
         let (path, blake) = write_backup(&self.root, &op_id, &bak)?;
         let pending_path = if !spec.meeting_uuids.is_empty() {
             let p = pending_links_path(&self.root, &op_id)?;
@@ -230,6 +235,7 @@ impl TaskStore {
     }
 
     pub fn resume_pending_split_links(&self) -> io::Result<usize> {
+        let _split_guard = split_lock(&self.root)?;
         let dir = self.root.join(BACKUP_DIR);
         let Ok(rd) = fs::read_dir(&dir) else {
             return Ok(0);
