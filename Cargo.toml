@@ -38,6 +38,8 @@ kaldi-fbank = { version = "=0.1.0", optional = true }
 hound = "3.5"
 blake3 = "1"
 hex = "0.4"
+# Same pinned crate as crates/sidenote-sync; the knowledge index uses a separate DB file.
+rusqlite = { version = "0.41", features = ["bundled"] }
 zeroize = "1"
 rmcp = { version = "=3.9.0", default-features = false, features = ["server", "transport-io"] }
 tokio = { version = "1", features = ["rt", "io-std", "signal"] }
