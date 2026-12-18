@@ -190,10 +190,9 @@ pub fn catalog() -> Vec<ToolSpec> {
                 "if_revision":string("Conditional retrieval token from an earlier identical call; returns notModified when unchanged.")}),
                 &["kind", "id"],
             ),
-            object(
-                json!({"kind":{"type":"string"},"id":{"type":"string"},"revision":{"type":"string"}}),
-                &["kind", "id"],
-            ),
+            json!({"type":"object","additionalProperties":true,
+                "properties":{"kind":{"type":"string"},"id":{"type":"string"},"revision":{"type":"string"}},
+                "required":["kind","id"]}),
         ),
         definition(
             "search",

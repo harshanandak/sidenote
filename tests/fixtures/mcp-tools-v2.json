@@ -1001,7 +1001,7 @@
       "additionalProperties": false,
       "properties": {
         "data": {
-          "additionalProperties": false,
+          "additionalProperties": true,
           "properties": {
             "id": {
               "type": "string"

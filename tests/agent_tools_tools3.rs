@@ -283,6 +283,23 @@ fn cards_cover_all_kinds() {
     assert_eq!(data(&task)["title"], "Send release", "{task}");
     assert_eq!(data(&task)["meeting"]["id"], "100-1");
 
+    let tools = serde_json::to_value(sidenote::mcp::tools()).unwrap();
+    let tool = tools
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "card")
+        .unwrap();
+    let schema = &tool["outputSchema"]["properties"]["data"];
+    for result in [&meeting, &person, &org, &project, &task] {
+        for key in data(result).as_object().unwrap().keys() {
+            assert!(
+                schema["properties"].get(key).is_some() || schema["additionalProperties"] == true,
+                "undeclared {key} in {result}"
+            );
+        }
+    }
+
     assert!(agent_tools::call("card", json!({"kind":"meeting","id":"missing"})).is_err());
     assert!(agent_tools::call("card", json!({"kind":"alien","id":"x"})).is_err());
 }
@@ -523,4 +540,22 @@ fn split_transcript_uses_linked_parts() {
         )
         .is_err()
     );
+}
+
+#[test]
+fn proposal_decision_advances_since() {
+    let _fixture = fixture();
+    let staged = agent_tools::call(
+        "propose_memory",
+        json!({"text":"Remember launch","reason":"planning","source_meeting_id":"100-1"}),
+    )
+    .unwrap();
+    let id = data(&staged)["id"].as_str().unwrap();
+    let args = json!({"scope":"proposals","since":chrono::Utc::now().to_rfc3339()});
+    let read = || agent_tools::call("get_memory", args.clone()).unwrap();
+    assert_eq!(data(&read())["items"], json!([]));
+    sidenote::core::memory::MemoryStore::default()
+        .reject_proposal(id)
+        .unwrap();
+    assert_eq!(data(&read())["items"][0]["id"], id);
 }

@@ -1246,7 +1246,13 @@ fn memory_rows(a: &meetings_tools::Memory, access: &Access) -> ToolResult<Backen
             .collect(),
         "proposals" => read(store.list_proposals())?
             .into_iter()
-            .filter(|p| changed_after(memory_changed_text(Some(&p.created_at)), since))
+            .filter(|p| {
+                changed_after(
+                    memory_changed_text(Some(&p.created_at))
+                        .max(memory_changed_text(p.decided_at.as_deref())),
+                    since,
+                )
+            })
             .filter(|p| {
                 authorized.as_ref().is_none_or(|(catalog, auth)| {
                     let references: Vec<_> = p
