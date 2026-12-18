@@ -1899,11 +1899,8 @@ mod tests {
         assert!(shows(&rt, "From merged company Gone"));
         assert!(shows(&rt, "Merged notes"));
         assert!(!shows(&rt, "Unrelated notes"));
-        let texts: Vec<_> = rt
-            .elements()
-            .iter()
-            .filter_map(|e| e.text.as_deref())
-            .collect();
+        let elements = rt.elements();
+        let texts: Vec<_> = elements.iter().filter_map(|e| e.text.as_deref()).collect();
         let pos = |text| texts.iter().position(|t| *t == text).unwrap();
         assert!(pos("Survivor notes") < pos("From merged company Gone"));
         assert!(pos("From merged company Gone") < pos("Merged notes"));
