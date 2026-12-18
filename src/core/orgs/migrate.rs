@@ -289,30 +289,60 @@ mod tests {
     #[test]
     fn org_migration_splits_large_notes_chunks_below_journal_byte_limit() -> io::Result<()> {
         let root = tempfile::tempdir()?;
-        write_device(root.path(), &"9".repeat(32))?;
+        let dev = "9".repeat(32);
+        write_device(root.path(), &dev)?;
         let big_note = "n".repeat(32 * 1024);
-        for batch in 0..3usize {
-            sync_state::update::<Companies>(root.path(), "companies.json", |c| {
-                c.catalog.migrated = true;
-                for i in (batch * 45)..((batch + 1) * 45) {
-                    let id = format!("big-{i:03}");
-                    c.catalog.records.insert(
-                        id.clone(),
-                        Company {
-                            id,
-                            name: format!("Big Co {i}"),
-                            domain: None,
-                            notes: Some(big_note.clone()),
-                            aliases: vec![],
-                        },
-                    );
-                }
-            })?;
-        }
+        sync_state::update::<Companies>(root.path(), "companies.json", |c| {
+            c.catalog.migrated = true;
+            for i in 0..100usize {
+                let id = format!("big-{i:03}");
+                c.catalog.records.insert(
+                    id.clone(),
+                    Company {
+                        id,
+                        name: format!("Big Co {i}"),
+                        domain: None,
+                        notes: Some(big_note.clone()),
+                        aliases: vec![],
+                    },
+                );
+            }
+        })?;
         let store = TaskStore::new(root.path().to_path_buf());
         let report = store.migrate_legacy_orgs()?;
-        assert_eq!(report.migrated_orgs, 135);
-        assert_eq!(store.orgs_snapshot()?.orgs.len(), 135);
+        assert_eq!(report.migrated_orgs, 100);
+        assert_eq!(store.orgs_snapshot()?.orgs.len(), 100);
+        let jdir = root
+            .path()
+            .join("state")
+            .join(&dev)
+            .join(blake3::hash(ORGS_STORE.as_bytes()).to_hex().as_str());
+        assert!(fs::read_dir(&jdir)?.count() >= 2);
+
+        let root2 = tempfile::tempdir()?;
+        write_device(root2.path(), &dev)?;
+        let stamp = now();
+        let mut planned = BTreeMap::new();
+        for i in 0..135usize {
+            let org = Organization {
+                name: format!("Huge Co {i}"),
+                notes: big_note.clone(),
+                ..Default::default()
+            };
+            planned.insert(
+                format!("{ORG_PREFIX}huge-{i:03}"),
+                stamped(&Register::new(PERSONAL_WORKSPACE_ID, org), &stamp)?,
+            );
+        }
+        let r2 = commit_migration(root2.path(), (ORGS_STORE, "orgs"), b"huge", planned, &stamp)?;
+        assert_eq!(r2.migrated_registers, 135);
+        assert_eq!(
+            TaskStore::new(root2.path().to_path_buf())
+                .orgs_snapshot()?
+                .orgs
+                .len(),
+            135
+        );
         Ok(())
     }
 }
