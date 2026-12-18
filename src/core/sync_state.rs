@@ -905,7 +905,10 @@ impl Session {
                 &self.store,
                 super::relay_preview::shared::selected(&self.store, value.clone()),
             )?;
-            if let (Some(target), Some(fields)) = (value.as_object_mut(), shared.as_object()) {
+            if flat_store(&self.store) {
+                value = shared;
+            } else if let (Some(target), Some(fields)) = (value.as_object_mut(), shared.as_object())
+            {
                 target.extend(fields.clone());
             }
             if self.store == "task-overrides.json" {
@@ -1071,6 +1074,7 @@ pub(super) fn folder_shared(root: &Path, store: &str) -> io::Result<Value> {
         "projects.json" => read::<super::Projects>(root, store),
         "task-overrides.json" => read::<super::Overrides>(root, store),
         "memory/records.json" => read::<super::memory::MemoryFile>(root, store),
+        s if flat_store(s) => read::<BTreeMap<String, Value>>(root, store),
         _ => read::<super::Saved>(root, store),
     }
 }
@@ -1257,6 +1261,14 @@ pub(super) fn settle_fence() {
 
 pub(super) fn settle_versions(root: &Path, store: &str) -> io::Result<BTreeMap<Key, String>> {
     let session = Session::open_mode(root, store, true)?;
+    if let Some(preview) = &session.preview
+        && matches!(
+            store,
+            "people/graph.json" | "people/meeting-links.json" | "organizations.json"
+        )
+    {
+        return preview.shared_versions(store);
+    }
     session
         .view
         .items

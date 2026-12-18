@@ -186,15 +186,40 @@ fn shared_sources(root: &Path) -> io::Result<BTreeMap<String, Vec<u8>>> {
     );
     Ok(files)
 }
+const SHARED_STORES: [&str; 6] = [
+    "projects.json",
+    "memory/records.json",
+    "task-overrides.json",
+    "people/graph.json",
+    "people/meeting-links.json",
+    "organizations.json",
+];
+
+pub(super) fn needs_shared_import(root: &Path, receipt: &str) -> bool {
+    if receipt.is_empty() {
+        return true;
+    }
+    if receipt.len() != 64 || !receipt.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return false;
+    }
+    let path = root
+        .join("local/relay/shared-backups")
+        .join(receipt)
+        .join("manifest.json");
+    let Ok(saved) = store_io::read::<Manifest>(&path) else {
+        return false;
+    };
+    let Some(base) = saved.baseline.as_ref().and_then(Value::as_object) else {
+        return true;
+    };
+    SHARED_STORES.iter().any(|store| !base.contains_key(*store))
+}
+
 pub(super) fn enable_shared(root: &Path, settings: &mut Settings) -> io::Result<()> {
     let files = shared_sources(root)?;
     let own = super::super::DeviceSettings::read_in(root)?;
     let mut stores = super::super::sync_state::stores(root)?;
-    stores.extend([
-        "projects.json".into(),
-        "memory/records.json".into(),
-        "task-overrides.json".into(),
-    ]);
+    stores.extend(SHARED_STORES.into_iter().map(String::from));
     stores.sort();
     stores.dedup();
     let mut values = Vec::new();
@@ -247,10 +272,8 @@ pub(super) fn enable_shared(root: &Path, settings: &mut Settings) -> io::Result<
                     if doc.get(ROOT, &marker)?.is_some() {
                         return Ok(());
                     }
-                    let before = previous
-                        .as_ref()
-                        .and_then(|v| v.get(&store))
-                        .unwrap_or(&Value::Null);
+                    let prev_store = previous.as_ref().and_then(|v| v.get(&store));
+                    let before = prev_store.unwrap_or(&Value::Null);
                     shared::apply(
                         doc,
                         &store,
@@ -258,7 +281,7 @@ pub(super) fn enable_shared(root: &Path, settings: &mut Settings) -> io::Result<
                         &value,
                         &own.name,
                         &own.id,
-                        previous.is_none(),
+                        prev_store.is_none(),
                     )?;
                     let mut tx = doc.transaction();
                     tx.put(ROOT, marker, true)?;
