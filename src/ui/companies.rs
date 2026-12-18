@@ -2373,16 +2373,21 @@ mod tests {
         assert!(rt.state.orgs.orgs.values().any(|r| r.data.name == "Birch"));
     }
 
+    /// Reads a hub result and stamps it with the generation current at apply time. The counter is
+    /// process-wide, so a store write by a parallel test during the disk read would otherwise make
+    /// `apply_hub_result` drop the result as stale before it records the read failure.
+    fn current_hub_result(root: &Path, options: refresh::Options) -> refresh::HubResult {
+        let mut result = refresh::HubResult::read(root, core::mutation_generation(), options);
+        result.generation = core::mutation_generation();
+        result
+    }
+
     #[test]
     fn failed_org_refresh_is_not_an_empty_directory() {
         let root = tempfile::tempdir().unwrap();
         let mut rt = directory(root.path());
         rt.update(|s, _| {
-            let mut result = refresh::HubResult::read(
-                root.path(),
-                core::mutation_generation(),
-                s.refresh_options(),
-            );
+            let mut result = current_hub_result(root.path(), s.refresh_options());
             result.orgs = None;
             s.apply_hub_result(result);
         });
