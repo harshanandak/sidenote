@@ -959,7 +959,11 @@ impl ChatStore {
 mod tests {
     use super::*;
     use serde_json::json;
-    use std::fs;
+    use std::{
+        fs,
+        sync::{Arc, Barrier},
+        thread,
+    };
 
     fn test_store() -> (tempfile::TempDir, ChatStore) {
         let dir = tempfile::tempdir().unwrap();
@@ -1357,6 +1361,193 @@ mod tests {
         assert_eq!(
             bucket_after["thread_meta:future-1"]["schema_version"],
             json!(2)
+        );
+    }
+
+    fn concurrent_appends(
+        root: std::path::PathBuf,
+        thread_id: String,
+        jobs: Vec<(String, String)>,
+    ) -> Vec<io::Result<ChatMessageRecord>> {
+        let barrier = Arc::new(Barrier::new(jobs.len()));
+        let handles: Vec<_> = jobs
+            .into_iter()
+            .map(|(msg_id, text)| {
+                let root = root.clone();
+                let thread_id = thread_id.clone();
+                let barrier = Arc::clone(&barrier);
+                thread::spawn(move || {
+                    barrier.wait();
+                    ChatStore::new_deferred_index(root).append_message(
+                        &thread_id,
+                        ChatRole::User,
+                        text,
+                        MessageStatus::Complete,
+                        MessageProvenance::default(),
+                        Vec::new(),
+                        AppendOptions {
+                            msg_id: Some(msg_id),
+                            lock_local: false,
+                        },
+                    )
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    }
+
+    #[test]
+    fn concurrent_caller_supplied_appends_persist_once_and_keep_meta_consistent() {
+        let (_dir, store) = test_store();
+        let thread = store
+            .create_thread(ChatScope::AllMeetings, None, false)
+            .unwrap();
+        let jobs = (0..8)
+            .map(|i| (format!("distinct-{i}"), format!("distinct message {i}")))
+            .collect();
+        let results = concurrent_appends(store.root.clone(), thread.id.clone(), jobs);
+        for result in results {
+            result.unwrap();
+        }
+
+        let full = store.load_thread(&thread.id).unwrap().unwrap();
+        assert_eq!(full.messages.len(), 8);
+        let ids: BTreeSet<_> = full.messages.iter().map(|m| m.msg_id.as_str()).collect();
+        assert_eq!(ids.len(), 8);
+        let listed = store.list_threads().unwrap();
+        let entry = listed.iter().find(|e| e.id == thread.id).unwrap();
+        assert_eq!(entry.message_count, 8);
+        assert_eq!(entry.updated_at, full.meta.updated_at);
+    }
+
+    #[test]
+    fn concurrent_retries_of_one_caller_id_store_one_message() {
+        let (_dir, store) = test_store();
+        let thread = store
+            .create_thread(ChatScope::AllMeetings, None, false)
+            .unwrap();
+        let jobs = vec![("retry-id".to_string(), "same retry".to_string()); 8];
+        let results = concurrent_appends(store.root.clone(), thread.id.clone(), jobs);
+        for result in results {
+            assert_eq!(result.unwrap().msg_id, "retry-id");
+        }
+
+        let full = store.load_thread(&thread.id).unwrap().unwrap();
+        assert_eq!(full.messages.len(), 1);
+        assert_eq!(full.messages[0].msg_id, "retry-id");
+        assert_eq!(full.messages[0].text, "same retry");
+    }
+
+    #[test]
+    fn append_locks_local_atomically_and_failed_validation_persists_neither_half() {
+        let (_dir, store) = test_store();
+        let locked = store
+            .create_thread(ChatScope::AllMeetings, None, false)
+            .unwrap();
+        store
+            .append_message(
+                &locked.id,
+                ChatRole::User,
+                "local question".into(),
+                MessageStatus::Complete,
+                MessageProvenance::default(),
+                Vec::new(),
+                AppendOptions {
+                    msg_id: None,
+                    lock_local: true,
+                },
+            )
+            .unwrap();
+        let full = store.load_thread(&locked.id).unwrap().unwrap();
+        assert!(full.meta.local_locked);
+        assert_eq!(full.messages.len(), 1);
+
+        let invalid_thread = store
+            .create_thread(ChatScope::AllMeetings, None, false)
+            .unwrap();
+        let err = store
+            .append_message(
+                &invalid_thread.id,
+                ChatRole::User,
+                "x".repeat(MAX_MESSAGE_BYTES + 1),
+                MessageStatus::Complete,
+                MessageProvenance::default(),
+                Vec::new(),
+                AppendOptions {
+                    msg_id: Some("oversize".into()),
+                    lock_local: true,
+                },
+            )
+            .unwrap_err();
+        assert!(err.to_string().contains("1 MiB"));
+        let full = store.load_thread(&invalid_thread.id).unwrap().unwrap();
+        assert!(!full.meta.local_locked);
+        assert!(full.messages.is_empty());
+    }
+
+    #[test]
+    fn caller_id_retry_is_idempotent_and_conflicting_content_errors() {
+        let (_dir, store) = test_store();
+        let thread = store
+            .create_thread(ChatScope::AllMeetings, None, false)
+            .unwrap();
+        let options = || AppendOptions {
+            msg_id: Some("reply-1".into()),
+            lock_local: false,
+        };
+        let first = store
+            .append_message(
+                &thread.id,
+                ChatRole::Assistant,
+                "saved reply".into(),
+                MessageStatus::Complete,
+                MessageProvenance::default(),
+                Vec::new(),
+                options(),
+            )
+            .unwrap();
+        let retry = store
+            .append_message(
+                &thread.id,
+                ChatRole::Assistant,
+                "saved reply".into(),
+                MessageStatus::Complete,
+                MessageProvenance::default(),
+                Vec::new(),
+                options(),
+            )
+            .unwrap();
+        assert_eq!(retry, first);
+        assert_eq!(
+            store
+                .load_thread(&thread.id)
+                .unwrap()
+                .unwrap()
+                .messages
+                .len(),
+            1
+        );
+
+        let err = store
+            .append_message(
+                &thread.id,
+                ChatRole::Assistant,
+                "different reply".into(),
+                MessageStatus::Complete,
+                MessageProvenance::default(),
+                Vec::new(),
+                options(),
+            )
+            .unwrap_err();
+        assert!(err.to_string().contains("already exists"));
+        assert_eq!(
+            store
+                .load_thread(&thread.id)
+                .unwrap()
+                .unwrap()
+                .messages
+                .len(),
+            1
         );
     }
 }
