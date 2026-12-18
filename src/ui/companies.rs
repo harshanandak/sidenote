@@ -50,6 +50,9 @@ pub struct CompanyUi {
     pub data: Companies,
     pub notice: Option<String>,
     read_error: bool,
+    pub(super) org_read_error: bool,
+    pending_open: Option<String>,
+    saving_org: bool,
     needs_migration: bool,
     migrating: bool,
     org_migration_complete: bool,
@@ -243,11 +246,12 @@ pub(super) fn merged_org_notes<'a>(
         .collect()
 }
 /// The newest merge that can still be undone, bound to its op id.
-fn latest_merge(orgs: &OrgsSnapshot) -> Option<(&str, &OrgOp)> {
+fn latest_merge<'a>(orgs: &'a OrgsSnapshot, device: &str) -> Option<(&'a str, &'a OrgOp)> {
     orgs.ops
         .iter()
         .filter(|(id, r)| {
-            r.data.kind == OrgOpKind::MergeOrg
+            r.data.device_id == device
+                && r.data.kind == OrgOpKind::MergeOrg
                 && r.data.undone_at.is_none()
                 && orgs
                     .merges
@@ -323,6 +327,9 @@ impl State {
         self.show_company(id);
     }
     fn retry_company_read(&mut self) {
+        if self.companies.org_read_error {
+            self.request_refresh();
+        }
         self.companies.reload(&self.store.root);
         self.companies.migrating = false;
         self.migrate_orgs();
@@ -360,14 +367,24 @@ impl State {
         let migrated = self.companies.migrating;
         let c = &mut self.companies;
         c.org_migration_complete |= migrated;
-        (c.migrating, c.editing, c.merging, c.notice) = (false, false, false, None);
-        c.edit_org = None;
+        (c.migrating, c.merging, c.notice) = (false, false, None);
+        c.org_read_error = false;
+        if std::mem::take(&mut c.saving_org) {
+            c.editing = false;
+            c.edit_org = None;
+        }
         if let Some(id) = c.selected.as_mut() {
             *id = self.orgs.resolve_org_id(id).0;
+        }
+        if let Some(id) = c.pending_open.take()
+            && c.open
+        {
+            self.show_company(Some(id));
         }
         self.request_refresh();
     }
     pub(super) fn org_failed(&mut self, error: &str) {
+        self.companies.saving_org = false;
         self.companies.migrating = false;
         if self.companies.open {
             self.companies.notice = Some(error.into());
@@ -377,9 +394,15 @@ impl State {
     fn show_company(&mut self, id: Option<String>) {
         self.companies.open = true;
         // A company removed since it was opened falls back to the list, not its old Ask thread.
-        self.companies.selected = id
-            .map(|id| self.orgs.resolve_org_id(&id).0)
-            .filter(|id| self.orgs.orgs.contains_key(id));
+        let resolved = id.as_deref().map(|id| self.orgs.resolve_org_id(id).0);
+        self.companies.pending_open = id.filter(|_| {
+            self.companies.migrating
+                && resolved
+                    .as_ref()
+                    .is_some_and(|id| !self.orgs.orgs.contains_key(id))
+        });
+        self.companies.selected =
+            resolved.filter(|id| self.orgs.orgs.get(id).is_some_and(|r| !r.data.archived));
         self.companies.tab = 0;
         self.companies.expanded_decisions.clear();
         self.companies.editing = false;
@@ -409,6 +432,7 @@ impl State {
             .map(|r| r.data.clone())
             .unwrap_or_default();
         let c = &mut self.companies;
+        c.pending_open = None;
         c.edit_org = id;
         c.name = TextEdit::new(org.name);
         c.domains = TextEdit::new(org.domains.join(", "));
@@ -478,6 +502,7 @@ impl State {
                 Some("That name or alias belongs to another company. Merge them instead.".into());
             return;
         }
+        self.companies.saving_org = true;
         self.org_job(move |ts| {
             ts.update_org(&id, move |o| {
                 (o.name, o.domains, o.aliases) = (org.name, org.domains, org.aliases);
@@ -496,7 +521,7 @@ impl State {
         });
     }
     pub(super) fn company_edit_blocked(&self) -> bool {
-        self.edit_busy || self.companies.read_error
+        self.edit_busy || self.companies.read_error || self.companies.org_read_error
     }
     pub fn edit_person_company(&mut self, person: &str) {
         if self.company_edit_blocked() {
@@ -1009,7 +1034,7 @@ fn task_group(
     out
 }
 pub(super) fn company_notice(s: &State, p: Palette) -> Option<El> {
-    if s.companies.read_error {
+    if s.companies.read_error || s.companies.org_read_error {
         Some(
             error_state(
                 "Could not read companies",
@@ -1033,7 +1058,7 @@ pub(super) fn company_notice(s: &State, p: Palette) -> Option<El> {
 
 pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -> El {
     let content_width = s.app_w.get() - super::nav::width(s) - 2.0 * SIDE_GUTTER;
-    let read_failed = s.companies.read_error;
+    let read_failed = s.companies.read_error || s.companies.org_read_error;
     let mut doc = col()
         .w_full()
         .min_w(0.0)
@@ -1055,7 +1080,12 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
         }
         doc = doc.child(problems.key("company-org-problems"));
     }
-    if let Some((op, merge)) = latest_merge(&s.orgs) {
+    if let Some((op, merge)) = s
+        .orgs
+        .own_device
+        .as_deref()
+        .and_then(|device| latest_merge(&s.orgs, device))
+    {
         let op = op.to_string();
         doc = doc.child(
             row()
@@ -2230,6 +2260,10 @@ mod tests {
             got.sort();
             assert_eq!(got, ["first", "merged", "second"]);
             assert_eq!(s.orgs.effective_domains("a").len(), 3);
+            s.edit_person_company("Merged");
+            let raw = s.companies.person_company.as_deref().unwrap();
+            assert_eq!(raw, "old");
+            assert_eq!(s.orgs.resolve_org_id(raw).0, "a");
         });
     }
 
@@ -2261,6 +2295,101 @@ mod tests {
         rt.frame(0.0);
         assert_eq!(rt.state.companies.selected.as_deref(), Some("keep"));
         assert!(rt.find("company-title").is_some());
+        rt.update(|s, _| s.open_company(Some("shelved".into())));
+        assert!(rt.state.companies.selected.is_none());
+    }
+
+    #[test]
+    fn newest_foreign_merge_does_not_hide_local_undo() {
+        let mut orgs = OrgsSnapshot::default();
+        for (id, device, time) in [("a", "local", "1"), ("b", "remote", "2")] {
+            orgs.ops.insert(
+                id.into(),
+                reg(OrgOp {
+                    kind: OrgOpKind::MergeOrg,
+                    device_id: device.into(),
+                    created_at: time.into(),
+                    from_org_id: id.into(),
+                    ..Default::default()
+                }),
+            );
+            orgs.merges.insert(
+                id.into(),
+                reg(OrgMerge {
+                    into_org_id: "keep".into(),
+                    op_id: id.into(),
+                    active: true,
+                    updated_at: String::new(),
+                }),
+            );
+        }
+        assert_eq!(latest_merge(&orgs, "local").unwrap().0, "a");
+    }
+
+    #[test]
+    fn migration_retry_keeps_add_draft() {
+        let root = tempfile::tempdir().unwrap();
+        let mut rt = directory(root.path());
+        rt.update(|s, _| {
+            s.edit_company();
+            s.companies.name = TextEdit::new("Draft");
+            s.companies.migrating = true;
+            s.org_saved();
+        });
+        assert!(rt.state.companies.editing);
+        assert_eq!(rt.state.companies.name.text, "Draft");
+    }
+
+    #[test]
+    fn first_open_and_reuse_of_removed_legacy_alias() {
+        let root = tempfile::tempdir().unwrap();
+        let mut rt = directory(root.path());
+        Companies::save_company(
+            root.path(),
+            Company {
+                id: "c-001".into(),
+                name: "Cedar".into(),
+                aliases: vec!["Birch".into()],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        rt.update(|s, _| s.open_company(Some("c-001".into())));
+        drain(&mut rt);
+        assert_eq!(rt.state.companies.selected.as_deref(), Some("c-001"));
+        rt.update(|s, _| {
+            s.edit_company();
+            s.companies.aliases = TextEdit::default();
+            s.save_org();
+        });
+        drain(&mut rt);
+        rt.update(|s, _| {
+            s.open_company(None);
+            s.edit_company();
+            s.companies.name = TextEdit::new("Birch");
+            s.save_org();
+        });
+        drain(&mut rt);
+        assert!(rt.state.orgs.orgs.values().any(|r| r.data.name == "Birch"));
+    }
+
+    #[test]
+    fn failed_org_refresh_is_not_an_empty_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let mut rt = directory(root.path());
+        rt.update(|s, _| {
+            let mut result = refresh::HubResult::read(
+                root.path(),
+                core::mutation_generation(),
+                s.refresh_options(),
+            );
+            result.orgs = None;
+            s.apply_hub_result(result);
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(shows(&rt, "Could not read companies"));
+        assert!(!shows(&rt, "No companies yet"));
     }
 
     #[test]
