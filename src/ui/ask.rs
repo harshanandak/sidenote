@@ -2522,6 +2522,7 @@ fn overlay_at(
                 )
         };
         let pill = raised(pill.child(field), p);
+        let wrap = wrap.box_shadow(crate::ui::kit::tokens::Elevation::edge_fade(p.bg));
         let bar = with_capsule(
             capsule_lead,
             wrap.child(pill),
@@ -2621,6 +2622,7 @@ fn overlay_at(
     let wrap = wrap
         .fill(if open { fill } else { rune::Color::TRANSPARENT })
         .shadow(y, blur, p.shadow)
+        .box_shadow(crate::ui::kit::tokens::Elevation::edge_fade(p.bg))
         .on_press(|_: &mut State, tx: &mut rune::Tx| tx.focus("ask-input", false))
         .child(pill);
     let bar = with_capsule(
@@ -2641,17 +2643,20 @@ fn place(s: &State, stack: El, bottom_inset: f32) -> El {
             .items_center()
             .child(stack.min_h(0.0).shrink())
     } else if !s.companies.open && (s.selected.is_none() || !s.meeting_ui.tabs) {
+        let floating_notes = s.page() == Page::Meetings && s.selected.is_none() && !s.on_live();
         col()
             .key("ask-overlay")
             .w_full()
             .min_h(0.0)
             .shrink()
             .items_center()
-            .pt(if s.app_h.get() >= CLEARANCE_MIN_WINDOW {
-                PAGE_CLEARANCE
-            } else {
-                0.0
-            })
+            .pt(
+                if !floating_notes && s.app_h.get() >= CLEARANCE_MIN_WINDOW {
+                    PAGE_CLEARANCE
+                } else {
+                    0.0
+                },
+            )
             .child(stack.min_h(0.0).shrink())
     } else if s.companies.open {
         col().key("company-ask").w_full().min_w(0.0).child(stack)

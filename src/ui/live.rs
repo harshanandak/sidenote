@@ -2115,19 +2115,6 @@ fn bar(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
 /// and a 10 px gap.
 const GENERATE_BOTTOM: f32 = 78.0;
 
-/// The 120 px fade under the floating Ask bar: transparent at the top, fully the
-/// page background by 78% of its height, so scrolling content dissolves into the page.
-fn ask_fade(p: Palette) -> El {
-    el().key("live-ask-fade")
-        .pin(Some(0.0), None, Some(0.0), Some(0.0))
-        .h(120.0)
-        .inert()
-        .linear_gradient(
-            std::f32::consts::PI,
-            [(0.0, p.bg.alpha(0.0)), (0.78, p.bg), (1.0, p.bg)],
-        )
-}
-
 /// Escalation for a transcript stuck behind a dead recorder: an alert, plus
 /// the built-in recorder's readiness message when it cannot start. Shared by
 /// the live, meeting and making pages.
@@ -2820,9 +2807,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
         .child(ask::page_scroll(s, doc, "live-scroll"));
     // An external stop can arrive while the user is typing in Ask.
     if live_ask_bar_mounted(s) {
-        pane = pane
-            .child(ask_fade(p))
-            .child(bar(s, k, p, layer).pr(meeting_frame.rail_slot()));
+        pane = pane.child(bar(s, k, p, layer).pr(meeting_frame.rail_slot()));
         if let Some(pill) = generate_pill(s, p) {
             pane = pane.child(
                 col()

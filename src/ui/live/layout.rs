@@ -669,16 +669,26 @@ mod tests {
                 })
                 .expect("active meeting clock");
             assert_eq!(elsewhere_clock.text.as_deref(), Some("12:34"));
+            assert_eq!(
+                rt.elements()
+                    .iter()
+                    .filter(|el| !el.exiting && el.key.as_deref() == Some("recording-logo-pill"))
+                    .count(),
+                1,
+                "only one recording capsule renders beside Ask"
+            );
+            assert_eq!(
+                rt.elements()
+                    .iter()
+                    .filter(|el| !el.exiting && el.key.as_deref() == Some("recording-pill-time"))
+                    .count(),
+                1,
+                "only one timer renders beside Ask"
+            );
             assert!(rt.find("meeting-pause").is_none());
-            let resume = element(&rt, "meeting-resume");
-            assert!(!resume.focusable);
             assert!(
-                resume
-                    .help
-                    .as_deref()
-                    .is_some_and(|help| help.contains("Another meeting is recording")),
-                "B's Resume names the other recording: {:?}",
-                resume.help
+                rt.find("meeting-resume").is_none(),
+                "no duplicate disabled Resume capsule beside the active recording"
             );
             assert!(rt.find("meeting-generate").is_some());
             assert!(rt.find("hex-stop").is_none());
@@ -689,6 +699,22 @@ mod tests {
             );
             tap(&mut rt, "recording-elsewhere-pill");
             assert!(rt.state.on_live());
+            assert_eq!(
+                rt.elements()
+                    .iter()
+                    .filter(|el| !el.exiting && el.key.as_deref() == Some("recording-logo-pill"))
+                    .count(),
+                1,
+                "opening the active meeting keeps a single capsule"
+            );
+            assert_eq!(
+                rt.elements()
+                    .iter()
+                    .filter(|el| !el.exiting && el.key.as_deref() == Some("recording-pill-time"))
+                    .count(),
+                1,
+                "opening the active meeting keeps a single timer"
+            );
             tap(&mut rt, "meeting-pause");
             assert_eq!(
                 *fake

@@ -776,7 +776,7 @@ pub fn home(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
         ask
     };
     pane.child(ask::page_scroll(s, content, "list-scroll"))
-        .child(ask)
+        .child(ask.pin(Some(0.0), None, Some(0.0), Some(0.0)))
 }
 
 /// The key of the open title menu, so only one menu is ever open.
@@ -2596,10 +2596,17 @@ mod tests {
                 .unwrap()
                 .rect
         };
+        let [_, pane_top, _, pane_height] = rect("meeting-pane");
         let [_, list_top, _, list_height] = rect("list-scroll");
         let [_, ask_top, _, _] = rect("ask-overlay");
         let [_, last_top, _, last_height] = rect(&last_key);
-        assert!(list_top + list_height <= ask_top + 1.0);
-        assert!(last_top >= list_top && last_top + last_height <= list_top + list_height);
+        assert!(
+            (list_top + list_height - (pane_top + pane_height)).abs() <= 1.0,
+            "list-scroll extends to the bottom behind the floating Ask bar"
+        );
+        assert!(
+            last_top >= list_top && last_top + last_height <= ask_top + 1.0,
+            "the last note row scrolls clear above the floating Ask bar"
+        );
     }
 }
