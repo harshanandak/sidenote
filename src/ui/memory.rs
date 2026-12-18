@@ -2079,7 +2079,7 @@ fn list_column(
                         .gap(Space::X8)
                         .items_center()
                         .child(layout::layout_control(s, narrow, p))
-                        .child(landing::search(s, k, p).grow(1.0).min_w(Space::X0)),
+                        .child(landing::search(s, k, p).grow(1.0).min_w(Size::SEARCH_W)),
                 )
         } else {
             row()
@@ -3373,6 +3373,42 @@ mod refresh_tests {
             assert_eq!(title[0] + content_w, frame[0] + frame[2] - gutter);
             let [_, _, ask_w, ask_h] = rect("ask-pill");
             assert_eq!([ask_w, ask_h], [640.0_f32.min(shell[2] - 32.0), 48.0]);
+        }
+    }
+
+    #[test]
+    fn memory_search_placeholder_fits_at_390_px() {
+        for dark in [false, true] {
+            let mut state = memory_page_state(true);
+            state.sidebar_open.set(false);
+            state.memory.records = vec![synthetic_record(
+                "sample",
+                RecordType::Decision,
+                "Synthetic workshop",
+            )];
+            let mut rt = render_memory_page(state, 390.0);
+            rt.set_system_dark(dark);
+            rt.set_viewport((390.0, 780.0), 1.0);
+            rt.settle_all();
+            rt.frame(0.0);
+            let placeholder_w = rt
+                .text
+                .measure("Search memory", rune::TextStyle::new(13.0, 400.0), 1.0)
+                .0;
+            let elements = rt.elements();
+            let search = elements
+                .iter()
+                .find(|e| e.key.as_deref() == Some("mem-search"))
+                .expect("mem-search");
+            let input = elements
+                .iter()
+                .find(|e| e.key.as_deref() == Some("input") && e.path.starts_with(&search.path))
+                .expect("memory search input");
+            assert!(
+                input.rect[2] >= placeholder_w,
+                "placeholder needs {placeholder_w} pt, input has {:?}",
+                input.rect
+            );
         }
     }
 

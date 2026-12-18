@@ -7,7 +7,9 @@ pub mod sources;
 #[cfg(test)]
 mod tests;
 
-use super::{Meeting, file_reads, graph::GraphSnapshot, people::Affiliations, store_io};
+use super::{
+    Meeting, file_reads, graph::GraphSnapshot, orgs::OrgsSnapshot, people::Affiliations, store_io,
+};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, io, path::Path};
 
@@ -71,6 +73,7 @@ pub struct SignalContext<'a> {
     pub graph: &'a GraphSnapshot,
     pub affiliations: &'a Affiliations,
     pub org_domains: &'a BTreeMap<String, String>,
+    pub orgs: &'a OrgsSnapshot,
 }
 
 /// Replaceable Zone-3 seam for read-only signal extraction.
