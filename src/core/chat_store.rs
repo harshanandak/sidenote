@@ -1109,6 +1109,7 @@ mod tests {
                     ..Default::default()
                 },
                 Vec::new(),
+                AppendOptions::default(),
             )
             .unwrap();
         let fork = store
