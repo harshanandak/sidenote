@@ -1362,7 +1362,7 @@ fn scan_pending(
     }
 }
 
-fn saved_meeting(folder: &Path) -> io::Result<bool> {
+pub(super) fn saved_meeting(folder: &Path) -> io::Result<bool> {
     if folder.join("english-summary.json").try_exists()? {
         return Ok(true);
     }
@@ -1373,7 +1373,7 @@ fn saved_meeting(folder: &Path) -> io::Result<bool> {
     }
 }
 
-fn listed_folder(path: PathBuf) -> io::Result<Option<PathBuf>> {
+pub(super) fn listed_folder(path: PathBuf) -> io::Result<Option<PathBuf>> {
     match fs::symlink_metadata(&path) {
         Ok(metadata) => {
             Ok((metadata.is_dir() && !crate::platform::linked(&metadata)).then_some(path))

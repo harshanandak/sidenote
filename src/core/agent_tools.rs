@@ -323,7 +323,10 @@ fn citation_allowed(text: &str, authorized: &Authorized) -> bool {
 pub struct LocalBackend;
 
 impl ToolBackend for LocalBackend {
-    fn prepare(&self, tool: &str, _access: &Access) -> ToolResult<Option<Box<dyn std::any::Any>>> {
+    fn prepare(&self, tool: &str, access: &Access) -> ToolResult<Option<Box<dyn std::any::Any>>> {
+        if access.workspace != meetings_domain::PERSONAL_WORKSPACE_ID {
+            return Err("Workspace unavailable.".into());
+        }
         require_tool_enabled(&state_dir(), tool).map_err(ToolError::new)?;
         let activity = if tool == "propose_memory" {
             Some(
@@ -337,7 +340,7 @@ impl ToolBackend for LocalBackend {
     }
 
     fn execute(&self, request: ToolRequest, access: &Access) -> ToolResult<BackendResponse> {
-        match request {
+        let mut response = match request {
             ToolRequest::SearchMeetings(a) | ToolRequest::ListMeetings(a) => {
                 meetings_rows(&a, access)
             }
@@ -352,7 +355,13 @@ impl ToolBackend for LocalBackend {
             ToolRequest::Card(a) => card_data(&a, access),
             ToolRequest::Search(a) => search_rows(&a, access),
             ToolRequest::Fetch(a) => fetch_data(&a, access),
+        }?;
+        if !matches!(access.scope, ToolScope::AllMeetings) {
+            let (BackendResponse::Data { warnings, .. } | BackendResponse::Rows { warnings, .. }) =
+                &mut response;
+            warnings.clear();
         }
+        Ok(response)
     }
 }
 
@@ -366,24 +375,34 @@ pub fn transcript_slice_loads() -> u64 {
 /// Locates one meeting folder by id without scanning transcripts: the local
 /// meetings folder first, then peer device folders in sorted order, matching scan order.
 fn meeting_folder(id: &str) -> Option<PathBuf> {
-    if id.is_empty() || id.contains(['/', '\\', ':']) {
+    if matches!(id, "" | "." | "..") || id.contains(['/', '\\', ':']) {
         return None;
     }
     let direct = meetings_dir().join(id);
     if direct.is_dir() {
-        return Some(direct);
+        if read(super::meeting_parts::list(&state_dir()))
+            .ok()?
+            .iter()
+            .any(|s| s.parts.iter().any(|p| p.id == id))
+        {
+            return None;
+        }
+        return super::meetings::listed_folder(direct).ok().flatten();
     }
     let mut devices: Vec<PathBuf> = std::fs::read_dir(peers_dir())
         .ok()?
         .flatten()
         .map(|entry| entry.path())
-        .filter(|path| path.is_dir())
+        .filter_map(|path| super::meetings::listed_folder(path).ok().flatten())
         .collect();
     devices.sort();
     for device in devices {
         let candidate = device.join(id);
         if candidate.is_dir() {
-            return Some(candidate);
+            return super::meetings::listed_folder(candidate)
+                .ok()
+                .flatten()
+                .filter(|folder| super::meetings::saved_meeting(folder).unwrap_or(false));
         }
     }
     None
@@ -958,11 +977,16 @@ fn transcript_slice_data(
     let warnings;
     let meeting = if direct && let Some(folder) = meeting_folder(&a.id) {
         warnings = Vec::new();
-        if !not_suppressed(&a.id)? {
+        if !not_suppressed(&a.id)? || super::recording_guard::hidden(&state_dir(), &folder, &a.id) {
             return Err(missing());
         }
         TRANSCRIPT_SLICE_LOADS.set(transcript_slice_loads() + 1);
-        Meeting::load(&folder).map_err(|_| missing())?
+        if super::meetings::saved_meeting(&folder).map_err(|_| missing())? {
+            Meeting::load(&folder)
+        } else {
+            Meeting::load_pending(&folder)
+        }
+        .map_err(|_| missing())?
     } else {
         let catalog = Catalog::load()?;
         warnings = catalog.warnings.clone();
@@ -1404,7 +1428,13 @@ fn scope_check(
 ) -> daily_check::DailyCheck {
     let content = &mut report.content;
     content.findings.retain(|finding| {
-        serde_json::to_string(finding).is_ok_and(|text| citation_allowed(&text, authorized))
+        finding.subject_refs.iter().all(|subject| {
+            subject.strip_prefix("task:").is_none_or(|task| {
+                task.rsplit_once(':').is_some_and(|(id, index)| {
+                    index.parse::<usize>().is_ok() && authorized.meeting(id)
+                })
+            })
+        }) && serde_json::to_string(finding).is_ok_and(|text| citation_allowed(&text, authorized))
     });
     content.memory_proposals.retain(|proposal| {
         serde_json::to_string(proposal).is_ok_and(|text| citation_allowed(&text, authorized))
@@ -1425,6 +1455,9 @@ fn propose_memory_data(
     access: &Access,
 ) -> ToolResult<BackendResponse> {
     let uncited = a.source_meeting_id.is_none();
+    if uncited && ask_scope_of(&access.scope).is_some() {
+        authorize(access, &Catalog::load()?)?;
+    }
     let mut warnings = Vec::new();
     let sources = if let Some(id) = &a.source_meeting_id {
         let missing = "Source meeting not found. Search for a valid id or omit source_meeting_id.";

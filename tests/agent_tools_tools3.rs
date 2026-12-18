@@ -694,7 +694,7 @@ fn daily_check_withholds_missing_meeting_evidence() {
     let state = sidenote::core::state_dir();
     write(
         &state.join("checks/2026-11-13.json"),
-        r#"{"date":"2026-11-13","runner":"synthetic","prompt_bytes":0,"elapsed_seconds":0,"meeting_count":1,"task_count":1,"kb":{"revision":"synthetic","captured_at":"synthetic","path":"synthetic","stale":false},"warnings":[],"memory_updated":false,"findings":[{"kind":"duplicate_task","severity":"low","title":"visible","explanation":"test","evidence":["[[100-1]]"]},{"kind":"duplicate_task","severity":"low","title":"withheld","explanation":"test","evidence":["[[100-1]]","[[999-1]]"]}],"memory_proposals":[]}"#,
+        r#"{"date":"2026-11-13","runner":"synthetic","prompt_bytes":0,"elapsed_seconds":0,"meeting_count":1,"task_count":1,"kb":{"revision":"synthetic","captured_at":"synthetic","path":"synthetic","stale":false},"warnings":[],"memory_updated":false,"findings":[{"kind":"duplicate_task","severity":"low","title":"withheld task","subject_refs":["task:200-1:0"],"explanation":"test","evidence":["[[100-1]]"]},{"kind":"duplicate_task","severity":"low","title":"visible","subject_refs":["task:100-1:0"],"explanation":"test","evidence":["[[100-1]]"]},{"kind":"duplicate_task","severity":"low","title":"withheld","explanation":"test","evidence":["[[100-1]]","[[999-1]]"]}],"memory_proposals":[]}"#,
     );
 
     let access = Access::scoped(ToolScope::Meeting("100-1".into()));
@@ -718,5 +718,55 @@ fn project_journal_advances_since() {
         }
         let result = agent_tools::call("list_projects", json!({"since":since})).unwrap();
         assert!(result.to_string().contains(name), "{result}");
+    }
+}
+
+#[test]
+fn direct_access_rejects_foreign_workspaces_and_hidden_recordings() {
+    let _tmp = fixture();
+    let args = json!({"id":"100-1","from_ms":0,"to_ms":90000});
+    for mut access in [
+        Access::local_all(),
+        Access::scoped(ToolScope::Meeting("100-1".into())),
+    ] {
+        access.workspace = meetings_domain::ids::Id::from_key(b"foreign");
+        assert!(call_json("list_meetings", json!({}), &access).is_err());
+        assert!(call_json("transcript_slice", args.clone(), &access).is_err());
+    }
+    write(
+        &sidenote::core::state_dir().join("local/recording-guard/100-1.json"),
+        r#"{"short":true,"kept":false,"detected_at":1}"#,
+    );
+    let before = agent_tools::transcript_slice_loads();
+    assert!(
+        call_json(
+            "transcript_slice",
+            args,
+            &Access::scoped(ToolScope::Meeting("100-1".into()))
+        )
+        .is_err()
+    );
+    assert_eq!(before, agent_tools::transcript_slice_loads());
+}
+
+#[test]
+fn scoped_warnings_and_uncited_proposals_fail_closed() {
+    let _tmp = fixture();
+    write(
+        &sidenote::core::meetings_dir().join("200-1/english-summary.json"),
+        "{",
+    );
+    let list = |a| call_json("list_meetings", json!({}), &a).unwrap()["warnings"].to_string();
+    assert!(list(Access::local_all()).contains("200-1"));
+    assert!(!list(Access::scoped(ToolScope::Meeting("100-1".into()))).contains("200-1"));
+    for scope in [ToolScope::None, ToolScope::Project("retired".into())] {
+        assert!(
+            call_json(
+                "propose_memory",
+                json!({"text":"Remember launch","reason":"planning"}),
+                &Access::scoped(scope)
+            )
+            .is_err()
+        );
     }
 }
