@@ -1230,8 +1230,7 @@ mod tests {
     use rune::{Key, Runtime};
     use std::time::{Duration, Instant};
 
-    #[test]
-    fn inferred_email_membership_selects_an_automatic_company_choice() {
+    fn inferred_company_editor() -> (tempfile::TempDir, Runtime<State>) {
         let root = tempfile::tempdir().unwrap();
         let mut rt = fixture(1320.0, 900.0);
         rt.update(|s, _| {
@@ -1239,14 +1238,16 @@ mod tests {
                 meetings_domain::entity::Register::new(meetings_domain::PERSONAL_WORKSPACE_ID, data)
             }
             let mut orgs = core::orgs::OrgsSnapshot::default();
-            orgs.orgs.insert(
-                "a".into(),
-                register(core::orgs::Organization {
-                    name: "Acme".into(),
-                    domains: vec!["acme.co".into()],
-                    ..Default::default()
-                }),
-            );
+            for (id, name, domain) in [("a", "Acme", "acme.co"), ("b", "Bolt", "bolt.co")] {
+                orgs.orgs.insert(
+                    id.into(),
+                    register(core::orgs::Organization {
+                        name: name.into(),
+                        domains: vec![domain.into()],
+                        ..Default::default()
+                    }),
+                );
+            }
             s.orgs = std::sync::Arc::new(orgs);
             s.companies.data = core::companies::Companies::link(
                 root.path(),
@@ -1260,11 +1261,24 @@ mod tests {
         });
         rt.settle_all();
         rt.frame(0.0);
-        let elements = rt.elements();
-        let automatic = elements
+        (root, rt)
+    }
+
+    fn automatic_choice<'a>(
+        elements: &'a [rune::ElementInfo],
+        id: &str,
+    ) -> Option<&'a rune::ElementInfo> {
+        let key = format!("person-company-automatic-{id}");
+        elements
             .iter()
-            .find(|e| e.key.as_deref() == Some("person-company-automatic-a"))
-            .expect("automatic company choice");
+            .find(|e| e.key.as_deref() == Some(key.as_str()))
+    }
+
+    #[test]
+    fn inferred_email_membership_selects_an_automatic_company_choice() {
+        let (_root, rt) = inferred_company_editor();
+        let elements = rt.elements();
+        let automatic = automatic_choice(&elements, "a").expect("automatic company choice");
         assert_eq!(
             automatic.label.as_deref(),
             Some("Automatic: Acme (from email)")
@@ -1276,6 +1290,30 @@ mod tests {
             .find(|e| e.key.as_deref() == Some("person-company-none"))
             .expect("no company choice");
         assert!(!selected.contains(&none.fill));
+    }
+
+    #[test]
+    fn automatic_company_choice_follows_the_draft_email() {
+        let (_root, mut rt) = inferred_company_editor();
+        rt.update(|s, _| s.companies.email = TextEdit::new("tamsin@bolt.co"));
+        rt.settle_all();
+        rt.frame(0.0);
+        let elements = rt.elements();
+        assert!(automatic_choice(&elements, "a").is_none());
+        let automatic = automatic_choice(&elements, "b").expect("updated automatic choice");
+        assert_eq!(
+            automatic.label.as_deref(),
+            Some("Automatic: Bolt (from email)")
+        );
+
+        rt.update(|s, _| s.companies.email = TextEdit::default());
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(!rt.elements().iter().any(|e| {
+            e.key
+                .as_deref()
+                .is_some_and(|key| key.starts_with("person-company-automatic-"))
+        }));
     }
 
     #[test]

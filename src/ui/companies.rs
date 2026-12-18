@@ -261,6 +261,10 @@ fn latest_merge<'a>(orgs: &'a OrgsSnapshot, device: &str) -> Option<(&'a str, &'
         .max_by(|a, b| a.1.data.created_at.cmp(&b.1.data.created_at))
         .map(|(id, r)| (id.as_str(), &r.data))
 }
+fn email_domain(email: &str) -> Option<String> {
+    Some(email.trim().rsplit_once('@')?.1.trim().to_ascii_lowercase())
+}
+
 /// A catalog holding only this org and the person links that belong to it.
 fn org_view(s: &State, id: &str) -> (String, Companies) {
     let canon = s.orgs.resolve_org_id(id).0;
@@ -282,8 +286,8 @@ fn org_view(s: &State, id: &str) -> (String, Companies) {
             .as_ref()
             .map(|c| s.orgs.resolve_org_id(c).0 == canon);
         let by_email = || {
-            let host = link.email.as_deref()?.rsplit_once('@')?.1;
-            Some(domains.contains(&host.trim().to_ascii_lowercase()))
+            let host = email_domain(link.email.as_deref()?)?;
+            Some(domains.contains(&host))
         };
         if linked.or_else(by_email).unwrap_or(false) {
             let link = core::companies::PersonLink {
@@ -731,13 +735,19 @@ fn inferred_person_company(s: &State) -> Option<(String, String)> {
         return None;
     }
     let key = core::people::key(person);
-    let link = s.companies.data.catalog.people.get(&key)?;
-    if link.explicitly_unlinked || link.company_id.is_some() || link.email.is_none() {
+    if s.companies
+        .data
+        .catalog
+        .people
+        .get(&key)
+        .is_some_and(|link| link.explicitly_unlinked || link.company_id.is_some())
+    {
         return None;
     }
+    let host = email_domain(&s.companies.email.text)?;
     person_company_choices(s)
         .into_iter()
-        .find(|(id, _)| org_view(s, id).1.catalog.people.contains_key(&key))
+        .find(|(id, _)| s.orgs.effective_domains(id).contains(&host))
 }
 
 pub(super) fn person_editor(s: &State, k: &Kit, p: Palette, notice: Option<El>) -> El {
