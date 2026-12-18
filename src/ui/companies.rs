@@ -17,7 +17,7 @@ use rune::{El, TextEdit, col, row};
 use rune_kit::{Kit, TextInput};
 use sidenote::core::{
     self,
-    companies::{Companies, Company},
+    companies::{Companies, Company, LinkIntent},
     orgs::{OrgKind, OrgOp, OrgOpKind, Organization, OrgsSnapshot, normalize_domain},
 };
 use std::{io, path::Path};
@@ -26,7 +26,7 @@ use std::{io, path::Path};
 pub enum Edit {
     Link {
         person: String,
-        company: Option<String>,
+        company: LinkIntent,
         email: Option<String>,
     },
 }
@@ -67,6 +67,7 @@ pub struct CompanyUi {
     pub merge_into: Option<String>,
     pub person: Option<String>,
     pub person_company: Option<String>,
+    link_intent: LinkIntent,
     pub email: TextEdit,
 }
 impl CompanyUi {
@@ -508,6 +509,7 @@ impl State {
             .people
             .get(&core::people::key(person));
         self.companies.person = Some(person.into());
+        self.companies.link_intent = LinkIntent::Keep;
         self.companies.person_company = link.and_then(|l| l.company_id.clone());
         self.companies.email =
             TextEdit::new(link.and_then(|l| l.email.clone()).unwrap_or_default());
@@ -700,21 +702,25 @@ pub(super) fn person_company_choices(s: &State) -> Vec<(String, String)> {
 }
 pub(super) fn person_editor(s: &State, k: &Kit, p: Palette, notice: Option<El>) -> El {
     let blocked = s.company_edit_blocked();
+    let selected = match &s.companies.link_intent {
+        LinkIntent::Keep => s
+            .companies
+            .person_company
+            .as_ref()
+            .map(|id| s.orgs.resolve_org_id(id).0),
+        LinkIntent::Unlink => None,
+        LinkIntent::Assign(id) => Some(id.clone()),
+    };
     let mut choices = row().w_full().flex_wrap().gap(Space::X6).child(
         choice_chip(
             "No company",
             "person-company-none".into(),
-            s.companies.person_company.is_none(),
+            selected.is_none(),
             blocked,
             p,
         )
-        .on_press(|s: &mut State| s.companies.person_company = None),
+        .on_press(|s: &mut State| s.companies.link_intent = LinkIntent::Unlink),
     );
-    let selected = s
-        .companies
-        .person_company
-        .as_ref()
-        .map(|id| s.orgs.resolve_org_id(id).0);
     for (id, name) in person_company_choices(s) {
         choices = choices.child(
             choice_chip(
@@ -724,7 +730,18 @@ pub(super) fn person_editor(s: &State, k: &Kit, p: Palette, notice: Option<El>) 
                 blocked,
                 p,
             )
-            .on_press(move |s: &mut State| s.companies.person_company = Some(id.clone())),
+            .on_press(move |s: &mut State| {
+                s.companies.link_intent = if s
+                    .companies
+                    .person_company
+                    .as_ref()
+                    .is_some_and(|old| s.orgs.resolve_org_id(old).0 == id)
+                {
+                    LinkIntent::Keep
+                } else {
+                    LinkIntent::Assign(id.clone())
+                };
+            }),
         );
     }
     let in_detail_pane = s.page() == super::nav::Page::People && s.people.detail.is_some();
@@ -783,7 +800,7 @@ pub(super) fn person_editor(s: &State, k: &Kit, p: Palette, notice: Option<El>) 
                             if let Some(person) = s.companies.person.clone() {
                                 s.company_edit(Edit::Link {
                                     person,
-                                    company: s.companies.person_company.clone(),
+                                    company: s.companies.link_intent.clone(),
                                     email: Some(s.companies.email.text.trim().into()),
                                 });
                             }
@@ -2161,7 +2178,7 @@ mod tests {
                 vec![(id.clone(), "Cedar".to_owned())]
             );
         });
-        Companies::link(root.path(), "Ada", Some(id.clone()), None).unwrap();
+        Companies::link(root.path(), "Ada", LinkIntent::Assign(id.clone()), None).unwrap();
         let saved = Companies::load(root.path()).unwrap();
         assert!(saved.catalog.records.is_empty());
         assert_eq!(saved.catalog.people["ada"].company_id.as_ref(), Some(id));
@@ -2198,7 +2215,13 @@ mod tests {
             people.insert("merged".into(), link(Some("old"), None));
             people.insert("other".into(), link(None, Some("x@zed.example")));
             people.insert("elsewhere".into(), link(Some("z"), Some("x@acme.co")));
-            Companies::link(root.path(), "Unlinked", None, Some("x@acme.co".into())).unwrap();
+            Companies::link(
+                root.path(),
+                "Unlinked",
+                LinkIntent::Unlink,
+                Some("x@acme.co".into()),
+            )
+            .unwrap();
             let saved = Companies::load(root.path()).unwrap();
             people.insert("unlinked".into(), saved.catalog.people["unlinked"].clone());
             let (id, view) = org_view(s, "old");
@@ -2241,13 +2264,51 @@ mod tests {
     }
 
     #[test]
+    fn email_only_save_keeps_inference_until_no_company_is_chosen() {
+        let root = tempfile::tempdir().unwrap();
+        let mut rt = directory(root.path());
+        rt.update(|s, _| {
+            let mut orgs = OrgsSnapshot::default();
+            orgs.orgs.insert("a".into(), reg(org("Acme", &["acme.co"])));
+            set_orgs(s, orgs);
+            s.companies.data = Companies::link(
+                root.path(),
+                "Ada",
+                LinkIntent::Keep,
+                Some("old@acme.co".into()),
+            )
+            .unwrap();
+            s.edit_person_company("Ada");
+            s.companies.data = Companies::link(
+                root.path(),
+                "Ada",
+                s.companies.link_intent.clone(),
+                Some("new@acme.co".into()),
+            )
+            .unwrap();
+            assert!(!s.companies.data.catalog.people["ada"].explicitly_unlinked);
+            assert!(org_view(s, "a").1.catalog.people.contains_key("ada"));
+            s.companies.data = Companies::link(
+                root.path(),
+                "Ada",
+                LinkIntent::Unlink,
+                Some("new@acme.co".into()),
+            )
+            .unwrap();
+            assert!(s.companies.data.catalog.people["ada"].explicitly_unlinked);
+            assert!(!org_view(s, "a").1.catalog.people.contains_key("ada"));
+        });
+    }
+
+    #[test]
     fn email_edit_preserves_original_company_across_merge_undo() {
         let root = tempfile::tempdir().unwrap();
         let mut rt = directory(root.path());
         let store = core::TaskStore::new(root.path().to_path_buf());
         store.update_org("a", |o| o.name = "Acme".into()).unwrap();
         store.update_org("b", |o| o.name = "Bolt".into()).unwrap();
-        let data = Companies::link(root.path(), "Ada", Some("a".into()), None).unwrap();
+        let data =
+            Companies::link(root.path(), "Ada", LinkIntent::Assign("a".into()), None).unwrap();
         let op = store.merge_orgs("a", "b").unwrap();
         rt.update(|s, _| {
             s.orgs = store.orgs_snapshot().unwrap();
@@ -2257,7 +2318,7 @@ mod tests {
             s.companies.data = Companies::link(
                 root.path(),
                 "Ada",
-                s.companies.person_company.clone(),
+                s.companies.link_intent.clone(),
                 Some("ada@example.org".into()),
             )
             .unwrap();
