@@ -459,10 +459,14 @@ impl State {
             _ => None,
         };
         self.tasks.checkbox_running = job.checkbox().is_some();
-        let fallback = if matches!(&job, Job::Org { .. }) {
-            Completion::Org(Err(SaveError::WorkerStopped.message().into()))
-        } else {
-            Completion::Failed(job.target())
+        let stopped = || String::from(SaveError::WorkerStopped.message());
+        let fallback = match &job {
+            Job::Org { .. } => Completion::Org(Err(stopped())),
+            Job::ProjectContext { id, .. } => Completion::ProjectContext {
+                id: *id,
+                result: Err(stopped()),
+            },
+            _ => Completion::Failed(job.target()),
         };
         let mut guard = CompletionGuard::new(self, Event::Edited, fallback);
         let _ = std::thread::Builder::new()
@@ -652,6 +656,7 @@ impl State {
                 Ok(data) => {
                     self.companies.apply_catalog_read(Some(*data));
                     if let Some(id) = &self.companies.selected
+                        && !self.orgs.orgs.contains_key(&self.orgs.resolve_org_id(id).0)
                         && !self.companies.data.catalog.records.contains_key(id)
                     {
                         self.companies.selected = self.companies.merge_into.clone();

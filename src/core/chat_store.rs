@@ -183,6 +183,7 @@ struct LocalIndexFile {
 #[derive(Clone, Debug)]
 pub struct ChatStore {
     pub root: PathBuf,
+    defer_index: bool,
 }
 
 fn now_iso() -> String {
@@ -236,6 +237,20 @@ fn validate_message_text(text: &str) -> io::Result<()> {
 fn encode_register<T: Serialize>(data: T) -> io::Result<Value> {
     serde_json::to_value(Register::new(PERSONAL_WORKSPACE_ID, data))
         .map_err(|_| invalid("Could not encode chat register"))
+}
+
+/// Reads the persisted thread meta, or falls back to the synthesized legacy seed only when the
+/// key is absent so unreadable, future-schema, and deleted records keep failing closed.
+fn meta_or_legacy_seed(
+    bucket: &BucketStore,
+    meta_key: &str,
+    legacy_seed: Option<&ChatThreadMeta>,
+) -> io::Result<Register<ChatThreadMeta>> {
+    match (bucket.get(meta_key), legacy_seed) {
+        (Some(v), _) => decode(v),
+        (None, Some(seed)) => Ok(Register::new(PERSONAL_WORKSPACE_ID, seed.clone())),
+        (None, None) => Err(invalid("Chat thread does not exist")),
+    }
 }
 
 fn convert_legacy_messages(
@@ -333,7 +348,25 @@ pub fn to_ask_messages(messages: &[ChatMessageRecord]) -> Vec<Message> {
 
 impl ChatStore {
     pub fn new(root: PathBuf) -> Self {
-        Self { root }
+        Self {
+            root,
+            defer_index: false,
+        }
+    }
+
+    /// Creates a store handle that skips synchronous 64-bucket index rebuilds on writes
+    /// so UI handlers can delegate index rebuilding to the background refresh worker.
+    pub fn new_deferred_index(root: PathBuf) -> Self {
+        Self {
+            root,
+            defer_index: true,
+        }
+    }
+
+    fn maybe_rebuild_index(&self) {
+        if !self.defer_index {
+            let _ = self.rebuild_index();
+        }
     }
 
     fn device_id(&self) -> String {
@@ -371,7 +404,7 @@ impl ChatStore {
             bucket.insert(key.clone(), encode_register(meta.clone())?);
             Ok(())
         })?;
-        let _ = self.rebuild_index();
+        self.maybe_rebuild_index();
         Ok(meta)
     }
 
@@ -408,7 +441,7 @@ impl ChatStore {
             }
             Ok(())
         })?;
-        let _ = self.rebuild_index();
+        self.maybe_rebuild_index();
         Ok(stored)
     }
 
@@ -445,11 +478,9 @@ impl ChatStore {
         let store_name = bucket_store(thread_id);
         let meta_key = format!("{META_PREFIX}{thread_id}");
         let msg_key = format!("{MSG_PREFIX}{thread_id}:{msg_id}");
+        let legacy_seed = self.legacy_seed_if_meta_absent(thread_id)?;
         sync_state::update_checked(&self.root, &store_name, |bucket: &mut BucketStore| {
-            let mut reg: Register<ChatThreadMeta> = match bucket.get(&meta_key) {
-                Some(v) => decode(v)?,
-                None => return Err(invalid("Chat thread does not exist")),
-            };
+            let mut reg = meta_or_legacy_seed(bucket, &meta_key, legacy_seed.as_ref())?;
             if reg.data.deleted {
                 return Err(invalid("Chat thread was deleted"));
             }
@@ -464,7 +495,7 @@ impl ChatStore {
             bucket.insert(msg_key.clone(), encode_register(record.clone())?);
             Ok(())
         })?;
-        let _ = self.rebuild_index();
+        self.maybe_rebuild_index();
         Ok(record)
     }
 
@@ -479,18 +510,16 @@ impl ChatStore {
         let store_name = bucket_store(thread_id);
         let meta_key = format!("{META_PREFIX}{thread_id}");
         let mut updated = None;
+        let legacy_seed = self.legacy_seed_if_meta_absent(thread_id)?;
         sync_state::update_checked(&self.root, &store_name, |bucket: &mut BucketStore| {
-            let mut reg: Register<ChatThreadMeta> = match bucket.get(&meta_key) {
-                Some(v) => decode(v)?,
-                None => return Err(invalid("Chat thread does not exist")),
-            };
+            let mut reg = meta_or_legacy_seed(bucket, &meta_key, legacy_seed.as_ref())?;
             change(&mut reg.data)?;
             reg.data.updated_at = now_iso();
             updated = Some(reg.data.clone());
             bucket.insert(meta_key.clone(), serde_json::to_value(&reg)?);
             Ok(())
         })?;
-        let _ = self.rebuild_index();
+        self.maybe_rebuild_index();
         updated.ok_or_else(|| invalid("Chat thread update failed"))
     }
 
@@ -517,6 +546,17 @@ impl ChatStore {
     pub fn set_archived(&self, thread_id: &str, archived: bool) -> io::Result<ChatThreadMeta> {
         self.update_meta(thread_id, |m| {
             m.archived = archived;
+            Ok(())
+        })
+    }
+
+    /// Permanently locks a thread to local-only models once a local turn is sent.
+    pub fn lock_local(&self, thread_id: &str) -> io::Result<ChatThreadMeta> {
+        self.update_meta(thread_id, |m| {
+            if m.deleted {
+                return Err(invalid("Chat thread was deleted"));
+            }
+            m.local_locked = true;
             Ok(())
         })
     }
@@ -564,7 +604,7 @@ impl ChatStore {
             bucket.insert(key.clone(), encode_register(meta.clone())?);
             Ok(())
         })?;
-        let _ = self.rebuild_index();
+        self.maybe_rebuild_index();
         Ok(meta)
     }
 
@@ -581,6 +621,61 @@ impl ChatStore {
         }
     }
 
+    /// Builds the read-only thread for a nonempty legacy `all.json` that has no persisted chat meta.
+    fn synthesize_legacy_all(&self, thread_id: &str) -> io::Result<Option<ChatThreadFull>> {
+        if thread_id != legacy_thread_id(super::ALL_KEY) {
+            return Ok(None);
+        }
+        let saved = StateStore::new(self.root.clone()).load(super::ALL_KEY)?;
+        if saved.messages.is_empty() {
+            return Ok(None);
+        }
+        let mut messages = convert_legacy_messages(thread_id, super::ALL_KEY, &saved.messages);
+        sort_messages(&mut messages);
+        let title = saved
+            .messages
+            .iter()
+            .find(|m| m.role == "user")
+            .map(|m| auto_title(&m.text))
+            .unwrap_or_else(|| "All notes chat".into());
+        let created_at = messages
+            .first()
+            .map(|m| m.created_at.clone())
+            .unwrap_or_default();
+        let updated_at = messages
+            .last()
+            .map(|m| m.created_at.clone())
+            .unwrap_or_default();
+        Ok(Some(ChatThreadFull {
+            meta: ChatThreadMeta {
+                id: thread_id.to_string(),
+                title,
+                title_source: TitleSource::Auto,
+                scope: ChatScope::AllMeetings,
+                promoted_from: Some(super::ALL_KEY.to_string()),
+                created_at,
+                updated_at,
+                ..Default::default()
+            },
+            messages,
+        }))
+    }
+
+    /// Meta to persist lazily when a mutation targets the synthesized legacy thread.
+    fn legacy_all_seed(&self, thread_id: &str) -> io::Result<Option<ChatThreadMeta>> {
+        Ok(self.synthesize_legacy_all(thread_id)?.map(|t| t.meta))
+    }
+
+    /// Seed for a mutation, read from the legacy `all.json` only when no chat meta key is
+    /// persisted, so an unreadable or oversized legacy store never blocks an existing thread.
+    fn legacy_seed_if_meta_absent(&self, thread_id: &str) -> io::Result<Option<ChatThreadMeta>> {
+        let bucket: BucketStore = sync_state::load(&self.root, &bucket_store(thread_id))?;
+        if bucket.contains_key(&format!("{META_PREFIX}{thread_id}")) {
+            return Ok(None);
+        }
+        self.legacy_all_seed(thread_id)
+    }
+
     /// Loads one thread and its messages, merging any continuous legacy messages if promoted.
     pub fn load_thread(&self, thread_id: &str) -> io::Result<Option<ChatThreadFull>> {
         if !valid_id(thread_id) {
@@ -590,42 +685,7 @@ impl ChatStore {
         let bucket: BucketStore = sync_state::load(&self.root, &store_name)?;
         let meta_key = format!("{META_PREFIX}{thread_id}");
         let Some(raw_meta) = bucket.get(&meta_key) else {
-            if thread_id == legacy_thread_id(super::ALL_KEY) {
-                let saved = StateStore::new(self.root.clone()).load(super::ALL_KEY)?;
-                if !saved.messages.is_empty() {
-                    let mut messages =
-                        convert_legacy_messages(thread_id, super::ALL_KEY, &saved.messages);
-                    sort_messages(&mut messages);
-                    let title = saved
-                        .messages
-                        .iter()
-                        .find(|m| m.role == "user")
-                        .map(|m| auto_title(&m.text))
-                        .unwrap_or_else(|| "All notes chat".into());
-                    let created_at = messages
-                        .first()
-                        .map(|m| m.created_at.clone())
-                        .unwrap_or_default();
-                    let updated_at = messages
-                        .last()
-                        .map(|m| m.created_at.clone())
-                        .unwrap_or_default();
-                    return Ok(Some(ChatThreadFull {
-                        meta: ChatThreadMeta {
-                            id: thread_id.to_string(),
-                            title,
-                            title_source: TitleSource::Auto,
-                            scope: ChatScope::AllMeetings,
-                            promoted_from: Some(super::ALL_KEY.to_string()),
-                            created_at,
-                            updated_at,
-                            ..Default::default()
-                        },
-                        messages,
-                    }));
-                }
-            }
-            return Ok(None);
+            return self.synthesize_legacy_all(thread_id);
         };
         let Some(meta) = decode::<ChatThreadMeta>(raw_meta)
             .ok()
@@ -998,6 +1058,140 @@ mod tests {
                 format!("msg-{}", if i < 65 { i + 10 } else { i - 65 })
             );
         }
+    }
+
+    fn legacy_only_store() -> (tempfile::TempDir, ChatStore, String) {
+        let (dir, store) = test_store();
+        StateStore::new(dir.path().to_path_buf())
+            .append_message(
+                super::super::ALL_KEY,
+                Message {
+                    role: "user".into(),
+                    text: "Legacy question".into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let id = legacy_thread_id(super::super::ALL_KEY);
+        (dir, store, id)
+    }
+
+    fn persisted_meta_exists(store: &ChatStore, id: &str) -> bool {
+        store.load_meta(id).unwrap().is_some()
+    }
+
+    #[test]
+    fn synthesized_legacy_thread_accepts_mutations_and_persists_lazily() {
+        let (_dir, store, id) = legacy_only_store();
+        store.list_threads().unwrap();
+        assert!(
+            !persisted_meta_exists(&store, &id),
+            "listing stays read-only"
+        );
+
+        let appended = store
+            .append_message(
+                &id,
+                ChatRole::Assistant,
+                "Reply".into(),
+                MessageStatus::Complete,
+                MessageProvenance::default(),
+                Vec::new(),
+            )
+            .unwrap();
+        assert!(persisted_meta_exists(&store, &id));
+        let full = store.load_thread(&id).unwrap().unwrap();
+        assert_eq!(full.messages.len(), 2);
+        assert!(full.messages.iter().any(|m| m.msg_id == appended.msg_id));
+        assert_eq!(store.list_threads().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn synthesized_legacy_thread_supports_rename_pin_archive_and_delete() {
+        for op in 0..4 {
+            let (_dir, store, id) = legacy_only_store();
+            match op {
+                0 => assert_eq!(
+                    store.rename_thread(&id, "Renamed").unwrap().title,
+                    "Renamed"
+                ),
+                1 => assert!(store.set_pinned(&id, true).unwrap().pinned),
+                2 => assert!(store.set_archived(&id, true).unwrap().archived),
+                _ => {
+                    assert!(store.delete_thread(&id).unwrap().deleted);
+                    assert!(store.load_thread(&id).unwrap().is_none());
+                    assert!(store.list_threads().unwrap().is_empty());
+                    let err = store
+                        .append_message(
+                            &id,
+                            ChatRole::User,
+                            "again".into(),
+                            MessageStatus::Complete,
+                            MessageProvenance::default(),
+                            Vec::new(),
+                        )
+                        .unwrap_err();
+                    assert!(err.to_string().contains("deleted"));
+                }
+            }
+            assert!(persisted_meta_exists(&store, &id));
+        }
+    }
+
+    /// Pushes the legacy `all.json` store past the byte limit so any read of it fails.
+    fn oversize_legacy_all(root: &std::path::Path) {
+        let file = fs::File::create(root.join("all.json")).unwrap();
+        file.set_len(crate::core::file_reads::STORE_MAX + 1)
+            .unwrap();
+    }
+
+    #[test]
+    fn persisted_legacy_thread_mutates_when_legacy_store_is_unreadable() {
+        let (dir, store, id) = legacy_only_store();
+        store.set_pinned(&id, true).unwrap();
+        oversize_legacy_all(dir.path());
+        assert!(
+            StateStore::new(dir.path().to_path_buf())
+                .load(super::super::ALL_KEY)
+                .is_err(),
+            "the legacy store must be unreadable for this test to mean anything"
+        );
+        assert_eq!(
+            store.rename_thread(&id, "Renamed").unwrap().title,
+            "Renamed"
+        );
+        assert!(store.set_archived(&id, true).unwrap().archived);
+        store
+            .append_message(
+                &id,
+                ChatRole::Assistant,
+                "Reply".into(),
+                MessageStatus::Complete,
+                MessageProvenance::default(),
+                Vec::new(),
+            )
+            .unwrap();
+        assert!(store.delete_thread(&id).unwrap().deleted);
+        let err = store
+            .append_message(
+                &id,
+                ChatRole::User,
+                "again".into(),
+                MessageStatus::Complete,
+                MessageProvenance::default(),
+                Vec::new(),
+            )
+            .unwrap_err();
+        assert!(err.to_string().contains("deleted"));
+    }
+
+    #[test]
+    fn mutating_without_legacy_history_still_fails() {
+        let (_dir, store) = test_store();
+        let id = legacy_thread_id(super::super::ALL_KEY);
+        let err = store.set_pinned(&id, true).unwrap_err();
+        assert!(err.to_string().contains("does not exist"));
+        assert!(!persisted_meta_exists(&store, &id));
     }
 
     #[test]

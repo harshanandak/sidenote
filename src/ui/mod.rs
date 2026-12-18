@@ -12,6 +12,7 @@ mod ask_settings;
 #[cfg(test)]
 mod ask_switch_tests;
 mod cards;
+mod chats;
 mod check;
 mod cloud_ask;
 #[cfg(test)]
@@ -249,6 +250,11 @@ pub enum Event {
         generation: u64,
         event: AskProgress,
     },
+    ChatProgress {
+        thread_id: String,
+        generation: u64,
+        event: AskProgress,
+    },
 }
 
 pub struct AskRun {
@@ -358,6 +364,7 @@ pub struct State {
     pub sidebar_mode: core::SidebarMode,
     pub projects_page: projects_page::ProjectsPageUi,
     pub project_workspace: project_workspace::ProjectWorkspaceUi,
+    pub chats: Box<chats::ChatsUi>,
     pub graph: Arc<core::graph::GraphSnapshot>,
     pub orgs: Arc<core::orgs::OrgsSnapshot>,
     pub chats_index: Arc<refresh::ChatsIndex>,
@@ -878,6 +885,7 @@ impl State {
             sidebar_mode: prefs.sidebar_mode,
             projects_page: projects_page::ProjectsPageUi::default(),
             project_workspace: project_workspace::ProjectWorkspaceUi::default(),
+            chats: Box::default(),
             graph: Arc::default(),
             orgs: Arc::default(),
             chats_index: Arc::default(),
@@ -2472,6 +2480,13 @@ impl State {
                 }
                 observe_refreshed(RefreshedStage::Snapshot);
             }
+            Event::ChatProgress {
+                thread_id,
+                generation,
+                event,
+            } => {
+                self.apply_chat_progress(thread_id, generation, event);
+            }
             Event::Progress {
                 id,
                 generation,
@@ -2673,14 +2688,25 @@ impl State {
             self.graph = graph;
             changed = true;
         }
+        if result.options.people {
+            let failed = result.orgs.is_none();
+            changed |= self.companies.org_read_error != failed;
+            self.companies.org_read_error = failed;
+        }
         if let Some(orgs) = result.orgs {
             self.orgs = orgs;
             self.resolve_selected_org();
             changed = true;
         }
-        if *self.chats_index != *result.chats {
-            self.chats_index = result.chats;
-            changed = true;
+        if let Some(chats) = result.chats {
+            if *self.chats_index != *chats {
+                self.chats_index = chats;
+                self.chats.reconcile_pending = true;
+                changed = true;
+            }
+            if self.chats.reconcile_pending {
+                changed |= self.reconcile_active_chat();
+            }
         }
         changed
     }
@@ -2843,8 +2869,9 @@ fn apply_pending(s: &mut State, headless: bool, tx: &mut Tx) -> (bool, usize) {
         }
         s.apply_event(event);
     };
-    let mut changed =
-        !s.asks.is_empty() && s.cancel_stale_asks(*core::meeting_delete::read_visibility());
+    let visibility = *core::meeting_delete::read_visibility();
+    let mut changed = !s.asks.is_empty() && s.cancel_stale_asks(visibility);
+    changed |= s.chats.cancel_visibility_stale_run(visibility);
     // Keep timing log writes outside the event drain's budget.
     s.recording_timing.deferred = Some(Vec::new());
     let deadline = Instant::now() + Duration::from_millis(4);
@@ -3550,6 +3577,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         match hub {
             nav::HubPage::Projects => projects_page::pane(s, &k, p, narrow),
             nav::HubPage::ProjectDetail => project_workspace::pane(s, &k, p, narrow),
+            nav::HubPage::Chats => chats::pane(s, &k, p, narrow),
             other => hub_placeholder(s, p, other),
         }
     } else if s.companies.open {
