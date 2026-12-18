@@ -596,7 +596,8 @@ impl ChatStore {
             title,
             title_source,
             scope: new_scope,
-            local_locked: source.meta.local_locked,
+            local_locked: source.meta.local_locked
+                || crate::core::ask_scope::thread_started_local(&to_ask_messages(&source.messages)),
             forked_from_thread_id: Some(source.meta.id),
             forked_at_msg_id: last_msg_id,
             created_at: now.clone(),
@@ -1033,6 +1034,32 @@ mod tests {
             serde_json::to_value(&ask[0]).unwrap()["endpoint_local"],
             json!(false)
         );
+    }
+
+    #[test]
+    fn scope_fork_locks_a_thread_with_a_local_endpoint_reply() {
+        let (_dir, store) = test_store();
+        let source = store
+            .create_thread(ChatScope::Project("project".into()), None, false)
+            .unwrap();
+        store
+            .append_message(
+                &source.id,
+                ChatRole::Assistant,
+                "local answer".into(),
+                MessageStatus::Complete,
+                MessageProvenance {
+                    model_requested: Some("llama3.2".into()),
+                    endpoint_local: Some(true),
+                    ..Default::default()
+                },
+                Vec::new(),
+            )
+            .unwrap();
+        let fork = store
+            .fork_on_scope_change(&source.id, ChatScope::Meeting("1-1".into()), None)
+            .unwrap();
+        assert!(fork.local_locked);
     }
 
     #[test]

@@ -101,6 +101,7 @@ impl Options {
             )
         };
         let rev = prompt.stable_hash();
+        let local_only = super::ask_scope::thread_started_local(&prompt.history);
         self.run_scoped(
             name,
             prompt,
@@ -109,7 +110,7 @@ impl Options {
             scope.hash(),
             rev,
             access,
-            false,
+            local_only,
             false,
             progress,
         )
@@ -462,6 +463,33 @@ fn recent_meeting_for(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn legacy_live_send_refuses_cloud_after_a_saved_local_reply() {
+        use super::super::{ask, ask_scope, provider};
+        let history = serde_json::from_str(
+            r#"[{"role":"assistant","text":"local answer","requested_model":"llama3.2","endpoint_local":true},
+                {"role":"user","text":"What changed?"}]"#,
+        ).unwrap();
+        let options = Options {
+            connection: Some(provider::Settings {
+                enabled: true,
+                ..provider::Settings::openrouter()
+            }),
+            ..Default::default()
+        };
+        let result = ask::spawn_live(
+            "meeting".into(),
+            history,
+            "unused".into(),
+            options,
+            ask::Cancel::new(),
+            |_| {},
+        )
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .unwrap();
+        assert_eq!(result, Err(ask_scope::local_fallback_refused()));
+    }
+
     #[test]
     fn endpoint_failures_never_enter_the_cli_fallback() {
         let options = Options {
