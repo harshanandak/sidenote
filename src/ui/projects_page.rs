@@ -75,12 +75,11 @@ pub(super) struct ProjectEntry {
 /// Resolves a project's optional color token to a palette color.
 pub(super) fn project_dot_color(token: Option<&str>, active: bool, p: Palette) -> Color {
     match token {
-        Some("accent" | "green" | "olive") => p.accent,
+        Some("accent" | "green" | "olive" | "ok" | "teal" | "mint") => p.ok,
         Some("warn" | "amber" | "orange") => p.warn,
-        Some("ok" | "teal" | "mint") => p.ok,
         Some("danger" | "red" | "rose") => p.danger,
         Some("open" | "blue" | "sky") => p.open,
-        _ if active => p.accent,
+        _ if active => p.ok,
         _ => p.faint,
     }
 }
