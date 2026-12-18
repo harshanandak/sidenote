@@ -385,7 +385,14 @@ fn extract_self_intro(text: &str) -> Option<String> {
 
 fn conditional_governs_intro(text: &str, intro_start: usize, intro_end: usize) -> bool {
     CONDITIONAL_OR_HYPOTHETICAL.split('|').any(|marker| {
-        find_cues(text, marker).any(|(start, end)| start < intro_end && intro_start < end)
+        find_cues(text, marker).any(|(start, end)| {
+            text[..start]
+                .chars()
+                .next_back()
+                .is_none_or(|c| !c.is_alphanumeric())
+                && start < intro_end
+                && intro_start < end
+        })
     })
 }
 

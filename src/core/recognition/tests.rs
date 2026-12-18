@@ -489,6 +489,91 @@ fn conditional_after_self_intro_does_not_suppress_it() {
 }
 
 #[test]
+fn conditional_marker_inside_aussi_mappelle_does_not_suppress_intro() {
+    let root = tempfile::tempdir().unwrap();
+    let m = make_full_meeting(
+        root.path(),
+        "300-1c",
+        r#"{"status":"complete"}"#,
+        "[00:00:01.000] s1 (French): Moi aussi je m'appelle Jean Dupont.\n",
+        "{}",
+    );
+    let graph = GraphSnapshot::default();
+    let aff = Affiliations::default();
+    let domains = BTreeMap::new();
+    let orgs = OrgsSnapshot::default();
+    let ctx = SignalContext {
+        graph: &graph,
+        affiliations: &aff,
+        org_domains: &domains,
+        orgs: &orgs,
+    };
+    let signals = TranscriptCueScanner.extract(&m, &ctx);
+    assert!(signals.iter().any(|s| {
+        s.decision == DecisionKind::SpeakerTurn
+            && s.kind == SignalKind::TranscriptSelfIntroFull
+            && s.candidate_name.as_deref() == Some("Jean Dupont")
+    }));
+}
+
+#[test]
+fn conditional_marker_inside_aussi_je_suis_does_not_suppress_intro() {
+    let root = tempfile::tempdir().unwrap();
+    let m = make_full_meeting(
+        root.path(),
+        "300-1d",
+        r#"{"status":"complete"}"#,
+        "[00:00:01.000] s1 (French): Moi aussi je suis Jean Dupont.\n",
+        "{}",
+    );
+    let graph = GraphSnapshot::default();
+    let aff = Affiliations::default();
+    let domains = BTreeMap::new();
+    let orgs = OrgsSnapshot::default();
+    let ctx = SignalContext {
+        graph: &graph,
+        affiliations: &aff,
+        org_domains: &domains,
+        orgs: &orgs,
+    };
+    let signals = TranscriptCueScanner.extract(&m, &ctx);
+    assert!(signals.iter().any(|s| {
+        s.decision == DecisionKind::SpeakerTurn
+            && s.kind == SignalKind::TranscriptSelfIntroFull
+            && s.candidate_name.as_deref() == Some("Jean Dupont")
+    }));
+}
+
+#[test]
+fn conditional_mappelle_intro_stays_excluded() {
+    let root = tempfile::tempdir().unwrap();
+    let m = make_full_meeting(
+        root.path(),
+        "300-1e",
+        r#"{"status":"complete"}"#,
+        "[00:00:01.000] s1 (French): Si je m'appelle Jean Dupont, quelles autorisations aurais-je?\n",
+        "{}",
+    );
+    let graph = GraphSnapshot::default();
+    let aff = Affiliations::default();
+    let domains = BTreeMap::new();
+    let orgs = OrgsSnapshot::default();
+    let ctx = SignalContext {
+        graph: &graph,
+        affiliations: &aff,
+        org_domains: &domains,
+        orgs: &orgs,
+    };
+    let signals = TranscriptCueScanner.extract(&m, &ctx);
+    assert!(
+        signals
+            .iter()
+            .all(|s| s.decision != DecisionKind::SpeakerTurn),
+        "unexpected self-intro signals: {signals:?}"
+    );
+}
+
+#[test]
 fn golden_multilingual_self_intros_and_in_room_mic_guest() {
     let root = tempfile::tempdir().unwrap();
     let transcript = "\
