@@ -129,6 +129,8 @@
 
   "src/core/graph/migrate.rs": "fcc9dcd1f47fe3d9e74c473e753c667c40d5a36a08e4dfff9557adb83ad6f8c3",
 
+  "src/core/graph/split.rs": "8c104ddfe0817da6f93cd94ba7e6a3249ccc9c2bbfffaf3f82b29313f7e464da",
+
   "src/core/graph_version.rs": "3fdf1285610466ed1e0df071831e23c0fc9480950807a45b9668264ce7a81997",
 
   "src/core/growing_wav.rs": "3e0665ac2a0e96663a46fa73cf650912ffa667ff5690afeebc8972026e8c054d",
