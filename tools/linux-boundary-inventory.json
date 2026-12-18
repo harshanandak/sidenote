@@ -479,7 +479,7 @@
 
   "src/listener/status/protocol_tests.rs": "5623c9d7ca85620b0f24afe5579b9ce34f226aa98924d17d8e72e2448016825d",
 
-  "src/mcp/access.rs": "2c7ac9221e942d3bde498c287ff3a6f70af0c78fb4d7643a2e0daeb4dcc82ca6",
+  "src/mcp/access.rs": "c0f0380bb004feaa3ea9ee8b862cd034dadfd5102c18e8f8d5a178a4d0bf6d3c",
 
   "src/mcp/network.rs": "83d33f4acfce1a0f84bc70021b7cbe710ab1fc22f10c3ddfc58b96d51663789f",
 
@@ -597,7 +597,7 @@
 
   "src/ui/live.rs": "f748e5df92ca508e827f0a1f8ae30f3f4e32d1e54b647d8592fa753e605768ea",
 
-  "src/ui/live/parts.rs": "328cfb640e663edc52a450ab2a634ce7f49c761b900ba0dd8c94de461bb55f7d",
+  "src/ui/live/parts.rs": "4a31cda1765470ce8759f0f1e4669f665c20cb126e0217b94326787043f1b352",
 
   "src/ui/mcp_connect.rs": "32d6578dcff6bc56acab4ee26112c89174dca7c5f38f3ab89460a4142928f6a9",
 
