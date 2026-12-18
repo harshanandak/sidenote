@@ -243,6 +243,40 @@ fn non_additive_max_primary_ambiguity_conflict_and_suggestion_only_mode() {
     );
     assert_eq!(mic[0].score, 40);
     assert_eq!(mic[0].band, ActionBand::Suppressed);
+
+    let mut aff_a = sig(
+        "calendar",
+        DecisionKind::Affiliation,
+        SignalKind::EmailDomainOrg,
+        None,
+        None,
+        Some("alex@clientcorp.io"),
+    );
+    aff_a.candidate_org = Some("org-client".into());
+    let mut aff_b = sig(
+        "calendar",
+        DecisionKind::Affiliation,
+        SignalKind::EmailDomainOrg,
+        None,
+        None,
+        Some("priya@northwind.io"),
+    );
+    aff_b.candidate_org = Some("org-northwind".into());
+    let multi_org = score_meeting(&m, &[aff_a.clone(), aff_b], &ctx);
+    assert!(
+        multi_org
+            .iter()
+            .all(|s| s.score == 78 && s.band == ActionBand::Suggest)
+    );
+
+    let mut aff_conflict = aff_a.clone();
+    aff_conflict.candidate_org = Some("org-other".into());
+    let org_conflict = score_meeting(&m, &[aff_a, aff_conflict], &ctx);
+    assert!(
+        org_conflict
+            .iter()
+            .all(|s| s.score == 48 && s.band == ActionBand::Suppressed)
+    );
 }
 
 #[test]

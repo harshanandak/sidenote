@@ -101,8 +101,25 @@ fn candidate_key(sig: &ParticipantSignal, pid: Option<&str>) -> Option<String> {
         .map(|n| format!("name:{}", people::key(n)))
 }
 
+fn slot_key(sig: &ParticipantSignal, pid: Option<&str>) -> Option<String> {
+    if sig.decision != DecisionKind::Affiliation {
+        return sig.target_speaker.clone();
+    }
+    if let Some(id) = pid {
+        return Some(format!("person:{id}"));
+    }
+    if let Some(email) = &sig.candidate_email {
+        return Some(format!("email:{}", email.to_ascii_lowercase()));
+    }
+    if let Some(name) = &sig.candidate_name {
+        return Some(format!("name:{}", people::key(name)));
+    }
+    sig.target_speaker.clone()
+}
+
 struct Acc {
     decision: DecisionKind,
+    slot: Option<String>,
     target_speaker: Option<String>,
     candidate_key: String,
     person_id: Option<String>,
@@ -140,9 +157,11 @@ pub fn score_meeting(
         {
             base = base.min(55);
         }
-        let gkey = (sig.decision, sig.target_speaker.clone(), ckey.clone());
+        let slot = slot_key(sig, pid.as_deref());
+        let gkey = (sig.decision, slot.clone(), ckey.clone());
         let acc = groups.entry(gkey).or_insert_with(|| Acc {
             decision: sig.decision,
+            slot,
             target_speaker: sig.target_speaker.clone(),
             candidate_key: ckey,
             person_id: pid.clone(),
@@ -181,7 +200,7 @@ pub fn score_meeting(
             )
         {
             strong
-                .entry((a.decision, a.target_speaker.clone()))
+                .entry((a.decision, a.slot.clone()))
                 .or_default()
                 .insert(a.candidate_key.clone());
         }
@@ -191,7 +210,7 @@ pub fn score_meeting(
         .map(|(a, mut score)| {
             if !a.explicit
                 && strong
-                    .get(&(a.decision, a.target_speaker.clone()))
+                    .get(&(a.decision, a.slot.clone()))
                     .is_some_and(|set| set.len() > 1)
             {
                 score = score.saturating_sub(30);
