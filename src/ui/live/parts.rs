@@ -653,7 +653,6 @@ impl State {
             meeting_parts::retire_start(&root, &id, pending_ms, draft)
         };
         let outcome = if let Some((scan, options, wake)) = refresh {
-            // A rendezvous ensures even a completion racing the timeout triggers refresh.
             let (done, result) = mpsc::sync_channel(0);
             let spawned = thread::Builder::new()
                 .name("live-close-retire".into())
