@@ -1,0 +1,1552 @@
+[
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true,
+      "title": "Search meetings"
+    },
+    "description": "Find meetings by their content before reading details. Returns meeting metadata and a matching snippet, newest first. Covers all available local and peer meetings, not just recent ones.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "cursor": {
+          "description": "Opaque nextCursor from the previous page, with the same filters.",
+          "type": "string"
+        },
+        "device": {
+          "description": "Local device name or peer folder label, case insensitive.",
+          "type": "string"
+        },
+        "from": {
+          "description": "Inclusive YYYY-MM-DD local calendar date or RFC 3339 instant with zone.",
+          "type": "string"
+        },
+        "if_revision": {
+          "description": "Conditional retrieval token from an earlier identical call; returns notModified when unchanged.",
+          "type": "string"
+        },
+        "limit": {
+          "default": 20,
+          "maximum": 50,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "project": {
+          "description": "Current project name or an alias.",
+          "type": "string"
+        },
+        "query": {
+          "description": "Case-insensitive literal text across title, summary, decisions, current tasks, typed notes and the full transcript. Search first, then get_meeting.",
+          "type": "string"
+        },
+        "since": {
+          "description": "RFC 3339 watermark; only items changed after it are returned.",
+          "type": "string"
+        },
+        "to": {
+          "description": "Inclusive end date or RFC 3339 instant with zone. Unknown dates are excluded when filtering.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "query"
+      ],
+      "type": "object"
+    },
+    "name": "search_meetings",
+    "outputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "data": {
+          "anyOf": [
+            {
+              "properties": {
+                "hasMore": {
+                  "type": "boolean"
+                },
+                "items": {
+                  "items": {
+                    "type": "object"
+                  },
+                  "maxItems": 50,
+                  "type": "array"
+                },
+                "nextCursor": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "items",
+                "nextCursor",
+                "hasMore"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "notModified": {
+                  "const": true
+                },
+                "revision": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "notModified",
+                "revision"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "notes": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "warnings": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "data",
+        "warnings",
+        "notes",
+        "truncated"
+      ],
+      "type": "object"
+    },
+    "title": "Search meetings"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true,
+      "title": "List meetings"
+    },
+    "description": "Browse meetings newest first, including read-only peers. Returns stable ids, title, zoned date, device, project and summary URI. Follow nextCursor for more.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "cursor": {
+          "description": "Opaque nextCursor from the previous page, with the same filters.",
+          "type": "string"
+        },
+        "device": {
+          "description": "Local device name or peer folder label, case insensitive.",
+          "type": "string"
+        },
+        "from": {
+          "description": "Inclusive YYYY-MM-DD local calendar date or RFC 3339 instant with zone.",
+          "type": "string"
+        },
+        "if_revision": {
+          "description": "Conditional retrieval token from an earlier identical call; returns notModified when unchanged.",
+          "type": "string"
+        },
+        "limit": {
+          "default": 20,
+          "maximum": 50,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "project": {
+          "description": "Current project name or an alias.",
+          "type": "string"
+        },
+        "since": {
+          "description": "RFC 3339 watermark; only items changed after it are returned.",
+          "type": "string"
+        },
+        "to": {
+          "description": "Inclusive end date or RFC 3339 instant with zone. Unknown dates are excluded when filtering.",
+          "type": "string"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "name": "list_meetings",
+    "outputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "data": {
+          "anyOf": [
+            {
+              "properties": {
+                "hasMore": {
+                  "type": "boolean"
+                },
+                "items": {
+                  "items": {
+                    "type": "object"
+                  },
+                  "maxItems": 50,
+                  "type": "array"
+                },
+                "nextCursor": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "items",
+                "nextCursor",
+                "hasMore"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "notModified": {
+                  "const": true
+                },
+                "revision": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "notModified",
+                "revision"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "notes": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "warnings": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "data",
+        "warnings",
+        "notes",
+        "truncated"
+      ],
+      "type": "object"
+    },
+    "title": "List meetings"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true,
+      "title": "Read a meeting"
+    },
+    "description": "Read selected parts of a meeting found by search/list. Defaults to summary, decisions, tasks and metadata. Fetch transcript only when needed, using nextOffset for subsequent UTF-8 byte pages. Read tasks for current merged tasks and ticks with the Tasks page cutoff. Summary todo is labelled as the original AI list. Typed notes and transcripts are opt-in UTF-8 byte pages. Feature switches are not access controls on meeting content.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "description": "Stable meeting id returned by search/list.",
+          "type": "string"
+        },
+        "if_revision": {
+          "description": "Conditional retrieval token from an earlier identical call; returns notModified when unchanged.",
+          "type": "string"
+        },
+        "limit": {
+          "default": 20480,
+          "maximum": 20480,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "offset": {
+          "description": "Typed notes or transcript byte offset. Use nextOffset; never split a UTF-8 character.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "parts": {
+          "items": {
+            "enum": [
+              "summary",
+              "decisions",
+              "tasks",
+              "notes",
+              "transcript",
+              "participants",
+              "metadata"
+            ],
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "name": "get_meeting",
+    "outputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "data": {
+          "anyOf": [
+            {
+              "properties": {
+                "decisions": {
+                  "type": "array"
+                },
+                "id": {
+                  "type": "string"
+                },
+                "metadata": {
+                  "type": "object"
+                },
+                "notes": {
+                  "type": "object"
+                },
+                "participants": {
+                  "type": "array"
+                },
+                "summary": {
+                  "type": "object"
+                },
+                "tasks": {
+                  "type": "array"
+                },
+                "transcript": {
+                  "type": "object"
+                },
+                "uri": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "uri"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "notModified": {
+                  "const": true
+                },
+                "revision": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "notModified",
+                "revision"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "notes": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "warnings": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "data",
+        "warnings",
+        "notes",
+        "truncated"
+      ],
+      "type": "object"
+    },
+    "title": "Read a meeting"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true,
+      "title": "List tasks"
+    },
+    "description": "Find To do, Waiting on, Review or Done work across meetings and manual tasks. Uses app edits, owner and team aliases, stable task ids, Mine flags, subtask ticks and the normal cleared-task cutoff. mine=true selects explicitly marked Mine; false includes everyone. Does not change tasks.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "cursor": {
+          "description": "Previous nextCursor with the same filters.",
+          "type": "string"
+        },
+        "if_revision": {
+          "description": "Conditional retrieval token from an earlier identical call; returns notModified when unchanged.",
+          "type": "string"
+        },
+        "limit": {
+          "default": 20,
+          "maximum": 50,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "meeting_id": {
+          "description": "Filter to one meeting id.",
+          "type": "string"
+        },
+        "mine": {
+          "type": "boolean"
+        },
+        "project": {
+          "description": "Current project or alias.",
+          "type": "string"
+        },
+        "since": {
+          "description": "RFC 3339 watermark; only items changed after it are returned.",
+          "type": "string"
+        },
+        "status": {
+          "default": "open",
+          "enum": [
+            "todo",
+            "waiting",
+            "review",
+            "open",
+            "done",
+            "all"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "name": "list_tasks",
+    "outputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "data": {
+          "anyOf": [
+            {
+              "properties": {
+                "hasMore": {
+                  "type": "boolean"
+                },
+                "items": {
+                  "items": {
+                    "type": "object"
+                  },
+                  "maxItems": 50,
+                  "type": "array"
+                },
+                "nextCursor": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "items",
+                "nextCursor",
+                "hasMore"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "notModified": {
+                  "const": true
+                },
+                "revision": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "notModified",
+                "revision"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "notes": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "warnings": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "data",
+        "warnings",
+        "notes",
+        "truncated"
+      ],
+      "type": "object"
+    },
+    "title": "List tasks"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true,
+      "title": "List teams"
+    },
+    "description": "Discover defined teams, members and owner aliases. Available when Tasks is on. Follow nextCursor for more.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "cursor": {
+          "description": "Previous nextCursor.",
+          "type": "string"
+        },
+        "if_revision": {
+          "description": "Conditional retrieval token from an earlier identical call; returns notModified when unchanged.",
+          "type": "string"
+        },
+        "limit": {
+          "default": 20,
+          "maximum": 50,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "since": {
+          "description": "RFC 3339 watermark; only items changed after it are returned.",
+          "type": "string"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "name": "list_teams",
+    "outputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "data": {
+          "anyOf": [
+            {
+              "properties": {
+                "hasMore": {
+                  "type": "boolean"
+                },
+                "items": {
+                  "items": {
+                    "type": "object"
+                  },
+                  "maxItems": 50,
+                  "type": "array"
+                },
+                "nextCursor": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "items",
+                "nextCursor",
+                "hasMore"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "notModified": {
+                  "const": true
+                },
+                "revision": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "notModified",
+                "revision"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "notes": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "warnings": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "data",
+        "warnings",
+        "notes",
+        "truncated"
+      ],
+      "type": "object"
+    },
+    "title": "List teams"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true,
+      "title": "Read memory"
+    },
+    "description": "Read the merged company memory, individual records with status and evidence, or proposals with their review status. Proposals are not accepted facts. Optional query is a literal case-insensitive substring. Follow nextCursor to continue.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "cursor": {
+          "description": "Previous nextCursor with the same scope and query.",
+          "type": "string"
+        },
+        "if_revision": {
+          "description": "Conditional retrieval token from an earlier identical call; returns notModified when unchanged.",
+          "type": "string"
+        },
+        "limit": {
+          "default": 20,
+          "maximum": 50,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "query": {
+          "description": "Literal substring to filter memory.",
+          "type": "string"
+        },
+        "scope": {
+          "enum": [
+            "company",
+            "records",
+            "proposals"
+          ],
+          "type": "string"
+        },
+        "since": {
+          "description": "RFC 3339 watermark; only items changed after it are returned.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "scope"
+      ],
+      "type": "object"
+    },
+    "name": "get_memory",
+    "outputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "data": {
+          "anyOf": [
+            {
+              "properties": {
+                "hasMore": {
+                  "type": "boolean"
+                },
+                "items": {
+                  "items": {
+                    "type": "object"
+                  },
+                  "maxItems": 50,
+                  "type": "array"
+                },
+                "nextCursor": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "items",
+                "nextCursor",
+                "hasMore"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "notModified": {
+                  "const": true
+                },
+                "revision": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "notModified",
+                "revision"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "notes": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "warnings": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "data",
+        "warnings",
+        "notes",
+        "truncated"
+      ],
+      "type": "object"
+    },
+    "title": "Read memory"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true,
+      "title": "List projects"
+    },
+    "description": "Discover current project names before filtering meetings or tasks. Resolves aliases and includes projects from peer meetings. Follow nextCursor to continue.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "cursor": {
+          "description": "Previous nextCursor.",
+          "type": "string"
+        },
+        "if_revision": {
+          "description": "Conditional retrieval token from an earlier identical call; returns notModified when unchanged.",
+          "type": "string"
+        },
+        "limit": {
+          "default": 20,
+          "maximum": 50,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "since": {
+          "description": "RFC 3339 watermark; only items changed after it are returned.",
+          "type": "string"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "name": "list_projects",
+    "outputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "data": {
+          "anyOf": [
+            {
+              "properties": {
+                "hasMore": {
+                  "type": "boolean"
+                },
+                "items": {
+                  "items": {
+                    "type": "object"
+                  },
+                  "maxItems": 50,
+                  "type": "array"
+                },
+                "nextCursor": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "items",
+                "nextCursor",
+                "hasMore"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "notModified": {
+                  "const": true
+                },
+                "revision": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "notModified",
+                "revision"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "notes": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "warnings": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "data",
+        "warnings",
+        "notes",
+        "truncated"
+      ],
+      "type": "object"
+    },
+    "title": "List projects"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true,
+      "title": "Read a daily check"
+    },
+    "description": "Read an existing merged daily report without running a check. Returns a UTF-8 byte page of the report JSON, including findings, evidence and proposals. Follow report.nextOffset; date is YYYY-MM-DD.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "date": {
+          "description": "Report date YYYY-MM-DD.",
+          "type": "string"
+        },
+        "if_revision": {
+          "description": "Conditional retrieval token from an earlier identical call; returns notModified when unchanged.",
+          "type": "string"
+        },
+        "limit": {
+          "default": 20480,
+          "maximum": 20480,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "offset": {
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "date"
+      ],
+      "type": "object"
+    },
+    "name": "get_daily_check",
+    "outputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "data": {
+          "anyOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "date": {
+                  "type": "string"
+                },
+                "format": {
+                  "type": "string"
+                },
+                "report": {
+                  "type": "object"
+                },
+                "revision": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "date",
+                "format",
+                "report"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "notModified": {
+                  "const": true
+                },
+                "revision": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "notModified",
+                "revision"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "notes": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "warnings": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "data",
+        "warnings",
+        "notes",
+        "truncated"
+      ],
+      "type": "object"
+    },
+    "title": "Read a daily check"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": false,
+      "title": "Propose memory for review"
+    },
+    "description": "Queue a memory addition for the user to review in Sidenote. Never changes accepted records. Cite a source meeting when available; otherwise it is labelled an uncited MCP submission. Repeating the same content and source returns the same proposal, even after review.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "reason": {
+          "description": "Why this should be remembered, at most 2000 UTF-8 bytes.",
+          "maxLength": 2000,
+          "minLength": 1,
+          "type": "string"
+        },
+        "source_meeting_id": {
+          "description": "Optional meeting id obtained from search/list.",
+          "type": "string"
+        },
+        "text": {
+          "description": "Proposed claim, at most 8000 UTF-8 bytes.",
+          "maxLength": 8000,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "text",
+        "reason"
+      ],
+      "type": "object"
+    },
+    "name": "propose_memory",
+    "outputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "data": {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "reviewRequired": {
+              "type": "boolean"
+            },
+            "status": {
+              "enum": [
+                "pending",
+                "accepted",
+                "rejected"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "status",
+            "reviewRequired"
+          ],
+          "type": "object"
+        },
+        "notes": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "warnings": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "data",
+        "warnings",
+        "notes",
+        "truncated"
+      ],
+      "type": "object"
+    },
+    "title": "Propose memory for review"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true,
+      "title": "Read a transcript slice"
+    },
+    "description": "Read one meeting's transcript lines inside a millisecond range, optionally one speaker. Returns at_ms, speaker, text and a [[<id>@hh:mm:ss]] citation per line. Loads only the requested meeting. Use get_meeting metadata for duration before slicing.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "from_ms": {
+          "description": "Inclusive range start in milliseconds from the recording start.",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "id": {
+          "description": "Stable meeting id returned by search/list.",
+          "type": "string"
+        },
+        "if_revision": {
+          "description": "Conditional retrieval token from an earlier identical call; returns notModified when unchanged.",
+          "type": "string"
+        },
+        "speaker": {
+          "description": "Optional case-insensitive speaker label filter.",
+          "type": "string"
+        },
+        "to_ms": {
+          "description": "Inclusive range end in milliseconds from the recording start.",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "from_ms",
+        "to_ms"
+      ],
+      "type": "object"
+    },
+    "name": "transcript_slice",
+    "outputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "data": {
+          "anyOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "from_ms": {
+                  "type": "integer"
+                },
+                "id": {
+                  "type": "string"
+                },
+                "lines": {
+                  "items": {
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "revision": {
+                  "type": "string"
+                },
+                "to_ms": {
+                  "type": "integer"
+                },
+                "truncated": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "id",
+                "from_ms",
+                "to_ms",
+                "lines"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "notModified": {
+                  "const": true
+                },
+                "revision": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "notModified",
+                "revision"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "notes": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "warnings": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "data",
+        "warnings",
+        "notes",
+        "truncated"
+      ],
+      "type": "object"
+    },
+    "title": "Read a transcript slice"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true,
+      "title": "Read an entity card"
+    },
+    "description": "Read a compact card for one meeting, person, organization, project or task: title or name, dates, counts, top linked entities and citations. Ids come from search or list tools.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "description": "Entity id returned by search, fetch or the list tools.",
+          "type": "string"
+        },
+        "if_revision": {
+          "description": "Conditional retrieval token from an earlier identical call; returns notModified when unchanged.",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "meeting",
+            "person",
+            "organization",
+            "project",
+            "task"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "id"
+      ],
+      "type": "object"
+    },
+    "name": "card",
+    "outputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "data": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "kind": {
+                  "type": "string"
+                },
+                "revision": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "id"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "notModified": {
+                  "const": true
+                },
+                "revision": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "notModified",
+                "revision"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "notes": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "warnings": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "data",
+        "warnings",
+        "notes",
+        "truncated"
+      ],
+      "type": "object"
+    },
+    "title": "Read an entity card"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true,
+      "title": "Search across entities"
+    },
+    "description": "Find meetings, people, organizations, projects and tasks by a case-insensitive literal substring. Returns ids, titles, kinds and URIs for use with fetch or card. Follow nextCursor for more.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "cursor": {
+          "description": "Previous nextCursor with the same query and kinds.",
+          "type": "string"
+        },
+        "if_revision": {
+          "description": "Conditional retrieval token from an earlier identical call; returns notModified when unchanged.",
+          "type": "string"
+        },
+        "kinds": {
+          "items": {
+            "enum": [
+              "meeting",
+              "person",
+              "organization",
+              "project",
+              "task"
+            ],
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        },
+        "limit": {
+          "default": 20,
+          "maximum": 50,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "query": {
+          "description": "Case-insensitive literal substring; short queries are included.",
+          "type": "string"
+        },
+        "since": {
+          "description": "RFC 3339 watermark; only items changed after it are returned.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "query"
+      ],
+      "type": "object"
+    },
+    "name": "search",
+    "outputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "data": {
+          "anyOf": [
+            {
+              "properties": {
+                "hasMore": {
+                  "type": "boolean"
+                },
+                "items": {
+                  "items": {
+                    "type": "object"
+                  },
+                  "maxItems": 50,
+                  "type": "array"
+                },
+                "nextCursor": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "nextSince": {
+                  "type": "string"
+                },
+                "revision": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "items",
+                "nextCursor",
+                "hasMore"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "notModified": {
+                  "const": true
+                },
+                "revision": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "notModified",
+                "revision"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "notes": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "warnings": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "data",
+        "warnings",
+        "notes",
+        "truncated"
+      ],
+      "type": "object"
+    },
+    "title": "Search across entities"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": true,
+      "title": "Fetch one search result"
+    },
+    "description": "Read the full text of one item returned by search, using its composite <kind>:<id>. Meetings include title, summary, typed notes and transcript within the size budget.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "description": "Composite <kind>:<id> returned by search, or a bare meeting id.",
+          "type": "string"
+        },
+        "if_revision": {
+          "description": "Conditional retrieval token from an earlier identical call; returns notModified when unchanged.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "name": "fetch",
+    "outputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "data": {
+          "anyOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "card": {
+                  "type": "object"
+                },
+                "id": {
+                  "type": "string"
+                },
+                "kind": {
+                  "type": "string"
+                },
+                "revision": {
+                  "type": "string"
+                },
+                "text": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "uri": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "kind",
+                "text"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "notModified": {
+                  "const": true
+                },
+                "revision": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "notModified",
+                "revision"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "notes": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "warnings": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "data",
+        "warnings",
+        "notes",
+        "truncated"
+      ],
+      "type": "object"
+    },
+    "title": "Fetch one search result"
+  }
+]

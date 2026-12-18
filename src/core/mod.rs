@@ -58,12 +58,6 @@ pub mod note_edit_tool;
 pub mod notes;
 pub mod orgs;
 mod paths;
-#[cfg(any(
-    test,
-    target_os = "linux",
-    debug_assertions,
-    feature = "relay-qualification"
-))]
 pub(crate) use paths::ReadOnlyScope;
 pub mod project_merge;
 pub mod project_meta;
