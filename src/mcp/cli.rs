@@ -105,7 +105,15 @@ pub fn run(args: &[OsString]) -> i32 {
     if fields.len() != args.len() {
         return print_error("Tool CLI arguments must be UTF-8.", 2);
     }
-    match parse(&fields) {
+    let parsed = parse(&fields);
+    let discovery = matches!(
+        &parsed,
+        Ok(Cli {
+            command: Command::Tools(_) | Command::Tool(ToolArgs { schema: true, .. })
+        })
+    );
+    let _read = crate::core::ReadOnlyScope::begin(discovery);
+    match parsed {
         Ok(Cli {
             command: Command::Tools(_),
         }) => match serde_json::to_string(&crate::mcp::tools()) {

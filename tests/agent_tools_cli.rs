@@ -118,3 +118,37 @@ fn all_legacy_tools_return_identical_json_through_mcp_and_cli_paths() {
     assert_eq!(mcp_error, cli_error);
     assert!(mcp_error.contains("Invalid arguments"), "{mcp_error}");
 }
+
+#[test]
+fn folder_overrides_and_read_only_discovery() {
+    let tmp = tempfile::tempdir().unwrap();
+    let state = tmp.path().join("state");
+    let meetings = tmp.path().join("meetings");
+    let peers = tmp.path().join("peers");
+    write(
+        &meetings.join("100-1/english-summary.json"),
+        r#"{"title":"Override fixture"}"#,
+    );
+    for args in [
+        vec!["tools", "--json"],
+        vec!["tool", "list_meetings", "--schema"],
+        vec!["tool", "list_meetings", "--json"],
+    ] {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_sidenote"))
+            .arg("--data-dir")
+            .arg(&state)
+            .args(&args)
+            .arg("--meetings-dir")
+            .arg(&meetings)
+            .arg("--peers-dir")
+            .arg(&peers)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+        if args.last() == Some(&"--json") && args[0] == "tool" {
+            assert!(value.to_string().contains("Override fixture"), "{value}");
+        }
+        assert!(!state.join("config.json").exists());
+    }
+}

@@ -433,7 +433,8 @@ impl Config {
         if config.as_ref().is_none_or(|c| c.notes.is_none()) {
             #[cfg(all(test, windows))]
             tests::before_migration_lock();
-            let _lock = lock(root)?;
+            let read_only = super::paths::read_only();
+            let _lock = (!read_only).then(|| lock(root)).transpose()?;
             // Another writer may have published or migrated while we waited.
             config = Self::read_config(root)?;
             if config.as_ref().is_none_or(|c| c.notes.is_none()) {
@@ -450,11 +451,13 @@ impl Config {
                         &super::live::notes_pipeline(),
                     ));
                 }
-                operation(
-                    store_io::write(&root.join("config.json"), &migrated),
-                    "migration_write",
-                    "config.json",
-                )?;
+                if !read_only {
+                    operation(
+                        store_io::write(&root.join("config.json"), &migrated),
+                        "migration_write",
+                        "config.json",
+                    )?;
+                }
                 config = Some(migrated);
             }
         }

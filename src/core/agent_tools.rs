@@ -6,10 +6,10 @@ use meetings_tools::{
     Access, BackendResponse, ToolBackend, ToolError, ToolRequest, ToolResult, ToolScope, text_page,
 };
 use serde_json::{Value, json};
+use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::RwLock;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 fn read<T>(result: std::io::Result<T>) -> Result<T, String> {
     result.map_err(|_| "Could not read merged app state. Check folder permissions and incomplete or corrupt local journals, then retry. No inputs were replaced.".into())
@@ -356,12 +356,11 @@ impl ToolBackend for LocalBackend {
     }
 }
 
-/// Counts single-meeting transcript loads made by transcript_slice, visible to tests.
-static TRANSCRIPT_SLICE_LOADS: AtomicU64 = AtomicU64::new(0);
+thread_local! { static TRANSCRIPT_SLICE_LOADS: Cell<u64> = const { Cell::new(0) }; }
 
-/// Total number of transcripts transcript_slice has loaded in this process.
+/// Total number of transcripts transcript_slice has loaded on this thread.
 pub fn transcript_slice_loads() -> u64 {
-    TRANSCRIPT_SLICE_LOADS.load(Ordering::Relaxed)
+    TRANSCRIPT_SLICE_LOADS.get()
 }
 
 /// Locates one meeting folder by id without scanning transcripts: the local
@@ -962,7 +961,7 @@ fn transcript_slice_data(
         if !not_suppressed(&a.id)? {
             return Err(missing());
         }
-        TRANSCRIPT_SLICE_LOADS.fetch_add(1, Ordering::Relaxed);
+        TRANSCRIPT_SLICE_LOADS.set(transcript_slice_loads() + 1);
         Meeting::load(&folder).map_err(|_| missing())?
     } else {
         let catalog = Catalog::load()?;

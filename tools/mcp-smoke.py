@@ -92,7 +92,7 @@ def main():
                    "--peers-dir", str(peers)]
         if "--stable" in sys.argv[2:]:
             result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True,
-                                    env=environment, creationflags=subprocess.CREATE_NO_WINDOW,
+                                    env=environment, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                                     timeout=10)
             assert result.returncode == 2 and b"--mcp is unavailable in Sidenote Stable." in result.stderr
             assert not result.stdout and snapshot() == before
@@ -100,7 +100,7 @@ def main():
         process = subprocess.Popen(
             command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=subprocess.PIPE, text=True, encoding="utf-8", env=environment,
-            creationflags=subprocess.CREATE_NO_WINDOW,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         replies = queue.Queue()
         diagnostics = []
@@ -141,9 +141,9 @@ def main():
             assert "instructions" in initialized
             send({"jsonrpc": "2.0", "method": "notifications/initialized"}, reply=False)
             listed = send({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
-            expected = {"search_meetings", "list_meetings", "get_meeting", "list_tasks",
-                        "get_memory", "list_projects", "list_teams", "get_daily_check", "propose_memory"}
-            assert {t["name"] for t in listed["tools"]} == expected
+            golden = json.loads((root / "tests/fixtures/mcp-tools-v2.json").read_text())
+            expected = sorted(t["name"] for t in golden)
+            assert sorted(t["name"] for t in listed["tools"]) == expected
             for tool in listed["tools"]:
                 assert tool["title"] and tool["inputSchema"] and tool["outputSchema"]
                 annotations = tool["annotations"]
@@ -247,7 +247,7 @@ def main():
         artifact.parent.mkdir(exist_ok=True)
         artifact.write_text(json.dumps(transcript, indent=2, ensure_ascii=False), encoding="utf-8")
         print("initialize -> " + json.dumps(initialized, ensure_ascii=False))
-        print("tools/list -> " + json.dumps({"tools": sorted(expected), "schemas_and_annotations": "9 checked"}))
+        print("tools/list -> " + json.dumps({"tools": expected, "schemas_and_annotations": f"{len(expected)} checked"}))
         print("search_meetings -> " + json.dumps(result, ensure_ascii=False))
         print("exit=0; stderr empty; stdout JSON-RPC only; fixture files unchanged")
         print("Full transcript: " + str(artifact))
