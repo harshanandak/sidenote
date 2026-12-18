@@ -10,7 +10,6 @@ use std::ops::{Range, RangeInclusive};
 use std::{borrow::Cow, collections::BTreeMap, io, path::Path};
 pub(crate) const FILE: &str = "speaker-labels.json";
 const SCHEMA: u32 = 2;
-const MAX_BYTES: u64 = 4 * 1024 * 1024;
 const YOU: &str = "You";
 const THEM: &str = "Them";
 type Fps = BTreeMap<String, String>;
@@ -18,7 +17,7 @@ type SpLine = (u64, String);
 type Pairs<'a> = (&'a [SpLine], &'a [SpLine]);
 type LineEdit<'a> = (&'a RangeInclusive<u64>, Option<&'a str>, Option<&'a str>);
 type OptPair<'a> = (Option<&'a str>, Option<&'a str>);
-type StrPair<'a> = (&'a str, &'a str);
+type Strs = (String, String);
 type Dirs<'a> = (&'a Path, &'a Path);
 type TargetEdit<'a> = (&'a Meeting, &'a Target, Change, Option<&'a str>);
 /// Speaker label overrides (`names`/`lines` stay v1-safe) plus schema 2 `person_id` and fingerprints.
@@ -56,7 +55,7 @@ impl Labels {
         l
     }
     fn read(folder: &Path) -> io::Result<Self> {
-        match file_reads::read(&folder.join(FILE), MAX_BYTES) {
+        match file_reads::read(&folder.join(FILE), 4 * 1024 * 1024) {
             Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
             Err(e) => Err(e),
@@ -97,22 +96,22 @@ impl Labels {
         }
     }
     /// Keeps whole-speaker names and matching cluster `person_id` links; drops line overrides.
-    pub(crate) fn without_lines(dir: &Path, n: Option<StrPair<'_>>) -> io::Result<Option<Vec<u8>>> {
+    pub(crate) fn without_lines(dir: &Path, n: Option<&Strs>) -> io::Result<Option<Vec<u8>>> {
         let mut l = Self::read(dir)?;
         if l.schema > SCHEMA {
             return Err(io::Error::new(io::ErrorKind::Unsupported, "schema"));
         }
-        let mut old = std::mem::take(&mut l.cluster_fingerprints);
-        if old.is_empty() {
-            old = load_pair(dir).map_or_else(Fps::new, |(r, c)| cluster_fps(&r, &c));
-        }
+        let old = Some(std::mem::take(&mut l.cluster_fingerprints)).filter(|m| !m.is_empty());
+        let f = |(r, c): Strs| cluster_fps(&r, &c);
+        let old = old.or_else(|| load_pair(dir).map(f)).unwrap_or_default();
         let new = n.map(|(r, c)| cluster_fps(r, c)).unwrap_or_default();
         l.reconcile(&old, &new, false);
         l.words_fingerprint = n.map(|(r, _)| Words::of(r).hex());
         l.diarization_fingerprint = n.map(|(r, _)| Diarization::of(r).hex());
         (l.cluster_fingerprints, l.schema) = (new, SCHEMA);
-        let b = (!l.is_empty()).then(|| serde_json::to_vec_pretty(&l));
-        Ok(b.transpose()?)
+        Ok((!l.is_empty())
+            .then(|| serde_json::to_vec_pretty(&l))
+            .transpose()?)
     }
     pub(crate) fn is_empty(&self) -> bool {
         let whole = self.names.is_empty() && self.people.is_empty();
@@ -129,8 +128,10 @@ impl Labels {
         if self.disk.is_none() && self.is_empty() {
             return raw;
         }
-        let (w, rl) = (Words::of(&raw), raw_lines(&raw, 1000));
-        let hex = rl.iter().any(|(_, s)| speakers::hex_id(s));
+        let w = Words::of(&raw);
+        let hex = raw_lines(&raw, 1000)
+            .iter()
+            .any(|(_, s)| speakers::hex_id(s));
         match &self.disk {
             Some((dw, d, r, o)) if *dw == w && *r != raw => o.render_with_raw(d, raw),
             Some((dw, d, _, _)) if *dw == w || !hex => self.apply_aligned(Some(d), raw),
@@ -151,13 +152,12 @@ impl Labels {
         if self.is_empty() {
             return resolved;
         }
-        let mut al: BTreeMap<u64, (Vec<String>, usize)> = BTreeMap::new();
-        let mut rc: BTreeMap<u64, usize> = BTreeMap::new();
+        let mut al: BTreeMap<u64, (Vec<String>, usize, usize)> = BTreeMap::new();
         for (ms, sp) in raw.into_iter().flat_map(|r| raw_lines(r, 1)) {
             al.entry(ms).or_default().0.push(sp);
         }
         for (ms, _) in resolved.split_inclusive('\n').filter_map(split_line) {
-            *rc.entry(ms).or_insert(0usize) += 1;
+            al.entry(ms).or_default().2 += 1;
         }
         let mut out = String::with_capacity(resolved.len());
         for line in resolved.split_inclusive('\n') {
@@ -167,13 +167,12 @@ impl Labels {
             };
             let rec = line[r.clone()].replace('_', " ");
             let sp = speakers::hex_id(&rec).then_some(rec.as_str()).or_else(|| {
-                let (vs, idx) = al.get_mut(&ms)?;
-                let f = vs.get(*idx)?.as_str();
-                let ok = vs.len() == *rc.get(&ms).unwrap_or(&0) || vs.iter().all(|s| s == f);
-                ok.then(|| {
-                    *idx += 1;
-                    f
-                })
+                let (vs, i, rc) = al.get_mut(&ms)?;
+                let f = vs
+                    .get(*i)
+                    .filter(|&f| vs.len() == *rc || vs.iter().all(|s| s == f))?;
+                *i += 1;
+                Some(f.as_str())
             });
             let w = self.shown(ms / 1000, sp, &rec).replace(' ', "_");
             out.push_str(&format!("{}{w}{}", &line[..r.start], &line[r.end..]));
@@ -185,26 +184,41 @@ impl Labels {
         if self.is_empty() {
             return;
         }
-        let bs = &transcript.baseline;
+        let (mut by_id, mut by_tr) = (BTreeMap::new(), BTreeMap::<&str, Vec<(&Chunk, f64)>>::new());
+        for b in &transcript.baseline {
+            by_id.insert(b.id.as_str(), b.speaker.as_deref());
+            by_tr.entry(&b.track).or_default().push((b, b.end));
+        }
+        for v in by_tr.values_mut() {
+            v.sort_by(|a, b| a.0.start.total_cmp(&b.0.start));
+            let mut h = f64::NEG_INFINITY;
+            for (b, m) in v {
+                (h, *m) = (h.max(b.end), h.max(b.end));
+            }
+        }
         for src in transcript.segments.iter_mut().flat_map(|s| &mut s.sources) {
             let c = &mut src.chunk;
-            let sp = baseline_sp(bs, c).or(c.speaker.as_deref());
-            let sp = sp.filter(|s| speakers::hex_id(s));
+            let exact = by_id.get(c.id.as_str()).copied().flatten();
+            let sp = exact.or_else(|| overlap_sp(by_tr.get(c.track.as_str())?, c));
+            let sp = sp.or(c.speaker.as_deref()).filter(|s| speakers::hex_id(s));
             let rec = match c.speaker.as_deref() {
                 Some(s) if !speakers::hex_id(s) => s.replace('_', " "),
                 _ if c.track == "microphone" => YOU.into(),
                 _ => THEM.into(),
             };
-            let shown = self.shown(c.start as u64, sp, &rec);
-            if shown != rec {
-                c.speaker = Some(shown.to_owned());
-            }
+            let s = self.shown(c.start as u64, sp, &rec);
+            c.speaker = (s != rec)
+                .then(|| s.to_owned())
+                .or_else(|| c.speaker.take());
         }
     }
-    fn has_shown(&self, lines: Pairs<'_>, shown: &str, want: Option<&str>) -> bool {
-        lines.1.iter().enumerate().any(|(i, (sec, r))| {
-            let sp = raw_at(Some(lines.0), i, *sec, r);
-            want.is_none_or(|w| sp == Some(w)) && self.shown(*sec, sp, r) == shown
+    fn has_shown(&self, ls: Pairs<'_>, shown: &str, want: Option<&str>, skip_ov: bool) -> bool {
+        ls.1.iter().enumerate().any(|(i, (sec, r))| {
+            let sp = raw_at(Some(ls.0), i, *sec, r);
+            let id = sp.filter(|id| speakers::hex_id(id));
+            let has = |m: &Fps| id.is_some_and(|k| m.contains_key(k)) || m.contains_key(r);
+            let ov = skip_ov && self.lines.get(sec).is_some_and(has);
+            !ov && want.is_none_or(|w| sp == Some(w)) && self.shown(*sec, sp, r) == shown
         })
     }
     fn patch_rec(&mut self, ls: Pairs<'_>, (from, w): (&str, &str), (to, p): OptPair<'_>) {
@@ -244,17 +258,14 @@ impl Labels {
         if let Some(w) = want {
             self.patch_rec(lines, (from, w), (Some(to), person));
         }
-        let whole = lines.1.iter().enumerate().any(|(i, (sec, r))| {
-            let sp = raw_at(Some(lines.0), i, *sec, r);
-            let id = sp.filter(|id| speakers::hex_id(id));
-            let has = |m: &Fps| id.is_some_and(|k| m.contains_key(k)) || m.contains_key(r);
-            let ok = !self.lines.get(sec).is_some_and(has) && want.is_none_or(|w| sp == Some(w));
-            ok && self.shown(*sec, sp, r) == from
-        });
         let k = want.unwrap_or(from);
-        if whole && !self.names.contains_key(k) {
-            self.names.insert(k.to_owned(), to.to_owned());
-            set_opt(&mut self.people, k, person);
+        if self.has_shown(lines, from, want, true) {
+            if want.is_some_and(|w| multi_rec(lines, w)) {
+                self.name_lines(lines, t, (&(0..=u64::MAX), Some(to), person));
+            } else if !self.names.contains_key(k) {
+                self.names.insert(k.to_owned(), to.to_owned());
+                set_opt(&mut self.people, k, person);
+            }
         }
         self.names
             .retain(|r, n| r != n || self.people.contains_key(r));
@@ -283,7 +294,8 @@ impl Labels {
         found
     }
     /// A line whose speaker still has a name everywhere keeps the recorded label as its own name.
-    fn reset(&mut self, lines: Pairs<'_>, shown: &str, want: Option<&str>) {
+    fn reset(&mut self, lines: Pairs<'_>, t: &Target) {
+        let (shown, want) = (t.shown.as_str(), t.raw_speaker.as_deref());
         let hit = |k: &String, n: &String| n == shown && want.is_none_or(|w| k == w);
         let rec_for = |sec: u64, k: &str| -> String {
             let mut ps = lines.0.iter().zip(lines.1).filter(|((_, sp), _)| sp == k);
@@ -318,13 +330,21 @@ impl Labels {
         }
         if let Some(w) = want {
             self.patch_rec(lines, (shown, w), (None, None));
-            let rec = rec_for(u64::MAX, w);
-            if !self.names.contains_key(w) && self.names.get(&rec).is_some_and(|n| n == shown) {
-                self.names.insert(w.to_owned(), rec);
+            let r = rec_for(u64::MAX, w);
+            let ok = !self.names.contains_key(w) && self.names.get(&r).is_some_and(|n| n == shown);
+            if multi_rec(lines, w) {
+                self.name_lines(lines, t, (&(0..=u64::MAX), None, None));
+            } else if ok {
+                self.names.insert(w.to_owned(), r);
                 self.people.remove(w);
             }
         }
     }
+}
+fn multi_rec(ls: Pairs<'_>, w: &str) -> bool {
+    let mut rs = ls.0.iter().zip(ls.1).filter(|((_, sp), _)| sp == w);
+    rs.next()
+        .is_some_and(|(_, (_, f))| rs.any(|(_, (_, r))| r != f))
 }
 fn set_opt(map: &mut Fps, key: &str, value: Option<&str>) {
     match value {
@@ -332,36 +352,26 @@ fn set_opt(map: &mut Fps, key: &str, value: Option<&str>) {
         None => map.remove(key),
     };
 }
-fn baseline_sp<'a>(bs: &'a [Chunk], c: &Chunk) -> Option<&'a str> {
-    let by_id = bs.iter().find(|b| b.id == c.id);
-    if let Some(s) = by_id.and_then(|b| b.speaker.as_deref()) {
-        return Some(s);
-    }
-    let (tr, s, e) = (&c.track, c.start, c.end);
-    let mut ov = bs
-        .iter()
-        .filter(|b| b.track == *tr && b.start < e && s < b.end);
-    let f = ov.next()?.speaker.as_deref()?;
-    ov.all(|b| b.speaker.as_deref() == Some(f)).then_some(f)
+fn overlap_sp<'a>(v: &[(&'a Chunk, f64)], c: &Chunk) -> Option<&'a str> {
+    let i = v.partition_point(|(b, _)| b.start < c.end);
+    let rev = v[..i].iter().rev().take_while(|(_, hi)| *hi > c.start);
+    let mut ov = rev.filter(|(b, _)| b.end > c.start);
+    let f = ov.next()?.0.speaker.as_deref()?;
+    ov.all(|(b, _)| b.speaker.as_deref() == Some(f))
+        .then_some(f)
 }
-fn raw_at<'a>(al: Option<&'a [SpLine]>, i: usize, s: u64, rec: &'a str) -> Option<&'a str> {
-    let hit = al.and_then(|a| a.get(i)).filter(|(sec, _)| *sec == s);
-    if speakers::hex_id(rec) {
-        Some(rec)
-    } else {
-        hit.map(|(_, sp)| sp.as_str())
-    }
+fn raw_at<'a>(al: Option<&'a [SpLine]>, i: usize, s: u64, r: &'a str) -> Option<&'a str> {
+    let hit = || Some(al?.get(i).filter(|(sec, _)| *sec == s)?.1.as_str());
+    speakers::hex_id(r).then_some(r).or_else(hit)
 }
 fn raw_lines(t: &str, div: u64) -> Vec<SpLine> {
     let f = |l: &str| split_line(l).map(|(m, r)| (m / div, l[r].replace('_', " ")));
     t.split_inclusive('\n').filter_map(f).collect()
 }
 fn cluster_fps(raw: &str, recorded: &str) -> Fps {
-    let (rec, mut by_sp) = (
-        raw_lines(recorded, 1000),
-        BTreeMap::<String, blake3::Hasher>::new(),
-    );
-    let mut counts: BTreeMap<u64, u32> = BTreeMap::new();
+    let rec = raw_lines(recorded, 1000);
+    let mut by_sp: BTreeMap<_, blake3::Hasher> = BTreeMap::new();
+    let mut counts = BTreeMap::<u64, u32>::new();
     for (i, (sec, sp)) in raw_lines(raw, 1000).into_iter().enumerate() {
         let ord = *counts.entry(sec).and_modify(|n| *n += 1).or_insert(0);
         let (b, n) = (sp.as_bytes(), (sp.len() as u32).to_le_bytes());
@@ -383,10 +393,9 @@ fn split_line(line: &str) -> Option<(u64, Range<usize>)> {
     let open = line.find('[').filter(|&i| line[..i].trim().is_empty())?;
     let (stamp, rest) = line[open + 1..].split_once("] ")?;
     let sec = meetings::seconds(stamp)?;
-    let frac = stamp.split_once('.').map_or(0, |(_, f)| {
-        let p = &f[..f.len().min(3)];
-        p.parse::<u64>().unwrap_or(0) * 10u64.pow(3 - p.len() as u32)
-    });
+    let f = stamp.split_once('.').map_or("", |(_, s)| s);
+    let f = &f[..f.len().min(3)];
+    let frac = f.parse::<u64>().unwrap_or(0) * 10u64.pow(3 - f.len() as u32);
     let ms = sec.saturating_mul(1000).saturating_add(frac);
     let start = line.len() - rest.len();
     let (tok, a) = rest.split_once(' ').unwrap_or((rest, ""));
@@ -423,15 +432,14 @@ pub fn is_given(folder: &Path, shown: &str) -> bool {
 pub fn person_id(d: &Path, sec: Option<u64>, r: Option<&str>, rec: &str) -> Option<String> {
     let l = Labels::load(d);
     let ks = [r.filter(|id| speakers::hex_id(id)), Some(rec)];
-    let pick = |nm: Option<&Fps>, pm: Option<&Fps>| {
+    let p = |nm: Option<&Fps>, pm: Option<&Fps>| {
         let has = |m: Option<&Fps>, k: &str| m.is_some_and(|x| x.contains_key(k));
         let hit = |k: &&str| has(nm, k) || has(pm, k);
         let k = ks.into_iter().flatten().find(hit)?;
         Some(pm.and_then(|m| m.get(k)).cloned())
     };
-    let line = sec.and_then(|s| pick(l.lines.get(&s), l.line_people.get(&s)));
-    line.or_else(|| pick(Some(&l.names), Some(&l.people)))
-        .flatten()
+    let a = sec.and_then(|s| p(l.lines.get(&s), l.line_people.get(&s)));
+    a.or_else(|| p(Some(&l.names), Some(&l.people))).flatten()
 }
 /// Held while the names, or the transcript they belong to, are written.
 pub(crate) fn lock(state: &Path, id: &str) -> io::Result<std::fs::File> {
@@ -481,16 +489,13 @@ pub fn change(meeting: &Meeting, shown: &str, words: Words, change: Change) -> R
 }
 /// Applies `change` to `target` with an optional `person_id`, guarded by `Words` and `Diarization`.
 pub fn change_target(m: &Meeting, t: &Target, c: Change, p: Option<&str>) -> Result<(), String> {
-    let (s, h) = (super::state_dir(), super::meetings_dir());
-    change_target_in((&s, &h), (m, t, c, p))
+    change_target_in((&super::state_dir(), &super::meetings_dir()), (m, t, c, p))
 }
 /// Writes a validated speaker label or `person_id` edit guarded by `Words` and `Diarization`.
 fn change_target_in((state, hex): Dirs<'_>, (m, t, c, p): TargetEdit<'_>) -> Result<(), String> {
     const FAILED: &str = "Could not save the speaker name. Try again.";
     const CHANGED: &str = "That line changed. Reopen the meeting and try again.";
     const PEER: &str = "This meeting is from another device, so its speakers can't be named here.";
-    const NEWER: &str = "Update Sidenote on this device to change speaker names.";
-    const BAD_P: &str = "Could not link this person record.";
     const OWN: &str = "Your own lines can be named one at a time.";
     let err = |b: bool, msg: &str| (!b).then_some(()).ok_or_else(|| msg.to_owned());
     err(m.device.is_some(), PEER)?;
@@ -499,41 +504,43 @@ fn change_target_in((state, hex): Dirs<'_>, (m, t, c, p): TargetEdit<'_>) -> Res
             .filter(|n| !speakers::hex_id(n))
             .ok_or_else(|| "Type a name other than You, Them, Speaker or Notes.".to_owned())
     };
-    let claim = meeting_delete::claim_write(state, &m.id).ok();
-    let _claim = claim.flatten().ok_or(FAILED)?;
+    let _claim = meeting_delete::claim_write(state, &m.id)
+        .ok()
+        .flatten()
+        .ok_or(FAILED)?;
     let _lock = lock(state, &m.id).map_err(|_| FAILED)?;
     let sw = retranscribe::swap_pending(&m.folder);
     err(sw, retranscribe::RESTORE_FIRST)?;
-    let (raw, recorded) = raw_and_recorded((state, hex), &m.folder, &m.id)
+    let (raw, recorded) = raw_and_recorded((state, hex), &m.folder, Some(&m.id))
         .map_err(|_| "Could not read the meeting transcript. Try again.")?;
     let (words, diar) = (Words::of(&recorded), Diarization::of(&raw));
     let stale = words != t.words || t.diarization.is_some_and(|w| w != diar);
     err(stale, CHANGED)?;
     let mut l =
         Labels::read(&m.folder).map_err(|_| "Could not read this meeting's speaker names.")?;
-    err(l.schema > SCHEMA, NEWER)?;
+    err(
+        l.schema > SCHEMA,
+        "Update Sidenote on this device to change speaker names.",
+    )?;
     let (diff, clusters) = l.sync(&raw, &recorded);
     let (raw_lines, rec_lines) = (raw_lines(&raw, 1000), raw_lines(&recorded, 1000));
     let (lines, want) = ((&raw_lines[..], &rec_lines[..]), t.raw_speaker.as_deref());
     let bad = want.is_some_and(|id| !speakers::hex_id(id) || !clusters.contains_key(id));
-    let miss = bad || ((diff || want.is_some()) && !l.has_shown(lines, &t.shown, want));
+    let miss = bad || ((diff || want.is_some()) && !l.has_shown(lines, &t.shown, want, false));
     err(miss, CHANGED)?;
     let person = p.map(str::trim);
-    let bad_p = |s: &str| {
-        s.is_empty() || s.len() > 128 || s.contains(':') || s.chars().any(char::is_control)
-    };
-    err(person.is_some_and(bad_p), BAD_P)?;
+    let ok = |s: &str| matches!(s.len(), 1..=128) && s.chars().all(|c| c != ':' && !c.is_control());
+    err(!person.is_none_or(ok), "Could not link this person record.")?;
     let mut nl = |s: &_, to, p| l.name_lines(lines, t, (s, to, p));
     match c {
         Change::Everywhere(_) if t.shown == YOU && want.is_none() => return Err(OWN.into()),
         Change::Everywhere(to) => l.rename(lines, t, &name(&to)?, person),
-        Change::Reset => l.reset(lines, &t.shown, want),
+        Change::Reset => l.reset(lines, t),
         Change::ResetLines(s) => err(!nl(&s, None, None), CHANGED)?,
         Change::Lines(s, to) => {
-            let to = match to.trim() {
-                t if (t == YOU || t == THEM) && person.is_none() => t.to_owned(),
-                t => name(t)?,
-            };
+            let t0 = to.trim();
+            let raw_ok = (t0 == YOU || t0 == THEM) && person.is_none();
+            let to = if raw_ok { t0.to_owned() } else { name(t0)? };
             err(!nl(&s, Some(&to), person), CHANGED)?;
         }
     }
@@ -542,35 +549,28 @@ fn change_target_in((state, hex): Dirs<'_>, (m, t, c, p): TargetEdit<'_>) -> Res
     l.cluster_fingerprints = clusters;
     l.save(&m.folder).map_err(|_| FAILED.into())
 }
-fn read_raw(dir: &Path) -> io::Result<String> {
-    let path = dir.join("english-transcript.md");
-    match file_reads::text(&path, super::live::ROLLING_MAX_BYTES) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(String::new()),
-        raw => raw,
-    }
+fn load_pair(dir: &Path) -> Option<(String, String)> {
+    let st = super::state_dir();
+    let in_p = dir.parent() == Some(meeting_parts::inputs(&st).as_path());
+    let id = in_p.then(|| dir.file_name()?.to_str()).flatten();
+    raw_and_recorded((&st, &super::meetings_dir()), dir, id).ok()
 }
-fn load_pair(folder: &Path) -> Option<(String, String)> {
-    let state = super::state_dir();
-    if folder.parent() == Some(meeting_parts::inputs(&state).as_path())
-        && let Some(id) = folder.file_name().and_then(|n| n.to_str())
-        && let Ok(pair) = raw_and_recorded((&state, &super::meetings_dir()), folder, id)
-    {
-        return Some(pair);
-    }
-    let raw = read_raw(folder).ok()?;
-    Some((raw.clone(), speakers::resolve_recorded(folder, raw)))
-}
-fn raw_and_recorded((st, hex): Dirs<'_>, dir: &Path, id: &str) -> io::Result<(String, String)> {
-    let ses = meeting_parts::read(st, id)?;
+fn raw_and_recorded((st, hex): Dirs<'_>, dir: &Path, id: Option<&str>) -> io::Result<Strs> {
+    let ses = id.map(|i| meeting_parts::read(st, i)).transpose()?;
+    let ses = ses.flatten();
     if let Some(s) = ses.as_ref().filter(|s| s.shows_linked_text()) {
         let t = s.view_text(hex)?;
         return Ok((t.clone(), t));
     }
-    let r = read_raw(dir)?;
-    let rec = ses.map_or_else(
-        || speakers::resolve_recorded(dir, r.clone()),
-        |s| s.prepared_text(hex, r.clone()),
-    );
+    let p = dir.join("english-transcript.md");
+    let r = match file_reads::text(&p, super::live::ROLLING_MAX_BYTES) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
+        raw => raw?,
+    };
+    let rec = match ses {
+        Some(s) => s.prepared_text(hex, r.clone()),
+        None => speakers::resolve_recorded(dir, r.clone()),
+    };
     Ok((r, rec))
 }
 
@@ -1016,9 +1016,10 @@ mod tests {
             Some("person-meera")
         );
 
-        let kept = Labels::without_lines(&f.meeting.folder, Some((swapped, swapped)))
-            .unwrap()
-            .unwrap();
+        let kept =
+            Labels::without_lines(&f.meeting.folder, Some(&(swapped.into(), swapped.into())))
+                .unwrap()
+                .unwrap();
         let parsed: Labels = serde_json::from_slice(&kept).unwrap();
         assert_eq!(parsed.people.get("s1"), None);
         assert_eq!(parsed.people.get("s2"), None);
@@ -1030,10 +1031,12 @@ mod tests {
         let same_clusters = "[00:00:02.000] s1 (English): Namaste\n\
                              [00:00:05.000] s2 (English): Duniya\n\
                              [00:00:09.000] s3 (English): Alvida\n";
-        let kept_same =
-            Labels::without_lines(&f.meeting.folder, Some((same_clusters, same_clusters)))
-                .unwrap()
-                .unwrap();
+        let kept_same = Labels::without_lines(
+            &f.meeting.folder,
+            Some(&(same_clusters.into(), same_clusters.into())),
+        )
+        .unwrap()
+        .unwrap();
         let parsed_same: Labels = serde_json::from_slice(&kept_same).unwrap();
         assert_eq!(
             parsed_same.people.get("s1").map(String::as_str),
@@ -1362,7 +1365,7 @@ mod tests {
             rendered,
             "[00:00:02.000] Ana_Silva (English): First\n[00:01:05.000] Ben_Lin (English): Second\n"
         );
-        let kept = Labels::without_lines(&f.meeting.folder, Some((raw, prepared)))
+        let kept = Labels::without_lines(&f.meeting.folder, Some(&(raw.into(), prepared.into())))
             .unwrap()
             .unwrap();
         let parsed: Labels = serde_json::from_slice(&kept).unwrap();
@@ -1729,5 +1732,36 @@ mod tests {
         labels.apply_routed(&mut routed);
         let who: Vec<_> = routed.original_lines().into_iter().map(|l| l.who).collect();
         assert_eq!(who, ["Priya", "Them"]);
+    }
+
+    #[test]
+    fn renaming_multi_part_reused_cluster_scopes_to_targeted_recorded_speaker() {
+        let raw = "[00:00:02.000] s1 (English): First\n[00:01:05.000] s1 (English): Second\n";
+        let rec = "[00:00:02.000] Ana (English): First\n[00:01:05.000] Ben (English): Second\n";
+        let rl = raw_lines(raw, 1000);
+        let cl = raw_lines(rec, 1000);
+        let t = Target {
+            shown: "Ana".into(),
+            raw_speaker: Some("s1".into()),
+            words: Words::of(rec),
+            diarization: Some(Diarization::of(raw)),
+        };
+        let mut labels = Labels::default();
+        labels.rename((&rl, &cl), &t, "Priya", Some("person-priya"));
+        let rendered = labels.render_with_raw(raw, rec.to_owned());
+        assert_eq!(
+            rendered,
+            "[00:00:02.000] Priya (English): First\n[00:01:05.000] Ben (English): Second\n"
+        );
+        assert_eq!(
+            labels
+                .line_people
+                .get(&2)
+                .and_then(|m| m.get("s1"))
+                .map(String::as_str),
+            Some("person-priya")
+        );
+        assert_eq!(labels.line_people.get(&65), None);
+        assert_eq!(labels.names.get("s1"), None);
     }
 }
