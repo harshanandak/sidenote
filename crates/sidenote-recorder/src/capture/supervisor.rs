@@ -365,6 +365,20 @@ impl AudioSource for Supervised {
     fn warning(&self) -> Option<TrackWarning> {
         self.silence.as_ref().and_then(SilencePolicy::warning)
     }
+
+    fn drain_pending(&mut self) -> Vec<Packet> {
+        let mut out: Vec<Packet> = self.drained.drain(..).collect();
+        if let Some(inner) = self.inner.as_mut() {
+            for mut packet in inner.drain_pending() {
+                if self.resumed_pending {
+                    packet.resumed = true;
+                    self.resumed_pending = false;
+                }
+                out.push(packet);
+            }
+        }
+        out
+    }
 }
 
 impl Drop for Supervised {

@@ -5,11 +5,13 @@
 
   "crates/sidenote-recorder/src/asr_client.rs": "5f519c2159537672484a6c39d2bcfb41123c5b3ff5045793570ee3a90f3bdded",
 
+  "crates/sidenote-recorder/src/capture/app_scope.rs": "042d7dc17e74c81f2cc8d338f87a3362b9df36f9e8be3686da873fedbc974579",
+
   "crates/sidenote-recorder/src/capture/pipewire.rs": "9c4396708fcc9148c8c8284abb03ceb4c4d48950562afac65b70b63b903f0a47",
 
   "crates/sidenote-recorder/src/capture/pipewire/graph.rs": "4babbee882a0dc55b2213f05e62b210659d9adae5e5eb68dde6d5e81f28ab270",
 
-  "crates/sidenote-recorder/src/capture/process_loopback.rs": "b2d3170e2e11ef9bfbbf1d2ded48330d66ac6a131247405ba53553f1f0f08711",
+  "crates/sidenote-recorder/src/capture/process_loopback.rs": "ae990c9e302ba1b6a2ae89993af26f91a3e232126fc209e51da00bcde9cf86a5",
 
   "crates/sidenote-recorder/src/capture/supervisor.rs": "ea705a6616ccc580945e85888acc652a729b9a6c0c24dac97339d0ad85160cdf",
 
@@ -23,7 +25,7 @@
 
   "crates/sidenote-recorder/src/models.rs": "8b25984a59854ad897e75d3ca6b64d9f2136e7da4d620617dd9a07d6c210e1d6",
 
-  "crates/sidenote-recorder/src/session.rs": "5ba47ed94f515f426aba769c9273a3356bd29f5f153a5aea8681b0bd60dffd40",
+  "crates/sidenote-recorder/src/session.rs": "ee8108946ef9af9c763fb9dc89ae9f20935aaefc3591e7e735ae054f55b80386",
 
   "crates/sidenote-recorder/src/session/retranscribe.rs": "a47764f35d29d729c24b442a0afb09359399f213c39392578502eb2841ac5d5d",
 
@@ -89,7 +91,7 @@
 
   "src/core/ask.rs": "87027aaf1b177ddf6d38b2f3b39c5ff64c056adf23a20c60c48f1fc351d177dc",
 
-  "src/core/ask_all.rs": "c69f4395973276b08b7fd1eb8751cd298c219ae77d1c4fb64817c7fa1a7e056a",
+  "src/core/ask_all.rs": "e1fd9513703bcd21b8f774de22f4d56b20b4a77bfed0f79c608ab0dde51870ed",
 
   "src/core/ask_options.rs": "9d43723aa5a20dd4e12b39ab01421cdd815e39614ae6df91735f6501feb2f50e",
 
@@ -211,7 +213,7 @@
 
   "src/core/meeting_router/inputs.rs": "6cfe7b902fc72d6ec7b24b80590cf95f2d906644622d28ff290d69f4ad2197c7",
 
-  "src/core/meeting_router/jobs.rs": "2180b6965f4439fba5f71a66c83a7c4688ba268a93a45d4c9333ee1cd18420a7",
+  "src/core/meeting_router/jobs.rs": "990e9587ce27794bc4b6233f83515f8a9c731d510904fcac4794a5a5345f753f",
 
   "src/core/meeting_router/jobs/handoff.rs": "72363e9e8d36f378a511d61bef70771c893c8ac2a19e07d104ee0af551924eec",
 
@@ -281,6 +283,8 @@
 
   "src/core/notes/knowledge_fixture_tests.rs": "04efccd8d570e86fe60d3fee224dd39903b22ca4ed7fd0486eb2fe71ccf06e8b",
 
+  "src/core/notes/partial.rs": "6b9a7a2e36a0f581dd34f422aa76d53cc1898299b8f3637a43b8d130e057f38f",
+
   "src/core/notes/queue.rs": "31d196f8e2e7c6039c4d47c12ce9efa035d4efd19a56d289be606a1853bcd25a",
 
   "src/core/notes/source.rs": "9d8254ca385ca626605954802ef193781b6d0c2f31193b997d828ae99a8c3a84",
@@ -293,7 +297,7 @@
 
   "src/core/notes/tests/attempt.rs": "25a8bc5a4befed14582042d18d40312f9a9c33f1bbdfc832367c80d31db32aef",
 
-  "src/core/notes/tests/corruption.rs": "46c2c136d70d391b418b8f7ebcb3153ca538dd1dea92cfeb0ae86d2d2f0f09c7",
+  "src/core/notes/tests/corruption.rs": "d48400d4db6732cee632c4d871402b3493162895cd902e406d29e246841ffc0b",
 
   "src/core/notes/tests/edited_summary.rs": "38401d29976c56363ce32955889c4f53cf418dc11c99f6ba325fffade16235cb",
 
@@ -301,9 +305,11 @@
 
   "src/core/notes/tests/idle.rs": "5a9f7e399354226ebbcd7e416864bdc7d5b25360d0332e3156aaaa6347486331",
 
+  "src/core/notes/tests/partial.rs": "33ef00b9829ded0eed02323159c9ea05b4853eda09e9a52ce492c65eb7626346",
+
   "src/core/notes/tests/passes.rs": "9dd4532e83041496af279c83077c7f927a2362103fbeacf46251e3e854b51665",
 
-  "src/core/notes/tests/review.rs": "857fcf69160dfae6a0741873e6ce298b255b0f35dff05969f61510fccb2487fd",
+  "src/core/notes/tests/review.rs": "756f7083c89b1ffee3d99e85777e0d395a6eb56872c4031fca7f7df9ce51d9ad",
 
   "src/core/notes/tests/routing.rs": "c6baec4837e12da2be5af49ecb96495c6f87f69d54e4ef61ca71676c46e6c62b",
 
@@ -327,7 +333,7 @@
 
   "src/core/orgs/migrate.rs": "9ccbcad77a56d9ffdfb869b851f489151a534e77e18308fa2e8bf8dc36a10111",
 
-  "src/core/orgs/mod.rs": "b4b8c2435e59fa9382f6ec8fe8a169216916ab4b41e73344c6702344b793ba69",
+  "src/core/orgs/mod.rs": "88530e39a3272b8306747b2d3767fc6ff68eb72e303cf39445983b6657105c02",
 
   "src/core/orgs/tests.rs": "af543f05a9efab52485b87ae55508efb2f61c1f9057ce929cfa6dc836d6c1beb",
 
@@ -575,7 +581,7 @@
 
   "src/ui/import.rs": "533ddaa7c3ef42fa5ebe90a5f63335fa0ef914311e9ab1578ba2383e55dca112",
 
-  "src/ui/live.rs": "760bf58e42b1ae9ab438211c0bc638db47c7996b96ee91e532d92075f8472573",
+  "src/ui/live.rs": "f748e5df92ca508e827f0a1f8ae30f3f4e32d1e54b647d8592fa753e605768ea",
 
   "src/ui/live/parts.rs": "328cfb640e663edc52a450ab2a634ce7f49c761b900ba0dd8c94de461bb55f7d",
 
@@ -597,7 +603,7 @@
 
   "src/ui/mod.rs": "b35f228ea146ec4174e11c63e24de5ca55275aa8203bc839c0df4fb0e720e106",
 
-  "src/ui/models.rs": "e232d9c92e1a25e6fe822a69ff9d6782c29b3dfb41865ad73afdb3159f3e0425",
+  "src/ui/models.rs": "23011ae910165577626f000689472ab71a8d87777b1868014d1f079a66d05abb",
 
   "src/ui/notes_status.rs": "3197486a1ee1faf45d31ea788a2c8440e276d6dd99869b3bc3d17bae0f8a07d1",
 

@@ -82,6 +82,14 @@ impl State {
         false
     }
 
+    /// True when no toast is on screen, so a waiting toast may take the slot.
+    pub(in crate::ui) fn toast_slot_free(&self) -> bool {
+        self.toast.is_none()
+            && self.delete_ui.undo.is_none()
+            && self.memory.settle_toast_action.is_none()
+            && !self.memory.bulk_toast_action
+    }
+
     fn meeting_by_id(&self, id: &str) -> Option<&Meeting> {
         self.meetings.iter().find(|m| m.id == id)
     }

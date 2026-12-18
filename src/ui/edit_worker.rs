@@ -5,9 +5,9 @@ use super::{Event, State, tasks::TickAttempt};
 use serde_json::Value;
 use sidenote::core::{
     self, TaskStore,
-    memory::{MemoryRecord, MemoryStore},
+    memory::{MemoryRecord, MemoryStore, RevisionRequest},
 };
-use std::{collections::VecDeque, io, path::PathBuf, sync::mpsc::Sender};
+use std::{collections::VecDeque, io, path::PathBuf, sync::Arc, sync::mpsc::Sender};
 
 /// One save runs; the rest wait in the order they were made. Each job already carries what it
 /// needs and merges against the file when it runs, so running them one after another gives the
@@ -113,6 +113,7 @@ pub enum Target {
     Checkbox(TickAttempt),
     Task(String, usize, u64),
     Memory(String, u64),
+    MemoryComment(String),
 }
 impl Target {
     fn matches(&self, s: &State) -> bool {
@@ -121,6 +122,7 @@ impl Target {
             Self::Memory(id, session) => {
                 s.memory.editor_generation == *session && s.memory.cursor.as_ref() == Some(id)
             }
+            Self::MemoryComment(id) => s.memory.comment_for.as_ref() == Some(id),
             Self::Task(row, index, session) => {
                 s.tasks.editor_generation == *session
                     && s.tasks.panel == Some(super::tasks::Panel::Task((row.clone(), *index)))
@@ -128,6 +130,9 @@ impl Target {
         }
     }
 }
+pub(super) type StoreAction = Box<dyn FnOnce(&TaskStore) -> io::Result<()> + Send>;
+pub(super) type ProjectsAction = Box<dyn FnOnce(&TaskStore) -> io::Result<core::Projects> + Send>;
+
 pub enum Job {
     Company {
         root: PathBuf,
@@ -190,6 +195,29 @@ pub enum Job {
         text: String,
         session: u64,
     },
+    /// Staged Slice 3.0 routing hub job for People/Team graph edits (`3a`, `3c`).
+    #[allow(dead_code)]
+    Graph {
+        store: TaskStore,
+        run: StoreAction,
+    },
+    /// Staged Slice 3.0 routing hub job for Organization edits (`3b`).
+    #[allow(dead_code)]
+    Org {
+        store: TaskStore,
+        run: StoreAction,
+    },
+    /// Staged Slice 3.0 routing hub job for Project metadata edits (`4a`, `4b`).
+    #[allow(dead_code)]
+    ProjectMeta {
+        store: TaskStore,
+        run: ProjectsAction,
+    },
+    MemoryComment {
+        store: MemoryStore,
+        id: String,
+        comment: String,
+    },
 }
 impl Job {
     fn checkbox(&self) -> Option<&TickAttempt> {
@@ -207,7 +235,10 @@ impl Job {
             | Self::V2 { .. }
             | Self::Grouping { .. }
             | Self::TeamEdit { .. }
-            | Self::Redo { .. } => Target::Tick,
+            | Self::Redo { .. }
+            | Self::Graph { .. }
+            | Self::Org { .. }
+            | Self::ProjectMeta { .. } => Target::Tick,
             Self::Move { .. } => self
                 .checkbox()
                 .cloned()
@@ -219,6 +250,7 @@ impl Job {
                 ..
             } => Target::Task(row.clone(), *index, *session),
             Self::Memory { base, session, .. } => Target::Memory(base.id.clone(), *session),
+            Self::MemoryComment { id, .. } => Target::MemoryComment(id.clone()),
         }
     }
 }
@@ -261,6 +293,14 @@ pub enum Completion {
         session: u64,
         result: Result<Box<core::EditView<MemoryRecord>>, SaveError>,
     },
+    Graph(Result<Arc<core::graph::GraphSnapshot>, String>),
+    Org(Result<Arc<core::orgs::OrgsSnapshot>, String>),
+    ProjectMeta(Result<Box<core::Projects>, String>),
+    MemoryComment {
+        id: String,
+        comment: String,
+        result: Result<Option<RevisionRequest>, String>,
+    },
     Failed(Target),
 }
 impl Completion {
@@ -272,7 +312,10 @@ impl Completion {
             | Self::Preferences { .. }
             | Self::V2 { .. }
             | Self::Move { .. }
-            | Self::Redo(_) => Target::Tick,
+            | Self::Redo(_)
+            | Self::Graph(_)
+            | Self::Org(_)
+            | Self::ProjectMeta(_) => Target::Tick,
             Self::Task {
                 row,
                 index,
@@ -280,6 +323,7 @@ impl Completion {
                 ..
             } => Target::Task(row.clone(), *index, *session),
             Self::Memory { id, session, .. } => Target::Memory(id.clone(), *session),
+            Self::MemoryComment { id, .. } => Target::MemoryComment(id.clone()),
             Self::Failed(t) => t.clone(),
         }
     }
@@ -539,6 +583,31 @@ impl State {
                             result,
                         }
                     }
+                    Job::Graph { store, run } => Completion::Graph(
+                        run(&store)
+                            .and_then(|()| store.graph_snapshot())
+                            .map_err(hub_error),
+                    ),
+                    Job::Org { store, run } => Completion::Org(
+                        run(&store)
+                            .and_then(|()| store.orgs_snapshot())
+                            .map_err(hub_error),
+                    ),
+                    Job::ProjectMeta { store, run } => {
+                        Completion::ProjectMeta(run(&store).map(Box::new).map_err(hub_error))
+                    }
+                    Job::MemoryComment { store, id, comment } => {
+                        let result = store.comment_proposal(&id, &comment).map_err(|e| {
+                            core::validation_message(&e)
+                                .map(str::to_string)
+                                .unwrap_or_else(|| SaveError::from(&e).message().into())
+                        });
+                        Completion::MemoryComment {
+                            id,
+                            comment,
+                            result,
+                        }
+                    }
                 };
                 guard.finish(completion);
             });
@@ -551,6 +620,7 @@ impl State {
             self.edit_busy = true;
             self.start_edit(next);
         }
+        self.memory_close_after_edit();
     }
     fn apply_completion(&mut self, completion: Completion) {
         if !completion.target().matches(self) {
@@ -783,16 +853,70 @@ impl State {
                     if self.memory.edit.text == text {
                         self.memory.editing = false;
                         self.memory.edit = Default::default();
+                        self.memory.edit_sent = None;
                     }
                 }
                 Err(e) => {
-                    self.memory.errors.insert(id, e.message().into());
+                    let msg = e.message().to_string();
+                    self.memory.errors.insert(id, msg.clone());
+                    self.memory_close_note_error(msg);
                 }
             },
+            Completion::MemoryComment {
+                id,
+                comment,
+                result,
+            } => match result {
+                Ok(request) => {
+                    self.memory.errors.remove(&id);
+                    if self.memory.comment_for.as_deref() == Some(id.as_str())
+                        && self.memory.comment.text == comment
+                    {
+                        self.memory.cancel_comment();
+                    }
+                    if !self.memory.close_guard.saving {
+                        self.refresh_memory(false);
+                        if let Some(request) = request {
+                            self.start_rewrite(&id, request);
+                        }
+                    }
+                }
+                Err(error) => {
+                    self.memory.errors.insert(id, error.clone());
+                    self.memory_close_note_error(error);
+                }
+            },
+            Completion::Graph(result) => match result {
+                Ok(snapshot) => {
+                    self.graph = snapshot;
+                    self.notice = None;
+                }
+                Err(error) => self.notice = Some(error),
+            },
+            Completion::Org(result) => match result {
+                Ok(snapshot) => {
+                    self.orgs = snapshot;
+                    self.notice = None;
+                }
+                Err(error) => self.notice = Some(error),
+            },
+            Completion::ProjectMeta(result) => match result {
+                Ok(projects) => {
+                    self.tasks.projects = *projects;
+                    self.refresh_areas();
+                    self.notice = None;
+                }
+                Err(error) => self.notice = Some(error),
+            },
             Completion::Failed(Target::Memory(id, _)) => {
-                self.memory
-                    .errors
-                    .insert(id, SaveError::WorkerStopped.message().into());
+                let msg = SaveError::WorkerStopped.message().to_string();
+                self.memory.errors.insert(id, msg.clone());
+                self.memory_close_note_error(msg);
+            }
+            Completion::Failed(Target::MemoryComment(id)) => {
+                let msg = SaveError::WorkerStopped.message().to_string();
+                self.memory.errors.insert(id, msg.clone());
+                self.memory_close_note_error(msg);
             }
             Completion::Failed(Target::Task(..)) => {
                 self.tasks.edit_failed = true;
@@ -801,6 +925,12 @@ impl State {
         }
         self.request_refresh();
     }
+}
+
+fn hub_error(e: io::Error) -> String {
+    core::validation_message(&e)
+        .map(str::to_string)
+        .unwrap_or_else(|| SaveError::from(&e).message().into())
 }
 
 #[cfg(test)]
@@ -915,5 +1045,87 @@ mod tests {
         assert_eq!(q.submit(4), None);
         assert_eq!(q.finish(), Some(4));
         assert_eq!(q.finish(), None);
+    }
+
+    #[test]
+    fn hub_jobs_update_graph_org_and_project_meta_snapshots() {
+        use crate::ui::{Event, State};
+        use sidenote::core::TaskStore;
+        use std::{fs, time::Duration};
+
+        let root = tempfile::tempdir().unwrap();
+        let dev = serde_json::json!({"id": "1".repeat(32), "name": "dev-1"});
+        fs::write(
+            root.path().join("device.json"),
+            serde_json::to_vec(&dev).unwrap(),
+        )
+        .unwrap();
+        let store = TaskStore::new(root.path().to_path_buf());
+        store
+            .update_projects(|p| p.projects.push("Alpha".into()))
+            .unwrap();
+        let alpha_id = sidenote::core::areas::project_id("Alpha");
+        let detect = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
+        let mut state = State::new_in(
+            Some(sidenote::core::StateStore::new(root.path().to_path_buf())),
+            false,
+        );
+        crate::ui::hex::SKIP_INSTALL_DETECT.set(detect);
+
+        state.publish_edit(super::Job::Graph {
+            store: store.clone(),
+            run: Box::new(|ts| {
+                ts.update_graph(
+                    sidenote::core::graph::key::<sidenote::core::graph::PersonName>(&["p1"])?,
+                    |n| n.display_name = "Avery".into(),
+                )
+                .map(drop)
+            }),
+        });
+        state.publish_edit(super::Job::Org {
+            store: store.clone(),
+            run: Box::new(|ts| ts.update_org("o1", |o| o.name = "Acme".into()).map(drop)),
+        });
+        let pin_id = alpha_id.clone();
+        state.publish_edit(super::Job::ProjectMeta {
+            store: store.clone(),
+            run: Box::new(move |ts| {
+                ts.update_project_pin(&pin_id, |p| {
+                    p.pinned = true;
+                    p.pin_order = Some(1);
+                })
+            }),
+        });
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let mut done = 0;
+        while done < 3 {
+            let rem = deadline.saturating_duration_since(std::time::Instant::now());
+            if let Event::Edited(completion) = state
+                .events_rx
+                .recv_timeout(rem)
+                .expect("hub edit completion")
+            {
+                state.edit_finished(completion);
+                done += 1;
+            }
+        }
+        assert!(!state.edit_busy);
+        assert!(
+            state.notice.is_none(),
+            "unexpected notice: {:?}",
+            state.notice
+        );
+        assert_eq!(state.graph.person_names["p1"].data.display_name, "Avery");
+        assert_eq!(state.orgs.orgs["o1"].data.name, "Acme");
+        let cat = state.tasks.projects.area_catalog().unwrap();
+        assert!(
+            cat.project_meta[&alpha_id]
+                .pin
+                .as_ref()
+                .unwrap()
+                .data
+                .pinned
+        );
     }
 }

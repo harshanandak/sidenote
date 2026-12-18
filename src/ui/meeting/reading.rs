@@ -2,6 +2,7 @@
 #[cfg(test)]
 use super::note_frame::title_style;
 use super::*;
+use crate::ui::kit::tokens::{Radius, Space};
 use crate::ui::roles::{CONTROL, META, READ};
 use crate::ui::{icons, kit::motion, notes_status, rows, tasks, widgets};
 use rune::KeyEvent;
@@ -457,6 +458,27 @@ fn point(s: &State, pt: &Point, origin: String, timed: bool, p: Palette) -> El {
     line
 }
 
+fn partial_point(pt: &core::notes::partial::Point, origin: String, p: Palette) -> El {
+    let decided = pt.kind == "decided";
+    let reply = pt.kind == "response";
+    let ink = if reply { p.body } else { p.ink };
+    let body = (if decided { READ.bold() } else { READ })
+        .wrap(&pt.text, ink)
+        .key(format!("partial-point-text-{origin}"))
+        .selectable(true)
+        .w_full();
+    row()
+        .key(format!("partial-point-{origin}"))
+        .w_full()
+        .gap(POINT_GAP)
+        .py(if reply { Space::X1 } else { Space::X2 })
+        .pl(if reply { MARKER + POINT_GAP } else { Space::X0 })
+        .radius(Radius::SEGMENT_COMPACT_ITEM)
+        .items_start()
+        .child(bullet(&pt.kind, &origin, p))
+        .child(body.grow(1.0).min_w(Space::X0))
+}
+
 /// A topic's points as (summary index, point): decisions, then facts, then open points, each
 /// group in the summary's order. A reply travels with the row before it, so a reply to a decision
 /// stays under that decision. The index stays the summary's, so row keys and the way back from
@@ -566,6 +588,56 @@ fn narrative(
     };
     body = body.children(top_banner.map(|banner| banner.mb(crate::ui::kit::tokens::Space::X16)));
     body = body.children(crate::ui::live::recording_note(s, p));
+    if let Some(partial) = super::partial::shown(s, m) {
+        body = body.child(
+            roles::META
+                .wrap(super::partial::UNFINISHED_NOTICE, p.soft)
+                .key("partial-summary-notice")
+                .role("status")
+                .mb(Space::X12),
+        );
+        if let Some(title) = super::partial::preview_title(m, partial) {
+            let has_body = !partial.context.is_empty() || !partial.topics.is_empty();
+            body = body.child(
+                roles::COMPACT_SECTION
+                    .wrap(title, p.ink)
+                    .key("partial-summary-title")
+                    .selectable(true)
+                    .mb(if has_body { Space::X12 } else { Space::X0 }),
+            );
+        }
+        let mut first = true;
+        let mut heading =
+            |label: &str, key, first| visit.heading(sections, label, key, first, None, p);
+        if !partial.context.is_empty() {
+            body = body
+                .child(heading("Context", "partial-sec-context".into(), first))
+                .child(
+                    READ.wrap(partial.context.join(" "), p.body)
+                        .key("partial-ctx-0")
+                        .selectable(true),
+                );
+            first = false;
+        }
+        for (ti, topic) in partial.topics.iter().enumerate() {
+            body = body.child(heading(
+                &topic.title,
+                format!("partial-topic-{}", ti + 1),
+                first,
+            ));
+            first = false;
+            for (pi, pt) in topic.points.iter().enumerate() {
+                body = body.child(
+                    partial_point(pt, format!("partial-pt-{ti}-{pi}"), p).mt(if pi == 0 {
+                        Space::X0
+                    } else {
+                        Space::X4
+                    }),
+                );
+            }
+        }
+        return body;
+    }
     let draft = draft_summary(m);
     let summary = draft.as_ref().unwrap_or(&m.summary);
     let steps: Vec<_> = next_steps(s, m).collect();
@@ -3879,5 +3951,272 @@ mod tests {
             assert!(generate[1] + generate[3] <= pill[1]);
         }
         isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn partial_summary_shows_while_running_and_replaces_with_checked_summary() {
+        if reading_test_in_parent(
+            "partial_summary_shows_while_running_and_replaces_with_checked_summary",
+        ) {
+            return;
+        }
+        let id = header_fixture(210, false, false, None);
+        let mut rt = reading_page(&id, 1320.0, None);
+        assert_isolated_catalog(&rt, &[&id]);
+        let draft_text = core::notes::partial::Text {
+            title: "Lantern workshop prep".into(),
+            context: vec!["The paper rolls arrived early.".into()],
+            topics: vec![core::notes::partial::Topic {
+                title: "Supplies".into(),
+                points: vec![
+                    core::notes::partial::Point {
+                        kind: "decided".into(),
+                        text: "Use cedar frames for the first batch.".into(),
+                    },
+                    core::notes::partial::Point {
+                        kind: "fact".into(),
+                        text: "Glue dries in twenty minutes.".into(),
+                    },
+                ],
+            }],
+        };
+        rt.update(|s, _| {
+            s.ai_notes.jobs.insert(
+                id.clone(),
+                crate::ui::notes_status::Job {
+                    state: core::notes::JobState::Running,
+                    ..crate::ui::notes_status::Job::queued()
+                },
+            );
+            s.meeting_ui
+                .partial
+                .set_scene(id.clone(), draft_text.clone());
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+
+        assert_eq!(
+            element(&rt, "meeting-writing-notes").text.as_deref(),
+            Some("Writing notes")
+        );
+        assert_eq!(
+            element(&rt, "partial-summary-notice").text.as_deref(),
+            Some(super::partial::UNFINISHED_NOTICE)
+        );
+        assert_eq!(
+            element(&rt, "partial-summary-title").text.as_deref(),
+            Some("Lantern workshop prep")
+        );
+        assert_eq!(
+            element(&rt, "partial-ctx-0").text.as_deref(),
+            Some("The paper rolls arrived early.")
+        );
+        assert_eq!(
+            element(&rt, "partial-point-text-partial-pt-0-0")
+                .text
+                .as_deref(),
+            Some("Use cedar frames for the first batch.")
+        );
+        section_absent(&rt, "meeting-next-steps");
+        section_absent(&rt, "meeting-tasks-column");
+        assert!(
+            rt.elements().iter().all(|el| el
+                .key
+                .as_deref()
+                .is_none_or(|k| !k.starts_with("meeting-source-"))),
+            "partial summary must not render source links"
+        );
+        let meeting = rt.state.meetings.iter().find(|m| m.id == id).unwrap();
+        assert!(!meeting.has_summary());
+        assert!(meeting.summary.topics.is_empty());
+        assert!(rt.state.tasks.all.iter().all(|t| t.meeting_id != id));
+        let exported = core::export::notes_markdown(meeting);
+        assert!(!exported.contains("Lantern workshop prep"));
+        assert!(!exported.contains("cedar frames"));
+
+        let checked_raw = serde_json::json!({
+            "title": "Lantern workshop plan",
+            "context": ["Checked context after review."],
+            "topics": [{
+                "title": "Final schedule",
+                "points": [{"type": "decided", "text": "Open doors at ten."}]
+            }]
+        })
+        .to_string();
+        let checked_summary: core::Summary = serde_json::from_str(&checked_raw).unwrap();
+        rt.update(|s, _| {
+            s.ai_notes.jobs.insert(
+                id.clone(),
+                crate::ui::notes_status::Job {
+                    state: core::notes::JobState::Done {
+                        fallback: false,
+                        tasks_failed: false,
+                    },
+                    ..crate::ui::notes_status::Job::queued()
+                },
+            );
+            let meeting = s.meetings.iter_mut().find(|m| m.id == id).unwrap();
+            meeting.title = checked_summary.title.clone();
+            meeting.summary = checked_summary.clone();
+            meeting.summary_raw = checked_raw.clone();
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+
+        section_absent(&rt, "partial-summary-notice");
+        section_absent(&rt, "partial-summary-title");
+        section_absent(&rt, "partial-point-partial-pt-0-0");
+        assert_eq!(
+            element(&rt, "ctx-0").text.as_deref(),
+            Some("Checked context after review.")
+        );
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn partial_summary_disappears_on_failure_and_keeps_earlier_saved_summary() {
+        if reading_test_in_parent(
+            "partial_summary_disappears_on_failure_and_keeps_earlier_saved_summary",
+        ) {
+            return;
+        }
+        let id = header_fixture(211, false, true, None);
+        let mut rt = reading_page(&id, 1320.0, None);
+        assert_isolated_catalog(&rt, &[&id]);
+        let original_context = rt
+            .state
+            .meetings
+            .iter()
+            .find(|m| m.id == id)
+            .unwrap()
+            .summary
+            .context
+            .clone();
+        rt.update(|s, _| {
+            s.ai_notes.jobs.insert(
+                id.clone(),
+                crate::ui::notes_status::Job {
+                    state: core::notes::JobState::Running,
+                    ..crate::ui::notes_status::Job::queued()
+                },
+            );
+            s.meeting_ui.partial.set_scene(
+                id.clone(),
+                core::notes::partial::Text {
+                    title: "Temporary rewrite".into(),
+                    context: vec!["Unfinished rerun line.".into()],
+                    topics: Vec::new(),
+                },
+            );
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+        assert_eq!(
+            element(&rt, "partial-ctx-0").text.as_deref(),
+            Some("Unfinished rerun line.")
+        );
+
+        rt.update(|s, _| {
+            s.ai_notes.jobs.insert(
+                id.clone(),
+                crate::ui::notes_status::Job {
+                    state: core::notes::JobState::BackendError {
+                        next_try_ms: None,
+                        exit: Some(1),
+                    },
+                    ..crate::ui::notes_status::Job::queued()
+                },
+            );
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+
+        section_absent(&rt, "partial-summary-notice");
+        section_absent(&rt, "partial-ctx-0");
+        let meeting = rt.state.meetings.iter().find(|m| m.id == id).unwrap();
+        assert_eq!(meeting.summary.context, original_context);
+        assert!(element(&rt, "ctx-0").text.is_some());
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn partial_summary_probe_skips_unchanged_reads_and_clears_on_cancel_and_crash() {
+        let dir = std::env::temp_dir().join(format!(
+            "sidenote-partial-probe-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        let partial_dir = dir.join("local/notes-partial");
+        std::fs::create_dir_all(&partial_dir).unwrap();
+        let id = "1800000000212-1";
+        let path = partial_dir.join(format!("{id}.json"));
+
+        let mut probe = super::partial::Probe::<u64>::new(dir.clone(), id.into());
+        for _ in 0..5 {
+            assert_eq!(probe.step_with(|| Ok((None, None)), |_| true), None);
+        }
+        assert_eq!(probe.reads(), 0);
+
+        let first = core::notes::partial::Text {
+            title: "Bridge review".into(),
+            context: vec!["Load checks started.".into()],
+            topics: Vec::new(),
+        };
+        std::fs::write(&path, br#"{"step":1}"#).unwrap();
+        assert_eq!(probe.step_with(|| Err(()), |_| true), None);
+        assert_eq!(probe.reads(), 1);
+        assert_eq!(
+            probe.step_with(|| Ok((Some(first.clone()), Some(7))), |_| true),
+            Some(Some(first.clone()))
+        );
+        assert_eq!(probe.reads(), 2);
+
+        for _ in 0..5 {
+            assert_eq!(
+                probe.step_with(|| panic!("must not re-read unchanged file"), |a| *a == 7),
+                None
+            );
+        }
+        assert_eq!(probe.reads(), 2);
+
+        std::fs::write(&path, br#"{"step":1,"pad":"longer"}"#).unwrap();
+        assert_eq!(
+            probe.step_with(|| Ok((Some(first.clone()), Some(7))), |_| true),
+            None
+        );
+        assert_eq!(probe.reads(), 3);
+
+        let second = core::notes::partial::Text {
+            title: "Bridge review".into(),
+            context: vec!["Load checks started.".into(), "Deck bolts verified.".into()],
+            topics: Vec::new(),
+        };
+        std::fs::write(&path, br#"{"step":2,"pad":"longer-still"}"#).unwrap();
+        assert_eq!(
+            probe.step_with(|| Ok((Some(second.clone()), Some(7))), |_| true),
+            Some(Some(second.clone()))
+        );
+        assert_eq!(probe.reads(), 4);
+
+        assert_eq!(
+            probe.step_with(|| panic!("cancel must clear without re-reading"), |_| false),
+            Some(None)
+        );
+        assert_eq!(probe.reads(), 4);
+
+        let mut real_probe = super::partial::Probe::new(dir.clone(), id.into());
+        assert_eq!(real_probe.step(), None);
+        assert_eq!(real_probe.reads(), 1);
+
+        let mut preview = super::partial::Preview::default();
+        assert!(!preview.sync(None, &dir, None));
+        assert!(preview.watching_id().is_none());
+        assert!(preview.apply(id.into(), 0, Some(first.clone())));
+        assert!(!preview.apply(id.into(), 0, Some(first.clone())));
+        assert!(!preview.apply(id.into(), 99, Some(second)));
+        assert!(preview.sync(None, &dir, None));
+        assert!(preview.watching_id().is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

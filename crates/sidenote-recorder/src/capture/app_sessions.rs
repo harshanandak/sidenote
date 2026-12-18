@@ -15,11 +15,13 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
 };
 use windows::core::Interface;
 
+use super::app_scope::app_id;
 use super::audio_source::SourceEntry;
 
 /// The pids with an active (`AudioSessionStateActive`) session on any active
-/// render endpoint, Sidenote's own pid excluded.
-fn active_session_pids() -> Result<Vec<u32>, String> {
+/// render endpoint. Fails when any of them cannot be read: a missing one could
+/// be another app playing inside the chosen app's tree.
+pub(super) fn active_session_pids() -> Result<Vec<u32>, String> {
     struct ComGuard(bool);
     impl Drop for ComGuard {
         fn drop(&mut self) {
@@ -31,9 +33,9 @@ fn active_session_pids() -> Result<Vec<u32>, String> {
             }
         }
     }
+    let unread = |error| format!("could not read the audio sessions: {error}");
     // SAFETY: Joins this thread to the multithreaded apartment. RPC_E_CHANGED_MODE is an error and leaves the caller's existing apartment untouched.
     let _com = ComGuard(unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok());
-    let own_pid = std::process::id();
     // SAFETY: Plain COM calls on interfaces this function owns.
     unsafe {
         let enumerator: IMMDeviceEnumerator =
@@ -48,30 +50,21 @@ fn active_session_pids() -> Result<Vec<u32>, String> {
             .map_err(|error| format!("could not count audio endpoints: {error}"))?;
         let mut pids = Vec::new();
         for index in 0..count {
-            let Ok(device) = devices.Item(index) else {
-                continue;
-            };
-            let Ok(manager) = device.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None) else {
-                continue;
-            };
-            let Ok(sessions) = manager.GetSessionEnumerator() else {
-                continue;
-            };
-            let Ok(session_count) = sessions.GetCount() else {
-                continue;
-            };
-            for session in 0..session_count {
-                let Ok(control) = sessions.GetSession(session) else {
-                    continue;
-                };
-                if control.GetState().ok() != Some(AudioSessionStateActive) {
+            let sessions = devices
+                .Item(index)
+                .and_then(|device| device.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None))
+                .and_then(|manager| manager.GetSessionEnumerator())
+                .map_err(unread)?;
+            for session in 0..sessions.GetCount().map_err(unread)? {
+                let control = sessions.GetSession(session).map_err(unread)?;
+                if control.GetState().map_err(unread)? != AudioSessionStateActive {
                     continue;
                 }
-                if let Ok(control) = control.cast::<IAudioSessionControl2>()
-                    && let Ok(pid) = control.GetProcessId()
-                    && pid != 0
-                    && pid != own_pid
-                {
+                let pid = control
+                    .cast::<IAudioSessionControl2>()
+                    .and_then(|control| control.GetProcessId())
+                    .map_err(unread)?;
+                if pid != 0 {
                     pids.push(pid);
                 }
             }
@@ -162,15 +155,17 @@ const SYSTEM_EXECUTABLES: [&str; 4] =
 /// Whether `child` is a known helper of `parent`, so its audio belongs to
 /// the parent's app: a WebView2 helper such as the new Teams' or Outlook's
 /// children is its host app, and a browser's own children share its executable.
-fn is_helper_of(child: &str, parent: &str) -> bool {
-    child.eq_ignore_ascii_case("msedgewebview2.exe") || child.eq_ignore_ascii_case(parent)
+fn is_helper_of(child: &RunningProcess, parent: &RunningProcess) -> bool {
+    let id = |process: &RunningProcess| process_path(process.pid).map(|path| app_id(&path));
+    !capturable_application(&child.name)
+        || (child.name.eq_ignore_ascii_case(&parent.name) && id(child) == id(parent))
 }
 
 /// Whether an executable can name one capturable app. A WebView2 helper no
 /// host claimed would capture every WebView2 app on the computer, so it never
 /// lists as an app of its own.
-pub(crate) fn capturable_application(id: &str) -> bool {
-    !id.eq_ignore_ascii_case("msedgewebview2.exe")
+fn capturable_application(executable: &str) -> bool {
+    !executable.eq_ignore_ascii_case("msedgewebview2.exe")
 }
 
 /// Whether `parent` demonstrably started before `child`, so a recycled pid
@@ -208,7 +203,7 @@ pub(crate) fn resolve_application_pid(
         {
             break;
         }
-        if !is_helper_of(&processes[child_index].name, &processes[parent_index].name) {
+        if !is_helper_of(&processes[child_index], &processes[parent_index]) {
             break;
         }
         if processes[child_index].started.is_none() {
@@ -229,19 +224,8 @@ pub(crate) fn resolve_application_pid(
     app
 }
 
-/// `pid`'s executable file name, lowercased, and its file stem as a display
-/// name.
-pub(crate) fn process_application(pid: u32) -> Option<(String, String)> {
-    let path = process_path(pid)?;
-    let executable = path.file_name()?.to_string_lossy().to_ascii_lowercase();
-    let name = path
-        .file_stem()
-        .map(|stem| stem.to_string_lossy().into_owned())
-        .unwrap_or_else(|| executable.clone());
-    Some((executable, name))
-}
-
-fn process_path(pid: u32) -> Option<std::path::PathBuf> {
+/// `pid`'s executable.
+pub(super) fn process_path(pid: u32) -> Option<std::path::PathBuf> {
     use windows::Win32::Foundation::CloseHandle;
     use windows::Win32::System::Threading::{
         OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -268,8 +252,12 @@ fn process_path(pid: u32) -> Option<std::path::PathBuf> {
 /// The applications with an active render session now. A WebView2 helper is
 /// its host app, and a browser's own children share its executable, so the new
 /// Teams is listed as `ms-teams.exe` and captured with its whole tree. A
-/// WebView2 helper with no host in the snapshot is not listed at all.
+/// WebView2 helper with no host in the snapshot is not listed at all, and a
+/// Windows that cannot capture one app lists none.
 pub(crate) fn playing_apps() -> Vec<SourceEntry> {
+    if !super::process_loopback::supported() {
+        return Vec::new();
+    }
     let Ok(pids) = active_session_pids() else {
         return Vec::new();
     };
@@ -281,12 +269,17 @@ pub(crate) fn playing_apps() -> Vec<SourceEntry> {
         if app == own_pid {
             continue;
         }
-        let Some((id, name)) = process_application(app) else {
+        let Some(path) = process_path(app) else {
             continue;
         };
-        if !capturable_application(&id) {
+        let (Some(file), Some(stem)) = (path.file_name(), path.file_stem()) else {
+            continue;
+        };
+        if !capturable_application(&file.to_string_lossy()) {
             continue;
         }
+        let id = app_id(&path);
+        let name = stem.to_string_lossy().into_owned();
         if !apps.iter().any(|app| app.id == id) {
             apps.push(SourceEntry { id, name });
         }

@@ -384,6 +384,11 @@ pub(in crate::ui) fn job_in_progress(s: &State, m: &Meeting) -> bool {
     job(s, m).is_some_and(|job| matches!(job.state, JobState::Queued | JobState::Running))
 }
 
+pub(in crate::ui) fn job_running(s: &State, m: &Meeting) -> bool {
+    !s.pending_notes_submissions.contains_key(&m.id)
+        && job(s, m).is_some_and(|job| job.state == JobState::Running)
+}
+
 pub(in crate::ui) struct MeetingBanner {
     pub element: El,
     pub error: bool,

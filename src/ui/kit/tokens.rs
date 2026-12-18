@@ -94,6 +94,20 @@ impl Elevation {
     pub const FLOAT_BLUR: f32 = 24.0;
     pub const FLOAT_UP_Y: f32 = -6.0;
     pub const FLOAT_UP_BLUR: f32 = 28.0;
+    pub const EDGE_FADE_BLUR: f32 = 14.0;
+    pub const EDGE_FADE_SPREAD: f32 = 4.0;
+    pub const EDGE_FADE_ALPHA: f32 = 0.84;
+
+    pub fn edge_fade(bg: Color) -> Shadow {
+        Shadow {
+            x: 0.0,
+            y: 0.0,
+            blur: Self::EDGE_FADE_BLUR,
+            spread: Self::EDGE_FADE_SPREAD,
+            color: bg.alpha(Self::EDGE_FADE_ALPHA),
+            inset: false,
+        }
+    }
 
     pub const fn ring(line: Color) -> Shadow {
         Shadow {

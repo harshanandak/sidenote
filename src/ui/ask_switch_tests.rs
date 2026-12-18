@@ -3548,12 +3548,22 @@ fn assert_ask_bar_edge(
     assert!(rt.instances.iter().any(matches));
     assert_eq!(paint.radii[0], 24.0);
     let pose = rt.presented_pose("ask-wrap").unwrap();
-    let [layer] = pose.shadows() else {
-        panic!("missing pill shadow");
+    let [layer, edge] = pose.shadows() else {
+        panic!("missing pill shadow and edge fade");
     };
     assert_eq!(
         (layer.y, layer.blur, layer.color),
         (shadow.0, shadow.1, p.shadow)
+    );
+    let expected_edge = crate::ui::kit::tokens::Elevation::edge_fade(p.bg);
+    assert_eq!(
+        (edge.y, edge.blur, edge.spread, edge.color),
+        (
+            expected_edge.y,
+            expected_edge.blur,
+            expected_edge.spread,
+            expected_edge.color,
+        )
     );
 }
 
@@ -7333,7 +7343,7 @@ fn meeting_status_shows_language_facts_and_the_settings_link() {
     let texts: Vec<_> = elements.iter().filter_map(|e| e.text.as_deref()).collect();
     // S4 status change: these facts were only inside the popover; now they are visible in the status control.
     assert!(texts.contains(&"English-only transcript. Hindi or Telugu parts may be missing."));
-    assert!(texts.contains(&"Hindi and Telugu models are not installed yet; download them once in Settings, Models (about 567 MB). 2 of 4 ready. Notes use the captured Hex transcript."));
+    assert!(texts.contains(&"Hindi and Telugu models are not installed yet; download them once in Settings, Models (about 567 MB). 2 of 4 ready. Notes use the recorded transcript."));
     tap(&mut rt, "meeting-status");
     tap(&mut rt, "meeting-status-settings");
     assert!(rt.state.hex_open);
@@ -8772,12 +8782,7 @@ fn home_and_tasks_keep_the_shared_ask_placement() {
 
 fn wait_for_memory_startup(rt: &mut Runtime<State>) {
     // Dev starts a Memory refresh at startup whose reply replaces the record list.
-    let deadline = Instant::now() + Duration::from_secs(2);
-    while rt.state.memory.refresh_pending || rt.state.memory.preview_running {
-        assert!(Instant::now() < deadline, "Memory update timed out");
-        std::thread::sleep(Duration::from_millis(1));
-        rt.update_if(|s, tx| poll(s, 0.0, tx));
-    }
+    memory::wait_for_workers(rt);
 }
 
 fn ask_memory_fixture(size: (f32, f32)) -> Runtime<State> {
@@ -9443,12 +9448,13 @@ fn live_ask_rt(size: (f32, f32)) -> Runtime<State> {
 }
 
 #[test]
-fn live_ask_bar_floats_20px_above_the_pane_bottom_over_a_120px_fade() {
-    if in_parent("live_ask_bar_floats_20px_above_the_pane_bottom_over_a_120px_fade") {
+fn live_ask_bar_floats_20px_above_the_pane_bottom_with_tight_edge_fade() {
+    if in_parent("live_ask_bar_floats_20px_above_the_pane_bottom_with_tight_edge_fade") {
         return;
     }
     for size in [(1320.0, 900.0), (360.0, 800.0)] {
         let mut rt = live_ask_rt(size);
+        let p = theme::palette(Env::default().system_dark);
         assert!(rt.state.on_live(), "{size:?}");
         let pane = rect_of(&rt, "live-pane");
         let pane_bottom = bottom(pane);
@@ -9457,18 +9463,29 @@ fn live_ask_bar_floats_20px_above_the_pane_bottom_over_a_120px_fade() {
             (pane_bottom - bottom(pill) - 20.0).abs() <= 1.0,
             "{size:?} pane {pane:?} pill {pill:?}"
         );
-        let fade = element(&rt, "live-ask-fade");
         assert!(
-            (fade.rect[3] - 120.0).abs() <= 0.5 && (bottom(fade.rect) - pane_bottom).abs() <= 1.0,
-            "{size:?} fade {:?} pane {pane:?}",
-            fade.rect
+            rt.find("live-ask-fade").is_none(),
+            "{size:?} no full-width opaque blanket behind Ask"
         );
-        assert!(fade.inert, "{size:?} the fade must never take input");
-        let order: Vec<String> = rt.elements().into_iter().filter_map(|e| e.key).collect();
-        let at = |key: &str| order.iter().position(|k| k == key).unwrap();
-        assert!(
-            at("live-scroll") < at("live-ask-fade") && at("live-ask-fade") < at("ask-pill"),
-            "{size:?} the fade must paint over the page and under the bar"
+        let pose = rt.presented_pose("ask-wrap").unwrap();
+        let expected_edge = crate::ui::kit::tokens::Elevation::edge_fade(p.bg);
+        assert_eq!(
+            pose.shadows().len(),
+            2,
+            "{size:?} drop shadow + tight edge fade"
+        );
+        assert_eq!(
+            (
+                pose.shadows()[1].blur,
+                pose.shadows()[1].spread,
+                pose.shadows()[1].color,
+            ),
+            (
+                expected_edge.blur,
+                expected_edge.spread,
+                expected_edge.color,
+            ),
+            "{size:?} tight border edge fade"
         );
         focus_ask_card(&mut rt);
         settle_ask_bar(&mut rt);

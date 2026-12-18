@@ -30,9 +30,42 @@ pub enum Page {
     Annotations,
     Tasks,
     People,
+    TeamDetail,
+    Projects,
+    ProjectDetail,
+    Chats,
     Memory,
     Check,
     Hex,
+}
+
+/// Active destination on the Slice 3.0 routing hub (populated by Slices `3c`, `4a`, `4b`, `5c`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HubPage {
+    TeamDetail,
+    Projects,
+    ProjectDetail,
+    Chats,
+}
+
+impl HubPage {
+    pub fn page(self) -> Page {
+        match self {
+            Self::TeamDetail => Page::TeamDetail,
+            Self::Projects => Page::Projects,
+            Self::ProjectDetail => Page::ProjectDetail,
+            Self::Chats => Page::Chats,
+        }
+    }
+}
+
+/// Selected entity IDs and active page for the Slice 3.0 routing hub.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HubNav {
+    pub open: Option<HubPage>,
+    pub team_id: Option<String>,
+    pub project_id: Option<String>,
+    pub chat_id: Option<String>,
 }
 
 /// What the home list shows.
@@ -65,6 +98,9 @@ pub struct NavCache {
 
 impl State {
     pub fn page(&self) -> Page {
+        if let Some(hub) = self.hub.open {
+            return hub.page();
+        }
         if self.companies.open {
             Page::Companies
         } else if self.annotations.open {
@@ -211,6 +247,42 @@ impl State {
     /// After going somewhere: a narrow window's drawer closes over the page it opened.
     pub fn nav_done(&mut self) {
         self.drawer_open.set(false);
+    }
+
+    pub fn open_team_detail(&mut self, id: Option<String>) {
+        if !self.config.features.people {
+            return;
+        }
+        self.reset_navigation();
+        self.hub.team_id = id;
+        self.hub.open = Some(HubPage::TeamDetail);
+        self.nav_done();
+    }
+
+    pub fn open_projects(&mut self) {
+        if !self.config.features.projects {
+            return;
+        }
+        self.reset_navigation();
+        self.hub.open = Some(HubPage::Projects);
+        self.nav_done();
+    }
+
+    pub fn open_project_detail(&mut self, id: Option<String>) {
+        if !self.config.features.projects {
+            return;
+        }
+        self.reset_navigation();
+        self.hub.project_id = id;
+        self.hub.open = Some(HubPage::ProjectDetail);
+        self.nav_done();
+    }
+
+    pub fn open_chats(&mut self, id: Option<String>) {
+        self.reset_navigation();
+        self.hub.chat_id = id;
+        self.hub.open = Some(HubPage::Chats);
+        self.nav_done();
     }
 }
 

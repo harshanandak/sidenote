@@ -1,34 +1,30 @@
 //! Memory search, filters, and the actions that accompany the list.
 use super::*;
 use crate::ui::kit::tokens::{Elevation, Radius, Size, Space};
-use crate::ui::widgets::{ButtonDisabled, keycap};
+use crate::ui::widgets::ButtonDisabled;
 use crate::ui::{cards, icons};
 
 pub(super) fn count(s: &State, p: Palette, counts: &layout::FilterCounts) -> El {
-    let (pending, review, all, accepted) = (counts[0].2, counts[1].2, counts[2].2, counts[3].2);
-    let waiting = (pending > 0).then(|| format!("{pending} waiting"));
-    let remembered = (accepted > 0).then(|| format!("{accepted} remembered"));
+    let (pending, conflicts, _all, saved) = (counts[0].2, counts[1].2, counts[2].2, counts[3].2);
+    let waiting = (pending > 0).then(|| format!("{pending} to review"));
+    let conflict_text = (conflicts > 0).then(|| plural(conflicts, "conflict", "conflicts"));
+    let remembered = (saved > 0).then(|| format!("{saved} saved"));
     let parts: Vec<String> = match s.memory.tab {
-        Tab::Review => vec![
-            waiting,
-            (review > 0).then(|| format!("{review} disagree")),
-            remembered,
-        ],
-        Tab::Conflicts => {
-            vec![(review > 0).then(|| format!("{review} disagree with what is remembered"))]
-        }
-        Tab::All => vec![
-            (all > 0).then(|| plural(all, "fact", "facts")),
-            waiting,
-            remembered,
-        ],
-        Tab::Accepted => vec![remembered],
+        Tab::Review => vec![waiting, conflict_text, remembered],
+        Tab::Conflicts => vec![(conflicts > 0).then(|| {
+            format!(
+                "{} disagreeing with saved memory",
+                plural(conflicts, "suggestion", "suggestions")
+            )
+        })],
+        Tab::All => vec![remembered, waiting, conflict_text],
+        Tab::Accepted => vec![(saved > 0).then(|| plural(saved, "saved memory", "saved memories"))],
     }
     .into_iter()
     .flatten()
     .collect();
     let text = if parts.is_empty() {
-        "Nothing needs you right now.".to_string()
+        "Facts, decisions, and context SideNote remembers from your meetings".to_string()
     } else {
         parts.join(" \u{b7} ")
     };
@@ -36,11 +32,11 @@ pub(super) fn count(s: &State, p: Palette, counts: &layout::FilterCounts) -> El 
 }
 
 pub(super) fn search(s: &State, k: &Kit, p: Palette) -> El {
-    TextInput::new(&s.memory.search)
+    let mut field = TextInput::new(&s.memory.search)
         .disabled(s.memory.dirty_proposal().is_some())
         .plain()
         .leading_icon(&icons::SEARCH)
-        .leading_icon_size(icons::ROW)
+        .leading_icon_size(icons::INLINE)
         .placeholder("Search memory")
         .on_edit(|s: &mut State| &mut s.memory.search)
         .on_change(|s: &mut State, _| s.clear_diary_claim_scope())
@@ -60,10 +56,13 @@ pub(super) fn search(s: &State, k: &Kit, p: Palette) -> El {
         .height(Size::CONTROL)
         .build(k)
         .key("mem-search")
-        .border(Elevation::RING_SPREAD, p.line)
         .radius(Radius::ROW)
-        .fill(p.card)
-        .min_w(Space::X0)
+        .fill(p.chip)
+        .min_w(Space::X0);
+    if p.is_dark() {
+        field = field.border(Elevation::RING_SPREAD, p.field_line);
+    }
+    field
 }
 
 pub(super) fn filter_menu(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
@@ -152,42 +151,6 @@ pub(super) fn filter_menu(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -
         }
     }
     menu.build(k, layer)
-}
-
-fn hint_item(cap: &str, label: &str, p: Palette) -> El {
-    row()
-        .gap(Space::X4)
-        .items_center()
-        .child(keycap(cap, p))
-        .child(roles::META.line(label, p.faint))
-}
-
-pub(super) fn key_hints(s: &State, p: Palette) -> El {
-    let mut hints = row()
-        .key("memory-key-hints")
-        .flex_wrap()
-        .gaps(Space::X12, Space::X4)
-        .min_h(Space::X26)
-        .items_center()
-        .child(hint_item("J K", "move", p))
-        .child(hint_item("Enter", "open", p));
-    if layout::pending_only(s.memory.tab)
-        && layout::shows_deck(&s.memory)
-        && layout::proposals(&s.memory, s.memory.kind).next().is_some()
-    {
-        hints = hints
-            .child(hint_item("S", "skip", p))
-            .child(hint_item("E", "edit", p));
-    }
-    if layout::has_selected_proposal(s) {
-        hints = hints
-            .child(hint_item("A", "accept", p))
-            .child(hint_item("D", "dismiss", p));
-    }
-    if !s.memory.last_decision.is_empty() {
-        hints = hints.child(hint_item("Z", "undo", p));
-    }
-    hints
 }
 
 pub(super) fn chips(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
@@ -363,12 +326,12 @@ fn proposal(s: &State, k: &Kit, pp: &PendingProposal, p: Palette) -> El {
             .flex_wrap()
             .gap(8.0)
             .child(
-                button(
+                kit_button(
                     if commented { "Accept" } else { yes },
-                    format!("memory-accept-{id}"),
-                    true,
+                    ButtonVariant::Primary,
                     p,
                 )
+                .key(format!("memory-accept-{id}"))
                 .button_disabled(!s.memory.migrated || unapplied_comment(pp))
                 .on_press(move |s: &mut State| s.proposal_accept(&shown, AcceptChoice::Shown)),
             )
@@ -379,13 +342,12 @@ fn proposal(s: &State, k: &Kit, pp: &PendingProposal, p: Palette) -> El {
                 p,
             ))
             .child(
-                button(
-                    if commented { "Reject" } else { no },
-                    format!("memory-reject-{id}"),
-                    false,
+                kit_button(
+                    if commented { "Dismiss" } else { no },
+                    ButtonVariant::Neutral,
                     p,
                 )
-                .border(1.0, p.line)
+                .key(format!("memory-reject-{id}"))
                 .on_press(move |s: &mut State| s.proposal_reject(&reject_id)),
             ),
     );
@@ -410,6 +372,7 @@ pub(super) fn comment_editor(
         body = body
             .child(
                 TextInput::new(&s.memory.comment)
+                    .plain()
                     .placeholder(if pp.can_rewrite() {
                         "Add a correction or context"
                     } else {
@@ -420,34 +383,51 @@ pub(super) fn comment_editor(
                         tx.focus_when_shown("memory-comment-input", tx.focus_visible())
                     })
                     .on_submit(move |s: &mut State, _| s.memory_comment_save(&submit_id))
-                    .height(36.0)
+                    .height(Size::ROW)
                     .build(k)
                     .key("memory-comment-input")
                     .focus_return("mem-search")
-                    .w_full(),
+                    .w_full()
+                    .radius(Radius::ROW)
+                    .fill(p.bg)
+                    .border(
+                        Elevation::RING_SPREAD,
+                        if s.memory.comment.focused {
+                            p.accent
+                        } else {
+                            p.field_line
+                        },
+                    ),
             )
             .child(
-                button("Save comment", "memory-comment-save", true, p)
-                    .on_press(move |s: &mut State| s.memory_comment_save(&save_id)),
-            )
-            .child(
-                button("Cancel comment", "memory-comment-cancel", false, p)
-                    .on_press(|s: &mut State| s.memory.cancel_comment()),
+                row()
+                    .gap(Space::X8)
+                    .items_center()
+                    .child(
+                        kit_button("Save comment", ButtonVariant::Primary, p)
+                            .key("memory-comment-save")
+                            .on_press(move |s: &mut State| s.memory_comment_save(&save_id)),
+                    )
+                    .child(
+                        kit_button("Cancel", ButtonVariant::Neutral, p)
+                            .key("memory-comment-cancel")
+                            .on_press(|s: &mut State| s.memory.cancel_comment()),
+                    ),
             );
     } else {
         let initial = pp.comment.clone().unwrap_or_default();
         let comment_id = id.clone();
         body = body.child(
-            button(
+            kit_button(
                 if pp.comment.is_some() {
                     "Edit comment"
                 } else {
-                    "Add a comment for Sidenote"
+                    "Add a comment for SideNote"
                 },
-                format!("memory-comment-{id}"),
-                false,
+                ButtonVariant::Ghost,
                 p,
             )
+            .key(format!("memory-comment-{id}"))
             .on_press(move |s: &mut State| {
                 if s.block_comment_change(None) || s.memory.editing {
                     return;
@@ -582,11 +562,10 @@ fn legacy_comments(s: &State, p: Palette) -> Option<El> {
                     .child(
                         button("Edit", format!("memory-legacy-edit-{id}"), false, p).on_press(
                             move |s: &mut State| {
-                                if s.block_comment_change(None) {
+                                if !s.try_open_memory_detail(&edit, false) {
                                     return;
                                 }
                                 s.memory.tab = Tab::All;
-                                s.open_memory_detail(&edit, false);
                                 s.memory_edit_start(&edit);
                             },
                         ),

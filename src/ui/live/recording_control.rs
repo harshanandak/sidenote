@@ -277,34 +277,49 @@ fn flat_logo(logo: El) -> El {
         .corners([END, 0.0, 0.0, END])
 }
 
-/// One slow breath of the recording wave. Reduced motion holds the first pose.
+/// One smooth breath of the recording wave. Reduced motion holds the first pose.
 const WAVE_PULSE: &[Beat] = &[
     Beat::new(0.0),
-    Beat::new(0.7).scale(0.84).easing(Easing::EASE_IN_OUT),
+    Beat::new(0.45)
+        .scale(0.80)
+        .opacity(0.78)
+        .easing(Easing::EASE_IN_OUT),
+    Beat::new(0.95)
+        .scale(1.06)
+        .opacity(1.0)
+        .easing(Easing::EASE_IN_OUT),
     Beat::new(1.4).easing(Easing::EASE_IN_OUT),
 ];
+
+/// The recording mark on its own keyed layer so the wave animates smoothly while
+/// the capsule, hover surface, and focus ring hold still.
+fn wave_graphic(p: Palette, status: RecordingStatus) -> El {
+    /// The middle of the 22 px mark, which sits 8 px into its 32 px box.
+    const MARK_CENTER: f32 = 19.0 / Size::LIVE_PILL;
+    let graphic = pill::held_logo(p, status)
+        .key("recording-pill-wave-motion")
+        .a11y_hidden()
+        .inert()
+        .origin(MARK_CENTER, 0.5);
+    if status == RecordingStatus::Recording {
+        graphic.sequence(Sequence::new(WAVE_PULSE).repeating().fps(AMBIENT_FPS))
+    } else {
+        graphic
+    }
+}
 
 /// [`pill::logo`]'s pause button, with the graphic as its own layer so the wave
 /// can move while the button, its hover and its focus ring keep still.
 fn pause_logo(p: Palette, status: RecordingStatus) -> El {
-    /// The middle of the 22 px mark, which sits 8 px into its 32 px box.
-    const MARK_CENTER: f32 = 19.0 / Size::LIVE_PILL;
-    let graphic = pill::held_logo(p, status)
-        .a11y_hidden()
-        .inert()
-        .origin(MARK_CENTER, 0.5)
-        .absolute(0.0, (pill::CAPSULE_HEIGHT - Size::LIVE_PILL) / 2.0);
+    let graphic =
+        wave_graphic(p, status).absolute(0.0, (pill::CAPSULE_HEIGHT - Size::LIVE_PILL) / 2.0);
     button("", "meeting-pause", ButtonRole::Ghost, p)
         .size(Size::LIVE_PILL, pill::CAPSULE_HEIGHT)
         .px(Space::X0)
         .label("Pause recording")
         .help("Pause")
         .help_above()
-        .child(if status == RecordingStatus::Recording {
-            graphic.sequence(Sequence::new(WAVE_PULSE).repeating().fps(AMBIENT_FPS))
-        } else {
-            graphic
-        })
+        .child(graphic)
 }
 
 fn pause_capsule(s: &State, p: Palette, view: &meeting_state::MeetingView, id: String) -> El {
@@ -384,7 +399,7 @@ fn held_capsule(s: &State, p: Palette, view: &meeting_state::MeetingView) -> El 
         p,
         status,
         elapsed_text(view),
-        pill::held_logo(p, status),
+        wave_graphic(p, status),
         open_live_timer(s, view),
     )
 }
@@ -406,10 +421,14 @@ fn start_capsule(p: Palette) -> El {
 fn elsewhere_capsule(p: Palette, view: &meeting_state::MeetingView, id: String) -> El {
     use crate::ui::widgets::pressable;
     let starting = view.state == meeting_state::MeetingState::Starting;
-    let status = if starting {
-        RecordingStatus::Starting
-    } else {
-        RecordingStatus::Recording
+    let is_recording = matches!(
+        view.state,
+        meeting_state::MeetingState::Recording | meeting_state::MeetingState::Starting
+    );
+    let status = match view.state {
+        meeting_state::MeetingState::Starting => RecordingStatus::Starting,
+        meeting_state::MeetingState::Recording => RecordingStatus::Recording,
+        _ => RecordingStatus::Paused,
     };
     let elapsed = if starting {
         "Starting".into()
@@ -421,7 +440,7 @@ fn elsewhere_capsule(p: Palette, view: &meeting_state::MeetingView, id: String) 
         p,
         status,
         elapsed,
-        pill::held_logo(p, status),
+        wave_graphic(p, status),
         pill::TimeTap::PassThrough,
     )))
     .key("recording-elsewhere-pill")
@@ -429,13 +448,14 @@ fn elsewhere_capsule(p: Palette, view: &meeting_state::MeetingView, id: String) 
     .help("Open the active meeting")
     .help_above()
     .focus_ring(2.0, 2.0, p.accent)
+    .transition(Transition::none())
     .on_press(move |s: &mut State, tx: &mut rune::Tx| {
         let owns_live = s
             .live
             .as_ref()
             .and_then(|live| live.session.as_ref())
             .is_some_and(|session| session.id == open_id);
-        if owns_live {
+        if owns_live || (is_recording && s.live.is_none() && s.hex_can_adopt_live()) {
             s.open_live();
         } else {
             s.select(&open_id, tx);
@@ -497,46 +517,42 @@ pub(in crate::ui) fn parts_control(s: &State, p: Palette) -> Option<El> {
         .gap(8.0)
         .mr(if icons_only && compact { 8.0 } else { 0.0 });
     let mut visible = false;
+    let mut shown_capsule = None;
+    let mut other_capsule = None;
+    let mut extra_controls = Vec::new();
     for item in controls {
         match item {
             meeting_state::Control::StartingPill => {
                 let status = control_status(s, &shown);
-                control = control.child(pill::view(
+                shown_capsule = Some(pill::view(
                     p,
                     status,
                     "Starting".into(),
                     pill::held_logo(p, status),
                     open_live_timer(s, &shown),
                 ));
-                visible = true;
             }
             meeting_state::Control::Pause(_) if s.on_live() && s.hex_stop_pending() => {
-                control = control.child(held_capsule(s, p, &shown));
-                visible = true;
+                shown_capsule = Some(held_capsule(s, p, &shown));
             }
             meeting_state::Control::Pause(id) => {
-                control = control.child(pause_capsule(s, p, &shown, id));
-                visible = true;
+                shown_capsule = Some(pause_capsule(s, p, &shown, id));
             }
             meeting_state::Control::Resume(id) => {
-                control = control.child(resume_capsule(s, p, &shown, elsewhere.as_ref(), id));
-                visible = true;
+                shown_capsule = Some(resume_capsule(s, p, &shown, elsewhere.as_ref(), id));
             }
             meeting_state::Control::Held => {
                 if shown.state == meeting_state::MeetingState::Idle {
                     if s.on_live() && !foreign_stop {
-                        control = control.child(start_capsule(p));
-                        visible = true;
+                        shown_capsule = Some(start_capsule(p));
                     }
                 } else {
-                    control = control.child(held_capsule(s, p, &shown));
-                    visible = true;
+                    shown_capsule = Some(held_capsule(s, p, &shown));
                 }
             }
             meeting_state::Control::WritingNotes => {
                 if shown.elapsed.is_some_and(|elapsed| !elapsed.is_zero()) {
-                    control = control.child(writing_capsule(s, p, &shown));
-                    visible = true;
+                    shown_capsule = Some(writing_capsule(s, p, &shown));
                 }
             }
             meeting_state::Control::OpenElsewhere(id) => {
@@ -544,20 +560,53 @@ pub(in crate::ui) fn parts_control(s: &State, p: Palette) -> Option<El> {
                     .as_ref()
                     .filter(|other| other.id.as_deref() == Some(id.as_str()))
                 {
-                    control = control.child(elsewhere_capsule(p, other, id));
-                    visible = true;
+                    other_capsule = Some(elsewhere_capsule(p, other, id));
                 }
             }
             item @ (meeting_state::Control::Generate(_) | meeting_state::Control::Update(_))
                 if s.ask_hidden && !s.on_live() =>
             {
                 if !generate_control_blocked(s, &item) {
-                    control = control.child(generate_button(p, &shown, &item));
-                    visible = true;
+                    extra_controls.push(generate_button(p, &shown, &item));
                 }
             }
             meeting_state::Control::Generate(_) | meeting_state::Control::Update(_) => {}
         }
+    }
+    let single_capsule = match (shown_capsule, other_capsule) {
+        (Some(own), Some(other)) => {
+            let shown_capturing = matches!(
+                shown.state,
+                meeting_state::MeetingState::Recording | meeting_state::MeetingState::Starting
+            );
+            let other_capturing = elsewhere.as_ref().is_some_and(|view| {
+                matches!(
+                    view.state,
+                    meeting_state::MeetingState::Recording | meeting_state::MeetingState::Starting
+                )
+            });
+            let on_meeting = s.selected.is_some() || s.on_live();
+            if shown_capturing
+                || (!other_capturing
+                    && (shown.state == meeting_state::MeetingState::Generating
+                        || (shown.state == meeting_state::MeetingState::Paused && on_meeting)))
+            {
+                Some(own)
+            } else {
+                Some(other)
+            }
+        }
+        (Some(own), None) => Some(own),
+        (None, Some(other)) => Some(other),
+        (None, None) => None,
+    };
+    if let Some(capsule) = single_capsule {
+        control = control.child(capsule);
+        visible = true;
+    }
+    for extra in extra_controls {
+        control = control.child(extra);
+        visible = true;
     }
     if foreign_stop {
         let wire_id = crate::ui::hex::recording_id(s);
@@ -2509,34 +2558,169 @@ mod tests {
         for key in ["meeting-resume", "meeting-generate"] {
             assert!(rt.find(key).is_some(), "{key} hidden on B's page");
         }
-        let elsewhere = transcript_element(&rt, "recording-elsewhere-pill");
         assert_eq!(
             rt.elements()
                 .iter()
-                .filter(|el| !el.exiting && el.key.as_deref() == Some("recording-elsewhere-pill"))
+                .filter(|el| !el.exiting && el.key.as_deref() == Some("recording-logo-pill"))
                 .count(),
             1,
-            "A appears once as OpenElsewhere on B's page"
+            "only one capsule renders on B's page"
         );
-        let elsewhere_time = rt
-            .elements()
-            .into_iter()
-            .find(|el| {
-                !el.exiting
-                    && el.key.as_deref() == Some("recording-pill-time")
-                    && el.path.starts_with(&elsewhere.path)
-            })
-            .expect("A's time inside the OpenElsewhere capsule");
         assert_eq!(
-            elsewhere_time.text.as_deref(),
-            Some("12:34"),
-            "A's recorded time rides the OpenElsewhere capsule"
+            rt.elements()
+                .iter()
+                .filter(|el| !el.exiting && el.key.as_deref() == Some("recording-pill-time"))
+                .count(),
+            1,
+            "only one timer renders on B's page"
+        );
+        assert!(
+            rt.find("recording-elsewhere-pill").is_none(),
+            "no second OpenElsewhere capsule beside B's Resume capsule"
         );
         assert!(
             rt.elements()
                 .iter()
                 .all(|el| el.label.as_deref() != Some("Recorded 12:34, writing notes")),
             "no writing capsule for A on B's page"
+        );
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn clicking_open_active_meeting_keeps_one_capsule_and_animates_wave() {
+        if run_isolated("clicking_open_active_meeting_keeps_one_capsule_and_animates_wave") {
+            return;
+        }
+        const SAVED_ID: &str = "1800000000002-7";
+        const GEN_ID: &str = "1800000000003-9";
+        let mut state = isolated_state();
+        super::super::parts_scene(&mut state, "recording");
+        let active_id = state
+            .live
+            .as_ref()
+            .unwrap()
+            .session
+            .as_ref()
+            .unwrap()
+            .id
+            .clone();
+        let mut seen = crate::ui::ask_switch_tests::hex_engine_recording();
+        seen.recording.as_mut().unwrap().id = Some(
+            state.live.as_ref().unwrap().session.as_ref().unwrap().parts[0]
+                .id
+                .clone(),
+        );
+        state.hex.status = Some(Ok(seen));
+        meeting_parts::Meeting {
+            id: GEN_ID.into(),
+            phase: SavedPhase::Ended,
+            parts: vec![meeting_parts::Part {
+                id: GEN_ID.into(),
+                started_ms: 1_800_000_003_000,
+                duration_ms: 95_000,
+            }],
+            ..Default::default()
+        }
+        .save(&core::state_dir())
+        .unwrap();
+        state
+            .pending_notes_submissions
+            .insert(GEN_ID.into(), (std::sync::Arc::new(()), 1));
+        state.meetings.push(core::Meeting {
+            source_device_id: None,
+            id: SAVED_ID.into(),
+            folder: core::meetings_dir().join(SAVED_ID),
+            device: None,
+            title: "Finished saved meeting".into(),
+            diary_title: String::new(),
+            summary: Default::default(),
+            summary_raw: String::new(),
+            draft_raw: String::new(),
+            transcript_raw: String::new(),
+            routed: None,
+            routed_revision: String::new(),
+            summary_language: None,
+            notes_freshness: Default::default(),
+            notes: String::new(),
+            lines: Default::default(),
+            started: None,
+            minutes: None,
+            export_path: None,
+            tags: Vec::new(),
+            search: String::new(),
+        });
+        state.select(SAVED_ID, &mut rune::Tx::default());
+        assert!(!state.on_live());
+        let mut rt = Runtime::with_text(
+            state,
+            view,
+            (1320.0, 900.0),
+            Env::default(),
+            TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+        );
+        rt.set_system_reduced_motion(false);
+        settle_transcript(&mut rt);
+
+        let capsule_counts = |rt: &Runtime<State>| {
+            let elements = rt.elements();
+            let pills = elements
+                .iter()
+                .filter(|el| !el.exiting && el.key.as_deref() == Some("recording-logo-pill"))
+                .count();
+            let timers = elements
+                .iter()
+                .filter(|el| !el.exiting && el.key.as_deref() == Some("recording-pill-time"))
+                .count();
+            (pills, timers)
+        };
+        assert_eq!(capsule_counts(&rt), (1, 1), "one capsule before clicking");
+        assert!(rt.find("recording-elsewhere-pill").is_some());
+        assert!(rt.find("recording-pill-wave").is_some());
+        let (mut low_before, mut high_before) = (f32::MAX, 0.0f32);
+        for _ in 0..28 {
+            rt.frame(0.05);
+            let scale = rt.presented_pose("recording-pill-mark").unwrap().scale();
+            low_before = low_before.min(scale);
+            high_before = high_before.max(scale);
+        }
+        assert!(
+            low_before < 0.86 && high_before > 1.01,
+            "elsewhere active recording wave animates: {low_before}..{high_before}"
+        );
+
+        click(&mut rt, "recording-elsewhere-pill");
+        assert!(rt.state.on_live(), "clicked Open the active meeting");
+        assert_eq!(
+            rt.state
+                .live
+                .as_ref()
+                .and_then(|l| l.session.as_ref())
+                .map(|m| m.id.as_str()),
+            Some(active_id.as_str())
+        );
+        assert_eq!(
+            capsule_counts(&rt),
+            (1, 1),
+            "single capsule and timer even with another meeting generating notes"
+        );
+        assert!(rt.find("recording-elsewhere-pill").is_none());
+        assert!(rt.find("meeting-pause").is_some());
+        assert!(rt.find("recording-pill-wave").is_some());
+
+        let (mut low_after, mut high_after) = (f32::MAX, 0.0f32);
+        for step in 0..28 {
+            if step == 10 {
+                rt.update(|s, _| s.ask_open = false);
+            }
+            rt.frame(0.05);
+            let scale = rt.presented_pose("recording-pill-mark").unwrap().scale();
+            low_after = low_after.min(scale);
+            high_after = high_after.max(scale);
+        }
+        assert!(
+            low_after < 0.86 && high_after > 1.01,
+            "active meeting wave animates smoothly after clicking Open the active meeting: {low_after}..{high_after}"
         );
         isolated_process::acknowledge_pass();
     }
