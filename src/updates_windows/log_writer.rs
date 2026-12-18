@@ -123,8 +123,9 @@ pub(super) fn event(
     record(event_line(phase, target, os_error), wait_for_write);
 }
 
-pub(super) fn event_until(phase: &'static str, deadline: Instant) {
-    record_until(event_line(phase, None, None), deadline);
+pub(super) fn event_until(phase: &'static str, reason: &'static str, deadline: Instant) {
+    let line = event_line(phase, None, None);
+    record_until(format!("{} reason={reason}\n", line.trim_end()), deadline);
 }
 
 fn event_line(

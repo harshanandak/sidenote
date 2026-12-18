@@ -36,6 +36,8 @@ mod log_writer;
 mod logging;
 #[path = "updates_windows/pipeline_diagnostic.rs"]
 mod pipeline_diagnostic;
+#[path = "updates_windows/task_preflight.rs"]
+mod task_preflight;
 use auto_apply::{ApplyIntent, ApplyOutcome, Target};
 use install_state::{PipelineCompletion, install_pending_pipeline};
 use pipeline_diagnostic::{Detail, Run};
@@ -1014,6 +1016,19 @@ fn listener_task(mode: ListenerTaskMode, deadline: Instant) -> Result<(), Listen
     };
 
     #[cfg(feature = "recorder-ready-proof")]
+    let fixture = recorder_ready_root().is_some();
+    #[cfg(not(feature = "recorder-ready-proof"))]
+    let fixture = false;
+    if matches!(mode, ListenerTaskMode::Preflight) && !fixture {
+        return task_preflight::inspect_listener_task(
+            &name,
+            &exe,
+            &expected_args,
+            mode.command_deadline(Instant::now(), deadline),
+        );
+    }
+
+    #[cfg(feature = "recorder-ready-proof")]
     let script = recorder_ready_root().map_or_else(
         || LISTENER_TASK_SCRIPT.to_owned(),
         |root| {
@@ -1813,6 +1828,31 @@ pub fn after_update_fast() -> Result<(), String> {
     )
 }
 
+fn hook_failure_reason(error: &str) -> &'static str {
+    use ListenerTaskError::*;
+    for (kind, reason) in [
+        (TimedOut, "timed_out"),
+        (OtherUser, "other_user"),
+        (Elevated, "elevated"),
+        (Disabled, "disabled"),
+        (UnmanagedAction, "unmanaged_action"),
+        (PermissionDenied, "permission_denied"),
+    ] {
+        if error == kind.description() {
+            return reason;
+        }
+    }
+    if error == install_state::CONTENTION {
+        "busy"
+    } else if error.starts_with(PIPELINE_INSTALL_ERROR) {
+        "pipeline"
+    } else if error.contains("listener") {
+        "listener"
+    } else {
+        "failed"
+    }
+}
+
 fn run_install_hook(
     budget: ReconciliationBudget,
     mode: &'static str,
@@ -1835,9 +1875,9 @@ fn run_install_hook(
         report,
     )
     .map(|_| ())
-    .inspect_err(|_| {
+    .inspect_err(|error| {
         if let Some(phase) = failure_phase {
-            log_writer::event_until(phase, deadline);
+            log_writer::event_until(phase, hook_failure_reason(error), deadline);
         }
     })
 }

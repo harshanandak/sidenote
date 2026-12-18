@@ -667,5 +667,9 @@
 
   "src/updates_windows/pipeline_install_tests.rs": "44c3e1dab1b47bb8b8456fc7152a58cfa96a792732db8fd7db9f76b4b35a5f61",
 
-  "src/updates_windows/reconcile_tests.rs": "5aa509b7841e62e3897997229f001c1173e3988690235f69204b067ac1d397c9"
+  "src/updates_windows/reconcile_tests.rs": "5aa509b7841e62e3897997229f001c1173e3988690235f69204b067ac1d397c9",
+
+  "src/updates_windows/task_preflight.rs": "042d7dc17e74c81f2cc8d338f87a3362b9df36f9e8be3686da873fedbc974579",
+
+  "src/updates_windows/task_preflight_tests.rs": "70d7c0e0f49a04ed092830ec289e764b0e179695f61e3179fdeb0de74059dd00"
 }
