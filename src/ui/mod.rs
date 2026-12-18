@@ -2688,17 +2688,25 @@ impl State {
             self.graph = graph;
             changed = true;
         }
+        if result.options.people {
+            let failed = result.orgs.is_none();
+            changed |= self.companies.org_read_error != failed;
+            self.companies.org_read_error = failed;
+        }
         if let Some(orgs) = result.orgs {
             self.orgs = orgs;
             self.resolve_selected_org();
             changed = true;
         }
-        if let Some(chats) = result.chats
-            && *self.chats_index != *chats
-        {
-            self.chats_index = chats;
-            self.reconcile_active_chat();
-            changed = true;
+        if let Some(chats) = result.chats {
+            if *self.chats_index != *chats {
+                self.chats_index = chats;
+                self.chats.reconcile_pending = true;
+                changed = true;
+            }
+            if self.chats.reconcile_pending {
+                changed |= self.reconcile_active_chat();
+            }
         }
         changed
     }

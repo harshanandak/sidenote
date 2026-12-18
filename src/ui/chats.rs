@@ -101,6 +101,8 @@ pub struct ChatsUi {
     pub unsaved_replies: Vec<ChatMessageRecord>,
     pub thread_errors: HashMap<String, String>,
     pub error: Option<String>,
+    /// A history refresh changed the index but the open chat has not been reconciled yet.
+    pub reconcile_pending: bool,
 }
 
 impl ChatsUi {
@@ -199,6 +201,29 @@ fn scope_display(s: &State, scope: &ChatScope) -> String {
     }
 }
 
+const PENDING_REPLY_WARNING: &str = "Save the pending reply above before sending another message.";
+
+/// History for one Ask: everything up to and including the question this Send saved, so a
+/// clock-skewed message from another device cannot become the final turn.
+fn history_through_question(
+    messages: &[ChatMessageRecord],
+    question_id: &str,
+) -> Option<Vec<core::Message>> {
+    let end = messages.iter().position(|m| m.msg_id == question_id)?;
+    Some(to_ask_messages(&messages[..=end]))
+}
+
+/// A reply counts as already stored when a saved message carries the same text, status and
+/// run provenance (duration and models are unique to the generating run).
+fn reply_already_saved(messages: &[ChatMessageRecord], record: &ChatMessageRecord) -> bool {
+    messages.iter().any(|m| {
+        m.role == record.role
+            && m.text == record.text
+            && m.status == record.status
+            && m.provenance == record.provenance
+    })
+}
+
 fn chat_store(s: &State) -> ChatStore {
     ChatStore::new_deferred_index(s.store.root.clone())
 }
@@ -290,21 +315,32 @@ impl State {
         }
     }
 
-    pub(super) fn reconcile_active_chat(&mut self) {
-        if self.chats.running.is_some() {
-            return;
-        }
+    /// Reloads the open chat after a history refresh. A stream on another chat does not block
+    /// it; a stream on the open chat defers it, leaving `reconcile_pending` set. Returns whether
+    /// the open chat changed.
+    pub(super) fn reconcile_active_chat(&mut self) -> bool {
         let Some(id) = self.chats.active.as_ref().map(|t| t.meta.id.clone()) else {
-            return;
+            self.chats.reconcile_pending = false;
+            return false;
         };
+        if self
+            .chats
+            .running
+            .as_ref()
+            .is_some_and(|r| r.thread_id == id)
+        {
+            return false;
+        }
         match chat_store(self).load_thread(&id) {
             Ok(Some(full)) => self.chats.active = Some(full),
             Ok(None) => {
                 self.chats.active = None;
                 self.hub.chat_id = None;
             }
-            Err(_) => {}
+            Err(_) => return false,
         }
+        self.chats.reconcile_pending = false;
+        true
     }
 
     pub(super) fn sync_active_chat(&mut self, requested: Option<String>) {
@@ -359,10 +395,17 @@ impl State {
                     messages: Vec::new(),
                 };
                 self.upsert_chat_summary(&full);
-                self.open_chats(Some(meta.id));
-                let mut edit = TextEdit::new("");
-                edit.focused = true;
-                self.chats.composer = edit;
+                self.open_chats(Some(meta.id.clone()));
+                if self
+                    .chats
+                    .active
+                    .as_ref()
+                    .is_some_and(|t| t.meta.id == meta.id)
+                {
+                    let mut edit = TextEdit::new("");
+                    edit.focused = true;
+                    self.chats.composer = edit;
+                }
                 self.request_refresh();
             }
             Err(error) => self.chats.error = Some(error.to_string()),
@@ -497,8 +540,7 @@ impl State {
                 .iter()
                 .any(|r| r.thread_id == active.meta.id)
         {
-            self.chats.error =
-                Some("Save the pending reply above before sending another message.".into());
+            self.chats.error = Some(PENDING_REPLY_WARNING.into());
             return;
         }
         let question = self.chats.composer.text.trim().to_string();
@@ -594,19 +636,8 @@ impl State {
 
         let store = chat_store(self);
         let thread = match self.chats.active.clone() {
-            Some(mut full) => {
-                if local_target && !full.meta.local_locked {
-                    match store.lock_local(&full.meta.id) {
-                        Ok(updated) => full.meta = updated,
-                        Err(error) => {
-                            self.chats.error = Some(error.to_string());
-                            return;
-                        }
-                    }
-                }
-                full
-            }
-            None => match store.create_thread(target_scope, None, local_target) {
+            Some(full) => full,
+            None => match store.create_thread(target_scope, None, false) {
                 Ok(meta) => ChatThreadFull {
                     meta,
                     messages: Vec::new(),
@@ -631,6 +662,14 @@ impl State {
                 return;
             }
         };
+        if local_target
+            && !thread.meta.local_locked
+            && let Err(error) = store.lock_local(&thread.meta.id)
+        {
+            self.chats.error = Some(error.to_string());
+            return;
+        }
+        let saved_msg_id = saved_msg.msg_id.clone();
         let mut thread = match store.load_thread(&thread.meta.id) {
             Ok(Some(reloaded)) => reloaded,
             _ => thread,
@@ -655,6 +694,11 @@ impl State {
             thread.meta.updated_at = saved_msg.created_at.clone();
             thread.messages.push(saved_msg);
         }
+        let Some(history) = history_through_question(&thread.messages, &saved_msg_id) else {
+            self.chats.error =
+                Some("Your question was removed before the chat started. Try again.".into());
+            return;
+        };
         let thread_id = thread.meta.id.clone();
         self.chats.drafts.remove(&thread_id);
         self.chats.thread_errors.remove(&thread_id);
@@ -663,7 +707,6 @@ impl State {
         self.upsert_chat_summary(&thread);
         self.chats.active = Some(thread.clone());
 
-        let history = to_ask_messages(&thread.messages);
         let requested_model = match &options.connection {
             Some(connection) => {
                 let model = connection.model.trim();
@@ -682,8 +725,9 @@ impl State {
         let context_capped = context.left_out > 0;
         let run = ScopedRunOptions {
             options,
-            local_only: thread.meta.local_locked,
+            local_only: thread.meta.local_locked || local_target,
             allow_cloud_fallback: false,
+            expected_visibility: Some(visibility),
         };
         let rx = spawn_with_options(
             context,
@@ -848,6 +892,17 @@ impl State {
         }
     }
 
+    fn clear_pending_reply_warning(&mut self, thread_id: &str) {
+        let still_pending = self
+            .chats
+            .unsaved_replies
+            .iter()
+            .any(|r| r.thread_id == thread_id);
+        if !still_pending && self.chats.error.as_deref() == Some(PENDING_REPLY_WARNING) {
+            self.chats.error = None;
+        }
+    }
+
     pub fn retry_save_unsaved_reply(&mut self, msg_id: &str) {
         let Some(pos) = self
             .chats
@@ -860,12 +915,11 @@ impl State {
         let record = self.chats.unsaved_replies[pos].clone();
         let store = chat_store(self);
         if let Ok(Some(existing)) = store.load_thread(&record.thread_id)
-            && existing.messages.last().is_some_and(|last| {
-                last.role == record.role && last.text == record.text && last.status == record.status
-            })
+            && reply_already_saved(&existing.messages, &record)
         {
             self.chats.unsaved_replies.remove(pos);
             self.chats.thread_errors.remove(&record.thread_id);
+            self.clear_pending_reply_warning(&record.thread_id);
             self.upsert_chat_summary(&existing);
             if self.hub.chat_id.as_deref() == Some(record.thread_id.as_str()) {
                 self.chats.active = Some(existing);
@@ -884,6 +938,7 @@ impl State {
             Ok(saved) => {
                 self.chats.unsaved_replies.remove(pos);
                 self.chats.thread_errors.remove(&record.thread_id);
+                self.clear_pending_reply_warning(&record.thread_id);
                 if let Some(active) = &mut self.chats.active
                     && active.meta.id == record.thread_id
                 {
@@ -1599,5 +1654,163 @@ mod tests {
             Some("A meeting was deleted while this chat was running. Ask again.")
         );
         assert!(state.chats.unsaved_replies.is_empty());
+    }
+
+    fn rec(id: &str, role: ChatRole, text: &str, created_at: &str) -> ChatMessageRecord {
+        ChatMessageRecord {
+            thread_id: "t".into(),
+            msg_id: id.into(),
+            role,
+            text: text.into(),
+            status: MessageStatus::Complete,
+            provenance: MessageProvenance::default(),
+            citations: Vec::new(),
+            created_at: created_at.into(),
+            device_id: String::new(),
+            legacy_order: None,
+        }
+    }
+
+    fn state_in(dir: &std::path::Path, device: &str) -> State {
+        let dev = serde_json::json!({"id": device.repeat(32), "name": format!("dev-{device}")});
+        std::fs::write(dir.join("device.json"), serde_json::to_vec(&dev).unwrap()).unwrap();
+        let detect = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
+        let state = State::new_in(Some(StateStore::new(dir.to_path_buf())), false);
+        crate::ui::hex::SKIP_INSTALL_DETECT.set(detect);
+        state
+    }
+
+    #[test]
+    fn history_ends_at_the_saved_question_even_with_a_clock_skewed_later_message() {
+        let messages = vec![
+            rec("a", ChatRole::User, "first", "2026-01-01T00:00:00Z"),
+            rec("q", ChatRole::User, "this send", "2026-01-01T00:00:05Z"),
+            rec(
+                "skew",
+                ChatRole::Assistant,
+                "from a fast clock",
+                "2026-01-01T00:00:09Z",
+            ),
+        ];
+        let history = history_through_question(&messages, "q").unwrap();
+        assert_eq!(history.len(), 2);
+        assert_eq!(history.last().unwrap().text, "this send");
+        assert!(history_through_question(&messages, "gone").is_none());
+    }
+
+    #[test]
+    fn saved_reply_is_confirmed_by_run_provenance_not_by_the_last_message() {
+        let mut unsaved = rec(
+            "unsaved-1",
+            ChatRole::Assistant,
+            "same",
+            "2026-01-01T00:00:00Z",
+        );
+        unsaved.provenance.duration_ms = Some(1234);
+        let mut older_identical = rec("m1", ChatRole::Assistant, "same", "2025-01-01T00:00:00Z");
+        older_identical.provenance.duration_ms = Some(99);
+        let later_user = rec("m2", ChatRole::User, "next", "2026-01-02T00:00:00Z");
+        assert!(!reply_already_saved(&[older_identical.clone()], &unsaved));
+        let mut stored = unsaved.clone();
+        stored.msg_id = "m3".into();
+        assert!(reply_already_saved(
+            &[older_identical, stored, later_user],
+            &unsaved
+        ));
+    }
+
+    #[test]
+    fn rejected_oversize_local_question_does_not_lock_the_thread() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = state_in(dir.path(), "6");
+        state.meetings = vec![core::Meeting {
+            source_device_id: None,
+            folder: Default::default(),
+            device: None,
+            id: "1700000000000-3".into(),
+            title: "Launch review".into(),
+            diary_title: String::new(),
+            summary: Default::default(),
+            summary_raw: String::new(),
+            draft_raw: String::new(),
+            transcript_raw: "We decided to ship.".into(),
+            routed: None,
+            routed_revision: String::new(),
+            summary_language: None,
+            notes_freshness: Default::default(),
+            notes: String::new(),
+            lines: Default::default(),
+            started: None,
+            minutes: None,
+            export_path: None,
+            tags: Vec::new(),
+            search: String::new(),
+        }];
+        state.start_new_chat(ChatScope::AllMeetings);
+        let id = state.chats.active.as_ref().unwrap().meta.id.clone();
+        let mut local = core::provider::Settings::local();
+        local.enabled = true;
+        local.base_url = "http://127.0.0.1:1/v1".into();
+        state.ask_settings.connection.settings = local;
+        state.chats.composer.text = "x".repeat(core::chat_store::MAX_MESSAGE_BYTES + 1);
+        state.send_chat_message();
+
+        assert!(state.chats.error.is_some());
+        assert!(state.chats.running.is_none());
+        let persisted = ChatStore::new(dir.path().to_path_buf())
+            .load_thread(&id)
+            .unwrap()
+            .unwrap();
+        assert!(!persisted.meta.local_locked);
+        assert!(persisted.messages.is_empty());
+    }
+
+    #[test]
+    fn pending_reply_warning_clears_only_when_no_reply_remains_unsaved() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = state_in(dir.path(), "5");
+        state.chats.error = Some(PENDING_REPLY_WARNING.into());
+        state.chats.unsaved_replies.push(rec(
+            "unsaved-1",
+            ChatRole::Assistant,
+            "r",
+            "2026-01-01T00:00:00Z",
+        ));
+        state.clear_pending_reply_warning("t");
+        assert!(state.chats.error.is_some());
+        state.chats.unsaved_replies.clear();
+        state.clear_pending_reply_warning("t");
+        assert!(state.chats.error.is_none());
+    }
+
+    #[test]
+    fn open_chat_removed_by_refresh_reconciles_while_another_chat_streams() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = state_in(dir.path(), "4");
+        state.start_new_chat(ChatScope::AllMeetings);
+        let id = state.chats.active.as_ref().unwrap().meta.id.clone();
+        ChatStore::new(dir.path().to_path_buf())
+            .delete_thread(&id)
+            .unwrap();
+        let (_tx, rx) = std::sync::mpsc::channel();
+        state.chats.running = Some(ChatRun {
+            thread_id: "other-thread".into(),
+            generation: 1,
+            visibility: 0,
+            cancel: core::ask::Cancel::new(),
+            rx,
+            text: String::new(),
+            runner: "fixture".into(),
+            requested_model: None,
+            reported_model: None,
+            context_meeting_ids: Vec::new(),
+            context_capped: false,
+            started: Instant::now(),
+        });
+        state.chats.reconcile_pending = true;
+
+        assert!(state.reconcile_active_chat());
+        assert!(state.chats.active.is_none());
+        assert!(!state.chats.reconcile_pending);
     }
 }

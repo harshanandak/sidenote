@@ -75,6 +75,7 @@ pub struct OrgOp {
 }
 #[derive(Clone, Debug, Default)]
 pub struct OrgsSnapshot {
+    pub own_device: Option<String>,
     pub orgs: BTreeMap<String, Register<Organization>>,
     pub merges: BTreeMap<String, Register<OrgMerge>>,
     pub ops: BTreeMap<String, Register<OrgOp>>,
@@ -239,6 +240,10 @@ impl OrgsSnapshot {
             problems.push(format!("Incomplete synced records in {ORGS_STORE}"));
         }
         let mut snap = Self {
+            own_device: DeviceSettings::read_in(root)
+                .ok()
+                .map(|d| d.id)
+                .filter(|id| !id.is_empty()),
             orgs: read_prefix(&store, ORG_PREFIX, &mut problems),
             merges: read_prefix(&store, MERGE_PREFIX, &mut problems),
             ops: read_prefix(&store, OP_PREFIX, &mut problems),

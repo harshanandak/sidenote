@@ -7505,8 +7505,13 @@ fn deletion_cancels_delayed_ask_text_and_answers_in_all_scopes() {
             },
         )
         .unwrap();
-        core::companies::Companies::link(&root, "Synthetic Person", Some("fixture".into()), None)
-            .unwrap();
+        core::companies::Companies::link(
+            &root,
+            "Synthetic Person",
+            core::companies::LinkIntent::Assign("fixture".into()),
+            None,
+        )
+        .unwrap();
     });
     let state = &mut rt.state;
     let store = Storage::new(&core::meetings_dir(), &state.store.root).unwrap();

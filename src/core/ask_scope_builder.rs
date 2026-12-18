@@ -53,6 +53,26 @@ pub struct ScopedRunOptions {
     pub options: Options,
     pub local_only: bool,
     pub allow_cloud_fallback: bool,
+    /// Meeting visibility generation seen when the question was accepted. The worker refuses
+    /// to submit when a meeting deletion has advanced it since.
+    pub expected_visibility: Option<u64>,
+}
+
+/// Fails closed when a meeting deletion advanced the visibility generation after Send.
+pub(super) fn visibility_admitted(expected: Option<u64>, current: u64) -> Result<(), String> {
+    match expected {
+        Some(seen) if seen != current => {
+            Err("A meeting was deleted before this chat was sent. Ask again.".into())
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Check-and-admit: the read guard is released before the request runs, so a deletion is never
+/// blocked for the length of the stream.
+fn admit_visibility(expected: Option<u64>) -> Result<(), String> {
+    let guard = crate::core::meeting_delete::read_visibility();
+    visibility_admitted(expected, *guard)
 }
 
 /// Fail-closed builder assembling entity instructions, scoped memory, and meeting summaries.
@@ -296,6 +316,9 @@ fn prompt_with_text(rules: &str, today: NaiveDate, text: &str, messages: &[Messa
 }
 
 const PROVIDER_TRANSCRIPT_CAP: usize = 60_000;
+/// Characters kept back from the inline transcript budget for the omission notice.
+const OMISSION_NOTICE_RESERVE: usize = 128;
+const TRUNCATION_NOTICE: &str = "\n[truncated]\n";
 
 /// Builds the Ask prompt for a resolved `ScopedContext`.
 pub fn prompt(rules: &str, context: &ScopedContext, messages: &[Message]) -> Prompt {
@@ -317,8 +340,12 @@ pub(super) fn provider_prompt(
         body.push('\n');
     }
     if let RunnerAccess::Scoped(transcripts) = &context.access {
-        let (mut remaining, mut omitted, mut inline) =
-            (PROVIDER_TRANSCRIPT_CAP, 0usize, String::new());
+        let (mut remaining, mut omitted, mut inline) = (
+            PROVIDER_TRANSCRIPT_CAP - OMISSION_NOTICE_RESERVE,
+            0usize,
+            String::new(),
+        );
+        let notice_len = TRUNCATION_NOTICE.chars().count();
         for item in transcripts {
             let trimmed = item.transcript.trim();
             if trimmed.is_empty() {
@@ -326,20 +353,20 @@ pub(super) fn provider_prompt(
             }
             let header = format!("\n=== Transcript {} ===\n", item.meeting_id);
             let h_len = header.chars().count();
-            if remaining <= h_len {
+            if remaining <= h_len + notice_len {
                 omitted += 1;
                 continue;
             }
             remaining -= h_len;
             inline.push_str(&header);
             let t_len = trimmed.chars().count();
-            if t_len <= remaining {
+            if t_len < remaining {
                 inline.push_str(trimmed);
                 inline.push('\n');
-                remaining -= t_len;
+                remaining -= t_len + 1;
             } else {
-                inline.extend(trimmed.chars().take(remaining));
-                inline.push_str("\n[truncated]\n");
+                inline.extend(trimmed.chars().take(remaining - notice_len));
+                inline.push_str(TRUNCATION_NOTICE);
                 remaining = 0;
             }
         }
@@ -415,9 +442,11 @@ pub fn ask_with_options(
             (prompt(&rules, context, history), None)
         };
         let local_only = run.local_only || thread_started_local(history);
+        let request = run.options.prompt(built)?;
+        admit_visibility(run.expected_visibility)?;
         run.options.run_scoped(
             runner_name,
-            run.options.prompt(built)?,
+            request,
             context.workspace_id.to_string(),
             context.thread_id.clone(),
             context.scope_hash.clone(),
