@@ -656,6 +656,7 @@ impl State {
                 Ok(data) => {
                     self.companies.apply_catalog_read(Some(*data));
                     if let Some(id) = &self.companies.selected
+                        && !self.orgs.orgs.contains_key(&self.orgs.resolve_org_id(id).0)
                         && !self.companies.data.catalog.records.contains_key(id)
                     {
                         self.companies.selected = self.companies.merge_into.clone();

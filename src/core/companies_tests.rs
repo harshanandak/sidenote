@@ -150,7 +150,7 @@ fn rename_dedupe_merge_and_undo_retain_person_links_and_optional_fields() {
     Companies::link(
         &f.0,
         "Aster Vale",
-        Some(north.id.clone()),
+        LinkIntent::Assign(north.id.clone()),
         Some("aster@example.test".into()),
     )
     .unwrap();
@@ -241,8 +241,14 @@ fn company_ask_threads_survive_restart_without_sharing_global_or_other_company_h
 fn tab_queries_use_confirmed_links_and_aliases_without_exposing_old_only_people() {
     let f = Fixture::new();
     let north = f.company("Northwind");
-    Companies::link(&f.0, "Aster Vale", Some(north.id.clone()), None).unwrap();
-    Companies::link(&f.0, "Old Only", Some(north.id.clone()), None).unwrap();
+    Companies::link(
+        &f.0,
+        "Aster Vale",
+        LinkIntent::Assign(north.id.clone()),
+        None,
+    )
+    .unwrap();
+    Companies::link(&f.0, "Old Only", LinkIntent::Assign(north.id.clone()), None).unwrap();
     for (id, names, at) in [
         ("100-1", vec!["Old Only"], 1000),
         (

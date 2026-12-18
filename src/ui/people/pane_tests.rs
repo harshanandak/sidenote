@@ -44,7 +44,13 @@ fn seed(s: &mut State, name: &str, label: &str, titles: &[&str], email: &str) {
     let meetings = &s.meetings;
     let t = &mut s.tasks;
     t.all = core::build_tasks(meetings, &t.pipeline, &t.projects, &t.overrides, &t.checked);
-    s.companies.data = Companies::link(&s.store.root, "P Nair", None, Some(email.into())).unwrap();
+    s.companies.data = Companies::link(
+        &s.store.root,
+        "P Nair",
+        core::companies::LinkIntent::Keep,
+        Some(email.into()),
+    )
+    .unwrap();
     s.go_home();
 }
 
@@ -247,7 +253,13 @@ fn person_history() {
         );
     }
     rt.update(|s, _| {
-        s.companies.data = Companies::link(&s.store.root, &name, None, Some("".into())).unwrap();
+        s.companies.data = Companies::link(
+            &s.store.root,
+            &name,
+            core::companies::LinkIntent::Keep,
+            Some("".into()),
+        )
+        .unwrap();
         s.tasks.all.clear();
     });
     settle(&mut rt);

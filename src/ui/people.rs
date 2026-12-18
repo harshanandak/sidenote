@@ -392,9 +392,8 @@ fn person_menu(
     if (s.people.tab == 1 || (s.people.tab == EVERYONE && person.side != Some(Side::OurTeam)))
         && !s.companies.open
         && !(person.manual_side && person.side == Some(Side::External))
-        && let Some(company) = s.companies.data.company_for(&person.name)
+        && let Some(id) = linked_id(s, person)
     {
-        let id = company.id.clone();
         menu = menu.child(item("Open company").on_press(move |s: &mut State| {
             s.more_menu = None;
             s.open_company(Some(id.clone()));
@@ -681,13 +680,41 @@ fn plain_enter(
     }
 }
 
+fn linked_id(s: &State, person: &Person) -> Option<String> {
+    let id = s
+        .companies
+        .data
+        .catalog
+        .people
+        .get(&core::people::key(&person.name))?
+        .company_id
+        .as_ref()?;
+    Some(s.orgs.resolve_org_id(id).0)
+}
+
+fn person_company_parts<'a>(s: &'a State, person: &'a Person) -> Option<(&'a str, String)> {
+    if let Some(id) = linked_id(s, person)
+        && let Some(org) = s.orgs.orgs.get(&id)
+    {
+        return Some((
+            &org.data.name,
+            s.orgs
+                .effective_aliases(&id)
+                .into_iter()
+                .collect::<Vec<_>>()
+                .join(" "),
+        ));
+    }
+    legacy_company(s, person).map(|c| company_parts(s, c))
+}
+
 fn explicitly_unlinked(s: &State, person: &Person) -> bool {
     s.companies
         .data
         .catalog
         .people
         .get(&core::people::key(&person.name))
-        .is_some_and(|link| link.company_id.is_none())
+        .is_some_and(|link| link.explicitly_unlinked)
 }
 
 fn legacy_company<'a>(s: &'a State, person: &'a Person) -> Option<&'a core::companies::Company> {
@@ -719,8 +746,8 @@ fn company_parts<'a>(s: &'a State, company: &'a core::companies::Company) -> (&'
 }
 
 fn company_name<'a>(s: &'a State, person: &'a Person) -> Option<&'a str> {
-    let name = legacy_company(s, person)
-        .map(|company| company_parts(s, company).0)
+    let name = person_company_parts(s, person)
+        .map(|parts| parts.0)
         .or_else(|| {
             (!explicitly_unlinked(s, person))
                 .then_some(person.company.as_deref())
@@ -914,12 +941,9 @@ fn section(
     let filtered: Vec<_> = people
         .iter()
         .filter(|person| {
-            let company = legacy_company(s, person)
+            let company = person_company_parts(s, person)
                 .filter(|_| !(person.manual_side && person.side == Some(Side::External)))
-                .map(|c| {
-                    let (name, aliases) = company_parts(s, c);
-                    format!("{name} {aliases}")
-                })
+                .map(|(name, aliases)| format!("{name} {aliases}"))
                 .unwrap_or_default();
             let searchable = format!(
                 "{} {} {} {} {}",
@@ -1313,6 +1337,7 @@ mod tests {
             s.companies.data.catalog.people.insert(
                 core::people::key("Tamsin Vale"),
                 core::companies::PersonLink {
+                    explicitly_unlinked: false,
                     company_id: Some("old".into()),
                     email: None,
                 },

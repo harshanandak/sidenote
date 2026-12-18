@@ -21,6 +21,8 @@ pub struct Company {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PersonLink {
+    /// Older email-only entries are eligible for domain inference.
+    pub explicitly_unlinked: bool,
     pub company_id: Option<String>,
     pub email: Option<String>,
 }
@@ -43,6 +45,14 @@ pub struct Companies {
     pub catalog: Catalog,
     pub undo: Option<Undo>,
 }
+#[derive(Clone, Debug, Default)]
+pub enum LinkIntent {
+    #[default]
+    Keep,
+    Unlink,
+    Assign(String),
+}
+
 impl Companies {
     pub fn load(root: &Path) -> io::Result<Self> {
         sync_state::load(root, STORE)
@@ -123,7 +133,14 @@ impl Companies {
                 return Ok(());
             }
             for (person, name) in names {
-                if people::key(&name).is_empty() || person.is_empty() {
+                if people::key(&name).is_empty()
+                    || person.is_empty()
+                    || file
+                        .catalog
+                        .people
+                        .get(&person)
+                        .is_some_and(|link| link.explicitly_unlinked || link.company_id.is_some())
+                {
                     continue;
                 }
                 let id = match file.find(&name) {
@@ -208,25 +225,35 @@ impl Companies {
     pub fn link(
         root: &Path,
         person: &str,
-        company_id: Option<String>,
+        intent: LinkIntent,
         email: Option<String>,
     ) -> io::Result<Self> {
         let person = people::key(person);
+        let known_org = if let LinkIntent::Assign(id) = &intent {
+            let orgs = super::TaskStore::new(root.to_path_buf()).orgs_snapshot()?;
+            orgs.orgs.contains_key(&orgs.resolve_org_id(id).0)
+        } else {
+            false
+        };
         Self::change(root, "Edit person company", move |file| {
             if person.is_empty()
-                || company_id
-                    .as_ref()
-                    .is_some_and(|id| !file.catalog.records.contains_key(id))
+                || matches!(&intent, LinkIntent::Assign(id) if !known_org && !file.catalog.records.contains_key(id))
             {
                 return Err(store_io::invalid("Choose an existing person and company."));
             }
-            file.catalog.people.insert(
-                person,
-                PersonLink {
-                    company_id,
-                    email: email.filter(|s| !s.trim().is_empty()),
-                },
-            );
+            let link = file.catalog.people.entry(person).or_default();
+            match intent {
+                LinkIntent::Keep => {}
+                LinkIntent::Unlink => {
+                    link.company_id = None;
+                    link.explicitly_unlinked = true;
+                }
+                LinkIntent::Assign(id) => {
+                    link.company_id = Some(id);
+                    link.explicitly_unlinked = false;
+                }
+            }
+            link.email = email.filter(|s| !s.trim().is_empty());
             Ok(())
         })
     }

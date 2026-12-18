@@ -433,9 +433,14 @@ impl Data {
             .people
             .then(|| loaded(core::companies::Companies::load(&core::state_dir())))
             .flatten();
-        let company_threads: Vec<_> = companies
+        let orgs = options
+            .people
+            .then(|| loaded(store.orgs_snapshot()))
+            .flatten();
+        let company_threads: std::collections::BTreeSet<_> = companies
             .iter()
             .flat_map(|f| f.catalog.records.keys())
+            .chain(orgs.iter().flat_map(|o| o.orgs.keys()))
             .map(|id| core::company_ask_key(id))
             .collect();
         let saved = meetings
