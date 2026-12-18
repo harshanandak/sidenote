@@ -472,6 +472,7 @@ fn canary_context_revision_invalidates_sessions_and_local_threads_refuse_cloud()
         },
         local_only: false,
         allow_cloud_fallback: false,
+        ..Default::default()
     };
     let err = ask_with_options(&ctx_one, &history, "unused", &run, |_| {}).unwrap_err();
     assert!(err.contains("local model"));
@@ -655,4 +656,66 @@ fn canary_provider_prompt_inlines_bounded_authorized_transcripts_without_file_pa
     assert!(!built.stable.contains("SUMMARY_FORBIDDEN"));
     assert!(!built.stable.contains("Transcript file (read only):"));
     assert!(!built.stable.contains("authorized-meetings/"));
+}
+
+#[test]
+fn provider_prompt_inline_transcripts_count_separators_and_notices_against_the_cap() {
+    let ids = ["1700000000141-1", "1700000000142-1", "1700000000143-1"];
+    let meetings: Vec<_> = ids
+        .iter()
+        .map(|id| mk_meeting(id, "Cap", "SUMMARY_CAP", &"Y\n".repeat(29_000)))
+        .collect();
+    let suppressed = BTreeSet::new();
+    let mut projects = Projects::default();
+    let pid = add_project(&mut projects, "CapProj", "");
+    for id in ids {
+        projects
+            .meeting_projects
+            .insert(id.into(), "CapProj".into());
+    }
+    let ctx = ScopedContextBuilder::default()
+        .build(
+            &ScopeRequest {
+                workspace_id: PERSONAL_WORKSPACE_ID,
+                thread_id: "t-provider-cap".into(),
+                scope: AskScope::Project(pid),
+            },
+            &ScopeInputs {
+                active_workspace_id: PERSONAL_WORKSPACE_ID,
+                meetings: &meetings,
+                suppressed_meeting_ids: &suppressed,
+                tasks: &[],
+                pipeline: &Pipeline::default(),
+                projects: &projects,
+                graph: None,
+                orgs: None,
+                memory: &[],
+                today: today(),
+            },
+        )
+        .unwrap();
+    let built = super::builder::provider_prompt("RULES", &ctx, &[]);
+    let start = built.stable.find("<transcripts>").unwrap() + "<transcripts>".len();
+    let end = built.stable.find("</transcripts>").unwrap();
+    let inline = &built.stable[start..end];
+    assert!(inline.contains("[truncated]"));
+    assert!(inline.contains("omitted for size"));
+    assert!(
+        inline.chars().count() <= 60_000,
+        "{}",
+        inline.chars().count()
+    );
+}
+
+#[test]
+fn dispatch_refuses_a_stale_visibility_generation() {
+    use super::builder::visibility_admitted;
+    assert!(visibility_admitted(None, 7).is_ok());
+    assert!(visibility_admitted(Some(7), 7).is_ok());
+    assert!(
+        visibility_admitted(Some(7), 8)
+            .unwrap_err()
+            .contains("deleted")
+    );
+    assert!(visibility_admitted(Some(u64::MAX), 0).is_err());
 }
