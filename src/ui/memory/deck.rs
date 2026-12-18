@@ -131,7 +131,7 @@ fn queue_row(
         .gap(Space::X6)
         .items_center()
         .radius(Radius::ROW)
-        .hover(p.hit);
+        .hover(p.chip);
     if selected {
         shell = shell.fill(p.sel);
     }
@@ -204,11 +204,11 @@ pub(super) fn body(s: &State, lay: Lay, width: f32, p: Palette) -> El {
     let mut queue = col()
         .key("memory-deck-queue")
         .gap(Space::X4)
-        .child(roles::NAME.wrap("Waiting, by note", p.ink));
+        .child(roles::NAME.wrap("By meeting", p.ink));
     if conflicts > 0 {
         queue = queue.child(
             queue_row(
-                "Needs a choice".into(),
+                "Conflicts".into(),
                 conflicts,
                 "memory-deck-conflicts".into(),
                 m.tab == Tab::Conflicts,
@@ -356,8 +356,8 @@ pub(super) fn body(s: &State, lay: Lay, width: f32, p: Palette) -> El {
 fn sheet(inset: f32, top: f32, bottom: f32, opacity: f32, key: &str, p: Palette) -> El {
     el().key(key)
         .pin(Some(inset), Some(top), Some(inset), Some(bottom))
-        .radius(Radius::DECK)
-        .fill(p.raised)
+        .radius(Radius::CARD)
+        .fill(p.card)
         .border(Elevation::RING_SPREAD, p.line)
         .opacity(opacity)
         .inert()
@@ -415,7 +415,7 @@ fn compared_block(s: &State, pp: &PendingProposal, p: Palette) -> El {
     let pr = &pp.proposal;
     match pr.op {
         ProposalOp::Add => roles::SMALL
-            .wrap("Nothing remembered is linked to this.", p.soft)
+            .wrap("No existing memory is linked to this yet.", p.soft)
             .w_full(),
         ProposalOp::Supersede => {
             let old = pr
@@ -425,8 +425,8 @@ fn compared_block(s: &State, pp: &PendingProposal, p: Palette) -> El {
                 .and_then(|r| r.text.as_deref());
             let new = pp.revision_text().unwrap_or(&pr.text);
             let comparison = match old {
-                Some(old) => format!("Remembered {old}  →  Said later {new}"),
-                None => format!("Said later {new}"),
+                Some(old) => format!("Saved: {old}  \u{2192}  New: {new}"),
+                None => format!("Suggested: {new}"),
             };
             col()
                 .w_full()
@@ -522,18 +522,20 @@ fn card(s: &State, pp: &PendingProposal, next: &str, p: Palette) -> El {
     } else {
         roles::META.wrap("Unclear source", p.faint)
     };
-    let shell = col()
+    let mut shell = col()
         .key("memory-deck-card")
         .w_full()
-        .min_w(0.0)
+        .min_w(Space::X0)
         .pt(Space::X20)
         .px(X24)
         .pb(Space::X18)
         .gap(Space::X12)
-        .radius(Radius::DECK)
-        .fill(p.raised)
-        .border(Elevation::RING_SPREAD, p.line)
-        .box_shadow(Elevation::float_drop(p.shadow))
+        .radius(Radius::CARD)
+        .fill(p.card);
+    for shadow in Elevation::card(p.line, p.shadow) {
+        shell = shell.box_shadow(shadow);
+    }
+    let shell = shell
         .focusable(true)
         .role("group")
         .label("Pending proposal")
@@ -569,24 +571,24 @@ fn card(s: &State, pp: &PendingProposal, next: &str, p: Palette) -> El {
                 .gaps(Space::X8, Space::X6)
                 .items_center()
                 .child(badge(kind_one(pr.record_type), p.soft, Some(p.chip)))
-                .child(roles::META.line(source, p.faint).grow(1.0).min_w(0.0))
+                .child(roles::META.line(source, p.faint).grow(1.0).min_w(Space::X0))
                 .child(source_status),
         )
         .child(
             text(pp.revision_text().unwrap_or(&pr.text))
-                .font(display(25.0).lh(33.0))
+                .font(display(20.0).lh(27.0))
                 .color(p.ink)
                 .wrap()
                 .selectable(true),
         )
         .child(titled(
-            "Why this is suggested",
+            "Why SideNote suggested this",
             roles::SMALL.wrap(&pr.rationale, p.ink),
             p,
         ))
         .child(source_block(s, &pr.sources, "memory-deck", p))
         .child(titled(
-            "Compared with what is remembered",
+            "Compared with saved memory",
             compared_block(s, pp, p),
             p,
         ))

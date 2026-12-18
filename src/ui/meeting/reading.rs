@@ -4153,7 +4153,7 @@ mod tests {
 
         let mut probe = super::partial::Probe::<u64>::new(dir.clone(), id.into());
         for _ in 0..5 {
-            assert_eq!(probe.step_with(|| (None, None), |_| true), None);
+            assert_eq!(probe.step_with(|| Ok((None, None)), |_| true), None);
         }
         assert_eq!(probe.reads(), 0);
 
@@ -4163,11 +4163,13 @@ mod tests {
             topics: Vec::new(),
         };
         std::fs::write(&path, br#"{"step":1}"#).unwrap();
+        assert_eq!(probe.step_with(|| Err(()), |_| true), None);
+        assert_eq!(probe.reads(), 1);
         assert_eq!(
-            probe.step_with(|| (Some(first.clone()), Some(7)), |_| true),
+            probe.step_with(|| Ok((Some(first.clone()), Some(7))), |_| true),
             Some(Some(first.clone()))
         );
-        assert_eq!(probe.reads(), 1);
+        assert_eq!(probe.reads(), 2);
 
         for _ in 0..5 {
             assert_eq!(
@@ -4175,14 +4177,14 @@ mod tests {
                 None
             );
         }
-        assert_eq!(probe.reads(), 1);
+        assert_eq!(probe.reads(), 2);
 
         std::fs::write(&path, br#"{"step":1,"pad":"longer"}"#).unwrap();
         assert_eq!(
-            probe.step_with(|| (Some(first.clone()), Some(7)), |_| true),
+            probe.step_with(|| Ok((Some(first.clone()), Some(7))), |_| true),
             None
         );
-        assert_eq!(probe.reads(), 2);
+        assert_eq!(probe.reads(), 3);
 
         let second = core::notes::partial::Text {
             title: "Bridge review".into(),
@@ -4191,16 +4193,16 @@ mod tests {
         };
         std::fs::write(&path, br#"{"step":2,"pad":"longer-still"}"#).unwrap();
         assert_eq!(
-            probe.step_with(|| (Some(second.clone()), Some(7)), |_| true),
+            probe.step_with(|| Ok((Some(second.clone()), Some(7))), |_| true),
             Some(Some(second.clone()))
         );
-        assert_eq!(probe.reads(), 3);
+        assert_eq!(probe.reads(), 4);
 
         assert_eq!(
             probe.step_with(|| panic!("cancel must clear without re-reading"), |_| false),
             Some(None)
         );
-        assert_eq!(probe.reads(), 3);
+        assert_eq!(probe.reads(), 4);
 
         let mut real_probe = super::partial::Probe::new(dir.clone(), id.into());
         assert_eq!(real_probe.step(), None);

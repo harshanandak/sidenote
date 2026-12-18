@@ -1,7 +1,6 @@
 use super::*;
 
-const CHECK_FAILED: &str =
-    "Could not check Hex. Open Settings > Hex and dictation and check again.";
+const CHECK_FAILED: &str = "Could not check Hex. Open Settings > Recording and check again.";
 pub(super) fn install_scene() -> bool {
     rune::tooling::headless_run().is_some()
 }
