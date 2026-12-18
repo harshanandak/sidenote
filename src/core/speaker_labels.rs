@@ -90,11 +90,7 @@ impl Labels {
         (dd || wd, live)
     }
     fn reconcile(&mut self, old: &Fps, new: &Fps, keep: bool) {
-        let one = |k: &str| old.get(k).is_some_and(|f| new.get(k) == Some(f));
-        let same = |k: &String| {
-            k.split_once('\u{1f}')
-                .map_or_else(|| one(k), |(i, l)| one(i) && one(l))
-        };
+        let same = |k: &String| old.get(k).is_some_and(|f| new.get(k) == Some(f));
         let diar = old.keys().chain(new.keys()).any(|k| speakers::hex_id(k));
         let ok = |k: &String, emp: bool| {
             (diar && same(k)) || (!diar && !speakers::hex_id(k) && (new.contains_key(k) || emp))
@@ -131,10 +127,7 @@ impl Labels {
     }
     fn shown<'a>(&'a self, sec: u64, raw: Option<&str>, rec: &'a str) -> &'a str {
         let (id, lm) = (raw.filter(|id| speakers::hex_id(id)), self.lines.get(&sec));
-        let get = |m: &'a Fps| {
-            let by_id = |k: &str| m.get(&pair_key(k, rec)).or_else(|| m.get(k));
-            id.and_then(by_id).or_else(|| m.get(rec))
-        };
+        let get = |m: &'a Fps| id.and_then(|k| m.get(k)).or_else(|| m.get(rec));
         let hit = lm.and_then(get).or_else(|| get(&self.names));
         hit.map_or(rec, String::as_str)
     }
@@ -241,16 +234,14 @@ impl Labels {
             let sh = ls.1.iter().enumerate().any(|(j, (s2, r2))| {
                 *s2 == *sec && r2 == r && raw_at(Some(ls.0), j, *s2, r2) != Some(w)
             });
-            let own = shares_id(ls, i, w);
-            if !sh && !own {
+            if !sh {
                 self.lines.get_mut(sec).and_then(|m| m.remove(r));
                 self.line_people.get_mut(sec).and_then(|m| m.remove(r));
             }
-            let keep = !own && (sh || self.names.contains_key(w) || self.names.contains_key(r));
+            let keep = sh || self.names.contains_key(w) || self.names.contains_key(r);
             let val = to.or_else(|| keep.then_some(r.as_str()));
-            let key = if own { r.as_str() } else { w };
-            set_opt(self.lines.entry(*sec).or_default(), key, val);
-            set_opt(self.line_people.entry(*sec).or_default(), key, p);
+            set_opt(self.lines.entry(*sec).or_default(), w, val);
+            set_opt(self.line_people.entry(*sec).or_default(), w, p);
         }
     }
     fn rename(&mut self, lines: Pairs<'_>, t: &Target, to: &str, person: Option<&str>) {
@@ -295,17 +286,7 @@ impl Labels {
                 let has = |m: &Fps| m.contains_key(*id);
                 speakers::hex_id(id) && (has(&self.names) || self.lines.get(sec).is_some_and(has))
             });
-            let own = want.is_some_and(|w| shares_id(ls, i, w));
-            let clash = |(j, (s, r)): (usize, &SpLine)| {
-                *s == *sec && r == label && raw_at(Some(ls.0), j, *s, r) != sp
-            };
-            let key = match want {
-                Some(w) if own && ls.1.iter().enumerate().any(clash) => pair_key(w, label),
-                _ if own => label.clone(),
-                _ => want.or(owned).unwrap_or(label).to_owned(),
-            };
-            let key = key.as_str();
-            let to = to_opt.unwrap_or(label);
+            let (key, to) = (want.or(owned).unwrap_or(label), to_opt.unwrap_or(label));
             let fall = key != label && self.lines.get(sec).is_some_and(|m| m.contains_key(label));
             let named = self.names.contains_key(key) || self.names.contains_key(label);
             let keep = p.is_some() || label != to || fall || named;
@@ -366,20 +347,6 @@ impl Labels {
             }
         }
     }
-}
-/// Another line in the same second has this raw id under a different recorded label, as when a
-/// joined meeting's parts reuse `sN`; such a line is keyed by its recorded label, not the id.
-fn shares_id(ls: Pairs<'_>, i: usize, w: &str) -> bool {
-    let (sec, label) = (ls.1[i].0, &ls.1[i].1);
-    let same = |(j, (s, r)): (usize, &SpLine)| {
-        *s == sec && r != label && raw_at(Some(ls.0), j, *s, r) == Some(w)
-    };
-    ls.1.iter().enumerate().any(same)
-}
-/// Key for one raw id's line when another raw id shares its recorded label in the same second.
-/// Older apps never look it up (it is neither an id nor a label), so they show the recorded label.
-fn pair_key(id: &str, label: &str) -> String {
-    format!("{id}\u{1f}{label}")
 }
 fn multi_rec(ls: Pairs<'_>, w: &str) -> bool {
     let mut rs = ls.0.iter().zip(ls.1).filter(|((_, sp), _)| sp == w);
@@ -470,16 +437,11 @@ pub fn is_given(folder: &Path, shown: &str) -> bool {
 /// Linked `person_id` for a whole speaker (`sec: None`) or a specific line (`sec: Some(s)`).
 pub fn person_id(d: &Path, sec: Option<u64>, r: Option<&str>, rec: &str) -> Option<String> {
     let l = Labels::load(d);
-    let id = r.filter(|id| speakers::hex_id(id));
-    let ks = [
-        id.map(|i| pair_key(i, rec)),
-        id.map(str::to_owned),
-        Some(rec.to_owned()),
-    ];
+    let ks = [r.filter(|id| speakers::hex_id(id)), Some(rec)];
     let p = |nm: Option<&Fps>, pm: Option<&Fps>| {
         let has = |m: Option<&Fps>, k: &str| m.is_some_and(|x| x.contains_key(k));
-        let hit = |k: &&String| has(nm, k) || has(pm, k);
-        let k = ks.iter().flatten().find(hit)?;
+        let hit = |k: &&str| has(nm, k) || has(pm, k);
+        let k = ks.into_iter().flatten().find(hit)?;
         Some(pm.and_then(|m| m.get(k)).cloned())
     };
     let a = sec.and_then(|s| p(l.lines.get(&s), l.line_people.get(&s)));
@@ -1947,100 +1909,6 @@ mod tests {
         f.change("Ben", Change::Reset).unwrap();
         assert_eq!(f.speakers(), ["Them", "Them"]);
         assert!(Labels::load(&f.meeting.folder).is_empty());
-    }
-
-    #[test]
-    fn reused_cluster_id_in_one_second_at_a_part_boundary_stays_separate() {
-        let raw = "[00:00:02.000] s1 (English): First\n[00:00:02.200] s1 (English): Second\n";
-        let rec = "[00:00:02.000] Ana (English): First\n[00:00:02.200] Ben (English): Second\n";
-        let (rl, cl) = (raw_lines(raw, 1000), raw_lines(rec, 1000));
-        let t = |shown: &str| Target {
-            shown: shown.into(),
-            raw_speaker: Some("s1".into()),
-            words: Words::of(rec),
-            diarization: Some(Diarization::of(raw)),
-        };
-        let mut labels = Labels::default();
-        labels.rename((&rl, &cl), &t("Ana"), "Priya", Some("person-priya"));
-        let shown = |l: &Labels| l.render_with_raw(raw, rec.to_owned());
-        assert_eq!(
-            shown(&labels),
-            "[00:00:02.000] Priya (English): First\n[00:00:02.200] Ben (English): Second\n"
-        );
-        let link = |l: &Labels, label: &str| {
-            let ps = l.line_people.get(&2);
-            ps.and_then(|m| m.get("s1").or_else(|| m.get(label)))
-                .cloned()
-        };
-        assert_eq!(link(&labels, "Ana").as_deref(), Some("person-priya"));
-        assert_eq!(link(&labels, "Ben"), None);
-        labels.rename((&rl, &cl), &t("Priya"), "Meera", Some("person-meera"));
-        assert_eq!(
-            shown(&labels),
-            "[00:00:02.000] Meera (English): First\n[00:00:02.200] Ben (English): Second\n"
-        );
-        labels.reset((&rl, &cl), &t("Meera"));
-        assert_eq!(shown(&labels), rec);
-        assert!(labels.line_people.values().all(|m| m.is_empty()));
-    }
-
-    #[test]
-    fn a_boundary_second_with_the_same_label_on_two_raw_ids_keeps_them_apart() {
-        let raw = "[00:00:02.000] s1 (English): A\n[00:00:02.200] s1 (English): B\n\
-                   [00:00:02.400] s2 (English): C\n";
-        let rec = "[00:00:02.000] Them (English): A\n[00:00:02.200] Ana (English): B\n\
-                   [00:00:02.400] Them (English): C\n";
-        let (rl, cl) = (raw_lines(raw, 1000), raw_lines(rec, 1000));
-        let t = |shown: &str| Target {
-            shown: shown.into(),
-            raw_speaker: Some("s1".into()),
-            words: Words::of(rec),
-            diarization: Some(Diarization::of(raw)),
-        };
-        let mut labels = Labels::default();
-        labels.rename((&rl, &cl), &t("Them"), "Priya", Some("person-priya"));
-        let shown = |l: &Labels| l.render_with_raw(raw, rec.to_owned());
-        let want = "[00:00:02.000] Priya (English): A\n[00:00:02.200] Ana (English): B\n\
-                    [00:00:02.400] Them (English): C\n";
-        assert_eq!(shown(&labels), want);
-        let ppl = &labels.line_people[&2];
-        assert_eq!(ppl.keys().collect::<Vec<_>>(), [&pair_key("s1", "Them")]);
-        assert_eq!(
-            labels.lines[&2].keys().collect::<Vec<_>>(),
-            [&pair_key("s1", "Them")]
-        );
-        labels.reset((&rl, &cl), &t("Priya"));
-        assert_eq!(shown(&labels), rec);
-        assert!(labels.line_people.values().all(|m| m.is_empty()));
-    }
-
-    #[test]
-    fn a_pair_override_survives_changes_to_unrelated_speakers_only() {
-        let raw = "[00:00:02.000] s1 (English): A\n[00:00:02.200] s1 (English): B\n\
-                   [00:00:02.400] s2 (English): C\n[00:00:09.000] s3 (English): D\n";
-        let rec = "[00:00:02.000] Them (English): A\n[00:00:02.200] Ana (English): B\n\
-                   [00:00:02.400] Them (English): C\n[00:00:09.000] Zed (English): D\n";
-        let (rl, cl) = (raw_lines(raw, 1000), raw_lines(rec, 1000));
-        let t = Target {
-            shown: "Them".into(),
-            raw_speaker: Some("s1".into()),
-            words: Words::of(rec),
-            diarization: Some(Diarization::of(raw)),
-        };
-        let mut labels = Labels::default();
-        labels.rename((&rl, &cl), &t, "Priya", Some("person-priya"));
-        let key = pair_key("s1", "Them");
-        let old = cluster_fps(raw, rec);
-        let unrelated = raw.replace("s3 (English): D", "s3 (English): E");
-        let mut kept = labels.clone();
-        kept.reconcile(&old, &cluster_fps(&unrelated, rec), true);
-        assert!(kept.lines[&2].contains_key(&key));
-        assert!(kept.line_people[&2].contains_key(&key));
-        let own = raw.replace("s1 (English): A", "s1 (English): Q");
-        let mut dropped = labels;
-        dropped.reconcile(&old, &cluster_fps(&own, rec), true);
-        assert!(dropped.lines.is_empty());
-        assert!(dropped.line_people.is_empty());
     }
 
     #[test]
