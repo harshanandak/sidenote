@@ -1,0 +1,1079 @@
+//! Fixed 64-bucket persistent chat store, rebuildable index, and continuous legacy import.
+use super::{
+    DeviceSettings, Message, StateStore,
+    store_io::{self, invalid},
+    sync_state,
+};
+use meetings_domain::{
+    PERSONAL_WORKSPACE_ID,
+    chat::{ChatRole, ChatThread, MessageStatus, TitleSource},
+    entity::Register,
+    ids::{Id, NS_THREAD},
+};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::Value;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io,
+    path::{Path, PathBuf},
+};
+
+pub const CHAT_BUCKETS: usize = 64;
+pub const MAX_MESSAGE_BYTES: usize = 1024 * 1024;
+const META_PREFIX: &str = "thread_meta:";
+const MSG_PREFIX: &str = "msg:";
+const INDEX_REL: &str = "local/chats-index.json";
+const AUTO_TITLE_MAX: usize = 72;
+const PREVIEW_MAX: usize = 140;
+
+type BucketStore = BTreeMap<String, Value>;
+
+/// Deterministic shard bucket in `0..64` for a chat thread id.
+pub fn bucket_index(thread_id: &str) -> u8 {
+    blake3::hash(thread_id.as_bytes()).as_bytes()[0] & 0x3f
+}
+
+/// Sync store path for the thread's fixed bucket (`chats/b-00.json`..`chats/b-3f.json`).
+pub fn bucket_store(thread_id: &str) -> String {
+    format!("chats/b-{:02x}.json", bucket_index(thread_id))
+}
+
+/// Deterministic `UUIDv5` thread id for continuous import of a legacy Ask store key.
+pub fn legacy_thread_id(legacy_key: &str) -> String {
+    Id::<ChatThread>::new_v5(&NS_THREAD, format!("legacy:{legacy_key}").as_bytes()).to_string()
+}
+
+/// Model, runner, and handoff provenance stamped on each chat message.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct MessageProvenance {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub runner: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model_reported: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model_requested: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    #[serde(skip_serializing_if = "is_false")]
+    pub fallback: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub context_meeting_ids: Vec<String>,
+    #[serde(skip_serializing_if = "is_false")]
+    pub context_capped: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub handoff_from_msg_id: Option<String>,
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ChatCitation {
+    pub meeting_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at_ms: Option<u64>,
+}
+
+/// Persistent scope of a chat thread (wire-compatible with `meetings_domain::chat::ChatScope`).
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", content = "id", rename_all = "snake_case")]
+pub enum ChatScope {
+    #[default]
+    AllMeetings,
+    Meeting(String),
+    Project(String),
+    Team(String),
+    Organization(String),
+    Person(String),
+    None,
+}
+
+/// Flat depth-1 metadata register stored at `thread_meta:<thread_id>`.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct ChatThreadMeta {
+    pub id: String,
+    pub title: String,
+    pub title_source: TitleSource,
+    pub scope: ChatScope,
+    pub pinned: bool,
+    pub archived: bool,
+    pub deleted: bool,
+    pub local_locked: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub promoted_from: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub forked_from_thread_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub forked_at_msg_id: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+impl Default for ChatThreadMeta {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            title: "New chat".into(),
+            title_source: TitleSource::Auto,
+            scope: ChatScope::AllMeetings,
+            pinned: false,
+            archived: false,
+            deleted: false,
+            local_locked: false,
+            promoted_from: None,
+            forked_from_thread_id: None,
+            forked_at_msg_id: None,
+            created_at: String::new(),
+            updated_at: String::new(),
+        }
+    }
+}
+
+/// Flat depth-1 message register stored at `msg:<thread_id>:<msg_id>`.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ChatMessageRecord {
+    pub thread_id: String,
+    pub msg_id: String,
+    pub role: ChatRole,
+    pub text: String,
+    pub status: MessageStatus,
+    #[serde(default)]
+    pub provenance: MessageProvenance,
+    #[serde(default)]
+    pub citations: Vec<ChatCitation>,
+    pub created_at: String,
+    pub device_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub legacy_order: Option<usize>,
+}
+
+/// Complete hydrated chat thread with sorted messages.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChatThreadFull {
+    pub meta: ChatThreadMeta,
+    pub messages: Vec<ChatMessageRecord>,
+}
+
+/// Rebuildable directory entry stored in `local/chats-index.json` and hydrated into UI.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ChatIndexEntry {
+    pub id: String,
+    pub title: String,
+    pub scope: ChatScope,
+    pub pinned: bool,
+    pub archived: bool,
+    pub local_locked: bool,
+    pub updated_at: String,
+    pub message_count: usize,
+    pub preview: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+struct LocalIndexFile {
+    version: u16,
+    entries: Vec<ChatIndexEntry>,
+}
+
+/// Persistent multi-turn chat store backed by 64 sharded sync_state buckets.
+#[derive(Clone, Debug)]
+pub struct ChatStore {
+    pub root: PathBuf,
+}
+
+fn now_iso() -> String {
+    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Nanos, true)
+}
+
+fn valid_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 128 && !id.contains(':') && !id.chars().any(char::is_control)
+}
+
+fn auto_title(question: &str) -> String {
+    let clean: String = question.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut chars = clean.chars();
+    let head: String = chars.by_ref().take(AUTO_TITLE_MAX).collect();
+    if chars.next().is_some() {
+        format!("{}\u{2026}", head.trim_end())
+    } else if head.is_empty() {
+        "New chat".into()
+    } else {
+        head
+    }
+}
+
+fn preview_text(text: &str) -> String {
+    let clean: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut chars = clean.chars();
+    let head: String = chars.by_ref().take(PREVIEW_MAX).collect();
+    if chars.next().is_some() {
+        format!("{}\u{2026}", head.trim_end())
+    } else {
+        head
+    }
+}
+
+fn decode<T: DeserializeOwned>(value: &Value) -> io::Result<Register<T>> {
+    let reg: Register<T> = serde_json::from_value(value.clone())
+        .map_err(|_| invalid("Chat record is unreadable; update Sidenote before editing it"))?;
+    if reg.workspace_id != PERSONAL_WORKSPACE_ID {
+        return Err(invalid("Chat record belongs to another workspace"));
+    }
+    Ok(reg)
+}
+
+fn validate_message_text(text: &str) -> io::Result<()> {
+    if text.len() > MAX_MESSAGE_BYTES {
+        return Err(invalid("Chat messages are limited to 1 MiB inline"));
+    }
+    Ok(())
+}
+
+fn encode_register<T: Serialize>(data: T) -> io::Result<Value> {
+    serde_json::to_value(Register::new(PERSONAL_WORKSPACE_ID, data))
+        .map_err(|_| invalid("Could not encode chat register"))
+}
+
+fn convert_legacy_messages(
+    thread_id: &str,
+    legacy_key: &str,
+    messages: &[Message],
+) -> Vec<ChatMessageRecord> {
+    messages
+        .iter()
+        .enumerate()
+        .map(|(index, m)| {
+            let seq = m.legacy_order.unwrap_or(index);
+            let msg_id = m.id.clone().unwrap_or_else(|| {
+                let hash =
+                    blake3::hash(format!("{legacy_key}:{seq}:{}:{}", m.role, m.text).as_bytes())
+                        .to_hex();
+                format!("legacy-{}", &hash.as_str()[..16])
+            });
+            let fallback_at = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(seq as i64)
+                .unwrap_or_default()
+                .to_rfc3339_opts(chrono::SecondsFormat::Nanos, true);
+            ChatMessageRecord {
+                thread_id: thread_id.to_string(),
+                msg_id,
+                role: if m.role == "user" {
+                    ChatRole::User
+                } else {
+                    ChatRole::Assistant
+                },
+                text: m.text.clone(),
+                status: if m.stopped {
+                    MessageStatus::Stopped
+                } else {
+                    MessageStatus::Complete
+                },
+                provenance: MessageProvenance {
+                    runner: m.runner.clone(),
+                    model_reported: m.model.clone(),
+                    model_requested: m.requested_model.clone(),
+                    fallback: m.fallback,
+                    ..Default::default()
+                },
+                citations: Vec::new(),
+                created_at: m.at.clone().unwrap_or(fallback_at),
+                device_id: "legacy".into(),
+                legacy_order: Some(seq),
+            }
+        })
+        .collect()
+}
+
+fn cmp_rfc3339(a: &str, b: &str) -> std::cmp::Ordering {
+    match (
+        chrono::DateTime::parse_from_rfc3339(a),
+        chrono::DateTime::parse_from_rfc3339(b),
+    ) {
+        (Ok(ta), Ok(tb)) => ta
+            .with_timezone(&chrono::Utc)
+            .cmp(&tb.with_timezone(&chrono::Utc)),
+        _ => a.cmp(b),
+    }
+}
+
+fn sort_messages(messages: &mut [ChatMessageRecord]) {
+    messages.sort_by(|a, b| {
+        cmp_rfc3339(&a.created_at, &b.created_at)
+            .then_with(|| a.legacy_order.cmp(&b.legacy_order))
+            .then_with(|| a.msg_id.cmp(&b.msg_id))
+    });
+}
+
+/// Converts persistent chat messages into legacy `Message` values for Ask prompt rendering.
+pub fn to_ask_messages(messages: &[ChatMessageRecord]) -> Vec<Message> {
+    messages
+        .iter()
+        .filter(|m| matches!(m.role, ChatRole::User | ChatRole::Assistant))
+        .map(|m| Message {
+            role: if m.role == ChatRole::User {
+                "user".into()
+            } else {
+                "assistant".into()
+            },
+            text: m.text.clone(),
+            id: Some(m.msg_id.clone()),
+            at: Some(m.created_at.clone()),
+            legacy_order: None,
+            runner: m.provenance.runner.clone(),
+            model: m.provenance.model_reported.clone(),
+            requested_model: m.provenance.model_requested.clone(),
+            fallback: m.provenance.fallback,
+            stopped: m.status == MessageStatus::Stopped,
+        })
+        .collect()
+}
+
+impl ChatStore {
+    pub fn new(root: PathBuf) -> Self {
+        Self { root }
+    }
+
+    fn device_id(&self) -> String {
+        DeviceSettings::read_in(&self.root)
+            .map(|d| d.id)
+            .unwrap_or_else(|_| "local".into())
+    }
+
+    /// Creates a brand-new persistent chat thread in its deterministic shard bucket.
+    pub fn create_thread(
+        &self,
+        scope: ChatScope,
+        title: Option<&str>,
+        local_locked: bool,
+    ) -> io::Result<ChatThreadMeta> {
+        let id = sync_state::new_id(&self.root)?;
+        let now = now_iso();
+        let (title, title_source) = match title.map(str::trim).filter(|t| !t.is_empty()) {
+            Some(t) => (t.to_string(), TitleSource::User),
+            None => ("New chat".into(), TitleSource::Auto),
+        };
+        let meta = ChatThreadMeta {
+            id: id.clone(),
+            title,
+            title_source,
+            scope,
+            local_locked,
+            created_at: now.clone(),
+            updated_at: now,
+            ..Default::default()
+        };
+        let store_name = bucket_store(&id);
+        let key = format!("{META_PREFIX}{id}");
+        sync_state::update_checked(&self.root, &store_name, |bucket: &mut BucketStore| {
+            bucket.insert(key.clone(), encode_register(meta.clone())?);
+            Ok(())
+        })?;
+        let _ = self.rebuild_index();
+        Ok(meta)
+    }
+
+    /// Creates or loads a deterministic thread bridged from a legacy Ask key (`all`, meeting id, etc.).
+    pub fn ensure_legacy_thread(
+        &self,
+        legacy_key: &str,
+        scope: ChatScope,
+        default_title: &str,
+    ) -> io::Result<ChatThreadMeta> {
+        let id = legacy_thread_id(legacy_key);
+        if let Some(existing) = self.load_meta(&id)? {
+            return Ok(existing);
+        }
+        let now = now_iso();
+        let meta = ChatThreadMeta {
+            id: id.clone(),
+            title: default_title.trim().to_string(),
+            title_source: TitleSource::Auto,
+            scope,
+            promoted_from: Some(legacy_key.to_string()),
+            created_at: now.clone(),
+            updated_at: now,
+            ..Default::default()
+        };
+        let store_name = bucket_store(&id);
+        let key = format!("{META_PREFIX}{id}");
+        let mut stored = meta;
+        sync_state::update_checked(&self.root, &store_name, |bucket: &mut BucketStore| {
+            if let Some(raw) = bucket.get(&key) {
+                stored = decode::<ChatThreadMeta>(raw)?.data;
+            } else {
+                bucket.insert(key.clone(), encode_register(stored.clone())?);
+            }
+            Ok(())
+        })?;
+        let _ = self.rebuild_index();
+        Ok(stored)
+    }
+
+    /// Appends one message to an existing thread, auto-titling on the first user question.
+    #[allow(clippy::too_many_arguments)]
+    pub fn append_message(
+        &self,
+        thread_id: &str,
+        role: ChatRole,
+        text: String,
+        status: MessageStatus,
+        provenance: MessageProvenance,
+        citations: Vec<ChatCitation>,
+    ) -> io::Result<ChatMessageRecord> {
+        if !valid_id(thread_id) {
+            return Err(invalid("Invalid chat thread id"));
+        }
+        validate_message_text(&text)?;
+        let msg_id = sync_state::new_id(&self.root)?;
+        let now = now_iso();
+        let device_id = self.device_id();
+        let record = ChatMessageRecord {
+            thread_id: thread_id.to_string(),
+            msg_id: msg_id.clone(),
+            role,
+            text,
+            status,
+            provenance,
+            citations,
+            created_at: now.clone(),
+            device_id,
+            legacy_order: None,
+        };
+        let store_name = bucket_store(thread_id);
+        let meta_key = format!("{META_PREFIX}{thread_id}");
+        let msg_key = format!("{MSG_PREFIX}{thread_id}:{msg_id}");
+        sync_state::update_checked(&self.root, &store_name, |bucket: &mut BucketStore| {
+            let mut reg: Register<ChatThreadMeta> = match bucket.get(&meta_key) {
+                Some(v) => decode(v)?,
+                None => return Err(invalid("Chat thread does not exist")),
+            };
+            if reg.data.deleted {
+                return Err(invalid("Chat thread was deleted"));
+            }
+            if role == ChatRole::User
+                && reg.data.title_source == TitleSource::Auto
+                && (reg.data.title == "New chat" || reg.data.title.trim().is_empty())
+            {
+                reg.data.title = auto_title(&record.text);
+            }
+            reg.data.updated_at = now.clone();
+            bucket.insert(meta_key.clone(), serde_json::to_value(&reg)?);
+            bucket.insert(msg_key.clone(), encode_register(record.clone())?);
+            Ok(())
+        })?;
+        let _ = self.rebuild_index();
+        Ok(record)
+    }
+
+    fn update_meta(
+        &self,
+        thread_id: &str,
+        change: impl FnOnce(&mut ChatThreadMeta) -> io::Result<()>,
+    ) -> io::Result<ChatThreadMeta> {
+        if !valid_id(thread_id) {
+            return Err(invalid("Invalid chat thread id"));
+        }
+        let store_name = bucket_store(thread_id);
+        let meta_key = format!("{META_PREFIX}{thread_id}");
+        let mut updated = None;
+        sync_state::update_checked(&self.root, &store_name, |bucket: &mut BucketStore| {
+            let mut reg: Register<ChatThreadMeta> = match bucket.get(&meta_key) {
+                Some(v) => decode(v)?,
+                None => return Err(invalid("Chat thread does not exist")),
+            };
+            change(&mut reg.data)?;
+            reg.data.updated_at = now_iso();
+            updated = Some(reg.data.clone());
+            bucket.insert(meta_key.clone(), serde_json::to_value(&reg)?);
+            Ok(())
+        })?;
+        let _ = self.rebuild_index();
+        updated.ok_or_else(|| invalid("Chat thread update failed"))
+    }
+
+    pub fn rename_thread(&self, thread_id: &str, title: &str) -> io::Result<ChatThreadMeta> {
+        let title = title.trim();
+        if title.is_empty() {
+            return Err(invalid("Enter a chat title"));
+        }
+        let title = title.to_string();
+        self.update_meta(thread_id, move |m| {
+            m.title = title;
+            m.title_source = TitleSource::User;
+            Ok(())
+        })
+    }
+
+    pub fn set_pinned(&self, thread_id: &str, pinned: bool) -> io::Result<ChatThreadMeta> {
+        self.update_meta(thread_id, |m| {
+            m.pinned = pinned;
+            Ok(())
+        })
+    }
+
+    pub fn set_archived(&self, thread_id: &str, archived: bool) -> io::Result<ChatThreadMeta> {
+        self.update_meta(thread_id, |m| {
+            m.archived = archived;
+            Ok(())
+        })
+    }
+
+    pub fn delete_thread(&self, thread_id: &str) -> io::Result<ChatThreadMeta> {
+        self.update_meta(thread_id, |m| {
+            m.deleted = true;
+            m.pinned = false;
+            Ok(())
+        })
+    }
+
+    /// Forks a new empty thread on scope change so broader-scope answers never leak into narrower scopes.
+    pub fn fork_on_scope_change(
+        &self,
+        source_thread_id: &str,
+        new_scope: ChatScope,
+        title: Option<&str>,
+    ) -> io::Result<ChatThreadMeta> {
+        let source = self
+            .load_thread(source_thread_id)?
+            .ok_or_else(|| invalid("Source chat thread does not exist"))?;
+        let last_msg_id = source.messages.last().map(|m| m.msg_id.clone());
+        let id = sync_state::new_id(&self.root)?;
+        let now = now_iso();
+        let (title, title_source) = match title.map(str::trim).filter(|t| !t.is_empty()) {
+            Some(t) => (t.to_string(), TitleSource::User),
+            None => (format!("{} (fork)", source.meta.title), TitleSource::Auto),
+        };
+        let meta = ChatThreadMeta {
+            id: id.clone(),
+            title,
+            title_source,
+            scope: new_scope,
+            local_locked: source.meta.local_locked,
+            forked_from_thread_id: Some(source.meta.id),
+            forked_at_msg_id: last_msg_id,
+            created_at: now.clone(),
+            updated_at: now,
+            ..Default::default()
+        };
+        let store_name = bucket_store(&id);
+        let key = format!("{META_PREFIX}{id}");
+        sync_state::update_checked(&self.root, &store_name, |bucket: &mut BucketStore| {
+            bucket.insert(key.clone(), encode_register(meta.clone())?);
+            Ok(())
+        })?;
+        let _ = self.rebuild_index();
+        Ok(meta)
+    }
+
+    fn load_meta(&self, thread_id: &str) -> io::Result<Option<ChatThreadMeta>> {
+        if !valid_id(thread_id) {
+            return Ok(None);
+        }
+        let store_name = bucket_store(thread_id);
+        let bucket: BucketStore = sync_state::load(&self.root, &store_name)?;
+        let key = format!("{META_PREFIX}{thread_id}");
+        match bucket.get(&key) {
+            Some(v) => Ok(decode::<ChatThreadMeta>(v).ok().map(|r| r.data)),
+            None => Ok(None),
+        }
+    }
+
+    /// Loads one thread and its messages, merging any continuous legacy messages if promoted.
+    pub fn load_thread(&self, thread_id: &str) -> io::Result<Option<ChatThreadFull>> {
+        if !valid_id(thread_id) {
+            return Ok(None);
+        }
+        let store_name = bucket_store(thread_id);
+        let bucket: BucketStore = sync_state::load(&self.root, &store_name)?;
+        let meta_key = format!("{META_PREFIX}{thread_id}");
+        let Some(raw_meta) = bucket.get(&meta_key) else {
+            if thread_id == legacy_thread_id(super::ALL_KEY) {
+                let saved = StateStore::new(self.root.clone()).load(super::ALL_KEY)?;
+                if !saved.messages.is_empty() {
+                    let mut messages =
+                        convert_legacy_messages(thread_id, super::ALL_KEY, &saved.messages);
+                    sort_messages(&mut messages);
+                    let title = saved
+                        .messages
+                        .iter()
+                        .find(|m| m.role == "user")
+                        .map(|m| auto_title(&m.text))
+                        .unwrap_or_else(|| "All notes chat".into());
+                    let created_at = messages
+                        .first()
+                        .map(|m| m.created_at.clone())
+                        .unwrap_or_default();
+                    let updated_at = messages
+                        .last()
+                        .map(|m| m.created_at.clone())
+                        .unwrap_or_default();
+                    return Ok(Some(ChatThreadFull {
+                        meta: ChatThreadMeta {
+                            id: thread_id.to_string(),
+                            title,
+                            title_source: TitleSource::Auto,
+                            scope: ChatScope::AllMeetings,
+                            promoted_from: Some(super::ALL_KEY.to_string()),
+                            created_at,
+                            updated_at,
+                            ..Default::default()
+                        },
+                        messages,
+                    }));
+                }
+            }
+            return Ok(None);
+        };
+        let Some(meta) = decode::<ChatThreadMeta>(raw_meta)
+            .ok()
+            .map(|r| r.data)
+            .filter(|m| !m.deleted)
+        else {
+            return Ok(None);
+        };
+        let prefix = format!("{MSG_PREFIX}{thread_id}:");
+        let mut messages = Vec::new();
+        let mut seen_ids = BTreeSet::new();
+        for (key, value) in &bucket {
+            if key.starts_with(&prefix)
+                && let Ok(reg) = decode::<ChatMessageRecord>(value)
+            {
+                seen_ids.insert(reg.data.msg_id.clone());
+                messages.push(reg.data);
+            }
+        }
+        if let Some(legacy_key) = &meta.promoted_from {
+            let legacy_store = StateStore::new(self.root.clone());
+            let saved = legacy_store.load(legacy_key)?;
+            for rec in convert_legacy_messages(thread_id, legacy_key, &saved.messages) {
+                if seen_ids.insert(rec.msg_id.clone()) {
+                    messages.push(rec);
+                }
+            }
+        }
+        sort_messages(&mut messages);
+        Ok(Some(ChatThreadFull { meta, messages }))
+    }
+
+    /// Scans sharded buckets and legacy `all.json`, rebuilding `local/chats-index.json` when changed.
+    pub fn rebuild_index(&self) -> io::Result<Vec<ChatIndexEntry>> {
+        let mut entries = Vec::new();
+        let mut seen_legacy = BTreeSet::new();
+        let legacy_all_id = legacy_thread_id(super::ALL_KEY);
+        let mut has_raw_all_meta = false;
+        for index in 0..CHAT_BUCKETS {
+            let store_name = format!("chats/b-{index:02x}.json");
+            let bucket: BucketStore = sync_state::load(&self.root, &store_name)?;
+            if bucket.is_empty() {
+                continue;
+            }
+            let mut metas: BTreeMap<String, ChatThreadMeta> = BTreeMap::new();
+            let mut msgs: BTreeMap<String, Vec<ChatMessageRecord>> = BTreeMap::new();
+            for (key, value) in &bucket {
+                if let Some(id) = key.strip_prefix(META_PREFIX) {
+                    if id == legacy_all_id {
+                        has_raw_all_meta = true;
+                    }
+                    if let Ok(reg) = decode::<ChatThreadMeta>(value) {
+                        if let Some(legacy) = &reg.data.promoted_from {
+                            seen_legacy.insert(legacy.clone());
+                        }
+                        if !reg.data.deleted {
+                            metas.insert(id.to_string(), reg.data);
+                        }
+                    }
+                } else if let Some(rest) = key.strip_prefix(MSG_PREFIX)
+                    && let Some((tid, _)) = rest.split_once(':')
+                    && let Ok(reg) = decode::<ChatMessageRecord>(value)
+                {
+                    msgs.entry(tid.to_string()).or_default().push(reg.data);
+                }
+            }
+            for (tid, meta) in metas {
+                let mut thread_msgs = msgs.remove(&tid).unwrap_or_default();
+                if let Some(legacy_key) = &meta.promoted_from {
+                    let saved = StateStore::new(self.root.clone()).load(legacy_key)?;
+                    let mut have: BTreeSet<_> =
+                        thread_msgs.iter().map(|m| m.msg_id.clone()).collect();
+                    for rec in convert_legacy_messages(&tid, legacy_key, &saved.messages) {
+                        if have.insert(rec.msg_id.clone()) {
+                            thread_msgs.push(rec);
+                        }
+                    }
+                }
+                sort_messages(&mut thread_msgs);
+                let latest_msg_at =
+                    thread_msgs
+                        .last()
+                        .map(|m| m.created_at.as_str())
+                        .filter(|ts| {
+                            cmp_rfc3339(ts, meta.updated_at.as_str()) == std::cmp::Ordering::Greater
+                        });
+                let updated_at = latest_msg_at
+                    .unwrap_or(meta.updated_at.as_str())
+                    .to_string();
+                let preview = thread_msgs
+                    .last()
+                    .map(|m| preview_text(&m.text))
+                    .unwrap_or_default();
+                entries.push(ChatIndexEntry {
+                    id: meta.id,
+                    title: meta.title,
+                    scope: meta.scope,
+                    pinned: meta.pinned,
+                    archived: meta.archived,
+                    local_locked: meta.local_locked,
+                    updated_at,
+                    message_count: thread_msgs.len(),
+                    preview,
+                });
+            }
+        }
+        if !has_raw_all_meta && !seen_legacy.contains(super::ALL_KEY) {
+            let saved = StateStore::new(self.root.clone()).load(super::ALL_KEY)?;
+            if !saved.messages.is_empty() {
+                let tid = legacy_all_id;
+                let mut legacy_msgs =
+                    convert_legacy_messages(&tid, super::ALL_KEY, &saved.messages);
+                sort_messages(&mut legacy_msgs);
+                let title = saved
+                    .messages
+                    .iter()
+                    .find(|m| m.role == "user")
+                    .map(|m| auto_title(&m.text))
+                    .unwrap_or_else(|| "All notes chat".into());
+                let updated_at = legacy_msgs
+                    .last()
+                    .map(|m| m.created_at.clone())
+                    .unwrap_or_default();
+                let preview = legacy_msgs
+                    .last()
+                    .map(|m| preview_text(&m.text))
+                    .unwrap_or_default();
+                entries.push(ChatIndexEntry {
+                    id: tid,
+                    title,
+                    scope: ChatScope::AllMeetings,
+                    pinned: false,
+                    archived: false,
+                    local_locked: false,
+                    updated_at,
+                    message_count: legacy_msgs.len(),
+                    preview,
+                });
+            }
+        }
+        entries.sort_by(|a, b| {
+            b.pinned
+                .cmp(&a.pinned)
+                .then_with(|| cmp_rfc3339(&b.updated_at, &a.updated_at))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        let index_path = self.root.join(INDEX_REL);
+        let next = LocalIndexFile {
+            version: 1,
+            entries: entries.clone(),
+        };
+        let unchanged = store_io::read::<LocalIndexFile>(&index_path).is_ok_and(|cur| cur == next);
+        if !unchanged {
+            let _ = store_io::write(&index_path, &next);
+        }
+        Ok(entries)
+    }
+
+    /// Lists persistent chat threads, rebuilding the local index cache when absent.
+    pub fn list_threads(&self) -> io::Result<Vec<ChatIndexEntry>> {
+        self.rebuild_index()
+    }
+
+    /// Reads the cached local index without scanning buckets if present, else rebuilds it.
+    pub fn list_cached_or_rebuild(&self) -> io::Result<Vec<ChatIndexEntry>> {
+        let path = self.root.join(INDEX_REL);
+        if let Ok(cached) = store_io::read::<LocalIndexFile>(&path)
+            && cached.version == 1
+        {
+            return Ok(cached.entries);
+        }
+        self.rebuild_index()
+    }
+
+    /// Helper for UI refresh workers: reads index safely for a state directory.
+    pub fn load_index(root: &Path) -> io::Result<Vec<ChatIndexEntry>> {
+        Self::new(root.to_path_buf()).list_threads()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::fs;
+
+    fn test_store() -> (tempfile::TempDir, ChatStore) {
+        let dir = tempfile::tempdir().unwrap();
+        let dev = DeviceSettings {
+            id: "a".repeat(32),
+            ..Default::default()
+        };
+        fs::write(
+            dir.path().join("device.json"),
+            serde_json::to_vec(&dev).unwrap(),
+        )
+        .unwrap();
+        let store = ChatStore::new(dir.path().to_path_buf());
+        (dir, store)
+    }
+
+    #[test]
+    fn fixed_64_bucket_names_are_valid_flat_stores_and_out_of_range_rejected() {
+        for i in 0..CHAT_BUCKETS {
+            let name = format!("chats/b-{i:02x}.json");
+            assert!(sync_state::flat_store(&name), "{name}");
+        }
+        for bad in [
+            "chats/b-40.json",
+            "chats/b-ff.json",
+            "chats/b-0.json",
+            "chats/x.json",
+        ] {
+            assert!(!sync_state::flat_store(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn thread_crud_auto_title_pin_fork_and_index_rebuild() {
+        let (dir, store) = test_store();
+        let thread = store
+            .create_thread(ChatScope::Project("proj-1".into()), None, true)
+            .unwrap();
+        assert_eq!(thread.title, "New chat");
+        assert!(thread.local_locked);
+
+        let m1 = store
+            .append_message(
+                &thread.id,
+                ChatRole::User,
+                "What did we decide about Q4 milestones?".into(),
+                MessageStatus::Complete,
+                MessageProvenance::default(),
+                Vec::new(),
+            )
+            .unwrap();
+        let _m2 = store
+            .append_message(
+                &thread.id,
+                ChatRole::Assistant,
+                "We locked the December launch date.".into(),
+                MessageStatus::Complete,
+                MessageProvenance {
+                    runner: Some("Claude".into()),
+                    model_reported: Some("claude-sonnet-5-5".into()),
+                    ..Default::default()
+                },
+                vec![ChatCitation {
+                    meeting_id: "1-1".into(),
+                    at_ms: Some(12_000),
+                }],
+            )
+            .unwrap();
+
+        let full = store.load_thread(&thread.id).unwrap().unwrap();
+        assert_eq!(full.meta.title, "What did we decide about Q4 milestones?");
+        assert_eq!(full.messages.len(), 2);
+        assert_eq!(full.messages[0].msg_id, m1.msg_id);
+        assert_eq!(to_ask_messages(&full.messages).len(), 2);
+
+        store.rename_thread(&thread.id, "Q4 Planning").unwrap();
+        store.set_pinned(&thread.id, true).unwrap();
+
+        let forked = store
+            .fork_on_scope_change(&thread.id, ChatScope::Meeting("1-1".into()), None)
+            .unwrap();
+        assert_eq!(
+            forked.forked_from_thread_id.as_deref(),
+            Some(thread.id.as_str())
+        );
+        assert!(forked.forked_at_msg_id.is_some());
+        assert!(forked.local_locked);
+        let forked_full = store.load_thread(&forked.id).unwrap().unwrap();
+        assert!(forked_full.messages.is_empty());
+
+        let index_path = dir.path().join(INDEX_REL);
+        assert!(index_path.is_file());
+        fs::remove_file(&index_path).unwrap();
+        let listed = store.list_cached_or_rebuild().unwrap();
+        assert_eq!(listed.len(), 2);
+        assert_eq!(listed[0].id, thread.id);
+        assert!(listed[0].pinned);
+        assert_eq!(listed[0].title, "Q4 Planning");
+
+        store.delete_thread(&forked.id).unwrap();
+        assert!(store.load_thread(&forked.id).unwrap().is_none());
+        assert_eq!(store.list_threads().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn oversize_message_is_rejected() {
+        let (_dir, store) = test_store();
+        let thread = store
+            .create_thread(ChatScope::AllMeetings, None, false)
+            .unwrap();
+        let err = store
+            .append_message(
+                &thread.id,
+                ChatRole::User,
+                "x".repeat(MAX_MESSAGE_BYTES + 1),
+                MessageStatus::Complete,
+                MessageProvenance::default(),
+                Vec::new(),
+            )
+            .unwrap_err();
+        assert!(err.to_string().contains("1 MiB"));
+    }
+
+    #[test]
+    fn continuous_legacy_import_is_deterministic_and_picks_up_peer_appends() {
+        let (dir, store) = test_store();
+        let legacy = StateStore::new(dir.path().to_path_buf());
+        legacy
+            .append_message(
+                super::super::ALL_KEY,
+                Message {
+                    role: "user".into(),
+                    text: "Legacy question 1".into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let listed = store.list_threads().unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].id, legacy_thread_id(super::super::ALL_KEY));
+        assert_eq!(listed[0].message_count, 1);
+        let direct = store.load_thread(&listed[0].id).unwrap().unwrap();
+        assert_eq!(direct.messages.len(), 1);
+        assert_eq!(direct.messages[0].text, "Legacy question 1");
+
+        let bridged = store
+            .ensure_legacy_thread(super::super::ALL_KEY, ChatScope::AllMeetings, "All notes")
+            .unwrap();
+        legacy
+            .append_message(
+                super::super::ALL_KEY,
+                Message {
+                    role: "assistant".into(),
+                    text: "Peer reply from older app".into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let full = store.load_thread(&bridged.id).unwrap().unwrap();
+        assert_eq!(full.messages.len(), 2);
+        assert_eq!(full.messages[1].text, "Peer reply from older app");
+
+        let index_after_peer = store.list_threads().unwrap();
+        assert!(index_after_peer[0].updated_at >= full.messages[1].created_at);
+
+        store.delete_thread(&bridged.id).unwrap();
+        assert!(store.list_threads().unwrap().is_empty());
+        assert!(store.load_thread(&bridged.id).unwrap().is_none());
+
+        let many: Vec<Message> = (0..75)
+            .map(|i| Message {
+                role: if i % 2 == 0 { "user" } else { "assistant" }.into(),
+                text: format!("msg-{i}"),
+                id: Some(format!("id-{:03}", 100 - i)),
+                at: (i < 10).then(|| "2026-01-01T00:00:00Z".into()),
+                legacy_order: Some(i),
+                ..Default::default()
+            })
+            .collect();
+        let mut converted = convert_legacy_messages("t-ord", "all", &many);
+        sort_messages(&mut converted);
+        for (i, rec) in converted.iter().enumerate() {
+            assert_eq!(
+                rec.text,
+                format!("msg-{}", if i < 65 { i + 10 } else { i - 65 })
+            );
+        }
+    }
+
+    #[test]
+    fn future_schema_register_quarantines_without_hiding_or_blocking_valid_threads() {
+        let (_dir, store) = test_store();
+        let valid = store
+            .create_thread(ChatScope::AllMeetings, Some("Healthy"), false)
+            .unwrap();
+        let b = bucket_store(&valid.id);
+        let future = json!({
+            "schema_version": 2,
+            "workspace_id": PERSONAL_WORKSPACE_ID,
+            "id": "future-1",
+            "title": "Future"
+        });
+        let peer_dev = DeviceSettings {
+            id: "b".repeat(32),
+            ..Default::default()
+        };
+        crate::core::graph_version::record(&store.root, &peer_dev).unwrap();
+        let peer_dir = store
+            .root
+            .join("state")
+            .join(&peer_dev.id)
+            .join(blake3::hash(b.as_bytes()).to_hex().to_string());
+        fs::create_dir_all(&peer_dir).unwrap();
+        #[derive(Serialize)]
+        struct TestChange {
+            key: Vec<String>,
+            at: u64,
+            value: Option<Value>,
+        }
+        let changes = vec![TestChange {
+            key: vec!["thread_meta:future-1".into()],
+            at: 100,
+            value: Some(future),
+        }];
+        let sources: Vec<String> = Vec::new();
+        let checksum = blake3::hash(
+            &serde_json::to_vec(&(2u32, "b".repeat(32), "c".repeat(32), &b, &changes, &sources))
+                .unwrap(),
+        )
+        .to_hex()
+        .to_string();
+        let journal = json!({
+            "version": 2,
+            "device": "b".repeat(32),
+            "id": "c".repeat(32),
+            "store": b,
+            "changes": changes,
+            "sources": sources,
+            "checksum": checksum,
+        });
+        fs::write(
+            peer_dir.join(format!("{}.json", "c".repeat(32))),
+            serde_json::to_vec(&journal).unwrap(),
+        )
+        .unwrap();
+
+        let bucket_before: BucketStore = sync_state::load(&store.root, &b).unwrap();
+        assert_eq!(
+            bucket_before["thread_meta:future-1"]["schema_version"],
+            json!(2)
+        );
+
+        let listed = store.list_threads().unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].id, valid.id);
+
+        store.rename_thread(&valid.id, "Still editable").unwrap();
+        let after = store.load_thread(&valid.id).unwrap().unwrap();
+        assert_eq!(after.meta.title, "Still editable");
+        let bucket_after: BucketStore = sync_state::load(&store.root, &b).unwrap();
+        assert_eq!(
+            bucket_after["thread_meta:future-1"]["schema_version"],
+            json!(2)
+        );
+    }
+}

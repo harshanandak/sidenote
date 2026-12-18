@@ -494,7 +494,20 @@ impl<'a> Target<'a> {
         })
     }
 }
-
+fn next_readable(t: &Target<'_>, rec_dir: &Path, parts: &[PartFiles]) -> Option<(String, String)> {
+    let Some(s) = &t.session else {
+        let r = parts.first()?.readable.clone()?;
+        return Some((r.clone(), super::speakers::resolve_recorded(&t.folder, r)));
+    };
+    let (mut raw, mut off) = (String::new(), 0u64);
+    for (p, m) in parts.iter().zip(&s.parts) {
+        if let Some(txt) = p.live.as_deref().map(notes::render_joined_transcript) {
+            raw.push_str(&notes::shift_transcript(&txt, off).ok()?);
+        }
+        off = off.saturating_add(m.duration_ms);
+    }
+    Some((raw.clone(), s.prepared_text(rec_dir, raw)))
+}
 /// Only one run or restore at a time, in this process or another.
 fn exclusive(state: &Path) -> Result<meeting_delete::MeetingClaim, Failure> {
     meeting_delete::MeetingClaim::try_lock(&state.join("local/retranscribe.lock")).map_err(|_| {
@@ -590,39 +603,42 @@ fn run_in(
     target.check_idle()?;
     let _labels = speaker_labels::lock(state, &target.id).map_err(|_| SAVE_FAILED)?;
     let current = target.read().map_err(|_| SAVE_FAILED)?;
-    let next = Saved {
-        parts: current
-            .parts
-            .iter()
-            .zip(&lines)
-            .map(|(part, entries)| {
-                let mut old = [&part.live, &part.original].into_iter().flatten();
-                if entries.is_empty() && old.any(|text| !text.trim().is_empty()) {
-                    complete = false;
-                    return Ok(part.clone());
-                }
-                let mut raw = String::new();
-                for entry in entries {
-                    raw.push_str(&serde_json::to_string(entry)?);
-                    raw.push('\n');
-                }
-                Ok(PartFiles {
-                    id: part.id.clone(),
-                    original: part.original.is_some().then(|| raw.clone()),
-                    readable: (target.session.is_none() || part.readable.is_some())
-                        .then(|| notes::render_joined_transcript(&raw)),
-                    live: Some(raw),
-                    ..PartFiles::default()
-                })
+    let parts: Vec<_> = current
+        .parts
+        .iter()
+        .zip(&lines)
+        .map(|(part, entries)| {
+            let mut old = [&part.live, &part.original].into_iter().flatten();
+            if entries.is_empty() && old.any(|text| !text.trim().is_empty()) {
+                complete = false;
+                return Ok(part.clone());
+            }
+            let mut raw = String::new();
+            for entry in entries {
+                raw.push_str(&serde_json::to_string(entry)?);
+                raw.push('\n');
+            }
+            Ok(PartFiles {
+                id: part.id.clone(),
+                original: part.original.is_some().then(|| raw.clone()),
+                readable: (target.session.is_none() || part.readable.is_some())
+                    .then(|| notes::render_joined_transcript(&raw)),
+                live: Some(raw),
+                ..PartFiles::default()
             })
-            .collect::<io::Result<_>>()
-            .map_err(|_| SAVE_FAILED)?,
-        joined: None,
-        labels: speaker_labels::Labels::without_lines(&target.folder)
-            .ok()
-            .flatten()
-            .and_then(|labels| String::from_utf8(labels).ok()),
-        notes_job: None,
+        })
+        .collect::<io::Result<_>>()
+        .map_err(|_| SAVE_FAILED)?;
+    const NEWER: &str = "Update Sidenote on this device to transcribe this meeting again.";
+    let next_pair = next_readable(&target, recordings, &parts);
+    let next = Saved {
+        parts,
+        labels: match speaker_labels::Labels::without_lines(&target.folder, next_pair.as_ref()) {
+            Ok(bytes) => bytes.and_then(|b| String::from_utf8(b).ok()),
+            Err(e) if e.kind() == io::ErrorKind::Unsupported => return Err(NEWER.into()),
+            Err(_) => return Err(SAVE_FAILED.into()),
+        },
+        ..Saved::default()
     };
     if !handle.start_saving() {
         return Err(Failure::Cancelled);
