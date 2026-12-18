@@ -3,6 +3,7 @@
 //! and never auto-links people or mutates synced stores.
 pub mod denylists;
 pub mod scorer;
+pub mod sources;
 #[cfg(test)]
 mod tests;
 
@@ -155,6 +156,11 @@ pub fn collect_signals(
         signals.extend(src.extract(meeting, ctx));
     }
     signals
+}
+
+/// Runs the default read-only sources and non-additive scorer in suggestion-only mode.
+pub fn analyze(meetings: &[Meeting], ctx: &SignalContext<'_>) -> RecognitionCache {
+    analyze_with(meetings, ctx, &sources::default_sources())
 }
 
 /// Runs explicit signal sources and scores every meeting in suggestion-only mode.

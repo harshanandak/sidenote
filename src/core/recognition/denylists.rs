@@ -45,6 +45,11 @@ pub fn split_email(raw: &str) -> Option<(String, String)> {
     (!bad).then(|| (local.to_ascii_lowercase(), domain.to_ascii_lowercase()))
 }
 
+/// Canonical `local@domain` form of an accepted address (brackets, quotes and case removed).
+pub fn canonical_email(raw: &str) -> Option<String> {
+    split_email(raw).map(|(local, domain)| format!("{local}@{domain}"))
+}
+
 /// Returns true for shared or role mailboxes that must never bind to an individual person.
 pub fn is_shared_or_role_mailbox(email: &str) -> bool {
     let Some((local, _)) = split_email(email) else {
