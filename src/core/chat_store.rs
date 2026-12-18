@@ -402,9 +402,7 @@ impl ChatStore {
         let mut stored = meta;
         sync_state::update_checked(&self.root, &store_name, |bucket: &mut BucketStore| {
             if let Some(raw) = bucket.get(&key) {
-                if let Ok(reg) = decode::<ChatThreadMeta>(raw) {
-                    stored = reg.data;
-                }
+                stored = decode::<ChatThreadMeta>(raw)?.data;
             } else {
                 bucket.insert(key.clone(), encode_register(stored.clone())?);
             }
