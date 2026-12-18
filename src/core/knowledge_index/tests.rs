@@ -945,3 +945,89 @@ fn refresh_between_stamp_and_queries_preserves_snapshot() {
     })
     .unwrap();
 }
+
+#[test]
+fn fresh_stamp_requires_readable_suppression() {
+    let dir = tempfile::tempdir().unwrap();
+    let roots = Roots {
+        state: dir.path().join("state"),
+        meetings: dir.path().join("meetings"),
+        peers: dir.path().join("peers"),
+        generation: None,
+    };
+    let path = roots.state.join("local/deleted-meeting-ids.json");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, "{}").unwrap();
+    let modified = fs::metadata(&path).unwrap().modified().unwrap();
+    with_fresh(
+        &roots,
+        || {
+            Ok(Built {
+                sources: vec![meeting("1", 0, "private", "")],
+                warnings: vec![],
+                meta: vec![],
+            })
+        },
+        |_| Ok(()),
+    )
+    .unwrap();
+    let stamp = roots.stamp().unwrap();
+    fs::write(&path, "??").unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
+    assert_eq!(roots.stamp(), Some(stamp));
+    assert!(
+        with_fresh::<()>(
+            &roots,
+            || panic!("stamp changed"),
+            |_| panic!("served cached meetings")
+        )
+        .is_err()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn independent_handle_adopts_repaired_database() {
+    let dir = tempfile::tempdir().unwrap();
+    let roots = Roots {
+        state: dir.path().join("state"),
+        meetings: dir.path().join("meetings"),
+        peers: dir.path().join("peers"),
+        generation: None,
+    };
+    let path = KnowledgeIndex::path_in(&roots.state);
+    let mut cached = open_at(&path);
+    let writer = open_at(&path);
+    let lock = RefreshLock::acquire(&path).unwrap();
+    let build = |id| Built {
+        sources: vec![meeting(id, 0, id, "")],
+        warnings: vec![],
+        meta: vec![],
+    };
+    let stamp = roots.stamp();
+    catalog::sync(&mut cached, &build("old"), stamp.as_deref()).unwrap();
+    let mut repaired = writer.rebuild(&lock).unwrap();
+    catalog::sync(&mut repaired, &build("new"), stamp.as_deref()).unwrap();
+    let outcome = refresh_locked(cached, &roots, false, &lock, || {
+        panic!("unexpected rebuild")
+    })
+    .unwrap();
+    assert_eq!(outcome.index.list(Kind::Meeting).unwrap()[0].key, "new");
+    assert_eq!(outcome.index.generation, repaired.generation);
+}
+
+#[test]
+fn cached_handle_reopens_on_in_place_generation_change() {
+    let (_dir, cached) = open();
+    let path = cached.path().to_owned();
+    let writer = open_at(&path);
+    let lock = RefreshLock::acquire(&path).unwrap();
+    writer.set_meta("generation", "replacement").unwrap();
+    let adopted = cached.adopt(&lock).unwrap();
+    assert_eq!(adopted.generation, "replacement");
+}

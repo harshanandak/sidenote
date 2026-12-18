@@ -149,6 +149,8 @@
 
   "src/core/import/hex_folder/tests.rs": "c06bd0ca62641477237e539ad31b62735c5868f85c3c7598cec7603d003c1de7",
 
+  "src/core/knowledge_index.rs": "bb34e5ae36ba0be720e68715fdab4ea727d5d67082640b30c073ed529520be8b",
+
   "src/core/knowledge_index/tests.rs": "ff465e590da75189839af5b27918ed09d4e402aae66578a556754571d44febda",
 
   "src/core/launch_snapshot.rs": "55870c76f4e31a1e9cad7305541863e1b38614ccd6bd1688786e88713eab26b7",
@@ -267,7 +269,7 @@
 
   "src/core/meeting_watch.rs": "d91a4ab8737a331c29a1c4bdf9e7698cceaa508d2b2ac02dfd7b40481741893c",
 
-  "src/core/meetings.rs": "8a5e3ef54b20204582f18990204499f872ad118dae7ca5fc60bcfd34f0975f0f",
+  "src/core/meetings.rs": "eabfea576d72f6e238d87d3173d0ff0316007867b63f550fa755b0ffb5cae1ba",
 
   "src/core/meetings/paused_delete_tests.rs": "38c1b36cc48e66c8f71a8d66a781e454bb7b0c37da15b50061be7c761579098f",
 

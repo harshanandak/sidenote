@@ -31,13 +31,14 @@ struct Catalog {
 }
 impl Catalog {
     fn load() -> Result<Self, String> {
-        let (meetings, warnings) = scan();
+        let (meetings, mut warnings) = scan();
         let store = TaskStore::default();
         let projects = read(store.load_projects())?;
-        let overrides_changed = file_changed(&state_dir().join("task-overrides.json"));
+        let overrides_changed =
+            checked_changed(&state_dir().join("task-overrides.json"), &mut warnings);
         let overrides = read(store.load_overrides())?;
         let settings = read(store.load_settings())?;
-        let pipeline = load_pipeline(&meetings);
+        let pipeline = super::tasks::load_pipeline_reporting(&meetings, &mut warnings);
         let mut checked = HashMap::new();
         for meeting in meetings.iter().filter(|m| !m.summary.todo.is_empty()) {
             checked.insert(
@@ -189,7 +190,7 @@ impl Catalog {
             summary["todo_label"] =
                 json!("Original AI list. Read the tasks part for current tasks, edits and status.");
             let payload = json!({
-                "metadata": self.metadata(m), "changed": meeting_changed(m),
+                "metadata": self.metadata(m), "changed": meeting_changed_reporting(m, &mut warnings),
                 "summary": summary,
                 "participants": m.summary.people,
                 "decisions": m.points().filter(|p| p.kind == "decided")
@@ -663,6 +664,13 @@ fn not_suppressed(id: &str) -> ToolResult<bool> {
 
 /// Newest modification time across the files that make up one meeting's content.
 fn meeting_changed(m: &Meeting) -> Option<chrono::DateTime<chrono::Utc>> {
+    meeting_changed_reporting(m, &mut Vec::new())
+}
+
+fn meeting_changed_reporting(
+    m: &Meeting,
+    warnings: &mut Vec<String>,
+) -> Option<chrono::DateTime<chrono::Utc>> {
     [
         "manifest.json",
         "english-summary.json",
@@ -671,10 +679,22 @@ fn meeting_changed(m: &Meeting) -> Option<chrono::DateTime<chrono::Utc>> {
         "tasks.json",
     ]
     .iter()
-    .filter_map(|file| std::fs::metadata(m.folder.join(file)).ok())
-    .filter_map(|meta| meta.modified().ok())
+    .filter_map(|file| checked_changed(&m.folder.join(file), warnings))
     .max()
-    .map(chrono::DateTime::from)
+}
+
+fn checked_changed(
+    path: &Path,
+    warnings: &mut Vec<String>,
+) -> Option<chrono::DateTime<chrono::Utc>> {
+    match std::fs::metadata(path).and_then(|meta| meta.modified()) {
+        Ok(time) => Some(time.into()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(_) => {
+            warnings.push("Could not read catalog modification time".into());
+            None
+        }
+    }
 }
 
 fn file_changed(path: &Path) -> Option<chrono::DateTime<chrono::Utc>> {
@@ -2056,6 +2076,36 @@ mod tests {
             local_device: "Laptop".into(),
         }
     }
+    #[test]
+    fn unreadable_meeting_inputs_warn_the_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("100-1");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join("english-summary.json"), r#"{"title":"Test"}"#).unwrap();
+        let build = || {
+            let mut c = catalog();
+            (c.meetings, c.warnings) = super::super::meetings::scan_in(dir.path());
+            c.pipeline = super::super::tasks::load_pipeline_reporting(&c.meetings, &mut c.warnings);
+            c.sources().unwrap().warnings
+        };
+        assert!(build().is_empty());
+        for name in [
+            "tasks.json",
+            "notes.md",
+            "english-transcript.md",
+            "manifest.json",
+        ] {
+            let path = folder.join(name);
+            std::fs::create_dir(&path).unwrap();
+            assert!(!build().is_empty(), "{name}");
+            std::fs::remove_dir(path).unwrap();
+        }
+        std::fs::write(folder.join("english-summary.json"), "{}").unwrap();
+        assert!(build().is_empty());
+        std::fs::create_dir(folder.join("quick-title.json")).unwrap();
+        assert!(!build().is_empty(), "quick-title.json");
+    }
+
     #[test]
     fn knowledge_index_warns_only_for_unreadable_notes() {
         let dir = tempfile::tempdir().unwrap();

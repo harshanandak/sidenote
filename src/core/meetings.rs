@@ -220,12 +220,28 @@ const QUICK_TITLE_MAX_CHARS: usize = 100;
 /// The quick title in a meeting folder, if there is a usable one. A missing, oversized,
 /// half-written or malformed file is just no title. Peer folders are only ever read.
 pub fn read_quick_title(folder: &Path) -> Option<String> {
+    quick_title_in(folder).ok().flatten()
+}
+
+/// Like [`read_quick_title`], but an existing file that cannot be read is an error.
+fn quick_title_in(folder: &Path) -> io::Result<Option<String>> {
     let path = folder.join("quick-title.json");
-    if fs::metadata(&path).ok()?.len() > QUICK_TITLE_MAX_BYTES {
-        return None;
+    let len = match fs::metadata(&path) {
+        Ok(metadata) => metadata.len(),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    if len > QUICK_TITLE_MAX_BYTES {
+        return Ok(None);
     }
-    let parsed: QuickTitle =
-        serde_json::from_str(&super::file_reads::text(&path, QUICK_TITLE_MAX_BYTES).ok()?).ok()?;
+    let raw = match super::file_reads::text(&path, QUICK_TITLE_MAX_BYTES) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let Ok(parsed) = serde_json::from_str::<QuickTitle>(&raw) else {
+        return Ok(None);
+    };
     let one_line = parsed
         .title
         .chars()
@@ -236,7 +252,7 @@ pub fn read_quick_title(folder: &Path) -> Option<String> {
         .join(" ");
     let title: String = one_line.chars().take(QUICK_TITLE_MAX_CHARS).collect();
     let title = title.trim();
-    (!title.is_empty()).then(|| title.to_string())
+    Ok((!title.is_empty()).then(|| title.to_string()))
 }
 
 /// The quick title of the meeting that was just recorded: a folder in `local` made at or after
@@ -628,17 +644,22 @@ impl Meeting {
         } else {
             summary.title.clone()
         };
-        let title = if matches!(
+        let chosen = if matches!(
             manifest.title_source.as_deref(),
             Some("call" | "calendar" | "user")
         ) {
             manifest.title.clone().filter(|s| !s.is_empty())
         } else {
             None
-        }
-        .unwrap_or_else(|| {
+        };
+        let quick_title = if chosen.is_none() && summary_title.trim().is_empty() {
+            quick_title_in(folder)?
+        } else {
+            None
+        };
+        let title = chosen.unwrap_or_else(|| {
             if summary_title.trim().is_empty() {
-                read_quick_title(folder)
+                quick_title
                     .or_else(|| manifest.title.clone().filter(|t| !t.trim().is_empty()))
                     .unwrap_or_else(|| {
                         manifest
@@ -1090,17 +1111,23 @@ fn scan_catalog_with(
                 let show_linked_text = session.shows_linked_text();
                 let joined = (!show_linked_text).then_some((&session, local));
                 let loaded = scan_pending(&folder, joined, None).inspect_err(|error| {
-                    if let Some(count) = skipped.as_deref_mut() {
-                        if error.is::<InvalidSummary>() {
-                            *count += 1;
-                        } else {
-                            errors.push("Could not read split meeting input".into());
-                        }
+                    if let Some(count) = skipped.as_deref_mut()
+                        && error.is::<InvalidSummary>()
+                    {
+                        *count += 1;
+                    } else {
+                        errors.push("Could not read split meeting input".into());
                     }
                 });
                 if let Ok(Some(mut m)) = loaded {
                     m.minutes = Some(session.elapsed_ms().div_ceil(60_000));
-                    if show_linked_text && let Ok(text) = session.view_text(local) {
+                    if show_linked_text
+                        && let Ok(text) = session.view_text(local).inspect_err(|e| {
+                            if e.kind() != io::ErrorKind::NotFound {
+                                errors.push("Could not read linked meeting text".into());
+                            }
+                        })
+                    {
                         let text = super::speaker_labels::Labels::load(&folder).render(text);
                         m.lines = parse_transcript(&text).into();
                         let replaced = m.transcript_raw.to_lowercase();
@@ -1144,12 +1171,26 @@ fn scan_sources_filtered(
         meeting.source_device_id = own_source.clone();
     }
     let mut ids: BTreeSet<String> = meetings.iter().map(|m| m.id.clone()).collect();
-    if let Ok(entries) = super::file_reads::dir_iter(local) {
-        for entry in entries.take(super::file_reads::ENTRIES_MAX).flatten() {
-            if super::file_reads::directory(&entry.path()) {
-                ids.insert(entry.file_name().to_string_lossy().into_owned());
+    match super::file_reads::dir_iter(local) {
+        Ok(entries) => {
+            for entry in entries.take(super::file_reads::ENTRIES_MAX) {
+                match entry.and_then(|entry| listed_folder(entry.path())) {
+                    Ok(Some(folder)) => {
+                        ids.insert(
+                            folder
+                                .file_name()
+                                .unwrap_or_default()
+                                .to_string_lossy()
+                                .into_owned(),
+                        );
+                    }
+                    Ok(None) => {}
+                    Err(_) => errors.push("Could not read a local meeting entry".into()),
+                }
             }
         }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(_) => errors.push("Could not list local meeting ids".into()),
     }
     let markers = match super::graph_version::marker_names(state) {
         Ok(markers) => markers,

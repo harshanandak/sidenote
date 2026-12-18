@@ -61,6 +61,13 @@ pub struct TasksFile {
 pub type Pipeline = HashMap<String, TasksFile>;
 
 pub fn load_pipeline(meetings: &[Meeting]) -> Pipeline {
+    load_pipeline_reporting(meetings, &mut Vec::new())
+}
+
+pub(super) fn load_pipeline_reporting(
+    meetings: &[Meeting],
+    warnings: &mut Vec<String>,
+) -> Pipeline {
     if super::file_reads::refreshing() && meetings.len() > 8 {
         let workers = std::thread::available_parallelism()
             .map_or(4, |n| n.get().clamp(2, 6))
@@ -72,15 +79,9 @@ pub fn load_pipeline(meetings: &[Meeting]) -> Pipeline {
                 .map(|chunk| {
                     s.spawn(move || {
                         let scope = super::file_reads::Scope::begin();
-                        let items: Vec<_> = chunk
-                            .iter()
-                            .filter_map(|m| {
-                                let file =
-                                    read_json::<TasksFile>(&m.folder.join("tasks.json")).ok()?;
-                                Some((m.id.clone(), file))
-                            })
-                            .collect();
-                        (items, scope.take_cache())
+                        let mut errors = Vec::new();
+                        let items = pipeline_files(None, chunk, &mut errors);
+                        (items, errors, scope.take_cache())
                     })
                 })
                 .collect();
@@ -90,25 +91,35 @@ pub fn load_pipeline(meetings: &[Meeting]) -> Pipeline {
                 .collect()
         });
         let mut out = HashMap::with_capacity(meetings.len());
-        for (items, cache) in chunks {
+        for (items, errors, cache) in chunks {
+            warnings.extend(errors);
             out.extend(items);
             super::file_reads::merge_cache(cache);
         }
         return out;
     }
-    meetings
-        .iter()
-        .filter_map(|m| {
-            let file = read_json::<TasksFile>(&m.folder.join("tasks.json")).ok()?;
-            Some((m.id.clone(), file))
-        })
-        .collect()
+    pipeline_files(None, meetings, warnings)
 }
+
 pub fn load_pipeline_in(root: &Path, meetings: &[Meeting]) -> Pipeline {
+    pipeline_files(Some(root), meetings, &mut Vec::new())
+}
+
+fn pipeline_files(
+    root: Option<&Path>,
+    meetings: &[Meeting],
+    warnings: &mut Vec<String>,
+) -> Pipeline {
     meetings
         .iter()
         .filter_map(|m| {
-            let file = read_json::<TasksFile>(&root.join(&m.id).join("tasks.json")).ok()?;
+            let folder = root.map(|root| root.join(&m.id));
+            let path = folder.as_deref().unwrap_or(&m.folder).join("tasks.json");
+            let file = read_json::<TasksFile>(&path)
+                .inspect_err(|_| {
+                    warnings.push(format!("Could not read tasks for meeting {}", m.id))
+                })
+                .ok()?;
             Some((m.id.clone(), file))
         })
         .collect()
