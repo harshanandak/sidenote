@@ -1893,7 +1893,6 @@ fn scope_check(
         .into_iter()
         .filter(|f| finding_allowed(f, authorized, catalog))
         .map(|mut finding| {
-            // Check every reference before removing a stale action.
             finding.action = finding
                 .action
                 .filter(|action| daily_check::action_target(action, &catalog.meetings).is_ok());
