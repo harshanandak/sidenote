@@ -207,6 +207,9 @@ fn main() {
         eprintln!("{error}");
         std::process::exit(2);
     }
+    if args.iter().any(|a| a == "--export-chats") {
+        std::process::exit(sidenote::core::chat_export::run(&args));
+    }
     #[cfg(windows)]
     sidenote::updates::init_activity();
     if let Err(code) = sidenote::service::configure(&args) {

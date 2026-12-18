@@ -152,6 +152,7 @@ pub struct ChatMessageRecord {
     pub legacy_order: Option<usize>,
 }
 
+#[derive(Serialize, Deserialize)]
 /// Complete hydrated chat thread with sorted messages.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChatThreadFull {
@@ -606,6 +607,53 @@ impl ChatStore {
         })?;
         self.maybe_rebuild_index();
         Ok(meta)
+    }
+
+    pub(super) fn restore_thread(
+        &self,
+        thread: ChatThreadFull,
+    ) -> io::Result<Option<(usize, usize)>> {
+        let id = &thread.meta.id;
+        if !valid_id(id) {
+            return Err(invalid("Invalid chat thread id"));
+        }
+        for msg in &thread.messages {
+            if &msg.thread_id != id || !valid_id(&msg.msg_id) {
+                return Err(invalid("Invalid chat message identity"));
+            }
+            validate_message_text(&msg.text)?;
+        }
+        let mut result = None;
+        sync_state::update_checked_complete(
+            &self.root,
+            &bucket_store(id),
+            |bucket: &mut BucketStore| {
+                let key = format!("{META_PREFIX}{id}");
+                if thread.meta.deleted {
+                    return Ok(());
+                }
+                let added = match bucket.get(&key) {
+                    Some(raw) if decode::<ChatThreadMeta>(raw)?.data.deleted => return Ok(()),
+                    Some(_) => 0,
+                    None => {
+                        bucket.insert(key, encode_register(&thread.meta)?);
+                        1
+                    }
+                };
+                let mut count = 0;
+                for msg in thread.messages {
+                    let key = format!("{MSG_PREFIX}{id}:{}", msg.msg_id);
+                    if let std::collections::btree_map::Entry::Vacant(entry) = bucket.entry(key) {
+                        entry.insert(encode_register(msg)?);
+                        count += 1;
+                    }
+                }
+                result = Some((added, count));
+                Ok(())
+            },
+            |_| Ok(()),
+        )?;
+        Ok(result)
     }
 
     fn load_meta(&self, thread_id: &str) -> io::Result<Option<ChatThreadMeta>> {
