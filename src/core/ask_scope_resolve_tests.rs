@@ -857,3 +857,71 @@ fn canary_memory_area_link_override_is_respected_for_project_scope() {
     let beta_ids: Vec<_> = beta_auth.memory.iter().map(|r| r.id.as_str()).collect();
     assert_eq!(beta_ids, vec!["mem-reassigned-beta"]);
 }
+
+#[test]
+fn canary_unreadable_area_link_excludes_meeting_and_memory_fail_closed() {
+    let m_ok = mk_meeting("1700000000101-1", "Healthy", "CANARY_LINK_OK", "T");
+    let m_bad = mk_meeting("1700000000102-1", "CorruptLink", "CANARY_LINK_BAD", "T");
+    let meetings = vec![m_ok, m_bad];
+    let suppressed = BTreeSet::new();
+    let pipeline = Pipeline::default();
+    let mut projects = Projects::default();
+    let pid = add_project(&mut projects, "AlphaLink", areas::Status::Active, "");
+    projects
+        .meeting_projects
+        .insert("1700000000101-1".into(), "AlphaLink".into());
+    projects
+        .meeting_projects
+        .insert("1700000000102-1".into(), "AlphaLink".into());
+
+    let bad_meeting_key = areas::meeting_key("1700000000102-1");
+    projects.other.insert(
+        format!("area-link:{bad_meeting_key}"),
+        serde_json::json!({"schema_version": 1, "target": {"area_id": ""}}),
+    );
+
+    let mem_ok = mk_memory(
+        "mem-link-ok",
+        "MEM_LINK_OK",
+        Some("AlphaLink"),
+        &["[[1700000000101-1@00:05]]"],
+    );
+    let mem_bad = mk_memory(
+        "mem-link-bad",
+        "MEM_LINK_BAD",
+        Some("AlphaLink"),
+        &["[[1700000000101-1@00:06]]"],
+    );
+    let bad_mem_key = serde_json::json!(["memory", mem_bad.id]).to_string();
+    projects.other.insert(
+        format!("area-link:{bad_mem_key}"),
+        serde_json::json!({"schema_version": 1, "target": "not-an-object"}),
+    );
+
+    let memory = vec![mem_ok, mem_bad];
+    let inputs = ScopeInputs {
+        active_workspace_id: PERSONAL_WORKSPACE_ID,
+        meetings: &meetings,
+        suppressed_meeting_ids: &suppressed,
+        tasks: &[],
+        pipeline: &pipeline,
+        projects: &projects,
+        graph: None,
+        orgs: None,
+        memory: &memory,
+        today: today(),
+    };
+    let auth = resolve_scope(
+        &ScopeRequest {
+            workspace_id: PERSONAL_WORKSPACE_ID,
+            thread_id: "t-unreadable-link".into(),
+            scope: AskScope::Project(pid),
+        },
+        &inputs,
+    )
+    .unwrap();
+    let meeting_ids: Vec<_> = auth.meetings.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(meeting_ids, vec!["1700000000101-1"]);
+    let mem_ids: Vec<_> = auth.memory.iter().map(|r| r.id.as_str()).collect();
+    assert_eq!(mem_ids, vec!["mem-link-ok"]);
+}

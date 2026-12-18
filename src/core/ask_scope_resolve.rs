@@ -360,6 +360,19 @@ fn resolve_project<'a>(
     })
 }
 
+fn unreadable_area_link(projects: &Projects, catalog: &areas::Catalog, key: &str) -> bool {
+    projects
+        .other
+        .get(&format!("area-link:{key}"))
+        .is_some_and(|raw| {
+            !catalog.links.contains_key(key)
+                || raw
+                    .get("schema_version")
+                    .and_then(Value::as_u64)
+                    .is_some_and(|v| v > 1)
+        })
+}
+
 fn meeting_project_id(
     m: &Meeting,
     tasks: &[&TaskItem],
@@ -367,6 +380,10 @@ fn meeting_project_id(
     projects: &Projects,
     catalog: &areas::Catalog,
 ) -> Option<String> {
+    let key = areas::meeting_key(&m.id);
+    if unreadable_area_link(projects, catalog, &key) {
+        return None;
+    }
     let items: Vec<_> = tasks
         .iter()
         .copied()
@@ -378,7 +395,6 @@ fn meeting_project_id(
         .cloned()
         .or_else(|| dominant_project(items.iter().copied()))
         .or_else(|| pipeline.get(&m.id).and_then(|f| f.meeting_project.clone()));
-    let key = areas::meeting_key(&m.id);
     let baseline = areas::meeting_baseline(projects, pipeline, &m.id);
     let retained = projects
         .other
@@ -407,6 +423,9 @@ fn memory_project_id(
     catalog: &areas::Catalog,
 ) -> Option<String> {
     let key = serde_json::json!(["memory", r.id]).to_string();
+    if unreadable_area_link(projects, catalog, &key) {
+        return None;
+    }
     let baseline = areas::assignment_baseline(serde_json::json!(r.project), r.assignment.as_ref());
     match catalog.resolve_target(
         projects,
