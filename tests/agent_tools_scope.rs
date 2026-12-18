@@ -312,3 +312,21 @@ fn fractional_slice_bounds() {
     assert_eq!(slice(1200, 1800)["data"]["lines"][0]["at_ms"], 1500);
     assert_eq!(slice(0, 1000)["data"]["lines"], json!([]));
 }
+
+#[test]
+fn warm_knowledge_index_respects_meeting_grant() {
+    let (_tmp, _, _) = fixture();
+    let access = Access::scoped(ToolScope::Meeting("100-1".into()));
+    for (tool, args) in [
+        ("list_meetings", json!({})),
+        ("search_meetings", json!({"query":"CANARY"})),
+    ] {
+        assert_eq!(items(&agent_tools::call(tool, args.clone()).unwrap()), 2);
+        let result = agent_tools::call_with_access(tool, args, &access).unwrap();
+        assert_eq!(items(&result), 1);
+        assert_eq!(result["data"]["items"][0]["id"], "100-1");
+        assert!(!result.to_string().contains("200-1"));
+        assert!(!result.to_string().contains("CANARY_BETA"));
+    }
+    assert!(agent_tools::call_with_access("get_meeting", json!({"id":"200-1"}), &access).is_err());
+}
