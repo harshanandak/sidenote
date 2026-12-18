@@ -2075,6 +2075,7 @@ mod tests {
                 );
             }
         });
+        rt.settle_all();
         rt.frame(0.0);
         assert!(shows(&rt, "Cedar"));
         assert!(shows(&rt, "Some companies could not be read"));
