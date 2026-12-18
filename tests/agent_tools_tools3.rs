@@ -59,6 +59,13 @@ fn fixture() -> Scoped {
         &state.join("teams.json"),
         r#"{"teams":[{"name":"Design","members":["Alex Chen"],"aliases":{"A C":"Alex Chen"}}]}"#,
     );
+    sidenote::core::TaskStore::new(state.clone())
+        .update_org("org-1", |org| {
+            org.name = "Acme".into();
+            org.domains = vec!["acme.example".into()];
+            org.notes = "CANARY_ORG".into();
+        })
+        .unwrap();
     let alex_key = sidenote::core::people::key("Alex Chen");
     write(
         &state.join("companies.json"),
@@ -391,6 +398,9 @@ fn project_limits_directory_and_linked_people() {
     let call = |tool, args| agent_tools::call_with_access(tool, args, &access).unwrap();
     let path = state.join("companies.json");
     let mut companies: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    sidenote::core::TaskStore::new(state.clone())
+        .update_org("hidden", |org| org.name = "Hidden".into())
+        .unwrap();
     companies["catalog"]["records"]["hidden"] =
         json!({"id":"hidden","name":"Hidden","notes":"private","aliases":[]});
     for (name, org) in [("Hidden Guest", "hidden"), ("Private Guest", "org-1")] {
@@ -574,8 +584,24 @@ fn catalog_outputs_validate_on_first_and_conditional_reads() {
     let mut check = |name: &'static str, mut args: Value| {
         seen.insert(name);
         let spec = catalog.iter().find(|t| t.name == name).unwrap();
+        let input = jsonschema::validator_for(&spec.input_schema).unwrap();
+        if matches!(
+            name,
+            "list_meetings"
+                | "search_meetings"
+                | "list_tasks"
+                | "list_teams"
+                | "get_memory"
+                | "list_projects"
+                | "search"
+        ) {
+            args["since"] = json!("2000-01-01T00:00:00Z");
+        }
         let validator = jsonschema::validator_for(&spec.output_schema).unwrap();
         let run = |args| {
+            input
+                .validate(&args)
+                .unwrap_or_else(|e| panic!("{name}: {e} at {}", e.instance_path()));
             let result = agent_tools::call(name, args).unwrap_or_else(|e| panic!("{name}: {e:?}"));
             validator
                 .validate(&result)
@@ -635,4 +661,29 @@ fn catalog_outputs_validate_on_first_and_conditional_reads() {
     }
     assert_eq!(seen.len(), catalog.len());
     assert!(agent_tools::call("card", json!({"kind":"meeting","id":"person:100-1"})).is_err());
+}
+
+#[test]
+fn organization_search_and_card_follow_store_edits() {
+    let _tmp = fixture();
+    let store = sidenote::core::TaskStore::new(sidenote::core::state_dir());
+    store
+        .update_org("org-1", |org| {
+            org.name = "Renamed".into();
+            org.domains = vec!["new.example".into(), "second.example".into()];
+            org.aliases = vec!["Alternate".into()];
+            org.notes = "Updated notes".into();
+        })
+        .unwrap();
+    for query in ["Renamed", "second.example", "Alternate", "Updated notes"] {
+        let hits =
+            agent_tools::call("search", json!({"query":query,"kinds":["organization"]})).unwrap();
+        assert_eq!(data(&hits)["items"][0]["title"], "Renamed", "{hits}");
+    }
+    let result = agent_tools::call("card", json!({"kind":"organization","id":"org-1"})).unwrap();
+    let card = data(&result);
+    assert_eq!(card["name"], "Renamed");
+    assert_eq!(card["domains"], json!(["new.example", "second.example"]));
+    assert_eq!(card["aliases"], json!(["Alternate"]));
+    assert_eq!(card["notes"], "Updated notes");
 }

@@ -31,7 +31,30 @@ fn limit(max: usize, default: usize) -> Value {
 fn object(properties: Value, required: &[&str]) -> Value {
     json!({"type":"object","properties":properties,"required":required,"additionalProperties":false})
 }
-fn definition(name: &str, title: &str, description: &str, input: Value, data: Value) -> ToolSpec {
+fn definition(
+    name: &str,
+    title: &str,
+    description: &str,
+    mut input: Value,
+    data: Value,
+) -> ToolSpec {
+    if matches!(
+        name,
+        "list_meetings"
+            | "search_meetings"
+            | "list_tasks"
+            | "list_teams"
+            | "get_memory"
+            | "list_projects"
+    ) {
+        input["properties"]["since"] =
+            string("RFC 3339 watermark; only items changed after it are returned.");
+    }
+    if name != "propose_memory" {
+        input["properties"]["if_revision"] = string(
+            "Conditional retrieval token from an earlier identical call; returns notModified when unchanged.",
+        );
+    }
     let data = if name == "propose_memory" {
         data
     } else {
@@ -178,8 +201,7 @@ pub fn catalog() -> Vec<ToolSpec> {
                 json!({"id":string("Stable meeting id returned by search/list."),
                 "from_ms":{"type":"integer","minimum":0,"description":"Inclusive range start in milliseconds from the recording start."},
                 "to_ms":{"type":"integer","minimum":0,"description":"Inclusive range end in milliseconds from the recording start."},
-                "speaker":string("Optional case-insensitive speaker label filter."),
-                "if_revision":string("Conditional retrieval token from an earlier identical call; returns notModified when unchanged.")}),
+                "speaker":string("Optional case-insensitive speaker label filter.")}),
                 &["id", "from_ms", "to_ms"],
             ),
             object(
@@ -195,8 +217,7 @@ pub fn catalog() -> Vec<ToolSpec> {
             "Read a compact card for one meeting, person, organization, project or task: title or name, dates, counts, top linked entities and citations. Ids come from search or list tools.",
             object(
                 json!({"kind":{"type":"string","enum":["meeting","person","organization","project","task"]},
-                "id":string("Entity id returned by search, fetch or the list tools."),
-                "if_revision":string("Conditional retrieval token from an earlier identical call; returns notModified when unchanged.")}),
+                "id":string("Entity id returned by search, fetch or the list tools.")}),
                 &["kind", "id"],
             ),
             json!({"type":"object","additionalProperties":true,
@@ -211,8 +232,7 @@ pub fn catalog() -> Vec<ToolSpec> {
                 json!({"query":string("Case-insensitive literal substring; short queries are included."),
                 "kinds":{"type":"array","minItems":1,"uniqueItems":true,"items":{"type":"string","enum":["meeting","person","organization","project","task"]}},
                 "limit":limit(50,20),"cursor":string("Previous nextCursor with the same query and kinds."),
-                "since":string("RFC 3339 watermark; only items changed after it are returned."),
-                "if_revision":string("Conditional retrieval token from an earlier identical call; returns notModified when unchanged.")}),
+                "since":string("RFC 3339 watermark; only items changed after it are returned.")}),
                 &["query"],
             ),
             json!({"type":"object","properties":{
@@ -225,8 +245,7 @@ pub fn catalog() -> Vec<ToolSpec> {
             "Fetch one search result",
             "Read the full text of one item returned by search, using its composite <kind>:<id>. Meetings include title, summary, typed notes and transcript within the size budget.",
             object(
-                json!({"id":string("Composite <kind>:<id> returned by search, or a bare meeting id."),
-                "if_revision":string("Conditional retrieval token from an earlier identical call; returns notModified when unchanged.")}),
+                json!({"id":string("Composite <kind>:<id> returned by search, or a bare meeting id.")}),
                 &["id"],
             ),
             object(

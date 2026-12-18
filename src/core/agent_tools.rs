@@ -194,7 +194,12 @@ pub(crate) struct Authorized {
     memory: BTreeSet<String>,
 }
 impl Authorized {
-    fn allows_company(&self, companies: &companies::Companies, id: &str) -> bool {
+    fn allows_company(
+        &self,
+        orgs: &orgs::OrgsSnapshot,
+        companies: &companies::Companies,
+        id: &str,
+    ) -> bool {
         self.organizations.contains(id)
             || self.people.iter().any(|key| {
                 companies
@@ -202,7 +207,7 @@ impl Authorized {
                     .people
                     .get(key)
                     .and_then(|link| link.company_id.as_deref())
-                    == Some(id)
+                    .is_some_and(|linked| orgs.resolve_org_id(linked) == (id.to_owned(), false))
             })
     }
     fn meeting(&self, id: &str) -> bool {
@@ -497,10 +502,13 @@ fn person_card(
     let key = people::key(name);
     let companies = companies::Companies::load(&state_dir()).unwrap_or_default();
     let link = companies.catalog.people.get(&key);
+    let orgs = read(orgs::OrgsSnapshot::load(&state_dir()))?;
     let organization = link
         .and_then(|link| link.company_id.as_ref())
-        .and_then(|id| companies.catalog.records.get(id))
-        .map(|company| company.name.clone());
+        .map(|id| orgs.resolve_org_id(id))
+        .filter(|(_, conflict)| !conflict)
+        .and_then(|(id, _)| orgs.orgs.get(&id))
+        .map(|org| org.data.name.clone());
     let email = link.and_then(|link| link.email.clone());
     let mut meetings = Vec::new();
     for meeting in &catalog.meetings {
@@ -544,21 +552,36 @@ fn organization_card(
     let companies = companies::Companies::load(&state_dir()).map_err(|_| {
         ToolError::new("Could not read merged app state. Check folder permissions and retry.")
     })?;
-    let company = companies
-        .catalog
-        .records
-        .get(id)
-        .or_else(|| companies.find(id))
-        .filter(|company| {
-            authorized.is_none_or(|auth| auth.allows_company(&companies, &company.id))
-        })
-        .ok_or_else(missing)?;
+    let orgs = read(orgs::OrgsSnapshot::load(&state_dir()))?;
+    let key = people::key(id);
+    let source = if orgs.orgs.contains_key(id) || orgs.merges.contains_key(id) {
+        id
+    } else {
+        orgs.orgs
+            .iter()
+            .find(|(_, org)| {
+                people::key(&org.data.name) == key
+                    || org.data.aliases.iter().any(|a| people::key(a) == key)
+            })
+            .map(|(id, _)| id.as_str())
+            .ok_or_else(missing)?
+    };
+    let (id, conflict) = orgs.resolve_org_id(source);
+    if conflict || authorized.is_some_and(|auth| !auth.allows_company(&orgs, &companies, &id)) {
+        return Err(missing());
+    }
+    let company = &orgs.orgs.get(&id).ok_or_else(missing)?.data;
+    let domains = orgs.effective_domains(&id);
     let people_in: Vec<Value> = companies
         .catalog
         .people
         .iter()
         .filter(|(key, _)| authorized.is_none_or(|auth| auth.people.contains(*key)))
-        .filter(|(_, link)| link.company_id.as_deref() == Some(company.id.as_str()))
+        .filter(|(_, link)| {
+            link.company_id
+                .as_deref()
+                .is_some_and(|linked| orgs.resolve_org_id(linked).0 == id)
+        })
         .map(|(key, link)| {
             let display = catalog
                 .meetings
@@ -572,8 +595,8 @@ fn organization_card(
         })
         .collect();
     Ok(
-        json!({"kind": "organization", "id": company.id, "name": company.name,
-        "domain": company.domain, "aliases": company.aliases, "notes": company.notes,
+        json!({"kind": "organization", "id": id, "name": company.name,
+        "domain": domains.first(), "domains": domains, "aliases": orgs.effective_aliases(&id), "notes": company.notes,
         "counts": {"people": people_in.len()}, "people": people_in}),
     )
 }
@@ -773,27 +796,32 @@ fn search_rows(a: &meetings_tools::Search, access: &Access) -> ToolResult<Backen
     }
     if kinds.contains("organization")
         && let Ok(companies) = companies::Companies::load(&state_dir())
+        && let Ok(orgs) = orgs::OrgsSnapshot::load(&state_dir())
     {
-        for company in companies.catalog.records.values() {
-            if authorized
-                .as_ref()
-                .is_some_and(|auth| !auth.allows_company(&companies, &company.id))
+        for (id, record) in &orgs.orgs {
+            let (canonical, conflict) = orgs.resolve_org_id(id);
+            if conflict
+                || canonical != *id
+                || authorized
+                    .as_ref()
+                    .is_some_and(|auth| !auth.allows_company(&orgs, &companies, id))
             {
                 continue;
             }
-            let text = format!(
-                "{}\n{}\n{}",
-                company.name,
-                company.domain.as_deref().unwrap_or(""),
-                company.aliases.join("\n")
-            );
+            let company = &record.data;
+            let text = std::iter::once(company.name.clone())
+                .chain(orgs.effective_domains(id))
+                .chain(orgs.effective_aliases(id))
+                .chain(std::iter::once(company.notes.clone()))
+                .collect::<Vec<_>>()
+                .join("\n");
             if super::search::match_ranges(&text, query).is_empty() {
                 continue;
             }
             rows.push((
-                format!("organization:{}", company.id),
-                json!({"id": format!("organization:{}", company.id), "kind": "organization",
-                        "title": company.name, "uri": format!("organization://{}", company.id)}),
+                format!("organization:{id}"),
+                json!({"id": format!("organization:{id}"), "kind": "organization",
+                        "title": company.name, "uri": format!("organization://{id}")}),
             ));
         }
     }

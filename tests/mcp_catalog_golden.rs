@@ -49,7 +49,7 @@ fn mcp_tool_catalog_matches_golden() {
 
 /// Compare every legacy field after applying only the conditional read contract.
 #[test]
-fn legacy_entries_match_except_for_conditional_outputs() {
+fn legacy_entries_match_except_for_conditional_reads() {
     let actual = catalog_tools();
     let v1 =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mcp-tools-v1.json");
@@ -61,6 +61,16 @@ fn legacy_entries_match_except_for_conditional_outputs() {
     for (frozen, now) in legacy.iter().zip(current.iter()) {
         let mut expected = frozen.clone();
         if frozen["name"] != "propose_memory" {
+            let props = &mut expected["inputSchema"]["properties"];
+            props["if_revision"] = serde_json::json!({"type":"string","description":"Conditional retrieval token from an earlier identical call; returns notModified when unchanged."});
+            match frozen["name"].as_str().unwrap() {
+                "list_meetings" | "search_meetings" | "list_tasks" | "list_teams"
+                | "get_memory" | "list_projects" => {
+                    props["since"] = serde_json::json!({"type":"string","description":"RFC 3339 watermark; only items changed after it are returned."})
+                }
+                "get_meeting" | "get_daily_check" => (),
+                other => panic!("unexpected legacy read {other}"),
+            }
             let data = &mut expected["outputSchema"]["properties"]["data"];
             if frozen["name"] == "get_daily_check" {
                 data["properties"]["revision"] = serde_json::json!({"type":"string"});

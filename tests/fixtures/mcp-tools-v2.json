@@ -23,6 +23,10 @@
           "description": "Inclusive YYYY-MM-DD local calendar date or RFC 3339 instant with zone.",
           "type": "string"
         },
+        "if_revision": {
+          "description": "Conditional retrieval token from an earlier identical call; returns notModified when unchanged.",
+          "type": "string"
+        },
         "limit": {
           "default": 20,
           "maximum": 50,
@@ -35,6 +39,10 @@
         },
         "query": {
           "description": "Case-insensitive literal text across title, summary, decisions, current tasks, typed notes and the full transcript. Search first, then get_meeting.",
+          "type": "string"
+        },
+        "since": {
+          "description": "RFC 3339 watermark; only items changed after it are returned.",
           "type": "string"
         },
         "to": {
@@ -147,6 +155,10 @@
           "description": "Inclusive YYYY-MM-DD local calendar date or RFC 3339 instant with zone.",
           "type": "string"
         },
+        "if_revision": {
+          "description": "Conditional retrieval token from an earlier identical call; returns notModified when unchanged.",
+          "type": "string"
+        },
         "limit": {
           "default": 20,
           "maximum": 50,
@@ -155,6 +167,10 @@
         },
         "project": {
           "description": "Current project name or an alias.",
+          "type": "string"
+        },
+        "since": {
+          "description": "RFC 3339 watermark; only items changed after it are returned.",
           "type": "string"
         },
         "to": {
@@ -255,6 +271,10 @@
       "properties": {
         "id": {
           "description": "Stable meeting id returned by search/list.",
+          "type": "string"
+        },
+        "if_revision": {
+          "description": "Conditional retrieval token from an earlier identical call; returns notModified when unchanged.",
           "type": "string"
         },
         "limit": {
@@ -393,6 +413,10 @@
           "description": "Previous nextCursor with the same filters.",
           "type": "string"
         },
+        "if_revision": {
+          "description": "Conditional retrieval token from an earlier identical call; returns notModified when unchanged.",
+          "type": "string"
+        },
         "limit": {
           "default": 20,
           "maximum": 50,
@@ -408,6 +432,10 @@
         },
         "project": {
           "description": "Current project or alias.",
+          "type": "string"
+        },
+        "since": {
+          "description": "RFC 3339 watermark; only items changed after it are returned.",
           "type": "string"
         },
         "status": {
@@ -518,11 +546,19 @@
           "description": "Previous nextCursor.",
           "type": "string"
         },
+        "if_revision": {
+          "description": "Conditional retrieval token from an earlier identical call; returns notModified when unchanged.",
+          "type": "string"
+        },
         "limit": {
           "default": 20,
           "maximum": 50,
           "minimum": 1,
           "type": "integer"
+        },
+        "since": {
+          "description": "RFC 3339 watermark; only items changed after it are returned.",
+          "type": "string"
         }
       },
       "required": [],
@@ -620,6 +656,10 @@
           "description": "Previous nextCursor with the same scope and query.",
           "type": "string"
         },
+        "if_revision": {
+          "description": "Conditional retrieval token from an earlier identical call; returns notModified when unchanged.",
+          "type": "string"
+        },
         "limit": {
           "default": 20,
           "maximum": 50,
@@ -636,6 +676,10 @@
             "records",
             "proposals"
           ],
+          "type": "string"
+        },
+        "since": {
+          "description": "RFC 3339 watermark; only items changed after it are returned.",
           "type": "string"
         }
       },
@@ -736,11 +780,19 @@
           "description": "Previous nextCursor.",
           "type": "string"
         },
+        "if_revision": {
+          "description": "Conditional retrieval token from an earlier identical call; returns notModified when unchanged.",
+          "type": "string"
+        },
         "limit": {
           "default": 20,
           "maximum": 50,
           "minimum": 1,
           "type": "integer"
+        },
+        "since": {
+          "description": "RFC 3339 watermark; only items changed after it are returned.",
+          "type": "string"
         }
       },
       "required": [],
@@ -836,6 +888,10 @@
       "properties": {
         "date": {
           "description": "Report date YYYY-MM-DD.",
+          "type": "string"
+        },
+        "if_revision": {
+          "description": "Conditional retrieval token from an earlier identical call; returns notModified when unchanged.",
           "type": "string"
         },
         "limit": {
