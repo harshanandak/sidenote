@@ -591,3 +591,68 @@ fn all_meetings_scope_preserves_resolved_transcript_materialization() {
     assert!(prepared.contains("local") && prepared.contains("ask-transcripts"));
     assert!(!prepared.contains(&folder.join("english-transcript.md").display().to_string()));
 }
+
+#[test]
+fn canary_provider_prompt_inlines_bounded_authorized_transcripts_without_file_paths() {
+    let m_ok = mk_meeting(
+        "1700000000131-1",
+        "Allowed",
+        "SUMMARY_OK",
+        "CANARY_PROVIDER_AUTH_TRX",
+    );
+    let m_big = mk_meeting(
+        "1700000000132-1",
+        "AllowedHuge",
+        "SUMMARY_HUGE",
+        &"X".repeat(70_000),
+    );
+    let m_other = mk_meeting(
+        "1700000000133-1",
+        "Forbidden",
+        "SUMMARY_FORBIDDEN",
+        "CANARY_PROVIDER_FORBIDDEN_TRX",
+    );
+    let meetings = vec![m_ok, m_big, m_other];
+    let suppressed = BTreeSet::new();
+    let mut projects = Projects::default();
+    let pid_a = add_project(&mut projects, "ProvAlpha", "");
+    let _pid_b = add_project(&mut projects, "ProvBeta", "");
+    projects
+        .meeting_projects
+        .insert("1700000000131-1".into(), "ProvAlpha".into());
+    projects
+        .meeting_projects
+        .insert("1700000000132-1".into(), "ProvAlpha".into());
+    projects
+        .meeting_projects
+        .insert("1700000000133-1".into(), "ProvBeta".into());
+    let ctx = ScopedContextBuilder::default()
+        .build(
+            &ScopeRequest {
+                workspace_id: PERSONAL_WORKSPACE_ID,
+                thread_id: "t-provider-inline".into(),
+                scope: AskScope::Project(pid_a),
+            },
+            &ScopeInputs {
+                active_workspace_id: PERSONAL_WORKSPACE_ID,
+                meetings: &meetings,
+                suppressed_meeting_ids: &suppressed,
+                tasks: &[],
+                pipeline: &Pipeline::default(),
+                projects: &projects,
+                graph: None,
+                orgs: None,
+                memory: &[],
+                today: today(),
+            },
+        )
+        .unwrap();
+    let built = super::builder::provider_prompt("RULES", &ctx, &[]);
+    assert!(built.stable.contains("<transcripts>"));
+    assert!(built.stable.contains("CANARY_PROVIDER_AUTH_TRX"));
+    assert!(built.stable.contains("[truncated]"));
+    assert!(!built.stable.contains("CANARY_PROVIDER_FORBIDDEN_TRX"));
+    assert!(!built.stable.contains("SUMMARY_FORBIDDEN"));
+    assert!(!built.stable.contains("Transcript file (read only):"));
+    assert!(!built.stable.contains("authorized-meetings/"));
+}
