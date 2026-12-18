@@ -355,6 +355,10 @@
 
   "src/core/provider/local_models.rs": "3b5b587c87173ae4af6ff298a9215126cb228c2cef0fb97ffcd168a61b8b865f",
 
+  "src/core/recognition/mod.rs": "982588e871988e4dcba4ed8c0d528cb242f42688e3cd21ec8d179e785a871e06",
+
+  "src/core/recognition/sources.rs": "62c6592b6d7b2ad3212f7b624acf9a1520d7e36225c3cb9a119d40d275d2d5c9",
+
   "src/core/recording_guard.rs": "6b781dc9de94ac030b86c3663002c5800fadf0a9b2f0df2f9b99c1fd58b09158",
 
   "src/core/recording_source.rs": "ea2ffff73a7a2c0b703940fe09307bde30d9d5adcbcb5ca0419b01d16ae58a2c",
