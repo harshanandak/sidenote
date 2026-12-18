@@ -10,7 +10,7 @@ use std::path::Path;
 const REPORTED_OR_NEGATED: &str = "he said|she said|they said|for example|e.g.|pretend|suppose|i'm not |i am not |not my name|no soy |je ne suis pas |ich bin nicht ";
 const MENTION_CUES: &str = "send it to |send to |ask |tell |check with ";
 const SELF_INTRO_CUES: &str = "hi, i'm |hello, i'm |hey, i'm |my name is |i'm |i am |this is |hola, soy |me llamo |soy |bonjour, je suis |je m'appelle |je suis |hallo, ich bin |mein name ist |ich bin |मेरा नाम |मैं ";
-const STOP_WORDS: &str = "a an and at back calling de fine from good here in joining not of on ready sorry the to von with working हूँ हूं बोल";
+const STOP_WORDS: &str = "a an and at back calling de fine from good here in joining not of on ready sorry the to von with working है हूँ हूं बोल";
 
 /// Returns the default slice-2b signal sources (strictly read-only, zero cloud polling).
 pub fn default_sources() -> Vec<Box<dyn ParticipantSignalSource>> {
@@ -85,11 +85,12 @@ impl ParticipantSignalSource for HexManifestSignalSource {
             if !matches!(row["from"].as_str(), Some("call_app" | "calendar" | "user")) {
                 continue;
             }
+            let raw_email = row["email"].as_str();
+            if raw_email.is_some_and(denylists::is_shared_or_role_mailbox) {
+                continue;
+            }
             let name = row["name"].as_str().and_then(speakers::clean_name);
-            let email = row["email"]
-                .as_str()
-                .filter(|e| !denylists::is_shared_or_role_mailbox(e));
-            if let Some(email) = email {
+            if let Some(email) = raw_email {
                 let norm = email.trim().to_ascii_lowercase();
                 for dec in [D::SpeakerTurn, D::Attendance] {
                     let ev = format!("manifest_email:{id}");
@@ -99,8 +100,7 @@ impl ParticipantSignalSource for HexManifestSignalSource {
                     out.push(s);
                 }
                 push_org(&mut out, src, email, ctx);
-            }
-            if let Some(name) = name {
+            } else if let Some(name) = name {
                 let k = name_kind(&name, K::UniqueManifestFullName);
                 for dec in [D::SpeakerTurn, D::Attendance] {
                     let mut s = sig(src, dec, k, format!("manifest_speaker:{id}"));
@@ -139,8 +139,11 @@ impl ParticipantSignalSource for CalendarAndImportSource {
                 Value::Object(_) => (row["name"].as_str(), row["email"].as_str()),
                 _ => (None, None),
             };
+            if email.is_some_and(denylists::is_shared_or_role_mailbox) {
+                continue;
+            }
             let clean = name.and_then(speakers::clean_name);
-            if let Some(email) = email.filter(|e| !denylists::is_shared_or_role_mailbox(e)) {
+            if let Some(email) = email {
                 let mut s = sig(src, D::Attendance, K::TrustedSpeakerEmail, "calendar_email");
                 s.candidate_email = Some(email.trim().to_ascii_lowercase());
                 s.candidate_name = clean;
@@ -357,9 +360,17 @@ fn take_name_tokens(tail: &str) -> Option<String> {
         let bad = tok.is_empty()
             || tok.contains('@')
             || STOP_WORDS.split_ascii_whitespace().any(|w| w == lower)
-            || !tok
-                .chars()
-                .all(|c| c.is_alphabetic() || c == '-' || c == '\'');
+            || !tok.chars().all(|c| {
+                c.is_alphabetic()
+                    || matches!(
+                        c,
+                        '-' | '\''
+                            | '\u{0300}'..='\u{036f}'
+                            | '\u{0901}'..='\u{0903}'
+                            | '\u{093c}'
+                            | '\u{094d}'
+                    )
+            });
         if bad
             || tok
                 .chars()
