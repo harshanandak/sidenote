@@ -5,6 +5,7 @@
 //! runs the usual full catalog load once and the index takes only the changed sources.
 use super::{Error, Inventory, Kind, KnowledgeIndex, Source, is_corrupt};
 use std::{
+    fs, io,
     path::{Path, PathBuf},
     sync::Mutex,
 };
@@ -72,8 +73,74 @@ pub struct View<'a> {
     pub refreshed: bool,
 }
 
-/// One writer per process; other processes serialize on SQLite's write lock.
+/// One writer per process; other processes serialize on the refresh lock file.
 static INDEX: Mutex<Option<KnowledgeIndex>> = Mutex::new(None);
+
+struct RefreshLock(fs::File);
+
+impl RefreshLock {
+    fn acquire(index: &KnowledgeIndex) -> io::Result<Self> {
+        let directory = index.path().parent().ok_or_else(|| {
+            io::Error::new(io::ErrorKind::NotFound, "missing knowledge index directory")
+        })?;
+        let file = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(directory.join("refresh.lock"))?;
+        file.lock()?;
+        Ok(Self(file))
+    }
+}
+
+impl Drop for RefreshLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
+pub(crate) struct RefreshOutcome {
+    pub(crate) index: KnowledgeIndex,
+    pub(crate) built: Option<Built>,
+}
+
+pub(crate) fn refresh_locked(
+    mut index: KnowledgeIndex,
+    roots: &Roots,
+    check_integrity: bool,
+    build: impl FnOnce() -> Result<Built, String>,
+) -> Result<RefreshOutcome, String> {
+    let _lock = RefreshLock::acquire(&index).map_err(|e| e.to_string())?;
+    if check_integrity && !index.is_intact() {
+        index = index.rebuild().map_err(|e| e.to_string())?;
+    }
+    let stamp = roots.stamp();
+    let fresh = match (&stamp, current_stamp(&index)) {
+        (Some(now), Ok(Some(saved))) => *now == saved,
+        (_, Err(e)) if is_corrupt(&e) => {
+            index = index.rebuild().map_err(|e| e.to_string())?;
+            false
+        }
+        _ => false,
+    };
+    if fresh {
+        return Ok(RefreshOutcome { index, built: None });
+    }
+    let built = build()?;
+    match sync(&mut index, &built, stamp.as_deref()) {
+        Ok(()) => {}
+        Err(e) if is_corrupt(&e) => {
+            index = index.rebuild().map_err(|e| e.to_string())?;
+            sync(&mut index, &built, stamp.as_deref()).map_err(|e| e.to_string())?;
+        }
+        Err(e) => return Err(e.to_string()),
+    }
+    Ok(RefreshOutcome {
+        index,
+        built: Some(built),
+    })
+}
 
 pub fn with_fresh<T>(
     roots: &Roots,
@@ -87,23 +154,12 @@ pub fn with_fresh<T>(
     }
     let index = slot.as_mut().unwrap();
     let stamp = roots.stamp();
-    let fresh = match (&stamp, current_stamp(index)) {
-        (Some(now), Ok(Some(saved))) => *now == saved,
-        (_, Err(e)) if is_corrupt(&e) => {
-            let reopened = slot.take().unwrap().rebuild().map_err(|e| e.to_string())?;
-            *slot = Some(reopened);
-            false
-        }
-        _ => false,
-    };
-    let index = slot.as_mut().unwrap();
+    let fresh = matches!(
+        (&stamp, current_stamp(index)),
+        (Some(now), Ok(Some(saved))) if *now == saved
+    );
     if fresh {
-        let warnings = index
-            .meta("warnings")
-            .ok()
-            .flatten()
-            .and_then(|w| serde_json::from_str(&w).ok())
-            .unwrap_or_default();
+        let warnings = saved_warnings(index);
         let result = read(View {
             index,
             warnings,
@@ -115,31 +171,40 @@ pub fn with_fresh<T>(
         if index.is_intact() {
             return Err(error);
         }
-        let mut reopened = slot.take().unwrap().rebuild().map_err(|e| e.to_string())?;
-        let built = build()?;
-        sync(&mut reopened, &built, stamp.as_deref()).map_err(|e| e.to_string())?;
-        *slot = Some(reopened);
+        let outcome = refresh_locked(slot.take().unwrap(), roots, true, build)?;
+        *slot = Some(outcome.index);
+        let refreshed = outcome.built.is_some();
+        let warnings = match outcome.built {
+            Some(built) => built.warnings,
+            None => saved_warnings(slot.as_ref().unwrap()),
+        };
         return read(View {
             index: slot.as_ref().unwrap(),
-            warnings: built.warnings,
-            refreshed: true,
+            warnings,
+            refreshed,
         });
     }
-    let built = build()?;
-    match sync(index, &built, stamp.as_deref()) {
-        Ok(()) => {}
-        Err(e) if is_corrupt(&e) => {
-            let mut reopened = slot.take().unwrap().rebuild().map_err(|e| e.to_string())?;
-            sync(&mut reopened, &built, stamp.as_deref()).map_err(|e| e.to_string())?;
-            *slot = Some(reopened);
-        }
-        Err(e) => return Err(e.to_string()),
-    }
+    let outcome = refresh_locked(slot.take().unwrap(), roots, false, build)?;
+    *slot = Some(outcome.index);
+    let refreshed = outcome.built.is_some();
+    let warnings = match outcome.built {
+        Some(built) => built.warnings,
+        None => saved_warnings(slot.as_ref().unwrap()),
+    };
     read(View {
         index: slot.as_ref().unwrap(),
-        warnings: built.warnings,
-        refreshed: true,
+        warnings,
+        refreshed,
     })
+}
+
+fn saved_warnings(index: &KnowledgeIndex) -> Vec<String> {
+    index
+        .meta("warnings")
+        .ok()
+        .flatten()
+        .and_then(|w| serde_json::from_str(&w).ok())
+        .unwrap_or_default()
 }
 
 fn current_stamp(index: &KnowledgeIndex) -> Result<Option<String>, Error> {

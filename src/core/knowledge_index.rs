@@ -218,14 +218,30 @@ impl KnowledgeIndex {
 
     /// Opens the index, recreating it when it is missing, corrupt or from another schema.
     pub fn open(path: &Path) -> Result<Self> {
+        Self::open_with_timeout(path, Duration::from_secs(5))
+    }
+
+    #[cfg(test)]
+    fn open_with_busy_timeout(path: &Path, timeout: Duration) -> Result<Self> {
+        Self::open_with_timeout(path, timeout)
+    }
+
+    fn open_with_timeout(path: &Path, timeout: Duration) -> Result<Self> {
         if let Some(dir) = path.parent() {
             fs::create_dir_all(dir)?;
         }
-        if let Ok(Some(index)) = Self::open_existing(path) {
-            return Ok(index);
+        match Self::open_existing(path, timeout) {
+            Ok(Some(index)) => Ok(index),
+            Ok(None) => {
+                remove_files(path)?;
+                Self::create(path, timeout)
+            }
+            Err(error) if is_corrupt(&error) => {
+                remove_files(path)?;
+                Self::create(path, timeout)
+            }
+            Err(error) => Err(error),
         }
-        remove_files(path)?;
-        Self::create(path)
     }
 
     /// Deletes the file and starts again, for callers that hit corruption mid-query.
@@ -233,19 +249,19 @@ impl KnowledgeIndex {
         let path = self.path.clone();
         drop(self);
         remove_files(&path)?;
-        Self::create(&path)
+        Self::create(&path, Duration::from_secs(5))
     }
 
     /// Waits briefly for the single write lock, which another process (the app or the MCP owner)
     /// may hold.
-    fn connect(path: &Path) -> Result<Connection> {
+    fn connect(path: &Path, timeout: Duration) -> Result<Connection> {
         let conn = Connection::open_with_flags(
             path,
             OpenFlags::SQLITE_OPEN_READ_WRITE
                 | OpenFlags::SQLITE_OPEN_CREATE
                 | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
-        conn.busy_timeout(Duration::from_secs(5))?;
+        conn.busy_timeout(timeout)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "journal_size_limit", WAL_TRUNCATE_BYTES as i64)?;
@@ -253,11 +269,11 @@ impl KnowledgeIndex {
     }
 
     /// Touches every table so a truncated or foreign file fails here, not on the hot path.
-    fn open_existing(path: &Path) -> Result<Option<Self>> {
+    fn open_existing(path: &Path, timeout: Duration) -> Result<Option<Self>> {
         if !path.exists() {
             return Ok(None);
         }
-        let conn = Self::connect(path)?;
+        let conn = Self::connect(path, timeout)?;
         let version: i32 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
         if version != SCHEMA_VERSION {
             return Ok(None);
@@ -275,8 +291,8 @@ impl KnowledgeIndex {
         }))
     }
 
-    fn create(path: &Path) -> Result<Self> {
-        let mut conn = Self::connect(path)?;
+    fn create(path: &Path, timeout: Duration) -> Result<Self> {
+        let mut conn = Self::connect(path, timeout)?;
         let tx = conn.transaction()?;
         tx.execute_batch(SCHEMA)?;
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;

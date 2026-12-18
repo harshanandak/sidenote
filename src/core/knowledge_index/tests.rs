@@ -1,4 +1,4 @@
-use super::catalog::{Built, Roots, with_fresh};
+use super::catalog::{Built, Roots, refresh_locked, with_fresh};
 use super::*;
 use std::cell::Cell;
 
@@ -373,9 +373,135 @@ fn corrupt_truncated_or_old_files_are_rebuilt() {
     }
     let bytes = fs::read(&path).unwrap();
     fs::write(&path, &bytes[..bytes.len() / 3]).unwrap();
+    let truncated_error =
+        match KnowledgeIndex::open_existing(&path, std::time::Duration::from_millis(1)) {
+            Ok(_) => panic!("truncated file must not open"),
+            Err(error) => error,
+        };
+    assert!(
+        is_corrupt(&truncated_error),
+        "truncated file must classify as corruption: {truncated_error}"
+    );
     let truncated = KnowledgeIndex::open(&path).unwrap();
     assert!(truncated.rebuilt, "truncated file must rebuild");
     assert!(truncated.list(Kind::Meeting).unwrap().is_empty());
+}
+
+#[test]
+fn independent_handles_refresh_concurrently_without_unique_violations() {
+    use std::{
+        sync::{
+            Arc, Barrier,
+            atomic::{AtomicUsize, Ordering},
+        },
+        thread,
+        time::Duration,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let roots = Roots {
+        state: dir.path().join("state"),
+        meetings: dir.path().join("meetings"),
+        peers: dir.path().join("peers"),
+        generation: None,
+    };
+    fs::create_dir_all(roots.meetings.join("1")).unwrap();
+    fs::write(roots.meetings.join("1/summary.json"), "v1").unwrap();
+    let path = KnowledgeIndex::path_in(&roots.state);
+    let first = KnowledgeIndex::open(&path).unwrap();
+    let second = KnowledgeIndex::open(&path).unwrap();
+    let corpus = vec![
+        meeting("1", 0, "Roadmap", "concurrent alpha"),
+        meeting("2", 1, "Budget", "concurrent beta"),
+    ];
+    let builds = Arc::new(AtomicUsize::new(0));
+    let barrier = Arc::new(Barrier::new(2));
+    thread::scope(|scope| {
+        let mut tasks = Vec::new();
+        for index in [first, second] {
+            let corpus = corpus.clone();
+            let builds = Arc::clone(&builds);
+            let barrier = Arc::clone(&barrier);
+            let roots = &roots;
+            tasks.push(scope.spawn(move || {
+                barrier.wait();
+                refresh_locked(index, roots, false, || {
+                    builds.fetch_add(1, Ordering::SeqCst);
+                    thread::sleep(Duration::from_millis(50));
+                    Ok(Built {
+                        sources: corpus,
+                        warnings: vec![],
+                        meta: vec![],
+                    })
+                })
+                .unwrap()
+            }));
+        }
+        let outcomes: Vec<_> = tasks.into_iter().map(|task| task.join().unwrap()).collect();
+        for outcome in &outcomes {
+            let mut keys: Vec<_> = outcome
+                .index
+                .list(Kind::Meeting)
+                .unwrap()
+                .into_iter()
+                .map(|row| row.key)
+                .collect();
+            keys.sort();
+            assert_eq!(keys, ["1", "2"]);
+        }
+    });
+    assert_eq!(builds.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_busy_open_error_keeps_the_database_and_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = KnowledgeIndex::path_in(dir.path());
+    {
+        let mut index = KnowledgeIndex::open(&path).unwrap();
+        sync(
+            &mut index,
+            &[meeting("1", 0, "Roadmap", "kept through busy open")],
+        );
+    }
+    let locker = rusqlite::Connection::open(&path).unwrap();
+    locker
+        .busy_timeout(std::time::Duration::from_millis(10))
+        .unwrap();
+    locker
+        .pragma_update(None, "journal_mode", "DELETE")
+        .unwrap();
+    locker.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    let error =
+        match KnowledgeIndex::open_with_busy_timeout(&path, std::time::Duration::from_millis(1)) {
+            Ok(_) => panic!("exclusive transaction must make the open busy"),
+            Err(error) => error,
+        };
+    assert!(
+        !is_corrupt(&error),
+        "busy open must not count as corruption"
+    );
+    assert!(
+        matches!(
+            &error,
+            Error::Sql(rusqlite::Error::SqliteFailure(failure, _))
+                if matches!(
+                    failure.code,
+                    rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
+                )
+        ),
+        "unexpected open error: {error}"
+    );
+    assert!(path.exists(), "busy open must not delete the database");
+    locker.execute_batch("COMMIT").unwrap();
+    drop(locker);
+
+    let reopened = KnowledgeIndex::open(&path).unwrap();
+    assert!(!reopened.rebuilt);
+    let rows = reopened.list(Kind::Meeting).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].key, "1");
+    assert_eq!(rows[0].title, "Roadmap");
 }
 
 #[test]
