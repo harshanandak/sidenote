@@ -239,4 +239,36 @@ mod tests {
         assert!(is_local_connection(&provider::Settings::local()));
         assert!(!is_local_connection(&provider::Settings::openrouter()));
     }
+
+    #[test]
+    fn thread_locality_prefers_the_persisted_endpoint_over_model_id_prefixes() {
+        let local_bare_model: Message = serde_json::from_str(
+            r#"{"role":"assistant","text":"local answer","requested_model":"llama3.2","endpoint_local":true}"#,
+        )
+        .unwrap();
+        assert!(thread_started_local(&[local_bare_model]));
+
+        let cloud_prefixed_model: Message = serde_json::from_str(
+            r#"{"role":"assistant","text":"cloud answer","requested_model":"ollama/llama3.2","endpoint_local":false}"#,
+        )
+        .unwrap();
+        assert!(!thread_started_local(&[cloud_prefixed_model]));
+    }
+
+    #[test]
+    fn legacy_messages_without_endpoint_locality_keep_model_prefix_inference() {
+        for (json, want) in [
+            (
+                r#"{"role":"assistant","text":"legacy local","requested_model":"ollama/llama3.2"}"#,
+                true,
+            ),
+            (
+                r#"{"role":"assistant","text":"legacy cloud","requested_model":"openai/gpt-4.1-mini"}"#,
+                false,
+            ),
+        ] {
+            let message: Message = serde_json::from_str(json).unwrap();
+            assert_eq!(thread_started_local(&[message]), want);
+        }
+    }
 }

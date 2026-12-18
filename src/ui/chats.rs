@@ -1583,6 +1583,81 @@ mod tests {
     }
 
     #[test]
+    fn connected_chat_replies_persist_endpoint_locality() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = state_in(dir.path(), "7");
+        state.meetings = vec![core::Meeting {
+            source_device_id: None,
+            folder: Default::default(),
+            device: None,
+            id: "1700000000000-4".into(),
+            title: "Launch review".into(),
+            diary_title: String::new(),
+            summary: Default::default(),
+            summary_raw: String::new(),
+            draft_raw: String::new(),
+            transcript_raw: "We decided to ship on Friday.".into(),
+            routed: None,
+            routed_revision: String::new(),
+            summary_language: None,
+            notes_freshness: Default::default(),
+            notes: "Launch notes".into(),
+            lines: Default::default(),
+            started: None,
+            minutes: None,
+            export_path: None,
+            tags: Vec::new(),
+            search: String::new(),
+        }];
+        let settings_dir = dir.path().join("local").join("cloud-ask");
+        std::fs::create_dir_all(&settings_dir).unwrap();
+        let mut mismatched = core::provider::Settings::local();
+        mismatched.enabled = true;
+        mismatched.model = "not-the-selected-model".into();
+        std::fs::write(
+            settings_dir.join("settings.json"),
+            serde_json::to_vec(&mismatched).unwrap(),
+        )
+        .unwrap();
+
+        let mut local = core::provider::Settings::local();
+        local.enabled = true;
+        local.base_url = "http://127.0.0.1:1/v1".into();
+        let mut cloud = core::provider::Settings::openrouter();
+        cloud.enabled = true;
+        for (settings, want) in [(local, true), (cloud, false)] {
+            state.ask_settings.connection.settings = settings;
+            state.start_new_chat(ChatScope::AllMeetings);
+            state.chats.composer.text = "What was decided?".into();
+            state.send_chat_message();
+            let (thread_id, generation) = state
+                .chats
+                .running
+                .as_ref()
+                .map(|run| (run.thread_id.clone(), run.generation))
+                .unwrap();
+            let (tx, rx) = std::sync::mpsc::channel();
+            tx.send(Ok("endpoint answer".to_string())).unwrap();
+            let run = state.chats.running.as_mut().unwrap();
+            run.cancel.stop();
+            run.rx = rx;
+            state.apply_chat_progress(thread_id, generation, AskProgress::Finished);
+
+            let active = state.chats.active.as_ref().unwrap();
+            let answer = active
+                .messages
+                .iter()
+                .rev()
+                .find(|m| m.role == ChatRole::Assistant)
+                .unwrap();
+            assert_eq!(
+                serde_json::to_value(&answer.provenance).unwrap()["endpoint_local"],
+                serde_json::json!(want)
+            );
+        }
+    }
+
+    #[test]
     fn visibility_change_cancels_running_meeting_chat_before_progress() {
         use sidenote::core::meeting_delete::{Eligibility, Storage, read_visibility};
 

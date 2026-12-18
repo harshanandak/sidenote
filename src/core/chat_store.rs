@@ -993,6 +993,45 @@ mod tests {
     }
 
     #[test]
+    fn endpoint_locality_survives_legacy_and_chat_ask_history_conversion() {
+        let legacy: Message = serde_json::from_str(
+            r#"{"role":"assistant","text":"local answer","requested_model":"llama3.2","endpoint_local":true}"#,
+        )
+        .unwrap();
+        let converted = convert_legacy_messages("t", super::super::ALL_KEY, &[legacy]);
+        assert_eq!(
+            serde_json::to_value(&converted[0].provenance).unwrap()["endpoint_local"],
+            json!(true)
+        );
+        let ask = to_ask_messages(&converted);
+        assert_eq!(
+            serde_json::to_value(&ask[0]).unwrap()["endpoint_local"],
+            json!(true)
+        );
+
+        let provenance: MessageProvenance =
+            serde_json::from_str(r#"{"model_requested":"ollama/llama3.2","endpoint_local":false}"#)
+                .unwrap();
+        let record = ChatMessageRecord {
+            thread_id: "t".into(),
+            msg_id: "m".into(),
+            role: ChatRole::Assistant,
+            text: "cloud answer".into(),
+            status: MessageStatus::Complete,
+            provenance,
+            citations: Vec::new(),
+            created_at: "2026-01-01T00:00:00Z".into(),
+            device_id: "test".into(),
+            legacy_order: None,
+        };
+        let ask = to_ask_messages(&[record]);
+        assert_eq!(
+            serde_json::to_value(&ask[0]).unwrap()["endpoint_local"],
+            json!(false)
+        );
+    }
+
+    #[test]
     fn thread_crud_auto_title_pin_fork_and_index_rebuild() {
         let (dir, store) = test_store();
         let thread = store
