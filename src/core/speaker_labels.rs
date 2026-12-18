@@ -512,11 +512,6 @@ fn change_target_in((state, hex): Dirs<'_>, (m, t, c, p): TargetEdit<'_>) -> Res
     const OWN: &str = "Your own lines can be named one at a time.";
     let err = |b: bool, msg: &str| (!b).then_some(()).ok_or_else(|| msg.to_owned());
     err(m.device.is_some(), PEER)?;
-    let name = |raw: &str| {
-        speakers::clean_name(&raw.replace(['_', ':'], " "))
-            .filter(|n| !speakers::hex_id(n))
-            .ok_or_else(|| "Type a name other than You, Them, Speaker or Notes.".to_owned())
-    };
     let claim = meeting_delete::claim_write(state, &m.id).ok();
     let _claim = claim.flatten().ok_or(FAILED)?;
     let _lock = lock(state, &m.id).map_err(|_| FAILED)?;
@@ -550,13 +545,17 @@ fn change_target_in((state, hex): Dirs<'_>, (m, t, c, p): TargetEdit<'_>) -> Res
     let mut nl = |s: &_, to, p| l.name_lines(lines, t, (s, to, p));
     match c {
         Change::Everywhere(_) if t.shown == "You" && want.is_none() => return Err(OWN.into()),
-        Change::Everywhere(to) => l.rename(lines, t, &name(&to)?, person),
+        Change::Everywhere(to) => l.rename(lines, t, &speaker_name(&to)?, person),
         Change::Reset => l.reset(lines, t),
         Change::ResetLines(s) => err(!nl(&s, None, None), CHANGED)?,
         Change::Lines(s, to) => {
             let t0 = to.trim();
             let raw_ok = (t0 == "You" || t0 == "Them") && person.is_none();
-            let to = if raw_ok { t0.to_owned() } else { name(t0)? };
+            let to = if raw_ok {
+                t0.to_owned()
+            } else {
+                speaker_name(t0)?
+            };
             err(!nl(&s, Some(&to), person), CHANGED)?;
         }
     }
@@ -564,6 +563,12 @@ fn change_target_in((state, hex): Dirs<'_>, (m, t, c, p): TargetEdit<'_>) -> Res
     (l.words_fingerprint, l.diarization_fingerprint) = (Some(words.hex()), Some(diar.hex()));
     l.cluster_fingerprints = clusters;
     l.save(&m.folder).map_err(|_| FAILED.into())
+}
+/// The cleaned speaker name, or why it can't be one (reserved labels and raw `sN` ids).
+pub fn speaker_name(raw: &str) -> Result<String, String> {
+    speakers::clean_name(&raw.replace(['_', ':'], " "))
+        .filter(|n| !speakers::hex_id(n))
+        .ok_or_else(|| "Type a name other than You, Them, Speaker or Notes.".to_owned())
 }
 /// Seconds alone cannot distinguish overlapping clusters. Use the pressed line in the saved view.
 pub fn line_target(m: &Meeting, index: usize) -> Option<Target> {

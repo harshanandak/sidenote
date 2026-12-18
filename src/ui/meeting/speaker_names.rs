@@ -346,6 +346,15 @@ fn people(s: &State, n: &Naming, p: Palette) -> Vec<El> {
                 }) {
                     return;
                 }
+                let typed = match speaker_labels::speaker_name(&typed) {
+                    Ok(typed) => typed,
+                    Err(e) => {
+                        if let Some(n) = &mut s.meeting_ui.naming {
+                            n.error = Some(e)
+                        }
+                        return;
+                    }
+                };
                 let store = &s.tasks.store;
                 let id = format!(
                     "p-{}",
