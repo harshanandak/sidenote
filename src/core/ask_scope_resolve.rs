@@ -93,7 +93,9 @@ pub fn resolve_scope<'a>(
         .filter(|r| {
             r.status == RecordStatus::Active
                 && !r.sources.iter().any(|s| {
-                    matches!(s, MemorySource::Meeting { reference } if recording_guard::source_suppressed(reference, sup))
+                    matches!(s, MemorySource::Meeting { reference }
+                        if recording_guard::source_suppressed(reference, sup)
+                            || extract_meeting_ref(reference).is_some_and(|id| sup.contains(id)))
                 })
         })
         .collect();
@@ -290,19 +292,23 @@ fn check_project_meta_ws(
     Ok(())
 }
 
+/// A stored `workspace_id` must decode as a UUID and match, so a malformed one never skips the check.
+fn check_stored_workspace(raw: Option<&Value>, ws: Id<Workspace>) -> Result<(), ScopeError> {
+    match raw.map(|v| serde_json::from_value::<Id<Workspace>>(v.clone())) {
+        None => Ok(()),
+        Some(Ok(w)) if w == ws => Ok(()),
+        Some(Ok(_)) => Err(ScopeError::WrongWorkspace),
+        Some(Err(_)) => Err(ScopeError::StoreUnavailable),
+    }
+}
+
 fn check_raw_project(
     projects: &Projects,
     project_id: &str,
     ws: Id<Workspace>,
 ) -> Result<(), ScopeError> {
     if let Some(raw) = projects.other.get(&format!("area-project:{project_id}")) {
-        if raw
-            .get("workspace_id")
-            .and_then(|v| serde_json::from_value::<Id<Workspace>>(v.clone()).ok())
-            .is_some_and(|w| w != ws)
-        {
-            return Err(ScopeError::WrongWorkspace);
-        }
+        check_stored_workspace(raw.get("workspace_id"), ws)?;
         if raw
             .get("schema_version")
             .and_then(Value::as_u64)
@@ -328,6 +334,37 @@ fn has_unreadable_alias(projects: &Projects, catalog: &areas::Catalog, name: &st
                         .is_some_and(|v| v > 1))
         })
     })
+}
+
+/// Maps an old project id with no `area-project:` redirect to its merge survivor through the
+/// retained identity (or derived id) of an active merge source. Merge cycles stay unresolved.
+fn legacy_merged_project<'c>(
+    projects: &Projects,
+    catalog: &'c areas::Catalog,
+    id: &str,
+) -> Option<&'c areas::Project> {
+    let source_id = |name: &str| {
+        projects
+            .other
+            .get(&format!("area-identity:{name}"))
+            .and_then(Value::as_str)
+            .map_or_else(|| areas::project_id(name), str::to_owned)
+    };
+    projects
+        .merges
+        .iter()
+        .filter(|(name, m)| m.active && source_id(name) == id)
+        .find_map(|(name, _)| {
+            let mut cur = name.as_str();
+            let mut seen = BTreeSet::new();
+            while let Some(m) = projects.merges.get(cur).filter(|m| m.active) {
+                if !seen.insert(cur) {
+                    return None;
+                }
+                cur = m.into.as_str();
+            }
+            catalog.project(projects, name)
+        })
 }
 
 fn resolve_project<'a>(
@@ -356,22 +393,20 @@ fn resolve_project<'a>(
     for id in &seen {
         check_raw_project(inputs.projects, id, ws)?;
     }
-    let project = catalog.projects.get(cur).ok_or(ScopeError::Unresolved)?;
+    let project = match catalog.projects.get(cur) {
+        Some(project) => project,
+        None => {
+            legacy_merged_project(inputs.projects, &catalog, cur).ok_or(ScopeError::Unresolved)?
+        }
+    };
     check_raw_project(inputs.projects, &project.id, ws)?;
     if has_unreadable_alias(inputs.projects, &catalog, &project.name) {
         return Err(ScopeError::StoreUnavailable);
     }
-    if project.status == Status::Retired || project.converted_to.is_some() {
+    if project.status != Status::Active || project.converted_to.is_some() {
         return Err(ScopeError::Deleted);
     }
-    if project
-        .extra
-        .get("workspace_id")
-        .and_then(|v| serde_json::from_value::<Id<Workspace>>(v.clone()).ok())
-        .is_some_and(|w| w != ws)
-    {
-        return Err(ScopeError::WrongWorkspace);
-    }
+    check_stored_workspace(project.extra.get("workspace_id"), ws)?;
     for id in seen
         .iter()
         .copied()
@@ -417,6 +452,24 @@ fn resolve_project<'a>(
     })
 }
 
+/// Fails closed when the project name that attributes an item matches an unreadable area alias,
+/// unless a link that still matches the item's baseline overrides the name.
+fn alias_blocks_attribution(
+    projects: &Projects,
+    catalog: &areas::Catalog,
+    key: &str,
+    baseline: &Value,
+    name: Option<&str>,
+) -> bool {
+    name.is_some_and(|n| {
+        !catalog
+            .links
+            .get(key)
+            .is_some_and(|l| &l.baseline == baseline)
+            && has_unreadable_alias(projects, catalog, n)
+    })
+}
+
 fn unreadable_area_link(projects: &Projects, catalog: &areas::Catalog, key: &str) -> bool {
     projects
         .other
@@ -459,6 +512,13 @@ fn meeting_project_id(
         .and_then(|v| v.get("project"))
         .and_then(Value::as_str)
         .map(Assignment::Project);
+    let attributed_name = match &retained {
+        Some(Assignment::Project(name)) => Some(*name),
+        _ => raw.as_deref().or(Some(UNSORTED)),
+    };
+    if alias_blocks_attribution(projects, catalog, &key, &baseline, attributed_name) {
+        return None;
+    }
     match catalog.resolve_target(
         projects,
         &key,
@@ -484,6 +544,13 @@ fn memory_project_id(
         return None;
     }
     let baseline = areas::assignment_baseline(serde_json::json!(r.project), r.assignment.as_ref());
+    let attributed_name = r
+        .assignment
+        .is_none()
+        .then(|| r.project.as_deref().unwrap_or(UNSORTED));
+    if alias_blocks_attribution(projects, catalog, &key, &baseline, attributed_name) {
+        return None;
+    }
     match catalog.resolve_target(
         projects,
         &key,
@@ -513,7 +580,7 @@ fn extract_meeting_ref(reference: &str) -> Option<&str> {
             .is_some_and(|(a, b)| digits(a) && digits(b));
         let ok_ts = ts.is_none_or(|t| {
             t.split_once(':').is_some_and(|(m, s)| {
-                digits(m) && s.len() == 2 && s.parse::<u8>().is_ok_and(|n| n < 60)
+                digits(m) && s.len() == 2 && digits(s) && s.parse::<u8>().is_ok_and(|n| n < 60)
             })
         });
         return (ok_id && ok_ts).then_some(id);
