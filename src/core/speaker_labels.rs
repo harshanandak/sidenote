@@ -242,14 +242,21 @@ impl Labels {
         if let Some(w) = want {
             self.patch_rec(lines, (from, w), (Some(to), person));
         }
-        if self.has_shown(lines, from, want)
-            && let Some(k) = want.or((!self.names.contains_key(from)).then_some(from))
-        {
+        let whole = lines.1.iter().enumerate().any(|(i, (sec, r))| {
+            let sp = raw_at(Some(lines.0), i, *sec, r);
+            let id = sp.filter(|id| speakers::hex_id(id));
+            let has = |m: &Fps| id.is_some_and(|k| m.contains_key(k)) || m.contains_key(r);
+            !self.lines.get(sec).is_some_and(has)
+                && want.is_none_or(|w| sp == Some(w))
+                && self.shown(*sec, sp, r) == from
+        });
+        let k = want.unwrap_or(from);
+        if whole && !self.names.contains_key(k) {
             self.names.insert(k.to_owned(), to.to_owned());
             set_opt(&mut self.people, k, person);
         }
         self.names
-            .retain(|rec, name| rec != name || self.people.contains_key(rec));
+            .retain(|r, n| r != n || self.people.contains_key(r));
     }
     /// Shows the speaker's lines in `secs` as `to`, or as recorded. False when there are none.
     fn name_lines(&mut self, ls: Pairs<'_>, t: &Target, (secs, to_opt, p): LineEdit<'_>) -> bool {
@@ -267,11 +274,8 @@ impl Labels {
             });
             let (key, to) = (want.or(owned).unwrap_or(label), to_opt.unwrap_or(label));
             let fall = key != label && self.lines.get(sec).is_some_and(|m| m.contains_key(label));
-            let keep = p.is_some()
-                || label != to
-                || fall
-                || self.names.contains_key(key)
-                || self.names.contains_key(label);
+            let named = self.names.contains_key(key) || self.names.contains_key(label);
+            let keep = p.is_some() || label != to || fall || named;
             set_opt(self.lines.entry(*sec).or_default(), key, keep.then_some(to));
             set_opt(self.line_people.entry(*sec).or_default(), key, p);
         }
@@ -1592,5 +1596,45 @@ mod tests {
             .unwrap();
         assert_eq!(person_id(&f.meeting.folder, Some(2), None, "Ana"), None);
         assert!(Labels::load(&f.meeting.folder).is_empty());
+    }
+
+    #[test]
+    fn same_name_identity_update_on_line_override_preserves_whole_cluster_name() {
+        let raw = "[00:00:02.000] s2 (English): First\n[00:00:09.000] s2 (English): Second\n";
+        let mut f = Fixture::with_transcript(raw);
+        let s2 = |shown: &str| Target {
+            shown: shown.into(),
+            raw_speaker: Some("s2".into()),
+            words: Words::of(raw),
+            diarization: Some(Diarization::of(raw)),
+        };
+        f.change_target(
+            &s2("Them"),
+            Change::Everywhere("Priya".into()),
+            Some("person-priya"),
+        )
+        .unwrap();
+        f.change_target(
+            &s2("Priya"),
+            Change::Lines(2..=2, "Ravi".into()),
+            Some("person-ravi-1"),
+        )
+        .unwrap();
+        f.change_target(
+            &s2("Ravi"),
+            Change::Everywhere("Ravi".into()),
+            Some("person-ravi-2"),
+        )
+        .unwrap();
+        let who: Vec<_> = f.meeting.lines.iter().map(|l| l.who.as_str()).collect();
+        assert_eq!(who, ["Ravi", "Priya"]);
+        assert_eq!(
+            person_id(&f.meeting.folder, Some(2), Some("s2"), "Them").as_deref(),
+            Some("person-ravi-2")
+        );
+        assert_eq!(
+            person_id(&f.meeting.folder, Some(9), Some("s2"), "Them").as_deref(),
+            Some("person-priya")
+        );
     }
 }
