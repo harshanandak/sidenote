@@ -1,13 +1,16 @@
 //! One Ask transport, owned by a worker. No meeting text is written to disk or command lines.
 use super::ask::{Answerer, Prompt};
+use super::ask_scope::{AskScope, RunnerAccess, ScopedView};
 use super::{AskProgress, Runner, ask, runner_process::Output, runners};
 use crate::platform::CommandExt;
+use meetings_domain::PERSONAL_WORKSPACE_ID;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     cell::Cell,
     collections::BTreeMap,
     io::{BufRead, BufReader, Read, Write},
+    path::Path,
     process::{Child, Command, Stdio},
     sync::{
         Mutex, OnceLock,
@@ -177,10 +180,51 @@ pub fn discover(runner: Runner) {
     });
 }
 
-#[derive(Clone, PartialEq, Eq)]
-struct Key {
-    runner: Runner,
-    chat: String,
+/// Isolation key for warm Ask runner processes. Any change spawns a fresh process.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionKey {
+    pub workspace_id: String,
+    pub thread_id: String,
+    pub scope_hash: String,
+    pub runner: Runner,
+    pub context_revision: String,
+}
+impl SessionKey {
+    fn same_slot(&self, other: &Self) -> bool {
+        self.workspace_id == other.workspace_id
+            && self.thread_id == other.thread_id
+            && self.scope_hash == other.scope_hash
+            && self.runner == other.runner
+    }
+    pub(super) fn for_chat(
+        runner: Runner,
+        chat: String,
+        context_revision: String,
+    ) -> (Self, RunnerAccess) {
+        let (scope, access) = if chat == super::ALL_KEY {
+            (AskScope::AllMeetings, RunnerAccess::AllMeetings)
+        } else {
+            (
+                AskScope::Meeting(chat.clone()),
+                RunnerAccess::Scoped(Vec::new()),
+            )
+        };
+        (
+            Self {
+                workspace_id: PERSONAL_WORKSPACE_ID.to_string(),
+                thread_id: chat,
+                scope_hash: scope.hash(),
+                runner,
+                context_revision,
+            },
+            access,
+        )
+    }
+}
+#[derive(Clone)]
+struct Desired {
+    key: SessionKey,
+    access: RunnerAccess,
 }
 enum Reply {
     Progress(AskProgress),
@@ -205,11 +249,12 @@ fn starting(runner: &Runner) -> Option<AskProgress> {
         .then_some(AskProgress::StartingCodex)
 }
 enum Work {
-    Warm(Key, Option<Warmup>),
+    Warm(SessionKey, RunnerAccess, Option<Warmup>),
     Release,
     Reset(String),
     Ask {
-        key: Key,
+        key: SessionKey,
+        access: RunnerAccess,
         prompt: std::sync::Arc<Prompt>,
         cancel: std::sync::Arc<AtomicBool>,
         reply: SyncSender<Reply>,
@@ -230,18 +275,29 @@ fn actor() -> &'static mpsc::Sender<Work> {
     })
 }
 pub fn warm(runner: Runner, chat: String) {
+    let (key, access) = SessionKey::for_chat(runner, chat, String::new());
+    warm_with_key(key, access);
+}
+pub fn warm_with_key(key: SessionKey, access: RunnerAccess) {
     if !ask::stop_requested()
-        && runner.stdin
-        && matches!(runners::kind(&runner), Ok("claude" | "codex"))
+        && key.runner.stdin
+        && matches!(runners::kind(&key.runner), Ok("claude" | "codex"))
     {
-        let _ = actor().send(Work::Warm(Key { runner, chat }, None));
+        let _ = actor().send(Work::Warm(key, access, None));
     }
 }
 /// Prime only Codex, using synthetic text. Receiving readiness never blocks the UI.
 pub fn warm_meeting(runner: Runner, chat: String) -> Receiver<Result<(), String>> {
+    let (key, _) = SessionKey::for_chat(runner, chat, String::new());
+    warm_meeting_with_key(key, RunnerAccess::Scoped(Vec::new()))
+}
+pub fn warm_meeting_with_key(
+    key: SessionKey,
+    access: RunnerAccess,
+) -> Receiver<Result<(), String>> {
     let (ready, receiver) = mpsc::sync_channel(1);
-    if !ask::stop_requested() && runner.stdin && runners::kind(&runner) == Ok("codex") {
-        let _ = actor().send(Work::Warm(Key { runner, chat }, Some(Warmup::new(ready))));
+    if !ask::stop_requested() && key.runner.stdin && runners::kind(&key.runner) == Ok("codex") {
+        let _ = actor().send(Work::Warm(key, access, Some(Warmup::new(ready))));
     } else {
         let _ = ready.send(Err("Codex is not available for warming.".into()));
     }
@@ -286,35 +342,45 @@ pub fn run(
     chat: &str,
     progress: impl Fn(AskProgress),
 ) -> Result<String, String> {
-    let target = Answerer::runner(runner);
+    let (key, access) = SessionKey::for_chat(runner.clone(), chat.into(), prompt.stable_hash());
+    run_with_key(key, access, prompt, progress)
+}
+
+/// Runs an Ask turn under an explicit isolation key and filesystem access boundary.
+pub fn run_with_key(
+    key: SessionKey,
+    access: RunnerAccess,
+    prompt: std::sync::Arc<Prompt>,
+    progress: impl Fn(AskProgress),
+) -> Result<String, String> {
+    let target = Answerer::runner(&key.runner);
     #[cfg(debug_assertions)]
     if let Some(stand_in) = *STAND_IN.lock().unwrap() {
         progress(AskProgress::Started {
-            runner: runner.name.clone(),
+            runner: key.runner.name.clone(),
         });
-        return stand_in(runner, &prompt.full_for(Some(&target)), &progress);
+        return stand_in(&key.runner, &prompt.full_for(Some(&target)), &progress);
     }
     let _activity = crate::updates::activity(crate::updates::ActivityKind::Ask)
         .map_err(|_| "An update is being installed. Try again after restart.")?;
-    if !runner.stdin || !matches!(runners::kind(runner)?, "claude" | "codex") {
-        return super::run_runner(
-            runner,
-            prompt.full_for(Some(&target)),
-            &super::state_dir(),
-            progress,
-        );
+    if !key.runner.stdin || !matches!(runners::kind(&key.runner)?, "claude" | "codex") {
+        let scoped = match &access {
+            RunnerAccess::AllMeetings => None,
+            RunnerAccess::Scoped(transcripts) => Some(ScopedView::materialize(transcripts)?),
+        };
+        let state = super::state_dir();
+        let dir = scoped.as_ref().map_or(state.as_path(), ScopedView::path);
+        return super::run_runner(&key.runner, prompt.full_for(Some(&target)), dir, progress);
     }
     let cancel = std::sync::Arc::new(AtomicBool::new(false));
-    if let Some(event) = starting(runner) {
+    if let Some(event) = starting(&key.runner) {
         progress(event);
     }
     let (tx, rx) = mpsc::sync_channel(8);
     actor()
         .send(Work::Ask {
-            key: Key {
-                runner: runner.clone(),
-                chat: chat.into(),
-            },
+            key,
+            access,
             prompt,
             cancel: cancel.clone(),
             reply: tx,
@@ -442,12 +508,36 @@ fn retry_dead_session(
 }
 
 fn serve(rx: Receiver<Work>) {
+    serve_with(rx, Session::start);
+}
+
+fn can_reuse(
+    desired: &Desired,
+    session: Option<&Session>,
+    key: &SessionKey,
+    access: &RunnerAccess,
+) -> bool {
+    if desired.access != *access {
+        return false;
+    }
+    if desired.key == *key {
+        return true;
+    }
+    desired.key.context_revision.is_empty()
+        && session.is_some_and(|s| s.carried.is_none())
+        && desired.key.same_slot(key)
+}
+
+fn serve_with(
+    rx: Receiver<Work>,
+    mut start: impl FnMut(&SessionKey, &RunnerAccess, &AtomicBool) -> Result<Session, String>,
+) {
     let mut lifetime = Lifetime {
         recording: false,
         ended: None,
         activity: Instant::now(),
     };
-    let mut desired: Option<Key> = None;
+    let mut desired: Option<Desired> = None;
     let mut session: Option<Session> = None;
     let mut retry_at = Instant::now();
     while !ask::stop_requested() {
@@ -467,24 +557,37 @@ fn serve(rx: Receiver<Work>) {
                 continue;
             }
             Ok(Work::Reset(chat)) => {
-                if desired.as_ref().is_some_and(|key| key.chat == chat) {
+                if desired.as_ref().is_some_and(|d| d.key.thread_id == chat) {
                     session = None;
                     lifetime.activity = Instant::now();
                     retry_at = Instant::now();
                 }
             }
-            Ok(Work::Warm(key, ready)) => {
+            Ok(Work::Warm(key, access, ready)) => {
                 lifetime.activity = Instant::now();
-                if desired.as_ref() != Some(&key) {
-                    session = None;
-                    retry_at = Instant::now();
+                let keep_existing = key.context_revision.is_empty()
+                    && desired
+                        .as_ref()
+                        .is_some_and(|d| d.access == access && d.key.same_slot(&key));
+                if !keep_existing {
+                    if desired
+                        .as_ref()
+                        .is_none_or(|d| d.key != key || d.access != access)
+                    {
+                        session = None;
+                        retry_at = Instant::now();
+                    }
+                    desired = Some(Desired {
+                        key: key.clone(),
+                        access: access.clone(),
+                    });
                 }
-                desired = Some(key.clone());
                 if let Some(warmup) = ready {
                     let cancel = AtomicBool::new(false);
                     let result = (|| {
                         if session.as_mut().is_none_or(|s| !s.alive()) {
-                            session = Some(Session::start(&key, &cancel)?);
+                            let active = desired.as_ref().unwrap();
+                            session = Some(start(&active.key, &active.access, &cancel)?);
                         }
                         session.as_mut().unwrap().prime(&key.runner, &cancel)
                     })();
@@ -498,6 +601,7 @@ fn serve(rx: Receiver<Work>) {
             }
             Ok(Work::Ask {
                 key,
+                access,
                 prompt,
                 cancel,
                 reply,
@@ -506,15 +610,21 @@ fn serve(rx: Receiver<Work>) {
                     continue;
                 }
                 lifetime.activity = Instant::now();
-                if desired.as_ref() != Some(&key) {
+                if desired
+                    .as_ref()
+                    .is_none_or(|d| !can_reuse(d, session.as_ref(), &key, &access))
+                {
                     session = None;
                 }
-                desired = Some(key.clone());
+                desired = Some(Desired {
+                    key: key.clone(),
+                    access: access.clone(),
+                });
                 let result = (|| {
                     let target = Answerer::runner(&key.runner);
                     let reused = session.as_mut().is_some_and(|s| s.alive());
                     if !reused {
-                        session = Some(Session::start(&key, &cancel)?);
+                        session = Some(start(&key, &access, &cancel)?);
                     }
                     let plan = if reused {
                         plan_turn(session.as_ref().unwrap(), &prompt, &target)
@@ -526,7 +636,7 @@ fn serve(rx: Receiver<Work>) {
                     };
                     if plan.fresh_session {
                         session = None;
-                        session = Some(Session::start(&key, &cancel)?);
+                        session = Some(start(&key, &access, &cancel)?);
                     }
                     let streamed = Cell::new(false);
                     let progress = |event| {
@@ -554,7 +664,7 @@ fn serve(rx: Receiver<Work>) {
                             }) =>
                         {
                             session = None;
-                            session = Some(Session::start(&key, &cancel)?);
+                            session = Some(start(&key, &access, &cancel)?);
                             session.as_mut().unwrap().turn(
                                 &key.runner,
                                 prompt.full_for(Some(&target)),
@@ -589,9 +699,9 @@ fn serve(rx: Receiver<Work>) {
         }
         if session.is_none()
             && Instant::now() >= retry_at
-            && let Some(key) = &desired
+            && let Some(desired) = &desired
         {
-            match Session::start(key, &AtomicBool::new(false)) {
+            match start(&desired.key, &desired.access, &AtomicBool::new(false)) {
                 Ok(warm) => session = Some(warm),
                 Err(_) => retry_at = Instant::now() + Duration::from_secs(5),
             }
@@ -621,6 +731,7 @@ struct Session {
     closed: Cell<bool>,
     /// The model the agent reported when it opened the conversation, if it did.
     model: Option<String>,
+    _scoped_view: Option<ScopedView>,
 }
 impl Drop for Session {
     fn drop(&mut self) {
@@ -635,7 +746,7 @@ impl Drop for Session {
     }
 }
 impl Session {
-    fn start(key: &Key, cancel: &AtomicBool) -> Result<Self, String> {
+    fn start(key: &SessionKey, access: &RunnerAccess, cancel: &AtomicBool) -> Result<Self, String> {
         runners::validate(&key.runner)?;
         #[cfg(target_os = "linux")]
         if cfg!(target_os = "linux") {
@@ -643,22 +754,41 @@ impl Session {
         }
         let kind = runners::kind(&key.runner)?;
         let mut command = Command::new(runners::executable(&key.runner)?);
-        let root = super::state_dir();
-        std::fs::create_dir_all(&root).map_err(|_| "Could not open the app data folder.")?;
+        let (root, scoped_view) = match access {
+            RunnerAccess::AllMeetings => {
+                let root = super::state_dir();
+                std::fs::create_dir_all(&root)
+                    .map_err(|_| "Could not open the app data folder.")?;
+                (root, None)
+            }
+            RunnerAccess::Scoped(transcripts) => {
+                let view = ScopedView::materialize(transcripts)?;
+                (view.path().to_path_buf(), Some(view))
+            }
+        };
         if kind == "claude" {
-            command.args(
-                key.runner
-                    .args
-                    .iter()
-                    .map(|a| a.replace("{model}", key.runner.model.as_deref().unwrap_or(""))),
-            );
+            let mut args = key.runner.args.iter();
+            while let Some(arg) = args.next() {
+                if scoped_view.is_some() && arg == "--add-dir" {
+                    let _ = args.next();
+                    continue;
+                }
+                command.arg(arg.replace("{model}", key.runner.model.as_deref().unwrap_or("")));
+            }
+            if key.runner.tools
+                && let Some(view) = &scoped_view
+                && view.has_files()
+            {
+                command.args(["--add-dir", &view.path().to_string_lossy()]);
+            }
             command.args(["--input-format", "stream-json"]);
         } else {
             command.args(["app-server", "--stdio"]);
         }
-        command.current_dir(root);
+        command.current_dir(&root);
         let mut session = Self::spawn(command, kind)?;
-        session.initialize(&key.runner, cancel)?;
+        session._scoped_view = scoped_view;
+        session.initialize(&key.runner, &root, cancel)?;
         Ok(session)
     }
     fn spawn(mut command: Command, kind: &str) -> Result<Self, String> {
@@ -742,6 +872,7 @@ impl Session {
             carried: None,
             closed: Cell::new(false),
             model: None,
+            _scoped_view: None,
         })
     }
     fn alive(&mut self) -> bool {
@@ -828,7 +959,12 @@ impl Session {
             }
         }
     }
-    fn initialize(&mut self, runner: &Runner, cancel: &AtomicBool) -> Result<(), String> {
+    fn initialize(
+        &mut self,
+        runner: &Runner,
+        cwd: &Path,
+        cancel: &AtomicBool,
+    ) -> Result<(), String> {
         if self.kind == "claude" {
             let response = self.rpc("initialize", json!({"subtype":"initialize"}), cancel)?;
             if let Some(models) = response["models"].as_array() {
@@ -851,7 +987,7 @@ impl Session {
                 }
             }
             remember_models("codex", &models);
-            let response = self.rpc("thread/start", json!({"cwd":super::state_dir(),"model":runner.model,"ephemeral":true,"sandbox":"read-only","approvalPolicy":"never"}), cancel)?;
+            let response = self.rpc("thread/start", json!({"cwd":cwd,"model":runner.model,"ephemeral":true,"sandbox":"read-only","approvalPolicy":"never"}), cancel)?;
             self.thread_id = response["thread"]["id"].as_str().map(str::to_owned);
             self.model = response["model"].as_str().and_then(runners::reported_model);
             if self.thread_id.is_none() {
@@ -986,24 +1122,25 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+    static WARMING_TEST_LOCK: Mutex<()> = Mutex::new(());
     #[cfg(target_os = "linux")]
     #[test]
     fn linux_persistent_sessions_refuse_agents_before_executable_lookup() {
         let configured: Vec<Runner> =
             serde_json::from_str(include_str!("../../default-runners.json")).unwrap();
         for runner in configured {
-            let key = Key {
-                runner,
-                chat: "synthetic".into(),
-            };
+            let (key, access) = SessionKey::for_chat(runner, "synthetic".into(), "rev-1".into());
             assert_eq!(
-                Session::start(&key, &AtomicBool::new(false)).err().unwrap(),
+                Session::start(&key, &access, &AtomicBool::new(false))
+                    .err()
+                    .unwrap(),
                 runners::NETWORK_UNAVAILABLE
             );
         }
     }
     #[test]
     fn queued_warmup_reports_starting_for_codex_and_releases_on_drop() {
+        let _warm_lock = WARMING_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let runners: Vec<Runner> =
             serde_json::from_str(include_str!("../../default-runners.json")).unwrap();
         let codex = runners
@@ -1050,18 +1187,30 @@ mod tests {
             serde_json::from_str::<Vec<Runner>>(include_str!("../../default-runners.json"))
                 .unwrap()
                 .remove(0);
-        let a = Key {
+        let a = SessionKey {
+            workspace_id: PERSONAL_WORKSPACE_ID.to_string(),
+            thread_id: "meeting-one".into(),
+            scope_hash: AskScope::Meeting("meeting-one".into()).hash(),
             runner: runner.clone(),
-            chat: "meeting-one".into(),
+            context_revision: "rev-1".into(),
         };
-        let b = Key {
-            runner: runner.clone(),
-            chat: "meeting-two".into(),
+        let b = SessionKey {
+            thread_id: "meeting-two".into(),
+            ..a.clone()
         };
         assert!(a != b);
         let mut c = a.clone();
         c.runner.model = Some("other-model".into());
         assert!(a != c);
+        let mut d = a.clone();
+        d.workspace_id = "other-workspace".into();
+        assert!(a != d);
+        let mut e = a.clone();
+        e.scope_hash = AskScope::Project("p1".into()).hash();
+        assert!(a != e);
+        let mut f = a.clone();
+        f.context_revision = "rev-2".into();
+        assert!(a != f);
     }
     #[test]
     fn streaming_session_reuses_one_process_then_recovers_from_death_and_cancels() {
@@ -1100,7 +1249,7 @@ mod tests {
                     .unwrap();
             let cancel = AtomicBool::new(false);
             let mut session = fixture(kind);
-            session.initialize(&runner, &cancel).unwrap();
+            session.initialize(&runner, root.path(), &cancel).unwrap();
             assert!(!session.answered);
             let pid = session.child.id();
             let events = std::cell::RefCell::new(Vec::new());
@@ -1146,7 +1295,7 @@ mod tests {
             );
             drop(session);
             let mut restarted = fixture(kind);
-            restarted.initialize(&runner, &cancel).unwrap();
+            restarted.initialize(&runner, root.path(), &cancel).unwrap();
             assert_eq!(
                 restarted
                     .turn(&runner, "new".into(), &cancel, &|_| {})
@@ -1162,7 +1311,7 @@ mod tests {
             );
             if kind == "codex" {
                 let mut warming = fixture(kind);
-                warming.initialize(&runner, &cancel).unwrap();
+                warming.initialize(&runner, root.path(), &cancel).unwrap();
                 warming.prime(&runner, &cancel).unwrap();
                 assert!(warming.answered);
                 let last_request = warming.next_id;
@@ -1229,7 +1378,7 @@ mod tests {
             let target = Answerer::runner(&runner);
             let cancel = AtomicBool::new(false);
             let mut session = protocol_session(root.path(), kind);
-            session.initialize(&runner, &cancel).unwrap();
+            session.initialize(&runner, root.path(), &cancel).unwrap();
             let stable = "rules\n\n<summary>summary one</summary>\n\n<transcript>stable transcript</transcript>\n\nConversation so far (answer the last message from Me):\n\n";
             let first_history = [message("user", "What happened?")];
             let first_prompt = prompt_for(stable, &first_history, "[00:01] first line\n");
@@ -1313,6 +1462,7 @@ mod tests {
             carried: Some(Carried::after(&prompt, "answer two")),
             closed: Cell::new(false),
             model: None,
+            _scoped_view: None,
         };
         let elsewhere = [
             message("user", "one"),
@@ -1374,7 +1524,7 @@ mod tests {
         let runner = fixture_runner("claude");
         let cancel = AtomicBool::new(false);
         let mut session = protocol_session(root.path(), "claude");
-        session.initialize(&runner, &cancel).unwrap();
+        session.initialize(&runner, root.path(), &cancel).unwrap();
         session
             .turn(&runner, "first".into(), &cancel, &|_| {})
             .unwrap();
@@ -1396,6 +1546,342 @@ mod tests {
             false,
             &cancel
         ));
+    }
+
+    #[test]
+    fn canary_scope_switch_must_not_reuse_warm_process_or_leak_tokens() {
+        if std::env::var_os("SIDENOTE_ASK_CANARY_FIXTURE").is_some() {
+            canary_agent_fixture();
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let root_path = root.path().to_path_buf();
+        let audit_path = root.path().join("last-audit.txt");
+        let audit_env = audit_path.clone();
+        let (tx, rx) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            serve_with(rx, move |key, access, cancel| {
+                let kind = runners::kind(&key.runner)?;
+                let (cwd, scoped_view) = match access {
+                    RunnerAccess::AllMeetings => (root_path.clone(), None),
+                    RunnerAccess::Scoped(transcripts) => {
+                        let view = ScopedView::materialize(transcripts)?;
+                        (view.path().to_path_buf(), Some(view))
+                    }
+                };
+                let mut child = Command::new(std::env::current_exe().unwrap())
+                    .args([
+                        "--exact",
+                        "core::ask_session::tests::canary_scope_switch_must_not_reuse_warm_process_or_leak_tokens",
+                    ])
+                    .current_dir(&cwd)
+                    .env_clear()
+                    .env("SIDENOTE_DATA_DIR", &root_path)
+                    .env("SIDENOTE_ASK_CANARY_AUDIT", &audit_env)
+                    .env("SIDENOTE_ASK_CANARY_FIXTURE", "1")
+                    .creation_flags(0x08000000)
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .spawn()
+                    .map_err(|_| "fixture spawn failed".to_string())?;
+                let output = child.stderr.take().unwrap();
+                let status = child.stdout.take().unwrap();
+                let mut session = Session::from_child(child, None, output, status, kind)?;
+                session._scoped_view = scoped_view;
+                session.initialize(&key.runner, &cwd, cancel)?;
+                Ok(session)
+            });
+        });
+        let runner = fixture_runner("claude");
+        let ask_scoped = |key: SessionKey,
+                          access: RunnerAccess,
+                          stable: &str,
+                          history: &[super::super::Message]|
+         -> String {
+            let (reply_tx, reply_rx) = mpsc::sync_channel(8);
+            tx.send(Work::Ask {
+                key,
+                access,
+                prompt: std::sync::Arc::new(Prompt::new(stable.into(), history)),
+                cancel: std::sync::Arc::new(AtomicBool::new(false)),
+                reply: reply_tx,
+            })
+            .unwrap();
+            loop {
+                match reply_rx.recv().unwrap() {
+                    Reply::Progress(_) => {}
+                    Reply::Result(res) => return res.unwrap(),
+                }
+            }
+        };
+        let key_a = SessionKey {
+            workspace_id: PERSONAL_WORKSPACE_ID.to_string(),
+            thread_id: super::super::ALL_KEY.into(),
+            scope_hash: AskScope::Project("proj-a".into()).hash(),
+            runner: runner.clone(),
+            context_revision: "rev-a".into(),
+        };
+        let access_a = RunnerAccess::Scoped(vec![super::super::ask_scope::AuthorizedTranscript {
+            meeting_id: "100-1".into(),
+            transcript: "DISK_CANARY_SCOPE_A_111".into(),
+        }]);
+        let history_a = [message("user", "What is in A?")];
+        let answer_a = ask_scoped(
+            key_a.clone(),
+            access_a,
+            "Scope A summary CANARY_SCOPE_A_9F1E2D\n\n",
+            &history_a,
+        );
+        assert_eq!(answer_a, "ack-1");
+        let audit_a = std::fs::read_to_string(&audit_path).unwrap();
+        assert!(audit_a.contains("CANARY_SCOPE_A_9F1E2D"));
+        assert!(audit_a.contains("DISK_CANARY_SCOPE_A_111"));
+
+        let key_b = SessionKey {
+            scope_hash: AskScope::Project("proj-b".into()).hash(),
+            context_revision: "rev-b".into(),
+            ..key_a.clone()
+        };
+        let access_b = RunnerAccess::Scoped(vec![super::super::ask_scope::AuthorizedTranscript {
+            meeting_id: "200-1".into(),
+            transcript: "DISK_CANARY_SCOPE_B_222".into(),
+        }]);
+        let history_b = [
+            message("user", "What is in A?"),
+            message("assistant", &answer_a),
+            message("user", "What is in B?"),
+        ];
+        let answer_b = ask_scoped(
+            key_b.clone(),
+            access_b.clone(),
+            "Scope B summary CANARY_SCOPE_B_7C3A4B\n\n",
+            &history_b,
+        );
+        let audit_b = std::fs::read_to_string(&audit_path).unwrap();
+        assert!(audit_b.contains("CANARY_SCOPE_B_7C3A4B"));
+        assert!(audit_b.contains("DISK_CANARY_SCOPE_B_222"));
+        assert!(
+            !audit_b.contains("CANARY_SCOPE_A_9F1E2D")
+                && !audit_b.contains("DISK_CANARY_SCOPE_A_111"),
+            "warm process leaked Scope A canary into Scope B ({answer_b}): {audit_b}"
+        );
+
+        let history_retry = [
+            message("user", "What is in A?"),
+            message("assistant", &answer_a),
+            message("user", "What is in B?"),
+            message("assistant", &answer_b),
+            message("user", "die-once"),
+        ];
+        let retry_answer = ask_scoped(
+            key_b.clone(),
+            access_b.clone(),
+            "Scope B summary CANARY_SCOPE_B_7C3A4B\n\n",
+            &history_retry,
+        );
+        assert_eq!(retry_answer, "ack-1");
+        let audit_retry = std::fs::read_to_string(&audit_path).unwrap();
+        assert!(audit_retry.contains("CANARY_SCOPE_B_7C3A4B"));
+        assert!(!audit_retry.contains("CANARY_SCOPE_A_9F1E2D"));
+
+        let key_b_rev2 = SessionKey {
+            context_revision: "rev-b-2".into(),
+            ..key_b
+        };
+        let history_rev2 = [
+            message("user", "What is in A?"),
+            message("assistant", &answer_a),
+            message("user", "What is in B?"),
+            message("assistant", &answer_b),
+            message("user", "die-once"),
+            message("assistant", &retry_answer),
+            message("user", "After rev bump?"),
+        ];
+        let _ = ask_scoped(
+            key_b_rev2,
+            RunnerAccess::Scoped(vec![super::super::ask_scope::AuthorizedTranscript {
+                meeting_id: "300-1".into(),
+                transcript: "DISK_CANARY_REV2_333".into(),
+            }]),
+            "Scope B rev2 CANARY_REV2_444\n\n",
+            &history_rev2,
+        );
+        let audit_rev2 = std::fs::read_to_string(&audit_path).unwrap();
+        let _ = tx.send(Work::Close);
+        let _ = worker.join();
+        assert!(audit_rev2.contains("CANARY_REV2_444"));
+        assert!(audit_rev2.contains("DISK_CANARY_REV2_333"));
+        assert!(
+            !audit_rev2.contains("CANARY_SCOPE_B_7C3A4B")
+                && !audit_rev2.contains("DISK_CANARY_SCOPE_B_222")
+                && !audit_rev2.contains("CANARY_SCOPE_A_9F1E2D"),
+            "context revision change reused warm session: {audit_rev2}"
+        );
+    }
+
+    #[test]
+    fn prewarmed_session_is_reused_for_first_ask_and_isolated_on_scope_or_revision_change() {
+        let _warm_lock = WARMING_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let root = tempfile::tempdir().unwrap();
+        let root_path = root.path().to_path_buf();
+        let audit_path = root.path().join("prewarm-audit.txt");
+        let audit_env = audit_path.clone();
+        let spawns = std::sync::Arc::new(AtomicUsize::new(0));
+        let spawns_in = spawns.clone();
+        let (tx, rx) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            serve_with(rx, move |key, _access, cancel| {
+                spawns_in.fetch_add(1, Ordering::SeqCst);
+                let kind = runners::kind(&key.runner)?;
+                let mut child = Command::new(std::env::current_exe().unwrap())
+                    .args([
+                        "--exact",
+                        "core::ask_session::tests::canary_scope_switch_must_not_reuse_warm_process_or_leak_tokens",
+                    ])
+                    .current_dir(&root_path)
+                    .env_clear()
+                    .env("SIDENOTE_DATA_DIR", &root_path)
+                    .env("SIDENOTE_ASK_CANARY_AUDIT", &audit_env)
+                    .env("SIDENOTE_ASK_CANARY_FIXTURE", "1")
+                    .creation_flags(0x08000000)
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .spawn()
+                    .map_err(|_| "fixture spawn failed".to_string())?;
+                let output = child.stderr.take().unwrap();
+                let status = child.stdout.take().unwrap();
+                let mut session = Session::from_child(child, None, output, status, kind)?;
+                session.initialize(&key.runner, &root_path, cancel)?;
+                Ok(session)
+            });
+        });
+        let runner = fixture_runner("claude");
+        let (warm_key, warm_access) =
+            SessionKey::for_chat(runner.clone(), "1700000000001-1".into(), String::new());
+        let (ready_tx, ready_rx) = mpsc::sync_channel(1);
+        tx.send(Work::Warm(
+            warm_key.clone(),
+            warm_access.clone(),
+            Some(Warmup::new(ready_tx)),
+        ))
+        .unwrap();
+        ready_rx.recv().unwrap().unwrap();
+        assert_eq!(spawns.load(Ordering::SeqCst), 1);
+
+        let ask =
+            |key: SessionKey, access: RunnerAccess, stable: &str, h: &[super::super::Message]| {
+                let (reply_tx, reply_rx) = mpsc::sync_channel(8);
+                tx.send(Work::Ask {
+                    key,
+                    access,
+                    prompt: std::sync::Arc::new(Prompt::new(stable.into(), h)),
+                    cancel: std::sync::Arc::new(AtomicBool::new(false)),
+                    reply: reply_tx,
+                })
+                .unwrap();
+                loop {
+                    if let Reply::Result(res) = reply_rx.recv().unwrap() {
+                        return res.unwrap();
+                    }
+                }
+            };
+        let first_key = SessionKey {
+            context_revision: "rev-1".into(),
+            ..warm_key.clone()
+        };
+        let h1 = [message("user", "Q1")];
+        let a1 = ask(
+            first_key.clone(),
+            warm_access.clone(),
+            "CANARY_REV1\n\n",
+            &h1,
+        );
+        assert_eq!(
+            spawns.load(Ordering::SeqCst),
+            1,
+            "first Ask must reuse prewarmed process"
+        );
+
+        tx.send(Work::Warm(warm_key, warm_access.clone(), None))
+            .unwrap();
+        let h2 = [
+            message("user", "Q1"),
+            message("assistant", &a1),
+            message("user", "Q2"),
+        ];
+        let rev2_key = SessionKey {
+            context_revision: "rev-2".into(),
+            ..first_key
+        };
+        let _ = ask(rev2_key, warm_access, "CANARY_REV2\n\n", &h2);
+        let _ = tx.send(Work::Close);
+        let _ = worker.join();
+        assert_eq!(
+            spawns.load(Ordering::SeqCst),
+            2,
+            "context revision change must spawn a fresh process even after repeat Warm"
+        );
+        let audit = std::fs::read_to_string(&audit_path).unwrap();
+        assert!(audit.contains("CANARY_REV2"));
+        assert!(!audit.contains("CANARY_REV1"));
+    }
+
+    fn canary_agent_fixture() {
+        let stdin = std::io::stdin();
+        let mut output = std::io::stderr().lock();
+        let pid = std::process::id();
+        let audit_path = std::env::var_os("SIDENOTE_ASK_CANARY_AUDIT").unwrap();
+        let mut seen = Vec::new();
+        let mut turn = 0usize;
+        for line in stdin.lock().lines() {
+            let event: Value = serde_json::from_str(&line.unwrap()).unwrap();
+            if event["type"] == "control_request" {
+                let response = json!({"type":"control_response","response":{"subtype":"success","request_id":event["request_id"],"response":{"models":[]}}});
+                writeln!(output, "{response}").unwrap();
+                output.flush().unwrap();
+            } else if event["type"] == "user" {
+                turn += 1;
+                let prompt = event["message"]["content"].as_str().unwrap_or("");
+                if prompt.contains("die-once") && turn > 1 {
+                    std::process::exit(3);
+                }
+                for token in prompt
+                    .split_whitespace()
+                    .filter(|w| w.starts_with("CANARY_"))
+                {
+                    if !seen.iter().any(|s| s == token) {
+                        seen.push(token.to_owned());
+                    }
+                }
+                let mut disk = Vec::new();
+                if let Ok(entries) = std::fs::read_dir("authorized-meetings") {
+                    for entry in entries.flatten() {
+                        if let Ok(text) =
+                            std::fs::read_to_string(entry.path().join("english-transcript.md"))
+                        {
+                            disk.push(text);
+                        }
+                    }
+                }
+                let audit = format!(
+                    "pid={pid} turn={turn} seen={} disk={}",
+                    seen.join(","),
+                    disk.join(",")
+                );
+                let _ = std::fs::write(&audit_path, &audit);
+                let answer = format!("ack-{turn}");
+                let responses = [
+                    json!({"type":"assistant","message":{"model":"fixture-claude-model","content":[{"type":"text","text":answer}]}}),
+                    json!({"type":"result","result":answer,"is_error":false}),
+                ];
+                for response in responses {
+                    writeln!(output, "{response}").unwrap();
+                    output.flush().unwrap();
+                }
+            }
+        }
     }
 
     fn agent_fixture() {

@@ -1,12 +1,17 @@
 //! People, team, membership and confirmed meeting-link registers.
+pub mod merge_split;
 pub mod migrate;
 pub mod records;
 pub mod snapshot;
+pub mod split;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod undo_tests;
 
 pub use records::*;
 pub use snapshot::*;
+pub use split::SplitSpec;
 
 use super::TaskStore;
 use std::{io, sync::Arc};
