@@ -202,7 +202,6 @@ pub enum Job {
         run: StoreAction,
     },
     /// Staged Slice 3.0 routing hub job for Organization edits (`3b`).
-    #[allow(dead_code)]
     Org {
         store: TaskStore,
         run: StoreAction,
@@ -913,8 +912,12 @@ impl State {
                 Ok(snapshot) => {
                     self.orgs = snapshot;
                     self.notice = None;
+                    self.org_saved();
                 }
-                Err(error) => self.notice = Some(error),
+                Err(error) => {
+                    self.org_failed(&error);
+                    self.notice = Some(error);
+                }
             },
             Completion::ProjectMeta(result) => match result {
                 Ok(projects) => {

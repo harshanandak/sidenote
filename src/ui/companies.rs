@@ -18,34 +18,26 @@ use rune_kit::{Kit, TextInput};
 use sidenote::core::{
     self,
     companies::{Companies, Company},
+    orgs::{OrgKind, OrgOp, OrgOpKind, Organization, OrgsSnapshot, normalize_domain},
 };
 use std::path::Path;
 
+/// Person links still live in the legacy catalog; everything else about a company is an org.
 pub enum Edit {
-    Save(Company),
     Link {
         person: String,
         company: Option<String>,
         email: Option<String>,
     },
-    Merge {
-        from: String,
-        into: String,
-    },
-    Undo,
 }
 impl Edit {
     pub fn run(self, root: &Path) -> std::io::Result<Companies> {
-        match self {
-            Self::Save(c) => Companies::save_company(root, c),
-            Self::Link {
-                person,
-                company,
-                email,
-            } => Companies::link(root, &person, company, email),
-            Self::Merge { from, into } => Companies::merge(root, &from, &into),
-            Self::Undo => Companies::undo(root),
-        }
+        let Self::Link {
+            person,
+            company,
+            email,
+        } = self;
+        Companies::link(root, &person, company, email)
     }
 }
 
@@ -59,9 +51,13 @@ pub struct CompanyUi {
     pub notice: Option<String>,
     read_error: bool,
     needs_migration: bool,
+    migrating: bool,
     pub editing: bool,
     pub name: TextEdit,
-    pub domain: TextEdit,
+    pub domains: TextEdit,
+    pub domain_error: Option<String>,
+    pub instructions: TextEdit,
+    pub kind: OrgKind,
     pub notes: TextEdit,
     pub aliases: TextEdit,
     pub merging: bool,
@@ -102,6 +98,84 @@ impl CompanyUi {
         changed
     }
 }
+
+/// Live organizations: not merged away, not archived, newest name order.
+fn live_orgs(orgs: &OrgsSnapshot) -> Vec<(&str, &Organization)> {
+    let mut out: Vec<_> = orgs
+        .orgs
+        .iter()
+        .filter(|(id, r)| !r.data.archived && orgs.resolve_org_id(id).0 == **id)
+        .map(|(id, r)| (id.as_str(), &r.data))
+        .collect();
+    out.sort_by_key(|(_, o)| o.name.to_lowercase());
+    out
+}
+/// The newest merge that can still be undone, bound to its op id.
+fn latest_merge(orgs: &OrgsSnapshot) -> Option<(&str, &OrgOp)> {
+    orgs.ops
+        .iter()
+        .filter(|(id, r)| {
+            r.data.kind == OrgOpKind::MergeOrg
+                && r.data.undone_at.is_none()
+                && orgs
+                    .merges
+                    .get(&r.data.from_org_id)
+                    .is_some_and(|m| m.data.active && m.data.op_id == **id)
+        })
+        .max_by(|a, b| a.1.data.created_at.cmp(&b.1.data.created_at))
+        .map(|(id, r)| (id.as_str(), &r.data))
+}
+/// A catalog holding only this org and the person links that belong to it.
+fn org_view(s: &State, id: &str) -> (String, Companies) {
+    let canon = s.orgs.resolve_org_id(id).0;
+    let domains = s.orgs.effective_domains(&canon);
+    let mut view = Companies::default();
+    view.catalog.records.insert(
+        canon.clone(),
+        Company {
+            id: canon.clone(),
+            ..Default::default()
+        },
+    );
+    for (person, link) in &s.companies.data.catalog.people {
+        let linked = link
+            .company_id
+            .as_ref()
+            .map(|c| s.orgs.resolve_org_id(c).0 == canon);
+        let by_email = || {
+            let host = link.email.as_deref()?.rsplit_once('@')?.1;
+            Some(domains.contains(&host.trim().to_ascii_lowercase()))
+        };
+        if linked.or_else(by_email).unwrap_or(false) {
+            let link = core::companies::PersonLink {
+                company_id: Some(canon.clone()),
+                email: link.email.clone(),
+            };
+            view.catalog.people.insert(person.clone(), link);
+        }
+    }
+    (canon, view)
+}
+/// People, meetings and decisions for an org, matching explicit person links (followed through
+/// merge redirects) and the email domains of every domain the org owns.
+pub(super) fn org_query<'a>(
+    s: &State,
+    id: &str,
+    meetings: &'a [core::Meeting],
+    tasks: &'a [core::TaskItem],
+) -> core::companies::CompanyData<'a> {
+    let (canon, view) = org_view(s, id);
+    core::companies::query(
+        &canon,
+        &view,
+        meetings,
+        &s.tasks.teams,
+        tasks,
+        &s.people.prefs,
+        &s.people.affiliations,
+    )
+}
+
 impl State {
     pub fn open_company(&mut self, id: Option<String>) {
         if !self.config.features.people {
@@ -109,22 +183,61 @@ impl State {
         }
         self.go_home();
         self.companies.reload(&self.store.root);
+        self.migrate_orgs();
         self.show_company(id);
     }
     fn retry_company_read(&mut self) {
         self.companies.reload(&self.store.root);
+        self.companies.migrating = false;
+        self.migrate_orgs();
         if self.companies.open
             && let Some(id) = &self.companies.selected
-            && !self.companies.data.catalog.records.contains_key(id)
+            && !self.orgs.orgs.contains_key(&self.orgs.resolve_org_id(id).0)
         {
             self.show_company(None);
         }
     }
+    /// Legacy companies with no organizations yet are moved over once, off the UI thread.
+    fn migrate_orgs(&mut self) {
+        let pending = self.orgs.orgs.is_empty() && !self.companies.data.catalog.records.is_empty();
+        if pending && !self.companies.migrating && !self.edit_busy && !self.companies.read_error {
+            self.companies.migrating = true;
+            self.org_job(|ts| ts.migrate_legacy_orgs().map(drop));
+        }
+    }
+    fn org_job(
+        &mut self,
+        run: impl FnOnce(&core::TaskStore) -> std::io::Result<()> + Send + 'static,
+    ) {
+        if self.config.features.people && !self.companies.read_error {
+            self.publish_edit(super::edit_worker::Job::Org {
+                store: core::TaskStore::new(self.store.root.clone()),
+                run: Box::new(run),
+            });
+        }
+    }
+    pub(super) fn org_saved(&mut self) {
+        let c = &mut self.companies;
+        (c.migrating, c.editing, c.merging, c.notice) = (false, false, false, None);
+        if let Some(id) = c.selected.as_mut() {
+            *id = self.orgs.resolve_org_id(id).0;
+        }
+        self.request_refresh();
+    }
+    pub(super) fn org_failed(&mut self, error: &str) {
+        self.companies.migrating = false;
+        if self.companies.open {
+            self.companies.notice = Some(error.into());
+        }
+        // A stale snapshot may still offer an Undo that just failed.
+        self.request_refresh();
+    }
     fn show_company(&mut self, id: Option<String>) {
         self.companies.open = true;
         // A company removed since it was opened falls back to the list, not its old Ask thread.
-        self.companies.selected =
-            id.filter(|id| self.companies.data.catalog.records.contains_key(id));
+        self.companies.selected = id
+            .map(|id| self.orgs.resolve_org_id(&id).0)
+            .filter(|id| self.orgs.orgs.contains_key(id));
         self.companies.tab = 0;
         self.companies.expanded_decisions.clear();
         self.companies.editing = false;
@@ -134,19 +247,66 @@ impl State {
         self.nav_done();
     }
     pub fn edit_company(&mut self) {
-        let c = self
+        let org = self
             .companies
             .selected
             .as_ref()
-            .and_then(|id| self.companies.data.catalog.records.get(id))
-            .cloned()
+            .and_then(|id| self.orgs.orgs.get(id))
+            .map(|r| r.data.clone())
             .unwrap_or_default();
-        self.companies.name = TextEdit::new(c.name);
-        self.companies.domain = TextEdit::new(c.domain.unwrap_or_default());
-        self.companies.notes = TextEdit::new(c.notes.unwrap_or_default());
-        self.companies.aliases = TextEdit::new(c.aliases.join(", "));
-        self.companies.editing = true;
-        self.companies.merging = false;
+        let c = &mut self.companies;
+        c.name = TextEdit::new(org.name);
+        c.domains = TextEdit::new(org.domains.join(", "));
+        c.instructions = TextEdit::new(org.instructions);
+        c.notes = TextEdit::new(org.notes);
+        c.aliases = TextEdit::new(org.aliases.join(", "));
+        c.kind = org.kind;
+        c.domain_error = None;
+        c.editing = true;
+        c.merging = false;
+    }
+    fn save_org(&mut self) {
+        let typed = self.companies.domains.text.clone();
+        let mut domains = Vec::new();
+        for raw in typed.split([',', ';', ' ', '\n']).filter(|d| !d.is_empty()) {
+            match normalize_domain(raw) {
+                Ok(d) => domains.push(d),
+                Err(_) => {
+                    self.companies.domain_error = Some(format!("\"{raw}\" is not a valid domain"));
+                    return;
+                }
+            }
+        }
+        let list = |t: &str| -> Vec<String> {
+            let parts = t.split(',').map(str::trim).filter(|a| !a.is_empty());
+            parts.map(str::to_string).collect()
+        };
+        let c = &self.companies;
+        let (name, notes, kind) = (c.name.text.clone(), c.notes.text.clone(), c.kind.clone());
+        let (instructions, aliases) = (c.instructions.text.clone(), list(&c.aliases.text));
+        let id = c.selected.clone();
+        self.companies.domain_error = None;
+        self.org_job(move |ts| {
+            let id = match id {
+                Some(id) => id,
+                // New companies also get a legacy record: person links still point at those.
+                None => Companies::save_company(
+                    &ts.root,
+                    Company {
+                        name: name.clone(),
+                        ..Default::default()
+                    },
+                )?
+                .find(&name)
+                .map(|c| c.id.clone())
+                .ok_or_else(|| std::io::Error::other("Company was not saved"))?,
+            };
+            ts.update_org(&id, move |o| {
+                (o.name, o.domains, o.aliases) = (name, domains, aliases);
+                (o.notes, o.instructions, o.kind) = (notes, instructions, kind);
+            })
+            .map(drop)
+        });
     }
     pub fn company_edit(&mut self, edit: Edit) {
         if !self.config.features.people || self.companies.read_error {
@@ -217,6 +377,29 @@ fn choice_chip(label: &str, key: String, selected: bool, disabled: bool, p: Pale
         .button_disabled(disabled)
 }
 
+fn kind_chips(s: &State, p: Palette) -> El {
+    let mut chips = row().w_full().flex_wrap().gap(Space::X6);
+    for (kind, label) in [
+        (OrgKind::Customer, "Customer"),
+        (OrgKind::Vendor, "Vendor"),
+        (OrgKind::Partner, "Partner"),
+        (OrgKind::OwnOrg, "Our company"),
+        (OrgKind::Other, "Other"),
+    ] {
+        let pick = kind.clone();
+        chips = chips.child(
+            choice_chip(
+                label,
+                format!("company-kind-{label}"),
+                s.companies.kind == kind,
+                s.edit_busy,
+                p,
+            )
+            .on_press(move |s: &mut State| s.companies.kind = pick.clone()),
+        );
+    }
+    chips
+}
 fn editor(s: &State, k: &Kit, p: Palette) -> El {
     cards::panel(p).key("company-editor").child(
         col()
@@ -244,17 +427,38 @@ fn editor(s: &State, k: &Kit, p: Palette) -> El {
                 s.companies.name.focused,
                 p,
             ))
+            .child(roles::META.wrap("Domains, separated by commas", p.faint))
             .child(native_field(
-                TextInput::new(&s.companies.domain)
+                TextInput::new(&s.companies.domains)
                     .plain()
-                    .label("Domain (optional)")
-                    .placeholder("Domain (optional)")
-                    .on_edit(|s: &mut State| &mut s.companies.domain)
+                    .label("Company domains")
+                    .placeholder("example.com, example.co.uk")
+                    .on_edit(|s: &mut State| &mut s.companies.domains)
                     .disabled(s.edit_busy)
                     .height(Size::ROW)
                     .build(k)
                     .key("company-domain"),
-                s.companies.domain.focused,
+                s.companies.domains.focused,
+                p,
+            ))
+            .children(
+                s.companies
+                    .domain_error
+                    .as_deref()
+                    .map(|e| roles::SMALL.wrap(e, p.accent).key("company-domain-error")),
+            )
+            .child(kind_chips(s, p))
+            .child(native_field(
+                TextInput::new(&s.companies.instructions)
+                    .plain()
+                    .label("Instructions (optional)")
+                    .placeholder("How Ask should work with this company")
+                    .on_edit(|s: &mut State| &mut s.companies.instructions)
+                    .disabled(s.edit_busy)
+                    .height(Size::ROW)
+                    .build(k)
+                    .key("company-instructions"),
+                s.companies.instructions.focused,
                 p,
             ))
             .child(native_field(
@@ -292,23 +496,7 @@ fn editor(s: &State, k: &Kit, p: Palette) -> El {
                         kit_button("Save", ButtonVariant::Primary, p)
                             .key("company-save")
                             .button_disabled(s.company_edit_blocked())
-                            .on_press(|s: &mut State| {
-                                s.company_edit(Edit::Save(Company {
-                                    id: s.companies.selected.clone().unwrap_or_default(),
-                                    name: s.companies.name.text.clone(),
-                                    domain: Some(s.companies.domain.text.trim().into()),
-                                    notes: Some(s.companies.notes.text.clone()),
-                                    aliases: s
-                                        .companies
-                                        .aliases
-                                        .text
-                                        .split(',')
-                                        .map(str::trim)
-                                        .filter(|a| !a.is_empty())
-                                        .map(str::to_string)
-                                        .collect(),
-                                }));
-                            }),
+                            .on_press(State::save_org),
                     )
                     .child(
                         kit_button("Cancel", ButtonVariant::Neutral, p)
@@ -318,6 +506,24 @@ fn editor(s: &State, k: &Kit, p: Palette) -> El {
                     ),
             ),
     )
+}
+/// Legacy records (the ids person links accept), skipping merged-away ones and using org names.
+fn person_company_choices(s: &State) -> Vec<(String, String)> {
+    let mut out: Vec<_> = s
+        .companies
+        .data
+        .catalog
+        .records
+        .values()
+        .filter(|c| s.orgs.resolve_org_id(&c.id).0 == c.id)
+        .filter(|c| s.orgs.orgs.get(&c.id).is_none_or(|o| !o.data.archived))
+        .map(|c| match s.orgs.orgs.get(&c.id) {
+            Some(o) => (c.id.clone(), o.data.name.clone()),
+            None => (c.id.clone(), c.name.clone()),
+        })
+        .collect();
+    out.sort_by_key(|(_, n)| n.to_lowercase());
+    out
 }
 pub(super) fn person_editor(s: &State, k: &Kit, p: Palette, notice: Option<El>) -> El {
     let blocked = s.company_edit_blocked();
@@ -331,13 +537,12 @@ pub(super) fn person_editor(s: &State, k: &Kit, p: Palette, notice: Option<El>) 
         )
         .on_press(|s: &mut State| s.companies.person_company = None),
     );
-    for c in s.companies.data.catalog.records.values() {
-        let id = c.id.clone();
+    for (id, name) in person_company_choices(s) {
         choices = choices.child(
             choice_chip(
-                &c.name,
-                format!("person-company-{}", c.id),
-                s.companies.person_company.as_ref() == Some(&c.id),
+                &name,
+                format!("person-company-{id}"),
+                s.companies.person_company.as_ref() == Some(&id),
                 blocked,
                 p,
             )
@@ -420,20 +625,17 @@ fn merge_dialog(s: &State, p: Palette) -> El {
         .child(roles::SECTION.wrap("Merge companies",p.ink))
         .child(roles::SMALL.wrap("Choose the company to keep. People move with it. Names, domains and notes are kept. You can undo this merge.",p.soft));
     let mut targets = row().w_full().flex_wrap().gap(Space::X6);
-    for c in s
-        .companies
-        .data
-        .catalog
-        .records
-        .values()
-        .filter(|c| Some(&c.id) != s.companies.selected.as_ref())
-    {
-        let id = c.id.clone();
+    let others: Vec<_> = live_orgs(&s.orgs)
+        .into_iter()
+        .filter(|(id, _)| Some(*id) != s.companies.selected.as_deref())
+        .collect();
+    for (id, org) in &others {
+        let id = id.to_string();
         targets = targets.child(
             choice_chip(
-                &c.name,
-                format!("company-merge-target-{}", c.id),
-                s.companies.merge_into.as_ref() == Some(&c.id),
+                &org.name,
+                format!("company-merge-target-{id}"),
+                s.companies.merge_into.as_ref() == Some(&id),
                 s.edit_busy,
                 p,
             )
@@ -441,7 +643,7 @@ fn merge_dialog(s: &State, p: Palette) -> El {
         );
     }
     out = out.child(targets);
-    if s.companies.data.catalog.records.len() < 2 {
+    if others.is_empty() {
         out = out.child(roles::SMALL.wrap("Add another company before merging.", p.soft));
     }
     out.child(
@@ -456,8 +658,9 @@ fn merge_dialog(s: &State, p: Palette) -> El {
                     .on_press(|s: &mut State| {
                         if let (Some(from), Some(into)) =
                             (s.companies.selected.clone(), s.companies.merge_into.clone())
+                            && from != into
                         {
-                            s.company_edit(Edit::Merge { from, into });
+                            s.org_job(move |ts| ts.merge_orgs(&from, &into).map(drop));
                         }
                     }),
             )
@@ -647,26 +850,29 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
                 .key("company-saving")
         }))
         .children(company_notice(s, p));
-    if let Some(undo) = &s.companies.data.undo {
+    if let Some((op, merge)) = latest_merge(&s.orgs) {
+        let op = op.to_string();
         doc = doc.child(
             row()
                 .flex_wrap()
                 .gap(8.0)
-                .child(roles::META.wrap(format!("{} saved", undo.label), p.soft))
+                .child(roles::META.wrap(format!("{} saved", merge.label), p.soft))
                 .child(
                     crate::ui::widgets::action("Undo", p)
                         .key("company-undo")
                         .button_disabled(s.company_edit_blocked())
-                        .on_press(|s: &mut State| s.company_edit(Edit::Undo)),
+                        .on_press(move |s: &mut State| {
+                            let op = op.clone();
+                            s.org_job(move |ts| ts.undo_org_merge(&op).map(drop));
+                        }),
                 ),
         );
     }
-    let company = s
-        .companies
-        .selected
-        .as_ref()
-        .and_then(|id| s.companies.data.catalog.records.get(id));
-    let Some(c) = company else {
+    let company = s.companies.selected.as_ref().and_then(|id| {
+        let org = s.orgs.orgs.get(&s.orgs.resolve_org_id(id).0)?;
+        Some((id.as_str(), &org.data))
+    });
+    let Some((cid, c)) = company else {
         doc = doc.child(screen_header(
             rune::text("Companies").key("companies-title"),
             None,
@@ -683,7 +889,27 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
         if s.companies.editing {
             doc = doc.child(editor(s, k, p));
         }
-        if s.companies.data.catalog.records.is_empty() {
+        let orgs = live_orgs(&s.orgs);
+        let moving = s.orgs.orgs.is_empty() && !s.companies.data.catalog.records.is_empty();
+        if moving {
+            doc = doc.child(if s.companies.migrating {
+                loading_state("Moving companies to the new directory...", s, p)
+                    .role("status")
+                    .key("company-migrating")
+            } else {
+                error_state(
+                    "Companies are not ready",
+                    "Your saved files are kept.",
+                    Some(
+                        button("Retry", "company-read-retry", p)
+                            .button_disabled(s.edit_busy || read_failed)
+                            .on_press(State::retry_company_read),
+                    ),
+                    p,
+                )
+                .key("company-not-ready")
+            });
+        } else if orgs.is_empty() {
             if !read_failed && !s.edit_busy {
                 doc = doc.child(empty_state(
                     "No companies yet",
@@ -694,23 +920,33 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
             }
         } else {
             let mut panel = cards::panel(p);
-            for (i, c) in s.companies.data.catalog.records.values().enumerate() {
+            for (i, (id, org)) in orgs.iter().enumerate() {
                 if i > 0 {
                     panel = panel.child(hairline(p));
                 }
-                let id = c.id.clone();
+                let (key, open) = (format!("company-{id}"), id.to_string());
+                let domains = s.orgs.effective_domains(id);
+                let sub = match domains.len() {
+                    0 => "Company".to_string(),
+                    1 => domains.iter().next().cloned().unwrap_or_default(),
+                    n => format!(
+                        "{} +{}",
+                        domains.iter().next().unwrap_or(&String::new()),
+                        n - 1
+                    ),
+                };
                 panel = panel.child(
                     super::widgets::pressable(
                         cards::row_shell()
                             .child(cards::icon_tile(&icons::BUILDING_2, p))
                             .child(cards::copy(
-                                roles::NAME.wrap(&c.name, p.ink).max_lines(2),
-                                c.domain.as_deref().unwrap_or("Company"),
+                                roles::NAME.wrap(&org.name, p.ink).max_lines(2),
+                                &sub,
                                 p,
                             )),
                     )
-                    .key(format!("company-{}", c.id))
-                    .on_press(move |s: &mut State| s.open_company(Some(id.clone()))),
+                    .key(key)
+                    .on_press(move |s: &mut State| s.open_company(Some(open.clone()))),
                 );
             }
             doc = doc.child(panel);
@@ -734,26 +970,14 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
         p,
         |s| s.open_people_tab(1),
     ));
-    let data = core::companies::query(
-        &c.id,
-        &s.companies.data,
-        &s.meetings,
-        &s.tasks.teams,
-        &s.tasks.all,
-        &s.people.prefs,
-        &s.people.affiliations,
-    );
+    let data = org_query(s, cid, &s.meetings, &s.tasks.all);
     doc = doc.child(screen_header(
         rune::text(&c.name).key("company-title").max_lines(2),
         Some(roles::META.wrap(
             format!(
-                    "{} people \u{b7} {} meetings{} \u{b7} Last seen {} \u{b7} {} open",
+                    "{} people \u{b7} {} meetings \u{b7} Last seen {} \u{b7} {} open",
                     data.people.len(),
                     data.meetings.len(),
-                    c.domain
-                        .as_ref()
-                        .map(|d| format!(" · {d}"))
-                        .unwrap_or_default(),
                     data.meetings
                         .first()
                         .and_then(|m| m.started)
@@ -886,7 +1110,15 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
             }
         }
         _ => {
-            doc = doc.child(match c.notes.as_deref() {
+            doc = doc.children(domain_chips(s, cid, p));
+            doc = doc.children((!c.instructions.is_empty()).then(|| {
+                col()
+                    .key("company-instructions-view")
+                    .gap(12.0)
+                    .child(roles::SECTION.wrap("How to work with them", p.ink))
+                    .child(roles::SMALL.wrap(&c.instructions, p.soft))
+            }));
+            doc = doc.child(match Some(c.notes.as_str()).filter(|n| !n.is_empty()) {
                 Some(notes) => col()
                     .gap(12.0)
                     .child(roles::SECTION.wrap("Who they are", p.ink))
@@ -959,6 +1191,47 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
         ))
 }
 
+/// Every domain the org owns (merged-in orgs included) as chips, plus a note when another
+/// company claims one of them.
+fn domain_chips(s: &State, id: &str, p: Palette) -> Option<El> {
+    let domains = s.orgs.effective_domains(id);
+    if domains.is_empty() {
+        return None;
+    }
+    let canon = s.orgs.resolve_org_id(id).0;
+    let mut chips = row()
+        .key("company-domains")
+        .w_full()
+        .flex_wrap()
+        .gap(Space::X6);
+    let mut shared = Vec::new();
+    for d in &domains {
+        if s.orgs.find_by_domain(d).iter().any(|o| *o != canon) {
+            shared.push(d.as_str());
+        }
+        chips = chips.child(
+            row()
+                .h(Size::CHIP)
+                .px(Space::X10)
+                .items_center()
+                .radius(Radius::CHIP)
+                .fill(p.chip)
+                .child(roles::CONTROL.line(d, p.soft)),
+        );
+    }
+    Some(
+        col()
+            .gap(Space::X6)
+            .child(chips)
+            .children((!shared.is_empty()).then(|| {
+                roles::META.wrap(
+                    format!("Another company also uses {}.", shared.join(", ")),
+                    p.faint,
+                )
+            })),
+    )
+}
+
 fn no_company_meetings(p: Palette) -> El {
     empty_state(
         "No meetings yet",
@@ -973,39 +1246,53 @@ pub fn scene(s: &mut State, tab: usize, empty: bool, merge: bool) {
     super::hex::scene(s, false);
     super::scene_agents(s, super::ALL_AGENTS);
     s.refresh_ask_model_input();
-    let company = Company {
-        id: "fixture-northwind".into(),
-        name: "Northwind".into(),
-        domain: Some("northwind.example".into()),
-        notes: Some("Prototype workshop partner. Keep the next sample small.".into()),
+    let id = "fixture-northwind".to_string();
+    let org = |name: &str, domains: &[&str]| Organization {
+        name: name.into(),
+        domains: domains.iter().map(|d| d.to_string()).collect(),
+        kind: OrgKind::Partner,
+        notes: "Prototype workshop partner. Keep the next sample small.".into(),
+        instructions: "Lead with the sample plan; keep pricing out of first replies.".into(),
         ..Default::default()
     };
-    s.companies
-        .data
-        .catalog
-        .records
-        .insert(company.id.clone(), company.clone());
-    s.companies.data.catalog.records.insert(
+    let register =
+        |o| meetings_domain::entity::Register::new(meetings_domain::PERSONAL_WORKSPACE_ID, o);
+    let mut orgs = OrgsSnapshot::default();
+    orgs.orgs.insert(
+        id.clone(),
+        register(org("Northwind", &["northwind.example", "northwind.co"])),
+    );
+    orgs.orgs.insert(
         "fixture-lumen".into(),
-        Company {
-            id: "fixture-lumen".into(),
+        register(Organization {
             name: "Lumen".into(),
             ..Default::default()
-        },
+        }),
     );
+    s.orgs = std::sync::Arc::new(orgs);
+    for (cid, name) in [(&id, "Northwind"), (&"fixture-lumen".to_string(), "Lumen")] {
+        s.companies.data.catalog.records.insert(
+            cid.clone(),
+            Company {
+                id: cid.clone(),
+                name: name.into(),
+                ..Default::default()
+            },
+        );
+    }
     if !empty {
         for name in ["Dana Ortiz", "Leo Park"] {
             s.companies.data.catalog.people.insert(
                 core::people::key(name),
                 core::companies::PersonLink {
-                    company_id: Some(company.id.clone()),
+                    company_id: Some(id.clone()),
                     email: None,
                 },
             );
         }
     }
     s.companies.open = true;
-    s.companies.selected = Some(company.id);
+    s.companies.selected = Some(id);
     s.companies.tab = tab;
     s.companies.merging = merge;
     s.sidebar_open.set(s.app_w.get() > 820.0);
@@ -1016,6 +1303,7 @@ mod tests {
     use super::*;
     use crate::ui::{Event, edit_worker, refresh, theme};
     use rune::{Env, Runtime, text::TextSystem};
+    use sidenote::core::orgs::OrgMerge;
     use std::{fs, time::Duration};
 
     fn directory(root: &Path) -> Runtime<State> {
@@ -1054,6 +1342,33 @@ mod tests {
         rt.elements()
             .iter()
             .any(|e| e.text.as_deref() == Some(text))
+    }
+
+    fn drain(rt: &mut Runtime<State>) {
+        rt.update(|s, _| {
+            while s.edit_busy {
+                let event = s.events_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+                s.apply_event(event);
+            }
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+    }
+
+    fn reg<T>(data: T) -> meetings_domain::entity::Register<T> {
+        meetings_domain::entity::Register::new(meetings_domain::PERSONAL_WORKSPACE_ID, data)
+    }
+
+    fn org(name: &str, domains: &[&str]) -> Organization {
+        Organization {
+            name: name.into(),
+            domains: domains.iter().map(|d| d.to_string()).collect(),
+            ..Default::default()
+        }
+    }
+
+    fn set_orgs(s: &mut State, orgs: OrgsSnapshot) {
+        s.orgs = std::sync::Arc::new(orgs);
     }
 
     fn refresh_catalog(rt: &mut Runtime<State>, companies: Option<Companies>) {
@@ -1136,6 +1451,7 @@ mod tests {
         let people = r#"{"people":[{"name":"Tamsin Vale","company":"Cedar"}]}"#;
         fs::write(&legacy, people).unwrap();
         tap(&mut rt, "company-read-retry");
+        drain(&mut rt);
         assert!(rt.find("company-read-retry").is_none());
         assert!(!shows(&rt, "Could not read companies"));
         assert!(!rt.state.company_edit_blocked());
@@ -1171,6 +1487,7 @@ mod tests {
         fs::remove_file(&catalog).unwrap();
         fs::rename(&saved, &catalog).unwrap();
         tap(&mut rt, "company-read-retry");
+        drain(&mut rt);
         assert!(rt.find("company-read-retry").is_none());
         assert!(!shows(&rt, "Could not read companies"));
         assert!(!shows(&rt, "Company error"));
@@ -1228,14 +1545,9 @@ mod tests {
 
         rt.update(|s, _| {
             let id = "fixture-cedar".to_owned();
-            s.companies.data.catalog.records.insert(
-                id.clone(),
-                Company {
-                    id: id.clone(),
-                    name: "Cedar".into(),
-                    ..Default::default()
-                },
-            );
+            let mut orgs = OrgsSnapshot::default();
+            orgs.orgs.insert(id.clone(), reg(org("Cedar", &[])));
+            set_orgs(s, orgs);
             s.companies.selected = Some(id);
         });
         rt.frame(0.0);
@@ -1257,5 +1569,96 @@ mod tests {
             body[1] - (title[1] + title[3]),
             crate::ui::kit::tokens::Space::X6
         );
+    }
+
+    #[test]
+    fn people_match_every_effective_domain_and_merge_redirects() {
+        let root = tempfile::tempdir().unwrap();
+        let mut rt = directory(root.path());
+        rt.update(|s, _| {
+            let mut orgs = OrgsSnapshot::default();
+            orgs.orgs
+                .insert("a".into(), reg(org("Acme", &["acme.example", "acme.co"])));
+            orgs.orgs
+                .insert("old".into(), reg(org("Old Acme", &["old.example"])));
+            orgs.orgs
+                .insert("z".into(), reg(org("Zed", &["zed.example"])));
+            let merge = OrgMerge {
+                into_org_id: "a".into(),
+                op_id: "op".into(),
+                active: true,
+                updated_at: String::new(),
+            };
+            orgs.merges.insert("old".into(), reg(merge));
+            set_orgs(s, orgs);
+            let link = |company: Option<&str>, email: Option<&str>| core::companies::PersonLink {
+                company_id: company.map(str::to_string),
+                email: email.map(str::to_string),
+            };
+            let people = &mut s.companies.data.catalog.people;
+            people.insert("second".into(), link(None, Some("x@ACME.co")));
+            people.insert("first".into(), link(None, Some("x@acme.example")));
+            people.insert("merged".into(), link(Some("old"), None));
+            people.insert("other".into(), link(None, Some("x@zed.example")));
+            people.insert("elsewhere".into(), link(Some("z"), Some("x@acme.co")));
+            let (id, view) = org_view(s, "old");
+            assert_eq!(id, "a");
+            let mut got: Vec<_> = view.catalog.people.keys().cloned().collect();
+            got.sort();
+            assert_eq!(got, ["first", "merged", "second"]);
+            assert_eq!(s.orgs.effective_domains("a").len(), 3);
+        });
+    }
+
+    #[test]
+    fn merged_and_archived_orgs_leave_the_directory_and_old_ids_open_the_survivor() {
+        let root = tempfile::tempdir().unwrap();
+        let mut rt = directory(root.path());
+        rt.update(|s, _| {
+            let mut orgs = OrgsSnapshot::default();
+            orgs.orgs.insert("keep".into(), reg(org("Keep", &[])));
+            orgs.orgs.insert("gone".into(), reg(org("Gone", &[])));
+            let mut shelved = org("Shelved", &[]);
+            shelved.archived = true;
+            orgs.orgs.insert("shelved".into(), reg(shelved));
+            let merge = OrgMerge {
+                into_org_id: "keep".into(),
+                op_id: "op".into(),
+                active: true,
+                updated_at: String::new(),
+            };
+            orgs.merges.insert("gone".into(), reg(merge));
+            set_orgs(s, orgs);
+            s.companies.selected = None;
+        });
+        rt.frame(0.0);
+        assert!(shows(&rt, "Keep"));
+        assert!(!shows(&rt, "Gone") && !shows(&rt, "Shelved"));
+        rt.update(|s, _| s.open_company(Some("gone".into())));
+        rt.frame(0.0);
+        assert_eq!(rt.state.companies.selected.as_deref(), Some("keep"));
+        assert!(rt.find("company-title").is_some());
+    }
+
+    #[test]
+    fn undo_failure_is_shown_as_a_notice() {
+        let root = tempfile::tempdir().unwrap();
+        let mut rt = directory(root.path());
+        let store = core::TaskStore::new(root.path().to_path_buf());
+        store.update_org("a", |o| o.name = "Acme".into()).unwrap();
+        store.update_org("b", |o| o.name = "Bolt".into()).unwrap();
+        let op = store.merge_orgs("a", "b").unwrap();
+        rt.update(|s, _| {
+            s.orgs = store.orgs_snapshot().unwrap();
+            s.companies.selected = Some("b".into());
+        });
+        rt.frame(0.0);
+        assert!(rt.find("company-undo").is_some());
+        // Undone elsewhere first, so the pane's Undo is stale and must fail loudly.
+        store.undo_org_merge(&op).unwrap();
+        tap(&mut rt, "company-undo");
+        drain(&mut rt);
+        assert!(rt.state.companies.notice.is_some());
+        assert!(rt.find("company-notice").is_some());
     }
 }
