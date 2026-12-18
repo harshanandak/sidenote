@@ -42,10 +42,15 @@ impl Roots {
     /// always safe. `state/local/meeting-inputs/<id>/<file>` is four levels deep, so the state root
     /// is scanned to depth four.
     pub fn stamp(&self) -> Option<String> {
+        self.stamp_with_offset(&chrono::Local::now().offset().to_string())
+    }
+
+    pub(super) fn stamp_with_offset(&self, offset: &str) -> Option<String> {
         let mut inventory = Inventory::default();
         inventory.add_value("schema", &super::SCHEMA_VERSION.to_string());
         inventory.add_value("payload", PAYLOAD_VERSION);
         inventory.add_value("app", env!("CARGO_PKG_VERSION"));
+        inventory.add_value("zone", offset);
         if let Some(generation) = self.generation {
             inventory.add_value("mutation", &generation.to_string());
         }

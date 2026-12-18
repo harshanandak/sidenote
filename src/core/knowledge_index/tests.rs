@@ -599,6 +599,21 @@ fn a_busy_open_error_keeps_the_database_and_rows() {
 }
 
 #[test]
+fn inventory_tracks_local_utc_offset() {
+    let dir = tempfile::tempdir().unwrap();
+    let roots = Roots {
+        state: dir.path().join("state"),
+        meetings: dir.path().join("meetings"),
+        peers: dir.path().join("peers"),
+        generation: None,
+    };
+    assert_ne!(
+        roots.stamp_with_offset("+00:00").unwrap(),
+        roots.stamp_with_offset("+05:30").unwrap()
+    );
+}
+
+#[test]
 fn inventory_tracks_stats_and_skips_the_index_folder() {
     let dir = tempfile::tempdir().unwrap();
     let roots = Roots {
