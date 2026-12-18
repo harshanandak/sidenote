@@ -1,0 +1,159 @@
+//! Keeps the knowledge index in step with the merged catalog for hot read paths.
+//!
+//! A call stats the canonical folders (no file is opened). When the stamp matches the one saved
+//! by the last complete sync, the caller is served from SQLite. Otherwise the caller's `build`
+//! runs the usual full catalog load once and the index takes only the changed sources.
+use super::{Error, Inventory, Kind, KnowledgeIndex, Source, is_corrupt};
+use std::{
+    path::{Path, PathBuf},
+    sync::Mutex,
+};
+
+/// Bump when the payload a builder writes changes shape, so old rows are rewritten.
+pub const PAYLOAD_VERSION: &str = "1";
+pub const ALL_KINDS: [Kind; 5] = [
+    Kind::Meeting,
+    Kind::Task,
+    Kind::Person,
+    Kind::Organization,
+    Kind::Project,
+];
+
+/// Folders whose changes invalidate the index.
+pub struct Roots {
+    pub state: PathBuf,
+    pub meetings: PathBuf,
+    pub peers: PathBuf,
+    /// This process's mutation generation, when edits made here should invalidate the stamp.
+    pub generation: Option<u64>,
+}
+impl Roots {
+    pub fn current() -> Self {
+        Self {
+            state: crate::core::state_dir(),
+            meetings: crate::core::meetings_dir(),
+            peers: crate::core::peers_dir(),
+            generation: Some(crate::core::mutation_generation()),
+        }
+    }
+    /// `None` when the stamp cannot be trusted (too many entries).
+    pub fn stamp(&self) -> Option<String> {
+        let mut inventory = Inventory::default();
+        inventory.add_value("schema", &super::SCHEMA_VERSION.to_string());
+        inventory.add_value("payload", PAYLOAD_VERSION);
+        inventory.add_value("app", env!("CARGO_PKG_VERSION"));
+        // In-process edits bump this before their files settle; an extra rebuild is always safe.
+        if let Some(generation) = self.generation {
+            inventory.add_value("mutation", &generation.to_string());
+        }
+        // state/local/meeting-inputs/<id>/<file> is four levels deep.
+        inventory.add_root("state", &self.state, 4, &["index", "logs"]);
+        inventory.add_root("meetings", &self.meetings, 2, &[]);
+        inventory.add_root("peers", &self.peers, 3, &[]);
+        inventory.finish()
+    }
+}
+
+pub struct Built {
+    pub sources: Vec<Source>,
+    pub warnings: Vec<String>,
+    /// Small JSON values readers need alongside rows, such as project aliases.
+    pub meta: Vec<(String, String)>,
+}
+
+/// What a read saw: whether it rebuilt from the catalog, and the warnings of that build.
+pub struct View<'a> {
+    pub index: &'a KnowledgeIndex,
+    pub warnings: Vec<String>,
+    pub refreshed: bool,
+}
+
+/// One writer per process; other processes serialize on SQLite's write lock.
+static INDEX: Mutex<Option<KnowledgeIndex>> = Mutex::new(None);
+
+pub fn with_fresh<T>(
+    roots: &Roots,
+    build: impl FnOnce() -> Result<Built, String>,
+    read: impl FnOnce(View<'_>) -> Result<T, String>,
+) -> Result<T, String> {
+    let path = KnowledgeIndex::path_in(&roots.state);
+    let mut slot = INDEX.lock().unwrap_or_else(|e| e.into_inner());
+    if slot.as_ref().is_none_or(|i| i.path() != path) {
+        *slot = Some(KnowledgeIndex::open(&path).map_err(|e| e.to_string())?);
+    }
+    let index = slot.as_mut().unwrap();
+    let stamp = roots.stamp();
+    let fresh = match (&stamp, current_stamp(index)) {
+        (Some(now), Ok(Some(saved))) => *now == saved,
+        (_, Err(e)) if is_corrupt(&e) => {
+            let reopened = slot.take().unwrap().rebuild().map_err(|e| e.to_string())?;
+            *slot = Some(reopened);
+            false
+        }
+        _ => false,
+    };
+    let index = slot.as_mut().unwrap();
+    if fresh {
+        let warnings = index
+            .meta("warnings")
+            .ok()
+            .flatten()
+            .and_then(|w| serde_json::from_str(&w).ok())
+            .unwrap_or_default();
+        return read(View {
+            index,
+            warnings,
+            refreshed: false,
+        });
+    }
+    let built = build()?;
+    match sync(index, &built, stamp.as_deref()) {
+        Ok(()) => {}
+        Err(e) if is_corrupt(&e) => {
+            let mut reopened = slot.take().unwrap().rebuild().map_err(|e| e.to_string())?;
+            sync(&mut reopened, &built, stamp.as_deref()).map_err(|e| e.to_string())?;
+            *slot = Some(reopened);
+        }
+        Err(e) => return Err(e.to_string()),
+    }
+    read(View {
+        index: slot.as_ref().unwrap(),
+        warnings: built.warnings,
+        refreshed: true,
+    })
+}
+
+fn current_stamp(index: &KnowledgeIndex) -> Result<Option<String>, Error> {
+    if !index.is_complete()? {
+        return Ok(None);
+    }
+    index.meta("inventory")
+}
+
+pub fn sync(index: &mut KnowledgeIndex, built: &Built, stamp: Option<&str>) -> Result<(), Error> {
+    // Clear first: a crash between the sync and the stamp write must not leave an old stamp valid.
+    index.set_meta("inventory", "")?;
+    index.sync(&ALL_KINDS, built.sources.iter().cloned().map(Ok))?;
+    for (key, value) in &built.meta {
+        index.set_meta(&format!("x:{key}"), value)?;
+    }
+    index.set_meta(
+        "warnings",
+        &serde_json::to_string(&built.warnings).unwrap_or_else(|_| "[]".into()),
+    )?;
+    index.set_meta("inventory", stamp.unwrap_or(""))?;
+    Ok(())
+}
+
+/// Recorder label for a meeting: the source device id when known, else the folder's device.
+pub fn recorder(device: Option<&str>, source_device_id: Option<&str>) -> String {
+    match (source_device_id, device) {
+        (Some(id), _) if !id.is_empty() => id.to_owned(),
+        (_, Some(device)) => format!("peer:{device}"),
+        _ => "local".to_owned(),
+    }
+}
+
+pub fn index_path(state: &Path) -> PathBuf {
+    KnowledgeIndex::path_in(state)
+}

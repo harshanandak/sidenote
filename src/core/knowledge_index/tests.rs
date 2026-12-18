@@ -1,0 +1,458 @@
+use super::catalog::{Built, Roots, with_fresh};
+use super::*;
+use std::cell::Cell;
+
+fn source(kind: Kind, key: &str, recorder: &str, position: i64, fields: &[(&str, &str)]) -> Source {
+    let mut s = Source {
+        kind,
+        key: key.into(),
+        recorder: recorder.into(),
+        revision: String::new(),
+        parent: String::new(),
+        position,
+        started: Some(1_700_000_000 - position),
+        title: fields.first().map_or(String::new(), |f| f.1.to_string()),
+        payload: format!("{{\"key\":\"{key}\"}}"),
+        fields: fields
+            .iter()
+            .map(|(n, b)| (n.to_string(), b.to_string()))
+            .collect(),
+    };
+    s.revision = s.content_revision();
+    s
+}
+
+fn meeting(key: &str, position: i64, title: &str, transcript: &str) -> Source {
+    source(
+        Kind::Meeting,
+        key,
+        "local",
+        position,
+        &[("title", title), ("transcript", transcript)],
+    )
+}
+
+fn open() -> (tempfile::TempDir, KnowledgeIndex) {
+    let dir = tempfile::tempdir().unwrap();
+    let index = KnowledgeIndex::open(&KnowledgeIndex::path_in(dir.path())).unwrap();
+    (dir, index)
+}
+
+fn sync(index: &mut KnowledgeIndex, sources: &[Source]) -> SyncStats {
+    index
+        .sync(
+            &[Kind::Meeting, Kind::Task],
+            sources.iter().cloned().map(Ok),
+        )
+        .unwrap()
+}
+
+fn keys(index: &KnowledgeIndex, query: &str) -> Vec<String> {
+    index
+        .search(query, &[Kind::Meeting])
+        .unwrap()
+        .into_iter()
+        .map(|h| h.row.key)
+        .collect()
+}
+
+#[test]
+fn index_file_is_separate_from_the_sync_replica() {
+    let path = KnowledgeIndex::path_in(Path::new("state"));
+    assert_eq!(path, Path::new("state").join("index").join(FILE));
+    assert!(!path.to_string_lossy().contains("replica"));
+}
+
+#[test]
+fn incremental_sync_rewrites_only_changed_sources() {
+    let (_dir, mut index) = open();
+    let mut corpus = vec![
+        meeting("1", 0, "Roadmap review", "we agreed the launch date"),
+        meeting("2", 1, "Hiring sync", "two candidates for design"),
+        meeting("3", 2, "Budget", "travel costs are high"),
+    ];
+    let first = sync(&mut index, &corpus);
+    assert_eq!((first.inserted, first.batches), (3, 1));
+    assert!(index.is_complete().unwrap());
+
+    let again = sync(&mut index, &corpus);
+    assert_eq!(
+        again,
+        SyncStats {
+            unchanged: 3,
+            ..Default::default()
+        }
+    );
+
+    corpus[1] = meeting("2", 1, "Hiring sync", "three candidates for research");
+    let changed = sync(&mut index, &corpus);
+    assert_eq!((changed.updated, changed.unchanged), (1, 2));
+    assert_eq!(keys(&index, "research"), ["2"]);
+    assert!(keys(&index, "design").is_empty(), "old text left in FTS");
+
+    corpus.swap(0, 2);
+    corpus[0].position = 0;
+    corpus[2].position = 2;
+    let moved = sync(&mut index, &corpus);
+    assert_eq!((moved.moved, moved.unchanged, moved.updated), (2, 1, 0));
+    let order: Vec<_> = index
+        .list(Kind::Meeting)
+        .unwrap()
+        .into_iter()
+        .map(|r| r.key)
+        .collect();
+    assert_eq!(order, ["3", "2", "1"]);
+}
+
+#[test]
+fn deleted_sources_leave_rows_and_fts() {
+    let (_dir, mut index) = open();
+    let corpus = vec![
+        meeting("1", 0, "Roadmap", "alpha launch"),
+        meeting("2", 1, "Roadmap", "beta launch"),
+    ];
+    sync(&mut index, &corpus);
+    assert_eq!(keys(&index, "launch"), ["1", "2"]);
+    let stats = sync(&mut index, &corpus[..1]);
+    assert_eq!((stats.deleted, stats.unchanged), (1, 1));
+    assert_eq!(keys(&index, "launch"), ["1"]);
+    assert_eq!(keys(&index, "be"), Vec::<String>::new());
+    assert!(index.get(Kind::Meeting, "2").unwrap().is_empty());
+    let orphans: i64 = index
+        .conn
+        .query_row(
+            "SELECT count(*) FROM fields WHERE source NOT IN (SELECT id FROM sources)",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(orphans, 0);
+}
+
+#[test]
+fn sync_of_one_kind_keeps_other_kinds() {
+    let (_dir, mut index) = open();
+    sync(&mut index, &[meeting("1", 0, "Roadmap", "x")]);
+    index
+        .sync(
+            &[Kind::Person],
+            [Ok(source(
+                Kind::Person,
+                "asha",
+                "local",
+                0,
+                &[("name", "Asha")],
+            ))],
+        )
+        .unwrap();
+    assert_eq!(index.list(Kind::Meeting).unwrap().len(), 1);
+    assert_eq!(index.search("asha", &[Kind::Person]).unwrap().len(), 1);
+}
+
+#[test]
+fn colliding_ids_keep_each_recorder_and_report_divergence() {
+    let (_dir, mut index) = open();
+    let laptop = source(
+        Kind::Meeting,
+        "500-1",
+        "laptop",
+        0,
+        &[("transcript", "price is ten")],
+    );
+    let phone = source(
+        Kind::Meeting,
+        "500-1",
+        "phone",
+        1,
+        &[("transcript", "price is twelve")],
+    );
+    let same = source(
+        Kind::Meeting,
+        "600-1",
+        "laptop",
+        2,
+        &[("transcript", "same text")],
+    );
+    let same_peer = source(
+        Kind::Meeting,
+        "600-1",
+        "phone",
+        3,
+        &[("transcript", "same text")],
+    );
+    sync(&mut index, &[laptop, phone, same, same_peer]);
+
+    let rows = index.get(Kind::Meeting, "500-1").unwrap();
+    let recorders: Vec<_> = rows.iter().map(|r| r.recorder.as_str()).collect();
+    assert_eq!(recorders, ["laptop", "phone"]);
+    let hits = index.search("price", &[Kind::Meeting]).unwrap();
+    assert_eq!(hits.len(), 2, "one hit per recorder, none dropped");
+
+    let divergent = index.divergent().unwrap();
+    assert_eq!(divergent.len(), 1);
+    assert_eq!(divergent[0].key, "500-1");
+    assert_eq!(divergent[0].revisions.len(), 2);
+    assert_ne!(divergent[0].revisions[0].1, divergent[0].revisions[1].1);
+}
+
+const CORPUS: &[(&str, &str)] = &[
+    (
+        "en",
+        "Quarterly ROADMAP review with Priya; the API launch slips to May.",
+    ),
+    ("te", "సమావేశంలో బడ్జెట్ గురించి చర్చించాము. తదుపరి సమీక్ష సోమవారం."),
+    ("hi", "बैठक में बजट पर चर्चा हुई। अगली समीक्षा सोमवार को होगी।"),
+    ("mix", "Ravi said ठीक है and then సరే, ship it on Friday."),
+    (
+        "caf",
+        "Café notes: STRASSE and straße differ; İstanbul office.",
+    ),
+];
+
+const QUERIES: &[&str] = &[
+    // Short: no trigram, served by the fallback.
+    "a",
+    "ap",
+    "AP",
+    "é",
+    "బ",
+    "బడ",
+    "बज",
+    "ठी",
+    "ß",
+    "i",
+    // Three or more characters: FTS5 trigram.
+    "roadmap",
+    "RoadMap",
+    "api launch",
+    "సమావేశం",
+    "బడ్జెట్",
+    "సమీక్ష",
+    "बैठक",
+    "बजट पर",
+    "समीक्षा सोमवार",
+    "ठीक है",
+    "సరే",
+    "café",
+    "CAFÉ",
+    "straße",
+    "strasse",
+    "istanbul",
+    "i̇stanbul",
+    "may.",
+    "\"quoted\"",
+    "launch slips",
+    "nothing here",
+    "ship it on friday",
+];
+
+#[test]
+fn search_matches_the_substring_oracle_for_english_and_indic_text() {
+    let (_dir, mut index) = open();
+    let corpus: Vec<_> = CORPUS
+        .iter()
+        .enumerate()
+        .map(|(i, (key, text))| meeting(key, i as i64, "", text))
+        .collect();
+    sync(&mut index, &corpus);
+    for query in QUERIES {
+        let expected: Vec<_> = CORPUS
+            .iter()
+            .filter(|(_, text)| !crate::core::search::match_ranges(text, query).is_empty())
+            .map(|(key, _)| key.to_string())
+            .collect();
+        assert_eq!(keys(&index, query), expected, "query {query:?}");
+    }
+    // The oracle is not vacuous for either path.
+    assert_eq!(keys(&index, "బడ"), ["te"]);
+    assert_eq!(keys(&index, "बजट पर"), ["hi"]);
+    assert_eq!(keys(&index, "ठीक है"), ["mix"]);
+}
+
+#[test]
+fn short_queries_match_inside_words_and_fields() {
+    let (_dir, mut index) = open();
+    sync(
+        &mut index,
+        &[
+            meeting("1", 0, "Q3 OKRs", ""),
+            meeting("2", 1, "", "x9 rollout"),
+        ],
+    );
+    assert_eq!(keys(&index, "q3"), ["1"]);
+    assert_eq!(keys(&index, "kr"), ["1"]);
+    assert_eq!(keys(&index, "9"), ["2"]);
+    let hit = &index.search("x9", &[Kind::Meeting]).unwrap()[0];
+    assert_eq!(hit.field, "transcript");
+}
+
+#[test]
+fn first_matching_field_supplies_the_snippet() {
+    let (_dir, mut index) = open();
+    sync(
+        &mut index,
+        &[meeting("1", 0, "Launch plan", "the launch is in May")],
+    );
+    for query in ["launch", "la"] {
+        let hits = index.search(query, &[Kind::Meeting]).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].field, "title", "query {query}");
+    }
+    assert_eq!(
+        index.search("may", &[Kind::Meeting]).unwrap()[0].field,
+        "transcript"
+    );
+}
+
+#[test]
+fn interrupted_sync_is_not_complete_and_the_next_sync_converges() {
+    let (_dir, mut index) = open();
+    let corpus: Vec<_> = (0..300)
+        .map(|i| meeting(&i.to_string(), i, "Weekly", &format!("topic {i}")))
+        .collect();
+    let failing = corpus
+        .iter()
+        .cloned()
+        .take(200)
+        .map(Ok)
+        .chain(std::iter::once(Err("disk went away".to_string())));
+    let error = index.sync(&[Kind::Meeting], failing).unwrap_err();
+    assert!(matches!(error, Error::Source(_)));
+    assert!(!index.is_complete().unwrap());
+    // One full batch committed before the failure; the partial batch rolled back.
+    assert_eq!(index.list(Kind::Meeting).unwrap().len(), BATCH);
+
+    let stats = sync(&mut index, &corpus);
+    assert_eq!((stats.unchanged, stats.inserted), (BATCH, 300 - BATCH));
+    assert!(index.is_complete().unwrap());
+    assert_eq!(index.list(Kind::Meeting).unwrap().len(), 300);
+}
+
+#[test]
+fn corrupt_truncated_or_old_files_are_rebuilt() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = KnowledgeIndex::path_in(dir.path());
+    {
+        let mut index = KnowledgeIndex::open(&path).unwrap();
+        assert!(index.rebuilt);
+        sync(&mut index, &[meeting("1", 0, "Roadmap", "x")]);
+    }
+    let reopened = KnowledgeIndex::open(&path).unwrap();
+    assert!(!reopened.rebuilt);
+    assert_eq!(reopened.list(Kind::Meeting).unwrap().len(), 1);
+
+    reopened
+        .conn
+        .pragma_update(None, "user_version", SCHEMA_VERSION + 1)
+        .unwrap();
+    drop(reopened);
+    let bumped = KnowledgeIndex::open(&path).unwrap();
+    assert!(bumped.rebuilt, "schema bump must rebuild");
+    assert!(bumped.list(Kind::Meeting).unwrap().is_empty());
+    drop(bumped);
+
+    fs::write(&path, b"not a database at all, just bytes").unwrap();
+    let garbage = KnowledgeIndex::open(&path).unwrap();
+    assert!(garbage.rebuilt);
+    drop(garbage);
+
+    {
+        let mut index = KnowledgeIndex::open(&path).unwrap();
+        let corpus: Vec<_> = (0..200)
+            .map(|i| meeting(&i.to_string(), i, "Weekly", &"long transcript ".repeat(50)))
+            .collect();
+        sync(&mut index, &corpus);
+        index
+            .conn
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+            .unwrap();
+    }
+    let bytes = fs::read(&path).unwrap();
+    fs::write(&path, &bytes[..bytes.len() / 3]).unwrap();
+    let truncated = KnowledgeIndex::open(&path).unwrap();
+    assert!(truncated.rebuilt, "truncated file must rebuild");
+    assert!(truncated.list(Kind::Meeting).unwrap().is_empty());
+}
+
+#[test]
+fn inventory_tracks_stats_and_skips_the_index_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let roots = Roots {
+        state: dir.path().join("state"),
+        meetings: dir.path().join("meetings"),
+        peers: dir.path().join("peers"),
+        generation: None,
+    };
+    fs::create_dir_all(roots.meetings.join("100-1")).unwrap();
+    fs::write(roots.meetings.join("100-1/notes.md"), "a").unwrap();
+    let before = roots.stamp().unwrap();
+    assert_eq!(roots.stamp().unwrap(), before);
+
+    fs::create_dir_all(roots.state.join("index")).unwrap();
+    fs::write(roots.state.join("index/knowledge.sqlite3-wal"), "x").unwrap();
+    assert_eq!(
+        roots.stamp().unwrap(),
+        before,
+        "index writes must not invalidate"
+    );
+
+    fs::write(roots.meetings.join("100-1/notes.md"), "ab").unwrap();
+    let edited = roots.stamp().unwrap();
+    assert_ne!(edited, before);
+    fs::create_dir_all(roots.peers.join("phone/100-1")).unwrap();
+    assert_ne!(roots.stamp().unwrap(), edited);
+}
+
+#[test]
+fn fresh_reads_skip_the_catalog_build_until_files_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let roots = Roots {
+        state: dir.path().join("state"),
+        meetings: dir.path().join("meetings"),
+        peers: dir.path().join("peers"),
+        generation: None,
+    };
+    fs::create_dir_all(roots.meetings.join("1")).unwrap();
+    fs::write(roots.meetings.join("1/summary.json"), "v1").unwrap();
+    let builds = Cell::new(0);
+    let text = Cell::new("first version");
+    let read = |expect_refresh: bool| {
+        with_fresh(
+            &roots,
+            || {
+                builds.set(builds.get() + 1);
+                Ok(Built {
+                    sources: vec![meeting("1", 0, "Weekly", text.get())],
+                    warnings: vec!["peer offline".into()],
+                    meta: vec![],
+                })
+            },
+            |view| {
+                assert_eq!(view.refreshed, expect_refresh);
+                assert_eq!(view.warnings, ["peer offline"]);
+                Ok(view.index.search("version", &[Kind::Meeting]).unwrap()[0]
+                    .body
+                    .clone())
+            },
+        )
+        .unwrap()
+    };
+    assert_eq!(read(true), "first version");
+    assert_eq!(read(false), "first version");
+    assert_eq!(builds.get(), 1);
+
+    text.set("second version");
+    fs::write(roots.meetings.join("1/summary.json"), "v2!").unwrap();
+    assert_eq!(read(true), "second version");
+    assert_eq!(read(false), "second version");
+    assert_eq!(builds.get(), 2);
+
+    // A stamp another process cleared or changed forces a rebuild instead of a stale read.
+    let path = KnowledgeIndex::path_in(&roots.state);
+    {
+        let index = KnowledgeIndex::open(&path).unwrap();
+        index.set_meta("inventory", "stale").unwrap();
+    }
+    assert_eq!(read(true), "second version");
+    assert_eq!(builds.get(), 3);
+}

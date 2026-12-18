@@ -3787,6 +3787,7 @@ dependencies = [
  "rune-motion",
  "rune-perf",
  "rune-theme-opencode",
+ "rusqlite",
  "semver",
  "serde",
  "serde_json",
