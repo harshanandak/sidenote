@@ -20,7 +20,7 @@ use sidenote::core::{
     companies::{Companies, Company},
     orgs::{OrgKind, OrgOp, OrgOpKind, Organization, OrgsSnapshot, normalize_domain},
 };
-use std::path::Path;
+use std::{io, path::Path};
 
 /// Person links still live in the legacy catalog; everything else about a company is an org.
 pub enum Edit {
@@ -52,6 +52,8 @@ pub struct CompanyUi {
     read_error: bool,
     needs_migration: bool,
     migrating: bool,
+    org_migration_complete: bool,
+    new_company_id: Option<String>,
     pub editing: bool,
     pub name: TextEdit,
     pub domains: TextEdit,
@@ -97,6 +99,88 @@ impl CompanyUi {
         }
         changed
     }
+}
+
+fn validate_org(org: &Organization) -> Result<(), &'static str> {
+    if org.name.trim().is_empty() {
+        return Err("Enter an organization name");
+    }
+    if org.notes.len() > 32 * 1024 || org.instructions.len() > 32 * 1024 {
+        return Err("Text limit is 32 KiB");
+    }
+    Ok(())
+}
+fn legacy_company_org_id(c: &Company) -> String {
+    if !c.id.is_empty() && !c.id.contains(':') {
+        c.id.clone()
+    } else {
+        let hex = blake3::hash(core::people::key(&c.name).as_bytes()).to_hex();
+        format!("org-{}", &hex.as_str()[..16])
+    }
+}
+fn legacy_org(c: &Company) -> Option<Organization> {
+    let mut notes = c.notes.clone().unwrap_or_default();
+    while notes.len() > 32 * 1024 {
+        notes.pop();
+    }
+    let org = Organization {
+        name: c.name.clone(),
+        domains: c
+            .domain
+            .as_deref()
+            .and_then(|d| normalize_domain(d).ok())
+            .into_iter()
+            .collect(),
+        aliases: c.aliases.clone(),
+        notes,
+        ..Default::default()
+    };
+    (!org.name.trim().is_empty()).then_some(org)
+}
+fn legacy_migration_pending(
+    orgs: &OrgsSnapshot,
+    companies: &Companies,
+    migration_complete: bool,
+) -> bool {
+    (!migration_complete && !companies.catalog.records.is_empty())
+        || companies
+            .catalog
+            .records
+            .values()
+            .any(|c| !orgs.orgs.contains_key(&legacy_company_org_id(c)) && legacy_org(c).is_some())
+}
+fn migrate_legacy_org_entries(ts: &core::TaskStore) -> io::Result<()> {
+    let report = ts.migrate_legacy_orgs()?;
+    if report.returning_legacy_companies.is_empty() {
+        return Ok(());
+    }
+    let companies = Companies::load(&ts.root)?;
+    let existing = ts.orgs_snapshot()?;
+    for legacy_id in report.returning_legacy_companies {
+        let Some(company) = companies.catalog.records.get(&legacy_id) else {
+            continue;
+        };
+        let org_id = legacy_company_org_id(company);
+        if existing.orgs.contains_key(&org_id) {
+            continue;
+        }
+        let Some(org) = legacy_org(company) else {
+            continue;
+        };
+        ts.update_org(&org_id, move |o| {
+            if o.name.is_empty() {
+                *o = org;
+            }
+        })?;
+    }
+    Ok(())
+}
+fn new_company_id() -> String {
+    let time = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    format!("org-{time:x}-{:x}", std::process::id())
 }
 
 /// Live organizations: not merged away, not archived, newest name order.
@@ -199,10 +283,14 @@ impl State {
     }
     /// Legacy companies with no organizations yet are moved over once, off the UI thread.
     fn migrate_orgs(&mut self) {
-        let pending = self.orgs.orgs.is_empty() && !self.companies.data.catalog.records.is_empty();
+        let pending = legacy_migration_pending(
+            &self.orgs,
+            &self.companies.data,
+            self.companies.org_migration_complete,
+        );
         if pending && !self.companies.migrating && !self.edit_busy && !self.companies.read_error {
             self.companies.migrating = true;
-            self.org_job(|ts| ts.migrate_legacy_orgs().map(drop));
+            self.org_job(migrate_legacy_org_entries);
         }
     }
     fn org_job(
@@ -217,7 +305,9 @@ impl State {
         }
     }
     pub(super) fn org_saved(&mut self) {
+        let migrated = self.companies.migrating;
         let c = &mut self.companies;
+        c.org_migration_complete |= migrated;
         (c.migrating, c.editing, c.merging, c.notice) = (false, false, false, None);
         if let Some(id) = c.selected.as_mut() {
             *id = self.orgs.resolve_org_id(id).0;
@@ -229,7 +319,6 @@ impl State {
         if self.companies.open {
             self.companies.notice = Some(error.into());
         }
-        // A stale snapshot may still offer an Undo that just failed.
         self.request_refresh();
     }
     fn show_company(&mut self, id: Option<String>) {
@@ -284,26 +373,45 @@ impl State {
         let c = &self.companies;
         let (name, notes, kind) = (c.name.text.clone(), c.notes.text.clone(), c.kind.clone());
         let (instructions, aliases) = (c.instructions.text.clone(), list(&c.aliases.text));
-        let id = c.selected.clone();
+        let selected = c.selected.clone();
+        let creating = selected.is_none();
+        let new_id = creating.then(|| c.new_company_id.clone().unwrap_or_else(new_company_id));
+        let org = Organization {
+            name,
+            domains,
+            aliases,
+            notes,
+            instructions,
+            kind,
+            ..Default::default()
+        };
         self.companies.domain_error = None;
+        if let Err(error) = validate_org(&org) {
+            self.companies.notice = Some(error.into());
+            return;
+        }
+        let id = match selected {
+            Some(id) => id,
+            None => {
+                let id = new_id.unwrap();
+                self.companies.new_company_id = Some(id.clone());
+                id
+            }
+        };
         self.org_job(move |ts| {
-            let id = match id {
-                Some(id) => id,
-                // New companies also get a legacy record: person links still point at those.
-                None => Companies::save_company(
+            if creating {
+                Companies::save_company(
                     &ts.root,
                     Company {
-                        name: name.clone(),
+                        id: id.clone(),
+                        name: org.name.clone(),
                         ..Default::default()
                     },
-                )?
-                .find(&name)
-                .map(|c| c.id.clone())
-                .ok_or_else(|| std::io::Error::other("Company was not saved"))?,
-            };
+                )?;
+            }
             ts.update_org(&id, move |o| {
-                (o.name, o.domains, o.aliases) = (name, domains, aliases);
-                (o.notes, o.instructions, o.kind) = (notes, instructions, kind);
+                (o.name, o.domains, o.aliases) = (org.name, org.domains, org.aliases);
+                (o.notes, o.instructions, o.kind) = (org.notes, org.instructions, org.kind);
             })
             .map(drop)
         });
@@ -445,7 +553,7 @@ fn editor(s: &State, k: &Kit, p: Palette) -> El {
                 s.companies
                     .domain_error
                     .as_deref()
-                    .map(|e| roles::SMALL.wrap(e, p.accent).key("company-domain-error")),
+                    .map(|e| roles::SMALL.wrap(e, p.warn).key("company-domain-error")),
             )
             .child(kind_chips(s, p))
             .child(native_field(
@@ -881,6 +989,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
                     .button_disabled(s.company_edit_blocked())
                     .on_press(|s: &mut State| {
                         s.companies.selected = None;
+                        s.companies.new_company_id = None;
                         s.edit_company();
                     }),
             ],
@@ -890,7 +999,11 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
             doc = doc.child(editor(s, k, p));
         }
         let orgs = live_orgs(&s.orgs);
-        let moving = s.orgs.orgs.is_empty() && !s.companies.data.catalog.records.is_empty();
+        let moving = legacy_migration_pending(
+            &s.orgs,
+            &s.companies.data,
+            s.companies.org_migration_complete,
+        );
         if moving {
             doc = doc.child(if s.companies.migrating {
                 loading_state("Moving companies to the new directory...", s, p)
@@ -1303,7 +1416,7 @@ mod tests {
     use super::*;
     use crate::ui::{Event, edit_worker, refresh, theme};
     use rune::{Env, Runtime, text::TextSystem};
-    use sidenote::core::orgs::OrgMerge;
+    use sidenote::core::orgs::{ORGS_STORE, OrgMerge};
     use std::{fs, time::Duration};
 
     fn directory(root: &Path) -> Runtime<State> {
@@ -1456,6 +1569,155 @@ mod tests {
         assert!(!shows(&rt, "Could not read companies"));
         assert!(!rt.state.company_edit_blocked());
         assert!(shows(&rt, "Cedar"));
+    }
+
+    #[test]
+    fn partially_migrated_store_resumes_and_late_legacy_companies_are_migrated() {
+        let root = tempfile::tempdir().unwrap();
+        for (id, name) in [("c-000", "Cedar"), ("c-001", "Lumen")] {
+            Companies::save_company(
+                root.path(),
+                Company {
+                    id: id.into(),
+                    name: name.into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        }
+        let store = core::TaskStore::new(root.path().to_path_buf());
+        store
+            .update_org("c-000", |o| o.name = "Cedar".into())
+            .unwrap();
+
+        let mut rt = directory(root.path());
+        drain(&mut rt);
+        assert!(rt.state.orgs.orgs.contains_key("c-000"));
+        assert!(rt.state.orgs.orgs.contains_key("c-001"));
+        assert_eq!(store.migrate_legacy_orgs().unwrap().migrated_orgs, 0);
+
+        Companies::save_company(
+            root.path(),
+            Company {
+                id: "c-late".into(),
+                name: "Late Co".into(),
+                domain: Some("late.example.com".into()),
+                notes: Some("late note".into()),
+                aliases: vec![],
+            },
+        )
+        .unwrap();
+        rt.update(|s, _| s.open_company(None));
+        drain(&mut rt);
+        let orgs = store.orgs_snapshot().unwrap();
+        assert_eq!(orgs.orgs["c-late"].data.name, "Late Co");
+        assert_eq!(orgs.orgs["c-late"].data.domains, vec!["late.example.com"]);
+        assert_eq!(orgs.orgs["c-late"].data.notes, "late note");
+    }
+
+    #[test]
+    fn migration_finishes_when_entries_exist_but_the_marker_is_missing() {
+        let root = tempfile::tempdir().unwrap();
+        Companies::save_company(
+            root.path(),
+            Company {
+                id: "c-000".into(),
+                name: "Cedar".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let store = core::TaskStore::new(root.path().to_path_buf());
+        store
+            .update_org("c-000", |o| o.name = "Cedar".into())
+            .unwrap();
+
+        let mut rt = directory(root.path());
+        drain(&mut rt);
+        let restart = store.migrate_legacy_orgs().unwrap();
+        assert_eq!(restart.migrated_orgs, 0);
+        assert_eq!(restart.skipped_existing, 0);
+    }
+
+    #[test]
+    fn invalid_org_text_does_not_write_legacy_company_and_retry_succeeds() {
+        let root = tempfile::tempdir().unwrap();
+        let mut rt = directory(root.path());
+        tap(&mut rt, "company-add");
+        rt.update(|s, _| {
+            s.companies.name = TextEdit::new("Cedar");
+            s.companies.notes = TextEdit::new("n".repeat(32 * 1024 + 1));
+        });
+        tap(&mut rt, "company-save");
+        assert!(!rt.state.edit_busy);
+        assert_eq!(
+            rt.state.companies.notice.as_deref(),
+            Some("Text limit is 32 KiB")
+        );
+        assert!(
+            Companies::load(root.path())
+                .unwrap()
+                .catalog
+                .records
+                .is_empty()
+        );
+
+        rt.update(|s, _| s.companies.notes = TextEdit::new("small"));
+        tap(&mut rt, "company-save");
+        drain(&mut rt);
+        let companies = Companies::load(root.path()).unwrap();
+        assert_eq!(companies.catalog.records.len(), 1);
+        let orgs = core::TaskStore::new(root.path().to_path_buf())
+            .orgs_snapshot()
+            .unwrap();
+        assert_eq!(orgs.orgs.len(), 1);
+        assert!(orgs.orgs.values().any(|o| o.data.name == "Cedar"));
+    }
+
+    #[test]
+    fn failed_org_save_retry_reuses_company_id_without_duplicating() {
+        let root = tempfile::tempdir().unwrap();
+        let device = "1".repeat(32);
+        fs::write(
+            root.path().join("device.json"),
+            serde_json::to_vec(&serde_json::json!({"id": device.clone(), "name": "test-device"}))
+                .unwrap(),
+        )
+        .unwrap();
+        let mut rt = directory(root.path());
+        tap(&mut rt, "company-add");
+        rt.update(|s, _| s.companies.name = TextEdit::new("Cedar"));
+        let org_store = root
+            .path()
+            .join("state")
+            .join(&device)
+            .join(blake3::hash(ORGS_STORE.as_bytes()).to_hex().as_str());
+        fs::create_dir_all(org_store.parent().unwrap()).unwrap();
+        fs::write(&org_store, "blocked").unwrap();
+
+        tap(&mut rt, "company-save");
+        drain(&mut rt);
+        assert!(rt.state.companies.notice.is_some());
+        let id = rt.state.companies.new_company_id.clone().unwrap();
+        let companies = Companies::load(root.path()).unwrap();
+        assert_eq!(companies.catalog.records.len(), 1);
+        assert!(companies.catalog.records.contains_key(&id));
+
+        fs::remove_file(&org_store).unwrap();
+        tap(&mut rt, "company-save");
+        drain(&mut rt);
+        let companies = Companies::load(root.path()).unwrap();
+        assert_eq!(companies.catalog.records.len(), 1);
+        assert!(companies.catalog.records.contains_key(&id));
+        let orgs = core::TaskStore::new(root.path().to_path_buf())
+            .orgs_snapshot()
+            .unwrap();
+        assert_eq!(orgs.orgs.len(), 1);
+        assert_eq!(orgs.orgs[id.as_str()].data.name, "Cedar");
+        assert_eq!(
+            rt.state.companies.new_company_id.as_deref(),
+            Some(id.as_str())
+        );
     }
 
     fn assert_catalog_retry(company: Option<&str>) {
@@ -1654,7 +1916,6 @@ mod tests {
         });
         rt.frame(0.0);
         assert!(rt.find("company-undo").is_some());
-        // Undone elsewhere first, so the pane's Undo is stale and must fail loudly.
         store.undo_org_merge(&op).unwrap();
         tap(&mut rt, "company-undo");
         drain(&mut rt);
