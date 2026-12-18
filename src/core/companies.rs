@@ -21,6 +21,8 @@ pub struct Company {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PersonLink {
+    /// Older email-only entries are eligible for domain inference.
+    pub explicitly_unlinked: bool,
     pub company_id: Option<String>,
     pub email: Option<String>,
 }
@@ -123,7 +125,14 @@ impl Companies {
                 return Ok(());
             }
             for (person, name) in names {
-                if people::key(&name).is_empty() || person.is_empty() {
+                if people::key(&name).is_empty()
+                    || person.is_empty()
+                    || file
+                        .catalog
+                        .people
+                        .get(&person)
+                        .is_some_and(|link| link.explicitly_unlinked || link.company_id.is_some())
+                {
                     continue;
                 }
                 let id = match file.find(&name) {
@@ -212,17 +221,27 @@ impl Companies {
         email: Option<String>,
     ) -> io::Result<Self> {
         let person = people::key(person);
+        let (company_id, known_org) = if let Some(id) = company_id {
+            let orgs = super::TaskStore::new(root.to_path_buf()).orgs_snapshot()?;
+            let (canonical, _) = orgs.resolve_org_id(&id);
+            let known = orgs.orgs.contains_key(&canonical);
+            (Some(canonical), known)
+        } else {
+            (None, false)
+        };
         Self::change(root, "Edit person company", move |file| {
             if person.is_empty()
-                || company_id
-                    .as_ref()
-                    .is_some_and(|id| !file.catalog.records.contains_key(id))
+                || (!known_org
+                    && company_id
+                        .as_ref()
+                        .is_some_and(|id| !file.catalog.records.contains_key(id)))
             {
                 return Err(store_io::invalid("Choose an existing person and company."));
             }
             file.catalog.people.insert(
                 person,
                 PersonLink {
+                    explicitly_unlinked: company_id.is_none(),
                     company_id,
                     email: email.filter(|s| !s.trim().is_empty()),
                 },
