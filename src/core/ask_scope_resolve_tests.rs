@@ -1089,3 +1089,230 @@ fn canary_cyclic_project_redirects_fail_closed() {
         );
     }
 }
+
+fn resolve_ids(
+    projects: &Projects,
+    meetings: &[Meeting],
+    suppressed: &BTreeSet<String>,
+    memory: &[MemoryRecord],
+    scope: AskScope,
+) -> Result<(Vec<String>, Vec<String>), ScopeError> {
+    let pipeline = Pipeline::default();
+    let inputs = ScopeInputs {
+        active_workspace_id: PERSONAL_WORKSPACE_ID,
+        meetings,
+        suppressed_meeting_ids: suppressed,
+        tasks: &[],
+        pipeline: &pipeline,
+        projects,
+        graph: None,
+        orgs: None,
+        memory,
+        today: today(),
+    };
+    let auth = resolve_scope(
+        &ScopeRequest {
+            workspace_id: PERSONAL_WORKSPACE_ID,
+            thread_id: "t-followup".into(),
+            scope,
+        },
+        &inputs,
+    )?;
+    Ok((
+        auth.meetings.iter().map(|m| m.id.clone()).collect(),
+        auth.memory.iter().map(|r| r.id.clone()).collect(),
+    ))
+}
+
+#[test]
+fn bare_suppressed_meeting_id_is_excluded_from_all_meetings_memory() {
+    let live = mk_meeting("1700000000201-1", "Live", "C", "T");
+    let gone = mk_meeting("1700000000202-1", "Gone", "C", "T");
+    let memory = vec![
+        mk_memory("keep", "KEEP", None, &["[[1700000000201-1@00:05]]"]),
+        mk_memory("bracketed", "LEAK", None, &["[[1700000000202-1]]"]),
+        mk_memory("bare", "LEAK", None, &["1700000000202-1"]),
+    ];
+    let suppressed = BTreeSet::from([gone.id.clone()]);
+    let (_, mem) = resolve_ids(
+        &Projects::default(),
+        &[live, gone],
+        &suppressed,
+        &memory,
+        AskScope::AllMeetings,
+    )
+    .unwrap();
+    assert_eq!(mem, ["keep"]);
+}
+
+#[test]
+fn inactive_project_scope_fails_closed() {
+    let mut projects = Projects::default();
+    let pid = add_project(&mut projects, "Dormant", areas::Status::Inactive, "");
+    projects
+        .meeting_projects
+        .insert("1700000000211-1".into(), "Dormant".into());
+    let m = mk_meeting("1700000000211-1", "Dormant", "C", "T");
+    assert_eq!(
+        resolve_ids(
+            &projects,
+            &[m],
+            &BTreeSet::new(),
+            &[],
+            AskScope::Project(pid)
+        )
+        .err(),
+        Some(ScopeError::Deleted)
+    );
+}
+
+#[test]
+fn unreadable_alias_used_for_attribution_excludes_meeting_and_memory() {
+    let via_alias = mk_meeting("1700000000221-1", "ViaAlias", "C", "T");
+    let direct = mk_meeting("1700000000222-1", "Direct", "C", "T");
+    let mut projects = Projects::default();
+    let pid = add_project(&mut projects, "BetaAlias", areas::Status::Active, "");
+    projects
+        .aliases
+        .insert("OldAlias".into(), "BetaAlias".into());
+    projects
+        .meeting_projects
+        .insert(via_alias.id.clone(), "OldAlias".into());
+    projects
+        .meeting_projects
+        .insert(direct.id.clone(), "BetaAlias".into());
+    projects.other.insert(
+        "area-alias:OldAlias".into(),
+        serde_json::json!({"schema_version": 1, "kind": "bogus"}),
+    );
+    let memory = vec![
+        mk_memory(
+            "via-alias",
+            "LEAK",
+            Some("OldAlias"),
+            &["[[1700000000222-1]]"],
+        ),
+        mk_memory("direct", "OK", Some("BetaAlias"), &["[[1700000000222-1]]"]),
+    ];
+    let (meetings, mem) = resolve_ids(
+        &projects,
+        &[via_alias, direct],
+        &BTreeSet::new(),
+        &memory,
+        AskScope::Project(pid),
+    )
+    .unwrap();
+    assert_eq!(meetings, ["1700000000222-1"]);
+    assert_eq!(mem, ["direct"]);
+}
+
+#[test]
+fn legacy_merged_project_id_resolves_to_survivor_without_catalog_redirect() {
+    let m = mk_meeting("1700000000231-1", "Merged", "C", "T");
+    let mut projects = Projects::default();
+    let survivor = add_project(&mut projects, "BetaMerged", areas::Status::Active, "");
+    projects.projects.push("AlphaMerged".into());
+    projects
+        .aliases
+        .insert("AlphaMerged".into(), "BetaMerged".into());
+    projects
+        .meeting_projects
+        .insert(m.id.clone(), "AlphaMerged".into());
+    projects.merges.insert(
+        "AlphaMerged".into(),
+        crate::core::project_merge::ProjectMerge {
+            id: "m-legacy".into(),
+            into: "BetaMerged".into(),
+            active: true,
+            backup: PathBuf::new(),
+            checksum: String::new(),
+            previous: None,
+            assignment_baseline: None,
+            baseline_version: None,
+            area_changes: Default::default(),
+        },
+    );
+    let old_id = areas::project_id("AlphaMerged");
+    assert_ne!(old_id, survivor);
+    let (meetings, _) = resolve_ids(
+        &projects,
+        &[m],
+        &BTreeSet::new(),
+        &[],
+        AskScope::Project(old_id),
+    )
+    .unwrap();
+    assert_eq!(meetings, ["1700000000231-1"]);
+}
+
+#[test]
+fn non_uuid_project_workspace_id_fails_closed() {
+    let m = mk_meeting("1700000000241-1", "BadWs", "C", "T");
+    let mut projects = Projects::default();
+    let pid = add_project(&mut projects, "BadWorkspace", areas::Status::Active, "");
+    projects
+        .meeting_projects
+        .insert(m.id.clone(), "BadWorkspace".into());
+    projects.other.insert(
+        format!("area-project:{pid}"),
+        serde_json::json!({
+            "schema_version": 1,
+            "id": pid,
+            "name": "BadWorkspace",
+            "area_id": null,
+            "status": "active",
+            "converted_to": null,
+            "workspace_id": "not-a-uuid"
+        }),
+    );
+    assert_eq!(
+        resolve_ids(
+            &projects,
+            &[m],
+            &BTreeSet::new(),
+            &[],
+            AskScope::Project(pid)
+        )
+        .err(),
+        Some(ScopeError::StoreUnavailable)
+    );
+}
+
+#[test]
+fn signed_seconds_in_meeting_citation_are_rejected() {
+    let m = mk_meeting("1700000000251-1", "Cited", "C", "T");
+    let mut projects = Projects::default();
+    let pid = add_project(&mut projects, "CitedProj", areas::Status::Active, "");
+    projects
+        .meeting_projects
+        .insert(m.id.clone(), "CitedProj".into());
+    let memory = vec![
+        mk_memory(
+            "ok",
+            "OK",
+            Some("CitedProj"),
+            &["[[1700000000251-1@00:05]]"],
+        ),
+        mk_memory(
+            "plus",
+            "BAD",
+            Some("CitedProj"),
+            &["[[1700000000251-1@00:+1]]"],
+        ),
+        mk_memory(
+            "short",
+            "BAD",
+            Some("CitedProj"),
+            &["[[1700000000251-1@00:5]]"],
+        ),
+    ];
+    let (_, mem) = resolve_ids(
+        &projects,
+        &[m],
+        &BTreeSet::new(),
+        &memory,
+        AskScope::Project(pid),
+    )
+    .unwrap();
+    assert_eq!(mem, ["ok"]);
+}
