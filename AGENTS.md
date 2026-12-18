@@ -98,7 +98,7 @@ Before coding new infrastructure or adding a dependency, record three rows:
 | Option | Evidence |
 | --- | --- |
 | Reuse | Check existing SideNote modules and Hex ports in `UPSTREAM_MANIFEST.toml` first. |
-| Borrow | Identify an upstream pattern or crate. Check new crates against `deny.toml` with `cargo deny check`. |
+| Borrow | Identify an upstream pattern or crate. After adding it, run `cargo deny check advisories` (the only check `deny.toml` configures); for an ASR-only crate add `--manifest-path crates/sidenote-asr/Cargo.toml`, since that is a separate workspace. |
 | Build | Name the gap that justifies custom code, or mark it unnecessary. |
 
 ## Traps

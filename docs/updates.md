@@ -182,11 +182,19 @@ them using the stable executable path.
    Change its launcher to a new Sidenote task pointing to
    `%LOCALAPPDATA%/sidenote/current/sidenote.exe --listen`, with single-instance
    task policy. Keep the old task disabled for rollback.
-5. Change known MCP configs to that same stable exe with `--mcp`. Clear any development feed
+   The updater accepts only `--listen` on that task, so folder flags cannot move
+   with it. If the old listener passes `--data-dir` or `--peers-dir`, first set the
+   same folders as user environment values `SIDENOTE_DATA_DIR` and
+   `SIDENOTE_PEERS_DIR`. Afterwards confirm that exactly one listener runs and
+   that it writes `sidenote.log` under the intended state folder.
+5. Repoint the `Hex meetings daily check` task to the same stable exe with
+   `tools/register_daily_check.ps1 -Exe <path>`. It keeps the task name, so a
+   second daily writer is not registered.
+6. Change known MCP configs to that same stable exe with `--mcp`. Clear any development feed
    override in the window's launching environment. Launch and check data and listener
    status before using Install and restart.
-6. To reverse the migration, stop the new listener and restore the saved task and
-   MCP definitions. The old install and data remain available.
+7. To reverse the migration, stop the new listener, restore the saved task and
+   MCP definitions, and remove any folder environment values you added. The old install and data remain available.
 
 Packing and publication are manual release steps. Ordinary app startup never
 uploads packages or changes GitHub releases.
