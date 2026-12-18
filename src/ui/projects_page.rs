@@ -218,6 +218,7 @@ impl State {
                     .unwrap_or_else(|| core::areas::project_id(&name));
                 self.tasks.names = core::project_names(&projects, &self.tasks.all);
                 self.tasks.projects = projects;
+                self.notice = None;
                 self.projects_page.creating = false;
                 self.projects_page.new_name = TextEdit::new("");
                 self.refresh_areas();
@@ -243,6 +244,59 @@ impl State {
             }),
         });
     }
+}
+
+/// One dismissible project-action error strip.
+fn action_notice(
+    note: &str,
+    key: &'static str,
+    dismiss: impl Fn(&mut State) + Clone + 'static,
+    p: Palette,
+) -> El {
+    cards::panel(p)
+        .key(key)
+        .w_full()
+        .px(Space::X14)
+        .py(Space::X10)
+        .child(
+            row()
+                .items_center()
+                .gap(Space::X8)
+                .child(
+                    roles::SMALL
+                        .wrap(note.to_string(), p.danger)
+                        .grow(Space::X1),
+                )
+                .child(
+                    button("Dismiss", ButtonVariant::Ghost, p)
+                        .key(format!("{key}-dismiss"))
+                        .on_press(move |s: &mut State| dismiss(s)),
+                ),
+        )
+}
+
+/// Project-action errors that land on `State.notice` (create, pin) or `tasks.notice` (link,
+/// unlink). They stay visible on the Projects and Project Workspace pages until dismissed or
+/// until a retry succeeds and clears them.
+pub(super) fn action_notices(s: &State, p: Palette) -> Vec<El> {
+    let mut notices = Vec::new();
+    if let Some(note) = &s.notice {
+        notices.push(action_notice(
+            note,
+            "project-notice",
+            |s| s.notice = None,
+            p,
+        ));
+    }
+    if let Some(note) = &s.tasks.notice {
+        notices.push(action_notice(
+            note,
+            "project-task-notice",
+            |s| s.tasks.notice = None,
+            p,
+        ));
+    }
+    notices
 }
 
 fn create_card(s: &State, k: &Kit, p: Palette) -> El {
@@ -426,6 +480,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool) -> El {
             vec![new_btn],
             p,
         ))
+        .children(action_notices(s, p))
         .child(filter_bar(s, p));
 
     if s.projects_page.creating {
@@ -541,5 +596,31 @@ mod tests {
         );
         let entries = project_entries(&state);
         assert!(entries.iter().any(|e| e.name == "Launch Q1"));
+    }
+
+    #[test]
+    fn action_errors_are_listed_and_a_successful_create_clears_the_state_notice() {
+        let dir = tempfile::tempdir().unwrap();
+        let dev = serde_json::json!({"id": "7".repeat(32), "name": "dev-7"});
+        std::fs::write(
+            dir.path().join("device.json"),
+            serde_json::to_vec(&dev).unwrap(),
+        )
+        .unwrap();
+        let detect = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
+        let mut state = State::new_in(Some(StateStore::new(dir.path().to_path_buf())), false);
+        crate::ui::hex::SKIP_INSTALL_DETECT.set(detect);
+        state.config.features.projects = true;
+        let p = theme::palette(false);
+
+        assert!(action_notices(&state, p).is_empty());
+        state.notice = Some("Could not add the project".into());
+        state.tasks.notice = Some("Could not link the meeting".into());
+        assert_eq!(action_notices(&state, p).len(), 2);
+
+        state.projects_page.new_name.text = "Retry project".into();
+        state.submit_new_project_in_directory();
+        assert!(state.notice.is_none());
+        assert_eq!(action_notices(&state, p).len(), 1);
     }
 }

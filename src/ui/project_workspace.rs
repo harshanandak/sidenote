@@ -83,7 +83,9 @@ impl State {
         if !self.config.features.projects {
             return;
         }
-        let meta = self.areas.catalog.project_meta.get(project_id);
+        let latest = self.tasks.projects.area_catalog().ok();
+        let catalog = latest.as_ref().unwrap_or(&self.areas.catalog);
+        let meta = catalog.project_meta.get(project_id);
         let desc = meta
             .and_then(|m| m.core.as_ref())
             .map(|c| c.data.description.clone())
@@ -902,7 +904,10 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool) -> El {
                 .child(roles::SMALL.wrap(err.clone(), p.danger)),
         );
     }
-    let body = body.child(tabs).child(tab_body);
+    let body = body
+        .children(super::projects_page::action_notices(s, p))
+        .child(tabs)
+        .child(tab_body);
 
     let viewport = super::ask::page_scroll(
         s,
@@ -980,6 +985,16 @@ mod tests {
         );
         assert_eq!(
             meta.instructions.as_ref().unwrap().data.instructions,
+            "Keep answers crisp and cite dates"
+        );
+
+        state.start_edit_project_context(&id);
+        assert_eq!(
+            state.project_workspace.description_input.text,
+            "Core launch workstream"
+        );
+        assert_eq!(
+            state.project_workspace.instructions_input.text,
             "Keep answers crisp and cite dates"
         );
 
