@@ -1013,4 +1013,14 @@ fn migrated_memory_uses_matched_record_and_proposal_times() {
         );
         assert_ne!(data(&result)["nextSince"], since);
     }
+    let since = chrono::Utc::now().to_rfc3339();
+    sidenote::core::TaskStore::default()
+        .add_project("Memory project")
+        .unwrap();
+    let company =
+        agent_tools::call("get_memory", json!({"scope":"company","since":since})).unwrap();
+    assert!(
+        !data(&company)["items"].as_array().unwrap().is_empty(),
+        "{company}"
+    );
 }

@@ -1645,7 +1645,7 @@ fn team_rows(a: &meetings_tools::Page, access: &Access) -> ToolResult<BackendRes
         });
     }
     let teams = read(TaskStore::default().load_teams())?;
-    let changed = store_changed("teams.json")?;
+    let changed = file_changed(&state_dir().join("teams.json"));
     let keep = !teams.teams.is_empty() && changed_after(changed, since);
     let mut rows: Vec<_> = teams
         .teams
@@ -1675,12 +1675,14 @@ fn memory_rows(a: &meetings_tools::Memory, access: &Access) -> ToolResult<Backen
     let store = MemoryStore::default();
     let (file, company) = read(store.snapshot())?;
     let company_changed = if file.migration.is_some() {
-        store_changed("memory/records.json")?.max(
-            file.records
-                .iter()
-                .filter_map(|r| memory_changed_text(Some(&r.updated_at)))
-                .max(),
-        )
+        store_changed("memory/records.json")?
+            .max(store_changed("projects.json")?)
+            .max(
+                file.records
+                    .iter()
+                    .filter_map(|r| memory_changed_text(Some(&r.updated_at)))
+                    .max(),
+            )
     } else {
         file_changed(&state_dir().join("memory/company.md"))
     };
