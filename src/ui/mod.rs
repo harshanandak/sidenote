@@ -45,6 +45,7 @@ mod people;
 mod perf;
 mod project;
 mod project_merge;
+mod projects_page;
 mod prompt_library;
 mod recording_end;
 #[cfg(test)]
@@ -353,6 +354,8 @@ pub struct State {
     pub people: people::PeopleUi,
     pub companies: companies::CompanyUi,
     pub hub: nav::HubNav,
+    pub sidebar_mode: core::SidebarMode,
+    pub projects_page: projects_page::ProjectsPageUi,
     pub graph: Arc<core::graph::GraphSnapshot>,
     pub orgs: Arc<core::orgs::OrgsSnapshot>,
     pub chats_index: Arc<refresh::ChatsIndex>,
@@ -870,6 +873,8 @@ impl State {
             people,
             companies,
             hub: nav::HubNav::default(),
+            sidebar_mode: prefs.sidebar_mode,
+            projects_page: projects_page::ProjectsPageUi::default(),
             graph: Arc::default(),
             orgs: Arc::default(),
             chats_index: Arc::default(),
@@ -3139,6 +3144,12 @@ fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         nav::press_toggle(s, tx);
         return true;
     }
+    if e.is_command('l') && e.mods.shift && !e.mods.alt {
+        if !tx.key_repeat() {
+            s.toggle_sidebar_mode();
+        }
+        return true;
+    }
     if s.on_hex() && (e.key == Key::Escape || (e.key == Key::Tab && e.mods.ctrl)) {
         return hex::on_key(s, e, tx);
     }
@@ -3522,7 +3533,10 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         response_time::view(mask);
     }
     let content = if let Some(hub) = s.hub.open {
-        hub_placeholder(s, p, hub)
+        match hub {
+            nav::HubPage::Projects => projects_page::pane(s, &k, p, narrow),
+            other => hub_placeholder(s, p, other),
+        }
     } else if s.companies.open {
         companies::pane(s, &k, p, narrow, &mut layer)
     } else if tasks_view {
