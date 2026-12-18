@@ -261,6 +261,10 @@ fn latest_merge<'a>(orgs: &'a OrgsSnapshot, device: &str) -> Option<(&'a str, &'
         .max_by(|a, b| a.1.data.created_at.cmp(&b.1.data.created_at))
         .map(|(id, r)| (id.as_str(), &r.data))
 }
+fn email_domain(email: &str) -> Option<String> {
+    Some(email.trim().rsplit_once('@')?.1.trim().to_ascii_lowercase())
+}
+
 /// A catalog holding only this org and the person links that belong to it.
 fn org_view(s: &State, id: &str) -> (String, Companies) {
     let canon = s.orgs.resolve_org_id(id).0;
@@ -282,8 +286,8 @@ fn org_view(s: &State, id: &str) -> (String, Companies) {
             .as_ref()
             .map(|c| s.orgs.resolve_org_id(c).0 == canon);
         let by_email = || {
-            let host = link.email.as_deref()?.rsplit_once('@')?.1;
-            Some(domains.contains(&host.trim().to_ascii_lowercase()))
+            let host = email_domain(link.email.as_deref()?)?;
+            Some(domains.contains(&host))
         };
         if linked.or_else(by_email).unwrap_or(false) {
             let link = core::companies::PersonLink {
@@ -725,6 +729,27 @@ pub(super) fn person_company_choices(s: &State) -> Vec<(String, String)> {
     choices.sort_by_key(|(_, name)| name.to_lowercase());
     choices
 }
+fn inferred_person_company(s: &State) -> Option<(String, String)> {
+    let person = s.companies.person.as_deref()?;
+    if s.companies.person_company.is_some() {
+        return None;
+    }
+    let key = core::people::key(person);
+    if s.companies
+        .data
+        .catalog
+        .people
+        .get(&key)
+        .is_some_and(|link| link.explicitly_unlinked || link.company_id.is_some())
+    {
+        return None;
+    }
+    let host = email_domain(&s.companies.email.text)?;
+    person_company_choices(s)
+        .into_iter()
+        .find(|(id, _)| s.orgs.effective_domains(id).contains(&host))
+}
+
 pub(super) fn person_editor(s: &State, k: &Kit, p: Palette, notice: Option<El>) -> El {
     let blocked = s.company_edit_blocked();
     let selected = match &s.companies.link_intent {
@@ -736,16 +761,35 @@ pub(super) fn person_editor(s: &State, k: &Kit, p: Palette, notice: Option<El>) 
         LinkIntent::Unlink => None,
         LinkIntent::Assign(id) => Some(id.clone()),
     };
+    let inferred = inferred_person_company(s);
+    let no_company = match &s.companies.link_intent {
+        LinkIntent::Keep => selected.is_none() && inferred.is_none(),
+        LinkIntent::Unlink => true,
+        LinkIntent::Assign(_) => false,
+    };
     let mut choices = row().w_full().flex_wrap().gap(Space::X6).child(
         choice_chip(
             "No company",
             "person-company-none".into(),
-            selected.is_none(),
+            no_company,
             blocked,
             p,
         )
         .on_press(|s: &mut State| s.companies.link_intent = LinkIntent::Unlink),
     );
+    if let Some((id, name)) = inferred {
+        let label = format!("Automatic: {name} (from email)");
+        choices = choices.child(
+            choice_chip(
+                &label,
+                format!("person-company-automatic-{id}"),
+                matches!(&s.companies.link_intent, LinkIntent::Keep),
+                blocked,
+                p,
+            )
+            .on_press(|s: &mut State| s.companies.link_intent = LinkIntent::Keep),
+        );
+    }
     for (id, name) in person_company_choices(s) {
         choices = choices.child(
             choice_chip(
