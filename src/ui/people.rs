@@ -1231,6 +1231,54 @@ mod tests {
     use std::time::{Duration, Instant};
 
     #[test]
+    fn inferred_email_membership_selects_an_automatic_company_choice() {
+        let root = tempfile::tempdir().unwrap();
+        let mut rt = fixture(1320.0, 900.0);
+        rt.update(|s, _| {
+            fn register<T>(data: T) -> meetings_domain::entity::Register<T> {
+                meetings_domain::entity::Register::new(meetings_domain::PERSONAL_WORKSPACE_ID, data)
+            }
+            let mut orgs = core::orgs::OrgsSnapshot::default();
+            orgs.orgs.insert(
+                "a".into(),
+                register(core::orgs::Organization {
+                    name: "Acme".into(),
+                    domains: vec!["acme.co".into()],
+                    ..Default::default()
+                }),
+            );
+            s.orgs = std::sync::Arc::new(orgs);
+            s.companies.data = core::companies::Companies::link(
+                root.path(),
+                "Tamsin Vale",
+                core::companies::LinkIntent::Keep,
+                Some("tamsin@acme.co".into()),
+            )
+            .unwrap();
+            s.open_people_tab(1);
+            s.edit_person_company("Tamsin Vale");
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+        let elements = rt.elements();
+        let automatic = elements
+            .iter()
+            .find(|e| e.key.as_deref() == Some("person-company-automatic-a"))
+            .expect("automatic company choice");
+        assert_eq!(
+            automatic.label.as_deref(),
+            Some("Automatic: Acme (from email)")
+        );
+        let selected = [false, true].map(|dark| crate::ui::theme::palette(dark).sel);
+        assert!(selected.contains(&automatic.fill));
+        let none = elements
+            .iter()
+            .find(|e| e.key.as_deref() == Some("person-company-none"))
+            .expect("no company choice");
+        assert!(!selected.contains(&none.fill));
+    }
+
+    #[test]
     fn people_show_company_read_warning_until_retry_succeeds() {
         let root = tempfile::tempdir().unwrap();
         let state_root = root.path().join("state");

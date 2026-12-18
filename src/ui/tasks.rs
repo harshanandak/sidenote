@@ -2232,15 +2232,6 @@ fn compact_meta(t: &TaskItem, today: NaiveDate, p: Palette) -> El {
         meta = meta
             .child(roles::META.wrap("\u{b7}", p.faint))
             .child(roles::META.line(format!("Waiting on {wait}"), p.soft));
-    } else if t.status == core::TaskStatus::Waiting && !t.done {
-        meta = meta
-            .child(roles::META.wrap("\u{b7}", p.faint))
-            .child(roles::META.line("Waiting", p.soft));
-    }
-    if t.status == core::TaskStatus::Review && !t.done {
-        meta = meta
-            .child(roles::META.wrap("\u{b7}", p.faint))
-            .child(roles::META.line("In review", p.soft));
     }
     meta
 }
@@ -5489,6 +5480,47 @@ mod tests {
         assert!(shows_wait(&mut rt));
         rt.update(|s, _| s.tasks.items[0].done = true);
         assert!(!shows_wait(&mut rt));
+    }
+
+    #[test]
+    fn compact_task_rows_do_not_repeat_the_status_word() {
+        for dark in [false, true] {
+            let mut rt = tasks_page();
+            rt.set_system_dark(dark);
+            rt.update(|s, _| {
+                s.sidebar_sized.set(true);
+                s.sidebar_open.set(true);
+                seed_task_rows(
+                    &mut s.tasks,
+                    r#"[
+                    {"id":"waiting","task":"Send the synthetic manifest","status":"waiting"},
+                    {"id":"review","task":"Review the synthetic manifest","status":"review"}
+                ]"#,
+                );
+                s.tasks.items[0].waiting_label = Some("Priya".into());
+                assert!(s.open_task("manual/waiting", 0));
+            });
+            rt.set_viewport((1320.0, 820.0), 1.0);
+            rt.settle_all();
+            rt.frame(0.0);
+            let elements = rt.elements();
+            let count_in_row = |key, text| {
+                let row = elements
+                    .iter()
+                    .find(|e| e.key.as_deref() == Some(key))
+                    .unwrap_or_else(|| panic!("missing {key}"));
+                elements
+                    .iter()
+                    .filter(|e| e.path.starts_with(&row.path) && e.text.as_deref() == Some(text))
+                    .count()
+            };
+            assert_eq!(count_in_row("ttask-manual/waiting-0", "Waiting"), 1);
+            assert_eq!(
+                count_in_row("ttask-manual/waiting-0", "Waiting on Priya"),
+                1
+            );
+            assert_eq!(count_in_row("ttask-manual/review-0", "In review"), 1);
+        }
     }
 
     fn assert_dense_rows_with_details() {
