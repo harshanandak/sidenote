@@ -165,7 +165,11 @@ impl Affiliations {
         let mut result = Self::identity(config);
         let kb = &config.knowledge_base;
         let source = kb.people_roster_source.trim();
-        if !config.features.memory || source.is_empty() || !source.ends_with(".md") {
+        if !config.features.memory
+            || kb.repo_path.trim().is_empty()
+            || source.is_empty()
+            || !source.ends_with(".md")
+        {
             return result;
         }
         let rows = RosterKey::resolve(kb).ok().and_then(|cache_key| {
@@ -306,6 +310,12 @@ impl Affiliations {
             row.automatic.contains(&key(name))
                 || row.automatic.contains(&key(&teams.owner_name(name)))
         })
+    }
+
+    /// Returns true if `name` matches any configured Markdown roster member or alias.
+    pub fn has_roster_name(&self, name: &str) -> bool {
+        let k = key(name);
+        self.members.iter().any(|row| row.names.contains(&k))
     }
 
     pub fn side(&self, name: &str, teams: &Teams, prefs: &UiPrefs) -> Option<Side> {
@@ -604,6 +614,13 @@ mod tests {
             assert!(value.notice.is_none(), "source {source:?}");
             assert!(value.members.is_empty());
         }
+        let mut config = Config::default();
+        config.features.memory = true;
+        config.knowledge_base.repo_path = "   ".into();
+        config.knowledge_base.people_roster_source = "people.md".into();
+        let value = Affiliations::load(&config);
+        assert!(value.notice.is_none());
+        assert!(value.members.is_empty());
     }
 
     #[test]
