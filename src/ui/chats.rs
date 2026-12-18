@@ -80,6 +80,7 @@ pub struct ChatRun {
     pub text: String,
     pub runner: String,
     pub requested_model: Option<String>,
+    pub endpoint_local: Option<bool>,
     pub reported_model: Option<String>,
     pub context_meeting_ids: Vec<String>,
     pub context_capped: bool,
@@ -714,6 +715,7 @@ impl State {
             }
             None => options.model.clone(),
         };
+        let endpoint_local = options.connection.as_ref().map(is_local_connection);
         self.generation += 1;
         let generation = self.generation;
         let events = self.events_tx.clone();
@@ -755,6 +757,7 @@ impl State {
             text: String::new(),
             runner,
             requested_model,
+            endpoint_local,
             reported_model: None,
             context_meeting_ids,
             context_capped,
@@ -837,6 +840,7 @@ impl State {
                         runner: Some(run.runner),
                         model_reported: run.reported_model,
                         model_requested: run.requested_model,
+                        endpoint_local: run.endpoint_local,
                         duration_ms: Some(duration_ms),
                         context_meeting_ids: run.context_meeting_ids,
                         context_capped: run.context_capped,
@@ -1687,6 +1691,7 @@ mod tests {
             text: "unfinished reply".into(),
             runner: "fixture".into(),
             requested_model: None,
+            endpoint_local: None,
             reported_model: None,
             context_meeting_ids: vec![meeting_id.into()],
             context_capped: false,
@@ -1877,6 +1882,7 @@ mod tests {
             text: String::new(),
             runner: "fixture".into(),
             requested_model: None,
+            endpoint_local: None,
             reported_model: None,
             context_meeting_ids: Vec::new(),
             context_capped: false,

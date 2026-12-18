@@ -53,6 +53,8 @@ pub struct MessageProvenance {
     pub model_reported: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model_requested: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint_local: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
     #[serde(skip_serializing_if = "is_false")]
@@ -291,6 +293,7 @@ fn convert_legacy_messages(
                     runner: m.runner.clone(),
                     model_reported: m.model.clone(),
                     model_requested: m.requested_model.clone(),
+                    endpoint_local: m.endpoint_local,
                     fallback: m.fallback,
                     ..Default::default()
                 },
@@ -341,6 +344,7 @@ pub fn to_ask_messages(messages: &[ChatMessageRecord]) -> Vec<Message> {
             runner: m.provenance.runner.clone(),
             model: m.provenance.model_reported.clone(),
             requested_model: m.provenance.model_requested.clone(),
+            endpoint_local: m.provenance.endpoint_local,
             fallback: m.provenance.fallback,
             stopped: m.status == MessageStatus::Stopped,
         })

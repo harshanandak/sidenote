@@ -172,8 +172,10 @@ pub fn is_local_connection(settings: &provider::Settings) -> bool {
 pub fn thread_started_local(history: &[Message]) -> bool {
     history.iter().any(|m| {
         m.role == "assistant"
-            && (m.requested_model.as_deref().is_some_and(is_local_model_id)
-                || m.model.as_deref().is_some_and(is_local_model_id))
+            && m.endpoint_local.unwrap_or_else(|| {
+                m.requested_model.as_deref().is_some_and(is_local_model_id)
+                    || m.model.as_deref().is_some_and(is_local_model_id)
+            })
     })
 }
 pub(super) fn local_fallback_refused() -> String {
