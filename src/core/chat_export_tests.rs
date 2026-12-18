@@ -102,6 +102,25 @@ fn restores_legacy_messages_over_inline_limit() {
 }
 
 #[test]
+fn rejects_bad_snapshots_before_writing() {
+    let (_src, src) = store();
+    let id = seed(&src);
+    let good: serde_json::Value =
+        serde_json::from_slice(&export_thread_json(&src, &id).unwrap()).unwrap();
+
+    let mut bad_key = good.clone();
+    bad_key["threads"][0]["meta"]["promoted_from"] = serde_json::json!("../bad");
+    let mut escaped = good;
+    escaped["threads"][0]["messages"][0]["text"] = serde_json::json!("\"".repeat(2_200_000));
+
+    for snapshot in [bad_key, escaped] {
+        let (_dst, dst) = store();
+        assert!(import_json(&dst, &serde_json::to_vec(&snapshot).unwrap()).is_err());
+        assert!(dst.list_threads().unwrap().is_empty());
+    }
+}
+
+#[test]
 fn deletion_wins() {
     let (_dir, store) = store();
     let id = seed(&store);

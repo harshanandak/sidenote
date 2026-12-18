@@ -303,7 +303,7 @@ fn convert_legacy_messages(
         .collect()
 }
 
-fn cmp_rfc3339(a: &str, b: &str) -> std::cmp::Ordering {
+pub(super) fn cmp_rfc3339(a: &str, b: &str) -> std::cmp::Ordering {
     match (
         chrono::DateTime::parse_from_rfc3339(a),
         chrono::DateTime::parse_from_rfc3339(b),
@@ -619,11 +619,16 @@ impl ChatStore {
         }
         const BUDGET: usize = super::file_reads::JOURNAL_MAX as usize - 64 * 1024;
         const CHANGE_OVERHEAD: usize = 128;
+        if let Some(legacy_key) = &thread.meta.promoted_from {
+            super::persistence::checked_path(Path::new(""), legacy_key)?;
+        }
         for msg in &thread.messages {
             if &msg.thread_id != id || !valid_id(&msg.msg_id) {
                 return Err(invalid("Invalid chat message identity"));
             }
-            if msg.text.len() + CHANGE_OVERHEAD > BUDGET {
+            let key_len = MSG_PREFIX.len() + id.len() + 1 + msg.msg_id.len();
+            let size = serde_json::to_vec(&encode_register(msg)?)?.len() + key_len;
+            if size + CHANGE_OVERHEAD > BUDGET {
                 return Err(invalid("Chat message is too large to restore"));
             }
         }

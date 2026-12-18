@@ -1,6 +1,6 @@
 //! Portable chat snapshots and headless folder export.
 use super::{
-    chat_store::{ChatStore, ChatThreadFull},
+    chat_store::{ChatStore, ChatThreadFull, cmp_rfc3339},
     state_dir,
     store_io::invalid,
 };
@@ -26,7 +26,11 @@ pub struct ImportReport {
 
 fn snapshot(mut threads: Vec<ChatThreadFull>) -> io::Result<Vec<u8>> {
     threads.sort_by(|a, b| a.meta.id.cmp(&b.meta.id));
-    let exported_at = threads.iter().map(|t| &t.meta.updated_at).max().cloned();
+    let exported_at = threads
+        .iter()
+        .map(|t| &t.meta.updated_at)
+        .max_by(|a, b| cmp_rfc3339(a, b).then_with(|| a.cmp(b)))
+        .cloned();
     Ok(serde_json::to_vec_pretty(&Snapshot {
         schema: SCHEMA.into(),
         exported_at,
@@ -100,11 +104,24 @@ pub fn export_thread_markdown(store: &ChatStore, id: &str) -> io::Result<String>
     Ok(out)
 }
 
+/// Writes a new owner-only file, so exported chats are not readable by other local users.
+fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(path)?.write_all(bytes)
+}
+
 fn folder_export(store: &ChatStore, folder: &Path, format: &str) -> io::Result<usize> {
     if !matches!(format, "json" | "md") {
         return Err(invalid("Expected --format json or md"));
     }
-    fs::create_dir_all(folder)?;
+    let mut dirs = fs::DirBuilder::new();
+    dirs.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut dirs, 0o700);
+    dirs.create(folder)?;
     let mut files = Vec::new();
     for entry in store.list_threads()? {
         let id = entry.id;
@@ -120,12 +137,14 @@ fn folder_export(store: &ChatStore, folder: &Path, format: &str) -> io::Result<u
             _ => export_thread_json(store, &id)?,
         };
         let name = format!("{id}.{format}");
-        fs::File::create_new(folder.join(&name))?.write_all(&bytes)?;
+        write_private(&folder.join(&name), &bytes)?;
         files.push(name);
     }
     let manifest = json!({"schema": SCHEMA, "format": format, "files": files});
-    fs::File::create_new(folder.join("manifest.json"))?
-        .write_all(&serde_json::to_vec_pretty(&manifest)?)?;
+    write_private(
+        &folder.join("manifest.json"),
+        &serde_json::to_vec_pretty(&manifest)?,
+    )?;
     Ok(files.len())
 }
 
