@@ -152,6 +152,12 @@ pub struct ChatMessageRecord {
     pub legacy_order: Option<usize>,
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct AppendOptions {
+    pub msg_id: Option<String>,
+    pub lock_local: bool,
+}
+
 #[derive(Serialize, Deserialize)]
 /// Complete hydrated chat thread with sorted messages.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -233,6 +239,17 @@ fn validate_message_text(text: &str) -> io::Result<()> {
         return Err(invalid("Chat messages are limited to 1 MiB inline"));
     }
     Ok(())
+}
+
+fn same_message_content(a: &ChatMessageRecord, b: &ChatMessageRecord) -> bool {
+    a.thread_id == b.thread_id
+        && a.msg_id == b.msg_id
+        && a.role == b.role
+        && a.text == b.text
+        && a.status == b.status
+        && a.provenance == b.provenance
+        && a.citations == b.citations
+        && a.legacy_order == b.legacy_order
 }
 
 fn encode_register<T: Serialize>(data: T) -> io::Result<Value> {
@@ -376,6 +393,10 @@ impl ChatStore {
             .unwrap_or_else(|_| "local".into())
     }
 
+    pub fn new_message_id(&self) -> io::Result<String> {
+        sync_state::new_id(&self.root)
+    }
+
     /// Creates a brand-new persistent chat thread in its deterministic shard bucket.
     pub fn create_thread(
         &self,
@@ -456,48 +477,78 @@ impl ChatStore {
         status: MessageStatus,
         provenance: MessageProvenance,
         citations: Vec<ChatCitation>,
+        options: AppendOptions,
     ) -> io::Result<ChatMessageRecord> {
         if !valid_id(thread_id) {
             return Err(invalid("Invalid chat thread id"));
         }
         validate_message_text(&text)?;
-        let msg_id = sync_state::new_id(&self.root)?;
-        let now = now_iso();
-        let device_id = self.device_id();
-        let record = ChatMessageRecord {
-            thread_id: thread_id.to_string(),
-            msg_id: msg_id.clone(),
-            role,
-            text,
-            status,
-            provenance,
-            citations,
-            created_at: now.clone(),
-            device_id,
-            legacy_order: None,
+        let AppendOptions { msg_id, lock_local } = options;
+        let msg_id = match msg_id {
+            Some(id) => {
+                if !valid_id(&id) {
+                    return Err(invalid("Invalid chat message id"));
+                }
+                id
+            }
+            None => sync_state::new_id(&self.root)?,
         };
+        let device_id = self.device_id();
         let store_name = bucket_store(thread_id);
         let meta_key = format!("{META_PREFIX}{thread_id}");
         let msg_key = format!("{MSG_PREFIX}{thread_id}:{msg_id}");
         let legacy_seed = self.legacy_seed_if_meta_absent(thread_id)?;
+        let mut saved = None;
         sync_state::update_checked(&self.root, &store_name, |bucket: &mut BucketStore| {
+            let now = now_iso();
+            let record = ChatMessageRecord {
+                thread_id: thread_id.to_string(),
+                msg_id: msg_id.clone(),
+                role,
+                text,
+                status,
+                provenance,
+                citations,
+                created_at: now.clone(),
+                device_id,
+                legacy_order: None,
+            };
             let mut reg = meta_or_legacy_seed(bucket, &meta_key, legacy_seed.as_ref())?;
             if reg.data.deleted {
                 return Err(invalid("Chat thread was deleted"));
             }
-            if role == ChatRole::User
-                && reg.data.title_source == TitleSource::Auto
-                && (reg.data.title == "New chat" || reg.data.title.trim().is_empty())
-            {
-                reg.data.title = auto_title(&record.text);
+            let record = match bucket.get(&msg_key) {
+                Some(raw) => {
+                    let existing = decode::<ChatMessageRecord>(raw)?.data;
+                    if !same_message_content(&existing, &record) {
+                        return Err(invalid(
+                            "Chat message id already exists with different content",
+                        ));
+                    }
+                    existing
+                }
+                None => {
+                    if role == ChatRole::User
+                        && reg.data.title_source == TitleSource::Auto
+                        && (reg.data.title == "New chat" || reg.data.title.trim().is_empty())
+                    {
+                        reg.data.title = auto_title(&record.text);
+                    }
+                    reg.data.updated_at = now.clone();
+                    bucket.insert(msg_key.clone(), encode_register(record.clone())?);
+                    record
+                }
+            };
+            if lock_local && !reg.data.local_locked {
+                reg.data.local_locked = true;
+                reg.data.updated_at = now;
             }
-            reg.data.updated_at = now.clone();
             bucket.insert(meta_key.clone(), serde_json::to_value(&reg)?);
-            bucket.insert(msg_key.clone(), encode_register(record.clone())?);
+            saved = Some(record);
             Ok(())
         })?;
         self.maybe_rebuild_index();
-        Ok(record)
+        saved.ok_or_else(|| invalid("Chat message append failed"))
     }
 
     fn update_meta(
@@ -1013,6 +1064,7 @@ mod tests {
                 MessageStatus::Complete,
                 MessageProvenance::default(),
                 Vec::new(),
+                AppendOptions::default(),
             )
             .unwrap();
         let _m2 = store
@@ -1030,6 +1082,7 @@ mod tests {
                     meeting_id: "1-1".into(),
                     at_ms: Some(12_000),
                 }],
+                AppendOptions::default(),
             )
             .unwrap();
 
@@ -1082,6 +1135,7 @@ mod tests {
                 MessageStatus::Complete,
                 MessageProvenance::default(),
                 Vec::new(),
+                AppendOptions::default(),
             )
             .unwrap_err();
         assert!(err.to_string().contains("1 MiB"));
@@ -1190,6 +1244,7 @@ mod tests {
                 MessageStatus::Complete,
                 MessageProvenance::default(),
                 Vec::new(),
+                AppendOptions::default(),
             )
             .unwrap();
         assert!(persisted_meta_exists(&store, &id));
@@ -1222,6 +1277,7 @@ mod tests {
                             MessageStatus::Complete,
                             MessageProvenance::default(),
                             Vec::new(),
+                            AppendOptions::default(),
                         )
                         .unwrap_err();
                     assert!(err.to_string().contains("deleted"));
@@ -1262,6 +1318,7 @@ mod tests {
                 MessageStatus::Complete,
                 MessageProvenance::default(),
                 Vec::new(),
+                AppendOptions::default(),
             )
             .unwrap();
         assert!(store.delete_thread(&id).unwrap().deleted);
@@ -1273,6 +1330,7 @@ mod tests {
                 MessageStatus::Complete,
                 MessageProvenance::default(),
                 Vec::new(),
+                AppendOptions::default(),
             )
             .unwrap_err();
         assert!(err.to_string().contains("deleted"));
