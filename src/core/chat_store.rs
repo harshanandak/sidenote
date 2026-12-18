@@ -183,6 +183,7 @@ struct LocalIndexFile {
 #[derive(Clone, Debug)]
 pub struct ChatStore {
     pub root: PathBuf,
+    defer_index: bool,
 }
 
 fn now_iso() -> String {
@@ -333,7 +334,25 @@ pub fn to_ask_messages(messages: &[ChatMessageRecord]) -> Vec<Message> {
 
 impl ChatStore {
     pub fn new(root: PathBuf) -> Self {
-        Self { root }
+        Self {
+            root,
+            defer_index: false,
+        }
+    }
+
+    /// Creates a store handle that skips synchronous 64-bucket index rebuilds on writes
+    /// so UI handlers can delegate index rebuilding to the background refresh worker.
+    pub fn new_deferred_index(root: PathBuf) -> Self {
+        Self {
+            root,
+            defer_index: true,
+        }
+    }
+
+    fn maybe_rebuild_index(&self) {
+        if !self.defer_index {
+            let _ = self.rebuild_index();
+        }
     }
 
     fn device_id(&self) -> String {
@@ -371,7 +390,7 @@ impl ChatStore {
             bucket.insert(key.clone(), encode_register(meta.clone())?);
             Ok(())
         })?;
-        let _ = self.rebuild_index();
+        self.maybe_rebuild_index();
         Ok(meta)
     }
 
@@ -408,7 +427,7 @@ impl ChatStore {
             }
             Ok(())
         })?;
-        let _ = self.rebuild_index();
+        self.maybe_rebuild_index();
         Ok(stored)
     }
 
@@ -464,7 +483,7 @@ impl ChatStore {
             bucket.insert(msg_key.clone(), encode_register(record.clone())?);
             Ok(())
         })?;
-        let _ = self.rebuild_index();
+        self.maybe_rebuild_index();
         Ok(record)
     }
 
@@ -490,7 +509,7 @@ impl ChatStore {
             bucket.insert(meta_key.clone(), serde_json::to_value(&reg)?);
             Ok(())
         })?;
-        let _ = self.rebuild_index();
+        self.maybe_rebuild_index();
         updated.ok_or_else(|| invalid("Chat thread update failed"))
     }
 
@@ -517,6 +536,17 @@ impl ChatStore {
     pub fn set_archived(&self, thread_id: &str, archived: bool) -> io::Result<ChatThreadMeta> {
         self.update_meta(thread_id, |m| {
             m.archived = archived;
+            Ok(())
+        })
+    }
+
+    /// Permanently locks a thread to local-only models once a local turn is sent.
+    pub fn lock_local(&self, thread_id: &str) -> io::Result<ChatThreadMeta> {
+        self.update_meta(thread_id, |m| {
+            if m.deleted {
+                return Err(invalid("Chat thread was deleted"));
+            }
+            m.local_locked = true;
             Ok(())
         })
     }
@@ -564,7 +594,7 @@ impl ChatStore {
             bucket.insert(key.clone(), encode_register(meta.clone())?);
             Ok(())
         })?;
-        let _ = self.rebuild_index();
+        self.maybe_rebuild_index();
         Ok(meta)
     }
 

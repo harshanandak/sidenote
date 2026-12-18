@@ -291,7 +291,7 @@ mod tests {
         Companies::link(
             root.path(),
             "Avery Reed",
-            None,
+            crate::core::companies::LinkIntent::Unlink,
             Some("new-avery@company.io".into()),
         )?;
 

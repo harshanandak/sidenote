@@ -202,7 +202,6 @@ pub enum Job {
         run: StoreAction,
     },
     /// Staged Slice 3.0 routing hub job for Organization edits (`3b`).
-    #[allow(dead_code)]
     Org {
         store: TaskStore,
         run: StoreAction,
@@ -460,7 +459,12 @@ impl State {
             _ => None,
         };
         self.tasks.checkbox_running = job.checkbox().is_some();
-        let mut guard = CompletionGuard::new(self, Event::Edited, Completion::Failed(job.target()));
+        let fallback = if matches!(&job, Job::Org { .. }) {
+            Completion::Org(Err(SaveError::WorkerStopped.message().into()))
+        } else {
+            Completion::Failed(job.target())
+        };
+        let mut guard = CompletionGuard::new(self, Event::Edited, fallback);
         let _ = std::thread::Builder::new()
             .name("save-edit".into())
             .spawn(move || {
@@ -648,6 +652,7 @@ impl State {
                 Ok(data) => {
                     self.companies.apply_catalog_read(Some(*data));
                     if let Some(id) = &self.companies.selected
+                        && !self.orgs.orgs.contains_key(&self.orgs.resolve_org_id(id).0)
                         && !self.companies.data.catalog.records.contains_key(id)
                     {
                         self.companies.selected = self.companies.merge_into.clone();
@@ -913,8 +918,12 @@ impl State {
                 Ok(snapshot) => {
                     self.orgs = snapshot;
                     self.notice = None;
+                    self.org_saved();
                 }
-                Err(error) => self.notice = Some(error),
+                Err(error) => {
+                    self.org_failed(&error);
+                    self.notice = Some(error);
+                }
             },
             Completion::ProjectMeta(result) => match result {
                 Ok(projects) => {

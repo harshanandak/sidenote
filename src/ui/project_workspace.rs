@@ -43,6 +43,7 @@ pub struct ProjectWorkspaceUi {
     pub pending_save_id: Option<u64>,
     pub submitted_draft: Option<(String, String)>,
     pub save_error: Option<String>,
+    pub action_error: Option<String>,
     pub editing_project_id: Option<String>,
     pub description_input: TextEdit,
     pub instructions_input: TextEdit,
@@ -760,6 +761,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool) -> El {
                 .map(|area| chip(area.clone(), ChipVariant::Quiet, p)),
         );
 
+    let ask_id = entry.id.clone();
     let actions = vec![
         button(
             if entry.pinned { "Pinned" } else { "Pin" },
@@ -768,6 +770,9 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool) -> El {
         )
         .key("project-detail-pin")
         .on_press(move |s: &mut State| s.toggle_project_pin(pin_id.clone(), next_pinned)),
+        button("Ask project", ButtonVariant::Primary, p)
+            .key("project-detail-ask")
+            .on_press(move |s: &mut State| s.start_project_chat(&ask_id)),
     ];
 
     let tabs = tabs_row([
@@ -880,15 +885,24 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool) -> El {
         ProjectTab::Decisions => decisions_list(&meetings, p),
     };
 
-    let body = col()
+    let mut body = col()
         .key("project-workspace")
         .w_full()
         .gap(Space::X14)
         .pb(Space::X32)
         .child(breadcrumb)
-        .child(screen_header(title_row, None, actions, p))
-        .child(tabs)
-        .child(tab_body);
+        .child(screen_header(title_row, None, actions, p));
+    if let Some(err) = &s.project_workspace.action_error {
+        body = body.child(
+            cards::panel(p)
+                .key("project-action-error")
+                .w_full()
+                .px(Space::X14)
+                .py(Space::X10)
+                .child(roles::SMALL.wrap(err.clone(), p.danger)),
+        );
+    }
+    let body = body.child(tabs).child(tab_body);
 
     let viewport = super::ask::page_scroll(
         s,
