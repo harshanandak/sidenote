@@ -4,7 +4,7 @@ use super::{
     external_baselines::{self, Capture},
     freshness,
     helper::{self, Failure, Run},
-    joined, language, prompt, schema, transcript, translation,
+    joined, language, partial, prompt, schema, transcript, translation,
 };
 use crate::core::failure::{AtStage, Stage};
 use crate::core::meeting_job::{self, Stage as JobStage};
@@ -353,7 +353,41 @@ fn job_input(
         _ => Ok(None),
     }
 }
+#[cfg(all(test, windows))]
+thread_local! {
+    static TEST_NOW: std::cell::Cell<Option<i64>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(all(test, windows))]
+pub(super) struct ClockGuard(Option<i64>);
+
+#[cfg(all(test, windows))]
+impl ClockGuard {
+    pub(super) fn set(now_ms: i64) -> Self {
+        Self(TEST_NOW.replace(Some(now_ms)))
+    }
+
+    pub(super) fn advance(&self, delta_ms: i64) {
+        let next = TEST_NOW
+            .get()
+            .expect("test clock not set")
+            .saturating_add(delta_ms);
+        TEST_NOW.set(Some(next));
+    }
+}
+
+#[cfg(all(test, windows))]
+impl Drop for ClockGuard {
+    fn drop(&mut self) {
+        TEST_NOW.set(self.0);
+    }
+}
+
 fn now() -> i64 {
+    #[cfg(all(test, windows))]
+    if let Some(now_ms) = TEST_NOW.get() {
+        return now_ms;
+    }
     chrono::Utc::now().timestamp_millis()
 }
 fn jobs(root: &Path) -> PathBuf {
@@ -1312,6 +1346,10 @@ fn process(
                 Err(error) => return Err(error),
             }
         }
+        let partial = job
+            .active_attempt
+            .clone()
+            .map(|attempt| partial::Partial::new(root, id, attempt));
         let call = prompt::Call {
             source: Some(prompt_source),
             base_override: crate::core::UiPrefs::load(root)
@@ -1328,6 +1366,7 @@ fn process(
             helper,
             model,
             timeout: helper::NOTES_TIMEOUT,
+            partial: partial.as_ref(),
         };
         stage(root, id, job, JobStage::Notes)?;
         let answer = match call.ladder(run, Agent::Notes, &material, |raw| {
@@ -1426,6 +1465,7 @@ fn process(
         helper,
         model,
         timeout: helper::TASKS_TIMEOUT,
+        partial: None,
     };
     stage(root, id, job, JobStage::Tasks)?;
     let answer = call.ladder(run, Agent::Tasks, &material, |raw| {
@@ -1523,6 +1563,7 @@ pub(super) fn drain_locked(
     run: &mut impl Run,
     load: impl Fn() -> io::Result<NotesSettings>,
 ) -> io::Result<()> {
+    let _ = partial::sweep(root);
     let mut deferred = HashSet::new();
     loop {
         if crate::service::stopping() {
@@ -1695,6 +1736,7 @@ pub(super) fn drain_locked(
                 );
                 before.message = WAITING_FOR_TRANSCRIPT.into();
                 store_io::write(&job_path(root, &id), &before)?;
+                deferred.insert(id);
                 continue;
             }
             before.transcript_revision = job.transcript_revision;
@@ -2128,6 +2170,7 @@ fn redo_tasks(job: &mut Job, run: &mut impl Run, redo: Redo<'_>) -> io::Result<(
         helper,
         model,
         timeout: helper::TASKS_TIMEOUT,
+        partial: None,
         source: Some(prompt_source),
     };
     stage(root, id, job, JobStage::Tasks)?;

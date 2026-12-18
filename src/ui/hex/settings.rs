@@ -1613,14 +1613,13 @@ fn path(page: Page, tab: usize) -> String {
 }
 pub(in crate::ui) fn tab_bar(s: &State, p: Palette, page: Page, selected: usize) -> El {
     let names = page.tabs();
-    let people = page == Page::People;
     let mut tabs = row()
         .key("settings-tabs")
         .role("tablist")
         .label(format!("{} sections", page.name()))
         .w_full()
-        .gap(if people { 20.0 } else { 4.0 })
-        .mt(if people { 0.0 } else { 16.0 })
+        .gap(4.0)
+        .mt(16.0)
         .flex_wrap()
         .focus_group();
     for (tab, name) in names.iter().enumerate() {
@@ -1630,22 +1629,7 @@ pub(in crate::ui) fn tab_bar(s: &State, p: Palette, page: Page, selected: usize)
         let selected = tab == selected;
         let ink = if selected { p.ink } else { p.soft };
         tabs = tabs.child(
-            pressable(if people {
-                col()
-                    .gap(12.0)
-                    .pt(14.0)
-                    .child(if selected {
-                        roles::CONTROL.bold().wrap(*name, ink)
-                    } else {
-                        roles::CONTROL.wrap(*name, ink)
-                    })
-                    .child(
-                        rune::el()
-                            .w_full()
-                            .h(2.0)
-                            .fill(if selected { p.ink } else { p.bg }),
-                    )
-            } else {
+            pressable(
                 row()
                     .h(TAB_H)
                     .px(10.0)
@@ -1654,8 +1638,8 @@ pub(in crate::ui) fn tab_bar(s: &State, p: Palette, page: Page, selected: usize)
                     .fill(if selected { p.sel } else { Color::TRANSPARENT })
                     .hover(p.chip)
                     .focus_ring(1.0, 0.0, p.line)
-                    .child(roles::CONTROL.line(*name, ink))
-            })
+                    .child(roles::CONTROL.line(*name, ink)),
+            )
             .key(format!("settings-tab-{tab}"))
             .role("tab")
             .focus_selected(selected)
@@ -1859,12 +1843,13 @@ fn clear_saved_microphone_if_absent(s: &mut State) {
 
 const ALL_SYSTEM_AUDIO: &str = "All system audio";
 
-/// The system-source row's help. Windows records the chosen app's whole
-/// process tree, and both platforms know an app only by its file name.
+/// The system-source row's help. Windows leaves out a tree while another app
+/// inside it plays (with a 200 ms check gap), and Linux falls back to matching
+/// by name when neither a Flatpak id nor an executable path can be read.
 const SYSTEM_SOURCE_HELP: &str = if cfg!(windows) {
-    "Capture all system audio, or one application playing now. Programs that app starts, or others with the same file name, may be recorded too."
+    "Capture all system audio, or one application playing now. While another app it started plays, the chosen app is left out; sounds under 200 ms from that other app may still be recorded."
 } else {
-    "Capture all system audio, or one application playing now. Other programs with the same file name may be recorded too."
+    "Capture all system audio, or one application playing now. If an app's path cannot be read, another program with the same name may be recorded too."
 };
 
 /// Select labels for `devices`, keyed by endpoint id: duplicate names are
@@ -5966,8 +5951,9 @@ pub(in crate::ui) mod tests {
                 .iter()
                 .any(|e| e.text.as_deref().is_some_and(|shown| shown.contains(text)))
         };
-        assert!(says("same file name"));
-        assert_eq!(says("Programs that app starts"), cfg!(windows));
+        assert_eq!(says("another app it started plays"), cfg!(windows));
+        assert_eq!(says("sounds under 200 ms"), cfg!(windows));
+        assert_eq!(says("app's path cannot be read"), cfg!(not(windows)));
         tap_key(&mut rt, "recorder-system-audio-toggle");
         assert!(rt.find("recorder-system-source-row").is_none());
         tap_key(&mut rt, "recorder-system-audio-toggle");

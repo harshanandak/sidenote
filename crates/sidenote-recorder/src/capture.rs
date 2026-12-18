@@ -8,6 +8,8 @@ use crate::{Source, warning::TrackWarning};
 use std::{collections::VecDeque, time::Duration};
 
 #[cfg(windows)]
+mod app_scope;
+#[cfg(windows)]
 pub mod app_sessions;
 pub mod audio_source;
 #[cfg(windows)]
@@ -65,6 +67,11 @@ pub trait AudioSource: Send {
     /// A problem with this track the user should know about right now.
     fn warning(&self) -> Option<TrackWarning> {
         None
+    }
+    /// Extra buffered packets left after a zero-wait [`recv`](Self::recv)
+    /// before a stop (for example, sparse bursts separated by a long gap).
+    fn drain_pending(&mut self) -> Vec<Packet> {
+        Vec::new()
     }
 }
 

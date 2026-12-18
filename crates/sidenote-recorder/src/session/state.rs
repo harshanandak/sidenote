@@ -4,26 +4,100 @@
 use std::{
     sync::{
         Arc, Condvar, Mutex,
-        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU32, Ordering},
     },
     thread::JoinHandle,
     time::Instant,
 };
 
-use super::{CaptureOutcome, TranscriptionOutcome, TranscriptionProgress, lock};
+use super::{CaptureProgress, TranscriptionOutcome, TranscriptionProgress, lock};
 use crate::Source;
 use crate::backend::{Levels, RecorderError, RecordingId, StopReport};
+use crate::capture::Packet;
 use crate::folder::{MeetingFolder, MeetingManifest, TranscriptEntry};
 use crate::warning::TrackWarnings;
 
-/// Paused time on the capture clock, shared with the capture thread so the
-/// tracks leave paused spans out instead of padding them as device gaps.
+#[derive(Default)]
+struct PauseSpans {
+    current: Option<u64>,
+    finished: Vec<(u64, u64)>,
+}
+
+/// Paused spans on the capture clock, shared with the capture thread so tracks
+/// leave paused spans out and drop delayed audio captured during a pause.
 #[derive(Default)]
 pub(super) struct PauseClock {
-    /// When the current pause began.
-    pub(super) started_us: AtomicU64,
-    /// Paused time of every finished pause.
-    pub(super) total_us: AtomicU64,
+    has_pauses: AtomicBool,
+    spans: Mutex<PauseSpans>,
+}
+
+impl PauseClock {
+    pub(super) fn pause(&self, now_us: u64) {
+        lock(&self.spans).current = Some(now_us);
+        self.has_pauses.store(true, Ordering::Release);
+    }
+
+    pub(super) fn resume(&self, now_us: u64) {
+        let mut spans = lock(&self.spans);
+        if let Some(started) = spans.current.take()
+            && now_us > started
+        {
+            spans.finished.push((started, now_us));
+        }
+    }
+
+    /// Drops samples captured inside a pause span and shifts `packet.arrival_us`
+    /// back by paused time before its last kept sample. Returns `false` if the
+    /// whole packet was captured while paused.
+    pub(super) fn exclude_paused(&self, packet: &mut Packet) -> bool {
+        if !self.has_pauses.load(Ordering::Acquire)
+            || packet.arrival_us == 0
+            || packet.samples.is_empty()
+            || packet.sample_rate == 0
+        {
+            return true;
+        }
+        let spans = lock(&self.spans);
+        let rate = u128::from(packet.sample_rate);
+        let end_us = packet.arrival_us;
+        let dur_us = (u128::from(packet.samples.len() as u64) * 1_000_000 / rate) as u64;
+        let start_us = end_us.saturating_sub(dur_us);
+        let paused = |s: u64, e: u64| {
+            spans
+                .finished
+                .iter()
+                .copied()
+                .chain(spans.current.map(|started| (started, u64::MAX)))
+                .any(|(ps, pe)| s < pe && e > ps)
+        };
+        let paused_before = |at: u64| -> u64 {
+            spans
+                .finished
+                .iter()
+                .map(|&(ps, pe)| pe.min(at).saturating_sub(ps.min(at)))
+                .sum()
+        };
+        if !paused(start_us, end_us) {
+            packet.arrival_us = end_us.saturating_sub(paused_before(end_us));
+            return true;
+        }
+        let mut kept = Vec::with_capacity(packet.samples.len());
+        let mut last_end = start_us;
+        for (i, &sample) in packet.samples.iter().enumerate() {
+            let s = start_us + (u128::from(i as u64) * 1_000_000 / rate) as u64;
+            let e = start_us + (u128::from(i as u64 + 1) * 1_000_000 / rate) as u64;
+            if !paused(s, e) {
+                kept.push(sample);
+                last_end = e.min(end_us);
+            }
+        }
+        if kept.is_empty() {
+            return false;
+        }
+        packet.samples = kept;
+        packet.arrival_us = last_end.saturating_sub(paused_before(last_end));
+        true
+    }
 }
 
 /// Live levels shared between the capture thread and [`RecorderBackend::levels`].
@@ -197,8 +271,9 @@ pub(super) struct Active {
     pub(super) _sleep_guard: Option<crate::idle_sleep::PreventSleep>,
     pub(super) levels: Arc<LevelShared>,
     pub(super) shared_entries: Arc<Mutex<Vec<TranscriptEntry>>>,
+    pub(super) capture_progress: Arc<CaptureProgress>,
     pub(super) transcription_progress: Arc<TranscriptionProgress>,
-    pub(super) capture: Option<JoinHandle<CaptureOutcome>>,
+    pub(super) capture: Option<JoinHandle<()>>,
     pub(super) transcribe: Option<JoinHandle<TranscriptionOutcome>>,
 }
 

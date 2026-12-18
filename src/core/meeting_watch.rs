@@ -529,16 +529,206 @@ impl Watch {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 const DEFERRED_RETRY_DELAY: Duration = Duration::from_secs(5);
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 const DEFERRED_BUSY_MAX_DELAY: Duration = Duration::from_secs(30);
 
-#[cfg(windows)]
+#[cfg(any(windows, test))]
+#[derive(Default)]
 struct DeferredOutcome {
     deferred: BTreeMap<String, String>,
     busy: BTreeSet<String>,
+    delivered: BTreeSet<String>,
+    retry: BTreeSet<String>,
     failed: bool,
+}
+
+#[cfg(any(windows, test))]
+fn handoff_for_drain(
+    id: &str,
+    handoff: impl FnOnce(&str) -> io::Result<crate::listener::completion::Acceptance>,
+    busy: &mut BTreeSet<String>,
+    delivered: &mut BTreeSet<String>,
+    log: fn(&str),
+) -> io::Result<()> {
+    let outcome = match handoff(id) {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            log(&format!("completion handoff {id}: {error:?}"));
+            busy.insert(id.to_owned());
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+    };
+    if outcome == crate::listener::completion::Acceptance::DeferredBusy {
+        busy.insert(id.to_owned());
+    }
+    let result = outcome.acknowledge();
+    if result.is_ok() {
+        delivered.insert(id.to_owned());
+    }
+    result
+}
+
+/// Tracks completion-handoff retries without starving targeted IDs behind a failing full pass
+/// or dropping unresolved capture retries across full passes.
+#[cfg(any(windows, test))]
+struct CompletionRetries {
+    pending: BTreeMap<String, String>,
+    parked: BTreeMap<String, String>,
+    capture_retries: BTreeSet<String>,
+    full_retry: bool,
+    delay: Duration,
+    due: Option<Instant>,
+}
+
+#[cfg(any(windows, test))]
+impl CompletionRetries {
+    fn new() -> Self {
+        Self {
+            pending: BTreeMap::new(),
+            parked: BTreeMap::new(),
+            capture_retries: BTreeSet::new(),
+            full_retry: false,
+            delay: DEFERRED_RETRY_DELAY,
+            due: None,
+        }
+    }
+
+    fn next_due(&self) -> Option<Instant> {
+        self.due
+    }
+
+    fn apply_full(&mut self, outcome: DeferredOutcome, now: Instant) {
+        if !outcome.failed {
+            self.parked.clear();
+            self.full_retry = false;
+            for id in &outcome.delivered {
+                self.capture_retries.remove(id);
+            }
+            for id in outcome.deferred.keys() {
+                self.capture_retries.remove(id);
+            }
+            self.pending = outcome.deferred;
+            for id in &self.capture_retries {
+                self.pending.entry(id.clone()).or_default();
+            }
+            self.delay = DEFERRED_RETRY_DELAY;
+            if self.pending.is_empty() {
+                self.due = None;
+            } else {
+                let next = now + self.delay;
+                self.due = Some(
+                    self.due
+                        .filter(|&existing| existing > now)
+                        .map_or(next, |existing| existing.min(next)),
+                );
+            }
+        } else {
+            self.full_retry = true;
+            let next = now + DEFERRED_RETRY_DELAY;
+            if self
+                .due
+                .filter(|&existing| existing > now)
+                .is_none_or(|existing| next < existing)
+            {
+                self.delay = DEFERRED_RETRY_DELAY;
+                self.due = Some(next);
+            }
+        }
+    }
+
+    fn apply_targeted(&mut self, ids: &BTreeSet<String>, outcome: DeferredOutcome, now: Instant) {
+        for id in ids {
+            self.parked.remove(id);
+            self.pending.remove(id);
+            if !outcome.retry.contains(id) {
+                self.capture_retries.remove(id);
+            }
+        }
+        for id in outcome.retry {
+            self.capture_retries.insert(id);
+        }
+        let had_new_deferred = !outcome.deferred.is_empty();
+        for (id, rev) in outcome.deferred {
+            self.pending.insert(id, rev);
+        }
+        if self.full_retry {
+            if self.due.is_none() {
+                self.delay = DEFERRED_RETRY_DELAY;
+                self.due = Some(now + self.delay);
+            }
+        } else if self.pending.is_empty() {
+            self.delay = DEFERRED_RETRY_DELAY;
+            self.due = None;
+        } else if self.due.is_none() {
+            self.delay = DEFERRED_RETRY_DELAY;
+            self.due = Some(now + self.delay);
+        } else if had_new_deferred {
+            let next = now + DEFERRED_RETRY_DELAY;
+            if self.due.is_some_and(|existing| next < existing) {
+                self.delay = DEFERRED_RETRY_DELAY;
+                self.due = Some(next);
+            }
+        }
+    }
+
+    fn on_timer_due(
+        &mut self,
+        now: Instant,
+        mut drain: impl FnMut(Option<&BTreeSet<String>>) -> DeferredOutcome,
+    ) {
+        if !self.due.is_some_and(|due| now >= due) {
+            return;
+        }
+        self.due = None;
+        if self.full_retry {
+            let outcome = drain(None);
+            if !outcome.failed {
+                self.apply_full(outcome, now);
+                return;
+            }
+            if !self.pending.is_empty() {
+                self.retry_pending_ids(|ids| drain(Some(ids)));
+            }
+            self.delay = self.delay.saturating_mul(2).min(DEFERRED_BUSY_MAX_DELAY);
+            self.due = Some(now + self.delay);
+            return;
+        }
+        if !self.pending.is_empty() {
+            self.retry_pending_ids(|ids| drain(Some(ids)));
+        }
+        if self.pending.is_empty() {
+            self.delay = DEFERRED_RETRY_DELAY;
+            self.due = None;
+        } else {
+            self.delay = self.delay.saturating_mul(2).min(DEFERRED_BUSY_MAX_DELAY);
+            self.due = Some(now + self.delay);
+        }
+    }
+
+    fn retry_pending_ids(&mut self, by_ids: impl FnOnce(&BTreeSet<String>) -> DeferredOutcome) {
+        let previous = std::mem::take(&mut self.pending);
+        let ids: BTreeSet<String> = previous.keys().cloned().collect();
+        let outcome = by_ids(&ids);
+        for id in &ids {
+            if !outcome.retry.contains(id) {
+                self.capture_retries.remove(id);
+            }
+        }
+        for id in outcome.retry {
+            self.capture_retries.insert(id);
+        }
+        for (id, rev) in outcome.deferred {
+            if outcome.busy.contains(&id) {
+                self.pending.insert(id, rev);
+            } else if previous.get(&id) == Some(&rev) || self.parked.get(&id) == Some(&rev) {
+                self.parked.insert(id, rev);
+            } else {
+                self.pending.insert(id, rev);
+            }
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -550,14 +740,17 @@ fn dispatch_completions_full(
     log: fn(&str),
 ) -> DeferredOutcome {
     let mut busy = BTreeSet::new();
+    let mut delivered = BTreeSet::new();
     let mut failed = false;
     let deferred = match source {
         Ok(source) => match source.drain_tracking_deferred(|meeting| {
-            let outcome = crate::listener::completion::handoff(meeting.id())?;
-            if outcome == crate::listener::completion::Acceptance::DeferredBusy {
-                busy.insert(meeting.id().to_owned());
-            }
-            outcome.acknowledge()
+            handoff_for_drain(
+                meeting.id(),
+                crate::listener::completion::handoff,
+                &mut busy,
+                &mut delivered,
+                log,
+            )
         }) {
             Ok(deferred) => deferred,
             Err(error) => {
@@ -575,26 +768,10 @@ fn dispatch_completions_full(
     DeferredOutcome {
         deferred,
         busy,
+        delivered,
+        retry: BTreeSet::new(),
         failed,
     }
-}
-
-/// Runs a full drain and replaces `pending` with its deferred set. On failure `pending` is
-/// kept and `true` is returned, so the caller schedules another full drain.
-#[cfg(windows)]
-fn refresh_full(
-    source: &mut Result<
-        super::recording_source::Session<super::recording_source::folders::Discovery>,
-        super::recording_source::Error,
-    >,
-    pending: &mut BTreeMap<String, String>,
-    log: fn(&str),
-) -> bool {
-    let outcome = dispatch_completions_full(source, log);
-    if !outcome.failed {
-        *pending = outcome.deferred;
-    }
-    outcome.failed
 }
 
 #[cfg(windows)]
@@ -607,13 +784,16 @@ fn dispatch_completions_ids(
     log: fn(&str),
 ) -> DeferredOutcome {
     let mut busy = BTreeSet::new();
-    let mut deferred = match source {
+    let mut delivered = BTreeSet::new();
+    let (mut deferred, retry) = match source {
         Ok(source) => match source.drain_ids(ids, |meeting| {
-            let outcome = crate::listener::completion::handoff(meeting.id())?;
-            if outcome == crate::listener::completion::Acceptance::DeferredBusy {
-                busy.insert(meeting.id().to_owned());
-            }
-            outcome.acknowledge()
+            handoff_for_drain(
+                meeting.id(),
+                crate::listener::completion::handoff,
+                &mut busy,
+                &mut delivered,
+                log,
+            )
         }) {
             Ok((deferred, retry)) => (deferred, retry),
             Err(error) => {
@@ -626,13 +806,15 @@ fn dispatch_completions_ids(
             (BTreeMap::new(), ids.clone())
         }
     };
-    for id in deferred.1 {
+    for id in &retry {
         busy.insert(id.clone());
-        deferred.0.entry(id).or_default();
+        deferred.entry(id.clone()).or_default();
     }
     DeferredOutcome {
-        deferred: deferred.0,
+        deferred,
         busy,
+        delivered,
+        retry,
         failed: false,
     }
 }
@@ -687,26 +869,22 @@ pub(crate) fn start_with_watch(
             state.join("local/recording-source.json"),
         );
         #[cfg(windows)]
-        let mut deferred_parked: BTreeMap<String, String> = BTreeMap::new();
-        #[cfg(windows)]
-        let mut deferred_delay = DEFERRED_RETRY_DELAY;
+        let mut retries = CompletionRetries::new();
 
         let pass = super::idle_pass::Span::begin("watch_pass");
         let mut labs_active =
             watch_tick_once(&mut watch, &engine, &state, &meetings, start.elapsed(), log);
         #[cfg(windows)]
-        let mut deferred_pending = BTreeMap::new();
-        #[cfg(windows)]
-        let mut deferred_full_retry = refresh_full(&mut source, &mut deferred_pending, log);
-        #[cfg(windows)]
-        let mut deferred_due = (deferred_full_retry || !deferred_pending.is_empty())
-            .then(|| Instant::now() + deferred_delay);
+        retries.apply_full(dispatch_completions_full(&mut source, log), Instant::now());
         drop(pass);
         let mut next_labs_tick = labs_active.then(|| Instant::now() + Duration::from_secs(30));
 
         loop {
             #[cfg(windows)]
-            let next_due = [next_labs_tick, deferred_due].into_iter().flatten().min();
+            let next_due = [next_labs_tick, retries.next_due()]
+                .into_iter()
+                .flatten()
+                .min();
             #[cfg(not(windows))]
             let next_due = next_labs_tick;
             match subscription.wait_next(
@@ -724,19 +902,9 @@ pub(crate) fn start_with_watch(
                     }
                     #[cfg(windows)]
                     {
-                        let mut dirty = BTreeSet::new();
-                        for id in ids {
-                            deferred_parked.remove(&id);
-                            dirty.insert(id);
-                        }
-                        for (id, rev) in dispatch_completions_ids(&mut source, &dirty, log).deferred
-                        {
-                            deferred_pending.insert(id, rev);
-                        }
-                        if !deferred_pending.is_empty() && deferred_due.is_none() {
-                            deferred_delay = DEFERRED_RETRY_DELAY;
-                            deferred_due = Some(Instant::now() + deferred_delay);
-                        }
+                        let dirty: BTreeSet<String> = ids.into_iter().collect();
+                        let outcome = dispatch_completions_ids(&mut source, &dirty, log);
+                        retries.apply_targeted(&dirty, outcome, Instant::now());
                     }
                     drop(pass);
                 }
@@ -754,29 +922,15 @@ pub(crate) fn start_with_watch(
                         next_labs_tick =
                             labs_active.then(|| Instant::now() + Duration::from_secs(30));
                         #[cfg(windows)]
-                        {
-                            deferred_parked.clear();
-                            deferred_delay = DEFERRED_RETRY_DELAY;
-                            deferred_full_retry =
-                                refresh_full(&mut source, &mut deferred_pending, log);
-                            deferred_due = (deferred_full_retry || !deferred_pending.is_empty())
-                                .then(|| Instant::now() + deferred_delay);
-                        }
+                        retries.apply_full(
+                            dispatch_completions_full(&mut source, log),
+                            Instant::now(),
+                        );
                     }
                     #[cfg(windows)]
                     if !pending.full && !pending.meetings.is_empty() {
-                        for id in &pending.meetings {
-                            deferred_parked.remove(id);
-                            deferred_pending.remove(id);
-                        }
-                        for (id, rev) in
-                            dispatch_completions_ids(&mut source, &pending.meetings, log).deferred
-                        {
-                            deferred_pending.insert(id, rev);
-                        }
-                        deferred_delay = DEFERRED_RETRY_DELAY;
-                        deferred_due = (deferred_full_retry || !deferred_pending.is_empty())
-                            .then(|| Instant::now() + deferred_delay);
+                        let outcome = dispatch_completions_ids(&mut source, &pending.meetings, log);
+                        retries.apply_targeted(&pending.meetings, outcome, Instant::now());
                     }
                     drop(pass);
                 }
@@ -796,43 +950,10 @@ pub(crate) fn start_with_watch(
                             labs_active.then(|| Instant::now() + Duration::from_secs(30));
                     }
                     #[cfg(windows)]
-                    if deferred_due.is_some_and(|due| now >= due) && deferred_full_retry {
-                        deferred_parked.clear();
-                        deferred_full_retry = refresh_full(&mut source, &mut deferred_pending, log);
-                        deferred_delay = if deferred_full_retry {
-                            deferred_delay
-                                .saturating_mul(2)
-                                .min(DEFERRED_BUSY_MAX_DELAY)
-                        } else {
-                            DEFERRED_RETRY_DELAY
-                        };
-                        deferred_due = (deferred_full_retry || !deferred_pending.is_empty())
-                            .then(|| Instant::now() + deferred_delay);
-                    } else if deferred_due.is_some_and(|due| now >= due) {
-                        let previous = std::mem::take(&mut deferred_pending);
-                        let ids: BTreeSet<String> = previous.keys().cloned().collect();
-                        let outcome = dispatch_completions_ids(&mut source, &ids, log);
-                        for (id, rev) in outcome.deferred {
-                            if outcome.busy.contains(&id) {
-                                deferred_pending.insert(id, rev);
-                            } else if previous.get(&id) == Some(&rev)
-                                || deferred_parked.get(&id) == Some(&rev)
-                            {
-                                deferred_parked.insert(id, rev);
-                            } else {
-                                deferred_pending.insert(id, rev);
-                            }
-                        }
-                        if deferred_pending.is_empty() {
-                            deferred_delay = DEFERRED_RETRY_DELAY;
-                            deferred_due = None;
-                        } else {
-                            deferred_delay = deferred_delay
-                                .saturating_mul(2)
-                                .min(DEFERRED_BUSY_MAX_DELAY);
-                            deferred_due = Some(Instant::now() + deferred_delay);
-                        }
-                    }
+                    retries.on_timer_due(now, |ids| match ids {
+                        None => dispatch_completions_full(&mut source, log),
+                        Some(ids) => dispatch_completions_ids(&mut source, ids, log),
+                    });
                     drop(pass);
                 }
                 WaitResult::FallbackPoll => {
@@ -847,13 +968,7 @@ pub(crate) fn start_with_watch(
                     );
                     next_labs_tick = labs_active.then(|| Instant::now() + Duration::from_secs(30));
                     #[cfg(windows)]
-                    {
-                        deferred_parked.clear();
-                        deferred_delay = DEFERRED_RETRY_DELAY;
-                        deferred_full_retry = refresh_full(&mut source, &mut deferred_pending, log);
-                        deferred_due = (deferred_full_retry || !deferred_pending.is_empty())
-                            .then(|| Instant::now() + deferred_delay);
-                    }
+                    retries.apply_full(dispatch_completions_full(&mut source, log), Instant::now());
                     drop(pass);
                 }
             }
@@ -1353,5 +1468,171 @@ mod tests {
         storage.restore(&deleted).unwrap();
         assert_eq!(fs::read(&probe).unwrap(), original_probe);
         assert_eq!(fs::read(&marker).unwrap(), original_marker);
+    }
+
+    #[test]
+    fn pending_ids_retry_even_when_full_drain_keeps_failing() {
+        let t0 = Instant::now();
+        let mut retries = CompletionRetries::new();
+        retries.parked.insert("300-1".into(), "parked-rev".into());
+        retries.apply_full(
+            DeferredOutcome {
+                failed: true,
+                ..DeferredOutcome::default()
+            },
+            t0,
+        );
+        let dirty = BTreeSet::from(["200-1".to_owned()]);
+        retries.apply_targeted(
+            &dirty,
+            DeferredOutcome {
+                deferred: BTreeMap::from([("200-1".into(), "r1".into())]),
+                busy: BTreeSet::from(["200-1".into()]),
+                ..DeferredOutcome::default()
+            },
+            t0 + Duration::from_secs(1),
+        );
+        let mut retried_ids = Vec::new();
+        retries.on_timer_due(t0 + Duration::from_secs(5), |ids| match ids {
+            None => DeferredOutcome {
+                failed: true,
+                ..DeferredOutcome::default()
+            },
+            Some(ids) => {
+                retried_ids.extend(ids.iter().cloned());
+                DeferredOutcome {
+                    delivered: ids.clone(),
+                    ..DeferredOutcome::default()
+                }
+            }
+        });
+        assert_eq!(retried_ids, ["200-1"]);
+        assert!(retries.pending.is_empty());
+        assert!(retries.full_retry);
+        assert_eq!(
+            retries.parked.get("300-1").map(String::as_str),
+            Some("parked-rev")
+        );
+        assert_eq!(retries.next_due(), Some(t0 + Duration::from_secs(15)));
+    }
+
+    #[test]
+    fn failing_handoff_skips_bad_meeting_and_delivers_next() {
+        use crate::core::recording_source::{CompletedMeeting, Error, Session, Source};
+        use crate::listener::completion::Acceptance;
+
+        let root = tempfile::tempdir().unwrap();
+        let meetings = root.path().join("meetings");
+        for id in ["100-1", "200-1"] {
+            let folder = meetings.join(id);
+            fs::create_dir_all(&folder).unwrap();
+            fs::write(folder.join("manifest.json"), br#"{"status":"complete"}"#).unwrap();
+            fs::write(folder.join("transcript.ndjson"), br#"{"text":"synthetic"}"#).unwrap();
+        }
+        struct Two(PathBuf);
+        impl Source for Two {
+            fn poll(&mut self) -> Result<Vec<CompletedMeeting>, Error> {
+                Ok(vec![
+                    CompletedMeeting::capture(&self.0, "100-1")?,
+                    CompletedMeeting::capture(&self.0, "200-1")?,
+                ])
+            }
+        }
+        let cursor = root.path().join("cursor.json");
+        let mut session = Session::open(Two(meetings), cursor).unwrap();
+        let mut busy = BTreeSet::new();
+        let mut delivered = BTreeSet::new();
+        let deferred = session
+            .drain_tracking_deferred(|meeting| {
+                handoff_for_drain(
+                    meeting.id(),
+                    |id| {
+                        if id == "100-1" {
+                            Err(io::Error::new(
+                                io::ErrorKind::InvalidData,
+                                "summary too large",
+                            ))
+                        } else {
+                            Ok(Acceptance::Accepted)
+                        }
+                    },
+                    &mut busy,
+                    &mut delivered,
+                    |_| (),
+                )
+            })
+            .unwrap();
+        assert_eq!(delivered, BTreeSet::from(["200-1".to_owned()]));
+        assert!(deferred.contains_key("100-1"));
+        assert!(!deferred.contains_key("200-1"));
+        assert!(busy.contains("100-1"));
+    }
+
+    #[test]
+    fn targeted_changes_preserve_full_retry_deadline_and_backoff() {
+        let t0 = Instant::now();
+        let mut retries = CompletionRetries::new();
+        retries.apply_full(
+            DeferredOutcome {
+                failed: true,
+                ..DeferredOutcome::default()
+            },
+            t0,
+        );
+        assert_eq!(retries.next_due(), Some(t0 + Duration::from_secs(5)));
+        retries.on_timer_due(t0 + Duration::from_secs(5), |ids| match ids {
+            None => DeferredOutcome {
+                failed: true,
+                ..DeferredOutcome::default()
+            },
+            Some(_) => DeferredOutcome::default(),
+        });
+        let backed_off_due = t0 + Duration::from_secs(15);
+        assert_eq!(retries.next_due(), Some(backed_off_due));
+        let dirty = BTreeSet::from(["200-1".to_owned()]);
+        for offset in [9, 13] {
+            retries.apply_targeted(
+                &dirty,
+                DeferredOutcome::default(),
+                t0 + Duration::from_secs(offset),
+            );
+            assert_eq!(retries.next_due(), Some(backed_off_due));
+            assert_eq!(retries.delay, Duration::from_secs(10));
+        }
+    }
+
+    #[test]
+    fn full_pass_preserves_unresolved_transient_capture_retries() {
+        let t0 = Instant::now();
+        let mut retries = CompletionRetries::new();
+        let dirty = BTreeSet::from(["100-1".to_owned()]);
+        retries.apply_targeted(
+            &dirty,
+            DeferredOutcome {
+                deferred: BTreeMap::from([("100-1".into(), String::new())]),
+                busy: BTreeSet::from(["100-1".into()]),
+                retry: BTreeSet::from(["100-1".into()]),
+                ..DeferredOutcome::default()
+            },
+            t0,
+        );
+        assert_eq!(retries.next_due(), Some(t0 + Duration::from_secs(5)));
+        retries.apply_full(DeferredOutcome::default(), t0 + Duration::from_secs(2));
+        assert!(retries.pending.contains_key("100-1"));
+        assert_eq!(retries.next_due(), Some(t0 + Duration::from_secs(5)));
+        let mut retried_ids = Vec::new();
+        retries.on_timer_due(t0 + Duration::from_secs(5), |ids| match ids {
+            None => DeferredOutcome::default(),
+            Some(ids) => {
+                retried_ids.extend(ids.iter().cloned());
+                DeferredOutcome {
+                    delivered: ids.clone(),
+                    ..DeferredOutcome::default()
+                }
+            }
+        });
+        assert_eq!(retried_ids, ["100-1"]);
+        assert!(retries.pending.is_empty());
+        assert_eq!(retries.next_due(), None);
     }
 }

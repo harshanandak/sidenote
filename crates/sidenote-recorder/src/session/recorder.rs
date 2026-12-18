@@ -168,12 +168,9 @@ impl NativeRecorder {
                 };
                 let pause = &active.pause_clock;
                 if paused {
-                    pause.started_us.store(now_us, Ordering::Release);
+                    pause.pause(now_us);
                 } else {
-                    let started = pause.started_us.load(Ordering::Acquire);
-                    pause
-                        .total_us
-                        .fetch_add(now_us.saturating_sub(started), Ordering::AcqRel);
+                    pause.resume(now_us);
                 }
                 active.paused.store(paused, Ordering::Release);
                 Ok(())

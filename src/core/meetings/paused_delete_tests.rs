@@ -247,6 +247,30 @@ fn paused_failed_and_finished_meetings_recycle_without_hex() {
 }
 
 #[test]
+fn unfinished_summary_text_is_discarded_and_never_part_of_the_delete() {
+    let f = Fixture::new();
+    f.paused();
+    let folder = f.state.join("local/notes-partial");
+    fs::create_dir_all(&folder).unwrap();
+    let text = folder.join(format!("{FIRST}.json"));
+    let other = folder.join(format!("{SECOND}.json"));
+    fs::write(&text, "{}").unwrap();
+    fs::write(&other, "{}").unwrap();
+    let store = f.store();
+    let members = store.inventory(FIRST).unwrap().members;
+    assert!(
+        members
+            .iter()
+            .all(|member| !member.relative.starts_with("local/notes-partial"))
+    );
+    let transaction = f.recycle(false, idle).unwrap();
+    assert!(!text.exists());
+    assert!(other.exists());
+    store.restore(&transaction).unwrap();
+    assert!(!text.exists());
+}
+
+#[test]
 fn a_recording_meeting_is_refused_without_hex() {
     let saved = Fixture::new();
     Meeting::begin(&saved.state, FIRST, 1000).unwrap();

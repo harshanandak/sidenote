@@ -454,6 +454,8 @@ pub(crate) struct CorpusWatch {
     degraded: AtomicBool,
     needs_resync: AtomicBool,
     needs_reset: AtomicBool,
+    #[cfg(test)]
+    fail_attach: AtomicBool,
 }
 
 impl CorpusWatch {
@@ -469,12 +471,19 @@ impl CorpusWatch {
             degraded: AtomicBool::new(true),
             needs_resync: AtomicBool::new(false),
             needs_reset: AtomicBool::new(false),
+            #[cfg(test)]
+            fail_attach: AtomicBool::new(false),
         });
         watch.attach();
         watch
     }
 
     fn attach(self: &Arc<Self>) -> bool {
+        #[cfg(test)]
+        if self.fail_attach.load(Ordering::Acquire) {
+            self.degraded.store(true, Ordering::Release);
+            return false;
+        }
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if inner.watcher.is_none() {
             let weak = Arc::downgrade(self);
@@ -517,6 +526,7 @@ impl CorpusWatch {
             }
         }
         let reset = self.needs_reset.swap(false, Ordering::AcqRel);
+        self.needs_resync.store(false, Ordering::Release);
         let roots = inner.roots.clone();
         let WatcherInner {
             watcher, registry, ..
@@ -529,8 +539,11 @@ impl CorpusWatch {
             registry.reset(watcher);
         }
         let degraded = registry.sync(watcher, &roots);
-        self.needs_resync.store(false, Ordering::Release);
-        self.degraded.store(degraded, Ordering::Release);
+        let was_degraded = self.degraded.swap(degraded, Ordering::AcqRel);
+        drop(inner);
+        if was_degraded && !degraded {
+            self.broadcast(Pending::full());
+        }
         !degraded
     }
 
@@ -615,6 +628,11 @@ impl CorpusWatch {
         inner.registry = Registry::default();
         self.degraded.store(true, Ordering::Release);
     }
+
+    #[cfg(test)]
+    fn set_fail_attach(&self, fail: bool) {
+        self.fail_attach.store(fail, Ordering::Release);
+    }
 }
 
 pub(crate) struct Subscription {
@@ -633,11 +651,35 @@ impl Subscription {
         fallback_poll: Duration,
         stop: impl Fn() -> bool,
     ) -> WaitResult {
+        self.wait_next_with_clock(
+            quiet,
+            max_delay,
+            next_due,
+            fallback_poll,
+            stop,
+            Instant::now,
+        )
+    }
+
+    fn wait_next_with_clock(
+        &self,
+        quiet: Duration,
+        max_delay: Duration,
+        next_due: Option<Instant>,
+        fallback_poll: Duration,
+        stop: impl Fn() -> bool,
+        mut clock: impl FnMut() -> Instant,
+    ) -> WaitResult {
         loop {
             if stop() {
                 return WaitResult::Stopped;
             }
-            let now = Instant::now();
+            let now = clock();
+            let degraded = self.watch.is_degraded();
+            let fallback_due = degraded.then(|| {
+                let last = *self.last_fallback.lock().unwrap_or_else(|e| e.into_inner());
+                last.checked_add(fallback_poll).unwrap_or(last)
+            });
             let mut state = self
                 .subscriber
                 .state
@@ -648,6 +690,14 @@ impl Subscription {
                 drop(state);
                 self.watch.sync_if_needed();
                 return WaitResult::Finished(ids);
+            }
+            if let Some(due) = fallback_due
+                && now >= due
+            {
+                drop(state);
+                *self.last_fallback.lock().unwrap_or_else(|e| e.into_inner()) = now;
+                let _ = self.watch.attach();
+                return WaitResult::FallbackPoll;
             }
             if !state.pending.is_empty() {
                 let first = state.first_event.unwrap_or(now);
@@ -663,24 +713,12 @@ impl Subscription {
                     self.watch.sync_if_needed();
                     return WaitResult::Change(pending);
                 }
-                let wait = debounce_due
+                let wait = fallback_due
+                    .map_or(debounce_due, |due| debounce_due.min(due))
                     .saturating_duration_since(now)
                     .min(STOP_CHECK_INTERVAL);
                 let _ = self.subscriber.wake.wait_timeout(state, wait);
                 continue;
-            }
-            let degraded = self.watch.is_degraded();
-            let fallback_due = degraded.then(|| {
-                let last = *self.last_fallback.lock().unwrap_or_else(|e| e.into_inner());
-                last.checked_add(fallback_poll).unwrap_or(last)
-            });
-            if let Some(due) = fallback_due
-                && now >= due
-            {
-                drop(state);
-                *self.last_fallback.lock().unwrap_or_else(|e| e.into_inner()) = now;
-                let _ = self.watch.attach();
-                return WaitResult::FallbackPoll;
             }
             if let Some(due) = next_due
                 && now >= due
@@ -913,5 +951,114 @@ mod tests {
             }
             other => panic!("expected Change, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn watch_recovery_broadcasts_full_update_to_other_subscribers() {
+        let root = tempfile::tempdir().unwrap();
+        let state = root.path().join("state");
+        let meetings = root.path().join("meetings");
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::create_dir_all(&meetings).unwrap();
+        let watch = CorpusWatch::start(state, meetings);
+        watch.force_degraded();
+        let sub_a = watch.subscribe();
+        let sub_b = watch.subscribe();
+        let start = Instant::now();
+        let result_a = sub_a.wait_next_with_clock(
+            DEBOUNCE_QUIET,
+            DEBOUNCE_MAX,
+            None,
+            FALLBACK_POLL,
+            || false,
+            || start + FALLBACK_POLL,
+        );
+        assert_eq!(result_a, WaitResult::FallbackPoll);
+        assert!(!watch.is_degraded());
+        let after = Instant::now();
+        let due = after + DEBOUNCE_QUIET;
+        let result_b = sub_b.wait_next_with_clock(
+            DEBOUNCE_QUIET,
+            DEBOUNCE_MAX,
+            Some(due),
+            FALLBACK_POLL,
+            || false,
+            || due,
+        );
+        assert_eq!(result_b, WaitResult::Change(Pending::full()));
+    }
+
+    #[test]
+    fn watch_recovery_via_sync_if_needed_broadcasts_full_to_all_subscribers() {
+        let root = tempfile::tempdir().unwrap();
+        let state = root.path().join("state");
+        let meetings = root.path().join("meetings");
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::create_dir_all(&meetings).unwrap();
+        let watch = CorpusWatch::start(state, meetings);
+        watch.force_degraded();
+        watch.needs_resync.store(true, Ordering::Release);
+        let sub_a = watch.subscribe();
+        let sub_b = watch.subscribe();
+        let start = Instant::now();
+        let result_a = sub_a.wait_next_with_clock(
+            DEBOUNCE_QUIET,
+            DEBOUNCE_MAX,
+            Some(start),
+            FALLBACK_POLL,
+            || false,
+            || start,
+        );
+        assert_eq!(result_a, WaitResult::TimerDue);
+        assert!(!watch.is_degraded());
+        let after = Instant::now();
+        let due = after + DEBOUNCE_QUIET;
+        for sub in [&sub_a, &sub_b] {
+            let result = sub.wait_next_with_clock(
+                DEBOUNCE_QUIET,
+                DEBOUNCE_MAX,
+                Some(due),
+                FALLBACK_POLL,
+                || false,
+                || due,
+            );
+            assert_eq!(result, WaitResult::Change(Pending::full()));
+        }
+    }
+
+    #[test]
+    fn degraded_fallback_poll_preempts_and_preserves_pending_events() {
+        let root = tempfile::tempdir().unwrap();
+        let state = root.path().join("state");
+        let meetings = root.path().join("meetings");
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::create_dir_all(&meetings).unwrap();
+        let watch = CorpusWatch::start(state, meetings);
+        watch.set_fail_attach(true);
+        watch.force_degraded();
+        let sub = watch.subscribe();
+        watch.notify_meeting("100-1");
+        let after_event = Instant::now();
+        let at_fallback = after_event + FALLBACK_POLL + DEBOUNCE_MAX;
+        let first = sub.wait_next_with_clock(
+            DEBOUNCE_QUIET,
+            DEBOUNCE_MAX,
+            None,
+            FALLBACK_POLL,
+            || false,
+            || at_fallback,
+        );
+        assert_eq!(first, WaitResult::FallbackPoll);
+        let second = sub.wait_next_with_clock(
+            DEBOUNCE_QUIET,
+            DEBOUNCE_MAX,
+            None,
+            FALLBACK_POLL,
+            || false,
+            || at_fallback + DEBOUNCE_QUIET,
+        );
+        let mut expected = Pending::default();
+        expected.add_meeting("100-1".to_owned());
+        assert_eq!(second, WaitResult::Change(expected));
     }
 }
