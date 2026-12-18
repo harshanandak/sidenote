@@ -479,7 +479,7 @@
 
   "src/listener/status/protocol_tests.rs": "5623c9d7ca85620b0f24afe5579b9ce34f226aa98924d17d8e72e2448016825d",
 
-  "src/mcp/access.rs": "a36b366d6b47b03e12af8f0743325ea86c10872740cce7d840222dd641f94f46",
+  "src/mcp/access.rs": "c0f0380bb004feaa3ea9ee8b862cd034dadfd5102c18e8f8d5a178a4d0bf6d3c",
 
   "src/mcp/network.rs": "83d33f4acfce1a0f84bc70021b7cbe710ab1fc22f10c3ddfc58b96d51663789f",
 

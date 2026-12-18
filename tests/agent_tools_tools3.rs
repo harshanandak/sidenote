@@ -252,6 +252,28 @@ fn search_is_scoped() {
 }
 
 #[test]
+fn people_off_hides_search_and_denies_card_and_fetch() {
+    let _tmp = fixture();
+    let path = sidenote::core::state_dir().join("config.json");
+    let mut config: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    config["features"]["people"] = json!(false);
+    write(&path, &config.to_string());
+    let results = agent_tools::call("search", json!({"query":"alex","kinds":["person"]})).unwrap();
+    assert_eq!(data(&results)["items"], json!([]));
+    let id = format!("person:{}", sidenote::core::people::key("Alex Chen"));
+    let error = agent_tools::call("list_teams", json!({})).unwrap_err();
+    assert!(error.contains("People is off"));
+    assert_eq!(
+        agent_tools::call("card", json!({"kind":"person","id":id})).unwrap_err(),
+        error
+    );
+    assert_eq!(
+        agent_tools::call("fetch", json!({"id":id})).unwrap_err(),
+        error
+    );
+}
+
+#[test]
 fn cards_cover_all_kinds() {
     let _tmp = fixture();
     let meeting = agent_tools::call("card", json!({"kind":"meeting","id":"100-1"})).unwrap();

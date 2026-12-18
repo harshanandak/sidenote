@@ -70,6 +70,8 @@ fn valid(label: &str) -> bool {
             .bytes()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
 }
+const MAX_STORE_BYTES: usize = 64 * 1024;
+
 fn read(root: &Path) -> io::Result<Grants> {
     let directory = root.join("local/mcp");
     sidenote_sync::validate_private_directory(&directory).map_err(|_| denied())?;
@@ -87,9 +89,9 @@ fn read(root: &Path) -> io::Result<Grants> {
     }
     let mut bytes = Vec::new();
     Read::by_ref(&mut file)
-        .take(65537)
+        .take(MAX_STORE_BYTES as u64 + 1)
         .read_to_end(&mut bytes)?;
-    if bytes.len() > 65536 {
+    if bytes.len() > MAX_STORE_BYTES {
         return Err(denied());
     }
     serde_json::from_slice(&bytes).map_err(|_| denied())
@@ -186,6 +188,15 @@ fn update(
         let encoded = zeroize::Zeroizing::new(hex::encode(random.as_slice()));
         let label = client.strip_prefix("speech:").unwrap_or(&client);
         let token = zeroize::Zeroizing::new(format!("{label}.{}", encoded.as_str()));
+        let revision = blake3::hash(token.as_bytes()).to_hex().to_string();
+        let stored = match scope {
+            Some(scope) => StoredGrant::Scoped { revision, scope },
+            None => StoredGrant::Legacy(revision),
+        };
+        grants.insert(client, stored);
+        if serde_json::to_vec_pretty(&grants)?.len() > MAX_STORE_BYTES {
+            return Err(denied());
+        }
         let mut file = fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -200,12 +211,6 @@ fn update(
             let _ = fs::remove_file(output);
             return Err(denied());
         }
-        let revision = blake3::hash(token.as_bytes()).to_hex().to_string();
-        let stored = match scope {
-            Some(scope) => StoredGrant::Scoped { revision, scope },
-            None => StoredGrant::Legacy(revision),
-        };
-        grants.insert(client, stored);
     } else {
         grants.remove(&client);
     }
@@ -308,6 +313,21 @@ mod tests {
         fs::write(&path, "{synthetic-canary").unwrap();
         assert!(current(root.path(), "phone").is_err());
     }
+    #[test]
+    fn oversized_grant_preserves_readable_store() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        update(root, "grant", "phone", Some(&root.join("first")), None).unwrap();
+        let path = root.join("local/mcp/clients.json");
+        let before = fs::read(&path).unwrap();
+        let output = root.join("second");
+        let scope = meetings_tools::ToolScope::Project("x".repeat(MAX_STORE_BYTES));
+        assert!(update(root, "grant", "other", Some(&output), Some(scope)).is_err());
+        assert!(!output.exists());
+        assert_eq!(fs::read(path).unwrap(), before);
+        assert!(current(root, "phone").is_ok());
+    }
+
     #[test]
     fn scoped_grants_bind_the_scope_at_issuance_and_legacy_grants_stay_scopeless() {
         let root = tempfile::tempdir().unwrap();

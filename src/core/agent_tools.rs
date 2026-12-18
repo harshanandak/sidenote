@@ -1024,6 +1024,8 @@ fn search_rows(a: &meetings_tools::Search, access: &Access) -> ToolResult<Backen
                 .into_iter()
                 .collect()
         });
+    let config = Config::load_in(&state_dir())
+        .map_err(|e| ToolError::new(format!("Could not read feature settings: {e}")))?;
     let mut rows: Vec<(String, Value)> = Vec::new();
     let mut newest = None;
     if kinds.contains("meeting") {
@@ -1046,7 +1048,7 @@ fn search_rows(a: &meetings_tools::Search, access: &Access) -> ToolResult<Backen
             ));
         }
     }
-    if kinds.contains("person") {
+    if config.features.enabled(Feature::People) && kinds.contains("person") {
         for name in people_index(&catalog, authorized.as_ref()) {
             if super::search::match_ranges(&name, query).is_empty() {
                 continue;
@@ -1059,7 +1061,8 @@ fn search_rows(a: &meetings_tools::Search, access: &Access) -> ToolResult<Backen
             ));
         }
     }
-    if kinds.contains("organization")
+    if config.features.enabled(Feature::People)
+        && kinds.contains("organization")
         && let Ok(companies) = companies::Companies::load(&state_dir())
         && let Ok(orgs) = orgs::OrgsSnapshot::load(&state_dir())
     {
@@ -1090,7 +1093,7 @@ fn search_rows(a: &meetings_tools::Search, access: &Access) -> ToolResult<Backen
             ));
         }
     }
-    if kinds.contains("project") {
+    if config.features.enabled(Feature::Projects) && kinds.contains("project") {
         let mut names = project_names(&catalog.projects, &catalog.all_tasks);
         names.extend(catalog.meetings.iter().filter_map(|m| catalog.project(m)));
         if let Some(auth) = &authorized {
@@ -1115,7 +1118,7 @@ fn search_rows(a: &meetings_tools::Search, access: &Access) -> ToolResult<Backen
             ));
         }
     }
-    if kinds.contains("task") {
+    if config.features.enabled(Feature::Tasks) && kinds.contains("task") {
         for t in &catalog.tasks {
             if authorized
                 .as_ref()

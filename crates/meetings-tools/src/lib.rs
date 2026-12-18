@@ -408,8 +408,9 @@ pub fn cap_value(v: &mut Value, budget: &mut usize) -> bool {
                 )
             {
                 let end = offset + text.len() as u64;
-                o.insert("nextOffset".into(), json!((end < total).then_some(end)));
-                o.insert("hasMore".into(), json!(end < total));
+                let more = end > offset && end < total;
+                o.insert("nextOffset".into(), json!(more.then_some(end)));
+                o.insert("hasMore".into(), json!(more));
             }
             if truncated && o.contains_key("lines") && o.contains_key("truncated") {
                 o.insert("truncated".into(), json!(true));
@@ -635,6 +636,21 @@ mod tests {
             ToolScope::parse(r#" {"kind":"project","id":"alpha"}"#).unwrap(),
             ToolScope::Project("alpha".into())
         );
+    }
+
+    #[test]
+    fn decisions_exhaust_budget_without_repeating_transcript_offset() {
+        let transcript = text_page("abcdef", Some(2), None).unwrap();
+        let result = envelope(
+            json!({"decisions":vec!["a".repeat(16*1024);3],"transcript":transcript}),
+            vec![],
+        )
+        .unwrap();
+        let page = &result["data"]["transcript"];
+        assert_eq!(result["truncated"], true);
+        assert_eq!(page["text"], "");
+        assert_eq!(page["nextOffset"], Value::Null);
+        assert_eq!(page["hasMore"], false);
     }
 
     #[test]

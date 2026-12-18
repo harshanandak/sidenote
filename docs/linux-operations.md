@@ -71,6 +71,13 @@ This is device-wide read access, not a per-meeting access-control policy.
 Feature switches are not content security boundaries. Phone interoperability and
 the production tunnel configuration need separate qualification.
 
+## Rollout and rollback
+
+Upgrade the sync owner before the stdio helper. Scoped grants change the on-disk
+grant store format. Before rolling back, revoke all scoped grants with the new
+binary or restore the pre-upgrade store. Older binaries ignore `--scope`, so
+never point scoped client configurations at an older deployment.
+
 ## Operator checks and logs
 
 ```sh

@@ -30,6 +30,38 @@ struct Meetings {
 fn owner_backend() -> bool {
     cfg!(target_os = "linux") && crate::service::role() != crate::service::DeviceRole::Full
 }
+#[cfg(target_os = "linux")]
+fn owner_payload(
+    method: &str,
+    params: Value,
+    grant: Option<Value>,
+    access: Option<meetings_tools::Access>,
+) -> Value {
+    let mut payload = json!({"op":"mcp","method":method,"params":params,"grant":grant});
+    if let Some(access) = access.filter(|a| *a != meetings_tools::Access::local_all()) {
+        payload["access"] = json!(access);
+    }
+    payload
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn unscoped_owner_payload_omits_access() {
+    use meetings_tools::{Access, ToolScope};
+    for access in [None, Some(Access::local_all())] {
+        assert!(
+            owner_payload("tools/list", Value::Null, None, access)
+                .get("access")
+                .is_none()
+        );
+    }
+    let scoped = Access::scoped(ToolScope::Project("alpha".into()));
+    assert_eq!(
+        owner_payload("tools/list", Value::Null, None, Some(scoped.clone()))["access"],
+        json!(scoped)
+    );
+}
+
 fn owner_request(method: &str, params: Value, grant: Option<Value>) -> Result<Value, String> {
     #[cfg(target_os = "linux")]
     {
@@ -38,10 +70,8 @@ fn owner_request(method: &str, params: Value, grant: Option<Value>) -> Result<Va
         } else {
             Some(agent_tools::process_access())
         };
-        crate::sync_owner::local_request(
-            &json!({"op":"mcp","method":method,"params":params,"grant":grant,"access":access}),
-        )
-        .map_err(|_| "MCP_OWNER_UNAVAILABLE".into())
+        crate::sync_owner::local_request(&owner_payload(method, params, grant, access))
+            .map_err(|_| "MCP_OWNER_UNAVAILABLE".into())
     }
     #[cfg(not(target_os = "linux"))]
     {
