@@ -94,6 +94,16 @@ fn main() {
     #[cfg(feature = "desktop")]
     let process_started = std::time::Instant::now();
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if matches!(
+        args.first().and_then(|a| a.to_str()),
+        Some("tools" | "tool")
+    ) {
+        if let Err(error) = sidenote::core::configure_paths(&args) {
+            println!("{}", serde_json::json!({"error": error}));
+            std::process::exit(2);
+        }
+        std::process::exit(sidenote::mcp::cli::run(&args));
+    }
     if args.iter().any(|a| a == "--self-check-recorder") {
         if sidenote::core::configure_paths(&args).is_err() {
             std::process::exit(2);

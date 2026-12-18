@@ -1925,6 +1925,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "meetings-tools"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "chrono",
+ "meetings-domain",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "memchr"
 version = "2.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3774,6 +3785,7 @@ dependencies = [
  "libc",
  "log",
  "meetings-domain",
+ "meetings-tools",
  "native-tls",
  "notify",
  "ort",
