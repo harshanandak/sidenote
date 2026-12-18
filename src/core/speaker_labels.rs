@@ -95,7 +95,6 @@ impl Labels {
         let ok = |k: &String, emp: bool| {
             (diar && same(k)) || (!diar && !speakers::hex_id(k) && (new.contains_key(k) || emp))
         };
-        // A name keyed by a recorded label with no person link needs no cluster identity.
         let legacy = |k: &String| {
             !speakers::hex_id(k) && new.contains_key(k) && !self.people.contains_key(k)
         };
@@ -2000,7 +1999,6 @@ mod tests {
         let want = "[00:00:02.000] Priya (English): A\n[00:00:02.200] Ana (English): B\n\
                     [00:00:02.400] Them (English): C\n";
         assert_eq!(shown(&labels), want);
-        // person_id() reads these maps by [pair, id, label]; only s1's pair key is set.
         let ppl = &labels.line_people[&2];
         assert_eq!(ppl.keys().collect::<Vec<_>>(), [&pair_key("s1", "Them")]);
         assert_eq!(
