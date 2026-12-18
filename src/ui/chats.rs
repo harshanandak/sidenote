@@ -1743,7 +1743,6 @@ mod tests {
             1
         );
 
-        // An identical answer from a different run must still be saved.
         let mut another = saved;
         another.msg_id = "another-reply".into();
         state.chats.unsaved_replies.push(another);
