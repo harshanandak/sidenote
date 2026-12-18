@@ -155,7 +155,10 @@ impl State {
             Ok(o) => {
                 self.tasks.overrides = o;
                 match self.tasks.store.assign_meeting(id, &name) {
-                    Ok(p) => self.tasks.projects = p,
+                    Ok(p) => {
+                        self.tasks.projects = p;
+                        self.tasks.notice = None;
+                    }
                     Err(e) => self.tasks.notice = Some(e.to_string()),
                 }
                 self.rebuild_tasks();
