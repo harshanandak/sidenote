@@ -1090,17 +1090,23 @@ fn scan_catalog_with(
                 let show_linked_text = session.shows_linked_text();
                 let joined = (!show_linked_text).then_some((&session, local));
                 let loaded = scan_pending(&folder, joined, None).inspect_err(|error| {
-                    if let Some(count) = skipped.as_deref_mut() {
-                        if error.is::<InvalidSummary>() {
-                            *count += 1;
-                        } else {
-                            errors.push("Could not read split meeting input".into());
-                        }
+                    if let Some(count) = skipped.as_deref_mut()
+                        && error.is::<InvalidSummary>()
+                    {
+                        *count += 1;
+                    } else {
+                        errors.push("Could not read split meeting input".into());
                     }
                 });
                 if let Ok(Some(mut m)) = loaded {
                     m.minutes = Some(session.elapsed_ms().div_ceil(60_000));
-                    if show_linked_text && let Ok(text) = session.view_text(local) {
+                    if show_linked_text
+                        && let Ok(text) = session.view_text(local).inspect_err(|e| {
+                            if e.kind() != io::ErrorKind::NotFound {
+                                errors.push("Could not read linked meeting text".into());
+                            }
+                        })
+                    {
                         let text = super::speaker_labels::Labels::load(&folder).render(text);
                         m.lines = parse_transcript(&text).into();
                         let replaced = m.transcript_raw.to_lowercase();
@@ -1144,12 +1150,26 @@ fn scan_sources_filtered(
         meeting.source_device_id = own_source.clone();
     }
     let mut ids: BTreeSet<String> = meetings.iter().map(|m| m.id.clone()).collect();
-    if let Ok(entries) = super::file_reads::dir_iter(local) {
-        for entry in entries.take(super::file_reads::ENTRIES_MAX).flatten() {
-            if super::file_reads::directory(&entry.path()) {
-                ids.insert(entry.file_name().to_string_lossy().into_owned());
+    match super::file_reads::dir_iter(local) {
+        Ok(entries) => {
+            for entry in entries.take(super::file_reads::ENTRIES_MAX) {
+                match entry.and_then(|entry| listed_folder(entry.path())) {
+                    Ok(Some(folder)) => {
+                        ids.insert(
+                            folder
+                                .file_name()
+                                .unwrap_or_default()
+                                .to_string_lossy()
+                                .into_owned(),
+                        );
+                    }
+                    Ok(None) => {}
+                    Err(_) => errors.push("Could not read a local meeting entry".into()),
+                }
             }
         }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(_) => errors.push("Could not list local meeting ids".into()),
     }
     let markers = match super::graph_version::marker_names(state) {
         Ok(markers) => markers,

@@ -92,6 +92,7 @@ pub(crate) fn refresh_locked(
     lock: &RefreshLock,
     build: impl FnOnce() -> Result<Built, String>,
 ) -> Result<RefreshOutcome, String> {
+    index = index.adopt(lock).map_err(|e| e.to_string())?;
     if check_integrity && !index.is_intact() {
         index = index.rebuild(lock).map_err(|e| e.to_string())?;
     }
@@ -105,6 +106,7 @@ pub(crate) fn refresh_locked(
         _ => false,
     };
     if fresh {
+        crate::core::meeting_delete::suppressed_ids(&roots.state).map_err(|e| e.to_string())?;
         return Ok(RefreshOutcome { index, built: None });
     }
     let built = build()?;
@@ -129,12 +131,15 @@ pub fn with_fresh<T>(
 ) -> Result<T, String> {
     let path = KnowledgeIndex::path_in(&roots.state);
     let mut slot = INDEX.lock().unwrap_or_else(|e| e.into_inner());
-    let mut lock = None;
-    if slot.as_ref().is_none_or(|i| i.path() != path) {
-        let acquired = RefreshLock::acquire(&path).map_err(|e| e.to_string())?;
-        *slot = Some(KnowledgeIndex::open(&path, &acquired).map_err(|e| e.to_string())?);
-        lock = Some(acquired);
-    }
+    let acquired = RefreshLock::acquire(&path).map_err(|e| e.to_string())?;
+    *slot = Some(
+        match slot.take() {
+            Some(index) if index.path() == path => index.adopt(&acquired),
+            _ => KnowledgeIndex::open(&path, &acquired),
+        }
+        .map_err(|e| e.to_string())?,
+    );
+    let mut lock = Some(acquired);
     let index = slot.as_mut().unwrap();
     let snapshot = index
         .conn
@@ -146,6 +151,7 @@ pub fn with_fresh<T>(
         (Some(now), Ok(Some(saved))) if *now == saved
     );
     if fresh {
+        crate::core::meeting_delete::suppressed_ids(&roots.state).map_err(|e| e.to_string())?;
         drop(lock.take());
         let warnings = saved_warnings(index);
         let result = read(View {

@@ -22,7 +22,7 @@ pub struct SearchHit {
 }
 /// Case-insensitive matching with ranges in the original UTF-8 string.
 pub fn match_ranges(text: &str, query: &str) -> Vec<Range<usize>> {
-    let query = query.trim().to_lowercase();
+    let query = super::knowledge_index::fold(query.trim());
     if query.is_empty() {
         return Vec::new();
     }
@@ -30,7 +30,7 @@ pub fn match_ranges(text: &str, query: &str) -> Vec<Range<usize>> {
     let mut originals = Vec::new();
     for (at, ch) in text.char_indices() {
         for lower in ch.to_lowercase() {
-            folded.push(lower);
+            folded.push(if lower == '\u{3c2}' { '\u{3c3}' } else { lower });
             originals.extend(std::iter::repeat_n(
                 at..at + ch.len_utf8(),
                 lower.len_utf8(),
