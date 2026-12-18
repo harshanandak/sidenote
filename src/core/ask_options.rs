@@ -70,6 +70,17 @@ pub struct Fallback {
     pub model: Option<String>,
     pub thinking: Thinking,
 }
+fn configured_runner(name: &str, meeting_agent: bool) -> Result<Runner, String> {
+    if meeting_agent {
+        super::list_runners()?
+            .into_iter()
+            .find(|r| r.name == name)
+            .ok_or_else(|| "The selected runner is not configured".into())
+    } else {
+        super::ask::pick_runner(name)
+    }
+}
+
 impl Options {
     pub(super) fn run(
         &self,
@@ -133,14 +144,7 @@ impl Options {
             );
         }
         let execute = |name: &str, options: &Self| {
-            let runner = if options.meeting_agent {
-                super::list_runners()?
-                    .into_iter()
-                    .find(|r| r.name == name)
-                    .ok_or("The selected runner is not configured")?
-            } else {
-                super::ask::pick_runner(name)?
-            };
+            let runner = configured_runner(name, options.meeting_agent)?;
             if local_only
                 && !allow_cloud_fallback
                 && !super::ask_scope::is_local_runner(&runner, options.model.as_deref())
@@ -174,6 +178,24 @@ impl Options {
         local_only: bool,
         allow_cloud_fallback: bool,
         progress: &impl Fn(super::AskProgress),
+        execute: impl FnMut(&str, &Self) -> Result<String, String>,
+    ) -> Result<String, String> {
+        self.try_fallback_with_resolver(
+            name,
+            local_only,
+            allow_cloud_fallback,
+            progress,
+            |runner_name, meeting_agent| configured_runner(runner_name, meeting_agent).ok(),
+            execute,
+        )
+    }
+    fn try_fallback_with_resolver(
+        &self,
+        name: &str,
+        local_only: bool,
+        allow_cloud_fallback: bool,
+        progress: &impl Fn(super::AskProgress),
+        resolve_runner: impl Fn(&str, bool) -> Option<Runner>,
         mut execute: impl FnMut(&str, &Self) -> Result<String, String>,
     ) -> Result<String, String> {
         let result = execute(name, self);
@@ -191,15 +213,10 @@ impl Options {
                     .model
                     .as_deref()
                     .is_some_and(super::ask_scope::is_local_model_id)
-                || super::ask::pick_runner(name)
-                    .is_ok_and(|r| super::ask_scope::is_local_runner(&r, self.model.as_deref()));
-            let lower = fallback.runner.to_ascii_lowercase();
-            let fallback_local = fallback
-                .model
-                .as_deref()
-                .is_some_and(super::ask_scope::is_local_model_id)
-                && !lower.contains("claude")
-                && !lower.contains("codex");
+                || resolve_runner(name, self.meeting_agent)
+                    .is_some_and(|r| super::ask_scope::is_local_runner(&r, self.model.as_deref()));
+            let fallback_local = resolve_runner(&fallback.runner, true)
+                .is_some_and(|r| super::ask_scope::is_local_runner(&r, fallback.model.as_deref()));
             if primary_local && !fallback_local && !allow_cloud_fallback {
                 return result;
             }
@@ -883,5 +900,129 @@ mod tests {
             &|_| panic!("local-only thread must fail before running a cloud endpoint"),
         );
         assert!(refused.unwrap_err().contains("local model"));
+    }
+
+    #[test]
+    fn local_to_local_fallback_resolves_configured_runner_model_when_override_is_unset() {
+        let configured: Vec<Runner> =
+            serde_json::from_str(include_str!("../../default-runners.json")).unwrap();
+        let base_opencode = configured
+            .iter()
+            .find(|r| runners::kind(r) == Ok("opencode"))
+            .unwrap()
+            .clone();
+        let base_claude = configured
+            .iter()
+            .find(|r| runners::kind(r) == Ok("claude"))
+            .unwrap()
+            .clone();
+
+        let mut local_primary = base_opencode.clone();
+        local_primary.name = "Local Primary".into();
+        local_primary.model = Some("ollama/llama3.2".into());
+
+        let mut local_backup = base_opencode.clone();
+        local_backup.name = "Local Backup".into();
+        local_backup.model = Some("ollama/qwen2.5".into());
+
+        let mut cloud_opencode = base_opencode;
+        cloud_opencode.name = "Cloud OpenCode".into();
+        cloud_opencode.model = Some("openrouter/openai/gpt-5".into());
+
+        let mut claude_runner = base_claude;
+        claude_runner.name = "Claude Code".into();
+
+        let resolve = |name: &str, _meeting_agent: bool| -> Option<Runner> {
+            match name {
+                "Local Primary" => Some(local_primary.clone()),
+                "Local Backup" => Some(local_backup.clone()),
+                "Cloud OpenCode" => Some(cloud_opencode.clone()),
+                "Claude Code" => Some(claude_runner.clone()),
+                _ => None,
+            }
+        };
+
+        let allowed_options = Options {
+            fallback: Some(Fallback {
+                runner: "Local Backup".into(),
+                model: None,
+                thinking: Thinking::Medium,
+            }),
+            ..Default::default()
+        };
+        let mut calls = Vec::new();
+        let events = std::cell::RefCell::new(Vec::new());
+        let ok = allowed_options.try_fallback_with_resolver(
+            "Local Primary",
+            false,
+            false,
+            &|event| events.borrow_mut().push(event),
+            resolve,
+            |name, opts| {
+                calls.push((name.to_owned(), opts.model.clone()));
+                if name == "Local Primary" {
+                    Err("primary busy".into())
+                } else {
+                    Ok("local backup answer".into())
+                }
+            },
+        );
+        assert_eq!(ok.unwrap(), "local backup answer");
+        assert_eq!(
+            calls,
+            vec![
+                ("Local Primary".into(), None),
+                ("Local Backup".into(), None),
+            ]
+        );
+        assert!(events.borrow().iter().any(|e| {
+            matches!(e, super::super::AskProgress::Fallback { runner } if runner == "Local Backup")
+        }));
+
+        for (label, fallback) in [
+            (
+                "cloud model override on local runner",
+                Fallback {
+                    runner: "Local Backup".into(),
+                    model: Some("anthropic/claude-sonnet-5-5".into()),
+                    thinking: Thinking::Medium,
+                },
+            ),
+            (
+                "cloud configured opencode runner with unset override",
+                Fallback {
+                    runner: "Cloud OpenCode".into(),
+                    model: None,
+                    thinking: Thinking::Medium,
+                },
+            ),
+            (
+                "claude runner even with ollama override string",
+                Fallback {
+                    runner: "Claude Code".into(),
+                    model: Some("ollama/qwen2.5".into()),
+                    thinking: Thinking::Medium,
+                },
+            ),
+        ] {
+            let blocked = Options {
+                fallback: Some(fallback),
+                ..Default::default()
+            };
+            let mut seen = Vec::new();
+            let res = blocked.try_fallback_with_resolver(
+                "Local Primary",
+                false,
+                false,
+                &|_| {},
+                resolve,
+                |name, _| {
+                    seen.push(name.to_owned());
+                    Err("primary failed".into())
+                },
+            );
+            assert!(res.is_err(), "{label} must fail closed");
+            assert_eq!(seen, vec!["Local Primary"], "{label} must not run fallback");
+        }
     }
 }
