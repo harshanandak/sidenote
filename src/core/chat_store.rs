@@ -662,6 +662,8 @@ impl ChatStore {
     pub fn rebuild_index(&self) -> io::Result<Vec<ChatIndexEntry>> {
         let mut entries = Vec::new();
         let mut seen_legacy = BTreeSet::new();
+        let legacy_all_id = legacy_thread_id(super::ALL_KEY);
+        let mut has_raw_all_meta = false;
         for index in 0..CHAT_BUCKETS {
             let store_name = format!("chats/b-{index:02x}.json");
             let bucket: BucketStore = sync_state::load(&self.root, &store_name)?;
@@ -672,6 +674,9 @@ impl ChatStore {
             let mut msgs: BTreeMap<String, Vec<ChatMessageRecord>> = BTreeMap::new();
             for (key, value) in &bucket {
                 if let Some(id) = key.strip_prefix(META_PREFIX) {
+                    if id == legacy_all_id {
+                        has_raw_all_meta = true;
+                    }
                     if let Ok(reg) = decode::<ChatThreadMeta>(value) {
                         if let Some(legacy) = &reg.data.promoted_from {
                             seen_legacy.insert(legacy.clone());
@@ -727,10 +732,10 @@ impl ChatStore {
                 });
             }
         }
-        if !seen_legacy.contains(super::ALL_KEY) {
+        if !has_raw_all_meta && !seen_legacy.contains(super::ALL_KEY) {
             let saved = StateStore::new(self.root.clone()).load(super::ALL_KEY)?;
             if !saved.messages.is_empty() {
-                let tid = legacy_thread_id(super::ALL_KEY);
+                let tid = legacy_all_id;
                 let mut legacy_msgs =
                     convert_legacy_messages(&tid, super::ALL_KEY, &saved.messages);
                 sort_messages(&mut legacy_msgs);
