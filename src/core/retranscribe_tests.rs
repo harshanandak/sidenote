@@ -899,10 +899,16 @@ fn retranscribe_aborts_on_future_speaker_labels_schema_without_clearing_file() {
     let f = Fixture::new();
     let meeting = f.plain();
     let folder = meeting.folder.clone();
-    let future = r#"{"schema":99,"names":{"Them":"Future"}}"#;
+    let future = r#"{"schema":99,"names":[]}"#;
     fs::write(folder.join(speaker_labels::FILE), future).unwrap();
     let err = f.run(&meeting, "naye shabd").unwrap_err();
     assert!(matches!(err, Failure::Failed(ref m) if m.contains("Update Sidenote")));
     assert_eq!(text(folder.join(speaker_labels::FILE)), future);
+    assert_eq!(text(folder.join(READABLE)), OLD_READABLE);
+
+    let corrupt = "{not-json";
+    fs::write(folder.join(speaker_labels::FILE), corrupt).unwrap();
+    assert!(f.run(&meeting, "naye shabd").is_err());
+    assert_eq!(text(folder.join(speaker_labels::FILE)), corrupt);
     assert_eq!(text(folder.join(READABLE)), OLD_READABLE);
 }

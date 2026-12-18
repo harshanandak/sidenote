@@ -631,14 +631,13 @@ fn run_in(
         .map_err(|_| SAVE_FAILED)?;
     const NEWER: &str = "Update Sidenote on this device to transcribe this meeting again.";
     let next_pair = next_readable(&target, recordings, &parts);
-    let labels = match speaker_labels::Labels::without_lines(&target.folder, next_pair.as_ref()) {
-        Ok(bytes) => bytes.and_then(|b| String::from_utf8(b).ok()),
-        Err(e) if e.kind() == io::ErrorKind::Unsupported => return Err(NEWER.into()),
-        Err(_) => None,
-    };
     let next = Saved {
         parts,
-        labels,
+        labels: match speaker_labels::Labels::without_lines(&target.folder, next_pair.as_ref()) {
+            Ok(bytes) => bytes.and_then(|b| String::from_utf8(b).ok()),
+            Err(e) if e.kind() == io::ErrorKind::Unsupported => return Err(NEWER.into()),
+            Err(_) => return Err(SAVE_FAILED.into()),
+        },
         ..Saved::default()
     };
     if !handle.start_saving() {
