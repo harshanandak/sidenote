@@ -8,6 +8,22 @@ use serde_json::Value;
 use std::path::Path;
 
 const REPORTED_OR_NEGATED: &str = "he said|she said|they said|for example|e.g.|pretend|suppose|i'm not |i am not |not my name|no soy |je ne suis pas |ich bin nicht ";
+const CONDITIONAL_OR_HYPOTHETICAL: &str = concat!(
+    "if i'm |if i’m |if i am |if my name is |",
+    "suppose i'm |suppose i’m |suppose i am |suppose my name is |",
+    "imagine i'm |imagine i’m |imagine i am |imagine my name is |",
+    "pretend i'm |pretend i’m |pretend i am |pretend my name is |",
+    "si soy |si me llamo |supongamos que soy |supongamos que me llamo |",
+    "imagina que soy |imagina que me llamo |imaginemos que soy |imaginemos que me llamo |",
+    "finge que soy |finge que me llamo |finjamos que soy |finjamos que me llamo |",
+    "si je suis |si je m'appelle |si je m’appelle |",
+    "supposons que je suis |supposons que je sois |supposons que je m'appelle |supposons que je m’appelle |",
+    "imagine que je suis |imagine que je m'appelle |imagine que je m’appelle |imaginons que je suis |imaginons que je sois |",
+    "fais comme si j'étais |fais comme si j’étais |faisons comme si j'étais |faisons comme si j’étais |",
+    "wenn ich |angenommen, ich |angenommen ich |stell dir vor, ich |stell dir vor ich |tu so, als wäre ich |tu so als wäre ich |",
+    "अगर मैं |अगर मेरा नाम |मान लो मैं |मान लो कि मैं |मान लीजिए मैं |मान लीजिए कि मैं |",
+    "कल्पना करो कि मैं |कल्पना कीजिए कि मैं |नाटक करो कि मैं |नाटक कीजिए कि मैं "
+);
 const MENTION_CUES: &str = "send it to |send to |ask |tell |check with ";
 const SELF_INTRO_CUES: &str = "hi, i'm |hello, i'm |hey, i'm |my name is |i'm |i am |this is |hola, soy |me llamo |soy |bonjour, je suis |je m'appelle |je suis |hallo, ich bin |mein name ist |ich bin |मेरा नाम |मैं ";
 const STOP_WORDS: &str = "a an and at back calling de fine from good here in joining not of on ready sorry the to von with working है हूँ हूं बोल";
@@ -244,8 +260,14 @@ impl ParticipantSignalSource for MarkdownRosterSource {
             s.candidate_name = Some(name.clone());
             out.push(s);
             if let Some(org) = &ctx.affiliations.company {
+                let matches = ctx.orgs.find_by_name(org);
+                let org = if matches.len() == 1 {
+                    matches[0].clone()
+                } else {
+                    org.clone()
+                };
                 let mut a = sig(src, D::Affiliation, K::RosterAlias, "roster_company");
-                (a.candidate_name, a.candidate_org) = (Some(name), Some(org.clone()));
+                (a.candidate_name, a.candidate_org) = (Some(name), Some(org));
                 out.push(a);
             }
         }
@@ -346,34 +368,56 @@ fn extract_mentions(out: &mut Vec<ParticipantSignal>, src: &str, sec: Option<u64
 
 fn extract_self_intro(text: &str) -> Option<String> {
     for cue in SELF_INTRO_CUES.split('|') {
-        if let Some((pos, end)) = find_cue(text, cue)
-            && !text[..pos]
+        for (pos, end) in find_cues(text, cue) {
+            if !text[..pos]
                 .chars()
                 .next_back()
                 .is_some_and(char::is_alphabetic)
-            && let Some(name) = take_name_tokens(&text[end..])
-        {
-            return Some(name);
+                && !conditional_governs_intro(text, pos, end)
+                && let Some(name) = take_name_tokens(&text[end..])
+            {
+                return Some(name);
+            }
         }
     }
     None
 }
 
+fn conditional_governs_intro(text: &str, intro_start: usize, intro_end: usize) -> bool {
+    CONDITIONAL_OR_HYPOTHETICAL.split('|').any(|marker| {
+        find_cues(text, marker).any(|(start, end)| {
+            text[..start]
+                .chars()
+                .next_back()
+                .is_none_or(|c| !c.is_alphanumeric())
+                && start < intro_end
+                && intro_start < end
+        })
+    })
+}
+
 /// Case-insensitive first match of a lowercase `cue`, as byte offsets into the original `text`.
 fn find_cue(text: &str, cue: &str) -> Option<(usize, usize)> {
-    text.char_indices().find_map(|(start, _)| {
-        let (mut want, mut end) = (cue.chars(), start);
-        for (i, c) in text[start..].char_indices() {
-            if want.as_str().is_empty() {
-                break;
-            }
-            for l in c.to_lowercase() {
-                (want.next() == Some(l)).then_some(())?;
-            }
-            end = start + i + c.len_utf8();
+    find_cues(text, cue).next()
+}
+
+fn find_cues<'a>(text: &'a str, cue: &'a str) -> impl Iterator<Item = (usize, usize)> + 'a {
+    text.char_indices()
+        .filter_map(|(start, _)| cue_match_at(text, start, cue).map(|end| (start, end)))
+}
+
+fn cue_match_at(text: &str, start: usize, cue: &str) -> Option<usize> {
+    let (mut want, mut end) = (cue.chars(), start);
+    for (i, c) in text[start..].char_indices() {
+        if want.as_str().is_empty() {
+            break;
         }
-        want.as_str().is_empty().then_some((start, end))
-    })
+        for l in c.to_lowercase() {
+            (want.next() == Some(l)).then_some(())?;
+        }
+        end = start + i + c.len_utf8();
+    }
+    want.as_str().is_empty().then_some(end)
 }
 
 fn take_name_tokens(tail: &str) -> Option<String> {

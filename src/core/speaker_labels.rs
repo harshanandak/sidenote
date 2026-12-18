@@ -875,11 +875,16 @@ mod tests {
         assert_eq!(bound, [("s2".to_owned(), "person-priya".to_owned())]);
 
         let graph = crate::core::graph::GraphSnapshot::default();
-        let (aff, domains) = (Default::default(), BTreeMap::new());
+        let (aff, domains, orgs) = (
+            Default::default(),
+            BTreeMap::new(),
+            crate::core::orgs::OrgsSnapshot::default(),
+        );
         let ctx = SignalContext {
             graph: &graph,
             affiliations: &aff,
             org_domains: &domains,
+            orgs: &orgs,
         };
         let signals =
             crate::core::recognition::sources::HexManifestSignalSource.extract(&f.meeting, &ctx);
