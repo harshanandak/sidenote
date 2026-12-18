@@ -452,6 +452,11 @@ mod tests {
             ts.orgs_snapshot()?.resolve_org_id("org-a"),
             ("org-a".into(), false)
         );
+        sync_state::update_checked(root.path(), GRAPH_STORE, |s: &mut Store| {
+            s.remove(&format!("{}{mina_id}", PersonNotes::PREFIX));
+            Ok(())
+        })?;
+        assert!(!ts.graph_snapshot()?.person_notes.contains_key(&mina_id));
         relay_preview::disconnect(root.path())?;
         Ok(())
     }

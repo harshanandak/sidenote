@@ -17,6 +17,7 @@ use std::{
 
 pub(crate) const META_KEY: &str = "migration_meta:legacy_v1";
 const CHUNK_LIMIT: usize = 500;
+const CHUNK_MAX_BYTES: usize = 2 * 1024 * 1024;
 const BACKUP_DIR: &str = "local/graph-migration-backup";
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -80,11 +81,28 @@ pub(crate) fn commit_migration(
     let mval = stamped(&Register::new(PERSONAL_WORKSPACE_ID, m.clone()), stamp)?;
     entries.push((META_KEY.into(), mval));
     let mut report = MigrationReport::from_marker(m);
-    for chunk in entries.chunks(CHUNK_LIMIT) {
+    let mut chunks: Vec<Vec<(String, Value)>> = Vec::new();
+    let mut cur_chunk = Vec::new();
+    let mut cur_bytes = 0usize;
+    for (k, v) in entries {
+        let est = k.len() + serde_json::to_vec(&v)?.len() + 128;
+        if !cur_chunk.is_empty()
+            && (cur_chunk.len() >= CHUNK_LIMIT || cur_bytes.saturating_add(est) > CHUNK_MAX_BYTES)
+        {
+            chunks.push(std::mem::take(&mut cur_chunk));
+            cur_bytes = 0;
+        }
+        cur_bytes = cur_bytes.saturating_add(est);
+        cur_chunk.push((k, v));
+    }
+    if !cur_chunk.is_empty() {
+        chunks.push(cur_chunk);
+    }
+    for chunk in chunks {
         let (mut cm, mut cs) = (0usize, 0usize);
         sync_state::update_checked(root, store, |state: &mut Store| {
             (cm, cs) = (0, 0);
-            for (k, v) in chunk {
+            for (k, v) in &chunk {
                 let n = usize::from(k != META_KEY);
                 if state.contains_key(k) {
                     cs += n;
@@ -265,6 +283,36 @@ mod tests {
         );
         assert!(!store.orgs_snapshot()?.orgs.contains_key("c-late"));
         assert!(store.orgs_snapshot()?.orgs.contains_key("c-0001"));
+        Ok(())
+    }
+
+    #[test]
+    fn org_migration_splits_large_notes_chunks_below_journal_byte_limit() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        write_device(root.path(), &"9".repeat(32))?;
+        let big_note = "n".repeat(32 * 1024);
+        for batch in 0..3usize {
+            sync_state::update::<Companies>(root.path(), "companies.json", |c| {
+                c.catalog.migrated = true;
+                for i in (batch * 45)..((batch + 1) * 45) {
+                    let id = format!("big-{i:03}");
+                    c.catalog.records.insert(
+                        id.clone(),
+                        Company {
+                            id,
+                            name: format!("Big Co {i}"),
+                            domain: None,
+                            notes: Some(big_note.clone()),
+                            aliases: vec![],
+                        },
+                    );
+                }
+            })?;
+        }
+        let store = TaskStore::new(root.path().to_path_buf());
+        let report = store.migrate_legacy_orgs()?;
+        assert_eq!(report.migrated_orgs, 135);
+        assert_eq!(store.orgs_snapshot()?.orgs.len(), 135);
         Ok(())
     }
 }

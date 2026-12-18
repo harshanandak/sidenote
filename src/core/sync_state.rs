@@ -891,7 +891,10 @@ impl Session {
                 &self.store,
                 super::relay_preview::shared::selected(&self.store, value.clone()),
             )?;
-            if let (Some(target), Some(fields)) = (value.as_object_mut(), shared.as_object()) {
+            if flat_store(&self.store) {
+                value = shared;
+            } else if let (Some(target), Some(fields)) = (value.as_object_mut(), shared.as_object())
+            {
                 target.extend(fields.clone());
             }
             if self.store == "task-overrides.json" {
