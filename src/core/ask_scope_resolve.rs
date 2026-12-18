@@ -283,6 +283,46 @@ fn check_project_meta_ws(
     Ok(())
 }
 
+fn check_raw_project(
+    projects: &Projects,
+    project_id: &str,
+    ws: Id<Workspace>,
+) -> Result<(), ScopeError> {
+    if let Some(raw) = projects.other.get(&format!("area-project:{project_id}")) {
+        if raw
+            .get("workspace_id")
+            .and_then(|v| serde_json::from_value::<Id<Workspace>>(v.clone()).ok())
+            .is_some_and(|w| w != ws)
+        {
+            return Err(ScopeError::WrongWorkspace);
+        }
+        if raw
+            .get("schema_version")
+            .and_then(Value::as_u64)
+            .is_some_and(|v| v > 1)
+            || !areas::valid_item("area-project:", project_id, raw)
+            || serde_json::from_value::<areas::Project>(raw.clone()).is_err()
+        {
+            return Err(ScopeError::StoreUnavailable);
+        }
+    }
+    Ok(())
+}
+
+fn has_unreadable_alias(projects: &Projects, catalog: &areas::Catalog, name: &str) -> bool {
+    let norm = crate::core::project_merge::normalized_name(name);
+    projects.other.iter().any(|(k, raw)| {
+        k.strip_prefix("area-alias:").is_some_and(|alias| {
+            crate::core::project_merge::normalized_name(alias) == norm
+                && (!catalog.legacy_aliases.contains_key(alias)
+                    || raw
+                        .get("schema_version")
+                        .and_then(Value::as_u64)
+                        .is_some_and(|v| v > 1))
+        })
+    })
+}
+
 fn resolve_project<'a>(
     project_id: &str,
     ws: Id<Workspace>,
@@ -303,7 +343,14 @@ fn resolve_project<'a>(
         };
         cur = next.as_str();
     }
+    for id in &seen {
+        check_raw_project(inputs.projects, id, ws)?;
+    }
     let project = catalog.projects.get(cur).ok_or(ScopeError::Unresolved)?;
+    check_raw_project(inputs.projects, &project.id, ws)?;
+    if has_unreadable_alias(inputs.projects, &catalog, &project.name) {
+        return Err(ScopeError::StoreUnavailable);
+    }
     if project.status == Status::Retired || project.converted_to.is_some() {
         return Err(ScopeError::Deleted);
     }

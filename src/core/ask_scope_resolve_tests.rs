@@ -925,3 +925,62 @@ fn canary_unreadable_area_link_excludes_meeting_and_memory_fail_closed() {
     let mem_ids: Vec<_> = auth.memory.iter().map(|r| r.id.as_str()).collect();
     assert_eq!(mem_ids, vec!["mem-link-ok"]);
 }
+
+#[test]
+fn canary_unreadable_project_entry_fails_closed_instead_of_synthesizing_active() {
+    let m1 = mk_meeting("1700000000111-1", "CorruptProj", "CANARY_CORRUPT_P", "T");
+    let meetings = vec![m1];
+    let suppressed = BTreeSet::new();
+    let pipeline = Pipeline::default();
+    let mut projects = Projects::default();
+    let pid = areas::project_id("CorruptAlpha");
+    projects.projects.push("CorruptAlpha".into());
+    projects
+        .meeting_projects
+        .insert("1700000000111-1".into(), "CorruptAlpha".into());
+    projects.other.insert(
+        format!("area-project:{pid}"),
+        serde_json::json!({"schema_version": 1, "id": pid, "name": "CorruptAlpha", "status": "bogus"}),
+    );
+    let inputs = ScopeInputs {
+        active_workspace_id: PERSONAL_WORKSPACE_ID,
+        meetings: &meetings,
+        suppressed_meeting_ids: &suppressed,
+        tasks: &[],
+        pipeline: &pipeline,
+        projects: &projects,
+        graph: None,
+        orgs: None,
+        memory: &[],
+        today: today(),
+    };
+    let req = ScopeRequest {
+        workspace_id: PERSONAL_WORKSPACE_ID,
+        thread_id: "t-corrupt-proj".into(),
+        scope: AskScope::Project(pid.clone()),
+    };
+    assert_eq!(
+        resolve_scope(&req, &inputs).err().unwrap(),
+        ScopeError::StoreUnavailable
+    );
+
+    let mut foreign = projects.clone();
+    foreign.other.insert(
+        format!("area-project:{pid}"),
+        serde_json::json!({
+            "schema_version": 1,
+            "id": pid,
+            "name": "CorruptAlpha",
+            "status": "bogus",
+            "workspace_id": other_workspace()
+        }),
+    );
+    let foreign_inputs = ScopeInputs {
+        projects: &foreign,
+        ..inputs
+    };
+    assert_eq!(
+        resolve_scope(&req, &foreign_inputs).err().unwrap(),
+        ScopeError::WrongWorkspace
+    );
+}
