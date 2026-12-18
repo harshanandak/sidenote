@@ -1,7 +1,7 @@
 use super::*;
 use crate::core::{
     DeviceSettings,
-    chat_store::{ChatCitation, ChatScope, MessageProvenance},
+    chat_store::{AppendOptions, ChatCitation, ChatScope, MessageProvenance},
 };
 use meetings_domain::chat::{ChatRole, MessageStatus};
 
@@ -38,6 +38,7 @@ fn seed(store: &ChatStore) -> String {
                 meeting_id: "1-2".into(),
                 at_ms: Some(42),
             }],
+            AppendOptions::default(),
         )
         .unwrap();
     meta.id
@@ -71,6 +72,7 @@ fn restore_across_journals_and_reimport() {
             MessageStatus::Complete,
             MessageProvenance::default(),
             vec![],
+            AppendOptions::default(),
         )
         .unwrap();
     }

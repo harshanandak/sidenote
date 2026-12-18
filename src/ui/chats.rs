@@ -29,7 +29,8 @@ use sidenote::core::{
         is_local_connection, is_local_runner, spawn_with_options,
     },
     chat_store::{
-        ChatMessageRecord, ChatScope, ChatStore, ChatThreadFull, MessageProvenance, to_ask_messages,
+        AppendOptions, ChatMessageRecord, ChatScope, ChatStore, ChatThreadFull, MessageProvenance,
+        to_ask_messages,
     },
 };
 use std::{
@@ -74,6 +75,7 @@ impl ChatFilter {
 pub struct ChatRun {
     pub thread_id: String,
     pub generation: u64,
+    pub reply_msg_id: String,
     pub visibility: u64,
     pub cancel: Cancel,
     pub rx: Receiver<Result<String, String>>,
@@ -212,17 +214,6 @@ fn history_through_question(
 ) -> Option<Vec<core::Message>> {
     let end = messages.iter().position(|m| m.msg_id == question_id)?;
     Some(to_ask_messages(&messages[..=end]))
-}
-
-/// A reply counts as already stored when a saved message carries the same text, status and
-/// run provenance (duration and models are unique to the generating run).
-fn reply_already_saved(messages: &[ChatMessageRecord], record: &ChatMessageRecord) -> bool {
-    messages.iter().any(|m| {
-        m.role == record.role
-            && m.text == record.text
-            && m.status == record.status
-            && m.provenance == record.provenance
-    })
 }
 
 fn chat_store(s: &State) -> ChatStore {
@@ -649,6 +640,13 @@ impl State {
                 }
             },
         };
+        let reply_msg_id = match store.new_message_id() {
+            Ok(id) => id,
+            Err(error) => {
+                self.chats.error = Some(error.to_string());
+                return;
+            }
+        };
         let saved_msg = match store.append_message(
             &thread.meta.id,
             ChatRole::User,
@@ -656,6 +654,10 @@ impl State {
             MessageStatus::Complete,
             MessageProvenance::default(),
             Vec::new(),
+            AppendOptions {
+                msg_id: None,
+                lock_local: local_target,
+            },
         ) {
             Ok(record) => record,
             Err(error) => {
@@ -663,18 +665,12 @@ impl State {
                 return;
             }
         };
-        if local_target
-            && !thread.meta.local_locked
-            && let Err(error) = store.lock_local(&thread.meta.id)
-        {
-            self.chats.error = Some(error.to_string());
-            return;
-        }
         let saved_msg_id = saved_msg.msg_id.clone();
         let mut thread = match store.load_thread(&thread.meta.id) {
             Ok(Some(reloaded)) => reloaded,
             _ => thread,
         };
+        thread.meta.local_locked |= local_target;
         if !thread.messages.iter().any(|m| m.msg_id == saved_msg.msg_id) {
             if thread.meta.title_source == meetings_domain::chat::TitleSource::Auto
                 && thread.messages.is_empty()
@@ -751,6 +747,7 @@ impl State {
         self.chats.running = Some(ChatRun {
             thread_id,
             generation,
+            reply_msg_id,
             visibility,
             cancel,
             rx,
@@ -853,6 +850,10 @@ impl State {
                         status,
                         provenance.clone(),
                         Vec::new(),
+                        AppendOptions {
+                            msg_id: Some(run.reply_msg_id.clone()),
+                            lock_local: false,
+                        },
                     ) {
                         Ok(record) => {
                             saved_reply = Some(record);
@@ -860,7 +861,7 @@ impl State {
                         Err(save_err) => {
                             self.chats.unsaved_replies.push(ChatMessageRecord {
                                 thread_id: run.thread_id.clone(),
-                                msg_id: format!("unsaved-{}", run.generation),
+                                msg_id: run.reply_msg_id.clone(),
                                 role: ChatRole::Assistant,
                                 text: text_body,
                                 status,
@@ -918,19 +919,6 @@ impl State {
         };
         let record = self.chats.unsaved_replies[pos].clone();
         let store = chat_store(self);
-        if let Ok(Some(existing)) = store.load_thread(&record.thread_id)
-            && reply_already_saved(&existing.messages, &record)
-        {
-            self.chats.unsaved_replies.remove(pos);
-            self.chats.thread_errors.remove(&record.thread_id);
-            self.clear_pending_reply_warning(&record.thread_id);
-            self.upsert_chat_summary(&existing);
-            if self.hub.chat_id.as_deref() == Some(record.thread_id.as_str()) {
-                self.chats.active = Some(existing);
-            }
-            self.request_refresh();
-            return;
-        }
         match store.append_message(
             &record.thread_id,
             record.role,
@@ -938,6 +926,10 @@ impl State {
             record.status,
             record.provenance,
             record.citations,
+            AppendOptions {
+                msg_id: Some(record.msg_id.clone()),
+                lock_local: false,
+            },
         ) {
             Ok(saved) => {
                 self.chats.unsaved_replies.remove(pos);
@@ -946,8 +938,12 @@ impl State {
                 if let Some(active) = &mut self.chats.active
                     && active.meta.id == record.thread_id
                 {
-                    active.meta.updated_at = saved.created_at.clone();
-                    active.messages.push(saved);
+                    if !active.messages.iter().any(|m| m.msg_id == saved.msg_id) {
+                        if saved.created_at > active.meta.updated_at {
+                            active.meta.updated_at = saved.created_at.clone();
+                        }
+                        active.messages.push(saved);
+                    }
                     let snapshot = active.clone();
                     self.upsert_chat_summary(&snapshot);
                 }
@@ -1685,6 +1681,7 @@ mod tests {
         state.chats.running = Some(ChatRun {
             thread_id: thread_id.clone(),
             generation: 1,
+            reply_msg_id: "reply-test".into(),
             visibility,
             cancel: cancel.clone(),
             rx,
@@ -1779,24 +1776,61 @@ mod tests {
     }
 
     #[test]
-    fn saved_reply_is_confirmed_by_run_provenance_not_by_the_last_message() {
-        let mut unsaved = rec(
-            "unsaved-1",
-            ChatRole::Assistant,
-            "same",
-            "2026-01-01T00:00:00Z",
+    fn retry_save_unsaved_reply_confirms_by_id_without_duplicating() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = state_in(dir.path(), "7");
+        state.start_new_chat(ChatScope::AllMeetings);
+        let thread_id = state.chats.active.as_ref().unwrap().meta.id.clone();
+        let store = ChatStore::new(dir.path().to_path_buf());
+        let saved = store
+            .append_message(
+                &thread_id,
+                ChatRole::Assistant,
+                "same".into(),
+                MessageStatus::Complete,
+                MessageProvenance::default(),
+                Vec::new(),
+                AppendOptions {
+                    msg_id: Some("reply-id".into()),
+                    lock_local: false,
+                },
+            )
+            .unwrap();
+        state.chats.active = store.load_thread(&thread_id).unwrap();
+        let mut unsaved = saved.clone();
+        unsaved.created_at = "2026-01-01T00:00:00Z".into();
+        state.chats.unsaved_replies.push(unsaved);
+
+        state.retry_save_unsaved_reply("reply-id");
+
+        assert!(state.chats.unsaved_replies.is_empty());
+        let active = state.chats.active.as_ref().unwrap();
+        assert_eq!(
+            active
+                .messages
+                .iter()
+                .filter(|m| m.msg_id == "reply-id")
+                .count(),
+            1
         );
-        unsaved.provenance.duration_ms = Some(1234);
-        let mut older_identical = rec("m1", ChatRole::Assistant, "same", "2025-01-01T00:00:00Z");
-        older_identical.provenance.duration_ms = Some(99);
-        let later_user = rec("m2", ChatRole::User, "next", "2026-01-02T00:00:00Z");
-        assert!(!reply_already_saved(&[older_identical.clone()], &unsaved));
-        let mut stored = unsaved.clone();
-        stored.msg_id = "m3".into();
-        assert!(reply_already_saved(
-            &[older_identical, stored, later_user],
-            &unsaved
-        ));
+        assert_eq!(
+            store
+                .load_thread(&thread_id)
+                .unwrap()
+                .unwrap()
+                .messages
+                .len(),
+            1
+        );
+
+        let mut another = saved;
+        another.msg_id = "another-reply".into();
+        state.chats.unsaved_replies.push(another);
+        state.retry_save_unsaved_reply("another-reply");
+        assert!(state.chats.unsaved_replies.is_empty());
+        let full = store.load_thread(&thread_id).unwrap().unwrap();
+        assert_eq!(full.messages.len(), 2);
+        assert!(full.messages.iter().any(|m| m.msg_id == "another-reply"));
     }
 
     #[test]
@@ -1876,6 +1910,7 @@ mod tests {
         state.chats.running = Some(ChatRun {
             thread_id: "other-thread".into(),
             generation: 1,
+            reply_msg_id: "reply-test".into(),
             visibility: 0,
             cancel: core::ask::Cancel::new(),
             rx,
