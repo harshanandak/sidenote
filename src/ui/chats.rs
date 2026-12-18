@@ -179,7 +179,7 @@ fn scope_display(s: &State, scope: &ChatScope) -> String {
 }
 
 fn chat_store(s: &State) -> ChatStore {
-    ChatStore::new(s.store.root.clone())
+    ChatStore::new_deferred_index(s.store.root.clone())
 }
 
 fn preview_line(text: &str) -> String {
@@ -252,7 +252,7 @@ impl State {
     }
 
     pub(super) fn refresh_chats_index_now(&mut self) {
-        if let Ok(entries) = chat_store(self).list_threads() {
+        if let Ok(entries) = chat_store(self).list_threads_cached() {
             let threads = entries
                 .into_iter()
                 .map(|e| ChatSummary {
@@ -266,6 +266,23 @@ impl State {
                 })
                 .collect();
             self.chats_index = Arc::new(ChatsIndex { threads });
+        }
+    }
+
+    pub(super) fn reconcile_active_chat(&mut self) {
+        if self.chats.running.is_some() {
+            return;
+        }
+        let Some(id) = self.chats.active.as_ref().map(|t| t.meta.id.clone()) else {
+            return;
+        };
+        match chat_store(self).load_thread(&id) {
+            Ok(Some(full)) => self.chats.active = Some(full),
+            Ok(None) => {
+                self.chats.active = None;
+                self.hub.chat_id = None;
+            }
+            Err(_) => {}
         }
     }
 
@@ -585,24 +602,30 @@ impl State {
                 return;
             }
         };
-        if thread.meta.title_source == meetings_domain::chat::TitleSource::Auto
-            && thread.messages.is_empty()
-        {
-            let first = saved_msg
-                .text
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ");
-            let mut auto: String = first.chars().take(72).collect();
-            if first.chars().count() > 72 {
-                auto.push_str("...");
+        let mut thread = match store.load_thread(&thread.meta.id) {
+            Ok(Some(reloaded)) => reloaded,
+            _ => thread,
+        };
+        if !thread.messages.iter().any(|m| m.msg_id == saved_msg.msg_id) {
+            if thread.meta.title_source == meetings_domain::chat::TitleSource::Auto
+                && thread.messages.is_empty()
+            {
+                let first = saved_msg
+                    .text
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let mut auto: String = first.chars().take(72).collect();
+                if first.chars().count() > 72 {
+                    auto.push_str("...");
+                }
+                if !auto.is_empty() {
+                    thread.meta.title = auto;
+                }
             }
-            if !auto.is_empty() {
-                thread.meta.title = auto;
-            }
+            thread.meta.updated_at = saved_msg.created_at.clone();
+            thread.messages.push(saved_msg);
         }
-        thread.meta.updated_at = saved_msg.created_at.clone();
-        thread.messages.push(saved_msg);
         let thread_id = thread.meta.id.clone();
         self.chats.drafts.remove(&thread_id);
         self.chats.thread_errors.remove(&thread_id);

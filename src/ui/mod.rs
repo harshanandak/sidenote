@@ -2686,6 +2686,7 @@ impl State {
             && *self.chats_index != *chats
         {
             self.chats_index = chats;
+            self.reconcile_active_chat();
             changed = true;
         }
         changed
