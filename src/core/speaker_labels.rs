@@ -90,7 +90,11 @@ impl Labels {
         (dd || wd, live)
     }
     fn reconcile(&mut self, old: &Fps, new: &Fps, keep: bool) {
-        let same = |k: &String| old.get(k).is_some_and(|f| new.get(k) == Some(f));
+        let one = |k: &str| old.get(k).is_some_and(|f| new.get(k) == Some(f));
+        let same = |k: &String| {
+            k.split_once('\u{1f}')
+                .map_or_else(|| one(k), |(i, l)| one(i) && one(l))
+        };
         let diar = old.keys().chain(new.keys()).any(|k| speakers::hex_id(k));
         let ok = |k: &String, emp: bool| {
             (diar && same(k)) || (!diar && !speakers::hex_id(k) && (new.contains_key(k) || emp))
@@ -2008,6 +2012,35 @@ mod tests {
         labels.reset((&rl, &cl), &t("Priya"));
         assert_eq!(shown(&labels), rec);
         assert!(labels.line_people.values().all(|m| m.is_empty()));
+    }
+
+    #[test]
+    fn a_pair_override_survives_changes_to_unrelated_speakers_only() {
+        let raw = "[00:00:02.000] s1 (English): A\n[00:00:02.200] s1 (English): B\n\
+                   [00:00:02.400] s2 (English): C\n[00:00:09.000] s3 (English): D\n";
+        let rec = "[00:00:02.000] Them (English): A\n[00:00:02.200] Ana (English): B\n\
+                   [00:00:02.400] Them (English): C\n[00:00:09.000] Zed (English): D\n";
+        let (rl, cl) = (raw_lines(raw, 1000), raw_lines(rec, 1000));
+        let t = Target {
+            shown: "Them".into(),
+            raw_speaker: Some("s1".into()),
+            words: Words::of(rec),
+            diarization: Some(Diarization::of(raw)),
+        };
+        let mut labels = Labels::default();
+        labels.rename((&rl, &cl), &t, "Priya", Some("person-priya"));
+        let key = pair_key("s1", "Them");
+        let old = cluster_fps(raw, rec);
+        let unrelated = raw.replace("s3 (English): D", "s3 (English): E");
+        let mut kept = labels.clone();
+        kept.reconcile(&old, &cluster_fps(&unrelated, rec), true);
+        assert!(kept.lines[&2].contains_key(&key));
+        assert!(kept.line_people[&2].contains_key(&key));
+        let own = raw.replace("s1 (English): A", "s1 (English): Q");
+        let mut dropped = labels;
+        dropped.reconcile(&old, &cluster_fps(&own, rec), true);
+        assert!(dropped.lines.is_empty());
+        assert!(dropped.line_people.is_empty());
     }
 
     #[test]
