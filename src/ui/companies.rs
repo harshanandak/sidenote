@@ -182,7 +182,7 @@ fn new_company_id() -> String {
 }
 
 /// Live organizations: not merged away, not archived, newest name order.
-fn live_orgs(orgs: &OrgsSnapshot) -> Vec<(&str, &Organization)> {
+pub(super) fn live_orgs(orgs: &OrgsSnapshot) -> Vec<(&str, &Organization)> {
     let mut out: Vec<_> = orgs
         .orgs
         .iter()
@@ -2103,6 +2103,24 @@ mod tests {
                 );
                 s.companies.notice = None;
             }
+        });
+    }
+
+    #[test]
+    fn person_save_keeps_org_only_company_selected() {
+        let root = tempfile::tempdir().unwrap();
+        let mut rt = directory(root.path());
+        rt.update(|s, _| {
+            let mut orgs = OrgsSnapshot::default();
+            orgs.orgs.insert("relay".into(), reg(org("Cedar", &[])));
+            set_orgs(s, orgs);
+            s.companies.selected = Some("relay".into());
+            s.companies.person = Some("Ada".into());
+            s.edit_finished(crate::ui::edit_worker::Completion::Company(Ok(
+                Box::default(),
+            )));
+            assert!(s.companies.person.is_none());
+            assert_eq!(s.companies.selected.as_deref(), Some("relay"));
         });
     }
 
