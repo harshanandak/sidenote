@@ -1,6 +1,10 @@
 //! People is a projection of the meeting roster, with device-local side corrections.
+use super::kit::button::{
+    ButtonVariant, button as kit_button, paint as button_paint, stateful_shell,
+};
+use super::kit::segmented::{SegmentedVariant, segment, segment_label, segmented_track};
 use super::kit::tabs::{tab, tabs_row};
-use super::kit::tokens::{Radius, Size, Space};
+use super::kit::tokens::{Elevation, Radius, Size, Space};
 use super::widgets::{
     ButtonRole, COLUMN, SIDE_GUTTER, button, pressable, spaced_caps,
     state::{empty_state, error_state, loading_state},
@@ -13,8 +17,8 @@ use super::{
     theme::{PAGE_TITLE, Palette, display},
 };
 use crate::ui::widgets::{ButtonDisabled, menu_row, menu_separator, menu_surface, menu_trigger};
-use rune::{Align, El, Side as Edge, TextEdit, col, row};
-use rune_kit::{Kit, SegmentedControl, TextInput};
+use rune::{Align, El, Side as Edge, TextEdit, TextStyle, col, row};
+use rune_kit::{Kit, TextInput};
 use sidenote::core::{
     self,
     people::{Person, Side},
@@ -248,43 +252,62 @@ impl State {
         }
     }
 }
-fn side_control(person: &Person, k: &Kit, p: Palette) -> El {
-    let mut selected_kit = k.clone();
-    selected_kit.c.bg_base = p.sel;
-    selected_kit.c.border_strong = p.ink;
-    let name = person.name.clone();
-    SegmentedControl::new(
-        &["Our team", "External"],
-        person.side.map(|s| usize::from(s == Side::External)),
-    )
-    .label(format!("Side for {}", person.name))
-    .width(Some(168.0))
-    .on_pick::<State>(move |s, index, _| {
-        s.set_person_side(
-            &name,
-            if index == 0 {
-                Some(Side::OurTeam)
-            } else {
-                Some(Side::External)
-            },
+pub(super) fn side_control(person: &Person, p: Palette) -> El {
+    let id = core::people::key(&person.name);
+    let group = format!("person-side-{id}");
+    let options = [
+        ("Our team", Some(Side::OurTeam)),
+        ("External", Some(Side::External)),
+    ];
+    let segments = options.iter().enumerate().map(|(index, (label, side))| {
+        let name = person.name.clone();
+        let side = *side;
+        let selected = person.side == side;
+        let pick = move |s: &mut State, _: &mut rune::Tx| s.set_person_side(&name, side);
+        segment(
+            &group,
+            segment_label(*label, selected, SegmentedVariant::Compact, p),
+            None,
+            selected,
+            SegmentedVariant::Compact,
+            p,
         )
-    })
-    .build(&selected_kit)
-    .key(format!("person-side-{}", core::people::key(&person.name)))
+        .key(format!("{group}-{index}"))
+        .label(format!("{label} for {}", person.name))
+        .checked(selected)
+        .position_in_set(index + 1, options.len())
+        .focus_selected(selected)
+        .focus_ring(Space::X2, Space::X1, p.accent)
+        .hover(p.button_hover)
+        .on_press(pick.clone())
+        .on_key(plain_enter(pick))
+    });
+    segmented_track(segments, SegmentedVariant::Compact, p)
+        .key(group)
+        .label(format!("Side for {}", person.name))
 }
-pub(super) fn avatar(name: &str, p: Palette) -> El {
+pub(super) fn avatar_sized(name: &str, size: f32, p: Palette) -> El {
     let initials = name
         .split_whitespace()
         .take(2)
         .filter_map(|n| n.chars().next())
         .flat_map(char::to_uppercase)
         .collect::<String>();
+    let glyph = if size <= 26.0 {
+        rune::text(initials)
+            .font(TextStyle::new(10.0, 600.0).lh(10.0))
+            .color(p.ink)
+    } else if size > 38.0 {
+        roles::TITLE.bold().line(initials, p.ink)
+    } else {
+        roles::NAME.line(initials, p.soft)
+    };
     col()
-        .size(34.0, 34.0)
+        .size(size, size)
         .center()
-        .radius(999.0)
+        .radius(Radius::PILL)
         .fill(p.chip)
-        .child(roles::NAME.line(initials, p.soft))
+        .child(glyph)
 }
 fn person_menu(
     s: &State,
@@ -557,9 +580,9 @@ pub fn person_row(
     let identity = row()
         .min_w(if compact { 190.0 } else { PERSON_MIN })
         .grow(1.0)
-        .gap(12.0)
+        .gap(Space::X12)
         .items_center()
-        .child(avatar(&person.name, p).size(size, size))
+        .child(avatar_sized(&person.name, size, p))
         .child(name);
     let date = person
         .last_seen
@@ -584,7 +607,7 @@ pub fn person_row(
             count.to_string()
         };
         line = roster_line(
-            line.min_h(36.0),
+            line.min_h(Size::ROW),
             identity,
             roles::TIME
                 .line(date, p.soft)
@@ -598,7 +621,7 @@ pub fn person_row(
             .flex_wrap()
             .child(identity)
             .child(menu)
-            .children((!on_people_page).then(|| side_control(person, k, p)));
+            .children((!on_people_page).then(|| side_control(person, p)));
         let meeting_noun = if person.meetings == 1 {
             "meeting"
         } else {
@@ -627,11 +650,15 @@ pub fn person_row(
             )
             .child(roles::META.line(date, p.soft).w(LAST_SEEN_CELL))
             .child(roles::META.line(open, p.soft).w(OPEN_CELL))
-            .child(side_control(person, k, p))
-            .child(menu.w(32.0));
+            .child(side_control(person, p))
+            .child(menu.w(Size::ICON_BUTTON));
     }
-    if on_people_page && s.people.detail.as_deref() == Some(&id) {
-        line = line.fill(p.sel).radius(8.0);
+    if on_people_page {
+        if s.people.detail.as_deref() == Some(&id) {
+            line = line.fill(p.sel).radius(Radius::ROW);
+        } else {
+            line = line.hover(p.chip).radius(Radius::ROW);
+        }
     }
     let mut out = col().w_full().child(line);
     if s.companies.person.as_deref() == Some(&person.name)
@@ -883,61 +910,67 @@ fn section(
         "Group: None"
     };
     let toggle = |s: &mut State, _: &mut rune::Tx| s.people.ungrouped = !s.people.ungrouped;
+    let group_paint = button_paint(ButtonVariant::Neutral, p);
     let group_ink = if grouped { p.ink } else { p.soft };
-    let group = pressable(
-        row()
-            .h(Size::CONTROL)
-            .px(Space::X10)
-            .gap(Space::X6)
-            .items_center()
-            .radius(Radius::ROW)
-            .fill(p.chip)
-            .hover(p.button_hover)
-            .child(icons::draw(
-                &icons::CHEVRONS_UP_DOWN,
-                icons::INLINE,
-                p.faint,
-            ))
-            .child(roles::CONTROL.line(label, group_ink)),
+    let group = stateful_shell(
+        pressable(
+            row()
+                .h(Size::CONTROL)
+                .px(Space::X10)
+                .gap(Space::X6)
+                .items_center()
+                .radius(Radius::BUTTON)
+                .child(icons::draw(
+                    &icons::CHEVRONS_UP_DOWN,
+                    icons::INLINE,
+                    p.faint,
+                ))
+                .child(roles::CONTROL.medium().line(label, group_ink)),
+        ),
+        super::kit::ControlState::Rest,
+        &group_paint,
+        Radius::BUTTON,
+        p,
     )
     .key("people-grouping")
     .label(label)
     .checked(grouped)
-    .focus_ring(2.0, 2.0, p.accent)
     .on_press(toggle)
     .on_key(plain_enter(toggle));
+    let mut search_input = TextInput::new(&s.people.search)
+        .leading_icon(&icons::SEARCH)
+        .leading_icon_size(icons::INLINE)
+        .plain()
+        .placeholder("Search people")
+        .label("Search people")
+        .on_edit(|s: &mut State| &mut s.people.search)
+        .on_key(|s: &mut State, e, tx| {
+            if e.key == rune::Key::Escape {
+                s.people.search = TextEdit::default();
+                tx.blur();
+                true
+            } else {
+                false
+            }
+        })
+        .height(Size::CONTROL)
+        .build(k)
+        .key("people-search")
+        .radius(Radius::ROW)
+        .fill(p.chip)
+        .w(170.0);
+    if p.is_dark() {
+        search_input = search_input.border(Elevation::RING_SPREAD, p.field_line);
+    }
     let controls = row()
         .w_full()
-        .gap(6.0)
+        .gap(Space::X6)
         .items_center()
         .flex_wrap()
         .child(tabs(s, p, people))
         .child(rune::el().grow(1.0))
         .child(group)
-        .child(
-            TextInput::new(&s.people.search)
-                .leading_icon(&icons::SEARCH)
-                .leading_icon_size(icons::INLINE)
-                .plain()
-                .placeholder("Search people")
-                .label("Search people")
-                .on_edit(|s: &mut State| &mut s.people.search)
-                .on_key(|s: &mut State, e, tx| {
-                    if e.key == rune::Key::Escape {
-                        s.people.search = TextEdit::default();
-                        tx.blur();
-                        true
-                    } else {
-                        false
-                    }
-                })
-                .height(28.0)
-                .build(k)
-                .key("people-search")
-                .radius(8.0)
-                .fill(p.chip)
-                .w(170.0),
-        );
+        .child(search_input);
     let mut out = col().key("people-roster").w_full().child(controls);
     if let Some(actions) = actions {
         out = out.child(actions);
@@ -959,25 +992,54 @@ fn section(
                 .flatten(),
         );
     if filtered.is_empty() {
-        let (title, body) = if !query.is_empty() {
-            ("No matching people", "Try a different search.")
+        let (title, body, action) = if !query.is_empty() {
+            (
+                "No matching people",
+                "Try a different search.",
+                Some(
+                    kit_button("Clear search", ButtonVariant::Neutral, p)
+                        .key("people-clear-search")
+                        .mt(Space::X6)
+                        .on_press(|s: &mut State| s.people.search = TextEdit::default()),
+                ),
+            )
         } else if tab == 0 {
             (
                 "No teammates yet",
-                "People show up here after your first new meetings.",
+                "People show up here after your first new meetings. You can also set up teams now.",
+                (!teams_open).then(|| {
+                    kit_button("Set up teams", ButtonVariant::Primary, p)
+                        .key("people-empty-teams")
+                        .mt(Space::X6)
+                        .button_disabled(s.edit_busy)
+                        .on_press(|s: &mut State| s.people.teams_open = true)
+                }),
             )
         } else if tab == 1 {
             (
                 "No external people yet",
-                "External people appear here after new meetings.",
+                "External people appear here after new meetings, and you can link them to companies.",
+                Some(
+                    kit_button("View companies", ButtonVariant::Neutral, p)
+                        .key("people-empty-companies")
+                        .mt(Space::X6)
+                        .on_press(|s: &mut State| s.open_company(None)),
+                ),
             )
         } else {
             (
                 "No people yet",
-                "People show up here after your first new meetings.",
+                "People show up here after your first new meetings. You can set up your teams ahead of time.",
+                (!teams_open).then(|| {
+                    kit_button("Set up teams", ButtonVariant::Primary, p)
+                        .key("people-empty-teams")
+                        .mt(Space::X6)
+                        .button_disabled(s.edit_busy)
+                        .on_press(|s: &mut State| s.people.teams_open = true)
+                }),
             )
         };
-        out = out.child(empty_state(title, body, None, p).mt(Space::X12));
+        out = out.child(empty_state(title, body, action, p).mt(Space::X12));
     } else {
         out = out.children((!compact).then(|| {
             outset(
@@ -1031,9 +1093,12 @@ fn section(
                     pressable(
                         row()
                             .w_full()
-                            .h(30.0)
+                            .h(Size::NAV)
+                            .px(Space::X6)
                             .gap(Space::X6)
                             .items_center()
+                            .radius(Radius::ROW)
+                            .hover(p.chip)
                             .child(icons::draw(
                                 if expanded {
                                     &icons::CHEVRON_DOWN
@@ -1046,6 +1111,7 @@ fn section(
                             .child(roles::GROUP.line(display.clone(), p.ink))
                             .child(roles::META.line(group.len().to_string(), p.faint)),
                     )
+                    .mx(-Space::X6)
                     .mt(Space::X8)
                     .key(format!("people-group-{key}"))
                     .label(format!("{display}, {} {noun}", group.len()))
@@ -1087,11 +1153,11 @@ fn section(
         }
     }
     out = out.child(
-        col().key("people-import").mt(Space::X12).child(
+        col().key("people-import").mt(Space::X16).child(
             roles::META
                 .wrap(
                     "People from older meetings appear when you meet them again.",
-                    p.soft,
+                    p.faint,
                 )
                 .key("people-history-note"),
         ),
