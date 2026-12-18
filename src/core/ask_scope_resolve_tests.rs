@@ -984,3 +984,68 @@ fn canary_unreadable_project_entry_fails_closed_instead_of_synthesizing_active()
         ScopeError::WrongWorkspace
     );
 }
+
+#[test]
+fn canary_cyclic_project_redirects_fail_closed() {
+    let m1 = mk_meeting("1700000000121-1", "CycleA", "CANARY_CYC_A", "T");
+    let m2 = mk_meeting("1700000000122-1", "CycleB", "CANARY_CYC_B", "T");
+    let meetings = vec![m1, m2];
+    let suppressed = BTreeSet::new();
+    let pipeline = Pipeline::default();
+    let mut projects = Projects::default();
+    let pid_a = add_project(&mut projects, "CycleAlpha", areas::Status::Active, "");
+    let pid_b = add_project(&mut projects, "CycleBeta", areas::Status::Active, "");
+    projects
+        .meeting_projects
+        .insert("1700000000121-1".into(), "CycleAlpha".into());
+    projects
+        .meeting_projects
+        .insert("1700000000122-1".into(), "CycleBeta".into());
+    projects
+        .aliases
+        .insert("CycleAlpha".into(), "CycleBeta".into());
+    projects
+        .aliases
+        .insert("CycleBeta".into(), "CycleAlpha".into());
+    let mk_merge = |id: &str, into: &str| crate::core::project_merge::ProjectMerge {
+        id: id.into(),
+        into: into.into(),
+        active: true,
+        backup: PathBuf::new(),
+        checksum: String::new(),
+        previous: None,
+        assignment_baseline: None,
+        baseline_version: None,
+        area_changes: Default::default(),
+    };
+    projects
+        .merges
+        .insert("CycleAlpha".into(), mk_merge("m-a", "CycleBeta"));
+    projects
+        .merges
+        .insert("CycleBeta".into(), mk_merge("m-b", "CycleAlpha"));
+
+    let inputs = ScopeInputs {
+        active_workspace_id: PERSONAL_WORKSPACE_ID,
+        meetings: &meetings,
+        suppressed_meeting_ids: &suppressed,
+        tasks: &[],
+        pipeline: &pipeline,
+        projects: &projects,
+        graph: None,
+        orgs: None,
+        memory: &[],
+        today: today(),
+    };
+    for pid in [pid_a, pid_b] {
+        let req = ScopeRequest {
+            workspace_id: PERSONAL_WORKSPACE_ID,
+            thread_id: "t-cycle-proj".into(),
+            scope: AskScope::Project(pid),
+        };
+        assert_eq!(
+            resolve_scope(&req, &inputs).err().unwrap(),
+            ScopeError::Unresolved
+        );
+    }
+}

@@ -337,7 +337,10 @@ fn resolve_project<'a>(
         .map_err(|_| ScopeError::StoreUnavailable)?;
     let mut cur = project_id;
     let mut seen = BTreeSet::new();
-    while seen.insert(cur) {
+    loop {
+        if !seen.insert(cur) {
+            return Err(ScopeError::Unresolved);
+        }
         let Some(next) = catalog.redirects.get(cur) else {
             break;
         };
