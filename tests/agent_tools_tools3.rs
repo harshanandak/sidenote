@@ -124,12 +124,14 @@ fn transcript_slice_returns_timed_lines_with_citations_and_loads_one_transcript(
     );
 }
 
+/// Project scope includes fixture 100-1 in Launch and excludes fixture 200-1. A
+/// meeting-scoped client cannot read another meeting. Under a matching meeting scope no
+/// catalog scan is needed and exactly one transcript loads.
 #[test]
 fn transcript_slice_is_scoped_fail_closed() {
     let _tmp = fixture();
     let alpha = sidenote::core::areas::project_id("Launch");
     let scoped = Access::scoped(ToolScope::Project(alpha));
-    // 100-1 belongs to Launch, 200-1 does not.
     let inside = call_json(
         "transcript_slice",
         json!({"id":"100-1","from_ms":0,"to_ms":200000}),
@@ -144,7 +146,6 @@ fn transcript_slice_is_scoped_fail_closed() {
     )
     .unwrap_err();
     assert!(outside.contains("Meeting not found"), "{outside}");
-    // A meeting-scoped client cannot read another meeting.
     let meeting_scope = Access::scoped(ToolScope::Meeting("100-1".into()));
     assert!(
         call_json(
@@ -154,7 +155,6 @@ fn transcript_slice_is_scoped_fail_closed() {
         )
         .is_err()
     );
-    // Under a matching Meeting scope no catalog scan is needed and exactly one transcript loads.
     let before = agent_tools::transcript_slice_loads();
     call_json(
         "transcript_slice",
@@ -165,6 +165,7 @@ fn transcript_slice_is_scoped_fail_closed() {
     assert_eq!(agent_tools::transcript_slice_loads() - before, 1);
 }
 
+/// Bare meeting ids fetch as meetings.
 #[test]
 fn search_and_fetch_roundtrip_across_kinds() {
     let _tmp = fixture();
@@ -219,7 +220,6 @@ fn search_and_fetch_roundtrip_across_kinds() {
     let text = data(&meeting)["text"].as_str().unwrap();
     assert!(text.contains("ship the beta"), "{meeting}");
     assert!(text.contains("Alpha review"));
-    // Bare meeting ids fetch as meetings.
     let bare = agent_tools::call("fetch", json!({"id":"100-1"})).unwrap();
     assert_eq!(data(&bare)["kind"], "meeting");
     assert!(data(&meeting)["revision"].is_string());
@@ -287,6 +287,11 @@ fn cards_cover_all_kinds() {
     assert!(agent_tools::call("card", json!({"kind":"alien","id":"x"})).is_err());
 }
 
+/// Conditional retrieval is scope-sensitive and covers meetings and transcript slices.
+///
+/// A different scope yields a different revision, so a foreign token never matches.
+/// `get_meeting` and the new reads carry revisions too. A future `since` hides every
+/// meeting; a past one keeps them.
 #[test]
 fn conditional_reads_short_circuit_and_since_filters_lists() {
     let _tmp = fixture();
@@ -300,7 +305,6 @@ fn conditional_reads_short_circuit_and_since_filters_lists() {
     assert_eq!(data(&repeat)["revision"], json!(revision));
     assert!(data(&repeat).get("items").is_none());
 
-    // A different scope yields a different revision, so a foreign token never matches.
     let alpha = sidenote::core::areas::project_id("Launch");
     let scoped = Access::scoped(ToolScope::Project(alpha));
     let other = call_json("list_meetings", json!({}), &scoped).unwrap();
@@ -311,7 +315,6 @@ fn conditional_reads_short_circuit_and_since_filters_lists() {
         "{mismatched}"
     );
 
-    // get_meeting and the new reads carry revisions too.
     let meeting = agent_tools::call("get_meeting", json!({"id":"100-1"})).unwrap();
     let meeting_revision = data(&meeting)["revision"].as_str().unwrap().to_owned();
     let cached = agent_tools::call(
@@ -327,7 +330,6 @@ fn conditional_reads_short_circuit_and_since_filters_lists() {
     .unwrap();
     assert!(data(&slice)["revision"].is_string(), "{slice}");
 
-    // since in the far future hides every meeting; since in the past keeps them.
     let empty =
         agent_tools::call("list_meetings", json!({"since":"2999-01-01T00:00:00Z"})).unwrap();
     assert_eq!(

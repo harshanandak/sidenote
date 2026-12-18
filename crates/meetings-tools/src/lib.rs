@@ -366,7 +366,7 @@ pub fn text_page(text: &str, offset: Option<usize>, limit: Option<usize>) -> Too
     )
 }
 
-// Bound even unexpected pipeline fields before they reach any transport.
+/// Bound even unexpected pipeline fields before they reach any transport.
 pub fn cap_value(v: &mut Value, budget: &mut usize) -> bool {
     let mut truncated = false;
     match v {

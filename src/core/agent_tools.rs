@@ -420,6 +420,8 @@ fn find_task<'a>(catalog: &'a Catalog, id: &str) -> Option<&'a TaskItem> {
 }
 
 /// People mentioned as participants in authorized meetings or listed in the people store.
+///
+/// Store keys are normalized, so participant names supply display names when available.
 fn people_index(catalog: &Catalog, authorized: Option<&Authorized>) -> BTreeSet<String> {
     let mut names = BTreeSet::new();
     for meeting in &catalog.meetings {
@@ -434,7 +436,6 @@ fn people_index(catalog: &Catalog, authorized: Option<&Authorized>) -> BTreeSet<
     }
     if let Ok(companies) = companies::Companies::load(&state_dir()) {
         for key in companies.catalog.people.keys() {
-            // The store keys are normalized; recover a display name from participants when possible.
             let display = names.iter().find(|name| people::key(name) == *key).cloned();
             if let Some(display) = display {
                 names.insert(display);
@@ -851,6 +852,8 @@ fn fetch_data(a: &meetings_tools::Fetch, access: &Access) -> ToolResult<BackendR
     })
 }
 
+/// Reads one transcript slice. `AllMeetings` and matching `Meeting` scopes load the
+/// requested meeting directly instead of scanning the catalog; mismatches fail closed.
 fn transcript_slice_data(
     a: &meetings_tools::TranscriptSlice,
     access: &Access,
@@ -858,8 +861,6 @@ fn transcript_slice_data(
     let missing = || {
         ToolError::new("Meeting not found. Use search_meetings or list_meetings to obtain an id.")
     };
-    // AllMeetings and a matching Meeting scope need no device-wide scan: scope
-    // resolution for a single existing meeting is the load itself, fail closed.
     let direct = match &access.scope {
         ToolScope::AllMeetings => true,
         ToolScope::Meeting(id) => id == &a.id,
