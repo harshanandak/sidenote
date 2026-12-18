@@ -8,8 +8,11 @@ use sidenote::core::{
 };
 
 #[cfg(test)]
+type RetireRoot = Box<dyn FnOnce() -> PathBuf + Send>;
+
+#[cfg(test)]
 thread_local! {
-    pub(super) static RETIRE_ROOT: std::cell::Cell<Option<Box<dyn FnOnce() -> PathBuf + Send>>> =
+    pub(super) static RETIRE_ROOT: std::cell::Cell<Option<RetireRoot>> =
         const { std::cell::Cell::new(None) };
 }
 
@@ -613,10 +616,17 @@ impl State {
         } else {
             Draft::Primary
         };
-        self.parts_retire_start(Some(draft))
+        self.parts_retire_start(Some(draft), closing)
     }
 
-    fn parts_retire_start(&mut self, draft: Option<Draft>) -> bool {
+    fn parts_retire_start(&mut self, draft: Option<Draft>, closing: bool) -> bool {
+        let refresh = closing.then(|| {
+            (
+                self.scan_tx.clone(),
+                self.refresh_options(),
+                self.waker.clone(),
+            )
+        });
         let confirmed = self
             .hex_confirmed_recording()
             .then(|| hex::recording_id(self))
@@ -632,11 +642,47 @@ impl State {
             return false;
         };
         let has_draft = draft.is_some();
+        let id = m.id.clone();
         #[cfg(test)]
-        let root = RETIRE_ROOT.take().map_or_else(core::state_dir, |get| get());
-        #[cfg(not(test))]
-        let root = core::state_dir();
-        match meeting_parts::retire_start(&root, &m.id, pending_ms, draft) {
+        let get_root = RETIRE_ROOT.take();
+        let retire = move || {
+            #[cfg(test)]
+            let root = get_root.map_or_else(core::state_dir, |get| get());
+            #[cfg(not(test))]
+            let root = core::state_dir();
+            meeting_parts::retire_start(&root, &id, pending_ms, draft)
+        };
+        let outcome = if let Some((scan, options, wake)) = refresh {
+            // A rendezvous ensures even a completion racing the timeout triggers refresh.
+            let (done, result) = mpsc::sync_channel(0);
+            let spawned = thread::Builder::new()
+                .name("live-close-retire".into())
+                .spawn(move || {
+                    if done.send(retire()).is_err() {
+                        if let Some(handle) = scan {
+                            handle.invalidate();
+                            handle.request(options);
+                        }
+                        if let Some(wake) = wake {
+                            wake();
+                        }
+                    }
+                });
+            if spawned.is_err() {
+                return false;
+            }
+            let received = match close_recovery_wait() {
+                Some(limit) => result.recv_timeout(limit).ok(),
+                None => result.recv().ok(),
+            };
+            let Some(outcome) = received else {
+                return false;
+            };
+            outcome
+        } else {
+            retire()
+        };
+        match outcome {
             Ok(Some(saved)) => {
                 if saved.pending_start_ms.is_none() && !saved.parts.is_empty() {
                     if confirmed
@@ -735,7 +781,7 @@ impl State {
         } else {
             live.phase = Phase::Paused;
             live.stopped = Some(Instant::now());
-            self.parts_retire_start(None);
+            self.parts_retire_start(None, false);
         }
     }
 
