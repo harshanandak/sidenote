@@ -69,7 +69,7 @@ pub(crate) fn is_company_ask_key(id: &str) -> bool {
     id.strip_prefix("company-")
         .is_some_and(|digest| digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit()))
 }
-fn checked_path(root: &Path, id: &str) -> io::Result<PathBuf> {
+pub(super) fn checked_path(root: &Path, id: &str) -> io::Result<PathBuf> {
     let valid = id == ALL_KEY
         || is_live_ask_key(id)
         || is_company_ask_key(id)

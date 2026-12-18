@@ -152,6 +152,7 @@ pub struct ChatMessageRecord {
     pub legacy_order: Option<usize>,
 }
 
+#[derive(Serialize, Deserialize)]
 /// Complete hydrated chat thread with sorted messages.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChatThreadFull {
@@ -302,7 +303,7 @@ fn convert_legacy_messages(
         .collect()
 }
 
-fn cmp_rfc3339(a: &str, b: &str) -> std::cmp::Ordering {
+pub(super) fn cmp_rfc3339(a: &str, b: &str) -> std::cmp::Ordering {
     match (
         chrono::DateTime::parse_from_rfc3339(a),
         chrono::DateTime::parse_from_rfc3339(b),
@@ -606,6 +607,94 @@ impl ChatStore {
         })?;
         self.maybe_rebuild_index();
         Ok(meta)
+    }
+
+    pub(super) fn restore_thread(
+        &self,
+        thread: ChatThreadFull,
+    ) -> io::Result<Option<(usize, usize)>> {
+        let id = &thread.meta.id;
+        if !valid_id(id) {
+            return Err(invalid("Invalid chat thread id"));
+        }
+        const BUDGET: usize = super::file_reads::JOURNAL_MAX as usize - 64 * 1024;
+        const CHANGE_OVERHEAD: usize = 128;
+        if let Some(legacy_key) = &thread.meta.promoted_from {
+            super::persistence::checked_path(Path::new(""), legacy_key)?;
+        }
+        for msg in &thread.messages {
+            if &msg.thread_id != id || !valid_id(&msg.msg_id) {
+                return Err(invalid("Invalid chat message identity"));
+            }
+            let key_len = MSG_PREFIX.len() + id.len() + 1 + msg.msg_id.len();
+            let size = serde_json::to_vec(&encode_register(msg)?)?.len() + key_len;
+            if size + CHANGE_OVERHEAD > BUDGET {
+                return Err(invalid("Chat message is too large to restore"));
+            }
+        }
+        if thread.meta.deleted {
+            return Ok(None);
+        }
+        let mut messages = thread.messages.into_iter().peekable();
+        let mut totals = (0, 0);
+        loop {
+            let mut deleted = false;
+            sync_state::update_checked_complete(
+                &self.root,
+                &bucket_store(id),
+                |bucket: &mut BucketStore| {
+                    let key = format!("{META_PREFIX}{id}");
+                    let mut used = 0;
+                    match bucket.get(&key) {
+                        Some(raw) => {
+                            let mut reg = decode::<ChatThreadMeta>(raw)?;
+                            if reg.data.deleted {
+                                deleted = true;
+                                return Ok(());
+                            }
+                            if thread.meta.local_locked && !reg.data.local_locked {
+                                reg.data.local_locked = true;
+                                let meta = serde_json::to_value(&reg)?;
+                                used =
+                                    serde_json::to_vec(&meta)?.len() + key.len() + CHANGE_OVERHEAD;
+                                bucket.insert(key, meta);
+                            }
+                        }
+                        None => {
+                            let meta = encode_register(&thread.meta)?;
+                            used = serde_json::to_vec(&meta)?.len() + key.len() + CHANGE_OVERHEAD;
+                            bucket.insert(key, meta);
+                            totals.0 += 1;
+                        }
+                    }
+                    while let Some(msg) = messages.peek() {
+                        let key = format!("{MSG_PREFIX}{id}:{}", msg.msg_id);
+                        if let std::collections::btree_map::Entry::Vacant(entry) = bucket.entry(key)
+                        {
+                            let value = encode_register(msg)?;
+                            let size = serde_json::to_vec(&value)?.len()
+                                + entry.key().len()
+                                + CHANGE_OVERHEAD;
+                            if used > 0 && used + size > BUDGET {
+                                break;
+                            }
+                            entry.insert(value);
+                            used += size;
+                            totals.1 += 1;
+                        }
+                        messages.next();
+                    }
+                    Ok(())
+                },
+                |_| Ok(()),
+            )?;
+            if deleted {
+                return Ok(None);
+            }
+            if messages.peek().is_none() {
+                return Ok(Some(totals));
+            }
+        }
     }
 
     fn load_meta(&self, thread_id: &str) -> io::Result<Option<ChatThreadMeta>> {

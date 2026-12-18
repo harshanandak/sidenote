@@ -118,6 +118,7 @@ fn headless_args(args: impl IntoIterator<Item = String>) -> bool {
                 | "--frames"
                 | "--video"
                 | "--strip"
+                | "--export-chats"
                 | "--list-scenes"
                 | "--help"
         )
