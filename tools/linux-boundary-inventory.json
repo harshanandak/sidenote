@@ -147,6 +147,8 @@
 
   "src/core/import/hex_folder/tests.rs": "c06bd0ca62641477237e539ad31b62735c5868f85c3c7598cec7603d003c1de7",
 
+  "src/core/knowledge_index/tests.rs": "ff465e590da75189839af5b27918ed09d4e402aae66578a556754571d44febda",
+
   "src/core/launch_snapshot.rs": "55870c76f4e31a1e9cad7305541863e1b38614ccd6bd1688786e88713eab26b7",
 
   "src/core/lid/anuvani.rs": "bd96ac349e7f779fd745b2d73a0d8d4e2991cc533fba1a185280d3efbac71900",
