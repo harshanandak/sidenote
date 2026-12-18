@@ -478,7 +478,7 @@ impl ChatStore {
         let store_name = bucket_store(thread_id);
         let meta_key = format!("{META_PREFIX}{thread_id}");
         let msg_key = format!("{MSG_PREFIX}{thread_id}:{msg_id}");
-        let legacy_seed = self.legacy_all_seed(thread_id)?;
+        let legacy_seed = self.legacy_seed_if_meta_absent(thread_id)?;
         sync_state::update_checked(&self.root, &store_name, |bucket: &mut BucketStore| {
             let mut reg = meta_or_legacy_seed(bucket, &meta_key, legacy_seed.as_ref())?;
             if reg.data.deleted {
@@ -510,7 +510,7 @@ impl ChatStore {
         let store_name = bucket_store(thread_id);
         let meta_key = format!("{META_PREFIX}{thread_id}");
         let mut updated = None;
-        let legacy_seed = self.legacy_all_seed(thread_id)?;
+        let legacy_seed = self.legacy_seed_if_meta_absent(thread_id)?;
         sync_state::update_checked(&self.root, &store_name, |bucket: &mut BucketStore| {
             let mut reg = meta_or_legacy_seed(bucket, &meta_key, legacy_seed.as_ref())?;
             change(&mut reg.data)?;
@@ -664,6 +664,16 @@ impl ChatStore {
     /// Meta to persist lazily when a mutation targets the synthesized legacy thread.
     fn legacy_all_seed(&self, thread_id: &str) -> io::Result<Option<ChatThreadMeta>> {
         Ok(self.synthesize_legacy_all(thread_id)?.map(|t| t.meta))
+    }
+
+    /// Seed for a mutation, read from the legacy `all.json` only when no chat meta key is
+    /// persisted, so an unreadable or oversized legacy store never blocks an existing thread.
+    fn legacy_seed_if_meta_absent(&self, thread_id: &str) -> io::Result<Option<ChatThreadMeta>> {
+        let bucket: BucketStore = sync_state::load(&self.root, &bucket_store(thread_id))?;
+        if bucket.contains_key(&format!("{META_PREFIX}{thread_id}")) {
+            return Ok(None);
+        }
+        self.legacy_all_seed(thread_id)
     }
 
     /// Loads one thread and its messages, merging any continuous legacy messages if promoted.
@@ -1126,6 +1136,53 @@ mod tests {
             }
             assert!(persisted_meta_exists(&store, &id));
         }
+    }
+
+    /// Pushes the legacy `all.json` store past the byte limit so any read of it fails.
+    fn oversize_legacy_all(root: &std::path::Path) {
+        let file = fs::File::create(root.join("all.json")).unwrap();
+        file.set_len(crate::core::file_reads::STORE_MAX + 1)
+            .unwrap();
+    }
+
+    #[test]
+    fn persisted_legacy_thread_mutates_when_legacy_store_is_unreadable() {
+        let (dir, store, id) = legacy_only_store();
+        store.set_pinned(&id, true).unwrap();
+        oversize_legacy_all(dir.path());
+        assert!(
+            StateStore::new(dir.path().to_path_buf())
+                .load(super::super::ALL_KEY)
+                .is_err(),
+            "the legacy store must be unreadable for this test to mean anything"
+        );
+        assert_eq!(
+            store.rename_thread(&id, "Renamed").unwrap().title,
+            "Renamed"
+        );
+        assert!(store.set_archived(&id, true).unwrap().archived);
+        store
+            .append_message(
+                &id,
+                ChatRole::Assistant,
+                "Reply".into(),
+                MessageStatus::Complete,
+                MessageProvenance::default(),
+                Vec::new(),
+            )
+            .unwrap();
+        assert!(store.delete_thread(&id).unwrap().deleted);
+        let err = store
+            .append_message(
+                &id,
+                ChatRole::User,
+                "again".into(),
+                MessageStatus::Complete,
+                MessageProvenance::default(),
+                Vec::new(),
+            )
+            .unwrap_err();
+        assert!(err.to_string().contains("deleted"));
     }
 
     #[test]
