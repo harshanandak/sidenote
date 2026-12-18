@@ -76,7 +76,7 @@ static INDEX: Mutex<Option<KnowledgeIndex>> = Mutex::new(None);
 pub fn with_fresh<T>(
     roots: &Roots,
     build: impl FnOnce() -> Result<Built, String>,
-    read: impl FnOnce(View<'_>) -> Result<T, String>,
+    mut read: impl FnMut(View<'_>) -> Result<T, String>,
 ) -> Result<T, String> {
     let path = KnowledgeIndex::path_in(&roots.state);
     let mut slot = INDEX.lock().unwrap_or_else(|e| e.into_inner());
@@ -102,10 +102,25 @@ pub fn with_fresh<T>(
             .flatten()
             .and_then(|w| serde_json::from_str(&w).ok())
             .unwrap_or_default();
-        return read(View {
+        let result = read(View {
             index,
             warnings,
             refreshed: false,
+        });
+        let Err(error) = result else {
+            return result;
+        };
+        if index.is_intact() {
+            return Err(error);
+        }
+        let mut reopened = slot.take().unwrap().rebuild().map_err(|e| e.to_string())?;
+        let built = build()?;
+        sync(&mut reopened, &built, stamp.as_deref()).map_err(|e| e.to_string())?;
+        *slot = Some(reopened);
+        return read(View {
+            index: slot.as_ref().unwrap(),
+            warnings: built.warnings,
+            refreshed: true,
         });
     }
     let built = build()?;

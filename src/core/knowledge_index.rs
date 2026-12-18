@@ -292,6 +292,13 @@ impl KnowledgeIndex {
         &self.path
     }
 
+    /// Whether SQLite's quick check finds the file intact.
+    pub fn is_intact(&self) -> bool {
+        self.conn
+            .query_row("PRAGMA quick_check(1)", [], |r| r.get::<_, String>(0))
+            .is_ok_and(|result| result == "ok")
+    }
+
     pub fn meta(&self, key: &str) -> Result<Option<String>> {
         Ok(self
             .conn

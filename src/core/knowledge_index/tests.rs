@@ -461,3 +461,133 @@ fn fresh_reads_skip_the_catalog_build_until_files_change() {
     assert_eq!(read(true), "second version");
     assert_eq!(builds.get(), 3);
 }
+
+/// A corrupt data page under a still-readable stamp is rebuilt and read once more.
+#[test]
+fn corrupt_fresh_reads_rebuild_from_the_catalog_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let roots = Roots {
+        state: dir.path().join("state"),
+        meetings: dir.path().join("meetings"),
+        peers: dir.path().join("peers"),
+        generation: None,
+    };
+    fs::create_dir_all(roots.meetings.join("1")).unwrap();
+    fs::write(roots.meetings.join("1/summary.json"), "v1").unwrap();
+    let body = format!(
+        "corruption recovery token {}",
+        "long transcript ".repeat(600)
+    );
+    let builds = Cell::new(0);
+    let reads = Cell::new(0);
+    let run = || {
+        with_fresh(
+            &roots,
+            || {
+                builds.set(builds.get() + 1);
+                Ok(Built {
+                    sources: vec![meeting("1", 0, "Weekly", &body)],
+                    warnings: vec![],
+                    meta: vec![],
+                })
+            },
+            |view| {
+                reads.set(reads.get() + 1);
+                let hit = view
+                    .index
+                    .search("corruption recovery", &[Kind::Meeting])
+                    .map_err(|e| e.to_string())?
+                    .into_iter()
+                    .next()
+                    .ok_or("missing corruption recovery hit")?;
+                Ok((hit.body, view.refreshed))
+            },
+        )
+    };
+    let (initial, refreshed) = run().unwrap();
+    assert!(refreshed);
+    assert_eq!(initial, body);
+    let (cached, refreshed) = run().unwrap();
+    assert!(!refreshed);
+    assert_eq!(cached, body);
+    assert_eq!(builds.get(), 1);
+    assert_eq!(reads.get(), 2);
+
+    let parked = Roots {
+        state: dir.path().join("parked-state"),
+        meetings: dir.path().join("parked-meetings"),
+        peers: dir.path().join("parked-peers"),
+        generation: None,
+    };
+    with_fresh(
+        &parked,
+        || {
+            Ok(Built {
+                sources: vec![],
+                warnings: vec![],
+                meta: vec![],
+            })
+        },
+        |_| Ok(()),
+    )
+    .unwrap();
+
+    let path = KnowledgeIndex::path_in(&roots.state);
+    let (page_size, overflow_page, saved_stamp) = {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+            .unwrap();
+        assert_eq!(
+            fs::metadata(wal_path(&path)).map(|m| m.len()).unwrap_or(0),
+            0
+        );
+        let page_size = conn
+            .pragma_query_value(None, "page_size", |r| r.get::<_, i64>(0))
+            .unwrap();
+        let overflow_page = conn
+            .query_row(
+                "SELECT pageno FROM dbstat \
+                 WHERE name = 'fields' AND pagetype = 'overflow' ORDER BY pageno LIMIT 1",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap();
+        let saved_stamp: String = conn
+            .query_row("SELECT value FROM meta WHERE key = 'inventory'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        (page_size, overflow_page, saved_stamp)
+    };
+    assert_eq!(saved_stamp, roots.stamp().unwrap());
+
+    let mut bytes = fs::read(&path).unwrap();
+    let start = (overflow_page as usize - 1) * page_size as usize;
+    bytes[start..start + page_size as usize].fill(0xff);
+    fs::write(&path, bytes).unwrap();
+
+    {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        let still_readable: String = conn
+            .query_row("SELECT value FROM meta WHERE key = 'inventory'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(still_readable, saved_stamp);
+        let intact = conn
+            .query_row("PRAGMA quick_check(1)", [], |r| r.get::<_, String>(0))
+            .is_ok_and(|result| result == "ok");
+        assert!(!intact);
+    }
+
+    let (recovered, refreshed) = run().unwrap();
+    assert!(refreshed);
+    assert_eq!(recovered, body);
+    assert_eq!(builds.get(), 2);
+    assert_eq!(reads.get(), 4);
+    let (after, refreshed) = run().unwrap();
+    assert!(!refreshed);
+    assert_eq!(after, body);
+    assert_eq!(builds.get(), 2);
+    assert_eq!(reads.get(), 5);
+}
