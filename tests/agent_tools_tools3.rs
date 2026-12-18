@@ -853,3 +853,164 @@ fn scoped_daily_check_excludes_global_diagnostics_and_foreign_references() {
         assert!(!scoped.to_string().contains(forbidden), "{scoped}");
     }
 }
+
+#[test]
+fn checkpoint_is_fixed_until_the_last_page() {
+    let _tmp = fixture();
+    let first = agent_tools::call("list_meetings", json!({"limit":1})).unwrap();
+    assert!(data(&first).get("nextSince").is_none());
+    let before = chrono::Utc::now();
+    std::thread::sleep(std::time::Duration::from_millis(15));
+    for id in ["100-1", "200-1"] {
+        write(
+            &sidenote::core::meetings_dir().join(id).join("notes.md"),
+            "later",
+        );
+    }
+    let last = agent_tools::call(
+        "list_meetings",
+        json!({"limit":1,"cursor":data(&first)["nextCursor"]}),
+    )
+    .unwrap();
+    let stamp = data(&last)["nextSince"].as_str().unwrap();
+    assert!(chrono::DateTime::parse_from_rfc3339(stamp).unwrap() <= before);
+    let delta = agent_tools::call("list_meetings", json!({"since":stamp})).unwrap();
+    assert_eq!(data(&delta)["items"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn submillisecond_file_and_empty_checkpoint_round_trip() {
+    let _tmp = fixture();
+    let path = sidenote::core::meetings_dir().join("100-1/notes.md");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap();
+    let at = std::time::UNIX_EPOCH + std::time::Duration::new(now.as_secs() + 1, 123_456_700);
+    fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(at)
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(1150));
+    let first = agent_tools::call("list_meetings", json!({})).unwrap();
+    let stamp = &data(&first)["nextSince"];
+    let empty = agent_tools::call("list_meetings", json!({"since":stamp})).unwrap();
+    assert_eq!(data(&empty)["items"], json!([]));
+    assert_eq!(&data(&empty)["nextSince"], stamp);
+    let exact = "2999-01-01T00:00:00.123456789Z";
+    let empty = agent_tools::call("list_meetings", json!({"since":exact})).unwrap();
+    assert_eq!(data(&empty)["nextSince"], exact);
+}
+
+#[test]
+fn search_only_returns_changed_entities() {
+    let _tmp = fixture();
+    for (kind, query) in [
+        ("person", "Alex"),
+        ("organization", "Acme"),
+        ("project", "Launch"),
+    ] {
+        let search = |since: &str| {
+            agent_tools::call(
+                "search",
+                json!({"query":query,"kinds":[kind],"since":since}),
+            )
+            .unwrap()
+        };
+        let first = search("2000-01-01T00:00:00Z");
+        assert!(
+            !data(&first)["items"].as_array().unwrap().is_empty(),
+            "{first}"
+        );
+        assert_eq!(
+            data(&search(data(&first)["nextSince"].as_str().unwrap()))["items"],
+            json!([])
+        );
+    }
+    let store = sidenote::core::TaskStore::default();
+    let since = chrono::Utc::now().to_rfc3339();
+    store
+        .update_org("org-1", |org| org.name = "Changed org".into())
+        .unwrap();
+    store.add_project("Changed project").unwrap();
+    for kind in ["organization", "project"] {
+        let result = agent_tools::call(
+            "search",
+            json!({"query":"Changed","kinds":[kind],"since":since}),
+        )
+        .unwrap();
+        assert_eq!(
+            data(&result)["items"].as_array().unwrap().len(),
+            1,
+            "{result}"
+        );
+        assert_ne!(data(&result)["nextSince"], since);
+    }
+}
+
+#[test]
+fn ticking_a_task_advances_search_and_list() {
+    let _tmp = fixture();
+    let since = chrono::Utc::now().to_rfc3339();
+    sidenote::core::StateStore::default()
+        .set_tick("100-1", "Send release", true)
+        .unwrap();
+    for (tool, args) in [
+        ("list_tasks", json!({"since":since,"status":"all"})),
+        (
+            "search",
+            json!({"query":"Send release","kinds":["task"],"since":since}),
+        ),
+    ] {
+        let result = agent_tools::call(tool, args).unwrap();
+        assert!(
+            data(&result)["items"].to_string().contains("Send release"),
+            "{result}"
+        );
+        assert_ne!(data(&result)["nextSince"], since);
+    }
+}
+
+#[test]
+fn migrated_memory_uses_matched_record_and_proposal_times() {
+    let _tmp = fixture();
+    let store = sidenote::core::memory::MemoryStore::default();
+    store
+        .accept_migration(&store.preview_migration().unwrap().source_fingerprint)
+        .unwrap();
+    let staged = agent_tools::call(
+        "propose_memory",
+        json!({"text":"Remember launch","reason":"planning","source_meeting_id":"100-1"}),
+    )
+    .unwrap();
+    let id = data(&staged)["id"].as_str().unwrap();
+    let since = chrono::Utc::now().to_rfc3339();
+    store.accept_proposal(id).unwrap();
+    let proposals =
+        agent_tools::call("get_memory", json!({"scope":"proposals","since":since})).unwrap();
+    assert_eq!(data(&proposals)["items"][0]["id"], id);
+    assert_ne!(data(&proposals)["nextSince"], since);
+    let record = store
+        .snapshot()
+        .unwrap()
+        .0
+        .records
+        .into_iter()
+        .find(|r| r.text.as_deref() == Some("Remember launch"))
+        .unwrap();
+    let since = chrono::Utc::now().to_rfc3339();
+    store.edit_record(&record.id, "Edited launch").unwrap();
+    for scope in ["company", "records"] {
+        let result = agent_tools::call(
+            "get_memory",
+            json!({"scope":scope,"query":"Edited launch","since":since}),
+        )
+        .unwrap();
+        assert!(
+            data(&result)["items"].to_string().contains("Edited launch"),
+            "{result}"
+        );
+        assert_ne!(data(&result)["nextSince"], since);
+    }
+}

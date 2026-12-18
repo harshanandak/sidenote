@@ -26,6 +26,7 @@ struct Catalog {
     pipeline: Pipeline,
     projects: Projects,
     warnings: Vec<String>,
+    ticks: HashMap<String, Change>,
     overrides_changed: Option<chrono::DateTime<chrono::Utc>>,
     local_device: String,
 }
@@ -34,13 +35,19 @@ impl Catalog {
         let (meetings, mut warnings) = scan();
         let store = TaskStore::default();
         let projects = read(store.load_projects())?;
-        let overrides_changed =
-            checked_changed(&state_dir().join("task-overrides.json"), &mut warnings);
+        let mut ticks = HashMap::new();
+        let overrides_changed = store_changed("task-overrides.json").map_err(|e| e.to_string())?;
         let overrides = read(store.load_overrides())?;
         let settings = read(store.load_settings())?;
         let pipeline = super::tasks::load_pipeline_reporting(&meetings, &mut warnings);
         let mut checked = HashMap::new();
         for meeting in meetings.iter().filter(|m| !m.summary.todo.is_empty()) {
+            ticks.insert(
+                meeting.id.clone(),
+                read(StateStore::default().tick_times(&meeting.id))?
+                    .into_values()
+                    .max(),
+            );
             checked.insert(
                 meeting.id.clone(),
                 read(StateStore::default().load(&meeting.id))?.checked,
@@ -56,6 +63,7 @@ impl Catalog {
             pipeline,
             projects,
             warnings,
+            ticks,
             overrides_changed,
             local_device: read(super::device::DeviceSettings::read_in(&state_dir()))?.name,
         })
@@ -715,21 +723,52 @@ fn changed_after(
     }
 }
 
-fn rfc3339(time: chrono::DateTime<chrono::Utc>) -> String {
-    time.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+type Change = Option<chrono::DateTime<chrono::Utc>>;
+
+fn store_changed(store: &str) -> ToolResult<Change> {
+    let root = state_dir();
+    let journal = read(super::sync_state::stamps(&root, store))?
+        .into_values()
+        .max()
+        .and_then(|ns| i64::try_from(ns).ok())
+        .map(chrono::DateTime::from_timestamp_nanos);
+    Ok(file_changed(&root.join(store)).max(journal))
 }
 
-/// Watermark for the next `since` argument: the newest change across the filtered
-/// rows, or the incoming watermark when nothing matched. Empty unfiltered lists
-/// carry none, so identical calls keep one stable revision.
+fn task_changed(catalog: &Catalog, t: &TaskItem) -> Change {
+    catalog
+        .meetings
+        .iter()
+        .find(|m| m.id == t.meeting_id)
+        .and_then(meeting_changed)
+        .max(catalog.overrides_changed)
+        .max(catalog.ticks.get(&t.meeting_id).copied().flatten())
+}
+
+fn project_changed(catalog: &Catalog) -> ToolResult<Change> {
+    Ok(store_changed("projects.json")?
+        .max(catalog.overrides_changed)
+        .max(catalog.meetings.iter().filter_map(meeting_changed).max()))
+}
+
 fn next_since(
-    newest: Option<chrono::DateTime<chrono::Utc>>,
+    newest: Change,
     since: Option<chrono::DateTime<chrono::FixedOffset>>,
+    start: chrono::DateTime<chrono::Utc>,
 ) -> Option<String> {
-    if let Some(newest) = newest {
-        return Some(rfc3339(newest));
-    }
-    since.map(|since| since.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
+    newest
+        .map(|t| t.min(start))
+        .max(since.map(|t| t.to_utc()))
+        .map(|t| {
+            t.to_rfc3339_opts(
+                if t.timestamp_subsec_nanos().is_multiple_of(1_000_000) {
+                    chrono::SecondsFormat::Millis
+                } else {
+                    chrono::SecondsFormat::Nanos
+                },
+                true,
+            )
+        })
 }
 
 /// Visible task id shared by list_tasks rows, search results and task cards.
@@ -1030,6 +1069,7 @@ fn card_data(a: &meetings_tools::Card, access: &Access) -> ToolResult<BackendRes
 }
 
 fn search_rows(a: &meetings_tools::Search, access: &Access) -> ToolResult<BackendResponse> {
+    let start_time = chrono::Utc::now();
     let since = meetings_tools::since_time(a.since.as_deref())?;
     let catalog = Catalog::load()?;
     let authorized = authorize(access, &catalog)?;
@@ -1073,7 +1113,20 @@ fn search_rows(a: &meetings_tools::Search, access: &Access) -> ToolResult<Backen
             if super::search::match_ranges(&name, query).is_empty() {
                 continue;
             }
+            let changed = catalog
+                .meetings
+                .iter()
+                .filter(|m| {
+                    m.summary.people.iter().any(|p| p.trim() == name)
+                        && authorized.as_ref().is_none_or(|a| a.meeting(&m.id))
+                })
+                .filter_map(meeting_changed)
+                .max();
             let key = people::key(&name);
+            if !changed_after(changed, since) {
+                continue;
+            }
+            newest = newest.max(changed);
             rows.push((
                 format!("person:{key}"),
                 json!({"id": format!("person:{key}"), "kind": "person", "title": name,
@@ -1086,6 +1139,7 @@ fn search_rows(a: &meetings_tools::Search, access: &Access) -> ToolResult<Backen
         && let Ok(companies) = companies::Companies::load(&state_dir())
         && let Ok(orgs) = orgs::OrgsSnapshot::load(&state_dir())
     {
+        let changed = store_changed(orgs::ORGS_STORE)?;
         for (id, record) in &orgs.orgs {
             let (canonical, conflict) = orgs.resolve_org_id(id);
             if conflict
@@ -1106,6 +1160,10 @@ fn search_rows(a: &meetings_tools::Search, access: &Access) -> ToolResult<Backen
             if super::search::match_ranges(&text, query).is_empty() {
                 continue;
             }
+            if !changed_after(changed, since) {
+                continue;
+            }
+            newest = newest.max(changed);
             rows.push((
                 format!("organization:{id}"),
                 json!({"id": format!("organization:{id}"), "kind": "organization",
@@ -1127,10 +1185,15 @@ fn search_rows(a: &meetings_tools::Search, access: &Access) -> ToolResult<Backen
         }
         names.sort();
         names.dedup();
+        let changed = project_changed(&catalog)?;
         for name in names {
             if super::search::match_ranges(&name, query).is_empty() {
                 continue;
             }
+            if !changed_after(changed, since) {
+                continue;
+            }
+            newest = newest.max(changed);
             rows.push((
                 format!("project:{name}"),
                 json!({"id": format!("project:{name}"), "kind": "project", "title": name,
@@ -1150,12 +1213,7 @@ fn search_rows(a: &meetings_tools::Search, access: &Access) -> ToolResult<Backen
             if super::search::match_ranges(&text, query).is_empty() {
                 continue;
             }
-            let changed = catalog
-                .meetings
-                .iter()
-                .find(|m| m.id == t.meeting_id)
-                .and_then(meeting_changed)
-                .max(catalog.overrides_changed);
+            let changed = task_changed(&catalog, t);
             if !changed_after(changed, since) {
                 continue;
             }
@@ -1173,7 +1231,7 @@ fn search_rows(a: &meetings_tools::Search, access: &Access) -> ToolResult<Backen
     Ok(BackendResponse::Rows {
         rows,
         warnings,
-        next_since: next_since(newest, since),
+        next_since: next_since(newest, since, start_time),
     })
 }
 
@@ -1310,6 +1368,7 @@ fn meetings_rows(a: &meetings_tools::Filter, access: &Access) -> ToolResult<Back
     let query = nonblank(a.query.clone());
     let from = date_bound(a.from.as_deref())?;
     let to = date_bound(a.to.as_deref())?;
+    let start_time = chrono::Utc::now();
     let since = meetings_tools::since_time(a.since.as_deref())?;
     if matches!(access.scope, ToolScope::AllMeetings) {
         return Ok(indexed(|view| {
@@ -1378,7 +1437,7 @@ fn meetings_rows(a: &meetings_tools::Filter, access: &Access) -> ToolResult<Back
             Ok(BackendResponse::Rows {
                 rows,
                 warnings: view.warnings,
-                next_since: next_since(newest, since),
+                next_since: next_since(newest, since, start_time),
             })
         })?);
     }
@@ -1442,7 +1501,7 @@ fn meetings_rows(a: &meetings_tools::Filter, access: &Access) -> ToolResult<Back
     Ok(BackendResponse::Rows {
         rows,
         warnings: catalog.warnings,
-        next_since: next_since(newest, since),
+        next_since: next_since(newest, since, start_time),
     })
 }
 
@@ -1528,6 +1587,7 @@ fn meeting_data(a: &meetings_tools::GetMeeting, access: &Access) -> ToolResult<B
 
 fn task_rows(a: &meetings_tools::Tasks, access: &Access) -> ToolResult<BackendResponse> {
     let status = a.status.as_deref().unwrap_or("open");
+    let start_time = chrono::Utc::now();
     let since = meetings_tools::since_time(a.since.as_deref())?;
     let catalog = Catalog::load()?;
     let authorized = authorize(access, &catalog)?;
@@ -1547,16 +1607,7 @@ fn task_rows(a: &meetings_tools::Tasks, access: &Access) -> ToolResult<BackendRe
                 && a.meeting_id.as_ref().is_none_or(|id| t.meeting_id == *id)
         })
         .filter(|t| {
-            let changed = if t.manual {
-                None
-            } else {
-                catalog
-                    .meetings
-                    .iter()
-                    .find(|m| m.id == t.meeting_id)
-                    .and_then(meeting_changed)
-            }
-            .max(catalog.overrides_changed);
+            let changed = task_changed(&catalog, t);
             let keep = changed_after(changed, since);
             if keep {
                 newest = newest.max(changed);
@@ -1577,11 +1628,12 @@ fn task_rows(a: &meetings_tools::Tasks, access: &Access) -> ToolResult<BackendRe
     Ok(BackendResponse::Rows {
         rows,
         warnings: catalog.warnings,
-        next_since: next_since(newest, since),
+        next_since: next_since(newest, since, start_time),
     })
 }
 
 fn team_rows(a: &meetings_tools::Page, access: &Access) -> ToolResult<BackendResponse> {
+    let start_time = chrono::Utc::now();
     let since = meetings_tools::since_time(a.since.as_deref())?;
     if ask_scope_of(&access.scope).is_some() {
         let catalog = Catalog::load()?;
@@ -1589,12 +1641,12 @@ fn team_rows(a: &meetings_tools::Page, access: &Access) -> ToolResult<BackendRes
         return Ok(BackendResponse::Rows {
             rows: Vec::new(),
             warnings: catalog.warnings,
-            next_since: next_since(None, since),
+            next_since: next_since(None, since, start_time),
         });
     }
     let teams = read(TaskStore::default().load_teams())?;
-    let changed = file_changed(&state_dir().join("teams.json"));
-    let keep = changed_after(changed, since);
+    let changed = store_changed("teams.json")?;
+    let keep = !teams.teams.is_empty() && changed_after(changed, since);
     let mut rows: Vec<_> = teams
         .teams
         .into_iter()
@@ -1605,7 +1657,7 @@ fn team_rows(a: &meetings_tools::Page, access: &Access) -> ToolResult<BackendRes
     Ok(BackendResponse::Rows {
         rows,
         warnings: Vec::new(),
-        next_since: next_since(keep.then_some(changed).flatten(), since),
+        next_since: next_since(keep.then_some(changed).flatten(), since, start_time),
     })
 }
 
@@ -1618,9 +1670,20 @@ fn memory_changed_text(value: Option<&str>) -> Option<chrono::DateTime<chrono::U
 }
 
 fn memory_rows(a: &meetings_tools::Memory, access: &Access) -> ToolResult<BackendResponse> {
+    let start_time = chrono::Utc::now();
     let since = meetings_tools::since_time(a.since.as_deref())?;
     let store = MemoryStore::default();
     let (file, company) = read(store.snapshot())?;
+    let company_changed = if file.migration.is_some() {
+        store_changed("memory/records.json")?.max(
+            file.records
+                .iter()
+                .filter_map(|r| memory_changed_text(Some(&r.updated_at)))
+                .max(),
+        )
+    } else {
+        file_changed(&state_dir().join("memory/company.md"))
+    };
     let warnings = super::sync_state::reconcile(&state_dir());
     let query = a.query.clone().unwrap_or_default().to_lowercase();
     let projects = read(super::TaskStore::default().load_projects())?;
@@ -1634,11 +1697,7 @@ fn memory_rows(a: &meetings_tools::Memory, access: &Access) -> ToolResult<Backen
     };
     let mut rows: Vec<(String, Value)> = match a.scope.as_str() {
         "company" if authorized.is_some() => Vec::new(),
-        "company"
-            if !changed_after(file_changed(&state_dir().join("memory/company.md")), since) =>
-        {
-            Vec::new()
-        }
+        "company" if !changed_after(company_changed, since) => Vec::new(),
         "company" => company
             .split("\n\n")
             .enumerate()
@@ -1724,19 +1783,24 @@ fn memory_rows(a: &meetings_tools::Memory, access: &Access) -> ToolResult<Backen
         });
     }
     rows.sort_by(|a, b| a.0.cmp(&b.0));
-    let newest = ["memory/records.json", "memory/company.md"]
+    let newest = rows
         .iter()
-        .filter_map(|file| file_changed(&state_dir().join(file)))
-        .max()
-        .filter(|_| !rows.is_empty());
+        .filter_map(|(_, v)| match a.scope.as_str() {
+            "company" => company_changed,
+            "records" => memory_changed_text(v["updated_at"].as_str()),
+            _ => memory_changed_text(v["created_at"].as_str())
+                .max(memory_changed_text(v["decided_at"].as_str())),
+        })
+        .max();
     Ok(BackendResponse::Rows {
         rows,
         warnings,
-        next_since: next_since(newest, since),
+        next_since: next_since(newest, since, start_time),
     })
 }
 
 fn project_rows(a: &meetings_tools::Page, access: &Access) -> ToolResult<BackendResponse> {
+    let start_time = chrono::Utc::now();
     let since = meetings_tools::since_time(a.since.as_deref())?;
     let catalog = Catalog::load()?;
     let authorized = authorize(access, &catalog)?;
@@ -1753,13 +1817,8 @@ fn project_rows(a: &meetings_tools::Page, access: &Access) -> ToolResult<Backend
     }
     names.sort();
     names.dedup();
-    let root = state_dir();
-    let journal = read(super::sync_state::stamps(&root, "projects.json"))?
-        .into_values()
-        .max()
-        .map(|ns| chrono::DateTime::from_timestamp_nanos(ns as i64));
-    let changed = file_changed(&root.join("projects.json")).max(journal);
-    let keep = changed_after(changed, since);
+    let changed = project_changed(&catalog)?;
+    let keep = !names.is_empty() && changed_after(changed, since);
     let rows = names
         .into_iter()
         .filter(|_| keep)
@@ -1768,7 +1827,7 @@ fn project_rows(a: &meetings_tools::Page, access: &Access) -> ToolResult<Backend
     Ok(BackendResponse::Rows {
         rows,
         warnings: catalog.warnings,
-        next_since: next_since(keep.then_some(changed).flatten(), since),
+        next_since: next_since(keep.then_some(changed).flatten(), since, start_time),
     })
 }
 
@@ -2072,6 +2131,7 @@ mod tests {
             pipeline,
             projects,
             warnings: vec![],
+            ticks: HashMap::new(),
             overrides_changed: None,
             local_device: "Laptop".into(),
         }
