@@ -41,6 +41,7 @@ fn sig(src: &str, d: D, k: K, ev: impl Into<String>) -> ParticipantSignal {
 fn push_org(out: &mut Vec<ParticipantSignal>, src: &str, email: &str, ctx: &SignalContext<'_>) {
     if let Some(dom) = denylists::org_domain(email)
         && let Some(org) = ctx.org_domains.get(&dom)
+        && let Some(email) = denylists::canonical_email(email)
     {
         let mut s = sig(
             src,
@@ -48,7 +49,7 @@ fn push_org(out: &mut Vec<ParticipantSignal>, src: &str, email: &str, ctx: &Sign
             K::EmailDomainOrg,
             format!("domain:{dom}"),
         );
-        s.candidate_email = Some(email.to_ascii_lowercase());
+        s.candidate_email = Some(email);
         s.candidate_org = Some(org.clone());
         out.push(s);
     }
@@ -91,7 +92,9 @@ impl ParticipantSignalSource for HexManifestSignalSource {
             }
             let name = row["name"].as_str().and_then(speakers::clean_name);
             if let Some(email) = raw_email {
-                let norm = email.trim().to_ascii_lowercase();
+                let Some(norm) = denylists::canonical_email(email) else {
+                    continue;
+                };
                 for dec in [D::SpeakerTurn, D::Attendance] {
                     let ev = format!("manifest_email:{id}");
                     let mut s = sig(src, dec, K::TrustedSpeakerEmail, ev);
@@ -145,7 +148,7 @@ impl ParticipantSignalSource for CalendarAndImportSource {
             let clean = name.and_then(speakers::clean_name);
             if let Some(email) = email {
                 let mut s = sig(src, D::Attendance, K::TrustedSpeakerEmail, "calendar_email");
-                s.candidate_email = Some(email.trim().to_ascii_lowercase());
+                s.candidate_email = denylists::canonical_email(email);
                 s.candidate_name = clean;
                 out.push(s);
                 push_org(&mut out, src, email, ctx);
@@ -184,7 +187,7 @@ impl ParticipantSignalSource for TranscriptCueScanner {
             if REPORTED_OR_NEGATED.split('|').any(|f| lower.contains(f)) {
                 continue;
             }
-            if let Some(name) = extract_self_intro(&clean, &lower) {
+            if let Some(name) = extract_self_intro(&clean) {
                 let k = name_kind(&name, K::TranscriptSelfIntroFull);
                 let mut s = sig(src, D::SpeakerTurn, k, "self_intro");
                 s.target_speaker = Some(sp.to_owned());
@@ -292,11 +295,11 @@ fn read_raw_speakers(folder: &Path) -> Vec<(u64, String)> {
         .collect()
 }
 
+/// Drops quoted speech; a single-quote closer followed by a letter is an apostrophe ("Priya’s").
 fn strip_quoted(text: &str) -> String {
     let (mut out, mut quote, mut prev) = (String::with_capacity(text.len()), None, ' ');
     let mut chars = text.chars().peekable();
     while let Some(ch) = chars.next() {
-        // A single-quote closer followed by a letter is an apostrophe ("Priya’s"), not the end.
         let ends_word = !chars.peek().is_some_and(|c| c.is_alphanumeric());
         match quote {
             Some('"') if ch == '"' => quote = None,
@@ -325,10 +328,9 @@ fn extract_mentions(out: &mut Vec<ParticipantSignal>, src: &str, sec: Option<u64
             out.push(s);
         }
     }
-    let lower = text.to_lowercase();
     for cue in MENTION_CUES.split('|') {
-        if let Some(pos) = lower.find(cue)
-            && let Some(name) = text.get(pos + cue.len()..).and_then(take_name_tokens)
+        if let Some((_, end)) = find_cue(text, cue)
+            && let Some(name) = take_name_tokens(&text[end..])
         {
             let mut s = sig(
                 src,
@@ -342,19 +344,36 @@ fn extract_mentions(out: &mut Vec<ParticipantSignal>, src: &str, sec: Option<u64
     }
 }
 
-fn extract_self_intro(text: &str, lower: &str) -> Option<String> {
+fn extract_self_intro(text: &str) -> Option<String> {
     for cue in SELF_INTRO_CUES.split('|') {
-        if let Some(pos) = lower.find(cue)
-            && !lower[..pos]
+        if let Some((pos, end)) = find_cue(text, cue)
+            && !text[..pos]
                 .chars()
                 .next_back()
                 .is_some_and(char::is_alphabetic)
-            && let Some(name) = text.get(pos + cue.len()..).and_then(take_name_tokens)
+            && let Some(name) = take_name_tokens(&text[end..])
         {
             return Some(name);
         }
     }
     None
+}
+
+/// Case-insensitive first match of a lowercase `cue`, as byte offsets into the original `text`.
+fn find_cue(text: &str, cue: &str) -> Option<(usize, usize)> {
+    text.char_indices().find_map(|(start, _)| {
+        let (mut want, mut end) = (cue.chars(), start);
+        for (i, c) in text[start..].char_indices() {
+            if want.as_str().is_empty() {
+                break;
+            }
+            for l in c.to_lowercase() {
+                (want.next() == Some(l)).then_some(())?;
+            }
+            end = start + i + c.len_utf8();
+        }
+        want.as_str().is_empty().then_some((start, end))
+    })
 }
 
 fn take_name_tokens(tail: &str) -> Option<String> {

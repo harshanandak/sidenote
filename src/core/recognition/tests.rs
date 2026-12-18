@@ -674,3 +674,33 @@ fn merged_sources_resolve_to_canonical_person_and_leave_fuzzy_candidates() {
         "same canonical person on both registers is not ambiguous"
     );
 }
+
+#[test]
+fn bracketed_emails_are_canonical_and_cues_keep_original_offsets() {
+    let root = tempfile::tempdir().unwrap();
+    let m = make_full_meeting(
+        root.path(),
+        "300-9",
+        r#"{"status":"complete","attendees":["<Priya@Northwind.io>"]}"#,
+        "[00:00:01.000] s1 (English): Thanks, İpek. My name is Priya Nair.\n",
+        "{}",
+    );
+    let graph = GraphSnapshot::default();
+    let aff = Affiliations::default();
+    let domains = BTreeMap::from([("northwind.io".to_owned(), "org-northwind".to_owned())]);
+    let ctx = SignalContext {
+        graph: &graph,
+        affiliations: &aff,
+        org_domains: &domains,
+    };
+    let cal = CalendarAndImportSource.extract(&m, &ctx);
+    assert!(!cal.is_empty());
+    assert!(
+        cal.iter()
+            .all(|s| s.candidate_email.as_deref() == Some("priya@northwind.io")),
+        "{cal:?}"
+    );
+    let intro = TranscriptCueScanner.extract(&m, &ctx);
+    assert!(intro.iter().any(|s| s.decision == DecisionKind::SpeakerTurn
+        && s.candidate_name.as_deref() == Some("Priya Nair")));
+}
