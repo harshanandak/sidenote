@@ -444,6 +444,14 @@ pub fn person_id(d: &Path, sec: Option<u64>, r: Option<&str>, rec: &str) -> Opti
     let a = sec.and_then(|s| p(l.lines.get(&s), l.line_people.get(&s)));
     a.or_else(|| p(Some(&l.names), Some(&l.people))).flatten()
 }
+/// Whole-cluster person links that survived the transcript fingerprint checks.
+pub fn bound_speakers(d: &Path) -> Vec<(String, String)> {
+    let people = Labels::load(d).people;
+    people
+        .into_iter()
+        .filter(|(k, _)| speakers::hex_id(k))
+        .collect()
+}
 /// Held while the names, or the transcript they belong to, are written.
 pub(crate) fn lock(state: &Path, id: &str) -> io::Result<std::fs::File> {
     store_io::lock(&state.join(format!("local/speaker-labels/{id}.lock")))
@@ -829,6 +837,44 @@ mod tests {
         let meeting = Meeting::load(&f.meeting.folder).unwrap();
         let who: Vec<_> = meeting.lines.iter().map(|l| l.who.as_str()).collect();
         assert_eq!(who, ["You", "Ravi", "Asha"]);
+    }
+
+    #[test]
+    fn bound_speakers_and_manifest_source_read_bindings_without_a_speaker_roster() {
+        use crate::core::recognition::{ParticipantSignalSource, SignalContext, SignalKind};
+        let raw = "[00:00:02.000] s2 (English): Two\n[00:00:02.500] s3 (English): Three\n";
+        let mut f = Fixture::with_transcript(raw);
+        let t_s2 = Target {
+            shown: "Them".into(),
+            raw_speaker: Some("s2".into()),
+            words: Words::of(raw),
+            diarization: Some(Diarization::of(raw)),
+        };
+        f.change_target(
+            &t_s2,
+            Change::Everywhere("Priya".into()),
+            Some("person-priya"),
+        )
+        .unwrap();
+        let bound = bound_speakers(&f.meeting.folder);
+        assert_eq!(bound, [("s2".to_owned(), "person-priya".to_owned())]);
+
+        let graph = crate::core::graph::GraphSnapshot::default();
+        let (aff, domains) = (Default::default(), BTreeMap::new());
+        let ctx = SignalContext {
+            graph: &graph,
+            affiliations: &aff,
+            org_domains: &domains,
+        };
+        let signals =
+            crate::core::recognition::sources::HexManifestSignalSource.extract(&f.meeting, &ctx);
+        assert!(
+            signals
+                .iter()
+                .any(|s| s.kind == SignalKind::ExplicitSpeakerBinding
+                    && s.target_speaker.as_deref() == Some("s2")
+                    && s.candidate_person_id.as_deref() == Some("person-priya"))
+        );
     }
 
     #[test]
