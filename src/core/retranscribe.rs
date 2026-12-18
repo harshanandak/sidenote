@@ -497,9 +497,8 @@ impl<'a> Target<'a> {
 
 fn next_readable(t: &Target<'_>, rec_dir: &Path, parts: &[PartFiles]) -> Option<(String, String)> {
     let Some(s) = &t.session else {
-        let raw = parts.first()?.readable.clone()?;
-        let rec = super::speakers::resolve_recorded(&t.folder, raw.clone());
-        return Some((raw, rec));
+        let r = parts.first()?.readable.clone()?;
+        return Some((r.clone(), super::speakers::resolve_recorded(&t.folder, r)));
     };
     let (mut raw, mut off) = (String::new(), 0u64);
     for (p, m) in parts.iter().zip(&s.parts) {
@@ -510,7 +509,6 @@ fn next_readable(t: &Target<'_>, rec_dir: &Path, parts: &[PartFiles]) -> Option<
     }
     Some((raw.clone(), s.prepared_text(rec_dir, raw)))
 }
-
 /// Only one run or restore at a time, in this process or another.
 fn exclusive(state: &Path) -> Result<meeting_delete::MeetingClaim, Failure> {
     meeting_delete::MeetingClaim::try_lock(&state.join("local/retranscribe.lock")).map_err(|_| {
@@ -643,9 +641,8 @@ fn run_in(
     };
     let next = Saved {
         parts,
-        joined: None,
         labels,
-        notes_job: None,
+        ..Saved::default()
     };
     if !handle.start_saving() {
         return Err(Failure::Cancelled);
