@@ -7,6 +7,12 @@ use sidenote::core::{
     meeting_parts::{self, Draft, Meeting, PendingStartRecovery, Phase as SavedPhase},
 };
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static RETIRE_ROOT: std::cell::Cell<Option<Box<dyn FnOnce() -> PathBuf + Send>>> =
+        const { std::cell::Cell::new(None) };
+}
+
 const NOTES_FAILURE_RECHECK: Duration = Duration::from_millis(250);
 const RECOVERY_SAVE_ERROR: &str = "Could not restore the recording.";
 pub(in crate::ui) const PART_FINISHING_WAIT: &str =
@@ -626,7 +632,11 @@ impl State {
             return false;
         };
         let has_draft = draft.is_some();
-        match meeting_parts::retire_start(&core::state_dir(), &m.id, pending_ms, draft) {
+        #[cfg(test)]
+        let root = RETIRE_ROOT.take().map_or_else(core::state_dir, |get| get());
+        #[cfg(not(test))]
+        let root = core::state_dir();
+        match meeting_parts::retire_start(&root, &m.id, pending_ms, draft) {
             Ok(Some(saved)) => {
                 if saved.pending_start_ms.is_none() && !saved.parts.is_empty() {
                     if confirmed

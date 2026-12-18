@@ -3664,6 +3664,50 @@ mod writer_tests {
     }
 
     #[test]
+    fn close_bounds_failed_start_retirement() {
+        use sidenote::core::meeting_parts::{Meeting, read};
+
+        for stalled in [true, false] {
+            let (root, mut state) = close_fixture();
+            state.live_notes = TextEdit::new("");
+            let meeting = Meeting {
+                id: "1890000000000-16".into(),
+                pending_start_ms: Some(123),
+                ..Default::default()
+            };
+            meeting.save(root.path()).unwrap();
+            let live = state.live.as_mut().unwrap();
+            live.start_failed = true;
+            live.session = Some(meeting.clone());
+            let path = root.path().to_owned();
+            let (release, blocked) = mpsc::channel();
+            let (wake, woken) = mpsc::channel();
+            state.waker = Some(Arc::new(move || {
+                let _ = wake.send(());
+            }));
+            parts::RETIRE_ROOT.set(Some(Box::new(move || {
+                if stalled {
+                    let _ = blocked.recv_timeout(Duration::from_secs(5));
+                }
+                path
+            })));
+            let _timeout = CloseRecoveryTimeoutGuard::set(stalled.then_some(Duration::ZERO));
+            let start = Instant::now();
+            assert!(state.live_close_after(Duration::ZERO));
+            if stalled {
+                assert!(start.elapsed() < Duration::from_secs(2));
+                let saved = read(root.path(), &meeting.id).unwrap().unwrap();
+                assert_eq!(saved.pending_start_ms, Some(123));
+                release.send(()).unwrap();
+                woken.recv_timeout(Duration::from_secs(5)).unwrap();
+            } else {
+                assert!(state.live.is_none());
+            }
+            assert!(read(root.path(), &meeting.id).unwrap().is_none());
+        }
+    }
+
+    #[test]
     fn late_close_recovery_clears_close_failed_and_allows_closing_without_a_duplicate_copy() {
         let (root, mut state) = close_fixture();
         let (wake, woken) = mpsc::channel();
