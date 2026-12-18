@@ -33,8 +33,13 @@ fn owner_backend() -> bool {
 fn owner_request(method: &str, params: Value, grant: Option<Value>) -> Result<Value, String> {
     #[cfg(target_os = "linux")]
     {
+        let access = if grant.is_some() {
+            None
+        } else {
+            Some(agent_tools::process_access())
+        };
         crate::sync_owner::local_request(
-            &json!({"op":"mcp","method":method,"params":params,"grant":grant}),
+            &json!({"op":"mcp","method":method,"params":params,"grant":grant,"access":access}),
         )
         .map_err(|_| "MCP_OWNER_UNAVAILABLE".into())
     }
@@ -43,6 +48,13 @@ fn owner_request(method: &str, params: Value, grant: Option<Value>) -> Result<Va
         let _ = (method, params, grant);
         Err("MCP_OWNER_UNAVAILABLE".into())
     }
+}
+/// Decodes the scope a remote grant carries. Scopeless or malformed grants fail closed.
+#[cfg(target_os = "linux")]
+fn grant_access(grant: &Value) -> Result<meetings_tools::Access, String> {
+    let grant: access::Grant =
+        serde_json::from_value(grant.clone()).map_err(|_| "MCP_ACCESS_DENIED")?;
+    grant.access().ok_or_else(|| "MCP_ACCESS_DENIED".into())
 }
 fn catalog(grant: Option<Value>) -> Result<Vec<Tool>, String> {
     if owner_backend() {
@@ -56,6 +68,11 @@ fn call(name: &str, arguments: Value, grant: Option<Value>) -> Result<Value, Str
     if owner_backend() {
         owner_request("call", json!({"name":name,"arguments":arguments}), grant)
     } else {
+        #[cfg(target_os = "linux")]
+        if let Some(grant) = &grant {
+            let access = grant_access(grant)?;
+            return agent_tools::call_with_access(name, arguments, &access);
+        }
         agent_tools::call(name, arguments)
     }
 }
@@ -66,6 +83,11 @@ fn resource(uri: &str, grant: Option<Value>) -> Result<String, String> {
             .map(str::to_owned)
             .ok_or_else(|| "MCP_OWNER_UNAVAILABLE".into())
     } else {
+        #[cfg(target_os = "linux")]
+        if let Some(grant) = &grant {
+            let access = grant_access(grant)?;
+            return agent_tools::meeting_resource_with_access(uri, &access);
+        }
         agent_tools::meeting_resource(uri)
     }
 }
@@ -90,8 +112,13 @@ impl Meetings {
         context: &RequestContext<RoleServer>,
     ) -> Result<Option<Value>, ErrorData> {
         let grant = grant(context);
-        if self.remote && grant.is_none() {
-            return Err(ErrorData::invalid_request("MCP_ACCESS_DENIED", None));
+        if self.remote {
+            let Some(grant) = &grant else {
+                return Err(ErrorData::invalid_request("MCP_ACCESS_DENIED", None));
+            };
+            if grant.get("scope").is_none() {
+                return Err(ErrorData::invalid_request("MCP_ACCESS_DENIED", None));
+            }
         }
         Ok(grant)
     }
@@ -240,6 +267,22 @@ pub fn run() -> i32 {
     if matches!(crate::core::CHANNEL, crate::core::Channel::Stable) {
         eprintln!("External MCP is unavailable in Sidenote Stable.");
         return 2;
+    }
+    let args: Vec<_> = std::env::args_os().collect();
+    if let Some(index) = args.iter().position(|a| a == "--scope") {
+        let scope = args
+            .get(index + 1)
+            .and_then(|v| v.to_str())
+            .map(meetings_tools::ToolScope::parse);
+        match scope {
+            Some(Ok(scope)) => agent_tools::set_process_scope(scope),
+            _ => {
+                eprintln!(
+                    "Invalid scope. Use all, none, meeting:<id>, project:<id>, team:<id>, organization:<id>, or person:<id>."
+                );
+                return 2;
+            }
+        }
     }
     let result = tokio::runtime::Builder::new_current_thread()
         .enable_all()

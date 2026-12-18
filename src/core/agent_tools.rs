@@ -3,10 +3,11 @@ use super::{memory::*, *};
 use chrono::{DateTime, FixedOffset, NaiveDate};
 pub use meetings_tools::INSTRUCTIONS;
 use meetings_tools::{
-    Access, BackendResponse, ToolBackend, ToolError, ToolRequest, ToolResult, text_page,
+    Access, BackendResponse, ToolBackend, ToolError, ToolRequest, ToolResult, ToolScope, text_page,
 };
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
+use std::sync::RwLock;
 
 fn read<T>(result: std::io::Result<T>) -> Result<T, String> {
     result.map_err(|_| "Could not read merged app state. Check folder permissions and incomplete or corrupt local journals, then retry. No inputs were replaced.".into())
@@ -164,6 +165,110 @@ fn require_tool_enabled(root: &std::path::Path, name: &str) -> Result<(), String
     Ok(())
 }
 
+/// Process-wide scope for the local stdio MCP server (`--mcp --scope <encoded>`).
+static PROCESS_SCOPE: RwLock<Option<ToolScope>> = RwLock::new(None);
+
+/// Installs the scope every unscoped local backend call in this process must use.
+pub fn set_process_scope(scope: ToolScope) {
+    *PROCESS_SCOPE.write().unwrap() = Some(scope);
+}
+
+pub(crate) fn process_access() -> Access {
+    match PROCESS_SCOPE.read().unwrap().clone() {
+        Some(scope) => Access::scoped(scope),
+        None => Access::local_all(),
+    }
+}
+
+/// Meetings and memory records a non-AllMeetings scope is allowed to see.
+/// Resolution is fail closed: any scope error denies the whole call.
+pub(crate) struct Authorized {
+    meetings: BTreeSet<String>,
+    memory: BTreeSet<String>,
+}
+impl Authorized {
+    fn meeting(&self, id: &str) -> bool {
+        self.meetings.contains(id)
+    }
+}
+
+fn ask_scope_of(scope: &ToolScope) -> Option<ask_scope::AskScope> {
+    match scope {
+        ToolScope::AllMeetings => None,
+        ToolScope::Meeting(id) => Some(ask_scope::AskScope::Meeting(id.clone())),
+        ToolScope::Project(id) => Some(ask_scope::AskScope::Project(id.clone())),
+        ToolScope::Team(id) => Some(ask_scope::AskScope::Team(id.clone())),
+        ToolScope::Organization(id) => Some(ask_scope::AskScope::Organization(id.clone())),
+        ToolScope::Person(id) => Some(ask_scope::AskScope::Person(id.clone())),
+        ToolScope::None => Some(ask_scope::AskScope::None),
+    }
+}
+
+/// Resolves the access scope exactly once per backend call, before any row is built.
+/// `None` means unrestricted device-wide access (local AllMeetings only).
+fn authorize(access: &Access, catalog: &Catalog) -> Result<Option<Authorized>, String> {
+    let Some(scope) = ask_scope_of(&access.scope) else {
+        return Ok(None);
+    };
+    let memory = read(MemoryStore::default().list_records())?;
+    let suppressed = read(meeting_delete::suppressed_ids(&state_dir()))?;
+    let graph = read(graph::GraphSnapshot::load(&state_dir()))?;
+    let orgs = read(orgs::OrgsSnapshot::load(&state_dir()))?;
+    let request = ask_scope::ScopeRequest {
+        workspace_id: access.workspace,
+        thread_id: "mcp-tools".into(),
+        scope,
+    };
+    let inputs = ask_scope::ScopeInputs {
+        active_workspace_id: meetings_domain::PERSONAL_WORKSPACE_ID,
+        meetings: &catalog.meetings,
+        suppressed_meeting_ids: &suppressed,
+        tasks: &catalog.all_tasks,
+        pipeline: &catalog.pipeline,
+        projects: &catalog.projects,
+        graph: Some(&graph),
+        orgs: Some(&orgs),
+        memory: &memory,
+        today: chrono::Local::now().date_naive(),
+    };
+    let authorized =
+        ask_scope::resolve_scope(&request, &inputs).map_err(|error| error.to_string())?;
+    Ok(Some(Authorized {
+        meetings: authorized.meetings.iter().map(|m| m.id.clone()).collect(),
+        memory: authorized.memory.iter().map(|r| r.id.clone()).collect(),
+    }))
+}
+
+/// `[[<id>@..]]`/`[[<id>]]` meeting citations inside free text, legacy id form.
+fn citations(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = text;
+    while let Some(start) = rest.find("[[") {
+        rest = &rest[start + 2..];
+        let end = rest.find("]]").unwrap_or(rest.len());
+        let inner = &rest[..end];
+        let id = inner.split('@').next().unwrap_or("").trim();
+        if !id.is_empty() {
+            out.push(id.to_string());
+        }
+        rest = &rest[end..];
+    }
+    out
+}
+
+/// A value stays only when it cites at least one authorized meeting and no other meeting.
+fn citation_allowed(text: &str, catalog: &Catalog, authorized: &Authorized) -> bool {
+    let mut found = false;
+    for id in citations(text) {
+        if authorized.meeting(&id) {
+            found = true;
+        } else if catalog.meetings.iter().any(|m| m.id == id) {
+            return false;
+        }
+    }
+    found
+}
+
 pub struct LocalBackend;
 
 impl ToolBackend for LocalBackend {
@@ -180,27 +285,31 @@ impl ToolBackend for LocalBackend {
         Ok(activity.map(|guard| Box::new(guard) as Box<dyn std::any::Any>))
     }
 
-    fn execute(&self, request: ToolRequest, _access: &Access) -> ToolResult<BackendResponse> {
+    fn execute(&self, request: ToolRequest, access: &Access) -> ToolResult<BackendResponse> {
         match request {
-            ToolRequest::SearchMeetings(a) | ToolRequest::ListMeetings(a) => meetings_rows(&a),
-            ToolRequest::GetMeeting(a) => meeting_data(&a),
-            ToolRequest::ListTasks(a) => task_rows(&a),
-            ToolRequest::ListTeams(_) => team_rows(),
-            ToolRequest::GetMemory(a) => memory_rows(&a),
-            ToolRequest::ListProjects(_) => project_rows(),
-            ToolRequest::GetDailyCheck(a) => daily_check_data(&a),
-            ToolRequest::ProposeMemory(a) => propose_memory_data(&a),
+            ToolRequest::SearchMeetings(a) | ToolRequest::ListMeetings(a) => {
+                meetings_rows(&a, access)
+            }
+            ToolRequest::GetMeeting(a) => meeting_data(&a, access),
+            ToolRequest::ListTasks(a) => task_rows(&a, access),
+            ToolRequest::ListTeams(_) => team_rows(access),
+            ToolRequest::GetMemory(a) => memory_rows(&a, access),
+            ToolRequest::ListProjects(_) => project_rows(access),
+            ToolRequest::GetDailyCheck(a) => daily_check_data(&a, access),
+            ToolRequest::ProposeMemory(a) => propose_memory_data(&a, access),
         }
     }
 }
 
-fn meetings_rows(a: &meetings_tools::Filter) -> ToolResult<BackendResponse> {
+fn meetings_rows(a: &meetings_tools::Filter, access: &Access) -> ToolResult<BackendResponse> {
     let from = date_bound(a.from.as_deref())?;
     let to = date_bound(a.to.as_deref())?;
     let catalog = Catalog::load()?;
+    let authorized = authorize(access, &catalog)?;
     let mut rows = Vec::new();
     for m in &catalog.meetings {
-        if !in_range(m, &from, &to)
+        if authorized.as_ref().is_some_and(|auth| !auth.meeting(&m.id))
+            || !in_range(m, &from, &to)
             || a.project.as_ref().is_some_and(|p| {
                 catalog.project(m).as_deref() != Some(catalog.projects.resolve(p).as_str())
             })
@@ -252,12 +361,14 @@ fn meetings_rows(a: &meetings_tools::Filter) -> ToolResult<BackendResponse> {
     })
 }
 
-fn meeting_data(a: &meetings_tools::GetMeeting) -> ToolResult<BackendResponse> {
+fn meeting_data(a: &meetings_tools::GetMeeting, access: &Access) -> ToolResult<BackendResponse> {
     let catalog = Catalog::load()?;
+    let authorized = authorize(access, &catalog)?;
     let m = catalog
         .meetings
         .iter()
         .find(|m| m.id == a.id)
+        .filter(|m| authorized.as_ref().is_none_or(|auth| auth.meeting(&m.id)))
         .ok_or("Meeting not found. Use search_meetings or list_meetings to obtain an id.")?;
     let parts = a.parts.clone().unwrap_or_else(|| {
         vec![
@@ -293,14 +404,18 @@ fn meeting_data(a: &meetings_tools::GetMeeting) -> ToolResult<BackendResponse> {
     })
 }
 
-fn task_rows(a: &meetings_tools::Tasks) -> ToolResult<BackendResponse> {
+fn task_rows(a: &meetings_tools::Tasks, access: &Access) -> ToolResult<BackendResponse> {
     let status = a.status.as_deref().unwrap_or("open");
     let catalog = Catalog::load()?;
+    let authorized = authorize(access, &catalog)?;
     let mut rows: Vec<_> = catalog
         .tasks
         .iter()
         .filter(|t| {
-            status_matches(t, status)
+            authorized
+                .as_ref()
+                .is_none_or(|auth| auth.meeting(&t.meeting_id))
+                && status_matches(t, status)
                 && a.mine.is_none_or(|mine| !mine || t.mine == Some(true))
                 && a.project
                     .as_ref()
@@ -324,7 +439,15 @@ fn task_rows(a: &meetings_tools::Tasks) -> ToolResult<BackendResponse> {
     })
 }
 
-fn team_rows() -> ToolResult<BackendResponse> {
+fn team_rows(access: &Access) -> ToolResult<BackendResponse> {
+    if ask_scope_of(&access.scope).is_some() {
+        let catalog = Catalog::load()?;
+        authorize(access, &catalog)?;
+        return Ok(BackendResponse::Rows {
+            rows: Vec::new(),
+            warnings: catalog.warnings,
+        });
+    }
     let teams = read(TaskStore::default().load_teams())?;
     let mut rows: Vec<_> = teams
         .teams
@@ -338,14 +461,22 @@ fn team_rows() -> ToolResult<BackendResponse> {
     })
 }
 
-fn memory_rows(a: &meetings_tools::Memory) -> ToolResult<BackendResponse> {
+fn memory_rows(a: &meetings_tools::Memory, access: &Access) -> ToolResult<BackendResponse> {
     let store = MemoryStore::default();
     let (file, company) = read(store.snapshot())?;
     let warnings = super::sync_state::reconcile(&state_dir());
     let query = a.query.clone().unwrap_or_default().to_lowercase();
     let projects = read(super::TaskStore::default().load_projects())?;
     let canonical_query = projects.choose_existing(&query).map(|n| n.to_lowercase());
+    let scoped = ask_scope_of(&access.scope).is_some();
+    let authorized = if scoped {
+        let catalog = Catalog::load()?;
+        authorize(access, &catalog)?.map(|auth| (catalog, auth))
+    } else {
+        None
+    };
     let mut rows: Vec<(String, Value)> = match a.scope.as_str() {
+        "company" if authorized.is_some() => Vec::new(),
         "company" => company
             .split("\n\n")
             .enumerate()
@@ -377,10 +508,32 @@ fn memory_rows(a: &meetings_tools::Memory) -> ToolResult<BackendResponse> {
             .records
             .into_iter()
             .filter(|r| r.status != RecordStatus::Forgotten)
+            .filter(|r| {
+                authorized
+                    .as_ref()
+                    .is_none_or(|(_, auth)| auth.memory.contains(&r.id))
+            })
             .map(|r| (r.id.clone(), serde_json::to_value(r).unwrap()))
             .collect(),
         "proposals" => read(store.list_proposals())?
             .into_iter()
+            .filter(|p| {
+                authorized.as_ref().is_none_or(|(catalog, auth)| {
+                    let references: Vec<_> = p
+                        .proposal
+                        .sources
+                        .iter()
+                        .filter_map(|s| match s {
+                            MemorySource::Meeting { reference } => Some(reference),
+                            _ => None,
+                        })
+                        .collect();
+                    !references.is_empty()
+                        && references
+                            .iter()
+                            .all(|reference| citation_allowed(reference, catalog, auth))
+                })
+            })
             .map(|p| {
                 let id = p.proposal.id.clone();
                 let mut value = serde_json::to_value(&p).unwrap();
@@ -404,10 +557,20 @@ fn memory_rows(a: &meetings_tools::Memory) -> ToolResult<BackendResponse> {
     Ok(BackendResponse::Rows { rows, warnings })
 }
 
-fn project_rows() -> ToolResult<BackendResponse> {
+fn project_rows(access: &Access) -> ToolResult<BackendResponse> {
     let catalog = Catalog::load()?;
+    let authorized = authorize(access, &catalog)?;
     let mut names = project_names(&catalog.projects, &catalog.all_tasks);
     names.extend(catalog.meetings.iter().filter_map(|m| catalog.project(m)));
+    if let Some(auth) = &authorized {
+        let scoped: BTreeSet<String> = catalog
+            .meetings
+            .iter()
+            .filter(|m| auth.meeting(&m.id))
+            .filter_map(|m| catalog.project(m))
+            .collect();
+        names.retain(|n| scoped.contains(n));
+    }
     names.sort();
     names.dedup();
     let rows = names
@@ -420,7 +583,7 @@ fn project_rows() -> ToolResult<BackendResponse> {
     })
 }
 
-fn daily_check_data(a: &meetings_tools::Check) -> ToolResult<BackendResponse> {
+fn daily_check_data(a: &meetings_tools::Check, access: &Access) -> ToolResult<BackendResponse> {
     let day = NaiveDate::parse_from_str(&a.date, "%Y-%m-%d")
         .ok()
         .filter(|d| d.to_string() == a.date)
@@ -433,6 +596,15 @@ fn daily_check_data(a: &meetings_tools::Check) -> ToolResult<BackendResponse> {
     }
     let report = read(load_check(day))?;
     let warnings = super::sync_state::reconcile(&state_dir());
+    let report = if ask_scope_of(&access.scope).is_some() {
+        let catalog = Catalog::load()?;
+        let Some(authorized) = authorize(access, &catalog)? else {
+            return Err("Could not resolve the access scope.".into());
+        };
+        scope_check(report, &catalog, &authorized)
+    } else {
+        report
+    };
     let text = serde_json::to_string(&report).map_err(|_| "Could not serialize daily check")?;
     Ok(BackendResponse::Data {
         data: json!({"date":day.to_string(),"format":"application/json", "report":text_page(&text,a.offset,a.limit)?}),
@@ -440,16 +612,54 @@ fn daily_check_data(a: &meetings_tools::Check) -> ToolResult<BackendResponse> {
     })
 }
 
-fn propose_memory_data(a: &meetings_tools::Proposal) -> ToolResult<BackendResponse> {
+fn scope_check(
+    mut report: daily_check::DailyCheck,
+    catalog: &Catalog,
+    authorized: &Authorized,
+) -> daily_check::DailyCheck {
+    let content = &mut report.content;
+    content.findings.retain(|finding| {
+        serde_json::to_string(finding)
+            .is_ok_and(|text| citation_allowed(&text, catalog, authorized))
+    });
+    content.memory_proposals.retain(|proposal| {
+        serde_json::to_string(proposal)
+            .is_ok_and(|text| citation_allowed(&text, catalog, authorized))
+    });
+    content.story = String::new();
+    content.memory_update = String::new();
+    content.summary = String::new();
+    content.brief = Vec::new();
+    content.day_summary = String::new();
+    content.story_alignment = Vec::new();
+    content.comparison = Default::default();
+    content.resolutions = Vec::new();
+    report
+}
+
+fn propose_memory_data(
+    a: &meetings_tools::Proposal,
+    access: &Access,
+) -> ToolResult<BackendResponse> {
     let uncited = a.source_meeting_id.is_none();
     let mut warnings = Vec::new();
     let sources = if let Some(id) = &a.source_meeting_id {
-        let (meetings, errors) = scan();
-        warnings = errors;
-        if !meetings.iter().any(|m| m.id == *id) {
-            return Err(
-                "Source meeting not found. Search for a valid id or omit source_meeting_id.".into(),
-            );
+        let missing = "Source meeting not found. Search for a valid id or omit source_meeting_id.";
+        if ask_scope_of(&access.scope).is_some() {
+            let catalog = Catalog::load()?;
+            warnings = catalog.warnings.clone();
+            let authorized = authorize(access, &catalog)?;
+            if !catalog.meetings.iter().any(|m| m.id == *id)
+                || authorized.as_ref().is_some_and(|auth| !auth.meeting(id))
+            {
+                return Err(missing.into());
+            }
+        } else {
+            let (meetings, errors) = scan();
+            warnings = errors;
+            if !meetings.iter().any(|m| m.id == *id) {
+                return Err(missing.into());
+            }
         }
         vec![MemorySource::Meeting {
             reference: format!("[[{id}]]"),
@@ -495,18 +705,23 @@ pub fn call_with_access(name: &str, arguments: Value, access: &Access) -> Result
 
 /// Executes an operation against a fresh merged view; the return value is independent of MCP.
 pub fn call(name: &str, arguments: Value) -> Result<Value, String> {
-    call_with_access(name, arguments, &Access::local_all())
+    call_with_access(name, arguments, &process_access())
 }
 
-pub fn meeting_resource(uri: &str) -> Result<String, String> {
+pub fn meeting_resource_with_access(uri: &str, access: &Access) -> Result<String, String> {
     let id = uri
         .strip_prefix("meeting://")
         .ok_or("Use a meeting://<id> URI returned by search_meetings.")?;
-    let result = call(
+    let result = call_with_access(
         "get_meeting",
         json!({"id":id,"parts":["metadata","summary","decisions"]}),
+        access,
     )?;
     serde_json::to_string_pretty(&result).map_err(|_| "Could not read summary resource".into())
+}
+
+pub fn meeting_resource(uri: &str) -> Result<String, String> {
+    meeting_resource_with_access(uri, &process_access())
 }
 
 #[cfg(test)]

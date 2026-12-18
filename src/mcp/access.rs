@@ -15,11 +15,54 @@ pub struct Grant {
     revision: String,
     #[serde(default)]
     speech: bool,
+    /// Scope bound at issuance. Missing on legacy grants, which the remote transport denies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    scope: Option<meetings_tools::ToolScope>,
 }
-type Grants = BTreeMap<String, String>;
+impl Grant {
+    pub(crate) fn revision(&self) -> &str {
+        &self.revision
+    }
+    pub(crate) fn scope(&self) -> Option<&meetings_tools::ToolScope> {
+        self.scope.as_ref()
+    }
+    pub(crate) fn access(&self) -> Option<meetings_tools::Access> {
+        self.scope().cloned().map(|scope| meetings_tools::Access {
+            workspace: meetings_domain::PERSONAL_WORKSPACE_ID,
+            scope,
+            grant_revision: Some(self.revision().to_owned()),
+        })
+    }
+}
+/// Stored digests. Legacy entries are bare digests and carry no scope.
+#[derive(Deserialize, Serialize)]
+#[serde(untagged)]
+enum StoredGrant {
+    Legacy(String),
+    Scoped {
+        revision: String,
+        scope: meetings_tools::ToolScope,
+    },
+}
+impl StoredGrant {
+    fn revision(&self) -> &str {
+        match self {
+            Self::Legacy(revision) => revision,
+            Self::Scoped { revision, .. } => revision,
+        }
+    }
+    fn scope(&self) -> Option<meetings_tools::ToolScope> {
+        match self {
+            Self::Legacy(_) => None,
+            Self::Scoped { scope, .. } => Some(scope.clone()),
+        }
+    }
+}
+type Grants = BTreeMap<String, StoredGrant>;
 fn denied() -> io::Error {
     io::Error::other("MCP_ACCESS_DENIED")
 }
+
 fn valid(label: &str) -> bool {
     !label.is_empty()
         && label.len() <= 64
@@ -63,11 +106,12 @@ fn current_scope(root: &Path, client: &str, speech: bool) -> io::Result<Grant> {
     } else {
         client.into()
     };
-    let revision = read(root)?.remove(&key).ok_or_else(denied)?;
+    let stored = read(root)?.remove(&key).ok_or_else(denied)?;
     Ok(Grant {
         client: client.into(),
-        revision,
+        revision: stored.revision().to_owned(),
         speech,
+        scope: stored.scope(),
     })
 }
 pub(crate) fn check(root: &Path, grant: &Grant) -> io::Result<()> {
@@ -102,12 +146,19 @@ fn authenticate_scope(root: &Path, bearer: &str, speech: bool) -> io::Result<Gra
     }
     Ok(grant)
 }
-fn update(root: &Path, action: &str, client: &str, output: Option<&Path>) -> io::Result<()> {
+fn update(
+    root: &Path,
+    action: &str,
+    client: &str,
+    output: Option<&Path>,
+    scope: Option<meetings_tools::ToolScope>,
+) -> io::Result<()> {
     if !valid(client)
         || !matches!(
             action,
             "grant" | "revoke" | "grant-speech" | "revoke-speech"
         )
+        || (scope.is_some() && action != "grant")
     {
         return Err(denied());
     }
@@ -149,7 +200,12 @@ fn update(root: &Path, action: &str, client: &str, output: Option<&Path>) -> io:
             let _ = fs::remove_file(output);
             return Err(denied());
         }
-        grants.insert(client, blake3::hash(token.as_bytes()).to_hex().to_string());
+        let revision = blake3::hash(token.as_bytes()).to_hex().to_string();
+        let stored = match scope {
+            Some(scope) => StoredGrant::Scoped { revision, scope },
+            None => StoredGrant::Legacy(revision),
+        };
+        grants.insert(client, stored);
     } else {
         grants.remove(&client);
     }
@@ -175,17 +231,37 @@ pub fn cli(args: &[std::ffi::OsString]) -> i32 {
             "grant",
             client,
             Some(Path::new(output)),
+            None,
         ),
-        [Some("revoke"), Some(client)] => update(&crate::core::state_dir(), "revoke", client, None),
+        [Some("grant"), Some(client), Some(output), Some(scope)] if *scope != "speech" => {
+            match meetings_tools::ToolScope::parse(scope) {
+                Ok(scope) => update(
+                    &crate::core::state_dir(),
+                    "grant",
+                    client,
+                    Some(Path::new(output)),
+                    Some(scope),
+                ),
+                Err(_) => Err(denied()),
+            }
+        }
+        [Some("revoke"), Some(client)] => {
+            update(&crate::core::state_dir(), "revoke", client, None, None)
+        }
         [Some("grant"), Some(client), Some(output), Some("speech")] => update(
             &crate::core::state_dir(),
             "grant-speech",
             client,
             Some(Path::new(output)),
+            None,
         ),
-        [Some("revoke"), Some(client), Some("speech")] => {
-            update(&crate::core::state_dir(), "revoke-speech", client, None)
-        }
+        [Some("revoke"), Some(client), Some("speech")] => update(
+            &crate::core::state_dir(),
+            "revoke-speech",
+            client,
+            None,
+            None,
+        ),
         _ => Err(denied()),
     };
     if result.is_ok() {
@@ -206,9 +282,9 @@ mod tests {
         let output = root.path().join("token");
         assert!(current(root.path(), "phone").is_err());
         for client in ["../other", "Phone", "", "a/b"] {
-            assert!(update(root.path(), "grant", client, Some(&output)).is_err());
+            assert!(update(root.path(), "grant", client, Some(&output), None).is_err());
         }
-        update(root.path(), "grant", "phone", Some(&output)).unwrap();
+        update(root.path(), "grant", "phone", Some(&output), None).unwrap();
         let token = zeroize::Zeroizing::new(fs::read_to_string(&output).unwrap());
         assert!(authenticate(root.path(), &token).is_ok());
         assert!(authenticate(root.path(), &format!("phone.{}", "0".repeat(64))).is_err());
@@ -217,13 +293,13 @@ mod tests {
                 .unwrap()
                 .contains(token.as_str())
         );
-        assert!(update(root.path(), "grant", "phone", Some(&output)).is_err());
+        assert!(update(root.path(), "grant", "phone", Some(&output), None).is_err());
         let old = current(root.path(), "phone").unwrap();
         check(root.path(), &old).unwrap();
-        update(root.path(), "revoke", "phone", None).unwrap();
+        update(root.path(), "revoke", "phone", None, None).unwrap();
         assert!(check(root.path(), &old).is_err());
         fs::remove_file(&output).unwrap();
-        update(root.path(), "grant", "phone", Some(&output)).unwrap();
+        update(root.path(), "grant", "phone", Some(&output), None).unwrap();
         assert!(check(root.path(), &old).is_err());
         let path = root.path().join("local/mcp/clients.json");
         fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
@@ -231,5 +307,52 @@ mod tests {
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
         fs::write(&path, "{synthetic-canary").unwrap();
         assert!(current(root.path(), "phone").is_err());
+    }
+    #[test]
+    fn scoped_grants_bind_the_scope_at_issuance_and_legacy_grants_stay_scopeless() {
+        let root = tempfile::tempdir().unwrap();
+        let output = root.path().join("token");
+        update(
+            root.path(),
+            "grant",
+            "phone",
+            Some(&output),
+            Some(meetings_tools::ToolScope::Project("project-a".into())),
+        )
+        .unwrap();
+        let grant = current(root.path(), "phone").unwrap();
+        assert_eq!(
+            grant.scope(),
+            Some(&meetings_tools::ToolScope::Project("project-a".into()))
+        );
+        let access = grant.access().unwrap();
+        assert_eq!(access.grant_revision.as_deref(), Some(grant.revision()));
+        let token = zeroize::Zeroizing::new(fs::read_to_string(&output).unwrap());
+        assert!(authenticate(root.path(), &token).unwrap().scope().is_some());
+        fs::remove_file(&output).unwrap();
+        update(root.path(), "revoke", "phone", None, None).unwrap();
+        update(root.path(), "grant", "phone", Some(&output), None).unwrap();
+        assert!(current(root.path(), "phone").unwrap().scope().is_none());
+        assert!(current(root.path(), "phone").unwrap().access().is_none());
+        assert!(
+            update(
+                root.path(),
+                "grant-speech",
+                "phone",
+                Some(&output),
+                Some(meetings_tools::ToolScope::AllMeetings),
+            )
+            .is_err()
+        );
+    }
+    #[test]
+    fn legacy_string_digests_decode_without_a_scope() {
+        let mut grants = Grants::new();
+        grants.insert("phone".into(), StoredGrant::Legacy("digest".into()));
+        let bytes = serde_json::to_vec(&grants).unwrap();
+        assert_eq!(bytes, br#"{"phone":"digest"}"#.to_vec());
+        let decoded: Grants = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(decoded["phone"].revision(), "digest");
+        assert!(decoded["phone"].scope().is_none());
     }
 }
