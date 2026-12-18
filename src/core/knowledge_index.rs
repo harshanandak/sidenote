@@ -19,7 +19,7 @@ use std::{
 pub mod catalog;
 
 /// Bump when the table layout or the meaning of a stored column changes; older files are rebuilt.
-pub const SCHEMA_VERSION: i32 = 1;
+pub const SCHEMA_VERSION: i32 = 2;
 /// Sources written per transaction, so a large rebuild never holds the write lock for long.
 pub const BATCH: usize = 128;
 /// After a sync, a WAL larger than this is truncated rather than only checkpointed.
@@ -170,7 +170,7 @@ pub fn is_corrupt(error: &Error) -> bool {
 }
 
 pub fn fold(text: &str) -> String {
-    text.to_lowercase()
+    text.to_lowercase().replace('ς', "σ")
 }
 
 const SCHEMA: &str = "
@@ -742,6 +742,9 @@ impl Inventory {
     pub fn add_root(&mut self, label: &str, root: &Path, depth: usize, skip: &[&str]) {
         self.hasher.update(label.as_bytes());
         self.hasher.update(&[0]);
+        let path = root.as_os_str().as_encoded_bytes();
+        self.hasher.update(&(path.len() as u64).to_le_bytes());
+        self.hasher.update(path);
         self.walk(root, Path::new(""), depth, skip);
     }
     pub fn add_value(&mut self, label: &str, value: &str) {
@@ -755,7 +758,16 @@ impl Inventory {
             return;
         }
         let mut entries: Vec<_> = match fs::read_dir(dir) {
-            Ok(entries) => entries.flatten().collect(),
+            Ok(entries) => match entries
+                .take(INVENTORY_MAX - self.entries + 1)
+                .collect::<io::Result<Vec<_>>>()
+            {
+                Ok(entries) => entries,
+                Err(_) => {
+                    self.entries = INVENTORY_MAX + 1;
+                    return;
+                }
+            },
             Err(e) => {
                 self.hasher
                     .update(format!("!{}:{:?}\n", rel.display(), e.kind()).as_bytes());
@@ -764,6 +776,10 @@ impl Inventory {
         };
         entries.sort_by_key(|e| e.file_name());
         for entry in entries {
+            if self.entries >= INVENTORY_MAX {
+                self.entries = INVENTORY_MAX + 1;
+                return;
+            }
             self.entries += 1;
             let name = entry.file_name();
             let name_str = name.to_string_lossy();

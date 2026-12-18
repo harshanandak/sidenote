@@ -323,12 +323,13 @@ impl Catalog {
                     started: m.started.map(|d| d.timestamp()),
                     title: &m.title,
                     payload,
-                    fields: vec![
-                        ("title", m.title.clone()),
-                        ("summary", m.summary.texts().collect::<Vec<_>>().join("\n")),
-                        ("notes", m.notes.clone()),
-                        ("transcript", m.transcript_raw.clone()),
-                    ],
+                    fields: std::iter::once(("title", m.title.clone()))
+                        .chain(m.summary.texts().map(|text| ("summary", text.to_owned())))
+                        .chain([
+                            ("notes", m.notes.clone()),
+                            ("transcript", m.transcript_raw.clone()),
+                        ])
+                        .collect(),
                 }
                 .source(),
             );
@@ -337,9 +338,15 @@ impl Catalog {
         for (position, t) in self.tasks.iter().enumerate() {
             let payload = self.task(t);
             let id = payload["id"].as_str().unwrap_or_default().to_owned();
-            let n = seen.entry(id.clone()).or_default();
-            let key = if *n == 0 { id } else { format!("{id}#{n}") };
-            *n += 1;
+            let mut key = id.clone();
+            while let Some(n) = seen.get_mut(&id) {
+                key = format!("{id}#{n}");
+                *n += 1;
+                if !seen.contains_key(&key) {
+                    break;
+                }
+            }
+            seen.insert(key.clone(), 1);
             sources.push(
                 IndexRow {
                     kind: Kind::Task,
@@ -448,6 +455,10 @@ impl Catalog {
     }
 }
 
+fn nonblank(query: Option<String>) -> Option<String> {
+    query.filter(|q| !q.trim().is_empty())
+}
+
 fn task_status(t: &TaskItem) -> &'static str {
     if t.done {
         "done"
@@ -553,8 +564,9 @@ pub fn call(name: &str, arguments: Value) -> Result<Value, String> {
     let mut warnings = Vec::new();
     let data = match name {
         "search_meetings" | "list_meetings" => {
-            let a: Filter = args(arguments)?;
-            if name == "search_meetings" && a.query.as_ref().is_none_or(|q| q.trim().is_empty()) {
+            let mut a: Filter = args(arguments)?;
+            a.query = nonblank(a.query);
+            if name == "search_meetings" && a.query.is_none() {
                 return Err(
                     "search_meetings needs a non-empty query. Use list_meetings to browse.".into(),
                 );
@@ -721,7 +733,7 @@ pub fn call(name: &str, arguments: Value) -> Result<Value, String> {
             let store = MemoryStore::default();
             let (file, company) = read(store.snapshot())?;
             warnings = super::sync_state::reconcile(&state_dir());
-            let query = a.query.unwrap_or_default().to_lowercase();
+            let query = nonblank(a.query).unwrap_or_default().to_lowercase();
             let projects = read(super::TaskStore::default().load_projects())?;
             let canonical_query = projects.choose_existing(&query).map(|n| n.to_lowercase());
             let mut rows: Vec<(String, Value)> = match a.scope.as_str() {
@@ -991,6 +1003,49 @@ mod tests {
             local_device: "Laptop".into(),
         }
     }
+    #[test]
+    fn summary_fields_do_not_match_across_boundaries() {
+        let mut c = catalog();
+        c.meetings[0].summary.kind = "Review".into();
+        let built = c.sources().unwrap();
+        let fields = &built.sources[0].fields;
+        assert!(fields.iter().any(|(_, text)| text == "Review"));
+        assert!(
+            !fields
+                .iter()
+                .any(|(_, text)| text.to_lowercase().contains("launch\nreview"))
+        );
+    }
+
+    #[test]
+    fn literal_task_suffixes_never_collide() {
+        for ids in [["x", "x", "x#1"], ["x", "x#1", "x"]] {
+            let mut c = catalog();
+            assert_eq!(c.tasks.len(), 3);
+            for (task, id) in c.tasks.iter_mut().zip(ids) {
+                task.manual = true;
+                task.meeting_id = id.into();
+            }
+            let keys: std::collections::HashSet<_> = c
+                .sources()
+                .unwrap()
+                .sources
+                .into_iter()
+                .filter(|s| s.kind == Kind::Task)
+                .map(|s| s.key)
+                .collect();
+            assert_eq!(keys.len(), 3);
+        }
+    }
+
+    #[test]
+    fn blank_list_queries_are_unfiltered() {
+        for q in ["", "  \t\n"] {
+            assert_eq!(nonblank(Some(q.into())), None);
+        }
+        assert_eq!(nonblank(Some("launch".into())).as_deref(), Some("launch"));
+    }
+
     #[test]
     fn task_fields_use_effective_values_for_meeting_and_manual_tasks() {
         let c = catalog();

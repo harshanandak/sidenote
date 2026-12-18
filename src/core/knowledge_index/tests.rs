@@ -205,6 +205,7 @@ fn colliding_ids_keep_each_recorder_and_report_divergence() {
 }
 
 const CORPUS: &[(&str, &str)] = &[
+    ("el", "ΟΣ ΚΟΣ"),
     (
         "en",
         "Quarterly ROADMAP review with Priya; the API launch slips to May.",
@@ -221,6 +222,8 @@ const CORPUS: &[(&str, &str)] = &[
 /// Queries shorter than three characters exercise the fallback; longer queries exercise FTS5
 /// trigrams.
 const QUERIES: &[&str] = &[
+    "οσ",
+    "κοσ",
     "a",
     "ap",
     "AP",
@@ -265,6 +268,7 @@ fn search_matches_the_substring_oracle_for_english_and_indic_text() {
         .map(|(i, (key, text))| meeting(key, i as i64, "", text))
         .collect();
     sync(&mut index, &corpus);
+    assert_eq!(keys(&index, "κος"), ["el"]);
     for query in QUERIES {
         let expected: Vec<_> = CORPUS
             .iter()
@@ -864,4 +868,65 @@ fn corrupt_fresh_reads_rebuild_from_the_catalog_once() {
     assert_eq!(after, body);
     assert_eq!(builds.get(), 2);
     assert_eq!(reads.get(), 5);
+}
+
+#[test]
+fn flat_inventory_stops_at_first_excess_entry() {
+    let dir = tempfile::tempdir().unwrap();
+    for i in 0..8 {
+        fs::write(dir.path().join(i.to_string()), "").unwrap();
+    }
+    let mut inventory = Inventory {
+        entries: INVENTORY_MAX - 1,
+        ..Inventory::default()
+    };
+    inventory.add_root("flat", dir.path(), 1, &[]);
+    assert_eq!(inventory.entries, INVENTORY_MAX + 1);
+    assert!(inventory.finish().is_none());
+}
+
+#[test]
+fn changing_empty_catalog_roots_invalidates_stamp() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut roots = Roots {
+        state: dir.path().join("state"),
+        meetings: dir.path().join("meetings"),
+        peers: dir.path().join("peers"),
+        generation: None,
+    };
+    let initial = roots.stamp().unwrap();
+    roots.meetings = dir.path().join("other");
+    let changed = roots.stamp().unwrap();
+    assert_ne!(initial, changed);
+    roots.peers = dir.path().join("remote");
+    assert_ne!(changed, roots.stamp().unwrap());
+}
+
+#[test]
+fn refresh_between_stamp_and_queries_preserves_snapshot() {
+    let dir = tempfile::tempdir().unwrap();
+    let roots = Roots {
+        state: dir.path().join("state"),
+        meetings: dir.path().join("meetings"),
+        peers: dir.path().join("peers"),
+        generation: None,
+    };
+    let build = || {
+        Ok(Built {
+            sources: vec![meeting("old", 0, "original", "")],
+            warnings: vec![],
+            meta: vec![],
+        })
+    };
+    with_fresh(&roots, build, |_| Ok(())).unwrap();
+    with_fresh(&roots, build, |view| {
+        assert!(!view.refreshed);
+        let mut writer = open_at(view.index.path());
+        sync(&mut writer, &[meeting("new", 0, "replacement", "")]);
+        assert_eq!(keys(&writer, "replacement"), ["new"]);
+        assert_eq!(keys(view.index, "original"), ["old"]);
+        assert_eq!(view.index.list(Kind::Meeting).unwrap()[0].key, "old");
+        Ok(())
+    })
+    .unwrap();
 }

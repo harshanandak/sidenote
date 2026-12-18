@@ -131,45 +131,46 @@ pub fn with_fresh<T>(
         lock = Some(acquired);
     }
     let index = slot.as_mut().unwrap();
+    let snapshot = index
+        .conn
+        .unchecked_transaction()
+        .map_err(|e| e.to_string())?;
     let stamp = roots.stamp();
     let fresh = matches!(
         (&stamp, current_stamp(index)),
         (Some(now), Ok(Some(saved))) if *now == saved
     );
     if fresh {
-        drop(lock);
+        drop(lock.take());
         let warnings = saved_warnings(index);
         let result = read(View {
             index,
             warnings,
             refreshed: false,
         });
+        drop(snapshot);
         let Err(error) = result else {
             return result;
         };
         if index.is_intact() {
             return Err(error);
         }
-        let lock = RefreshLock::acquire(&path).map_err(|e| e.to_string())?;
-        let outcome = refresh_locked(slot.take().unwrap(), roots, true, &lock, build)?;
-        *slot = Some(outcome.index);
-        let refreshed = outcome.built.is_some();
-        let warnings = match outcome.built {
-            Some(built) => built.warnings,
-            None => saved_warnings(slot.as_ref().unwrap()),
-        };
-        return read(View {
-            index: slot.as_ref().unwrap(),
-            warnings,
-            refreshed,
-        });
+    } else {
+        drop(snapshot);
     }
     let lock = match lock {
         Some(lock) => lock,
         None => RefreshLock::acquire(&path).map_err(|e| e.to_string())?,
     };
-    let outcome = refresh_locked(slot.take().unwrap(), roots, false, &lock, build)?;
+    let outcome = refresh_locked(slot.take().unwrap(), roots, fresh, &lock, build)?;
     *slot = Some(outcome.index);
+    let index = slot.as_ref().unwrap();
+    let _snapshot = index
+        .conn
+        .unchecked_transaction()
+        .map_err(|e| e.to_string())?;
+    current_stamp(index).map_err(|e| e.to_string())?;
+    drop(lock);
     let refreshed = outcome.built.is_some();
     let warnings = match outcome.built {
         Some(built) => built.warnings,
