@@ -751,13 +751,16 @@ fn project_changed(catalog: &Catalog) -> ToolResult<Change> {
         .max(catalog.meetings.iter().filter_map(meeting_changed).max()))
 }
 
+/// A change dated after the read started (an edit during the read, or clock skew) yields
+/// only the caller's watermark: the row is re-sent rather than skipped, and identical calls
+/// stay identical.
 fn next_since(
     newest: Change,
     since: Option<chrono::DateTime<chrono::FixedOffset>>,
     start: chrono::DateTime<chrono::Utc>,
 ) -> Option<String> {
     newest
-        .map(|t| t.min(start))
+        .filter(|t| *t <= start)
         .max(since.map(|t| t.to_utc()))
         .map(|t| {
             t.to_rfc3339_opts(
