@@ -38,6 +38,7 @@ pub mod meeting_parts;
 pub mod meeting_router;
 pub mod meeting_watch;
 pub mod provider;
+pub mod recognition;
 pub mod recording_guard;
 pub mod recording_source;
 pub mod relay_preview;
