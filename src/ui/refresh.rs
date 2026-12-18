@@ -314,6 +314,8 @@ pub struct ChatSummary {
     pub scope: String,
     pub updated_at: String,
     pub message_count: usize,
+    pub pinned: bool,
+    pub preview: String,
 }
 
 /// Read-only index of persistent chats hydrated off the UI thread.
@@ -327,7 +329,7 @@ pub(super) struct HubResult {
     pub(super) options: Options,
     pub(super) graph: Option<Arc<core::graph::GraphSnapshot>>,
     pub(super) orgs: Option<Arc<core::orgs::OrgsSnapshot>>,
-    pub(super) chats: Arc<ChatsIndex>,
+    pub(super) chats: Option<Arc<ChatsIndex>>,
 }
 
 impl HubResult {
@@ -340,12 +342,28 @@ impl HubResult {
             .people
             .then(|| loaded(core::orgs::OrgsSnapshot::load(root)))
             .flatten();
+        let chats = loaded(core::chat_store::ChatStore::load_index(root)).map(|entries| {
+            Arc::new(ChatsIndex {
+                threads: entries
+                    .into_iter()
+                    .map(|e| ChatSummary {
+                        id: e.id,
+                        title: e.title,
+                        scope: super::chats::scope_short_label(&e.scope).to_string(),
+                        updated_at: e.updated_at,
+                        message_count: e.message_count,
+                        pinned: e.pinned,
+                        preview: e.preview,
+                    })
+                    .collect(),
+            })
+        });
         Self {
             generation,
             options,
             graph,
             orgs,
-            chats: Arc::new(ChatsIndex::default()),
+            chats,
         }
     }
 }
