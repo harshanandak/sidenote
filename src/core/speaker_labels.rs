@@ -95,8 +95,11 @@ impl Labels {
         let ok = |k: &String, emp: bool| {
             (diar && same(k)) || (!diar && !speakers::hex_id(k) && (new.contains_key(k) || emp))
         };
+        let legacy = |k: &String| {
+            !speakers::hex_id(k) && new.contains_key(k) && !self.people.contains_key(k)
+        };
+        self.names.retain(|k, _| ok(k, old.is_empty()) || legacy(k));
         self.people.retain(|k, _| ok(k, false));
-        self.names.retain(|k, _| ok(k, old.is_empty()));
         for map in [&mut self.lines, &mut self.line_people] {
             map.retain(|_, m| {
                 m.retain(|k, _| keep && same(k));
@@ -531,7 +534,8 @@ fn change_target_in((state, hex): Dirs<'_>, (m, t, c, p): TargetEdit<'_>) -> Res
     let (raw_lines, rec_lines) = (raw_lines(&raw, 1000), raw_lines(&recorded, 1000));
     let (lines, want) = ((&raw_lines[..], &rec_lines[..]), t.raw_speaker.as_deref());
     let bad = want.is_some_and(|id| !speakers::hex_id(id) || !clusters.contains_key(id));
-    let miss = bad || ((diff || want.is_some()) && !l.has_shown(lines, &t.shown, want, false));
+    let miss = bad
+        || ((diff || want.is_some() || p.is_some()) && !l.has_shown(lines, &t.shown, want, false));
     err(miss, CHANGED)?;
     let person = p.map(str::trim);
     let ok = |s: &str| matches!(s.len(), 1..=128) && s.chars().all(|c| c != ':' && !c.is_control());
@@ -563,9 +567,20 @@ fn change_target_in((state, hex): Dirs<'_>, (m, t, c, p): TargetEdit<'_>) -> Res
 }
 fn load_pair(dir: &Path) -> Option<(String, String)> {
     let st = super::state_dir();
-    let in_p = dir.parent() == Some(meeting_parts::inputs(&st).as_path());
-    let id = in_p.then(|| dir.file_name()?.to_str()).flatten();
-    raw_and_recorded((&st, &super::meetings_dir()), dir, id).ok()
+    raw_and_recorded((&st, &super::meetings_dir()), dir, part_id(dir, &st)).ok()
+}
+fn part_id<'a>(dir: &'a Path, st: &Path) -> Option<&'a str> {
+    let joined = dir.parent() == Some(meeting_parts::inputs(st).as_path());
+    joined.then(|| dir.file_name()?.to_str()).flatten()
+}
+/// The recorded names for `raw`, using each joined part's own speaker table as `Labels::load` does.
+pub(crate) fn recorded(dir: &Path, raw: String) -> String {
+    let st = super::state_dir();
+    let ses = part_id(dir, &st).and_then(|id| meeting_parts::read(&st, id).ok().flatten());
+    match ses {
+        Some(s) => s.prepared_text(&super::meetings_dir(), raw),
+        None => speakers::resolve_recorded(dir, raw),
+    }
 }
 fn raw_and_recorded((st, hex): Dirs<'_>, dir: &Path, id: Option<&str>) -> io::Result<Strs> {
     let ses = id.map(|i| meeting_parts::read(st, i)).transpose()?;
@@ -1940,5 +1955,106 @@ mod tests {
         f.change("Ben", Change::Reset).unwrap();
         assert_eq!(f.speakers(), ["Them", "Them"]);
         assert!(Labels::load(&f.meeting.folder).is_empty());
+    }
+
+    #[test]
+    fn schema_1_recorded_label_name_survives_undiarized_retranscription() {
+        let old = "[00:00:02.000] s2 (English): Hi\n";
+        let new = "[00:00:02.000] Them (English): Hi\n";
+        let f = Fixture::with_transcript(old);
+        fs::write(
+            f.meeting.folder.join(FILE),
+            r#"{"schema":1,"names":{"Them":"Asha"}}"#,
+        )
+        .unwrap();
+        let kept = Labels::without_lines(&f.meeting.folder, Some(&(new.into(), new.into())))
+            .unwrap()
+            .expect("the schema 1 name is kept");
+        let parsed: Labels = serde_json::from_slice(&kept).unwrap();
+        assert_eq!(parsed.names.get("Them").map(String::as_str), Some("Asha"));
+        assert!(parsed.people.is_empty());
+    }
+
+    #[test]
+    fn person_link_edit_is_refused_when_its_unnumbered_target_is_gone() {
+        let mut f = Fixture::new();
+        let t = |shown: &str| Target {
+            shown: shown.into(),
+            raw_speaker: None,
+            words: Words::of(RAW),
+            diarization: Some(Diarization::of(RAW)),
+        };
+        f.change("Them", Change::Everywhere("Asha".into())).unwrap();
+        f.change("Asha", Change::Everywhere("Meera".into()))
+            .unwrap();
+        let err = f
+            .change_target(
+                &t("Asha"),
+                Change::Everywhere("Kiran".into()),
+                Some("person-kiran"),
+            )
+            .unwrap_err();
+        assert!(err.starts_with("That line changed"), "{err}");
+        assert_eq!(f.speakers(), ["You", "Meera", "Meera"]);
+        f.change_target(
+            &t("Meera"),
+            Change::Everywhere("Kiran".into()),
+            Some("person-kiran"),
+        )
+        .unwrap();
+        assert_eq!(f.speakers(), ["You", "Kiran", "Kiran"]);
+    }
+
+    #[test]
+    fn joined_prompt_transcript_keeps_names_through_per_part_speaker_tables() {
+        use crate::core::meeting_parts::{Meeting as Joined, Part, Phase};
+        let root = tempfile::tempdir().unwrap();
+        let hex = root.path().join("hex");
+        let prev = super::super::set_test_scoped_paths((
+            Some(root.path().to_owned()),
+            Some(hex.clone()),
+            None,
+        ));
+        let raw = "[00:00:02.000] s1 (English): First\n[00:01:05.000] s1 (English): Second\n";
+        let prepared =
+            "[00:00:02.000] Ana (English): First\n[00:01:05.000] Ben (English): Second\n";
+        let parts = [("100-1", "Ana"), ("200-2", "Ben")].map(|(id, name)| {
+            fs::create_dir_all(hex.join(id)).unwrap();
+            let rows = serde_json::json!([{"id":"s1","name":name,"from":"call_app"}]);
+            let manifest = serde_json::json!({"status":"complete","speakers":rows});
+            fs::write(hex.join(id).join("manifest.json"), manifest.to_string()).unwrap();
+            Part {
+                id: id.into(),
+                started_ms: 0,
+                duration_ms: 60_000,
+            }
+        });
+        let joined = Joined {
+            id: "100-1".into(),
+            parts: parts.to_vec(),
+            phase: Phase::Ended,
+            requested_parts: 2,
+            ..Default::default()
+        };
+        let record = root.path().join("local/meeting-parts/100-1.json");
+        fs::create_dir_all(record.parent().unwrap()).unwrap();
+        fs::write(&record, serde_json::to_vec(&joined).unwrap()).unwrap();
+        let folder = meeting_parts::inputs(root.path()).join("100-1");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("english-transcript.md"), raw).unwrap();
+        let saved = serde_json::json!({
+            "schema": 2,
+            "names": { "Ana": "Ana Silva", "Ben": "Ben Lin" },
+            "words_fingerprint": Words::of(raw).hex(),
+            "diarization_fingerprint": Diarization::of(raw).hex(),
+            "cluster_fingerprints": cluster_fps(raw, prepared),
+        });
+        fs::write(folder.join(FILE), saved.to_string()).unwrap();
+        let prompt = speakers::resolve_saved_transcript(&folder, raw.into());
+        super::super::restore_test_scoped_paths(prev);
+        assert_eq!(
+            prompt,
+            "[00:00:02.000] Ana_Silva (English): First\n[00:01:05.000] Ben_Lin (English): Second\n"
+        );
     }
 }
