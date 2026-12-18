@@ -498,10 +498,8 @@ impl<'a> Target<'a> {
 fn next_readable(t: &Target<'_>, rec_dir: &Path, parts: &[PartFiles]) -> Option<(String, String)> {
     let Some(s) = &t.session else {
         let raw = parts.first()?.readable.clone()?;
-        return Some((
-            raw.clone(),
-            super::speakers::resolve_recorded(&t.folder, raw),
-        ));
+        let rec = super::speakers::resolve_recorded(&t.folder, raw.clone());
+        return Some((raw, rec));
     };
     let (mut raw, mut off) = (String::new(), 0u64);
     for (p, m) in parts.iter().zip(&s.parts) {
