@@ -167,7 +167,18 @@ def main():
             after = snapshot()
             changed = {name for name in before.keys() | after.keys() if before.get(name) != after.get(name)}
             assert before == after, "A read changed fixture files or created state: " + ", ".join(sorted(changed))
-            next_id = 4
+            mixed = send({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {
+                "name": "search", "arguments": {"query": "launch", "kinds": ["meeting", "project"]}
+            }})
+            rows = mixed["structuredContent"]["data"]["items"]
+            assert any(r["kind"] == "project" and r["id"] and r["uri"].startswith("project://") for r in rows)
+            links = [c["uri"] for c in mixed["content"] if c["type"] == "resource_link"]
+            assert links and links == [r["uri"] for r in rows if r["kind"] == "meeting"], links
+            next_id = 5
+            for uri in links:
+                read = send({"jsonrpc": "2.0", "id": next_id, "method": "resources/read", "params": {"uri": uri}})
+                assert read["contents"][0]["uri"] == uri
+                next_id += 1
             def call(name, arguments):
                 nonlocal next_id
                 reply = send({"jsonrpc":"2.0","id":next_id,"method":"tools/call","params":{"name":name,"arguments":arguments}})

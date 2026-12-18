@@ -220,6 +220,7 @@ impl ServerHandler for Meetings {
                     for item in items.iter().take(5) {
                         if let (Some(uri), Some(title)) =
                             (item["uri"].as_str(), item["title"].as_str())
+                            && uri.starts_with("meeting://")
                         {
                             let resource = Resource::new(uri, title);
                             result.content.push(ContentBlock::resource_link(resource));
