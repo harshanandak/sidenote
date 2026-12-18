@@ -155,19 +155,14 @@ fn migrate_legacy_org_entries(ts: &core::TaskStore) -> io::Result<()> {
         return Ok(());
     }
     let companies = Companies::load(&ts.root)?;
-    let existing = ts.orgs_snapshot()?;
     for legacy_id in report.returning_legacy_companies {
         let Some(company) = companies.catalog.records.get(&legacy_id) else {
             continue;
         };
-        let org_id = legacy_company_org_id(company);
-        if existing.orgs.contains_key(&org_id) {
-            continue;
-        }
         let Some(org) = legacy_org(company) else {
             continue;
         };
-        ts.update_org(&org_id, move |o| {
+        ts.update_org(&legacy_company_org_id(company), move |o| {
             if o.name.is_empty() {
                 *o = org;
             }
@@ -176,11 +171,13 @@ fn migrate_legacy_org_entries(ts: &core::TaskStore) -> io::Result<()> {
     Ok(())
 }
 fn new_company_id() -> String {
+    static SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let time = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
-    format!("org-{time:x}-{:x}", std::process::id())
+    let serial = SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("org-{time:x}-{:x}-{serial:x}", std::process::id())
 }
 
 /// Live organizations: not merged away, not archived, newest name order.
