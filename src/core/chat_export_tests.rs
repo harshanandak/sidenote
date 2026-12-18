@@ -82,6 +82,26 @@ fn restore_across_journals_and_reimport() {
 }
 
 #[test]
+fn restores_legacy_messages_over_inline_limit() {
+    let (_src, src) = store();
+    let id = seed(&src);
+    let mut snapshot: serde_json::Value =
+        serde_json::from_slice(&export_thread_json(&src, &id).unwrap()).unwrap();
+    let text = &mut snapshot["threads"][0]["messages"][0]["text"];
+    *text = serde_json::json!("y".repeat(2 * 1024 * 1024));
+    let bytes = serde_json::to_vec(&snapshot).unwrap();
+    let (_dst, dst) = store();
+    let report = import_json(&dst, &bytes).unwrap();
+    assert_eq!((report.threads_added, report.messages_added), (1, 1));
+    let restored = dst.load_thread(&id).unwrap().unwrap();
+    assert_eq!(restored.messages[0].text.len(), 2 * 1024 * 1024);
+
+    snapshot["threads"][0]["messages"][0]["text"] = serde_json::json!("z".repeat(5 * 1024 * 1024));
+    let (_big, big) = store();
+    assert!(import_json(&big, &serde_json::to_vec(&snapshot).unwrap()).is_err());
+}
+
+#[test]
 fn deletion_wins() {
     let (_dir, store) = store();
     let id = seed(&store);

@@ -617,17 +617,19 @@ impl ChatStore {
         if !valid_id(id) {
             return Err(invalid("Invalid chat thread id"));
         }
+        const BUDGET: usize = super::file_reads::JOURNAL_MAX as usize - 64 * 1024;
+        const CHANGE_OVERHEAD: usize = 128;
         for msg in &thread.messages {
             if &msg.thread_id != id || !valid_id(&msg.msg_id) {
                 return Err(invalid("Invalid chat message identity"));
             }
-            validate_message_text(&msg.text)?;
+            if msg.text.len() + CHANGE_OVERHEAD > BUDGET {
+                return Err(invalid("Chat message is too large to restore"));
+            }
         }
         if thread.meta.deleted {
             return Ok(None);
         }
-        const BUDGET: usize = super::file_reads::JOURNAL_MAX as usize - 64 * 1024;
-        const CHANGE_OVERHEAD: usize = 128;
         let mut messages = thread.messages.into_iter().peekable();
         let mut totals = (0, 0);
         loop {
