@@ -76,6 +76,9 @@ impl ToolScope {
         if text == "none" {
             return Ok(Self::None);
         }
+        if text.trim_start().starts_with('{') {
+            return serde_json::from_str(text).map_err(|_| ToolError::new("Invalid scope object."));
+        }
         if let Some((kind, id)) = text.split_once(':') {
             let scope = match kind {
                 "meeting" => Self::Meeting(id.into()),
@@ -389,9 +392,27 @@ pub fn cap_value(v: &mut Value, budget: &mut usize) -> bool {
         }
         Value::Object(o) => {
             for (key, value) in o.iter_mut() {
-                if !matches!(key.as_str(), "id" | "stable_id" | "uri" | "nextCursor") {
+                if !matches!(
+                    key.as_str(),
+                    "id" | "stable_id" | "uri" | "nextCursor" | "nextSince" | "revision"
+                ) {
                     truncated |= cap_value(value, budget);
                 }
+            }
+            if truncated
+                && o.contains_key("nextOffset")
+                && let (Some(offset), Some(text), Some(total)) = (
+                    o.get("offset").and_then(Value::as_u64),
+                    o.get("text").and_then(Value::as_str),
+                    o.get("totalBytes").and_then(Value::as_u64),
+                )
+            {
+                let end = offset + text.len() as u64;
+                o.insert("nextOffset".into(), json!((end < total).then_some(end)));
+                o.insert("hasMore".into(), json!(end < total));
+            }
+            if truncated && o.contains_key("lines") && o.contains_key("truncated") {
+                o.insert("truncated".into(), json!(true));
             }
         }
         _ => (),
@@ -607,6 +628,39 @@ pub use catalog::{ToolSpec, catalog};
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn json_scope_precedes_shorthand() {
+        assert_eq!(
+            ToolScope::parse(r#" {"kind":"project","id":"alpha"}"#).unwrap(),
+            ToolScope::Project("alpha".into())
+        );
+    }
+
+    #[test]
+    fn capped_page_resumes_at_utf8_boundary_and_preserves_revision() {
+        let page = text_page("abéé", Some(2), None).unwrap();
+        let mut value = json!({"offset_page":page});
+        assert!(cap_value(&mut value, &mut 3));
+        assert_eq!(value["offset_page"]["text"], "é");
+        assert_eq!(value["offset_page"]["nextOffset"], 4);
+        assert_eq!(value["offset_page"]["hasMore"], true);
+        let full = envelope(
+            json!({"decisions":vec!["a".repeat(17000);3],"revision":"rev","nextSince":"date"}),
+            vec![],
+        )
+        .unwrap();
+        assert_eq!(full["data"]["revision"], "rev");
+        assert_eq!(full["data"]["nextSince"], "date");
+    }
+
+    #[test]
+    fn capped_lines_mark_slice_truncated() {
+        let result = envelope(json!({"lines":vec!["line";51],"truncated":false}), vec![]).unwrap();
+        assert_eq!(result["data"]["lines"].as_array().unwrap().len(), 50);
+        assert_eq!(result["data"]["truncated"], true);
+        assert_eq!(result["truncated"], true);
+    }
 
     struct Backend;
     impl ToolBackend for Backend {
