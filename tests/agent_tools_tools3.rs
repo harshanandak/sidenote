@@ -478,3 +478,49 @@ fn task_override_advances_list_and_search() {
         );
     }
 }
+
+#[test]
+fn conditional_pages_preserve_cursor_identity() {
+    let _tmp = fixture();
+    let mut args = json!({"limit":1});
+    for page in 0..2 {
+        let result = agent_tools::call("list_meetings", args.clone()).unwrap();
+        let mut repeat = args.clone();
+        repeat["if_revision"] = data(&result)["revision"].clone();
+        let cached = agent_tools::call("list_meetings", repeat).unwrap();
+        assert_eq!(data(&cached)["notModified"], true, "{cached}");
+        if page == 0 {
+            args["cursor"] = json!(data(&result)["nextCursor"].as_str().unwrap());
+        }
+    }
+}
+
+#[test]
+fn split_transcript_uses_linked_parts() {
+    let _tmp = fixture();
+    let state = sidenote::core::state_dir();
+    let folder = state.join("local/meeting-inputs/300-1");
+    meeting(&folder, "Split", "split", None);
+    fs::remove_file(folder.join("english-transcript.md")).unwrap();
+    write(&state.join("local/meeting-parts/300-1.json"),&json!({"id":"300-1","parts":[{"id":"100-1","started_ms":1767225600000_i64,"duration_ms":180000}]}).to_string());
+    let args = json!({"id":"300-1","from_ms":0,"to_ms":90000});
+    for access in [
+        Access::local_all(),
+        Access::scoped(ToolScope::Meeting("300-1".into())),
+    ] {
+        let result = call_json("transcript_slice", args.clone(), &access).unwrap();
+        assert_eq!(
+            data(&result)["lines"][0]["citation"],
+            "[[300-1@00:01:00]]",
+            "{result}"
+        );
+    }
+    assert!(
+        call_json(
+            "transcript_slice",
+            args,
+            &Access::scoped(ToolScope::Meeting("200-1".into()))
+        )
+        .is_err()
+    );
+}

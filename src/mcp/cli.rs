@@ -142,7 +142,7 @@ pub fn run(args: &[OsString]) -> i32 {
                 },
                 None => Access::local_all(),
             };
-            match crate::core::agent_tools::call_with_access(&name, arguments, &access) {
+            match call_json(&name, arguments, &access) {
                 Ok(result) => {
                     println!("{result}");
                     0
@@ -157,5 +157,6 @@ pub fn run(args: &[OsString]) -> i32 {
 /// Direct function used by integration tests; it is intentionally the same implementation
 /// transport as argv execution, without depending on a process spawn.
 pub fn call_json(name: &str, arguments: Value, access: &Access) -> Result<Value, String> {
+    let _read = crate::core::ReadOnlyScope::begin(name != "propose_memory");
     crate::core::agent_tools::call_with_access(name, arguments, access)
 }

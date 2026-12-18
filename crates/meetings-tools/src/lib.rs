@@ -293,6 +293,7 @@ fn filter_key(name: &str, arguments: &Value) -> String {
     if let Some(o) = value.as_object_mut() {
         o.remove("cursor");
         o.remove("limit");
+        o.remove("if_revision");
     }
     blake3::hash(format!("{name}:{value}").as_bytes()).to_hex()[..16].into()
 }

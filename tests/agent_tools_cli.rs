@@ -69,6 +69,28 @@ fn fixture() -> tempfile::TempDir {
 #[test]
 fn all_legacy_tools_return_identical_json_through_mcp_and_cli_paths() {
     let _tmp = fixture();
+    fn snapshot(root: &Path) -> std::collections::BTreeMap<std::path::PathBuf, Vec<u8>> {
+        let mut files = std::collections::BTreeMap::new();
+        for entry in fs::read_dir(root).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                files.extend(snapshot(&path));
+                files.insert(path, vec![]);
+            } else {
+                files.insert(path.clone(), fs::read(path).unwrap());
+            }
+        }
+        files
+    }
+    let state = _tmp.path().join("state");
+    let before = snapshot(&state);
+    sidenote::mcp::cli::call_json(
+        "get_memory",
+        json!({"scope":"proposals"}),
+        &Access::local_all(),
+    )
+    .unwrap();
+    assert_eq!(before, snapshot(&state));
     let cases: [(&str, Value); 9] = [
         ("list_meetings", json!({})),
         ("search_meetings", json!({"query":"beta"})),

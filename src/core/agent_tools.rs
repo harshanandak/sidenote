@@ -925,20 +925,17 @@ fn transcript_slice_data(
         _ => false,
     };
     let warnings;
-    let meeting = if direct {
+    let meeting = if direct && let Some(folder) = meeting_folder(&a.id) {
         warnings = Vec::new();
         if !not_suppressed(&a.id)? {
             return Err(missing());
         }
-        let folder = meeting_folder(&a.id).ok_or_else(missing)?;
         TRANSCRIPT_SLICE_LOADS.fetch_add(1, Ordering::Relaxed);
         Meeting::load(&folder).map_err(|_| missing())?
     } else {
         let catalog = Catalog::load()?;
         warnings = catalog.warnings.clone();
-        let authorized = authorize(access, &catalog)?;
-        let authorized = authorized.ok_or("Could not resolve the access scope.")?;
-        if !authorized.meeting(&a.id) {
+        if authorize(access, &catalog)?.is_some_and(|scope| !scope.meeting(&a.id)) {
             return Err(missing());
         }
         catalog
