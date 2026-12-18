@@ -95,8 +95,12 @@ impl Labels {
         let ok = |k: &String, emp: bool| {
             (diar && same(k)) || (!diar && !speakers::hex_id(k) && (new.contains_key(k) || emp))
         };
+        // A name keyed by a recorded label with no person link needs no cluster identity.
+        let legacy = |k: &String| {
+            !speakers::hex_id(k) && new.contains_key(k) && !self.people.contains_key(k)
+        };
+        self.names.retain(|k, _| ok(k, old.is_empty()) || legacy(k));
         self.people.retain(|k, _| ok(k, false));
-        self.names.retain(|k, _| ok(k, old.is_empty()));
         for map in [&mut self.lines, &mut self.line_people] {
             map.retain(|_, m| {
                 m.retain(|k, _| keep && same(k));
@@ -231,14 +235,16 @@ impl Labels {
             let sh = ls.1.iter().enumerate().any(|(j, (s2, r2))| {
                 *s2 == *sec && r2 == r && raw_at(Some(ls.0), j, *s2, r2) != Some(w)
             });
-            if !sh {
+            let own = shares_id(ls, i, w);
+            if !sh && !own {
                 self.lines.get_mut(sec).and_then(|m| m.remove(r));
                 self.line_people.get_mut(sec).and_then(|m| m.remove(r));
             }
-            let keep = sh || self.names.contains_key(w) || self.names.contains_key(r);
+            let keep = !own && (sh || self.names.contains_key(w) || self.names.contains_key(r));
             let val = to.or_else(|| keep.then_some(r.as_str()));
-            set_opt(self.lines.entry(*sec).or_default(), w, val);
-            set_opt(self.line_people.entry(*sec).or_default(), w, p);
+            let key = if own { r.as_str() } else { w };
+            set_opt(self.lines.entry(*sec).or_default(), key, val);
+            set_opt(self.line_people.entry(*sec).or_default(), key, p);
         }
     }
     fn rename(&mut self, lines: Pairs<'_>, t: &Target, to: &str, person: Option<&str>) {
@@ -283,7 +289,13 @@ impl Labels {
                 let has = |m: &Fps| m.contains_key(*id);
                 speakers::hex_id(id) && (has(&self.names) || self.lines.get(sec).is_some_and(has))
             });
-            let (key, to) = (want.or(owned).unwrap_or(label), to_opt.unwrap_or(label));
+            let own = want.is_some_and(|w| shares_id(ls, i, w));
+            let key = if own {
+                label.as_str()
+            } else {
+                want.or(owned).unwrap_or(label)
+            };
+            let to = to_opt.unwrap_or(label);
             let fall = key != label && self.lines.get(sec).is_some_and(|m| m.contains_key(label));
             let named = self.names.contains_key(key) || self.names.contains_key(label);
             let keep = p.is_some() || label != to || fall || named;
@@ -344,6 +356,15 @@ impl Labels {
             }
         }
     }
+}
+/// Another line in the same second has this raw id under a different recorded label, as when a
+/// joined meeting's parts reuse `sN`; such a line is keyed by its recorded label, not the id.
+fn shares_id(ls: Pairs<'_>, i: usize, w: &str) -> bool {
+    let (sec, label) = (ls.1[i].0, &ls.1[i].1);
+    let same = |(j, (s, r)): (usize, &SpLine)| {
+        *s == sec && r != label && raw_at(Some(ls.0), j, *s, r) == Some(w)
+    };
+    ls.1.iter().enumerate().any(same)
 }
 fn multi_rec(ls: Pairs<'_>, w: &str) -> bool {
     let mut rs = ls.0.iter().zip(ls.1).filter(|((_, sp), _)| sp == w);
@@ -523,7 +544,8 @@ fn change_target_in((state, hex): Dirs<'_>, (m, t, c, p): TargetEdit<'_>) -> Res
     let (raw_lines, rec_lines) = (raw_lines(&raw, 1000), raw_lines(&recorded, 1000));
     let (lines, want) = ((&raw_lines[..], &rec_lines[..]), t.raw_speaker.as_deref());
     let bad = want.is_some_and(|id| !speakers::hex_id(id) || !clusters.contains_key(id));
-    let miss = bad || ((diff || want.is_some()) && !l.has_shown(lines, &t.shown, want, false));
+    let miss = bad
+        || ((diff || want.is_some() || p.is_some()) && !l.has_shown(lines, &t.shown, want, false));
     err(miss, CHANGED)?;
     let person = p.map(str::trim);
     let ok = |s: &str| matches!(s.len(), 1..=128) && s.chars().all(|c| c != ':' && !c.is_control());
@@ -555,9 +577,20 @@ fn change_target_in((state, hex): Dirs<'_>, (m, t, c, p): TargetEdit<'_>) -> Res
 }
 fn load_pair(dir: &Path) -> Option<(String, String)> {
     let st = super::state_dir();
-    let in_p = dir.parent() == Some(meeting_parts::inputs(&st).as_path());
-    let id = in_p.then(|| dir.file_name()?.to_str()).flatten();
-    raw_and_recorded((&st, &super::meetings_dir()), dir, id).ok()
+    raw_and_recorded((&st, &super::meetings_dir()), dir, part_id(dir, &st)).ok()
+}
+fn part_id<'a>(dir: &'a Path, st: &Path) -> Option<&'a str> {
+    let joined = dir.parent() == Some(meeting_parts::inputs(st).as_path());
+    joined.then(|| dir.file_name()?.to_str()).flatten()
+}
+/// The recorded names for `raw`, using each joined part's own speaker table as `Labels::load` does.
+pub(crate) fn recorded(dir: &Path, raw: String) -> String {
+    let st = super::state_dir();
+    let ses = part_id(dir, &st).and_then(|id| meeting_parts::read(&st, id).ok().flatten());
+    match ses {
+        Some(s) => s.prepared_text(&super::meetings_dir(), raw),
+        None => speakers::resolve_recorded(dir, raw),
+    }
 }
 fn raw_and_recorded((st, hex): Dirs<'_>, dir: &Path, id: Option<&str>) -> io::Result<Strs> {
     let ses = id.map(|i| meeting_parts::read(st, i)).transpose()?;
