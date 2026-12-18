@@ -758,26 +758,25 @@ impl Meeting {
     pub fn points(&self) -> impl Iterator<Item = &Point> {
         self.summary.topics.iter().flat_map(|t| &t.points)
     }
+    /// Preserve fractional starts without changing the notes engine's canonical times.
+    pub(super) fn line_starts_ms(&self) -> impl Iterator<Item = Option<u64>> + '_ {
+        let mut starts = self.transcript_raw.lines().filter_map(|raw| {
+            LINE.captures(raw.trim())?;
+            milliseconds(raw.trim().strip_prefix('[')?.split_once(']')?.0)
+        });
+        self.lines.iter().map(move |line| {
+            starts
+                .next()
+                .or_else(|| milliseconds(&line.at))
+                .or_else(|| line.seconds?.checked_mul(1000))
+        })
+    }
     pub fn target(&self, stamp: &str) -> Option<usize> {
         let target = milliseconds(stamp)?;
-        // Keep raw fractional starts for navigation without changing the notes engine's canonical times.
-        let starts: Vec<_> = self
-            .transcript_raw
-            .lines()
-            .filter_map(|raw| {
-                LINE.captures(raw.trim())?;
-                milliseconds(raw.trim().strip_prefix('[')?.split_once(']')?.0)
-            })
-            .collect();
-        self.lines
-            .iter()
+        self.line_starts_ms()
             .enumerate()
-            .filter_map(|(i, line)| {
-                let start = starts
-                    .get(i)
-                    .copied()
-                    .or_else(|| milliseconds(&line.at))
-                    .or_else(|| line.seconds?.checked_mul(1000))?;
+            .filter_map(|(i, start)| {
+                let start = start?;
                 (start <= target).then_some((i, start))
             })
             .max_by_key(|(_, start)| *start)
@@ -1363,7 +1362,7 @@ fn scan_pending(
     }
 }
 
-fn saved_meeting(folder: &Path) -> io::Result<bool> {
+pub(super) fn saved_meeting(folder: &Path) -> io::Result<bool> {
     if folder.join("english-summary.json").try_exists()? {
         return Ok(true);
     }
@@ -1374,7 +1373,7 @@ fn saved_meeting(folder: &Path) -> io::Result<bool> {
     }
 }
 
-fn listed_folder(path: PathBuf) -> io::Result<Option<PathBuf>> {
+pub(super) fn listed_folder(path: PathBuf) -> io::Result<Option<PathBuf>> {
     match fs::symlink_metadata(&path) {
         Ok(metadata) => {
             Ok((metadata.is_dir() && !crate::platform::linked(&metadata)).then_some(path))

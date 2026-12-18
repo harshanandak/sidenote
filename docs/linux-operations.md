@@ -39,9 +39,13 @@ With the normal explicit path flags **before** the subcommand:
 
 ```sh
 umask 077
-sidenote --data-dir /private/state --mcp-access grant phone /private/export/phone-token
+sidenote --data-dir /private/state --mcp-access grant phone /private/export/phone-token project:Launch
 sidenote --data-dir /private/state --mcp-access revoke phone
 ```
+
+Replace Launch with the intended project. Old unscoped tokens fail initialization.
+Revoke the old client, grant again with an explicit scope and a fresh export path,
+then replace the client credential and securely discard the old copies.
 
 The export directory must already be private, absolute and trusted. Grant creates
 a new 0600 file and refuses an existing file or symlink. It prints only a fixed
@@ -66,6 +70,13 @@ memory, pair devices, configure the service, edit tasks or resolve conflicts.
 This is device-wide read access, not a per-meeting access-control policy.
 Feature switches are not content security boundaries. Phone interoperability and
 the production tunnel configuration need separate qualification.
+
+## Rollout and rollback
+
+Upgrade the sync owner before the stdio helper. Scoped grants change the on-disk
+grant store format. Before rolling back, revoke all scoped grants with the new
+binary or restore the pre-upgrade store. Older binaries ignore `--scope`, so
+never point scoped client configurations at an older deployment.
 
 ## Operator checks and logs
 

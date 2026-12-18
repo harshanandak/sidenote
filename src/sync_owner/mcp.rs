@@ -23,21 +23,35 @@ fn read_tool(name: &str) -> bool {
             | "get_memory"
             | "list_projects"
             | "get_daily_check"
+            | "transcript_slice"
+            | "card"
+            | "search"
+            | "fetch"
     )
 }
-pub(super) fn dispatch(method: &str, params: Value, read_only: bool) -> io::Result<Value> {
+pub(super) fn dispatch(
+    method: &str,
+    params: Value,
+    read_only: bool,
+    access: Option<meetings_tools::Access>,
+) -> io::Result<Value> {
     // MCP reads inherit --mcp semantics inside the owner; explicit local proposals may write.
     let _read = crate::core::ReadOnlyScope::begin(
         !(method == "call" && params["name"] == "propose_memory"),
     );
     REQUESTS.fetch_add(1, Ordering::Relaxed);
-    let result = dispatch_inner(method, params, read_only);
+    let result = dispatch_inner(method, params, read_only, access);
     if result.is_err() {
         FAILURES.fetch_add(1, Ordering::Relaxed);
     }
     result
 }
-fn dispatch_inner(method: &str, params: Value, read_only: bool) -> io::Result<Value> {
+fn dispatch_inner(
+    method: &str,
+    params: Value,
+    read_only: bool,
+    access: Option<meetings_tools::Access>,
+) -> io::Result<Value> {
     match method {
         "tools" => Ok(serde_json::to_value(
             crate::mcp::tools()
@@ -54,13 +68,19 @@ fn dispatch_inner(method: &str, params: Value, read_only: bool) -> io::Result<Va
             if !arguments.is_object() || !crate::mcp::tools().iter().any(|t| t.name == name) {
                 return Err(super::invalid());
             }
-            crate::core::agent_tools::call(name, arguments)
-                .map_err(|_| io::Error::other("MCP_DATA_UNAVAILABLE"))
+            match &access {
+                Some(access) => crate::core::agent_tools::call_with_access(name, arguments, access),
+                None => crate::core::agent_tools::call(name, arguments),
+            }
+            .map_err(|_| io::Error::other("MCP_DATA_UNAVAILABLE"))
         }
         "resource" => {
             let uri = params["uri"].as_str().ok_or_else(super::invalid)?;
-            let text = crate::core::agent_tools::meeting_resource(uri)
-                .map_err(|_| io::Error::other("MCP_DATA_UNAVAILABLE"))?;
+            let text = match &access {
+                Some(access) => crate::core::agent_tools::meeting_resource_with_access(uri, access),
+                None => crate::core::agent_tools::meeting_resource(uri),
+            }
+            .map_err(|_| io::Error::other("MCP_DATA_UNAVAILABLE"))?;
             Ok(json!(text))
         }
         _ => Err(super::invalid()),
@@ -188,7 +208,9 @@ mod tests {
             ("call", json!({"arguments": {}})),
             ("resource", json!({"uri": 42})),
         ] {
-            let error = dispatch(method, params, false).unwrap_err().to_string();
+            let error = dispatch(method, params, false, None)
+                .unwrap_err()
+                .to_string();
             assert_eq!(error, "SYNC_CONTROL_INVALID_REQUEST");
             assert!(!error.contains("synthetic-canary"));
         }
@@ -197,7 +219,7 @@ mod tests {
     fn remote_scope_is_a_closed_read_allowlist() {
         for name in ["propose_memory", "configure", "future_write"] {
             assert!(!read_tool(name));
-            assert!(dispatch("call", json!({"name":name,"arguments":{}}), true).is_err());
+            assert!(dispatch("call", json!({"name":name,"arguments":{}}), true, None).is_err());
         }
         assert!(read_tool("get_meeting"));
     }

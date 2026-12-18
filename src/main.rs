@@ -94,6 +94,28 @@ fn main() {
     #[cfg(feature = "desktop")]
     let process_started = std::time::Instant::now();
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let mut tool_args = Vec::new();
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        if matches!(
+            arg.to_str(),
+            Some("--data-dir" | "--meetings-dir" | "--peers-dir")
+        ) {
+            iter.next();
+        } else {
+            tool_args.push(arg.clone());
+        }
+    }
+    if matches!(
+        tool_args.first().and_then(|a| a.to_str()),
+        Some("tools" | "tool")
+    ) {
+        if let Err(error) = sidenote::core::configure_paths(&args) {
+            println!("{}", serde_json::json!({"error": error}));
+            std::process::exit(2);
+        }
+        std::process::exit(sidenote::mcp::cli::run(&tool_args));
+    }
     if args.iter().any(|a| a == "--self-check-recorder") {
         if sidenote::core::configure_paths(&args).is_err() {
             std::process::exit(2);

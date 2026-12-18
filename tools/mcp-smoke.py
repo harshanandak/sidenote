@@ -92,7 +92,7 @@ def main():
                    "--peers-dir", str(peers)]
         if "--stable" in sys.argv[2:]:
             result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True,
-                                    env=environment, creationflags=subprocess.CREATE_NO_WINDOW,
+                                    env=environment, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                                     timeout=10)
             assert result.returncode == 2 and b"--mcp is unavailable in Sidenote Stable." in result.stderr
             assert not result.stdout and snapshot() == before
@@ -100,7 +100,7 @@ def main():
         process = subprocess.Popen(
             command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=subprocess.PIPE, text=True, encoding="utf-8", env=environment,
-            creationflags=subprocess.CREATE_NO_WINDOW,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         replies = queue.Queue()
         diagnostics = []
@@ -141,9 +141,9 @@ def main():
             assert "instructions" in initialized
             send({"jsonrpc": "2.0", "method": "notifications/initialized"}, reply=False)
             listed = send({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
-            expected = {"search_meetings", "list_meetings", "get_meeting", "list_tasks",
-                        "get_memory", "list_projects", "list_teams", "get_daily_check", "propose_memory"}
-            assert {t["name"] for t in listed["tools"]} == expected
+            golden = json.loads((root / "tests/fixtures/mcp-tools-v2.json").read_text())
+            expected = sorted(t["name"] for t in golden)
+            assert sorted(t["name"] for t in listed["tools"]) == expected
             for tool in listed["tools"]:
                 assert tool["title"] and tool["inputSchema"] and tool["outputSchema"]
                 annotations = tool["annotations"]
@@ -167,7 +167,18 @@ def main():
             after = snapshot()
             changed = {name for name in before.keys() | after.keys() if before.get(name) != after.get(name)}
             assert before == after, "A read changed fixture files or created state: " + ", ".join(sorted(changed))
-            next_id = 4
+            mixed = send({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {
+                "name": "search", "arguments": {"query": "launch", "kinds": ["meeting", "project"]}
+            }})
+            rows = mixed["structuredContent"]["data"]["items"]
+            assert any(r["kind"] == "project" and r["id"] and r["uri"].startswith("project://") for r in rows)
+            links = [c["uri"] for c in mixed["content"] if c["type"] == "resource_link"]
+            assert links and links == [r["uri"] for r in rows if r["kind"] == "meeting"], links
+            next_id = 5
+            for uri in links:
+                read = send({"jsonrpc": "2.0", "id": next_id, "method": "resources/read", "params": {"uri": uri}})
+                assert read["contents"][0]["uri"] == uri
+                next_id += 1
             def call(name, arguments):
                 nonlocal next_id
                 reply = send({"jsonrpc":"2.0","id":next_id,"method":"tools/call","params":{"name":name,"arguments":arguments}})
@@ -247,7 +258,7 @@ def main():
         artifact.parent.mkdir(exist_ok=True)
         artifact.write_text(json.dumps(transcript, indent=2, ensure_ascii=False), encoding="utf-8")
         print("initialize -> " + json.dumps(initialized, ensure_ascii=False))
-        print("tools/list -> " + json.dumps({"tools": sorted(expected), "schemas_and_annotations": "9 checked"}))
+        print("tools/list -> " + json.dumps({"tools": expected, "schemas_and_annotations": f"{len(expected)} checked"}))
         print("search_meetings -> " + json.dumps(result, ensure_ascii=False))
         print("exit=0; stderr empty; stdout JSON-RPC only; fixture files unchanged")
         print("Full transcript: " + str(artifact))
