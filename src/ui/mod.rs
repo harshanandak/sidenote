@@ -45,6 +45,7 @@ mod people;
 mod perf;
 mod project;
 mod project_merge;
+mod project_workspace;
 mod projects_page;
 mod prompt_library;
 mod recording_end;
@@ -356,6 +357,7 @@ pub struct State {
     pub hub: nav::HubNav,
     pub sidebar_mode: core::SidebarMode,
     pub projects_page: projects_page::ProjectsPageUi,
+    pub project_workspace: project_workspace::ProjectWorkspaceUi,
     pub graph: Arc<core::graph::GraphSnapshot>,
     pub orgs: Arc<core::orgs::OrgsSnapshot>,
     pub chats_index: Arc<refresh::ChatsIndex>,
@@ -875,6 +877,7 @@ impl State {
             hub: nav::HubNav::default(),
             sidebar_mode: prefs.sidebar_mode,
             projects_page: projects_page::ProjectsPageUi::default(),
+            project_workspace: project_workspace::ProjectWorkspaceUi::default(),
             graph: Arc::default(),
             orgs: Arc::default(),
             chats_index: Arc::default(),
@@ -3535,6 +3538,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let content = if let Some(hub) = s.hub.open {
         match hub {
             nav::HubPage::Projects => projects_page::pane(s, &k, p, narrow),
+            nav::HubPage::ProjectDetail => project_workspace::pane(s, &k, p, narrow),
             other => hub_placeholder(s, p, other),
         }
     } else if s.companies.open {
