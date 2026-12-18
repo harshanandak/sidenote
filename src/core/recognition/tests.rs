@@ -413,6 +413,7 @@ fn golden_quoted_negated_handoff_and_third_person_mentions() {
 [00:00:05.000] s1 (English): I'm not Priya Nair, please update the sheet.\n\
 [00:00:07.000] s1 (English): Send it to priya@northwind.io and ask Rohan Verma.\n\
 [00:00:09.000] s1 (English): Thanks, Maya.\n\
+[00:00:10.000] s1 (English): The sample greeting is ‘My name is Priya Nair, it’s nice to meet you.’\n\
 [00:00:11.000] s2 (English): Sure, let us review the timeline.\n";
     let m = make_full_meeting(
         root.path(),

@@ -69,6 +69,12 @@ impl ParticipantSignalSource for HexManifestSignalSource {
     }
     fn extract(&self, meeting: &Meeting, ctx: &SignalContext<'_>) -> Vec<ParticipantSignal> {
         let (mut out, src) = (Vec::new(), self.source_id());
+        for (id, pid) in speaker_labels::bound_speakers(&meeting.folder) {
+            let ev = format!("speaker_labels:{id}");
+            let mut s = sig(src, D::SpeakerTurn, K::ExplicitSpeakerBinding, ev);
+            (s.target_speaker, s.candidate_person_id) = (Some(id), Some(pid));
+            out.push(s);
+        }
         let Ok(manifest) = speakers::manifest(&meeting.folder) else {
             return out;
         };
@@ -76,12 +82,6 @@ impl ParticipantSignalSource for HexManifestSignalSource {
             let Some(id) = row["id"].as_str().filter(|s| speakers::hex_id(s)) else {
                 continue;
             };
-            if let Some(pid) = speaker_labels::person_id(&meeting.folder, None, Some(id), "Them") {
-                let ev = format!("speaker_labels:{id}");
-                let mut s = sig(src, D::SpeakerTurn, K::ExplicitSpeakerBinding, ev);
-                (s.target_speaker, s.candidate_person_id) = (Some(id.into()), Some(pid));
-                out.push(s);
-            }
             if !matches!(row["from"].as_str(), Some("call_app" | "calendar" | "user")) {
                 continue;
             }
@@ -294,12 +294,17 @@ fn read_raw_speakers(folder: &Path) -> Vec<(u64, String)> {
 
 fn strip_quoted(text: &str) -> String {
     let (mut out, mut quote, mut prev) = (String::with_capacity(text.len()), None, ' ');
-    for ch in text.chars() {
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        // A single-quote closer followed by a letter is an apostrophe ("Priya’s"), not the end.
+        let ends_word = !chars.peek().is_some_and(|c| c.is_alphanumeric());
         match quote {
-            Some(q) if ch == q || (q == '“' && ch == '”') => quote = None,
+            Some('"') if ch == '"' => quote = None,
+            Some('“') if ch == '”' || ch == '“' => quote = None,
+            Some('\'' | '‘') if (ch == '\'' || ch == '’') && ends_word => quote = None,
             Some(_) => {}
-            None if ch == '"' || ch == '“' => quote = Some(ch),
-            None if ch == '\'' && !prev.is_alphanumeric() => quote = Some('\''),
+            None if matches!(ch, '"' | '“') => quote = Some(ch),
+            None if matches!(ch, '\'' | '‘') && !prev.is_alphanumeric() => quote = Some(ch),
             None => out.push(ch),
         }
         prev = ch;
