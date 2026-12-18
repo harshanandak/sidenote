@@ -151,12 +151,8 @@ pub fn score_meeting(
             continue;
         };
         let mut base = base_ceiling(sig.kind);
-        if ambig
-            && matches!(
-                sig.kind,
-                SignalKind::UniqueManifestFullName | SignalKind::RosterAlias
-            )
-        {
+        // An unresolved name shared by several people never leaves the picker, whatever its source.
+        if ambig {
             base = base.min(55);
         }
         let slot = slot_key(sig, pid.as_deref());

@@ -201,6 +201,30 @@ fn non_additive_max_primary_ambiguity_conflict_and_suggestion_only_mode() {
     );
     assert_eq!(ambig[0].score, 55);
     assert_eq!(ambig[0].band, ActionBand::Picker);
+    let name_sig = |src: &str, kind| {
+        sig(
+            src,
+            DecisionKind::SpeakerTurn,
+            kind,
+            Some("s1"),
+            Some("Sam Patel"),
+            None,
+        )
+    };
+    let ambig_intro = score_meeting(
+        &m,
+        &[
+            name_sig("transcript", SignalKind::TranscriptSelfIntroFull),
+            name_sig("hex_manifest", SignalKind::UniqueManifestFullName),
+        ],
+        &ctx,
+    );
+    assert_eq!(ambig_intro.len(), 1);
+    assert_eq!(
+        ambig_intro[0].score, 60,
+        "ambiguous name evidence stays in the picker"
+    );
+    assert_eq!(ambig_intro[0].band, ActionBand::Picker);
 
     let conflict = score_meeting(
         &m,
