@@ -252,7 +252,7 @@ impl State {
     }
 
     pub(super) fn refresh_chats_index_now(&mut self) {
-        if let Ok(entries) = chat_store(self).list_threads_cached() {
+        if let Ok(entries) = chat_store(self).list_cached_or_rebuild() {
             let threads = entries
                 .into_iter()
                 .map(|e| ChatSummary {
@@ -527,7 +527,7 @@ impl State {
             );
             return;
         }
-        let visibility = core::meeting_delete::read_visibility();
+        let visibility_guard = core::meeting_delete::read_visibility();
         let suppressed = match core::meeting_delete::suppressed_ids(&self.store.root) {
             Ok(ids) => ids,
             Err(error) => {
@@ -568,6 +568,8 @@ impl State {
                 return;
             }
         };
+        let visibility = *visibility_guard;
+        drop(visibility_guard);
 
         let store = chat_store(self);
         let thread = match self.chats.active.clone() {
@@ -710,11 +712,12 @@ impl State {
         if !matches {
             return;
         }
+        let visibility_guard = core::meeting_delete::read_visibility();
         if self
             .chats
             .running
             .as_ref()
-            .is_some_and(|r| r.visibility != core::meeting_delete::read_visibility())
+            .is_some_and(|r| r.visibility != *visibility_guard)
             && let Some(run) = self.chats.running.take()
         {
             run.cancel.stop();
