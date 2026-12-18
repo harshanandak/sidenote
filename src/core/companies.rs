@@ -221,13 +221,11 @@ impl Companies {
         email: Option<String>,
     ) -> io::Result<Self> {
         let person = people::key(person);
-        let (company_id, known_org) = if let Some(id) = company_id {
+        let known_org = if let Some(id) = &company_id {
             let orgs = super::TaskStore::new(root.to_path_buf()).orgs_snapshot()?;
-            let (canonical, _) = orgs.resolve_org_id(&id);
-            let known = orgs.orgs.contains_key(&canonical);
-            (Some(canonical), known)
+            orgs.orgs.contains_key(&orgs.resolve_org_id(id).0)
         } else {
-            (None, false)
+            false
         };
         Self::change(root, "Edit person company", move |file| {
             if person.is_empty()

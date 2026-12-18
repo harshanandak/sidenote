@@ -144,17 +144,26 @@ fn entries(s: &State, query: &str) -> Vec<Entry> {
         ));
     }
     if f.people {
-        for (id, company) in super::companies::live_orgs(&s.orgs) {
+        for (id, name) in super::companies::person_company_choices(s) {
             if !typed
-                || contains(&company.name, &q)
-                || s.orgs.effective_domains(id).iter().any(|d| contains(d, &q))
-                || s.orgs.effective_aliases(id).iter().any(|a| contains(a, &q))
+                || contains(&name, &q)
+                || (!s.orgs.orgs.contains_key(&id)
+                    && s.companies.data.catalog.records.get(&id).is_some_and(|c| {
+                        c.domain
+                            .iter()
+                            .chain(&c.aliases)
+                            .any(|value| contains(value, &q))
+                    }))
+                || s.orgs
+                    .effective_domains(&id)
+                    .iter()
+                    .any(|d| contains(d, &q))
+                || s.orgs
+                    .effective_aliases(&id)
+                    .iter()
+                    .any(|a| contains(a, &q))
             {
-                pages.push(page(
-                    &company.name,
-                    "Company",
-                    Target::Company(Some(id.to_owned())),
-                ));
+                pages.push(page(&name, "Company", Target::Company(Some(id))));
             }
         }
     }
@@ -539,6 +548,32 @@ pub fn overlay(s: &State, k: &Kit, p: Palette, narrow: bool) -> Option<El> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_company_is_available_in_picker_and_finder_before_migration() {
+        crate::test_paths::isolate();
+        let mut state = State::new();
+        state.config.features.people = true;
+        state.orgs = Default::default();
+        state.companies.data = Default::default();
+        state.companies.data.catalog.records.insert(
+            "old".into(),
+            core::companies::Company {
+                id: "old".into(),
+                name: "Cedar".into(),
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            crate::ui::companies::person_company_choices(&state),
+            vec![("old".to_owned(), "Cedar".to_owned())]
+        );
+        assert!(
+            entries(&state, "cedar")
+                .iter()
+                .any(|entry| matches!(&entry.target, Target::Company(Some(id)) if id == "old"))
+        );
+    }
 
     #[test]
     fn finder_lists_only_live_orgs_without_catalog_records() {

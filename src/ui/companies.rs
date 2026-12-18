@@ -182,7 +182,7 @@ fn new_company_id() -> String {
 }
 
 /// Live organizations: not merged away, not archived, newest name order.
-pub(super) fn live_orgs(orgs: &OrgsSnapshot) -> Vec<(&str, &Organization)> {
+fn live_orgs(orgs: &OrgsSnapshot) -> Vec<(&str, &Organization)> {
     let mut out: Vec<_> = orgs
         .orgs
         .iter()
@@ -508,9 +508,7 @@ impl State {
             .people
             .get(&core::people::key(person));
         self.companies.person = Some(person.into());
-        self.companies.person_company = link
-            .and_then(|l| l.company_id.as_ref())
-            .map(|id| self.orgs.resolve_org_id(id).0);
+        self.companies.person_company = link.and_then(|l| l.company_id.clone());
         self.companies.email =
             TextEdit::new(link.and_then(|l| l.email.clone()).unwrap_or_default());
     }
@@ -686,11 +684,19 @@ fn editor(s: &State, k: &Kit, p: Palette) -> El {
             ),
     )
 }
-fn person_company_choices(s: &State) -> Vec<(String, String)> {
-    live_orgs(&s.orgs)
+pub(super) fn person_company_choices(s: &State) -> Vec<(String, String)> {
+    let mut choices: Vec<_> = live_orgs(&s.orgs)
         .into_iter()
         .map(|(id, o)| (id.to_owned(), o.name.clone()))
-        .collect()
+        .collect();
+    for company in s.companies.data.catalog.records.values() {
+        let id = legacy_company_org_id(company);
+        if !s.orgs.orgs.contains_key(&id) && s.orgs.resolve_org_id(&id).0 == id {
+            choices.push((company.id.clone(), company.name.clone()));
+        }
+    }
+    choices.sort_by_key(|(_, name)| name.to_lowercase());
+    choices
 }
 pub(super) fn person_editor(s: &State, k: &Kit, p: Palette, notice: Option<El>) -> El {
     let blocked = s.company_edit_blocked();
@@ -704,12 +710,17 @@ pub(super) fn person_editor(s: &State, k: &Kit, p: Palette, notice: Option<El>) 
         )
         .on_press(|s: &mut State| s.companies.person_company = None),
     );
+    let selected = s
+        .companies
+        .person_company
+        .as_ref()
+        .map(|id| s.orgs.resolve_org_id(id).0);
     for (id, name) in person_company_choices(s) {
         choices = choices.child(
             choice_chip(
                 &name,
                 format!("person-company-{id}"),
-                s.companies.person_company.as_ref() == Some(&id),
+                selected.as_ref() == Some(&id),
                 blocked,
                 p,
             )
@@ -2227,6 +2238,39 @@ mod tests {
         rt.frame(0.0);
         assert_eq!(rt.state.companies.selected.as_deref(), Some("keep"));
         assert!(rt.find("company-title").is_some());
+    }
+
+    #[test]
+    fn email_edit_preserves_original_company_across_merge_undo() {
+        let root = tempfile::tempdir().unwrap();
+        let mut rt = directory(root.path());
+        let store = core::TaskStore::new(root.path().to_path_buf());
+        store.update_org("a", |o| o.name = "Acme".into()).unwrap();
+        store.update_org("b", |o| o.name = "Bolt".into()).unwrap();
+        let data = Companies::link(root.path(), "Ada", Some("a".into()), None).unwrap();
+        let op = store.merge_orgs("a", "b").unwrap();
+        rt.update(|s, _| {
+            s.orgs = store.orgs_snapshot().unwrap();
+            s.companies.data = data;
+            s.edit_person_company("Ada");
+            assert_eq!(s.companies.person_company.as_deref(), Some("a"));
+            s.companies.data = Companies::link(
+                root.path(),
+                "Ada",
+                s.companies.person_company.clone(),
+                Some("ada@example.org".into()),
+            )
+            .unwrap();
+            assert_eq!(
+                s.companies.data.catalog.people["ada"].company_id.as_deref(),
+                Some("a")
+            );
+            assert!(org_view(s, "b").1.catalog.people.contains_key("ada"));
+            store.undo_org_merge(&op).unwrap();
+            s.orgs = store.orgs_snapshot().unwrap();
+            assert!(org_view(s, "a").1.catalog.people.contains_key("ada"));
+            assert!(!org_view(s, "b").1.catalog.people.contains_key("ada"));
+        });
     }
 
     #[test]
