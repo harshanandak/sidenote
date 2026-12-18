@@ -294,3 +294,21 @@ fn scoped_memory_and_tasks_hide_out_of_scope_rows() {
         }
     }
 }
+
+#[test]
+fn fractional_slice_bounds() {
+    let _tmp = fixture();
+    write(
+        &sidenote::core::meetings_dir().join("100-1/english-transcript.md"),
+        "[00:00:01.500] Maya (English): Hello.\n",
+    );
+    let slice = |from, to| {
+        agent_tools::call(
+            "transcript_slice",
+            json!({"id":"100-1","from_ms":from,"to_ms":to}),
+        )
+        .unwrap()
+    };
+    assert_eq!(slice(1200, 1800)["data"]["lines"][0]["at_ms"], 1500);
+    assert_eq!(slice(0, 1000)["data"]["lines"], json!([]));
+}

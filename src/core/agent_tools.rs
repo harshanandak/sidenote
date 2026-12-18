@@ -308,12 +308,12 @@ fn citations(text: &str) -> Vec<String> {
 }
 
 /// A value stays only when it cites at least one authorized meeting and no other meeting.
-fn citation_allowed(text: &str, catalog: &Catalog, authorized: &Authorized) -> bool {
+fn citation_allowed(text: &str, authorized: &Authorized) -> bool {
     let mut found = false;
     for id in citations(text) {
         if authorized.meeting(&id) {
             found = true;
-        } else if catalog.meetings.iter().any(|m| m.id == id) {
+        } else {
             return false;
         }
     }
@@ -981,11 +981,11 @@ fn transcript_slice_data(
     let mut lines = Vec::new();
     let mut bytes = 0;
     let mut truncated = false;
-    for line in meeting.lines.iter() {
-        let Some(seconds) = line.seconds else {
+    for (line, start) in meeting.lines.iter().zip(meeting.line_starts_ms()) {
+        let Some(at_ms) = start else {
             continue;
         };
-        let at_ms = seconds.saturating_mul(1000);
+        let seconds = at_ms / 1000;
         if at_ms < a.from_ms || at_ms > a.to_ms {
             continue;
         }
@@ -1226,7 +1226,7 @@ fn memory_rows(a: &meetings_tools::Memory, access: &Access) -> ToolResult<Backen
     let scoped = ask_scope_of(&access.scope).is_some();
     let authorized = if scoped {
         let catalog = Catalog::load()?;
-        authorize(access, &catalog)?.map(|auth| (catalog, auth))
+        authorize(access, &catalog)?
     } else {
         None
     };
@@ -1272,7 +1272,7 @@ fn memory_rows(a: &meetings_tools::Memory, access: &Access) -> ToolResult<Backen
             .filter(|r| {
                 authorized
                     .as_ref()
-                    .is_none_or(|(_, auth)| auth.memory.contains(&r.id))
+                    .is_none_or(|auth| auth.memory.contains(&r.id))
             })
             .map(|r| (r.id.clone(), serde_json::to_value(r).unwrap()))
             .collect(),
@@ -1286,7 +1286,7 @@ fn memory_rows(a: &meetings_tools::Memory, access: &Access) -> ToolResult<Backen
                 )
             })
             .filter(|p| {
-                authorized.as_ref().is_none_or(|(catalog, auth)| {
+                authorized.as_ref().is_none_or(|auth| {
                     let references: Vec<_> = p
                         .proposal
                         .sources
@@ -1299,7 +1299,7 @@ fn memory_rows(a: &meetings_tools::Memory, access: &Access) -> ToolResult<Backen
                     !references.is_empty()
                         && references
                             .iter()
-                            .all(|reference| citation_allowed(reference, catalog, auth))
+                            .all(|reference| citation_allowed(reference, auth))
                 })
             })
             .map(|p| {
@@ -1351,7 +1351,12 @@ fn project_rows(a: &meetings_tools::Page, access: &Access) -> ToolResult<Backend
     }
     names.sort();
     names.dedup();
-    let changed = file_changed(&state_dir().join("projects.json"));
+    let root = state_dir();
+    let journal = read(super::sync_state::stamps(&root, "projects.json"))?
+        .into_values()
+        .max()
+        .map(|ns| chrono::DateTime::from_timestamp_nanos(ns as i64));
+    let changed = file_changed(&root.join("projects.json")).max(journal);
     let keep = changed_after(changed, since);
     let rows = names
         .into_iter()
@@ -1383,7 +1388,7 @@ fn daily_check_data(a: &meetings_tools::Check, access: &Access) -> ToolResult<Ba
         let Some(authorized) = authorize(access, &catalog)? else {
             return Err("Could not resolve the access scope.".into());
         };
-        scope_check(report, &catalog, &authorized)
+        scope_check(report, &authorized)
     } else {
         report
     };
@@ -1396,17 +1401,14 @@ fn daily_check_data(a: &meetings_tools::Check, access: &Access) -> ToolResult<Ba
 
 fn scope_check(
     mut report: daily_check::DailyCheck,
-    catalog: &Catalog,
     authorized: &Authorized,
 ) -> daily_check::DailyCheck {
     let content = &mut report.content;
     content.findings.retain(|finding| {
-        serde_json::to_string(finding)
-            .is_ok_and(|text| citation_allowed(&text, catalog, authorized))
+        serde_json::to_string(finding).is_ok_and(|text| citation_allowed(&text, authorized))
     });
     content.memory_proposals.retain(|proposal| {
-        serde_json::to_string(proposal)
-            .is_ok_and(|text| citation_allowed(&text, catalog, authorized))
+        serde_json::to_string(proposal).is_ok_and(|text| citation_allowed(&text, authorized))
     });
     content.story = String::new();
     content.memory_update = String::new();

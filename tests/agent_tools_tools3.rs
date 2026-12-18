@@ -687,3 +687,36 @@ fn organization_search_and_card_follow_store_edits() {
     assert_eq!(card["aliases"], json!(["Alternate"]));
     assert_eq!(card["notes"], "Updated notes");
 }
+
+#[test]
+fn daily_check_withholds_missing_meeting_evidence() {
+    let _tmp = fixture();
+    let state = sidenote::core::state_dir();
+    write(
+        &state.join("checks/2026-11-13.json"),
+        r#"{"date":"2026-11-13","runner":"synthetic","prompt_bytes":0,"elapsed_seconds":0,"meeting_count":1,"task_count":1,"kb":{"revision":"synthetic","captured_at":"synthetic","path":"synthetic","stale":false},"warnings":[],"memory_updated":false,"findings":[{"kind":"duplicate_task","severity":"low","title":"visible","explanation":"test","evidence":["[[100-1]]"]},{"kind":"duplicate_task","severity":"low","title":"withheld","explanation":"test","evidence":["[[100-1]]","[[999-1]]"]}],"memory_proposals":[]}"#,
+    );
+
+    let access = Access::scoped(ToolScope::Meeting("100-1".into()));
+    let report = call_json("get_daily_check", json!({"date":"2026-11-13"}), &access)
+        .unwrap()
+        .to_string();
+    assert!(report.contains("visible"), "{report}");
+    assert!(!report.contains("withheld"), "{report}");
+}
+
+#[test]
+fn project_journal_advances_since() {
+    let _tmp = fixture();
+    let store = sidenote::core::TaskStore::new(sidenote::core::state_dir());
+    for name in ["Added", "Renamed"] {
+        let since = chrono::Utc::now().to_rfc3339();
+        if name == "Added" {
+            store.add_project(name).unwrap();
+        } else {
+            store.rename_project("Added", name).unwrap();
+        }
+        let result = agent_tools::call("list_projects", json!({"since":since})).unwrap();
+        assert!(result.to_string().contains(name), "{result}");
+    }
+}
