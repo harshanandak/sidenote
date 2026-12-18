@@ -1122,6 +1122,7 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+    static WARMING_TEST_LOCK: Mutex<()> = Mutex::new(());
     #[cfg(target_os = "linux")]
     #[test]
     fn linux_persistent_sessions_refuse_agents_before_executable_lookup() {
@@ -1139,6 +1140,7 @@ mod tests {
     }
     #[test]
     fn queued_warmup_reports_starting_for_codex_and_releases_on_drop() {
+        let _warm_lock = WARMING_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let runners: Vec<Runner> =
             serde_json::from_str(include_str!("../../default-runners.json")).unwrap();
         let codex = runners
@@ -1720,6 +1722,7 @@ mod tests {
 
     #[test]
     fn prewarmed_session_is_reused_for_first_ask_and_isolated_on_scope_or_revision_change() {
+        let _warm_lock = WARMING_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let root = tempfile::tempdir().unwrap();
         let root_path = root.path().to_path_buf();
         let audit_path = root.path().join("prewarm-audit.txt");
