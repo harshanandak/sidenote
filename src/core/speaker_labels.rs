@@ -128,7 +128,10 @@ impl Labels {
     }
     fn shown<'a>(&'a self, sec: u64, raw: Option<&str>, rec: &'a str) -> &'a str {
         let (id, lm) = (raw.filter(|id| speakers::hex_id(id)), self.lines.get(&sec));
-        let get = |m: &'a Fps| id.and_then(|k| m.get(k)).or_else(|| m.get(rec));
+        let get = |m: &'a Fps| {
+            let by_id = |k: &str| m.get(&pair_key(k, rec)).or_else(|| m.get(k));
+            id.and_then(by_id).or_else(|| m.get(rec))
+        };
         let hit = lm.and_then(get).or_else(|| get(&self.names));
         hit.map_or(rec, String::as_str)
     }
@@ -290,11 +293,15 @@ impl Labels {
                 speakers::hex_id(id) && (has(&self.names) || self.lines.get(sec).is_some_and(has))
             });
             let own = want.is_some_and(|w| shares_id(ls, i, w));
-            let key = if own {
-                label.as_str()
-            } else {
-                want.or(owned).unwrap_or(label)
+            let clash = |(j, (s, r)): (usize, &SpLine)| {
+                *s == *sec && r == label && raw_at(Some(ls.0), j, *s, r) != sp
             };
+            let key = match want {
+                Some(w) if own && ls.1.iter().enumerate().any(clash) => pair_key(w, label),
+                _ if own => label.clone(),
+                _ => want.or(owned).unwrap_or(label).to_owned(),
+            };
+            let key = key.as_str();
             let to = to_opt.unwrap_or(label);
             let fall = key != label && self.lines.get(sec).is_some_and(|m| m.contains_key(label));
             let named = self.names.contains_key(key) || self.names.contains_key(label);
@@ -365,6 +372,11 @@ fn shares_id(ls: Pairs<'_>, i: usize, w: &str) -> bool {
         *s == sec && r != label && raw_at(Some(ls.0), j, *s, r) == Some(w)
     };
     ls.1.iter().enumerate().any(same)
+}
+/// Key for one raw id's line when another raw id shares its recorded label in the same second.
+/// Older apps never look it up (it is neither an id nor a label), so they show the recorded label.
+fn pair_key(id: &str, label: &str) -> String {
+    format!("{id}\u{1f}{label}")
 }
 fn multi_rec(ls: Pairs<'_>, w: &str) -> bool {
     let mut rs = ls.0.iter().zip(ls.1).filter(|((_, sp), _)| sp == w);
@@ -455,11 +467,16 @@ pub fn is_given(folder: &Path, shown: &str) -> bool {
 /// Linked `person_id` for a whole speaker (`sec: None`) or a specific line (`sec: Some(s)`).
 pub fn person_id(d: &Path, sec: Option<u64>, r: Option<&str>, rec: &str) -> Option<String> {
     let l = Labels::load(d);
-    let ks = [r.filter(|id| speakers::hex_id(id)), Some(rec)];
+    let id = r.filter(|id| speakers::hex_id(id));
+    let ks = [
+        id.map(|i| pair_key(i, rec)),
+        id.map(str::to_owned),
+        Some(rec.to_owned()),
+    ];
     let p = |nm: Option<&Fps>, pm: Option<&Fps>| {
         let has = |m: Option<&Fps>, k: &str| m.is_some_and(|x| x.contains_key(k));
-        let hit = |k: &&str| has(nm, k) || has(pm, k);
-        let k = ks.into_iter().flatten().find(hit)?;
+        let hit = |k: &&String| has(nm, k) || has(pm, k);
+        let k = ks.iter().flatten().find(hit)?;
         Some(pm.and_then(|m| m.get(k)).cloned())
     };
     let a = sec.and_then(|s| p(l.lines.get(&s), l.line_people.get(&s)));
@@ -1960,6 +1977,37 @@ mod tests {
             "[00:00:02.000] Meera (English): First\n[00:00:02.200] Ben (English): Second\n"
         );
         labels.reset((&rl, &cl), &t("Meera"));
+        assert_eq!(shown(&labels), rec);
+        assert!(labels.line_people.values().all(|m| m.is_empty()));
+    }
+
+    #[test]
+    fn a_boundary_second_with_the_same_label_on_two_raw_ids_keeps_them_apart() {
+        let raw = "[00:00:02.000] s1 (English): A\n[00:00:02.200] s1 (English): B\n\
+                   [00:00:02.400] s2 (English): C\n";
+        let rec = "[00:00:02.000] Them (English): A\n[00:00:02.200] Ana (English): B\n\
+                   [00:00:02.400] Them (English): C\n";
+        let (rl, cl) = (raw_lines(raw, 1000), raw_lines(rec, 1000));
+        let t = |shown: &str| Target {
+            shown: shown.into(),
+            raw_speaker: Some("s1".into()),
+            words: Words::of(rec),
+            diarization: Some(Diarization::of(raw)),
+        };
+        let mut labels = Labels::default();
+        labels.rename((&rl, &cl), &t("Them"), "Priya", Some("person-priya"));
+        let shown = |l: &Labels| l.render_with_raw(raw, rec.to_owned());
+        let want = "[00:00:02.000] Priya (English): A\n[00:00:02.200] Ana (English): B\n\
+                    [00:00:02.400] Them (English): C\n";
+        assert_eq!(shown(&labels), want);
+        // person_id() reads these maps by [pair, id, label]; only s1's pair key is set.
+        let ppl = &labels.line_people[&2];
+        assert_eq!(ppl.keys().collect::<Vec<_>>(), [&pair_key("s1", "Them")]);
+        assert_eq!(
+            labels.lines[&2].keys().collect::<Vec<_>>(),
+            [&pair_key("s1", "Them")]
+        );
+        labels.reset((&rl, &cl), &t("Priya"));
         assert_eq!(shown(&labels), rec);
         assert!(labels.line_people.values().all(|m| m.is_empty()));
     }
