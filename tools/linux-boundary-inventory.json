@@ -105,6 +105,8 @@
 
   "src/core/background_tests.rs": "44caf8f5c692a942868b59a4cc94dab842826cede10703930e7e6aae49182c03",
 
+  "src/core/chat_store.rs": "5dd504d1db12af85ad143c761241a8a70d61d63af1ff8cf6dd3f4d85aa6839c3",
+
   "src/core/check_v2.rs": "9cdac6ab783aa6301319a480115deb758b77f314d523e016b79aba64c7e076f3",
 
   "src/core/companies.rs": "e0eb48e74d15f8d7bb3b37c58951f31c9dfb6d2262805e00b60ab9317da956b9",
@@ -393,7 +395,7 @@
 
   "src/core/settle/tests.rs": "5d4fd71a75b21409da057c04e6df61f5618255521c52905203d2fc1ae729dcfd",
 
-  "src/core/speaker_labels.rs": "0aca63d975b0ebaef6f7d5e45b5dee25ba978e059d633f4a946fa3c39a98525f",
+  "src/core/speaker_labels.rs": "355691e598aad932129e317a4e1723f0ddf41f044d5c394971eb4f2db8e3f654",
 
   "src/core/speakers.rs": "a9ef2552ce495b06750f39de4eff77192ad6623fdf4ea47878ff7aaa6c2eec07",
 
