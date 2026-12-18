@@ -8,6 +8,22 @@ use serde_json::Value;
 use std::path::Path;
 
 const REPORTED_OR_NEGATED: &str = "he said|she said|they said|for example|e.g.|pretend|suppose|i'm not |i am not |not my name|no soy |je ne suis pas |ich bin nicht ";
+const CONDITIONAL_OR_HYPOTHETICAL: &str = concat!(
+    "if i'm |if i’m |if i am |if my name is |",
+    "suppose i'm |suppose i’m |suppose i am |suppose my name is |",
+    "imagine i'm |imagine i’m |imagine i am |imagine my name is |",
+    "pretend i'm |pretend i’m |pretend i am |pretend my name is |",
+    "si soy |si me llamo |supongamos que soy |supongamos que me llamo |",
+    "imagina que soy |imagina que me llamo |imaginemos que soy |imaginemos que me llamo |",
+    "finge que soy |finge que me llamo |finjamos que soy |finjamos que me llamo |",
+    "si je suis |si je m'appelle |si je m’appelle |",
+    "supposons que je suis |supposons que je sois |supposons que je m'appelle |supposons que je m’appelle |",
+    "imagine que je suis |imagine que je m'appelle |imagine que je m’appelle |imaginons que je suis |imaginons que je sois |",
+    "fais comme si j'étais |fais comme si j’étais |faisons comme si j'étais |faisons comme si j’étais |",
+    "wenn ich |angenommen, ich |angenommen ich |stell dir vor, ich |stell dir vor ich |tu so, als wäre ich |tu so als wäre ich |",
+    "अगर मैं |अगर मेरा नाम |मान लो मैं |मान लो कि मैं |मान लीजिए मैं |मान लीजिए कि मैं |",
+    "कल्पना करो कि मैं |कल्पना कीजिए कि मैं |नाटक करो कि मैं |नाटक कीजिए कि मैं "
+);
 const MENTION_CUES: &str = "send it to |send to |ask |tell |check with ";
 const SELF_INTRO_CUES: &str = "hi, i'm |hello, i'm |hey, i'm |my name is |i'm |i am |this is |hola, soy |me llamo |soy |bonjour, je suis |je m'appelle |je suis |hallo, ich bin |mein name ist |ich bin |मेरा नाम |मैं ";
 const STOP_WORDS: &str = "a an and at back calling de fine from good here in joining not of on ready sorry the to von with working है हूँ हूं बोल";
@@ -184,7 +200,11 @@ impl ParticipantSignalSource for TranscriptCueScanner {
             let clean = strip_quoted(&line.text);
             extract_mentions(&mut out, src, line.seconds, &clean);
             let lower = clean.to_lowercase();
-            if REPORTED_OR_NEGATED.split('|').any(|f| lower.contains(f)) {
+            if REPORTED_OR_NEGATED
+                .split('|')
+                .chain(CONDITIONAL_OR_HYPOTHETICAL.split('|'))
+                .any(|f| lower.contains(f))
+            {
                 continue;
             }
             if let Some(name) = extract_self_intro(&clean) {
@@ -244,8 +264,14 @@ impl ParticipantSignalSource for MarkdownRosterSource {
             s.candidate_name = Some(name.clone());
             out.push(s);
             if let Some(org) = &ctx.affiliations.company {
+                let matches = ctx.orgs.find_by_name(org);
+                let org = if matches.len() == 1 {
+                    matches[0].clone()
+                } else {
+                    org.clone()
+                };
                 let mut a = sig(src, D::Affiliation, K::RosterAlias, "roster_company");
-                (a.candidate_name, a.candidate_org) = (Some(name), Some(org.clone()));
+                (a.candidate_name, a.candidate_org) = (Some(name), Some(org));
                 out.push(a);
             }
         }

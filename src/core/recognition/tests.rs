@@ -14,6 +14,7 @@ use crate::core::{
         GraphSnapshot, MeetingPersonLink, ParticipantState, PersonAlias, PersonEmail, PersonMerge,
         PersonName,
     },
+    orgs::{Organization, OrgsSnapshot},
     people::Affiliations,
 };
 use meetings_domain::{PERSONAL_WORKSPACE_ID, entity::Register};
@@ -152,10 +153,12 @@ fn non_additive_max_primary_ambiguity_conflict_and_suggestion_only_mode() {
     );
     let aff = Affiliations::default();
     let domains = BTreeMap::new();
+    let orgs = OrgsSnapshot::default();
     let ctx = SignalContext {
         graph: &graph,
         affiliations: &aff,
         org_domains: &domains,
+        orgs: &orgs,
     };
 
     let trusted = score_meeting(
@@ -346,10 +349,12 @@ fn fuzzy_merge_dismissal_and_local_cache_noop_write_skip() {
     );
     let aff = Affiliations::default();
     let domains = BTreeMap::new();
+    let orgs = OrgsSnapshot::default();
     let ctx = SignalContext {
         graph: &graph,
         affiliations: &aff,
         org_domains: &domains,
+        orgs: &orgs,
     };
     let sources: Vec<Box<dyn ParticipantSignalSource>> = vec![Box::new(StubSource)];
     assert_eq!(collect_signals(&m, &ctx, &sources).len(), 1);
@@ -414,7 +419,13 @@ fn golden_quoted_negated_handoff_and_third_person_mentions() {
 [00:00:07.000] s1 (English): Send it to priya@northwind.io and ask Rohan Verma.\n\
 [00:00:09.000] s1 (English): Thanks, Maya.\n\
 [00:00:10.000] s1 (English): The sample greeting is ‘My name is Priya Nair, it’s nice to meet you.’\n\
-[00:00:11.000] s2 (English): Sure, let us review the timeline.\n";
+[00:00:11.000] s1 (English): If I am Priya Nair, what permissions would I have?\n\
+[00:00:12.000] s1 (English): Imagine I'm Priya Nair for a moment.\n\
+[00:00:13.000] s1 (Spanish): Si soy Priya Nair, ¿qué permisos tendría?\n\
+[00:00:14.000] s1 (French): Si je suis Priya Nair, quelles autorisations aurais-je?\n\
+[00:00:15.000] s1 (German): Angenommen, ich bin Priya Nair, welche Berechtigungen hätte ich?\n\
+[00:00:16.000] s1 (Hindi): अगर मैं प्रिया नायर हूँ, तो मुझे क्या अनुमतियाँ मिलेंगी?\n\
+[00:00:17.000] s2 (English): Sure, let us review the timeline.\n";
     let m = make_full_meeting(
         root.path(),
         "300-1",
@@ -425,10 +436,12 @@ fn golden_quoted_negated_handoff_and_third_person_mentions() {
     let graph = GraphSnapshot::default();
     let aff = Affiliations::default();
     let domains = BTreeMap::new();
+    let orgs = OrgsSnapshot::default();
     let ctx = SignalContext {
         graph: &graph,
         affiliations: &aff,
         org_domains: &domains,
+        orgs: &orgs,
     };
     let signals = TranscriptCueScanner.extract(&m, &ctx);
     assert!(
@@ -468,10 +481,12 @@ fn golden_multilingual_self_intros_and_in_room_mic_guest() {
     let mut aff = Affiliations::default();
     aff.your_name = "Harsha Owner".into();
     let domains = BTreeMap::new();
+    let orgs = OrgsSnapshot::default();
     let ctx = SignalContext {
         graph: &graph,
         affiliations: &aff,
         org_domains: &domains,
+        orgs: &orgs,
     };
     let scored = score_meeting(&m, &TranscriptCueScanner.extract(&m, &ctx), &ctx);
     let find = |sp: &str| {
@@ -532,10 +547,12 @@ fn golden_shared_mailboxes_contractors_roster_and_end_to_end_suggestion_only() {
     let mut domains = BTreeMap::new();
     domains.insert("northwind.io".into(), "org-northwind".into());
     domains.insert("clientcorp.io".into(), "org-client".into());
+    let orgs = OrgsSnapshot::default();
     let ctx = SignalContext {
         graph: &graph,
         affiliations: &aff,
         org_domains: &domains,
+        orgs: &orgs,
     };
 
     let manifest_sigs = HexManifestSignalSource.extract(&m, &ctx);
@@ -594,6 +611,84 @@ fn golden_shared_mailboxes_contractors_roster_and_end_to_end_suggestion_only() {
 }
 
 #[test]
+fn roster_company_corroborates_domain_org_for_same_person() {
+    let root = tempfile::tempdir().unwrap();
+    let manifest = r#"{
+        "status":"complete",
+        "attendees":[{"name":"Priya Nair","email":"priya@northwind.io"}]
+    }"#;
+    let summary = r#"{"people":["Priya Nair"]}"#;
+    let m = make_full_meeting(
+        root.path(),
+        "300-4",
+        manifest,
+        "[00:00:01.000] s1: Hello\n",
+        summary,
+    );
+    let mut graph = GraphSnapshot::default();
+    graph.person_names.insert(
+        "p1".into(),
+        reg(PersonName {
+            display_name: "Priya Nair".into(),
+            locked: false,
+            updated_at: String::new(),
+        }),
+    );
+    graph.person_emails.insert(
+        "p1:e1".into(),
+        reg(PersonEmail {
+            address_norm: "priya@northwind.io".into(),
+            source: "calendar".into(),
+            primary: true,
+            active: true,
+            locked: false,
+            updated_at: String::new(),
+        }),
+    );
+    let mut cfg = crate::core::Config::default();
+    cfg.knowledge_base.company_name = "Northwind".into();
+    let aff = Affiliations::with_roster(
+        &cfg,
+        "| Person | Role |\n|---|---|\n| Priya Nair | Engineer |\n",
+    );
+    let domains = BTreeMap::from([("northwind.io".to_owned(), "org-northwind".to_owned())]);
+    let orgs = OrgsSnapshot {
+        orgs: BTreeMap::from([(
+            "org-northwind".to_owned(),
+            reg(Organization {
+                name: "Northwind".into(),
+                domains: vec!["northwind.io".into()],
+                aliases: vec!["NW".into()],
+                ..Default::default()
+            }),
+        )]),
+        ..Default::default()
+    };
+    assert_eq!(orgs.find_by_domain("northwind.io"), ["org-northwind"]);
+    assert_eq!(orgs.find_by_name("NW"), ["org-northwind"]);
+    let ctx = SignalContext {
+        graph: &graph,
+        affiliations: &aff,
+        org_domains: &domains,
+        orgs: &orgs,
+    };
+
+    let mut signals = CalendarAndImportSource.extract(&m, &ctx);
+    signals.extend(MarkdownRosterSource.extract(&m, &ctx));
+    let scored = score_meeting(&m, &signals, &ctx);
+    let affiliations: Vec<_> = scored
+        .iter()
+        .filter(|s| s.decision == DecisionKind::Affiliation)
+        .collect();
+    assert_eq!(affiliations.len(), 1, "{scored:?}");
+    assert_eq!(
+        affiliations[0].candidate_org.as_deref(),
+        Some("org-northwind")
+    );
+    assert_eq!(affiliations[0].band, ActionBand::Suggest);
+}
+
+#[test]
 fn merged_sources_resolve_to_canonical_person_and_leave_fuzzy_candidates() {
     let root = tempfile::tempdir().unwrap();
     let m = make_meeting(root.path(), "200-3");
@@ -638,10 +733,12 @@ fn merged_sources_resolve_to_canonical_person_and_leave_fuzzy_candidates() {
 
     let aff = Affiliations::default();
     let domains = BTreeMap::new();
+    let orgs = OrgsSnapshot::default();
     let ctx = SignalContext {
         graph: &graph,
         affiliations: &aff,
         org_domains: &domains,
+        orgs: &orgs,
     };
     let by_name = sig(
         "manifest",
@@ -688,10 +785,12 @@ fn bracketed_emails_are_canonical_and_cues_keep_original_offsets() {
     let graph = GraphSnapshot::default();
     let aff = Affiliations::default();
     let domains = BTreeMap::from([("northwind.io".to_owned(), "org-northwind".to_owned())]);
+    let orgs = OrgsSnapshot::default();
     let ctx = SignalContext {
         graph: &graph,
         affiliations: &aff,
         org_domains: &domains,
+        orgs: &orgs,
     };
     let cal = CalendarAndImportSource.extract(&m, &ctx);
     assert!(!cal.is_empty());

@@ -312,6 +312,24 @@ impl OrgsSnapshot {
         }
         hits.into_iter().collect()
     }
+    pub fn find_by_name(&self, raw: &str) -> Vec<String> {
+        let key = people::key(raw);
+        if key.is_empty() {
+            return Vec::new();
+        }
+        let mut hits = BTreeSet::new();
+        for (id, r) in &self.orgs {
+            let matches = people::key(&r.data.name) == key
+                || r.data.aliases.iter().any(|a| people::key(a) == key);
+            if matches {
+                let canon = self.walk(id).0;
+                if self.orgs.get(&canon).is_some_and(|o| !o.data.archived) {
+                    hits.insert(canon);
+                }
+            }
+        }
+        hits.into_iter().collect()
+    }
 }
 
 impl TaskStore {
