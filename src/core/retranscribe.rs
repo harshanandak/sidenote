@@ -494,7 +494,6 @@ impl<'a> Target<'a> {
         })
     }
 }
-
 fn next_readable(t: &Target<'_>, rec_dir: &Path, parts: &[PartFiles]) -> Option<(String, String)> {
     let Some(s) = &t.session else {
         let r = parts.first()?.readable.clone()?;

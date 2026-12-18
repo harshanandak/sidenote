@@ -151,17 +151,30 @@ impl Labels {
         if self.is_empty() {
             return resolved;
         }
-        let (al, rms) = (raw.map(|r| raw_lines(r, 1)), raw_lines(&resolved, 1));
-        let (mut out, mut j) = (String::new(), 0);
+        let mut al: BTreeMap<u64, (Vec<String>, usize)> = BTreeMap::new();
+        let mut rc: BTreeMap<u64, usize> = BTreeMap::new();
+        for (ms, sp) in raw.into_iter().flat_map(|r| raw_lines(r, 1)) {
+            al.entry(ms).or_default().0.push(sp);
+        }
+        for (ms, _) in resolved.split_inclusive('\n').filter_map(split_line) {
+            *rc.entry(ms).or_insert(0usize) += 1;
+        }
+        let mut out = String::with_capacity(resolved.len());
         for line in resolved.split_inclusive('\n') {
             let Some((ms, r)) = split_line(line) else {
                 out.push_str(line);
                 continue;
             };
             let rec = line[r.clone()].replace('_', " ");
-            let rc = rms.iter().filter(|(m, _)| *m == ms).count();
-            let sp = speakers::hex_id(&rec).then_some(rec.as_str());
-            let sp = sp.or_else(|| align_ms(al.as_deref()?, &mut j, ms, rc));
+            let sp = speakers::hex_id(&rec).then_some(rec.as_str()).or_else(|| {
+                let (vs, idx) = al.get_mut(&ms)?;
+                let f = vs.get(*idx)?.as_str();
+                let ok = vs.len() == *rc.get(&ms).unwrap_or(&0) || vs.iter().all(|s| s == f);
+                ok.then(|| {
+                    *idx += 1;
+                    f
+                })
+            });
             let w = self.shown(ms / 1000, sp, &rec).replace(' ', "_");
             out.push_str(&format!("{}{w}{}", &line[..r.start], &line[r.end..]));
         }
@@ -338,17 +351,6 @@ fn raw_at<'a>(al: Option<&'a [SpLine]>, i: usize, s: u64, rec: &'a str) -> Optio
     } else {
         hit.map(|(_, sp)| sp.as_str())
     }
-}
-fn align_ms<'a>(a: &'a [SpLine], j: &mut usize, ms: u64, rc: usize) -> Option<&'a str> {
-    while a.get(*j).is_some_and(|(m, _)| *m < ms) {
-        *j += 1;
-    }
-    let first = a.get(*j).filter(|(m, _)| *m == ms)?.1.as_str();
-    let mut all = a.iter().filter(|(m, _)| *m == ms).map(|(_, s)| s.as_str());
-    (all.clone().count() == rc || all.all(|s| s == first)).then(|| {
-        *j += 1;
-        first
-    })
 }
 fn raw_lines(t: &str, div: u64) -> Vec<SpLine> {
     let f = |l: &str| split_line(l).map(|(m, r)| (m / div, l[r].replace('_', " ")));
