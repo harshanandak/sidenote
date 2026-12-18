@@ -230,7 +230,6 @@ pub fn resolve_scope<'a>(
                 .map(|r| r.data.display_name.as_str())
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or(&canon);
-            // Merges leave meeting links under the source id; include them.
             let sources = graph.merged_sources(&canon);
             let found = by_graph(&|u| {
                 sources.iter().any(|p| {

@@ -244,7 +244,6 @@ fn canary_resolve_scope_isolates_meetings_instructions_and_memory_per_scope() {
             ),
         );
     }
-    // m_person_a's link stays under the merged-away id, as merge_people leaves it.
     for (m, person_key, state) in [
         (&m_person_a, "person-old", ParticipantState::Confirmed),
         (&m_dismissed, "person-a", ParticipantState::Dismissed),
