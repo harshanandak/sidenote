@@ -429,13 +429,13 @@ fn fresh_reads_skip_the_catalog_build_until_files_change() {
                 builds.set(builds.get() + 1);
                 Ok(Built {
                     sources: vec![meeting("1", 0, "Weekly", text.get())],
-                    warnings: vec!["peer offline".into()],
+                    warnings: vec![],
                     meta: vec![],
                 })
             },
             |view| {
                 assert_eq!(view.refreshed, expect_refresh);
-                assert_eq!(view.warnings, ["peer offline"]);
+                assert!(view.warnings.is_empty());
                 Ok(view.index.search("version", &[Kind::Meeting]).unwrap()[0]
                     .body
                     .clone())
@@ -460,6 +460,64 @@ fn fresh_reads_skip_the_catalog_build_until_files_change() {
     }
     assert_eq!(read(true), "second version");
     assert_eq!(builds.get(), 3);
+}
+
+/// A catalog build that skipped data is retried even when the files did not change.
+#[test]
+fn warning_builds_are_retried_until_the_catalog_is_complete() {
+    let dir = tempfile::tempdir().unwrap();
+    let roots = Roots {
+        state: dir.path().join("state"),
+        meetings: dir.path().join("meetings"),
+        peers: dir.path().join("peers"),
+        generation: None,
+    };
+    fs::create_dir_all(roots.meetings.join("1")).unwrap();
+    fs::write(roots.meetings.join("1/summary.json"), "v1").unwrap();
+    let builds = Cell::new(0);
+    let read = |expect_refresh: bool, expected_warnings: &[&str]| {
+        let expected_warnings = expected_warnings
+            .iter()
+            .map(|warning| (*warning).to_owned())
+            .collect::<Vec<_>>();
+        with_fresh(
+            &roots,
+            || {
+                builds.set(builds.get() + 1);
+                let warnings = if builds.get() == 1 {
+                    vec!["peer offline".into()]
+                } else {
+                    vec![]
+                };
+                Ok(Built {
+                    sources: vec![meeting("1", 0, "Weekly", "first version")],
+                    warnings,
+                    meta: vec![],
+                })
+            },
+            |view| {
+                assert_eq!(view.refreshed, expect_refresh);
+                assert_eq!(view.warnings, expected_warnings);
+                Ok(view.index.search("version", &[Kind::Meeting]).unwrap()[0]
+                    .body
+                    .clone())
+            },
+        )
+        .unwrap()
+    };
+    assert_eq!(read(true, &["peer offline"]), "first version");
+    {
+        let index = KnowledgeIndex::open(&KnowledgeIndex::path_in(&roots.state)).unwrap();
+        assert_eq!(index.meta("inventory").unwrap().as_deref(), Some(""));
+        let warnings = index.meta("warnings").unwrap().unwrap();
+        assert_eq!(
+            serde_json::from_str::<Vec<String>>(&warnings).unwrap(),
+            ["peer offline"]
+        );
+    }
+    assert_eq!(read(true, &[]), "first version");
+    assert_eq!(read(false, &[]), "first version");
+    assert_eq!(builds.get(), 2);
 }
 
 /// A corrupt data page under a still-readable stamp is rebuilt and read once more.

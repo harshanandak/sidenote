@@ -58,6 +58,8 @@ impl Roots {
 
 pub struct Built {
     pub sources: Vec<Source>,
+    /// Catalog load warnings. Any warning means the build is incomplete: its rows are written, but
+    /// the inventory stamp is withheld so the next read rebuilds from canonical data.
     pub warnings: Vec<String>,
     /// Small JSON values readers need alongside rows, such as project aliases.
     pub meta: Vec<(String, String)>,
@@ -149,6 +151,10 @@ fn current_stamp(index: &KnowledgeIndex) -> Result<Option<String>, Error> {
 
 /// Clears the saved stamp first: a crash between the sync and the stamp write must not leave an
 /// old stamp valid.
+///
+/// Rows and warnings are written even for an incomplete build, but a build with warnings leaves
+/// the inventory stamp empty. The next read then rebuilds from canonical data rather than serving
+/// the incomplete catalog until an unrelated file change.
 pub fn sync(index: &mut KnowledgeIndex, built: &Built, stamp: Option<&str>) -> Result<(), Error> {
     index.set_meta("inventory", "")?;
     index.sync(&ALL_KINDS, built.sources.iter().cloned().map(Ok))?;
@@ -159,7 +165,12 @@ pub fn sync(index: &mut KnowledgeIndex, built: &Built, stamp: Option<&str>) -> R
         "warnings",
         &serde_json::to_string(&built.warnings).unwrap_or_else(|_| "[]".into()),
     )?;
-    index.set_meta("inventory", stamp.unwrap_or(""))?;
+    let inventory = if built.warnings.is_empty() {
+        stamp.unwrap_or("")
+    } else {
+        ""
+    };
+    index.set_meta("inventory", inventory)?;
     Ok(())
 }
 
