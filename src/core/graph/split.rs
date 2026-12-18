@@ -45,31 +45,36 @@ fn apply_split_meeting_links(
     meeting_uuids: &[String],
     stamp: &str,
 ) -> io::Result<()> {
-    sync_state::update_checked(root, LINK_STORE, |links: &mut Store| {
-        for mid in meeting_uuids {
-            for o in srcs {
-                let sk = format!("{}{mid}:{o}", MeetingPersonLink::PREFIX);
-                if let Some(raw) = links.get(&sk)
-                    && let Ok(mut reg) = decode::<MeetingPersonLink>(raw)
-                    && reg.data.state == ParticipantState::Confirmed
-                {
-                    (reg.data.state, reg.data.locked) = (ParticipantState::Dismissed, true);
-                    links.insert(sk, stamped(&reg, stamp)?);
-                    let dst = Register::new(
-                        PERSONAL_WORKSPACE_ID,
-                        MeetingPersonLink {
-                            state: ParticipantState::Confirmed,
-                            locked: true,
-                            ..Default::default()
-                        },
-                    );
-                    let dk = format!("{}{mid}:{np}", MeetingPersonLink::PREFIX);
-                    links.insert(dk, stamped(&dst, stamp)?);
+    sync_state::update_checked_complete(
+        root,
+        LINK_STORE,
+        |links: &mut Store| {
+            for mid in meeting_uuids {
+                for o in srcs {
+                    let sk = format!("{}{mid}:{o}", MeetingPersonLink::PREFIX);
+                    if let Some(raw) = links.get(&sk)
+                        && let Ok(mut reg) = decode::<MeetingPersonLink>(raw)
+                        && reg.data.state == ParticipantState::Confirmed
+                    {
+                        (reg.data.state, reg.data.locked) = (ParticipantState::Dismissed, true);
+                        links.insert(sk, stamped(&reg, stamp)?);
+                        let dst = Register::new(
+                            PERSONAL_WORKSPACE_ID,
+                            MeetingPersonLink {
+                                state: ParticipantState::Confirmed,
+                                locked: true,
+                                ..Default::default()
+                            },
+                        );
+                        let dk = format!("{}{mid}:{np}", MeetingPersonLink::PREFIX);
+                        links.insert(dk, stamped(&dst, stamp)?);
+                    }
                 }
             }
-        }
-        Ok(())
-    })
+            Ok(())
+        },
+        |_| Ok(()),
+    )
     .map(drop)
 }
 
@@ -98,7 +103,8 @@ impl TaskStore {
         ensure(ok, "Invalid split specification")?;
         let own = DeviceSettings::load_in(&self.root)?;
         let srcs = GraphSnapshot::load(&self.root)?.merged_sources(&spec.source_person_id);
-        let cur: Store = sync_state::load(&self.root, GRAPH_STORE)?;
+        let (cur, incomplete): (Store, bool) = sync_state::load_report(&self.root, GRAPH_STORE)?;
+        ensure(!incomplete, "Repair unreadable graph journals first")?;
         ensure(
             has_person(&cur, &spec.source_person_id) && !has_person(&cur, &spec.new_person_id),
             "Invalid split people",
@@ -173,58 +179,63 @@ impl TaskStore {
             None
         };
         let op_key = format!("{}{op_id}", GraphOp::PREFIX);
-        let res = sync_state::update_checked(&self.root, GRAPH_STORE, |s: &mut Store| {
-            ensure(
-                has_person(s, &spec.source_person_id) && !has_person(s, np),
-                "Person changed during split",
-            )?;
-            for (mk, prev) in &merge_preconditions {
+        let res = sync_state::update_checked_complete(
+            &self.root,
+            GRAPH_STORE,
+            |s: &mut Store| {
                 ensure(
-                    s.get(mk) == prev.as_ref(),
-                    "Person merge changed during split",
+                    has_person(s, &spec.source_person_id) && !has_person(s, np),
+                    "Person changed during split",
                 )?;
-            }
-            for (k, prev) in &before {
-                ensure(s.get(k) == prev.as_ref(), "Person changed during split")?;
-            }
-            let pn = PersonName {
-                display_name: name.clone(),
-                locked: true,
-                ..Default::default()
-            };
-            let mut all = vec![
-                (
-                    ck.clone(),
-                    stamped(
-                        &Register::new(PERSONAL_WORKSPACE_ID, PersonCore::default()),
-                        &stamp,
-                    )?,
-                ),
-                (
-                    nk.clone(),
-                    stamped(&Register::new(PERSONAL_WORKSPACE_ID, pn), &stamp)?,
-                ),
-            ];
-            all.extend(writes.iter().cloned());
-            let mut exp = BTreeMap::new();
-            for (k, v) in all {
-                exp.insert(k.clone(), val_hash(&v)?);
-                s.insert(k, v);
-            }
-            let meta = (
-                own.id.as_str(),
-                spec.source_person_id.as_str(),
-                np.as_str(),
-                op_id.as_str(),
-                blake.as_str(),
-                stamp.as_str(),
-            );
-            s.insert(
-                op_key.clone(),
-                op_value(GraphOpKind::SplitPerson, meta, exp)?,
-            );
-            Ok(())
-        });
+                for (mk, prev) in &merge_preconditions {
+                    ensure(
+                        s.get(mk) == prev.as_ref(),
+                        "Person merge changed during split",
+                    )?;
+                }
+                for (k, prev) in &before {
+                    ensure(s.get(k) == prev.as_ref(), "Person changed during split")?;
+                }
+                let pn = PersonName {
+                    display_name: name.clone(),
+                    locked: true,
+                    ..Default::default()
+                };
+                let mut all = vec![
+                    (
+                        ck.clone(),
+                        stamped(
+                            &Register::new(PERSONAL_WORKSPACE_ID, PersonCore::default()),
+                            &stamp,
+                        )?,
+                    ),
+                    (
+                        nk.clone(),
+                        stamped(&Register::new(PERSONAL_WORKSPACE_ID, pn), &stamp)?,
+                    ),
+                ];
+                all.extend(writes.iter().cloned());
+                let mut exp = BTreeMap::new();
+                for (k, v) in all {
+                    exp.insert(k.clone(), val_hash(&v)?);
+                    s.insert(k, v);
+                }
+                let meta = (
+                    own.id.as_str(),
+                    spec.source_person_id.as_str(),
+                    np.as_str(),
+                    op_id.as_str(),
+                    blake.as_str(),
+                    stamp.as_str(),
+                );
+                s.insert(
+                    op_key.clone(),
+                    op_value(GraphOpKind::SplitPerson, meta, exp)?,
+                );
+                Ok(())
+            },
+            |_| Ok(()),
+        );
         let op_id = finish_pub(&self.root, &op_id, &op_key, &path, res)?;
         if let Some(p) = pending_path {
             let src_list: Vec<String> = srcs.iter().cloned().collect();
