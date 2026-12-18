@@ -807,3 +807,108 @@ fn a_model_that_obeys_the_language_goes_first() {
     assert!(model_for(&models, "fil").is_none());
     assert!(names(&models).contains(&"Telugu"));
 }
+
+#[test]
+fn retranscribe_drops_mismatched_cluster_person_links_and_restore_recovers_them() {
+    let f = Fixture::new();
+    let meeting = f.plain();
+    let folder = meeting.folder.clone();
+    let live = concat!(
+        r#"{"source":"system","start_ms":2000,"end_ms":3000,"text":"Hello","speaker":"s1"}"#,
+        "\n",
+        r#"{"source":"system","start_ms":5000,"end_ms":6000,"text":"World","speaker":"s2"}"#,
+        "\n",
+    );
+    let readable = "[00:00:02.000] s1 (English): Hello\n[00:00:05.000] s2 (English): World\n";
+    fs::write(folder.join(LIVE), live).unwrap();
+    fs::write(folder.join(READABLE), readable).unwrap();
+    let schema2 = serde_json::json!({
+        "schema": 2,
+        "names": { "s1": "Priya", "s2": "Ravi", "Them": "Fallback" },
+        "lines": {},
+        "words_fingerprint": speaker_labels::Words::of(readable).hex(),
+        "diarization_fingerprint": speaker_labels::Diarization::of(readable).hex(),
+        "people": {
+            "s1": "person-priya",
+            "s2": "person-ravi",
+            "Them": "person-fallback"
+        }
+    });
+    let saved_labels = serde_json::to_string_pretty(&schema2).unwrap();
+    fs::write(folder.join(speaker_labels::FILE), &saved_labels).unwrap();
+
+    assert_eq!(f.run(&meeting, "naye shabd"), Ok(true));
+    let after_labels = read_text(&folder.join(speaker_labels::FILE))
+        .unwrap()
+        .unwrap_or_default();
+    assert!(!after_labels.contains("person-priya"));
+    assert!(!after_labels.contains("person-ravi"));
+    assert!(!after_labels.contains("person-fallback"));
+    assert_eq!(
+        speaker_labels::person_id(&folder, None, Some("s1"), "Them"),
+        None
+    );
+    let after = Meeting::load(&folder).unwrap();
+    assert!(after.lines.iter().all(|line| line.who == "Them"));
+
+    f.restore(&after).unwrap();
+    assert_eq!(text(folder.join(speaker_labels::FILE)), saved_labels);
+    assert_eq!(text(folder.join(READABLE)), readable);
+    assert_eq!(
+        speaker_labels::person_id(&folder, None, Some("s1"), "Them").as_deref(),
+        Some("person-priya")
+    );
+    let restored = Meeting::load(&folder).unwrap();
+    let who: Vec<_> = restored.lines.iter().map(|l| l.who.as_str()).collect();
+    assert_eq!(who, ["Priya", "Ravi"]);
+}
+
+#[test]
+fn retranscribe_keeps_matching_undiarized_person_id_and_drops_line_links() {
+    let f = Fixture::new();
+    let meeting = f.plain();
+    let folder = meeting.folder.clone();
+    let schema2 = serde_json::json!({
+        "schema": 2,
+        "names": { "Them": "Asha" },
+        "lines": { "0": { "Them": "Ravi" } },
+        "people": { "Them": "person-asha" },
+        "line_people": { "0": { "Them": "person-ravi" } }
+    });
+    let saved_labels = serde_json::to_string_pretty(&schema2).unwrap();
+    fs::write(folder.join(speaker_labels::FILE), &saved_labels).unwrap();
+
+    assert_eq!(f.run(&meeting, "naye shabd"), Ok(true));
+    assert_eq!(
+        speaker_labels::person_id(&folder, None, None, "Them").as_deref(),
+        Some("person-asha")
+    );
+    let after_labels = read_text(&folder.join(speaker_labels::FILE))
+        .unwrap()
+        .unwrap_or_default();
+    assert!(!after_labels.contains("person-ravi"));
+    let after = Meeting::load(&folder).unwrap();
+    assert!(after.lines.iter().all(|line| line.who == "Asha"));
+
+    f.restore(&after).unwrap();
+    assert_eq!(text(folder.join(speaker_labels::FILE)), saved_labels);
+}
+
+#[test]
+fn retranscribe_aborts_on_future_speaker_labels_schema_without_clearing_file() {
+    let f = Fixture::new();
+    let meeting = f.plain();
+    let folder = meeting.folder.clone();
+    let future = r#"{"schema":99,"names":[]}"#;
+    fs::write(folder.join(speaker_labels::FILE), future).unwrap();
+    let err = f.run(&meeting, "naye shabd").unwrap_err();
+    assert!(matches!(err, Failure::Failed(ref m) if m.contains("Update Sidenote")));
+    assert_eq!(text(folder.join(speaker_labels::FILE)), future);
+    assert_eq!(text(folder.join(READABLE)), OLD_READABLE);
+
+    let corrupt = "{not-json";
+    fs::write(folder.join(speaker_labels::FILE), corrupt).unwrap();
+    assert!(f.run(&meeting, "naye shabd").is_err());
+    assert_eq!(text(folder.join(speaker_labels::FILE)), corrupt);
+    assert_eq!(text(folder.join(READABLE)), OLD_READABLE);
+}
