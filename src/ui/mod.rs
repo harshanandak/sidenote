@@ -2675,6 +2675,7 @@ impl State {
         }
         if let Some(orgs) = result.orgs {
             self.orgs = orgs;
+            self.resolve_selected_org();
             changed = true;
         }
         if *self.chats_index != *result.chats {

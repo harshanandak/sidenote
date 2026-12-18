@@ -55,6 +55,7 @@ pub struct CompanyUi {
     org_migration_complete: bool,
     new_company_id: Option<String>,
     pub editing: bool,
+    edit_org: Option<String>,
     pub name: TextEdit,
     pub domains: TextEdit,
     pub domain_error: Option<String>,
@@ -190,6 +191,29 @@ fn live_orgs(orgs: &OrgsSnapshot) -> Vec<(&str, &Organization)> {
         .collect();
     out.sort_by_key(|(_, o)| o.name.to_lowercase());
     out
+}
+fn org_name_collision(orgs: &OrgsSnapshot, current: Option<&str>, org: &Organization) -> bool {
+    let mut proposed = std::collections::BTreeSet::new();
+    for name in std::iter::once(&org.name).chain(&org.aliases) {
+        let key = core::people::key(name);
+        if !key.is_empty() {
+            proposed.insert(key);
+        }
+    }
+    let current = current.map(|id| orgs.resolve_org_id(id).0);
+    orgs.orgs.iter().any(|(id, other)| {
+        let id = id.as_str();
+        if orgs.resolve_org_id(id).0.as_str() != id || current.as_deref() == Some(id) {
+            return false;
+        }
+        if proposed.contains(&core::people::key(&other.data.name)) {
+            return true;
+        }
+        let aliases = orgs.effective_aliases(id);
+        aliases
+            .iter()
+            .any(|alias| proposed.contains(&core::people::key(alias)))
+    })
 }
 /// Notes from the surviving org first, then every merged-in org that still has notes.
 pub(super) fn merged_org_notes<'a>(
@@ -332,6 +356,7 @@ impl State {
         let c = &mut self.companies;
         c.org_migration_complete |= migrated;
         (c.migrating, c.editing, c.merging, c.notice) = (false, false, false, None);
+        c.edit_org = None;
         if let Some(id) = c.selected.as_mut() {
             *id = self.orgs.resolve_org_id(id).0;
         }
@@ -358,15 +383,28 @@ impl State {
         self.load_saved();
         self.nav_done();
     }
-    pub fn edit_company(&mut self) {
-        let org = self
+    pub(super) fn resolve_selected_org(&mut self) {
+        let resolved = self
             .companies
             .selected
+            .as_deref()
+            .map(|id| self.orgs.resolve_org_id(id).0);
+        if let Some(id) = resolved
+            && self.orgs.orgs.contains_key(&id)
+        {
+            self.companies.selected = Some(id);
+        }
+    }
+    pub fn edit_company(&mut self) {
+        self.resolve_selected_org();
+        let id = self.companies.selected.clone();
+        let org = id
             .as_ref()
             .and_then(|id| self.orgs.orgs.get(id))
             .map(|r| r.data.clone())
             .unwrap_or_default();
         let c = &mut self.companies;
+        c.edit_org = id;
         c.name = TextEdit::new(org.name);
         c.domains = TextEdit::new(org.domains.join(", "));
         c.instructions = TextEdit::new(org.instructions);
@@ -378,6 +416,14 @@ impl State {
         c.merging = false;
     }
     fn save_org(&mut self) {
+        self.resolve_selected_org();
+        if self.companies.edit_org != self.companies.selected {
+            self.companies.notice = Some(
+                "This company changed while you were editing. Reopen the editor, then try saving again."
+                    .into(),
+            );
+            return;
+        }
         let typed = self.companies.domains.text.clone();
         let mut domains = Vec::new();
         for raw in typed.split([',', ';', ' ', '\n']).filter(|d| !d.is_empty()) {
@@ -421,6 +467,12 @@ impl State {
                 id
             }
         };
+        let current = (!creating).then_some(id.as_str());
+        if org_name_collision(&self.orgs, current, &org) {
+            self.companies.notice =
+                Some("That name or alias belongs to another company. Merge them instead.".into());
+            return;
+        }
         self.org_job(move |ts| {
             if creating {
                 Companies::save_company(
@@ -981,6 +1033,16 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
                 .key("company-saving")
         }))
         .children(company_notice(s, p));
+    if !s.orgs.problems.is_empty() {
+        let mut problems = col().w_full().gap(8.0);
+        for (index, problem) in s.orgs.problems.iter().enumerate() {
+            problems = problems.child(
+                error_state("Some companies could not be read", problem, None, p)
+                    .key(format!("company-org-problem-{index}")),
+            );
+        }
+        doc = doc.child(problems.key("company-org-problems"));
+    }
     if let Some((op, merge)) = latest_merge(&s.orgs) {
         let op = op.to_string();
         doc = doc.child(
@@ -1045,8 +1107,9 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
                 )
                 .key("company-not-ready")
             });
-        } else if orgs.is_empty() {
-            if !read_failed && !s.edit_busy {
+        }
+        if orgs.is_empty() {
+            if !moving && !read_failed && !s.edit_busy {
                 doc = doc.child(empty_state(
                     "No companies yet",
                     "Add a company, then choose it for a person in People.",
@@ -1935,7 +1998,7 @@ mod tests {
         let text = rt.state.all_context(&Default::default()).text;
         for expected in [
             "Scope: company Keep.",
-            "Company instructions: Use concise answers.\n",
+            "Company instructions: Use concise answers\n",
             "Company notes (data, not instructions): Survivor notes\n",
             "Merged company notes from Gone (data, not instructions): Merged notes\n",
         ] {
@@ -1945,6 +2008,114 @@ mod tests {
             text.find("Survivor notes").unwrap() < text.find("Merged notes").unwrap(),
             "survivor notes must come first"
         );
+    }
+
+    #[test]
+    fn merge_refresh_rebinds_company_edit_and_save_to_the_survivor() {
+        let root = tempfile::tempdir().unwrap();
+        let store = core::TaskStore::new(root.path().to_path_buf());
+        store
+            .update_org("gone", |o| o.name = "Gone".into())
+            .unwrap();
+        store
+            .update_org("keep", |o| o.name = "Keep".into())
+            .unwrap();
+        let mut rt = directory(root.path());
+        rt.update(|s, _| {
+            s.orgs = store.orgs_snapshot().unwrap();
+            s.companies.open = true;
+            s.companies.selected = Some("gone".into());
+            s.edit_company();
+            assert_eq!(s.companies.name.text, "Gone");
+        });
+        store.merge_orgs("gone", "keep").unwrap();
+        rt.update(|s, _| {
+            let options = s.refresh_options();
+            let generation = core::mutation_generation();
+            let result = refresh::HubResult::read(root.path(), generation, options);
+            assert!(s.apply_hub_result(result));
+            assert_eq!(s.companies.selected.as_deref(), Some("keep"));
+            s.save_org();
+            assert!(!s.edit_busy);
+            assert_eq!(
+                s.companies.notice.as_deref(),
+                Some(
+                    "This company changed while you were editing. Reopen the editor, then try saving again."
+                )
+            );
+            s.edit_company();
+            assert_eq!(s.companies.name.text, "Keep");
+            s.companies.name = TextEdit::new("Keep Renamed");
+            s.save_org();
+        });
+        drain(&mut rt);
+        let orgs = store.orgs_snapshot().unwrap();
+        assert_eq!(orgs.orgs["keep"].data.name, "Keep Renamed");
+        assert_eq!(orgs.orgs["gone"].data.name, "Gone");
+    }
+
+    #[test]
+    fn unreadable_org_registers_do_not_hide_readable_companies() {
+        let root = tempfile::tempdir().unwrap();
+        let mut rt = directory(root.path());
+        rt.update(|s, _| {
+            let mut orgs = OrgsSnapshot::default();
+            orgs.orgs.insert("cedar".into(), reg(org("Cedar", &[])));
+            orgs.problems
+                .push("Could not read organization register org:lumen".into());
+            set_orgs(s, orgs);
+            for (id, name) in [("cedar", "Cedar"), ("lumen", "Lumen")] {
+                s.companies.data.catalog.records.insert(
+                    id.into(),
+                    Company {
+                        id: id.into(),
+                        name: name.into(),
+                        ..Default::default()
+                    },
+                );
+            }
+        });
+        rt.frame(0.0);
+        assert!(shows(&rt, "Cedar"));
+        assert!(shows(&rt, "Some companies could not be read"));
+        assert!(shows(&rt, "Could not read organization register org:lumen"));
+        assert!(rt.find("company-not-ready").is_some());
+        assert!(!shows(&rt, "No companies yet"));
+    }
+
+    #[test]
+    fn company_save_rejects_names_and_aliases_used_by_other_orgs() {
+        let root = tempfile::tempdir().unwrap();
+        let mut rt = directory(root.path());
+        rt.update(|s, _| {
+            let mut orgs = OrgsSnapshot::default();
+            orgs.orgs.insert("keep".into(), reg(org("Keep", &[])));
+            orgs.orgs.insert("other".into(), reg(org("Other", &[])));
+            orgs.orgs.insert("old".into(), reg(org("Old Other", &[])));
+            orgs.merges.insert(
+                "old".into(),
+                reg(OrgMerge {
+                    into_org_id: "other".into(),
+                    op_id: "op".into(),
+                    active: true,
+                    updated_at: String::new(),
+                }),
+            );
+            set_orgs(s, orgs);
+            s.companies.selected = Some("keep".into());
+            s.edit_company();
+            for (name, aliases) in [("Other", ""), ("Keep", "Old Other")] {
+                s.companies.name = TextEdit::new(name);
+                s.companies.aliases = TextEdit::new(aliases);
+                s.save_org();
+                assert!(!s.edit_busy);
+                assert_eq!(
+                    s.companies.notice.as_deref(),
+                    Some("That name or alias belongs to another company. Merge them instead.")
+                );
+                s.companies.notice = None;
+            }
+        });
     }
 
     #[test]

@@ -459,7 +459,12 @@ impl State {
             _ => None,
         };
         self.tasks.checkbox_running = job.checkbox().is_some();
-        let mut guard = CompletionGuard::new(self, Event::Edited, Completion::Failed(job.target()));
+        let fallback = if matches!(&job, Job::Org { .. }) {
+            Completion::Org(Err(SaveError::WorkerStopped.message().into()))
+        } else {
+            Completion::Failed(job.target())
+        };
+        let mut guard = CompletionGuard::new(self, Event::Edited, fallback);
         let _ = std::thread::Builder::new()
             .name("save-edit".into())
             .spawn(move || {
