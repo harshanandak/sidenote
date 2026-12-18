@@ -286,10 +286,19 @@ impl Catalog {
     ///
     /// Two tasks can share an id; both are kept rather than letting one replace the other.
     fn sources(self) -> Result<Built, String> {
+        let mut warnings = self.warnings.clone();
         let mut sources = Vec::new();
         let mut recorders = HashMap::new();
         let mut people: Vec<(String, String, Vec<String>)> = Vec::new();
         for (position, m) in self.meetings.iter().enumerate() {
+            let notes = if m.notes.is_empty() {
+                super::live::read_notes_for_adoption(&m.folder).unwrap_or_else(|_| {
+                    warnings.push(format!("Could not read notes for meeting {}", m.id));
+                    String::new()
+                })
+            } else {
+                m.notes.clone()
+            };
             let recorder = recorder(m.device.as_deref(), m.source_device_id.as_deref());
             recorders
                 .entry(m.id.clone())
@@ -325,10 +334,7 @@ impl Catalog {
                     payload,
                     fields: std::iter::once(("title", m.title.clone()))
                         .chain(m.summary.texts().map(|text| ("summary", text.to_owned())))
-                        .chain([
-                            ("notes", m.notes.clone()),
-                            ("transcript", m.transcript_raw.clone()),
-                        ])
+                        .chain([("notes", notes), ("transcript", m.transcript_raw.clone())])
                         .collect(),
                 }
                 .source(),
@@ -381,7 +387,6 @@ impl Catalog {
                 .source(),
             );
         }
-        let mut warnings = self.warnings.clone();
         match super::companies::Companies::load(&state_dir()) {
             Ok(companies) => {
                 for (position, c) in companies.catalog.records.values().enumerate() {
@@ -491,6 +496,7 @@ fn in_range(
     from: &Option<Bound>,
     to: &Option<Bound>,
 ) -> bool {
+    let started = started.map(|d| d.with_timezone(&chrono::Local));
     let after = from.as_ref().is_none_or(|b| {
         started.is_some_and(|d| match b {
             Bound::Day(day) => d.date_naive() >= *day,
@@ -1003,6 +1009,34 @@ mod tests {
             local_device: "Laptop".into(),
         }
     }
+    #[test]
+    fn knowledge_index_warns_only_for_unreadable_notes() {
+        let dir = tempfile::tempdir().unwrap();
+        let build = || {
+            let mut c = catalog();
+            c.meetings[0].folder = dir.path().to_owned();
+            c.meetings[0].notes = super::super::live::read_notes(dir.path());
+            c.sources().unwrap().warnings
+        };
+        assert!(build().is_empty());
+        std::fs::create_dir(dir.path().join("notes.md")).unwrap();
+        assert_eq!(build(), ["Could not read notes for meeting 100-1"]);
+    }
+
+    #[test]
+    fn knowledge_index_day_bounds_use_current_local_date() {
+        let instant = DateTime::parse_from_rfc3339("2026-01-01T12:00:00Z").unwrap();
+        let day = instant.with_timezone(&chrono::Local).date_naive();
+        for hours in [-13, 13] {
+            let stored = instant.with_timezone(&FixedOffset::east_opt(hours * 3600).unwrap());
+            assert!(in_range(
+                Some(stored),
+                &Some(Bound::Day(day)),
+                &Some(Bound::Day(day))
+            ));
+        }
+    }
+
     #[test]
     fn summary_fields_do_not_match_across_boundaries() {
         let mut c = catalog();
