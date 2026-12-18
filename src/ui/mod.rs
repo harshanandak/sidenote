@@ -281,6 +281,7 @@ pub struct AskRun {
     pub model: Option<String>,
     /// The model named in the request to the helper or endpoint.
     pub requested_model: Option<String>,
+    pub endpoint_local: Option<bool>,
     /// The model the helper reported, once it has. Never filled in from the request.
     pub reported_model: Option<String>,
     fallback_model: Option<String>,
@@ -313,6 +314,7 @@ impl AskRun {
             runner: runner.into(),
             model: None,
             requested_model: None,
+            endpoint_local: None,
             reported_model: None,
             fallback_model: None,
             fell_back: false,
@@ -1963,6 +1965,10 @@ impl State {
             Some(connection) => Some(connection.model.trim().to_owned()),
             None => used_model.clone(),
         };
+        let endpoint_local = options
+            .connection
+            .as_ref()
+            .map(core::ask_scope::is_local_connection);
         let fallback_model = options.fallback.as_ref().and_then(|f| f.model.clone());
         self.saved = saved.clone();
         if self.ask_switch_toast.as_deref() == Some(id.as_str()) {
@@ -2060,6 +2066,7 @@ impl State {
                 runner,
                 model: used_model,
                 requested_model,
+                endpoint_local,
                 reported_model: None,
                 fallback_model,
                 fell_back: false,
@@ -2129,6 +2136,7 @@ impl State {
                     runner: Some(run.runner.clone()),
                     model: run.reported_model.clone(),
                     requested_model: run.requested_model.clone(),
+                    endpoint_local: run.endpoint_local,
                     fallback: run.fell_back,
                     stopped,
                     ..Default::default()
