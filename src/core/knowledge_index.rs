@@ -203,6 +203,36 @@ CREATE VIRTUAL TABLE fields_fts USING fts5(
 );
 ";
 
+/// The advisory lock that serializes index file creation and repair across processes.
+///
+/// Hold this guard for the full span that may create, delete, or recreate the database files,
+/// then drop it before lock-free reads.
+pub struct RefreshLock(fs::File);
+
+impl RefreshLock {
+    /// Acquires `refresh.lock` beside the index at `path`, creating the index directory if needed.
+    pub fn acquire(path: &Path) -> io::Result<Self> {
+        let directory = path.parent().ok_or_else(|| {
+            io::Error::new(io::ErrorKind::NotFound, "missing knowledge index directory")
+        })?;
+        fs::create_dir_all(directory)?;
+        let file = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(directory.join("refresh.lock"))?;
+        file.lock()?;
+        Ok(Self(file))
+    }
+}
+
+impl Drop for RefreshLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 pub struct KnowledgeIndex {
     conn: Connection,
     path: PathBuf,
@@ -217,39 +247,43 @@ impl KnowledgeIndex {
     }
 
     /// Opens the index, recreating it when it is missing, corrupt or from another schema.
-    pub fn open(path: &Path) -> Result<Self> {
-        Self::open_with_timeout(path, Duration::from_secs(5))
+    ///
+    /// `lock` must be the guard for `path` and must be held until this call returns.
+    pub fn open(path: &Path, lock: &RefreshLock) -> Result<Self> {
+        Self::open_with_timeout(path, Duration::from_secs(5), lock)
     }
 
     #[cfg(test)]
-    fn open_with_busy_timeout(path: &Path, timeout: Duration) -> Result<Self> {
-        Self::open_with_timeout(path, timeout)
+    fn open_with_busy_timeout(path: &Path, timeout: Duration, lock: &RefreshLock) -> Result<Self> {
+        Self::open_with_timeout(path, timeout, lock)
     }
 
-    fn open_with_timeout(path: &Path, timeout: Duration) -> Result<Self> {
+    fn open_with_timeout(path: &Path, timeout: Duration, lock: &RefreshLock) -> Result<Self> {
         if let Some(dir) = path.parent() {
             fs::create_dir_all(dir)?;
         }
         match Self::open_existing(path, timeout) {
             Ok(Some(index)) => Ok(index),
             Ok(None) => {
-                remove_files(path)?;
-                Self::create(path, timeout)
+                remove_files(path, lock)?;
+                Self::create(path, timeout, lock)
             }
             Err(error) if is_corrupt(&error) => {
-                remove_files(path)?;
-                Self::create(path, timeout)
+                remove_files(path, lock)?;
+                Self::create(path, timeout, lock)
             }
             Err(error) => Err(error),
         }
     }
 
     /// Deletes the file and starts again, for callers that hit corruption mid-query.
-    pub fn rebuild(self) -> Result<Self> {
+    ///
+    /// `lock` must be the guard for this index's path and must be held until this call returns.
+    pub fn rebuild(self, lock: &RefreshLock) -> Result<Self> {
         let path = self.path.clone();
         drop(self);
-        remove_files(&path)?;
-        Self::create(&path, Duration::from_secs(5))
+        remove_files(&path, lock)?;
+        Self::create(&path, Duration::from_secs(5), lock)
     }
 
     /// Waits briefly for the single write lock, which another process (the app or the MCP owner)
@@ -291,7 +325,7 @@ impl KnowledgeIndex {
         }))
     }
 
-    fn create(path: &Path, timeout: Duration) -> Result<Self> {
+    fn create(path: &Path, timeout: Duration, _lock: &RefreshLock) -> Result<Self> {
         let mut conn = Self::connect(path, timeout)?;
         let tx = conn.transaction()?;
         tx.execute_batch(SCHEMA)?;
@@ -672,7 +706,7 @@ fn wal_path(path: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
-fn remove_files(path: &Path) -> io::Result<()> {
+fn remove_files(path: &Path, _lock: &RefreshLock) -> io::Result<()> {
     for suffix in ["", "-wal", "-shm", "-journal"] {
         let mut name = path.as_os_str().to_owned();
         name.push(suffix);

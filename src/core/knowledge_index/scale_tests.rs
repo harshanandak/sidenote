@@ -52,7 +52,9 @@ fn ms(start: Instant) -> f64 {
 
 fn run(n: usize) {
     let dir = tempfile::tempdir().unwrap();
-    let mut index = KnowledgeIndex::open(&KnowledgeIndex::path_in(dir.path())).unwrap();
+    let path = KnowledgeIndex::path_in(dir.path());
+    let lock = RefreshLock::acquire(&path).unwrap();
+    let mut index = KnowledgeIndex::open(&path, &lock).unwrap();
     let mut sources = corpus(n);
 
     let t = Instant::now();

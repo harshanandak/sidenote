@@ -32,9 +32,14 @@ fn meeting(key: &str, position: i64, title: &str, transcript: &str) -> Source {
     )
 }
 
+fn open_at(path: &Path) -> KnowledgeIndex {
+    let lock = RefreshLock::acquire(path).unwrap();
+    KnowledgeIndex::open(path, &lock).unwrap()
+}
+
 fn open() -> (tempfile::TempDir, KnowledgeIndex) {
     let dir = tempfile::tempdir().unwrap();
-    let index = KnowledgeIndex::open(&KnowledgeIndex::path_in(dir.path())).unwrap();
+    let index = open_at(&KnowledgeIndex::path_in(dir.path()));
     (dir, index)
 }
 
@@ -337,11 +342,11 @@ fn corrupt_truncated_or_old_files_are_rebuilt() {
     let dir = tempfile::tempdir().unwrap();
     let path = KnowledgeIndex::path_in(dir.path());
     {
-        let mut index = KnowledgeIndex::open(&path).unwrap();
+        let mut index = open_at(&path);
         assert!(index.rebuilt);
         sync(&mut index, &[meeting("1", 0, "Roadmap", "x")]);
     }
-    let reopened = KnowledgeIndex::open(&path).unwrap();
+    let reopened = open_at(&path);
     assert!(!reopened.rebuilt);
     assert_eq!(reopened.list(Kind::Meeting).unwrap().len(), 1);
 
@@ -350,18 +355,18 @@ fn corrupt_truncated_or_old_files_are_rebuilt() {
         .pragma_update(None, "user_version", SCHEMA_VERSION + 1)
         .unwrap();
     drop(reopened);
-    let bumped = KnowledgeIndex::open(&path).unwrap();
+    let bumped = open_at(&path);
     assert!(bumped.rebuilt, "schema bump must rebuild");
     assert!(bumped.list(Kind::Meeting).unwrap().is_empty());
     drop(bumped);
 
     fs::write(&path, b"not a database at all, just bytes").unwrap();
-    let garbage = KnowledgeIndex::open(&path).unwrap();
+    let garbage = open_at(&path);
     assert!(garbage.rebuilt);
     drop(garbage);
 
     {
-        let mut index = KnowledgeIndex::open(&path).unwrap();
+        let mut index = open_at(&path);
         let corpus: Vec<_> = (0..200)
             .map(|i| meeting(&i.to_string(), i, "Weekly", &"long transcript ".repeat(50)))
             .collect();
@@ -382,9 +387,87 @@ fn corrupt_truncated_or_old_files_are_rebuilt() {
         is_corrupt(&truncated_error),
         "truncated file must classify as corruption: {truncated_error}"
     );
-    let truncated = KnowledgeIndex::open(&path).unwrap();
+    let truncated = open_at(&path);
     assert!(truncated.rebuilt, "truncated file must rebuild");
     assert!(truncated.list(Kind::Meeting).unwrap().is_empty());
+}
+
+#[test]
+fn simultaneous_locked_opens_on_one_missing_path_refresh_cleanly() {
+    use std::{
+        sync::{Arc, Barrier},
+        thread,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let roots = Roots {
+        state: dir.path().join("state"),
+        meetings: dir.path().join("meetings"),
+        peers: dir.path().join("peers"),
+        generation: None,
+    };
+    fs::create_dir_all(roots.meetings.join("1")).unwrap();
+    fs::write(roots.meetings.join("1/summary.json"), "v1").unwrap();
+    let path = KnowledgeIndex::path_in(&roots.state);
+    assert!(!path.exists());
+    let corpus = vec![
+        meeting("1", 0, "Roadmap", "simultaneous alpha"),
+        meeting("2", 1, "Budget", "simultaneous beta"),
+    ];
+    let barrier = Arc::new(Barrier::new(2));
+    thread::scope(|scope| {
+        let mut tasks = Vec::new();
+        for _ in 0..2 {
+            let corpus = corpus.clone();
+            let barrier = Arc::clone(&barrier);
+            let roots = &roots;
+            let path = &path;
+            tasks.push(scope.spawn(move || {
+                barrier.wait();
+                let lock = RefreshLock::acquire(path).map_err(|e| e.to_string())?;
+                let index = KnowledgeIndex::open(path, &lock).map_err(|e| e.to_string())?;
+                refresh_locked(index, roots, false, &lock, || {
+                    Ok(Built {
+                        sources: corpus,
+                        warnings: vec![],
+                        meta: vec![],
+                    })
+                })
+            }));
+        }
+        let outcomes: Vec<_> = tasks.into_iter().map(|task| task.join().unwrap()).collect();
+        assert_eq!(outcomes.len(), 2);
+        let mut rebuilt = 0;
+        for outcome in outcomes {
+            let outcome = outcome.unwrap();
+            rebuilt += usize::from(outcome.index.rebuilt);
+            let rows = outcome.index.list(Kind::Meeting).unwrap();
+            assert_eq!(rows.len(), corpus.len());
+            for (row, source) in rows.iter().zip(&corpus) {
+                assert_eq!(row.kind, source.kind);
+                assert_eq!(row.key, source.key);
+                assert_eq!(row.recorder, source.recorder);
+                assert_eq!(row.parent, source.parent);
+                assert_eq!(row.started, source.started);
+                assert_eq!(row.title, source.title);
+                assert_eq!(row.payload, source.payload);
+            }
+            for source in &corpus {
+                for (field, body) in &source.fields {
+                    assert_eq!(
+                        outcome
+                            .index
+                            .field(source.kind, &source.key, &source.recorder, field)
+                            .unwrap()
+                            .as_deref(),
+                        Some(body.as_str())
+                    );
+                }
+            }
+        }
+        assert_eq!(rebuilt, 1);
+    });
+    assert!(path.is_file());
 }
 
 #[test]
@@ -408,8 +491,8 @@ fn independent_handles_refresh_concurrently_without_unique_violations() {
     fs::create_dir_all(roots.meetings.join("1")).unwrap();
     fs::write(roots.meetings.join("1/summary.json"), "v1").unwrap();
     let path = KnowledgeIndex::path_in(&roots.state);
-    let first = KnowledgeIndex::open(&path).unwrap();
-    let second = KnowledgeIndex::open(&path).unwrap();
+    let first = open_at(&path);
+    let second = open_at(&path);
     let corpus = vec![
         meeting("1", 0, "Roadmap", "concurrent alpha"),
         meeting("2", 1, "Budget", "concurrent beta"),
@@ -423,9 +506,11 @@ fn independent_handles_refresh_concurrently_without_unique_violations() {
             let builds = Arc::clone(&builds);
             let barrier = Arc::clone(&barrier);
             let roots = &roots;
+            let path = &path;
             tasks.push(scope.spawn(move || {
                 barrier.wait();
-                refresh_locked(index, roots, false, || {
+                let lock = RefreshLock::acquire(path).unwrap();
+                refresh_locked(index, roots, false, &lock, || {
                     builds.fetch_add(1, Ordering::SeqCst);
                     thread::sleep(Duration::from_millis(50));
                     Ok(Built {
@@ -458,7 +543,7 @@ fn a_busy_open_error_keeps_the_database_and_rows() {
     let dir = tempfile::tempdir().unwrap();
     let path = KnowledgeIndex::path_in(dir.path());
     {
-        let mut index = KnowledgeIndex::open(&path).unwrap();
+        let mut index = open_at(&path);
         sync(
             &mut index,
             &[meeting("1", 0, "Roadmap", "kept through busy open")],
@@ -472,11 +557,16 @@ fn a_busy_open_error_keeps_the_database_and_rows() {
         .pragma_update(None, "journal_mode", "DELETE")
         .unwrap();
     locker.execute_batch("BEGIN EXCLUSIVE").unwrap();
-    let error =
-        match KnowledgeIndex::open_with_busy_timeout(&path, std::time::Duration::from_millis(1)) {
-            Ok(_) => panic!("exclusive transaction must make the open busy"),
-            Err(error) => error,
-        };
+    let lock = RefreshLock::acquire(&path).unwrap();
+    let error = match KnowledgeIndex::open_with_busy_timeout(
+        &path,
+        std::time::Duration::from_millis(1),
+        &lock,
+    ) {
+        Ok(_) => panic!("exclusive transaction must make the open busy"),
+        Err(error) => error,
+    };
+    drop(lock);
     assert!(
         !is_corrupt(&error),
         "busy open must not count as corruption"
@@ -496,7 +586,7 @@ fn a_busy_open_error_keeps_the_database_and_rows() {
     locker.execute_batch("COMMIT").unwrap();
     drop(locker);
 
-    let reopened = KnowledgeIndex::open(&path).unwrap();
+    let reopened = open_at(&path);
     assert!(!reopened.rebuilt);
     let rows = reopened.list(Kind::Meeting).unwrap();
     assert_eq!(rows.len(), 1);
@@ -581,7 +671,7 @@ fn fresh_reads_skip_the_catalog_build_until_files_change() {
 
     let path = KnowledgeIndex::path_in(&roots.state);
     {
-        let index = KnowledgeIndex::open(&path).unwrap();
+        let index = open_at(&path);
         index.set_meta("inventory", "stale").unwrap();
     }
     assert_eq!(read(true), "second version");
@@ -633,7 +723,7 @@ fn warning_builds_are_retried_until_the_catalog_is_complete() {
     };
     assert_eq!(read(true, &["peer offline"]), "first version");
     {
-        let index = KnowledgeIndex::open(&KnowledgeIndex::path_in(&roots.state)).unwrap();
+        let index = open_at(&KnowledgeIndex::path_in(&roots.state));
         assert_eq!(index.meta("inventory").unwrap().as_deref(), Some(""));
         let warnings = index.meta("warnings").unwrap().unwrap();
         assert_eq!(
