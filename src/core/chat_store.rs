@@ -399,14 +399,19 @@ impl ChatStore {
         };
         let store_name = bucket_store(&id);
         let key = format!("{META_PREFIX}{id}");
+        let mut stored = meta;
         sync_state::update_checked(&self.root, &store_name, |bucket: &mut BucketStore| {
-            if !bucket.contains_key(&key) {
-                bucket.insert(key.clone(), encode_register(meta.clone())?);
+            if let Some(raw) = bucket.get(&key) {
+                if let Ok(reg) = decode::<ChatThreadMeta>(raw) {
+                    stored = reg.data;
+                }
+            } else {
+                bucket.insert(key.clone(), encode_register(stored.clone())?);
             }
             Ok(())
         })?;
         let _ = self.rebuild_index();
-        Ok(meta)
+        Ok(stored)
     }
 
     /// Appends one message to an existing thread, auto-titling on the first user question.
@@ -586,9 +591,46 @@ impl ChatStore {
         let store_name = bucket_store(thread_id);
         let bucket: BucketStore = sync_state::load(&self.root, &store_name)?;
         let meta_key = format!("{META_PREFIX}{thread_id}");
-        let Some(meta) = bucket
-            .get(&meta_key)
-            .and_then(|v| decode::<ChatThreadMeta>(v).ok())
+        let Some(raw_meta) = bucket.get(&meta_key) else {
+            if thread_id == legacy_thread_id(super::ALL_KEY) {
+                let saved = StateStore::new(self.root.clone()).load(super::ALL_KEY)?;
+                if !saved.messages.is_empty() {
+                    let mut messages =
+                        convert_legacy_messages(thread_id, super::ALL_KEY, &saved.messages);
+                    sort_messages(&mut messages);
+                    let title = saved
+                        .messages
+                        .iter()
+                        .find(|m| m.role == "user")
+                        .map(|m| auto_title(&m.text))
+                        .unwrap_or_else(|| "All notes chat".into());
+                    let created_at = messages
+                        .first()
+                        .map(|m| m.created_at.clone())
+                        .unwrap_or_default();
+                    let updated_at = messages
+                        .last()
+                        .map(|m| m.created_at.clone())
+                        .unwrap_or_default();
+                    return Ok(Some(ChatThreadFull {
+                        meta: ChatThreadMeta {
+                            id: thread_id.to_string(),
+                            title,
+                            title_source: TitleSource::Auto,
+                            scope: ChatScope::AllMeetings,
+                            promoted_from: Some(super::ALL_KEY.to_string()),
+                            created_at,
+                            updated_at,
+                            ..Default::default()
+                        },
+                        messages,
+                    }));
+                }
+            }
+            return Ok(None);
+        };
+        let Some(meta) = decode::<ChatThreadMeta>(raw_meta)
+            .ok()
             .map(|r| r.data)
             .filter(|m| !m.deleted)
         else {
@@ -607,11 +649,10 @@ impl ChatStore {
         }
         if let Some(legacy_key) = &meta.promoted_from {
             let legacy_store = StateStore::new(self.root.clone());
-            if let Ok(saved) = legacy_store.load(legacy_key) {
-                for rec in convert_legacy_messages(thread_id, legacy_key, &saved.messages) {
-                    if seen_ids.insert(rec.msg_id.clone()) {
-                        messages.push(rec);
-                    }
+            let saved = legacy_store.load(legacy_key)?;
+            for rec in convert_legacy_messages(thread_id, legacy_key, &saved.messages) {
+                if seen_ids.insert(rec.msg_id.clone()) {
+                    messages.push(rec);
                 }
             }
         }
@@ -650,9 +691,8 @@ impl ChatStore {
             }
             for (tid, meta) in metas {
                 let mut thread_msgs = msgs.remove(&tid).unwrap_or_default();
-                if let Some(legacy_key) = &meta.promoted_from
-                    && let Ok(saved) = StateStore::new(self.root.clone()).load(legacy_key)
-                {
+                if let Some(legacy_key) = &meta.promoted_from {
+                    let saved = StateStore::new(self.root.clone()).load(legacy_key)?;
                     let mut have: BTreeSet<_> =
                         thread_msgs.iter().map(|m| m.msg_id.clone()).collect();
                     for rec in convert_legacy_messages(&tid, legacy_key, &saved.messages) {
@@ -689,38 +729,39 @@ impl ChatStore {
                 });
             }
         }
-        if !seen_legacy.contains(super::ALL_KEY)
-            && let Ok(saved) = StateStore::new(self.root.clone()).load(super::ALL_KEY)
-            && !saved.messages.is_empty()
-        {
-            let tid = legacy_thread_id(super::ALL_KEY);
-            let title = saved
-                .messages
-                .iter()
-                .find(|m| m.role == "user")
-                .map(|m| auto_title(&m.text))
-                .unwrap_or_else(|| "All notes chat".into());
-            let updated_at = saved
-                .messages
-                .last()
-                .and_then(|m| m.at.clone())
-                .unwrap_or_default();
-            let preview = saved
-                .messages
-                .last()
-                .map(|m| preview_text(&m.text))
-                .unwrap_or_default();
-            entries.push(ChatIndexEntry {
-                id: tid,
-                title,
-                scope: ChatScope::AllMeetings,
-                pinned: false,
-                archived: false,
-                local_locked: false,
-                updated_at,
-                message_count: saved.messages.len(),
-                preview,
-            });
+        if !seen_legacy.contains(super::ALL_KEY) {
+            let saved = StateStore::new(self.root.clone()).load(super::ALL_KEY)?;
+            if !saved.messages.is_empty() {
+                let tid = legacy_thread_id(super::ALL_KEY);
+                let mut legacy_msgs =
+                    convert_legacy_messages(&tid, super::ALL_KEY, &saved.messages);
+                sort_messages(&mut legacy_msgs);
+                let title = saved
+                    .messages
+                    .iter()
+                    .find(|m| m.role == "user")
+                    .map(|m| auto_title(&m.text))
+                    .unwrap_or_else(|| "All notes chat".into());
+                let updated_at = legacy_msgs
+                    .last()
+                    .map(|m| m.created_at.clone())
+                    .unwrap_or_default();
+                let preview = legacy_msgs
+                    .last()
+                    .map(|m| preview_text(&m.text))
+                    .unwrap_or_default();
+                entries.push(ChatIndexEntry {
+                    id: tid,
+                    title,
+                    scope: ChatScope::AllMeetings,
+                    pinned: false,
+                    archived: false,
+                    local_locked: false,
+                    updated_at,
+                    message_count: legacy_msgs.len(),
+                    preview,
+                });
+            }
         }
         entries.sort_by(|a, b| {
             b.pinned
@@ -908,6 +949,9 @@ mod tests {
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].id, legacy_thread_id(super::super::ALL_KEY));
         assert_eq!(listed[0].message_count, 1);
+        let direct = store.load_thread(&listed[0].id).unwrap().unwrap();
+        assert_eq!(direct.messages.len(), 1);
+        assert_eq!(direct.messages[0].text, "Legacy question 1");
 
         let bridged = store
             .ensure_legacy_thread(super::super::ALL_KEY, ChatScope::AllMeetings, "All notes")
@@ -977,7 +1021,17 @@ mod tests {
             .join(&peer_dev.id)
             .join(blake3::hash(b.as_bytes()).to_hex().to_string());
         fs::create_dir_all(&peer_dir).unwrap();
-        let changes = json!([{"key": ["thread_meta:future-1"], "at": 100u64, "value": future}]);
+        #[derive(Serialize)]
+        struct TestChange {
+            key: Vec<String>,
+            at: u64,
+            value: Option<Value>,
+        }
+        let changes = vec![TestChange {
+            key: vec!["thread_meta:future-1".into()],
+            at: 100,
+            value: Some(future),
+        }];
         let sources: Vec<String> = Vec::new();
         let checksum = blake3::hash(
             &serde_json::to_vec(&(2u32, "b".repeat(32), "c".repeat(32), &b, &changes, &sources))
@@ -999,6 +1053,12 @@ mod tests {
             serde_json::to_vec(&journal).unwrap(),
         )
         .unwrap();
+
+        let bucket_before: BucketStore = sync_state::load(&store.root, &b).unwrap();
+        assert_eq!(
+            bucket_before["thread_meta:future-1"]["schema_version"],
+            json!(2)
+        );
 
         let listed = store.list_threads().unwrap();
         assert_eq!(listed.len(), 1);
