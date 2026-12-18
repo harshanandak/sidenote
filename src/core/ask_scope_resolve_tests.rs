@@ -3,7 +3,8 @@ use crate::core::{
     Meeting, Pipeline, Projects, Summary, TaskItem, areas,
     graph::{
         GraphSnapshot, MeetingLinksSnapshot, MeetingOrgLink, MeetingPersonLink, MeetingTeamLink,
-        ParticipantState, PersonCore, PersonName, TeamCore, TeamInstructions, meeting_identity,
+        ParticipantState, PersonCore, PersonMerge, PersonName, TeamCore, TeamInstructions,
+        meeting_identity,
     },
     memory::{Basis, MemoryRecord, MemorySource, RecordStatus, RecordType},
     orgs::{OrgKind, OrgMerge, Organization, OrgsSnapshot},
@@ -243,14 +244,15 @@ fn canary_resolve_scope_isolates_meetings_instructions_and_memory_per_scope() {
             ),
         );
     }
-    for (m, state) in [
-        (&m_person_a, ParticipantState::Confirmed),
-        (&m_dismissed, ParticipantState::Dismissed),
-        (&m_suppressed, ParticipantState::Confirmed),
+    // m_person_a's link stays under the merged-away id, as merge_people leaves it.
+    for (m, person_key, state) in [
+        (&m_person_a, "person-old", ParticipantState::Confirmed),
+        (&m_dismissed, "person-a", ParticipantState::Dismissed),
+        (&m_suppressed, "person-a", ParticipantState::Confirmed),
     ] {
         let u = meeting_identity(m).unwrap();
         links.people.insert(
-            format!("{u}:person-a"),
+            format!("{u}:{person_key}"),
             Register::new(
                 PERSONAL_WORKSPACE_ID,
                 MeetingPersonLink {
@@ -279,6 +281,18 @@ fn canary_resolve_scope_isolates_meetings_instructions_and_memory_per_scope() {
         );
     }
     graph.links = links;
+    graph.merges.insert(
+        "person-old".into(),
+        Register::new(
+            PERSONAL_WORKSPACE_ID,
+            PersonMerge {
+                into_person_id: "person-a".into(),
+                op_id: "op-p".into(),
+                active: true,
+                updated_at: "2026-12-17T00:00:00Z".into(),
+            },
+        ),
+    );
 
     let mut orgs = OrgsSnapshot::default();
     orgs.orgs.insert(
@@ -394,6 +408,12 @@ fn canary_resolve_scope_isolates_meetings_instructions_and_memory_per_scope() {
             "MEM_PERSON_A_OK",
         ),
         (
+            AskScope::Person("person-old".into()),
+            &m_person_a.id,
+            None,
+            "MEM_PERSON_A_OK",
+        ),
+        (
             AskScope::Meeting(m_proj_a.id.clone()),
             &m_proj_a.id,
             None,
@@ -493,6 +513,21 @@ fn canary_empty_deleted_unresolved_and_cross_workspace_scopes_fail_closed() {
             },
         ),
     );
+
+    for (from, into) in [("pcyc-a", "pcyc-b"), ("pcyc-b", "pcyc-a")] {
+        graph.merges.insert(
+            from.into(),
+            Register::new(
+                PERSONAL_WORKSPACE_ID,
+                PersonMerge {
+                    into_person_id: into.into(),
+                    op_id: "op-pc".into(),
+                    active: true,
+                    updated_at: "2026-12-17T00:00:00Z".into(),
+                },
+            ),
+        );
+    }
 
     let mut orgs = OrgsSnapshot::default();
     orgs.orgs.insert(
@@ -649,6 +684,12 @@ fn canary_empty_deleted_unresolved_and_cross_workspace_scopes_fail_closed() {
         PERSONAL_WORKSPACE_ID,
         "t1",
         AskScope::Person("missing".into()),
+        ScopeError::Unresolved,
+    );
+    check(
+        PERSONAL_WORKSPACE_ID,
+        "t1",
+        AskScope::Person("pcyc-a".into()),
         ScopeError::Unresolved,
     );
     check(

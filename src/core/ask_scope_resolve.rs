@@ -215,25 +215,33 @@ pub fn resolve_scope<'a>(
         AskScope::Person(id) => {
             let pid = non_empty(id)?;
             let graph = inputs.graph.ok_or(ScopeError::Unresolved)?;
-            let person = check_ws(graph.people.get(pid), ws)?;
+            let (canon, cycle) = graph.resolve_person_id(pid);
+            if cycle {
+                return Err(ScopeError::Unresolved);
+            }
+            let person = check_ws(graph.people.get(&canon), ws)?;
             if person.data.hidden {
                 return Err(ScopeError::Deleted);
             }
             let name = graph
                 .person_names
-                .get(pid)
+                .get(&canon)
                 .filter(|r| r.workspace_id == ws)
                 .map(|r| r.data.display_name.as_str())
                 .filter(|s| !s.trim().is_empty())
-                .unwrap_or(pid);
+                .unwrap_or(&canon);
+            // Merges leave meeting links under the source id; include them.
+            let sources = graph.merged_sources(&canon);
             let found = by_graph(&|u| {
-                graph
-                    .links
-                    .people
-                    .get(&format!("{u}:{pid}"))
-                    .is_some_and(|l| {
-                        l.workspace_id == ws && l.data.state == ParticipantState::Confirmed
-                    })
+                sources.iter().any(|p| {
+                    graph
+                        .links
+                        .people
+                        .get(&format!("{u}:{p}"))
+                        .is_some_and(|l| {
+                            l.workspace_id == ws && l.data.state == ParticipantState::Confirmed
+                        })
+                })
             });
             let hdr = format!(
                 "Scope: person {name}. Answer only from authorized meetings with this person."
