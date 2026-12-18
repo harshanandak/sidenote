@@ -22,6 +22,7 @@ struct Catalog {
     pipeline: Pipeline,
     projects: Projects,
     warnings: Vec<String>,
+    overrides_changed: Option<chrono::DateTime<chrono::Utc>>,
     local_device: String,
 }
 impl Catalog {
@@ -29,6 +30,7 @@ impl Catalog {
         let (meetings, warnings) = scan();
         let store = TaskStore::default();
         let projects = read(store.load_projects())?;
+        let overrides_changed = file_changed(&state_dir().join("task-overrides.json"));
         let overrides = read(store.load_overrides())?;
         let settings = read(store.load_settings())?;
         let pipeline = load_pipeline(&meetings);
@@ -49,6 +51,7 @@ impl Catalog {
             pipeline,
             projects,
             warnings,
+            overrides_changed,
             local_device: read(super::device::DeviceSettings::read_in(&state_dir()))?.name,
         })
     }
@@ -186,9 +189,22 @@ pub(crate) fn process_access() -> Access {
 /// Resolution is fail closed: any scope error denies the whole call.
 pub(crate) struct Authorized {
     meetings: BTreeSet<String>,
+    people: BTreeSet<String>,
+    organizations: BTreeSet<String>,
     memory: BTreeSet<String>,
 }
 impl Authorized {
+    fn allows_company(&self, companies: &companies::Companies, id: &str) -> bool {
+        self.organizations.contains(id)
+            || self.people.iter().any(|key| {
+                companies
+                    .catalog
+                    .people
+                    .get(key)
+                    .and_then(|link| link.company_id.as_deref())
+                    == Some(id)
+            })
+    }
     fn meeting(&self, id: &str) -> bool {
         self.meetings.contains(id)
     }
@@ -235,8 +251,36 @@ fn authorize(access: &Access, catalog: &Catalog) -> Result<Option<Authorized>, S
     };
     let authorized =
         ask_scope::resolve_scope(&request, &inputs).map_err(|error| error.to_string())?;
+    let identities: BTreeSet<_> = authorized
+        .meetings
+        .iter()
+        .filter_map(|m| graph::meeting_identity(m).ok())
+        .map(|id| id.to_string())
+        .collect();
+    let mut organizations = BTreeSet::new();
+    for (key, link) in &graph.links.orgs {
+        if link.workspace_id == request.workspace_id
+            && link.data.active
+            && let Some((meeting, id)) = key.split_once(':')
+            && identities.contains(meeting)
+            && let (canonical, false) = orgs.resolve_org_id(id)
+        {
+            organizations.insert(canonical);
+        }
+    }
+    if let ask_scope::AskScope::Organization(id) = &request.scope {
+        organizations.insert(orgs.resolve_org_id(id).0);
+    }
     Ok(Some(Authorized {
         meetings: authorized.meetings.iter().map(|m| m.id.clone()).collect(),
+        people: authorized
+            .meetings
+            .iter()
+            .flat_map(|m| &m.summary.people)
+            .filter(|name| !name.trim().is_empty())
+            .map(|name| people::key(name))
+            .collect(),
+        organizations,
         memory: authorized.memory.iter().map(|r| r.id.clone()).collect(),
     }))
 }
@@ -505,11 +549,15 @@ fn organization_card(
         .records
         .get(id)
         .or_else(|| companies.find(id))
+        .filter(|company| {
+            authorized.is_none_or(|auth| auth.allows_company(&companies, &company.id))
+        })
         .ok_or_else(missing)?;
     let people_in: Vec<Value> = companies
         .catalog
         .people
         .iter()
+        .filter(|(key, _)| authorized.is_none_or(|auth| auth.people.contains(*key)))
         .filter(|(_, link)| link.company_id.as_deref() == Some(company.id.as_str()))
         .map(|(key, link)| {
             let display = catalog
@@ -551,6 +599,9 @@ fn project_card(catalog: &Catalog, authorized: Option<&Authorized>, id: &str) ->
                 "date": meeting.started.map(|d| d.to_rfc3339()),
                 "citation": format!("[[{}]]", meeting.id)}));
         }
+    }
+    if authorized.is_some() && meetings.is_empty() {
+        return Err(missing());
     }
     let open_tasks = catalog
         .tasks
@@ -710,6 +761,12 @@ fn search_rows(a: &meetings_tools::Search, access: &Access) -> ToolResult<Backen
         && let Ok(companies) = companies::Companies::load(&state_dir())
     {
         for company in companies.catalog.records.values() {
+            if authorized
+                .as_ref()
+                .is_some_and(|auth| !auth.allows_company(&companies, &company.id))
+            {
+                continue;
+            }
             let text = format!(
                 "{}\n{}\n{}",
                 company.name,
@@ -767,7 +824,8 @@ fn search_rows(a: &meetings_tools::Search, access: &Access) -> ToolResult<Backen
                 .meetings
                 .iter()
                 .find(|m| m.id == t.meeting_id)
-                .and_then(meeting_changed);
+                .and_then(meeting_changed)
+                .max(catalog.overrides_changed);
             if !changed_after(changed, since) {
                 continue;
             }
@@ -1066,7 +1124,8 @@ fn task_rows(a: &meetings_tools::Tasks, access: &Access) -> ToolResult<BackendRe
                     .iter()
                     .find(|m| m.id == t.meeting_id)
                     .and_then(meeting_changed)
-            };
+            }
+            .max(catalog.overrides_changed);
             let keep = changed_after(changed, since);
             if keep {
                 newest = newest.max(changed);
@@ -1478,6 +1537,7 @@ mod tests {
             pipeline,
             projects,
             warnings: vec![],
+            overrides_changed: None,
             local_device: "Laptop".into(),
         }
     }

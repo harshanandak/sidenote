@@ -470,7 +470,7 @@ pub fn call(
     let tag = if access.scope == ToolScope::AllMeetings && access.grant_revision.is_none() {
         filters
     } else {
-        format!("{}:{}", filters, access.cursor_key())
+        format!("{}.{}", filters, access.cursor_key())
     };
     let mut memory_scope = None;
     let (request, paging) = match name {

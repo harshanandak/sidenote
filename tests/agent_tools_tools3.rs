@@ -363,3 +363,118 @@ fn new_tools_return_identical_json_through_mcp_and_cli_paths() {
         assert_eq!(mcp, cli, "{name}");
     }
 }
+
+#[test]
+fn project_limits_directory_and_linked_people() {
+    let _tmp = fixture();
+    let state = sidenote::core::state_dir();
+    let access = Access::scoped(ToolScope::Project(sidenote::core::areas::project_id(
+        "Launch",
+    )));
+    let call = |tool, args| agent_tools::call_with_access(tool, args, &access).unwrap();
+    let path = state.join("companies.json");
+    let mut companies: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    companies["catalog"]["records"]["hidden"] =
+        json!({"id":"hidden","name":"Hidden","notes":"private","aliases":[]});
+    for (name, org) in [("Hidden Guest", "hidden"), ("Private Guest", "org-1")] {
+        companies["catalog"]["people"][sidenote::core::people::key(name)] =
+            json!({"company_id":org,"email":"private@example.org"});
+    }
+    write(&path, &companies.to_string());
+    write(
+        &state.join("projects.json"),
+        r#"{"projects":["Launch","Secret"],"meeting_projects":{"100-1":"Launch","200-1":"Secret"}}"#,
+    );
+    write(
+        &sidenote::core::meetings_dir().join("200-1/english-summary.json"),
+        r#"{"title":"Beta","people":["Hidden Guest","Private Guest"]}"#,
+    );
+    let result = call(
+        "search",
+        json!({"query":"hidden","kinds":["organization","person"]}),
+    );
+    assert_eq!(data(&result)["items"], json!([]));
+    let org = call("card", json!({"kind":"organization","id":"org-1"}));
+    assert_eq!(data(&org)["counts"]["people"], 1);
+    assert!(!org.to_string().contains("private"));
+    for (kind, id) in [
+        ("organization", "hidden"),
+        ("person", &sidenote::core::people::key("Hidden Guest")),
+        ("project", "Secret"),
+    ] {
+        for tool in ["card", "fetch"] {
+            let args = |id: &str| {
+                if tool == "card" {
+                    json!({"kind":kind,"id":id})
+                } else {
+                    json!({"id":format!("{kind}:{id}")})
+                }
+            };
+            agent_tools::call(tool, args(id)).unwrap();
+            let error = |id| agent_tools::call_with_access(tool, args(id), &access).unwrap_err();
+            assert_eq!(error(id), error("missing"));
+        }
+    }
+}
+
+#[test]
+fn scoped_search_pages_keep_the_scope_and_full_row_key() {
+    let _tmp = fixture();
+    let access = Access::scoped(ToolScope::Meeting("100-1".into()));
+    let args = json!({"query":"a","kinds":["person","organization","project"],"limit":1});
+    let first = agent_tools::call_with_access("search", args.clone(), &access).unwrap();
+    let mut page = first;
+    let mut ids = std::collections::BTreeSet::new();
+    loop {
+        assert!(ids.insert(data(&page)["items"][0]["id"].as_str().unwrap().to_owned()));
+        let Some(cursor) = data(&page)["nextCursor"].as_str() else {
+            break;
+        };
+        let mut next = args.clone();
+        next["cursor"] = json!(cursor);
+        for other in [
+            Access::scoped(ToolScope::Meeting("200-1".into())),
+            Access::local_all(),
+        ] {
+            assert!(
+                agent_tools::call_with_access("search", next.clone(), &other)
+                    .unwrap_err()
+                    .contains("Cursor filters differ")
+            );
+        }
+        page = agent_tools::call_with_access("search", next, &access).unwrap();
+    }
+    assert_eq!(ids.len(), 3);
+}
+
+#[test]
+fn task_override_advances_list_and_search() {
+    let _tmp = fixture();
+    let since = chrono::Utc::now();
+    let path = sidenote::core::state_dir().join("task-overrides.json");
+    write(
+        &path,
+        r#"{"tasks":{"100-1":{"0":{"title":"Revised release"}}}}"#,
+    );
+    fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(2))
+        .unwrap();
+    for (tool, args) in [
+        ("list_tasks", json!({"since":since.to_rfc3339()})),
+        (
+            "search",
+            json!({"query":"Revised","kinds":["task"],"since":since.to_rfc3339()}),
+        ),
+    ] {
+        let result = agent_tools::call(tool, args).unwrap();
+        assert!(
+            data(&result)["items"]
+                .to_string()
+                .contains("Revised release"),
+            "{result}"
+        );
+    }
+}
