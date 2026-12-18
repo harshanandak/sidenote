@@ -95,7 +95,9 @@
 
   "src/core/ask_options.rs": "9d43723aa5a20dd4e12b39ab01421cdd815e39614ae6df91735f6501feb2f50e",
 
-  "src/core/ask_session.rs": "4f06d2f6735b74552e16dbc9465287e7ca87c6a19c5086f8007b18e381414811",
+  "src/core/ask_scope.rs": "2f67b37cd721650fa6fd1b30e136b9f5b1300f52cc23f698356549a2324f87d0",
+
+  "src/core/ask_session.rs": "5c55aeca65c86f25e9baad8e20bb1607eedcd4db4dc7d196ac7a1c5734d6ebf8",
 
   "src/core/asr/onnx.rs": "9eabfde1e8c244ad3c1d78458c0851db93b5fabe1ebc4c0034bf43f2a3aff715",
 
