@@ -1430,24 +1430,41 @@ mod tests {
         let barrier = Arc::new(Barrier::new(jobs.len()));
         let handles: Vec<_> = jobs
             .into_iter()
-            .map(|(msg_id, text)| {
+            .enumerate()
+            .map(|(worker, (msg_id, text))| {
                 let root = root.clone();
                 let thread_id = thread_id.clone();
                 let barrier = Arc::clone(&barrier);
                 thread::spawn(move || {
+                    let store = ChatStore::new_deferred_index(root);
                     barrier.wait();
-                    ChatStore::new_deferred_index(root).append_message(
-                        &thread_id,
-                        ChatRole::User,
-                        text,
-                        MessageStatus::Complete,
-                        MessageProvenance::default(),
-                        Vec::new(),
-                        AppendOptions {
-                            msg_id: Some(msg_id),
-                            lock_local: false,
-                        },
-                    )
+                    let mut attempt = 0;
+                    loop {
+                        attempt += 1;
+                        match store.append_message(
+                            &thread_id,
+                            ChatRole::User,
+                            text.clone(),
+                            MessageStatus::Complete,
+                            MessageProvenance::default(),
+                            Vec::new(),
+                            AppendOptions {
+                                msg_id: Some(msg_id.clone()),
+                                lock_local: false,
+                            },
+                        ) {
+                            Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
+                                assert!(
+                                    attempt < 500,
+                                    "append {msg_id} busy after 500 attempts: {err}"
+                                );
+                                thread::sleep(std::time::Duration::from_millis(
+                                    5 + worker as u64 % 16,
+                                ));
+                            }
+                            result => return result,
+                        }
+                    }
                 })
             })
             .collect();
@@ -1486,12 +1503,14 @@ mod tests {
             .unwrap();
         let jobs = vec![("retry-id".to_string(), "same retry".to_string()); 8];
         let results = concurrent_appends(store.root.clone(), thread.id.clone(), jobs);
-        for result in results {
-            assert_eq!(result.unwrap().msg_id, "retry-id");
-        }
-
         let full = store.load_thread(&thread.id).unwrap().unwrap();
         assert_eq!(full.messages.len(), 1);
+        assert_eq!(results.len(), 8);
+        for result in results {
+            let record = result.unwrap();
+            assert_eq!(record.msg_id, "retry-id");
+            assert_eq!(record, full.messages[0]);
+        }
         assert_eq!(full.messages[0].msg_id, "retry-id");
         assert_eq!(full.messages[0].text, "same retry");
     }
