@@ -173,13 +173,17 @@ fn colliding_ids_keep_each_recorder_and_report_divergence() {
         2,
         &[("transcript", "same text")],
     );
-    let same_peer = source(
+    let mut same_peer = source(
         Kind::Meeting,
         "600-1",
         "phone",
         3,
         &[("transcript", "same text")],
     );
+    // Identical content: only the catalog position differs, which is not part of the revision.
+    same_peer.started = same.started;
+    same_peer.revision = same_peer.content_revision();
+    assert_eq!(same_peer.revision, same.revision);
     sync(&mut index, &[laptop, phone, same, same_peer]);
 
     let rows = index.get(Kind::Meeting, "500-1").unwrap();
@@ -383,6 +387,7 @@ fn inventory_tracks_stats_and_skips_the_index_folder() {
         peers: dir.path().join("peers"),
         generation: None,
     };
+    fs::create_dir_all(&roots.state).unwrap();
     fs::create_dir_all(roots.meetings.join("100-1")).unwrap();
     fs::write(roots.meetings.join("100-1/notes.md"), "a").unwrap();
     let before = roots.stamp().unwrap();

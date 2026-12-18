@@ -365,6 +365,21 @@ impl KnowledgeIndex {
         batch: Vec<Source>,
         stats: &mut SyncStats,
     ) -> Result<()> {
+        // Unchanged sources cost no transaction, so a no-op sync writes nothing to the WAL.
+        let batch: Vec<_> = batch
+            .into_iter()
+            .filter(|source| {
+                let id = (source.kind, source.key.clone(), source.recorder.clone());
+                let same = known
+                    .get(&id)
+                    .is_some_and(|(_, r, p)| *r == source.revision && *p == source.position);
+                if same {
+                    known.remove(&id);
+                    stats.unchanged += 1;
+                }
+                !same
+            })
+            .collect();
         if batch.is_empty() {
             return Ok(());
         }
@@ -372,11 +387,6 @@ impl KnowledgeIndex {
         for source in batch {
             let id = (source.kind, source.key.clone(), source.recorder.clone());
             match known.remove(&id) {
-                Some((_, revision, position))
-                    if revision == source.revision && position == source.position =>
-                {
-                    stats.unchanged += 1;
-                }
                 Some((row, revision, _)) if revision == source.revision => {
                     tx.execute(
                         "UPDATE sources SET position = ?2 WHERE id = ?1",
