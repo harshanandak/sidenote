@@ -312,8 +312,8 @@ fn interrupted_sync_is_not_complete_and_the_next_sync_converges() {
         .collect();
     let failing = corpus
         .iter()
-        .cloned()
         .take(200)
+        .cloned()
         .map(Ok)
         .chain(std::iter::once(Err("disk went away".to_string())));
     let error = index.sync(&[Kind::Meeting], failing).unwrap_err();

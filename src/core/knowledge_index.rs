@@ -221,9 +221,8 @@ impl KnowledgeIndex {
         if let Some(dir) = path.parent() {
             fs::create_dir_all(dir)?;
         }
-        match Self::open_existing(path) {
-            Ok(Some(index)) => return Ok(index),
-            Ok(None) | Err(_) => {}
+        if let Ok(Some(index)) = Self::open_existing(path) {
+            return Ok(index);
         }
         remove_files(path)?;
         Self::create(path)
