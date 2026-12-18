@@ -37,16 +37,18 @@ impl Roots {
         }
     }
     /// `None` when the stamp cannot be trusted (too many entries).
+    ///
+    /// In-process edits bump the mutation generation before their files settle; an extra rebuild is
+    /// always safe. `state/local/meeting-inputs/<id>/<file>` is four levels deep, so the state root
+    /// is scanned to depth four.
     pub fn stamp(&self) -> Option<String> {
         let mut inventory = Inventory::default();
         inventory.add_value("schema", &super::SCHEMA_VERSION.to_string());
         inventory.add_value("payload", PAYLOAD_VERSION);
         inventory.add_value("app", env!("CARGO_PKG_VERSION"));
-        // In-process edits bump this before their files settle; an extra rebuild is always safe.
         if let Some(generation) = self.generation {
             inventory.add_value("mutation", &generation.to_string());
         }
-        // state/local/meeting-inputs/<id>/<file> is four levels deep.
         inventory.add_root("state", &self.state, 4, &["index", "logs"]);
         inventory.add_root("meetings", &self.meetings, 2, &[]);
         inventory.add_root("peers", &self.peers, 3, &[]);
@@ -130,8 +132,9 @@ fn current_stamp(index: &KnowledgeIndex) -> Result<Option<String>, Error> {
     index.meta("inventory")
 }
 
+/// Clears the saved stamp first: a crash between the sync and the stamp write must not leave an
+/// old stamp valid.
 pub fn sync(index: &mut KnowledgeIndex, built: &Built, stamp: Option<&str>) -> Result<(), Error> {
-    // Clear first: a crash between the sync and the stamp write must not leave an old stamp valid.
     index.set_meta("inventory", "")?;
     index.sync(&ALL_KINDS, built.sources.iter().cloned().map(Ok))?;
     for (key, value) in &built.meta {

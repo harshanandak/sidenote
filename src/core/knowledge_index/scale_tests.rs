@@ -10,10 +10,10 @@ const LINES: &[&str] = &[
     "[00:00:33] Speaker (B): let us move the customer demo to next Thursday",
 ];
 
+/// Builds meetings with about 8 KiB of transcript each.
 fn corpus(n: usize) -> Vec<Source> {
     (0..n)
         .map(|i| {
-            // About 8 KiB of transcript per meeting.
             let mut transcript = String::new();
             for line in 0..60 {
                 transcript.push_str(LINES[(i + line) % LINES.len()]);

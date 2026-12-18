@@ -236,6 +236,8 @@ impl KnowledgeIndex {
         Self::create(&path)
     }
 
+    /// Waits briefly for the single write lock, which another process (the app or the MCP owner)
+    /// may hold.
     fn connect(path: &Path) -> Result<Connection> {
         let conn = Connection::open_with_flags(
             path,
@@ -243,7 +245,6 @@ impl KnowledgeIndex {
                 | OpenFlags::SQLITE_OPEN_CREATE
                 | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
-        // Another process (the app or the MCP owner) may hold the single write lock briefly.
         conn.busy_timeout(Duration::from_secs(5))?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
@@ -251,6 +252,7 @@ impl KnowledgeIndex {
         Ok(conn)
     }
 
+    /// Touches every table so a truncated or foreign file fails here, not on the hot path.
     fn open_existing(path: &Path) -> Result<Option<Self>> {
         if !path.exists() {
             return Ok(None);
@@ -260,7 +262,6 @@ impl KnowledgeIndex {
         if version != SCHEMA_VERSION {
             return Ok(None);
         }
-        // Touch every table so a truncated or foreign file fails here, not on the hot path.
         conn.query_row(
             "SELECT (SELECT count(*) FROM meta), (SELECT max(id) FROM sources), \
              (SELECT max(id) FROM fields), (SELECT count(*) FROM fields_fts WHERE fields_fts MATCH 'xyz')",
@@ -359,13 +360,14 @@ impl KnowledgeIndex {
         Ok(stats)
     }
 
+    /// Writes one batch; unchanged sources cost no transaction, so a no-op sync writes nothing to
+    /// the WAL.
     fn write_batch(
         &mut self,
         known: &mut HashMap<(Kind, String, String), (i64, String, i64)>,
         batch: Vec<Source>,
         stats: &mut SyncStats,
     ) -> Result<()> {
-        // Unchanged sources cost no transaction, so a no-op sync writes nothing to the WAL.
         let batch: Vec<_> = batch
             .into_iter()
             .filter(|source| {
@@ -473,6 +475,9 @@ impl KnowledgeIndex {
     }
 
     /// Case-insensitive substring search, one hit per source in catalog order.
+    ///
+    /// In the FTS path, the bare columns come from the row that holds `MIN(f.ord)`: the first
+    /// matching field.
     pub fn search(&self, query: &str, kinds: &[Kind]) -> Result<Vec<Hit>> {
         let folded = fold(query.trim());
         if folded.is_empty() || kinds.is_empty() {
@@ -485,7 +490,6 @@ impl KnowledgeIndex {
             .join(",");
         if folded.chars().count() >= 3 {
             let phrase = format!("\"{}\"", folded.replace('"', "\"\""));
-            // The bare columns come from the row that holds MIN(f.ord): the first matching field.
             let sql = format!(
                 "SELECT s.kind, s.key, s.recorder, s.parent, s.started, s.title, s.payload, \
                         f.name, f.body, MIN(f.ord) \
@@ -504,7 +508,6 @@ impl KnowledgeIndex {
             })?;
             return Ok(hits.collect::<rusqlite::Result<_>>()?);
         }
-        // No trigram exists for one or two characters: the same substring test, over stored rows.
         let sql = format!(
             "SELECT s.kind, s.key, s.recorder, s.parent, s.started, s.title, s.payload, \
                     f.name, f.body, s.id \

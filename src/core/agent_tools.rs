@@ -283,6 +283,8 @@ impl IndexRow<'_> {
 
 impl Catalog {
     /// Index rows for meetings, current tasks, participants, companies and projects.
+    ///
+    /// Two tasks can share an id; both are kept rather than letting one replace the other.
     fn sources(self) -> Result<Built, String> {
         let mut sources = Vec::new();
         let mut recorders = HashMap::new();
@@ -335,7 +337,6 @@ impl Catalog {
         for (position, t) in self.tasks.iter().enumerate() {
             let payload = self.task(t);
             let id = payload["id"].as_str().unwrap_or_default().to_owned();
-            // Two tasks can share an id; keep both rather than letting one replace the other.
             let n = seen.entry(id.clone()).or_default();
             let key = if *n == 0 { id } else { format!("{id}#{n}") };
             *n += 1;

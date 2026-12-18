@@ -149,6 +149,7 @@ fn sync_of_one_kind_keeps_other_kinds() {
     assert_eq!(index.search("asha", &[Kind::Person]).unwrap().len(), 1);
 }
 
+/// Identical-content rows differ only in catalog position, which is not part of the revision.
 #[test]
 fn colliding_ids_keep_each_recorder_and_report_divergence() {
     let (_dir, mut index) = open();
@@ -180,7 +181,6 @@ fn colliding_ids_keep_each_recorder_and_report_divergence() {
         3,
         &[("transcript", "same text")],
     );
-    // Identical content: only the catalog position differs, which is not part of the revision.
     same_peer.started = same.started;
     same_peer.revision = same_peer.content_revision();
     assert_eq!(same_peer.revision, same.revision);
@@ -213,8 +213,9 @@ const CORPUS: &[(&str, &str)] = &[
     ),
 ];
 
+/// Queries shorter than three characters exercise the fallback; longer queries exercise FTS5
+/// trigrams.
 const QUERIES: &[&str] = &[
-    // Short: no trigram, served by the fallback.
     "a",
     "ap",
     "AP",
@@ -225,7 +226,6 @@ const QUERIES: &[&str] = &[
     "ठी",
     "ß",
     "i",
-    // Three or more characters: FTS5 trigram.
     "roadmap",
     "RoadMap",
     "api launch",
@@ -250,6 +250,7 @@ const QUERIES: &[&str] = &[
     "ship it on friday",
 ];
 
+/// Oracle assertions cover both the fallback and trigram paths, so the oracle is not vacuous.
 #[test]
 fn search_matches_the_substring_oracle_for_english_and_indic_text() {
     let (_dir, mut index) = open();
@@ -267,7 +268,6 @@ fn search_matches_the_substring_oracle_for_english_and_indic_text() {
             .collect();
         assert_eq!(keys(&index, query), expected, "query {query:?}");
     }
-    // The oracle is not vacuous for either path.
     assert_eq!(keys(&index, "బడ"), ["te"]);
     assert_eq!(keys(&index, "बजट पर"), ["hi"]);
     assert_eq!(keys(&index, "ठीक है"), ["mix"]);
@@ -308,6 +308,7 @@ fn first_matching_field_supplies_the_snippet() {
     );
 }
 
+/// One full batch commits before the failure; the partial batch rolls back.
 #[test]
 fn interrupted_sync_is_not_complete_and_the_next_sync_converges() {
     let (_dir, mut index) = open();
@@ -323,7 +324,6 @@ fn interrupted_sync_is_not_complete_and_the_next_sync_converges() {
     let error = index.sync(&[Kind::Meeting], failing).unwrap_err();
     assert!(matches!(error, Error::Source(_)));
     assert!(!index.is_complete().unwrap());
-    // One full batch committed before the failure; the partial batch rolled back.
     assert_eq!(index.list(Kind::Meeting).unwrap().len(), BATCH);
 
     let stats = sync(&mut index, &corpus);
@@ -408,6 +408,7 @@ fn inventory_tracks_stats_and_skips_the_index_folder() {
     assert_ne!(roots.stamp().unwrap(), edited);
 }
 
+/// A stamp another process cleared or changed forces a rebuild instead of a stale read.
 #[test]
 fn fresh_reads_skip_the_catalog_build_until_files_change() {
     let dir = tempfile::tempdir().unwrap();
@@ -452,7 +453,6 @@ fn fresh_reads_skip_the_catalog_build_until_files_change() {
     assert_eq!(read(false), "second version");
     assert_eq!(builds.get(), 2);
 
-    // A stamp another process cleared or changed forces a rebuild instead of a stale read.
     let path = KnowledgeIndex::path_in(&roots.state);
     {
         let index = KnowledgeIndex::open(&path).unwrap();
