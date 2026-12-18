@@ -220,12 +220,28 @@ const QUICK_TITLE_MAX_CHARS: usize = 100;
 /// The quick title in a meeting folder, if there is a usable one. A missing, oversized,
 /// half-written or malformed file is just no title. Peer folders are only ever read.
 pub fn read_quick_title(folder: &Path) -> Option<String> {
+    quick_title_in(folder).ok().flatten()
+}
+
+/// Like [`read_quick_title`], but an existing file that cannot be read is an error.
+fn quick_title_in(folder: &Path) -> io::Result<Option<String>> {
     let path = folder.join("quick-title.json");
-    if fs::metadata(&path).ok()?.len() > QUICK_TITLE_MAX_BYTES {
-        return None;
+    let len = match fs::metadata(&path) {
+        Ok(metadata) => metadata.len(),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    if len > QUICK_TITLE_MAX_BYTES {
+        return Ok(None);
     }
-    let parsed: QuickTitle =
-        serde_json::from_str(&super::file_reads::text(&path, QUICK_TITLE_MAX_BYTES).ok()?).ok()?;
+    let raw = match super::file_reads::text(&path, QUICK_TITLE_MAX_BYTES) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let Ok(parsed) = serde_json::from_str::<QuickTitle>(&raw) else {
+        return Ok(None);
+    };
     let one_line = parsed
         .title
         .chars()
@@ -236,7 +252,7 @@ pub fn read_quick_title(folder: &Path) -> Option<String> {
         .join(" ");
     let title: String = one_line.chars().take(QUICK_TITLE_MAX_CHARS).collect();
     let title = title.trim();
-    (!title.is_empty()).then(|| title.to_string())
+    Ok((!title.is_empty()).then(|| title.to_string()))
 }
 
 /// The quick title of the meeting that was just recorded: a folder in `local` made at or after
@@ -628,17 +644,22 @@ impl Meeting {
         } else {
             summary.title.clone()
         };
-        let title = if matches!(
+        let chosen = if matches!(
             manifest.title_source.as_deref(),
             Some("call" | "calendar" | "user")
         ) {
             manifest.title.clone().filter(|s| !s.is_empty())
         } else {
             None
-        }
-        .unwrap_or_else(|| {
+        };
+        let quick_title = if chosen.is_none() && summary_title.trim().is_empty() {
+            quick_title_in(folder)?
+        } else {
+            None
+        };
+        let title = chosen.unwrap_or_else(|| {
             if summary_title.trim().is_empty() {
-                read_quick_title(folder)
+                quick_title
                     .or_else(|| manifest.title.clone().filter(|t| !t.trim().is_empty()))
                     .unwrap_or_else(|| {
                         manifest

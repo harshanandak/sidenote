@@ -2100,6 +2100,10 @@ mod tests {
             assert!(!build().is_empty(), "{name}");
             std::fs::remove_dir(path).unwrap();
         }
+        std::fs::write(folder.join("english-summary.json"), "{}").unwrap();
+        assert!(build().is_empty());
+        std::fs::create_dir(folder.join("quick-title.json")).unwrap();
+        assert!(!build().is_empty(), "quick-title.json");
     }
 
     #[test]

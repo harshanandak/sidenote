@@ -269,7 +269,7 @@
 
   "src/core/meeting_watch.rs": "d91a4ab8737a331c29a1c4bdf9e7698cceaa508d2b2ac02dfd7b40481741893c",
 
-  "src/core/meetings.rs": "8a5e3ef54b20204582f18990204499f872ad118dae7ca5fc60bcfd34f0975f0f",
+  "src/core/meetings.rs": "eabfea576d72f6e238d87d3173d0ff0316007867b63f550fa755b0ffb5cae1ba",
 
   "src/core/meetings/paused_delete_tests.rs": "38c1b36cc48e66c8f71a8d66a781e454bb7b0c37da15b50061be7c761579098f",
 
