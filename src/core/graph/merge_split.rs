@@ -200,7 +200,8 @@ impl TaskStore {
             "Choose two people",
         )?;
         let own = DeviceSettings::load_in(&self.root)?;
-        let cur: Store = sync_state::load(&self.root, GRAPH_STORE)?;
+        let (cur, incomplete): (Store, bool) = sync_state::load_report(&self.root, GRAPH_STORE)?;
+        ensure(!incomplete, "Repair unreadable graph journals first")?;
         check_merge_endpoints(&cur, from, into)?;
         let (mkey, op_id, stamp) = (
             format!("{}{from}", PersonMerge::PREFIX),
@@ -210,32 +211,37 @@ impl TaskStore {
         let op_key = format!("{}{op_id}", GraphOp::PREFIX);
         let bak = json!({"schema_version": 1, "seq": SEQ.fetch_add(1, Ordering::Relaxed), "op_id": op_id, "from_person_id": from, "into_person_id": into, "previous_merge": cur.get(&mkey)});
         let (path, blake) = write_backup(&self.root, &op_id, &bak)?;
-        let res = sync_state::update_checked(&self.root, GRAPH_STORE, |state: &mut Store| {
-            check_merge_endpoints(state, from, into)?;
-            let mut m = state
-                .get(&mkey)
-                .map(decode::<PersonMerge>)
-                .transpose()?
-                .unwrap_or_else(|| Register::new(PERSONAL_WORKSPACE_ID, Default::default()));
-            (m.data.into_person_id, m.data.op_id, m.data.active) =
-                (into.into(), op_id.clone(), true);
-            let mval = stamped(&m, &stamp)?;
-            let exp = BTreeMap::from([(mkey.clone(), val_hash(&mval)?)]);
-            let meta = (
-                own.id.as_str(),
-                from,
-                into,
-                op_id.as_str(),
-                blake.as_str(),
-                stamp.as_str(),
-            );
-            state.insert(mkey.clone(), mval);
-            state.insert(
-                op_key.clone(),
-                op_value(GraphOpKind::MergePeople, meta, exp)?,
-            );
-            Ok(())
-        });
+        let res = sync_state::update_checked_complete(
+            &self.root,
+            GRAPH_STORE,
+            |state: &mut Store| {
+                check_merge_endpoints(state, from, into)?;
+                let mut m = state
+                    .get(&mkey)
+                    .map(decode::<PersonMerge>)
+                    .transpose()?
+                    .unwrap_or_else(|| Register::new(PERSONAL_WORKSPACE_ID, Default::default()));
+                (m.data.into_person_id, m.data.op_id, m.data.active) =
+                    (into.into(), op_id.clone(), true);
+                let mval = stamped(&m, &stamp)?;
+                let exp = BTreeMap::from([(mkey.clone(), val_hash(&mval)?)]);
+                let meta = (
+                    own.id.as_str(),
+                    from,
+                    into,
+                    op_id.as_str(),
+                    blake.as_str(),
+                    stamp.as_str(),
+                );
+                state.insert(mkey.clone(), mval);
+                state.insert(
+                    op_key.clone(),
+                    op_value(GraphOpKind::MergePeople, meta, exp)?,
+                );
+                Ok(())
+            },
+            |_| Ok(()),
+        );
         finish_pub(&self.root, &op_id, &op_key, &path, res)
     }
 
@@ -245,7 +251,7 @@ impl TaskStore {
             DeviceSettings::read_in(&self.root)?,
         );
         let (op_key, stamp) = (format!("{}{op_id}", GraphOp::PREFIX), now());
-        sync_state::update_checked_validated(
+        sync_state::update_checked_complete(
             &self.root,
             GRAPH_STORE,
             |state: &mut Store| {

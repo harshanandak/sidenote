@@ -141,3 +141,39 @@ fn stale_undo_and_expired_backup_refuse_while_post_compaction_undo_succeeds() ->
     );
     Ok(())
 }
+
+#[test]
+fn unreadable_peer_journal_blocks_merge_and_undo() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let (dev_a, dev_b) = ("4".repeat(32), "5".repeat(32));
+    write_device(root.path(), &dev_b)?;
+    let ts = TaskStore::new(root.path().to_path_buf());
+    seed_person(&ts, "peer-c", "Peer C")?;
+
+    write_device(root.path(), &dev_a)?;
+    seed_person(&ts, "peer-a", "Peer A")?;
+    seed_person(&ts, "peer-b", "Peer B")?;
+    let op_ab = ts.merge_people("peer-a", "peer-b")?;
+
+    let store_hash = blake3::hash(GRAPH_STORE.as_bytes()).to_hex().to_string();
+    let corrupt = root
+        .path()
+        .join("state")
+        .join(&dev_b)
+        .join(store_hash)
+        .join("corrupt.json");
+    fs::write(&corrupt, b"{")?;
+
+    let merge_err = ts.merge_people("peer-b", "peer-c").unwrap_err();
+    assert!(merge_err.to_string().contains("unreadable"));
+    let undo_err = ts.undo_graph_op(&op_ab).unwrap_err();
+    assert!(undo_err.to_string().contains("Unreadable"));
+
+    fs::remove_file(&corrupt)?;
+    ts.undo_graph_op(&op_ab)?;
+    assert_eq!(
+        ts.graph_snapshot()?.resolve_person_id("peer-a"),
+        ("peer-a".into(), false)
+    );
+    Ok(())
+}
