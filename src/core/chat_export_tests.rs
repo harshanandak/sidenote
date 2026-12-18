@@ -121,6 +121,23 @@ fn rejects_bad_snapshots_before_writing() {
 }
 
 #[test]
+fn restore_never_lowers_local_lock() {
+    let (_src, src) = store();
+    let id = seed(&src);
+    let unlocked = export_thread_json(&src, &id).unwrap();
+    src.lock_local(&id).unwrap();
+    let locked = export_thread_json(&src, &id).unwrap();
+
+    let (_dst, dst) = store();
+    import_json(&dst, &unlocked).unwrap();
+    assert!(!dst.load_thread(&id).unwrap().unwrap().meta.local_locked);
+    import_json(&dst, &locked).unwrap();
+    assert!(dst.load_thread(&id).unwrap().unwrap().meta.local_locked);
+    import_json(&dst, &unlocked).unwrap();
+    assert!(dst.load_thread(&id).unwrap().unwrap().meta.local_locked);
+}
+
+#[test]
 fn deletion_wins() {
     let (_dir, store) = store();
     let id = seed(&store);

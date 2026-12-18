@@ -72,9 +72,7 @@ pub fn import_json(store: &ChatStore, bytes: &[u8]) -> io::Result<ImportReport> 
             report.skipped += 1;
         }
     }
-    if report.threads_added + report.messages_added > 0 {
-        store.rebuild_index()?;
-    }
+    store.rebuild_index()?;
     Ok(report)
 }
 

@@ -646,11 +646,20 @@ impl ChatStore {
                     let key = format!("{META_PREFIX}{id}");
                     let mut used = 0;
                     match bucket.get(&key) {
-                        Some(raw) if decode::<ChatThreadMeta>(raw)?.data.deleted => {
-                            deleted = true;
-                            return Ok(());
+                        Some(raw) => {
+                            let mut reg = decode::<ChatThreadMeta>(raw)?;
+                            if reg.data.deleted {
+                                deleted = true;
+                                return Ok(());
+                            }
+                            if thread.meta.local_locked && !reg.data.local_locked {
+                                reg.data.local_locked = true;
+                                let meta = serde_json::to_value(&reg)?;
+                                used =
+                                    serde_json::to_vec(&meta)?.len() + key.len() + CHANGE_OVERHEAD;
+                                bucket.insert(key, meta);
+                            }
                         }
-                        Some(_) => {}
                         None => {
                             let meta = encode_register(&thread.meta)?;
                             used = serde_json::to_vec(&meta)?.len() + key.len() + CHANGE_OVERHEAD;
