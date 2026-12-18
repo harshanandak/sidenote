@@ -2850,8 +2850,9 @@ fn apply_pending(s: &mut State, headless: bool, tx: &mut Tx) -> (bool, usize) {
         }
         s.apply_event(event);
     };
-    let mut changed =
-        !s.asks.is_empty() && s.cancel_stale_asks(*core::meeting_delete::read_visibility());
+    let visibility = *core::meeting_delete::read_visibility();
+    let mut changed = !s.asks.is_empty() && s.cancel_stale_asks(visibility);
+    changed |= s.chats.cancel_visibility_stale_run(visibility);
     // Keep timing log writes outside the event drain's budget.
     s.recording_timing.deferred = Some(Vec::new());
     let deadline = Instant::now() + Duration::from_millis(4);

@@ -103,6 +103,27 @@ pub struct ChatsUi {
     pub error: Option<String>,
 }
 
+impl ChatsUi {
+    pub(super) fn cancel_visibility_stale_run(&mut self, visibility: u64) -> bool {
+        if !self
+            .running
+            .as_ref()
+            .is_some_and(|run| run.visibility != visibility)
+        {
+            return false;
+        }
+        let Some(run) = self.running.take() else {
+            return false;
+        };
+        run.cancel.stop();
+        self.thread_errors.insert(
+            run.thread_id,
+            "A meeting was deleted while this chat was running. Ask again.".into(),
+        );
+        true
+    }
+}
+
 pub(super) fn scope_short_label(scope: &ChatScope) -> &'static str {
     match scope {
         ChatScope::AllMeetings => "All notes",
@@ -713,18 +734,7 @@ impl State {
             return;
         }
         let visibility_guard = core::meeting_delete::read_visibility();
-        if self
-            .chats
-            .running
-            .as_ref()
-            .is_some_and(|r| r.visibility != *visibility_guard)
-            && let Some(run) = self.chats.running.take()
-        {
-            run.cancel.stop();
-            self.chats.thread_errors.insert(
-                run.thread_id,
-                "A meeting was deleted while this chat was running. Ask again.".into(),
-            );
+        if self.chats.cancel_visibility_stale_run(*visibility_guard) {
             return;
         }
         match event {
@@ -1515,5 +1525,79 @@ mod tests {
         );
         assert!(state.chats.running.is_none());
         assert_eq!(state.chats.active.as_ref().unwrap().messages.len(), 1);
+    }
+
+    #[test]
+    fn visibility_change_cancels_running_meeting_chat_before_progress() {
+        use sidenote::core::meeting_delete::{Eligibility, Storage, read_visibility};
+
+        let dir = tempfile::tempdir().unwrap();
+        let dev = serde_json::json!({"id": "9".repeat(32), "name": "dev-9"});
+        std::fs::write(
+            dir.path().join("device.json"),
+            serde_json::to_vec(&dev).unwrap(),
+        )
+        .unwrap();
+        let detect = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
+        let mut state = State::new_in(Some(StateStore::new(dir.path().to_path_buf())), false);
+        crate::ui::hex::SKIP_INSTALL_DETECT.set(detect);
+
+        let meeting_id = "1700000000000-2";
+        state.start_new_chat(ChatScope::Meeting(meeting_id.into()));
+        let thread_id = state.chats.active.as_ref().unwrap().meta.id.clone();
+        let visibility = *read_visibility();
+        let cancel = core::ask::Cancel::new();
+        let (_tx, rx) = std::sync::mpsc::channel();
+        state.chats.running = Some(ChatRun {
+            thread_id: thread_id.clone(),
+            generation: 1,
+            visibility,
+            cancel: cancel.clone(),
+            rx,
+            text: "unfinished reply".into(),
+            runner: "fixture".into(),
+            requested_model: None,
+            reported_model: None,
+            context_meeting_ids: vec![meeting_id.into()],
+            context_capped: false,
+            started: Instant::now(),
+        });
+
+        let recycle = tempfile::tempdir().unwrap();
+        let meetings = recycle.path().join("meetings");
+        let recycle_state = recycle.path().join("state");
+        std::fs::create_dir_all(meetings.join(meeting_id)).unwrap();
+        std::fs::create_dir_all(&recycle_state).unwrap();
+        std::fs::write(
+            meetings.join(meeting_id).join("manifest.json"),
+            br#"{"status":"complete"}"#,
+        )
+        .unwrap();
+        Storage::new(&meetings, &recycle_state)
+            .unwrap()
+            .delete(
+                meeting_id,
+                "Launch review".into(),
+                1,
+                |_| Ok(Eligibility::Ready),
+                |_| Ok(()),
+            )
+            .unwrap();
+        assert_ne!(*read_visibility(), visibility);
+
+        let (changed, _) = crate::ui::apply_pending(&mut state, false, &mut Tx::default());
+
+        assert!(changed);
+        assert!(state.chats.running.is_none());
+        assert!(cancel.stopped());
+        assert_eq!(
+            state
+                .chats
+                .thread_errors
+                .get(&thread_id)
+                .map(String::as_str),
+            Some("A meeting was deleted while this chat was running. Ask again.")
+        );
+        assert!(state.chats.unsaved_replies.is_empty());
     }
 }

@@ -655,7 +655,9 @@ impl State {
     }
 
     fn update_after_recycle(&mut self) {
-        self.cancel_stale_asks(*core::meeting_delete::read_visibility());
+        let visibility = *core::meeting_delete::read_visibility();
+        self.cancel_stale_asks(visibility);
+        self.chats.cancel_visibility_stale_run(visibility);
         self.rebuild_nav();
         self.refresh_list();
         self.rebuild_tasks();
