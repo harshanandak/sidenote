@@ -681,19 +681,51 @@ fn plain_enter(
     }
 }
 
+fn explicitly_unlinked(s: &State, person: &Person) -> bool {
+    s.companies
+        .data
+        .catalog
+        .people
+        .get(&core::people::key(&person.name))
+        .is_some_and(|link| link.company_id.is_none())
+}
+
+fn legacy_company<'a>(s: &'a State, person: &'a Person) -> Option<&'a core::companies::Company> {
+    if let Some(company) = s.companies.data.company_for(&person.name) {
+        return Some(company);
+    }
+    if explicitly_unlinked(s, person) {
+        return None;
+    }
+    person
+        .company
+        .as_deref()
+        .and_then(|name| s.companies.data.find(name))
+}
+
+fn company_parts<'a>(s: &'a State, company: &'a core::companies::Company) -> (&'a str, String) {
+    let canon = s.orgs.resolve_org_id(&company.id).0;
+    if let Some(org) = s.orgs.orgs.get(&canon) {
+        let aliases = s
+            .orgs
+            .effective_aliases(&canon)
+            .into_iter()
+            .collect::<Vec<_>>()
+            .join(" ");
+        (org.data.name.as_str(), aliases)
+    } else {
+        (company.name.as_str(), company.aliases.join(" "))
+    }
+}
+
 fn company_name<'a>(s: &'a State, person: &'a Person) -> Option<&'a str> {
-    let id = core::people::key(&person.name);
-    let company = s.companies.data.company_for(&person.name);
-    let name = company.map(|c| c.name.as_str()).or_else(|| {
-        (!s.companies
-            .data
-            .catalog
-            .people
-            .get(&id)
-            .is_some_and(|link| link.company_id.is_none()))
-        .then_some(person.company.as_deref())
-        .flatten()
-    });
+    let name = legacy_company(s, person)
+        .map(|company| company_parts(s, company).0)
+        .or_else(|| {
+            (!explicitly_unlinked(s, person))
+                .then_some(person.company.as_deref())
+                .flatten()
+        });
     name.filter(|_| !(person.manual_side && person.side == Some(Side::External)))
 }
 
@@ -882,12 +914,12 @@ fn section(
     let filtered: Vec<_> = people
         .iter()
         .filter(|person| {
-            let company = s
-                .companies
-                .data
-                .company_for(&person.name)
+            let company = legacy_company(s, person)
                 .filter(|_| !(person.manual_side && person.side == Some(Side::External)))
-                .map(|c| format!("{} {}", c.name, c.aliases.join(" ")))
+                .map(|c| {
+                    let (name, aliases) = company_parts(s, c);
+                    format!("{name} {aliases}")
+                })
                 .unwrap_or_default();
             let searchable = format!(
                 "{} {} {} {} {}",
@@ -1233,6 +1265,108 @@ mod tests {
         assert!(rt.find("person-company-editor").is_none());
         tap(&mut rt, edit);
         assert!(rt.find("person-company-editor").is_some());
+    }
+
+    #[test]
+    fn people_company_names_and_search_resolve_merged_orgs_with_legacy_fallback() {
+        let mut rt = fixture(1320.0, 900.0);
+        rt.update(|s, _| {
+            fn register<T>(data: T) -> meetings_domain::entity::Register<T> {
+                meetings_domain::entity::Register::new(meetings_domain::PERSONAL_WORKSPACE_ID, data)
+            }
+            let mut orgs = core::orgs::OrgsSnapshot::default();
+            orgs.orgs.insert(
+                "keep".into(),
+                register(core::orgs::Organization {
+                    name: "Acme".into(),
+                    aliases: vec!["Acme Group".into()],
+                    ..Default::default()
+                }),
+            );
+            orgs.orgs.insert(
+                "old".into(),
+                register(core::orgs::Organization {
+                    name: "Old Acme".into(),
+                    aliases: vec!["Old A".into()],
+                    ..Default::default()
+                }),
+            );
+            orgs.merges.insert(
+                "old".into(),
+                register(core::orgs::OrgMerge {
+                    into_org_id: "keep".into(),
+                    op_id: "op".into(),
+                    active: true,
+                    updated_at: String::new(),
+                }),
+            );
+            s.orgs = std::sync::Arc::new(orgs);
+            s.companies.data.catalog.records.insert(
+                "old".into(),
+                core::companies::Company {
+                    id: "old".into(),
+                    name: "Legacy Acme".into(),
+                    aliases: vec!["Legacy OA".into()],
+                    ..Default::default()
+                },
+            );
+            s.companies.data.catalog.people.insert(
+                core::people::key("Tamsin Vale"),
+                core::companies::PersonLink {
+                    company_id: Some("old".into()),
+                    email: None,
+                },
+            );
+        });
+        let s = &rt.state;
+        let roster = core::people::roster(
+            &s.meetings,
+            &s.tasks.teams,
+            &s.tasks.all,
+            &s.people.prefs,
+            &s.people.affiliations,
+        );
+        let person = roster
+            .iter()
+            .find(|person| person.name == "Tamsin Vale")
+            .unwrap();
+        assert_eq!(company_name(s, person), Some("Acme"));
+        let legacy = legacy_company(s, person).unwrap();
+        let (name, aliases) = company_parts(s, legacy);
+        assert_eq!(name, "Acme");
+        for expected in ["Acme Group", "Old Acme", "Old A"] {
+            assert!(
+                aliases.contains(expected),
+                "missing {expected} in {aliases}"
+            );
+        }
+
+        rt.update(|s, _| {
+            s.people.tab = EVERYONE;
+            s.people.search = TextEdit::new("Old A");
+        });
+        rt.frame(0.0);
+        assert!(rt.find("person-tamsin vale").is_some());
+
+        rt.update(|s, _| {
+            s.orgs = std::sync::Arc::new(core::orgs::OrgsSnapshot::default());
+            s.people.search = TextEdit::new("Legacy OA");
+        });
+        rt.frame(0.0);
+        assert!(rt.find("person-tamsin vale").is_some());
+        let s = &rt.state;
+        let roster = core::people::roster(
+            &s.meetings,
+            &s.tasks.teams,
+            &s.tasks.all,
+            &s.people.prefs,
+            &s.people.affiliations,
+        );
+        let person = roster
+            .iter()
+            .find(|person| person.name == "Tamsin Vale")
+            .unwrap();
+        assert_eq!(company_name(s, person), Some("Legacy Acme"));
     }
 
     #[test]

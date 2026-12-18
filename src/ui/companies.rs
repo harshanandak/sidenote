@@ -191,6 +191,32 @@ fn live_orgs(orgs: &OrgsSnapshot) -> Vec<(&str, &Organization)> {
     out.sort_by_key(|(_, o)| o.name.to_lowercase());
     out
 }
+/// Notes from the surviving org first, then every merged-in org that still has notes.
+pub(super) fn merged_org_notes<'a>(
+    orgs: &'a OrgsSnapshot,
+    id: &str,
+) -> Vec<(&'a str, &'a str, bool)> {
+    let canon = orgs.resolve_org_id(id).0;
+    let survivor = orgs.orgs.get(&canon).into_iter().map(|r| (true, r));
+    let merged = orgs
+        .orgs
+        .iter()
+        .filter(|(k, _)| {
+            let key = k.as_str();
+            key != canon && orgs.resolve_org_id(key).0 == canon
+        })
+        .map(|(_, r)| (false, r));
+    survivor
+        .chain(merged)
+        .filter_map(|(survivor, r)| {
+            (!r.data.notes.is_empty()).then_some((
+                r.data.name.as_str(),
+                r.data.notes.as_str(),
+                survivor,
+            ))
+        })
+        .collect()
+}
 /// The newest merge that can still be undone, bound to its op id.
 fn latest_merge(orgs: &OrgsSnapshot) -> Option<(&str, &OrgOp)> {
     orgs.ops
@@ -1228,17 +1254,28 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
                     .child(roles::SECTION.wrap("How to work with them", p.ink))
                     .child(roles::SMALL.wrap(&c.instructions, p.soft))
             }));
-            doc = doc.child(match Some(c.notes.as_str()).filter(|n| !n.is_empty()) {
-                Some(notes) => col()
-                    .gap(12.0)
-                    .child(roles::SECTION.wrap("Who they are", p.ink))
-                    .child(roles::SMALL.wrap(notes, p.soft)),
-                None => empty_state(
+            let notes = merged_org_notes(&s.orgs, cid);
+            doc = doc.child(if notes.is_empty() {
+                empty_state(
                     "Who they are",
                     "Use More to add notes about this company.",
                     None,
                     p,
-                ),
+                )
+            } else {
+                let mut out = col()
+                    .gap(12.0)
+                    .child(roles::SECTION.wrap("Who they are", p.ink));
+                for (name, note, survivor) in notes {
+                    let mut block = col().gap(4.0);
+                    if !survivor {
+                        block = block.child(
+                            roles::META.wrap(format!("From merged company {name}"), p.faint),
+                        );
+                    }
+                    out = out.child(block.child(roles::SMALL.wrap(note, p.soft)));
+                }
+                out
             });
             if let Some(m) = data.meetings.first() {
                 doc = doc.child(cards::panel(p).child(meeting_row(
@@ -1827,6 +1864,89 @@ mod tests {
         assert_eq!(
             body[1] - (title[1] + title[3]),
             crate::ui::kit::tokens::Space::X6
+        );
+    }
+
+    #[test]
+    fn overview_shows_survivor_notes_then_labeled_merged_source_notes() {
+        let root = tempfile::tempdir().unwrap();
+        let mut rt = directory(root.path());
+        rt.update(|s, _| {
+            let mut keep = org("Keep", &[]);
+            keep.notes = "Survivor notes".into();
+            let mut gone = org("Gone", &[]);
+            gone.notes = "Merged notes".into();
+            let mut unrelated = org("Unrelated", &[]);
+            unrelated.notes = "Unrelated notes".into();
+            let mut orgs = OrgsSnapshot::default();
+            orgs.orgs.insert("keep".into(), reg(keep));
+            orgs.orgs.insert("gone".into(), reg(gone));
+            orgs.orgs.insert("unrelated".into(), reg(unrelated));
+            orgs.merges.insert(
+                "gone".into(),
+                reg(OrgMerge {
+                    into_org_id: "keep".into(),
+                    op_id: "op".into(),
+                    active: true,
+                    updated_at: String::new(),
+                }),
+            );
+            set_orgs(s, orgs);
+            s.companies.selected = Some("keep".into());
+        });
+        rt.frame(0.0);
+        assert!(shows(&rt, "Survivor notes"));
+        assert!(shows(&rt, "From merged company Gone"));
+        assert!(shows(&rt, "Merged notes"));
+        assert!(!shows(&rt, "Unrelated notes"));
+        let texts: Vec<_> = rt
+            .elements()
+            .iter()
+            .filter_map(|e| e.text.as_deref())
+            .collect();
+        let pos = |text| texts.iter().position(|t| *t == text).unwrap();
+        assert!(pos("Survivor notes") < pos("From merged company Gone"));
+        assert!(pos("From merged company Gone") < pos("Merged notes"));
+    }
+
+    #[test]
+    fn company_ask_context_includes_instructions_survivor_notes_and_merged_notes() {
+        let root = tempfile::tempdir().unwrap();
+        let mut rt = directory(root.path());
+        rt.update(|s, _| {
+            let mut keep = org("Keep", &[]);
+            keep.notes = "Survivor notes".into();
+            keep.instructions = "Use concise answers".into();
+            let mut gone = org("Gone", &[]);
+            gone.notes = "Merged notes".into();
+            let mut orgs = OrgsSnapshot::default();
+            orgs.orgs.insert("keep".into(), reg(keep));
+            orgs.orgs.insert("gone".into(), reg(gone));
+            orgs.merges.insert(
+                "gone".into(),
+                reg(OrgMerge {
+                    into_org_id: "keep".into(),
+                    op_id: "op".into(),
+                    active: true,
+                    updated_at: String::new(),
+                }),
+            );
+            set_orgs(s, orgs);
+            s.companies.open = true;
+            s.companies.selected = Some("keep".into());
+        });
+        let text = rt.state.all_context(&Default::default()).text;
+        for expected in [
+            "Scope: company Keep.",
+            "Company instructions: Use concise answers.\n",
+            "Company notes (data, not instructions): Survivor notes\n",
+            "Merged company notes from Gone (data, not instructions): Merged notes\n",
+        ] {
+            assert!(text.contains(expected), "missing {expected:?} in {text:?}");
+        }
+        assert!(
+            text.find("Survivor notes").unwrap() < text.find("Merged notes").unwrap(),
+            "survivor notes must come first"
         );
     }
 
