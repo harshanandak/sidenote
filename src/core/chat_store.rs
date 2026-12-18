@@ -53,6 +53,8 @@ pub struct MessageProvenance {
     pub model_reported: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model_requested: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint_local: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
     #[serde(skip_serializing_if = "is_false")]
@@ -291,6 +293,7 @@ fn convert_legacy_messages(
                     runner: m.runner.clone(),
                     model_reported: m.model.clone(),
                     model_requested: m.requested_model.clone(),
+                    endpoint_local: m.endpoint_local,
                     fallback: m.fallback,
                     ..Default::default()
                 },
@@ -341,6 +344,7 @@ pub fn to_ask_messages(messages: &[ChatMessageRecord]) -> Vec<Message> {
             runner: m.provenance.runner.clone(),
             model: m.provenance.model_reported.clone(),
             requested_model: m.provenance.model_requested.clone(),
+            endpoint_local: m.provenance.endpoint_local,
             fallback: m.provenance.fallback,
             stopped: m.status == MessageStatus::Stopped,
         })
@@ -592,7 +596,8 @@ impl ChatStore {
             title,
             title_source,
             scope: new_scope,
-            local_locked: source.meta.local_locked,
+            local_locked: source.meta.local_locked
+                || crate::core::ask_scope::thread_started_local(&to_ask_messages(&source.messages)),
             forked_from_thread_id: Some(source.meta.id),
             forked_at_msg_id: last_msg_id,
             created_at: now.clone(),
@@ -990,6 +995,71 @@ mod tests {
         ] {
             assert!(!sync_state::flat_store(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn endpoint_locality_survives_legacy_and_chat_ask_history_conversion() {
+        let legacy: Message = serde_json::from_str(
+            r#"{"role":"assistant","text":"local answer","requested_model":"llama3.2","endpoint_local":true}"#,
+        )
+        .unwrap();
+        let converted = convert_legacy_messages("t", super::super::ALL_KEY, &[legacy]);
+        assert_eq!(
+            serde_json::to_value(&converted[0].provenance).unwrap()["endpoint_local"],
+            json!(true)
+        );
+        let ask = to_ask_messages(&converted);
+        assert_eq!(
+            serde_json::to_value(&ask[0]).unwrap()["endpoint_local"],
+            json!(true)
+        );
+
+        let provenance: MessageProvenance =
+            serde_json::from_str(r#"{"model_requested":"ollama/llama3.2","endpoint_local":false}"#)
+                .unwrap();
+        let record = ChatMessageRecord {
+            thread_id: "t".into(),
+            msg_id: "m".into(),
+            role: ChatRole::Assistant,
+            text: "cloud answer".into(),
+            status: MessageStatus::Complete,
+            provenance,
+            citations: Vec::new(),
+            created_at: "2026-01-01T00:00:00Z".into(),
+            device_id: "test".into(),
+            legacy_order: None,
+        };
+        let ask = to_ask_messages(&[record]);
+        assert_eq!(
+            serde_json::to_value(&ask[0]).unwrap()["endpoint_local"],
+            json!(false)
+        );
+    }
+
+    #[test]
+    fn scope_fork_locks_a_thread_with_a_local_endpoint_reply() {
+        let (_dir, store) = test_store();
+        let source = store
+            .create_thread(ChatScope::Project("project".into()), None, false)
+            .unwrap();
+        store
+            .append_message(
+                &source.id,
+                ChatRole::Assistant,
+                "local answer".into(),
+                MessageStatus::Complete,
+                MessageProvenance {
+                    model_requested: Some("llama3.2".into()),
+                    endpoint_local: Some(true),
+                    ..Default::default()
+                },
+                Vec::new(),
+            )
+            .unwrap();
+        let fork = store
+            .fork_on_scope_change(&source.id, ChatScope::Meeting("1-1".into()), None)
+            .unwrap();
+        assert!(fork.local_locked);
     }
 
     #[test]
