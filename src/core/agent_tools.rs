@@ -1411,43 +1411,130 @@ fn daily_check_data(a: &meetings_tools::Check, access: &Access) -> ToolResult<Ba
         let Some(authorized) = authorize(access, &catalog)? else {
             return Err("Could not resolve the access scope.".into());
         };
-        scope_check(report, &authorized)
+        scope_check(report, &authorized, &catalog)
     } else {
         report
     };
     let text = serde_json::to_string(&report).map_err(|_| "Could not serialize daily check")?;
     Ok(BackendResponse::Data {
         data: json!({"date":day.to_string(),"format":"application/json", "report":text_page(&text,a.offset,a.limit)?}),
-        warnings,
+        warnings: if ask_scope_of(&access.scope).is_some() {
+            Vec::new()
+        } else {
+            warnings
+        },
     })
 }
 
-fn scope_check(
-    mut report: daily_check::DailyCheck,
-    authorized: &Authorized,
-) -> daily_check::DailyCheck {
-    let content = &mut report.content;
-    content.findings.retain(|finding| {
-        finding.subject_refs.iter().all(|subject| {
-            subject.strip_prefix("task:").is_none_or(|task| {
-                task.rsplit_once(':').is_some_and(|(id, index)| {
-                    index.parse::<usize>().is_ok() && authorized.meeting(id)
-                })
+fn finding_allowed(f: &daily_check::Finding, auth: &Authorized, catalog: &Catalog) -> bool {
+    let project_allowed = |name: &str| {
+        catalog
+            .meetings
+            .iter()
+            .any(|m| auth.meeting(&m.id) && catalog.project(m).as_deref() == Some(name))
+    };
+    let subject_allowed = |subject: &str| {
+        if let Some(task) = subject.strip_prefix("task:") {
+            task.rsplit_once(':').is_some_and(|(id, index)| {
+                auth.meeting(id)
+                    && index.parse::<usize>().is_ok_and(|i| {
+                        catalog
+                            .meetings
+                            .iter()
+                            .any(|m| m.id == id && i < m.summary.todo.len())
+                    })
             })
-        }) && serde_json::to_string(finding).is_ok_and(|text| citation_allowed(&text, authorized))
-    });
-    content.memory_proposals.retain(|proposal| {
-        serde_json::to_string(proposal).is_ok_and(|text| citation_allowed(&text, authorized))
-    });
-    content.story = String::new();
-    content.memory_update = String::new();
-    content.summary = String::new();
-    content.brief = Vec::new();
-    content.day_summary = String::new();
-    content.story_alignment = Vec::new();
-    content.comparison = Default::default();
-    content.resolutions = Vec::new();
-    report
+        } else if let Some(id) = subject.strip_prefix("memory:") {
+            auth.memory.contains(id)
+        } else {
+            subject
+                .strip_prefix("project:")
+                .and_then(|s| s.split_once('|'))
+                .is_some_and(|(name, topic)| !topic.trim().is_empty() && project_allowed(name))
+        }
+    };
+    let mut refs = Vec::new();
+    for text in [&f.id, &f.title, &f.explanation, &f.material_state]
+        .into_iter()
+        .chain(&f.project)
+        .chain(&f.subject_refs)
+        .chain(&f.subject_keys)
+        .chain(&f.evidence)
+        .chain(&f.evidence_keys)
+    {
+        refs.extend(citations(text));
+    }
+    if let Some(action) = &f.action {
+        if daily_check::action_target(action, &catalog.meetings).is_err() {
+            return false;
+        }
+        refs.push(action.meeting_id.clone());
+        refs.extend(citations(&action.expected_task));
+        if let Some(value) = action.value.as_str() {
+            refs.extend(citations(value));
+            if matches!(action.kind, daily_check::ActionKind::SetProject) && !project_allowed(value)
+            {
+                return false;
+            }
+        }
+    }
+    !f.evidence.is_empty()
+        && f.evidence
+            .iter()
+            .chain(&f.evidence_keys)
+            .all(|e| e.starts_with("[[") && e.ends_with("]]") && !citations(e).is_empty())
+        && refs.iter().all(|id| auth.meeting(id))
+        && f.project.as_deref().is_none_or(project_allowed)
+        && f.subject_refs.iter().all(|s| subject_allowed(s))
+        && f.subject_keys.iter().all(|key| {
+            let subject = if key.starts_with("task:") {
+                key.rsplit_once('@').map_or(key.as_str(), |(s, _)| s)
+            } else {
+                key
+            };
+            f.subject_refs.iter().any(|s| s == subject)
+        })
+}
+
+fn scope_check(
+    report: daily_check::DailyCheck,
+    authorized: &Authorized,
+    catalog: &Catalog,
+) -> daily_check::DailyCheck {
+    let findings = report
+        .content
+        .findings
+        .into_iter()
+        .filter(|f| finding_allowed(f, authorized, catalog))
+        .collect();
+    let memory_proposals = report.content.memory_proposals.into_iter().filter(|p| {
+        p.target_id.as_ref().is_none_or(|id| authorized.memory.contains(id))
+            && !p.sources.is_empty()
+            && p.sources.iter().all(|s| matches!(s, MemorySource::Meeting { reference } if citation_allowed(reference, authorized)))
+            && serde_json::to_string(p).is_ok_and(|text| citation_allowed(&text, authorized))
+    }).collect();
+    daily_check::DailyCheck {
+        schema_version: report.schema_version,
+        date: report.date,
+        runner: String::new(),
+        prompt_bytes: 0,
+        elapsed_seconds: 0.0,
+        meeting_count: 0,
+        task_count: 0,
+        kb: daily_check::KbSnapshot {
+            revision: String::new(),
+            captured_at: String::new(),
+            path: Default::default(),
+            stale: false,
+        },
+        warnings: Vec::new(),
+        memory_updated: false,
+        content: daily_check::CheckContent {
+            findings,
+            memory_proposals,
+            ..Default::default()
+        },
+    }
 }
 
 fn propose_memory_data(

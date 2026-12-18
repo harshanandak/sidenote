@@ -770,3 +770,64 @@ fn scoped_warnings_and_uncited_proposals_fail_closed() {
         );
     }
 }
+
+#[test]
+fn scoped_daily_check_excludes_global_diagnostics_and_foreign_references() {
+    let _tmp = fixture();
+    let summary = sidenote::core::meetings_dir().join("200-1/english-summary.json");
+    write(
+        &summary,
+        &fs::read_to_string(&summary)
+            .unwrap()
+            .replace("Send release", "Private task"),
+    );
+    let visible = json!({"kind":"duplicate_task","severity":"low","title":"visible",
+        "explanation":"test","evidence":["[[100-1]]"],
+        "action":{"kind":"mark_done","meeting_id":"100-1","todo_index":0,"expected_task":"Send release","value":true}});
+    let mut findings = vec![visible.clone()];
+    for patch in [
+        json!({"action":{"kind":"mark_done","meeting_id":"200-1","todo_index":0,"expected_task":"Private task","value":true}}),
+        json!({"subject_refs":["task:200-1:0"]}),
+        json!({"subject_keys":["task:200-1:0@hash"]}),
+        json!({"evidence_keys":["[[200-1]]"]}),
+        json!({"material_state":"[[200-1]]"}),
+        json!({"explanation":"[[200-1@00:01:00]]"}),
+        json!({"title":"[[200-1]]"}),
+        json!({"action":{"kind":"note","meeting_id":"100-1","todo_index":0,"expected_task":"Send release","value":"[[200-1]]"}}),
+    ] {
+        let mut finding = visible.clone();
+        finding
+            .as_object_mut()
+            .unwrap()
+            .extend(patch.as_object().unwrap().clone());
+        findings.push(finding);
+    }
+    let warnings = ["Could not read meeting 200-1"];
+    let report = json!({"date":"2026-11-13","runner":"synthetic","prompt_bytes":123,"elapsed_seconds":1,
+        "meeting_count":2,"task_count":2,"kb":{"revision":"synthetic","captured_at":"synthetic","path":"synthetic","stale":false},
+        "warnings":warnings,"coverage":{"meeting_count":2,"task_count":2,"kb_revision":"x","kb_captured_at":"x","warnings":warnings},
+        "memory_updated":false,"findings":findings,"summary":"Private task"});
+    write(
+        &sidenote::core::state_dir().join("checks/2026-11-13.json"),
+        &report.to_string(),
+    );
+    let read_report = |access: Access| {
+        let result = call_json("get_daily_check", json!({"date":"2026-11-13"}), &access).unwrap();
+        serde_json::from_str::<Value>(data(&result)["report"]["text"].as_str().unwrap()).unwrap()
+    };
+    let owner = read_report(Access::local_all());
+    assert_eq!(
+        owner["findings"][1]["action"]["expected_task"],
+        "Private task"
+    );
+    let scoped = read_report(Access::scoped(ToolScope::Meeting("100-1".into())));
+    assert_eq!(scoped["findings"], json!([owner["findings"][0]]));
+    for section in [&scoped, &scoped["coverage"]] {
+        assert_eq!(section["warnings"], json!([]));
+        assert_eq!(section["meeting_count"], 0);
+        assert_eq!(section["task_count"], 0);
+    }
+    for forbidden in ["200-1", "Private task"] {
+        assert!(!scoped.to_string().contains(forbidden), "{scoped}");
+    }
+}

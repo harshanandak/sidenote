@@ -246,7 +246,10 @@ fn action_value(action: &CheckAction) -> io::Result<()> {
         _ => Err(invalid("Invalid action value")),
     }
 }
-fn action_target<'a>(action: &CheckAction, meetings: &'a [Meeting]) -> io::Result<&'a super::Todo> {
+pub(super) fn action_target<'a>(
+    action: &CheckAction,
+    meetings: &'a [Meeting],
+) -> io::Result<&'a super::Todo> {
     action_value(action)?;
     let todo = meetings
         .iter()
