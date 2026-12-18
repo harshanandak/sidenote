@@ -57,6 +57,31 @@ fn round_trip_and_reimport() {
 }
 
 #[test]
+fn restore_across_journals_and_reimport() {
+    let (_src, src) = store();
+    let (_dst, dst) = store();
+    let meta = src
+        .create_thread(ChatScope::AllMeetings, Some("Large"), false)
+        .unwrap();
+    for _ in 0..5 {
+        src.append_message(
+            &meta.id,
+            ChatRole::Assistant,
+            "x".repeat(900 * 1024),
+            MessageStatus::Complete,
+            MessageProvenance::default(),
+            vec![],
+        )
+        .unwrap();
+    }
+    let bytes = export_thread_json(&src, &meta.id).unwrap();
+    let report = import_json(&dst, &bytes).unwrap();
+    assert_eq!((report.threads_added, report.messages_added), (1, 5));
+    assert_eq!(export_thread_json(&dst, &meta.id).unwrap(), bytes);
+    assert_eq!(import_json(&dst, &bytes).unwrap(), ImportReport::default());
+}
+
+#[test]
 fn deletion_wins() {
     let (_dir, store) = store();
     let id = seed(&store);

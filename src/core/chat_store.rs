@@ -623,37 +623,62 @@ impl ChatStore {
             }
             validate_message_text(&msg.text)?;
         }
-        let mut result = None;
-        sync_state::update_checked_complete(
-            &self.root,
-            &bucket_store(id),
-            |bucket: &mut BucketStore| {
-                let key = format!("{META_PREFIX}{id}");
-                if thread.meta.deleted {
-                    return Ok(());
-                }
-                let added = match bucket.get(&key) {
-                    Some(raw) if decode::<ChatThreadMeta>(raw)?.data.deleted => return Ok(()),
-                    Some(_) => 0,
-                    None => {
-                        bucket.insert(key, encode_register(&thread.meta)?);
-                        1
+        if thread.meta.deleted {
+            return Ok(None);
+        }
+        const BUDGET: usize = super::file_reads::JOURNAL_MAX as usize - 64 * 1024;
+        const CHANGE_OVERHEAD: usize = 128;
+        let mut messages = thread.messages.into_iter().peekable();
+        let mut totals = (0, 0);
+        loop {
+            let mut deleted = false;
+            sync_state::update_checked_complete(
+                &self.root,
+                &bucket_store(id),
+                |bucket: &mut BucketStore| {
+                    let key = format!("{META_PREFIX}{id}");
+                    let mut used = 0;
+                    match bucket.get(&key) {
+                        Some(raw) if decode::<ChatThreadMeta>(raw)?.data.deleted => {
+                            deleted = true;
+                            return Ok(());
+                        }
+                        Some(_) => {}
+                        None => {
+                            let meta = encode_register(&thread.meta)?;
+                            used = serde_json::to_vec(&meta)?.len() + key.len() + CHANGE_OVERHEAD;
+                            bucket.insert(key, meta);
+                            totals.0 += 1;
+                        }
                     }
-                };
-                let mut count = 0;
-                for msg in thread.messages {
-                    let key = format!("{MSG_PREFIX}{id}:{}", msg.msg_id);
-                    if let std::collections::btree_map::Entry::Vacant(entry) = bucket.entry(key) {
-                        entry.insert(encode_register(msg)?);
-                        count += 1;
+                    while let Some(msg) = messages.peek() {
+                        let key = format!("{MSG_PREFIX}{id}:{}", msg.msg_id);
+                        if let std::collections::btree_map::Entry::Vacant(entry) = bucket.entry(key)
+                        {
+                            let value = encode_register(msg)?;
+                            let size = serde_json::to_vec(&value)?.len()
+                                + entry.key().len()
+                                + CHANGE_OVERHEAD;
+                            if used > 0 && used + size > BUDGET {
+                                break;
+                            }
+                            entry.insert(value);
+                            used += size;
+                            totals.1 += 1;
+                        }
+                        messages.next();
                     }
-                }
-                result = Some((added, count));
-                Ok(())
-            },
-            |_| Ok(()),
-        )?;
-        Ok(result)
+                    Ok(())
+                },
+                |_| Ok(()),
+            )?;
+            if deleted {
+                return Ok(None);
+            }
+            if messages.peek().is_none() {
+                return Ok(Some(totals));
+            }
+        }
     }
 
     fn load_meta(&self, thread_id: &str) -> io::Result<Option<ChatThreadMeta>> {

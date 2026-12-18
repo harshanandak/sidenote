@@ -26,7 +26,6 @@ pub struct ImportReport {
 
 fn snapshot(mut threads: Vec<ChatThreadFull>) -> io::Result<Vec<u8>> {
     threads.sort_by(|a, b| a.meta.id.cmp(&b.meta.id));
-    // Use the snapshot watermark so restoring and exporting reproduces the same bytes.
     let exported_at = threads.iter().map(|t| &t.meta.updated_at).max().cloned();
     Ok(serde_json::to_vec_pretty(&Snapshot {
         schema: SCHEMA.into(),
@@ -79,7 +78,6 @@ pub fn export_thread_markdown(store: &ChatStore, id: &str) -> io::Result<String>
     let thread = load(store, id)?;
     let meta = &thread.meta;
     let mut out = String::from("---\n");
-    // JSON flow values are YAML 1.2, including escaped multiline titles.
     for (key, value) in [
         ("id", json!(meta.id)),
         ("title", json!(meta.title)),
