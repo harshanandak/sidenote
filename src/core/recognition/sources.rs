@@ -200,11 +200,7 @@ impl ParticipantSignalSource for TranscriptCueScanner {
             let clean = strip_quoted(&line.text);
             extract_mentions(&mut out, src, line.seconds, &clean);
             let lower = clean.to_lowercase();
-            if REPORTED_OR_NEGATED
-                .split('|')
-                .chain(CONDITIONAL_OR_HYPOTHETICAL.split('|'))
-                .any(|f| lower.contains(f))
-            {
+            if REPORTED_OR_NEGATED.split('|').any(|f| lower.contains(f)) {
                 continue;
             }
             if let Some(name) = extract_self_intro(&clean) {
@@ -372,34 +368,49 @@ fn extract_mentions(out: &mut Vec<ParticipantSignal>, src: &str, sec: Option<u64
 
 fn extract_self_intro(text: &str) -> Option<String> {
     for cue in SELF_INTRO_CUES.split('|') {
-        if let Some((pos, end)) = find_cue(text, cue)
-            && !text[..pos]
+        for (pos, end) in find_cues(text, cue) {
+            if !text[..pos]
                 .chars()
                 .next_back()
                 .is_some_and(char::is_alphabetic)
-            && let Some(name) = take_name_tokens(&text[end..])
-        {
-            return Some(name);
+                && !conditional_governs_intro(text, pos, end)
+                && let Some(name) = take_name_tokens(&text[end..])
+            {
+                return Some(name);
+            }
         }
     }
     None
 }
 
+fn conditional_governs_intro(text: &str, intro_start: usize, intro_end: usize) -> bool {
+    CONDITIONAL_OR_HYPOTHETICAL.split('|').any(|marker| {
+        find_cues(text, marker).any(|(start, end)| start < intro_end && intro_start < end)
+    })
+}
+
 /// Case-insensitive first match of a lowercase `cue`, as byte offsets into the original `text`.
 fn find_cue(text: &str, cue: &str) -> Option<(usize, usize)> {
-    text.char_indices().find_map(|(start, _)| {
-        let (mut want, mut end) = (cue.chars(), start);
-        for (i, c) in text[start..].char_indices() {
-            if want.as_str().is_empty() {
-                break;
-            }
-            for l in c.to_lowercase() {
-                (want.next() == Some(l)).then_some(())?;
-            }
-            end = start + i + c.len_utf8();
+    find_cues(text, cue).next()
+}
+
+fn find_cues<'a>(text: &'a str, cue: &'a str) -> impl Iterator<Item = (usize, usize)> + 'a {
+    text.char_indices()
+        .filter_map(|(start, _)| cue_match_at(text, start, cue).map(|end| (start, end)))
+}
+
+fn cue_match_at(text: &str, start: usize, cue: &str) -> Option<usize> {
+    let (mut want, mut end) = (cue.chars(), start);
+    for (i, c) in text[start..].char_indices() {
+        if want.as_str().is_empty() {
+            break;
         }
-        want.as_str().is_empty().then_some((start, end))
-    })
+        for l in c.to_lowercase() {
+            (want.next() == Some(l)).then_some(())?;
+        }
+        end = start + i + c.len_utf8();
+    }
+    want.as_str().is_empty().then_some(end)
 }
 
 fn take_name_tokens(tail: &str) -> Option<String> {

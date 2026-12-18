@@ -461,6 +461,34 @@ fn golden_quoted_negated_handoff_and_third_person_mentions() {
 }
 
 #[test]
+fn conditional_after_self_intro_does_not_suppress_it() {
+    let root = tempfile::tempdir().unwrap();
+    let m = make_full_meeting(
+        root.path(),
+        "300-1b",
+        r#"{"status":"complete"}"#,
+        "[00:00:01.000] s1 (English): Hi, I'm Priya Nair; let me know if I am too quiet.\n",
+        "{}",
+    );
+    let graph = GraphSnapshot::default();
+    let aff = Affiliations::default();
+    let domains = BTreeMap::new();
+    let orgs = OrgsSnapshot::default();
+    let ctx = SignalContext {
+        graph: &graph,
+        affiliations: &aff,
+        org_domains: &domains,
+        orgs: &orgs,
+    };
+    let signals = TranscriptCueScanner.extract(&m, &ctx);
+    assert!(signals.iter().any(|s| {
+        s.decision == DecisionKind::SpeakerTurn
+            && s.kind == SignalKind::TranscriptSelfIntroFull
+            && s.candidate_name.as_deref() == Some("Priya Nair")
+    }));
+}
+
+#[test]
 fn golden_multilingual_self_intros_and_in_room_mic_guest() {
     let root = tempfile::tempdir().unwrap();
     let transcript = "\
