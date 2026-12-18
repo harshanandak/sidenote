@@ -1228,7 +1228,8 @@ fn start_worker(
                 continue;
             }
             ready_now = true;
-            match worker_partial_target.lock().unwrap().clone() {
+            let partial_target = worker_partial_target.lock().unwrap().clone();
+            match partial_target {
                 None => {
                     partial_probe = None;
                     next_partial = None;
