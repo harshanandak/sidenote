@@ -56,6 +56,7 @@ semver = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
 regex = { version = "1", default-features = false, features = ["std", "perf", "unicode-case", "unicode-perl"] }
 notify = { version = "=9.0.0", default-features = false, features = ["macos_fsevent"] }
+clap = { version = "4.6.10", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
 
 [target.'cfg(windows)'.dependencies]
 # The Schannel connector `core::tls12` builds for model downloads, capping
