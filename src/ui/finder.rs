@@ -143,26 +143,29 @@ fn entries(s: &State, query: &str) -> Vec<Entry> {
             Target::Company(None),
         ));
     }
-    for company in s.companies.data.catalog.records.values().filter(|c| {
-        if !f.people {
-            return false;
+    if f.people {
+        for (id, name) in super::companies::person_company_choices(s) {
+            if !typed
+                || contains(&name, &q)
+                || (!s.orgs.orgs.contains_key(&id)
+                    && s.companies.data.catalog.records.get(&id).is_some_and(|c| {
+                        c.domain
+                            .iter()
+                            .chain(&c.aliases)
+                            .any(|value| contains(value, &q))
+                    }))
+                || s.orgs
+                    .effective_domains(&id)
+                    .iter()
+                    .any(|d| contains(d, &q))
+                || s.orgs
+                    .effective_aliases(&id)
+                    .iter()
+                    .any(|a| contains(a, &q))
+            {
+                pages.push(page(&name, "Company", Target::Company(Some(id))));
+            }
         }
-        !typed
-            || contains(
-                &format!(
-                    "{} {} {}",
-                    c.name,
-                    c.domain.as_deref().unwrap_or_default(),
-                    c.aliases.join(" ")
-                ),
-                &q,
-            )
-    }) {
-        pages.push(page(
-            &company.name,
-            "Company",
-            Target::Company(Some(company.id.clone())),
-        ));
     }
     let mut meetings = Vec::new();
     if f.projects && typed {
@@ -545,6 +548,66 @@ pub fn overlay(s: &State, k: &Kit, p: Palette, narrow: bool) -> Option<El> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_company_is_available_in_picker_and_finder_before_migration() {
+        crate::test_paths::isolate();
+        let mut state = State::new();
+        state.config.features.people = true;
+        state.orgs = Default::default();
+        state.companies.data = Default::default();
+        state.companies.data.catalog.records.insert(
+            "old".into(),
+            core::companies::Company {
+                id: "old".into(),
+                name: "Cedar".into(),
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            crate::ui::companies::person_company_choices(&state),
+            vec![("old".to_owned(), "Cedar".to_owned())]
+        );
+        assert!(
+            entries(&state, "cedar")
+                .iter()
+                .any(|entry| matches!(&entry.target, Target::Company(Some(id)) if id == "old"))
+        );
+    }
+
+    #[test]
+    fn finder_lists_only_live_orgs_without_catalog_records() {
+        crate::test_paths::isolate();
+        let mut state = State::new();
+        state.config.features.people = true;
+        let mut orgs = sidenote::core::orgs::OrgsSnapshot::default();
+        for (id, archived) in [("relay", false), ("hidden", true)] {
+            orgs.orgs.insert(
+                id.into(),
+                meetings_domain::entity::Register::new(
+                    meetings_domain::PERSONAL_WORKSPACE_ID,
+                    sidenote::core::orgs::Organization {
+                        name: "Cedar".into(),
+                        domains: vec!["trees.example".into()],
+                        aliases: vec!["Pine".into()],
+                        archived,
+                        ..Default::default()
+                    },
+                ),
+            );
+        }
+        state.orgs = std::sync::Arc::new(orgs);
+        for query in ["cedar", "trees.example", "pine"] {
+            let ids: Vec<_> = entries(&state, query)
+                .into_iter()
+                .filter_map(|entry| match entry.target {
+                    Target::Company(id) => id,
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(ids, ["relay"]);
+        }
+    }
 
     #[test]
     fn empty_results_offer_ask_by_pointer_or_tab() {
