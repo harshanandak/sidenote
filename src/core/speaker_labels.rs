@@ -46,9 +46,8 @@ impl Labels {
     /// A missing or unreadable file leaves the recorded labels as they are.
     pub(crate) fn load(folder: &Path) -> Self {
         let mut l = Self::read(folder).unwrap_or_default();
-        if !l.is_empty()
-            && let Some((raw, rec)) = load_pair(folder).filter(|(r, _)| !r.is_empty())
-        {
+        let pair = (!l.is_empty()).then(|| load_pair(folder)).flatten();
+        if let Some((raw, rec)) = pair.filter(|(r, _)| !r.is_empty()) {
             let orig = Box::new(l.clone());
             l.sync(&raw, &rec);
             l.disk = Some((Words::of(&raw), raw, rec, orig));
@@ -70,14 +69,9 @@ impl Labels {
     }
     fn sync(&mut self, raw: &str, rec: &str) -> (bool, Fps) {
         let (live, d) = (cluster_fps(raw, rec), Diarization::of(raw).hex());
-        let diff = self
-            .diarization_fingerprint
-            .as_deref()
-            .is_some_and(|f| f != d)
-            || self
-                .cluster_fingerprints
-                .iter()
-                .any(|(k, f)| live.get(k) != Some(f));
+        let df = self.diarization_fingerprint.as_deref();
+        let cf = &self.cluster_fingerprints;
+        let diff = df.is_some_and(|f| f != d) || cf.iter().any(|(k, f)| live.get(k) != Some(f));
         if diff {
             let old = std::mem::take(&mut self.cluster_fingerprints);
             let wf = self.words_fingerprint.as_deref();
@@ -110,19 +104,19 @@ impl Labels {
         if l.schema > SCHEMA {
             return Err(io::Error::new(io::ErrorKind::Unsupported, "schema"));
         }
-        let old = if l.cluster_fingerprints.is_empty() {
-            load_pair(dir).map_or_else(Fps::new, |(r, c)| cluster_fps(&r, &c))
-        } else {
-            std::mem::take(&mut l.cluster_fingerprints)
-        };
+        let mut old = std::mem::take(&mut l.cluster_fingerprints);
+        if old.is_empty()
+            && let Some((r, c)) = load_pair(dir)
+        {
+            old = cluster_fps(&r, &c);
+        }
         let new = n.map(|(r, c)| cluster_fps(r, c)).unwrap_or_default();
         l.reconcile(&old, &new, false);
         l.words_fingerprint = n.map(|(r, _)| Words::of(r).hex());
         l.diarization_fingerprint = n.map(|(r, _)| Diarization::of(r).hex());
         (l.cluster_fingerprints, l.schema) = (new, SCHEMA);
-        Ok((!l.is_empty())
-            .then(|| serde_json::to_vec_pretty(&l))
-            .transpose()?)
+        let b = (!l.is_empty()).then(|| serde_json::to_vec_pretty(&l));
+        Ok(b.transpose()?)
     }
     pub(crate) fn is_empty(&self) -> bool {
         let whole = self.names.is_empty() && self.people.is_empty();
@@ -142,9 +136,10 @@ impl Labels {
             return raw;
         }
         let w = Words::of(&raw);
+        let hex = raw_speakers(&raw).iter().any(|(_, s)| speakers::hex_id(s));
         match &self.disk {
-            Some((dw, d, r, _)) if *dw == w && *r == raw => self.render_with_raw(d, raw),
-            Some((dw, d, _, o)) if *dw == w => o.render_with_raw(d, raw),
+            Some((dw, d, r, o)) if *dw == w && *r != raw => o.render_with_raw(d, raw),
+            Some((dw, d, _, _)) if *dw == w || !hex => self.apply_aligned(Some(d), raw),
             Some((_, _, _, o)) => o.render_with_raw(&raw.clone(), raw),
             None => self.render_with_raw(&raw.clone(), raw),
         }
@@ -156,22 +151,32 @@ impl Labels {
         if !self.is_empty() && fp {
             active.to_mut().sync(raw, &resolved);
         }
-        if active.is_empty() {
+        active.apply_aligned((raw != resolved).then_some(raw), resolved)
+    }
+    fn apply_aligned(&self, raw: Option<&str>, resolved: String) -> String {
+        if self.is_empty() {
             return resolved;
         }
-        let aligned = (raw != resolved).then(|| raw_speakers(raw));
-        let (mut out, mut i) = (String::with_capacity(resolved.len()), 0usize);
+        let (al, mut out, mut j) = (raw.map(raw_speakers), String::new(), 0);
         for line in resolved.split_inclusive('\n') {
             let Some((sec, r)) = split_line(line) else {
                 out.push_str(line);
                 continue;
             };
             let rec = line[r.clone()].replace('_', " ");
-            let sp = raw_at(aligned.as_deref(), i, sec, &rec);
-            i += 1;
-            out.push_str(&line[..r.start]);
-            out.push_str(&active.shown(sec, sp, &rec).replace(' ', "_"));
-            out.push_str(&line[r.end..]);
+            let mut sp = speakers::hex_id(&rec).then_some(rec.as_str());
+            if sp.is_none()
+                && let Some(a) = al.as_deref()
+            {
+                while a.get(j).is_some_and(|(s, _)| *s < sec) {
+                    j += 1;
+                }
+                if let Some((_, s)) = a.get(j).filter(|(s, _)| *s == sec) {
+                    (sp, j) = (Some(s.as_str()), j + 1);
+                }
+            }
+            let w = self.shown(sec, sp, &rec).replace(' ', "_");
+            out.push_str(&format!("{}{w}{}", &line[..r.start], &line[r.end..]));
         }
         out
     }
@@ -180,13 +185,11 @@ impl Labels {
         if self.is_empty() {
             return;
         }
-        let base = &transcript.baseline;
+        let bs = &transcript.baseline;
         for src in transcript.segments.iter_mut().flat_map(|s| &mut s.sources) {
             let c = &mut src.chunk;
-            let bsp = base
-                .iter()
-                .find(|b| b.id == c.id)
-                .and_then(|b| b.speaker.as_deref());
+            let m = bs.iter().find(|b| b.id == c.id);
+            let bsp = m.and_then(|b| b.speaker.as_deref());
             let sp = bsp.or(c.speaker.as_deref()).filter(|s| speakers::hex_id(s));
             let rec = match c.speaker.as_deref() {
                 Some(s) if !speakers::hex_id(s) => s.replace('_', " "),
@@ -246,9 +249,8 @@ impl Labels {
             let sp = raw_at(Some(lines.0), i, *sec, r);
             let id = sp.filter(|id| speakers::hex_id(id));
             let has = |m: &Fps| id.is_some_and(|k| m.contains_key(k)) || m.contains_key(r);
-            !self.lines.get(sec).is_some_and(has)
-                && want.is_none_or(|w| sp == Some(w))
-                && self.shown(*sec, sp, r) == from
+            let ok = !self.lines.get(sec).is_some_and(has) && want.is_none_or(|w| sp == Some(w));
+            ok && self.shown(*sec, sp, r) == from
         });
         let k = want.unwrap_or(from);
         if whole && !self.names.contains_key(k) {
@@ -400,17 +402,13 @@ pub fn is_given(folder: &Path, shown: &str) -> bool {
     l.names.values().any(|n| n == shown) || l.lines.values().any(|m| m.values().any(|n| n == shown))
 }
 /// Linked `person_id` for a whole speaker (`sec: None`) or a specific line (`sec: Some(s)`).
-pub fn person_id(folder: &Path, sec: Option<u64>, raw: Option<&str>, rec: &str) -> Option<String> {
-    let (l, keys) = (
-        Labels::load(folder),
-        [raw.filter(|id| speakers::hex_id(id)), Some(rec)],
-    );
+pub fn person_id(d: &Path, sec: Option<u64>, r: Option<&str>, rec: &str) -> Option<String> {
+    let l = Labels::load(d);
+    let ks = [r.filter(|id| speakers::hex_id(id)), Some(rec)];
     let pick = |nm: Option<&Fps>, pm: Option<&Fps>| {
         let has = |m: Option<&Fps>, k: &str| m.is_some_and(|x| x.contains_key(k));
-        let k = keys
-            .into_iter()
-            .flatten()
-            .find(|k| has(nm, k) || has(pm, k))?;
+        let hit = |k: &&str| has(nm, k) || has(pm, k);
+        let k = ks.into_iter().flatten().find(hit)?;
         Some(pm.and_then(|m| m.get(k)).cloned())
     };
     sec.and_then(|s| pick(l.lines.get(&s), l.line_people.get(&s)))
@@ -444,10 +442,8 @@ impl Diarization {
     pub fn of(raw_transcript: &str) -> Self {
         let mut h = blake3::Hasher::new();
         for (s, sp) in raw_speakers(raw_transcript) {
-            let b = sp.as_bytes();
-            h.update(&s.to_le_bytes())
-                .update(&(b.len() as u32).to_le_bytes())
-                .update(b);
+            let (b, n) = (sp.as_bytes(), (sp.len() as u32).to_le_bytes());
+            h.update(&s.to_le_bytes()).update(&n).update(b);
         }
         Self(h.finalize())
     }
@@ -1635,6 +1631,36 @@ mod tests {
         assert_eq!(
             person_id(&f.meeting.folder, Some(9), Some("s2"), "Them").as_deref(),
             Some("person-priya")
+        );
+    }
+
+    #[test]
+    fn translated_and_routed_prompt_render_preserves_cluster_names() {
+        let raw = "[00:00:02.000] s2 (English): First\n[00:00:05.000] s2 (English): More\n[00:00:09.000] s3 (English): Reply\n";
+        let mut f = Fixture::with_transcript(raw);
+        let mk = |id: &str| Target {
+            shown: "Them".into(),
+            raw_speaker: Some(id.into()),
+            words: Words::of(raw),
+            diarization: Some(Diarization::of(raw)),
+        };
+        f.change_target(
+            &mk("s2"),
+            Change::Everywhere("Priya".into()),
+            Some("person-priya"),
+        )
+        .unwrap();
+        f.change_target(
+            &mk("s3"),
+            Change::Everywhere("Ravi".into()),
+            Some("person-ravi"),
+        )
+        .unwrap();
+        let translated = "[00:00:02.000] Them (Hindi, translated): First\n[00:00:09.000] Them (Hindi, translated): Reply\n";
+        let rendered = Labels::load(&f.meeting.folder).render(translated.to_owned());
+        assert_eq!(
+            rendered,
+            "[00:00:02.000] Priya (Hindi, translated): First\n[00:00:09.000] Ravi (Hindi, translated): Reply\n"
         );
     }
 }
