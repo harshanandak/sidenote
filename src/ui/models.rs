@@ -2,9 +2,8 @@ use super::{Event, State, hex, roles, theme::Palette, widgets::pressable};
 use rune::{El, col, row};
 use rune_kit::{Kit, TextInput};
 use sidenote::core::model_catalog::{self, ModelStore, Phase, Progress, Role, Runtime, SizeTier};
-#[cfg(not(test))]
-use sidenote::hex_engine::HexEngine;
-use sidenote::hex_engine::{EngineState, HexError};
+use sidenote::recorder::RecorderBackend;
+use sidenote_recorder::{RecorderError, RecorderStatus};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     path::Path,
@@ -20,19 +19,42 @@ const CPU_DOWNLOAD_LABEL: &str = "Download Hindi and Telugu (567 MB)";
 const RECORDING_LINE: &str = "A meeting is recording. Start the download after it ends.";
 const UNKNOWN_LINE: &str = "Could not check for a recording. Try again.";
 
-/// Runs at the start of every install worker: each click, and each pack of the 4-pack queue.
+/// Runs at the start of every install worker (each click and each pack of the 4-pack queue),
+/// and before removing a built-in GGUF speech model.
 /// A pack already transferring is not interrupted. Only a start is refused, and nothing retries.
-fn recording_check(status: Result<EngineState, HexError>) -> std::io::Result<()> {
-    let line = match status {
-        Ok(s) if s.recording.is_some() => RECORDING_LINE,
-        Ok(s) => match s.meeting_state.as_str() {
-            "idle" | "stopped" | "complete" | "finished" | "transcribing" => return Ok(()),
-            "paused" | "stopping" | "finishing" => RECORDING_LINE,
-            _ => UNKNOWN_LINE,
-        },
-        Err(_) => UNKNOWN_LINE,
-    };
-    Err(std::io::Error::other(line))
+fn recording_check(
+    status: Result<RecorderStatus, RecorderError>,
+    sleep_held: bool,
+    starting: bool,
+) -> std::io::Result<()> {
+    if sleep_held || starting {
+        return Err(std::io::Error::other(RECORDING_LINE));
+    }
+    match status {
+        Ok(RecorderStatus::Idle) => Ok(()),
+        Ok(
+            RecorderStatus::Starting(_)
+            | RecorderStatus::Recording { .. }
+            | RecorderStatus::Finishing(_),
+        ) => Err(std::io::Error::other(RECORDING_LINE)),
+        Err(_) => Err(std::io::Error::other(UNKNOWN_LINE)),
+    }
+}
+
+#[derive(Clone, Default)]
+struct RecorderProbe {
+    recorder: Option<Arc<dyn RecorderBackend>>,
+    starting: bool,
+}
+
+impl RecorderProbe {
+    fn check(&self) -> std::io::Result<()> {
+        let status = self
+            .recorder
+            .as_ref()
+            .map_or(Ok(RecorderStatus::Idle), |recorder| recorder.status());
+        recording_check(status, sidenote_recorder::idle_sleep::held(), self.starting)
+    }
 }
 
 pub enum Msg {
@@ -65,9 +87,6 @@ pub struct Models {
     pack_queue: VecDeque<&'static str>,
     #[cfg(test)]
     install_fixture: Option<std::sync::mpsc::Sender<&'static str>>,
-    /// The Hex status the recording check reads. Tests never reach the real Hex.
-    #[cfg(test)]
-    status_fixture: Option<Arc<dyn Fn() -> Result<EngineState, HexError> + Send + Sync>>,
     preference_error: Option<String>,
     scene: bool,
 }
@@ -160,8 +179,6 @@ impl Models {
             pack_queue: VecDeque::new(),
             #[cfg(test)]
             install_fixture: None,
-            #[cfg(test)]
-            status_fixture: None,
             scene: false,
         }
     }
@@ -212,14 +229,18 @@ impl Models {
         false
     }
 
-    fn start(&mut self, id: &'static str, action: Action, notify: impl Fn(Msg) + Send + 'static) {
+    fn start(
+        &mut self,
+        id: &'static str,
+        action: Action,
+        recorder: RecorderProbe,
+        notify: impl Fn(Msg) + Send + 'static,
+    ) {
         let cancel = Arc::new(AtomicBool::new(false));
         let worker_cancel = cancel.clone();
         let store = self.store.clone();
         #[cfg(test)]
         let install_fixture = self.install_fixture.clone();
-        #[cfg(test)]
-        let status_fixture = self.status_fixture.clone();
         self.errors.remove(id);
         self.progress.insert(
             id,
@@ -233,27 +254,15 @@ impl Models {
             let progress = |p| notify(Msg::Progress(id, p));
             let transcribe_cpp =
                 model_catalog::model(id).is_ok_and(|model| model.runtime == Runtime::TranscribeCpp);
-            if transcribe_cpp && sidenote_recorder::idle_sleep::held() {
-                notify(Msg::Finished(
-                    id,
-                    Err(std::io::Error::other(RECORDING_LINE)),
-                ));
+            if (transcribe_cpp || action == Action::Install)
+                && let Err(error) = recorder.check()
+            {
+                notify(Msg::Finished(id, Err(error)));
                 return;
             }
             let result = match action {
                 Action::Remove => store.remove(id),
                 Action::Install => {
-                    if !transcribe_cpp {
-                        #[cfg(test)]
-                        let status =
-                            status_fixture.map_or(Err(HexError::HexNotRunning), |read| read());
-                        #[cfg(not(test))]
-                        let status = HexEngine::new().status_for_command();
-                        if let Err(error) = recording_check(status) {
-                            notify(Msg::Finished(id, Err(error)));
-                            return;
-                        }
-                    }
                     #[cfg(test)]
                     if let Some(fixture) = install_fixture {
                         notify(Msg::Finished(
@@ -281,6 +290,7 @@ impl Models {
         &mut self,
         id: &'static str,
         remove: bool,
+        recorder: RecorderProbe,
         notify: impl Fn(Msg) + Send + 'static,
     ) -> bool {
         if self.scene || self.jobs.contains_key(id) {
@@ -293,6 +303,7 @@ impl Models {
             } else {
                 Action::Install
             },
+            recorder,
             notify,
         );
         true
@@ -310,9 +321,13 @@ impl Models {
                 .any(|id| !self.installed.contains(id))
     }
 
-    fn start_next_cpu_pack(&mut self, notify: impl Fn(Msg) + Send + 'static) {
+    fn start_next_cpu_pack(
+        &mut self,
+        recorder: RecorderProbe,
+        notify: impl Fn(Msg) + Send + 'static,
+    ) {
         if let Some(id) = self.pack_queue.front().copied()
-            && !self.request_download(id, false, notify)
+            && !self.request_download(id, false, recorder, notify)
         {
             self.pack_queue.clear();
         }
@@ -356,6 +371,13 @@ impl State {
         self.models.preference_error = None;
         self.hex.shell.saved = Some(std::time::Instant::now() + std::time::Duration::from_secs(2));
     }
+    fn model_recorder_probe(&self) -> RecorderProbe {
+        RecorderProbe {
+            recorder: self.hex.native_recorder.clone(),
+            starting: self.pending_recording_start() || self.hex_start_unresolved(None),
+        }
+    }
+
     pub(super) fn model_download(&mut self, id: &'static str, remove: bool) {
         if cpu_language_pack(id) && !self.config.features.indic_engine {
             return;
@@ -367,7 +389,9 @@ impl State {
             return;
         }
         if self.models.pack_queue.is_empty() || !cpu_language_pack(id) {
-            self.models.request_download(id, remove, model_notify(self));
+            let probe = self.model_recorder_probe();
+            let notify = model_notify(self);
+            self.models.request_download(id, remove, probe, notify);
         }
     }
 
@@ -379,12 +403,16 @@ impl State {
             .into_iter()
             .filter(|id| !self.models.installed.contains(id))
             .collect();
-        self.models.start_next_cpu_pack(model_notify(self));
+        let probe = self.model_recorder_probe();
+        let notify = model_notify(self);
+        self.models.start_next_cpu_pack(probe, notify);
     }
 
     pub(super) fn model_event(&mut self, msg: Msg) {
         if self.models.apply(msg) && self.config.features.indic_engine {
-            self.models.start_next_cpu_pack(model_notify(self));
+            let probe = self.model_recorder_probe();
+            let notify = model_notify(self);
+            self.models.start_next_cpu_pack(probe, notify);
         }
     }
 
@@ -461,7 +489,11 @@ fn provisioning_review_cancel_stops_even_when_saving_fails() {
     state.models = Models::load(&blocked, &sidenote::core::Config::default());
     state.store.root = blocked;
     let id = "silero-vad";
-    assert!(state.models.request_download(id, false, |_| {}));
+    assert!(
+        state
+            .models
+            .request_download(id, false, RecorderProbe::default(), |_| {})
+    );
     state.model_language("hi");
     state.models.cancel(id);
 
@@ -566,7 +598,6 @@ fn dev40_prompt_queues_exactly_four_manual_installs() {
     state.models = Models::load(root.path(), &state.config);
     let (installed_tx, installed_rx) = std::sync::mpsc::channel();
     state.models.install_fixture = Some(installed_tx);
-    state.models.status_fixture = Some(recording_tests::always_idle());
     state.hex.shell.model_query.text = "unmatched search".into();
     let mut runtime = settings_models_runtime(state);
     assert!(click_model_control(&mut runtime, CPU_DOWNLOAD_KEY));
@@ -714,8 +745,8 @@ pub fn view(s: &State, p: Palette, routing: El) -> El {
         return super::hex::settings::panel(p).child(super::hex::settings::setting_row(
             s,
             "speech-models",
-            "Transcribe with: Hex",
-            "Uses the speech model managed by Hex.",
+            "Transcribe with: Built-in recorder",
+            "Uses the speech model configured under Recording.",
             roles::CONTROL.line("In use", p.ok),
             false,
             p,
@@ -1015,7 +1046,13 @@ fn catalog_view(s: &State, p: Palette, routing: El, advanced: bool) -> El {
             .child(super::widgets::hairline(p));
     }
     body = body.child(super::hex::settings::panel(p).child(model_list));
-    body.child(roles::meta("Downloads stay on this device. Memory figures cover the model process. Your Hex dictation model stays as you chose it.", p).mt(roles::GROUP_TOP))
+    body.child(
+        roles::meta(
+            "Downloads stay on this device. Memory figures cover the model process.",
+            p,
+        )
+        .mt(roles::GROUP_TOP),
+    )
 }
 
 /// A model's facts on one quiet line: languages, licence, tier, download size and memory.
@@ -1067,8 +1104,6 @@ pub fn scene(s: &mut State, name: &str) {
         pack_queue: VecDeque::new(),
         #[cfg(test)]
         install_fixture: None,
-        #[cfg(test)]
-        status_fixture: None,
         preference_error: None,
     };
     let id = "indicconformer-hi-ctc";

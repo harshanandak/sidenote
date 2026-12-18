@@ -6,6 +6,7 @@ use sidenote::core::{
     notes::{attempt, partial},
 };
 use std::{
+    io,
     path::{Path, PathBuf},
     time::SystemTime,
 };
@@ -41,7 +42,7 @@ impl<A> Probe<A> {
     }
     pub(in crate::ui) fn step_with(
         &mut self,
-        read: impl FnOnce() -> (Option<partial::Text>, Option<A>),
+        read: impl FnOnce() -> Result<(Option<partial::Text>, Option<A>), ()>,
         live: impl FnOnce(&A) -> bool,
     ) -> Option<Option<partial::Text>> {
         let path = self
@@ -58,13 +59,16 @@ impl<A> Probe<A> {
             }
             return None;
         }
-        self.stamp = stamp;
         let (next, attempt) = if stamp.is_some() {
             self.reads += 1;
-            read()
+            match read() {
+                Ok(value) => value,
+                Err(()) => return None,
+            }
         } else {
             (None, None)
         };
+        self.stamp = stamp;
         self.attempt = attempt;
         (next != self.shown).then(|| {
             self.shown = next.clone();
@@ -75,22 +79,26 @@ impl<A> Probe<A> {
 impl Probe<attempt::Identity> {
     pub(in crate::ui) fn step(&mut self) -> Option<Option<partial::Text>> {
         let (root, id) = (self.root.clone(), self.id.clone());
-        let live = |r: &Path, i: &str| {
-            attempt::active(r, i)
-                .ok()
-                .flatten()
-                .filter(|a| !a.cancelled(r).unwrap_or(true))
+        let live = |r: &Path, i: &str| -> Result<Option<attempt::Identity>, ()> {
+            let Some(a) = attempt::active(r, i).map_err(|_| ())? else {
+                return Ok(None);
+            };
+            Ok((!a.cancelled(r).map_err(|_| ())?).then_some(a))
         };
         self.step_with(
-            || match partial::read(&root, &id)
-                .ok()
-                .flatten()
-                .zip(live(&root, &id))
-            {
-                Some((t, a)) => (Some(t), Some(a)),
-                None => (None, None),
+            || {
+                let text = match partial::read(&root, &id) {
+                    Ok(text) => text,
+                    Err(error) if error.kind() == io::ErrorKind::InvalidData => None,
+                    Err(_) => return Err(()),
+                };
+                let active = live(&root, &id)?;
+                Ok(match text.zip(active) {
+                    Some((t, a)) => (Some(t), Some(a)),
+                    None => (None, None),
+                })
             },
-            |expected| live(&root, &id).as_ref() == Some(expected),
+            |expected| live(&root, &id).ok().flatten().as_ref() == Some(expected),
         )
     }
 }

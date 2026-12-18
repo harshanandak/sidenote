@@ -101,7 +101,24 @@ const FEED_EVERY: Duration = Duration::from_millis(2500);
 const SAVE_AFTER: Duration = Duration::from_secs(2);
 // Give an in-flight write one autosave interval and a second for disk latency.
 const CLOSE_WAIT: Duration = Duration::from_secs(3);
+#[cfg(not(test))]
 const CLOSE_RECOVERY_WAIT: Duration = Duration::from_secs(1);
+#[cfg(test)]
+thread_local! {
+    static CLOSE_RECOVERY_TIMEOUT: std::cell::Cell<Option<Duration>> =
+        const { std::cell::Cell::new(None) };
+}
+
+fn close_recovery_wait() -> Option<Duration> {
+    #[cfg(test)]
+    {
+        CLOSE_RECOVERY_TIMEOUT.get()
+    }
+    #[cfg(not(test))]
+    {
+        Some(CLOSE_RECOVERY_WAIT)
+    }
+}
 static NEXT_CLOSE_RECOVERY: AtomicU64 = AtomicU64::new(0);
 const WRITER_STOPPED: &str = "Notes saving stopped. Copy your notes or try saving again.";
 /// With no live file after this long, the panel says so instead of only "Listening".
@@ -385,6 +402,7 @@ pub struct Live {
     /// Why the last Generate press on this page was refused.
     generate_refused: Option<&'static str>,
     saves: Arc<Mutex<Vec<SaveResult>>>,
+    late_recovery: Arc<Mutex<Option<String>>>,
     queued: VecDeque<String>,
 }
 
@@ -493,6 +511,7 @@ impl Live {
         &mut self,
         root: &Path,
         text: &str,
+        wake: Option<super::Waker>,
         write_recovery: impl FnOnce(&str, &Path) -> bool + Send + 'static,
     ) -> bool {
         // An older save can still overwrite or remove its own recovery file.
@@ -502,18 +521,40 @@ impl Live {
             std::process::id(),
             NEXT_CLOSE_RECOVERY.fetch_add(1, Ordering::Relaxed),
         ));
-        let recovered = {
-            let (done, result) = mpsc::channel();
-            let draft = text.to_owned();
-            thread::Builder::new()
-                .name("live-notes-recovery".into())
-                .spawn(move || {
-                    let _ = done.send(write_recovery(&draft, &path));
-                })
-                .is_ok()
-                && matches!(result.recv_timeout(CLOSE_RECOVERY_WAIT), Ok(true))
-        };
+        let (done, result) = mpsc::channel();
+        let draft = text.to_owned();
+        let late_recovery = self.late_recovery.clone();
+        let spawned = thread::Builder::new()
+            .name("live-notes-recovery".into())
+            .spawn(move || {
+                let ok = write_recovery(&draft, &path);
+                if ok {
+                    *late_recovery.lock().unwrap_or_else(|e| e.into_inner()) = Some(draft);
+                }
+                if done.send(ok).is_err()
+                    && ok
+                    && let Some(wake) = wake
+                {
+                    wake();
+                }
+            })
+            .is_ok();
+        let mut recovered = spawned
+            && match close_recovery_wait() {
+                Some(limit) => matches!(result.recv_timeout(limit), Ok(true)),
+                None => matches!(result.recv(), Ok(true)),
+            };
+        drop(result);
+        if !recovered && spawned {
+            recovered = self
+                .late_recovery
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_deref()
+                == Some(text);
+        }
         if recovered {
+            *self.late_recovery.lock().unwrap_or_else(|e| e.into_inner()) = None;
             self.recovered = Some(text.to_owned());
         }
         recovered
@@ -571,6 +612,7 @@ impl Live {
             retirement_error: None,
             generate_refused: None,
             saves: Arc::new(Mutex::new(Vec::new())),
+            late_recovery: Arc::new(Mutex::new(None)),
             queued: VecDeque::new(),
         }
     }
@@ -697,6 +739,22 @@ impl State {
         };
         let results = std::mem::take(&mut *live.saves.lock().unwrap_or_else(|e| e.into_inner()));
         let mut changed = !results.is_empty();
+        if let Some(draft) = live
+            .late_recovery
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+            && live.saved != draft
+            && live.recovered.as_deref() != Some(self.live_notes.text.as_str())
+        {
+            live.recovered = Some(draft);
+            if matches!(live.saving, Saving::Failed(_)) {
+                live.saving = Saving::Failed(
+                    "Notes are in a recovery copy. Trying the meeting folder again.".into(),
+                );
+            }
+            changed = true;
+        }
         for (text, result) in results {
             let _ = live.queued.pop_front();
             match result {
@@ -767,10 +825,11 @@ impl State {
         if drained {
             self.live_writer = None;
         }
+        let wake = self.waker.clone();
         let safe = self.live.as_mut().is_none_or(|live| {
             let text = &self.live_notes.text;
             let safe = live.can_close(text)
-                || live.recover_on_close(&self.store.root, text, write_recovery);
+                || live.recover_on_close(&self.store.root, text, wake, write_recovery);
             live.close_failed = !safe;
             if !safe {
                 live.saving = Saving::Failed("Could not save the latest notes.".into());
@@ -2056,19 +2115,6 @@ fn bar(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
 /// and a 10 px gap.
 const GENERATE_BOTTOM: f32 = 78.0;
 
-/// The 120 px fade under the floating Ask bar: transparent at the top, fully the
-/// page background by 78% of its height, so scrolling content dissolves into the page.
-fn ask_fade(p: Palette) -> El {
-    el().key("live-ask-fade")
-        .pin(Some(0.0), None, Some(0.0), Some(0.0))
-        .h(120.0)
-        .inert()
-        .linear_gradient(
-            std::f32::consts::PI,
-            [(0.0, p.bg.alpha(0.0)), (0.78, p.bg), (1.0, p.bg)],
-        )
-}
-
 /// Escalation for a transcript stuck behind a dead recorder: an alert, plus
 /// the built-in recorder's readiness message when it cannot start. Shared by
 /// the live, meeting and making pages.
@@ -2761,9 +2807,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
         .child(ask::page_scroll(s, doc, "live-scroll"));
     // An external stop can arrive while the user is typing in Ask.
     if live_ask_bar_mounted(s) {
-        pane = pane
-            .child(ask_fade(p))
-            .child(bar(s, k, p, layer).pr(meeting_frame.rail_slot()));
+        pane = pane.child(bar(s, k, p, layer).pr(meeting_frame.rail_slot()));
         if let Some(pill) = generate_pill(s, p) {
             pane = pane.child(
                 col()
@@ -3603,6 +3647,71 @@ mod writer_tests {
         assert!(state.live_close_after(Duration::from_secs(1)));
         assert_eq!(feed_io::read_notes(root.path()), "The latest draft");
         assert!(!root.path().join("unsaved-notes").exists());
+    }
+
+    struct CloseRecoveryTimeoutGuard(Option<Duration>);
+
+    impl CloseRecoveryTimeoutGuard {
+        fn set(timeout: Option<Duration>) -> Self {
+            Self(CLOSE_RECOVERY_TIMEOUT.replace(timeout))
+        }
+    }
+
+    impl Drop for CloseRecoveryTimeoutGuard {
+        fn drop(&mut self) {
+            CLOSE_RECOVERY_TIMEOUT.set(self.0);
+        }
+    }
+
+    #[test]
+    fn late_close_recovery_clears_close_failed_and_allows_closing_without_a_duplicate_copy() {
+        let (root, mut state) = close_fixture();
+        let (wake, woken) = mpsc::channel();
+        state.waker = Some(Arc::new(move || {
+            let _ = wake.send(());
+        }));
+        let (tx, rx) = mpsc::channel();
+        drop(rx);
+        state.live_writer = Some(NoteWriter {
+            tx,
+            stopped: Arc::new(AtomicBool::new(false)),
+        });
+
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release, blocked) = mpsc::channel();
+        {
+            let _timeout = CloseRecoveryTimeoutGuard::set(Some(Duration::ZERO));
+            let closed = state.live_close_after_with(Duration::ZERO, move |text, path| {
+                let _ = started_tx.send(());
+                let _ = blocked.recv();
+                feed_io::preserve_notes(None, text, path).is_ok()
+            });
+            assert!(!closed);
+        }
+        assert!(state.live.as_ref().unwrap().close_failed);
+
+        started_rx.recv().unwrap();
+        release.send(()).unwrap();
+        woken.recv().unwrap();
+
+        assert!(state.live_saved());
+        assert!(!state.live.as_ref().unwrap().close_failed);
+        assert!(state.live.as_ref().unwrap().can_close("The latest draft"));
+        let (tx, _rx) = mpsc::channel();
+        state.live_writer = Some(NoteWriter {
+            tx,
+            stopped: Arc::new(AtomicBool::new(true)),
+        });
+        assert!(state.live_close_after(Duration::ZERO));
+        let copies: Vec<_> = std::fs::read_dir(root.path().join("unsaved-notes"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        assert_eq!(copies.len(), 1);
+        assert_eq!(
+            std::fs::read_to_string(&copies[0]).unwrap(),
+            "The latest draft"
+        );
     }
 
     fn explicit_caps(state: &mut State) {

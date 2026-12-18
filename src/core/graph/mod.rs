@@ -1,4 +1,5 @@
 //! People, team, membership and confirmed meeting-link registers.
+pub mod migrate;
 pub mod records;
 pub mod snapshot;
 #[cfg(test)]

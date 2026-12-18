@@ -14,7 +14,6 @@ const ROW_H: f32 = 40.0;
 const HEADER_H: f32 = 34.0;
 const TOP_NOTES: usize = 8;
 const COMPACT_AT: f32 = 700.0;
-const PROJECT_AT: f32 = 800.0;
 const MIX_BASE: f32 = 0.15;
 const MIX_SPREAD: f32 = 0.30;
 const GROUP_ROWS: usize = 6;
@@ -511,16 +510,11 @@ fn cell_pane(s: &State, data: &MatrixData, at: (usize, usize), p: Palette) -> El
             )),
         );
     }
-    col()
+    crate::ui::cards::panel(p)
         .key("memory-matrix-pane")
-        .w_full()
-        .min_w(Space::X0)
         .gap(Space::X12)
-        .px(Space::X12)
-        .py(Space::X12)
-        .radius(Radius::CARD)
-        .fill(p.card)
-        .border(Space::X1, p.line)
+        .px(Space::X14)
+        .py(Space::X14)
         .child(
             col()
                 .w_full()
@@ -698,7 +692,6 @@ pub(super) fn body(s: &State, width: f32, p: Palette) -> El {
                 s,
                 Lay {
                     compact: width < COMPACT_AT,
-                    project: width >= PROJECT_AT,
                 },
                 width,
                 p,
@@ -905,6 +898,7 @@ pub(super) fn body(s: &State, width: f32, p: Palette) -> El {
         .key("memory-matrix")
         .w_full()
         .min_w(Space::X0)
+        .gap(Space::X8)
         .focusable(true)
         .role("group")
         .label(format!(
@@ -912,13 +906,19 @@ pub(super) fn body(s: &State, width: f32, p: Palette) -> El {
         ))
         .focus_return("memory-layout-List")
         .on_key(grid_key)
+        .child(roles::META.wrap(
+            "Memories by meeting and category. Select any cell to inspect or approve.",
+            p.soft,
+        ))
         .child(
-            col()
-                .key("memory-matrix-scroll")
-                .w_full()
-                .min_w(Space::X0)
-                .scroll_x()
-                .child(grid),
+            crate::ui::cards::panel(p).py(Space::X8).child(
+                col()
+                    .key("memory-matrix-scroll")
+                    .w_full()
+                    .min_w(Space::X0)
+                    .scroll_x()
+                    .child(grid),
+            ),
         )
         .child(legend)
         .children(multi_bar);
@@ -1160,6 +1160,7 @@ mod tests {
         state.memory = MemState {
             migrated: true,
             tab: Tab::All,
+            layout_choice: layout::LayoutChoice::Matrix,
             ..Default::default()
         };
         state.meetings = vec![
@@ -1212,7 +1213,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let mut rt = render(page_state(root.path()), 1320.0);
         assert!(rt.find("memory-matrix").is_some());
-        assert!(rt.find("memory-layout-Auto").is_some());
+        assert!(rt.find("memory-layout-Matrix").is_some());
         rt.update(|_, tx| tx.focus("memory-matrix", true));
         rt.frame(0.0);
         rt.key(Key::Right.into());
@@ -1261,7 +1262,7 @@ mod tests {
         let mut rt = render(page_state(root.path()), 1320.0);
         for start in ["memory-view-All", "mem-search"] {
             rt.update(|s, tx| {
-                s.memory.layout_choice = layout::LayoutChoice::Auto;
+                s.memory.layout_choice = layout::LayoutChoice::Matrix;
                 s.memory.kind = None;
                 s.memory.meeting = None;
                 s.memory.matrix_cursor = (0, 0);

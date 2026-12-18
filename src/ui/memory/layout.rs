@@ -1,5 +1,6 @@
 use super::*;
 use crate::ui::kit::segmented::{SegmentedVariant, segment, segment_label, segmented_track};
+use crate::ui::kit::tabs::{tab as kit_tab, tabs_row};
 use crate::ui::kit::tokens::{Elevation, Radius, Size, Space};
 use crate::ui::widgets::{ButtonDisabled, keycap};
 
@@ -23,17 +24,6 @@ pub(super) enum EffectiveLayout {
     List,
 }
 
-impl EffectiveLayout {
-    pub(super) fn name(self) -> &'static str {
-        match self {
-            Self::Deck => "Deck",
-            Self::Matrix => "Matrix",
-            Self::Ledger => "Ledger",
-            Self::List => "List",
-        }
-    }
-}
-
 pub(super) fn effective_layout(
     choice: LayoutChoice,
     tab: Tab,
@@ -42,7 +32,7 @@ pub(super) fn effective_layout(
     match choice {
         LayoutChoice::Auto if has_person => EffectiveLayout::Ledger,
         LayoutChoice::Auto if pending_only(tab) => EffectiveLayout::Deck,
-        LayoutChoice::Auto => EffectiveLayout::Matrix,
+        LayoutChoice::Auto => EffectiveLayout::List,
         LayoutChoice::Deck => EffectiveLayout::Deck,
         LayoutChoice::Matrix => EffectiveLayout::Matrix,
         LayoutChoice::Ledger => EffectiveLayout::Ledger,
@@ -70,59 +60,65 @@ pub(super) fn layout_control(s: &State, narrow: bool, p: Palette) -> El {
     let m = &s.memory;
     let pick = m.layout();
     let options = [
-        (LayoutChoice::Auto, "Auto"),
-        (LayoutChoice::Deck, "Deck"),
-        (LayoutChoice::Matrix, "Matrix"),
-        (LayoutChoice::Ledger, "Ledger"),
+        (LayoutChoice::List, EffectiveLayout::List, "List", "List"),
+        (LayoutChoice::Deck, EffectiveLayout::Deck, "Deck", "Cards"),
+        (
+            LayoutChoice::Matrix,
+            EffectiveLayout::Matrix,
+            "Matrix",
+            "By note",
+        ),
+        (
+            LayoutChoice::Ledger,
+            EffectiveLayout::Ledger,
+            "Ledger",
+            "By person",
+        ),
     ];
-    let segments = options.iter().enumerate().map(|(index, (choice, name))| {
-        let choice = *choice;
-        let selected = m.layout_choice == choice;
-        let trailing = match choice {
-            LayoutChoice::Auto if selected => {
-                Some(roles::META.line(pick.name(), p.soft).a11y_hidden())
-            }
-            _ if selected => Some(dot(Space::X6, p.warn).a11y_hidden()),
-            _ => None,
-        };
-        segment(
-            "memory-layout",
-            segment_label(*name, selected, SegmentedVariant::Compact, p).a11y_hidden(),
-            trailing,
-            selected,
-            SegmentedVariant::Compact,
-            p,
-        )
-        .key(format!("memory-layout-{name}"))
-        .label(if choice == LayoutChoice::Auto {
-            format!("Auto {}", pick.name())
-        } else {
-            (*name).to_string()
-        })
-        .checked(selected)
-        .position_in_set(index + 1, options.len())
-        .focus_selected(selected)
-        .focus_ring(Space::X2, Space::X1, p.accent)
-        .hover(p.button_hover)
-        .on_press(move |s: &mut State| s.set_memory_layout(choice))
-        .on_key(move |s: &mut State, event, tx| {
-            if event.key == Key::Enter && event.mods == rune::Mods::default() && !tx.key_repeat() {
-                s.set_memory_layout(choice);
-                true
-            } else {
-                false
-            }
-        })
-    });
+    let segments =
+        options
+            .iter()
+            .enumerate()
+            .map(|(index, (choice, effective, key_suffix, label))| {
+                let choice = *choice;
+                let selected = pick == *effective;
+                segment(
+                    "memory-layout",
+                    segment_label(*label, selected, SegmentedVariant::Compact, p).a11y_hidden(),
+                    None,
+                    selected,
+                    SegmentedVariant::Compact,
+                    p,
+                )
+                .key(format!("memory-layout-{key_suffix}"))
+                .label((*label).to_string())
+                .checked(selected)
+                .position_in_set(index + 1, options.len())
+                .focus_selected(selected)
+                .focus_ring(Space::X2, Space::X1, p.accent)
+                .hover(p.button_hover)
+                .on_press(move |s: &mut State| s.set_memory_layout(choice))
+                .on_key(move |s: &mut State, event, tx| {
+                    if event.key == Key::Enter
+                        && event.mods == rune::Mods::default()
+                        && !tx.key_repeat()
+                    {
+                        s.set_memory_layout(choice);
+                        true
+                    } else {
+                        false
+                    }
+                })
+            });
     row()
         .key("memory-layout")
         .gap(Space::X8)
         .items_center()
-        .children((!narrow).then(|| roles::META.line("Layout", p.faint).a11y_hidden()))
+        .children((!narrow).then(|| roles::META.line("View", p.faint).a11y_hidden()))
         .child(
             segmented_track(segments, SegmentedVariant::Compact, p)
                 .key("memory-layout-segments")
-                .label("Layout"),
+                .label("View"),
         )
 }
 
@@ -272,10 +268,6 @@ fn selected_proposal_action(s: &State) -> Option<(PendingProposal, Option<String
         .map(|pp| (pp.clone(), None))
 }
 
-pub(super) fn has_selected_proposal(s: &State) -> bool {
-    selected_proposal_action(s).is_some()
-}
-
 pub(super) fn trigger_selected(s: &mut State, accept: bool, tx: &mut Tx) -> bool {
     let Some((pp, deck_next)) = selected_proposal_action(s) else {
         return false;
@@ -413,6 +405,15 @@ fn selected_pill(s: &State, p: Palette) -> Option<El> {
     )
 }
 
+fn tab_display_label(tab: Tab) -> &'static str {
+    match tab {
+        Tab::All => "All",
+        Tab::Accepted => "Saved",
+        Tab::Review => "To review",
+        Tab::Conflicts => "Conflicts",
+    }
+}
+
 pub(super) fn toolbar(
     s: &State,
     k: &Kit,
@@ -422,55 +423,54 @@ pub(super) fn toolbar(
     narrow: bool,
 ) -> El {
     let m = &s.memory;
-    let pills = row()
-        .key("memory-views")
-        .role("radiogroup")
-        .label("Show")
-        .focus_group()
-        .flex_wrap()
-        .gap(Space::X6)
-        .items_center()
-        .min_w(0.0)
-        .max_w_full()
-        .children(
-            counts
-                .iter()
-                .enumerate()
-                .map(|(index, (choice, name, count))| {
-                    let choice = *choice;
-                    let selected = m.tab == choice;
-                    button(
-                        format!("{name} {count}"),
-                        format!("memory-view-{name}"),
-                        selected,
-                        p,
-                    )
-                    .px(if narrow { Space::X8 } else { Space::X12 })
-                    .role("radio")
-                    .label(format!("{name} {count}"))
-                    .checked(selected)
-                    .position_in_set(index + 1, counts.len())
-                    .focus_selected(selected)
-                    .focus_ring(2.0, 1.0, p.accent)
-                    .on_press(move |s: &mut State| s.set_memory_view(choice))
-                    .on_key(move |s: &mut State, event, tx| {
-                        if event.mods != rune::Mods::default() {
-                            return false;
-                        }
-                        match event.key {
-                            Key::Enter if !tx.key_repeat() => s.set_memory_view(choice),
-                            Key::Down | Key::Up => return on_key(s, event, tx),
-                            _ => return false,
-                        }
-                        true
-                    })
-                }),
-        );
+    let ordered_tabs = [counts[2], counts[3], counts[0], counts[1]];
+    let pills = tabs_row(ordered_tabs.iter().enumerate().map(
+        |(index, (choice, key_name, count))| {
+            let choice = *choice;
+            let selected = m.tab == choice;
+            let visible = tab_display_label(choice);
+            let mut tab_el = kit_tab(
+                "memory-views",
+                visible,
+                Some(count.to_string()),
+                selected,
+                p,
+            )
+            .key(format!("memory-view-{key_name}"))
+            .label(format!("{visible} {count}"))
+            .position_in_set(index + 1, ordered_tabs.len())
+            .focus_selected(selected)
+            .focus_ring(Space::X2, Space::X1, p.accent)
+            .on_press(move |s: &mut State| s.set_memory_view(choice))
+            .on_key(move |s: &mut State, event, tx| {
+                if event.mods != rune::Mods::default() {
+                    return false;
+                }
+                match event.key {
+                    Key::Enter if !tx.key_repeat() => s.set_memory_view(choice),
+                    Key::Down | Key::Up => return on_key(s, event, tx),
+                    _ => return false,
+                }
+                true
+            });
+            if choice == Tab::Conflicts && *count > 0 {
+                tab_el = tab_el.child(dot(Space::X6, p.warn).a11y_hidden());
+            }
+            tab_el
+        },
+    ))
+    .key("memory-views")
+    .role("tablist")
+    .label("Memory sections")
+    .focus_group()
+    .flex_wrap()
+    .min_w(Space::X0)
+    .max_w_full();
     let divider = el().w(Space::X1).h(Space::X16).fill(p.line).a11y_hidden();
     let row2 = row()
         .w_full()
         .flex_wrap()
-        .gap(Space::X6)
+        .gap(Space::X8)
         .items_center()
         .child(pills)
         .children((!narrow).then_some(divider))
@@ -483,10 +483,7 @@ pub(super) fn toolbar(
         }))
         .child(el().grow(1.0).min_w(Space::X0))
         .children((!narrow).then(|| selected_pill(s, p)).flatten());
-    col()
-        .w_full()
-        .child(row2)
-        .children((!narrow).then(|| landing::key_hints(s, p)))
+    col().w_full().child(row2)
 }
 
 #[cfg(test)]
@@ -692,11 +689,19 @@ mod tests {
             settle(rt);
         };
         let assert_count = |rt: &Runtime<State>, filter: &str, count: usize| {
-            let label = format!("{filter} {count}");
+            let visible = match filter {
+                "Pending" => "To review",
+                "Review" => "Conflicts",
+                "Accepted" => "Saved",
+                _ => filter,
+            };
+            let label = format!("{visible} {count}");
             assert!(
-                rt.elements()
-                    .iter()
-                    .any(|el| !el.exiting && el.text.as_deref() == Some(&label)),
+                rt.elements().iter().any(|el| {
+                    !el.exiting
+                        && el.key.as_deref() == Some(&format!("memory-view-{filter}"))
+                        && el.label.as_deref() == Some(&label)
+                }),
                 "Missing {label}"
             );
         };
@@ -715,15 +720,15 @@ mod tests {
         check_view(&mut rt, "Accepted", &["saved"]);
         check_view(&mut rt, "All", &["conflict", "sample", "saved"]);
 
-        assert!(rt.find("memory-layout-List").is_none());
-        rt.update(|s, _| s.set_memory_layout(LayoutChoice::List));
-        settle(&mut rt);
+        assert!(rt.find("memory-layout-List").is_some());
+        press(&mut rt, "memory-layout-List");
         press(&mut rt, "memory-collapse-Decision");
         assert_eq!(rt.state.memory.shown_ids(), ["conflict", "sample"]);
         assert_count(&rt, "All", 3);
         assert_count(&rt, "Accepted", 1);
         press(&mut rt, "memory-collapse-Decision");
-        press(&mut rt, "memory-layout-Auto");
+        rt.update(|s, _| s.set_memory_layout(LayoutChoice::Auto));
+        settle(&mut rt);
 
         click(&mut rt, "mem-search");
         rt.key(Key::Text("SIDE DOOR".into()).into());

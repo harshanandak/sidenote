@@ -12,6 +12,7 @@ pub mod ask_session;
 mod channel;
 pub use channel::{CHANNEL, Channel};
 pub mod asr;
+pub mod chat_store;
 pub mod check_state;
 pub mod config;
 pub(crate) mod corpus_watch;

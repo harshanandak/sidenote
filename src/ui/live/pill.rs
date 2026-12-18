@@ -105,7 +105,10 @@ pub(super) fn start_logo(p: Palette) -> El {
 
 /// A capsule containing only its logo control.
 pub(super) fn logo_only(logo: El, p: Palette) -> El {
-    crate::ui::kit::live_pill::live_capsule([logo], p).key("recording-logo-pill")
+    crate::ui::kit::live_pill::live_capsule([logo], p)
+        .key("recording-logo-pill")
+        .box_shadow(crate::ui::kit::tokens::Elevation::edge_fade(p.bg))
+        .transition(rune::Transition::none())
 }
 
 /// What a press on the capsule's clock does.
@@ -164,6 +167,8 @@ pub(super) fn view(
         .key("recording-logo-pill")
         .w(width)
         .gap(TIMER_START - HEIGHT)
+        .box_shadow(crate::ui::kit::tokens::Elevation::edge_fade(p.bg))
+        .transition(rune::Transition::none())
 }
 
 #[cfg(test)]

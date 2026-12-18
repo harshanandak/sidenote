@@ -1,4 +1,5 @@
 //! Multi-domain organization registers, immutable merge redirects and compaction-safe Undo.
+pub mod migrate;
 #[cfg(test)]
 mod tests;
 
@@ -84,7 +85,7 @@ pub struct OrgsSnapshot {
 fn ensure(ok: bool, msg: &str) -> io::Result<()> {
     ok.then_some(()).ok_or_else(|| store_io::invalid(msg))
 }
-fn now() -> String {
+pub(crate) fn now() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
 }
 fn valid_id(id: &str) -> bool {
@@ -144,7 +145,7 @@ fn decode<T: DeserializeOwned>(value: &Value) -> io::Result<Register<T>> {
 fn decode_at<T: DeserializeOwned>(store: &Store, key: &str, msg: &str) -> io::Result<Register<T>> {
     decode(store.get(key).ok_or_else(|| store_io::invalid(msg))?)
 }
-fn stamped<T: Serialize>(reg: &Register<T>, stamp: &str) -> io::Result<Value> {
+pub(crate) fn stamped<T: Serialize>(reg: &Register<T>, stamp: &str) -> io::Result<Value> {
     let mut val = serde_json::to_value(reg)?;
     val.as_object_mut()
         .ok_or_else(|| store_io::invalid("Invalid org"))?
@@ -179,6 +180,25 @@ fn backup_path(root: &Path, op_id: &str) -> io::Result<PathBuf> {
         store_io::reject_reparse(p)?;
     }
     Ok(path)
+}
+fn write_verified_backup(root: &Path, op_id: &str, bak: &[u8]) -> io::Result<(PathBuf, String)> {
+    ensure(
+        bak.len() as u64 <= BACKUP_MAX,
+        "Merge backup exceeds size limit",
+    )?;
+    let (blake, path) = (hash_hex(bak), backup_path(root, op_id)?);
+    store_io::atomic_write(&path, bak)?;
+    let verified = store_io::read_bounded(&path, BACKUP_MAX)
+        .ok()
+        .is_some_and(|saved| hash_hex(&saved) == blake);
+    if !verified {
+        let _ = fs::remove_file(&path);
+        if let Some(dir) = path.parent() {
+            let _ = fs::remove_dir(dir);
+        }
+        return Err(store_io::invalid("Backup verification failed"));
+    }
+    Ok((path, blake))
 }
 fn active_merge(store: &Store, id: &str) -> io::Result<Option<Register<OrgMerge>>> {
     let raw = store.get(&format!("{MERGE_PREFIX}{id}"));
@@ -321,7 +341,8 @@ impl TaskStore {
         let valid = valid_id(from) && valid_id(into) && from != into;
         ensure(valid, "Choose two orgs")?;
         let own = DeviceSettings::load_in(&self.root)?;
-        let cur: Store = sync_state::load(&self.root, ORGS_STORE)?;
+        let (cur, incomplete): (Store, bool) = sync_state::load_report(&self.root, ORGS_STORE)?;
+        ensure(!incomplete, "Repair unreadable organization journals first")?;
         let (from_name, into_name) = check_endpoints(&cur, from, into)?;
         let (mkey, op_id) = (
             format!("{MERGE_PREFIX}{from}"),
@@ -331,52 +352,56 @@ impl TaskStore {
             "schema_version": 1, "op_id": op_id, "from_org_id": from,
             "into_org_id": into, "previous_merge": cur.get(&mkey),
         }))?;
-        let (blake, path) = (hash_hex(&bak), backup_path(&self.root, &op_id)?);
-        store_io::atomic_write(&path, &bak)?;
-        let saved = store_io::read_bounded(&path, BACKUP_MAX)?;
-        ensure(hash_hex(&saved) == blake, "Backup verification failed")?;
+        let (path, blake) = write_verified_backup(&self.root, &op_id, &bak)?;
         let (stamp, label) = (now(), format!("Merge {from_name} into {into_name}"));
         let op_key = format!("{OP_PREFIX}{op_id}");
-        let pub_res = sync_state::update_checked(&self.root, ORGS_STORE, |state: &mut Store| {
-            check_endpoints(state, from, into)?;
-            let mut m = state
-                .get(&mkey)
-                .map(decode::<OrgMerge>)
-                .transpose()?
-                .unwrap_or_else(|| Register::new(PERSONAL_WORKSPACE_ID, Default::default()));
-            (m.data.into_org_id, m.data.op_id, m.data.active) = (into.into(), op_id.clone(), true);
-            let mval = stamped(&m, &stamp)?;
-            let mhash = hash_hex(&serde_json::to_vec(&Some(&mval))?);
-            let op = OrgOp {
-                kind: OrgOpKind::MergeOrg,
-                label: label.clone(),
-                device_id: own.id.clone(),
-                from_org_id: from.into(),
-                into_org_id: into.into(),
-                created_at: stamp.clone(),
-                expected_post_versions: BTreeMap::from([(mkey.clone(), mhash)]),
-                backup_rel: format!("{op_id}/backup.json"),
-                backup_blake3: blake.clone(),
-                undone_at: None,
-                updated_at: stamp.clone(),
-            };
-            let op_reg = Register::new(PERSONAL_WORKSPACE_ID, op);
-            state.insert(mkey.clone(), mval);
-            state.insert(op_key.clone(), stamped(&op_reg, &stamp)?);
-            Ok(())
-        });
+        let pub_res = sync_state::update_checked_complete(
+            &self.root,
+            ORGS_STORE,
+            |state: &mut Store| {
+                check_endpoints(state, from, into)?;
+                let mut m = state
+                    .get(&mkey)
+                    .map(decode::<OrgMerge>)
+                    .transpose()?
+                    .unwrap_or_else(|| Register::new(PERSONAL_WORKSPACE_ID, Default::default()));
+                (m.data.into_org_id, m.data.op_id, m.data.active) =
+                    (into.into(), op_id.clone(), true);
+                let mval = stamped(&m, &stamp)?;
+                let mhash = hash_hex(&serde_json::to_vec(&Some(&mval))?);
+                let op = OrgOp {
+                    kind: OrgOpKind::MergeOrg,
+                    label: label.clone(),
+                    device_id: own.id.clone(),
+                    from_org_id: from.into(),
+                    into_org_id: into.into(),
+                    created_at: stamp.clone(),
+                    expected_post_versions: BTreeMap::from([(mkey.clone(), mhash)]),
+                    backup_rel: format!("{op_id}/backup.json"),
+                    backup_blake3: blake.clone(),
+                    undone_at: None,
+                    updated_at: stamp.clone(),
+                };
+                let op_reg = Register::new(PERSONAL_WORKSPACE_ID, op);
+                state.insert(mkey.clone(), mval);
+                state.insert(op_key.clone(), stamped(&op_reg, &stamp)?);
+                Ok(())
+            },
+            |_| Ok(()),
+        );
         if let Err(err) = pub_res {
-            let landed = sync_state::load::<Store>(&self.root, ORGS_STORE)
-                .ok()
-                .is_some_and(|s| {
-                    s.contains_key(&op_key)
-                        || active_merge(&s, from)
-                            .ok()
-                            .flatten()
-                            .is_some_and(|m| m.data.op_id == op_id)
-                });
-            if !landed {
+            let confirmed_absent = matches!(
+                sync_state::load_report::<Store>(&self.root, ORGS_STORE),
+                Ok((s, false))
+                    if !s.contains_key(&op_key)
+                        && active_merge(&s, from)
+                            .is_ok_and(|m| !m.is_some_and(|m| m.data.op_id == op_id))
+            );
+            if confirmed_absent {
                 let _ = fs::remove_file(&path);
+                if let Some(dir) = path.parent() {
+                    let _ = fs::remove_dir(dir);
+                }
             }
             return Err(err);
         }
@@ -386,7 +411,7 @@ impl TaskStore {
         let path = backup_path(&self.root, op_id)?;
         let own = DeviceSettings::read_in(&self.root)?;
         let (op_key, stamp) = (format!("{OP_PREFIX}{op_id}"), now());
-        sync_state::update_checked_validated(
+        sync_state::update_checked_complete(
             &self.root,
             ORGS_STORE,
             |state: &mut Store| {

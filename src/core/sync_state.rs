@@ -77,6 +77,7 @@ impl Register {
         (self.at, &self.device, &self.id)
     }
 }
+#[derive(Clone)]
 struct OwnJournalFile {
     path: PathBuf,
     id: String,
@@ -212,11 +213,17 @@ fn report_store(store: &str) -> bool {
         .and_then(|s| s.strip_suffix(".json"))
         .is_some_and(|s| NaiveDate::parse_from_str(s, "%Y-%m-%d").is_ok_and(|d| d.to_string() == s))
 }
+fn chat_bucket_store(store: &str) -> bool {
+    store
+        .strip_prefix("chats/b-")
+        .and_then(|s| s.strip_suffix(".json"))
+        .is_some_and(|hex| hex.len() == 2 && u8::from_str_radix(hex, 16).is_ok_and(|n| n < 64))
+}
 pub(super) fn flat_store(store: &str) -> bool {
     matches!(
         store,
         "people/graph.json" | "people/meeting-links.json" | "organizations.json"
-    )
+    ) || chat_bucket_store(store)
 }
 fn supported(store: &str) -> bool {
     meeting_store(store)
@@ -716,6 +723,19 @@ impl Session {
             .join(hash(self.store.as_bytes()))
             .join(format!("{}.json", j.id));
         let bytes = j.bytes()?;
+        let current_bytes = self.view.other_bytes.saturating_add(
+            self.view
+                .own_files
+                .iter()
+                .map(|file| file.bytes)
+                .sum::<u64>(),
+        );
+        if current_bytes
+            .checked_add(bytes.len() as u64)
+            .is_none_or(|total| total > super::file_reads::STORE_MAX)
+        {
+            return Err(invalid("Store byte limit exceeded"));
+        }
         store_io::publish(&path, &bytes)?;
         self.view.own_files.push(OwnJournalFile {
             path,
@@ -891,7 +911,10 @@ impl Session {
                 &self.store,
                 super::relay_preview::shared::selected(&self.store, value.clone()),
             )?;
-            if let (Some(target), Some(fields)) = (value.as_object_mut(), shared.as_object()) {
+            if flat_store(&self.store) {
+                value = shared;
+            } else if let (Some(target), Some(fields)) = (value.as_object_mut(), shared.as_object())
+            {
                 target.extend(fields.clone());
             }
             if self.store == "task-overrides.json" {
@@ -949,15 +972,26 @@ impl Session {
         }
         super::area_version::guard_changes(&self.root, &self.store, &edits)?;
         if !edits.is_empty() {
-            super::graph_version::guard_changes(
-                &self.root,
-                &self.store,
-                latest
-                    .items
-                    .values()
-                    .filter_map(|r| r.value.as_ref())
-                    .chain(after.values()),
-            )?;
+            if chat_bucket_store(&self.store) {
+                super::graph_version::guard_changes(
+                    &self.root,
+                    &self.store,
+                    edits
+                        .iter()
+                        .filter_map(|(k, _, _)| latest.items.get(k).and_then(|r| r.value.as_ref()))
+                        .chain(edits.iter().filter_map(|(_, _, after_v)| after_v.as_ref())),
+                )?;
+            } else {
+                super::graph_version::guard_changes(
+                    &self.root,
+                    &self.store,
+                    latest
+                        .items
+                        .values()
+                        .filter_map(|r| r.value.as_ref())
+                        .chain(after.values()),
+                )?;
+            }
         }
         if let Some(preview) = &self.preview {
             let selected = |key: &Key| {
@@ -1013,6 +1047,8 @@ impl Session {
                 key,
             })
             .collect();
+        self.view.other_bytes = latest.other_bytes;
+        self.view.own_files = latest.own_files.clone();
         self.publish(changes, BTreeSet::new())
     }
 }
@@ -1055,6 +1091,7 @@ pub(super) fn folder_shared(root: &Path, store: &str) -> io::Result<Value> {
         "projects.json" => read::<super::Projects>(root, store),
         "task-overrides.json" => read::<super::Overrides>(root, store),
         "memory/records.json" => read::<super::memory::MemoryFile>(root, store),
+        s if flat_store(s) => read::<BTreeMap<String, Value>>(root, store),
         _ => read::<super::Saved>(root, store),
     }
 }
@@ -1241,6 +1278,14 @@ pub(super) fn settle_fence() {
 
 pub(super) fn settle_versions(root: &Path, store: &str) -> io::Result<BTreeMap<Key, String>> {
     let session = Session::open_mode(root, store, true)?;
+    if let Some(preview) = &session.preview
+        && matches!(
+            store,
+            "people/graph.json" | "people/meeting-links.json" | "organizations.json"
+        )
+    {
+        return preview.shared_versions(store);
+    }
     session
         .view
         .items
@@ -1328,26 +1373,55 @@ pub(super) fn update_checked_validated<T: Serialize + DeserializeOwned + Default
     change: impl FnOnce(&mut T) -> io::Result<()>,
     validate: impl FnOnce(&T) -> io::Result<()>,
 ) -> io::Result<T> {
+    update_checked_inner(root, store, false, change, validate)
+}
+pub(super) fn update_checked_complete<T: Serialize + DeserializeOwned + Default>(
+    root: &Path,
+    store: &str,
+    change: impl FnOnce(&mut T) -> io::Result<()>,
+    validate: impl FnOnce(&T) -> io::Result<()>,
+) -> io::Result<T> {
+    update_checked_inner(root, store, true, change, validate)
+}
+fn update_checked_inner<T: Serialize + DeserializeOwned + Default>(
+    root: &Path,
+    store: &str,
+    require_complete: bool,
+    change: impl FnOnce(&mut T) -> io::Result<()>,
+    validate: impl FnOnce(&T) -> io::Result<()>,
+) -> io::Result<T> {
     let mut session = Session::open(root, store)?;
+    if require_complete && (session.view.own_bad || !session.view.warnings.is_empty()) {
+        return Err(invalid("Unreadable synced state; repair journals first"));
+    }
     let before = session.value::<T>()?;
     let registers = session.view.items.clone();
     let mut value: T = serde_json::from_value(before.clone())?;
     change(&mut value)?;
     session.view = read_view(root, store, &session.own)?;
     session.import_legacy()?;
-    if session.view.own_bad || session.view.items != registers {
+    if session.view.own_bad
+        || (require_complete && !session.view.warnings.is_empty())
+        || session.view.items != registers
+    {
         return Err(invalid("Project state changed; review a fresh preview"));
     }
     super::project_merge::proof_pause(root, "publication")?;
     let latest = read_view(root, store, &session.own)?;
-    if latest.own_bad || latest.items != registers {
+    if latest.own_bad
+        || (require_complete && !latest.warnings.is_empty())
+        || latest.items != registers
+    {
         return Err(invalid("Project state changed; review a fresh preview"));
     }
     // Compare versions and choose the timestamp from this exact view. Never refresh past it.
     let at = latest.next_time()?;
     validate(&serde_json::from_value(before.clone())?)?;
     let final_view = read_view(root, store, &session.own)?;
-    if final_view.own_bad || final_view.items != registers {
+    if final_view.own_bad
+        || (require_complete && !final_view.warnings.is_empty())
+        || final_view.items != registers
+    {
         return Err(invalid("Project state changed; review a fresh preview"));
     }
     session.publish_diff(
@@ -2942,6 +3016,34 @@ mod tests {
         worker
             .join()
             .map_err(|_| io::Error::other("compaction worker panicked"))??;
+        Ok(())
+    }
+
+    #[test]
+    fn publish_refuses_journal_exceeding_store_byte_limit() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut session = Session::open(root.path(), "organizations.json")?;
+        session.view.other_bytes = super::super::file_reads::STORE_MAX - 10;
+        let err = session
+            .publish(
+                vec![Change {
+                    at: 1,
+                    key: vec!["org:a".into()],
+                    value: Some(json!({"name": "Alpha"})),
+                }],
+                BTreeSet::new(),
+            )
+            .unwrap_err();
+        assert!(err.to_string().contains("Store byte limit exceeded"));
+        let dir = root
+            .path()
+            .join("state")
+            .join(&session.own)
+            .join(hash("organizations.json".as_bytes()));
+        assert!(
+            !dir.exists()
+                || own_journal_paths(root.path(), &session.own, "organizations.json").is_empty()
+        );
         Ok(())
     }
 }

@@ -11,7 +11,7 @@
 
   "crates/sidenote-recorder/src/capture/pipewire/graph.rs": "4babbee882a0dc55b2213f05e62b210659d9adae5e5eb68dde6d5e81f28ab270",
 
-  "crates/sidenote-recorder/src/capture/process_loopback.rs": "3e0de8e8b6b5fa90b06b83cfbe235445dd9779f0435b18be3939cb90f69e4da8",
+  "crates/sidenote-recorder/src/capture/process_loopback.rs": "ae990c9e302ba1b6a2ae89993af26f91a3e232126fc209e51da00bcde9cf86a5",
 
   "crates/sidenote-recorder/src/capture/supervisor.rs": "ea705a6616ccc580945e85888acc652a729b9a6c0c24dac97339d0ad85160cdf",
 
@@ -107,6 +107,8 @@
 
   "src/core/background_tests.rs": "44caf8f5c692a942868b59a4cc94dab842826cede10703930e7e6aae49182c03",
 
+  "src/core/chat_store.rs": "5dd504d1db12af85ad143c761241a8a70d61d63af1ff8cf6dd3f4d85aa6839c3",
+
   "src/core/check_v2.rs": "9cdac6ab783aa6301319a480115deb758b77f314d523e016b79aba64c7e076f3",
 
   "src/core/companies.rs": "e0eb48e74d15f8d7bb3b37c58951f31c9dfb6d2262805e00b60ab9317da956b9",
@@ -124,6 +126,8 @@
   "src/core/engine_settings/recovery_tests.rs": "825f218c59f6347de0890ab2b694b35abf0ee35b001e23c85c4a99e4775a0a6d",
 
   "src/core/file_reads.rs": "62d24f85186544aa1a6c7741a42a61ef9eaa3fed620400ac14529ab2cda7ddc5",
+
+  "src/core/graph/migrate.rs": "fcc9dcd1f47fe3d9e74c473e753c667c40d5a36a08e4dfff9557adb83ad6f8c3",
 
   "src/core/graph_version.rs": "3fdf1285610466ed1e0df071831e23c0fc9480950807a45b9668264ce7a81997",
 
@@ -295,7 +299,7 @@
 
   "src/core/notes/tests/attempt.rs": "25a8bc5a4befed14582042d18d40312f9a9c33f1bbdfc832367c80d31db32aef",
 
-  "src/core/notes/tests/corruption.rs": "46c2c136d70d391b418b8f7ebcb3153ca538dd1dea92cfeb0ae86d2d2f0f09c7",
+  "src/core/notes/tests/corruption.rs": "d48400d4db6732cee632c4d871402b3493162895cd902e406d29e246841ffc0b",
 
   "src/core/notes/tests/edited_summary.rs": "38401d29976c56363ce32955889c4f53cf418dc11c99f6ba325fffade16235cb",
 
@@ -307,7 +311,7 @@
 
   "src/core/notes/tests/passes.rs": "9dd4532e83041496af279c83077c7f927a2362103fbeacf46251e3e854b51665",
 
-  "src/core/notes/tests/review.rs": "857fcf69160dfae6a0741873e6ce298b255b0f35dff05969f61510fccb2487fd",
+  "src/core/notes/tests/review.rs": "756f7083c89b1ffee3d99e85777e0d395a6eb56872c4031fca7f7df9ce51d9ad",
 
   "src/core/notes/tests/routing.rs": "c6baec4837e12da2be5af49ecb96495c6f87f69d54e4ef61ca71676c46e6c62b",
 
@@ -329,7 +333,9 @@
 
   "src/core/notes/transcript.rs": "161481bc897e4f1f7a41e9f038b1dcd0904ddbcba94f882bfed655e8731cc7a3",
 
-  "src/core/orgs/mod.rs": "b4b8c2435e59fa9382f6ec8fe8a169216916ab4b41e73344c6702344b793ba69",
+  "src/core/orgs/migrate.rs": "9ccbcad77a56d9ffdfb869b851f489151a534e77e18308fa2e8bf8dc36a10111",
+
+  "src/core/orgs/mod.rs": "88530e39a3272b8306747b2d3767fc6ff68eb72e303cf39445983b6657105c02",
 
   "src/core/orgs/tests.rs": "af543f05a9efab52485b87ae55508efb2f61c1f9057ce929cfa6dc836d6c1beb",
 
@@ -359,7 +365,7 @@
 
   "src/core/relay_preview.rs": "e9f89ca49abb75263a0e88a15fa03e5b7db7e14e8302a2c50411fce40ccefe92",
 
-  "src/core/relay_preview/migration.rs": "cb8850f66183120de94e4df455789694ce0b8453acb75d537b264f21b7bf4b9b",
+  "src/core/relay_preview/migration.rs": "8cd08477ef414828b8dc54cea1a457d1f7a1cc69cf0e6ee76bfb7fa0494580aa",
 
   "src/core/relay_preview/operations.rs": "3693e4537c39f7db72b52cca517f62addd4022552e568945c44c8a15a9993b41",
 
@@ -389,7 +395,7 @@
 
   "src/core/settle/tests.rs": "5d4fd71a75b21409da057c04e6df61f5618255521c52905203d2fc1ae729dcfd",
 
-  "src/core/speaker_labels.rs": "0aca63d975b0ebaef6f7d5e45b5dee25ba978e059d633f4a946fa3c39a98525f",
+  "src/core/speaker_labels.rs": "355691e598aad932129e317a4e1723f0ddf41f044d5c394971eb4f2db8e3f654",
 
   "src/core/speakers.rs": "a9ef2552ce495b06750f39de4eff77192ad6623fdf4ea47878ff7aaa6c2eec07",
 
@@ -577,7 +583,7 @@
 
   "src/ui/import.rs": "533ddaa7c3ef42fa5ebe90a5f63335fa0ef914311e9ab1578ba2383e55dca112",
 
-  "src/ui/live.rs": "760bf58e42b1ae9ab438211c0bc638db47c7996b96ee91e532d92075f8472573",
+  "src/ui/live.rs": "f748e5df92ca508e827f0a1f8ae30f3f4e32d1e54b647d8592fa753e605768ea",
 
   "src/ui/live/parts.rs": "328cfb640e663edc52a450ab2a634ce7f49c761b900ba0dd8c94de461bb55f7d",
 
@@ -599,7 +605,7 @@
 
   "src/ui/mod.rs": "b35f228ea146ec4174e11c63e24de5ca55275aa8203bc839c0df4fb0e720e106",
 
-  "src/ui/models.rs": "e232d9c92e1a25e6fe822a69ff9d6782c29b3dfb41865ad73afdb3159f3e0425",
+  "src/ui/models.rs": "23011ae910165577626f000689472ab71a8d87777b1868014d1f079a66d05abb",
 
   "src/ui/notes_status.rs": "3197486a1ee1faf45d31ea788a2c8440e276d6dd99869b3bc3d17bae0f8a07d1",
 

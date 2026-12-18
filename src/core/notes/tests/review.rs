@@ -50,6 +50,20 @@ fn corrupt_latest_waits_then_uses_hex_and_preserves_bad_bytes_and_edited_notes()
     for malformed in [true, false] {
         let (root, folder, s) = routing_setup();
         let (old, data) = selected(&root.0, &folder);
+        let release = root
+            .0
+            .join("local/router-work")
+            .join(ID)
+            .join("released.json");
+        let released: serde_json::Value =
+            serde_json::from_slice(&fs::read(release).unwrap()).unwrap();
+        let base_ms = released["completed_ms"].as_i64().unwrap();
+        let clock = queue::ClockGuard::set(base_ms);
+        let manifest = folder.join("manifest.json");
+        let mut m: serde_json::Value =
+            serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+        m["ended_at_ms"] = base_ms.into();
+        fs::write(&manifest, m.to_string()).unwrap();
         let latest = dir(&root.0).join("transcript.segments.v1.json");
         let bad = if malformed {
             b"{broken".to_vec()
@@ -64,18 +78,7 @@ fn corrupt_latest_waits_then_uses_hex_and_preserves_bad_bytes_and_edited_notes()
         let mut pending = Fake::new(vec![]);
         drain(&root.0, &s, &mut pending);
         assert!(matches!(state(&root.0), JobState::Queued));
-        let manifest = folder.join("manifest.json");
-        let mut m: serde_json::Value =
-            serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
-        m["ended_at_ms"] = (chrono::Utc::now().timestamp_millis() - 400_000).into();
-        fs::write(manifest, m.to_string()).unwrap();
-        let mut job = queue::read(&root.0, ID).unwrap().unwrap();
-        job.next_try_at = None;
-        store_io::write(
-            &root.0.join("local/notes-jobs").join(format!("{ID}.json")),
-            &job,
-        )
-        .unwrap();
+        clock.advance(400_000);
         let mut fake = Fake::new(vec![Ok(summary()), Ok(sorted())]);
         drain(&root.0, &s, &mut fake);
         assert!(fake.calls[0].0.contains(PRIVATE));

@@ -305,6 +305,51 @@ pub(super) struct MemoryResult {
     pub(super) error: Option<String>,
 }
 
+/// Lightweight read-only chat thread summary hydrated off the UI thread (`5b`/`5c` populate).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[allow(dead_code)]
+pub struct ChatSummary {
+    pub id: String,
+    pub title: String,
+    pub scope: String,
+    pub updated_at: String,
+    pub message_count: usize,
+}
+
+/// Read-only index of persistent chats hydrated off the UI thread.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ChatsIndex {
+    pub threads: Vec<ChatSummary>,
+}
+
+pub(super) struct HubResult {
+    pub(super) generation: u64,
+    pub(super) options: Options,
+    pub(super) graph: Option<Arc<core::graph::GraphSnapshot>>,
+    pub(super) orgs: Option<Arc<core::orgs::OrgsSnapshot>>,
+    pub(super) chats: Arc<ChatsIndex>,
+}
+
+impl HubResult {
+    pub(super) fn read(root: &Path, generation: u64, options: Options) -> Self {
+        let graph = options
+            .people
+            .then(|| loaded(core::graph::GraphSnapshot::load(root)))
+            .flatten();
+        let orgs = options
+            .people
+            .then(|| loaded(core::orgs::OrgsSnapshot::load(root)))
+            .flatten();
+        Self {
+            generation,
+            options,
+            graph,
+            orgs,
+            chats: Arc::new(ChatsIndex::default()),
+        }
+    }
+}
+
 pub(super) struct Data {
     pub meetings: Vec<Meeting>,
     // Candidate for these exact rows. The receiver must check the catalog after retention/deletion.
@@ -725,6 +770,7 @@ pub(super) struct Handle {
     scheduled: Arc<Mutex<DirtySet>>,
     relay_slot: Arc<Mutex<Option<RelayResult>>>,
     memory_slot: Arc<Mutex<Option<MemoryResult>>>,
+    hub_slot: Arc<Mutex<Option<HubResult>>>,
     partial_target: Arc<Mutex<Option<PartialTarget>>>,
     partial_slot: Arc<Mutex<Option<PartialUpdate>>>,
     dirty: Arc<AtomicBool>,
@@ -831,6 +877,9 @@ impl Handle {
     }
     pub fn take_memory(&self) -> Option<MemoryResult> {
         self.memory_slot.lock().unwrap().take()
+    }
+    pub fn take_hub(&self) -> Option<HubResult> {
+        self.hub_slot.lock().unwrap().take()
     }
 }
 fn visible() -> bool {
@@ -1137,6 +1186,8 @@ fn start_worker(
     let worker_relay_slot = relay_slot.clone();
     let memory_slot = Arc::new(Mutex::new(None));
     let worker_memory_slot = memory_slot.clone();
+    let hub_slot = Arc::new(Mutex::new(None));
+    let worker_hub_slot = hub_slot.clone();
     let partial_target: Arc<Mutex<Option<PartialTarget>>> = Arc::new(Mutex::new(None));
     let worker_partial_target = partial_target.clone();
     let partial_slot: Arc<Mutex<Option<PartialUpdate>>> = Arc::new(Mutex::new(None));
@@ -1228,7 +1279,8 @@ fn start_worker(
                 continue;
             }
             ready_now = true;
-            match worker_partial_target.lock().unwrap().clone() {
+            let partial_target = worker_partial_target.lock().unwrap().clone();
+            match partial_target {
                 None => {
                     partial_probe = None;
                     next_partial = None;
@@ -1372,16 +1424,23 @@ fn start_worker(
                     startup::observe(startup::REFRESH_DEFERRED_MEMORY_END, Instant::now());
                     read
                 });
+                let hub = std::panic::catch_unwind(|| {
+                    let scope = core::file_reads::Scope::begin();
+                    let read = HubResult::read(&root, generation, options);
+                    (read, scope.stats().temporary)
+                });
                 let revision_after = core::relay_preview::revision(&root).ok().flatten();
                 let memory_temporary = memory
                     .as_ref()
                     .and_then(|read| read.as_ref().ok())
                     .is_some_and(|(_, _, temporary)| *temporary);
+                let hub_temporary = hub.as_ref().ok().is_some_and(|(_, temporary)| *temporary);
                 let panics = usize::from(relay.is_err())
                     + usize::from(affiliations.is_err())
-                    + usize::from(memory.as_ref().is_some_and(|read| read.is_err()));
+                    + usize::from(memory.as_ref().is_some_and(|read| read.is_err()))
+                    + usize::from(hub.is_err());
                 if let Some(failed) = scan_failure.as_mut() {
-                    *failed |= panics > 0 || memory_temporary;
+                    *failed |= panics > 0 || memory_temporary || hub_temporary;
                 }
                 if panics > 0 {
                     PANICS.fetch_add(panics, Ordering::Relaxed);
@@ -1406,6 +1465,11 @@ fn start_worker(
                             view,
                             error,
                         });
+                        drop(old);
+                        published = true;
+                    }
+                    if let Ok((read, _)) = hub {
+                        let old = worker_hub_slot.lock().unwrap().replace(read);
                         drop(old);
                         published = true;
                     }
@@ -1463,6 +1527,7 @@ fn start_worker(
         scheduled,
         relay_slot,
         memory_slot,
+        hub_slot,
         partial_target,
         partial_slot,
         dirty,
@@ -1486,6 +1551,7 @@ pub(super) fn observing_handle() -> (Handle, Arc<AtomicBool>) {
             scheduled: Arc::new(Mutex::new(DirtySet::default())),
             relay_slot: Arc::new(Mutex::new(None)),
             memory_slot: Arc::new(Mutex::new(None)),
+            hub_slot: Arc::new(Mutex::new(None)),
             partial_target: Arc::new(Mutex::new(None)),
             partial_slot: Arc::new(Mutex::new(None)),
             dirty: dirty.clone(),
