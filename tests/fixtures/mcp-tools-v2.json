@@ -52,30 +52,50 @@
       "additionalProperties": false,
       "properties": {
         "data": {
-          "properties": {
-            "hasMore": {
-              "type": "boolean"
-            },
-            "items": {
-              "items": {
-                "type": "object"
+          "anyOf": [
+            {
+              "properties": {
+                "hasMore": {
+                  "type": "boolean"
+                },
+                "items": {
+                  "items": {
+                    "type": "object"
+                  },
+                  "maxItems": 50,
+                  "type": "array"
+                },
+                "nextCursor": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
               },
-              "maxItems": 50,
-              "type": "array"
+              "required": [
+                "items",
+                "nextCursor",
+                "hasMore"
+              ],
+              "type": "object"
             },
-            "nextCursor": {
-              "type": [
-                "string",
-                "null"
-              ]
+            {
+              "additionalProperties": false,
+              "properties": {
+                "notModified": {
+                  "const": true
+                },
+                "revision": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "notModified",
+                "revision"
+              ],
+              "type": "object"
             }
-          },
-          "required": [
-            "items",
-            "nextCursor",
-            "hasMore"
-          ],
-          "type": "object"
+          ]
         },
         "notes": {
           "items": {
@@ -150,30 +170,50 @@
       "additionalProperties": false,
       "properties": {
         "data": {
-          "properties": {
-            "hasMore": {
-              "type": "boolean"
-            },
-            "items": {
-              "items": {
-                "type": "object"
+          "anyOf": [
+            {
+              "properties": {
+                "hasMore": {
+                  "type": "boolean"
+                },
+                "items": {
+                  "items": {
+                    "type": "object"
+                  },
+                  "maxItems": 50,
+                  "type": "array"
+                },
+                "nextCursor": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
               },
-              "maxItems": 50,
-              "type": "array"
+              "required": [
+                "items",
+                "nextCursor",
+                "hasMore"
+              ],
+              "type": "object"
             },
-            "nextCursor": {
-              "type": [
-                "string",
-                "null"
-              ]
+            {
+              "additionalProperties": false,
+              "properties": {
+                "notModified": {
+                  "const": true
+                },
+                "revision": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "notModified",
+                "revision"
+              ],
+              "type": "object"
             }
-          },
-          "required": [
-            "items",
-            "nextCursor",
-            "hasMore"
-          ],
-          "type": "object"
+          ]
         },
         "notes": {
           "items": {
@@ -256,40 +296,60 @@
       "additionalProperties": false,
       "properties": {
         "data": {
-          "properties": {
-            "decisions": {
-              "type": "array"
-            },
-            "id": {
-              "type": "string"
-            },
-            "metadata": {
+          "anyOf": [
+            {
+              "properties": {
+                "decisions": {
+                  "type": "array"
+                },
+                "id": {
+                  "type": "string"
+                },
+                "metadata": {
+                  "type": "object"
+                },
+                "notes": {
+                  "type": "object"
+                },
+                "participants": {
+                  "type": "array"
+                },
+                "summary": {
+                  "type": "object"
+                },
+                "tasks": {
+                  "type": "array"
+                },
+                "transcript": {
+                  "type": "object"
+                },
+                "uri": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "uri"
+              ],
               "type": "object"
             },
-            "notes": {
+            {
+              "additionalProperties": false,
+              "properties": {
+                "notModified": {
+                  "const": true
+                },
+                "revision": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "notModified",
+                "revision"
+              ],
               "type": "object"
-            },
-            "participants": {
-              "type": "array"
-            },
-            "summary": {
-              "type": "object"
-            },
-            "tasks": {
-              "type": "array"
-            },
-            "transcript": {
-              "type": "object"
-            },
-            "uri": {
-              "type": "string"
             }
-          },
-          "required": [
-            "id",
-            "uri"
-          ],
-          "type": "object"
+          ]
         },
         "notes": {
           "items": {
@@ -371,30 +431,50 @@
       "additionalProperties": false,
       "properties": {
         "data": {
-          "properties": {
-            "hasMore": {
-              "type": "boolean"
-            },
-            "items": {
-              "items": {
-                "type": "object"
+          "anyOf": [
+            {
+              "properties": {
+                "hasMore": {
+                  "type": "boolean"
+                },
+                "items": {
+                  "items": {
+                    "type": "object"
+                  },
+                  "maxItems": 50,
+                  "type": "array"
+                },
+                "nextCursor": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
               },
-              "maxItems": 50,
-              "type": "array"
+              "required": [
+                "items",
+                "nextCursor",
+                "hasMore"
+              ],
+              "type": "object"
             },
-            "nextCursor": {
-              "type": [
-                "string",
-                "null"
-              ]
+            {
+              "additionalProperties": false,
+              "properties": {
+                "notModified": {
+                  "const": true
+                },
+                "revision": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "notModified",
+                "revision"
+              ],
+              "type": "object"
             }
-          },
-          "required": [
-            "items",
-            "nextCursor",
-            "hasMore"
-          ],
-          "type": "object"
+          ]
         },
         "notes": {
           "items": {
@@ -453,30 +533,50 @@
       "additionalProperties": false,
       "properties": {
         "data": {
-          "properties": {
-            "hasMore": {
-              "type": "boolean"
-            },
-            "items": {
-              "items": {
-                "type": "object"
+          "anyOf": [
+            {
+              "properties": {
+                "hasMore": {
+                  "type": "boolean"
+                },
+                "items": {
+                  "items": {
+                    "type": "object"
+                  },
+                  "maxItems": 50,
+                  "type": "array"
+                },
+                "nextCursor": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
               },
-              "maxItems": 50,
-              "type": "array"
+              "required": [
+                "items",
+                "nextCursor",
+                "hasMore"
+              ],
+              "type": "object"
             },
-            "nextCursor": {
-              "type": [
-                "string",
-                "null"
-              ]
+            {
+              "additionalProperties": false,
+              "properties": {
+                "notModified": {
+                  "const": true
+                },
+                "revision": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "notModified",
+                "revision"
+              ],
+              "type": "object"
             }
-          },
-          "required": [
-            "items",
-            "nextCursor",
-            "hasMore"
-          ],
-          "type": "object"
+          ]
         },
         "notes": {
           "items": {
@@ -549,30 +649,50 @@
       "additionalProperties": false,
       "properties": {
         "data": {
-          "properties": {
-            "hasMore": {
-              "type": "boolean"
-            },
-            "items": {
-              "items": {
-                "type": "object"
+          "anyOf": [
+            {
+              "properties": {
+                "hasMore": {
+                  "type": "boolean"
+                },
+                "items": {
+                  "items": {
+                    "type": "object"
+                  },
+                  "maxItems": 50,
+                  "type": "array"
+                },
+                "nextCursor": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
               },
-              "maxItems": 50,
-              "type": "array"
+              "required": [
+                "items",
+                "nextCursor",
+                "hasMore"
+              ],
+              "type": "object"
             },
-            "nextCursor": {
-              "type": [
-                "string",
-                "null"
-              ]
+            {
+              "additionalProperties": false,
+              "properties": {
+                "notModified": {
+                  "const": true
+                },
+                "revision": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "notModified",
+                "revision"
+              ],
+              "type": "object"
             }
-          },
-          "required": [
-            "items",
-            "nextCursor",
-            "hasMore"
-          ],
-          "type": "object"
+          ]
         },
         "notes": {
           "items": {
@@ -631,30 +751,50 @@
       "additionalProperties": false,
       "properties": {
         "data": {
-          "properties": {
-            "hasMore": {
-              "type": "boolean"
-            },
-            "items": {
-              "items": {
-                "type": "object"
+          "anyOf": [
+            {
+              "properties": {
+                "hasMore": {
+                  "type": "boolean"
+                },
+                "items": {
+                  "items": {
+                    "type": "object"
+                  },
+                  "maxItems": 50,
+                  "type": "array"
+                },
+                "nextCursor": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
               },
-              "maxItems": 50,
-              "type": "array"
+              "required": [
+                "items",
+                "nextCursor",
+                "hasMore"
+              ],
+              "type": "object"
             },
-            "nextCursor": {
-              "type": [
-                "string",
-                "null"
-              ]
+            {
+              "additionalProperties": false,
+              "properties": {
+                "notModified": {
+                  "const": true
+                },
+                "revision": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "notModified",
+                "revision"
+              ],
+              "type": "object"
             }
-          },
-          "required": [
-            "items",
-            "nextCursor",
-            "hasMore"
-          ],
-          "type": "object"
+          ]
         },
         "notes": {
           "items": {
@@ -719,24 +859,47 @@
       "additionalProperties": false,
       "properties": {
         "data": {
-          "additionalProperties": false,
-          "properties": {
-            "date": {
-              "type": "string"
+          "anyOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "date": {
+                  "type": "string"
+                },
+                "format": {
+                  "type": "string"
+                },
+                "report": {
+                  "type": "object"
+                },
+                "revision": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "date",
+                "format",
+                "report"
+              ],
+              "type": "object"
             },
-            "format": {
-              "type": "string"
-            },
-            "report": {
+            {
+              "additionalProperties": false,
+              "properties": {
+                "notModified": {
+                  "const": true
+                },
+                "revision": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "notModified",
+                "revision"
+              ],
               "type": "object"
             }
-          },
-          "required": [
-            "date",
-            "format",
-            "report"
-          ],
-          "type": "object"
+          ]
         },
         "notes": {
           "items": {
@@ -901,37 +1064,57 @@
       "additionalProperties": false,
       "properties": {
         "data": {
-          "additionalProperties": false,
-          "properties": {
-            "from_ms": {
-              "type": "integer"
-            },
-            "id": {
-              "type": "string"
-            },
-            "lines": {
-              "items": {
-                "type": "object"
+          "anyOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "from_ms": {
+                  "type": "integer"
+                },
+                "id": {
+                  "type": "string"
+                },
+                "lines": {
+                  "items": {
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "revision": {
+                  "type": "string"
+                },
+                "to_ms": {
+                  "type": "integer"
+                },
+                "truncated": {
+                  "type": "boolean"
+                }
               },
-              "type": "array"
+              "required": [
+                "id",
+                "from_ms",
+                "to_ms",
+                "lines"
+              ],
+              "type": "object"
             },
-            "revision": {
-              "type": "string"
-            },
-            "to_ms": {
-              "type": "integer"
-            },
-            "truncated": {
-              "type": "boolean"
+            {
+              "additionalProperties": false,
+              "properties": {
+                "notModified": {
+                  "const": true
+                },
+                "revision": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "notModified",
+                "revision"
+              ],
+              "type": "object"
             }
-          },
-          "required": [
-            "id",
-            "from_ms",
-            "to_ms",
-            "lines"
-          ],
-          "type": "object"
+          ]
         },
         "notes": {
           "items": {
@@ -1001,23 +1184,43 @@
       "additionalProperties": false,
       "properties": {
         "data": {
-          "additionalProperties": true,
-          "properties": {
-            "id": {
-              "type": "string"
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "kind": {
+                  "type": "string"
+                },
+                "revision": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "id"
+              ],
+              "type": "object"
             },
-            "kind": {
-              "type": "string"
-            },
-            "revision": {
-              "type": "string"
+            {
+              "additionalProperties": false,
+              "properties": {
+                "notModified": {
+                  "const": true
+                },
+                "revision": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "notModified",
+                "revision"
+              ],
+              "type": "object"
             }
-          },
-          "required": [
-            "kind",
-            "id"
-          ],
-          "type": "object"
+          ]
         },
         "notes": {
           "items": {
@@ -1105,36 +1308,56 @@
       "additionalProperties": false,
       "properties": {
         "data": {
-          "properties": {
-            "hasMore": {
-              "type": "boolean"
-            },
-            "items": {
-              "items": {
-                "type": "object"
+          "anyOf": [
+            {
+              "properties": {
+                "hasMore": {
+                  "type": "boolean"
+                },
+                "items": {
+                  "items": {
+                    "type": "object"
+                  },
+                  "maxItems": 50,
+                  "type": "array"
+                },
+                "nextCursor": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "nextSince": {
+                  "type": "string"
+                },
+                "revision": {
+                  "type": "string"
+                }
               },
-              "maxItems": 50,
-              "type": "array"
+              "required": [
+                "items",
+                "nextCursor",
+                "hasMore"
+              ],
+              "type": "object"
             },
-            "nextCursor": {
-              "type": [
-                "string",
-                "null"
-              ]
-            },
-            "nextSince": {
-              "type": "string"
-            },
-            "revision": {
-              "type": "string"
+            {
+              "additionalProperties": false,
+              "properties": {
+                "notModified": {
+                  "const": true
+                },
+                "revision": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "notModified",
+                "revision"
+              ],
+              "type": "object"
             }
-          },
-          "required": [
-            "items",
-            "nextCursor",
-            "hasMore"
-          ],
-          "type": "object"
+          ]
         },
         "notes": {
           "items": {
@@ -1193,33 +1416,56 @@
       "additionalProperties": false,
       "properties": {
         "data": {
-          "additionalProperties": false,
-          "properties": {
-            "id": {
-              "type": "string"
+          "anyOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "card": {
+                  "type": "object"
+                },
+                "id": {
+                  "type": "string"
+                },
+                "kind": {
+                  "type": "string"
+                },
+                "revision": {
+                  "type": "string"
+                },
+                "text": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "uri": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "kind",
+                "text"
+              ],
+              "type": "object"
             },
-            "kind": {
-              "type": "string"
-            },
-            "revision": {
-              "type": "string"
-            },
-            "text": {
-              "type": "string"
-            },
-            "title": {
-              "type": "string"
-            },
-            "uri": {
-              "type": "string"
+            {
+              "additionalProperties": false,
+              "properties": {
+                "notModified": {
+                  "const": true
+                },
+                "revision": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "notModified",
+                "revision"
+              ],
+              "type": "object"
             }
-          },
-          "required": [
-            "id",
-            "kind",
-            "text"
-          ],
-          "type": "object"
+          ]
         },
         "notes": {
           "items": {

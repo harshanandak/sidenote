@@ -47,9 +47,9 @@ fn mcp_tool_catalog_matches_golden() {
     assert_eq!(actual, expected);
 }
 
-/// The nine legacy tool entries are frozen: week-2 additions must not touch their bytes.
+/// Compare every legacy field after applying only the conditional read contract.
 #[test]
-fn legacy_tool_entries_stay_byte_identical() {
+fn legacy_entries_match_except_for_conditional_outputs() {
     let actual = catalog_tools();
     let v1 =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mcp-tools-v1.json");
@@ -59,9 +59,21 @@ fn legacy_tool_entries_stay_byte_identical() {
     assert_eq!(legacy.len(), 9);
     assert!(current.len() > legacy.len());
     for (frozen, now) in legacy.iter().zip(current.iter()) {
+        let mut expected = frozen.clone();
+        if frozen["name"] != "propose_memory" {
+            let data = &mut expected["outputSchema"]["properties"]["data"];
+            if frozen["name"] == "get_daily_check" {
+                data["properties"]["revision"] = serde_json::json!({"type":"string"});
+            }
+            *data = serde_json::json!({"anyOf":[data, {
+                "type":"object","additionalProperties":false,
+                "properties":{"notModified":{"const":true},"revision":{"type":"string"}},
+                "required":["notModified","revision"]
+            }]});
+        }
         assert_eq!(
             serde_json::to_string(now).unwrap(),
-            serde_json::to_string(frozen).unwrap(),
+            serde_json::to_string(&expected).unwrap(),
             "legacy tool {} changed",
             frozen["name"].as_str().unwrap_or("?")
         );

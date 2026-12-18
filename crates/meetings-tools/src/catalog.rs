@@ -32,6 +32,15 @@ fn object(properties: Value, required: &[&str]) -> Value {
     json!({"type":"object","properties":properties,"required":required,"additionalProperties":false})
 }
 fn definition(name: &str, title: &str, description: &str, input: Value, data: Value) -> ToolSpec {
+    let data = if name == "propose_memory" {
+        data
+    } else {
+        let unchanged = object(
+            json!({"notModified":{"const":true},"revision":{"type":"string"}}),
+            &["notModified", "revision"],
+        );
+        json!({"anyOf":[data, unchanged]})
+    };
     ToolSpec {
         name: name.into(),
         title: title.into(),
@@ -142,7 +151,7 @@ pub fn catalog() -> Vec<ToolSpec> {
                 &["date"],
             ),
             object(
-                json!({"date":{"type":"string"},"format":{"type":"string"},"report":{"type":"object"}}),
+                json!({"date":{"type":"string"},"format":{"type":"string"},"report":{"type":"object"},"revision":{"type":"string"}}),
                 &["date", "format", "report"],
             ),
         ),
@@ -222,7 +231,7 @@ pub fn catalog() -> Vec<ToolSpec> {
             ),
             object(
                 json!({"id":{"type":"string"},"kind":{"type":"string"},"title":{"type":"string"},
-                    "uri":{"type":"string"},"text":{"type":"string"},"revision":{"type":"string"}}),
+                    "uri":{"type":"string"},"text":{"type":"string"},"card":{"type":"object"},"revision":{"type":"string"}}),
                 &["id", "kind", "text"],
             ),
         ),

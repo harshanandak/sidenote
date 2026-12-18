@@ -290,7 +290,7 @@ fn cards_cover_all_kinds() {
         .iter()
         .find(|t| t["name"] == "card")
         .unwrap();
-    let schema = &tool["outputSchema"]["properties"]["data"];
+    let schema = &tool["outputSchema"]["properties"]["data"]["anyOf"][0];
     for result in [&meeting, &person, &org, &project, &task] {
         for key in data(result).as_object().unwrap().keys() {
             assert!(
@@ -558,4 +558,81 @@ fn proposal_decision_advances_since() {
         .reject_proposal(id)
         .unwrap();
     assert_eq!(data(&read())["items"][0]["id"], id);
+}
+
+#[test]
+fn catalog_outputs_validate_on_first_and_conditional_reads() {
+    let _tmp = fixture();
+    let state = sidenote::core::state_dir();
+    write(
+        &state.join("checks/2026-11-13.json"),
+        r#"{"date":"2026-11-13","runner":"synthetic","prompt_bytes":0,"elapsed_seconds":0,"meeting_count":1,"task_count":1,"kb":{"revision":"synthetic","captured_at":"synthetic","path":"synthetic","stale":false},"warnings":[],"memory_updated":false,"findings":[],"memory_proposals":[]}"#,
+    );
+
+    let catalog = meetings_tools::catalog();
+    let mut seen = std::collections::BTreeSet::new();
+    let mut check = |name: &'static str, mut args: Value| {
+        seen.insert(name);
+        let spec = catalog.iter().find(|t| t.name == name).unwrap();
+        let validator = jsonschema::validator_for(&spec.output_schema).unwrap();
+        let run = |args| {
+            let result = agent_tools::call(name, args).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+            validator
+                .validate(&result)
+                .unwrap_or_else(|e| panic!("{name}: {e} at {}", e.instance_path()));
+            result
+        };
+        let result = run(args.clone());
+        if name != "propose_memory" {
+            let revision = data(&result)["revision"].as_str().unwrap();
+            args["if_revision"] = json!(revision);
+            assert_eq!(
+                data(&run(args)),
+                &json!({"notModified":true,"revision":revision}),
+                "{name}"
+            );
+        }
+        result
+    };
+    let cases: [(&str, Value); 9] = [
+        ("list_meetings", json!({})),
+        ("search_meetings", json!({"query":"beta"})),
+        ("get_meeting", json!({"id":"100-1"})),
+        ("list_tasks", json!({})),
+        ("list_teams", json!({})),
+        ("get_memory", json!({"scope":"records"})),
+        ("list_projects", json!({})),
+        ("get_daily_check", json!({"date":"2026-11-13"})),
+        (
+            "propose_memory",
+            json!({"text":"Synthetic proposal","source_meeting_id":"100-1","reason":"Synthetic review"}),
+        ),
+    ];
+
+    for (name, args) in cases {
+        check(name, args);
+    }
+    check(
+        "transcript_slice",
+        json!({"id":"100-1","from_ms":0,"to_ms":200000}),
+    );
+    for (kind, query) in [
+        ("meeting", "Alpha"),
+        ("person", "Alex"),
+        ("organization", "Acme"),
+        ("project", "Launch"),
+        ("task", "Send release"),
+    ] {
+        let hits = check("search", json!({"query":query,"kinds":[kind]}));
+        let id = data(&hits)["items"][0]["id"].as_str().unwrap();
+        let bare = id.strip_prefix(&format!("{kind}:")).unwrap();
+        let card = check("card", json!({"kind":kind,"id":id}));
+        assert_eq!(card, check("card", json!({"kind":kind,"id":bare})));
+        let fetched = check("fetch", json!({"id":id}));
+        if kind != "meeting" {
+            assert!(data(&fetched)["card"].is_object());
+        }
+    }
+    assert_eq!(seen.len(), catalog.len());
+    assert!(agent_tools::call("card", json!({"kind":"meeting","id":"person:100-1"})).is_err());
 }

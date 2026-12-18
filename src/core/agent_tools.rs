@@ -658,11 +658,25 @@ fn feature_on(feature: Feature, settings: &str) -> ToolResult<()> {
     }
 }
 
+fn entity_id(value: &str) -> Option<(&str, &str)> {
+    value.split_once(':').filter(|(kind, _)| {
+        matches!(
+            *kind,
+            "meeting" | "person" | "organization" | "project" | "task"
+        )
+    })
+}
+
 fn card_data(a: &meetings_tools::Card, access: &Access) -> ToolResult<BackendResponse> {
     let catalog = Catalog::load()?;
     let authorized = authorize(access, &catalog)?;
     let authorized = authorized.as_ref();
     let warnings = catalog.warnings.clone();
+    let id = match entity_id(&a.id) {
+        Some((kind, id)) if kind == a.kind => id,
+        Some(_) => return Err("Entity not found.".into()),
+        None => &a.id,
+    };
     let data = match a.kind.as_str() {
         "meeting" => {
             let missing = || {
@@ -673,7 +687,7 @@ fn card_data(a: &meetings_tools::Card, access: &Access) -> ToolResult<BackendRes
             let m = catalog
                 .meetings
                 .iter()
-                .find(|m| m.id == a.id)
+                .find(|m| m.id == id)
                 .filter(|m| authorized.is_none_or(|auth| auth.meeting(&m.id)))
                 .ok_or_else(missing)?;
             meeting_card(&catalog, m)
@@ -682,7 +696,7 @@ fn card_data(a: &meetings_tools::Card, access: &Access) -> ToolResult<BackendRes
             feature_on(Feature::People, "Settings > Experimental features")?;
             let name = people_index(&catalog, authorized)
                 .into_iter()
-                .find(|name| people::key(name) == a.id || *name == a.id)
+                .find(|name| people::key(name) == id || *name == id)
                 .ok_or_else(|| {
                     ToolError::new(
                         "Person not found. Use search with kinds [\"person\"] to obtain an id.",
@@ -692,15 +706,15 @@ fn card_data(a: &meetings_tools::Card, access: &Access) -> ToolResult<BackendRes
         }
         "organization" => {
             feature_on(Feature::People, "Settings > Experimental features")?;
-            organization_card(&catalog, authorized, &a.id)?
+            organization_card(&catalog, authorized, id)?
         }
         "project" => {
             feature_on(Feature::Projects, "Settings > Experimental features")?;
-            project_card(&catalog, authorized, &a.id)?
+            project_card(&catalog, authorized, id)?
         }
         "task" => {
             feature_on(Feature::Tasks, "Settings > General")?;
-            task_card(&catalog, authorized, &a.id)?
+            task_card(&catalog, authorized, id)?
         }
         _ => return Err("kind must be meeting, person, organization, project or task.".into()),
     };
@@ -848,17 +862,7 @@ fn search_rows(a: &meetings_tools::Search, access: &Access) -> ToolResult<Backen
 }
 
 fn fetch_data(a: &meetings_tools::Fetch, access: &Access) -> ToolResult<BackendResponse> {
-    let (kind, id) = match a.id.split_once(':') {
-        Some((kind, id))
-            if matches!(
-                kind,
-                "meeting" | "person" | "organization" | "project" | "task"
-            ) =>
-        {
-            (kind.to_owned(), id.to_owned())
-        }
-        _ => ("meeting".to_owned(), a.id.clone()),
-    };
+    let (kind, id) = entity_id(&a.id).unwrap_or(("meeting", &a.id));
     let catalog = Catalog::load()?;
     let authorized = authorize(access, &catalog)?;
     let warnings = catalog.warnings.clone();
@@ -889,8 +893,8 @@ fn fetch_data(a: &meetings_tools::Fetch, access: &Access) -> ToolResult<BackendR
     }
     let card = card_data(
         &meetings_tools::Card {
-            kind: kind.clone(),
-            id: id.clone(),
+            kind: kind.to_owned(),
+            id: a.id.clone(),
             if_revision: None,
         },
         access,
