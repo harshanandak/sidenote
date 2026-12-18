@@ -136,6 +136,10 @@ pub struct Filter {
     pub project: Option<String>,
     pub device: Option<String>,
     pub cursor: Option<String>,
+    /// RFC 3339 watermark: only items changed after it are returned.
+    pub since: Option<String>,
+    /// Conditional retrieval token from an earlier identical call.
+    pub if_revision: Option<String>,
 }
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -144,6 +148,8 @@ pub struct GetMeeting {
     pub parts: Option<Vec<String>>,
     pub offset: Option<usize>,
     pub limit: Option<usize>,
+    #[serde(default)]
+    pub if_revision: Option<String>,
 }
 #[derive(Default, Clone, Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -154,6 +160,8 @@ pub struct Tasks {
     pub meeting_id: Option<String>,
     pub limit: Option<usize>,
     pub cursor: Option<String>,
+    pub since: Option<String>,
+    pub if_revision: Option<String>,
 }
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -162,12 +170,18 @@ pub struct Memory {
     pub query: Option<String>,
     pub limit: Option<usize>,
     pub cursor: Option<String>,
+    #[serde(default)]
+    pub since: Option<String>,
+    #[serde(default)]
+    pub if_revision: Option<String>,
 }
 #[derive(Default, Clone, Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Page {
     pub limit: Option<usize>,
     pub cursor: Option<String>,
+    pub since: Option<String>,
+    pub if_revision: Option<String>,
 }
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -175,6 +189,8 @@ pub struct Check {
     pub date: String,
     pub offset: Option<usize>,
     pub limit: Option<usize>,
+    #[serde(default)]
+    pub if_revision: Option<String>,
 }
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -182,6 +198,42 @@ pub struct Proposal {
     pub text: String,
     pub source_meeting_id: Option<String>,
     pub reason: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TranscriptSlice {
+    pub id: String,
+    pub from_ms: u64,
+    pub to_ms: u64,
+    pub speaker: Option<String>,
+    #[serde(default)]
+    pub if_revision: Option<String>,
+}
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Card {
+    pub kind: String,
+    pub id: String,
+    #[serde(default)]
+    pub if_revision: Option<String>,
+}
+#[derive(Default, Clone, Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Search {
+    pub query: String,
+    pub kinds: Option<Vec<String>>,
+    pub limit: Option<usize>,
+    pub cursor: Option<String>,
+    pub since: Option<String>,
+    pub if_revision: Option<String>,
+}
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Fetch {
+    pub id: String,
+    #[serde(default)]
+    pub if_revision: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -195,12 +247,18 @@ pub enum ToolRequest {
     ListProjects(Page),
     GetDailyCheck(Check),
     ProposeMemory(Proposal),
+    TranscriptSlice(TranscriptSlice),
+    Card(Card),
+    Search(Search),
+    Fetch(Fetch),
 }
 
 pub enum BackendResponse {
     Rows {
         rows: Vec<(String, Value)>,
         warnings: Vec<String>,
+        /// RFC 3339 watermark covering every returned row, for the next `since` argument.
+        next_since: Option<String>,
     },
     Data {
         data: Value,
@@ -372,6 +430,30 @@ fn validate_proposal(a: &Proposal) -> ToolResult<()> {
     Ok(())
 }
 
+/// Content revision binding the returned data to the scope and grant revision.
+pub fn revision_of(data: &Value, access: &Access) -> String {
+    let mut h = blake3::Hasher::new();
+    h.update(b"tool-revision/v1 ");
+    h.update(data.to_string().as_bytes());
+    h.update(b" ");
+    h.update(access.scope.hash().as_bytes());
+    h.update(b" ");
+    h.update(access.grant_revision.as_deref().unwrap_or("").as_bytes());
+    h.finalize().to_hex().to_string()
+}
+
+pub fn since_time(
+    value: Option<&str>,
+) -> ToolResult<Option<chrono::DateTime<chrono::FixedOffset>>> {
+    value
+        .map(|v| {
+            chrono::DateTime::parse_from_rfc3339(v).map_err(|_| {
+                ToolError::new("since must be an RFC 3339 timestamp with a time zone.")
+            })
+        })
+        .transpose()
+}
+
 /// Parses, validates, executes, pages, caps, and envelopes one catalog tool.
 pub fn call(
     backend: &dyn ToolBackend,
@@ -380,6 +462,10 @@ pub fn call(
     access: &Access,
 ) -> ToolResult<Value> {
     let _prepared = backend.prepare(name, access)?;
+    let if_revision = arguments
+        .get("if_revision")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
     let filters = filter_key(name, &arguments);
     let tag = if access.scope == ToolScope::AllMeetings && access.grant_revision.is_none() {
         filters
@@ -438,21 +524,79 @@ pub fn call(
             validate_proposal(&a)?;
             (ToolRequest::ProposeMemory(a), None)
         }
+        "transcript_slice" => {
+            let a: TranscriptSlice = args(arguments)?;
+            if a.from_ms > a.to_ms {
+                return Err("from_ms must not exceed to_ms.".into());
+            }
+            (ToolRequest::TranscriptSlice(a), None)
+        }
+        "card" => {
+            let a: Card = args(arguments)?;
+            if !matches!(
+                a.kind.as_str(),
+                "meeting" | "person" | "organization" | "project" | "task"
+            ) {
+                return Err("kind must be meeting, person, organization, project or task.".into());
+            }
+            (ToolRequest::Card(a), None)
+        }
+        "search" => {
+            let a: Search = args(arguments)?;
+            if a.query.trim().is_empty() {
+                return Err("search needs a non-empty query.".into());
+            }
+            if a.kinds.as_ref().is_some_and(|kinds| {
+                kinds.is_empty()
+                    || kinds.iter().any(|k| {
+                        !matches!(
+                            k.as_str(),
+                            "meeting" | "person" | "organization" | "project" | "task"
+                        )
+                    })
+            }) {
+                return Err(
+                    "kinds must be a non-empty subset of meeting, person, organization, project, task."
+                        .into(),
+                );
+            }
+            let paging = (a.limit, a.cursor.clone());
+            (ToolRequest::Search(a), Some(paging))
+        }
+        "fetch" => (ToolRequest::Fetch(args(arguments)?), None),
         _ => return Err("Unknown tool. Call tools/list for the available tool names.".into()),
     };
     let response = backend.execute(request, access)?;
-    let (data, warnings) = match (response, paging) {
-        (BackendResponse::Rows { rows, warnings }, Some((limit, cursor))) => {
+    let (mut data, warnings) = match (response, paging) {
+        (
+            BackendResponse::Rows {
+                rows,
+                warnings,
+                next_since,
+            },
+            Some((limit, cursor)),
+        ) => {
             let mut value = page(rows, limit, cursor.as_deref(), &tag)?;
             if let Some((scope, review_required)) = memory_scope {
                 value["scope"] = json!(scope);
                 value["reviewRequired"] = json!(review_required);
+            }
+            if let Some(next_since) = next_since {
+                value["nextSince"] = json!(next_since);
             }
             (value, warnings)
         }
         (BackendResponse::Data { data, warnings }, None) => (data, warnings),
         _ => return Err("MCP backend returned the wrong response shape.".into()),
     };
+    if name != "propose_memory" {
+        let revision = revision_of(&data, access);
+        if if_revision.as_deref() == Some(revision.as_str()) {
+            data = json!({"notModified": true, "revision": revision});
+        } else {
+            data["revision"] = json!(revision);
+        }
+    }
     envelope(data, warnings)
 }
 
@@ -472,6 +616,7 @@ mod tests {
             Ok(BackendResponse::Rows {
                 rows: (0..3).map(|n| (format!("{n}"), json!({"id":n}))).collect(),
                 warnings: Vec::new(),
+                next_since: None,
             })
         }
     }
@@ -492,9 +637,34 @@ mod tests {
                 "get_memory",
                 "list_projects",
                 "get_daily_check",
-                "propose_memory"
+                "propose_memory",
+                "transcript_slice",
+                "card",
+                "search",
+                "fetch",
             ]
         );
+    }
+
+    #[test]
+    fn conditional_reads_echo_revisions_and_short_circuit_matching_tokens() {
+        let access = Access::local_all();
+        let first = call(&Backend, "list_meetings", json!({}), &access).unwrap();
+        let revision = first["data"]["revision"].as_str().unwrap();
+        assert!(!revision.is_empty());
+        let second = call(
+            &Backend,
+            "list_meetings",
+            json!({"if_revision": revision}),
+            &access,
+        )
+        .unwrap();
+        assert_eq!(second["data"]["notModified"], json!(true));
+        assert_eq!(second["data"]["revision"], json!(revision));
+        assert!(second["data"].get("items").is_none());
+        let scoped = Access::scoped(ToolScope::Project("project-a".into()));
+        let other = call(&Backend, "list_meetings", json!({}), &scoped).unwrap();
+        assert_ne!(other["data"]["revision"].as_str().unwrap(), revision);
     }
 
     #[test]

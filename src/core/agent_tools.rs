@@ -7,7 +7,9 @@ use meetings_tools::{
 };
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
 use std::sync::RwLock;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 fn read<T>(result: std::io::Result<T>) -> Result<T, String> {
     result.map_err(|_| "Could not read merged app state. Check folder permissions and incomplete or corrupt local journals, then retry. No inputs were replaced.".into())
@@ -292,21 +294,645 @@ impl ToolBackend for LocalBackend {
             }
             ToolRequest::GetMeeting(a) => meeting_data(&a, access),
             ToolRequest::ListTasks(a) => task_rows(&a, access),
-            ToolRequest::ListTeams(_) => team_rows(access),
+            ToolRequest::ListTeams(a) => team_rows(&a, access),
             ToolRequest::GetMemory(a) => memory_rows(&a, access),
-            ToolRequest::ListProjects(_) => project_rows(access),
+            ToolRequest::ListProjects(a) => project_rows(&a, access),
             ToolRequest::GetDailyCheck(a) => daily_check_data(&a, access),
             ToolRequest::ProposeMemory(a) => propose_memory_data(&a, access),
+            ToolRequest::TranscriptSlice(a) => transcript_slice_data(&a, access),
+            ToolRequest::Card(a) => card_data(&a, access),
+            ToolRequest::Search(a) => search_rows(&a, access),
+            ToolRequest::Fetch(a) => fetch_data(&a, access),
         }
     }
+}
+
+/// Counts single-meeting transcript loads made by transcript_slice, visible to tests.
+static TRANSCRIPT_SLICE_LOADS: AtomicU64 = AtomicU64::new(0);
+
+/// Total number of transcripts transcript_slice has loaded in this process.
+pub fn transcript_slice_loads() -> u64 {
+    TRANSCRIPT_SLICE_LOADS.load(Ordering::Relaxed)
+}
+
+/// Locates one meeting folder by id without scanning transcripts: the local
+/// meetings folder first, then peer device folders in sorted order, matching scan order.
+fn meeting_folder(id: &str) -> Option<PathBuf> {
+    if id.is_empty() || id.contains(['/', '\\', ':']) {
+        return None;
+    }
+    let direct = meetings_dir().join(id);
+    if direct.is_dir() {
+        return Some(direct);
+    }
+    let mut devices: Vec<PathBuf> = std::fs::read_dir(peers_dir())
+        .ok()?
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.is_dir())
+        .collect();
+    devices.sort();
+    for device in devices {
+        let candidate = device.join(id);
+        if candidate.is_dir() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+fn not_suppressed(id: &str) -> ToolResult<bool> {
+    let suppressed = meeting_delete::suppressed_ids(&state_dir())
+        .map_err(|_| ToolError::new("Could not read merged app state. Check folder permissions and incomplete or corrupt local journals, then retry."))?;
+    Ok(!suppressed.contains(id))
+}
+
+/// Newest modification time across the files that make up one meeting's content.
+fn meeting_changed(m: &Meeting) -> Option<chrono::DateTime<chrono::Utc>> {
+    [
+        "manifest.json",
+        "english-summary.json",
+        "english-transcript.md",
+        "notes.md",
+        "tasks.json",
+    ]
+    .iter()
+    .filter_map(|file| std::fs::metadata(m.folder.join(file)).ok())
+    .filter_map(|meta| meta.modified().ok())
+    .max()
+    .map(chrono::DateTime::from)
+}
+
+fn file_changed(path: &Path) -> Option<chrono::DateTime<chrono::Utc>> {
+    std::fs::metadata(path)
+        .ok()
+        .and_then(|meta| meta.modified().ok())
+        .map(chrono::DateTime::from)
+}
+
+/// Rows whose change time is unknown are kept: a watermark must never hide data.
+fn changed_after(
+    changed: Option<chrono::DateTime<chrono::Utc>>,
+    since: Option<chrono::DateTime<chrono::FixedOffset>>,
+) -> bool {
+    match (changed, since) {
+        (Some(changed), Some(since)) => changed > since,
+        _ => true,
+    }
+}
+
+fn rfc3339(time: chrono::DateTime<chrono::Utc>) -> String {
+    time.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
+/// Watermark for the next `since` argument: the newest change across the filtered
+/// rows, or the incoming watermark when nothing matched. Empty unfiltered lists
+/// carry none, so identical calls keep one stable revision.
+fn next_since(
+    newest: Option<chrono::DateTime<chrono::Utc>>,
+    since: Option<chrono::DateTime<chrono::FixedOffset>>,
+) -> Option<String> {
+    if let Some(newest) = newest {
+        return Some(rfc3339(newest));
+    }
+    since.map(|since| since.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
+}
+
+/// Visible task id shared by list_tasks rows, search results and task cards.
+fn task_public_id(catalog: &Catalog, t: &TaskItem) -> String {
+    catalog.task(t)["id"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned()
+}
+
+fn find_task<'a>(catalog: &'a Catalog, id: &str) -> Option<&'a TaskItem> {
+    catalog
+        .tasks
+        .iter()
+        .find(|t| task_public_id(catalog, t) == id)
+        .or_else(|| {
+            catalog
+                .all_tasks
+                .iter()
+                .find(|t| task_public_id(catalog, t) == id)
+        })
+}
+
+/// People mentioned as participants in authorized meetings or listed in the people store.
+fn people_index(catalog: &Catalog, authorized: Option<&Authorized>) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    for meeting in &catalog.meetings {
+        if authorized.is_some_and(|auth| !auth.meeting(&meeting.id)) {
+            continue;
+        }
+        for person in &meeting.summary.people {
+            if !person.trim().is_empty() {
+                names.insert(person.trim().to_owned());
+            }
+        }
+    }
+    if let Ok(companies) = companies::Companies::load(&state_dir()) {
+        for key in companies.catalog.people.keys() {
+            // The store keys are normalized; recover a display name from participants when possible.
+            let display = names.iter().find(|name| people::key(name) == *key).cloned();
+            if let Some(display) = display {
+                names.insert(display);
+            }
+        }
+    }
+    names
+}
+
+fn person_card(
+    catalog: &Catalog,
+    authorized: Option<&Authorized>,
+    name: &str,
+) -> ToolResult<Value> {
+    let key = people::key(name);
+    let companies = companies::Companies::load(&state_dir()).unwrap_or_default();
+    let link = companies.catalog.people.get(&key);
+    let organization = link
+        .and_then(|link| link.company_id.as_ref())
+        .and_then(|id| companies.catalog.records.get(id))
+        .map(|company| company.name.clone());
+    let email = link.and_then(|link| link.email.clone());
+    let mut meetings = Vec::new();
+    for meeting in &catalog.meetings {
+        if authorized.is_some_and(|auth| !auth.meeting(&meeting.id)) {
+            continue;
+        }
+        if meeting
+            .summary
+            .people
+            .iter()
+            .any(|person| people::key(person) == key)
+        {
+            meetings.push(json!({"id": meeting.id, "title": meeting.title,
+                "date": meeting.started.map(|d| d.to_rfc3339()),
+                "citation": format!("[[{}]]", meeting.id)}));
+        }
+    }
+    if meetings.is_empty() && organization.is_none() && email.is_none() {
+        return Err(ToolError::new(
+            "Person not found. Use search with kinds [\"person\"] to obtain an id.",
+        ));
+    }
+    let count = meetings.len();
+    meetings.truncate(5);
+    Ok(
+        json!({"kind": "person", "id": key, "name": name, "organization": organization,
+        "email": email, "counts": {"meetings": count}, "recentMeetings": meetings}),
+    )
+}
+
+fn organization_card(
+    catalog: &Catalog,
+    authorized: Option<&Authorized>,
+    id: &str,
+) -> ToolResult<Value> {
+    let missing = || {
+        ToolError::new(
+            "Organization not found. Use search with kinds [\"organization\"] to obtain an id.",
+        )
+    };
+    let companies = companies::Companies::load(&state_dir()).map_err(|_| {
+        ToolError::new("Could not read merged app state. Check folder permissions and retry.")
+    })?;
+    let company = companies
+        .catalog
+        .records
+        .get(id)
+        .or_else(|| companies.find(id))
+        .ok_or_else(missing)?;
+    let people_in: Vec<Value> = companies
+        .catalog
+        .people
+        .iter()
+        .filter(|(_, link)| link.company_id.as_deref() == Some(company.id.as_str()))
+        .map(|(key, link)| {
+            let display = catalog
+                .meetings
+                .iter()
+                .filter(|m| authorized.is_none_or(|auth| auth.meeting(&m.id)))
+                .flat_map(|m| m.summary.people.iter())
+                .find(|person| people::key(person) == *key)
+                .cloned()
+                .unwrap_or_else(|| key.clone());
+            json!({"id": key, "name": display, "email": link.email})
+        })
+        .collect();
+    Ok(
+        json!({"kind": "organization", "id": company.id, "name": company.name,
+        "domain": company.domain, "aliases": company.aliases, "notes": company.notes,
+        "counts": {"people": people_in.len()}, "people": people_in}),
+    )
+}
+
+fn project_card(catalog: &Catalog, authorized: Option<&Authorized>, id: &str) -> ToolResult<Value> {
+    let missing =
+        || ToolError::new("Project not found. Use list_projects or search to obtain a name.");
+    let resolved = catalog.projects.resolve(id);
+    let known = project_names(&catalog.projects, &catalog.all_tasks)
+        .into_iter()
+        .chain(catalog.meetings.iter().filter_map(|m| catalog.project(m)))
+        .any(|name| name == resolved);
+    if !known {
+        return Err(missing());
+    }
+    let mut meetings = Vec::new();
+    for meeting in &catalog.meetings {
+        if authorized.is_some_and(|auth| !auth.meeting(&meeting.id)) {
+            continue;
+        }
+        if catalog.project(meeting).as_deref() == Some(resolved.as_str()) {
+            meetings.push(json!({"id": meeting.id, "title": meeting.title,
+                "date": meeting.started.map(|d| d.to_rfc3339()),
+                "citation": format!("[[{}]]", meeting.id)}));
+        }
+    }
+    let open_tasks = catalog
+        .tasks
+        .iter()
+        .filter(|t| {
+            !t.done
+                && t.project == resolved
+                && authorized.is_none_or(|auth| auth.meeting(&t.meeting_id))
+        })
+        .count();
+    let count = meetings.len();
+    meetings.truncate(5);
+    Ok(json!({"kind": "project", "id": resolved, "name": resolved,
+        "counts": {"meetings": count, "openTasks": open_tasks}, "recentMeetings": meetings}))
+}
+
+fn meeting_card(catalog: &Catalog, m: &Meeting) -> Value {
+    let people: Vec<&String> = m.summary.people.iter().take(10).collect();
+    json!({"kind": "meeting", "id": m.id, "title": m.title,
+        "date": m.started.map(|d| d.to_rfc3339()), "project": catalog.project(m),
+        "minutes": m.minutes, "uri": format!("meeting://{}", m.id),
+        "counts": {"tasks": catalog.tasks.iter().filter(|t| t.meeting_id == m.id).count(),
+            "decisions": m.points().filter(|p| p.kind == "decided").count(),
+            "participants": m.summary.people.len()},
+        "people": people, "citations": [format!("[[{}]]", m.id)]})
+}
+
+fn task_card(catalog: &Catalog, authorized: Option<&Authorized>, id: &str) -> ToolResult<Value> {
+    let missing = || ToolError::new("Task not found. Use list_tasks or search to obtain an id.");
+    let task = find_task(catalog, id).ok_or_else(missing)?;
+    if authorized.is_some_and(|auth| !auth.meeting(&task.meeting_id)) {
+        return Err(missing());
+    }
+    let mut value = catalog.task(task);
+    value["kind"] = json!("task");
+    let meeting = catalog.meetings.iter().find(|m| m.id == task.meeting_id);
+    value["meeting"] = meeting.map_or(
+        Value::Null,
+        |m| json!({"id": m.id, "title": m.title, "citation": format!("[[{}]]", m.id)}),
+    );
+    Ok(value)
+}
+
+fn feature_on(feature: Feature, settings: &str) -> ToolResult<()> {
+    let config = Config::load_in(&state_dir())
+        .map_err(|e| ToolError::new(format!("Could not read feature settings: {e}")))?;
+    if config.features.enabled(feature) {
+        Ok(())
+    } else {
+        Err(ToolError::new(format!(
+            "{} is off. Turn it on in {settings}.",
+            feature.name()
+        )))
+    }
+}
+
+fn card_data(a: &meetings_tools::Card, access: &Access) -> ToolResult<BackendResponse> {
+    let catalog = Catalog::load()?;
+    let authorized = authorize(access, &catalog)?;
+    let authorized = authorized.as_ref();
+    let warnings = catalog.warnings.clone();
+    let data = match a.kind.as_str() {
+        "meeting" => {
+            let missing = || {
+                ToolError::new(
+                    "Meeting not found. Use search_meetings or list_meetings to obtain an id.",
+                )
+            };
+            let m = catalog
+                .meetings
+                .iter()
+                .find(|m| m.id == a.id)
+                .filter(|m| authorized.is_none_or(|auth| auth.meeting(&m.id)))
+                .ok_or_else(missing)?;
+            meeting_card(&catalog, m)
+        }
+        "person" => {
+            feature_on(Feature::People, "Settings > Experimental features")?;
+            let name = people_index(&catalog, authorized)
+                .into_iter()
+                .find(|name| people::key(name) == a.id || *name == a.id)
+                .ok_or_else(|| {
+                    ToolError::new(
+                        "Person not found. Use search with kinds [\"person\"] to obtain an id.",
+                    )
+                })?;
+            person_card(&catalog, authorized, &name)?
+        }
+        "organization" => {
+            feature_on(Feature::People, "Settings > Experimental features")?;
+            organization_card(&catalog, authorized, &a.id)?
+        }
+        "project" => {
+            feature_on(Feature::Projects, "Settings > Experimental features")?;
+            project_card(&catalog, authorized, &a.id)?
+        }
+        "task" => {
+            feature_on(Feature::Tasks, "Settings > General")?;
+            task_card(&catalog, authorized, &a.id)?
+        }
+        _ => return Err("kind must be meeting, person, organization, project or task.".into()),
+    };
+    Ok(BackendResponse::Data { data, warnings })
+}
+
+fn search_rows(a: &meetings_tools::Search, access: &Access) -> ToolResult<BackendResponse> {
+    let since = meetings_tools::since_time(a.since.as_deref())?;
+    let catalog = Catalog::load()?;
+    let authorized = authorize(access, &catalog)?;
+    let warnings = catalog.warnings.clone();
+    let query = a.query.trim();
+    let kinds: BTreeSet<&str> = a
+        .kinds
+        .as_ref()
+        .map(|kinds| kinds.iter().map(String::as_str).collect())
+        .unwrap_or_else(|| {
+            ["meeting", "person", "organization", "project", "task"]
+                .into_iter()
+                .collect()
+        });
+    let mut rows: Vec<(String, Value)> = Vec::new();
+    let mut newest = None;
+    if kinds.contains("meeting") {
+        for m in &catalog.meetings {
+            if authorized.as_ref().is_some_and(|auth| !auth.meeting(&m.id)) {
+                continue;
+            }
+            if m.search_hit(query).is_none() {
+                continue;
+            }
+            let changed = meeting_changed(m);
+            if !changed_after(changed, since) {
+                continue;
+            }
+            newest = newest.max(changed);
+            rows.push((
+                format!("meeting:{}", m.id),
+                json!({"id": format!("meeting:{}", m.id), "kind": "meeting", "title": m.title,
+                    "date": m.started.map(|d| d.to_rfc3339()), "uri": format!("meeting://{}", m.id)}),
+            ));
+        }
+    }
+    if kinds.contains("person") {
+        for name in people_index(&catalog, authorized.as_ref()) {
+            if super::search::match_ranges(&name, query).is_empty() {
+                continue;
+            }
+            let key = people::key(&name);
+            rows.push((
+                format!("person:{key}"),
+                json!({"id": format!("person:{key}"), "kind": "person", "title": name,
+                    "uri": format!("person://{key}")}),
+            ));
+        }
+    }
+    if kinds.contains("organization")
+        && let Ok(companies) = companies::Companies::load(&state_dir())
+    {
+        for company in companies.catalog.records.values() {
+            let text = format!(
+                "{}\n{}\n{}",
+                company.name,
+                company.domain.as_deref().unwrap_or(""),
+                company.aliases.join("\n")
+            );
+            if super::search::match_ranges(&text, query).is_empty() {
+                continue;
+            }
+            rows.push((
+                format!("organization:{}", company.id),
+                json!({"id": format!("organization:{}", company.id), "kind": "organization",
+                        "title": company.name, "uri": format!("organization://{}", company.id)}),
+            ));
+        }
+    }
+    if kinds.contains("project") {
+        let mut names = project_names(&catalog.projects, &catalog.all_tasks);
+        names.extend(catalog.meetings.iter().filter_map(|m| catalog.project(m)));
+        if let Some(auth) = &authorized {
+            let scoped: BTreeSet<String> = catalog
+                .meetings
+                .iter()
+                .filter(|m| auth.meeting(&m.id))
+                .filter_map(|m| catalog.project(m))
+                .collect();
+            names.retain(|n| scoped.contains(n));
+        }
+        names.sort();
+        names.dedup();
+        for name in names {
+            if super::search::match_ranges(&name, query).is_empty() {
+                continue;
+            }
+            rows.push((
+                format!("project:{name}"),
+                json!({"id": format!("project:{name}"), "kind": "project", "title": name,
+                    "uri": format!("project://{name}")}),
+            ));
+        }
+    }
+    if kinds.contains("task") {
+        for t in &catalog.tasks {
+            if authorized
+                .as_ref()
+                .is_some_and(|auth| !auth.meeting(&t.meeting_id))
+            {
+                continue;
+            }
+            let text = format!("{}\n{}\n{}", t.title, t.task, t.description);
+            if super::search::match_ranges(&text, query).is_empty() {
+                continue;
+            }
+            let changed = catalog
+                .meetings
+                .iter()
+                .find(|m| m.id == t.meeting_id)
+                .and_then(meeting_changed);
+            if !changed_after(changed, since) {
+                continue;
+            }
+            newest = newest.max(changed);
+            let id = task_public_id(&catalog, t);
+            rows.push((
+                format!("task:{id}"),
+                json!({"id": format!("task:{id}"), "kind": "task", "title": t.title,
+                    "meeting_id": t.meeting_id, "uri": format!("task://{id}")}),
+            ));
+        }
+    }
+    rows.sort_by(|a, b| a.0.cmp(&b.0));
+    rows.dedup_by(|a, b| a.0 == b.0);
+    Ok(BackendResponse::Rows {
+        rows,
+        warnings,
+        next_since: next_since(newest, since),
+    })
+}
+
+fn fetch_data(a: &meetings_tools::Fetch, access: &Access) -> ToolResult<BackendResponse> {
+    let (kind, id) = match a.id.split_once(':') {
+        Some((kind, id))
+            if matches!(
+                kind,
+                "meeting" | "person" | "organization" | "project" | "task"
+            ) =>
+        {
+            (kind.to_owned(), id.to_owned())
+        }
+        _ => ("meeting".to_owned(), a.id.clone()),
+    };
+    let catalog = Catalog::load()?;
+    let authorized = authorize(access, &catalog)?;
+    let warnings = catalog.warnings.clone();
+    if kind == "meeting" {
+        let missing = || {
+            ToolError::new(
+                "Meeting not found. Use search_meetings or list_meetings to obtain an id.",
+            )
+        };
+        let m = catalog
+            .meetings
+            .iter()
+            .find(|m| m.id == id)
+            .filter(|m| authorized.as_ref().is_none_or(|auth| auth.meeting(&m.id)))
+            .ok_or_else(missing)?;
+        let text = format!(
+            "{}\n{}\n{}\n{}",
+            m.title,
+            m.summary.texts().collect::<Vec<_>>().join("\n"),
+            m.notes,
+            m.transcript_raw
+        );
+        return Ok(BackendResponse::Data {
+            data: json!({"id": format!("meeting:{}", m.id), "kind": "meeting", "title": m.title,
+                "uri": format!("meeting://{}", m.id), "text": text}),
+            warnings,
+        });
+    }
+    let card = card_data(
+        &meetings_tools::Card {
+            kind: kind.clone(),
+            id: id.clone(),
+            if_revision: None,
+        },
+        access,
+    )?;
+    let BackendResponse::Data { data, .. } = card else {
+        return Err("MCP backend returned the wrong response shape.".into());
+    };
+    let title = data["title"]
+        .as_str()
+        .or_else(|| data["name"].as_str())
+        .unwrap_or("")
+        .to_owned();
+    Ok(BackendResponse::Data {
+        data: json!({"id": format!("{kind}:{id}"), "kind": kind, "title": title,
+            "uri": format!("{kind}://{id}"), "text": data.to_string(), "card": data}),
+        warnings,
+    })
+}
+
+fn transcript_slice_data(
+    a: &meetings_tools::TranscriptSlice,
+    access: &Access,
+) -> ToolResult<BackendResponse> {
+    let missing = || {
+        ToolError::new("Meeting not found. Use search_meetings or list_meetings to obtain an id.")
+    };
+    // AllMeetings and a matching Meeting scope need no device-wide scan: scope
+    // resolution for a single existing meeting is the load itself, fail closed.
+    let direct = match &access.scope {
+        ToolScope::AllMeetings => true,
+        ToolScope::Meeting(id) => id == &a.id,
+        _ => false,
+    };
+    let warnings;
+    let meeting = if direct {
+        warnings = Vec::new();
+        if !not_suppressed(&a.id)? {
+            return Err(missing());
+        }
+        let folder = meeting_folder(&a.id).ok_or_else(missing)?;
+        TRANSCRIPT_SLICE_LOADS.fetch_add(1, Ordering::Relaxed);
+        Meeting::load(&folder).map_err(|_| missing())?
+    } else {
+        let catalog = Catalog::load()?;
+        warnings = catalog.warnings.clone();
+        let authorized = authorize(access, &catalog)?;
+        let authorized = authorized.ok_or("Could not resolve the access scope.")?;
+        if !authorized.meeting(&a.id) {
+            return Err(missing());
+        }
+        catalog
+            .meetings
+            .iter()
+            .find(|m| m.id == a.id)
+            .ok_or_else(missing)?
+            .clone()
+    };
+    let speaker = a.speaker.as_deref().map(str::to_lowercase);
+    let mut lines = Vec::new();
+    let mut bytes = 0;
+    let mut truncated = false;
+    for line in meeting.lines.iter() {
+        let Some(seconds) = line.seconds else {
+            continue;
+        };
+        let at_ms = seconds.saturating_mul(1000);
+        if at_ms < a.from_ms || at_ms > a.to_ms {
+            continue;
+        }
+        if speaker
+            .as_ref()
+            .is_some_and(|s| !line.who.to_lowercase().contains(s))
+        {
+            continue;
+        }
+        if bytes + line.text.len() > meetings_tools::TEXT_BYTES && !lines.is_empty() {
+            truncated = true;
+            break;
+        }
+        bytes += line.text.len();
+        let (h, m, sec) = (seconds / 3600, (seconds % 3600) / 60, seconds % 60);
+        lines.push(
+            json!({"at_ms": at_ms, "speaker": line.who, "text": line.text,
+            "citation": format!("[[{}@{:02}:{:02}:{:02}]]", meeting.id, h, m, sec)}),
+        );
+    }
+    Ok(BackendResponse::Data {
+        data: json!({"id": meeting.id, "from_ms": a.from_ms, "to_ms": a.to_ms,
+            "lines": lines, "truncated": truncated}),
+        warnings,
+    })
 }
 
 fn meetings_rows(a: &meetings_tools::Filter, access: &Access) -> ToolResult<BackendResponse> {
     let from = date_bound(a.from.as_deref())?;
     let to = date_bound(a.to.as_deref())?;
+    let since = meetings_tools::since_time(a.since.as_deref())?;
     let catalog = Catalog::load()?;
     let authorized = authorize(access, &catalog)?;
     let mut rows = Vec::new();
+    let mut newest = None;
     for m in &catalog.meetings {
         if authorized.as_ref().is_some_and(|auth| !auth.meeting(&m.id))
             || !in_range(m, &from, &to)
@@ -349,6 +975,11 @@ fn meetings_rows(a: &meetings_tools::Filter, access: &Access) -> ToolResult<Back
         } else {
             None
         };
+        let changed = meeting_changed(m);
+        if !changed_after(changed, since) {
+            continue;
+        }
+        newest = newest.max(changed);
         let mut value = catalog.metadata(m);
         if let Some(s) = snippet {
             value["snippet"] = json!(s);
@@ -358,6 +989,7 @@ fn meetings_rows(a: &meetings_tools::Filter, access: &Access) -> ToolResult<Back
     Ok(BackendResponse::Rows {
         rows,
         warnings: catalog.warnings,
+        next_since: next_since(newest, since),
     })
 }
 
@@ -406,8 +1038,10 @@ fn meeting_data(a: &meetings_tools::GetMeeting, access: &Access) -> ToolResult<B
 
 fn task_rows(a: &meetings_tools::Tasks, access: &Access) -> ToolResult<BackendResponse> {
     let status = a.status.as_deref().unwrap_or("open");
+    let since = meetings_tools::since_time(a.since.as_deref())?;
     let catalog = Catalog::load()?;
     let authorized = authorize(access, &catalog)?;
+    let mut newest = None;
     let mut rows: Vec<_> = catalog
         .tasks
         .iter()
@@ -421,6 +1055,22 @@ fn task_rows(a: &meetings_tools::Tasks, access: &Access) -> ToolResult<BackendRe
                     .as_ref()
                     .is_none_or(|p| t.project == catalog.projects.resolve(p))
                 && a.meeting_id.as_ref().is_none_or(|id| t.meeting_id == *id)
+        })
+        .filter(|t| {
+            let changed = if t.manual {
+                None
+            } else {
+                catalog
+                    .meetings
+                    .iter()
+                    .find(|m| m.id == t.meeting_id)
+                    .and_then(meeting_changed)
+            };
+            let keep = changed_after(changed, since);
+            if keep {
+                newest = newest.max(changed);
+            }
+            keep
         })
         .map(|t| {
             let v = catalog.task(t);
@@ -436,32 +1086,48 @@ fn task_rows(a: &meetings_tools::Tasks, access: &Access) -> ToolResult<BackendRe
     Ok(BackendResponse::Rows {
         rows,
         warnings: catalog.warnings,
+        next_since: next_since(newest, since),
     })
 }
 
-fn team_rows(access: &Access) -> ToolResult<BackendResponse> {
+fn team_rows(a: &meetings_tools::Page, access: &Access) -> ToolResult<BackendResponse> {
+    let since = meetings_tools::since_time(a.since.as_deref())?;
     if ask_scope_of(&access.scope).is_some() {
         let catalog = Catalog::load()?;
         authorize(access, &catalog)?;
         return Ok(BackendResponse::Rows {
             rows: Vec::new(),
             warnings: catalog.warnings,
+            next_since: next_since(None, since),
         });
     }
     let teams = read(TaskStore::default().load_teams())?;
+    let changed = file_changed(&state_dir().join("teams.json"));
+    let keep = changed_after(changed, since);
     let mut rows: Vec<_> = teams
         .teams
         .into_iter()
+        .filter(|_| keep)
         .map(|t| (t.name.clone(), json!(t)))
         .collect();
     rows.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(BackendResponse::Rows {
         rows,
         warnings: Vec::new(),
+        next_since: next_since(keep.then_some(changed).flatten(), since),
+    })
+}
+
+fn memory_changed_text(value: Option<&str>) -> Option<chrono::DateTime<chrono::Utc>> {
+    value.and_then(|text| {
+        chrono::DateTime::parse_from_rfc3339(text)
+            .ok()
+            .map(|time| time.with_timezone(&chrono::Utc))
     })
 }
 
 fn memory_rows(a: &meetings_tools::Memory, access: &Access) -> ToolResult<BackendResponse> {
+    let since = meetings_tools::since_time(a.since.as_deref())?;
     let store = MemoryStore::default();
     let (file, company) = read(store.snapshot())?;
     let warnings = super::sync_state::reconcile(&state_dir());
@@ -477,6 +1143,11 @@ fn memory_rows(a: &meetings_tools::Memory, access: &Access) -> ToolResult<Backen
     };
     let mut rows: Vec<(String, Value)> = match a.scope.as_str() {
         "company" if authorized.is_some() => Vec::new(),
+        "company"
+            if !changed_after(file_changed(&state_dir().join("memory/company.md")), since) =>
+        {
+            Vec::new()
+        }
         "company" => company
             .split("\n\n")
             .enumerate()
@@ -508,6 +1179,7 @@ fn memory_rows(a: &meetings_tools::Memory, access: &Access) -> ToolResult<Backen
             .records
             .into_iter()
             .filter(|r| r.status != RecordStatus::Forgotten)
+            .filter(|r| changed_after(memory_changed_text(Some(&r.updated_at)), since))
             .filter(|r| {
                 authorized
                     .as_ref()
@@ -517,6 +1189,7 @@ fn memory_rows(a: &meetings_tools::Memory, access: &Access) -> ToolResult<Backen
             .collect(),
         "proposals" => read(store.list_proposals())?
             .into_iter()
+            .filter(|p| changed_after(memory_changed_text(Some(&p.created_at)), since))
             .filter(|p| {
                 authorized.as_ref().is_none_or(|(catalog, auth)| {
                     let references: Vec<_> = p
@@ -554,10 +1227,20 @@ fn memory_rows(a: &meetings_tools::Memory, access: &Access) -> ToolResult<Backen
         });
     }
     rows.sort_by(|a, b| a.0.cmp(&b.0));
-    Ok(BackendResponse::Rows { rows, warnings })
+    let newest = ["memory/records.json", "memory/company.md"]
+        .iter()
+        .filter_map(|file| file_changed(&state_dir().join(file)))
+        .max()
+        .filter(|_| !rows.is_empty());
+    Ok(BackendResponse::Rows {
+        rows,
+        warnings,
+        next_since: next_since(newest, since),
+    })
 }
 
-fn project_rows(access: &Access) -> ToolResult<BackendResponse> {
+fn project_rows(a: &meetings_tools::Page, access: &Access) -> ToolResult<BackendResponse> {
+    let since = meetings_tools::since_time(a.since.as_deref())?;
     let catalog = Catalog::load()?;
     let authorized = authorize(access, &catalog)?;
     let mut names = project_names(&catalog.projects, &catalog.all_tasks);
@@ -573,13 +1256,17 @@ fn project_rows(access: &Access) -> ToolResult<BackendResponse> {
     }
     names.sort();
     names.dedup();
+    let changed = file_changed(&state_dir().join("projects.json"));
+    let keep = changed_after(changed, since);
     let rows = names
         .into_iter()
+        .filter(|_| keep)
         .map(|n| (n.clone(), json!({"name":n})))
         .collect();
     Ok(BackendResponse::Rows {
         rows,
         warnings: catalog.warnings,
+        next_since: next_since(keep.then_some(changed).flatten(), since),
     })
 }
 

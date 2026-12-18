@@ -1,0 +1,363 @@
+use meetings_tools::{Access, ToolScope};
+use serde_json::{Value, json};
+use sidenote::core::agent_tools;
+use sidenote::mcp::cli::call_json;
+use std::fs;
+use std::path::Path;
+
+mod common;
+use common::Scoped;
+
+fn write(path: &Path, text: &str) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, text).unwrap();
+}
+
+fn meeting(folder: &Path, title: &str, canary: &str, project: Option<&str>) {
+    fs::create_dir_all(folder).unwrap();
+    write(
+        &folder.join("manifest.json"),
+        r#"{"status":"complete","created_at_ms":1767225600000,"ended_at_ms":1767229200000}"#,
+    );
+    write(
+        &folder.join("english-summary.json"),
+        &json!({"title":title,"people":["Alex Chen"],"context":[canary],
+            "topics":[{"title":"Decisions","points":[{"type":"decided","text":"Ship the beta","who":"Alex Chen","at":["00:01"]}]}],
+            "todo":[{"id":"first","task":"Send release","title":"Send release","description":"Include changelog","owner":"A C","status":"todo","at":["00:02"]}]})
+        .to_string(),
+    );
+    write(
+        &folder.join("english-transcript.md"),
+        "[00:01:00.000] Alex_Chen (English): We should ship the beta.\n[00:02:00.000] Maya (English): I will send the release.\n",
+    );
+    write(&folder.join("notes.md"), "Synthetic typed notes\n");
+    if let Some(project) = project {
+        write(
+            &folder.join("tasks.json"),
+            &json!({"meeting_project":project,"tasks":[{"i":0,"project":project,"mine":true}]})
+                .to_string(),
+        );
+    }
+}
+
+fn fixture() -> Scoped {
+    let scoped = common::scoped();
+    let state = sidenote::core::state_dir();
+    let meetings = sidenote::core::meetings_dir();
+    meeting(
+        &meetings.join("100-1"),
+        "Alpha review",
+        "CANARY_ALPHA",
+        Some("Launch"),
+    );
+    meeting(&meetings.join("200-1"), "Beta review", "CANARY_BETA", None);
+    write(
+        &state.join("projects.json"),
+        r#"{"projects":["Launch"],"meeting_projects":{"100-1":"Launch"}}"#,
+    );
+    write(
+        &state.join("teams.json"),
+        r#"{"teams":[{"name":"Design","members":["Alex Chen"],"aliases":{"A C":"Alex Chen"}}]}"#,
+    );
+    let alex_key = sidenote::core::people::key("Alex Chen");
+    write(
+        &state.join("companies.json"),
+        &json!({"catalog":{"records":{"org-1":{"id":"org-1","name":"Acme","domain":"acme.example","aliases":[],"notes":"CANARY_ORG"}},"people":{alex_key:{"company_id":"org-1","email":"alex@acme.example"}},"migrated":true},"undo":null}).to_string(),
+    );
+    write(
+        &state.join("config.json"),
+        r#"{"version":1,"features":{"memory":true,"daily_check":true,"people":true,"projects":true,"tasks":true},"notes":{}}"#,
+    );
+    scoped
+}
+
+fn data(result: &Value) -> &Value {
+    &result["data"]
+}
+
+#[test]
+fn transcript_slice_returns_timed_lines_with_citations_and_loads_one_transcript() {
+    let _tmp = fixture();
+    let before = agent_tools::transcript_slice_loads();
+    let result = agent_tools::call(
+        "transcript_slice",
+        json!({"id":"100-1","from_ms":0,"to_ms":90000}),
+    )
+    .unwrap();
+    let lines = data(&result)["lines"].as_array().unwrap();
+    assert_eq!(lines.len(), 1, "{result}");
+    assert_eq!(lines[0]["at_ms"], 60000);
+    assert_eq!(lines[0]["speaker"], "Alex Chen");
+    assert!(lines[0]["text"].as_str().unwrap().contains("ship the beta"));
+    assert_eq!(lines[0]["citation"], "[[100-1@00:01:00]]");
+    assert_eq!(
+        agent_tools::transcript_slice_loads() - before,
+        1,
+        "exactly one transcript load"
+    );
+
+    let speaker = agent_tools::call(
+        "transcript_slice",
+        json!({"id":"100-1","from_ms":0,"to_ms":200000,"speaker":"maya"}),
+    )
+    .unwrap();
+    let lines = data(&speaker)["lines"].as_array().unwrap();
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0]["speaker"], "Maya");
+    assert_eq!(lines[0]["at_ms"], 120000);
+
+    assert!(
+        agent_tools::call(
+            "transcript_slice",
+            json!({"id":"100-1","from_ms":200000,"to_ms":100})
+        )
+        .is_err(),
+        "inverted range is rejected"
+    );
+    assert!(
+        agent_tools::call(
+            "transcript_slice",
+            json!({"id":"missing","from_ms":0,"to_ms":100})
+        )
+        .unwrap_err()
+        .contains("Meeting not found")
+    );
+}
+
+#[test]
+fn transcript_slice_is_scoped_fail_closed() {
+    let _tmp = fixture();
+    let alpha = sidenote::core::areas::project_id("Launch");
+    let scoped = Access::scoped(ToolScope::Project(alpha));
+    // 100-1 belongs to Launch, 200-1 does not.
+    let inside = call_json(
+        "transcript_slice",
+        json!({"id":"100-1","from_ms":0,"to_ms":200000}),
+        &scoped,
+    )
+    .unwrap();
+    assert_eq!(data(&inside)["lines"].as_array().unwrap().len(), 2);
+    let outside = call_json(
+        "transcript_slice",
+        json!({"id":"200-1","from_ms":0,"to_ms":200000}),
+        &scoped,
+    )
+    .unwrap_err();
+    assert!(outside.contains("Meeting not found"), "{outside}");
+    // A meeting-scoped client cannot read another meeting.
+    let meeting_scope = Access::scoped(ToolScope::Meeting("100-1".into()));
+    assert!(
+        call_json(
+            "transcript_slice",
+            json!({"id":"200-1","from_ms":0,"to_ms":10}),
+            &meeting_scope
+        )
+        .is_err()
+    );
+    // Under a matching Meeting scope no catalog scan is needed and exactly one transcript loads.
+    let before = agent_tools::transcript_slice_loads();
+    call_json(
+        "transcript_slice",
+        json!({"id":"100-1","from_ms":0,"to_ms":200000}),
+        &meeting_scope,
+    )
+    .unwrap();
+    assert_eq!(agent_tools::transcript_slice_loads() - before, 1);
+}
+
+#[test]
+fn search_and_fetch_roundtrip_across_kinds() {
+    let _tmp = fixture();
+    let result = agent_tools::call("search", json!({"query":"alpha"})).unwrap();
+    let items = data(&result)["items"].as_array().unwrap();
+    assert!(
+        items
+            .iter()
+            .any(|item| item["kind"] == "meeting" && item["id"] == "meeting:100-1"),
+        "{result}"
+    );
+    assert!(data(&result)["nextSince"].is_string());
+    assert!(data(&result)["revision"].is_string());
+
+    let people = agent_tools::call("search", json!({"query":"alex","kinds":["person"]})).unwrap();
+    let items = data(&people)["items"].as_array().unwrap();
+    assert!(
+        items.iter().any(|item| item["id"].as_str().unwrap()
+            == format!("person:{}", sidenote::core::people::key("Alex Chen"))),
+        "{people}"
+    );
+
+    let orgs =
+        agent_tools::call("search", json!({"query":"acme","kinds":["organization"]})).unwrap();
+    let items = data(&orgs)["items"].as_array().unwrap();
+    assert!(
+        items.iter().any(|item| item["id"] == "organization:org-1"),
+        "{orgs}"
+    );
+
+    let projects =
+        agent_tools::call("search", json!({"query":"launch","kinds":["project"]})).unwrap();
+    assert!(
+        data(&projects)["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["id"] == "project:Launch"),
+        "{projects}"
+    );
+
+    let tasks = agent_tools::call("search", json!({"query":"release","kinds":["task"]})).unwrap();
+    let items = data(&tasks)["items"].as_array().unwrap();
+    let task = items
+        .iter()
+        .find(|item| item["kind"] == "task")
+        .unwrap_or_else(|| panic!("{tasks}"));
+    let fetched = agent_tools::call("fetch", json!({"id": task["id"].as_str().unwrap()})).unwrap();
+    assert_eq!(data(&fetched)["kind"], "task", "{fetched}");
+
+    let meeting = agent_tools::call("fetch", json!({"id":"meeting:100-1"})).unwrap();
+    let text = data(&meeting)["text"].as_str().unwrap();
+    assert!(text.contains("ship the beta"), "{meeting}");
+    assert!(text.contains("Alpha review"));
+    // Bare meeting ids fetch as meetings.
+    let bare = agent_tools::call("fetch", json!({"id":"100-1"})).unwrap();
+    assert_eq!(data(&bare)["kind"], "meeting");
+    assert!(data(&meeting)["revision"].is_string());
+}
+
+#[test]
+fn search_is_scoped() {
+    let _tmp = fixture();
+    let alpha = sidenote::core::areas::project_id("Launch");
+    let scoped = Access::scoped(ToolScope::Project(alpha));
+    let result = call_json("search", json!({"query":"canary"}), &scoped).unwrap();
+    let items = data(&result)["items"].as_array().unwrap();
+    assert!(
+        items.iter().any(|item| item["id"] == "meeting:100-1"),
+        "{result}"
+    );
+    assert!(
+        !items.iter().any(|item| item["id"] == "meeting:200-1"),
+        "out-of-scope meeting must not appear: {result}"
+    );
+    let fetched = call_json("fetch", json!({"id":"meeting:200-1"}), &scoped).unwrap_err();
+    assert!(fetched.contains("Meeting not found"), "{fetched}");
+}
+
+#[test]
+fn cards_cover_all_kinds() {
+    let _tmp = fixture();
+    let meeting = agent_tools::call("card", json!({"kind":"meeting","id":"100-1"})).unwrap();
+    let card = data(&meeting);
+    assert_eq!(card["title"], "Alpha review", "{meeting}");
+    assert_eq!(card["counts"]["decisions"], 1);
+    assert_eq!(card["counts"]["participants"], 1);
+    assert_eq!(card["project"], "Launch");
+    assert_eq!(card["citations"][0], "[[100-1]]");
+
+    let person = agent_tools::call(
+        "card",
+        json!({"kind":"person","id":sidenote::core::people::key("Alex Chen")}),
+    )
+    .unwrap();
+    let card = data(&person);
+    assert_eq!(card["name"], "Alex Chen", "{person}");
+    assert_eq!(card["organization"], "Acme");
+    assert_eq!(card["email"], "alex@acme.example");
+    assert!(card["counts"]["meetings"].as_u64().unwrap() >= 2);
+
+    let org = agent_tools::call("card", json!({"kind":"organization","id":"org-1"})).unwrap();
+    let card = data(&org);
+    assert_eq!(card["name"], "Acme", "{org}");
+    assert_eq!(card["domain"], "acme.example");
+    assert_eq!(card["counts"]["people"], 1);
+
+    let project = agent_tools::call("card", json!({"kind":"project","id":"Launch"})).unwrap();
+    let card = data(&project);
+    assert_eq!(card["counts"]["meetings"], 1, "{project}");
+    assert_eq!(card["counts"]["openTasks"], 1);
+
+    let tasks = agent_tools::call("list_tasks", json!({})).unwrap();
+    let id = data(&tasks)["items"][0]["id"].as_str().unwrap().to_owned();
+    let task = agent_tools::call("card", json!({"kind":"task","id":id})).unwrap();
+    assert_eq!(data(&task)["title"], "Send release", "{task}");
+    assert_eq!(data(&task)["meeting"]["id"], "100-1");
+
+    assert!(agent_tools::call("card", json!({"kind":"meeting","id":"missing"})).is_err());
+    assert!(agent_tools::call("card", json!({"kind":"alien","id":"x"})).is_err());
+}
+
+#[test]
+fn conditional_reads_short_circuit_and_since_filters_lists() {
+    let _tmp = fixture();
+    let first = agent_tools::call("list_meetings", json!({})).unwrap();
+    let revision = data(&first)["revision"].as_str().unwrap().to_owned();
+    assert!(!revision.is_empty());
+    assert!(data(&first)["nextSince"].is_string(), "{first}");
+
+    let repeat = agent_tools::call("list_meetings", json!({"if_revision": revision})).unwrap();
+    assert_eq!(data(&repeat)["notModified"], true, "{repeat}");
+    assert_eq!(data(&repeat)["revision"], json!(revision));
+    assert!(data(&repeat).get("items").is_none());
+
+    // A different scope yields a different revision, so a foreign token never matches.
+    let alpha = sidenote::core::areas::project_id("Launch");
+    let scoped = Access::scoped(ToolScope::Project(alpha));
+    let other = call_json("list_meetings", json!({}), &scoped).unwrap();
+    assert_ne!(data(&other)["revision"].as_str().unwrap(), revision);
+    let mismatched = call_json("list_meetings", json!({"if_revision": revision}), &scoped).unwrap();
+    assert!(
+        data(&mismatched).get("notModified").is_none(),
+        "{mismatched}"
+    );
+
+    // get_meeting and the new reads carry revisions too.
+    let meeting = agent_tools::call("get_meeting", json!({"id":"100-1"})).unwrap();
+    let meeting_revision = data(&meeting)["revision"].as_str().unwrap().to_owned();
+    let cached = agent_tools::call(
+        "get_meeting",
+        json!({"id":"100-1","if_revision":meeting_revision}),
+    )
+    .unwrap();
+    assert_eq!(data(&cached)["notModified"], true);
+    let slice = agent_tools::call(
+        "transcript_slice",
+        json!({"id":"100-1","from_ms":0,"to_ms":10}),
+    )
+    .unwrap();
+    assert!(data(&slice)["revision"].is_string(), "{slice}");
+
+    // since in the far future hides every meeting; since in the past keeps them.
+    let empty =
+        agent_tools::call("list_meetings", json!({"since":"2999-01-01T00:00:00Z"})).unwrap();
+    assert_eq!(
+        data(&empty)["items"].as_array().unwrap().len(),
+        0,
+        "{empty}"
+    );
+    assert_eq!(
+        data(&empty)["nextSince"].as_str().unwrap(),
+        "2999-01-01T00:00:00.000Z"
+    );
+    let full = agent_tools::call("list_meetings", json!({"since":"2000-01-01T00:00:00Z"})).unwrap();
+    assert_eq!(data(&full)["items"].as_array().unwrap().len(), 2);
+    assert!(agent_tools::call("list_meetings", json!({"since":"not a date"})).is_err());
+}
+
+#[test]
+fn new_tools_return_identical_json_through_mcp_and_cli_paths() {
+    let _tmp = fixture();
+    for (name, arguments) in [
+        (
+            "transcript_slice",
+            json!({"id":"100-1","from_ms":0,"to_ms":200000}),
+        ),
+        ("card", json!({"kind":"meeting","id":"100-1"})),
+        ("search", json!({"query":"alpha"})),
+        ("fetch", json!({"id":"meeting:100-1"})),
+    ] {
+        let mcp = agent_tools::call(name, arguments.clone()).unwrap();
+        let cli = call_json(name, arguments, &Access::local_all()).unwrap();
+        assert_eq!(mcp, cli, "{name}");
+    }
+}

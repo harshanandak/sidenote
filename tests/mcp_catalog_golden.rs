@@ -1,37 +1,69 @@
 use serde_json::Value;
 use sidenote::core::configure_paths;
 use std::fs;
+use std::sync::OnceLock;
+
+/// Catalog serialization with every feature on. configure_paths is process-wide,
+/// so both tests share one configured fixture root kept alive for the process.
+fn catalog_tools() -> Value {
+    static CATALOG: OnceLock<Value> = OnceLock::new();
+    CATALOG.get_or_init(|| {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/test-storage/golden");
+        let _ = fs::remove_dir_all(&root);
+        let state = root.join("state");
+        let meetings = root.join("meetings");
+        let peers = root.join("peers");
+        fs::create_dir_all(&state).unwrap();
+        fs::create_dir_all(&meetings).unwrap();
+        fs::create_dir_all(&peers).unwrap();
+        fs::write(
+            state.join("config.json"),
+            r#"{"version":1,"features":{"memory":true,"daily_check":true,"people":true,"projects":true,"tasks":true},"notes":{}}"#,
+        )
+        .unwrap();
+        configure_paths(&[
+            "--data-dir".into(),
+            state.into_os_string(),
+            "--meetings-dir".into(),
+            meetings.into_os_string(),
+            "--peers-dir".into(),
+            peers.into_os_string(),
+            "--mcp".into(),
+        ])
+        .unwrap();
+        serde_json::to_value(sidenote::mcp::tools()).unwrap()
+    }).clone()
+}
 
 #[test]
 fn mcp_tool_catalog_matches_golden() {
-    let tmp = tempfile::tempdir().unwrap();
-    let state = tmp.path().join("state");
-    let meetings = tmp.path().join("meetings");
-    let peers = tmp.path().join("peers");
-    fs::create_dir_all(&state).unwrap();
-    fs::create_dir_all(&meetings).unwrap();
-    fs::create_dir_all(&peers).unwrap();
-    fs::write(
-        state.join("config.json"),
-        r#"{"version":1,"features":{"memory":true,"daily_check":true,"people":true,"projects":true,"tasks":true},"notes":{}}"#,
-    )
-    .unwrap();
-    configure_paths(&[
-        "--data-dir".into(),
-        state.into_os_string(),
-        "--meetings-dir".into(),
-        meetings.into_os_string(),
-        "--peers-dir".into(),
-        peers.into_os_string(),
-        "--mcp".into(),
-    ])
-    .unwrap();
-    let actual = serde_json::to_value(sidenote::mcp::tools()).unwrap();
+    let actual = catalog_tools();
     let path =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mcp-tools-v1.json");
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mcp-tools-v2.json");
     if std::env::var_os("UPDATE_MCP_TOOLS_GOLDEN").is_some() {
         fs::write(&path, serde_json::to_string_pretty(&actual).unwrap() + "\n").unwrap();
     }
     let expected: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
     assert_eq!(actual, expected);
+}
+
+/// The nine legacy tool entries are frozen: week-2 additions must not touch their bytes.
+#[test]
+fn legacy_tool_entries_stay_byte_identical() {
+    let actual = catalog_tools();
+    let v1 =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mcp-tools-v1.json");
+    let legacy: Value = serde_json::from_str(&fs::read_to_string(v1).unwrap()).unwrap();
+    let current: Vec<Value> = actual.as_array().unwrap().clone();
+    let legacy = legacy.as_array().unwrap();
+    assert_eq!(legacy.len(), 9);
+    assert!(current.len() > legacy.len());
+    for (frozen, now) in legacy.iter().zip(current.iter()) {
+        assert_eq!(
+            serde_json::to_string(now).unwrap(),
+            serde_json::to_string(frozen).unwrap(),
+            "legacy tool {} changed",
+            frozen["name"].as_str().unwrap_or("?")
+        );
+    }
 }

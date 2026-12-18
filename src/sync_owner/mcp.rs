@@ -23,6 +23,10 @@ fn read_tool(name: &str) -> bool {
             | "get_memory"
             | "list_projects"
             | "get_daily_check"
+            | "transcript_slice"
+            | "card"
+            | "search"
+            | "fetch"
     )
 }
 pub(super) fn dispatch(

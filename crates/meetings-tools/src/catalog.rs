@@ -161,5 +161,71 @@ pub fn catalog() -> Vec<ToolSpec> {
                 &["id", "status", "reviewRequired"],
             ),
         ),
+        definition(
+            "transcript_slice",
+            "Read a transcript slice",
+            "Read one meeting's transcript lines inside a millisecond range, optionally one speaker. Returns at_ms, speaker, text and a [[<id>@hh:mm:ss]] citation per line. Loads only the requested meeting. Use get_meeting metadata for duration before slicing.",
+            object(
+                json!({"id":string("Stable meeting id returned by search/list."),
+                "from_ms":{"type":"integer","minimum":0,"description":"Inclusive range start in milliseconds from the recording start."},
+                "to_ms":{"type":"integer","minimum":0,"description":"Inclusive range end in milliseconds from the recording start."},
+                "speaker":string("Optional case-insensitive speaker label filter."),
+                "if_revision":string("Conditional retrieval token from an earlier identical call; returns notModified when unchanged.")}),
+                &["id", "from_ms", "to_ms"],
+            ),
+            object(
+                json!({"id":{"type":"string"},"from_ms":{"type":"integer"},"to_ms":{"type":"integer"},
+                    "lines":{"type":"array","items":{"type":"object"}},"truncated":{"type":"boolean"},
+                    "revision":{"type":"string"}}),
+                &["id", "from_ms", "to_ms", "lines"],
+            ),
+        ),
+        definition(
+            "card",
+            "Read an entity card",
+            "Read a compact card for one meeting, person, organization, project or task: title or name, dates, counts, top linked entities and citations. Ids come from search or list tools.",
+            object(
+                json!({"kind":{"type":"string","enum":["meeting","person","organization","project","task"]},
+                "id":string("Entity id returned by search, fetch or the list tools."),
+                "if_revision":string("Conditional retrieval token from an earlier identical call; returns notModified when unchanged.")}),
+                &["kind", "id"],
+            ),
+            object(
+                json!({"kind":{"type":"string"},"id":{"type":"string"},"revision":{"type":"string"}}),
+                &["kind", "id"],
+            ),
+        ),
+        definition(
+            "search",
+            "Search across entities",
+            "Find meetings, people, organizations, projects and tasks by a case-insensitive literal substring. Returns ids, titles, kinds and URIs for use with fetch or card. Follow nextCursor for more.",
+            object(
+                json!({"query":string("Case-insensitive literal substring; short queries are included."),
+                "kinds":{"type":"array","minItems":1,"uniqueItems":true,"items":{"type":"string","enum":["meeting","person","organization","project","task"]}},
+                "limit":limit(50,20),"cursor":string("Previous nextCursor with the same query and kinds."),
+                "since":string("RFC 3339 watermark; only items changed after it are returned."),
+                "if_revision":string("Conditional retrieval token from an earlier identical call; returns notModified when unchanged.")}),
+                &["query"],
+            ),
+            json!({"type":"object","properties":{
+                "items":{"type":"array","maxItems":50,"items":{"type":"object"}},
+                "nextCursor":{"type":["string","null"]},"hasMore":{"type":"boolean"},
+                "nextSince":{"type":"string"},"revision":{"type":"string"}},"required":["items","nextCursor","hasMore"]}),
+        ),
+        definition(
+            "fetch",
+            "Fetch one search result",
+            "Read the full text of one item returned by search, using its composite <kind>:<id>. Meetings include title, summary, typed notes and transcript within the size budget.",
+            object(
+                json!({"id":string("Composite <kind>:<id> returned by search, or a bare meeting id."),
+                "if_revision":string("Conditional retrieval token from an earlier identical call; returns notModified when unchanged.")}),
+                &["id"],
+            ),
+            object(
+                json!({"id":{"type":"string"},"kind":{"type":"string"},"title":{"type":"string"},
+                    "uri":{"type":"string"},"text":{"type":"string"},"revision":{"type":"string"}}),
+                &["id", "kind", "text"],
+            ),
+        ),
     ]
 }
