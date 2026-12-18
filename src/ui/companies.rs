@@ -2117,7 +2117,6 @@ mod tests {
         });
         tap(&mut rt, "company-save");
         drain(&mut rt);
-        // Restart with only the org committed, as after interruption before any catalog write.
         drop(rt);
         let store = core::TaskStore::new(root.path().to_path_buf());
         store.migrate_legacy_orgs().unwrap();
