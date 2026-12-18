@@ -264,6 +264,7 @@ impl State {
             return;
         }
         self.reset_navigation();
+        self.project_workspace.action_error = None;
         self.sidebar_mode = core::SidebarMode::Projects;
         self.hub.open = Some(HubPage::Projects);
         self.nav_done();
@@ -274,6 +275,7 @@ impl State {
             return;
         }
         self.reset_navigation();
+        self.project_workspace.action_error = None;
         self.sidebar_mode = core::SidebarMode::Projects;
         self.hub.project_id = id;
         self.hub.open = Some(HubPage::ProjectDetail);
@@ -283,7 +285,6 @@ impl State {
     pub fn open_chats(&mut self, id: Option<String>) {
         self.reset_navigation();
         self.sidebar_mode = core::SidebarMode::Chats;
-        self.hub.chat_id = id.clone();
         self.hub.open = Some(HubPage::Chats);
         self.sync_active_chat(id);
         self.nav_done();

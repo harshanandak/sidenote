@@ -2682,8 +2682,10 @@ impl State {
             self.orgs = orgs;
             changed = true;
         }
-        if *self.chats_index != *result.chats {
-            self.chats_index = result.chats;
+        if let Some(chats) = result.chats
+            && *self.chats_index != *chats
+        {
+            self.chats_index = chats;
             changed = true;
         }
         changed

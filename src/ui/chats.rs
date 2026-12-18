@@ -33,6 +33,7 @@ use sidenote::core::{
     },
 };
 use std::{
+    collections::HashMap,
     sync::{Arc, mpsc::Receiver},
     time::Instant,
 };
@@ -73,6 +74,7 @@ impl ChatFilter {
 pub struct ChatRun {
     pub thread_id: String,
     pub generation: u64,
+    pub visibility: u64,
     pub cancel: Cancel,
     pub rx: Receiver<Result<String, String>>,
     pub text: String,
@@ -90,12 +92,14 @@ pub struct ChatsUi {
     pub filter: ChatFilter,
     pub active: Option<ChatThreadFull>,
     pub composer: TextEdit,
+    pub drafts: HashMap<String, String>,
     pub renaming: bool,
     pub rename_input: TextEdit,
     pub scope_picker: bool,
     pub scope_filter: TextEdit,
     pub running: Option<ChatRun>,
     pub unsaved_replies: Vec<ChatMessageRecord>,
+    pub thread_errors: HashMap<String, String>,
     pub error: Option<String>,
 }
 
@@ -178,7 +182,75 @@ fn chat_store(s: &State) -> ChatStore {
     ChatStore::new(s.store.root.clone())
 }
 
+fn preview_line(text: &str) -> String {
+    let trimmed = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut out: String = trimmed.chars().take(140).collect();
+    if trimmed.chars().count() > 140 {
+        out.push_str("...");
+    }
+    out
+}
+
 impl State {
+    fn upsert_chat_summary(&mut self, full: &ChatThreadFull) {
+        let updated_at = full
+            .messages
+            .last()
+            .map(|m| m.created_at.as_str())
+            .filter(|ts| *ts > full.meta.updated_at.as_str())
+            .unwrap_or(full.meta.updated_at.as_str())
+            .to_string();
+        let preview = full
+            .messages
+            .last()
+            .map(|m| preview_line(&m.text))
+            .unwrap_or_default();
+        let summary = ChatSummary {
+            id: full.meta.id.clone(),
+            title: full.meta.title.clone(),
+            scope: scope_short_label(&full.meta.scope).to_string(),
+            updated_at,
+            message_count: full.messages.len(),
+            pinned: full.meta.pinned,
+            preview,
+        };
+        let mut threads = self.chats_index.threads.clone();
+        threads.retain(|t| t.id != summary.id);
+        threads.push(summary);
+        threads.sort_by(|a, b| {
+            b.pinned
+                .cmp(&a.pinned)
+                .then_with(|| b.updated_at.cmp(&a.updated_at))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        self.chats_index = Arc::new(ChatsIndex { threads });
+    }
+
+    fn remove_chat_summary(&mut self, thread_id: &str) {
+        let mut threads = self.chats_index.threads.clone();
+        threads.retain(|t| t.id != thread_id);
+        self.chats_index = Arc::new(ChatsIndex { threads });
+    }
+
+    fn switch_chat_draft(&mut self, next_id: Option<&str>) {
+        let prev_id = self.chats.active.as_ref().map(|t| t.meta.id.clone());
+        if prev_id.as_deref() == next_id {
+            return;
+        }
+        if let Some(prev) = prev_id {
+            let text = self.chats.composer.text.clone();
+            if text.trim().is_empty() {
+                self.chats.drafts.remove(&prev);
+            } else {
+                self.chats.drafts.insert(prev, text);
+            }
+        }
+        let restored = next_id
+            .and_then(|id| self.chats.drafts.get(id).cloned())
+            .unwrap_or_default();
+        self.chats.composer = TextEdit::new(&restored);
+    }
+
     pub(super) fn refresh_chats_index_now(&mut self) {
         if let Ok(entries) = chat_store(self).list_threads() {
             let threads = entries
@@ -201,12 +273,15 @@ impl State {
         self.chats.renaming = false;
         self.chats.scope_picker = false;
         self.chats.error = None;
-        self.refresh_chats_index_now();
+        if self.chats_index.threads.is_empty() {
+            self.refresh_chats_index_now();
+        }
         let store = chat_store(self);
         let target_id = requested
             .or_else(|| self.hub.chat_id.clone())
             .or_else(|| self.chats_index.threads.first().map(|t| t.id.clone()));
         let Some(id) = target_id else {
+            self.switch_chat_draft(None);
             self.chats.active = None;
             self.hub.chat_id = None;
             return;
@@ -220,10 +295,14 @@ impl State {
                         &full.meta.title,
                     );
                 }
+                self.switch_chat_draft(Some(&full.meta.id));
+                self.upsert_chat_summary(&full);
                 self.hub.chat_id = Some(full.meta.id.clone());
                 self.chats.active = Some(full);
             }
             Ok(None) => {
+                self.remove_chat_summary(&id);
+                self.switch_chat_draft(None);
                 self.chats.active = None;
                 self.hub.chat_id = None;
             }
@@ -234,6 +313,7 @@ impl State {
     }
 
     pub fn start_new_chat(&mut self, scope: ChatScope) {
+        self.chats.error = None;
         let local_connection = self.ask_settings.connection.settings.enabled
             && is_local_connection(&self.ask_settings.connection.settings);
         let local_runner = self
@@ -243,17 +323,29 @@ impl State {
         let local_locked = local_connection || local_runner;
         match chat_store(self).create_thread(scope, None, local_locked) {
             Ok(meta) => {
+                let full = ChatThreadFull {
+                    meta: meta.clone(),
+                    messages: Vec::new(),
+                };
+                self.upsert_chat_summary(&full);
                 self.open_chats(Some(meta.id));
                 let mut edit = TextEdit::new("");
                 edit.focused = true;
                 self.chats.composer = edit;
+                self.request_refresh();
             }
             Err(error) => self.chats.error = Some(error.to_string()),
         }
     }
 
     pub fn start_project_chat(&mut self, project_id: &str) {
+        self.project_workspace.action_error = None;
         self.start_new_chat(ChatScope::Project(project_id.to_string()));
+        if self.hub.open != Some(super::nav::HubPage::Chats)
+            && let Some(err) = self.chats.error.clone()
+        {
+            self.project_workspace.action_error = Some(format!("Could not start chat: {err}"));
+        }
     }
 
     pub fn toggle_active_chat_pin(&mut self) {
@@ -261,7 +353,14 @@ impl State {
             return;
         };
         match chat_store(self).set_pinned(&meta.id, !meta.pinned) {
-            Ok(_) => self.sync_active_chat(Some(meta.id)),
+            Ok(updated) => {
+                if let Some(active) = &mut self.chats.active {
+                    active.meta = updated;
+                    let snapshot = active.clone();
+                    self.upsert_chat_summary(&snapshot);
+                }
+                self.request_refresh();
+            }
             Err(error) => self.chats.error = Some(error.to_string()),
         }
     }
@@ -285,9 +384,14 @@ impl State {
             return;
         }
         match chat_store(self).rename_thread(&id, &title) {
-            Ok(_) => {
+            Ok(updated) => {
                 self.chats.renaming = false;
-                self.sync_active_chat(Some(id));
+                if let Some(active) = &mut self.chats.active {
+                    active.meta = updated;
+                    let snapshot = active.clone();
+                    self.upsert_chat_summary(&snapshot);
+                }
+                self.request_refresh();
             }
             Err(error) => self.chats.error = Some(error.to_string()),
         }
@@ -308,9 +412,14 @@ impl State {
         match chat_store(self).delete_thread(&id) {
             Ok(_) => {
                 self.chats.unsaved_replies.retain(|r| r.thread_id != id);
+                self.chats.drafts.remove(&id);
+                self.chats.thread_errors.remove(&id);
+                self.remove_chat_summary(&id);
                 self.hub.chat_id = None;
                 self.chats.active = None;
+                self.chats.composer = TextEdit::new("");
                 self.sync_active_chat(None);
+                self.request_refresh();
             }
             Err(error) => self.chats.error = Some(error.to_string()),
         }
@@ -327,7 +436,15 @@ impl State {
         }
         let id = active.meta.id.clone();
         match chat_store(self).fork_on_scope_change(&id, scope, None) {
-            Ok(forked) => self.open_chats(Some(forked.id)),
+            Ok(forked) => {
+                let full = ChatThreadFull {
+                    meta: forked.clone(),
+                    messages: Vec::new(),
+                };
+                self.upsert_chat_summary(&full);
+                self.open_chats(Some(forked.id));
+                self.request_refresh();
+            }
             Err(error) => self.chats.error = Some(error.to_string()),
         }
     }
@@ -393,11 +510,12 @@ impl State {
                 .is_some_and(|r| is_local_runner(r, options.model.as_deref()));
         if local_locked && !local_target {
             self.chats.error = Some(
-                "This thread uses a local model. Confirm before switching to a cloud runner."
+                "This chat is locked to local models. Switch back to a local model in Settings, or start a new chat for cloud models."
                     .into(),
             );
             return;
         }
+        let visibility = core::meeting_delete::read_visibility();
         let suppressed = match core::meeting_delete::suppressed_ids(&self.store.root) {
             Ok(ids) => ids,
             Err(error) => {
@@ -440,7 +558,7 @@ impl State {
         };
 
         let store = chat_store(self);
-        let thread = match self.chats.active.clone() {
+        let mut thread = match self.chats.active.clone() {
             Some(full) => full,
             None => match store.create_thread(target_scope, None, local_locked) {
                 Ok(meta) => ChatThreadFull {
@@ -453,7 +571,7 @@ impl State {
                 }
             },
         };
-        if let Err(error) = store.append_message(
+        let saved_msg = match store.append_message(
             &thread.meta.id,
             ChatRole::User,
             question,
@@ -461,16 +579,39 @@ impl State {
             MessageProvenance::default(),
             Vec::new(),
         ) {
-            self.chats.error = Some(error.to_string());
-            return;
-        }
-        self.chats.composer = TextEdit::new("");
-        self.sync_active_chat(Some(thread.meta.id.clone()));
-        let Some(updated) = self.chats.active.clone() else {
-            return;
+            Ok(record) => record,
+            Err(error) => {
+                self.chats.error = Some(error.to_string());
+                return;
+            }
         };
+        if thread.meta.title_source == meetings_domain::chat::TitleSource::Auto
+            && thread.messages.is_empty()
+        {
+            let first = saved_msg
+                .text
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            let mut auto: String = first.chars().take(72).collect();
+            if first.chars().count() > 72 {
+                auto.push_str("...");
+            }
+            if !auto.is_empty() {
+                thread.meta.title = auto;
+            }
+        }
+        thread.meta.updated_at = saved_msg.created_at.clone();
+        thread.messages.push(saved_msg);
+        let thread_id = thread.meta.id.clone();
+        self.chats.drafts.remove(&thread_id);
+        self.chats.thread_errors.remove(&thread_id);
+        self.chats.composer = TextEdit::new("");
+        self.hub.chat_id = Some(thread_id.clone());
+        self.upsert_chat_summary(&thread);
+        self.chats.active = Some(thread.clone());
 
-        let history = to_ask_messages(&updated.messages);
+        let history = to_ask_messages(&thread.messages);
         let requested_model = match &options.connection {
             Some(connection) => {
                 let model = connection.model.trim();
@@ -480,7 +621,6 @@ impl State {
         };
         self.generation += 1;
         let generation = self.generation;
-        let thread_id = updated.meta.id.clone();
         let events = self.events_tx.clone();
         let waker = self.waker.clone();
         let notify_id = thread_id.clone();
@@ -490,7 +630,7 @@ impl State {
         let context_capped = context.left_out > 0;
         let run = ScopedRunOptions {
             options,
-            local_only: updated.meta.local_locked,
+            local_only: thread.meta.local_locked,
             allow_cloud_fallback: false,
         };
         let rx = spawn_with_options(
@@ -513,6 +653,7 @@ impl State {
         self.chats.running = Some(ChatRun {
             thread_id,
             generation,
+            visibility,
             cancel,
             rx,
             text: String::new(),
@@ -523,6 +664,7 @@ impl State {
             context_capped,
             started: Instant::now(),
         });
+        self.request_refresh();
     }
 
     pub(super) fn apply_chat_progress(
@@ -537,6 +679,20 @@ impl State {
             .as_ref()
             .is_some_and(|r| r.thread_id == thread_id && r.generation == generation);
         if !matches {
+            return;
+        }
+        if self
+            .chats
+            .running
+            .as_ref()
+            .is_some_and(|r| r.visibility != core::meeting_delete::read_visibility())
+            && let Some(run) = self.chats.running.take()
+        {
+            run.cancel.stop();
+            self.chats.thread_errors.insert(
+                run.thread_id,
+                "A meeting was deleted while this chat was running. Ask again.".into(),
+            );
             return;
         }
         match event {
@@ -589,6 +745,7 @@ impl State {
                     ),
                 };
                 let mut err_msg = err_msg;
+                let mut saved_reply = None;
                 if let Some(text_body) = reply_text {
                     let provenance = MessageProvenance {
                         runner: Some(run.runner),
@@ -599,7 +756,7 @@ impl State {
                         context_capped: run.context_capped,
                         ..Default::default()
                     };
-                    if let Err(save_err) = chat_store(self).append_message(
+                    match chat_store(self).append_message(
                         &run.thread_id,
                         ChatRole::Assistant,
                         text_body.clone(),
@@ -607,31 +764,43 @@ impl State {
                         provenance.clone(),
                         Vec::new(),
                     ) {
-                        self.chats.unsaved_replies.push(ChatMessageRecord {
-                            thread_id: run.thread_id.clone(),
-                            msg_id: format!("unsaved-{}", run.generation),
-                            role: ChatRole::Assistant,
-                            text: text_body,
-                            status,
-                            provenance,
-                            citations: Vec::new(),
-                            created_at: chrono::Utc::now().to_rfc3339(),
-                            device_id: String::new(),
-                            legacy_order: None,
-                        });
-                        err_msg = Some(format!(
-                            "Reply generated but could not be saved: {save_err}"
-                        ));
+                        Ok(record) => {
+                            saved_reply = Some(record);
+                        }
+                        Err(save_err) => {
+                            self.chats.unsaved_replies.push(ChatMessageRecord {
+                                thread_id: run.thread_id.clone(),
+                                msg_id: format!("unsaved-{}", run.generation),
+                                role: ChatRole::Assistant,
+                                text: text_body,
+                                status,
+                                provenance,
+                                citations: Vec::new(),
+                                created_at: chrono::Utc::now().to_rfc3339(),
+                                device_id: String::new(),
+                                legacy_order: None,
+                            });
+                            err_msg = Some(format!(
+                                "Reply generated but could not be saved: {save_err}"
+                            ));
+                        }
                     }
                 }
-                if self.hub.chat_id.as_deref() == Some(run.thread_id.as_str()) {
-                    self.sync_active_chat(Some(run.thread_id));
-                    if let Some(msg) = err_msg {
-                        self.chats.error = Some(msg);
-                    }
+                if let Some(msg) = err_msg {
+                    self.chats.thread_errors.insert(run.thread_id.clone(), msg);
                 } else {
-                    self.refresh_chats_index_now();
+                    self.chats.thread_errors.remove(&run.thread_id);
                 }
+                if let Some(record) = saved_reply
+                    && let Some(active) = &mut self.chats.active
+                    && active.meta.id == run.thread_id
+                {
+                    active.meta.updated_at = record.created_at.clone();
+                    active.messages.push(record);
+                    let snapshot = active.clone();
+                    self.upsert_chat_summary(&snapshot);
+                }
+                self.request_refresh();
             }
             _ => {}
         }
@@ -647,7 +816,22 @@ impl State {
             return;
         };
         let record = self.chats.unsaved_replies[pos].clone();
-        match chat_store(self).append_message(
+        let store = chat_store(self);
+        if let Ok(Some(existing)) = store.load_thread(&record.thread_id)
+            && existing.messages.last().is_some_and(|last| {
+                last.role == record.role && last.text == record.text && last.status == record.status
+            })
+        {
+            self.chats.unsaved_replies.remove(pos);
+            self.chats.thread_errors.remove(&record.thread_id);
+            self.upsert_chat_summary(&existing);
+            if self.hub.chat_id.as_deref() == Some(record.thread_id.as_str()) {
+                self.chats.active = Some(existing);
+            }
+            self.request_refresh();
+            return;
+        }
+        match store.append_message(
             &record.thread_id,
             record.role,
             record.text,
@@ -655,12 +839,24 @@ impl State {
             record.provenance,
             record.citations,
         ) {
-            Ok(_) => {
+            Ok(saved) => {
                 self.chats.unsaved_replies.remove(pos);
-                self.sync_active_chat(Some(record.thread_id));
+                self.chats.thread_errors.remove(&record.thread_id);
+                if let Some(active) = &mut self.chats.active
+                    && active.meta.id == record.thread_id
+                {
+                    active.meta.updated_at = saved.created_at.clone();
+                    active.messages.push(saved);
+                    let snapshot = active.clone();
+                    self.upsert_chat_summary(&snapshot);
+                }
+                self.request_refresh();
             }
             Err(error) => {
-                self.chats.error = Some(format!("Still could not save reply: {error}"));
+                self.chats.thread_errors.insert(
+                    record.thread_id,
+                    format!("Still could not save reply: {error}"),
+                );
             }
         }
     }
@@ -867,7 +1063,18 @@ fn message_card(msg: &ChatMessageRecord, p: Palette) -> El {
 
 fn conversation_pane(s: &State, k: &Kit, p: Palette) -> El {
     let Some(active) = &s.chats.active else {
-        return empty_state(
+        let mut empty = col().w_full().gap(Space::X12);
+        if let Some(error) = &s.chats.error {
+            empty = empty.child(
+                cards::panel(p)
+                    .key("chats-error")
+                    .w_full()
+                    .px(Space::X14)
+                    .py(Space::X10)
+                    .child(roles::SMALL.wrap(error.clone(), p.danger)),
+            );
+        }
+        return empty.child(empty_state(
             "Start a persistent chat",
             "Ask across all notes, a specific project, or a single meeting. Conversations stay saved and switch cleanly.",
             Some(
@@ -876,7 +1083,7 @@ fn conversation_pane(s: &State, k: &Kit, p: Palette) -> El {
                     .on_press(|s: &mut State| s.start_new_chat(ChatScope::AllMeetings)),
             ),
             p,
-        );
+        ));
     };
 
     let scope_text = scope_display(s, &active.meta.scope);
@@ -959,7 +1166,12 @@ fn conversation_pane(s: &State, k: &Kit, p: Palette) -> El {
         body = body.child(scope_picker_panel(s, k, p));
     }
 
-    if let Some(error) = &s.chats.error {
+    let active_error = s
+        .chats
+        .thread_errors
+        .get(&active.meta.id)
+        .or(s.chats.error.as_ref());
+    if let Some(error) = active_error {
         body = body.child(
             cards::panel(p)
                 .key("chats-error")

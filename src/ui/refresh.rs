@@ -329,7 +329,7 @@ pub(super) struct HubResult {
     pub(super) options: Options,
     pub(super) graph: Option<Arc<core::graph::GraphSnapshot>>,
     pub(super) orgs: Option<Arc<core::orgs::OrgsSnapshot>>,
-    pub(super) chats: Arc<ChatsIndex>,
+    pub(super) chats: Option<Arc<ChatsIndex>>,
 }
 
 impl HubResult {
@@ -342,8 +342,8 @@ impl HubResult {
             .people
             .then(|| loaded(core::orgs::OrgsSnapshot::load(root)))
             .flatten();
-        let chats = core::chat_store::ChatStore::load_index(root)
-            .map(|entries| ChatsIndex {
+        let chats = loaded(core::chat_store::ChatStore::load_index(root)).map(|entries| {
+            Arc::new(ChatsIndex {
                 threads: entries
                     .into_iter()
                     .map(|e| ChatSummary {
@@ -357,13 +357,13 @@ impl HubResult {
                     })
                     .collect(),
             })
-            .unwrap_or_default();
+        });
         Self {
             generation,
             options,
             graph,
             orgs,
-            chats: Arc::new(chats),
+            chats,
         }
     }
 }
