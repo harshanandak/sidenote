@@ -25,6 +25,7 @@ pub fn base_ceiling(kind: SignalKind) -> u8 {
     }
 }
 
+/// Email and name index keyed by canonical person ids, so merged sources resolve to their target.
 struct CatalogIndex {
     by_email: BTreeMap<String, BTreeSet<String>>,
     by_name: BTreeMap<String, BTreeSet<String>>,
@@ -33,7 +34,6 @@ impl CatalogIndex {
     fn from_graph(graph: &GraphSnapshot) -> Self {
         let mut by_email: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         let mut by_name: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-        // Merged sources keep their registers; index them under the canonical person.
         let canon = |pid: &str| graph.resolve_person_id(pid).0;
         for (tail, reg) in &graph.person_emails {
             if reg.data.active
@@ -151,7 +151,6 @@ pub fn score_meeting(
             continue;
         };
         let mut base = base_ceiling(sig.kind);
-        // An unresolved name shared by several people never leaves the picker, whatever its source.
         if ambig {
             base = base.min(55);
         }
@@ -254,7 +253,6 @@ pub fn fuzzy_merge_suggestions(graph: &GraphSnapshot) -> Vec<MergeSuggestion> {
     let rows: Vec<(String, String)> = graph
         .person_names
         .iter()
-        // Redirected merge sources are no longer distinct people.
         .filter(|(id, _)| graph.resolve_person_id(id).0 == **id)
         .map(|(id, r)| (id.clone(), people::key(&r.data.display_name)))
         .filter(|(_, n)| n.chars().count() >= 5)
