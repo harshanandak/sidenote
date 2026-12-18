@@ -33,18 +33,20 @@ impl CatalogIndex {
     fn from_graph(graph: &GraphSnapshot) -> Self {
         let mut by_email: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         let mut by_name: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        // Merged sources keep their registers; index them under the canonical person.
+        let canon = |pid: &str| graph.resolve_person_id(pid).0;
         for (tail, reg) in &graph.person_emails {
             if reg.data.active
                 && let Some((pid, _)) = tail.split_once(':')
             {
                 let norm = reg.data.address_norm.to_ascii_lowercase();
-                by_email.entry(norm).or_default().insert(pid.to_owned());
+                by_email.entry(norm).or_default().insert(canon(pid));
             }
         }
         for (pid, reg) in &graph.person_names {
             let k = people::key(&reg.data.display_name);
             if !k.is_empty() {
-                by_name.entry(k).or_default().insert(pid.clone());
+                by_name.entry(k).or_default().insert(canon(pid));
             }
         }
         for (tail, reg) in &graph.person_aliases {
@@ -53,15 +55,15 @@ impl CatalogIndex {
             {
                 let k = people::key(&reg.data.normalized);
                 if !k.is_empty() {
-                    by_name.entry(k).or_default().insert(pid.to_owned());
+                    by_name.entry(k).or_default().insert(canon(pid));
                 }
             }
         }
         Self { by_email, by_name }
     }
-    fn resolve(&self, sig: &ParticipantSignal) -> (Option<String>, bool) {
+    fn resolve(&self, sig: &ParticipantSignal, graph: &GraphSnapshot) -> (Option<String>, bool) {
         if let Some(pid) = &sig.candidate_person_id {
-            return (Some(pid.clone()), false);
+            return (Some(graph.resolve_person_id(pid).0), false);
         }
         if let Some(email) = &sig.candidate_email
             && let Some(pids) = self.by_email.get(&email.to_ascii_lowercase())
@@ -144,7 +146,7 @@ pub fn score_meeting(
         .map(|id| id.to_string());
     let mut groups: BTreeMap<(DecisionKind, Option<String>, String), Acc> = BTreeMap::new();
     for sig in signals {
-        let (pid, ambig) = index.resolve(sig);
+        let (pid, ambig) = index.resolve(sig, ctx.graph);
         let Some(ckey) = candidate_key(sig, pid.as_deref()) else {
             continue;
         };
@@ -256,6 +258,8 @@ pub fn fuzzy_merge_suggestions(graph: &GraphSnapshot) -> Vec<MergeSuggestion> {
     let rows: Vec<(String, String)> = graph
         .person_names
         .iter()
+        // Redirected merge sources are no longer distinct people.
+        .filter(|(id, _)| graph.resolve_person_id(id).0 == **id)
         .map(|(id, r)| (id.clone(), people::key(&r.data.display_name)))
         .filter(|(_, n)| n.chars().count() >= 5)
         .collect();

@@ -7,7 +7,8 @@ use super::{
 use crate::core::{
     Meeting,
     graph::{
-        GraphSnapshot, MeetingPersonLink, ParticipantState, PersonAlias, PersonEmail, PersonName,
+        GraphSnapshot, MeetingPersonLink, ParticipantState, PersonAlias, PersonEmail, PersonMerge,
+        PersonName,
     },
     people::Affiliations,
 };
@@ -356,4 +357,86 @@ fn fuzzy_merge_dismissal_and_local_cache_noop_write_skip() {
     assert!(state.join(CACHE_REL).is_file());
     assert!(!cache.save_if_changed(&state).unwrap());
     assert_eq!(RecognitionCache::load(&state).unwrap(), cache);
+}
+
+#[test]
+fn merged_sources_resolve_to_canonical_person_and_leave_fuzzy_candidates() {
+    let root = tempfile::tempdir().unwrap();
+    let m = make_meeting(root.path(), "200-3");
+    let mut graph = GraphSnapshot::default();
+    for (id, name) in [
+        ("p1", "Priya Nair"),
+        ("p2", "Priya Niar"),
+        ("p3", "Sam Patel"),
+    ] {
+        graph.person_names.insert(
+            id.into(),
+            reg(PersonName {
+                display_name: name.into(),
+                locked: false,
+                updated_at: String::new(),
+            }),
+        );
+    }
+    graph.person_aliases.insert(
+        "p2:a1".into(),
+        reg(PersonAlias {
+            value: "Sam Patel".into(),
+            normalized: "sam patel".into(),
+            source: "user".into(),
+            active: true,
+            locked: false,
+            updated_at: String::new(),
+        }),
+    );
+    for (from, into) in [("p2", "p1"), ("p3", "p1")] {
+        graph.merges.insert(
+            from.into(),
+            reg(PersonMerge {
+                into_person_id: into.into(),
+                op_id: format!("op-{from}"),
+                active: true,
+                updated_at: String::new(),
+            }),
+        );
+    }
+    assert!(fuzzy_merge_suggestions(&graph).is_empty());
+
+    let aff = Affiliations::default();
+    let domains = BTreeMap::new();
+    let ctx = SignalContext {
+        graph: &graph,
+        affiliations: &aff,
+        org_domains: &domains,
+    };
+    let by_name = sig(
+        "manifest",
+        DecisionKind::SpeakerTurn,
+        SignalKind::UniqueManifestFullName,
+        Some("s1"),
+        Some("Sam Patel"),
+        None,
+    );
+    let mut explicit = sig(
+        "binding",
+        DecisionKind::SpeakerTurn,
+        SignalKind::ExplicitSpeakerBinding,
+        Some("s2"),
+        None,
+        None,
+    );
+    explicit.candidate_person_id = Some("p2".into());
+    let out = score_meeting(&m, &[by_name, explicit], &ctx);
+    assert_eq!(out.len(), 2);
+    for s in &out {
+        assert_eq!(s.candidate_person_id.as_deref(), Some("p1"));
+    }
+    let named = out
+        .iter()
+        .find(|s| s.target_speaker.as_deref() == Some("s1"))
+        .unwrap();
+    assert_eq!(
+        named.score, 85,
+        "same canonical person on both registers is not ambiguous"
+    );
 }
