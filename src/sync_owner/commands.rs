@@ -14,6 +14,9 @@ enum Request {
         params: Value,
         #[cfg(target_os = "linux")]
         grant: Option<crate::mcp::access::Grant>,
+        #[cfg(target_os = "linux")]
+        #[serde(default)]
+        access: Option<meetings_tools::Access>,
     },
     Status {},
     Configure {
@@ -335,20 +338,25 @@ fn mcp_request(_root: &Path, request: Request) -> io::Result<Value> {
         params,
         #[cfg(target_os = "linux")]
         grant,
+        #[cfg(target_os = "linux")]
+        access,
     } = request
     else {
         return Err(invalid());
     };
     #[cfg(target_os = "linux")]
-    let read_only = if let Some(grant) = grant {
+    let (read_only, access) = if let Some(grant) = grant {
         crate::mcp::access::check(_root, &grant)?;
-        true
+        let access = grant
+            .access()
+            .ok_or_else(|| io::Error::other("MCP_ACCESS_DENIED"))?;
+        (true, Some(access))
     } else {
-        false
+        (false, access)
     };
     #[cfg(not(target_os = "linux"))]
-    let read_only = false;
-    super::mcp::dispatch(&method, params, read_only)
+    let (read_only, access) = (false, None);
+    super::mcp::dispatch(&method, params, read_only, access)
 }
 fn respond_with(
     control: &Mutex<Controller>,

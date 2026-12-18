@@ -12,6 +12,7 @@ pub mod ask_session;
 mod channel;
 pub use channel::{CHANNEL, Channel};
 pub mod asr;
+pub mod chat_export;
 pub mod chat_store;
 pub mod check_state;
 pub mod config;
@@ -58,12 +59,6 @@ pub mod note_edit_tool;
 pub mod notes;
 pub mod orgs;
 mod paths;
-#[cfg(any(
-    test,
-    target_os = "linux",
-    debug_assertions,
-    feature = "relay-qualification"
-))]
 pub(crate) use paths::ReadOnlyScope;
 pub mod project_merge;
 pub mod project_meta;
