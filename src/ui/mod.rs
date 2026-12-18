@@ -12,6 +12,7 @@ mod ask_settings;
 #[cfg(test)]
 mod ask_switch_tests;
 mod cards;
+mod chats;
 mod check;
 mod cloud_ask;
 #[cfg(test)]
@@ -249,6 +250,11 @@ pub enum Event {
         generation: u64,
         event: AskProgress,
     },
+    ChatProgress {
+        thread_id: String,
+        generation: u64,
+        event: AskProgress,
+    },
 }
 
 pub struct AskRun {
@@ -358,6 +364,7 @@ pub struct State {
     pub sidebar_mode: core::SidebarMode,
     pub projects_page: projects_page::ProjectsPageUi,
     pub project_workspace: project_workspace::ProjectWorkspaceUi,
+    pub chats: Box<chats::ChatsUi>,
     pub graph: Arc<core::graph::GraphSnapshot>,
     pub orgs: Arc<core::orgs::OrgsSnapshot>,
     pub chats_index: Arc<refresh::ChatsIndex>,
@@ -878,6 +885,7 @@ impl State {
             sidebar_mode: prefs.sidebar_mode,
             projects_page: projects_page::ProjectsPageUi::default(),
             project_workspace: project_workspace::ProjectWorkspaceUi::default(),
+            chats: Box::default(),
             graph: Arc::default(),
             orgs: Arc::default(),
             chats_index: Arc::default(),
@@ -2462,6 +2470,13 @@ impl State {
                 }
                 observe_refreshed(RefreshedStage::Snapshot);
             }
+            Event::ChatProgress {
+                thread_id,
+                generation,
+                event,
+            } => {
+                self.apply_chat_progress(thread_id, generation, event);
+            }
             Event::Progress {
                 id,
                 generation,
@@ -3539,6 +3554,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         match hub {
             nav::HubPage::Projects => projects_page::pane(s, &k, p, narrow),
             nav::HubPage::ProjectDetail => project_workspace::pane(s, &k, p, narrow),
+            nav::HubPage::Chats => chats::pane(s, &k, p, narrow),
             other => hub_placeholder(s, p, other),
         }
     } else if s.companies.open {

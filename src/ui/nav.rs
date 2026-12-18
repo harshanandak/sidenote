@@ -283,8 +283,9 @@ impl State {
     pub fn open_chats(&mut self, id: Option<String>) {
         self.reset_navigation();
         self.sidebar_mode = core::SidebarMode::Chats;
-        self.hub.chat_id = id;
+        self.hub.chat_id = id.clone();
         self.hub.open = Some(HubPage::Chats);
+        self.sync_active_chat(id);
         self.nav_done();
     }
 

@@ -760,6 +760,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool) -> El {
                 .map(|area| chip(area.clone(), ChipVariant::Quiet, p)),
         );
 
+    let ask_id = entry.id.clone();
     let actions = vec![
         button(
             if entry.pinned { "Pinned" } else { "Pin" },
@@ -768,6 +769,9 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool) -> El {
         )
         .key("project-detail-pin")
         .on_press(move |s: &mut State| s.toggle_project_pin(pin_id.clone(), next_pinned)),
+        button("Ask project", ButtonVariant::Primary, p)
+            .key("project-detail-ask")
+            .on_press(move |s: &mut State| s.start_project_chat(&ask_id)),
     ];
 
     let tabs = tabs_row([
