@@ -540,6 +540,17 @@ impl ChatStore {
         })
     }
 
+    /// Permanently locks a thread to local-only models once a local turn is sent.
+    pub fn lock_local(&self, thread_id: &str) -> io::Result<ChatThreadMeta> {
+        self.update_meta(thread_id, |m| {
+            if m.deleted {
+                return Err(invalid("Chat thread was deleted"));
+            }
+            m.local_locked = true;
+            Ok(())
+        })
+    }
+
     pub fn delete_thread(&self, thread_id: &str) -> io::Result<ChatThreadMeta> {
         self.update_meta(thread_id, |m| {
             m.deleted = true;

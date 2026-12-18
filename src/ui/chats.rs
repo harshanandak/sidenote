@@ -331,14 +331,7 @@ impl State {
 
     pub fn start_new_chat(&mut self, scope: ChatScope) {
         self.chats.error = None;
-        let local_connection = self.ask_settings.connection.settings.enabled
-            && is_local_connection(&self.ask_settings.connection.settings);
-        let local_runner = self
-            .ask_runner_name()
-            .and_then(|name| self.runners.iter().find(|r| r.name == name))
-            .is_some_and(|r| is_local_runner(r, self.ask_model().as_deref()));
-        let local_locked = local_connection || local_runner;
-        match chat_store(self).create_thread(scope, None, local_locked) {
+        match chat_store(self).create_thread(scope, None, false) {
             Ok(meta) => {
                 let full = ChatThreadFull {
                     meta: meta.clone(),
@@ -519,12 +512,14 @@ impl State {
             .active
             .as_ref()
             .is_some_and(|t| t.meta.local_locked);
-        let local_target = options.connection.as_ref().is_some_and(is_local_connection)
-            || self
+        let local_target = match options.connection.as_ref() {
+            Some(settings) => is_local_connection(settings),
+            None => self
                 .runners
                 .iter()
                 .find(|r| r.name == runner)
-                .is_some_and(|r| is_local_runner(r, options.model.as_deref()));
+                .is_some_and(|r| is_local_runner(r, options.model.as_deref())),
+        };
         if local_locked && !local_target {
             self.chats.error = Some(
                 "This chat is locked to local models. Switch back to a local model in Settings, or start a new chat for cloud models."
@@ -575,9 +570,20 @@ impl State {
         };
 
         let store = chat_store(self);
-        let mut thread = match self.chats.active.clone() {
-            Some(full) => full,
-            None => match store.create_thread(target_scope, None, local_locked) {
+        let thread = match self.chats.active.clone() {
+            Some(mut full) => {
+                if local_target && !full.meta.local_locked {
+                    match store.lock_local(&full.meta.id) {
+                        Ok(updated) => full.meta = updated,
+                        Err(error) => {
+                            self.chats.error = Some(error.to_string());
+                            return;
+                        }
+                    }
+                }
+                full
+            }
+            None => match store.create_thread(target_scope, None, local_target) {
                 Ok(meta) => ChatThreadFull {
                     meta,
                     messages: Vec::new(),
@@ -1431,5 +1437,80 @@ mod tests {
 
         state.delete_active_chat();
         assert_eq!(state.chats_index.threads.len(), 2);
+    }
+
+    #[test]
+    fn first_local_turn_persists_local_lock_and_blocks_later_cloud_turns() {
+        let dir = tempfile::tempdir().unwrap();
+        let dev = serde_json::json!({"id": "8".repeat(32), "name": "dev-8"});
+        std::fs::write(
+            dir.path().join("device.json"),
+            serde_json::to_vec(&dev).unwrap(),
+        )
+        .unwrap();
+        let detect = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
+        let mut state = State::new_in(Some(StateStore::new(dir.path().to_path_buf())), false);
+        crate::ui::hex::SKIP_INSTALL_DETECT.set(detect);
+        state.meetings = vec![core::Meeting {
+            source_device_id: None,
+            folder: Default::default(),
+            device: None,
+            id: "1700000000000-1".into(),
+            title: "Launch review".into(),
+            diary_title: String::new(),
+            summary: Default::default(),
+            summary_raw: String::new(),
+            draft_raw: String::new(),
+            transcript_raw: "We decided to ship on Friday.".into(),
+            routed: None,
+            routed_revision: String::new(),
+            summary_language: None,
+            notes_freshness: Default::default(),
+            notes: "Launch notes".into(),
+            lines: Default::default(),
+            started: None,
+            minutes: None,
+            export_path: None,
+            tags: Vec::new(),
+            search: String::new(),
+        }];
+
+        let mut cloud = core::provider::Settings::openrouter();
+        cloud.enabled = true;
+        state.ask_settings.connection.settings = cloud.clone();
+        state.start_new_chat(ChatScope::AllMeetings);
+        let id = state.chats.active.as_ref().unwrap().meta.id.clone();
+        assert!(!state.chats.active.as_ref().unwrap().meta.local_locked);
+
+        let mut local = core::provider::Settings::local();
+        local.enabled = true;
+        local.base_url = "http://127.0.0.1:1/v1".into();
+        state.ask_settings.connection.settings = local;
+        state.chats.composer.text = "What was decided?".into();
+        state.send_chat_message();
+
+        assert!(state.chats.active.as_ref().unwrap().meta.local_locked);
+        assert_eq!(state.chats.active.as_ref().unwrap().messages.len(), 1);
+        let persisted = ChatStore::new(dir.path().to_path_buf())
+            .load_thread(&id)
+            .unwrap()
+            .unwrap();
+        assert!(persisted.meta.local_locked);
+
+        state.stop_chat_stream();
+        state.chats.running = None;
+        state.ask_settings.connection.settings = cloud;
+        state.chats.composer.text = "Send to cloud".into();
+        state.send_chat_message();
+
+        assert!(
+            state
+                .chats
+                .error
+                .as_deref()
+                .is_some_and(|e| e.contains("locked to local models"))
+        );
+        assert!(state.chats.running.is_none());
+        assert_eq!(state.chats.active.as_ref().unwrap().messages.len(), 1);
     }
 }
