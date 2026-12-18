@@ -565,6 +565,28 @@ fn change_target_in((state, hex): Dirs<'_>, (m, t, c, p): TargetEdit<'_>) -> Res
     l.cluster_fingerprints = clusters;
     l.save(&m.folder).map_err(|_| FAILED.into())
 }
+/// Seconds alone cannot distinguish overlapping clusters. Use the pressed line in the saved view.
+pub fn line_target(m: &Meeting, index: usize) -> Option<Target> {
+    let line = m.lines.get(index)?;
+    let (raw, recorded) = load_pair(&m.folder)?;
+    let words = Words::of(&recorded);
+    let lines = raw_lines(&raw, 1000);
+    let (sec, speaker) = lines.get(index)?;
+    if words != Words::of(&m.transcript_raw)
+        || lines.len() != m.lines.len()
+        || Some(*sec) != line.seconds
+        || !speakers::hex_id(speaker)
+    {
+        return None;
+    }
+    Some(Target {
+        shown: line.who.clone(),
+        raw_speaker: Some(speaker.clone()),
+        words,
+        diarization: Some(Diarization::of(&raw)),
+    })
+}
+
 fn load_pair(dir: &Path) -> Option<(String, String)> {
     let st = super::state_dir();
     raw_and_recorded((&st, &super::meetings_dir()), dir, part_id(dir, &st)).ok()
@@ -1031,6 +1053,29 @@ mod tests {
             person_id(&f2.meeting.folder, Some(2), Some("s3"), "Them"),
             None
         );
+    }
+
+    #[test]
+    fn person_pick_is_scoped_to_cluster_even_with_identical_starts() {
+        let raw = "[00:00:02.000] s2 (English): Two\n[00:00:02.000] s3 (English): Three\n";
+        for change in [
+            Change::Everywhere("Priya".into()),
+            Change::Lines(2..=2, "Priya".into()),
+        ] {
+            let mut f = Fixture::with_transcript(raw);
+            let target = line_target(&f.meeting, 0).unwrap();
+            assert_eq!(target.raw_speaker.as_deref(), Some("s2"));
+            f.change_target(&target, change, Some("priya")).unwrap();
+            assert_eq!(f.speakers(), ["Priya", "Them"]);
+            assert_eq!(
+                person_id(&f.meeting.folder, Some(2), Some("s2"), "Them").as_deref(),
+                Some("priya")
+            );
+            assert_eq!(
+                person_id(&f.meeting.folder, Some(2), Some("s3"), "Them"),
+                None
+            );
+        }
     }
 
     #[test]
