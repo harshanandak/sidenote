@@ -1,4 +1,8 @@
 //! Transport-independent local agent operations. No runners, Hex control, or UI calls.
+use super::knowledge_index::{
+    Kind, Source,
+    catalog::{Built, Roots, View, recorder, with_fresh},
+};
 use super::{memory::*, *};
 use chrono::{DateTime, FixedOffset, NaiveDate};
 use serde::{Deserialize, de::DeserializeOwned};
@@ -222,6 +226,244 @@ impl Catalog {
     }
 }
 
+/// Serves a read from the knowledge index, rebuilding it from a full catalog load only when the
+/// canonical folders changed since the last sync.
+fn indexed<T>(read: impl FnMut(View<'_>) -> Result<T, String>) -> Result<T, String> {
+    with_fresh(&Roots::current(), || Catalog::load()?.sources(), read)
+}
+
+fn task_text(t: &TaskItem) -> String {
+    std::iter::once(t.title.as_str())
+        .chain([
+            t.task.as_str(),
+            t.description.as_str(),
+            t.project.as_str(),
+            t.team.as_str(),
+        ])
+        .chain(t.owner.as_deref())
+        .chain(t.waiting_label.as_deref())
+        .chain(t.subtasks.iter().map(|s| s.title.as_str()))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+struct IndexRow<'a> {
+    kind: Kind,
+    key: String,
+    recorder: String,
+    parent: &'a str,
+    position: usize,
+    started: Option<i64>,
+    title: &'a str,
+    payload: Value,
+    fields: Vec<(&'static str, String)>,
+}
+impl IndexRow<'_> {
+    fn source(self) -> Source {
+        let mut s = Source {
+            kind: self.kind,
+            key: self.key,
+            recorder: self.recorder,
+            revision: String::new(),
+            parent: self.parent.into(),
+            position: self.position as i64,
+            started: self.started,
+            title: self.title.into(),
+            payload: self.payload.to_string(),
+            fields: self
+                .fields
+                .into_iter()
+                .map(|(n, b)| (n.into(), b))
+                .collect(),
+        };
+        s.revision = s.content_revision();
+        s
+    }
+}
+
+impl Catalog {
+    /// Index rows for meetings, current tasks, participants, companies and projects.
+    ///
+    /// Two tasks can share an id; both are kept rather than letting one replace the other.
+    fn sources(self) -> Result<Built, String> {
+        let mut warnings = self.warnings.clone();
+        let mut sources = Vec::new();
+        let mut recorders = HashMap::new();
+        let mut people: Vec<(String, String, Vec<String>)> = Vec::new();
+        for (position, m) in self.meetings.iter().enumerate() {
+            let notes = if m.notes.is_empty() {
+                super::live::read_notes_for_adoption(&m.folder).unwrap_or_else(|_| {
+                    warnings.push(format!("Could not read notes for meeting {}", m.id));
+                    String::new()
+                })
+            } else {
+                m.notes.clone()
+            };
+            let recorder = recorder(m.device.as_deref(), m.source_device_id.as_deref());
+            recorders
+                .entry(m.id.clone())
+                .or_insert_with(|| recorder.clone());
+            let mut summary = serde_json::to_value(&m.summary)
+                .map_err(|_| "Could not serialize meeting summary")?;
+            summary["todo_label"] =
+                json!("Original AI list. Read the tasks part for current tasks, edits and status.");
+            let payload = json!({
+                "metadata": self.metadata(m),
+                "summary": summary,
+                "participants": m.summary.people,
+                "decisions": m.points().filter(|p| p.kind == "decided")
+                    .map(|p| json!({"text":p.text,"who":p.who,"at":p.at})).collect::<Vec<_>>(),
+            });
+            for name in &m.summary.people {
+                let key = super::people::key(name);
+                match people.iter_mut().find(|(k, _, _)| *k == key) {
+                    Some((_, _, ids)) => ids.push(m.id.clone()),
+                    None if !key.is_empty() => people.push((key, name.clone(), vec![m.id.clone()])),
+                    None => {}
+                }
+            }
+            sources.push(
+                IndexRow {
+                    kind: Kind::Meeting,
+                    key: m.id.clone(),
+                    recorder,
+                    parent: "",
+                    position,
+                    started: m.started.map(|d| d.timestamp()),
+                    title: &m.title,
+                    payload,
+                    fields: std::iter::once(("title", m.title.clone()))
+                        .chain(m.summary.texts().map(|text| ("summary", text.to_owned())))
+                        .chain([("notes", notes), ("transcript", m.transcript_raw.clone())])
+                        .collect(),
+                }
+                .source(),
+            );
+        }
+        let mut seen: HashMap<String, usize> = HashMap::new();
+        for (position, t) in self.tasks.iter().enumerate() {
+            let payload = self.task(t);
+            let id = payload["id"].as_str().unwrap_or_default().to_owned();
+            let mut key = id.clone();
+            while let Some(n) = seen.get_mut(&id) {
+                key = format!("{id}#{n}");
+                *n += 1;
+                if !seen.contains_key(&key) {
+                    break;
+                }
+            }
+            seen.insert(key.clone(), 1);
+            sources.push(
+                IndexRow {
+                    kind: Kind::Task,
+                    key,
+                    recorder: recorders
+                        .get(&t.meeting_id)
+                        .cloned()
+                        .unwrap_or_else(|| "local".into()),
+                    parent: &t.meeting_id,
+                    position,
+                    started: None,
+                    title: &t.title,
+                    payload,
+                    fields: vec![("task", task_text(t))],
+                }
+                .source(),
+            );
+        }
+        for (position, (key, name, ids)) in people.iter().enumerate() {
+            sources.push(
+                IndexRow {
+                    kind: Kind::Person,
+                    key: key.clone(),
+                    recorder: "local".into(),
+                    parent: "",
+                    position,
+                    started: None,
+                    title: name,
+                    payload: json!({"name": name, "meetings": ids}),
+                    fields: vec![("name", name.clone())],
+                }
+                .source(),
+            );
+        }
+        match super::companies::Companies::load(&state_dir()) {
+            Ok(companies) => {
+                for (position, c) in companies.catalog.records.values().enumerate() {
+                    let text = std::iter::once(c.name.as_str())
+                        .chain(c.domain.as_deref())
+                        .chain(c.aliases.iter().map(String::as_str))
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    sources.push(
+                        IndexRow {
+                            kind: Kind::Organization,
+                            key: c.id.clone(),
+                            recorder: "local".into(),
+                            parent: "",
+                            position,
+                            started: None,
+                            title: &c.name,
+                            payload: json!(c),
+                            fields: vec![
+                                ("name", text),
+                                ("notes", c.notes.clone().unwrap_or_default()),
+                            ],
+                        }
+                        .source(),
+                    );
+                }
+            }
+            Err(_) => warnings.push("Could not read companies for the knowledge index".into()),
+        }
+        let mut names: Vec<String> = self
+            .projects
+            .projects
+            .iter()
+            .map(|p| self.projects.resolve(p))
+            .collect();
+        names.sort();
+        names.dedup();
+        for (position, name) in names.iter().enumerate() {
+            let aliases: Vec<&String> = self
+                .projects
+                .aliases
+                .keys()
+                .filter(|from| self.projects.resolve(from) == *name)
+                .collect();
+            let text = std::iter::once(name.as_str())
+                .chain(aliases.iter().map(|a| a.as_str()))
+                .collect::<Vec<_>>()
+                .join("\n");
+            sources.push(
+                IndexRow {
+                    kind: Kind::Project,
+                    key: name.clone(),
+                    recorder: "local".into(),
+                    parent: "",
+                    position,
+                    started: None,
+                    title: name,
+                    payload: json!({"name": name, "aliases": aliases}),
+                    fields: vec![("name", text)],
+                }
+                .source(),
+            );
+        }
+        let projects =
+            serde_json::to_string(&self.projects).map_err(|_| "Could not serialize projects")?;
+        Ok(Built {
+            sources,
+            warnings,
+            meta: vec![("projects".into(), projects)],
+        })
+    }
+}
+
+fn nonblank(query: Option<String>) -> Option<String> {
+    query.filter(|q| !q.trim().is_empty())
+}
+
 fn task_status(t: &TaskItem) -> &'static str {
     if t.done {
         "done"
@@ -249,15 +491,20 @@ fn date_bound(value: Option<&str>) -> Result<Option<Bound>, String> {
             .ok_or_else(|| "Dates must be YYYY-MM-DD or RFC 3339 with a time zone, such as 2026-11-07T09:00:00+05:30.".into())
     }).transpose()
 }
-fn in_range(m: &Meeting, from: &Option<Bound>, to: &Option<Bound>) -> bool {
+fn in_range(
+    started: Option<DateTime<FixedOffset>>,
+    from: &Option<Bound>,
+    to: &Option<Bound>,
+) -> bool {
+    let started = started.map(|d| d.with_timezone(&chrono::Local));
     let after = from.as_ref().is_none_or(|b| {
-        m.started.is_some_and(|d| match b {
+        started.is_some_and(|d| match b {
             Bound::Day(day) => d.date_naive() >= *day,
             Bound::Instant(at) => d >= *at,
         })
     });
     let before = to.as_ref().is_none_or(|b| {
-        m.started.is_some_and(|d| match b {
+        started.is_some_and(|d| match b {
             Bound::Day(day) => d.date_naive() <= *day,
             Bound::Instant(at) => d <= *at,
         })
@@ -323,72 +570,78 @@ pub fn call(name: &str, arguments: Value) -> Result<Value, String> {
     let mut warnings = Vec::new();
     let data = match name {
         "search_meetings" | "list_meetings" => {
-            let a: Filter = args(arguments)?;
-            if name == "search_meetings" && a.query.as_ref().is_none_or(|q| q.trim().is_empty()) {
+            let mut a: Filter = args(arguments)?;
+            a.query = nonblank(a.query);
+            if name == "search_meetings" && a.query.is_none() {
                 return Err(
                     "search_meetings needs a non-empty query. Use list_meetings to browse.".into(),
                 );
             }
             let from = date_bound(a.from.as_deref())?;
             let to = date_bound(a.to.as_deref())?;
-            let catalog = Catalog::load()?;
-            let mut rows = Vec::new();
-            for m in &catalog.meetings {
-                if !in_range(m, &from, &to)
-                    || a.project.as_ref().is_some_and(|p| {
-                        catalog.project(m).as_deref() != Some(catalog.projects.resolve(p).as_str())
-                    })
-                    || a.device
-                        .as_ref()
-                        .is_some_and(|d| !d.eq_ignore_ascii_case(catalog.device(m)))
-                {
-                    continue;
-                }
-                let snippet = if let Some(query) = &a.query {
-                    let hit = m.search_hit(query).map(|hit| hit.snippet.text).or_else(|| {
-                        catalog
-                            .tasks
-                            .iter()
-                            .filter(|t| t.meeting_id == m.id)
-                            .find_map(|t| {
-                                let text = std::iter::once(t.title.as_str())
-                                    .chain([
-                                        t.task.as_str(),
-                                        t.description.as_str(),
-                                        t.project.as_str(),
-                                        t.team.as_str(),
-                                    ])
-                                    .chain(t.owner.as_deref())
-                                    .chain(t.waiting_label.as_deref())
-                                    .chain(t.subtasks.iter().map(|s| s.title.as_str()))
-                                    .collect::<Vec<_>>()
-                                    .join("\n");
-                                (!super::search::match_ranges(&text, query).is_empty())
-                                    .then(|| super::search::make_snippet(&text, query).text)
-                            })
-                    });
-                    let Some(hit) = hit else {
-                        continue;
-                    };
-                    Some(hit)
-                } else {
-                    None
+            let (rows, seen) = indexed(|view| {
+                let index = view.index;
+                let sql = |e: super::knowledge_index::Error| e.to_string();
+                let projects: Projects = index
+                    .meta("x:projects")
+                    .map_err(sql)?
+                    .and_then(|p| serde_json::from_str(&p).ok())
+                    .unwrap_or_default();
+                let (meeting_hits, task_hits) = match &a.query {
+                    Some(query) => {
+                        let mut tasks = HashMap::new();
+                        for hit in index.search(query, &[Kind::Task]).map_err(sql)? {
+                            tasks.entry(hit.row.parent.clone()).or_insert(hit.body);
+                        }
+                        let meetings: HashMap<_, _> = index
+                            .search(query, &[Kind::Meeting])
+                            .map_err(sql)?
+                            .into_iter()
+                            .map(|hit| ((hit.row.key, hit.row.recorder), hit.body))
+                            .collect();
+                        (Some(meetings), tasks)
+                    }
+                    None => (None, HashMap::new()),
                 };
-                let mut value = catalog.metadata(m);
-                if let Some(s) = snippet {
-                    value["snippet"] = json!(s);
+                let mut rows = Vec::new();
+                for row in index.list(Kind::Meeting).map_err(sql)? {
+                    let payload: Value = serde_json::from_str(&row.payload)
+                        .map_err(|_| "Could not read the knowledge index. Retry.")?;
+                    let metadata = &payload["metadata"];
+                    let date = metadata["date"]
+                        .as_str()
+                        .and_then(|d| DateTime::parse_from_rfc3339(d).ok());
+                    if !in_range(date, &from, &to)
+                        || a.project.as_ref().is_some_and(|p| {
+                            metadata["project"].as_str() != Some(projects.resolve(p).as_str())
+                        })
+                        || a.device.as_ref().is_some_and(|d| {
+                            !metadata["device"]
+                                .as_str()
+                                .is_some_and(|device| d.eq_ignore_ascii_case(device))
+                        })
+                    {
+                        continue;
+                    }
+                    let mut value = metadata.clone();
+                    if let (Some(query), Some(hits)) = (&a.query, &meeting_hits) {
+                        let body = hits
+                            .get(&(row.key.clone(), row.recorder.clone()))
+                            .or_else(|| task_hits.get(&row.key));
+                        let Some(body) = body else {
+                            continue;
+                        };
+                        value["snippet"] = json!(super::search::make_snippet(body, query).text);
+                    }
+                    rows.push((row.key, value));
                 }
-                rows.push((m.id.clone(), value));
-            }
-            warnings = catalog.warnings;
+                Ok((rows, view.warnings))
+            })?;
+            warnings = seen;
             page(rows, a.limit, a.cursor.as_deref(), &tag)?
         }
         "get_meeting" => {
             let a: GetMeeting = args(arguments)?;
-            let catalog = Catalog::load()?;
-            let m = catalog.meetings.iter().find(|m| m.id == a.id).ok_or(
-                "Meeting not found. Use search_meetings or list_meetings to obtain an id.",
-            )?;
             let parts = a.parts.unwrap_or_else(|| {
                 vec![
                     "summary".into(),
@@ -400,24 +653,39 @@ pub fn call(name: &str, arguments: Value) -> Result<Value, String> {
             if parts.is_empty() {
                 return Err("parts must contain at least one part.".into());
             }
-            let mut value = json!({"id": m.id, "uri": format!("meeting://{}", m.id)});
-            for part in parts {
-                value[&part] = match part.as_str() {
-                    "metadata" => catalog.metadata(m),
-                    "participants" => json!(m.summary.people),
-                    "summary" => {
-                        let mut summary = serde_json::to_value(&m.summary).map_err(|_| "Could not serialize meeting summary")?;
-                        summary["todo_label"] = json!("Original AI list. Read the tasks part for current tasks, edits and status.");
-                        summary
-                    },
-                    "decisions" => json!(m.points().filter(|p| p.kind == "decided").map(|p| json!({"text":p.text,"who":p.who,"at":p.at})).collect::<Vec<_>>()),
-                    "tasks" => json!(catalog.tasks.iter().filter(|t| t.meeting_id == m.id).map(|t| catalog.task(t)).collect::<Vec<_>>()),
-                    "notes" => text_page(&m.notes, a.offset, a.limit)?,
-                    "transcript" => text_page(&m.transcript_raw, a.offset, a.limit)?,
-                    _ => return Err("Unknown part. Use summary, decisions, tasks, notes, transcript, participants or metadata.".into()),
+            let (value, seen) = indexed(|view| {
+                let index = view.index;
+                let sql = |e: super::knowledge_index::Error| e.to_string();
+                let row = index
+                    .get(Kind::Meeting, &a.id)
+                    .map_err(sql)?
+                    .into_iter()
+                    .next()
+                    .ok_or(
+                        "Meeting not found. Use search_meetings or list_meetings to obtain an id.",
+                    )?;
+                let payload: Value = serde_json::from_str(&row.payload)
+                    .map_err(|_| "Could not read the knowledge index. Retry.")?;
+                let text = |field: &str| -> Result<String, String> {
+                    Ok(index
+                        .field(Kind::Meeting, &row.key, &row.recorder, field)
+                        .map_err(sql)?
+                        .unwrap_or_default())
                 };
-            }
-            warnings = catalog.warnings;
+                let mut value = json!({"id": row.key, "uri": format!("meeting://{}", row.key)});
+                for part in &parts {
+                    value[part] = match part.as_str() {
+                        "metadata" | "participants" | "summary" | "decisions" => payload[part.as_str()].clone(),
+                        "tasks" => json!(index.children(Kind::Task, &row.key).map_err(sql)?.into_iter()
+                            .map(|t| serde_json::from_str::<Value>(&t.payload).unwrap_or(Value::Null)).collect::<Vec<_>>()),
+                        "notes" => text_page(&text("notes")?, a.offset, a.limit)?,
+                        "transcript" => text_page(&text("transcript")?, a.offset, a.limit)?,
+                        _ => return Err("Unknown part. Use summary, decisions, tasks, notes, transcript, participants or metadata.".into()),
+                    };
+                }
+                Ok((value, view.warnings))
+            })?;
+            warnings = seen;
             value
         }
         "list_tasks" => {
@@ -471,7 +739,7 @@ pub fn call(name: &str, arguments: Value) -> Result<Value, String> {
             let store = MemoryStore::default();
             let (file, company) = read(store.snapshot())?;
             warnings = super::sync_state::reconcile(&state_dir());
-            let query = a.query.unwrap_or_default().to_lowercase();
+            let query = nonblank(a.query).unwrap_or_default().to_lowercase();
             let projects = read(super::TaskStore::default().load_projects())?;
             let canonical_query = projects.choose_existing(&query).map(|n| n.to_lowercase());
             let mut rows: Vec<(String, Value)> = match a.scope.as_str() {
@@ -741,6 +1009,77 @@ mod tests {
             local_device: "Laptop".into(),
         }
     }
+    #[test]
+    fn knowledge_index_warns_only_for_unreadable_notes() {
+        let dir = tempfile::tempdir().unwrap();
+        let build = || {
+            let mut c = catalog();
+            c.meetings[0].folder = dir.path().to_owned();
+            c.meetings[0].notes = super::super::live::read_notes(dir.path());
+            c.sources().unwrap().warnings
+        };
+        assert!(build().is_empty());
+        std::fs::create_dir(dir.path().join("notes.md")).unwrap();
+        assert_eq!(build(), ["Could not read notes for meeting 100-1"]);
+    }
+
+    #[test]
+    fn knowledge_index_day_bounds_use_current_local_date() {
+        let instant = DateTime::parse_from_rfc3339("2026-01-01T12:00:00Z").unwrap();
+        let day = instant.with_timezone(&chrono::Local).date_naive();
+        for hours in [-13, 13] {
+            let stored = instant.with_timezone(&FixedOffset::east_opt(hours * 3600).unwrap());
+            assert!(in_range(
+                Some(stored),
+                &Some(Bound::Day(day)),
+                &Some(Bound::Day(day))
+            ));
+        }
+    }
+
+    #[test]
+    fn summary_fields_do_not_match_across_boundaries() {
+        let mut c = catalog();
+        c.meetings[0].summary.kind = "Review".into();
+        let built = c.sources().unwrap();
+        let fields = &built.sources[0].fields;
+        assert!(fields.iter().any(|(_, text)| text == "Review"));
+        assert!(
+            !fields
+                .iter()
+                .any(|(_, text)| text.to_lowercase().contains("launch\nreview"))
+        );
+    }
+
+    #[test]
+    fn literal_task_suffixes_never_collide() {
+        for ids in [["x", "x", "x#1"], ["x", "x#1", "x"]] {
+            let mut c = catalog();
+            assert_eq!(c.tasks.len(), 3);
+            for (task, id) in c.tasks.iter_mut().zip(ids) {
+                task.manual = true;
+                task.meeting_id = id.into();
+            }
+            let keys: std::collections::HashSet<_> = c
+                .sources()
+                .unwrap()
+                .sources
+                .into_iter()
+                .filter(|s| s.kind == Kind::Task)
+                .map(|s| s.key)
+                .collect();
+            assert_eq!(keys.len(), 3);
+        }
+    }
+
+    #[test]
+    fn blank_list_queries_are_unfiltered() {
+        for q in ["", "  \t\n"] {
+            assert_eq!(nonblank(Some(q.into())), None);
+        }
+        assert_eq!(nonblank(Some("launch".into())).as_deref(), Some("launch"));
+    }
+
     #[test]
     fn task_fields_use_effective_values_for_meeting_and_manual_tasks() {
         let c = catalog();
