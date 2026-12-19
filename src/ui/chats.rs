@@ -1679,7 +1679,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool) -> El {
         .grow(Space::X1)
         .min_w(Space::X0)
         .min_h(Space::X0)
-        .child(viewport)
+        .child(viewport.frame_motion(rune::Anim::INSTANT))
         .children(composer_dock(s, k, p, narrow))
         .children(layer)
 }
