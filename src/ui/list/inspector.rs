@@ -4,7 +4,7 @@ use crate::ui::{
     widgets::{ButtonRole, WIDE_WIDTH, button, panel_frame},
 };
 
-// The page shell shrinks when the inspector opens. Keep measuring the unsplit pane.
+/// The page shell shrinks when the inspector opens. Keep measuring the unsplit pane.
 pub(super) fn wide() -> bool {
     rune::memo::layout_with("notes-split", |rect| rect[2] >= WIDE_WIDTH)
         .unwrap_or_else(shell_is_wide)

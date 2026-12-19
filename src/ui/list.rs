@@ -403,6 +403,9 @@ fn home_row(
             if wide {
                 s.cursor = position;
                 s.notes_inspector = Some(id.clone());
+                if !tx.by_keys() {
+                    tx.blur();
+                }
             } else {
                 s.select(&id, tx);
             }
@@ -2003,6 +2006,25 @@ mod tests {
             super::super::theme::palette(true).sel
         );
         tap(&mut rt, "notes-inspector-open");
+        assert_eq!(rt.state.selected.as_deref(), Some("1793955600000-2"));
+        assert!(rt.state.notes_inspector.is_none());
+    }
+
+    #[test]
+    fn wide_row_click_returns_escape_and_enter_to_the_list() {
+        crate::test_paths::isolate();
+        let mut rt = render_home(home_state(trio_meetings()), 1320.0);
+        settle(&mut rt);
+        let target = "meeting-1793955600000-2";
+        tap(&mut rt, target);
+        assert!(rt.presented("notes-inspector").is_some());
+        key(&mut rt, Key::Escape);
+        settle(&mut rt);
+        assert!(rt.presented("notes-inspector").is_none());
+        assert!(rt.state.selected.is_none());
+        tap(&mut rt, target);
+        assert!(rt.presented("notes-inspector").is_some());
+        key(&mut rt, Key::Enter);
         assert_eq!(rt.state.selected.as_deref(), Some("1793955600000-2"));
         assert!(rt.state.notes_inspector.is_none());
     }
