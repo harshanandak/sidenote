@@ -1369,8 +1369,6 @@ fn two_completed_parts_in_one_window_settle_as_separate_meetings() {
     part(&hex, "200-2", 1000, "complete");
     part(&hex, "210-3", 1000, "complete");
 
-    // Neither completion is adopted, and the attempt is retired so the next
-    // scan of either cursor reaches a decision instead of waiting again.
     assert!(!held_in(state, &hex, "200-2").unwrap());
     assert_eq!(
         read(state, &pending.id).unwrap().unwrap().pending_start_ms,

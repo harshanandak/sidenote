@@ -457,7 +457,6 @@ fn legacy_script_folders(
         .flatten()
         .map(|entry| entry.path())
         .filter(|folder| {
-            // Like script_folders: a completion held_in defers (WouldBlock) is held too.
             !folder.join("english-summary.json").is_file()
                 && (meetings == crate::core::meeting_parts::inputs(state)
                     || !crate::core::meeting_parts::held_in(
@@ -1254,8 +1253,6 @@ mod pipeline_tests {
         let state = root.path();
         let meetings = state.join("hex");
         crate::core::meeting_parts::Meeting::pending(state, 200).unwrap();
-        // 200-2 is complete but shares its Resume window with a live recording,
-        // so held_in defers it. Ownership alone would wrongly admit it.
         for (id, status) in [("200-2", "complete"), ("210-3", "recording")] {
             let folder = meetings.join(id);
             fs::create_dir_all(&folder).unwrap();
