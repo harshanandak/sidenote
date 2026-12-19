@@ -441,7 +441,7 @@ fn parse_timed_line(raw: &str) -> Option<Line> {
     Some(Line {
         seconds: Some(timed_seconds),
         at,
-        who: who.replace('_', " "),
+        who: super::speakers::read_timed_label(who),
         language: language.into(),
         text: text.into(),
     })

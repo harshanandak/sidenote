@@ -89,7 +89,7 @@ pub(super) fn render(raw: &str) -> String {
                 .into()
             });
         // The existing transcript reader uses a single token for a speaker label.
-        let speaker = speaker.split_whitespace().collect::<Vec<_>>().join("_");
+        let speaker = crate::core::speakers::timed_label(&speaker);
         let text = row.text.split_whitespace().collect::<Vec<_>>().join(" ");
         out.push_str(&format!(
             "[{:02}:{:02}:{:02}.{:03}] {speaker} (English): {text}\n",
@@ -319,7 +319,7 @@ fn routed_selection(
                     ms / 60_000 % 60,
                     ms / 1000 % 60,
                     ms % 1000,
-                    speaker.split_whitespace().collect::<Vec<_>>().join("_"),
+                    crate::core::speakers::timed_label(speaker),
                 );
                 text.push_str(&format!("{head}): {}\n", words(&s.text_original)));
                 heads.push(head);
@@ -432,6 +432,9 @@ garbage
         assert_eq!(meeting.lines[0].who, "Mira Stone");
         assert_eq!(meeting.lines[1].who, "Them");
         assert_eq!(meeting.lines[2].who, "You");
+        set_name("jo_smith Jr");
+        let reloaded = crate::core::Meeting::load(folder).unwrap();
+        assert_eq!(reloaded.lines[0].who, "jo_smith Jr");
         assert_eq!(
             std::fs::read_to_string(folder.join("english-transcript.md")).unwrap(),
             raw

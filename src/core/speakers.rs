@@ -134,6 +134,48 @@ impl SpeakerNames {
     }
 }
 
+const ESCAPED_LABEL: &str = "~sn1~";
+
+/// Only marked tokens use escapes. Older transcripts put literal backslashes
+/// immediately before the underscore that represents a space.
+pub(super) fn timed_label(name: &str) -> String {
+    let escaped = name.contains('_') || name.trim_start().starts_with(ESCAPED_LABEL);
+    let mut label = String::with_capacity(name.len());
+    for word in name.split_whitespace() {
+        if !label.is_empty() {
+            label.push('_');
+        } else if escaped {
+            label.push_str(ESCAPED_LABEL);
+        }
+        for c in word.chars() {
+            if escaped && matches!(c, '_' | '\\') {
+                label.push('\\');
+            }
+            label.push(c);
+        }
+    }
+    label
+}
+
+pub(super) fn read_timed_label(label: &str) -> String {
+    let Some(label) = label
+        .strip_prefix(ESCAPED_LABEL)
+        .filter(|body| body.starts_with(ESCAPED_LABEL) || body.contains(r"\_"))
+    else {
+        return label.replace('_', " ");
+    };
+    let mut name = String::with_capacity(label.len());
+    let mut chars = label.chars().peekable();
+    while let Some(c) = chars.next() {
+        name.push(match c {
+            '\\' => chars.next_if(|c| matches!(c, '_' | '\\')).unwrap_or('\\'),
+            '_' => ' ',
+            _ => c,
+        });
+    }
+    name
+}
+
 pub(super) fn render_saved<'a>(
     raw: String,
     lookup: impl Fn(&str, &str) -> Option<&'a str>,
@@ -153,7 +195,7 @@ pub(super) fn render_saved<'a>(
             && (suffix.starts_with(" (") || suffix.starts_with(':'))
         {
             let name = lookup(time, id).unwrap_or("Them");
-            let label = name.split_whitespace().collect::<Vec<_>>().join("_");
+            let label = timed_label(name);
             let indent = &line[..line.len() - trimmed.len()];
             rendered.push_str(&format!("{indent}[{time}] {label}{suffix}"));
         } else {
@@ -215,6 +257,38 @@ mod tests {
             "[00:49:00] Them: That's not a thing anymore.\n"
         );
         assert_eq!(clean_name("Mira"), Some("Mira".into()));
+    }
+
+    #[test]
+    fn timed_labels_distinguish_legacy_spaces_from_literal_underscores() {
+        assert_eq!(read_timed_label("Mira_Fennick"), "Mira Fennick");
+        assert_eq!(read_timed_label(r"Team\_Red"), r"Team\ Red");
+        assert_eq!(read_timed_label(r"Team\\_Red"), r"Team\\ Red");
+        assert_eq!(read_timed_label("~sn1~Jo_Smith"), "~sn1~Jo Smith");
+        assert_ne!(timed_label("Team_Red"), r"Team\_Red");
+        for name in [
+            "jo_smith",
+            "Jo__Smith Jr_",
+            r"Team\_Red",
+            r"Team\ Red",
+            "李_梅 Chen",
+            "~sn1~Jo",
+        ] {
+            assert_eq!(read_timed_label(&timed_label(name)), name);
+        }
+    }
+
+    #[test]
+    fn rolling_and_saved_labels_agree_on_literal_underscores() {
+        for status in ["recording", "transcribing", "complete"] {
+            let names = SpeakerNames::from_manifest(
+                &json!({"status":status,"speakers":[{"id":"s1","name":"jo_smith","from":"user"}]}),
+                status != "complete",
+            );
+            assert_eq!(names.resolve("s1"), Some("jo_smith"));
+            let text = names.render_saved("[00:00:01] s1 (English): Hello".into());
+            assert_eq!(crate::core::parse_transcript(&text)[0].who, "jo_smith");
+        }
     }
 
     #[test]
