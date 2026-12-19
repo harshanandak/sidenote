@@ -775,17 +775,6 @@ mod tests {
         }
     }
 
-    fn assert_rollback_refuses_rename(folder: &Path) {
-        let before = fs::read(folder.join(FILE)).unwrap();
-        let rename = Labels::read_supported(folder, 2).and_then(|mut labels| {
-            labels.names.insert("Them".into(), "Other".into());
-            labels.schema = 2;
-            store_io::write(&folder.join(FILE), &labels)
-        });
-        assert_eq!(rename.unwrap_err().kind(), io::ErrorKind::Unsupported);
-        assert_eq!(fs::read(folder.join(FILE)).unwrap(), before);
-    }
-
     #[test]
     fn legacy_recorded_override_survives_an_unrelated_edit_and_reload() {
         let raw = "[00:00:01] s1 (English): One\n[00:00:02] s1 (English): Two\n[00:00:03] s2 (English): Three";
@@ -808,7 +797,7 @@ mod tests {
         f.meeting = Meeting::load(&folder).unwrap();
         assert_eq!(f.speakers(), ["Joseph", "Joe", "Them"]);
         f.change("Them", Change::Everywhere("Mira".into())).unwrap();
-        assert_rollback_refuses_rename(&folder);
+        assert_rollback_refuses_rename(&mut f);
         f.meeting = Meeting::load(&folder).unwrap();
         assert_eq!(f.speakers(), ["Joseph", "Joe", "Mira"]);
         let labels = Labels::read(&folder).unwrap();
@@ -824,7 +813,7 @@ mod tests {
             .unwrap()
             .unwrap();
         fs::write(folder.join(FILE), bytes).unwrap();
-        assert_rollback_refuses_rename(&folder);
+        assert_rollback_refuses_rename(&mut f);
         let regenerated = Labels::read(&folder).unwrap();
         assert_eq!(regenerated.names, labels.names);
         assert_eq!(regenerated.people, labels.people);
@@ -1010,23 +999,41 @@ mod tests {
         assert!(!f.meeting.folder.join(FILE).exists());
     }
 
+    fn assert_labels_unchanged(f: &mut Fixture, edit: impl FnOnce(&mut Fixture)) {
+        let labels = fs::read(f.meeting.folder.join(FILE)).unwrap();
+        edit(f);
+        assert_eq!(fs::read(f.meeting.folder.join(FILE)).unwrap(), labels);
+    }
+
+    fn assert_rollback_refuses_rename(f: &mut Fixture) {
+        assert_labels_unchanged(f, |f| {
+            let folder = &f.meeting.folder;
+            let rename = Labels::read_supported(folder, 2).and_then(|mut labels| {
+                labels.names.insert("Them".into(), "Other".into());
+                labels.schema = 2;
+                store_io::write(&folder.join(FILE), &labels)
+            });
+            assert_eq!(rename.unwrap_err().kind(), io::ErrorKind::Unsupported);
+        });
+    }
+
     #[test]
     fn a_name_is_refused_after_the_transcript_is_swapped() {
         let mut f = Fixture::new();
         f.change("Them", Change::Everywhere("Asha".into())).unwrap();
         let transcript = f.meeting.folder.join("english-transcript.md");
-        let labels = fs::read(f.meeting.folder.join(FILE)).unwrap();
-        fs::write(&transcript, RAW.replace("Hello", "Namaste")).unwrap();
-        for change in [
-            Change::Lines(2..=2, "Ravi".into()),
-            Change::Everywhere("Ravi".into()),
-            Change::ResetLines(2..=2),
-            Change::Reset,
-        ] {
-            let refused = f.change("Asha", change).unwrap_err();
-            assert!(refused.starts_with("That line changed"));
-        }
-        assert_eq!(fs::read(f.meeting.folder.join(FILE)).unwrap(), labels);
+        assert_labels_unchanged(&mut f, |f| {
+            fs::write(&transcript, RAW.replace("Hello", "Namaste")).unwrap();
+            for change in [
+                Change::Lines(2..=2, "Ravi".into()),
+                Change::Everywhere("Ravi".into()),
+                Change::ResetLines(2..=2),
+                Change::Reset,
+            ] {
+                let refused = f.change("Asha", change).unwrap_err();
+                assert!(refused.starts_with("That line changed"));
+            }
+        });
         fs::write(&transcript, RAW).unwrap();
         f.change("Asha", Change::Lines(2..=2, "Ravi".into()))
             .unwrap();
