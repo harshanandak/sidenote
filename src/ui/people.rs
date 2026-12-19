@@ -88,7 +88,7 @@ pub struct PeopleUi {
     covering: Cell<bool>,
     opener_visible: Cell<bool>,
     pub(super) teams_open: bool,
-    ungrouped: bool,
+    pub(super) grouping: Grouping,
     visible_per_team: BTreeMap<String, usize>,
     folded_teams: BTreeSet<String>,
 }
@@ -155,7 +155,7 @@ impl PeopleUi {
             covering: Cell::new(false),
             opener_visible: Cell::new(false),
             teams_open: false,
-            ungrouped: false,
+            grouping: Grouping::Team,
             visible_per_team: BTreeMap::new(),
             folded_teams: BTreeSet::new(),
         }
@@ -756,6 +756,89 @@ fn company_name<'a>(s: &'a State, person: &'a Person) -> Option<&'a str> {
     name.filter(|_| !(person.manual_side && person.side == Some(Side::External)))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Grouping {
+    Team,
+    Organization,
+    LastSeen,
+    Tasks,
+    Meetings,
+    None,
+}
+
+impl Grouping {
+    const OPTIONS: [(Self, &'static str); 6] = [
+        (Self::Team, "Team"),
+        (Self::Organization, "Organization"),
+        (Self::LastSeen, "Last seen"),
+        (Self::Tasks, "Tasks"),
+        (Self::Meetings, "Meetings"),
+        (Self::None, "None"),
+    ];
+    fn label(self) -> &'static str {
+        Self::OPTIONS[self as usize].1
+    }
+
+    fn bucket<'a>(
+        self,
+        s: &'a State,
+        person: &'a Person,
+        today: chrono::NaiveDate,
+    ) -> (u8, &'a str, String) {
+        use chrono::Datelike;
+        match self {
+            Self::Team => match &person.team {
+                Some(team) => (0, &team.name, team_group_key(&team.id, &team.name)),
+                None => (1, UNASSIGNED_LABEL, UNASSIGNED_KEY.into()),
+            },
+            Self::Organization => {
+                match company_name(s, person).filter(|name| !name.trim().is_empty()) {
+                    Some(name) => (0, name, format!("org-name-{name}")),
+                    None => (1, "Unassigned", "org-missing".into()),
+                }
+            }
+            Self::LastSeen => match person.last_seen {
+                Some(d) if d >= today.week(chrono::Weekday::Mon).first_day() => {
+                    (0, "This week", "seen-week".into())
+                }
+                Some(d) if (d.year(), d.month()) == (today.year(), today.month()) => {
+                    (1, "This month", "seen-month".into())
+                }
+                Some(_) => (2, "Earlier", "seen-earlier".into()),
+                None => (3, "Never", "seen-never".into()),
+            },
+            Self::Tasks if person.open > 0 => (0, "Open tasks", "tasks-open".into()),
+            Self::Tasks => (1, "No open tasks", "tasks-none".into()),
+            Self::Meetings => match person.meetings {
+                10.. => (0, "10+", "meetings-10".into()),
+                3..=9 => (1, "3-9", "meetings-3".into()),
+                1..=2 => (2, "1-2", "meetings-1".into()),
+                0 => (3, "None", "meetings-none".into()),
+            },
+            Self::None => (0, "", String::new()),
+        }
+    }
+}
+
+type Buckets<'a> = BTreeMap<(u8, String, &'a str, String), Vec<&'a Person>>;
+
+fn buckets<'a>(
+    s: &'a State,
+    grouping: Grouping,
+    filtered: impl IntoIterator<Item = &'a Person>,
+    today: chrono::NaiveDate,
+) -> Buckets<'a> {
+    let mut groups = Buckets::new();
+    for person in filtered {
+        let (rank, label, key) = grouping.bucket(s, person, today);
+        groups
+            .entry((rank, label.to_lowercase(), label, key))
+            .or_default()
+            .push(person);
+    }
+    groups
+}
+
 fn tabs(s: &State, p: Palette, people: &[Person]) -> El {
     let our_team = people.iter().filter(|person| on_tab(person, 0)).count();
     let entries = [
@@ -774,6 +857,7 @@ fn tabs(s: &State, p: Palette, people: &[Person]) -> El {
             .on_press(move |s: &mut State| s.open_people_tab(tab_value))
             .on_key(plain_enter(move |s, _| s.open_people_tab(tab_value)))
     }))
+    .flex_wrap()
     .key("settings-tabs")
     .role("tablist")
     .label("People sections")
@@ -833,7 +917,11 @@ fn list(
         .map(|team| (&team.id, &team.name))
         .collect::<BTreeSet<_>>()
         .len();
-    let grouping = ["grouped by team", "ungrouped"][usize::from(s.people.ungrouped)];
+    let grouping = if s.people.grouping == Grouping::None {
+        "ungrouped".to_owned()
+    } else {
+        format!("grouped by {}", s.people.grouping.label().to_lowercase())
+    };
     let people_label = if count == 1 { "person" } else { "people" };
     let team_label = if teams == 1 { "team" } else { "teams" };
     let meta_text = if teams == 0 {
@@ -959,13 +1047,46 @@ fn section(
             on_tab(person, tab) && (query.is_empty() || searchable.to_lowercase().contains(&query))
         })
         .collect();
-    let grouped = !s.people.ungrouped;
-    let label = if grouped {
-        "Group: Team"
-    } else {
-        "Group: None"
-    };
-    let toggle = |s: &mut State, _: &mut rune::Tx| s.people.ungrouped = !s.people.ungrouped;
+    let grouped = s.people.grouping != Grouping::None;
+    let label = format!("Group: {}", s.people.grouping.label());
+    let open = s.more_menu.as_deref() == Some("people-group-menu");
+    if open {
+        let mut menu = col();
+        for (choice, name) in Grouping::OPTIONS {
+            let select = move |s: &mut State, tx: &mut rune::Tx| {
+                s.people.grouping = choice;
+                s.more_menu = None;
+                tx.focus("people-grouping", tx.by_keys());
+            };
+            menu = menu.child(
+                menu_row(
+                    name,
+                    p,
+                    None,
+                    (choice == s.people.grouping).then_some(&icons::CHECK),
+                    None,
+                )
+                .key(format!("people-choice-{name}"))
+                .checked(choice == s.people.grouping)
+                .on_press(select)
+                .on_key(plain_enter(select)),
+            );
+        }
+        menu_surface(
+            k,
+            p,
+            layer,
+            menu,
+            (
+                "people-group-menu",
+                "people-grouping",
+                Edge::Bottom,
+                Align::End,
+                Size::SEARCH_W,
+            ),
+            |s| s.more_menu = None,
+        );
+    }
     let group_paint = button_paint(ButtonVariant::Neutral, p);
     let group_ink = if grouped { p.ink } else { p.soft };
     let group = stateful_shell(
@@ -981,7 +1102,7 @@ fn section(
                     icons::INLINE,
                     p.faint,
                 ))
-                .child(roles::CONTROL.medium().line(label, group_ink)),
+                .child(roles::CONTROL.medium().line(label.clone(), group_ink)),
         ),
         super::kit::ControlState::Rest,
         &group_paint,
@@ -989,10 +1110,10 @@ fn section(
         p,
     )
     .key("people-grouping")
-    .label(label)
-    .checked(grouped)
-    .on_press(toggle)
-    .on_key(plain_enter(toggle));
+    .label(label);
+    let group = menu_trigger(group, open, p, move |s| {
+        s.more_menu = (!open).then(|| "people-group-menu".into())
+    });
     let mut search_input = TextInput::new(&s.people.search)
         .leading_icon(&icons::SEARCH)
         .leading_icon_size(icons::INLINE)
@@ -1018,15 +1139,17 @@ fn section(
     if p.is_dark() {
         search_input = search_input.border(Elevation::RING_SPREAD, p.field_line);
     }
-    let controls = row()
-        .w_full()
-        .gap(Space::X6)
-        .items_center()
-        .flex_wrap()
+    let controls = row().w_full().gap(Space::X6).items_center();
+    let controls = if compact {
+        controls.flex_wrap()
+    } else {
+        controls
+    };
+    let controls = controls
         .child(tabs(s, p, people))
         .child(rune::el().grow(1.0))
-        .child(group)
-        .child(search_input);
+        .child(search_input)
+        .child(group);
     let mut out = col().key("people-roster").w_full().child(controls);
     if let Some(actions) = actions {
         out = out.child(actions);
@@ -1111,26 +1234,22 @@ fn section(
             )
             .mt(Space::X12)
         }));
-        let mut groups = BTreeMap::<_, Vec<_>>::new();
-        for person in filtered {
-            let (label, key) = match &person.team {
-                _ if !grouped => ("", String::new()),
-                Some(team) => (team.name.as_str(), team_group_key(&team.id, &team.name)),
-                None => (UNASSIGNED_LABEL, UNASSIGNED_KEY.into()),
-            };
-            let unassigned = grouped && person.team.is_none();
-            groups
-                .entry((unassigned, label.to_lowercase(), label, key))
-                .or_default()
-                .push(person);
-        }
-        for ((unassigned, _, label, key), group) in groups {
+        let groups = buckets(
+            s,
+            s.people.grouping,
+            filtered,
+            chrono::Local::now().date_naive(),
+        );
+        for ((rank, _, label, key), group) in groups {
             let limit = if query.is_empty() {
                 s.people.visible_per_team.get(&key).copied().unwrap_or(10)
             } else {
                 group.len()
             };
-            let prefix = if !unassigned && label.eq_ignore_ascii_case(UNASSIGNED_LABEL) {
+            let prefix = if s.people.grouping == Grouping::Team
+                && rank == 0
+                && label.eq_ignore_ascii_case(UNASSIGNED_LABEL)
+            {
                 "Team: "
             } else {
                 ""
@@ -1164,7 +1283,7 @@ fn section(
                                 12.0,
                                 p.faint,
                             ))
-                            .child(roles::GROUP.line(display.clone(), p.ink))
+                            .child(roles::CAPTION.line(display.to_uppercase(), p.ink).shrink())
                             .child(roles::META.line(group.len().to_string(), p.faint)),
                     )
                     .mx(-Space::X6)
@@ -1193,18 +1312,23 @@ fn section(
                     tx.focus(focus.clone(), tx.by_keys() || tx.focus_visible());
                     tx.scroll_into_view_in("people-scroll", focus.clone());
                 };
-                out = out.child(
-                    super::widgets::button(
-                        format!("Show {} more", next.min(group.len()) - limit),
-                        &button_key,
-                        super::widgets::ButtonRole::Ghost,
-                        p,
+                out = out.child(row().child({
+                    let label = format!("Show {} more", next.min(group.len()) - limit);
+                    pressable(
+                        row()
+                            .h(Size::NAV)
+                            .items_center()
+                            .px(Space::X6)
+                            .radius(Radius::ROW)
+                            .hover(p.chip)
+                            .child(roles::CONTROL.line(label.clone(), p.soft)),
                     )
-                    .h(30.0)
+                    .key(&button_key)
+                    .label(label)
                     .button_disabled(s.edit_busy)
                     .on_press(expand.clone())
-                    .on_key(plain_enter(expand)),
-                );
+                    .on_key(plain_enter(expand))
+                }));
             }
         }
     }
@@ -1615,6 +1739,85 @@ mod tests {
     }
 
     #[test]
+    fn directory_buckets_have_stable_order_and_counts() {
+        let rt = fixture(1320.0, 900.0);
+        let s = &rt.state;
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 19).unwrap();
+        let mut people = roster(s);
+        people.truncate(6);
+        for (i, person) in people.iter_mut().enumerate() {
+            person.name = format!("Sample {i}");
+            person.company = Some(if i == 0 { "Beta" } else { "Alpha" }.into());
+            person.manual_side = i == 1;
+            person.side = Some(Side::External);
+            person.meetings = [0, 1, 2, 3, 9, 10][i];
+            person.last_seen = [None, Some(0), Some(5), Some(6), Some(18), Some(19)][i]
+                .map(|days| today - chrono::Duration::days(days));
+            person.open = usize::from(i == 0);
+        }
+        for (choice, _) in Grouping::OPTIONS {
+            assert!(buckets(s, choice, [], today).is_empty());
+        }
+        let check = |choice, expected: &[(&str, usize)]| {
+            let groups = buckets(s, choice, &people, today);
+            let actual: Vec<_> = groups
+                .iter()
+                .map(|((_, _, _, key), rows)| (key.as_str(), rows.len()))
+                .collect();
+            assert_eq!(actual, expected);
+        };
+        check(
+            Grouping::Organization,
+            &[
+                ("org-name-Alpha", 4),
+                ("org-name-Beta", 1),
+                ("org-missing", 1),
+            ],
+        );
+        check(
+            Grouping::LastSeen,
+            &[
+                ("seen-week", 2),
+                ("seen-month", 2),
+                ("seen-earlier", 1),
+                ("seen-never", 1),
+            ],
+        );
+        check(Grouping::Tasks, &[("tasks-open", 1), ("tasks-none", 5)]);
+        check(
+            Grouping::Meetings,
+            &[
+                ("meetings-10", 1),
+                ("meetings-3", 2),
+                ("meetings-1", 2),
+                ("meetings-none", 1),
+            ],
+        );
+        check(Grouping::None, &[("", 6)]);
+    }
+
+    #[test]
+    fn directory_toolbar_stays_on_one_line_and_filters_before_grouping() {
+        let mut rt = fixture(1320.0, 900.0);
+        rt.update(|s, _| s.people.grouping = Grouping::Organization);
+        rt.frame(0.2);
+        let [tabs, search, group] = ["settings-tabs", "people-search", "people-grouping"]
+            .map(|key| rt.presented(key).unwrap().0);
+        for rect in [tabs, search] {
+            assert!(((rect[1] + rect[3] / 2.0) - (group[1] + group[3] / 2.0)).abs() < 1.0);
+        }
+        assert!(tabs[0] + tabs[2] <= search[0] && search[0] + search[2] <= group[0]);
+        rt.update(|s, _| {
+            s.people.grouping = Grouping::Meetings;
+            s.people.search = TextEdit::new("Design Person 30");
+            s.open_people_tab(0);
+        });
+        rt.frame(0.2);
+        assert_eq!(rt.state.people.grouping, Grouping::Meetings);
+        assert_eq!(header_texts(&rt, "people-group-meetings-1"), ["1-2", "1"]);
+    }
+
+    #[test]
     fn people_tabs_and_grouping_are_reachable_from_navigation() {
         use crate::ui::isolated_process;
         let name = "ui::people::tests::people_tabs_and_grouping_are_reachable_from_navigation";
@@ -1658,9 +1861,9 @@ mod tests {
             "LAST",
             "MEETINGS",
             "TASKS",
-            "Delivery",
-            "Design",
-            "Unassigned (no team)",
+            "DELIVERY",
+            "DESIGN",
+            "UNASSIGNED (NO TEAM)",
         ] {
             assert!(
                 elements.iter().any(|e| e.text.as_deref() == Some(text)),
@@ -1676,26 +1879,29 @@ mod tests {
         press(&mut rt, "settings-tab-3", Key::Text(" ".into()));
         assert_eq!(rt.state.people.tab, EVERYONE);
         step(&mut rt, Key::Tab);
+        focus(&rt, "Search people");
+        step(&mut rt, Key::Tab);
         focus(&rt, "Group: Team");
-        let checked = |rt: &Runtime<State>| {
+        let checked = |rt: &Runtime<State>, id: &str| {
             rt.accessibility_tree()
                 .nodes
                 .iter()
-                .find(|(_, node)| node.author_id() == Some("people-grouping"))
+                .find(|(_, node)| node.author_id() == Some(id))
                 .and_then(|(_, node)| node.toggled())
         };
         use rune::rune_a11y::Toggled;
-        assert_eq!(checked(&rt), Some(Toggled::True));
+        step(&mut rt, Key::Enter);
+        assert_eq!(checked(&rt, "people-choice-Team"), Some(Toggled::True));
+        assert_eq!(checked(&rt, "people-choice-None"), Some(Toggled::False));
+        step(&mut rt, Key::End);
         step(&mut rt, Key::Enter);
         focus(&rt, "Group: None");
-        assert_eq!(checked(&rt), Some(Toggled::False));
         assert!(rt.find("people-group-id-0").is_none());
         assert!(rt.find("people-more-").is_some());
         for id in ["person-delivery person 00", "person-design person 00"] {
             assert!(rt.find(id).is_some());
         }
-        step(&mut rt, Key::Tab);
-        focus(&rt, "Search people");
+        assert_eq!(rt.state.people.grouping, Grouping::None);
         tap(&mut rt, "people-companies");
         assert!(rt.state.companies.open);
         step(&mut rt, Key::Escape);
@@ -1724,7 +1930,7 @@ mod tests {
             assert_eq!(headers[0].role, "button");
             assert_eq!(
                 header_texts(&rt, "people-group-id-1"),
-                vec!["Delivery".to_string(), "2".to_string()]
+                vec!["DELIVERY".to_string(), "2".to_string()]
             );
             assert_eq!(headers[5].key.as_deref(), Some("people-group-name-support"));
             assert!(
@@ -1772,7 +1978,11 @@ mod tests {
                 (&*named, [heading, count]),
                 ("people-group-unassigned", ["Unassigned (no team)", "1"]),
             ] {
-                assert_eq!(header_texts(&rt, key), texts.map(str::to_owned), "{key}");
+                assert_eq!(
+                    header_texts(&rt, key),
+                    texts.map(str::to_uppercase),
+                    "{key}"
+                );
             }
         }
     }
@@ -1795,7 +2005,7 @@ mod tests {
         ] {
             assert_eq!(
                 header_texts(&rt, key),
-                [name, count].map(str::to_owned),
+                [name, count].map(str::to_uppercase),
                 "{key}"
             );
         }
@@ -2014,6 +2224,7 @@ mod tests {
             assert_eq!(button.role, "button");
             assert_eq!(button.label.as_deref(), Some(label));
             assert_eq!(button.rect[3], 30.0);
+            assert!(button.rect[2] < Size::SEARCH_W);
         };
         for (width, tab) in [(1320.0, 0), (1320.0, 1), (390.0, 0)] {
             let mut rt = fixture(width, 3000.0);
