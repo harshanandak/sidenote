@@ -732,6 +732,15 @@ impl State {
         let Some(thread) = self.chats.active.clone() else {
             return;
         };
+        if self
+            .chats
+            .unsaved_replies
+            .iter()
+            .any(|r| r.thread_id == thread.meta.id)
+        {
+            self.chats.error = Some(PENDING_REPLY_WARNING.into());
+            return;
+        }
         let Some(answer_index) = thread
             .messages
             .iter()
@@ -748,6 +757,7 @@ impl State {
             return;
         };
         self.chats.retry_model_menu = None;
+        self.chats.error = None;
         let thread_id = thread.meta.id.clone();
         let scope = thread.meta.scope.clone();
         let local_locked = thread.meta.local_locked;
@@ -2365,6 +2375,34 @@ mod tests {
         );
         let captures = chat_run_captures();
         assert!(captures.last().unwrap().2);
+    }
+
+    #[test]
+    fn retry_respects_pending_reply_guard() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = state_in(dir.path(), "9");
+        state.meetings = vec![meeting("1700000000004-1")];
+        let mut local = core::provider::Settings::local();
+        local.enabled = true;
+        local.base_url = "http://127.0.0.1:1/v1".into();
+        state.ask_settings.connection.settings = local;
+        state.start_new_chat(ChatScope::AllMeetings);
+
+        let first_answer = send_and_finish(&mut state, "What was decided?", "first answer");
+        let thread_id = state.chats.active.as_ref().unwrap().meta.id.clone();
+        let mut unsaved = rec(
+            "unsaved-reply",
+            ChatRole::Assistant,
+            "unsaved answer",
+            "2026-01-01T00:00:00Z",
+        );
+        unsaved.thread_id = thread_id;
+        state.chats.unsaved_replies.push(unsaved);
+
+        state.retry_chat_answer(&first_answer);
+
+        assert!(state.chats.running.is_none());
+        assert_eq!(state.chats.error.as_deref(), Some(PENDING_REPLY_WARNING));
     }
 
     #[test]
