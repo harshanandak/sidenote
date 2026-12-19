@@ -142,7 +142,7 @@ pub(super) fn view(s: &State, c: &Capture, width: f32, p: Palette) -> El {
     }
     let strip = col()
         .key(STRIP)
-        .w_full()
+        .w(width)
         .min_w(0.0)
         .scroll_x()
         .scroll_margin(STRIP_PADDING)
@@ -154,10 +154,10 @@ pub(super) fn view(s: &State, c: &Capture, width: f32, p: Palette) -> El {
         strip
     };
     col()
-        .w_full()
+        .w(width)
         .gap(14.0)
         .key("annotation-filmstrip-view")
-        .child(frame_image(s, c, index, frame, width.min(680.0), p))
-        .child(step_details(c, index, frame, p, true).w_full().max_w(680.0))
         .child(strip)
+        .child(frame_image(s, c, index, frame, width, p))
+        .child(step_details(c, index, frame, p, true).w_full())
 }
