@@ -3248,7 +3248,7 @@ fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     let tasks_view = s.view == tasks::View::Tasks;
     let ask_typing = tx.focused() == Some("ask-input");
     let slash = matches!(&e.key, Key::Text(t) if t == "/");
-    let focused_row = if (matches!(e.key, Key::Up | Key::Down | Key::Escape) || slash)
+    let focused_row = if (matches!(e.key, Key::Up | Key::Down) || slash)
         && s.selected.is_none()
         && s.page() == nav::Page::Meetings
     {
