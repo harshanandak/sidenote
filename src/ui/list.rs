@@ -2011,6 +2011,24 @@ mod tests {
     }
 
     #[test]
+    fn selecting_a_preview_then_going_home_clears_the_inspector() {
+        crate::test_paths::isolate();
+        let mut rt = render_home(home_state(trio_meetings()), 1320.0);
+        settle(&mut rt);
+        tap(&mut rt, "meeting-1793955600000-2");
+        assert!(rt.presented("notes-inspector").is_some());
+        rt.update(|s, tx| s.select("1793955600000-2", tx));
+        settle(&mut rt);
+        assert_eq!(rt.state.selected.as_deref(), Some("1793955600000-2"));
+        assert!(rt.state.notes_inspector.is_none());
+        rt.update(|s, _| s.go_home());
+        settle(&mut rt);
+        assert!(rt.state.page() == super::super::nav::Page::Home);
+        assert!(rt.state.notes_inspector.is_none());
+        assert!(rt.presented("notes-inspector").is_none());
+    }
+
+    #[test]
     fn wide_row_click_returns_escape_and_enter_to_the_list() {
         crate::test_paths::isolate();
         let mut rt = render_home(home_state(trio_meetings()), 1320.0);
