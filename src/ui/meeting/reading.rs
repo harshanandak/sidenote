@@ -342,13 +342,13 @@ fn header(
     let menu = more::menu(s, k, m, "meeting", p, layer);
     let back = crate::ui::kit::icon_button::back_button("Back to Notes", p)
         .key("meeting-back")
-        .on_press(State::go_meetings)
+        .on_press(State::back_to_notes)
         .on_key(|s: &mut State, event, tx| {
             if event.key != Key::Enter || event.mods != rune::Mods::default() {
                 return false;
             }
             if !tx.key_repeat() {
-                s.go_meetings();
+                s.back_to_notes(tx);
             }
             true
         });
