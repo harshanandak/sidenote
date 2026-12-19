@@ -4577,10 +4577,7 @@ mod tests {
 
     fn tasks_page() -> rune::Runtime<State> {
         crate::test_paths::isolate();
-        tasks_page_with_state(State::new())
-    }
-
-    fn tasks_page_with_state(mut state: State) -> rune::Runtime<State> {
+        let mut state = State::new();
         state.config.features.tasks = true;
         state.set_view(View::Tasks);
         state.tasks.layout = core::TasksLayout::List;
@@ -5124,13 +5121,11 @@ mod tests {
             r#"{"manual":[{"id":"handmade","task":"Pack samples","done":true}]}"#,
         )
         .unwrap();
-        let store = core::StateStore::new(root.into());
-        let delete_enabled = core::Config::default()
-            .features
-            .enabled(core::Feature::Delete);
-        let mut rt = tasks_page_with_state(State::new_in(Some(store), delete_enabled));
+        let mut rt = tasks_page();
         drain_task_updates(&mut rt, hang_guard);
         rt.update(|s, _| {
+            s.store = core::StateStore::new(root.into());
+            s.tasks.store = TaskStore::new(root.into());
             s.tasks.overrides = s.tasks.store.load_overrides().unwrap();
             s.meetings = vec![Meeting::load(&folder).unwrap()];
             s.tasks.done = DoneFilter::All;
