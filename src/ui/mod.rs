@@ -483,6 +483,7 @@ pub struct State {
     pub filter: nav::Filter,
     /// The meetings list's own All / With tasks / With decisions view.
     pub meetings_view: list::MeetingsView,
+    pub meetings_facet: list::MeetingsFacet,
     pub nav: nav::NavCache,
     pub areas: area::AreaUi,
     pub ai_notes: ai_notes::AiNotes,
@@ -992,6 +993,7 @@ impl State {
             drawer_open: Cell::new(false),
             filter: nav::Filter::All,
             meetings_view: list::MeetingsView::default(),
+            meetings_facet: list::MeetingsFacet::default(),
             nav: nav::NavCache::default(),
             areas: area::AreaUi::default(),
             ai_notes: ai_notes::AiNotes::default(),
@@ -2669,9 +2671,14 @@ impl State {
             return false;
         }
         let mut changed = self.apply_relay_read(result.read);
-        if let Some(affiliations) = result.affiliations {
-            changed |= self.people.affiliations != affiliations;
+        if let Some(affiliations) = result.affiliations
+            && self.people.affiliations != affiliations
+        {
             self.people.affiliations = affiliations;
+            if self.meetings_view != list::MeetingsView::All {
+                self.refresh_list();
+            }
+            changed = true;
         }
         changed
     }
