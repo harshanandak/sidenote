@@ -94,6 +94,38 @@ const NARROW: f32 = 820.0;
 /// A page with less room than this beside the sidebar lays out as it does in a narrow window.
 const COMPACT: f32 = 760.0;
 
+#[cfg(test)]
+thread_local! {
+    static PINNED_MUTATION_GENERATION: Cell<Option<u64>> = const { Cell::new(None) };
+}
+
+fn mutation_generation() -> u64 {
+    #[cfg(test)]
+    if let Some(generation) = PINNED_MUTATION_GENERATION.with(Cell::get) {
+        return generation;
+    }
+    core::mutation_generation()
+}
+
+#[cfg(test)]
+struct MutationGenerationPin {
+    previous: Option<u64>,
+}
+
+#[cfg(test)]
+impl Drop for MutationGenerationPin {
+    fn drop(&mut self) {
+        PINNED_MUTATION_GENERATION.with(|generation| generation.set(self.previous));
+    }
+}
+
+#[cfg(test)]
+fn pin_mutation_generation() -> MutationGenerationPin {
+    let previous = PINNED_MUTATION_GENERATION
+        .with(|generation| generation.replace(Some(mutation_generation())));
+    MutationGenerationPin { previous }
+}
+
 /// Background check and migration runners do not belong in the Ask picker.
 fn ask_runners(runners: Result<Vec<Runner>, String>) -> Result<Vec<Runner>, String> {
     runners.map(|v| {
@@ -2272,7 +2304,7 @@ impl State {
             }
             Event::Refreshed(result) => {
                 observe_refreshed(RefreshedStage::Begin);
-                let generation = core::mutation_generation();
+                let generation = mutation_generation();
                 let current_options = self.refresh_options();
                 let resolved_check_date = result
                     .data
@@ -2687,7 +2719,7 @@ impl State {
             self.request_refresh();
             return false;
         }
-        if result.generation != core::mutation_generation() {
+        if result.generation != mutation_generation() {
             if let Some(handle) = &self.scan_tx {
                 handle.invalidate();
             }
@@ -7116,13 +7148,16 @@ mod tasks_advanced_scene_tests {
 
         state.config.features.people = true;
         let opts = state.refresh_options();
-        let generation = core::mutation_generation();
-        let stale = refresh::HubResult::read(root.path(), generation.wrapping_sub(1), opts);
-        assert!(!state.apply_hub_result(stale));
-        assert!(state.graph.people.is_empty());
+        {
+            let _pin = pin_mutation_generation();
+            let generation = mutation_generation();
+            let stale = refresh::HubResult::read(root.path(), generation.wrapping_sub(1), opts);
+            assert!(!state.apply_hub_result(stale));
+            assert!(state.graph.people.is_empty());
 
-        let fresh = refresh::HubResult::read(root.path(), generation, opts);
-        assert!(state.apply_hub_result(fresh));
+            let fresh = refresh::HubResult::read(root.path(), generation, opts);
+            assert!(state.apply_hub_result(fresh));
+        }
         assert!(state.graph.people.contains_key("p-init"));
         assert_eq!(state.orgs.orgs["o-init"].data.name, "Northwind");
     }

@@ -1598,7 +1598,9 @@ pub fn scene(s: &mut State, tab: usize, empty: bool, merge: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::{Event, edit_worker, refresh, theme};
+    use crate::ui::{
+        Event, edit_worker, mutation_generation, pin_mutation_generation, refresh, theme,
+    };
     use rune::{Env, Runtime, text::TextSystem};
     use sidenote::core::orgs::{ORGS_STORE, OrgMerge};
     use std::{fs, time::Duration};
@@ -1670,11 +1672,12 @@ mod tests {
 
     fn refresh_catalog(rt: &mut Runtime<State>, companies: Option<Companies>) {
         rt.update(|s, _| {
+            let _pin = pin_mutation_generation();
             let options = s.refresh_options();
             let mut data = refresh::Data::read(options);
             data.companies = companies;
             s.apply_event(Event::Refreshed(refresh::Result {
-                generation: core::mutation_generation(),
+                generation: mutation_generation(),
                 options,
                 data: Some(Box::new(data)),
             }));
@@ -2120,9 +2123,9 @@ mod tests {
         store.merge_orgs("gone", "keep").unwrap();
         rt.update(|s, _| {
             let options = s.refresh_options();
-            let generation = core::mutation_generation();
-            let result = refresh::HubResult::read(root.path(), generation, options);
-            assert!(s.apply_hub_result(result));
+            with_current_hub_result(s, root.path(), options, |s, result| {
+                assert!(s.apply_hub_result(result));
+            });
             assert_eq!(s.companies.selected.as_deref(), Some("keep"));
             s.save_org();
             assert!(!s.edit_busy);
@@ -2417,13 +2420,18 @@ mod tests {
         assert!(rt.state.orgs.orgs.values().any(|r| r.data.name == "Birch"));
     }
 
-    /// Reads a hub result and stamps it with the generation current at apply time. The counter is
-    /// process-wide, so a store write by a parallel test during the disk read would otherwise make
+    /// Reads a hub result and applies it with the generation pinned. The counter is process-wide,
+    /// so a store write by a parallel test during the disk read would otherwise make
     /// `apply_hub_result` drop the result as stale before it records the read failure.
-    fn current_hub_result(root: &Path, options: refresh::Options) -> refresh::HubResult {
-        let mut result = refresh::HubResult::read(root, core::mutation_generation(), options);
-        result.generation = core::mutation_generation();
-        result
+    fn with_current_hub_result(
+        s: &mut State,
+        root: &Path,
+        options: refresh::Options,
+        apply: impl FnOnce(&mut State, refresh::HubResult),
+    ) {
+        let _pin = pin_mutation_generation();
+        let result = refresh::HubResult::read(root, mutation_generation(), options);
+        apply(s, result);
     }
 
     #[test]
@@ -2431,9 +2439,11 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let mut rt = directory(root.path());
         rt.update(|s, _| {
-            let mut result = current_hub_result(root.path(), s.refresh_options());
-            result.orgs = None;
-            s.apply_hub_result(result);
+            let options = s.refresh_options();
+            with_current_hub_result(s, root.path(), options, |s, mut result| {
+                result.orgs = None;
+                s.apply_hub_result(result);
+            });
         });
         rt.settle_all();
         rt.frame(0.0);
