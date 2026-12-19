@@ -106,6 +106,7 @@ fn transcript_row_trees_preserve_source_order_and_metadata() {
         summary: Default::default(),
         summary_raw: String::new(),
         draft_raw: String::new(),
+        joined_rows: None,
         transcript_raw: String::new(),
         routed: Some(routed),
         routed_revision: "test".into(),

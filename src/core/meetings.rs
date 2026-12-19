@@ -308,6 +308,7 @@ pub struct Meeting {
     pub summary_raw: String,
     /// Display-only English preview. Task and Memory consumers use the final summary above.
     pub draft_raw: String,
+    pub joined_rows: Option<Arc<super::speaker_labels::JoinedRows>>,
     pub transcript_raw: String,
     pub routed: Option<super::meeting_router::Transcript>,
     pub routed_revision: String,
@@ -587,7 +588,7 @@ impl Meeting {
     fn load_inner(
         folder: &Path,
         pending: bool,
-        joined: Option<(&super::meeting_parts::Meeting, &Path)>,
+        joined: Option<(&super::meeting_parts::Meeting, &Path, &Path)>,
         notes_state: Option<&Path>,
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         let id = folder
@@ -701,13 +702,17 @@ impl Meeting {
             manifest.speakers.as_array().map(Vec::as_slice),
             manifest.status.as_deref() == Some("complete"),
         );
-        let transcript_raw = if let Some((session, hex)) = joined {
-            session.prepared_text(hex, transcript_raw)
+        let (transcript_raw, joined_rows) = if let Some((session, state, hex)) = joined {
+            super::speaker_labels::joined_view(session, state, hex, &transcript_raw)
         } else {
-            names.render_saved(transcript_raw)
+            (names.render_saved(transcript_raw), None)
         };
         let labels = super::speaker_labels::Labels::load(folder);
-        let transcript_raw = labels.render(transcript_raw);
+        let transcript_raw = if joined.is_some() && joined_rows.is_none() {
+            transcript_raw
+        } else {
+            labels.render(transcript_raw)
+        };
         let lines = parse_transcript(&transcript_raw);
         let routed: Option<super::meeting_router::Transcript> = if folder
             .parent()
@@ -757,6 +762,7 @@ impl Meeting {
             summary,
             summary_raw,
             draft_raw,
+            joined_rows: joined_rows.map(Arc::new),
             transcript_raw,
             routed,
             routed_revision,
@@ -791,6 +797,7 @@ impl Meeting {
         self.search = text.to_lowercase();
     }
     pub(super) fn replace_linked_transcript(&mut self, text: String) {
+        self.joined_rows = None;
         self.lines = parse_transcript(&text).into();
         self.transcript_raw = text;
         self.rebuild_search();
@@ -1129,7 +1136,7 @@ fn scan_catalog_with(
                 }
                 let folder = super::meeting_parts::inputs(state).join(&session.id);
                 let show_linked_text = session.shows_linked_text();
-                let joined = (!show_linked_text).then_some((&session, local));
+                let joined = (!show_linked_text).then_some((&session, state, local));
                 let loaded = scan_pending(&folder, joined, None).inspect_err(|error| {
                     if let Some(count) = skipped.as_deref_mut()
                         && error.is::<InvalidSummary>()
@@ -1400,7 +1407,7 @@ fn scan_in_filtered(
 
 fn scan_pending(
     folder: &Path,
-    joined: Option<(&super::meeting_parts::Meeting, &Path)>,
+    joined: Option<(&super::meeting_parts::Meeting, &Path, &Path)>,
     notes_state: Option<&Path>,
 ) -> Result<Option<Meeting>, Box<dyn std::error::Error + Send + Sync>> {
     match Meeting::pending_complete(folder) {

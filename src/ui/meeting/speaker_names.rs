@@ -259,6 +259,9 @@ impl State {
             .as_ref()
             .and_then(|_| speaker_labels::line_target(m, index))
             .filter(|t| t.shown == shown);
+        if seconds.is_some() && target.is_none() && speaker_labels::is_joined(m) {
+            return;
+        }
         let ranked = target
             .as_ref()
             .and_then(|t| t.raw_speaker.as_deref())
