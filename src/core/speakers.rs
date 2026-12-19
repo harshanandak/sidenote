@@ -19,7 +19,14 @@ impl SpeakerNames {
     pub fn from_manifest(manifest: &Value, rolling: bool) -> Self {
         Self::from_rows(
             manifest["speakers"].as_array().map(Vec::as_slice),
-            manifest["status"] == if rolling { "recording" } else { "complete" },
+            if rolling {
+                matches!(
+                    manifest["status"].as_str(),
+                    Some("recording" | "transcribing")
+                )
+            } else {
+                manifest["status"] == "complete"
+            },
         )
     }
 

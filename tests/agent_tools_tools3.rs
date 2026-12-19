@@ -1095,3 +1095,79 @@ fn project_store_edits_resend_tasks_and_scoped_reads_ignore_outside_activity() {
     assert_eq!(data(&later)["items"], data(&all)["items"]);
     assert_eq!(data(&later)["nextSince"], future);
 }
+
+#[test]
+fn unticking_a_task_advances_since() {
+    let _tmp = fixture();
+    let store = sidenote::core::StateStore::default();
+    store.set_tick("100-1", "Send release", true).unwrap();
+    let args = |since: &str| json!({"since":since,"status":"all"});
+    let first = agent_tools::call("list_tasks", args("2000-01-01T00:00:00Z")).unwrap();
+    let checkpoint = data(&first)["nextSince"].as_str().unwrap().to_owned();
+    std::thread::sleep(std::time::Duration::from_millis(15));
+    store.set_tick("100-1", "Send release", false).unwrap();
+    let reopened = agent_tools::call("list_tasks", args(checkpoint.as_str())).unwrap();
+    assert!(
+        data(&reopened)["items"]
+            .to_string()
+            .contains("Send release"),
+        "{reopened}"
+    );
+}
+
+#[test]
+fn conflict_copy_of_projects_advances_since() {
+    let _tmp = fixture();
+    let since = chrono::Utc::now().to_rfc3339();
+    std::thread::sleep(std::time::Duration::from_millis(15));
+    write(
+        &sidenote::core::state_dir().join("projects.sync-conflict-20261219-laptop.json"),
+        r#"{"projects":["Sibling"],"meeting_projects":{}}"#,
+    );
+    let result = agent_tools::call("list_projects", json!({"since":since})).unwrap();
+    assert!(
+        data(&result)["items"].to_string().contains("Sibling"),
+        "{result}"
+    );
+}
+
+#[test]
+fn undone_proposal_decision_advances_since() {
+    let _tmp = fixture();
+    let staged = agent_tools::call(
+        "propose_memory",
+        json!({"text":"Remember launch","reason":"planning","source_meeting_id":"100-1"}),
+    )
+    .unwrap();
+    let id = data(&staged)["id"].as_str().unwrap().to_owned();
+    let store = sidenote::core::memory::MemoryStore::default();
+    let since = chrono::Utc::now().to_rfc3339();
+    store.reject_proposal(&id).unwrap();
+    let decided =
+        agent_tools::call("get_memory", json!({"scope":"proposals","since":since})).unwrap();
+    let checkpoint = data(&decided)["nextSince"].as_str().unwrap().to_owned();
+    let read = || {
+        agent_tools::call(
+            "get_memory",
+            json!({"scope":"proposals","since":checkpoint}),
+        )
+        .unwrap()
+    };
+    assert_eq!(data(&read())["items"], json!([]));
+    let decision = store
+        .snapshot()
+        .unwrap()
+        .0
+        .events
+        .into_iter()
+        .rev()
+        .find(|e| {
+            e.proposal_id.as_deref() == Some(id.as_str())
+                && e.undo.is_some()
+                && e.undone_at.is_none()
+        })
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(15));
+    store.undo_event(&decision.record_id, &decision.at).unwrap();
+    assert_eq!(data(&read())["items"][0]["id"], id);
+}

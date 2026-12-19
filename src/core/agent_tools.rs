@@ -46,9 +46,7 @@ impl Catalog {
         for meeting in meetings.iter().filter(|m| !m.summary.todo.is_empty()) {
             ticks.insert(
                 meeting.id.clone(),
-                read(StateStore::default().tick_times(&meeting.id))?
-                    .into_values()
-                    .max(),
+                read(StateStore::default().last_tick_change(&meeting.id))?,
             );
             checked.insert(
                 meeting.id.clone(),
@@ -757,7 +755,7 @@ fn store_changed(store: &str) -> Result<StoreChange, String> {
     if read(super::sync_state::relay_supplies(&root, store))? {
         return Ok(StoreChange::Relay);
     }
-    let file = file_changed(&root.join(store));
+    let file = file_changed(&root.join(store)).max(conflict_copies_changed(&root.join(store)));
     if store == "teams.json" {
         return Ok(StoreChange::Folder(file));
     }
@@ -767,6 +765,26 @@ fn store_changed(store: &str) -> Result<StoreChange, String> {
         .and_then(|ns| i64::try_from(ns).ok())
         .map(chrono::DateTime::from_timestamp_nanos);
     Ok(StoreChange::Folder(file.max(journal)))
+}
+
+/// Newest sync-conflict copy of a store file (`projects.sync-conflict-<id>.json` beside
+/// `projects.json`). Its rows are read with the main file, so its edits count as changes too.
+fn conflict_copies_changed(path: &Path) -> Change {
+    let (Some(dir), Some(stem), Some(ext)) = (path.parent(), path.file_stem(), path.extension())
+    else {
+        return None;
+    };
+    let prefix = format!("{}.sync-conflict-", stem.to_string_lossy());
+    std::fs::read_dir(dir)
+        .ok()?
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            name.starts_with(&prefix) && Path::new(&*name).extension() == Some(ext)
+        })
+        .filter_map(|entry| file_changed(&entry.path()))
+        .max()
 }
 
 fn task_changed(catalog: &Catalog, t: &TaskItem) -> Change {
@@ -1722,6 +1740,21 @@ fn memory_changed_text(value: Option<&str>) -> Option<chrono::DateTime<chrono::U
     })
 }
 
+/// When a proposal last changed: created, decided, or restored by undoing its decision. The read
+/// filter and the next checkpoint both use this, so they cannot drift apart.
+fn proposal_changed(p: &PendingProposal, events: &[MemoryEvent]) -> Change {
+    memory_changed_text(Some(&p.created_at))
+        .into_iter()
+        .chain(memory_changed_text(p.decided_at.as_deref()))
+        .chain(
+            events
+                .iter()
+                .filter(|e| e.proposal_id.as_deref() == Some(p.proposal.id.as_str()))
+                .filter_map(|e| memory_changed_text(e.undone_at.as_deref())),
+        )
+        .max()
+}
+
 fn memory_rows(a: &meetings_tools::Memory, access: &Access) -> ToolResult<BackendResponse> {
     let start_time = chrono::Utc::now();
     let since = meetings_tools::since_time(a.since.as_deref())?;
@@ -1751,6 +1784,7 @@ fn memory_rows(a: &meetings_tools::Memory, access: &Access) -> ToolResult<Backen
     } else {
         None
     };
+    let mut proposal_times: HashMap<String, Change> = HashMap::new();
     let mut rows: Vec<(String, Value)> = match a.scope.as_str() {
         "company" if authorized.is_some() => Vec::new(),
         "company" if !changed_after(company_changed, since) => Vec::new(),
@@ -1795,14 +1829,11 @@ fn memory_rows(a: &meetings_tools::Memory, access: &Access) -> ToolResult<Backen
             .collect(),
         "proposals" => read(store.list_proposals())?
             .into_iter()
-            .filter(|p| {
-                changed_after(
-                    memory_changed_text(Some(&p.created_at))
-                        .max(memory_changed_text(p.decided_at.as_deref())),
-                    since,
-                )
+            .filter_map(|p| {
+                let changed = proposal_changed(&p, &file.events);
+                changed_after(changed, since).then_some((p, changed))
             })
-            .filter(|p| {
+            .filter(|(p, _)| {
                 authorized.as_ref().is_none_or(|auth| {
                     let references: Vec<_> = p
                         .proposal
@@ -1819,8 +1850,9 @@ fn memory_rows(a: &meetings_tools::Memory, access: &Access) -> ToolResult<Backen
                             .all(|reference| citation_allowed(reference, auth))
                 })
             })
-            .map(|p| {
+            .map(|(p, changed)| {
                 let id = p.proposal.id.clone();
+                proposal_times.insert(id.clone(), changed);
                 let mut value = serde_json::to_value(&p).unwrap();
                 if p.created_at.is_empty() {
                     value["created_at"] = Value::Null;
@@ -1841,11 +1873,10 @@ fn memory_rows(a: &meetings_tools::Memory, access: &Access) -> ToolResult<Backen
     rows.sort_by(|a, b| a.0.cmp(&b.0));
     let newest = rows
         .iter()
-        .filter_map(|(_, v)| match a.scope.as_str() {
+        .filter_map(|(id, v)| match a.scope.as_str() {
             "company" => company_changed,
             "records" => memory_changed_text(v["updated_at"].as_str()),
-            _ => memory_changed_text(v["created_at"].as_str())
-                .max(memory_changed_text(v["decided_at"].as_str())),
+            _ => proposal_times.get(id).copied().flatten(),
         })
         .max();
     Ok(BackendResponse::Rows {

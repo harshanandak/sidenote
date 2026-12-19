@@ -1,7 +1,5 @@
 //! People is a projection of the meeting roster, with device-local side corrections.
-use super::kit::button::{
-    ButtonVariant, button as kit_button, paint as button_paint, stateful_shell,
-};
+use super::kit::button::{ButtonVariant, button as kit_button};
 use super::kit::segmented::{SegmentedVariant, segment, segment_label, segmented_track};
 use super::kit::tabs::{tab, tabs_row};
 use super::kit::tokens::{Elevation, Radius, Size, Space};
@@ -16,7 +14,9 @@ use super::{
     icons, nav, roles, tasks, teams,
     theme::{PAGE_TITLE, Palette, display},
 };
-use crate::ui::widgets::{ButtonDisabled, menu_row, menu_separator, menu_surface, menu_trigger};
+use crate::ui::widgets::{
+    ButtonDisabled, menu_row, menu_separator, menu_surface, menu_trigger, plain_enter,
+};
 use rune::{Align, El, Side as Edge, TextEdit, TextStyle, col, row};
 use rune_kit::{Kit, TextInput};
 use sidenote::core::{
@@ -671,18 +671,6 @@ pub fn person_row(
     out
 }
 
-fn plain_enter(
-    open: impl Fn(&mut State, &mut rune::Tx) + 'static,
-) -> impl Fn(&mut State, &rune::KeyEvent, &mut rune::Tx) -> bool + 'static {
-    move |s, event, tx| {
-        let enter = event.key == rune::Key::Enter && event.mods == rune::Mods::default();
-        if enter && !tx.key_repeat() {
-            open(s, tx);
-        }
-        enter
-    }
-}
-
 fn linked_id(s: &State, person: &Person) -> Option<String> {
     let id = s
         .companies
@@ -1090,30 +1078,7 @@ fn section(
             |s| s.more_menu = None,
         );
     }
-    let group_paint = button_paint(ButtonVariant::Neutral, p);
-    let group_ink = if grouped { p.ink } else { p.soft };
-    let group = stateful_shell(
-        pressable(
-            row()
-                .h(Size::CONTROL)
-                .px(Space::X10)
-                .gap(Space::X6)
-                .items_center()
-                .radius(Radius::BUTTON)
-                .child(icons::draw(
-                    &icons::CHEVRONS_UP_DOWN,
-                    icons::INLINE,
-                    p.faint,
-                ))
-                .child(roles::CONTROL.medium().line(label.clone(), group_ink)),
-        ),
-        super::kit::ControlState::Rest,
-        &group_paint,
-        Radius::BUTTON,
-        p,
-    )
-    .key("people-grouping")
-    .label(label);
+    let group = super::widgets::group_button("people-grouping", label, grouped, p);
     let group = menu_trigger(group, open, p, move |s| {
         s.more_menu = (!open).then(|| "people-group-menu".into())
     });

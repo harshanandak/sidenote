@@ -59,6 +59,49 @@ pub fn pressable(e: El) -> El {
     e.role("button").focusable(true).cursor(Cursor::Pointer)
 }
 
+pub(super) fn plain_enter(
+    open: impl Fn(&mut State, &mut rune::Tx) + 'static,
+) -> impl Fn(&mut State, &rune::KeyEvent, &mut rune::Tx) -> bool + 'static {
+    move |s, event, tx| {
+        let enter = event.key == rune::Key::Enter && event.mods == rune::Mods::default();
+        if enter && !tx.key_repeat() {
+            open(s, tx);
+        }
+        enter
+    }
+}
+
+pub(super) fn group_button(key: &'static str, label: String, grouped: bool, p: Palette) -> El {
+    use super::kit::{
+        button::{ButtonVariant, paint as button_paint, stateful_shell},
+        tokens::{Radius, Size, Space},
+    };
+    let group_paint = button_paint(ButtonVariant::Neutral, p);
+    let group_ink = if grouped { p.ink } else { p.soft };
+    stateful_shell(
+        pressable(
+            row()
+                .h(Size::CONTROL)
+                .px(Space::X10)
+                .gap(Space::X6)
+                .items_center()
+                .radius(Radius::BUTTON)
+                .child(icons::draw(
+                    &icons::CHEVRONS_UP_DOWN,
+                    icons::INLINE,
+                    p.faint,
+                ))
+                .child(roles::CONTROL.medium().line(label.clone(), group_ink)),
+        ),
+        super::kit::ControlState::Rest,
+        &group_paint,
+        Radius::BUTTON,
+        p,
+    )
+    .key(key)
+    .label(label)
+}
+
 pub fn menu_trigger(
     button: El,
     open: bool,
