@@ -3147,7 +3147,14 @@ mod tests {
         });
         settle_transcript(&mut rt);
         assert!(rt.find("live-save-warning").is_some());
-        for _ in 0..3 {
+        rt.set_full_keyboard_access(true);
+        rt.update(|_, tx| tx.focus("live-back", true));
+        settle_transcript(&mut rt);
+        assert!(rt.find("live-close-retry").is_some());
+        rt.update(|_, tx| tx.focus("live-notes-input", true));
+        settle_transcript(&mut rt);
+        rt.update(|_, tx| assert_eq!(tx.focused(), Some("live-notes-input")));
+        for target in ["live-view-notes", "live-close-retry"] {
             rt.key(rune::KeyEvent {
                 key: rune::Key::Tab,
                 mods: rune::Mods {
@@ -3156,11 +3163,10 @@ mod tests {
                 },
             });
             settle_transcript(&mut rt);
-            if transcript_element(&rt, "live-close-retry").focused {
-                break;
-            }
+            assert!(rt.find("live-editing").is_some());
+            assert!(rt.find("live-close-retry").is_some());
+            rt.update(|_, tx| assert_eq!(tx.focused(), Some(target)));
         }
-        rt.update(|_, tx| assert_eq!(tx.focused(), Some("live-close-retry")));
         let folder = tempfile::tempdir().unwrap();
         rt.state.live.as_mut().unwrap().folder = Some(folder.path().to_owned());
         rt.key(rune::Key::Enter.into());

@@ -345,6 +345,7 @@ pub struct Live {
     // Set only by Hex's accepted Stop reply for this live session.
     pub(super) generate_after_pause: bool,
     pause_save_pending: bool,
+    notes_visible_at_external_stop: bool,
     notes_focus_within: bool,
     ask_focus_within: bool,
     notes_request: std::sync::Weak<()>,
@@ -580,6 +581,7 @@ impl Live {
             session: None,
             generate_after_pause: false,
             pause_save_pending: false,
+            notes_visible_at_external_stop: false,
             notes_focus_within: false,
             ask_focus_within: false,
             notes_request: Default::default(),
@@ -1211,6 +1213,7 @@ impl State {
         });
         let native_owns = self.native_backend_owns();
         let native_positive_idle = self.native_positive_idle();
+        let on_live = self.on_live();
         let Some(live) = self.live.as_mut() else {
             return;
         };
@@ -1226,6 +1229,7 @@ impl State {
                     && !live.pause_save_pending
                     && !recording_end_owned =>
             {
+                live.notes_visible_at_external_stop = on_live && live.tab == LiveTab::Notes;
                 self.live_stopped();
             }
             Phase::Paused if adopt_next => {
@@ -2250,7 +2254,9 @@ fn notes_focus_changed(s: &mut State, within: bool, _: &mut Tx) {
 }
 
 fn keep_notes_editable(s: &State, live: &Live) -> bool {
-    s.live_notes.focused || live.notes_focus_within || matches!(live.saving, Saving::Failed(_))
+    s.live_notes.focused
+        || live.notes_focus_within
+        || (live.notes_visible_at_external_stop && matches!(live.saving, Saving::Failed(_)))
 }
 
 /// The notes editor: plain text, several lines, under the "Meeting at HH:MM" heading.
