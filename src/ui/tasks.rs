@@ -4078,7 +4078,7 @@ fn list_column(
     } else {
         None
     };
-    let loading = !s.areas.has_snapshot && t.items.is_empty();
+    let loading = !s.areas.has_snapshot && s.areas.error.is_none() && t.items.is_empty();
     let all_hidden =
         t.items.is_empty() && !t.all.is_empty() && t.cutoff.is_some() && !t.show_cleared;
     if board.is_none() && v.groups.is_empty() {
@@ -4871,6 +4871,24 @@ mod tests {
                     .any(|e| e.text.as_deref() == Some("No tasks yet."))
             );
             assert!(rt.find("tasks-empty-add").is_none());
+        }
+    }
+
+    #[test]
+    fn tasks_show_first_load_error_in_both_layouts() {
+        let mut rt = tasks_page();
+        let error = "Could not load Areas. Try reloading.";
+        rt.update(|s, _| {
+            s.areas.has_snapshot = false;
+            s.areas.error = Some(error.into());
+        });
+        for layout in [core::TasksLayout::List, core::TasksLayout::Board] {
+            rt.update(|s, _| s.tasks.layout = layout);
+            rt.frame(0.0);
+            let elements = rt.elements();
+            let shows = |text: &str| elements.iter().any(|e| e.text.as_deref() == Some(text));
+            assert!(!shows("Loading tasks..."));
+            assert!(shows(error));
         }
     }
 
