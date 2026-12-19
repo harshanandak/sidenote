@@ -82,6 +82,14 @@ The script retains three full versions and their deltas in its local output.
 Publish a previous build with a higher version to roll back. These installers
 and packages are unsigned. No release is packed or uploaded by ordinary builds.
 
+Before upgrading, back up meeting data while Sidenote is stopped. Rolling back
+the binary does not convert meeting files. Builds that only support speaker
+labels through schema 2 hide saved overrides and refuse speaker edits and
+retranscription for schema 3 meetings. They can also display escaped speaker
+names incorrectly. Reinstall a compatible build to see the saved labels again.
+If you need the earlier data format, keep a copy of the current data before
+restoring a pre-upgrade backup. That backup omits later edits.
+
 `--update-check` checks and downloads. `--update-status` reports the current
 version, isolated paths, source and last status in JSON and writes the same
 report to `%LOCALAPPDATA%/Sidenote/updates/update-report.json`.

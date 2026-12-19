@@ -3,7 +3,7 @@ use crate::ui::{
     Tx,
     ask::{PickerPage, close_model_picker, picker_model_row},
     theme::Palette,
-    widgets::{self, ButtonDisabled, ButtonRole},
+    widgets::{self, ButtonRole},
 };
 use rune::{El, col, row};
 use sidenote::core::provider::{
@@ -30,6 +30,10 @@ pub(in crate::ui) struct LocalPicker {
     models: Vec<String>,
     pending: Option<Probe>,
     generation: u64,
+    #[cfg(test)]
+    hold_probe: bool,
+    #[cfg(test)]
+    held: Option<Sender<Result<Vec<String>, Failure>>>,
 }
 
 impl LocalPicker {
@@ -116,7 +120,7 @@ pub(in crate::ui) fn rows(s: &State, p: Palette) -> Vec<El> {
     let models = if matching { &picker.models[..] } else { &[] };
     let reachable = matching && picker.reachable;
     let configured = configured(s);
-    let current = (reachable && !busy && configured).then_some(settings.model.as_str());
+    let current = (reachable && !busy && configured).then_some(settings.model.trim());
     let (status, detail) = match (busy, reachable, models.is_empty(), configured) {
         (true, _, _, _) => ("Looking for local models\u{2026}", ""),
         (_, true, true, _) => ("No local models are available.", ""),
@@ -131,9 +135,8 @@ pub(in crate::ui) fn rows(s: &State, p: Palette) -> Vec<El> {
         ),
     };
     let retry_label = if busy { "Checking…" } else { "Try again" };
-    let retry_button = widgets::button(retry_label, FOCUS_KEY, ButtonRole::Secondary, p)
-        .button_disabled(busy)
-        .on_press(retry);
+    let retry_button =
+        widgets::button(retry_label, FOCUS_KEY, ButtonRole::Secondary, p).on_press(retry);
     let auto = widgets::button(
         "Use Auto",
         "ask-model-picker-use-auto",
@@ -152,7 +155,13 @@ pub(in crate::ui) fn rows(s: &State, p: Palette) -> Vec<El> {
         .fill(p.chip)
         .child(roles::META.wrap(status, color).role("status"))
         .children((!detail.is_empty()).then(|| roles::META.wrap(detail, p.faint)))
-        .child(row().gap(6.0).child(retry_button).child(auto));
+        .child(
+            row()
+                .key("ask-local-actions")
+                .gap(6.0)
+                .child(retry_button)
+                .child(auto),
+        );
     let settings_label = if configured {
         "Connection settings"
     } else {
@@ -186,9 +195,15 @@ pub(in crate::ui) fn retry(s: &mut State, _: &mut Tx) {
     let Some(send) = s.ask_settings.local_picker.start(endpoint.clone()) else {
         return;
     };
+    #[cfg(test)]
+    if s.ask_settings.local_picker.hold_probe {
+        assert!(s.ask_settings.local_picker.held.replace(send).is_none());
+        return;
+    }
+    let current = configured(s).then(|| s.ask_settings.connection.settings.model.trim().to_owned());
     let waker = s.waker.clone();
     thread::spawn(move || {
-        let _ = send.send(local_models::probe(&endpoint));
+        let _ = send.send(local_models::probe(&endpoint, current.as_deref()));
         if let Some(wake) = waker {
             wake();
         }
@@ -217,6 +232,47 @@ mod tests {
     use rune::TextEdit;
 
     #[test]
+    fn retry_button_keeps_focus_and_starts_only_one_probe() {
+        crate::test_paths::isolate();
+        let mut state = State::new();
+        state.ask_settings.local_picker.hold_probe = true;
+        state.ask_settings.connection.settings = Settings {
+            enabled: true,
+            ..Settings::local()
+        };
+        state.runner_open = true;
+        state.ask_settings.picker_page = PickerPage::Models("Local");
+        let mut rt = rune::Runtime::new(
+            state,
+            |s: &State, _| col().children(rows(s, crate::ui::theme::palette(true))),
+            (400.0, 600.0),
+            rune::Env::default(),
+        );
+        rt.frame(0.0);
+        rt.update(|_, tx| tx.focus(FOCUS_KEY, true));
+        for _ in 0..2 {
+            rt.key(rune::Key::Text(" ".into()).into());
+            rt.frame(0.2);
+            let retry = rt
+                .elements()
+                .into_iter()
+                .find(|el| el.key.as_deref() == Some(FOCUS_KEY))
+                .unwrap();
+            assert_eq!(retry.label.as_deref(), Some("Checking…"));
+            assert!(retry.focused && retry.focusable);
+        }
+        let picker = &mut rt.state.ask_settings.local_picker;
+        picker
+            .held
+            .take()
+            .unwrap()
+            .send(Ok(vec!["first".into()]))
+            .unwrap();
+        assert!(poll(&mut rt.state, &mut Tx::default()));
+        assert_eq!(rt.state.ask_settings.local_picker.models, ["first"]);
+    }
+
+    #[test]
     fn use_auto_clears_only_the_transient_choice_and_rejects_late_results() {
         let name = "ui::ask_settings::local_picker::tests::use_auto_clears_only_the_transient_choice_and_rejects_late_results";
         if isolated_process::run("SIDENOTE_LOCAL_PICKER_TEST", name, |_| {}) {
@@ -235,7 +291,7 @@ mod tests {
         send.send(Ok(vec!["synthetic-model".into()])).unwrap();
         assert!(poll(&mut state, &mut Tx::default()));
         assert_eq!(state.ask_settings.connection.settings, settings);
-        for live in [false, true] {
+        for (live, reopen) in [(false, false), (true, false), (false, true), (true, true)] {
             state.runner_open = true;
             let ask = &mut state.ask_settings;
             ask.recording = live;
@@ -249,11 +305,17 @@ mod tests {
             let send = ask.local_picker.start(local.clone()).unwrap();
             let effort = state.ask_thinking();
             state.choose_ask_default();
+            assert!(!state.runner_open);
+            if reopen {
+                state.runner_open = true;
+                state.ask_settings.picker_page = PickerPage::Models("Local");
+            }
             send.send(Ok(vec![])).unwrap();
             assert!(poll(&mut state, &mut Tx::default()));
             let ask = &state.ask_settings;
             assert!(ask.pick.is_none() && ask.meeting_override.is_none());
-            assert!(ask.live_all && !state.runner_open);
+            assert!(ask.live_all);
+            assert_eq!(state.runner_open, reopen);
             assert_eq!(state.ask_thinking(), effort);
             assert_eq!(ask.local_picker.models, ["synthetic-model"]);
         }
