@@ -916,3 +916,36 @@ fn bracketed_emails_are_canonical_and_cues_keep_original_offsets() {
     assert!(intro.iter().any(|s| s.decision == DecisionKind::SpeakerTurn
         && s.candidate_name.as_deref() == Some("Priya Nair")));
 }
+
+#[test]
+fn refresh_writes_ranked_manifest_speakers_only_when_changed() {
+    let root = tempfile::tempdir().unwrap();
+    let meetings = [make_full_meeting(
+        root.path(),
+        "300-4",
+        r#"{"status":"complete",
+            "speakers":[{"id":"s2","name":"Priya Nair","email":"priya@northwind.io","from":"calendar"}],
+            "attendees":[{"name":"Priya Nair","email":"priya@northwind.io"}]}"#,
+        "[00:00:01.000] s2: Hello\n",
+        "{}",
+    )];
+    let refresh = || {
+        super::refresh_cache(
+            root.path(),
+            &meetings,
+            &GraphSnapshot::default(),
+            &OrgsSnapshot::default(),
+            &Affiliations::default(),
+        )
+        .unwrap()
+    };
+    assert!(refresh());
+    let cache = RecognitionCache::load(root.path()).unwrap();
+    assert!(cache.meetings["300-4"].iter().any(|row| {
+        row.decision == DecisionKind::SpeakerTurn
+            && row.target_speaker.as_deref() == Some("s2")
+            && row.score == 95
+            && row.band == ActionBand::Suggest
+    }));
+    assert!(!refresh());
+}

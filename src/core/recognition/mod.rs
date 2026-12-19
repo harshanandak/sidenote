@@ -161,6 +161,42 @@ pub fn collect_signals(
     signals
 }
 
+/// Refresh only the device-local suggestions, leaving ambiguous domains unresolved.
+pub(crate) fn refresh_cache(
+    state: &Path,
+    meetings: &[Meeting],
+    graph: &GraphSnapshot,
+    orgs: &OrgsSnapshot,
+    affiliations: &Affiliations,
+) -> io::Result<bool> {
+    let mut owners = BTreeMap::new();
+    for (id, org) in &orgs.orgs {
+        let (canonical, cycle) = orgs.resolve_org_id(id);
+        if cycle || orgs.orgs.get(&canonical).is_none_or(|o| o.data.archived) {
+            continue;
+        }
+        for domain in &org.data.domains {
+            let owner = owners
+                .entry(domain)
+                .or_insert_with(|| Some(canonical.clone()));
+            if owner.as_ref() != Some(&canonical) {
+                *owner = None;
+            }
+        }
+    }
+    let org_domains = owners
+        .into_iter()
+        .filter_map(|(domain, id)| Some((domain.clone(), id?)))
+        .collect();
+    let ctx = SignalContext {
+        graph,
+        affiliations,
+        org_domains: &org_domains,
+        orgs,
+    };
+    analyze(meetings, &ctx).save_if_changed(state)
+}
+
 /// Runs the default read-only sources and non-additive scorer in suggestion-only mode.
 pub fn analyze(meetings: &[Meeting], ctx: &SignalContext<'_>) -> RecognitionCache {
     analyze_with(meetings, ctx, &sources::default_sources())

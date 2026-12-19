@@ -1400,6 +1400,10 @@ fn start_worker(
                 None
             };
             let deferred_after = data.is_some();
+            let recognition_meetings = data
+                .as_ref()
+                .filter(|_| options.people && scan_failure == Some(false))
+                .map(|data| data.meetings.clone());
             let shared = data.as_ref().and_then(|data| data.shared);
             if data.is_some() || requested || background_timer {
                 let result = Result {
@@ -1469,6 +1473,15 @@ fn start_worker(
                     PANICS.fetch_add(panics, Ordering::Relaxed);
                 }
                 if revision_before == revision_after {
+                    let recognition = recognition_meetings.and_then(|meetings| {
+                        let (read, _) = hub.as_ref().ok()?;
+                        Some((
+                            meetings,
+                            read.graph.clone()?,
+                            read.orgs.clone()?,
+                            affiliations.as_ref().ok()?.clone()?,
+                        ))
+                    });
                     let mut published = false;
                     if let Ok(read) = relay {
                         let old = worker_relay_slot.lock().unwrap().replace(RelayResult {
@@ -1498,6 +1511,24 @@ fn start_worker(
                     }
                     if published && worker_slot.lock().unwrap().is_none() {
                         waker();
+                    }
+                    // Publish every refresh result before best-effort recognition I/O.
+                    if let Some((meetings, graph, orgs, affiliations)) = recognition
+                        && !hub_temporary
+                    {
+                        match std::panic::catch_unwind(|| {
+                            core::recognition::refresh_cache(
+                                &root,
+                                &meetings,
+                                &graph,
+                                &orgs,
+                                &affiliations,
+                            )
+                        }) {
+                            Ok(Ok(_)) => {}
+                            Ok(Err(error)) => eprintln!("Recognition cache write failed: {error}"),
+                            Err(_) => eprintln!("Recognition refresh panicked"),
+                        }
                     }
                 } else {
                     worker_dirty.store(true, Ordering::Release);
