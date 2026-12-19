@@ -1512,7 +1512,6 @@ fn start_worker(
                     if published && worker_slot.lock().unwrap().is_none() {
                         waker();
                     }
-                    // Publish every refresh result before best-effort recognition I/O.
                     if let Some((meetings, graph, orgs, affiliations)) = recognition
                         && !hub_temporary
                     {
