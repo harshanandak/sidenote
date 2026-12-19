@@ -55,14 +55,14 @@ impl Journal {
         Ok(bytes)
     }
     fn checksum(&self) -> io::Result<String> {
-        Ok(hash(&serde_json::to_vec(&(
+        hash_json(&(
             self.version,
             &self.device,
             &self.id,
             &self.store,
             &self.changes,
             &self.sources,
-        ))?))
+        ))
     }
 }
 #[derive(Clone, PartialEq, Eq)]
@@ -112,18 +112,59 @@ impl View {
                         .or_insert_with(|| snapshot.clone());
                 }
             }
-            let incoming = Register {
-                at: change.at,
-                device: journal.device.clone(),
-                id: journal.id.clone(),
-                value: change.value.clone(),
-            };
+            let version = (change.at, journal.device.as_str(), journal.id.as_str());
             if self
                 .items
                 .get(&change.key)
-                .is_none_or(|old| incoming.version() > old.version())
+                .is_none_or(|old| version > old.version())
             {
-                self.items.insert(change.key.clone(), incoming);
+                self.items.insert(
+                    change.key.clone(),
+                    Register {
+                        at: change.at,
+                        device: journal.device.clone(),
+                        id: journal.id.clone(),
+                        value: change.value.clone(),
+                    },
+                );
+            }
+        }
+    }
+    fn merge_owned(&mut self, journal: Journal) {
+        let Journal {
+            device,
+            id,
+            store,
+            changes,
+            sources,
+            ..
+        } = journal;
+        self.sources
+            .extend(sources.into_iter().map(|s| format!("{device}:{s}")));
+        for change in changes {
+            if let Some(history) = summary_history(&store, &change.key, &change.value) {
+                let snapshots = self.summary_history.entry(change.key.clone()).or_default();
+                for snapshot in history {
+                    snapshots
+                        .entry(super::summary_edits::snapshot_id(snapshot))
+                        .or_insert_with(|| snapshot.clone());
+                }
+            }
+            let version = (change.at, device.as_str(), id.as_str());
+            if self
+                .items
+                .get(&change.key)
+                .is_none_or(|old| version > old.version())
+            {
+                self.items.insert(
+                    change.key,
+                    Register {
+                        at: change.at,
+                        device: device.clone(),
+                        id: id.clone(),
+                        value: change.value,
+                    },
+                );
             }
         }
     }
@@ -178,6 +219,21 @@ fn summary_history<'a>(
 }
 fn hash(bytes: &[u8]) -> String {
     blake3::hash(bytes).to_hex().to_string()
+}
+struct Blake3Writer(blake3::Hasher);
+impl io::Write for Blake3Writer {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.update(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+fn hash_json<T: Serialize>(value: &T) -> io::Result<String> {
+    let mut writer = Blake3Writer(blake3::Hasher::new());
+    serde_json::to_writer(&mut writer, value)?;
+    Ok(writer.0.finalize().to_hex().to_string())
 }
 fn absent(error: io::Error) -> io::Result<Option<std::sync::Arc<[u8]>>> {
     if error.kind() == io::ErrorKind::NotFound {
@@ -351,7 +407,7 @@ fn read_view_once(
     let mut again = false;
     for (path, name) in files {
         match read_journal(&path, &name, Some(store)) {
-            Ok(j) => view.merge(&j),
+            Ok(j) => view.merge_owned(j),
             Err(_) if failed.insert(path.clone()) => {
                 super::file_reads::forget(&path);
                 again = true;
@@ -856,7 +912,7 @@ impl Session {
             if self.read_only || self.preview.is_some() {
                 // Apply exactly the same seed registers in memory without migration or backups.
                 journal.sources.clear();
-                self.view.merge(&journal);
+                self.view.merge_owned(journal);
                 continue;
             }
             let backup = self
@@ -884,28 +940,7 @@ impl Session {
     fn value<T: Serialize + DeserializeOwned + Default>(&self) -> io::Result<Value> {
         self.value_report::<T>().map(|(value, _)| value)
     }
-    fn value_report<T: Serialize + DeserializeOwned + Default>(
-        &self,
-    ) -> io::Result<(Value, usize)> {
-        let mut skipped = 0;
-        let default = serde_json::to_value(T::default())?;
-        let mut valid = Items::new();
-        for (key, value) in self.view.values() {
-            let single = inflate(
-                &self.store,
-                BTreeMap::from([(key.clone(), value.clone())]),
-                default.clone(),
-            );
-            if single
-                .as_ref()
-                .is_ok_and(|v| serde_json::from_value::<T>(v.clone()).is_ok())
-            {
-                valid.insert(key, value);
-            } else {
-                skipped += 1;
-            }
-        }
-        let mut value = inflate(&self.store, valid, default)?;
+    fn apply_preview(&self, mut value: Value) -> io::Result<Value> {
         if let Some(preview) = &self.preview {
             let shared = preview.shared_value(
                 &self.store,
@@ -921,7 +956,37 @@ impl Session {
                 value["manual"] = serde_json::to_value(preview.tasks()?)?;
             }
         }
-        Ok((value, skipped))
+        Ok(value)
+    }
+    fn value_report<T: Serialize + DeserializeOwned + Default>(
+        &self,
+    ) -> io::Result<(Value, usize)> {
+        let default = serde_json::to_value(T::default())?;
+        let all = self.view.values();
+        if can_fast_path_inflate(&self.store, &all)
+            && let Ok(inflated) = inflate(&self.store, all, default.clone())
+            && T::deserialize(&inflated).is_ok()
+        {
+            return Ok((self.apply_preview(inflated)?, 0));
+        }
+        let (value, skipped) = inflate_isolating::<T>(&self.store, self.view.values(), default)?;
+        Ok((self.apply_preview(value)?, skipped))
+    }
+    fn into_load_report<T: Serialize + DeserializeOwned + Default>(self) -> io::Result<(T, bool)> {
+        let degraded_view = !self.view.warnings.is_empty() || self.view.own_bad;
+        let default = serde_json::to_value(T::default())?;
+        if self.preview.is_none()
+            && can_fast_path_items(&self.store, &self.view.items)
+            && let Ok(inflated) = inflate(&self.store, self.view.values(), default.clone())
+            && let Ok(typed) = T::deserialize(inflated)
+        {
+            return Ok((typed, degraded_view));
+        }
+        let (value, skipped) = self.value_report::<T>()?;
+        Ok((
+            serde_json::from_value(value)?,
+            skipped != 0 || degraded_view,
+        ))
     }
 
     fn diff(&mut self, before: Items, after: Items) -> io::Result<()> {
@@ -1062,12 +1127,7 @@ pub(super) fn load_report<T: Serialize + DeserializeOwned + Default>(
     root: &Path,
     store: &str,
 ) -> io::Result<(T, bool)> {
-    let session = Session::open_mode(root, store, true)?;
-    let (value, skipped) = session.value_report::<T>()?;
-    Ok((
-        serde_json::from_value(value)?,
-        skipped != 0 || !session.view.warnings.is_empty() || session.view.own_bad,
-    ))
+    Session::open_mode(root, store, true)?.into_load_report::<T>()
 }
 pub(super) fn prepare(root: &Path, store: &str) -> io::Result<()> {
     Session::open(root, store).map(|_| ())
@@ -1313,7 +1373,7 @@ pub(super) fn settle_versions(root: &Path, store: &str) -> io::Result<BTreeMap<K
         .items
         .iter()
         .map(|(key, value)| {
-            let value_hash = hash(&serde_json::to_vec(&value.value)?);
+            let value_hash = hash_json(&value.value)?;
             Ok((
                 key.clone(),
                 serde_json::to_string(&(value.at, &value.device, value_hash))?,
@@ -1607,7 +1667,7 @@ fn legacy_time(value: &Value) -> u64 {
         .unwrap_or(0)
 }
 fn stable_id(value: &Value, counts: &mut BTreeMap<String, usize>) -> io::Result<String> {
-    let digest = hash(&serde_json::to_vec(value)?);
+    let digest = hash_json(value)?;
     let n = counts.entry(digest.clone()).or_default();
     let id = format!("legacy-{digest}-{n}");
     *n += 1;
@@ -1773,6 +1833,65 @@ fn flatten(store: &str, value: Value) -> io::Result<Items> {
     }
     Ok(out)
 }
+fn can_fast_path_inflate(store: &str, items: &Items) -> bool {
+    if report_store(store) {
+        return items.is_empty()
+            || (items.len() == 1
+                && items
+                    .keys()
+                    .next()
+                    .is_some_and(|k| k.len() == 1 && k[0] == "report"));
+    }
+    !items
+        .keys()
+        .zip(items.keys().skip(1))
+        .any(|(a, b)| a.len() < b.len() && b.starts_with(a))
+}
+fn can_fast_path_items(store: &str, items: &BTreeMap<Key, Register>) -> bool {
+    if report_store(store) {
+        let mut live = items.iter().filter(|(_, r)| r.value.is_some());
+        return match (live.next(), live.next()) {
+            (None, _) => true,
+            (Some((k, _)), None) => k.len() == 1 && k[0] == "report",
+            (Some(_), Some(_)) => false,
+        };
+    }
+    let mut prev: Option<&Key> = None;
+    for (key, reg) in items {
+        if reg.value.is_none() {
+            continue;
+        }
+        if let Some(p) = prev
+            && p.len() < key.len()
+            && key.starts_with(p)
+        {
+            return false;
+        }
+        prev = Some(key);
+    }
+    true
+}
+fn inflate_isolating<T: DeserializeOwned>(
+    store: &str,
+    items: Items,
+    default: Value,
+) -> io::Result<(Value, usize)> {
+    let mut skipped = 0;
+    let mut valid = Items::new();
+    for (key, value) in items {
+        let single = inflate(
+            store,
+            BTreeMap::from([(key.clone(), value.clone())]),
+            default.clone(),
+        );
+        if single.as_ref().is_ok_and(|v| T::deserialize(v).is_ok()) {
+            valid.insert(key, value);
+        } else {
+            skipped += 1;
+        }
+    }
+    Ok((inflate(store, valid, default)?, skipped))
+}
 fn inflate(store: &str, items: Items, mut default: Value) -> io::Result<Value> {
     if flat_store(store) {
         return inflate_flat(items);
@@ -1917,7 +2036,7 @@ pub(super) fn ingestion_revision(root: &Path) -> io::Result<String> {
             }
         }
     }
-    Ok(hash(&serde_json::to_vec(&journals)?))
+    hash_json(&journals)
 }
 pub(super) fn reconcile(root: &Path) -> Vec<String> {
     let mut errors = Vec::new();
@@ -3066,6 +3185,160 @@ mod tests {
             !dir.exists()
                 || own_journal_paths(root.path(), &session.own, "organizations.json").is_empty()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn streaming_checksum_matches_buffered_hash_and_merge_owned_matches_merge() {
+        let first = snapshot("first");
+        let second = snapshot("second");
+        let mut j1 = Journal {
+            version: 2,
+            device: "a".repeat(32),
+            id: "1".repeat(32),
+            store: super::super::summary_edits::FILE.into(),
+            sources: BTreeSet::from(["src1".into()]),
+            checksum: String::new(),
+            changes: vec![
+                Change {
+                    key: vec!["edits".into(), "m1:title".into()],
+                    at: 10,
+                    value: Some(summary_edit("old", vec![first])),
+                },
+                Change {
+                    key: vec!["edits".into(), "m2:title".into()],
+                    at: 20,
+                    value: Some(summary_edit("keep", vec![])),
+                },
+            ],
+        };
+        let expected = hash(
+            &serde_json::to_vec(&(
+                j1.version,
+                &j1.device,
+                &j1.id,
+                &j1.store,
+                &j1.changes,
+                &j1.sources,
+            ))
+            .unwrap(),
+        );
+        assert_eq!(j1.checksum().unwrap(), expected);
+        j1.checksum = expected;
+
+        let j2 = Journal {
+            version: 2,
+            device: "b".repeat(32),
+            id: "2".repeat(32),
+            store: super::super::summary_edits::FILE.into(),
+            sources: BTreeSet::from(["src2".into()]),
+            checksum: String::new(),
+            changes: vec![
+                Change {
+                    key: vec!["edits".into(), "m1:title".into()],
+                    at: 15,
+                    value: Some(summary_edit("new", vec![second])),
+                },
+                Change {
+                    key: vec!["edits".into(), "m2:title".into()],
+                    at: 5,
+                    value: Some(summary_edit("stale", vec![])),
+                },
+            ],
+        };
+
+        let mut borrowed = View::default();
+        borrowed.merge(&j1);
+        borrowed.merge(&j2);
+        let mut owned = View::default();
+        owned.merge_owned(j1);
+        owned.merge_owned(j2);
+        assert_eq!(borrowed.values(), owned.values());
+    }
+
+    #[test]
+    fn fast_path_value_report_matches_fallback_on_valid_corrupt_and_report_stores() -> io::Result<()>
+    {
+        let root = tempfile::tempdir()?;
+        let own = DeviceSettings::load_in(root.path())?.id;
+        write_journal(
+            root.path(),
+            &own,
+            &format!("{:032x}", 1),
+            "all.json",
+            vec![
+                Change {
+                    key: vec!["checked".into(), "good-task".into()],
+                    at: 10,
+                    value: Some(json!("good-task")),
+                },
+                Change {
+                    key: vec!["checked".into(), "bad-task".into()],
+                    at: 11,
+                    value: Some(json!(12345)),
+                },
+            ],
+        );
+        let (loaded, degraded) = load_report::<super::super::Saved>(root.path(), "all.json")?;
+        assert!(degraded);
+        assert!(loaded.checked.contains("good-task"));
+        assert_eq!(loaded.checked.len(), 1);
+
+        #[derive(Default, Serialize, Deserialize)]
+        struct DummyReport {
+            ok: bool,
+        }
+        write_journal(
+            root.path(),
+            &own,
+            &format!("{:032x}", 2),
+            "checks/2026-12-19.json",
+            vec![
+                Change {
+                    key: vec!["report".into()],
+                    at: 10,
+                    value: Some(json!({"ok": true})),
+                },
+                Change {
+                    key: vec!["unexpected".into()],
+                    at: 11,
+                    value: Some(json!({"bogus": true})),
+                },
+            ],
+        );
+        let skipped = diagnostics::<DummyReport>(root.path(), "checks/2026-12-19.json")?;
+        assert_eq!(skipped, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn journal_replay_scale_500_entries_across_50_journals() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let own = DeviceSettings::load_in(root.path())?.id;
+        for batch in 0..50_u64 {
+            let mut changes = Vec::with_capacity(20);
+            for slot in 0..20_u64 {
+                let task_idx = (batch * 10 + slot) % 500;
+                changes.push(Change {
+                    key: vec!["checked".into(), format!("task-{task_idx:04}")],
+                    at: batch * 100 + slot + 1,
+                    value: Some(json!(format!("task-{task_idx:04}"))),
+                });
+            }
+            write_journal(
+                root.path(),
+                &own,
+                &format!("{:032x}", batch + 1),
+                "all.json",
+                changes,
+            );
+        }
+        let start = std::time::Instant::now();
+        let (saved, degraded) = load_report::<super::super::Saved>(root.path(), "all.json")?;
+        let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
+        assert!(!degraded);
+        assert_eq!(saved.checked.len(), 500);
+        eprintln!("journal-replay n=500 journals=50 elapsed={elapsed_ms:.2}ms");
         Ok(())
     }
 }
