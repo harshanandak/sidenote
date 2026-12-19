@@ -696,6 +696,7 @@ pub fn home(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
             week_chip(meetings, minutes, open, p)
         }))
         .child(el().grow(1.0))
+        .child(new_note(s, k, p, narrow, layer))
         .child(title_more(s, k, p, layer));
     let doc = col()
         .key("home")
@@ -806,6 +807,45 @@ pub fn home(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
         .child(ask.pin(Some(0.0), None, Some(0.0), Some(0.0)));
     super::widgets::list_and_panel(list, detail, super::widgets::PANE_WIDTH, false, p)
         .key("notes-split")
+}
+
+const NEW_MENU: &str = "notes-new-actions";
+
+fn new_note(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -> El {
+    use super::widgets::{ButtonRole, button};
+    let open = s.more_menu.as_deref() == Some(NEW_MENU);
+    let control = if narrow {
+        icon_button(
+            &super::icons::PLUS,
+            "New note",
+            "notes-new",
+            ButtonRole::Primary,
+            p,
+        )
+    } else {
+        button("New note", "notes-new", ButtonRole::Primary, p)
+    };
+    let trigger = menu_trigger(control, open, p, |s| {
+        let same = s.more_menu.as_deref() == Some(NEW_MENU);
+        s.more_menu = (!same).then(|| NEW_MENU.to_string());
+    });
+    if open {
+        let meeting = menu_row("New meeting", p, None, None, None)
+            .key("notes-new-meeting")
+            .on_press(|s: &mut State, tx: &mut rune::Tx| {
+                s.more_menu = None;
+                super::nav::start_meeting_key(s, tx);
+            });
+        menu_surface(
+            k,
+            p,
+            layer,
+            col().child(meeting),
+            (NEW_MENU, "notes-new", Side::Bottom, Align::End, 240.0),
+            |s| s.more_menu = None,
+        );
+    }
+    trigger
 }
 
 /// The key of the open title menu, so only one menu is ever open.
@@ -2294,6 +2334,77 @@ mod tests {
         assert_eq!(rt.state.cursor, 1);
         key(&mut rt, Key::Enter);
         assert_eq!(rt.state.selected.as_deref(), Some("1793955600000-2"));
+    }
+
+    #[test]
+    fn new_note_fits_and_lists_only_shipped_actions() {
+        crate::test_paths::isolate();
+        for width in [1320.0, 390.0] {
+            let mut rt = render_home(home_state(trio_meetings()), width);
+            settle(&mut rt);
+            let [x, y, w, h] = rt.presented("notes-new").unwrap().0;
+            let [left, top, span, height] = rt.presented("meetings-title-row").unwrap().0;
+            assert!(w > 0.0 && h > 0.0 && x >= left && y >= top);
+            assert!(x + w <= (left + span).min(width) + 0.5 && y + h <= top + height + 0.5);
+            assert!(x + w <= rt.presented("meetings-title-more").unwrap().0[0]);
+            tap(&mut rt, "notes-new");
+            assert_eq!(rt.state.more_menu.as_deref(), Some(NEW_MENU));
+            let elements = rt.elements();
+            let menu = elements
+                .iter()
+                .find(|e| e.key.as_deref() == Some("notes-new-actions-menu"))
+                .unwrap();
+            let prefix = format!("{}/", menu.path);
+            let labels: Vec<_> = elements
+                .iter()
+                .filter(|e| e.path.starts_with(&prefix))
+                .filter_map(|e| e.text.as_deref())
+                .collect();
+            assert_eq!(labels, ["New meeting"]);
+        }
+    }
+
+    #[test]
+    fn new_note_meeting_reports_the_same_listener_block_as_ctrl_n() {
+        crate::test_paths::isolate();
+        let mut state = home_state(trio_meetings());
+        crate::ui::updates::settings_fixture(&mut state);
+        state.listener_probed(
+            Some(sidenote::updates::ListenerStatus {
+                ready: false,
+                preparing: true,
+                error: None,
+            }),
+            None,
+        );
+        let mut rt = render_home(state, 1320.0);
+        tap(&mut rt, "notes-new");
+        tap(&mut rt, "notes-new-meeting");
+        assert!(rt.state.more_menu.is_none());
+        assert_eq!(
+            rt.state.toast.as_ref().map(|(text, _)| text.as_str()),
+            Some("Checking the meeting listener")
+        );
+        assert!(!rt.state.hex_record_busy() && !rt.state.on_live());
+    }
+
+    #[test]
+    fn new_note_replaces_more_and_filter() {
+        crate::test_paths::isolate();
+        for (trigger, menu) in [
+            ("meetings-title-more", TITLE_MENU),
+            ("meetings-filter", FILTER_MENU),
+        ] {
+            let mut rt = render_home(home_state(trio_meetings()), 1320.0);
+            tap(&mut rt, trigger);
+            assert_eq!(rt.state.more_menu.as_deref(), Some(menu));
+            tap(&mut rt, "notes-new");
+            if rt.state.more_menu.is_none() {
+                tap(&mut rt, "notes-new");
+            }
+            assert_eq!(rt.state.more_menu.as_deref(), Some(NEW_MENU));
+            assert!(rt.find(&format!("{menu}-menu")).is_none());
+        }
     }
 
     #[test]
