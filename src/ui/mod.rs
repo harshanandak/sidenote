@@ -425,6 +425,7 @@ pub struct State {
     pub store: StateStore,
     pub saved: Saved,
     pub notice: Option<String>,
+    annotation_start_notice: Option<String>,
     pub transcript_original: bool,
     pub transcript_filter: TextEdit,
     /// The "Go to 14:22" box in the transcript panel.
@@ -955,6 +956,7 @@ impl State {
             store,
             saved: Saved::default(),
             notice: None,
+            annotation_start_notice: None,
             transcript_original: false,
             transcript_filter: TextEdit::new(""),
             transcript_jump: TextEdit::new(""),
@@ -2303,10 +2305,20 @@ impl State {
             Event::Hex(msg) => self.hex_apply(msg),
             Event::Models(msg) => self.model_event(msg),
             Event::Annotations(msg) => {
-                if let annotations::Msg::Recording(Err(error)) = &msg
+                if let annotations::Msg::Recording(result) = &msg
                     && self.page() == nav::Page::Meetings
                 {
-                    self.notice = Some(error.clone());
+                    match result {
+                        Err(error) => {
+                            self.annotation_start_notice = Some(error.clone());
+                            self.notice = Some(error.clone());
+                        }
+                        Ok(()) => {
+                            if self.annotation_start_notice.take() == self.notice {
+                                self.notice = None;
+                            }
+                        }
+                    }
                 }
                 self.apply_annotations(msg);
             }
