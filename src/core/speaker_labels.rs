@@ -2482,4 +2482,95 @@ mod tests {
             "[00:00:02.000] Ana_Silva (English): First\n[00:01:05.000] Ben_Lin (English): Second\n"
         );
     }
+
+    const LEFT: &str = "[00:00:02.000] s1 (English): First\n";
+    const RIGHT: &str = "[00:00:02.200] s1 (English): Second\n";
+
+    fn joined_view(ends: &[usize], check: impl FnOnce(&Meeting)) {
+        use crate::core::meeting_parts::{Meeting as Joined, Part, Phase};
+        let root = tempfile::tempdir().unwrap();
+        let st = root.path();
+        let hex = st.join("hex");
+        let id = "100-1";
+        let folder = meeting_parts::inputs(st).join(id);
+        let raw = format!("{LEFT}{RIGHT}");
+        let parts = [id, "200-2"].map(|id| Part {
+            id: id.into(),
+            started_ms: 0,
+            duration_ms: 2200,
+        });
+        let session = Joined {
+            id: id.into(),
+            parts: parts.to_vec(),
+            phase: Phase::Ended,
+            requested_parts: 2,
+            ..Default::default()
+        };
+        let save = |path: std::path::PathBuf, bytes: &[u8]| {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, bytes).unwrap();
+        };
+        save(
+            st.join("local/meeting-parts/100-1.json"),
+            &serde_json::to_vec(&session).unwrap(),
+        );
+        save(folder.join("manifest.json"), br#"{"status":"complete"}"#);
+        save(folder.join("english-summary.json"), b"{}");
+        save(folder.join("english-transcript.md"), raw.as_bytes());
+        let reading = serde_json::to_vec(&serde_json::json!({
+            "text":raw, "parts":[[id,"one"],["200-2","two"]], "part_ends":ends, "reasons":[]
+        }))
+        .unwrap();
+        let revision = blake3::hash(&reading).to_hex().to_string();
+        save(
+            st.join(format!("local/joined-transcripts/{id}/{revision}.json")),
+            &reading,
+        );
+        save(
+            crate::core::notes::queue::job_path(st, id),
+            &serde_json::to_vec(&serde_json::json!({
+                "state":"queued","attempts":0,"model":"","instructions":"","updated_at":0,
+                "message":"","transcript_revision":revision
+            }))
+            .unwrap(),
+        );
+        let prev = super::super::set_test_scoped_paths((Some(st.into()), Some(hex.clone()), None));
+        let (views, _) = meetings::scan_catalog(st, &hex, &st.join("peers"));
+        check(views.iter().find(|m| m.id == id).unwrap());
+        super::super::restore_test_scoped_paths(prev);
+    }
+
+    #[test]
+    fn joined_rows_keep_same_second_clusters_distinct() {
+        joined_view(&[LEFT.len(), LEFT.len() + RIGHT.len()], |m| {
+            let table = m.joined_rows.as_ref().unwrap();
+            assert_eq!(table.rows.len(), m.lines.len());
+            let left = line_target(m, 0).unwrap().scope.unwrap();
+            let right = line_target(m, 1).unwrap().scope.unwrap();
+            assert_eq!(left.row.part_id, "100-1");
+            assert_eq!(right.row.part_id, "200-2");
+            assert_eq!(left.row.raw, "s1");
+            assert_eq!(left.row.raw, right.row.raw);
+            assert_eq!((left.row.ms, right.row.ms), (2000, 2200));
+            assert_eq!((left.row.second, right.row.second), (2, 2));
+            assert_eq!(left.revision, right.revision);
+            assert_ne!(left, right);
+        });
+    }
+
+    #[test]
+    fn missing_or_broken_spans_leave_text_without_targets() {
+        for ends in [
+            vec![],
+            vec![1, LEFT.len() + RIGHT.len()],
+            vec![LEFT.len(), LEFT.len()],
+        ] {
+            joined_view(&ends, |m| {
+                assert_eq!(m.lines.len(), 2);
+                assert!(m.joined_rows.is_none());
+                assert!(line_target(m, 0).is_none());
+                assert!(line_target(m, 1).is_none());
+            });
+        }
+    }
 }
