@@ -227,7 +227,7 @@
 
   "src/core/meeting_router/inputs.rs": "6cfe7b902fc72d6ec7b24b80590cf95f2d906644622d28ff290d69f4ad2197c7",
 
-  "src/core/meeting_router/jobs.rs": "990e9587ce27794bc4b6233f83515f8a9c731d510904fcac4794a5a5345f753f",
+  "src/core/meeting_router/jobs.rs": "7bf15b3414ae6b435526a936c510cf08bfc0651fef9971425512d25797cbb259",
 
   "src/core/meeting_router/jobs/handoff.rs": "72363e9e8d36f378a511d61bef70771c893c8ac2a19e07d104ee0af551924eec",
 

@@ -1044,12 +1044,13 @@ mod tests {
         let hex = root.join("hex");
         let clean_raw = "[00:00:01.000] You (English): Agenda\n\
                          [00:00:02.000] Maya (English): Agreed\n";
+        let clean_summary = r"Clean meeting in C:\Notes\Agenda";
         let clean_folder = write_single_meeting(
             &hex,
             "1000-1",
             1_700_000_002_000,
             json!([]),
-            "Clean meeting",
+            clean_summary,
             clean_raw,
         );
         let mapped_raw = "[00:00:01.000] s1 (English): Shipping Friday\n";
@@ -1087,7 +1088,14 @@ mod tests {
         assert_eq!(paths.len(), 2);
         assert_eq!(paths[0], clean_folder.join("english-transcript.md"));
         assert!(paths[1].starts_with(root.join(TRANSCRIPTS_DIR)));
-        assert!(first_text.contains(&spoofed_summary));
+        let summaries: Vec<Value> = first_text
+            .lines()
+            .filter_map(|line| line.strip_prefix("Summary (JSON): "))
+            .map(|raw| serde_json::from_str(raw).unwrap())
+            .collect();
+        assert_eq!(summaries.len(), 2);
+        assert_eq!(summaries[0]["context"], json!([clean_summary]));
+        assert_eq!(summaries[1]["context"], json!([spoofed_summary]));
 
         let (second_text, second_writes, _) = prepare_context_in(root, &context).unwrap();
         assert_eq!(second_writes, 0);
