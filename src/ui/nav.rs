@@ -12,7 +12,7 @@ use super::{
     widgets::{dot, menu_row, menu_separator, menu_surface, menu_trigger, pressable},
 };
 use chrono::{DateTime, Local};
-use rune::{Color, El, col, el, row};
+use rune::{Color, El, GesturePhase, WheelEvent, col, el, row};
 use sidenote::core::{self, UiPrefs};
 use std::collections::HashMap;
 
@@ -66,6 +66,117 @@ pub struct HubNav {
     pub team_id: Option<String>,
     pub project_id: Option<String>,
     pub chat_id: Option<String>,
+}
+
+const SWIPE_TRIGGER: f32 = 56.0;
+const SWIPE_DECIDE: f32 = 8.0;
+const SWIPE_HORIZONTAL: f32 = 1.5;
+const SWIPE_QUIET: f64 = 0.25;
+
+#[derive(Default)]
+pub(super) struct SidebarSwipe {
+    dx: f32,
+    dy: f32,
+    last: Option<f64>,
+    fired: bool,
+    phased: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum SwipeOutcome {
+    Ignore,
+    Consume,
+    Release,
+    Switch,
+}
+
+impl SidebarSwipe {
+    fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    fn new_gesture(&self, ev: &WheelEvent) -> bool {
+        if ev.phase == GesturePhase::Began {
+            return true;
+        }
+        if self.phased || ev.phase != GesturePhase::Moved {
+            return false;
+        }
+        match (self.last, ev.time) {
+            (Some(last), Some(now)) => now < last || now - last > SWIPE_QUIET,
+            _ => false,
+        }
+    }
+
+    fn wheel(&mut self, ev: WheelEvent) -> SwipeOutcome {
+        if self.new_gesture(&ev) {
+            self.reset();
+            self.phased = ev.phase == GesturePhase::Began;
+        }
+        let ended = ev.phase == GesturePhase::Ended;
+        let outcome = self.handle_delta(ev);
+        if ended {
+            self.reset();
+        }
+        outcome
+    }
+
+    fn handle_delta(&mut self, ev: WheelEvent) -> SwipeOutcome {
+        if ev.cancelled {
+            self.reset();
+            return SwipeOutcome::Release;
+        }
+        if ev.notch || ev.page || !ev.mods.is_empty() {
+            return SwipeOutcome::Ignore;
+        }
+        if !self.fired && !ev.touch && self.dx == 0.0 && ev.dx == 0.0 && ev.dy != 0.0 {
+            return SwipeOutcome::Release;
+        }
+        if let Some(time) = ev.time.filter(|time| time.is_finite()) {
+            self.last = Some(time);
+        }
+        if ev.momentum {
+            return if self.fired {
+                SwipeOutcome::Consume
+            } else {
+                SwipeOutcome::Ignore
+            };
+        }
+        self.dx += ev.dx;
+        self.dy += ev.dy;
+        let horizontal = self.dx.abs() >= self.dy.abs() * SWIPE_HORIZONTAL;
+        let deciding = self.dx.abs() + self.dy.abs() >= SWIPE_DECIDE;
+        let switching = !self.fired && horizontal && self.dx.abs() >= SWIPE_TRIGGER;
+        if switching {
+            self.fired = true;
+        }
+        if switching {
+            SwipeOutcome::Switch
+        } else if self.fired || horizontal || !deciding {
+            SwipeOutcome::Consume
+        } else {
+            self.reset();
+            SwipeOutcome::Release
+        }
+    }
+}
+
+fn sidebar_wheel(s: &mut State, ev: WheelEvent, tx: &mut rune::Tx) -> bool {
+    match s.sidebar_swipe.wheel(ev) {
+        SwipeOutcome::Ignore => false,
+        SwipeOutcome::Consume => {
+            tx.live_only();
+            true
+        }
+        SwipeOutcome::Release => {
+            tx.release_wheel_owner();
+            false
+        }
+        SwipeOutcome::Switch => {
+            s.toggle_sidebar_mode();
+            true
+        }
+    }
 }
 
 /// What the home list shows.
@@ -674,6 +785,7 @@ pub fn sidebar(s: &State, p: Palette, page: Palette, wide: bool, layer: &mut Vec
         .fill(p.side)
         .px(PAD);
     if wide {
+        pane = pane.on_wheel(sidebar_wheel);
         let controls = !s.narrow.get();
         pane = pane.child(workspace_header(p, controls, true).w(WIDE).mx(-PAD));
         // A phone drawer keeps search in the title bar beside its toggle, so focus stays put.
@@ -1445,6 +1557,132 @@ mod tests {
         rt.settle_all();
         rt.frame(0.0);
         rt
+    }
+
+    fn swipe_event(dx: f32, dy: f32, phase: GesturePhase, time: f64) -> WheelEvent {
+        WheelEvent::new(dx, dy)
+            .phase(phase)
+            .precise(true)
+            .time(Some(time))
+    }
+
+    #[test]
+    fn sidebar_swipe_needs_the_horizontal_threshold() {
+        for direction in [-1.0, 1.0] {
+            let mut swipe = SidebarSwipe::default();
+            assert_eq!(
+                swipe.wheel(swipe_event(30.0 * direction, 0.0, GesturePhase::Began, 0.0)),
+                SwipeOutcome::Consume
+            );
+            assert_eq!(
+                swipe.wheel(swipe_event(
+                    25.9 * direction,
+                    0.0,
+                    GesturePhase::Moved,
+                    0.05
+                )),
+                SwipeOutcome::Consume
+            );
+            assert_eq!(
+                swipe.wheel(swipe_event(0.2 * direction, 0.0, GesturePhase::Moved, 0.1)),
+                SwipeOutcome::Switch
+            );
+        }
+    }
+
+    #[test]
+    fn sidebar_swipe_releases_slow_vertical_scrolls_immediately() {
+        let mut swipe = SidebarSwipe::default();
+        assert_eq!(
+            swipe.wheel(swipe_event(0.0, 1.0, GesturePhase::Began, 0.0)),
+            SwipeOutcome::Release
+        );
+    }
+
+    #[test]
+    fn sidebar_swipe_releases_mostly_vertical_scrolls() {
+        let mut swipe = SidebarSwipe::default();
+        assert_eq!(
+            swipe.wheel(swipe_event(2.0, 3.0, GesturePhase::Began, 0.0)),
+            SwipeOutcome::Consume
+        );
+        assert_eq!(
+            swipe.wheel(swipe_event(2.0, 4.0, GesturePhase::Moved, 0.05)),
+            SwipeOutcome::Release
+        );
+    }
+
+    #[test]
+    fn sidebar_swipe_fires_once_per_gesture() {
+        let mut swipe = SidebarSwipe::default();
+        assert_eq!(
+            swipe.wheel(swipe_event(60.0, 0.0, GesturePhase::Began, 0.0)),
+            SwipeOutcome::Switch
+        );
+        assert_eq!(
+            swipe.wheel(swipe_event(40.0, 0.0, GesturePhase::Moved, 0.05)),
+            SwipeOutcome::Consume
+        );
+        assert_eq!(
+            swipe.wheel(swipe_event(0.0, 0.0, GesturePhase::Ended, 0.1)),
+            SwipeOutcome::Consume
+        );
+        assert_eq!(
+            swipe.wheel(swipe_event(60.0, 0.0, GesturePhase::Began, 0.2)),
+            SwipeOutcome::Switch
+        );
+    }
+
+    #[test]
+    fn sidebar_swipe_keeps_a_touch_pan_claimed_before_the_threshold() {
+        let mut swipe = SidebarSwipe::default();
+        assert_eq!(
+            swipe.wheel(swipe_event(0.0, 0.0, GesturePhase::Began, 0.0).touch(true)),
+            SwipeOutcome::Consume
+        );
+        assert_eq!(
+            swipe.wheel(swipe_event(30.0, 4.0, GesturePhase::Moved, 0.05).touch(true)),
+            SwipeOutcome::Consume
+        );
+        assert_eq!(
+            swipe.wheel(swipe_event(30.0, 4.0, GesturePhase::Moved, 0.1).touch(true)),
+            SwipeOutcome::Switch
+        );
+    }
+
+    #[test]
+    fn sidebar_swipe_quiet_gap_only_rearms_unphased_input() {
+        for (initial, expected) in [
+            (GesturePhase::Began, SwipeOutcome::Consume),
+            (GesturePhase::Moved, SwipeOutcome::Switch),
+        ] {
+            let mut swipe = SidebarSwipe::default();
+            assert_eq!(
+                swipe.wheel(swipe_event(60.0, 0.0, initial, 0.0)),
+                SwipeOutcome::Switch
+            );
+            assert_eq!(
+                swipe.wheel(swipe_event(60.0, 0.0, GesturePhase::Moved, 0.35)),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn sidebar_swipe_debounce_resets_after_a_quiet_gap() {
+        let mut swipe = SidebarSwipe::default();
+        assert_eq!(
+            swipe.wheel(swipe_event(60.0, 0.0, GesturePhase::Moved, 0.0)),
+            SwipeOutcome::Switch
+        );
+        assert_eq!(
+            swipe.wheel(swipe_event(30.0, 0.0, GesturePhase::Moved, 0.1)),
+            SwipeOutcome::Consume
+        );
+        assert_eq!(
+            swipe.wheel(swipe_event(60.0, 0.0, GesturePhase::Moved, 0.4)),
+            SwipeOutcome::Switch
+        );
     }
 
     #[test]
@@ -3389,6 +3627,29 @@ mod tests {
             assert!(!rt.state.sidebar_is_open(), "{context}");
             assert_eq!(count(&rt, "phone-drawer-titlebar-patch"), 0, "{context}");
             assert_eq!(focused_key(&rt).as_deref(), Some("nav-search"), "{context}");
+        }
+    }
+
+    #[test]
+    fn sidebar_horizontal_swipe_switches_modes_once_per_gesture() {
+        let mut rt = new_meeting_runtime(1320.0, false);
+        rt.update(|s, _| {
+            s.sidebar_open.set(true);
+            s.config.features.projects = true;
+            s.sidebar_mode = core::SidebarMode::Projects;
+        });
+        settle(&mut rt);
+        let rect = el(&rt, "nav-workspace-switcher").rect;
+        let (x, y) = (rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0);
+        for (dx, phase, time, mode) in [
+            (30.0, GesturePhase::Began, 0.0, core::SidebarMode::Projects),
+            (30.0, GesturePhase::Moved, 0.05, core::SidebarMode::Chats),
+            (30.0, GesturePhase::Moved, 0.1, core::SidebarMode::Chats),
+            (0.0, GesturePhase::Ended, 0.15, core::SidebarMode::Chats),
+        ] {
+            rt.wheel_event(swipe_event(dx, 0.0, phase, time).at(x, y));
+            settle(&mut rt);
+            assert_eq!(rt.state.sidebar_mode, mode);
         }
     }
 

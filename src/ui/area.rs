@@ -29,6 +29,8 @@ pub struct AreaUi {
     pub error: Option<String>,
     error_is_refresh: bool,
     has_snapshot: bool,
+    #[cfg(test)]
+    diary_refreshes: usize,
     snapshot_projects_enabled: bool,
     #[cfg(test)]
     test_refresh_error: Option<i32>,
@@ -54,6 +56,12 @@ pub struct AreaUi {
 impl AreaUi {
     pub(super) fn has_projects_snapshot(&self) -> bool {
         self.has_snapshot && self.snapshot_projects_enabled
+    }
+
+    fn apply_snapshot(&mut self, diary_enabled: bool) -> bool {
+        let first = !self.has_snapshot;
+        self.has_snapshot = true;
+        first && diary_enabled
     }
 }
 pub enum Completion {
@@ -500,7 +508,6 @@ impl State {
                     self.refresh_areas();
                     return;
                 }
-                self.areas.has_snapshot = true;
                 if self.areas.error_is_refresh {
                     self.areas.error = None;
                     self.areas.error_is_refresh = false;
@@ -544,9 +551,15 @@ impl State {
                 if let Some(overrides) = snapshot.reloaded_overrides {
                     self.tasks.overrides = overrides;
                 }
-                let first_tasks = self.tasks.all.is_empty();
+                let refresh_diary = self
+                    .areas
+                    .apply_snapshot(self.config.features.enabled(core::Feature::DailyCheck));
                 self.tasks.all = snapshot.all_tasks;
-                if first_tasks && self.config.features.daily_check && self.config.features.memory {
+                if refresh_diary {
+                    #[cfg(test)]
+                    {
+                        self.areas.diary_refreshes += 1;
+                    }
                     self.refresh_diary();
                 }
                 self.tasks.items = if self.tasks.diary_filter.is_some() || self.tasks.show_cleared {
@@ -1234,6 +1247,34 @@ mod refresh_error_tests {
             s.tasks.store.load_grouping().unwrap(),
             core::TaskGrouping::Project
         );
+    }
+
+    #[test]
+    fn diary_snapshot_refresh_is_gated_and_fires_once() {
+        let mut areas = AreaUi::default();
+        assert!(!areas.apply_snapshot(false));
+        assert!(!areas.apply_snapshot(true));
+        let mut areas = AreaUi::default();
+        assert!(areas.apply_snapshot(true));
+        assert!(!areas.apply_snapshot(true));
+    }
+
+    #[test]
+    fn first_task_snapshot_refreshes_diary_once_when_daily_check_and_memory_are_on() {
+        let _scoped = crate::test_paths::scoped();
+        let root = core::state_dir();
+        let mut config = core::Config::load_in(&root).unwrap();
+        config.features.daily_check = true;
+        config.features.memory = true;
+        config.save(&root).unwrap();
+        super::super::hex::SKIP_INSTALL_DETECT.set(true);
+        let mut s = State::new();
+        super::super::hex::SKIP_INSTALL_DETECT.set(false);
+        wait(&mut s);
+        assert_eq!(s.areas.diary_refreshes, 1);
+        s.refresh_areas();
+        wait(&mut s);
+        assert_eq!(s.areas.diary_refreshes, 1);
     }
 
     #[test]
