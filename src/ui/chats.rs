@@ -14,7 +14,7 @@ use super::{
     refresh::{ChatSummary, ChatsIndex},
     roles,
     theme::{self, Palette},
-    widgets::{dot, pressable, screen_header, wide_page_frame, wide_page_shell},
+    widgets::{dot, pressable, screen_header, wide_page_shell},
 };
 use meetings_domain::{
     PERSONAL_WORKSPACE_ID,
@@ -1608,7 +1608,14 @@ fn composer_dock(s: &State, k: &Kit, p: Palette, narrow: bool) -> Option<El> {
             .items_center()
             .py(Space::X12)
             .fill(p.bg)
-            .child(wide_page_frame(narrow, composer)),
+            // Mirror wide_page_shell geometry without duplicating its element keys.
+            .child(
+                col()
+                    .w_full()
+                    .max_w(Size::PAGE_MAX)
+                    .px(if narrow { 16.0 } else { Size::PAGE_GUTTER })
+                    .child(composer.w_full()),
+            ),
     )
 }
 
