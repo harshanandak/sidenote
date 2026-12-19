@@ -722,7 +722,6 @@ fn restored_stop_refuses_a_new_recording_with_the_same_id() {
         state
             .hex
             .error
-            .as_deref()
             .unwrap()
             .contains("recording a different meeting")
     );
@@ -746,14 +745,7 @@ fn restored_scoped_preflight_failure_releases_the_stop_wait() {
     assert_eq!(api.data.lock().unwrap().commands, ["status"]);
     assert!(!state.hex_stop_pending());
     assert!(!state.hex_record_busy());
-    assert!(
-        state
-            .hex
-            .error
-            .as_deref()
-            .unwrap()
-            .contains("Stop was not sent")
-    );
+    assert!(state.hex.error.unwrap().contains("Stop was not sent"));
 }
 
 #[test]
