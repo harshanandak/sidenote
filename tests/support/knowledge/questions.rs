@@ -1792,7 +1792,6 @@ fn task_tick_matches(case: &Value, hit: &Value, tick: bool) -> bool {
     let Some(queries) = case.get("queries") else {
         return matches(case["query"].as_str().unwrap_or_default());
     };
-    // A shared hit must satisfy every matched query. Conflicting ticks reject either state.
     let indexes = hit["subquery_indexes"].as_array().unwrap();
     !indexes.is_empty()
         && indexes.iter().all(|index| {
