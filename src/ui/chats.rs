@@ -649,11 +649,7 @@ impl State {
             .rev()
             .find(|m| m.role == ChatRole::Assistant)
             .and_then(|m| {
-                let model = m
-                    .provenance
-                    .model_reported
-                    .as_ref()
-                    .or(m.provenance.model_requested.as_ref());
+                let model = m.provenance.model_requested.as_ref();
                 (m.provenance.runner.as_deref() != Some(plan.runner.as_str())
                     || model != requested_model.as_ref())
                 .then(|| m.msg_id.clone())
@@ -2264,6 +2260,37 @@ mod tests {
         assert!(state.reconcile_active_chat());
         assert!(state.chats.active.is_none());
         assert!(!state.chats.reconcile_pending);
+    }
+
+    #[test]
+    fn same_requested_model_does_not_stamp_handoff_after_alias_resolution() {
+        clear_chat_run_captures();
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = state_in(dir.path(), "3");
+        state.meetings = vec![meeting("1700000000001-1")];
+        install_fixture_runners(&mut state);
+        state.start_new_chat(ChatScope::AllMeetings);
+
+        let pick = ("Codex".into(), Some("gpt-6.1-terra".into()));
+        state.ask_settings.pick = Some(pick.clone());
+        state.chats.composer.text = "What was decided?".into();
+        state.send_chat_message();
+        state.chats.running.as_mut().unwrap().reported_model =
+            Some("gpt-6.1-terra-2026-01-01".into());
+        let first = finish_chat_run(&mut state, "Codex answer");
+        let messages = &state.chats.active.as_ref().unwrap().messages;
+        let reply = messages.iter().find(|m| m.msg_id == first).unwrap();
+        assert_eq!(reply.provenance.model_requested, pick.1);
+        assert_eq!(
+            reply.provenance.model_reported.as_deref(),
+            Some("gpt-6.1-terra-2026-01-01")
+        );
+
+        state.ask_settings.pick = Some(pick);
+        let second = send_and_finish(&mut state, "Say that another way", "Codex again");
+        let messages = &state.chats.active.as_ref().unwrap().messages;
+        let reply = messages.iter().find(|m| m.msg_id == second).unwrap();
+        assert_eq!(reply.provenance.handoff_from_msg_id, None);
     }
 
     #[test]
