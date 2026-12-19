@@ -1318,7 +1318,6 @@ fn transcript_panel(
     let viewport = ask::detail_scroll(s, lines, "transcript-scroll", primary);
     frame = frame.child(tools).child(viewport).child(foot);
     if overlay {
-        // Keep the footer above the floating Ask bar.
         frame = frame.child(el().h(s.overlay_h.get()));
     }
     col()
