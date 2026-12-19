@@ -1560,6 +1560,7 @@ fn conversation_pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El 
     body
 }
 
+/// Fixed composer below the chats scroll viewport; mirrors wide_page_shell width and gutters.
 fn composer_dock(s: &State, k: &Kit, p: Palette, narrow: bool) -> Option<El> {
     let active = s.chats.active.as_ref()?;
     let streaming_here = s
@@ -1608,7 +1609,6 @@ fn composer_dock(s: &State, k: &Kit, p: Palette, narrow: bool) -> Option<El> {
             .items_center()
             .py(Space::X12)
             .fill(p.bg)
-            // Mirror wide_page_shell geometry without duplicating its element keys.
             .child(
                 col()
                     .w_full()
