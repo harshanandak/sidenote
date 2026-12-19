@@ -809,7 +809,7 @@ pub fn home(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
         .key("notes-split")
 }
 
-const NEW_MENU: &str = "notes-new-actions";
+pub(super) const NEW_MENU: &str = "notes-new-actions";
 
 fn new_note(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -> El {
     use super::widgets::{ButtonRole, button};
@@ -2378,13 +2378,27 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn new_note_requests_unknown_hex_status_for_annotations() {
+        crate::test_paths::isolate();
+        let mut state = home_state(trio_meetings());
+        state.config.features.annotations = true;
+        state.hex.status = None;
+        let mut rt = render_home(state, 1320.0);
+        assert!(!rt.state.hex.settings_status_pending);
+        tap(&mut rt, "notes-new");
+        assert!(rt.state.hex.settings_status_pending);
+        assert!(rt.find("notes-new-annotation").is_none());
+    }
+
     #[test]
     fn new_note_annotation() {
         crate::test_paths::isolate();
         let mut state = home_state(trio_meetings());
         state.config.features.annotations = true;
         state.hex.status = Some(Ok(crate::ui::ask_switch_tests::hex_engine_recording()));
-        state.annotation_recording_available();
+        state.annotation_recording_available(true);
         let mut rt = render_home(state, 1320.0);
         tap(&mut rt, "notes-new");
         assert!(

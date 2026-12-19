@@ -262,29 +262,36 @@ impl State {
             && !self.annotations.record_busy
     }
 
-    pub(in crate::ui) fn probe_annotation_recording(&self) {
+    pub(in crate::ui) fn probe_annotation_recording(&mut self) {
         if !cfg!(windows)
             || !self.config.features.annotations
-            || self.annotations.can_record
-            || !self.hex.status.as_ref().is_some_and(Result::is_ok)
+            || self.hex.annotation_probe_pending
             || rune::tooling::headless_run().is_some()
         {
             return;
         }
+        if !matches!(self.hex.status, Some(Ok(_))) {
+            self.hex_check_settings();
+            return;
+        }
+        if self.annotations.can_record {
+            return;
+        }
         let sender = self.events_tx.clone();
         let wake = self.waker.clone();
-        std::thread::spawn(move || {
-            if hex_program().is_ok() {
-                let _ = sender.send(Event::AnnotationRecordingAvailable);
+        self.hex.annotation_probe_pending = std::thread::Builder::new()
+            .spawn(move || {
+                let _ = sender.send(Event::AnnotationRecordingAvailable(hex_program().is_ok()));
                 if let Some(wake) = wake {
                     wake();
                 }
-            }
-        });
+            })
+            .is_ok();
     }
 
-    pub(in crate::ui) fn annotation_recording_available(&mut self) {
-        self.annotations.can_record = true;
+    pub(in crate::ui) fn annotation_recording_available(&mut self, available: bool) {
+        self.hex.annotation_probe_pending = false;
+        self.annotations.can_record |= available;
     }
 
     #[cfg(test)]

@@ -229,7 +229,7 @@ pub enum Event {
     MemoryBulkDone(memory::bulk::BulkDone),
     MemoryBulkUndone(memory::bulk::UndoDone),
     Annotations(annotations::Msg),
-    AnnotationRecordingAvailable,
+    AnnotationRecordingAvailable(bool),
     TranscribeAgain(meeting::transcribe_again::Msg),
     AiNotes {
         generation: u64,
@@ -2310,7 +2310,9 @@ impl State {
                 }
                 self.apply_annotations(msg);
             }
-            Event::AnnotationRecordingAvailable => self.annotation_recording_available(),
+            Event::AnnotationRecordingAvailable(available) => {
+                self.annotation_recording_available(available)
+            }
             Event::Import(msg) => self.import_event(msg),
             Event::McpConnected(result) => {
                 self.connection.busy = false;
