@@ -1070,8 +1070,8 @@ fn noop_sync_writes_zero_wal_bytes_and_covering_indexes_avoid_temp_sort() {
         let details: Vec<String> = stmt
             .query_map([], |r| r.get::<_, String>(3))
             .unwrap()
-            .map(Result::unwrap)
-            .collect();
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
         assert!(
             details.iter().all(|d| !d.contains("TEMP B-TREE")),
             "expected covering index order without temp B-tree for {sql}: {details:?}"

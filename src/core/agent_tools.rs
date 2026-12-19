@@ -84,7 +84,11 @@ impl Catalog {
         })
     }
     fn meeting_by_id(&self, id: &str) -> Option<&Meeting> {
-        self.meeting_index.get(id).map(|&idx| &self.meetings[idx])
+        self.meeting_index
+            .get(id)
+            .and_then(|&idx| self.meetings.get(idx))
+            .filter(|m| m.id == id)
+            .or_else(|| self.meetings.iter().find(|m| m.id == id))
     }
     fn device<'a>(&'a self, meeting: &'a Meeting) -> &'a str {
         meeting.device.as_deref().unwrap_or(&self.local_device)
@@ -2302,10 +2306,21 @@ mod tests {
         );
         let teams: Teams = serde_json::from_value(json!({"teams":[{"name":"Design","members":["Alex Chen"],"aliases":{"A C":"Alex Chen"}}]})).unwrap();
         teams.apply(&mut tasks);
+        let mut meeting_index = HashMap::new();
+        meeting_index.insert(meeting.id.clone(), 0);
+        let mut tasks_by_meeting: HashMap<String, Vec<usize>> = HashMap::new();
+        for (idx, t) in tasks.iter().enumerate() {
+            tasks_by_meeting
+                .entry(t.meeting_id.clone())
+                .or_default()
+                .push(idx);
+        }
         Catalog {
             meetings: vec![meeting],
+            meeting_index,
             tasks: tasks.clone(),
             all_tasks: tasks,
+            tasks_by_meeting,
             pipeline,
             projects,
             warnings: vec![],
