@@ -2696,6 +2696,7 @@ impl State {
         let mut changed = false;
         if let Some(graph) = result.graph {
             self.graph = graph;
+            self.refresh_speaker_suggestions();
             changed = true;
         }
         if result.options.people {
