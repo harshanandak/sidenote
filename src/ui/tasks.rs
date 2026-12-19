@@ -5537,6 +5537,8 @@ mod tests {
             s.rebuild_tasks();
         });
         drain_task_updates(&mut rt, hang_guard);
+        rt.settle_all();
+        rt.frame(0.0);
 
         let opened = rt.state.panel_task().unwrap();
         assert_eq!(opened.stable_id, "first");
