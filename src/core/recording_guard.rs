@@ -7,15 +7,49 @@ use std::{
     fs,
     io::{self, BufRead, Read},
     path::{Path, PathBuf},
-    sync::{
-        LazyLock, Mutex,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::{LazyLock, Mutex},
 };
 
-static CLASSIFIED: Mutex<BTreeMap<PathBuf, (String, String, Eligibility)>> =
-    Mutex::new(BTreeMap::new());
-static INPUT_GENERATION: AtomicU64 = AtomicU64::new(0);
+struct CacheState {
+    entries: BTreeMap<PathBuf, (String, String, Eligibility)>,
+    generations: BTreeMap<PathBuf, u64>,
+    global_epoch: u64,
+    next_generation: u64,
+}
+impl CacheState {
+    const fn new() -> Self {
+        Self {
+            entries: BTreeMap::new(),
+            generations: BTreeMap::new(),
+            global_epoch: 0,
+            next_generation: 0,
+        }
+    }
+    fn generation(&self, path: &Path) -> (u64, u64) {
+        (
+            self.global_epoch,
+            self.generations.get(path).copied().unwrap_or(0),
+        )
+    }
+    fn invalidate(&mut self, path: &Path) {
+        self.entries.remove(path);
+        if self.generations.len() >= super::file_reads::ENTRIES_MAX
+            && !self.generations.contains_key(path)
+        {
+            self.generations.clear();
+            self.global_epoch = self.global_epoch.wrapping_add(1);
+        }
+        self.next_generation = self.next_generation.wrapping_add(1);
+        if self.next_generation == 0 {
+            self.next_generation = 1;
+            self.global_epoch = self.global_epoch.wrapping_add(1);
+        }
+        self.generations
+            .insert(path.to_owned(), self.next_generation);
+    }
+}
+
+static CACHE: Mutex<CacheState> = Mutex::new(CacheState::new());
 
 pub const EXPLANATION: &str =
     "Short recordings (under 30 seconds or 25 words) are hidden and not processed.";
@@ -54,9 +88,11 @@ fn state_path(root: &Path, id: &str) -> PathBuf {
     root.join("local/recording-guard")
         .join(format!("{id}.json"))
 }
+fn generation_for(path: &Path) -> (u64, u64) {
+    CACHE.lock().unwrap().generation(path)
+}
 fn invalidate(path: &Path) {
-    INPUT_GENERATION.fetch_add(1, Ordering::AcqRel);
-    CLASSIFIED.lock().unwrap().remove(path);
+    CACHE.lock().unwrap().invalidate(path);
 }
 #[cfg(test)]
 fn classify(folder: &Path) -> Eligibility {
@@ -92,16 +128,16 @@ pub(crate) fn manifest_needs_transcript(raw: &[u8]) -> bool {
             .is_some_and(|d| d.is_finite() && d >= 0.0)
 }
 fn cache_classification(path: PathBuf, key: (String, String), result: Eligibility) {
-    let mut cache = CLASSIFIED.lock().unwrap();
-    if cache.len() >= super::file_reads::ENTRIES_MAX {
-        cache.clear();
+    let mut cache = CACHE.lock().unwrap();
+    if cache.entries.len() >= super::file_reads::ENTRIES_MAX {
+        cache.entries.clear();
     }
-    cache.insert(path, (key.0, key.1, result));
+    cache.entries.insert(path, (key.0, key.1, result));
 }
 fn cached_classification(path: &Path, key: &Option<(String, String)>) -> Option<Eligibility> {
     let (input, state) = key.as_ref()?;
-    let cache = CLASSIFIED.lock().unwrap();
-    let (cached_input, cached_state, result) = cache.get(path)?;
+    let cache = CACHE.lock().unwrap();
+    let (cached_input, cached_state, result) = cache.entries.get(path)?;
     (cached_input == input && cached_state == state).then_some(*result)
 }
 fn is_cached_unknown(path: &Path, key: &Option<(String, String)>) -> bool {
@@ -175,7 +211,7 @@ pub fn eligibility(root: &Path, meetings: &Path, id: &str) -> io::Result<Eligibi
     if let Some(cached) = cached_classification(&path, &initial_key) {
         return Ok(cached);
     }
-    let gen_before_read = INPUT_GENERATION.load(Ordering::Acquire);
+    let gen_before_read = generation_for(&path);
     let state: State = store_io::read(&path)?;
     if revision.is_some() && state.input_revision == revision {
         let result = if state.kept || !state.short {
@@ -184,7 +220,7 @@ pub fn eligibility(root: &Path, meetings: &Path, id: &str) -> io::Result<Eligibi
             Eligibility::Short
         };
         if let Some(key) = initial_key
-            && INPUT_GENERATION.load(Ordering::Acquire) == gen_before_read
+            && generation_for(&path) == gen_before_read
             && revision::file(&path).ok().as_deref() == Some(key.1.as_str())
             && revision::input(&folder).ok().as_deref() == Some(key.0.as_str())
         {
@@ -193,7 +229,7 @@ pub fn eligibility(root: &Path, meetings: &Path, id: &str) -> io::Result<Eligibi
         return Ok(result);
     }
     if super::paths::read_only() && state.input_revision != revision {
-        let gen_before = INPUT_GENERATION.load(Ordering::Acquire);
+        let gen_before = generation_for(&path);
         let pre_rev = revision::input(&folder).ok();
         let pre_dir = super::meeting_router::inputs::Snapshot::dir_identity(&folder).ok();
         #[cfg(test)]
@@ -206,7 +242,7 @@ pub fn eligibility(root: &Path, meetings: &Path, id: &str) -> io::Result<Eligibi
             hook();
         }
         let post_rev = revision::input(&folder).ok();
-        let post_gen = INPUT_GENERATION.load(Ordering::Acquire);
+        let post_gen = generation_for(&path);
         let stable = classification.as_ref().ok().is_some_and(|(_, stamp)| {
             post_gen == gen_before
                 && pre_rev.is_some()
@@ -244,7 +280,7 @@ pub fn eligibility(root: &Path, meetings: &Path, id: &str) -> io::Result<Eligibi
         invalidate(&path);
         cache_state_rev = revision::file(&path).ok();
     }
-    let gen_before = INPUT_GENERATION.load(Ordering::Acquire);
+    let gen_before = generation_for(&path);
     let pre_rev = revision::input(&folder).ok();
     let pre_dir = super::meeting_router::inputs::Snapshot::dir_identity(&folder).ok();
     #[cfg(test)]
@@ -257,7 +293,7 @@ pub fn eligibility(root: &Path, meetings: &Path, id: &str) -> io::Result<Eligibi
         hook();
     }
     let post_rev = revision::input(&folder).ok();
-    let post_gen = INPUT_GENERATION.load(Ordering::Acquire);
+    let post_gen = generation_for(&path);
     let stable = classification.as_ref().ok().is_some_and(|(_, stamp)| {
         post_gen == gen_before
             && pre_rev.is_some()
@@ -287,12 +323,12 @@ pub fn eligibility(root: &Path, meetings: &Path, id: &str) -> io::Result<Eligibi
             cache_state_rev = revision::file(&path).ok();
         }
     }
-    let gen_after_writes = INPUT_GENERATION.load(Ordering::Acquire);
+    let gen_after_writes = generation_for(&path);
     if stable
         && let Some(input_rev) = pre_rev
         && let Some(expected_state_rev) = cache_state_rev
         && let Ok(_lock) = store_io::lock(&path.with_extension("lock"))
-        && INPUT_GENERATION.load(Ordering::Acquire) == gen_after_writes
+        && generation_for(&path) == gen_after_writes
         && let (Ok(now_state_rev), Ok(now_state), Ok(now_input_rev)) = (
             revision::file(&path),
             store_io::read::<State>(&path),
@@ -1187,9 +1223,10 @@ mod tests {
             Eligibility::Eligible
         );
         assert!(
-            CLASSIFIED
+            CACHE
                 .lock()
                 .unwrap()
+                .entries
                 .contains_key(&state_path(&root, ID))
         );
         let reads = super::super::meeting_router::inputs::body_reads();
@@ -1253,9 +1290,10 @@ mod tests {
         let first = eligibility(&root, &meetings, ID).unwrap();
         assert_eq!(first, Eligibility::Short);
         assert!(
-            !CLASSIFIED
+            !CACHE
                 .lock()
                 .unwrap()
+                .entries
                 .contains_key(&state_path(&root, ID)),
             "ABA swapped classification must not be cached under folder A's revision"
         );
@@ -1310,16 +1348,18 @@ mod tests {
             Eligibility::Eligible
         );
         assert!(
-            CLASSIFIED
+            CACHE
                 .lock()
                 .unwrap()
+                .entries
                 .contains_key(&state_path(root, ID))
         );
         keep_in(root, ID).unwrap();
         assert!(
-            !CLASSIFIED
+            !CACHE
                 .lock()
                 .unwrap()
+                .entries
                 .contains_key(&state_path(root, ID)),
             "keep_in must invalidate cached eligibility"
         );
@@ -1328,16 +1368,18 @@ mod tests {
             Eligibility::Eligible
         );
         assert!(
-            CLASSIFIED
+            CACHE
                 .lock()
                 .unwrap()
+                .entries
                 .contains_key(&state_path(root, ID))
         );
         keep_in(root, ID).unwrap();
         assert!(
-            !CLASSIFIED
+            !CACHE
                 .lock()
                 .unwrap()
+                .entries
                 .contains_key(&state_path(root, ID)),
             "already-kept keep_in must still invalidate cached eligibility"
         );
@@ -1359,9 +1401,10 @@ mod tests {
             Eligibility::Eligible
         );
         assert!(
-            CLASSIFIED
+            CACHE
                 .lock()
                 .unwrap()
+                .entries
                 .contains_key(&state_path(root, other))
         );
         let short = br#"{"status":"complete","duration_ms":20000}"#;
@@ -1371,9 +1414,10 @@ mod tests {
             Eligibility::Short
         );
         assert!(
-            !CLASSIFIED
+            !CACHE
                 .lock()
                 .unwrap()
+                .entries
                 .contains_key(&state_path(root, other)),
             "captured guard write must invalidate cached eligibility"
         );
