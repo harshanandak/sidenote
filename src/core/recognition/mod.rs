@@ -1,6 +1,5 @@
-//! Device-local people recognition engine in suggestion-only mode (slice 2b).
-//! Writes strictly to `<state>/local/recognition.json` with content-hash no-op write skipping
-//! and never auto-links people or mutates synced stores.
+//! Device-local recognition. Automatic decisions never mutate synced stores.
+pub mod apply;
 pub mod denylists;
 pub mod scorer;
 pub mod sources;
@@ -43,11 +42,12 @@ pub enum SignalKind {
     TrackMicHint,
 }
 
-/// Action band in slice 2b suggestion-only mode (auto-link is deliberately absent in 2b).
+/// Action band for a local recognition result.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ActionBand {
     Authoritative,
+    AutoLinked,
     Suggest,
     Picker,
     Suppressed,
@@ -82,7 +82,7 @@ pub trait ParticipantSignalSource: Send + Sync {
     fn extract(&self, meeting: &Meeting, ctx: &SignalContext<'_>) -> Vec<ParticipantSignal>;
 }
 
-/// Scored suggestion persisted in `local/recognition.json` (never auto-applied in 2b).
+/// Scored suggestion persisted in `local/recognition.json`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScoredSuggestion {
     pub decision: DecisionKind,
@@ -113,6 +113,8 @@ pub struct MergeSuggestion {
 #[serde(default)]
 pub struct RecognitionCache {
     pub schema: u32,
+    pub dismissals: Vec<apply::Dismissed>,
+    pub revisions: BTreeMap<String, BTreeMap<String, String>>,
     pub content_hash: String,
     pub meetings: BTreeMap<String, Vec<ScoredSuggestion>>,
     pub merge_suggestions: Vec<MergeSuggestion>,
@@ -143,7 +145,12 @@ impl RecognitionCache {
     }
 
     fn compute_hash(&self) -> io::Result<String> {
-        let bytes = serde_json::to_vec(&(&self.meetings, &self.merge_suggestions))?;
+        let bytes = serde_json::to_vec(&(
+            &self.meetings,
+            &self.merge_suggestions,
+            &self.dismissals,
+            &self.revisions,
+        ))?;
         Ok(blake3::hash(&bytes).to_hex().to_string())
     }
 }
@@ -161,12 +168,51 @@ pub fn collect_signals(
     signals
 }
 
-/// Runs the default read-only sources and non-additive scorer in suggestion-only mode.
+/// Refresh only the device-local suggestions, leaving ambiguous domains unresolved.
+pub fn refresh_cache(
+    state: &Path,
+    meetings: &[Meeting],
+    graph: &GraphSnapshot,
+    orgs: &OrgsSnapshot,
+    affiliations: &Affiliations,
+) -> io::Result<bool> {
+    let mut owners = BTreeMap::new();
+    for (id, org) in &orgs.orgs {
+        let (canonical, cycle) = orgs.resolve_org_id(id);
+        if cycle || orgs.orgs.get(&canonical).is_none_or(|o| o.data.archived) {
+            continue;
+        }
+        for domain in &org.data.domains {
+            let owner = owners
+                .entry(domain)
+                .or_insert_with(|| Some(canonical.clone()));
+            if owner.as_ref() != Some(&canonical) {
+                *owner = None;
+            }
+        }
+    }
+    let org_domains = owners
+        .into_iter()
+        .filter_map(|(domain, id)| Some((domain.clone(), id?)))
+        .collect();
+    let ctx = SignalContext {
+        graph,
+        affiliations,
+        org_domains: &org_domains,
+        orgs,
+    };
+    let old = RecognitionCache::load(state).unwrap_or_default();
+    let mut cache = analyze(meetings, &ctx);
+    cache.restore_dismissals(old.dismissals, graph);
+    cache.save_if_changed(state)
+}
+
+/// Runs the default read-only sources and non-additive scorer.
 pub fn analyze(meetings: &[Meeting], ctx: &SignalContext<'_>) -> RecognitionCache {
     analyze_with(meetings, ctx, &sources::default_sources())
 }
 
-/// Runs explicit signal sources and scores every meeting in suggestion-only mode.
+/// Runs explicit signal sources and scores every meeting.
 pub fn analyze_with(
     meetings: &[Meeting],
     ctx: &SignalContext<'_>,
@@ -178,7 +224,8 @@ pub fn analyze_with(
     };
     for m in meetings {
         let signals = collect_signals(m, ctx, extractors);
-        let scored = scorer::score_meeting(m, &signals, ctx);
+        let mut scored = scorer::score_meeting(m, &signals, ctx);
+        apply::calibrate(&mut out, &m.id, &signals, &mut scored, ctx.graph);
         if !scored.is_empty() {
             out.meetings.insert(m.id.clone(), scored);
         }

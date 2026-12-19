@@ -742,6 +742,32 @@ pub(super) fn picker_groups(s: &State) -> Vec<PickerGroup> {
     }
     groups
 }
+
+pub(super) fn retry_model_menu(
+    key: &str,
+    trigger: El,
+    open: bool,
+    answer_msg_id: &str,
+    choices: Vec<(String, String, Option<String>)>,
+    k: &Kit,
+    layer: &mut Vec<El>,
+) -> El {
+    let mut menu = Menu::new(key.to_owned())
+        .trigger(trigger)
+        .open(open)
+        .placement(Placement::BottomEnd)
+        .on_close(|s: &mut State| s.chats.retry_model_menu = None);
+    for (label, runner, model) in choices {
+        let answer_msg_id = answer_msg_id.to_owned();
+        menu = menu.item(MenuItem::new(label).on_select(move |s: &mut State| {
+            s.chats.retry_model_menu = None;
+            s.choose_ask_pick(runner.clone(), model.clone());
+            s.retry_chat_answer(&answer_msg_id);
+        }));
+    }
+    menu.build(k, layer)
+}
+
 fn meeting_agent(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
     let choices = meeting_choices(s);
     let options: Vec<_> = choices.iter().map(|(label, _, _)| label.clone()).collect();

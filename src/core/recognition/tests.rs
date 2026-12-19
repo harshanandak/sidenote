@@ -916,3 +916,147 @@ fn bracketed_emails_are_canonical_and_cues_keep_original_offsets() {
     assert!(intro.iter().any(|s| s.decision == DecisionKind::SpeakerTurn
         && s.candidate_name.as_deref() == Some("Priya Nair")));
 }
+
+#[test]
+fn refresh_writes_ranked_manifest_speakers_only_when_changed() {
+    let root = tempfile::tempdir().unwrap();
+    let meetings = [make_full_meeting(
+        root.path(),
+        "300-4",
+        r#"{"status":"complete",
+            "speakers":[{"id":"s2","name":"Priya Nair","email":"priya@northwind.io","from":"calendar"}],
+            "attendees":[{"name":"Priya Nair","email":"priya@northwind.io"}]}"#,
+        "[00:00:01.000] s2: Hello\n",
+        "{}",
+    )];
+    let refresh = || {
+        super::refresh_cache(
+            root.path(),
+            &meetings,
+            &GraphSnapshot::default(),
+            &OrgsSnapshot::default(),
+            &Affiliations::default(),
+        )
+        .unwrap()
+    };
+    assert!(refresh());
+    let cache = RecognitionCache::load(root.path()).unwrap();
+    assert!(cache.meetings["300-4"].iter().any(|row| {
+        row.decision == DecisionKind::SpeakerTurn
+            && row.target_speaker.as_deref() == Some("s2")
+            && row.score == 95
+            && row.band == ActionBand::Suggest
+    }));
+    assert!(!refresh());
+}
+
+#[test]
+fn refresh_rebuilds_an_unreadable_cache() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("local").join("recognition.json");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, b"{not json").unwrap();
+    assert!(RecognitionCache::load(root.path()).is_err());
+    let wrote = super::refresh_cache(
+        root.path(),
+        &[],
+        &GraphSnapshot::default(),
+        &OrgsSnapshot::default(),
+        &Affiliations::default(),
+    )
+    .unwrap();
+    assert!(wrote);
+    assert!(RecognitionCache::load(root.path()).is_ok());
+}
+
+fn duplicate_names() -> GraphSnapshot {
+    let mut graph = GraphSnapshot::default();
+    for (id, name) in [("p1", "Priya Nair"), ("p2", "PRIYA NAIR")] {
+        graph.person_names.insert(
+            id.into(),
+            reg(PersonName {
+                display_name: name.into(),
+                locked: false,
+                updated_at: String::new(),
+            }),
+        );
+    }
+    graph
+}
+
+#[test]
+fn identical_normalized_names_suggest_a_merge() {
+    let pairs = fuzzy_merge_suggestions(&duplicate_names());
+    assert_eq!(pairs.len(), 1);
+    assert_ne!(pairs[0].left_person_id, pairs[0].right_person_id);
+}
+
+#[test]
+fn ambiguous_explicit_binding_is_not_authoritative() {
+    let root = tempfile::tempdir().unwrap();
+    let m = make_meeting(root.path(), "200-2");
+    let graph = duplicate_names();
+    let aff = Affiliations::default();
+    let domains = BTreeMap::new();
+    let orgs = OrgsSnapshot::default();
+    let ctx = SignalContext {
+        graph: &graph,
+        affiliations: &aff,
+        org_domains: &domains,
+        orgs: &orgs,
+    };
+
+    let signal = sig(
+        "hex_manifest",
+        DecisionKind::SpeakerTurn,
+        SignalKind::ExplicitSpeakerBinding,
+        Some("s1"),
+        Some("Priya Nair"),
+        None,
+    );
+    let rows = score_meeting(&m, &[signal], &ctx);
+    assert!(rows[0].candidate_person_id.is_none());
+    assert_ne!(rows[0].band, ActionBand::Authoritative);
+}
+
+#[test]
+fn merged_source_dismissal_suppresses_canonical_candidate() {
+    let root = tempfile::tempdir().unwrap();
+    let m = make_meeting(root.path(), "200-2");
+    let mut graph = duplicate_names();
+    graph.merges.insert(
+        "p2".into(),
+        reg(PersonMerge {
+            into_person_id: "p1".into(),
+            op_id: "merge".into(),
+            active: true,
+            updated_at: String::new(),
+        }),
+    );
+    let mid = crate::core::graph::meeting_identity(&m).unwrap();
+    graph.links.people.insert(
+        format!("{mid}:p2"),
+        reg(MeetingPersonLink {
+            state: ParticipantState::Dismissed,
+            locked: true,
+            updated_at: String::new(),
+        }),
+    );
+    let aff = Affiliations::default();
+    let domains = BTreeMap::new();
+    let orgs = OrgsSnapshot::default();
+    let ctx = SignalContext {
+        graph: &graph,
+        affiliations: &aff,
+        org_domains: &domains,
+        orgs: &orgs,
+    };
+
+    let rows = score_meeting(&m, &StubSource.extract(&m, &ctx), &ctx);
+    assert_eq!(rows[0].candidate_person_id.as_deref(), Some("p1"));
+    assert!(rows[0].score >= 55);
+    assert_eq!(rows[0].band, ActionBand::Suppressed);
+}
+
+#[path = "calibration_tests.rs"]
+mod calibration_tests;

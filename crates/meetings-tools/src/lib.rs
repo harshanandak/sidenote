@@ -302,6 +302,33 @@ fn filter_key(name: &str, arguments: &Value) -> String {
 }
 
 /// Cursor paging shared by every transport. Rows are stable-keyed before this function.
+fn checkpoint_page(
+    rows: Vec<(String, Value)>,
+    limit: Option<usize>,
+    cursor: Option<&str>,
+    tag: &str,
+    next: Option<String>,
+) -> ToolResult<Value> {
+    let (checkpoint, position) = match cursor {
+        Some(c) => {
+            let (stamp, position) = c
+                .split_once('|')
+                .ok_or("Invalid cursor. Restart without cursor.")?;
+            let stamp = (!stamp.is_empty()).then_some(stamp);
+            since_time(stamp)?;
+            (stamp, Some(position))
+        }
+        None => (next.as_deref(), None),
+    };
+    let mut value = page(rows, limit, position, tag)?;
+    if let Some(position) = value["nextCursor"].as_str() {
+        value["nextCursor"] = json!(format!("{}|{position}", checkpoint.unwrap_or_default()));
+    } else if let Some(stamp) = checkpoint {
+        value["nextSince"] = json!(stamp);
+    }
+    Ok(value)
+}
+
 pub fn page(
     mut rows: Vec<(String, Value)>,
     limit: Option<usize>,
@@ -599,14 +626,12 @@ pub fn call(
             },
             Some((limit, cursor)),
         ) => {
-            let mut value = page(rows, limit, cursor.as_deref(), &tag)?;
+            let mut value = checkpoint_page(rows, limit, cursor.as_deref(), &tag, next_since)?;
             if let Some((scope, review_required)) = memory_scope {
                 value["scope"] = json!(scope);
                 value["reviewRequired"] = json!(review_required);
             }
-            if let Some(next_since) = next_since {
-                value["nextSince"] = json!(next_since);
-            }
+
             (value, warnings)
         }
         (BackendResponse::Data { data, warnings }, None) => (data, warnings),

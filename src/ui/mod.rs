@@ -2937,6 +2937,10 @@ fn apply_pending(s: &mut State, headless: bool, tx: &mut Tx) -> (bool, usize) {
         if let Some(hub) = s.scan_tx.as_ref().and_then(|h| h.take_hub()) {
             changed |= s.apply_hub_result(hub);
         }
+        if s.scan_tx.as_ref().is_some_and(|h| h.take_recognition()) {
+            s.refresh_speaker_suggestions();
+            changed = true;
+        }
     }
     if let Some((id, generation, text)) = s.scan_tx.as_ref().and_then(|h| h.take_partial()) {
         changed |= s.meeting_ui.partial.apply(id, generation, text);
