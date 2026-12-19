@@ -193,8 +193,12 @@ impl PeopleUi {
         }
         let mut live = BTreeSet::from([UNASSIGNED_KEY.to_owned(), String::new()]);
         live.extend(teams.teams.iter().map(|t| team_group_key(&t.id, &t.name)));
-        self.visible_per_team.retain(|key, _| live.contains(key));
-        self.folded_teams.retain(|key| live.contains(key));
+        // Only Team-grouping keys can go stale here; other groupings own their own namespaces.
+        let keep = |key: &String| {
+            !(key.starts_with("id-") || key.starts_with("name-")) || live.contains(key)
+        };
+        self.visible_per_team.retain(|key, _| keep(key));
+        self.folded_teams.retain(keep);
     }
 }
 
@@ -1736,6 +1740,22 @@ mod tests {
             .into_iter()
             .find(|e| e.focused && e.focus_visible && e.visible[3] > 0.0)
             .expect("visible keyboard focus")
+    }
+
+    #[test]
+    fn team_reconcile_keeps_other_grouping_bucket_state() {
+        let mut rt = fixture(1320.0, 900.0);
+        let ui = &mut rt.state.people;
+        ui.visible_per_team.clear();
+        ui.folded_teams.clear();
+        for key in ["seen-week", "org-name-Alpha", "id-gone"] {
+            ui.visible_per_team.insert(key.into(), 25);
+            ui.folded_teams.insert(key.into());
+        }
+        ui.reconcile_team_expansion(&core::Teams::default(), None);
+        let kept: Vec<_> = ui.visible_per_team.keys().cloned().collect();
+        assert_eq!(kept, ["org-name-Alpha", "seen-week"]);
+        assert_eq!(ui.folded_teams.iter().cloned().collect::<Vec<_>>(), kept);
     }
 
     #[test]
