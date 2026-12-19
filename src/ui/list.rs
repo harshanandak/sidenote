@@ -1422,10 +1422,9 @@ mod tests {
         assert_eq!(with_action, without_action);
     }
 
+    /// Crossing the row breakpoint must preserve the focused element's path.
     #[test]
     fn narrow_action_keeps_title_focus_across_the_breakpoint() {
-        // With the sidebar folded, 830 is the wide row and 810 the narrow one; neither
-        // shows the week chip. Rune drops focus when the focused element's path changes.
         let key = "meeting-1793955600000-1";
         for with_action in [true, false] {
             for (from, to) in [(830.0, 810.0), (810.0, 830.0)] {
