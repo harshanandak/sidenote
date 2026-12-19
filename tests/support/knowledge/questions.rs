@@ -1762,14 +1762,6 @@ fn questions_task_completion_ticks_match_expected_tasks() {
             .unwrap()
     };
     for case in cases() {
-        let query = case["query"].as_str().unwrap_or_default().to_owned();
-        let expected_tick = if query.contains("completed") {
-            Some(true)
-        } else if query.contains("open") {
-            Some(false)
-        } else {
-            None
-        };
         for hit in case["expected"].as_array().unwrap() {
             let id = hit["id"].as_str().unwrap();
             let Some(rest) = id.strip_prefix("task:") else {
@@ -1778,13 +1770,53 @@ fn questions_task_completion_ticks_match_expected_tasks() {
             let (capture, index) = rest.rsplit_once(':').unwrap();
             let index = index.parse::<usize>().unwrap();
             let tick = tick_of(capture, index);
-            if let Some(expected_tick) = expected_tick {
-                assert_eq!(
-                    tick, expected_tick,
-                    "task hit {id} in {} has completion tick {tick} against its query",
-                    case["id"]
-                );
-            }
+            assert!(
+                task_tick_matches(&case, hit, tick),
+                "task hit {id} in {} has completion tick {tick} against its query",
+                case["id"]
+            );
         }
+    }
+}
+
+fn task_tick_matches(case: &Value, hit: &Value, tick: bool) -> bool {
+    let matches = |query: &str| {
+        if query.contains("completed") {
+            tick
+        } else if query.contains("open") {
+            !tick
+        } else {
+            true
+        }
+    };
+    let Some(queries) = case.get("queries") else {
+        return matches(case["query"].as_str().unwrap_or_default());
+    };
+    // A shared hit must satisfy every matched query. Conflicting ticks reject either state.
+    let indexes = hit["subquery_indexes"].as_array().unwrap();
+    !indexes.is_empty()
+        && indexes.iter().all(|index| {
+            let index = usize::try_from(index.as_u64().unwrap()).unwrap();
+            matches(queries[index].as_str().unwrap())
+        })
+}
+
+#[test]
+fn questions_batch_task_ticks_follow_only_matched_queries() {
+    let case = serde_json::json!({"queries": ["open tasks", "completed tasks", "tasks"]});
+    let accepts = |indexes: &[usize], tick| {
+        task_tick_matches(
+            &case,
+            &serde_json::json!({"subquery_indexes": indexes}),
+            tick,
+        )
+    };
+    assert!(accepts(&[0], false));
+    assert!(!accepts(&[0], true));
+    assert!(accepts(&[2, 1], true));
+    assert!(!accepts(&[2, 1], false));
+    for tick in [true, false] {
+        assert!(accepts(&[2], tick));
+        assert!(!accepts(&[0, 1], tick));
     }
 }
