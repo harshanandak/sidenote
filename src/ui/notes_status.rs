@@ -286,6 +286,16 @@ pub fn list_label(job: &Job) -> Option<&'static str> {
         _ => Some(job_label(job)),
     }
 }
+
+pub(super) fn meeting_job_label(job: &Job) -> &'static str {
+    if job.request == Some(Request::SortAgain) && matches!(job.state, JobState::BackendError { .. })
+    {
+        list_label(job).unwrap_or_else(|| job_label(job))
+    } else {
+        job_label(job)
+    }
+}
+
 fn request_button(title: &str, id: &str, mode: Request, key: &str, s: &State, p: Palette) -> El {
     let id = id.to_string();
     let role = if key == "notes-state-retry" {
@@ -505,7 +515,7 @@ fn banner_with(s: &State, id: &str, job: &Job, p: Palette, show_engine: bool) ->
         let title = if matches!(job.state, JobState::Done { fallback: true, .. }) {
             "Summary used default instructions"
         } else {
-            job_label(job)
+            meeting_job_label(job)
         };
         (title, summary_message(job, selected))
     };

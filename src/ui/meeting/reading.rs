@@ -92,8 +92,10 @@ fn notes_fact(s: &State, m: &Meeting, p: Palette) -> Option<El> {
         (Some(Phase::Recording), _) => return None,
         (Some(Phase::Paused), _) => ("Paused", p.warn, p.ink),
         (_, Some(job)) if notes_status::is_failure(&job.state) => {
-            let label = if matches!(job.request, Some(Request::SortAgain | Request::RedoTasks)) {
-                notes_status::label(&job.state)
+            let label = if matches!(job.state, JobState::BackendError { .. })
+                || matches!(job.request, Some(Request::SortAgain | Request::RedoTasks))
+            {
+                notes_status::meeting_job_label(job)
             } else {
                 "Notes failed"
             };
@@ -2287,6 +2289,12 @@ mod tests {
             ),
             (r#"{"state":"running"}"#, "Writing notes", false),
             (
+                r#"{"state":"backend_error","request":"sort_again"}"#,
+                "Task sorting failed",
+                true,
+            ),
+            (r#"{"state":"backend_error"}"#, "Summary failed", true),
+            (
                 r#"{"state":"backend_error","request":"redo_tasks"}"#,
                 "Summary failed",
                 true,
@@ -2305,7 +2313,7 @@ mod tests {
                 section_absent(&rt, "meeting-notes-state-text");
                 assert_one_header_status(&rt, expected);
             }
-            if expected == "Summary failed" {
+            if matches!(expected, "Summary failed" | "Task sorting failed") {
                 let banner = text_under(&rt, "notes-state-banner");
                 assert!(banner.iter().any(|text| text == expected));
             }
