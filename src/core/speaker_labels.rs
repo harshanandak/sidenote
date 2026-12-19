@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use std::ops::{Range, RangeInclusive};
 use std::{borrow::Cow, collections::BTreeMap, io, path::Path};
 pub(crate) const FILE: &str = "speaker-labels.json";
-const SCHEMA: u32 = 2;
+const SCHEMA: u32 = 3;
 type Fps = BTreeMap<String, String>;
 type SpLine = (u64, String);
 type Pairs<'a> = (&'a [SpLine], &'a [SpLine]);
@@ -56,19 +56,32 @@ impl Labels {
         l
     }
     fn read(folder: &Path) -> io::Result<Self> {
+        Self::read_supported(folder, SCHEMA)
+    }
+    fn read_supported(folder: &Path, max_schema: u32) -> io::Result<Self> {
         let bytes = match file_reads::read(&folder.join(FILE), 4 * 1024 * 1024) {
             Ok(b) => b,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
             Err(e) => return Err(e),
         };
         let v: serde_json::Value = serde_json::from_slice(&bytes)?;
-        if v["schema"].as_u64().is_some_and(|s| s > u64::from(SCHEMA)) {
+        if v["schema"]
+            .as_u64()
+            .is_some_and(|s| s > u64::from(max_schema))
+        {
             return Err(io::Error::new(io::ErrorKind::Unsupported, "schema"));
         }
         Ok(serde_json::from_value(v)?)
     }
+    fn write_schema(&self) -> u32 {
+        if self.cluster_fingerprints.keys().any(|k| k.contains('_')) {
+            3
+        } else {
+            2
+        }
+    }
     fn save(&mut self, folder: &Path) -> io::Result<()> {
-        self.schema = SCHEMA;
+        self.schema = self.write_schema();
         self.lines.retain(|_, m| !m.is_empty());
         self.line_people.retain(|_, m| !m.is_empty());
         store_io::write(&folder.join(FILE), self)
@@ -160,7 +173,8 @@ impl Labels {
         l.reconcile(&old, &new, false);
         l.words_fingerprint = n.map(|(r, _)| Words::of(r).hex());
         l.diarization_fingerprint = n.map(|(r, _)| Diarization::of(r).hex());
-        (l.cluster_fingerprints, l.schema) = (new, SCHEMA);
+        l.cluster_fingerprints = new;
+        l.schema = l.write_schema();
         let b = (!l.is_empty()).then(|| serde_json::to_vec_pretty(&l));
         Ok(b.transpose()?)
     }
@@ -761,6 +775,17 @@ mod tests {
         }
     }
 
+    fn assert_rollback_refuses_rename(folder: &Path) {
+        let before = fs::read(folder.join(FILE)).unwrap();
+        let rename = Labels::read_supported(folder, 2).and_then(|mut labels| {
+            labels.names.insert("Them".into(), "Other".into());
+            labels.schema = 2;
+            store_io::write(&folder.join(FILE), &labels)
+        });
+        assert_eq!(rename.unwrap_err().kind(), io::ErrorKind::Unsupported);
+        assert_eq!(fs::read(folder.join(FILE)).unwrap(), before);
+    }
+
     #[test]
     fn legacy_recorded_override_survives_an_unrelated_edit_and_reload() {
         let raw = "[00:00:01] s1 (English): One\n[00:00:02] s1 (English): Two\n[00:00:03] s2 (English): Three";
@@ -783,6 +808,8 @@ mod tests {
         f.meeting = Meeting::load(&folder).unwrap();
         assert_eq!(f.speakers(), ["Joseph", "Joe", "Them"]);
         f.change("Them", Change::Everywhere("Mira".into())).unwrap();
+        assert_rollback_refuses_rename(&folder);
+        f.meeting = Meeting::load(&folder).unwrap();
         assert_eq!(f.speakers(), ["Joseph", "Joe", "Mira"]);
         let labels = Labels::read(&folder).unwrap();
         assert_eq!(labels.people["jo_smith"], "person-1");
@@ -792,6 +819,20 @@ mod tests {
             saved["cluster_fingerprints"]["jo smith"].as_str().unwrap()
         );
         assert!(!labels.names.contains_key("jo smith"));
+        let pair = load_pair(&folder).unwrap();
+        let bytes = Labels::without_lines(&folder, Some(&pair))
+            .unwrap()
+            .unwrap();
+        fs::write(folder.join(FILE), bytes).unwrap();
+        assert_rollback_refuses_rename(&folder);
+        let regenerated = Labels::read(&folder).unwrap();
+        assert_eq!(regenerated.names, labels.names);
+        assert_eq!(regenerated.people, labels.people);
+        assert_eq!(
+            regenerated.cluster_fingerprints,
+            labels.cluster_fingerprints
+        );
+        assert!(regenerated.lines.is_empty() && regenerated.line_people.is_empty());
     }
 
     #[test]
