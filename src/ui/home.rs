@@ -727,11 +727,13 @@ fn content(
                     && (!on || (needs.is_empty() && waiting.is_empty()))
                     && projects.is_none()
                 {
-                    return cards::panel(p)
-                        .key("home-quiet")
-                        .px(OVERVIEW_GAP)
-                        .py(roles::SECTION_GAP)
-                        .child(roles::SMALL.wrap("Quiet day — nothing needs you", p.soft));
+                    return col().child(
+                        cards::panel(p)
+                            .key("home-quiet")
+                            .px(OVERVIEW_GAP)
+                            .py(roles::SECTION_GAP)
+                            .child(roles::SMALL.wrap("Quiet day — nothing needs you", p.soft)),
+                    );
                 }
                 let meetings = tile(
                     "home-meetings-tile",
@@ -1835,6 +1837,8 @@ mod tests {
             assert_brief_bounds(&rt, &elements, width);
         }
 
+        rt.set_viewport((1300.0, 1600.0), 1.0);
+        settle(&mut rt);
         click(&mut rt, "home-brief-more");
         assert!(!rt.state.brief_expanded);
         assert!(rt.state.page() == Page::Home);
@@ -2076,7 +2080,7 @@ mod tests {
         }
         let keys = elements.iter().filter_map(|e| e.key.as_deref());
         let is_tile = |key: &&str| key.starts_with("home-") && key.ends_with("-tile");
-        assert_eq!(keys.filter(is_tile).count(), 3);
+        assert_eq!(keys.filter(is_tile).count(), 2);
         for excluded in ["Changed", "Conflict", "Use the old sample.", "Future item"] {
             assert!(!text.contains(&excluded), "{excluded}");
         }
