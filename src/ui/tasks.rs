@@ -4577,7 +4577,10 @@ mod tests {
 
     fn tasks_page() -> rune::Runtime<State> {
         crate::test_paths::isolate();
-        let mut state = State::new();
+        tasks_page_with_state(State::new())
+    }
+
+    fn tasks_page_with_state(mut state: State) -> rune::Runtime<State> {
         state.config.features.tasks = true;
         state.set_view(View::Tasks);
         state.tasks.layout = core::TasksLayout::List;
@@ -5121,11 +5124,13 @@ mod tests {
             r#"{"manual":[{"id":"handmade","task":"Pack samples","done":true}]}"#,
         )
         .unwrap();
-        let mut rt = tasks_page();
+        let store = core::StateStore::new(root.into());
+        let delete_enabled = core::Config::default()
+            .features
+            .enabled(core::Feature::Delete);
+        let mut rt = tasks_page_with_state(State::new_in(Some(store), delete_enabled));
         drain_task_updates(&mut rt, hang_guard);
         rt.update(|s, _| {
-            s.store = core::StateStore::new(root.into());
-            s.tasks.store = TaskStore::new(root.into());
             s.tasks.overrides = s.tasks.store.load_overrides().unwrap();
             s.meetings = vec![Meeting::load(&folder).unwrap()];
             s.tasks.done = DoneFilter::All;
@@ -5272,8 +5277,12 @@ mod tests {
 
     #[test]
     fn panel_mark_done_failure_survives_selecting_another_task() {
+        let _paths = crate::test_paths::scoped();
         let root = tempfile::tempdir().unwrap();
         let (mut rt, hang_guard) = stored_tasks_page(root.path());
+        assert_eq!(rt.state.store.root, root.path());
+        assert_eq!(rt.state.tasks.store.root, root.path());
+        assert_eq!(rt.state.tasks.notice, None, "unexpected startup notice");
         let lock = block_task_store(root.path(), &format!("{MEETING}.json"));
         let (first, neighbor) = (format!("ttask-{MEETING}-0"), format!("ttask-{MEETING}-1"));
         tap_task_control(&mut rt, &first);
@@ -5281,7 +5290,10 @@ mod tests {
         drain_task_updates(&mut rt, hang_guard);
         let retry = format!("panel-tick-retry-{MEETING}-0");
         assert!(rt.find(&retry).is_some());
-        assert!(rt.state.tasks.notice.is_none());
+        assert_eq!(
+            rt.state.tasks.notice, None,
+            "unexpected blocked-save notice"
+        );
         assert!(rt.state.store.load(MEETING).unwrap().checked.is_empty());
         assert!(!rt.state.effective(rt.state.panel_task().unwrap()).done);
 
