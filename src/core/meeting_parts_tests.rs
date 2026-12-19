@@ -1024,7 +1024,13 @@ fn guard2_prepared_request_survives_retry_without_new_revision() {
         if !external {
             m.prepare_notes(root, &hex).unwrap();
             let admission = guard2_automatic(root, &input, &id).unwrap();
-            assert!(matches!(admission, Some(Admission::Queued(_))));
+            assert!(admission.is_none());
+            assert!(
+                !root
+                    .join("local/notes-jobs")
+                    .join(format!("{id}.json"))
+                    .exists()
+            );
             wake().unwrap();
             assert_eq!(launches.get(), 0);
             continue;
