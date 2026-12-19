@@ -112,7 +112,11 @@ impl ParticipantSignalSource for HexManifestSignalSource {
                     continue;
                 };
                 for dec in [D::SpeakerTurn, D::Attendance] {
-                    let ev = format!("manifest_email:{id}");
+                    let ev = if row["from"] == "user" {
+                        format!("user_email:{id}")
+                    } else {
+                        format!("manifest_email:{id}")
+                    };
                     let mut s = sig(src, dec, K::TrustedSpeakerEmail, ev);
                     s.target_speaker = (dec == D::SpeakerTurn).then(|| id.into());
                     (s.candidate_email, s.candidate_name) = (Some(norm.clone()), name.clone());

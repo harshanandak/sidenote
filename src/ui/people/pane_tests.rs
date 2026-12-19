@@ -97,6 +97,23 @@ fn person_pane_orders_open_tasks_before_meetings_and_hides_empty_sections() {
     tap(&mut rt, "person-open-priya nair");
     settle(&mut rt);
     let card = pane(&rt);
+    let root = rt
+        .elements()
+        .into_iter()
+        .find(|el| el.key.as_deref() == Some("person-card"))
+        .unwrap();
+    for section in [
+        "person-header",
+        "person-properties",
+        "person-history-tasks",
+        "person-history-meetings",
+    ] {
+        assert!(
+            card.iter()
+                .any(|el| el.path == format!("{}/{section}", root.path)),
+            "expected {section} directly on the person surface"
+        );
+    }
     let y = |text: &str| {
         card.iter()
             .find(|el| el.text.as_deref() == Some(text))
@@ -177,7 +194,13 @@ fn person_history() {
             rt.set_full_keyboard_access(false);
             rt.set_tab_visits_controls(false);
             tap(&mut rt, "people-search");
-            for key in [Key::Text("Priya".into()), Key::Tab, Key::Tab, Key::Enter] {
+            for key in [
+                Key::Text("Priya".into()),
+                Key::Tab,
+                Key::Tab,
+                Key::Tab,
+                Key::Enter,
+            ] {
                 rt.key(key.into());
                 settle(&mut rt);
             }
@@ -188,6 +211,15 @@ fn person_history() {
         let [x, y, w, h] = rt.presented("people-panel").unwrap().0;
         let [ax, ay, aw, _] = rt.presented("ask-wrap").unwrap().0;
         assert_eq!(w, if width == 390.0 { width } else { 372.0 });
+        let [left, _, list_width, _] = rt.presented("people-primary").unwrap().0;
+        if width == 390.0 {
+            assert_eq!((left, list_width), (x, w));
+            assert!(rt.presented("people-panel-back").is_some());
+        } else {
+            assert_eq!(left + list_width, x);
+            assert_eq!(list_width, width - left - 372.0);
+            assert!(rt.presented("people-panel-back").is_none());
+        }
         assert!(y + h <= ay + 0.5 || ax + aw <= x + 0.5);
         let initial = pane(&rt);
         let last = format!(
