@@ -606,7 +606,7 @@ fn sources_allowed(r: &MemoryRecord, allowed: &BTreeSet<String>) -> bool {
         MemorySource::Meeting { reference } => {
             extract_meeting_ref(reference).is_some_and(|id| allowed.contains(id))
         }
-        MemorySource::Kb { .. } => true,
+        MemorySource::Kb { .. } => !s.is_annotation(),
     })
 }
 

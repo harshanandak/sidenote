@@ -4072,28 +4072,41 @@ fn list_column(
         );
     }
     let board_gutter = if split { 24.0 } else { 30.0 };
+    let board_width = (list_w - 2.0 * board_gutter).max(board::CONTENT_MIN);
     let board = if board_mode {
-        let width = wide_board.then_some(list_w - 2.0 * board_gutter);
+        let width = wide_board.then_some(board_width);
         board::board(s, k, p, width, layer)
     } else {
         None
     };
+    let loading = s.areas.refresh_pending
+        && !s.areas.has_snapshot
+        && s.areas.error.is_none()
+        && t.items.is_empty();
+    let all_hidden =
+        t.items.is_empty() && !t.all.is_empty() && t.cutoff.is_some() && !t.show_cleared;
     if board.is_none() && v.groups.is_empty() {
-        doc = doc.child(empty_tasks_state(s, p));
+        doc = doc.child(if loading {
+            super::widgets::state::loading_state("Loading tasks...", s, p).role("status")
+        } else if all_hidden {
+            cleared_line(s, k, p, layer)
+        } else {
+            empty_tasks_state(s, p)
+        });
     }
     for (n, g) in v.groups.iter().enumerate() {
         doc = doc.child(group_card(s, k, g, n, lay, p));
     }
     let wide = wide_board && board.is_some();
     doc = doc.children(board).pb(super::ask::FADE_CLEAR);
-    if !t.items.is_empty() || t.cutoff.is_some() {
+    if !loading && !all_hidden && (!t.items.is_empty() || t.cutoff.is_some()) {
         doc = doc.child(cleared_line(s, k, p, layer));
     }
     if !narrow && !split {
         doc = doc.child(key_hints(board_mode, p));
     }
     let content = if wide {
-        doc.px(board_gutter)
+        doc.w(board_width + 2.0 * board_gutter).px(board_gutter)
     } else if board_mode {
         page_shell(doc, None, p)
     } else {
@@ -4104,6 +4117,7 @@ fn list_column(
             .child(doc.max_w(900.0).w_full())
     };
     let viewport = super::ask::page_scroll(s, content, "tasks-scroll");
+    let viewport = if wide { viewport.scroll_xy() } else { viewport };
     col().grow(1.0).min_w(0.0).min_h(0.0).child(viewport)
 }
 
@@ -4845,8 +4859,105 @@ mod tests {
     }
 
     #[test]
+    fn tasks_wait_for_the_first_snapshot_in_both_layouts() {
+        for layout in [core::TasksLayout::List, core::TasksLayout::Board] {
+            let mut rt = tasks_page();
+            rt.update(|s, _| s.tasks.layout = layout);
+            rt.frame(0.0);
+            let elements = rt.elements();
+            assert!(
+                elements
+                    .iter()
+                    .any(|e| e.text.as_deref() == Some("Loading tasks..."))
+            );
+            assert!(
+                !elements
+                    .iter()
+                    .any(|e| e.text.as_deref() == Some("No tasks yet."))
+            );
+            assert!(rt.find("tasks-empty-add").is_none());
+        }
+    }
+
+    #[test]
+    fn tasks_show_first_load_error_in_both_layouts() {
+        let error = "Could not load Areas. Try reloading.";
+        for layout in [core::TasksLayout::List, core::TasksLayout::Board] {
+            let mut rt = tasks_page();
+            rt.update(|s, _| {
+                s.tasks.layout = layout;
+                s.areas.has_snapshot = false;
+                s.areas.error = Some(error.into());
+            });
+            rt.frame(0.0);
+            let elements = rt.elements();
+            let shows = |text: &str| elements.iter().any(|e| e.text.as_deref() == Some(text));
+            assert!(!shows("Loading tasks..."));
+            assert!(shows(error));
+        }
+    }
+
+    #[test]
+    fn dismissed_first_load_error_shows_empty_tasks_in_both_layouts() {
+        for layout in [core::TasksLayout::List, core::TasksLayout::Board] {
+            let mut rt = tasks_page();
+            rt.update(|s, _| {
+                s.tasks.layout = layout;
+                s.areas.has_snapshot = false;
+                s.areas.refresh_pending = false;
+                s.areas.error = Some("Could not load tasks".into());
+            });
+            rt.frame(0.0);
+            let (x, y) = rt.find("area-global-dismiss").expect("dismiss error");
+            rt.pointer_move(x, y);
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(0.2);
+            assert!(rt.state.areas.error.is_none());
+            assert!(!rt.state.areas.refresh_pending);
+            assert!(
+                !rt.elements()
+                    .iter()
+                    .any(|e| e.text.as_deref() == Some("Loading tasks..."))
+            );
+            assert!(rt.find("tasks-empty-add").is_some());
+        }
+    }
+
+    #[test]
+    fn tasks_hidden_by_age_offer_show_them_once_in_both_layouts() {
+        for layout in [core::TasksLayout::List, core::TasksLayout::Board] {
+            let mut rt = tasks_page();
+            rt.update(|s, _| {
+                s.tasks.layout = layout;
+                s.areas.has_snapshot = true;
+                let t = &mut s.tasks;
+                seed_manual_tasks(t, &[("old", false)]);
+                t.all = std::mem::take(&mut t.items);
+                t.all[0].manual = false;
+                t.all[0].edited = false;
+                t.all[0].meeting_date = Some(t.today - Duration::days(31));
+                t.cutoff = Some(t.today - Duration::days(30));
+                t.items = core::without_cleared(t.all.clone(), t.cutoff);
+                t.items_changed();
+            });
+            rt.frame(0.0);
+            assert_eq!(
+                rt.elements()
+                    .iter()
+                    .filter(|e| e.text.as_deref() == Some("Show them"))
+                    .count(),
+                1
+            );
+            assert!(rt.find("cleared-toggle").is_some());
+            assert!(rt.find("tasks-empty-add").is_none());
+        }
+    }
+
+    #[test]
     fn tasks_list_and_board_use_the_shared_page_empty_state() {
         let mut rt = tasks_page();
+        rt.update(|s, _| s.areas.has_snapshot = true);
         for layout in [core::TasksLayout::List, core::TasksLayout::Board] {
             rt.update(|s, _| s.tasks.layout = layout);
             rt.frame(0.0);
@@ -4862,6 +4973,38 @@ mod tests {
             let add = rt.presented("tasks-empty-add").unwrap().0;
             assert_eq!(add[1] - (body[1] + body[3]), 8.0);
         }
+    }
+
+    #[test]
+    fn overflowing_tasks_board_scrolls_on_both_axes() {
+        let mut rt = tasks_page();
+        rt.set_viewport((board::WIDE_MIN, 600.0), 1.0);
+        rt.update(|s, _| {
+            let ids: Vec<_> = (0..20).map(|i| format!("open-{i}")).collect();
+            let tasks: Vec<_> = ids.iter().map(|id| (id.as_str(), false)).collect();
+            seed_manual_tasks(&mut s.tasks, &tasks);
+            s.tasks.layout = core::TasksLayout::Board;
+            s.sidebar_sized.set(true);
+            s.sidebar_open.set(false);
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+        let [x, y, w, h] = rt.presented("tasks-scroll").unwrap().0;
+        let (x, y) = (x + w / 2.0, y + h / 2.0);
+        let column = "tasks-board-column-0";
+        let before = rt.presented(column).unwrap().0;
+        rt.wheel_event(rune::WheelEvent::new(-40.0, 0.0).at(x, y));
+        rt.settle_all();
+        rt.frame(0.0);
+        let moved = rt.presented(column).unwrap().0;
+        assert!(moved[0] < before[0]);
+        assert_eq!(rt.presented("tasks-header").unwrap().0[0], moved[0]);
+        rt.wheel(x, y, -60.0);
+        rt.settle_all();
+        rt.frame(0.0);
+        let after = rt.presented(column).unwrap().0;
+        assert!(after[1] < moved[1]);
+        assert_eq!(after[0], moved[0]);
     }
 
     #[test]
@@ -5782,6 +5925,7 @@ mod tests {
     #[test]
     fn empty_tasks_page_offers_to_add_a_task() {
         let mut rt = tasks_page();
+        rt.update(|s, _| s.areas.has_snapshot = true);
         rt.frame(0.0);
         assert!(
             rt.elements()

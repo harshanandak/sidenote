@@ -342,13 +342,13 @@ fn header(
     let menu = more::menu(s, k, m, "meeting", p, layer);
     let back = crate::ui::kit::icon_button::back_button("Back to Notes", p)
         .key("meeting-back")
-        .on_press(State::go_meetings)
+        .on_press(State::back_to_notes)
         .on_key(|s: &mut State, event, tx| {
             if event.key != Key::Enter || event.mods != rune::Mods::default() {
                 return false;
             }
             if !tx.key_repeat() {
-                s.go_meetings();
+                s.back_to_notes(tx);
             }
             true
         });
@@ -798,7 +798,10 @@ fn next_steps<'a>(
         .filter(|task| task.meeting_id == m.id && !task.manual)
         .filter_map(|task| {
             let todo = m.summary.todo.get(task.index)?;
-            (task.stable_id == todo.id && task.task == todo.text()).then_some((task, todo))
+            (task.stable_id == todo.id
+                && task.task == todo.text()
+                && (!task.task.trim().is_empty() || !task.title.trim().is_empty()))
+            .then_some((task, todo))
         })
 }
 
@@ -2012,6 +2015,9 @@ mod tests {
                 let mut rt = header_list(size, dark, &[&short, &long], None);
                 for id in [&short, &long] {
                     press_visible(&mut rt, &format!("meeting-{id}"));
+                    if wide {
+                        press_visible(&mut rt, "notes-inspector-open");
+                    }
                     for open in [wide, !wide] {
                         assert_eq!(rt.state.sidebar_is_open(), open);
                         assert!(rt.elements().iter().all(|e| {
@@ -2078,6 +2084,48 @@ mod tests {
     }
 
     #[test]
+    fn blank_next_steps_do_not_make_notes_ready_or_shift_valid_rows() {
+        if reading_test_in_parent("blank_next_steps_do_not_make_notes_ready_or_shift_valid_rows") {
+            return;
+        }
+        let empty = header_fixture(150, false, false, None);
+        let mixed = header_fixture(151, false, false, None);
+        for (id, todo) in [
+            (&empty, serde_json::json!([{}])),
+            (
+                &mixed,
+                serde_json::json!([{"id":"blank","task":"  "},{"title":"Bring maps"}]),
+            ),
+        ] {
+            let summary = serde_json::json!({"title":"Library open house", "todo":todo});
+            std::fs::write(
+                core::meetings_dir().join(id).join("english-summary.json"),
+                summary.to_string(),
+            )
+            .unwrap();
+        }
+        let mut rt = header_list(HEADER_VIEWPORTS[0], false, &[&empty, &mixed], None);
+        press_visible(&mut rt, &format!("meeting-{empty}"));
+        press_visible(&mut rt, "notes-inspector-open");
+        section_absent(&rt, "meeting-notes-state-text");
+        section_absent(&rt, "meeting-next-steps");
+        element(&rt, "meeting-empty-summary");
+        press_visible(&mut rt, "meeting-back");
+        press_visible(&mut rt, &format!("meeting-{mixed}"));
+        press_visible(&mut rt, "notes-inspector-open");
+        section_absent(&rt, "meeting-next-step-0");
+        assert_eq!(
+            element(&rt, "meeting-next-step-title-1").text.as_deref(),
+            Some("Bring maps")
+        );
+        assert_eq!(
+            element(&rt, "meeting-notes-state-text").text.as_deref(),
+            Some("Notes are ready")
+        );
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
     fn saved_meeting_facts_next_steps_and_rail_match_the_mock() {
         if reading_test_in_parent("saved_meeting_facts_next_steps_and_rail_match_the_mock") {
             return;
@@ -2106,6 +2154,11 @@ mod tests {
             "to_settle": questions.map(|question| serde_json::json!({"question": question})),
             "todo": steps.map(|(owner, task)| serde_json::json!({"owner": owner, "task": task})),
         });
+        let my_task = "Bring the visitor badges";
+        summary["todo"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({"task": my_task}));
         std::fs::write(&summary_path, summary.to_string()).unwrap();
         let path = meetings.join(&questions_only).join("english-summary.json");
         std::fs::write(path, r#"{"to_settle":[{"question":"Who has it?"}]}"#).unwrap();
@@ -2151,6 +2204,7 @@ mod tests {
         rt.settle_all();
         rt.frame(0.0);
         press_visible(&mut rt, &format!("meeting-{title_only}"));
+        press_visible(&mut rt, "notes-inspector-open");
         section_absent(&rt, "meeting-notes-state-text");
         section_absent(&rt, "meeting-next-steps");
         section_absent(&rt, "sec-open-questions");
@@ -2171,11 +2225,13 @@ mod tests {
         rt.settle_all();
         rt.frame(0.0);
         press_visible(&mut rt, &format!("meeting-{title_only}"));
+        press_visible(&mut rt, "notes-inspector-open");
         let choose = element(&rt, "meeting-empty-summary-choose-tool");
         assert_eq!(choose.label.as_deref(), Some("Choose an AI tool"));
         press_visible(&mut rt, "meeting-back");
         let open = |rt: &mut Runtime<State>, id: &str| {
             press_visible(rt, &format!("meeting-{id}"));
+            press_visible(rt, "notes-inspector-open");
             let status = element(rt, "meeting-notes-state-text");
             assert_eq!(status.text.as_deref(), Some("Notes are ready"));
             assert!(status.rect[0] + status.rect[2] <= element(rt, "meeting-date").rect[0]);
@@ -2207,7 +2263,7 @@ mod tests {
             assert_eq!(rail[1].split(" · ").next(), Some(owner));
         };
         shown(&rt, "sec-next-steps", "Next steps");
-        shown(&rt, "next-steps-count", "2");
+        shown(&rt, "next-steps-count", "3");
         for (i, (owner, title)) in steps.into_iter().enumerate() {
             task_copy(&rt, i, owner, title);
         }
@@ -2242,6 +2298,8 @@ mod tests {
             rt.settle_all();
             rt.frame(0.0);
         };
+        save(&mut rt, &|s| s.set_task_mine(id, steps.len(), true));
+        task_copy(&rt, steps.len(), "You", my_task);
         for expected in ["Done", "Open"] {
             save(&mut rt, &|s| s.toggle_task_at(id, steps[0].1));
             assert_eq!(element(&rt, marker).label.as_deref(), Some(expected));
@@ -2787,6 +2845,7 @@ mod tests {
             for open in [true, false] {
                 assert_eq!(rt.state.sidebar_is_open(), open);
                 press_visible(&mut rt, &format!("meeting-{id}"));
+                press_visible(&mut rt, "notes-inspector-open");
                 for tab in ["segment0", "meeting-transcript"] {
                     press_visible(&mut rt, tab);
                     let rect = |key| element(&rt, key).rect;
@@ -3041,6 +3100,9 @@ mod tests {
                 for dark in [false, true] {
                     let mut rt = header_list(size, dark, &ids, Some(id));
                     press_visible(&mut rt, &format!("meeting-{id}"));
+                    if size.0 == 1334.0 {
+                        press_visible(&mut rt, "notes-inspector-open");
+                    }
                     for (tab, shown) in [
                         ("segment0", stamp == Some("english_only")),
                         ("meeting-transcript", false),
@@ -3112,6 +3174,9 @@ mod tests {
             for dark in [false, true] {
                 let mut rt = header_list(size, dark, &[&id], None);
                 press_visible(&mut rt, &format!("meeting-{id}"));
+                if wide {
+                    press_visible(&mut rt, "notes-inspector-open");
+                }
                 header_sections(&mut rt, wide);
                 header_wheel(&mut rt, rail, -10_000.0);
                 press_visible(&mut rt, "meeting-done");
