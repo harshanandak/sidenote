@@ -229,6 +229,7 @@ pub enum Event {
     MemoryBulkDone(memory::bulk::BulkDone),
     MemoryBulkUndone(memory::bulk::UndoDone),
     Annotations(annotations::Msg),
+    AnnotationRecordingAvailable(bool),
     TranscribeAgain(meeting::transcribe_again::Msg),
     AiNotes {
         generation: u64,
@@ -2301,7 +2302,17 @@ impl State {
             Event::ListenerProbed(status, gap) => self.listener_probed(status, gap),
             Event::Hex(msg) => self.hex_apply(msg),
             Event::Models(msg) => self.model_event(msg),
-            Event::Annotations(msg) => self.apply_annotations(msg),
+            Event::Annotations(msg) => {
+                if let annotations::Msg::Recording(Err(error)) = &msg
+                    && self.page() == nav::Page::Meetings
+                {
+                    self.notice = Some(error.clone());
+                }
+                self.apply_annotations(msg);
+            }
+            Event::AnnotationRecordingAvailable(available) => {
+                self.annotation_recording_available(available)
+            }
             Event::Import(msg) => self.import_event(msg),
             Event::McpConnected(result) => {
                 self.connection.busy = false;
