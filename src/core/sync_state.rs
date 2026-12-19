@@ -142,7 +142,6 @@ impl View {
         self.sources
             .extend(sources.into_iter().map(|s| format!("{device}:{s}")));
         for change in changes {
-            // A losing text register can still hold versions absent from the winner.
             if let Some(history) = summary_history(&store, &change.key, &change.value) {
                 let snapshots = self.summary_history.entry(change.key.clone()).or_default();
                 for snapshot in history {
