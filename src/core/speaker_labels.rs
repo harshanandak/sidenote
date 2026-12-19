@@ -2691,13 +2691,40 @@ mod tests {
     const RIGHT: &str = "[00:00:02.200] s1 (English): Second\n";
 
     fn joined_view(ends: &[usize], check: impl FnOnce(&Meeting)) {
+        joined_fixture(LEFT, ends, check);
+    }
+
+    #[test]
+    fn proven_recorded_rows_can_be_named_without_a_cluster() {
+        for name in ["You", "Ana"] {
+            let first = LEFT.replace("s1", name);
+            joined_fixture(&first, &[first.len(), first.len() + RIGHT.len()], |m| {
+                let target = line_target(m, 0).unwrap();
+                assert_eq!(target.shown, name);
+                assert!(target.raw_speaker.is_none());
+                assert_eq!(target.scope.as_ref().unwrap().row.part_id, "100-1");
+                assert!(
+                    change_target(
+                        m,
+                        &target,
+                        Change::Lines(2..=2, "Alex".into()),
+                        Some("alex")
+                    )
+                    .is_err()
+                );
+                change_target(m, &target, Change::Lines(2..=2, "Alex".into()), None).unwrap();
+            });
+        }
+    }
+
+    fn joined_fixture(first: &str, ends: &[usize], check: impl FnOnce(&Meeting)) {
         use crate::core::meeting_parts::{Meeting as Joined, Part, Phase};
         let root = tempfile::tempdir().unwrap();
         let st = root.path();
         let hex = st.join("hex");
         let id = "100-1";
         let folder = meeting_parts::inputs(st).join(id);
-        let raw = format!("{LEFT}{RIGHT}");
+        let raw = format!("{first}{RIGHT}");
         let parts = [id, "200-2"].map(|id| Part {
             id: id.into(),
             started_ms: 0,
