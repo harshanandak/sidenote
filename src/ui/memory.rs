@@ -3461,7 +3461,10 @@ mod refresh_tests {
         let mut rt = open_memory_fixture(root.path());
         force_list(&mut rt);
         for search in [true, false] {
-            click_memory_key(&mut rt, "view-check");
+            rt.update(|s, _| s.open_check());
+            rt.frame(0.0);
+            rt.settle_all();
+            rt.frame(0.0);
             click_memory_key(&mut rt, &format!("diary-fold-{date}:outcomes"));
             press_memory_button(&mut rt, &format!("diary-memory-{date}-{id}"));
             wait_memory(&mut rt);
@@ -4616,7 +4619,10 @@ mod refresh_tests {
             format!(r#"{{"version":1,"source_fingerprint":"{fingerprint}","runtime_ms":0}}"#),
         );
         let mut rt = open_memory_fixture(root.path());
-        click_memory_key(&mut rt, "view-check");
+        rt.update(|s, _| s.open_check());
+        rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(0.0);
         click_memory_key(&mut rt, "diary-proposal-0");
         wait_memory(&mut rt);
         assert!(!rt.state.memory.migrated && rt.find("memory-panel").is_none());
@@ -4630,7 +4636,10 @@ mod refresh_tests {
         press_memory_button(&mut rt, "memory-comment-arrangement-5");
         click_memory_key(&mut rt, "memory-comment-input");
         memory_key(&mut rt, Key::Text("Keep the late arrival note".into()));
-        click_memory_key(&mut rt, "view-check");
+        rt.update(|s, _| s.open_check());
+        rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(0.0);
         click_memory_key(&mut rt, "diary-memory-all");
         wait_memory(&mut rt);
         assert!(rt.state.memory.search.text.is_empty());

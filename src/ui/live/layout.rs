@@ -1317,11 +1317,15 @@ mod tests {
             ("nav-people", "people"),
             ("view-memory", "memory"),
             ("nav-annotations", "annotations"),
-            ("view-check", "check"),
         ] {
             tap(&mut rt, key);
             check(&rt, page);
         }
+        rt.update(|s, _| s.open_check());
+        rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(0.0);
+        check(&rt, "check");
         rt.update(|s, _| s.open_company(None));
         settle(&mut rt);
         assert!(rt.state.companies.open);
