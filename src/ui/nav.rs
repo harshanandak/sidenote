@@ -467,16 +467,27 @@ fn places(s: &State, p: Palette) -> (Vec<Place>, Option<Place>) {
     let features = &s.config.features;
     let open_tasks = s.tasks.counts.open;
     let proposals = s.memory.proposals.len();
-    let high = s.check.latest.high;
+    let high = if features.daily_check && features.memory {
+        s.check.latest.high
+    } else {
+        0
+    };
     let mut places = vec![Place {
         key: "nav-home",
         name: "Home",
-        help: "Home".into(),
-        active: page == Page::Home,
+        help: if high > 0 {
+            format!("Home, {high} open high-severity findings")
+        } else {
+            "Home".into()
+        },
+        active: matches!(page, Page::Home | Page::Check),
         icon: icons::HOME,
-        flag: None,
+        flag: (high > 0).then_some(p.warn),
         press: |s| {
             s.go_home();
+            if s.config.features.daily_check && s.config.features.memory {
+                s.refresh_diary();
+            }
             s.nav_done();
         },
     }];
@@ -529,24 +540,6 @@ fn places(s: &State, p: Palette) -> (Vec<Place>, Option<Place>) {
             flag: (proposals > 0).then_some(p.warn),
             press: |s| {
                 s.open_memory();
-                s.nav_done();
-            },
-        });
-    }
-    if features.daily_check && features.memory {
-        places.push(Place {
-            key: "view-check",
-            name: "Diary",
-            help: if high > 0 {
-                format!("Diary, {high} open high-severity findings")
-            } else {
-                "Diary".into()
-            },
-            active: page == Page::Check,
-            icon: &icons::DIARY,
-            flag: (high > 0).then_some(p.warn),
-            press: |s| {
-                s.open_check();
                 s.nav_done();
             },
         });
@@ -2174,12 +2167,8 @@ mod tests {
             (Size::NAV, Size::NAV, 1.0)
         );
         let [_, my, _, mh] = el(&rt, "view-memory").rect;
-        let diary = el(&rt, "view-check");
-        assert_eq!(diary.rect[1] - my - mh, 1.0);
-        assert_eq!(
-            el(&rt, "nav-annotations").rect[1] - diary.rect[1] - diary.rect[3],
-            1.0
-        );
+        assert!(rt.find("view-check").is_none());
+        assert_eq!(el(&rt, "nav-annotations").rect[1] - my - mh, 1.0);
         let elements = rt.elements();
         let children = |parent: &rune::ElementInfo| {
             let parent = parent.path.clone();
@@ -2761,7 +2750,11 @@ mod tests {
                 visit(&mut rt, width, "nav-people", Page::People);
                 visit(&mut rt, width, "view-memory", Page::Memory);
                 visit(&mut rt, width, "nav-annotations", Page::Annotations);
-                visit(&mut rt, width, "view-check", Page::Check);
+                rt.update(|s, _| s.open_check());
+                rt.frame(0.0);
+                rt.settle_all();
+                rt.frame(0.0);
+                assert!(rt.state.page() == Page::Check);
                 ensure_open(&mut rt);
                 tap(&mut rt, "profile-button");
                 tap(&mut rt, "profile-menu-item4");
@@ -2832,11 +2825,16 @@ mod tests {
                     ("nav-people", Page::People),
                     ("view-memory", Page::Memory),
                     ("nav-annotations", Page::Annotations),
-                    ("view-check", Page::Check),
                 ] {
                     visit(&mut rt, width, key, page);
                     check(&rt, "nav", key);
                 }
+                rt.update(|s, _| s.open_check());
+                rt.frame(0.0);
+                rt.settle_all();
+                rt.frame(0.0);
+                ensure_open(&mut rt);
+                check(&rt, "nav", "nav-home");
                 tap(&mut rt, "profile-button");
                 tap(&mut rt, "profile-menu-item4");
                 assert!(rt.state.page() == Page::Hex);
@@ -3097,7 +3095,7 @@ mod tests {
         s.nav.peers = 1;
         let (places, peers) = places(&s, super::super::theme::palette(true));
         let names: Vec<_> = places.iter().map(|place| place.name).collect();
-        let expected = "Home, Notes, Tasks, People, Memory, Diary, Annotations";
+        let expected = "Home, Notes, Tasks, People, Memory, Annotations";
         assert_eq!(
             (Size::NAV, WIDE, names.join(", ").as_str()),
             (30.0, Size::SIDEBAR, expected)
@@ -3109,7 +3107,6 @@ mod tests {
             "solar-check-circle",
             "solar-users-group-rounded",
             "solar-pin",
-            "solar-calendar-minimalistic",
             "solar-pen",
         ];
         for (place, glyph) in places.iter().zip(glyphs) {
@@ -3119,22 +3116,28 @@ mod tests {
     }
 
     #[test]
-    fn sidebar_places_annotations_after_diary_without_a_group_break() {
+    fn sidebar_places_annotations_after_memory_and_selects_home_for_check() {
         let mut s = State::new();
         s.config.features.tasks = true;
         s.config.features.people = true;
         s.config.features.annotations = true;
         s.config.features.memory = true;
         s.config.features.daily_check = true;
-
+        s.open_check();
+        s.check.latest.high = 2;
+        assert!(s.page() == Page::Check);
         let (places, _) = places(&s, super::super::theme::palette(true));
         let keys: Vec<_> = places.iter().map(|place| place.key).collect();
+        assert!(places.iter().any(|place| place.key == "nav-home"
+            && place.active
+            && place.flag.is_some()
+            && place.help == "Home, 2 open high-severity findings"));
         let memory = keys.iter().position(|key| *key == "view-memory");
         let diary = keys.iter().position(|key| *key == "view-check");
         let annotations = keys.iter().position(|key| *key == "nav-annotations");
         assert_eq!(
             (memory, diary, annotations),
-            (Some(4), Some(5), Some(6)),
+            (Some(4), None, Some(5)),
             "{keys:?}"
         );
     }
