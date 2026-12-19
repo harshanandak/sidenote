@@ -882,10 +882,10 @@ fn rail_side(name: &str, count: usize, p: Palette) -> El {
         .child(roles::META.wrap(count.to_string(), p.faint))
 }
 
-fn open_rail_task(s: &mut State, id: &str, index: usize) {
+fn open_rail_task(s: &mut State, id: &str, index: usize, identity: &tasks::TaskIdentity) {
     s.go_home();
     s.view = tasks::View::Tasks;
-    s.open_task(id, index);
+    s.open_task_matching(id, index, Some(identity.clone()));
 }
 
 fn rail_task(s: &State, t: &TaskItem, width: f32, p: Palette) -> El {
@@ -937,6 +937,7 @@ fn rail_task(s: &State, t: &TaskItem, width: f32, p: Palette) -> El {
         toggle: Some(toggle),
     };
     let id = t.meeting_id.clone();
+    let identity = tasks::TaskIdentity::from(t);
     rows::task_row(
         task,
         rows::Density::MeetingRail,
@@ -945,7 +946,7 @@ fn rail_task(s: &State, t: &TaskItem, width: f32, p: Palette) -> El {
         p,
     )
     .key(format!("meeting-task-{index}"))
-    .on_press(move |s: &mut State| open_rail_task(s, &id, index))
+    .on_press(move |s: &mut State| open_rail_task(s, &id, index, &identity))
 }
 
 fn rail_list(
@@ -1050,6 +1051,12 @@ pub(super) fn rail(s: &State, m: &Meeting, p: Palette) -> El {
         tasks_section = tasks_section.child(label.child(el().grow(1.0)).children(note));
         task_body = task_body.children(task_notice);
     }
+    let rail_key = |t: &TaskItem| {
+        (
+            format!("meeting-task-{}", t.index),
+            Some((t.index, tasks::TaskIdentity::from(t))),
+        )
+    };
     let mut keys = Vec::new();
     for (external, name, group) in groups {
         if sides {
@@ -1065,11 +1072,7 @@ pub(super) fn rail(s: &State, m: &Meeting, p: Palette) -> El {
         } else {
             "meeting-tasks"
         });
-        keys.extend(
-            group
-                .iter()
-                .map(|t| (format!("meeting-task-{}", t.index), Some(t.index))),
-        );
+        keys.extend(group.iter().map(|t| rail_key(t)));
         task_body = task_body.child(rail_list(s, list, &group, width, p));
     }
     if !folded.is_empty() {
@@ -1079,11 +1082,7 @@ pub(super) fn rail(s: &State, m: &Meeting, p: Palette) -> El {
         task_body =
             task_body.child(rows::done_line(folded.len(), visit.done_open, toggle, p).key(key));
         if visit.done_open {
-            keys.extend(
-                folded
-                    .iter()
-                    .map(|t| (format!("meeting-task-{}", t.index), Some(t.index))),
-            );
+            keys.extend(folded.iter().map(|t| rail_key(t)));
             let list = col().w_full().key("meeting-done-tasks");
             task_body = task_body.child(rail_list(s, list, &folded, width, p));
         }
@@ -1161,8 +1160,8 @@ pub(super) fn rail(s: &State, m: &Meeting, p: Palette) -> El {
             Key::Down => 1,
             Key::Enter => {
                 if !tx.key_repeat() {
-                    if let Some(index) = keys[at].1 {
-                        open_rail_task(s, &id, index);
+                    if let Some((index, identity)) = &keys[at].1 {
+                        open_rail_task(s, &id, *index, identity);
                     } else {
                         s.meeting_ui.rail.done_open ^= true;
                     }
@@ -3513,21 +3512,25 @@ mod tests {
         }
         use crate::ui::{Event, refresh};
 
-        let id = next_step_fixture(905, false);
+        let id = header_fixture(905, false, false, None);
+        let write_summary = |task: &str| {
+            let summary = serde_json::json!({
+                "title": "Library open house",
+                "todo": [{"task": "   "}, {"owner": "Sam", "task": task}],
+            });
+            std::fs::write(
+                core::meetings_dir().join(&id).join("english-summary.json"),
+                summary.to_string(),
+            )
+            .unwrap();
+        };
+        write_summary(MAP_TASK);
         let mut rt = header_list(HEADER_VIEWPORTS[0], false, &[&id], None);
         press_visible(&mut rt, &format!("meeting-{id}"));
         press_visible(&mut rt, "notes-inspector-open");
         rt.update(|s, _| await_next_steps(s));
         let replacement = "Book the room";
-        let summary = serde_json::json!({
-            "title": "Library open house",
-            "todo": [{"task": "   "}, {"owner": "Sam", "task": replacement}],
-        });
-        std::fs::write(
-            core::meetings_dir().join(&id).join("english-summary.json"),
-            summary.to_string(),
-        )
-        .unwrap();
+        write_summary(replacement);
         rt.update(|s, _| {
             let options = s.refresh_options();
             let data = refresh::Data::read(options);
@@ -3541,7 +3544,24 @@ mod tests {
         });
         for expected_cache in [MAP_TASK, replacement] {
             if expected_cache == replacement {
-                rt.update(|s, _| await_next_steps(s));
+                assert!(
+                    rt.state
+                        .tasks
+                        .items
+                        .iter()
+                        .any(|t| { t.meeting_id == id && t.index == 1 && t.task == MAP_TASK })
+                );
+                press_visible(&mut rt, "meeting-task-1");
+                assert!(rt.state.tasks.panel.is_none());
+                rt.update(|s, tx| {
+                    await_next_steps(s);
+                    assert_eq!(s.tasks.panel, Some(tasks::Panel::Task((id.clone(), 1))));
+                    assert_eq!(s.tasks.edit_item.as_ref().unwrap().task, replacement);
+                    assert!(s.close_panel());
+                    s.select(&id, tx);
+                });
+                settle_reading(&mut rt);
+                press_visible(&mut rt, "notes-inspector-open");
             }
             settle_reading(&mut rt);
             let cached = rt
@@ -3549,7 +3569,7 @@ mod tests {
                 .tasks
                 .all
                 .iter()
-                .find(|t| t.meeting_id == id && !t.task.trim().is_empty())
+                .find(|t| t.meeting_id == id && t.index == 1)
                 .unwrap();
             assert_eq!(cached.task, expected_cache);
             section_absent(&rt, "meeting-next-step-0");
