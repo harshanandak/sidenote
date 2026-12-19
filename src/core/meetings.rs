@@ -308,7 +308,6 @@ pub struct Meeting {
     pub summary_raw: String,
     /// Display-only English preview. Task and Memory consumers use the final summary above.
     pub draft_raw: String,
-    pub joined_rows: Option<Arc<super::speaker_labels::JoinedRows>>,
     pub transcript_raw: String,
     pub routed: Option<super::meeting_router::Transcript>,
     pub routed_revision: String,
@@ -762,7 +761,6 @@ impl Meeting {
             summary,
             summary_raw,
             draft_raw,
-            joined_rows: joined_rows.map(Arc::new),
             transcript_raw,
             routed,
             routed_revision,
@@ -776,6 +774,9 @@ impl Meeting {
             tags: sidenote_recorder::tags::normalize(manifest.tags),
             search: String::new(),
         };
+        if let Some(table) = joined_rows {
+            super::speaker_labels::remember_rows(&meeting, table);
+        }
         meeting.rebuild_search();
         Ok(meeting)
     }
@@ -797,7 +798,6 @@ impl Meeting {
         self.search = text.to_lowercase();
     }
     pub(super) fn replace_linked_transcript(&mut self, text: String) {
-        self.joined_rows = None;
         self.lines = parse_transcript(&text).into();
         self.transcript_raw = text;
         self.rebuild_search();

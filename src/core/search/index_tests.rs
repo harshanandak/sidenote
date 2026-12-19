@@ -22,7 +22,6 @@ fn meeting(id: &str, title: &str, summary: &str, notes: &str, raw: &str, line: &
         summary,
         summary_raw: String::new(),
         draft_raw: String::new(),
-        joined_rows: None,
         transcript_raw: raw.into(),
         routed: None,
         routed_revision: String::new(),

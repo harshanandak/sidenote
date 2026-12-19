@@ -35,7 +35,6 @@ fn mk_meeting(id: &str, title: &str, summary_canary: &str, transcript_canary: &s
         summary,
         summary_raw: summary_canary.into(),
         draft_raw: String::new(),
-        joined_rows: None,
         transcript_raw: format!("[00:00:01] You: {transcript_canary}"),
         routed: None,
         routed_revision: String::new(),

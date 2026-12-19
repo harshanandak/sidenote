@@ -1354,7 +1354,6 @@ mod reliability_tests {
             summary: Default::default(),
             summary_raw: summary_raw.into(),
             draft_raw: String::new(),
-            joined_rows: None,
             transcript_raw: String::new(),
             routed: None,
             routed_revision: String::new(),

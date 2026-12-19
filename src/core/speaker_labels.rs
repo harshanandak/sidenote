@@ -10,6 +10,7 @@ use super::{
 };
 use serde::{Deserialize, Serialize};
 use std::ops::{Range, RangeInclusive};
+use std::sync::{Arc, Mutex, Weak};
 use std::{borrow::Cow, collections::BTreeMap, io, path::Path};
 pub(crate) const FILE: &str = "speaker-labels.json";
 const SCHEMA: u32 = 3;
@@ -557,9 +558,40 @@ struct JoinedRow {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub struct JoinedRows {
+pub(crate) struct JoinedRows {
     revision: String,
     rows: Vec<JoinedRow>,
+}
+
+/// Clones of a saved view share its line allocation. A reload can have identical
+/// words and speakers with a different part boundary, so keep both views distinct.
+struct DisplayedRows {
+    meeting: String,
+    lines: Weak<[meetings::Line]>,
+    table: Arc<JoinedRows>,
+}
+
+static VIEWS: Mutex<Vec<DisplayedRows>> = Mutex::new(Vec::new());
+
+pub(crate) fn remember_rows(m: &Meeting, table: JoinedRows) {
+    if let Ok(mut views) = VIEWS.lock() {
+        views.retain(|v| v.lines.strong_count() > 0);
+        views.push(DisplayedRows {
+            meeting: m.id.clone(),
+            lines: Arc::downgrade(&m.lines),
+            table: Arc::new(table),
+        });
+    }
+}
+
+fn displayed_rows(m: &Meeting) -> Option<Arc<JoinedRows>> {
+    let lines = Arc::downgrade(&m.lines);
+    VIEWS
+        .lock()
+        .ok()?
+        .iter()
+        .find(|v| v.meeting == m.id && v.lines.ptr_eq(&lines))
+        .map(|v| Arc::clone(&v.table))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -630,7 +662,7 @@ fn proven_folder(dir: &Path) -> bool {
 }
 
 pub fn is_joined(m: &Meeting) -> bool {
-    m.joined_rows.is_some() || part_id(&m.folder, &super::state_dir()).is_some()
+    part_id(&m.folder, &super::state_dir()).is_some() || displayed_rows(m).is_some()
 }
 
 /// Who a speaker edit targets and which transcript revision the caller read.
@@ -754,7 +786,7 @@ fn change_target_in((state, hex): Dirs<'_>, (m, t, c, p): TargetEdit<'_>) -> Res
         let expected = current.as_ref().and_then(|rows| rows.scope(&m.id, index));
         err(
             expected.as_ref() != Some(scope)
-                || m.joined_rows.as_deref() != current.as_ref()
+                || displayed_rows(m).as_deref() != current.as_ref()
                 || t.raw_speaker.as_ref() != Some(&scope.row.raw)
                 || m.lines.get(index).is_none_or(|l| l.who != t.shown),
             CHANGED,
@@ -822,8 +854,8 @@ pub fn line_target(m: &Meeting, index: usize) -> Option<Target> {
     let ((raw, recorded), current) =
         raw_and_recorded((&state, &super::meetings_dir()), &m.folder, id).ok()?;
     let scope = if is_joined(m) {
-        let table = m.joined_rows.as_deref()?;
-        if id != Some(m.id.as_str()) || current.as_ref() != Some(table) {
+        let table = displayed_rows(m)?;
+        if id != Some(m.id.as_str()) || current.as_ref() != Some(table.as_ref()) {
             return None;
         }
         Some(table.scope(&m.id, index)?)

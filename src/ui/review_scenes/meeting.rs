@@ -74,7 +74,6 @@ fn saved_meeting(s: &mut State, raw: &'static str) {
         summary,
         summary_raw: raw.into(),
         draft_raw: String::new(),
-        joined_rows: None,
         transcript_raw: String::new(),
         routed: None,
         routed_revision: String::new(),
