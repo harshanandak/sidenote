@@ -761,8 +761,14 @@ fn content(
         .child(home_screen_header(hello, date, p))
         .child(cards);
     if s.config.features.daily_check && s.config.features.memory {
-        body.child(roles::SECTION.wrap("Diary", p.ink).mt(24.0))
-            .child(super::diary::feed(s, k, p, narrow, layer))
+        body.child(
+            roles::SECTION
+                .wrap("Diary", p.ink)
+                .key("check-top")
+                .focusable(true)
+                .mt(24.0),
+        )
+        .child(super::diary::feed(s, k, p, narrow, layer))
     } else {
         body.pb(ask::FADE_CLEAR)
     }
