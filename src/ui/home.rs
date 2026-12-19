@@ -1521,7 +1521,6 @@ mod tests {
                 s.refresh_areas();
                 wait_for_areas(s);
                 assert_eq!(s.areas.error.as_deref(), error);
-                // The activity worker uses wall time, while Home uses the fixture date.
                 let id = super::super::projects_page::project_entries(s)
                     .into_iter()
                     .find(|e| e.name == "Vendor pilot")

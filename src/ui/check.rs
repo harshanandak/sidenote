@@ -526,7 +526,6 @@ impl State {
 
     /// The full report of one day, from its entry in the Diary.
     pub fn open_report(&mut self, date: NaiveDate) {
-        // The Diary embedded in Home opens a report straight from Home.
         if !self.check_open {
             self.open_check();
         }
