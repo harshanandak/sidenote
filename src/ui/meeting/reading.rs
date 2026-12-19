@@ -2113,7 +2113,7 @@ mod tests {
         summary["todo"]
             .as_array_mut()
             .unwrap()
-            .push(serde_json::json!({"mine": true, "task": my_task}));
+            .push(serde_json::json!({"task": my_task}));
         std::fs::write(&summary_path, summary.to_string()).unwrap();
         let path = meetings.join(&questions_only).join("english-summary.json");
         std::fs::write(path, r#"{"to_settle":[{"question":"Who has it?"}]}"#).unwrap();
@@ -2222,7 +2222,6 @@ mod tests {
         for (i, (owner, title)) in steps.into_iter().enumerate() {
             task_copy(&rt, i, owner, title);
         }
-        task_copy(&rt, steps.len(), "You", my_task);
         let rail = [
             ("meeting-questions-heading", "Open questions"),
             ("meeting-task-count", "Tasks"),
@@ -2254,6 +2253,8 @@ mod tests {
             rt.settle_all();
             rt.frame(0.0);
         };
+        save(&mut rt, &|s| s.set_task_mine(id, steps.len(), true));
+        task_copy(&rt, steps.len(), "You", my_task);
         for expected in ["Done", "Open"] {
             save(&mut rt, &|s| s.toggle_task_at(id, steps[0].1));
             assert_eq!(element(&rt, marker).label.as_deref(), Some(expected));
