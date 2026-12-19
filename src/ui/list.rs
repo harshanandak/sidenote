@@ -564,11 +564,11 @@ fn week_chip(meetings: usize, minutes: u64, open: usize, p: Palette) -> El {
         .py(Space::X4)
         .radius(Space::X8)
         .fill(p.card)
-        .child(roles::meta("This week ?", p))
+        .child(roles::meta("This week \u{b7}", p))
         .child(roles::meta(plural(meetings, "meeting", "meetings"), p).key("week-meetings"))
-        .child(roles::meta("?", p))
+        .child(roles::meta("\u{b7}", p))
         .child(roles::meta(week_hours(minutes), p).key("week-recorded"))
-        .child(roles::meta("?", p))
+        .child(roles::meta("\u{b7}", p))
         .child(roles::meta(plural(open, "open task", "open tasks"), p).key("week-open-tasks"))
 }
 
@@ -1778,6 +1778,21 @@ mod tests {
             ];
             state
         });
+        let elements = rt.elements();
+        let chip = elements
+            .iter()
+            .find(|e| e.key.as_deref() == Some("meetings-week-chip"))
+            .expect("weekly stats chip");
+        let prefix = format!("{}/", chip.path);
+        let texts: Vec<_> = elements
+            .iter()
+            .filter(|e| e.path.starts_with(&prefix))
+            .filter_map(|e| e.text.as_deref())
+            .collect();
+        assert_eq!(
+            texts.join(" "),
+            "This week \u{b7} 2 meetings \u{b7} 1.5 h \u{b7} 3 open tasks"
+        );
         assert_stat(&rt, "week-meetings", "2 meetings");
         assert_stat(&rt, "week-recorded", "1.5 h");
         assert_stat(&rt, "week-open-tasks", "3 open tasks");
