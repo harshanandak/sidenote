@@ -350,3 +350,86 @@ fn keeping_notes_ends_a_retry_that_would_replace_them() {
     assert!(matches!(job.state, JobState::Done { .. }));
     assert!(!job.replace_summary);
 }
+
+fn prepared_aggregate(root: &Path, ended_in_hex: bool) -> PathBuf {
+    use crate::core::meeting_parts::{self, Meeting};
+    use crate::core::recording_guard::{Eligibility, eligibility};
+
+    let first = meeting(root, PRIVATE);
+    let hex = first.parent().unwrap();
+    let second = "1793947600000-456";
+    fs::create_dir_all(hex.join(second)).unwrap();
+    for name in ["manifest.json", "transcript.ndjson"] {
+        fs::copy(first.join(name), hex.join(second).join(name)).unwrap();
+    }
+    let mut session = Meeting::begin(root, ID, 1793946600000).unwrap();
+    session.pause(root).unwrap();
+    session.resume(root, second, 1793947600000).unwrap();
+    if ended_in_hex {
+        session = meeting_parts::end_in_hex(root, ID, second)
+            .unwrap()
+            .unwrap();
+    }
+    session.prepare_notes(root, hex).unwrap();
+    let inputs = meeting_parts::inputs(root);
+    assert_eq!(
+        eligibility(root, &inputs, ID).unwrap(),
+        Eligibility::Eligible
+    );
+    inputs
+}
+
+#[test]
+fn ordinary_aggregate_skips_automatic_admission() {
+    let root = Temp::new();
+    let inputs = prepared_aggregate(&root.0, false);
+    assert_skipped(&root.0, &inputs, None, &settings_fixture());
+}
+
+#[test]
+fn explicit_request_recovers_legacy_automatic_aggregate() {
+    let root = Temp::new();
+    let inputs = prepared_aggregate(&root.0, false);
+    let settings = settings_fixture();
+    let submit = || {
+        queue::enqueue_request(
+            &root.0,
+            &inputs,
+            ID,
+            Some(Request::MakeNotes),
+            &settings,
+            false,
+        )
+        .unwrap()
+    };
+    let first = submit();
+    let mut legacy = queue::read(&root.0, ID).unwrap().unwrap();
+    legacy.request = None;
+    store_io::write(&queue::job_path(&root.0, ID), &legacy).unwrap();
+
+    let admission = submit();
+    assert_ne!(admission, first);
+    let Admission::Queued(generation) = admission else {
+        panic!("legacy row blocked Generate notes");
+    };
+    let saved = queue::read(&root.0, ID).unwrap().unwrap();
+    assert_eq!(saved.generation, Some(generation));
+    assert_eq!(saved.request, Some(Request::MakeNotes));
+    let mut ready = false;
+    queue::start_worker_in(&root.0, &root.0.join("meetings"), i64::MAX, || {
+        ready = true;
+        Ok(())
+    })
+    .unwrap();
+    assert!(ready);
+}
+
+#[test]
+fn ended_in_hex_aggregate_accepts_automatic_admission() {
+    let root = Temp::new();
+    let inputs = prepared_aggregate(&root.0, true);
+    let admission =
+        queue::enqueue_request(&root.0, &inputs, ID, None, &settings_fixture(), false).unwrap();
+    assert!(matches!(admission, Admission::Queued(_)));
+    assert!(queue::read(&root.0, ID).unwrap().unwrap().request.is_none());
+}
