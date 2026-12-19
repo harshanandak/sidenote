@@ -281,7 +281,7 @@ fn pipeline_with(
         return Ok(());
     }
     if !filtered {
-        folders = legacy_script_folders(meetings, meeting_id).at(Stage::CatchUpMeetings)?;
+        folders = legacy_script_folders(state, meetings, meeting_id).at(Stage::CatchUpMeetings)?;
     }
     command
         .env("SIDENOTE_DATA_DIR", state)
@@ -449,6 +449,7 @@ fn catch_up_routing_in(
 const LEGACY_SCRIPT_NOTICE: &str =
     "notes script does not accept MeetingFolders; short-recording filter not applied to the script";
 fn legacy_script_folders(
+    state: &std::path::Path,
     meetings: &std::path::Path,
     meeting_id: Option<&str>,
 ) -> io::Result<Vec<PathBuf>> {
@@ -457,9 +458,10 @@ fn legacy_script_folders(
         .map(|entry| entry.path())
         .filter(|folder| {
             !folder.join("english-summary.json").is_file()
-                && (meetings == crate::core::meeting_parts::inputs(&crate::core::state_dir())
-                    || !crate::core::meeting_parts::held(
-                        &crate::core::state_dir(),
+                && (meetings == crate::core::meeting_parts::inputs(state)
+                    || !crate::core::meeting_parts::held_in(
+                        state,
+                        meetings,
                         folder.file_name().and_then(|n| n.to_str()).unwrap_or(""),
                     )
                     .unwrap_or(true))
@@ -1245,6 +1247,26 @@ mod pipeline_tests {
         );
     }
 
+    #[test]
+    fn legacy_notes_catch_up_skips_a_completion_deferred_by_a_pending_hold() {
+        let root = tempfile::tempdir().unwrap();
+        let state = root.path();
+        let meetings = state.join("hex");
+        crate::core::meeting_parts::Meeting::pending(state, 200).unwrap();
+        for (id, status) in [("200-2", "complete"), ("210-3", "recording")] {
+            let folder = meetings.join(id);
+            fs::create_dir_all(&folder).unwrap();
+            fs::write(
+                folder.join("manifest.json"),
+                serde_json::json!({"status":status,"created_at_ms":id.split('-').next().unwrap().parse::<i64>().unwrap(),"duration_ms":30000})
+                    .to_string(),
+            )
+            .unwrap();
+        }
+        let folders = legacy_script_folders(state, &meetings, None).unwrap();
+        assert!(folders.is_empty(), "{folders:?}");
+    }
+
     #[cfg(windows)]
     fn script_command(
         script: &std::path::Path,
@@ -1501,7 +1523,10 @@ mod pipeline_tests {
         );
         let actual: Vec<PathBuf> = serde_json::from_slice(&fs::read(output).unwrap()).unwrap();
         assert_eq!(actual, [meetings.join("1793946600000-2")]);
-        assert_eq!(legacy_script_folders(&meetings, None).unwrap().len(), 2);
+        assert_eq!(
+            legacy_script_folders(&root, &meetings, None).unwrap().len(),
+            2
+        );
     }
     #[test]
     #[cfg(windows)]
