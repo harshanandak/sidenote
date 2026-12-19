@@ -35,8 +35,9 @@ const GAP: f32 = 12.0;
 /// Padding of a column and of a card, which the drag arithmetic adds up.
 const COLUMN_PAD: f32 = 8.0;
 const CARD_PAD: f32 = 11.0;
-/// The list width the four columns need, side padding included.
-pub const WIDE_MIN: f32 = 4.0 * COLUMN_MIN + 3.0 * GAP + 48.0;
+pub const CONTENT_MIN: f32 = 4.0 * COLUMN_MIN + 3.0 * GAP;
+/// Use the smaller split-pane gutters for the layout breakpoint.
+pub const WIDE_MIN: f32 = CONTENT_MIN + 48.0;
 /// Cards drawn per column before "Show more". The page scrolls as one, so this bounds the work.
 const PAGE: usize = 25;
 const DONE_PAGE: usize = 10;
