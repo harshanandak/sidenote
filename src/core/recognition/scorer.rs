@@ -216,13 +216,15 @@ pub fn score_meeting(
                 .as_deref()
                 .zip(a.person_id.as_deref())
                 .is_some_and(|(m, p)| {
-                    ctx.graph
-                        .links
-                        .people
-                        .get(&format!("{m}:{p}"))
-                        .is_some_and(|r| r.data.state == ParticipantState::Dismissed)
+                    ctx.graph.merged_sources(p).iter().any(|source| {
+                        ctx.graph
+                            .links
+                            .people
+                            .get(&format!("{m}:{source}"))
+                            .is_some_and(|r| r.data.state == ParticipantState::Dismissed)
+                    })
                 });
-            let band = if a.explicit {
+            let band = if a.explicit && a.person_id.is_some() {
                 ActionBand::Authoritative
             } else if dismissed || score < 55 {
                 ActionBand::Suppressed
@@ -260,9 +262,6 @@ pub fn fuzzy_merge_suggestions(graph: &GraphSnapshot) -> Vec<MergeSuggestion> {
     let mut out = Vec::new();
     for (i, (id_a, na)) in rows.iter().enumerate() {
         for (id_b, nb) in rows.iter().skip(i + 1) {
-            if na == nb {
-                continue;
-            }
             let (jw, dl) = (jaro_winkler(na, nb), damerau_levenshtein(na, nb));
             if jw >= 0.92 || dl <= 1 {
                 out.push(MergeSuggestion {
