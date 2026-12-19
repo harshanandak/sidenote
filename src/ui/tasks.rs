@@ -4072,8 +4072,9 @@ fn list_column(
         );
     }
     let board_gutter = if split { 24.0 } else { 30.0 };
+    let board_width = (list_w - 2.0 * board_gutter).max(board::CONTENT_MIN);
     let board = if board_mode {
-        let width = wide_board.then_some(list_w - 2.0 * board_gutter);
+        let width = wide_board.then_some(board_width);
         board::board(s, k, p, width, layer)
     } else {
         None
@@ -4105,7 +4106,7 @@ fn list_column(
         doc = doc.child(key_hints(board_mode, p));
     }
     let content = if wide {
-        doc.px(board_gutter)
+        doc.w(board_width + 2.0 * board_gutter).px(board_gutter)
     } else if board_mode {
         page_shell(doc, None, p)
     } else {
@@ -4116,6 +4117,7 @@ fn list_column(
             .child(doc.max_w(900.0).w_full())
     };
     let viewport = super::ask::page_scroll(s, content, "tasks-scroll");
+    let viewport = if wide { viewport.scroll_xy() } else { viewport };
     col().grow(1.0).min_w(0.0).min_h(0.0).child(viewport)
 }
 
@@ -4971,6 +4973,38 @@ mod tests {
             let add = rt.presented("tasks-empty-add").unwrap().0;
             assert_eq!(add[1] - (body[1] + body[3]), 8.0);
         }
+    }
+
+    #[test]
+    fn overflowing_tasks_board_scrolls_on_both_axes() {
+        let mut rt = tasks_page();
+        rt.set_viewport((board::WIDE_MIN, 600.0), 1.0);
+        rt.update(|s, _| {
+            let ids: Vec<_> = (0..20).map(|i| format!("open-{i}")).collect();
+            let tasks: Vec<_> = ids.iter().map(|id| (id.as_str(), false)).collect();
+            seed_manual_tasks(&mut s.tasks, &tasks);
+            s.tasks.layout = core::TasksLayout::Board;
+            s.sidebar_sized.set(true);
+            s.sidebar_open.set(false);
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+        let [x, y, w, h] = rt.presented("tasks-scroll").unwrap().0;
+        let (x, y) = (x + w / 2.0, y + h / 2.0);
+        let column = "tasks-board-column-0";
+        let before = rt.presented(column).unwrap().0;
+        rt.wheel_event(rune::WheelEvent::new(-40.0, 0.0).at(x, y));
+        rt.settle_all();
+        rt.frame(0.0);
+        let moved = rt.presented(column).unwrap().0;
+        assert!(moved[0] < before[0]);
+        assert_eq!(rt.presented("tasks-header").unwrap().0[0], moved[0]);
+        rt.wheel(x, y, -60.0);
+        rt.settle_all();
+        rt.frame(0.0);
+        let after = rt.presented(column).unwrap().0;
+        assert!(after[1] < moved[1]);
+        assert_eq!(after[0], moved[0]);
     }
 
     #[test]
