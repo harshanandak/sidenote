@@ -2715,7 +2715,7 @@ mod tests {
     #[test]
     fn joined_rows_keep_same_second_clusters_distinct() {
         joined_view(&[LEFT.len(), LEFT.len() + RIGHT.len()], |m| {
-            let table = m.joined_rows.as_ref().unwrap();
+            let table = displayed_rows(m).unwrap();
             assert_eq!(table.rows.len(), m.lines.len());
             let left = line_target(m, 0).unwrap().scope.unwrap();
             let right = line_target(m, 1).unwrap().scope.unwrap();
@@ -2737,6 +2737,40 @@ mod tests {
     }
 
     #[test]
+    fn identical_text_with_a_new_part_boundary_invalidates_the_displayed_view() {
+        joined_view(&[LEFT.len(), LEFT.len() + RIGHT.len()], |m| {
+            let target = line_target(m, 0).unwrap();
+            let state = super::super::state_dir();
+            let job = crate::core::notes::queue::job_path(&state, &m.id);
+            let mut value: serde_json::Value =
+                serde_json::from_slice(&fs::read(&job).unwrap()).unwrap();
+            let reading = serde_json::to_vec(&serde_json::json!({
+                "text":format!("{LEFT}{RIGHT}"), "parts":[["100-1","one"],["200-2","two"]],
+                "part_ends":[0,LEFT.len()+RIGHT.len()], "reasons":[]
+            }))
+            .unwrap();
+            let revision = blake3::hash(&reading).to_hex().to_string();
+            fs::write(
+                state.join(format!("local/joined-transcripts/100-1/{revision}.json")),
+                reading,
+            )
+            .unwrap();
+            value["transcript_revision"] = revision.into();
+            fs::write(job, serde_json::to_vec(&value).unwrap()).unwrap();
+            let (views, _) =
+                meetings::scan_catalog(&state, &super::super::meetings_dir(), &state.join("peers"));
+            let fresh = views.iter().find(|v| v.id == m.id).unwrap();
+            assert_eq!(
+                line_target(fresh, 0).unwrap().scope.unwrap().row.part_id,
+                "200-2"
+            );
+            assert!(line_target(m, 0).is_none());
+            assert!(change_target(m, &target, Change::Everywhere("Alex".into()), None).is_err());
+            assert!(!m.folder.join(FILE).exists());
+        });
+    }
+
+    #[test]
     fn missing_or_broken_spans_leave_text_without_targets() {
         for ends in [
             vec![],
@@ -2745,7 +2779,7 @@ mod tests {
         ] {
             joined_view(&ends, |m| {
                 assert_eq!(m.lines.len(), 2);
-                assert!(m.joined_rows.is_none());
+                assert!(displayed_rows(m).is_none());
                 let saved = serde_json::json!({
                     "schema":2, "people":{"s1":"alex"}, "names":{"s1":"Alex"},
                     "words_fingerprint":Words::of(&m.transcript_raw).hex(),
