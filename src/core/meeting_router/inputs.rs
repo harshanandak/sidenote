@@ -369,6 +369,11 @@ pub(crate) struct EligibilityStamp {
     pub transcript: Option<(&'static str, String)>,
 }
 
+pub(crate) struct StampedEligibility {
+    pub captured: Option<(Vec<u8>, Vec<u8>)>,
+    pub stamp: EligibilityStamp,
+}
+
 impl Snapshot {
     fn dir_stamp(file: &fs::File) -> io::Result<String> {
         #[cfg(unix)]
@@ -478,12 +483,10 @@ impl Snapshot {
         Self::capture_directory(Directory::open(folder)?)
     }
     pub(crate) fn capture_eligibility(folder: &Path) -> io::Result<Option<(Vec<u8>, Vec<u8>)>> {
-        Self::capture_eligibility_stamped(folder).map(|(captured, _)| captured)
+        Self::capture_eligibility_stamped(folder).map(|result| result.captured)
     }
 
-    pub(crate) fn capture_eligibility_stamped(
-        folder: &Path,
-    ) -> io::Result<(Option<(Vec<u8>, Vec<u8>)>, EligibilityStamp)> {
+    pub(crate) fn capture_eligibility_stamped(folder: &Path) -> io::Result<StampedEligibility> {
         let mut snapshot = Self {
             directory: Directory::open(folder)?,
             files: Vec::new(),
@@ -498,14 +501,14 @@ impl Snapshot {
         let manifest_stamp = Self::stamp(&snapshot.files[0].file)?;
         let manifest = snapshot.bytes(0)?;
         if !crate::core::recording_guard::manifest_needs_transcript(&manifest) {
-            return Ok((
-                None,
-                EligibilityStamp {
+            return Ok(StampedEligibility {
+                captured: None,
+                stamp: EligibilityStamp {
                     dir,
                     manifest: manifest_stamp,
                     transcript: None,
                 },
-            ));
+            });
         }
         let tx_name = if snapshot
             .add("hex-original/transcript.ndjson", JSON_MAX)?
@@ -520,14 +523,14 @@ impl Snapshot {
         };
         let tx_stamp = Self::stamp(&snapshot.files[1].file)?;
         let transcript = snapshot.bytes(1)?;
-        Ok((
-            Some((manifest, transcript)),
-            EligibilityStamp {
+        Ok(StampedEligibility {
+            captured: Some((manifest, transcript)),
+            stamp: EligibilityStamp {
                 dir,
                 manifest: manifest_stamp,
                 transcript: Some((tx_name, tx_stamp)),
             },
-        ))
+        })
     }
     fn capture_directory(directory: Directory) -> io::Result<Self> {
         let mut snapshot = Self {

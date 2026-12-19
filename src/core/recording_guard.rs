@@ -105,7 +105,7 @@ fn classify_input_stamped(
     folder: &Path,
 ) -> io::Result<(Eligibility, super::meeting_router::inputs::EligibilityStamp)> {
     let _stage = super::idle_pass::Span::begin("eligibility");
-    let (captured, stamp) =
+    let super::meeting_router::inputs::StampedEligibility { captured, stamp } =
         super::meeting_router::inputs::Snapshot::capture_eligibility_stamped(folder)?;
     let Some((manifest, transcript)) = captured else {
         return Ok((Eligibility::Unknown, stamp));
