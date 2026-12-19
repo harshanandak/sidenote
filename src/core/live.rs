@@ -687,6 +687,12 @@ mod tests {
             (Some(RECORDING_NAMES), Some("Alice")),
             (
                 Some(
+                    r#"{"status":"transcribing","speakers":[{"id":"s2","name":"Alice","from":"call_app"}]}"#,
+                ),
+                Some("Alice"),
+            ),
+            (
+                Some(
                     r#"{"status":"complete","speakers":[{"id":"s2","name":"Bob","from":"call_app"}]}"#,
                 ),
                 None,
