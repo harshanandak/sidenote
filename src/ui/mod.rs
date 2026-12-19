@@ -362,7 +362,6 @@ pub struct State {
     transcribe: meeting::transcribe_again::TranscribeUi,
     pub people: people::PeopleUi,
     pub companies: companies::CompanyUi,
-    // Debug builds move Runtime<State> through nested iterators on a limited stack.
     pub hub: Box<nav::HubNav>,
     pub sidebar_mode: core::SidebarMode,
     sidebar_swipe: nav::SidebarSwipe,
