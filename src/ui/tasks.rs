@@ -4101,9 +4101,10 @@ fn list_column(
     if !narrow && !split {
         doc = doc.child(key_hints(board_mode, p));
     }
+    // Keep the cleared toggle on the same Rune path when switching layouts.
     let content = if wide {
         doc.px(board_gutter)
-    } else if board_mode {
+    } else if board_mode && !all_hidden {
         page_shell(doc, None, p)
     } else {
         col()
