@@ -794,6 +794,7 @@ pub(super) struct Handle {
     relay_slot: Arc<Mutex<Option<RelayResult>>>,
     memory_slot: Arc<Mutex<Option<MemoryResult>>>,
     hub_slot: Arc<Mutex<Option<HubResult>>>,
+    recognition_ready: Arc<AtomicBool>,
     partial_target: Arc<Mutex<Option<PartialTarget>>>,
     partial_slot: Arc<Mutex<Option<PartialUpdate>>>,
     dirty: Arc<AtomicBool>,
@@ -904,7 +905,34 @@ impl Handle {
     pub fn take_hub(&self) -> Option<HubResult> {
         self.hub_slot.lock().unwrap().take()
     }
+    pub fn take_recognition(&self) -> bool {
+        self.recognition_ready.swap(false, Ordering::Acquire)
+    }
 }
+
+fn publish_recognition(changed: bool, ready: &AtomicBool, wake: &dyn Fn()) {
+    if changed {
+        ready.store(true, Ordering::Release);
+        wake();
+    }
+}
+
+#[test]
+fn only_changed_recognition_wakes_once_without_invalidating_the_scan() {
+    let (handle, dirty) = observing_handle();
+    let wakes = std::cell::Cell::new(0);
+    let wake = || wakes.set(wakes.get() + 1);
+    publish_recognition(false, &handle.recognition_ready, &wake);
+    assert!(!handle.take_recognition());
+    assert_eq!(wakes.get(), 0);
+    publish_recognition(true, &handle.recognition_ready, &wake);
+    publish_recognition(false, &handle.recognition_ready, &wake);
+    assert_eq!(wakes.get(), 1);
+    assert!(handle.take_recognition());
+    assert!(!handle.take_recognition());
+    assert!(!dirty.load(Ordering::Acquire));
+}
+
 fn visible() -> bool {
     super::hex::window_shown()
 }
@@ -1211,6 +1239,8 @@ fn start_worker(
     let worker_memory_slot = memory_slot.clone();
     let hub_slot = Arc::new(Mutex::new(None));
     let worker_hub_slot = hub_slot.clone();
+    let recognition_ready = Arc::new(AtomicBool::new(false));
+    let worker_recognition_ready = recognition_ready.clone();
     let partial_target: Arc<Mutex<Option<PartialTarget>>> = Arc::new(Mutex::new(None));
     let worker_partial_target = partial_target.clone();
     let partial_slot: Arc<Mutex<Option<PartialUpdate>>> = Arc::new(Mutex::new(None));
@@ -1524,7 +1554,11 @@ fn start_worker(
                                 &affiliations,
                             )
                         }) {
-                            Ok(Ok(_)) => {}
+                            Ok(Ok(changed)) => publish_recognition(
+                                changed,
+                                &worker_recognition_ready,
+                                waker.as_ref(),
+                            ),
                             Ok(Err(error)) => eprintln!("Recognition cache write failed: {error}"),
                             Err(_) => eprintln!("Recognition refresh panicked"),
                         }
@@ -1581,6 +1615,7 @@ fn start_worker(
         relay_slot,
         memory_slot,
         hub_slot,
+        recognition_ready,
         partial_target,
         partial_slot,
         dirty,
@@ -1605,6 +1640,7 @@ pub(super) fn observing_handle() -> (Handle, Arc<AtomicBool>) {
             relay_slot: Arc::new(Mutex::new(None)),
             memory_slot: Arc::new(Mutex::new(None)),
             hub_slot: Arc::new(Mutex::new(None)),
+            recognition_ready: Arc::default(),
             partial_target: Arc::new(Mutex::new(None)),
             partial_slot: Arc::new(Mutex::new(None)),
             dirty: dirty.clone(),
