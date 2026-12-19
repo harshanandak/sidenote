@@ -2083,6 +2083,55 @@ mod tests {
         assert!(rt.presented("notes-inspector").is_none());
     }
 
+    fn focused_notes_list(target: &str) -> rune::Runtime<State> {
+        crate::test_paths::isolate();
+        let mut rt = render_home(home_state(trio_meetings()), 830.0);
+        settle(&mut rt);
+        rt.update(|_, tx| tx.focus(target, true));
+        settle(&mut rt);
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.key.as_deref() == Some(target) && e.focused)
+        );
+        rt
+    }
+
+    #[test]
+    fn slash_on_a_focused_notes_row_opens_finder() {
+        let mut rt = focused_notes_list("meeting-1793955600000-2");
+        key(&mut rt, Key::Text("/".into()));
+        settle(&mut rt);
+        assert!(rt.state.finder.is_some());
+        assert!(rt.state.finder_query.text.is_empty());
+        assert!(rt.presented("finder-input").is_some());
+    }
+
+    #[test]
+    fn enter_on_a_focused_notes_row_only_activates_the_row() {
+        let mut rt = focused_notes_list("meeting-1793955600000-2");
+        let id = "1793955600000-2";
+        assert_ne!(rt.state.notes_row_position(id), Some(rt.state.cursor));
+        rt.on_key = Some(|s, e, tx| {
+            let handled = super::super::on_key(s, e, tx);
+            assert!(!handled, "Enter belongs to the focused row");
+            handled
+        });
+        key(&mut rt, Key::Enter);
+        settle(&mut rt);
+        assert_eq!(rt.state.selected.as_deref(), Some(id));
+        assert!(rt.state.notes_inspector.is_none());
+    }
+
+    #[test]
+    fn slash_in_notes_search_is_typed_without_opening_finder() {
+        let mut rt = focused_notes_list("search");
+        key(&mut rt, Key::Text("/".into()));
+        settle(&mut rt);
+        assert_eq!(rt.state.search.text, "/");
+        assert!(rt.state.finder.is_none());
+    }
+
     fn assert_notes_focus_returns(back: impl FnOnce(&mut rune::Runtime<State>)) {
         crate::test_paths::isolate();
         let mut rt = render_home(home_state(trio_meetings()), 830.0);
