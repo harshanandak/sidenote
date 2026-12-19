@@ -8,7 +8,7 @@ use crate::ui::{icons, kit::motion, notes_status, rows, tasks, widgets};
 use rune::KeyEvent;
 use rune_kit::{Placement, Popover};
 use sidenote::core::{self, TaskItem, TaskStatus, Urgency, people::Side};
-use std::{collections::BTreeSet, rc::Rc};
+use std::{borrow::Cow, collections::BTreeSet, rc::Rc};
 
 const MARKER: f32 = 16.0;
 const POINT_GAP: f32 = 9.0;
@@ -768,7 +768,7 @@ fn narrative(
                             .key(format!("meeting-next-step-owner-{}", task.index))
                         }))
                         .child(
-                            READ.wrap(tasks::shown_title(s, task), p.body)
+                            READ.wrap(tasks::shown_title(s, &task), p.body)
                                 .wrap_anywhere()
                                 .min_w(120.0)
                                 .grow(1.0)
@@ -791,17 +791,43 @@ fn narrative(
 fn next_steps<'a>(
     s: &'a State,
     m: &'a Meeting,
-) -> impl Iterator<Item = (&'a TaskItem, &'a core::Todo)> {
-    s.tasks
+) -> impl Iterator<Item = (Cow<'a, TaskItem>, &'a core::Todo)> {
+    let mut cached = s
+        .tasks
         .all
         .iter()
-        .filter(|task| task.meeting_id == m.id && !task.manual)
-        .filter_map(|task| {
-            let todo = m.summary.todo.get(task.index)?;
-            (task.stable_id == todo.id
-                && task.task == todo.text()
-                && (!task.task.trim().is_empty() || !task.title.trim().is_empty()))
-            .then_some((task, todo))
+        .filter(|t| t.meeting_id == m.id && !t.manual);
+    let mut rebuilt = None;
+    m.summary
+        .todo
+        .iter()
+        .enumerate()
+        .filter_map(move |(index, todo)| {
+            let task = cached.next();
+            if todo.text().trim().is_empty() {
+                return None;
+            }
+            if let Some(task) =
+                task.filter(|t| t.index == index && t.stable_id == todo.id && t.task == todo.text())
+            {
+                return Some((Cow::Borrowed(task), todo));
+            }
+            let tasks = rebuilt.get_or_insert_with(|| {
+                let mut overrides = core::Overrides::default();
+                if let Some(edits) = s.tasks.overrides.tasks.get(&m.id) {
+                    overrides.tasks.insert(m.id.clone(), edits.clone());
+                }
+                let mut tasks = core::build_tasks(
+                    std::slice::from_ref(m),
+                    &s.tasks.pipeline,
+                    &s.tasks.projects,
+                    &overrides,
+                    &s.tasks.checked,
+                );
+                s.tasks.teams.apply(&mut tasks);
+                tasks
+            });
+            Some((Cow::Owned(tasks[index].clone()), todo))
         })
 }
 
@@ -921,14 +947,20 @@ fn rail_task(s: &State, t: &TaskItem, width: f32, p: Palette) -> El {
     .on_press(move |s: &mut State| open_rail_task(s, &id, index))
 }
 
-fn rail_list(s: &State, list: El, tasks: &[&TaskItem], width: f32, p: Palette) -> El {
+fn rail_list(
+    s: &State,
+    list: El,
+    tasks: &[impl std::ops::Deref<Target = TaskItem>],
+    width: f32,
+    p: Palette,
+) -> El {
     list.gap(8.0)
         .children(tasks.iter().map(|task| rail_task(s, task, width, p)))
 }
 
 struct RailContent<'a> {
-    folded: Vec<&'a TaskItem>,
-    items: Vec<&'a TaskItem>,
+    folded: Vec<Cow<'a, TaskItem>>,
+    items: Vec<Cow<'a, TaskItem>>,
     task_notice: bool,
     questions: bool,
     memory: usize,
@@ -948,11 +980,8 @@ impl RailContent<'_> {
 
 fn rail_content<'a>(s: &'a State, m: &'a Meeting) -> RailContent<'a> {
     let visit = &s.meeting_ui.rail;
-    let (folded, items): (Vec<_>, Vec<_>) = s
-        .tasks
-        .all
-        .iter()
-        .filter(|t| t.meeting_id == m.id && !t.manual)
+    let (folded, items) = next_steps(s, m)
+        .map(|(task, _)| task)
         .partition(|t| t.done && !visit.kept.contains(&t.index));
     RailContent {
         folded,
@@ -987,7 +1016,7 @@ pub(super) fn rail(s: &State, m: &Meeting, p: Palette) -> El {
         .map(|(external, name)| {
             let group: Vec<_> = items
                 .iter()
-                .copied()
+                .map(Cow::as_ref)
                 .filter(|t| {
                     let side = t.owner.as_ref().and_then(|owner| {
                         s.people
@@ -2114,6 +2143,8 @@ mod tests {
         press_visible(&mut rt, &format!("meeting-{mixed}"));
         press_visible(&mut rt, "notes-inspector-open");
         section_absent(&rt, "meeting-next-step-0");
+        section_absent(&rt, "meeting-task-0");
+        assert_eq!(text_under(&rt, "meeting-task-1")[0], "Bring maps");
         assert_eq!(
             element(&rt, "meeting-next-step-title-1").text.as_deref(),
             Some("Bring maps")
@@ -3470,6 +3501,65 @@ mod tests {
                 .expect("task fixture loaded");
             s.apply_event(event);
         }
+    }
+
+    #[test]
+    fn refreshed_todo_only_summary_agrees_with_rail_before_and_after_areas() {
+        if reading_test_in_parent(
+            "refreshed_todo_only_summary_agrees_with_rail_before_and_after_areas",
+        ) {
+            return;
+        }
+        use crate::ui::{Event, refresh};
+
+        let id = next_step_fixture(905, false);
+        let mut rt = header_list(HEADER_VIEWPORTS[0], false, &[&id], None);
+        press_visible(&mut rt, &format!("meeting-{id}"));
+        press_visible(&mut rt, "notes-inspector-open");
+        rt.update(|s, _| await_next_steps(s));
+        let replacement = "Book the room";
+        let summary = serde_json::json!({
+            "title": "Library open house",
+            "todo": [{"owner": "Sam", "task": replacement}],
+        });
+        std::fs::write(
+            core::meetings_dir().join(&id).join("english-summary.json"),
+            summary.to_string(),
+        )
+        .unwrap();
+        rt.update(|s, _| {
+            let options = s.refresh_options();
+            let data = refresh::Data::read(options);
+            s.apply_event(Event::Refreshed(refresh::Result {
+                generation: core::mutation_generation(),
+                options,
+                data: Some(Box::new(data)),
+            }));
+            assert!(s.areas.refresh_pending);
+            assert_eq!(s.current().unwrap().summary.todo[0].text(), replacement);
+        });
+        for expected_cache in [MAP_TASK, replacement] {
+            if expected_cache == replacement {
+                rt.update(|s, _| await_next_steps(s));
+            }
+            settle_reading(&mut rt);
+            let cached = rt
+                .state
+                .tasks
+                .all
+                .iter()
+                .find(|t| t.meeting_id == id)
+                .unwrap();
+            assert_eq!(cached.task, expected_cache);
+            assert_eq!(text_under(&rt, "meeting-next-step-0"), ["Sam", replacement]);
+            assert_eq!(text_under(&rt, "meeting-task-0")[0], replacement);
+            assert_eq!(
+                element(&rt, "meeting-notes-state-text").text.as_deref(),
+                Some("Notes are ready")
+            );
+            section_absent(&rt, "meeting-empty-summary");
+        }
+        isolated_process::acknowledge_pass();
     }
 
     #[test]
