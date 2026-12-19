@@ -1255,7 +1255,23 @@ pub(super) fn relay_supplies(root: &Path, store: &str) -> io::Result<bool> {
 /// When each present item of a store was last written, in nanoseconds since 1970, read the same
 /// way as `load`. Values imported from a legacy file carry no time and read as 0.
 pub(super) fn stamps(root: &Path, store: &str) -> io::Result<BTreeMap<Key, u64>> {
+    Ok(stamps_and_removals(root, store)?.0)
+}
+
+/// `stamps`, plus when each removed `checked` item was removed (its tombstone). Removed items
+/// never appear in the first map, so checked state read from it stays unchanged.
+pub(super) fn stamps_and_removals(
+    root: &Path,
+    store: &str,
+) -> io::Result<(BTreeMap<Key, u64>, BTreeMap<Key, u64>)> {
     let session = Session::open_mode(root, store, true)?;
+    let removed: BTreeMap<Key, u64> = session
+        .view
+        .items
+        .iter()
+        .filter(|(k, r)| r.value.is_none() && k.first().is_some_and(|f| f == "checked"))
+        .map(|(k, r)| (k.clone(), r.at & !(1 << 63)))
+        .collect();
     let mut out: BTreeMap<_, _> = session
         .view
         .items
@@ -1275,7 +1291,7 @@ pub(super) fn stamps(root: &Path, store: &str) -> io::Result<BTreeMap<Key, u64>>
             );
         }
     }
-    Ok(out)
+    Ok((out, removed))
 }
 /// Includes tombstones so deleting and recreating the same value still invalidates Undo.
 pub(super) fn settle_fence() {

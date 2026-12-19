@@ -135,6 +135,23 @@ impl StateStore {
             })
             .collect())
     }
+    /// Newest tick or untick of one meeting's tasks, for incremental change times only. Unlike
+    /// `tick_times`, an untick counts, so readers see the removal. Checked state is not read here.
+    pub fn last_tick_change(&self, id: &str) -> io::Result<Option<chrono::DateTime<chrono::Utc>>> {
+        checked_path(&self.root, id)?;
+        let (present, removed) =
+            super::sync_state::stamps_and_removals(&self.root, &format!("{id}.json"))?;
+        Ok(present
+            .into_iter()
+            .chain(removed)
+            .filter_map(|(key, at)| match key.as_slice() {
+                [field, _] if field == "checked" && at > 0 => i64::try_from(at)
+                    .ok()
+                    .map(chrono::DateTime::from_timestamp_nanos),
+                _ => None,
+            })
+            .max())
+    }
     pub fn set_tick_view(
         &self,
         id: &str,
