@@ -414,6 +414,7 @@ pub struct State {
     pub short_recordings: Vec<core::recording_guard::ShortRecording>,
     /// The open meeting. None is the home list.
     pub selected: Option<String>,
+    notes_return: Option<(String, [f32; 2])>,
     pub search: TextEdit,
     pub groups: Vec<ListGroup>,
     /// Counts list rebuilds, so values worked out from the meetings know when to run again.
@@ -938,6 +939,7 @@ impl State {
             config,
             feature_error,
             selected: None,
+            notes_return: None,
             meetings,
             scan_errors,
             delete_recovery_failed: false,
@@ -1273,6 +1275,7 @@ impl State {
     }
 
     fn reset_navigation(&mut self) {
+        self.notes_return = None;
         self.notes_inspector = None;
         self.hex.setup_on_missing = false;
         self.leave_delete_view();
@@ -1332,6 +1335,36 @@ impl State {
             .sync(target.as_deref(), &self.store.root, self.scan_tx.as_ref())
     }
 
+    fn open_notes_row(&mut self, id: &str, tx: &mut Tx) {
+        self.select(id, tx);
+        if self.selected.as_deref() == Some(id) {
+            let id = id.to_owned();
+            tx.read_scroll_offset("list-scroll", move |s: &mut State, pos, _| {
+                s.notes_return = Some((id, pos.map_or([0.0; 2], |p| p.offset)));
+            });
+        }
+    }
+
+    fn back_to_notes(&mut self, tx: &mut Tx) {
+        self.return_to_list(tx, Self::go_meetings);
+    }
+
+    fn return_to_list(&mut self, tx: &mut Tx, navigate: fn(&mut Self)) {
+        let target = self.notes_return.take();
+        navigate(self);
+        if let Some((id, [x, y])) = target
+            && let Some(position) = self
+                .groups
+                .iter()
+                .flat_map(|g| &g.items)
+                .position(|item| self.meetings[item.index].id == id)
+        {
+            self.cursor = position;
+            tx.scroll_to_instant("list-scroll", x, y);
+            tx.focus_when_shown(format!("meeting-{id}"), true);
+        }
+    }
+
     pub fn select(&mut self, id: &str, tx: &mut Tx) {
         if self.launch_preview.is_some() {
             return;
@@ -1357,6 +1390,7 @@ impl State {
             return;
         }
         self.notes_inspector = None;
+        self.notes_return = None;
         self.selected = Some(id.to_string());
         self.ask_settings.saved_all = false;
         self.refresh_speaker_suggestions();
@@ -1433,7 +1467,11 @@ impl State {
             .row_at(self.cursor)
             .map(|i| self.meetings[i.index].id.clone())
         {
-            self.select(&id, tx);
+            if self.selected.is_none() {
+                self.open_notes_row(&id, tx);
+            } else {
+                self.select(&id, tx);
+            }
         }
     }
 
@@ -3374,7 +3412,7 @@ fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         }
         // Escape steps back from a meeting to the home list.
         Key::Escape if !home => {
-            s.reset_navigation();
+            s.return_to_list(tx, State::reset_navigation);
             true
         }
         _ => false,

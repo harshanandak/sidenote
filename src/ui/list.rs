@@ -407,7 +407,7 @@ fn home_row(
                     tx.blur();
                 }
             } else {
-                s.select(&id, tx);
+                s.open_notes_row(&id, tx);
             }
         });
     // The row action ("Try again", "Choose an agent", "Turn on Meeting summary",
@@ -2080,6 +2080,39 @@ mod tests {
         assert!(rt.state.page() == super::super::nav::Page::Home);
         assert!(rt.state.notes_inspector.is_none());
         assert!(rt.presented("notes-inspector").is_none());
+    }
+
+    fn assert_notes_focus_returns(back: impl FnOnce(&mut rune::Runtime<State>)) {
+        crate::test_paths::isolate();
+        let mut rt = render_home(home_state(trio_meetings()), 830.0);
+        settle(&mut rt);
+        let target = "meeting-1793955600000-2";
+        let focused = |rt: &rune::Runtime<State>| {
+            rt.elements()
+                .iter()
+                .any(|e| e.key.as_deref() == Some(target) && e.focused)
+        };
+        rt.update(|_, tx| tx.focus(target, true));
+        settle(&mut rt);
+        assert!(focused(&rt));
+        key(&mut rt, Key::Enter);
+        settle(&mut rt);
+        assert_eq!(rt.state.selected.as_deref(), Some("1793955600000-2"));
+        assert!(rt.presented(target).is_none());
+        back(&mut rt);
+        settle(&mut rt);
+        assert!(rt.state.selected.is_none());
+        assert!(focused(&rt));
+    }
+
+    #[test]
+    fn escape_returns_focus_to_the_opening_notes_row() {
+        assert_notes_focus_returns(|rt| key(rt, Key::Escape));
+    }
+
+    #[test]
+    fn back_to_notes_returns_focus_to_the_opening_row() {
+        assert_notes_focus_returns(|rt| tap(rt, "meeting-back"));
     }
 
     #[test]
