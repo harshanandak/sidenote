@@ -6,7 +6,7 @@ use rune::{
     el,
 };
 
-const PANE_WIDTH: f32 = 372.0;
+pub(in crate::ui) const PANE_WIDTH: f32 = 372.0;
 // Keep the existing split threshold for the usable page width after navigation.
 const SPLIT_WIDTH: f32 = 780.0;
 pub(in crate::ui) const ORDINARY_ASK_WIDTH: f32 = 640.0;

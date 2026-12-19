@@ -2741,6 +2741,9 @@ mod tests {
                 assert!(!rt.state.narrow.get() || !rt.state.sidebar_is_open());
                 settle(&mut rt);
                 tap(&mut rt, &format!("meeting-{INVENTED_MEETING_ID}"));
+                if width == 1334.0 {
+                    tap(&mut rt, "notes-inspector-open");
+                }
                 assert_eq!(rt.state.selected.as_deref(), Some(INVENTED_MEETING_ID));
                 assert!(rt.state.page() == Page::Meetings);
                 ensure_open(&mut rt);

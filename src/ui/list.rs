@@ -1,5 +1,7 @@
 //! The home page: every summarised meeting in one calm column, grouped by day, with the
 //! sidebar's project and device filters narrowing it.
+mod inspector;
+
 use super::{
     ListGroup, ListItem, State, ask,
     nav::Filter,
@@ -22,14 +24,18 @@ fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
-/// Who was there, else what kind of meeting it was, then what came out of it.
-pub(super) fn people_line(m: &Meeting) -> String {
-    let who = match m.summary.people.as_slice() {
+fn attendees(m: &Meeting) -> String {
+    match m.summary.people.as_slice() {
         [] => m.summary.kind.clone(),
         [a] => a.clone(),
         [a, b] => format!("{a}, {b}"),
         [a, b, rest @ ..] => format!("{a}, {b} and {} more", rest.len()),
-    };
+    }
+}
+
+/// Who was there, else what kind of meeting it was, then what came out of it.
+pub(super) fn people_line(m: &Meeting) -> String {
+    let who = attendees(m);
     let decided = m.points().filter(|p| p.kind == "decided").count();
     let mut parts = vec![who];
     if let Some(device) = &m.device {
@@ -84,6 +90,7 @@ fn search_key(s: &mut State, e: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
             s.move_cursor(1, tx)
         }
         Key::Enter => s.open_cursor(tx),
+        Key::Escape if s.notes_inspector.take().is_some() => {}
         Key::Escape => {
             clear_search(s);
             tx.blur();
@@ -313,7 +320,7 @@ fn home_row(
     k: &Kit,
     item: &ListItem,
     position: usize,
-    narrow: bool,
+    (narrow, wide): (bool, bool),
     p: Palette,
     layer: &mut Vec<El>,
 ) -> El {
@@ -392,7 +399,14 @@ fn home_row(
         .label(&m.title)
         .grow(1.0)
         .min_w(0.0)
-        .on_press(move |s: &mut State, tx: &mut rune::Tx| s.select(&id, tx));
+        .on_press(move |s: &mut State, tx: &mut rune::Tx| {
+            if wide {
+                s.cursor = position;
+                s.notes_inspector = Some(id.clone());
+            } else {
+                s.select(&id, tx);
+            }
+        });
     // The row action ("Try again", "Choose an agent", "Turn on Meeting summary",
     // "Use first 4 hours"). Same key, label and press in both layouts; only its
     // placement changes.
@@ -488,7 +502,9 @@ fn home_row(
         r = r.child(row().w_full().child(button));
     }
     let keyboard = (s.keyboard || !s.search.text.trim().is_empty()) && s.cursor == position;
-    if keyboard {
+    if wide && s.notes_inspector.as_deref() == Some(m.id.as_str()) {
+        r = r.fill(p.sel);
+    } else if keyboard {
         r = r.fill(p.chip);
     } else if hovered {
         r = r.fill(p.card).shadow(1.0, 2.0, p.shadow);
@@ -595,6 +611,7 @@ fn meetings_version(s: &State, narrow: bool, p: Palette) -> (u64, u64, u64) {
     let mut hash = super::theme::Fnv::new();
     hash.value(u64::from(narrow));
     hash.text(&s.search.text);
+    hash.text(s.notes_inspector.as_deref().unwrap_or_default());
     hash.value(s.meetings_view as u64);
     hash.value(s.meetings_facet as u64);
     for group in &s.groups {
@@ -662,7 +679,8 @@ pub fn home(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
         format!("{total}")
     };
     let today = chrono::Local::now().date_naive();
-    let wide = shell_is_wide();
+    let wide = inspector::wide();
+    let detail = wide.then(|| inspector::view(s, p)).flatten();
     let title = row()
         .key("meetings-title-row")
         .w_full()
@@ -670,7 +688,7 @@ pub fn home(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
         .gap(8.0)
         .child(text_title("Notes", PAGE_TITLE, p))
         .child(roles::meta(count, p))
-        .children(wide.then(|| {
+        .children((wide && detail.is_none()).then(|| {
             let (meetings, minutes, open) = this_week_stats(s, today);
             week_chip(meetings, minutes, open, p)
         }))
@@ -699,7 +717,7 @@ pub fn home(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
     if total == 0 {
         list_col = list_col.child(list_empty_state(s, p));
     } else {
-        let version = meetings_version(s, narrow, p);
+        let version = (meetings_version(s, narrow, p), wide);
         let kit = k.clone();
         list_col = list_col.child(
             col()
@@ -741,7 +759,8 @@ pub fn home(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
                             el().w(76.0)
                         };
                         let mut scratch = Vec::new();
-                        let body = home_row(s, &kit, item, position, narrow, p, &mut scratch);
+                        let body =
+                            home_row(s, &kit, item, position, (narrow, wide), p, &mut scratch);
                         row()
                             .w_full()
                             .items_start()
@@ -779,8 +798,11 @@ pub fn home(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
         pane = pane.child(notice_bar(note, p));
     }
     let ask = ask::overlay(s, k, p, "list-scroll", layer);
-    pane.child(ask::page_scroll(s, content, "list-scroll"))
-        .child(ask.pin(Some(0.0), None, Some(0.0), Some(0.0)))
+    let list = pane
+        .child(ask::page_scroll(s, content, "list-scroll"))
+        .child(ask.pin(Some(0.0), None, Some(0.0), Some(0.0)));
+    super::widgets::list_and_panel(list, detail, super::widgets::PANE_WIDTH, false, p)
+        .key("notes-split")
 }
 
 /// The key of the open title menu, so only one menu is ever open.
@@ -1950,6 +1972,67 @@ mod tests {
             .iter()
             .filter(|e| e.path.starts_with(&prefix))
             .collect()
+    }
+
+    #[test]
+    fn wide_note_selection_previews_then_opens() {
+        crate::test_paths::isolate();
+        let mut rt = render_home(home_state(trio_meetings()), 1320.0);
+        settle(&mut rt);
+        let target = "meeting-1793955600000-2";
+        tap(&mut rt, target);
+        assert!(rt.state.selected.is_none());
+        let drawer = rt.presented("notes-inspector").unwrap().0;
+        assert_eq!(drawer[1], rt.presented("meeting-pane").unwrap().0[1]);
+        assert!(drawer[0] + drawer[2] <= 1320.5);
+        let elements = rt.elements();
+        let find = |key: &str| {
+            elements
+                .iter()
+                .find(|e| e.key.as_deref() == Some(key))
+                .unwrap()
+        };
+        assert_eq!(
+            find("notes-inspector-title").text.as_deref(),
+            Some("Invented clover review")
+        );
+        let top = find(target).path.rsplit_once('/').unwrap().0;
+        let card = top.rsplit_once('/').unwrap().0;
+        assert_eq!(
+            elements.iter().find(|e| e.path == card).unwrap().fill,
+            super::super::theme::palette(true).sel
+        );
+        tap(&mut rt, "notes-inspector-open");
+        assert_eq!(rt.state.selected.as_deref(), Some("1793955600000-2"));
+        assert!(rt.state.notes_inspector.is_none());
+    }
+
+    #[test]
+    fn note_preview_dismisses_and_tracks_filtered_rows() {
+        crate::test_paths::isolate();
+        let mut rt = render_home(home_state(trio_meetings()), 1320.0);
+        settle(&mut rt);
+        let target = "meeting-1793955600000-1";
+        tap(&mut rt, target);
+        tap(&mut rt, "notes-inspector-close");
+        assert!(rt.presented("notes-inspector").is_none());
+        tap(&mut rt, target);
+        key(&mut rt, Key::Escape);
+        settle(&mut rt);
+        assert!(rt.presented("notes-inspector").is_none());
+        tap(&mut rt, target);
+        tap(&mut rt, "meetings-view-with-tasks");
+        assert!(rt.state.notes_inspector.is_none());
+        assert!(rt.presented("notes-inspector").is_none());
+    }
+
+    #[test]
+    fn phone_note_selection_opens_directly() {
+        crate::test_paths::isolate();
+        let mut rt = render_home(home_state(trio_meetings()), 390.0);
+        tap(&mut rt, "meeting-1793955600000-1");
+        assert_eq!(rt.state.selected.as_deref(), Some("1793955600000-1"));
+        assert!(rt.presented("notes-inspector").is_none());
     }
 
     fn tap(rt: &mut rune::Runtime<State>, key: &str) {

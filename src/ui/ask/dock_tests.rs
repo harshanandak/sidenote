@@ -140,6 +140,7 @@ fn reading_ask_focus_layer_has_prompt_and_history_actions() {
     let mut rt = home((1334.0, 900.0));
     click(&mut rt, "nav-meetings");
     click(&mut rt, &format!("meeting-{id}"));
+    click(&mut rt, "notes-inspector-open");
     rt.update(|s, _| {
         s.saved.messages.push(sidenote::core::Message {
             role: "assistant".into(),
