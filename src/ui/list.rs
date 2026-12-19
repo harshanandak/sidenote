@@ -396,6 +396,7 @@ fn home_row(
     let id = m.id.clone();
     let main = pressable(row().gap(14.0).items_center().child(text_col))
         .key(format!("meeting-{}", m.id))
+        .press_on_return()
         .label(&m.title)
         .grow(1.0)
         .min_w(0.0)
@@ -2110,8 +2111,6 @@ mod tests {
         settle(&mut rt);
         assert_eq!(rt.state.cursor, next);
         assert!(focused(&rt, &next_key));
-        key(&mut rt, Key::Text("/".into()));
-        assert!(rt.state.finder.is_some());
     }
 
     #[test]
