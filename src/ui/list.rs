@@ -2125,7 +2125,10 @@ mod tests {
 
     #[test]
     fn slash_in_notes_search_is_typed_without_opening_finder() {
-        let mut rt = focused_notes_list("search");
+        crate::test_paths::isolate();
+        let mut rt = render_home(home_state(trio_meetings()), 1334.0);
+        tap(&mut rt, "search");
+        assert!(rt.state.search.focused);
         key(&mut rt, Key::Text("/".into()));
         settle(&mut rt);
         assert_eq!(rt.state.search.text, "/");
