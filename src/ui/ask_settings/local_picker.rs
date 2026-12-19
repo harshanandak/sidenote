@@ -135,7 +135,6 @@ pub(in crate::ui) fn rows(s: &State, p: Palette) -> Vec<El> {
         ),
     };
     let retry_label = if busy { "Checking…" } else { "Try again" };
-    // Keep keyboard focus in this pane. LocalPicker::start ignores repeated presses.
     let retry_button =
         widgets::button(retry_label, FOCUS_KEY, ButtonRole::Secondary, p).on_press(retry);
     let auto = widgets::button(

@@ -123,7 +123,6 @@ fn read_catalog(reader: impl Read, current: Option<&str>) -> Result<Vec<String>,
         .collect();
     ids.sort_unstable();
     ids.dedup();
-    // Reserve the last slot only for an ID the service actually returned and we validated.
     if let Some(current) = current
         && let Ok(index) = ids.binary_search_by(|id| id.as_str().cmp(current))
         && index >= MAX_MODELS
