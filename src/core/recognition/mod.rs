@@ -162,7 +162,7 @@ pub fn collect_signals(
 }
 
 /// Refresh only the device-local suggestions, leaving ambiguous domains unresolved.
-pub(crate) fn refresh_cache(
+pub fn refresh_cache(
     state: &Path,
     meetings: &[Meeting],
     graph: &GraphSnapshot,
