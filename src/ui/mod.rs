@@ -2669,9 +2669,14 @@ impl State {
             return false;
         }
         let mut changed = self.apply_relay_read(result.read);
-        if let Some(affiliations) = result.affiliations {
-            changed |= self.people.affiliations != affiliations;
+        if let Some(affiliations) = result.affiliations
+            && self.people.affiliations != affiliations
+        {
             self.people.affiliations = affiliations;
+            if self.meetings_view != list::MeetingsView::All {
+                self.refresh_list();
+            }
+            changed = true;
         }
         changed
     }

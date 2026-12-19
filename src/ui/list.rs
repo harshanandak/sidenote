@@ -2403,6 +2403,35 @@ mod tests {
     }
 
     #[test]
+    fn relay_roster_resolves_first_name_in_active_mine_view() {
+        use crate::ui::refresh::{RelayRead, RelayResult};
+
+        crate::test_paths::isolate();
+        let mut meetings = solo_meeting();
+        meetings[0].summary.people = vec!["Casey".into()];
+        let mut state = home_state(meetings);
+        state.tasks.teams = core::Teams::default();
+        state.people.affiliations = core::people::Affiliations::identity(&state.config);
+        state.people.affiliations.your_name = "Casey Morgan".into();
+        state.set_meetings_view(MeetingsView::Mine);
+        assert_eq!(state.row_count(), 0);
+
+        let mut affiliations = core::people::Affiliations::with_roster(
+            &state.config,
+            "| Person | Role |\n|---|---|\n| Casey | Designer |",
+        );
+        affiliations.your_name = "Casey Morgan".into();
+        assert!(state.apply_relay_result(RelayResult {
+            generation: core::mutation_generation(),
+            options: state.refresh_options(),
+            read: RelayRead::default(),
+            affiliations: Some(affiliations),
+        }));
+        assert!(state.meetings_view == MeetingsView::Mine);
+        assert_eq!(state.row_count(), 1);
+    }
+
+    #[test]
     fn ownership_combines_with_tasks_and_search() {
         crate::test_paths::isolate();
         let mut meetings = trio_meetings();
