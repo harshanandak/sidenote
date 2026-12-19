@@ -179,19 +179,22 @@ impl State {
         let lines = core::parse_transcript(&text);
         let bound = speaker_labels::bound_speakers(&m.folder);
         first_unbound(rows, &bound).find_map(|raw| {
-            let index = lines.iter().position(|l| l.who == raw)?;
-            let line = m.lines.get(index)?;
-            let second = line.seconds?;
-            if !unnamed(&line.who)
-                || speaker_labels::line_target(m, index)?
-                    .raw_speaker
-                    .as_deref()
-                    != Some(raw)
-                || speaker_labels::person_id(&m.folder, Some(second), Some(raw), &line.who)
-                    .is_some()
-            {
-                return None;
-            }
+            let (index, second) = lines
+                .iter()
+                .enumerate()
+                .filter(|(_, l)| l.who == raw)
+                .find_map(|(index, _)| {
+                    let line = m.lines.get(index)?;
+                    let second = line.seconds?;
+                    (unnamed(&line.who)
+                        && speaker_labels::person_id(&m.folder, Some(second), Some(raw), &line.who)
+                            .is_none()
+                        && speaker_labels::line_target(m, index)?
+                            .raw_speaker
+                            .as_deref()
+                            == Some(raw))
+                    .then_some((index, second))
+                })?;
             let (_, name, _) = self.ranked_for(rows, raw).into_iter().next()?;
             Some(Hint {
                 index,
