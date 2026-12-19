@@ -4069,10 +4069,15 @@ fn ask_card_model_chip_opens_the_picker_above_the_card() {
         return;
     }
     use sidenote::core::provider::{LOCAL_URL, OPENROUTER_URL};
-    for (base, mut rt) in [LOCAL_URL, OPENROUTER_URL]
-        .into_iter()
-        .flat_map(|base| ask_card_pages().map(move |(rt, _)| (base, rt)))
-    {
+    for base in [LOCAL_URL, OPENROUTER_URL] {
+        check_ask_card_model_picker(base);
+    }
+}
+
+/// Keep the full runtime out of nested provider iterator adapters on debug builds.
+fn check_ask_card_model_picker(base: &str) {
+    use sidenote::core::provider::LOCAL_URL;
+    for (mut rt, _) in ask_card_pages() {
         let mut runner = core::list_runners()
             .unwrap()
             .into_iter()
