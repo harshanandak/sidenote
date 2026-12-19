@@ -362,7 +362,55 @@ pub(crate) struct Snapshot {
 fn stamp_key(directory: &fs::File, files: &[(&'static str, &String)]) -> io::Result<String> {
     Ok(format!("{}:{:?}", stamp(directory, true)?, files))
 }
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct EligibilityStamp {
+    pub dir: String,
+    pub manifest: String,
+    pub transcript: Option<(&'static str, String)>,
+}
+
 impl Snapshot {
+    fn dir_stamp(file: &fs::File) -> io::Result<String> {
+        #[cfg(unix)]
+        {
+            stamp(file, true)
+        }
+        #[cfg(windows)]
+        {
+            Ok(format!("{:?}:{}", file_id(file)?, stamp(file, true)?))
+        }
+    }
+
+    pub(crate) fn dir_identity(folder: &Path) -> io::Result<String> {
+        let directory = Directory::open(folder)?;
+        Self::dir_stamp(&directory.base)
+    }
+
+    pub(crate) fn eligibility_stamp_matches(
+        folder: &Path,
+        expected: &EligibilityStamp,
+    ) -> io::Result<bool> {
+        let mut directory = Directory::open(folder)?;
+        if Self::dir_stamp(&directory.base)? != expected.dir {
+            return Ok(false);
+        }
+        let Some(manifest) = directory.open_file("manifest.json", false)? else {
+            return Ok(false);
+        };
+        if Self::stamp(&manifest)? != expected.manifest {
+            return Ok(false);
+        }
+        if let Some((name, expected_tx)) = &expected.transcript {
+            let Some(transcript) = directory.open_file(name, false)? else {
+                return Ok(false);
+            };
+            if Self::stamp(&transcript)? != *expected_tx {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     pub(crate) fn stamp(file: &fs::File) -> io::Result<String> {
         let stamp = stamp(file, false)?;
         #[cfg(windows)]
@@ -430,6 +478,12 @@ impl Snapshot {
         Self::capture_directory(Directory::open(folder)?)
     }
     pub(crate) fn capture_eligibility(folder: &Path) -> io::Result<Option<(Vec<u8>, Vec<u8>)>> {
+        Self::capture_eligibility_stamped(folder).map(|(captured, _)| captured)
+    }
+
+    pub(crate) fn capture_eligibility_stamped(
+        folder: &Path,
+    ) -> io::Result<(Option<(Vec<u8>, Vec<u8>)>, EligibilityStamp)> {
         let mut snapshot = Self {
             directory: Directory::open(folder)?,
             files: Vec::new(),
@@ -437,23 +491,43 @@ impl Snapshot {
             transcript: Vec::new(),
             windows: serde_json::Value::Null,
         };
+        let dir = Self::dir_stamp(&snapshot.directory.base)?;
         snapshot
             .add("manifest.json", 1024 * 1024)?
             .ok_or_else(invalid)?;
+        let manifest_stamp = Self::stamp(&snapshot.files[0].file)?;
         let manifest = snapshot.bytes(0)?;
         if !crate::core::recording_guard::manifest_needs_transcript(&manifest) {
-            return Ok(None);
+            return Ok((
+                None,
+                EligibilityStamp {
+                    dir,
+                    manifest: manifest_stamp,
+                    transcript: None,
+                },
+            ));
         }
-        if snapshot
+        let tx_name = if snapshot
             .add("hex-original/transcript.ndjson", JSON_MAX)?
-            .is_none()
+            .is_some()
         {
+            "hex-original/transcript.ndjson"
+        } else {
             snapshot
                 .add("transcript.ndjson", JSON_MAX)?
                 .ok_or_else(invalid)?;
-        }
+            "transcript.ndjson"
+        };
+        let tx_stamp = Self::stamp(&snapshot.files[1].file)?;
         let transcript = snapshot.bytes(1)?;
-        Ok(Some((manifest, transcript)))
+        Ok((
+            Some((manifest, transcript)),
+            EligibilityStamp {
+                dir,
+                manifest: manifest_stamp,
+                transcript: Some((tx_name, tx_stamp)),
+            },
+        ))
     }
     fn capture_directory(directory: Directory) -> io::Result<Self> {
         let mut snapshot = Self {

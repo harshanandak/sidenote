@@ -7,10 +7,15 @@ use std::{
     fs,
     io::{self, BufRead, Read},
     path::{Path, PathBuf},
-    sync::{LazyLock, Mutex},
+    sync::{
+        LazyLock, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
-static UNKNOWN: Mutex<BTreeMap<PathBuf, (String, String)>> = Mutex::new(BTreeMap::new());
+static CLASSIFIED: Mutex<BTreeMap<PathBuf, (String, String, Eligibility)>> =
+    Mutex::new(BTreeMap::new());
+static INPUT_GENERATION: AtomicU64 = AtomicU64::new(0);
 
 pub const EXPLANATION: &str =
     "Short recordings (under 30 seconds or 25 words) are hidden and not processed.";
@@ -34,6 +39,10 @@ struct State {
 thread_local! {
     pub(in crate::core) static BEFORE_GUARD_LOCK: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::Cell::new(None) };
+    static BEFORE_CLASSIFY: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::Cell::new(None) };
+    static AFTER_CLASSIFY: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::Cell::new(None) };
 }
 fn valid_id(id: &str) -> bool {
     !id.is_empty()
@@ -45,20 +54,31 @@ fn state_path(root: &Path, id: &str) -> PathBuf {
     root.join("local/recording-guard")
         .join(format!("{id}.json"))
 }
+fn invalidate(path: &Path) {
+    INPUT_GENERATION.fetch_add(1, Ordering::AcqRel);
+    CLASSIFIED.lock().unwrap().remove(path);
+}
+#[cfg(test)]
 fn classify(folder: &Path) -> Eligibility {
     classify_input(folder).unwrap_or(Eligibility::Unknown)
 }
 fn classify_input(folder: &Path) -> io::Result<Eligibility> {
+    classify_input_stamped(folder).map(|(result, _)| result)
+}
+fn classify_input_stamped(
+    folder: &Path,
+) -> io::Result<(Eligibility, super::meeting_router::inputs::EligibilityStamp)> {
     let _stage = super::idle_pass::Span::begin("eligibility");
-    let Some((manifest, transcript)) =
-        super::meeting_router::inputs::Snapshot::capture_eligibility(folder)?
-    else {
-        return Ok(Eligibility::Unknown);
+    let (captured, stamp) =
+        super::meeting_router::inputs::Snapshot::capture_eligibility_stamped(folder)?;
+    let Some((manifest, transcript)) = captured else {
+        return Ok((Eligibility::Unknown, stamp));
     };
-    Ok(
+    Ok((
         classify_reader(&manifest, &mut io::Cursor::new(&transcript))
             .unwrap_or(Eligibility::Unknown),
-    )
+        stamp,
+    ))
 }
 pub(crate) fn manifest_needs_transcript(raw: &[u8]) -> bool {
     let Ok(manifest) = serde_json::from_slice::<serde_json::Value>(
@@ -71,16 +91,21 @@ pub(crate) fn manifest_needs_transcript(raw: &[u8]) -> bool {
             .as_f64()
             .is_some_and(|d| d.is_finite() && d >= 0.0)
 }
-fn cache_unknown(path: PathBuf, key: (String, String)) {
-    let mut cache = UNKNOWN.lock().unwrap();
+fn cache_classification(path: PathBuf, key: (String, String), result: Eligibility) {
+    let mut cache = CLASSIFIED.lock().unwrap();
     if cache.len() >= super::file_reads::ENTRIES_MAX {
         cache.clear();
     }
-    cache.insert(path, key);
+    cache.insert(path, (key.0, key.1, result));
+}
+fn cached_classification(path: &Path, key: &Option<(String, String)>) -> Option<Eligibility> {
+    let (input, state) = key.as_ref()?;
+    let cache = CLASSIFIED.lock().unwrap();
+    let (cached_input, cached_state, result) = cache.get(path)?;
+    (cached_input == input && cached_state == state).then_some(*result)
 }
 fn is_cached_unknown(path: &Path, key: &Option<(String, String)>) -> bool {
-    key.as_ref()
-        .is_some_and(|key| UNKNOWN.lock().unwrap().get(path) == Some(key))
+    cached_classification(path, key) == Some(Eligibility::Unknown)
 }
 fn classify_reader(raw: &[u8], reader: &mut impl BufRead) -> Option<Eligibility> {
     let manifest: serde_json::Value =
@@ -142,61 +167,151 @@ pub fn eligibility(root: &Path, meetings: &Path, id: &str) -> io::Result<Eligibi
     let Some(_recycle) = super::meeting_delete::claim_write(root, id)? else {
         return Ok(Eligibility::Unknown);
     };
-    let revision = super::recording_source::revision::input(&meetings.join(id)).ok();
+    let folder = meetings.join(id);
+    let revision = super::recording_source::revision::input(&folder).ok();
     let path = state_path(root, id);
-    let unknown_key = revision.clone().zip(revision::file(&path).ok());
-    if unknown_key
-        .as_ref()
-        .is_some_and(|key| UNKNOWN.lock().unwrap().get(&path) == Some(key))
-    {
-        return Ok(Eligibility::Unknown);
+    let initial_state_rev = revision::file(&path).ok();
+    let initial_key = revision.clone().zip(initial_state_rev.clone());
+    if let Some(cached) = cached_classification(&path, &initial_key) {
+        return Ok(cached);
     }
+    let gen_before_read = INPUT_GENERATION.load(Ordering::Acquire);
     let state: State = store_io::read(&path)?;
     if revision.is_some() && state.input_revision == revision {
-        return Ok(if state.kept || !state.short {
+        let result = if state.kept || !state.short {
             Eligibility::Eligible
         } else {
             Eligibility::Short
-        });
+        };
+        if let Some(key) = initial_key
+            && INPUT_GENERATION.load(Ordering::Acquire) == gen_before_read
+            && revision::file(&path).ok().as_deref() == Some(key.1.as_str())
+            && revision::input(&folder).ok().as_deref() == Some(key.0.as_str())
+        {
+            cache_classification(path, key, result);
+        }
+        return Ok(result);
     }
     if super::paths::read_only() && state.input_revision != revision {
-        let result = classify(&meetings.join(id));
-        return Ok(if state.kept && result != Eligibility::Unknown {
+        let gen_before = INPUT_GENERATION.load(Ordering::Acquire);
+        let pre_rev = revision::input(&folder).ok();
+        let pre_dir = super::meeting_router::inputs::Snapshot::dir_identity(&folder).ok();
+        #[cfg(test)]
+        if let Some(hook) = BEFORE_CLASSIFY.take() {
+            hook();
+        }
+        let classification = classify_input_stamped(&folder);
+        #[cfg(test)]
+        if let Some(hook) = AFTER_CLASSIFY.take() {
+            hook();
+        }
+        let post_rev = revision::input(&folder).ok();
+        let post_gen = INPUT_GENERATION.load(Ordering::Acquire);
+        let stable = classification.as_ref().ok().is_some_and(|(_, stamp)| {
+            post_gen == gen_before
+                && pre_rev.is_some()
+                && pre_rev == post_rev
+                && pre_dir.as_deref() == Some(stamp.dir.as_str())
+                && super::meeting_router::inputs::Snapshot::eligibility_stamp_matches(
+                    &folder, stamp,
+                )
+                .unwrap_or(false)
+        });
+        let classified = classification
+            .map(|(result, _)| result)
+            .unwrap_or(Eligibility::Unknown);
+        let result = if state.kept && classified != Eligibility::Unknown {
             Eligibility::Eligible
         } else {
-            result
-        });
+            classified
+        };
+        if stable
+            && let Some(input_rev) = pre_rev
+            && let Some(state_rev) = initial_state_rev
+            && revision::file(&path).ok().as_deref() == Some(state_rev.as_str())
+        {
+            cache_classification(path, (input_rev, state_rev), result);
+        }
+        return Ok(result);
     }
+    let mut cache_state_rev = initial_state_rev;
     if state.short && state.input_revision != revision {
         let _lock = store_io::lock(&path.with_extension("lock"))?;
         let mut state: State = store_io::read(&path)?;
         state.short = false;
         state.input_revision = None;
         store_io::write(&path, &state)?;
+        invalidate(&path);
+        cache_state_rev = revision::file(&path).ok();
     }
-    let classification = classify_input(&meetings.join(id));
-    let cacheable = classification.is_ok();
-    let (result, _) = apply_eligibility(
-        root,
-        id,
-        classification.unwrap_or(Eligibility::Unknown),
-        None,
-        true,
-    )?;
+    let gen_before = INPUT_GENERATION.load(Ordering::Acquire);
+    let pre_rev = revision::input(&folder).ok();
+    let pre_dir = super::meeting_router::inputs::Snapshot::dir_identity(&folder).ok();
+    #[cfg(test)]
+    if let Some(hook) = BEFORE_CLASSIFY.take() {
+        hook();
+    }
+    let classification = classify_input_stamped(&folder);
+    #[cfg(test)]
+    if let Some(hook) = AFTER_CLASSIFY.take() {
+        hook();
+    }
+    let post_rev = revision::input(&folder).ok();
+    let post_gen = INPUT_GENERATION.load(Ordering::Acquire);
+    let stable = classification.as_ref().ok().is_some_and(|(_, stamp)| {
+        post_gen == gen_before
+            && pre_rev.is_some()
+            && pre_rev == post_rev
+            && pre_dir.as_deref() == Some(stamp.dir.as_str())
+            && super::meeting_router::inputs::Snapshot::eligibility_stamp_matches(&folder, stamp)
+                .unwrap_or(false)
+    });
+    let classified = classification
+        .map(|(result, _)| result)
+        .unwrap_or(Eligibility::Unknown);
+    let (result, wrote_guard) = apply_eligibility(root, id, classified, None, true)?;
+    if wrote_guard {
+        cache_state_rev = revision::file(&path).ok();
+    }
     if result != Eligibility::Unknown
-        && state.input_revision != revision
+        && stable
+        && state.input_revision != pre_rev
         && !super::paths::read_only()
     {
         let _lock = store_io::lock(&path.with_extension("lock"))?;
-        let mut state: State = store_io::read(&path)?;
-        state.input_revision = revision;
-        store_io::write(&path, &state)?;
+        let mut current: State = store_io::read(&path)?;
+        if !current.kept || result != Eligibility::Short {
+            current.input_revision = pre_rev.clone();
+            store_io::write(&path, &current)?;
+            invalidate(&path);
+            cache_state_rev = revision::file(&path).ok();
+        }
     }
-    if cacheable
-        && result == Eligibility::Unknown
-        && let Some(key) = unknown_key
+    let gen_after_writes = INPUT_GENERATION.load(Ordering::Acquire);
+    if stable
+        && let Some(input_rev) = pre_rev
+        && let Some(expected_state_rev) = cache_state_rev
+        && let Ok(_lock) = store_io::lock(&path.with_extension("lock"))
+        && INPUT_GENERATION.load(Ordering::Acquire) == gen_after_writes
+        && let (Ok(now_state_rev), Ok(now_state), Ok(now_input_rev)) = (
+            revision::file(&path),
+            store_io::read::<State>(&path),
+            revision::input(&folder),
+        )
+        && now_state_rev == expected_state_rev
+        && now_input_rev == input_rev
     {
-        cache_unknown(path, key);
+        let consistent = if now_state.kept {
+            result != Eligibility::Short
+        } else if now_state.short && now_state.input_revision.as_deref() == Some(input_rev.as_str())
+        {
+            result == Eligibility::Short
+        } else {
+            result == classified
+        };
+        if consistent {
+            cache_classification(path, (input_rev, now_state_rev), result);
+        }
     }
     Ok(result)
 }
@@ -292,6 +407,8 @@ fn apply_eligibility(
                 state.input_revision = Some(revision.into());
             }
             store_io::write(&path, &state)?;
+            invalidate(&path);
+            return Ok((result, true));
         }
     }
     Ok((result, false))
@@ -361,7 +478,7 @@ pub fn hidden(root: &Path, folder: &Path, id: &str) -> bool {
         }
         Ok(Eligibility::Unknown) => {
             if let Some(key) = unknown_key {
-                cache_unknown(path, key);
+                cache_classification(path, key, Eligibility::Unknown);
             }
             super::file_reads::cache_eligibility(folder, Eligibility::Unknown);
             false
@@ -513,7 +630,7 @@ pub fn short_recordings(root: &Path, meetings: &Path) -> io::Result<Vec<ShortRec
                 if !state.short
                     && let Some(key) = unknown_key
                 {
-                    cache_unknown(path, key);
+                    cache_classification(path, key, Eligibility::Unknown);
                 }
                 continue;
             };
@@ -531,7 +648,7 @@ pub fn short_recordings(root: &Path, meetings: &Path) -> io::Result<Vec<ShortRec
                 && !state.short
                 && let Some(key) = unknown_key
             {
-                cache_unknown(path, key);
+                cache_classification(path, key, Eligibility::Unknown);
             }
             if result != Eligibility::Short {
                 continue;
@@ -553,11 +670,14 @@ pub fn keep_in(root: &Path, id: &str) -> io::Result<()> {
     let _lock = store_io::lock(&path.with_extension("lock"))?;
     let mut state: State = store_io::read(&path)?;
     if state.kept {
+        invalidate(&path);
         return Ok(());
     }
     state.short = false;
     state.kept = true;
-    store_io::write(&path, &state)
+    store_io::write(&path, &state)?;
+    invalidate(&path);
+    Ok(())
 }
 pub fn is_kept(root: &Path, id: &str) -> bool {
     valid_id(id) && store_io::read::<State>(&state_path(root, id)).is_ok_and(|s| s.kept)
@@ -1055,5 +1175,256 @@ mod tests {
             after_hidden
         );
         drop(scope);
+    }
+
+    #[test]
+    fn unchanged_eligible_guard_caches_in_memory_without_rereading_inputs() {
+        let root = fixture();
+        let meetings = root.join("meetings");
+        write(&root, serde_json::json!(30000), &"Synthetic ".repeat(25));
+        assert_eq!(
+            eligibility(&root, &meetings, ID).unwrap(),
+            Eligibility::Eligible
+        );
+        assert!(
+            CLASSIFIED
+                .lock()
+                .unwrap()
+                .contains_key(&state_path(&root, ID))
+        );
+        let reads = super::super::meeting_router::inputs::body_reads();
+        assert_eq!(
+            eligibility(&root, &meetings, ID).unwrap(),
+            Eligibility::Eligible
+        );
+        assert_eq!(super::super::meeting_router::inputs::body_reads(), reads);
+        fs::write(
+            meetings.join(ID).join("transcript.ndjson"),
+            b"invalid synthetic JSON",
+        )
+        .unwrap();
+        assert_eq!(
+            eligibility(&root, &meetings, ID).unwrap(),
+            Eligibility::Unknown
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn aba_folder_swap_during_classification_is_not_cached_under_original_revision() {
+        let root = fixture();
+        let meetings = root.join("meetings");
+        let target = meetings.join(ID);
+        let backup = root.join("folder-a-backup");
+        let swapped = root.join("folder-b");
+        write(&root, serde_json::json!(60000), &"Eligible ".repeat(30));
+        fs::create_dir_all(&swapped).unwrap();
+        fs::write(
+            swapped.join("manifest.json"),
+            serde_json::json!({"status":"complete","duration_ms":10000,"created_at_ms":1793946600000_i64}).to_string(),
+        )
+        .unwrap();
+        fs::write(
+            swapped.join("transcript.ndjson"),
+            serde_json::json!({"text": "Short ".repeat(30)}).to_string(),
+        )
+        .unwrap();
+        let rev_a = revision::input(&target).unwrap();
+
+        BEFORE_CLASSIFY.set(Some(Box::new({
+            let target = target.clone();
+            let backup = backup.clone();
+            let swapped = swapped.clone();
+            move || {
+                fs::rename(&target, &backup).unwrap();
+                fs::rename(&swapped, &target).unwrap();
+            }
+        })));
+        AFTER_CLASSIFY.set(Some(Box::new({
+            let target = target.clone();
+            let backup = backup.clone();
+            let swapped = swapped.clone();
+            move || {
+                fs::rename(&target, &swapped).unwrap();
+                fs::rename(&backup, &target).unwrap();
+            }
+        })));
+
+        let first = eligibility(&root, &meetings, ID).unwrap();
+        assert_eq!(first, Eligibility::Short);
+        assert!(
+            !CLASSIFIED
+                .lock()
+                .unwrap()
+                .contains_key(&state_path(&root, ID)),
+            "ABA swapped classification must not be cached under folder A's revision"
+        );
+        assert_eq!(
+            receipt_at(&root, ID, &rev_a),
+            None,
+            "ABA swapped classification must not persist folder A's input revision"
+        );
+        assert_eq!(
+            eligibility(&root, &meetings, ID).unwrap(),
+            Eligibility::Eligible
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn stale_short_clear_to_unknown_caches_immediately_without_extra_reread() {
+        let root = fixture();
+        let meetings = root.join("meetings");
+        write(&root, serde_json::json!(2000), &"Synthetic ".repeat(25));
+        assert_eq!(
+            eligibility(&root, &meetings, ID).unwrap(),
+            Eligibility::Short
+        );
+        write(&root, serde_json::Value::Null, &"Unfinished ".repeat(31));
+        assert_eq!(
+            eligibility(&root, &meetings, ID).unwrap(),
+            Eligibility::Unknown
+        );
+        let reads = super::super::meeting_router::inputs::body_reads();
+        assert_eq!(
+            eligibility(&root, &meetings, ID).unwrap(),
+            Eligibility::Unknown
+        );
+        assert_eq!(
+            super::super::meeting_router::inputs::body_reads(),
+            reads,
+            "Unknown after stale-short clear must reuse post-write state revision on the next tick"
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn keep_in_and_captured_write_invalidate_the_eligibility_cache() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let meetings = root.join("meetings");
+        fs::create_dir_all(meetings.join(ID)).unwrap();
+        write(root, serde_json::json!(30000), &"Synthetic ".repeat(25));
+        assert_eq!(
+            eligibility(root, &meetings, ID).unwrap(),
+            Eligibility::Eligible
+        );
+        assert!(
+            CLASSIFIED
+                .lock()
+                .unwrap()
+                .contains_key(&state_path(root, ID))
+        );
+        keep_in(root, ID).unwrap();
+        assert!(
+            !CLASSIFIED
+                .lock()
+                .unwrap()
+                .contains_key(&state_path(root, ID)),
+            "keep_in must invalidate cached eligibility"
+        );
+        assert_eq!(
+            eligibility(root, &meetings, ID).unwrap(),
+            Eligibility::Eligible
+        );
+        assert!(
+            CLASSIFIED
+                .lock()
+                .unwrap()
+                .contains_key(&state_path(root, ID))
+        );
+        keep_in(root, ID).unwrap();
+        assert!(
+            !CLASSIFIED
+                .lock()
+                .unwrap()
+                .contains_key(&state_path(root, ID)),
+            "already-kept keep_in must still invalidate cached eligibility"
+        );
+
+        let other = "1793946600000-456";
+        fs::create_dir_all(meetings.join(other)).unwrap();
+        fs::write(
+            meetings.join(other).join("manifest.json"),
+            serde_json::json!({"status":"complete","duration_ms":30000,"created_at_ms":1793946600000_i64}).to_string(),
+        )
+        .unwrap();
+        fs::write(
+            meetings.join(other).join("transcript.ndjson"),
+            serde_json::json!({"text": "Synthetic ".repeat(25)}).to_string(),
+        )
+        .unwrap();
+        assert_eq!(
+            eligibility(root, &meetings, other).unwrap(),
+            Eligibility::Eligible
+        );
+        assert!(
+            CLASSIFIED
+                .lock()
+                .unwrap()
+                .contains_key(&state_path(root, other))
+        );
+        let short = br#"{"status":"complete","duration_ms":20000}"#;
+        let speech = serde_json::json!({"text": "Synthetic ".repeat(25)}).to_string();
+        assert_eq!(
+            eligibility_captured(root, other, short, speech.as_bytes(), Some("captured")).unwrap(),
+            Eligibility::Short
+        );
+        assert!(
+            !CLASSIFIED
+                .lock()
+                .unwrap()
+                .contains_key(&state_path(root, other)),
+            "captured guard write must invalidate cached eligibility"
+        );
+    }
+
+    #[test]
+    fn corpus_idle_tick_does_not_reread_unchanged_inputs() {
+        let root = tempfile::tempdir().unwrap();
+        let meetings = root.path().join("meetings");
+        let ids: Vec<String> = (0..12)
+            .map(|i| format!("1793946600{:03}-1", i + 1))
+            .collect();
+        for (i, id) in ids.iter().enumerate() {
+            let folder = meetings.join(id);
+            fs::create_dir_all(&folder).unwrap();
+            let duration = match i % 3 {
+                0 => serde_json::json!(60000),
+                1 => serde_json::json!(10000),
+                _ => serde_json::Value::Null,
+            };
+            fs::write(
+                folder.join("manifest.json"),
+                serde_json::json!({"status":"complete","duration_ms":duration,"created_at_ms":1793946600000_i64}).to_string(),
+            )
+            .unwrap();
+            fs::write(
+                folder.join("transcript.ndjson"),
+                serde_json::json!({"text": "Synthetic ".repeat(30)}).to_string(),
+            )
+            .unwrap();
+        }
+        for (i, id) in ids.iter().enumerate() {
+            let expected = match i % 3 {
+                0 => Eligibility::Eligible,
+                1 => Eligibility::Short,
+                _ => Eligibility::Unknown,
+            };
+            assert_eq!(eligibility(root.path(), &meetings, id).unwrap(), expected);
+        }
+        let reads_before = super::super::meeting_router::inputs::body_reads();
+        for (i, id) in ids.iter().enumerate() {
+            let expected = match i % 3 {
+                0 => Eligibility::Eligible,
+                1 => Eligibility::Short,
+                _ => Eligibility::Unknown,
+            };
+            assert_eq!(eligibility(root.path(), &meetings, id).unwrap(), expected);
+        }
+        assert_eq!(
+            super::super::meeting_router::inputs::body_reads(),
+            reads_before
+        );
     }
 }
