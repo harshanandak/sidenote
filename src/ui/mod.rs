@@ -362,7 +362,8 @@ pub struct State {
     transcribe: meeting::transcribe_again::TranscribeUi,
     pub people: people::PeopleUi,
     pub companies: companies::CompanyUi,
-    pub hub: nav::HubNav,
+    // Debug builds move Runtime<State> through nested iterators on a limited stack.
+    pub hub: Box<nav::HubNav>,
     pub sidebar_mode: core::SidebarMode,
     sidebar_swipe: nav::SidebarSwipe,
     pub projects_page: projects_page::ProjectsPageUi,
@@ -884,7 +885,7 @@ impl State {
             transcribe: Default::default(),
             people,
             companies,
-            hub: nav::HubNav::default(),
+            hub: Box::default(),
             sidebar_mode: prefs.sidebar_mode,
             sidebar_swipe: nav::SidebarSwipe::default(),
             projects_page: projects_page::ProjectsPageUi::default(),
