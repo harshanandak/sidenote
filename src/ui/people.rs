@@ -193,7 +193,6 @@ impl PeopleUi {
         }
         let mut live = BTreeSet::from([UNASSIGNED_KEY.to_owned(), String::new()]);
         live.extend(teams.teams.iter().map(|t| team_group_key(&t.id, &t.name)));
-        // Only Team-grouping keys can go stale here; other groupings own their own namespaces.
         let keep = |key: &String| {
             !(key.starts_with("id-") || key.starts_with("name-")) || live.contains(key)
         };
