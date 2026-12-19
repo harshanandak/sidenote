@@ -544,7 +544,11 @@ impl State {
                 if let Some(overrides) = snapshot.reloaded_overrides {
                     self.tasks.overrides = overrides;
                 }
+                let first_tasks = self.tasks.all.is_empty();
                 self.tasks.all = snapshot.all_tasks;
+                if first_tasks && self.config.features.daily_check && self.config.features.memory {
+                    self.refresh_diary();
+                }
                 self.tasks.items = if self.tasks.diary_filter.is_some() || self.tasks.show_cleared {
                     self.tasks.all.clone()
                 } else {

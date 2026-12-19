@@ -778,7 +778,13 @@ pub(super) fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec
         .grow(1.0)
         .min_h(0.0)
         .min_w(0.0)
-        .children(s.notice.as_deref().map(|note| notice_bar(note, p)))
+        .children(
+            s.check
+                .notice
+                .as_deref()
+                .or(s.notice.as_deref())
+                .map(|note| notice_bar(note, p)),
+        )
         .child(ask::page_scroll(s, body, "home-scroll"))
         .child(ask::overlay(s, k, p, "home-scroll", layer))
 }
