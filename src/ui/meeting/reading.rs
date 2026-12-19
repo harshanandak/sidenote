@@ -792,24 +792,24 @@ fn next_steps<'a>(
     s: &'a State,
     m: &'a Meeting,
 ) -> impl Iterator<Item = (Cow<'a, TaskItem>, &'a core::Todo)> {
-    let mut cached = s
+    let cached: Vec<_> = s
         .tasks
         .all
         .iter()
-        .filter(|t| t.meeting_id == m.id && !t.manual);
+        .filter(|t| t.meeting_id == m.id && !t.manual)
+        .collect();
     let mut rebuilt = None;
     m.summary
         .todo
         .iter()
         .enumerate()
         .filter_map(move |(index, todo)| {
-            let task = cached.next();
             if todo.text().trim().is_empty() {
                 return None;
             }
-            if let Some(task) =
-                task.filter(|t| t.index == index && t.stable_id == todo.id && t.task == todo.text())
-            {
+            let matches =
+                |t: &&TaskItem| t.index == index && t.stable_id == todo.id && t.task == todo.text();
+            if let Some(task) = cached.iter().copied().find(matches) {
                 return Some((Cow::Borrowed(task), todo));
             }
             let tasks = rebuilt.get_or_insert_with(|| {
@@ -827,7 +827,8 @@ fn next_steps<'a>(
                 s.tasks.teams.apply(&mut tasks);
                 tasks
             });
-            Some((Cow::Owned(tasks[index].clone()), todo))
+            let task = tasks.iter().find(matches)?;
+            Some((Cow::Owned(task.clone()), todo))
         })
 }
 
@@ -3520,7 +3521,7 @@ mod tests {
         let replacement = "Book the room";
         let summary = serde_json::json!({
             "title": "Library open house",
-            "todo": [{"owner": "Sam", "task": replacement}],
+            "todo": [{"task": "   "}, {"owner": "Sam", "task": replacement}],
         });
         std::fs::write(
             core::meetings_dir().join(&id).join("english-summary.json"),
@@ -3536,7 +3537,7 @@ mod tests {
                 data: Some(Box::new(data)),
             }));
             assert!(s.areas.refresh_pending);
-            assert_eq!(s.current().unwrap().summary.todo[0].text(), replacement);
+            assert_eq!(s.current().unwrap().summary.todo[1].text(), replacement);
         });
         for expected_cache in [MAP_TASK, replacement] {
             if expected_cache == replacement {
@@ -3548,11 +3549,13 @@ mod tests {
                 .tasks
                 .all
                 .iter()
-                .find(|t| t.meeting_id == id)
+                .find(|t| t.meeting_id == id && !t.task.trim().is_empty())
                 .unwrap();
             assert_eq!(cached.task, expected_cache);
-            assert_eq!(text_under(&rt, "meeting-next-step-0"), ["Sam", replacement]);
-            assert_eq!(text_under(&rt, "meeting-task-0")[0], replacement);
+            section_absent(&rt, "meeting-next-step-0");
+            section_absent(&rt, "meeting-task-0");
+            assert_eq!(text_under(&rt, "meeting-next-step-1"), ["Sam", replacement]);
+            assert_eq!(text_under(&rt, "meeting-task-1")[0], replacement);
             assert_eq!(
                 element(&rt, "meeting-notes-state-text").text.as_deref(),
                 Some("Notes are ready")
