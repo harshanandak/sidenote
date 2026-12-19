@@ -58,13 +58,16 @@ pub(in crate::ui) fn home_page_shell(
 
 /// Memory uses the full pane width up to the page maximum, with the narrow gutter under 780 px.
 pub(in crate::ui) fn wide_page_shell(narrow: bool, body: El, p: Palette) -> El {
+    shell(wide_page_frame(narrow, body), p)
+}
+
+pub(in crate::ui) fn wide_page_frame(narrow: bool, body: El) -> El {
     let wide = rune::memo::layout_with(SHELL_KEY, |rect| rect[2] >= 780.0).unwrap_or(!narrow);
-    let frame = col()
+    col()
         .w_full()
         .max_w(Size::PAGE_MAX)
         .px(if wide { Size::PAGE_GUTTER } else { SIDE_GUTTER })
-        .child(body.w_full());
-    shell(frame, p)
+        .child(body.w_full())
 }
 
 fn shell(frame: El, p: Palette) -> El {

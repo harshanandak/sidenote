@@ -14,7 +14,7 @@ use super::{
     refresh::{ChatSummary, ChatsIndex},
     roles,
     theme::{self, Palette},
-    widgets::{dot, pressable, screen_header, wide_page_shell},
+    widgets::{dot, pressable, screen_header, wide_page_frame, wide_page_shell},
 };
 use meetings_domain::{
     PERSONAL_WORKSPACE_ID,
@@ -1557,7 +1557,17 @@ fn conversation_pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El 
         body = body.child(msgs);
     }
 
-    let action_btn = if streaming_here.is_some() {
+    body
+}
+
+fn composer_dock(s: &State, k: &Kit, p: Palette, narrow: bool) -> Option<El> {
+    let active = s.chats.active.as_ref()?;
+    let streaming_here = s
+        .chats
+        .running
+        .as_ref()
+        .is_some_and(|run| run.thread_id == active.meta.id);
+    let action_btn = if streaming_here {
         button("Stop", ButtonVariant::Danger, p)
             .key("chat-stop-button")
             .on_press(State::stop_chat_stream)
@@ -1592,7 +1602,14 @@ fn conversation_pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El 
                 .child(action_btn),
         );
 
-    body.child(composer)
+    Some(
+        col()
+            .w_full()
+            .items_center()
+            .py(Space::X12)
+            .fill(p.bg)
+            .child(wide_page_frame(narrow, composer)),
+    )
 }
 
 /// Renders the full-page Persistent Chats workspace.
@@ -1656,6 +1673,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool) -> El {
         .min_w(Space::X0)
         .min_h(Space::X0)
         .child(viewport)
+        .children(composer_dock(s, k, p, narrow))
         .children(layer)
 }
 
@@ -1706,6 +1724,55 @@ mod tests {
             let mut layer = Vec::new();
             message_card(s, record, *answer_actions, &k, p, &mut layer)
         })
+    }
+
+    #[test]
+    fn composer_stays_below_the_scroll_viewport_only_with_an_active_chat() {
+        fn view<const NARROW: bool>(s: &State, _: &mut rune::Cx<State>) -> El {
+            let p = theme::palette(true);
+            pane(s, &theme::kit(&p), p, NARROW)
+        }
+
+        for narrow in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let state = state_in(dir.path(), "0");
+            let size = if narrow {
+                (480.0, 500.0)
+            } else {
+                (1100.0, 500.0)
+            };
+            let mut rt = rune::Runtime::new(
+                state,
+                if narrow { view::<true> } else { view::<false> },
+                size,
+                rune::Env::default(),
+            );
+            rt.frame(0.0);
+            assert!(
+                rt.elements()
+                    .iter()
+                    .all(|e| e.key.as_deref() != Some("chat-composer"))
+            );
+
+            rt.update(|s, _| s.start_new_chat(ChatScope::AllMeetings));
+            rt.frame(0.0);
+            let elements = rt.elements();
+            let element = |key: &str| {
+                elements
+                    .iter()
+                    .find(|e| e.key.as_deref() == Some(key))
+                    .unwrap()
+            };
+            let pane = element("chats-pane");
+            let scroll = element("chats-scroll");
+            let composer = element("chat-composer");
+            assert!(composer.path.starts_with(&format!("{}/", pane.path)));
+            assert!(!composer.path.starts_with(&format!("{}/", scroll.path)));
+            assert!(composer.rect[1] >= scroll.rect[1] + scroll.rect[3]);
+            assert!(composer.rect[1] + composer.rect[3] <= size.1);
+            assert!(rt.find("chat-composer-input").is_some());
+            assert!(rt.find("chat-send-button").is_some());
+        }
     }
 
     #[test]
