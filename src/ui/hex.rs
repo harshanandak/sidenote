@@ -238,6 +238,7 @@ fn plain(e: &HexError) -> &'static str {
             Some("recording-changed") => {
                 "Hex is recording a different meeting. Stop it from Hex if you meant that one."
             }
+            Some("stop-not-sent") => "Could not verify the recording. Stop was not sent.",
             Some("stop-unconfirmed") => {
                 "Could not confirm this recording. Stop was not confirmed. Stop it from Hex."
             }
@@ -1559,7 +1560,10 @@ impl State {
                                 },
                             ) if matches!(
                                 code.as_str(),
-                                "recording-changed" | "stop-unconfirmed" | "not-recording"
+                                "recording-changed"
+                                    | "stop-unconfirmed"
+                                    | "stop-not-sent"
+                                    | "not-recording"
                             ) =>
                             {
                                 plain(&e)
@@ -2359,6 +2363,17 @@ impl State {
     }
 
     pub fn hex_record_stop(&mut self, displayed_id: Option<String>) {
+        if let Some(live) = &self.live
+            && live.phase == super::live::Phase::Paused
+            && let Some(part) = live.session.as_ref().and_then(|m| m.parts.last())
+            && displayed_id.as_ref() == Some(&part.id)
+        {
+            let started_ms = part.started_ms;
+            self.hex_submit_stop_with(displayed_id, None, false, move |engine, id, cached| {
+                engine.record_stop_restored(id, cached, started_ms)
+            });
+            return;
+        }
         self.hex_submit_stop(displayed_id, false);
     }
 
