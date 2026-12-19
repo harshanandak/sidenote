@@ -4078,7 +4078,10 @@ fn list_column(
     } else {
         None
     };
-    let loading = !s.areas.has_snapshot && s.areas.error.is_none() && t.items.is_empty();
+    let loading = s.areas.refresh_pending
+        && !s.areas.has_snapshot
+        && s.areas.error.is_none()
+        && t.items.is_empty();
     let all_hidden =
         t.items.is_empty() && !t.all.is_empty() && t.cutoff.is_some() && !t.show_cleared;
     if board.is_none() && v.groups.is_empty() {
@@ -4889,6 +4892,33 @@ mod tests {
             let shows = |text: &str| elements.iter().any(|e| e.text.as_deref() == Some(text));
             assert!(!shows("Loading tasks..."));
             assert!(shows(error));
+        }
+    }
+
+    #[test]
+    fn dismissed_first_load_error_shows_empty_tasks_in_both_layouts() {
+        for layout in [core::TasksLayout::List, core::TasksLayout::Board] {
+            let mut rt = tasks_page();
+            rt.update(|s, _| {
+                s.tasks.layout = layout;
+                s.areas.has_snapshot = false;
+                s.areas.refresh_pending = false;
+                s.areas.error = Some("Could not load tasks".into());
+            });
+            rt.frame(0.0);
+            let (x, y) = rt.find("area-global-dismiss").expect("dismiss error");
+            rt.pointer_move(x, y);
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(0.2);
+            assert!(rt.state.areas.error.is_none());
+            assert!(!rt.state.areas.refresh_pending);
+            assert!(
+                !rt.elements()
+                    .iter()
+                    .any(|e| e.text.as_deref() == Some("Loading tasks..."))
+            );
+            assert!(rt.find("tasks-empty-add").is_some());
         }
     }
 
