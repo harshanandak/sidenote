@@ -36,7 +36,10 @@ impl Catalog {
         let store = TaskStore::default();
         let projects = read(store.load_projects())?;
         let mut ticks = HashMap::new();
-        let overrides_changed = store_changed("task-overrides.json").map_err(|e| e.to_string())?;
+        let overrides_changed = store_changed("task-overrides.json")
+            .and_then(|o| Ok(o.max(store_changed("projects.json")?)))
+            .map_err(|e| e.to_string())?
+            .max(file_changed(&state_dir().join("teams.json")));
         let overrides = read(store.load_overrides())?;
         let settings = read(store.load_settings())?;
         let pipeline = super::tasks::load_pipeline_reporting(&meetings, &mut warnings);
@@ -753,10 +756,15 @@ fn task_changed(catalog: &Catalog, t: &TaskItem) -> Change {
         .max(catalog.ticks.get(&t.meeting_id).copied().flatten())
 }
 
-fn project_changed(catalog: &Catalog) -> ToolResult<Change> {
-    Ok(store_changed("projects.json")?
-        .max(catalog.overrides_changed)
-        .max(catalog.meetings.iter().filter_map(meeting_changed).max()))
+/// Scoped callers get no change time (rows are always re-sent), so activity outside their
+/// scope never shapes the response.
+fn project_changed(catalog: &Catalog, authorized: Option<&Authorized>) -> Change {
+    if authorized.is_some() {
+        return None;
+    }
+    catalog
+        .overrides_changed
+        .max(catalog.meetings.iter().filter_map(meeting_changed).max())
 }
 
 /// A change dated after the read started (an edit during the read, or clock skew) yields
@@ -1154,7 +1162,10 @@ fn search_rows(a: &meetings_tools::Search, access: &Access) -> ToolResult<Backen
         && let Ok(companies) = companies::Companies::load(&state_dir())
         && let Ok(orgs) = orgs::OrgsSnapshot::load(&state_dir())
     {
-        let changed = store_changed(orgs::ORGS_STORE)?;
+        let changed = match authorized {
+            Some(_) => None,
+            None => store_changed(orgs::ORGS_STORE)?,
+        };
         for (id, record) in &orgs.orgs {
             let (canonical, conflict) = orgs.resolve_org_id(id);
             if conflict
@@ -1200,7 +1211,7 @@ fn search_rows(a: &meetings_tools::Search, access: &Access) -> ToolResult<Backen
         }
         names.sort();
         names.dedup();
-        let changed = project_changed(&catalog)?;
+        let changed = project_changed(&catalog, authorized.as_ref());
         for name in names {
             if super::search::match_ranges(&name, query).is_empty() {
                 continue;
@@ -1832,7 +1843,7 @@ fn project_rows(a: &meetings_tools::Page, access: &Access) -> ToolResult<Backend
     }
     names.sort();
     names.dedup();
-    let changed = project_changed(&catalog)?;
+    let changed = project_changed(&catalog, authorized.as_ref());
     let keep = !names.is_empty() && changed_after(changed, since);
     let rows = names
         .into_iter()

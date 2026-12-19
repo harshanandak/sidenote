@@ -1075,3 +1075,23 @@ fn migrated_memory_uses_matched_record_and_proposal_times() {
         "{company}"
     );
 }
+
+#[test]
+fn project_store_edits_resend_tasks_and_scoped_reads_ignore_outside_activity() {
+    let _tmp = fixture();
+    let since = chrono::Utc::now().to_rfc3339();
+    sidenote::core::TaskStore::default()
+        .add_project("Renamed later")
+        .unwrap();
+    let tasks = agent_tools::call("list_tasks", json!({"since":since,"status":"all"})).unwrap();
+    assert!(
+        !data(&tasks)["items"].as_array().unwrap().is_empty(),
+        "{tasks}"
+    );
+    let scoped = Access::scoped(ToolScope::Meeting("100-1".into()));
+    let future = "2999-01-01T00:00:00Z";
+    let all = call_json("list_projects", json!({}), &scoped).unwrap();
+    let later = call_json("list_projects", json!({"since":future}), &scoped).unwrap();
+    assert_eq!(data(&later)["items"], data(&all)["items"]);
+    assert_eq!(data(&later)["nextSince"], future);
+}
