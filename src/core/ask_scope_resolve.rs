@@ -606,7 +606,6 @@ fn sources_allowed(r: &MemoryRecord, allowed: &BTreeSet<String>) -> bool {
         MemorySource::Meeting { reference } => {
             extract_meeting_ref(reference).is_some_and(|id| allowed.contains(id))
         }
-        // A meeting or project grant cannot authorize a separate capture.
         MemorySource::Kb { .. } => !s.is_annotation(),
     })
 }

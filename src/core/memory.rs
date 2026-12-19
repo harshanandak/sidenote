@@ -63,8 +63,6 @@ pub struct AnnotationRef {
     pub mark_number: usize,
 }
 
-// Older clients preserve Kb with a null revision. The colon keeps this
-// reference outside safe_kb_path, even when the capture ID looks like a file.
 const ANNOTATION: &str = "sidenote:annotation:";
 
 impl AnnotationRef {
@@ -79,6 +77,8 @@ impl AnnotationRef {
 }
 
 impl MemorySource {
+    /// Resolves the original one-based mark number to its frame. Older readers
+    /// preserve the reference as a KB source whose path cannot name a KB file.
     pub fn from_annotation_mark(
         capture: &super::annotations::Capture,
         mark_number: usize,
@@ -103,6 +103,7 @@ impl MemorySource {
         matches!(self, Self::Kb { path, .. } if path.starts_with(ANNOTATION))
     }
 
+    /// Accepts only the canonical encoding used for source fingerprints.
     pub fn annotation_ref(&self) -> Option<AnnotationRef> {
         let Self::Kb {
             path,
@@ -114,7 +115,6 @@ impl MemorySource {
         let body = path.strip_prefix(ANNOTATION)?.strip_prefix("v1:")?;
         let (id, rest) = body.split_once(':')?;
         let (frame, mark) = rest.split_once(':')?;
-        // At most 128 Unicode scalars, four UTF-8 bytes each, hex encoded.
         if id.len() > 128 * 4 * 2 || frame.len() > 20 || mark.len() > 20 {
             return None;
         }
@@ -123,7 +123,6 @@ impl MemorySource {
             keyframe_index: frame.parse().ok()?,
             mark_number: mark.parse().ok()?,
         };
-        // One representation per source keeps fingerprints stable across devices.
         (reference.mark_number != 0
             && super::annotations::valid_capture_id(&reference.capture_id)
             && reference.encode() == *path)

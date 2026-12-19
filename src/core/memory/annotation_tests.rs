@@ -1,6 +1,5 @@
 use super::*;
 
-// Frozen source schema from before annotation support.
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 enum OldSource {
