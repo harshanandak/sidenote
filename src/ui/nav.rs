@@ -485,6 +485,10 @@ fn places(s: &State, p: Palette) -> (Vec<Place>, Option<Place>) {
         flag: (high > 0).then_some(p.warn),
         press: |s| {
             s.go_home();
+            // Home embeds the Diary; load its tick dates as opening the Diary did.
+            if s.config.features.daily_check && s.config.features.memory {
+                s.refresh_diary();
+            }
             s.nav_done();
         },
     }];
