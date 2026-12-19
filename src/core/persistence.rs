@@ -29,6 +29,8 @@ pub struct Message {
     /// or answer on another model, and only `model` says what answered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub requested_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint_local: Option<bool>,
     /// A fallback helper wrote this answer.
     #[serde(default, skip_serializing_if = "is_false")]
     pub fallback: bool,
