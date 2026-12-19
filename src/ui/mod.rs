@@ -229,6 +229,7 @@ pub enum Event {
     MemoryBulkDone(memory::bulk::BulkDone),
     MemoryBulkUndone(memory::bulk::UndoDone),
     Annotations(annotations::Msg),
+    AnnotationRecordingAvailable(bool),
     TranscribeAgain(meeting::transcribe_again::Msg),
     AiNotes {
         generation: u64,
@@ -424,6 +425,7 @@ pub struct State {
     pub store: StateStore,
     pub saved: Saved,
     pub notice: Option<String>,
+    annotation_start_notice: Option<String>,
     pub transcript_original: bool,
     pub transcript_filter: TextEdit,
     /// The "Go to 14:22" box in the transcript panel.
@@ -482,7 +484,9 @@ pub struct State {
     /// What the home list shows, and the per-meeting lookups the sidebar's counts need.
     pub filter: nav::Filter,
     /// The meetings list's own All / With tasks / With decisions view.
+    pub notes_inspector: Option<String>,
     pub meetings_view: list::MeetingsView,
+    pub meetings_facet: list::MeetingsFacet,
     pub nav: nav::NavCache,
     pub areas: area::AreaUi,
     pub ai_notes: ai_notes::AiNotes,
@@ -952,6 +956,7 @@ impl State {
             store,
             saved: Saved::default(),
             notice: None,
+            annotation_start_notice: None,
             transcript_original: false,
             transcript_filter: TextEdit::new(""),
             transcript_jump: TextEdit::new(""),
@@ -991,7 +996,9 @@ impl State {
             sidebar_sized: Cell::new(false),
             drawer_open: Cell::new(false),
             filter: nav::Filter::All,
+            notes_inspector: None,
             meetings_view: list::MeetingsView::default(),
+            meetings_facet: list::MeetingsFacet::default(),
             nav: nav::NavCache::default(),
             areas: area::AreaUi::default(),
             ai_notes: ai_notes::AiNotes::default(),
@@ -1184,6 +1191,15 @@ impl State {
                 })
             })
             .collect();
+        if self.notes_inspector.as_ref().is_some_and(|id| {
+            !self
+                .groups
+                .iter()
+                .flat_map(|g| &g.items)
+                .any(|item| &self.meetings[item.index].id == id)
+        }) {
+            self.notes_inspector = None;
+        }
         self.cursor = self.cursor.min(self.row_count().saturating_sub(1));
     }
 
@@ -1257,6 +1273,7 @@ impl State {
     }
 
     fn reset_navigation(&mut self) {
+        self.notes_inspector = None;
         self.hex.setup_on_missing = false;
         self.leave_delete_view();
         self.updates.listener_open.set(None);
@@ -1339,6 +1356,7 @@ impl State {
             response_time::superseded(timing.defer());
             return;
         }
+        self.notes_inspector = None;
         self.selected = Some(id.to_string());
         self.ask_settings.saved_all = false;
         self.refresh_speaker_suggestions();
@@ -2286,7 +2304,27 @@ impl State {
             Event::ListenerProbed(status, gap) => self.listener_probed(status, gap),
             Event::Hex(msg) => self.hex_apply(msg),
             Event::Models(msg) => self.model_event(msg),
-            Event::Annotations(msg) => self.apply_annotations(msg),
+            Event::Annotations(msg) => {
+                if let annotations::Msg::Recording(result) = &msg
+                    && self.page() == nav::Page::Meetings
+                {
+                    match result {
+                        Err(error) => {
+                            self.annotation_start_notice = Some(error.clone());
+                            self.notice = Some(error.clone());
+                        }
+                        Ok(()) => {
+                            if self.annotation_start_notice.take() == self.notice {
+                                self.notice = None;
+                            }
+                        }
+                    }
+                }
+                self.apply_annotations(msg);
+            }
+            Event::AnnotationRecordingAvailable(available) => {
+                self.annotation_recording_available(available)
+            }
             Event::Import(msg) => self.import_event(msg),
             Event::McpConnected(result) => {
                 self.connection.busy = false;
@@ -2669,9 +2707,14 @@ impl State {
             return false;
         }
         let mut changed = self.apply_relay_read(result.read);
-        if let Some(affiliations) = result.affiliations {
-            changed |= self.people.affiliations != affiliations;
+        if let Some(affiliations) = result.affiliations
+            && self.people.affiliations != affiliations
+        {
             self.people.affiliations = affiliations;
+            if self.meetings_view != list::MeetingsView::All {
+                self.refresh_list();
+            }
+            changed = true;
         }
         changed
     }
@@ -3315,6 +3358,7 @@ fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
             s.open_cursor(tx);
             true
         }
+        Key::Escape if home && s.notes_inspector.take().is_some() => true,
         Key::Escape if searching => {
             s.search = TextEdit::new("");
             s.on_search_changed();

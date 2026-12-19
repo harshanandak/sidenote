@@ -469,6 +469,22 @@ impl Authorized {
     fn meeting(&self, id: &str) -> bool {
         self.meetings.contains(id)
     }
+
+    fn allows_proposal_sources(&self, sources: &[MemorySource]) -> bool {
+        let mut cited = false;
+        for source in sources {
+            if source.is_annotation() {
+                return false;
+            }
+            if let MemorySource::Meeting { reference } = source {
+                if !citation_allowed(reference, self) {
+                    return false;
+                }
+                cited = true;
+            }
+        }
+        cited
+    }
 }
 
 fn ask_scope_of(scope: &ToolScope) -> Option<ask_scope::AskScope> {
@@ -1834,21 +1850,9 @@ fn memory_rows(a: &meetings_tools::Memory, access: &Access) -> ToolResult<Backen
                 changed_after(changed, since).then_some((p, changed))
             })
             .filter(|(p, _)| {
-                authorized.as_ref().is_none_or(|auth| {
-                    let references: Vec<_> = p
-                        .proposal
-                        .sources
-                        .iter()
-                        .filter_map(|s| match s {
-                            MemorySource::Meeting { reference } => Some(reference),
-                            _ => None,
-                        })
-                        .collect();
-                    !references.is_empty()
-                        && references
-                            .iter()
-                            .all(|reference| citation_allowed(reference, auth))
-                })
+                authorized
+                    .as_ref()
+                    .is_none_or(|auth| auth.allows_proposal_sources(&p.proposal.sources))
             })
             .map(|(p, changed)| {
                 let id = p.proposal.id.clone();
@@ -2160,6 +2164,27 @@ mod tests {
     use super::*;
     use crate::core::store_io;
     use meetings_tools::page;
+    #[test]
+    fn scoped_proposals_cannot_include_annotation_sources() {
+        let auth = Authorized {
+            meetings: BTreeSet::from(["123-4".into()]),
+            people: BTreeSet::new(),
+            organizations: BTreeSet::new(),
+            memory: BTreeSet::new(),
+        };
+        let mut sources = vec![MemorySource::Meeting {
+            reference: "[[123-4]]".into(),
+        }];
+        assert!(auth.allows_proposal_sources(&sources));
+        sources.push(MemorySource::Kb {
+            path: "sidenote:annotation:v1:61:0:1".into(),
+            revision: None,
+        });
+        assert!(!auth.allows_proposal_sources(&sources));
+        sources.reverse();
+        assert!(!auth.allows_proposal_sources(&sources));
+    }
+
     #[test]
     fn relay_time_survives_folder_and_missing_dependencies() {
         let now = chrono::Utc::now();

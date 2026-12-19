@@ -124,6 +124,23 @@ impl State {
             return;
         }
         self.hex_finish_stops();
+        let resumed = self
+            .live
+            .as_ref()
+            .and_then(|live| live.session.as_ref())
+            .filter(|m| m.pending_start_ms.is_some())
+            .and_then(|m| {
+                meeting_parts::read(&core::state_dir(), &m.id)
+                    .ok()
+                    .flatten()
+            })
+            .filter(|saved| saved.pending_start_ms.is_none() && !saved.parts.is_empty());
+        if let Some(saved) = resumed {
+            if let Some(live) = self.live.as_mut() {
+                live.session = Some(saved);
+            }
+            self.parts_paused();
+        }
         let root = core::state_dir();
         let hex = core::meetings_dir();
         let hint = hex::recording_id(self);
