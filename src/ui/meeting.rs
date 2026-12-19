@@ -41,7 +41,7 @@ pub struct ReadingUi {
     sections: std::cell::RefCell<sections::Visit>,
     transcript: std::cell::RefCell<paragraphs::ParagraphCache>,
     transcript_window: std::cell::RefCell<Option<Rc<TranscriptWindow>>>,
-    saved_parts: std::cell::RefCell<Option<CachedSavedParts>>,
+    saved_parts: std::cell::RefCell<Option<Box<CachedSavedParts>>>,
     transcript_anchor: Option<(String, bool, String)>,
     pub(super) suggestions: speaker_names::Suggestions,
     naming: Option<speaker_names::Naming>,
@@ -96,13 +96,13 @@ impl ReadingUi {
             .flatten();
         let parts: Arc<[core::meeting_parts::Part]> =
             saved.map_or_else(Vec::new, |session| session.parts).into();
-        *slot = Some(CachedSavedParts {
+        *slot = Some(Box::new(CachedSavedParts {
             state_dir,
             meeting_id: meeting_id.to_owned(),
             lines,
             mutation_generation,
             parts: Arc::clone(&parts),
-        });
+        }));
         parts
     }
 }

@@ -108,7 +108,7 @@ impl PreparedTranscript {
 
 #[derive(Default)]
 pub(super) struct ParagraphCache {
-    entry: Option<(TranscriptInput<'static>, Arc<PreparedTranscript>)>,
+    entry: Option<Box<(TranscriptInput<'static>, Arc<PreparedTranscript>)>>,
 }
 
 impl ParagraphCache {
@@ -117,13 +117,13 @@ impl ParagraphCache {
         routed: Option<&Transcript>,
         input: TranscriptInput<'_>,
     ) -> Arc<PreparedTranscript> {
-        if let Some((accepted, prepared)) = &self.entry
-            && accepted.matches(&input)
+        if let Some(cached) = &self.entry
+            && cached.0.matches(&input)
         {
-            return Arc::clone(prepared);
+            return Arc::clone(&cached.1);
         }
         let prepared = Arc::new(PreparedTranscript::new(&input, routed));
-        self.entry = Some((input.into_owned(), Arc::clone(&prepared)));
+        self.entry = Some(Box::new((input.into_owned(), Arc::clone(&prepared))));
         prepared
     }
 }
