@@ -201,7 +201,7 @@ pub fn refresh_cache(
         org_domains: &org_domains,
         orgs,
     };
-    let old = RecognitionCache::load(state)?;
+    let old = RecognitionCache::load(state).unwrap_or_default();
     let mut cache = analyze(meetings, &ctx);
     cache.restore_dismissals(old.dismissals, graph);
     cache.save_if_changed(state)

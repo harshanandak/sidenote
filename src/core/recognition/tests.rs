@@ -950,6 +950,25 @@ fn refresh_writes_ranked_manifest_speakers_only_when_changed() {
     assert!(!refresh());
 }
 
+#[test]
+fn refresh_rebuilds_an_unreadable_cache() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("local").join("recognition.json");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, b"{not json").unwrap();
+    assert!(RecognitionCache::load(root.path()).is_err());
+    let wrote = super::refresh_cache(
+        root.path(),
+        &[],
+        &GraphSnapshot::default(),
+        &OrgsSnapshot::default(),
+        &Affiliations::default(),
+    )
+    .unwrap();
+    assert!(wrote);
+    assert!(RecognitionCache::load(root.path()).is_ok());
+}
+
 fn duplicate_names() -> GraphSnapshot {
     let mut graph = GraphSnapshot::default();
     for (id, name) in [("p1", "Priya Nair"), ("p2", "PRIYA NAIR")] {
