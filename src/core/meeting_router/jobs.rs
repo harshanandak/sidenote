@@ -572,7 +572,7 @@ fn automatic_status_locked(root: &Path, meetings: &Path, id: &str) -> Result<Aut
         }
         return Ok(AutomaticStatus::Pending);
     }
-    match snapshot_capture(root, meetings, id)? {
+    match snapshot_capture(root, meetings, id, None)? {
         Some(captured) => {
             let job = &captured.job;
             let receipt = automatic_revision(root, id)?;
@@ -706,6 +706,7 @@ pub(crate) fn read_baseline(bytes: &[u8]) -> Result<Vec<Chunk>> {
     Ok(baseline)
 }
 
+#[cfg(test)]
 fn snapshot(root: &Path, id: &str) -> Result<Option<Job>> {
     snapshot_in(root, &super::super::meetings_dir(), id)
 }
@@ -716,23 +717,35 @@ struct CapturedJob {
     input_stamp: String,
 }
 fn snapshot_in(root: &Path, meetings: &Path, id: &str) -> Result<Option<Job>> {
-    Ok(snapshot_capture(root, meetings, id)?.map(|captured| captured.job))
+    Ok(snapshot_capture(root, meetings, id, None)?.map(|captured| captured.job))
 }
-fn snapshot_capture(root: &Path, meetings: &Path, id: &str) -> Result<Option<CapturedJob>> {
+fn snapshot_capture(
+    root: &Path,
+    meetings: &Path,
+    id: &str,
+    request: Option<(&Path, &[u8])>,
+) -> Result<Option<CapturedJob>> {
+    use super::super::recording_guard::Eligibility;
     if !valid_id(id) {
         return Err("Invalid meeting id".into());
     }
     let folder = meetings.join(id);
     let input = super::inputs::Snapshot::capture(&folder)?;
-    if super::super::recording_guard::eligibility_captured(
+    match super::super::recording_guard::eligibility_captured(
         root,
         id,
         &input.manifest,
         &input.transcript,
         None,
-    )? != super::super::recording_guard::Eligibility::Eligible
-    {
-        return Ok(None);
+    )? {
+        Eligibility::Eligible => {}
+        Eligibility::Unknown => return Ok(None),
+        Eligibility::Short => {
+            if let Some((path, bytes)) = request {
+                acknowledge(root, id, path, bytes)?;
+            }
+            return Ok(None);
+        }
     }
     let baseline = read_baseline(&input.transcript)?;
     let config = load_config(root)?;
@@ -1260,8 +1273,9 @@ fn run_pending_in(
                 continue;
             }
             found = true;
-            let mut job = match snapshot_in(&root, meetings, &pending.id) {
-                Ok(Some(job)) => job,
+            let request = Some((path.as_path(), bytes.as_slice()));
+            let mut job = match snapshot_capture(&root, meetings, &pending.id, request) {
+                Ok(Some(captured)) => captured.job,
                 Ok(None) => continue,
                 Err(_) => {
                     record_setup_failure(
@@ -1633,15 +1647,21 @@ pub fn start_worker() -> io::Result<()> {
                 if e.path().extension().is_none_or(|x| x != "json") {
                     return false;
                 }
-                let pending = fs::read(e.path())
-                    .ok()
-                    .and_then(|b| serde_json::from_slice::<Pending>(&b).ok());
-                let Some(pending) = pending else {
+                let Ok(bytes) = fs::read(e.path()) else {
                     return true;
                 };
-                retry_ready(&super::super::state_dir(), &pending)
-                    && snapshot(&super::super::state_dir(), &pending.id)
-                        .is_ok_and(|job| job.is_some())
+                let Ok(pending) = serde_json::from_slice::<Pending>(&bytes) else {
+                    return true;
+                };
+                let root = super::super::state_dir();
+                retry_ready(&root, &pending)
+                    && snapshot_capture(
+                        &root,
+                        &super::super::meetings_dir(),
+                        &pending.id,
+                        Some((&e.path(), &bytes)),
+                    )
+                    .is_ok_and(|job| job.is_some())
             })
         })
     {
@@ -2420,6 +2440,22 @@ mod route_pin_tests {
         crate::core::model_catalog::save_meeting_languages(&root, &languages).unwrap();
         enqueue_in(&root, &meetings_dir(), id).unwrap();
         root
+    }
+    #[test]
+    fn startup_acknowledges_the_only_request_after_a_shortening_edit() {
+        if isolated_test() {
+            return;
+        }
+        let id = "1793946600000-977";
+        let root = meeting(id, true, &["hi", "te"], "indicconformer-hi-ctc", "auto");
+        assert!(waiting(&root, id));
+        let transcript = meetings_dir().join(id).join("transcript.ndjson");
+        fs::write(&transcript, "{").unwrap();
+        start_worker().unwrap();
+        assert!(waiting(&root, id));
+        fs::write(&transcript, r#"{"text":"edited down"}"#).unwrap();
+        start_worker().unwrap();
+        assert!(!waiting(&root, id));
     }
     #[test]
     fn disabled_language_engine_leaves_pending_work_for_reenable() {
