@@ -79,6 +79,7 @@ pub(super) struct SidebarSwipe {
     dy: f32,
     last: Option<f64>,
     fired: bool,
+    phased: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -98,6 +99,9 @@ impl SidebarSwipe {
         if ev.phase == GesturePhase::Began {
             return true;
         }
+        if self.phased || ev.phase != GesturePhase::Moved {
+            return false;
+        }
         match (self.last, ev.time) {
             (Some(last), Some(now)) => now < last || now - last > SWIPE_QUIET,
             _ => false,
@@ -107,7 +111,17 @@ impl SidebarSwipe {
     fn wheel(&mut self, ev: WheelEvent) -> SwipeOutcome {
         if self.new_gesture(&ev) {
             self.reset();
+            self.phased = ev.phase == GesturePhase::Began;
         }
+        let ended = ev.phase == GesturePhase::Ended;
+        let outcome = self.handle_delta(ev);
+        if ended {
+            self.reset();
+        }
+        outcome
+    }
+
+    fn handle_delta(&mut self, ev: WheelEvent) -> SwipeOutcome {
         if ev.cancelled {
             self.reset();
             return SwipeOutcome::Release;
@@ -136,18 +150,14 @@ impl SidebarSwipe {
         if switching {
             self.fired = true;
         }
-        let outcome = if switching {
+        if switching {
             SwipeOutcome::Switch
         } else if self.fired || horizontal || !deciding {
             SwipeOutcome::Consume
         } else {
             self.reset();
             SwipeOutcome::Release
-        };
-        if ev.phase == GesturePhase::Ended {
-            self.reset();
         }
-        outcome
     }
 }
 
@@ -1637,6 +1647,24 @@ mod tests {
             swipe.wheel(swipe_event(30.0, 4.0, GesturePhase::Moved, 0.1).touch(true)),
             SwipeOutcome::Switch
         );
+    }
+
+    #[test]
+    fn sidebar_swipe_quiet_gap_only_rearms_unphased_input() {
+        for (initial, expected) in [
+            (GesturePhase::Began, SwipeOutcome::Consume),
+            (GesturePhase::Moved, SwipeOutcome::Switch),
+        ] {
+            let mut swipe = SidebarSwipe::default();
+            assert_eq!(
+                swipe.wheel(swipe_event(60.0, 0.0, initial, 0.0)),
+                SwipeOutcome::Switch
+            );
+            assert_eq!(
+                swipe.wheel(swipe_event(60.0, 0.0, GesturePhase::Moved, 0.35)),
+                expected
+            );
+        }
     }
 
     #[test]
