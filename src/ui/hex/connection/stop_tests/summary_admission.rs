@@ -145,6 +145,71 @@ fn rejected_catalog_retry_preserves_the_earlier_admission() {
 }
 
 #[test]
+fn overlapping_catalog_requests_report_busy_without_losing_the_first_reply() {
+    if isolated_api_test(
+        "summary_admission::overlapping_catalog_requests_report_busy_without_losing_the_first_reply",
+    ) {
+        return;
+    }
+    let (_api, mut state) = summary_fixture();
+    prepare();
+    enable_app_notes(&mut state);
+    state.go_meetings();
+    let first = catalog_request(&mut state, Request::MakeNotes);
+    let Admission::Queued(generation) = admission(&first).clone() else {
+        panic!("expected the first request to queue");
+    };
+    for (id, mode) in [(ID, Request::TryAgain), ("200-2", Request::MakeNotes)] {
+        state.notice = None;
+        state.request_notes(id.into(), mode);
+        assert_eq!(
+            state.notice.as_deref(),
+            Some("Meeting summaries are busy. Try again in a moment.")
+        );
+        assert!(state.ai_notes.pending.is_some());
+    }
+    state.apply_event(first);
+    assert!(state.ai_notes.pending.is_none());
+    assert_eq!(state.ai_notes.jobs[ID].generation, Some(generation));
+    assert_eq!(notes::status("200-2"), None);
+}
+
+#[test]
+fn catalog_request_refuses_pending_jobs_for_another_revision() {
+    if isolated_api_test(
+        "summary_admission::catalog_request_refuses_pending_jobs_for_another_revision",
+    ) {
+        return;
+    }
+    let (_api, mut state) = summary_fixture();
+    prepare();
+    enable_app_notes(&mut state);
+    state.go_meetings();
+    let mut other = State::new();
+    enable_app_notes(&mut other);
+    let original = catalog_request(&mut other, Request::MakeNotes);
+    assert!(matches!(admission(&original), Admission::Queued(_)));
+    let path = core::state_dir().join(format!("local/notes-jobs/{ID}.json"));
+    let mut job: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    job["input_revision"] = json!("previous-input");
+    for pending in ["queued", "running"] {
+        job["state"] = json!(pending);
+        let before = serde_json::to_vec(&job).unwrap();
+        fs::write(&path, &before).unwrap();
+        state.notice = None;
+        let reply = catalog_request(&mut state, Request::TryAgain);
+        assert_eq!(admission(&reply), &Admission::Skipped);
+        state.apply_event(reply);
+        assert_eq!(
+            state.notice.as_deref(),
+            Some("The meeting summary was not queued.")
+        );
+        assert!(!state.ai_notes.jobs.contains_key(ID));
+        assert_eq!(fs::read(&path).unwrap(), before);
+    }
+}
+
+#[test]
 fn suppressed_catalog_request_shows_that_the_summary_was_not_queued() {
     if isolated_api_test(
         "summary_admission::suppressed_catalog_request_shows_that_the_summary_was_not_queued",
@@ -154,6 +219,7 @@ fn suppressed_catalog_request_shows_that_the_summary_was_not_queued() {
     let (_api, mut state) = summary_fixture();
     prepare();
     enable_app_notes(&mut state);
+    state.go_meetings();
     suppress_meeting();
     let reply = catalog_request(&mut state, Request::MakeNotes);
     assert_eq!(admission(&reply), &Admission::Skipped);
@@ -161,6 +227,10 @@ fn suppressed_catalog_request_shows_that_the_summary_was_not_queued() {
     state.apply_event(reply);
 
     assert_eq!(notes::status(ID), None);
+    assert_eq!(
+        state.notice.as_deref(),
+        Some("The meeting summary was not queued.")
+    );
     assert!(!state.ai_notes.jobs.contains_key(ID));
     assert_eq!(
         state.hex.notes_error,
