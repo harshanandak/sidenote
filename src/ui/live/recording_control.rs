@@ -3169,7 +3169,7 @@ mod tests {
         }
         let folder = tempfile::tempdir().unwrap();
         rt.state.live.as_mut().unwrap().folder = Some(folder.path().to_owned());
-        rt.key(rune::Key::Enter.into());
+        rt.key(rune::Key::Text(" ".into()).into());
         settle_transcript(&mut rt);
         work.try_recv().expect("retry queued a save")();
         rt.update(|s, tx| {
@@ -3198,7 +3198,7 @@ mod tests {
         rt.key(rune::Key::Tab.into());
         settle_transcript(&mut rt);
         rt.update(|_, tx| assert_eq!(tx.focused(), Some("ask-options")));
-        rt.key(rune::Key::Enter.into());
+        rt.key(rune::Key::Text(" ".into()).into());
         settle_transcript(&mut rt);
         assert!(rt.state.ask_settings.scope_open);
         assert!(rt.find("ask-options-scope").is_some());
