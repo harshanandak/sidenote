@@ -142,9 +142,21 @@ pub fn visible_copy(
     Some((job_label(job), summary_message(job, selected)))
 }
 
+fn task_error_label(retry: bool) -> &'static str {
+    if retry {
+        "Task retry scheduled"
+    } else {
+        "Task sorting failed"
+    }
+}
+
 pub(in crate::ui) fn job_label(job: &Job) -> &'static str {
     if job.waiting_for_transcript() {
         "Waiting for the transcript"
+    } else if let (Some(Request::SortAgain), JobState::BackendError { next_try_ms, .. }) =
+        (job.request, &job.state)
+    {
+        task_error_label(next_try_ms.is_some())
     } else {
         label(&job.state)
     }
@@ -274,18 +286,13 @@ fn meeting_phase(s: &State, m: &Meeting) -> Phase {
 pub fn list_label(job: &Job) -> Option<&'static str> {
     match job.state {
         JobState::Done { .. } => visible_copy(job, None, false).map(|(title, _)| title),
-        JobState::BackendError { next_try_ms, .. } => {
-            let tasks = matches!(job.request, Some(Request::SortAgain | Request::RedoTasks));
-            Some(match (tasks, next_try_ms.is_some()) {
-                (true, true) => "Task retry scheduled",
-                (true, false) => "Task sorting failed",
-                (false, true) => "Summary retry scheduled",
-                (false, false) => "Summary failed",
-            })
+        JobState::BackendError { next_try_ms, .. } if job.request == Some(Request::RedoTasks) => {
+            Some(task_error_label(next_try_ms.is_some()))
         }
         _ => Some(job_label(job)),
     }
 }
+
 fn request_button(title: &str, id: &str, mode: Request, key: &str, s: &State, p: Palette) -> El {
     let id = id.to_string();
     let role = if key == "notes-state-retry" {
