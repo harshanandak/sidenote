@@ -76,7 +76,8 @@ impl Labels {
     /// Earlier readers turned literal underscores into spaces. Only move a saved
     /// key when its lines still identify the same speaker. Schema 1 had no
     /// fingerprints, so only an unambiguous spelling can recover its names.
-    fn migrate_recorded_keys(&mut self, live: &Fps) {
+    fn migrate_recorded_keys(&mut self, live: &Fps, raw: &str, rec: &str) {
+        let legacy = std::cell::LazyCell::new(|| cluster_fps_with_spelling(raw, rec, true));
         let mut aliases = BTreeMap::new();
         for key in live.keys().filter(|k| k.contains('_')) {
             let old = key.replace('_', " ");
@@ -89,7 +90,9 @@ impl Labels {
         }
         for (old, key) in aliases {
             let Some(key) = key else { continue };
-            let matched = self.cluster_fingerprints.get(&old) == live.get(key);
+            let matched = self.cluster_fingerprints.get(&old).is_some_and(|saved| {
+                live.get(key) == Some(saved) || legacy.get(key) == Some(saved)
+            });
             if !matched && (self.schema >= 2 || !self.cluster_fingerprints.is_empty()) {
                 continue;
             }
@@ -101,7 +104,9 @@ impl Labels {
             move_key(&mut self.names);
             self.lines.values_mut().for_each(move_key);
             if matched {
-                move_key(&mut self.cluster_fingerprints);
+                self.cluster_fingerprints.remove(&old);
+                self.cluster_fingerprints
+                    .insert(key.clone(), live[key].clone());
                 move_key(&mut self.people);
                 self.line_people.values_mut().for_each(move_key);
             }
@@ -109,7 +114,7 @@ impl Labels {
     }
     fn sync(&mut self, raw: &str, rec: &str) -> (bool, Fps) {
         let (live, d) = (cluster_fps(raw, rec), Diarization::of(raw).hex());
-        self.migrate_recorded_keys(&live);
+        self.migrate_recorded_keys(&live, raw, rec);
         let (w, cf) = (Words::of(raw).hex(), &self.cluster_fingerprints);
         let wd = self.words_fingerprint.as_deref().is_some_and(|f| f != w);
         let df = self.diarization_fingerprint.as_deref();
@@ -146,7 +151,9 @@ impl Labels {
     pub(crate) fn without_lines(dir: &Path, n: Option<&Strs>) -> io::Result<Option<Vec<u8>>> {
         let mut l = Self::read(dir)?;
         let new = n.map(|(r, c)| cluster_fps(r, c)).unwrap_or_default();
-        l.migrate_recorded_keys(&new);
+        if let Some((raw, rec)) = n {
+            l.migrate_recorded_keys(&new, raw, rec);
+        }
         let old = Some(std::mem::take(&mut l.cluster_fingerprints)).filter(|m| !m.is_empty());
         let f = |(r, c): Strs| cluster_fps(&r, &c);
         let old = old.or_else(|| load_pair(dir).map(f)).unwrap_or_default();
@@ -422,12 +429,23 @@ fn raw_lines(t: &str, div: u64) -> Vec<SpLine> {
     t.split_inclusive('\n').filter_map(f).collect()
 }
 fn cluster_fps(raw: &str, recorded: &str) -> Fps {
+    cluster_fps_with_spelling(raw, recorded, false)
+}
+
+/// Recreate the old hash input for directly named rows without merging their
+/// keys. Seconds, row ordinals and raw cluster IDs still have to match.
+fn cluster_fps_with_spelling(raw: &str, recorded: &str, legacy: bool) -> Fps {
     let rec = raw_lines(recorded, 1000);
     let mut by_sp: BTreeMap<_, blake3::Hasher> = BTreeMap::new();
     let mut counts = BTreeMap::<u64, u32>::new();
     for (i, (sec, sp)) in raw_lines(raw, 1000).into_iter().enumerate() {
         let ord = *counts.entry(sec).and_modify(|n| *n += 1).or_insert(0);
-        let (b, n) = (sp.as_bytes(), (sp.len() as u32).to_le_bytes());
+        let spelling = if legacy {
+            Cow::Owned(sp.replace('_', " "))
+        } else {
+            Cow::Borrowed(sp.as_str())
+        };
+        let (b, n) = (spelling.as_bytes(), (spelling.len() as u32).to_le_bytes());
         let mut feed = |k: &str| {
             let h = by_sp.entry(k.to_owned()).or_default();
             h.update(&sec.to_le_bytes()).update(&ord.to_le_bytes());
@@ -777,6 +795,40 @@ mod tests {
     }
 
     #[test]
+    fn regenerating_a_direct_name_keeps_its_override_and_person_link() {
+        let old = "[00:00:01.000] jo_smith (English): Hi\n";
+        let f = Fixture::with_transcript(old);
+        let folder = &f.meeting.folder;
+        let saved = serde_json::json!({
+            "schema": 2, "names": {"jo smith":"Joseph"}, "people":{"jo smith":"person-1"},
+            "cluster_fingerprints": cluster_fps(old, old),
+            "words_fingerprint": Words::of(old).hex(),
+            "diarization_fingerprint": Diarization::of(old).hex()
+        });
+        fs::write(folder.join(FILE), saved.to_string()).unwrap();
+        let next = crate::core::notes::render_joined_transcript(
+            r#"{"start_ms":1000,"speaker":"jo_smith","text":"Hi"}"#,
+        );
+        let expected = cluster_fps(&next, &next);
+        assert_ne!(expected["jo_smith"], cluster_fps(old, old)["jo smith"]);
+        let mut synced = Labels::read(folder).unwrap();
+        synced.sync(&next, &next);
+        let bytes = Labels::without_lines(folder, Some(&(next.clone(), next.clone())))
+            .unwrap()
+            .unwrap();
+        let regenerated: Labels = serde_json::from_slice(&bytes).unwrap();
+        for labels in [synced, regenerated] {
+            assert_eq!(labels.names["jo_smith"], "Joseph");
+            assert_eq!(labels.people["jo_smith"], "person-1");
+            assert_eq!(labels.cluster_fingerprints, expected);
+        }
+        let changed = next.replace("00:00:01", "00:00:02");
+        let mut changed_labels = Labels::read(folder).unwrap();
+        changed_labels.sync(&changed, &changed);
+        assert!(!changed_labels.people.contains_key("jo_smith"));
+    }
+
+    #[test]
     fn recorded_key_migration_rejects_changed_clusters_and_ambiguous_names() {
         let mut labels = Labels::default();
         labels.names.insert("a b c".into(), "Joseph".into());
@@ -784,16 +836,16 @@ mod tests {
             ("a_b c".into(), "new".into()),
             ("a b_c".into(), "other".into()),
         ]);
-        labels.migrate_recorded_keys(&live);
+        labels.migrate_recorded_keys(&live, "", "");
         assert_eq!(labels.names["a b c"], "Joseph");
         live.remove("a b_c");
         labels
             .cluster_fingerprints
             .insert("a b c".into(), "old".into());
-        labels.migrate_recorded_keys(&live);
+        labels.migrate_recorded_keys(&live, "", "");
         assert_eq!(labels.names["a b c"], "Joseph");
         labels.cluster_fingerprints.clear();
-        labels.migrate_recorded_keys(&live);
+        labels.migrate_recorded_keys(&live, "", "");
         assert_eq!(labels.names["a_b c"], "Joseph");
     }
 
@@ -802,7 +854,10 @@ mod tests {
         let mut labels = Labels::default();
         labels.names.insert("s2".into(), "Sam Lee".into());
         let raw = "[00:00:01] s1 (English): One\n[00:00:02] s2 (English): Two";
-        let resolved = raw.replace(" s1 ", r" jo\_smith_Jr ");
+        let resolved = raw.replace(
+            " s1 ",
+            &format!(" {} ", speakers::timed_label("jo_smith Jr")),
+        );
         let rendered = labels.render_with_raw(raw, resolved);
         let lines = crate::core::parse_transcript(&rendered);
         assert_eq!(lines[0].who, "jo_smith Jr");

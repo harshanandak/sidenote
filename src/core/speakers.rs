@@ -134,16 +134,21 @@ impl SpeakerNames {
     }
 }
 
-/// Timed Markdown uses underscores for spaces. Escape literal underscores and
-/// backslashes so a label stays one token without losing its spelling.
+const ESCAPED_LABEL: &str = "~sn1~";
+
+/// Only marked tokens use escapes. Older transcripts put literal backslashes
+/// immediately before the underscore that represents a space.
 pub(super) fn timed_label(name: &str) -> String {
+    let escaped = name.contains('_') || name.trim_start().starts_with(ESCAPED_LABEL);
     let mut label = String::with_capacity(name.len());
     for word in name.split_whitespace() {
         if !label.is_empty() {
             label.push('_');
+        } else if escaped {
+            label.push_str(ESCAPED_LABEL);
         }
         for c in word.chars() {
-            if matches!(c, '_' | '\\') {
+            if escaped && matches!(c, '_' | '\\') {
                 label.push('\\');
             }
             label.push(c);
@@ -153,9 +158,12 @@ pub(super) fn timed_label(name: &str) -> String {
 }
 
 pub(super) fn read_timed_label(label: &str) -> String {
-    if !label.contains('\\') {
+    let Some(label) = label
+        .strip_prefix(ESCAPED_LABEL)
+        .filter(|body| body.starts_with(ESCAPED_LABEL) || body.contains(r"\_"))
+    else {
         return label.replace('_', " ");
-    }
+    };
     let mut name = String::with_capacity(label.len());
     let mut chars = label.chars().peekable();
     while let Some(c) = chars.next() {
@@ -254,7 +262,18 @@ mod tests {
     #[test]
     fn timed_labels_distinguish_legacy_spaces_from_literal_underscores() {
         assert_eq!(read_timed_label("Mira_Fennick"), "Mira Fennick");
-        for name in ["jo_smith", "Jo__Smith Jr_", r"Team\_Red", "李_梅 Chen"] {
+        assert_eq!(read_timed_label(r"Team\_Red"), r"Team\ Red");
+        assert_eq!(read_timed_label(r"Team\\_Red"), r"Team\\ Red");
+        assert_eq!(read_timed_label("~sn1~Jo_Smith"), "~sn1~Jo Smith");
+        assert_ne!(timed_label("Team_Red"), r"Team\_Red");
+        for name in [
+            "jo_smith",
+            "Jo__Smith Jr_",
+            r"Team\_Red",
+            r"Team\ Red",
+            "李_梅 Chen",
+            "~sn1~Jo",
+        ] {
             assert_eq!(read_timed_label(&timed_label(name)), name);
         }
     }
