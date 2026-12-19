@@ -229,46 +229,12 @@ pub fn eligibility(root: &Path, meetings: &Path, id: &str) -> io::Result<Eligibi
         return Ok(result);
     }
     if super::paths::read_only() && state.input_revision != revision {
-        let gen_before = generation_for(&path);
-        let pre_rev = revision::input(&folder).ok();
-        let pre_dir = super::meeting_router::inputs::Snapshot::dir_identity(&folder).ok();
-        #[cfg(test)]
-        if let Some(hook) = BEFORE_CLASSIFY.take() {
-            hook();
-        }
-        let classification = classify_input_stamped(&folder);
-        #[cfg(test)]
-        if let Some(hook) = AFTER_CLASSIFY.take() {
-            hook();
-        }
-        let post_rev = revision::input(&folder).ok();
-        let post_gen = generation_for(&path);
-        let stable = classification.as_ref().ok().is_some_and(|(_, stamp)| {
-            post_gen == gen_before
-                && pre_rev.is_some()
-                && pre_rev == post_rev
-                && pre_dir.as_deref() == Some(stamp.dir.as_str())
-                && super::meeting_router::inputs::Snapshot::eligibility_stamp_matches(
-                    &folder, stamp,
-                )
-                .unwrap_or(false)
-        });
-        let classified = classification
-            .map(|(result, _)| result)
-            .unwrap_or(Eligibility::Unknown);
-        let result = if state.kept && classified != Eligibility::Unknown {
+        let classified = classify_input(&folder).unwrap_or(Eligibility::Unknown);
+        return Ok(if state.kept && classified != Eligibility::Unknown {
             Eligibility::Eligible
         } else {
             classified
-        };
-        if stable
-            && let Some(input_rev) = pre_rev
-            && let Some(state_rev) = initial_state_rev
-            && revision::file(&path).ok().as_deref() == Some(state_rev.as_str())
-        {
-            cache_classification(path, (input_rev, state_rev), result);
-        }
-        return Ok(result);
+        });
     }
     let mut cache_state_rev = initial_state_rev;
     if state.short && state.input_revision != revision {
@@ -1470,5 +1436,37 @@ mod tests {
             super::super::meeting_router::inputs::body_reads(),
             reads_before
         );
+    }
+
+    #[test]
+    fn read_only_stale_short_does_not_cache_before_writable_clear() {
+        let root = fixture();
+        let meetings = root.join("meetings");
+        write(&root, serde_json::json!(2000), &"Synthetic ".repeat(25));
+        assert_eq!(
+            eligibility(&root, &meetings, ID).unwrap(),
+            Eligibility::Short
+        );
+        assert_eq!(receipt(&root, ID), Eligibility::Short);
+
+        write(&root, serde_json::json!(60000), &"Eligible ".repeat(30));
+        {
+            let _readonly = crate::core::ReadOnlyScope::begin(true);
+            assert_eq!(
+                eligibility(&root, &meetings, ID).unwrap(),
+                Eligibility::Eligible
+            );
+            assert_eq!(receipt(&root, ID), Eligibility::Short);
+        }
+        assert_eq!(
+            eligibility(&root, &meetings, ID).unwrap(),
+            Eligibility::Eligible
+        );
+        assert_eq!(
+            receipt(&root, ID),
+            Eligibility::Unknown,
+            "writable eligibility must still clear the stale short receipt after a read-only check"
+        );
+        fs::remove_dir_all(root).unwrap();
     }
 }
