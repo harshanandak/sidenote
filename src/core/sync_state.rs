@@ -1246,6 +1246,12 @@ pub(super) fn diagnostics<T: Serialize + DeserializeOwned + Default>(
     let (_, skipped) = session.value_report::<T>()?;
     Ok(skipped + session.view.warnings.len())
 }
+// Match Session::open_mode_preview directly because teams bypass the folder journal.
+pub(super) fn relay_supplies(root: &Path, store: &str) -> io::Result<bool> {
+    Ok(super::relay_preview::shared::domain(store).is_some()
+        && super::relay_preview::get(root)?.is_some())
+}
+
 /// When each present item of a store was last written, in nanoseconds since 1970, read the same
 /// way as `load`. Values imported from a legacy file carry no time and read as 0.
 pub(super) fn stamps(root: &Path, store: &str) -> io::Result<BTreeMap<Key, u64>> {

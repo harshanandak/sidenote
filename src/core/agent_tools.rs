@@ -27,7 +27,7 @@ struct Catalog {
     projects: Projects,
     warnings: Vec<String>,
     ticks: HashMap<String, Change>,
-    overrides_changed: Option<chrono::DateTime<chrono::Utc>>,
+    overrides_changed: StoreChange,
     local_device: String,
 }
 impl Catalog {
@@ -36,10 +36,9 @@ impl Catalog {
         let store = TaskStore::default();
         let projects = read(store.load_projects())?;
         let mut ticks = HashMap::new();
-        let overrides_changed = store_changed("task-overrides.json")
-            .and_then(|o| Ok(o.max(store_changed("projects.json")?)))
-            .map_err(|e| e.to_string())?
-            .max(file_changed(&state_dir().join("teams.json")));
+        let overrides_changed = store_changed("task-overrides.json")?
+            .max(store_changed("projects.json")?)
+            .max(store_changed("teams.json")?);
         let overrides = read(store.load_overrides())?;
         let settings = read(store.load_settings())?;
         let pipeline = super::tasks::load_pipeline_reporting(&meetings, &mut warnings);
@@ -736,24 +735,51 @@ fn changed_after(
 
 type Change = Option<chrono::DateTime<chrono::Utc>>;
 
-fn store_changed(store: &str) -> ToolResult<Change> {
+// Relay sorts above every folder timestamp, including a missing file. Only
+// collapse it to an unknown time after combining all dependencies.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum StoreChange {
+    Folder(Change),
+    Relay,
+}
+
+impl StoreChange {
+    fn time(self) -> Change {
+        match self {
+            Self::Folder(time) => time,
+            Self::Relay => None,
+        }
+    }
+}
+
+fn store_changed(store: &str) -> Result<StoreChange, String> {
     let root = state_dir();
+    if read(super::sync_state::relay_supplies(&root, store))? {
+        return Ok(StoreChange::Relay);
+    }
+    let file = file_changed(&root.join(store));
+    if store == "teams.json" {
+        return Ok(StoreChange::Folder(file));
+    }
     let journal = read(super::sync_state::stamps(&root, store))?
         .into_values()
         .max()
         .and_then(|ns| i64::try_from(ns).ok())
         .map(chrono::DateTime::from_timestamp_nanos);
-    Ok(file_changed(&root.join(store)).max(journal))
+    Ok(StoreChange::Folder(file.max(journal)))
 }
 
 fn task_changed(catalog: &Catalog, t: &TaskItem) -> Change {
-    catalog
+    let meeting = catalog
         .meetings
         .iter()
         .find(|m| m.id == t.meeting_id)
-        .and_then(meeting_changed)
-        .max(catalog.overrides_changed)
-        .max(catalog.ticks.get(&t.meeting_id).copied().flatten())
+        .and_then(meeting_changed);
+    let ticks = catalog.ticks.get(&t.meeting_id).copied().flatten();
+    catalog
+        .overrides_changed
+        .max(StoreChange::Folder(meeting.max(ticks)))
+        .time()
 }
 
 /// Scoped callers get no change time (rows are always re-sent), so activity outside their
@@ -764,7 +790,10 @@ fn project_changed(catalog: &Catalog, authorized: Option<&Authorized>) -> Change
     }
     catalog
         .overrides_changed
-        .max(catalog.meetings.iter().filter_map(meeting_changed).max())
+        .max(StoreChange::Folder(
+            catalog.meetings.iter().filter_map(meeting_changed).max(),
+        ))
+        .time()
 }
 
 /// A change dated after the read started (an edit during the read, or clock skew) yields
@@ -1164,7 +1193,7 @@ fn search_rows(a: &meetings_tools::Search, access: &Access) -> ToolResult<Backen
     {
         let changed = match authorized {
             Some(_) => None,
-            None => store_changed(orgs::ORGS_STORE)?,
+            None => store_changed(orgs::ORGS_STORE)?.time(),
         };
         for (id, record) in &orgs.orgs {
             let (canonical, conflict) = orgs.resolve_org_id(id);
@@ -1669,7 +1698,7 @@ fn team_rows(a: &meetings_tools::Page, access: &Access) -> ToolResult<BackendRes
         });
     }
     let teams = read(TaskStore::default().load_teams())?;
-    let changed = file_changed(&state_dir().join("teams.json"));
+    let changed = store_changed("teams.json")?.time();
     let keep = !teams.teams.is_empty() && changed_after(changed, since);
     let mut rows: Vec<_> = teams
         .teams
@@ -1701,12 +1730,13 @@ fn memory_rows(a: &meetings_tools::Memory, access: &Access) -> ToolResult<Backen
     let company_changed = if file.migration.is_some() {
         store_changed("memory/records.json")?
             .max(store_changed("projects.json")?)
-            .max(
+            .max(StoreChange::Folder(
                 file.records
                     .iter()
                     .filter_map(|r| memory_changed_text(Some(&r.updated_at)))
                     .max(),
-            )
+            ))
+            .time()
     } else {
         file_changed(&state_dir().join("memory/company.md"))
     };
@@ -2099,6 +2129,43 @@ mod tests {
     use super::*;
     use crate::core::store_io;
     use meetings_tools::page;
+    #[test]
+    fn relay_time_survives_folder_and_missing_dependencies() {
+        let now = chrono::Utc::now();
+        let since = Some(now.fixed_offset());
+        let folder = StoreChange::Folder(Some(now));
+        let missing = StoreChange::Folder(None);
+        assert_eq!(folder.max(missing).time(), Some(now));
+        for change in [
+            folder.max(StoreChange::Relay),
+            StoreChange::Relay.max(folder),
+        ] {
+            let time = change.max(missing).time();
+            assert_eq!(time, None);
+            assert!(changed_after(time, since));
+            assert_eq!(
+                next_since(time, since, now),
+                next_since(Some(now), since, now)
+            );
+        }
+    }
+
+    #[cfg(all(windows, feature = "dev"))]
+    #[test]
+    fn preview_supplies_shared_stores_including_unjournaled_teams() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        use super::super::{relay_preview, sync_state::relay_supplies};
+        let mut settings = relay_preview::Settings::load(root.path())?;
+        settings.enabled = true;
+        settings.save(root.path())?;
+        for store in ["organizations.json", "projects.json", "teams.json"] {
+            assert!(relay_supplies(root.path(), store)?);
+        }
+        assert!(!relay_supplies(root.path(), "companies.json")?);
+        relay_preview::disconnect(root.path())?;
+        Ok(())
+    }
+
     fn catalog() -> Catalog {
         let summary = serde_json::from_value(json!({"title":"Launch", "todo":[
             {"id":"first","title":"Send release","description":"Include changelog","owner":"A C","status":"waiting","waiting_on":{"task_id":"blocker"},"subtasks":[{"id":"child","title":"Read proof"}]},
@@ -2161,7 +2228,7 @@ mod tests {
             projects,
             warnings: vec![],
             ticks: HashMap::new(),
-            overrides_changed: None,
+            overrides_changed: StoreChange::Folder(None),
             local_device: "Laptop".into(),
         }
     }
