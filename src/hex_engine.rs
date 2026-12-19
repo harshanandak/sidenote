@@ -1425,7 +1425,14 @@ impl HexEngine {
         let lease_at = Instant::now();
         let deadline = lease_at + CALL_TIMEOUT;
         // Pin both calls to one server lease; never rediscover a replacement between them.
-        let endpoint = discovery().map_err(|_| refused("stop-unconfirmed"))?;
+        let preflight_failed = || {
+            refused(if matches!(scope, StopScope::RestoredPart(_)) {
+                "stop-not-sent"
+            } else {
+                "stop-unconfirmed"
+            })
+        };
+        let endpoint = discovery().map_err(|_| preflight_failed())?;
         let request = |request: Value| {
             let reply = control_response_at(request, &endpoint, deadline)?;
             if !supports_protocol(&reply["version"]) {
@@ -1453,8 +1460,7 @@ impl HexEngine {
             return scoped_stop();
         }
         let sent = Instant::now();
-        let current =
-            request(json!({"command":"status"})).map_err(|_| refused("stop-unconfirmed"))?;
+        let current = request(json!({"command":"status"})).map_err(|_| preflight_failed())?;
         let meeting = &current["meeting"];
         let refusal = match meeting["state"].as_str() {
             Some("idle" | "stopped" | "complete" | "finished") => Some("not-recording"),
@@ -1462,13 +1468,13 @@ impl HexEngine {
             Some("recording" | "starting") => (!meeting["id"].is_null()
                 && meeting["id"].as_str() != Some(expected_id))
             .then_some("recording-changed"),
-            _ => return Err(refused("stop-unconfirmed")),
+            _ => return Err(preflight_failed()),
         };
         let missing_id = meeting["id"].is_null();
         let unsupported = current["capabilities"]["meetings"] == false;
         let status = self
             .parse_status(current, Some((&endpoint, lease_at)))
-            .map_err(|_| refused("stop-unconfirmed"))?;
+            .map_err(|_| preflight_failed())?;
         let fresh_start = status.recording.as_ref().and_then(Recording::start_ms);
         let verified = match scope {
             StopScope::RestoredPart(saved) => {

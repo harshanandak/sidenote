@@ -729,6 +729,34 @@ fn restored_stop_refuses_a_new_recording_with_the_same_id() {
 }
 
 #[test]
+fn restored_scoped_preflight_failure_releases_the_stop_wait() {
+    if isolated_api_test("restored_scoped_preflight_failure_releases_the_stop_wait") {
+        return;
+    }
+    let (api, mut state, _) = Fixture::start_scoped();
+    attach_owned_recording(&mut state, "100-1");
+    state.live.as_mut().unwrap().phase = crate::ui::live::Phase::Paused;
+    {
+        let mut data = api.data.lock().unwrap();
+        data.commands.clear();
+        data.status_reply = Some(json!({"version":6,"status":"status","meeting":{}}));
+    }
+    Fixture::stop(&mut state);
+    api.assert_stops(0);
+    assert_eq!(api.data.lock().unwrap().commands, ["status"]);
+    assert!(!state.hex_stop_pending());
+    assert!(!state.hex_record_busy());
+    assert!(
+        state
+            .hex
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("Stop was not sent")
+    );
+}
+
+#[test]
 fn restored_scoped_stop_checks_the_start_before_sending_the_id() {
     if isolated_api_test("restored_scoped_stop_checks_the_start_before_sending_the_id") {
         return;

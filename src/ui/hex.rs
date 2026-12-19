@@ -238,6 +238,7 @@ fn plain(e: &HexError) -> &'static str {
             Some("recording-changed") => {
                 "Hex is recording a different meeting. Stop it from Hex if you meant that one."
             }
+            Some("stop-not-sent") => "Could not verify the recording. Stop was not sent.",
             Some("stop-unconfirmed") => {
                 "Could not confirm this recording. Stop was not confirmed. Stop it from Hex."
             }
@@ -1559,7 +1560,10 @@ impl State {
                                 },
                             ) if matches!(
                                 code.as_str(),
-                                "recording-changed" | "stop-unconfirmed" | "not-recording"
+                                "recording-changed"
+                                    | "stop-unconfirmed"
+                                    | "stop-not-sent"
+                                    | "not-recording"
                             ) =>
                             {
                                 plain(&e)
