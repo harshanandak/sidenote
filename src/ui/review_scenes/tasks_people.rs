@@ -9,6 +9,10 @@ fn directory(s: &mut State, grouping: Grouping) {
 }
 
 pub(in crate::ui) const SCENES: &[Scene] = &[
+    ("people-person-pane", |s| {
+        directory(s, Grouping::Team);
+        s.scene_person_detail();
+    }),
     ("people-group-team", |s| directory(s, Grouping::Team)),
     ("people-group-organization", |s| {
         directory(s, Grouping::Organization)

@@ -9,10 +9,7 @@ use crate::ui::{
     },
     nav, roles, tasks, teams,
     theme::Palette,
-    widgets::{
-        ButtonDisabled, ButtonRole, button, hairline, pane_edge, pane_layout, pressable,
-        spaced_caps,
-    },
+    widgets::{ButtonDisabled, ButtonRole, button, pane_edge, pane_layout, pressable},
 };
 use chrono::{Datelike, NaiveDate};
 use rune::{Color, El, TextEdit, Tx, col, row};
@@ -24,6 +21,15 @@ use sidenote::core::{
 use std::collections::HashMap;
 
 const DETAIL_SCROLL: &str = "people-detail-scroll";
+
+impl State {
+    pub(in crate::ui) fn scene_person_detail(&mut self) {
+        self.people.detail = roster(self)
+            .iter()
+            .max_by_key(|person| person.open)
+            .map(|person| key(&person.name));
+    }
+}
 
 pub(in crate::ui) fn reveal_search(s: &mut State) {
     if s.people.covering.get() {
@@ -132,16 +138,9 @@ fn history_section(
     rows: impl ExactSizeIterator<Item = El>,
     p: Palette,
 ) -> Option<El> {
-    let (title, noun, control, initial, slot, above) = match history {
-        History::Tasks => ("Open tasks", "tasks", "person-more-tasks", 2, 0, Space::X18),
-        History::Meetings => (
-            "Recent meetings",
-            "meetings",
-            "person-more-meetings",
-            4,
-            1,
-            Space::X14,
-        ),
+    let (title, noun, control, initial, slot) = match history {
+        History::Tasks => ("Open tasks", "tasks", "person-more-tasks", 2, 0),
+        History::Meetings => ("Recent meetings", "meetings", "person-more-meetings", 4, 1),
     };
     let total = rows.len();
     let visible = shown[slot].max(initial);
@@ -174,15 +173,15 @@ fn history_section(
     let heading = row()
         .gap(Space::X6)
         .items_center()
-        .mt(above)
         .mb(Space::X4)
-        .child(spaced_caps(title, p))
+        .child(roles::CAPTION.line(title.to_uppercase(), p.ink).shrink())
         .child(roles::META.line(total.to_string(), p.faint))
         .role("heading");
     let preview = rows.take(visible).enumerate();
     let rows = std::iter::once(heading).chain(preview.map(|(i, row)| row.key(row_key(i))));
     (total > 0).then(|| {
         col()
+            .key(format!("person-history-{noun}"))
             .w_full()
             .gap(Space::X0)
             .children(rows.chain(control_button))
@@ -432,6 +431,7 @@ fn person_card(s: &State, person: &Person, k: &Kit, p: Palette, shown: [usize; 2
         .gap(Space::X12)
         .child(
             row()
+                .key("person-header")
                 .w_full()
                 .gap(Space::X12)
                 .items_center()
@@ -446,9 +446,9 @@ fn person_card(s: &State, person: &Person, k: &Kit, p: Palette, shown: [usize; 2
                 ),
         )
         .child(row().w_full().gap(Space::X6).flex_wrap().children(chips))
-        .child(hairline(p))
         .child(
             col()
+                .key("person-properties")
                 .w_full()
                 .gap(Space::X2)
                 .child(property_row("Company", company, p))
@@ -470,7 +470,6 @@ fn person_card(s: &State, person: &Person, k: &Kit, p: Palette, shown: [usize; 2
                         .then(|| property("Also known as", person.aliases.join(", "), p)),
                 ),
         )
-        .child(hairline(p))
         .child(
             col().w_full().gap(Space::X8).child(ask_field).child(
                 row()
