@@ -132,8 +132,10 @@ impl ParagraphCache {
 /// own, such as the one a summary point cites: it is found by its own key and highlight.
 fn paragraphs_between(lines: &[Line], apart: Option<usize>, breaks: &[usize]) -> Vec<Paragraph> {
     let mut out: Vec<Paragraph> = Vec::new();
+    let mut open_chars: usize = 0;
     for (i, line) in lines.iter().enumerate() {
         let resumed = breaks.contains(&i);
+        let line_chars = line.text.chars().count();
         if let Some(open) = out.last_mut()
             && !resumed
             && !line.who.is_empty()
@@ -141,21 +143,25 @@ fn paragraphs_between(lines: &[Line], apart: Option<usize>, breaks: &[usize]) ->
             && line.language == open.line(lines).language
             && apart != Some(i)
             && apart != Some(open.last)
-            && open.text.chars().count() + line.text.chars().count() < MAX_CHARS
+            && open_chars + line_chars < MAX_CHARS
             && match (lines[open.last].seconds, line.seconds) {
                 (Some(before), Some(now)) => now.saturating_sub(before) <= MAX_GAP_SECONDS,
                 _ => true,
             }
         {
+            let trimmed = line.text.trim();
             open.text.push(' ');
-            open.text.push_str(line.text.trim());
+            open.text.push_str(trimmed);
+            open_chars += 1 + trimmed.chars().count();
             open.last = i;
             continue;
         }
+        let text = line.text.trim().to_string();
+        open_chars = text.chars().count();
         out.push(Paragraph {
             first: i,
             last: i,
-            text: line.text.trim().to_string(),
+            text,
             resumed,
             matches_filter: true,
         });
