@@ -2426,6 +2426,16 @@ mod tests {
                 .iter()
                 .any(|e| e.text.as_deref() == Some(error))
         );
+        rt.update(|s, _| {
+            use crate::ui::{Event, annotations::Msg};
+            s.apply_event(Event::Annotations(Msg::Recording(Ok(()))));
+            assert!(s.notice.is_none());
+
+            s.apply_event(Event::Annotations(Msg::Recording(Err(error.into()))));
+            s.notice = Some("Import failed".into());
+            s.apply_event(Event::Annotations(Msg::Recording(Ok(()))));
+            assert_eq!(s.notice.as_deref(), Some("Import failed"));
+        });
     }
 
     #[test]
