@@ -1338,10 +1338,19 @@ mod tests {
             rt.pointer_up(x, y);
             rt.settle_all();
             rt.frame(0.0);
+            for _ in 0..200 {
+                if !rt.elements().iter().any(|e| e.exiting) {
+                    break;
+                }
+                rt.frame(0.05);
+            }
+            rt.settle_all();
+            rt.frame(0.0);
         };
         assert!(rt.presented("annotation-transcript").is_some());
         assert!(rt.presented("annotation-view").is_none());
         click(&mut rt, "annotation-steps");
+        assert!(!rt.state.annotations.transcript);
         assert!(rt.presented("annotation-transcript").is_none());
         assert!(rt.presented("annotation-view").is_some());
         for key in ["annotation-filmstrip", "annotation-filmstrip-view"] {
