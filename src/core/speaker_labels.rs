@@ -787,7 +787,9 @@ fn change_target_in((state, hex): Dirs<'_>, (m, t, c, p): TargetEdit<'_>) -> Res
         err(
             expected.as_ref() != Some(scope)
                 || displayed_rows(m).as_deref() != current.as_ref()
-                || t.raw_speaker.as_ref() != Some(&scope.row.raw)
+                || t.raw_speaker.as_ref()
+                    != speakers::hex_id(&scope.row.raw).then_some(&scope.row.raw)
+                || (t.raw_speaker.is_none() && p.is_some())
                 || m.lines.get(index).is_none_or(|l| l.who != t.shown),
             CHANGED,
         )?;
@@ -873,14 +875,14 @@ pub fn line_target(m: &Meeting, index: usize) -> Option<Target> {
     if words != Words::of(&m.transcript_raw)
         || lines.len() != m.lines.len()
         || Some(*sec) != line.seconds
-        || !speakers::hex_id(speaker)
+        || (scope.is_none() && !speakers::hex_id(speaker))
     {
         return None;
     }
     Some(Target {
         scope,
         shown: line.who.clone(),
-        raw_speaker: Some(speaker.clone()),
+        raw_speaker: speakers::hex_id(speaker).then(|| speaker.clone()),
         words,
         diarization: Some(Diarization::of(&raw)),
     })
@@ -2717,6 +2719,11 @@ mod tests {
         }
     }
 
+    fn save(path: std::path::PathBuf, bytes: &[u8]) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, bytes).unwrap();
+    }
+
     fn joined_fixture(first: &str, ends: &[usize], check: impl FnOnce(&Meeting)) {
         use crate::core::meeting_parts::{Meeting as Joined, Part, Phase};
         let root = tempfile::tempdir().unwrap();
@@ -2737,10 +2744,7 @@ mod tests {
             requested_parts: 2,
             ..Default::default()
         };
-        let save = |path: std::path::PathBuf, bytes: &[u8]| {
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(path, bytes).unwrap();
-        };
+
         save(
             st.join("local/meeting-parts/100-1.json"),
             &serde_json::to_vec(&session).unwrap(),
@@ -2748,6 +2752,14 @@ mod tests {
         save(folder.join("manifest.json"), br#"{"status":"complete"}"#);
         save(folder.join("english-summary.json"), b"{}");
         save(folder.join("english-transcript.md"), raw.as_bytes());
+        pin_fixture(st, id, &raw, ends);
+        let prev = super::super::set_test_scoped_paths((Some(st.into()), Some(hex.clone()), None));
+        let (views, _) = meetings::scan_catalog(st, &hex, &st.join("peers"));
+        check(views.iter().find(|m| m.id == id).unwrap());
+        super::super::restore_test_scoped_paths(prev);
+    }
+
+    fn pin_fixture(st: &Path, id: &str, raw: &str, ends: &[usize]) {
         let reading = serde_json::to_vec(&serde_json::json!({
             "text":raw, "parts":[[id,"one"],["200-2","two"]], "part_ends":ends, "reasons":[]
         }))
@@ -2765,10 +2777,6 @@ mod tests {
             }))
             .unwrap(),
         );
-        let prev = super::super::set_test_scoped_paths((Some(st.into()), Some(hex.clone()), None));
-        let (views, _) = meetings::scan_catalog(st, &hex, &st.join("peers"));
-        check(views.iter().find(|m| m.id == id).unwrap());
-        super::super::restore_test_scoped_paths(prev);
     }
 
     #[test]
@@ -2800,22 +2808,12 @@ mod tests {
         joined_view(&[LEFT.len(), LEFT.len() + RIGHT.len()], |m| {
             let target = line_target(m, 0).unwrap();
             let state = super::super::state_dir();
-            let job = crate::core::notes::queue::job_path(&state, &m.id);
-            let mut value: serde_json::Value =
-                serde_json::from_slice(&fs::read(&job).unwrap()).unwrap();
-            let reading = serde_json::to_vec(&serde_json::json!({
-                "text":format!("{LEFT}{RIGHT}"), "parts":[["100-1","one"],["200-2","two"]],
-                "part_ends":[0,LEFT.len()+RIGHT.len()], "reasons":[]
-            }))
-            .unwrap();
-            let revision = blake3::hash(&reading).to_hex().to_string();
-            fs::write(
-                state.join(format!("local/joined-transcripts/100-1/{revision}.json")),
-                reading,
-            )
-            .unwrap();
-            value["transcript_revision"] = revision.into();
-            fs::write(job, serde_json::to_vec(&value).unwrap()).unwrap();
+            pin_fixture(
+                &state,
+                &m.id,
+                &format!("{LEFT}{RIGHT}"),
+                &[0, LEFT.len() + RIGHT.len()],
+            );
             let (views, _) =
                 meetings::scan_catalog(&state, &super::super::meetings_dir(), &state.join("peers"));
             let fresh = views.iter().find(|v| v.id == m.id).unwrap();

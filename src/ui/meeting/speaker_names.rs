@@ -429,7 +429,7 @@ fn people(s: &State, n: &Naming, p: Palette) -> Vec<El> {
         .map(|(id, name, hint)| pick(id.clone(), name.clone(), hint, p))
         .collect();
     let typed = n.edit.text.trim().to_owned();
-    if n.target.is_none() || typed.is_empty() {
+    if n.target.as_ref().is_none_or(|t| t.raw_speaker.is_none()) || typed.is_empty() {
         return rows;
     }
     let q = typed.to_lowercase();
@@ -484,10 +484,10 @@ fn people(s: &State, n: &Naming, p: Palette) -> Vec<El> {
             .on_press(move |s: &mut State, tx: &mut Tx| {
                 if !s.current().is_some_and(|m| {
                     m.device.is_none()
-                        && s.meeting_ui
-                            .naming
-                            .as_ref()
-                            .is_some_and(|n| n.meeting == m.id && n.target.is_some())
+                        && s.meeting_ui.naming.as_ref().is_some_and(|n| {
+                            n.meeting == m.id
+                                && n.target.as_ref().is_some_and(|t| t.raw_speaker.is_some())
+                        })
                 }) {
                     return;
                 }
