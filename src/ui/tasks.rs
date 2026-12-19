@@ -4101,10 +4101,9 @@ fn list_column(
     if !narrow && !split {
         doc = doc.child(key_hints(board_mode, p));
     }
-    // Keep the cleared toggle on the same Rune path when switching layouts.
     let content = if wide {
         doc.px(board_gutter)
-    } else if board_mode && !all_hidden {
+    } else if board_mode {
         page_shell(doc, None, p)
     } else {
         col()
@@ -4856,8 +4855,8 @@ mod tests {
 
     #[test]
     fn tasks_wait_for_the_first_snapshot_in_both_layouts() {
-        let mut rt = tasks_page();
         for layout in [core::TasksLayout::List, core::TasksLayout::Board] {
+            let mut rt = tasks_page();
             rt.update(|s, _| s.tasks.layout = layout);
             rt.frame(0.0);
             let elements = rt.elements();
@@ -4877,14 +4876,14 @@ mod tests {
 
     #[test]
     fn tasks_show_first_load_error_in_both_layouts() {
-        let mut rt = tasks_page();
         let error = "Could not load Areas. Try reloading.";
-        rt.update(|s, _| {
-            s.areas.has_snapshot = false;
-            s.areas.error = Some(error.into());
-        });
         for layout in [core::TasksLayout::List, core::TasksLayout::Board] {
-            rt.update(|s, _| s.tasks.layout = layout);
+            let mut rt = tasks_page();
+            rt.update(|s, _| {
+                s.tasks.layout = layout;
+                s.areas.has_snapshot = false;
+                s.areas.error = Some(error.into());
+            });
             rt.frame(0.0);
             let elements = rt.elements();
             let shows = |text: &str| elements.iter().any(|e| e.text.as_deref() == Some(text));
@@ -4895,21 +4894,21 @@ mod tests {
 
     #[test]
     fn tasks_hidden_by_age_offer_show_them_once_in_both_layouts() {
-        let mut rt = tasks_page();
-        rt.update(|s, _| {
-            s.areas.has_snapshot = true;
-            let t = &mut s.tasks;
-            seed_manual_tasks(t, &[("old", false)]);
-            t.all = std::mem::take(&mut t.items);
-            t.all[0].manual = false;
-            t.all[0].edited = false;
-            t.all[0].meeting_date = Some(t.today - Duration::days(31));
-            t.cutoff = Some(t.today - Duration::days(30));
-            t.items = core::without_cleared(t.all.clone(), t.cutoff);
-            t.items_changed();
-        });
         for layout in [core::TasksLayout::List, core::TasksLayout::Board] {
-            rt.update(|s, _| s.tasks.layout = layout);
+            let mut rt = tasks_page();
+            rt.update(|s, _| {
+                s.tasks.layout = layout;
+                s.areas.has_snapshot = true;
+                let t = &mut s.tasks;
+                seed_manual_tasks(t, &[("old", false)]);
+                t.all = std::mem::take(&mut t.items);
+                t.all[0].manual = false;
+                t.all[0].edited = false;
+                t.all[0].meeting_date = Some(t.today - Duration::days(31));
+                t.cutoff = Some(t.today - Duration::days(30));
+                t.items = core::without_cleared(t.all.clone(), t.cutoff);
+                t.items_changed();
+            });
             rt.frame(0.0);
             assert_eq!(
                 rt.elements()
