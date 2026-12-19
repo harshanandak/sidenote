@@ -1125,6 +1125,27 @@ fn resolve_ids(
 }
 
 #[test]
+fn meeting_scope_cannot_read_annotation_evidence_even_with_a_matching_citation() {
+    let meeting = mk_meeting("1700000000201-1", "Live", "C", "T");
+    let scope = AskScope::Meeting(meeting.id.clone());
+    let plain = mk_memory("plain", "OK", None, &["[[1700000000201-1]]"]);
+    let mut mixed = mk_memory("mixed", "PRIVATE", None, &["[[1700000000201-1]]"]);
+    mixed.sources.push(MemorySource::Kb {
+        path: "sidenote:annotation:v1:636170:0:2".into(),
+        revision: None,
+    });
+    let (_, ids) = resolve_ids(
+        &Projects::default(),
+        &[meeting],
+        &BTreeSet::new(),
+        &[plain, mixed],
+        scope,
+    )
+    .unwrap();
+    assert_eq!(ids, ["plain"]);
+}
+
+#[test]
 fn bare_suppressed_meeting_id_is_excluded_from_all_meetings_memory() {
     let live = mk_meeting("1700000000201-1", "Live", "C", "T");
     let gone = mk_meeting("1700000000202-1", "Gone", "C", "T");
