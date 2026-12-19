@@ -482,6 +482,7 @@ pub struct State {
     /// What the home list shows, and the per-meeting lookups the sidebar's counts need.
     pub filter: nav::Filter,
     /// The meetings list's own All / With tasks / With decisions view.
+    pub notes_inspector: Option<String>,
     pub meetings_view: list::MeetingsView,
     pub meetings_facet: list::MeetingsFacet,
     pub nav: nav::NavCache,
@@ -992,6 +993,7 @@ impl State {
             sidebar_sized: Cell::new(false),
             drawer_open: Cell::new(false),
             filter: nav::Filter::All,
+            notes_inspector: None,
             meetings_view: list::MeetingsView::default(),
             meetings_facet: list::MeetingsFacet::default(),
             nav: nav::NavCache::default(),
@@ -1186,6 +1188,15 @@ impl State {
                 })
             })
             .collect();
+        if self.notes_inspector.as_ref().is_some_and(|id| {
+            !self
+                .groups
+                .iter()
+                .flat_map(|g| &g.items)
+                .any(|item| &self.meetings[item.index].id == id)
+        }) {
+            self.notes_inspector = None;
+        }
         self.cursor = self.cursor.min(self.row_count().saturating_sub(1));
     }
 
@@ -1259,6 +1270,7 @@ impl State {
     }
 
     fn reset_navigation(&mut self) {
+        self.notes_inspector = None;
         self.hex.setup_on_missing = false;
         self.leave_delete_view();
         self.updates.listener_open.set(None);
@@ -1341,6 +1353,7 @@ impl State {
             response_time::superseded(timing.defer());
             return;
         }
+        self.notes_inspector = None;
         self.selected = Some(id.to_string());
         self.ask_settings.saved_all = false;
         self.refresh_speaker_suggestions();
@@ -3322,6 +3335,7 @@ fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
             s.open_cursor(tx);
             true
         }
+        Key::Escape if home && s.notes_inspector.take().is_some() => true,
         Key::Escape if searching => {
             s.search = TextEdit::new("");
             s.on_search_changed();

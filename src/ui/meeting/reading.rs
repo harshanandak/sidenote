@@ -2012,6 +2012,9 @@ mod tests {
                 let mut rt = header_list(size, dark, &[&short, &long], None);
                 for id in [&short, &long] {
                     press_visible(&mut rt, &format!("meeting-{id}"));
+                    if wide {
+                        press_visible(&mut rt, "notes-inspector-open");
+                    }
                     for open in [wide, !wide] {
                         assert_eq!(rt.state.sidebar_is_open(), open);
                         assert!(rt.elements().iter().all(|e| {
@@ -2151,6 +2154,7 @@ mod tests {
         rt.settle_all();
         rt.frame(0.0);
         press_visible(&mut rt, &format!("meeting-{title_only}"));
+        press_visible(&mut rt, "notes-inspector-open");
         section_absent(&rt, "meeting-notes-state-text");
         section_absent(&rt, "meeting-next-steps");
         section_absent(&rt, "sec-open-questions");
@@ -2171,11 +2175,13 @@ mod tests {
         rt.settle_all();
         rt.frame(0.0);
         press_visible(&mut rt, &format!("meeting-{title_only}"));
+        press_visible(&mut rt, "notes-inspector-open");
         let choose = element(&rt, "meeting-empty-summary-choose-tool");
         assert_eq!(choose.label.as_deref(), Some("Choose an AI tool"));
         press_visible(&mut rt, "meeting-back");
         let open = |rt: &mut Runtime<State>, id: &str| {
             press_visible(rt, &format!("meeting-{id}"));
+            press_visible(rt, "notes-inspector-open");
             let status = element(rt, "meeting-notes-state-text");
             assert_eq!(status.text.as_deref(), Some("Notes are ready"));
             assert!(status.rect[0] + status.rect[2] <= element(rt, "meeting-date").rect[0]);
@@ -2787,6 +2793,7 @@ mod tests {
             for open in [true, false] {
                 assert_eq!(rt.state.sidebar_is_open(), open);
                 press_visible(&mut rt, &format!("meeting-{id}"));
+                press_visible(&mut rt, "notes-inspector-open");
                 for tab in ["segment0", "meeting-transcript"] {
                     press_visible(&mut rt, tab);
                     let rect = |key| element(&rt, key).rect;
@@ -3041,6 +3048,9 @@ mod tests {
                 for dark in [false, true] {
                     let mut rt = header_list(size, dark, &ids, Some(id));
                     press_visible(&mut rt, &format!("meeting-{id}"));
+                    if size.0 == 1334.0 {
+                        press_visible(&mut rt, "notes-inspector-open");
+                    }
                     for (tab, shown) in [
                         ("segment0", stamp == Some("english_only")),
                         ("meeting-transcript", false),
@@ -3112,6 +3122,9 @@ mod tests {
             for dark in [false, true] {
                 let mut rt = header_list(size, dark, &[&id], None);
                 press_visible(&mut rt, &format!("meeting-{id}"));
+                if wide {
+                    press_visible(&mut rt, "notes-inspector-open");
+                }
                 header_sections(&mut rt, wide);
                 header_wheel(&mut rt, rail, -10_000.0);
                 press_visible(&mut rt, "meeting-done");
