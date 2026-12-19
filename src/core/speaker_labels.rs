@@ -449,10 +449,18 @@ pub fn person_id(d: &Path, sec: Option<u64>, r: Option<&str>, rec: &str) -> Opti
 }
 /// Whole-cluster person links that survived the transcript fingerprint checks.
 pub fn bound_speakers(d: &Path) -> Vec<(String, String)> {
-    let people = Labels::load(d).people;
-    people
+    let labels = Labels::load(d);
+    let recorded: std::collections::BTreeSet<_> = labels
+        .disk
+        .as_ref()
         .into_iter()
-        .filter(|(k, _)| speakers::hex_id(k))
+        .flat_map(|(_, _, rec, _)| raw_lines(rec, 1000))
+        .map(|(_, label)| label)
+        .collect();
+    labels
+        .people
+        .into_iter()
+        .filter(|(k, _)| speakers::hex_id(k) || recorded.contains(k))
         .collect()
 }
 /// Held while the names, or the transcript they belong to, are written.
@@ -920,6 +928,52 @@ mod tests {
                 .iter()
                 .any(|s| s.kind == SignalKind::ExplicitSpeakerBinding
                     && s.target_speaker.as_deref() == Some("s2")
+                    && s.candidate_person_id.as_deref() == Some("person-priya"))
+        );
+    }
+
+    #[test]
+    fn manifest_source_targets_live_recorded_labels() {
+        use crate::core::recognition::{ParticipantSignalSource, SignalContext, SignalKind};
+        let raw = "[00:00:02.000] Ana (English): Two\n";
+        let mut f = Fixture::with_transcript(raw);
+        let target = Target {
+            shown: "Ana".into(),
+            raw_speaker: None,
+            words: Words::of(raw),
+            diarization: Some(Diarization::of(raw)),
+        };
+        f.change_target(
+            &target,
+            Change::Everywhere("Priya".into()),
+            Some("person-priya"),
+        )
+        .unwrap();
+        let mut labels = Labels::load(&f.meeting.folder);
+        labels.people.insert("Gone".into(), "person-gone".into());
+        labels.save(&f.meeting.folder).unwrap();
+        let bound = bound_speakers(&f.meeting.folder);
+        assert_eq!(bound, [("Ana".to_owned(), "person-priya".to_owned())]);
+
+        let graph = crate::core::graph::GraphSnapshot::default();
+        let (aff, domains, orgs) = (
+            Default::default(),
+            BTreeMap::new(),
+            crate::core::orgs::OrgsSnapshot::default(),
+        );
+        let ctx = SignalContext {
+            graph: &graph,
+            affiliations: &aff,
+            org_domains: &domains,
+            orgs: &orgs,
+        };
+        let signals =
+            crate::core::recognition::sources::HexManifestSignalSource.extract(&f.meeting, &ctx);
+        assert!(
+            signals
+                .iter()
+                .any(|s| s.kind == SignalKind::ExplicitSpeakerBinding
+                    && s.target_speaker.as_deref() == Some("Ana")
                     && s.candidate_person_id.as_deref() == Some("person-priya"))
         );
     }
