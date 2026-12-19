@@ -2,6 +2,7 @@
 use crate::core::agent_tools;
 use rmcp::{ErrorData, RoleServer, ServerHandler, ServiceExt, model::*, service::RequestContext};
 use serde_json::{Value, json};
+use std::sync::OnceLock;
 #[cfg(target_os = "linux")]
 pub mod access;
 pub mod cli;
@@ -11,16 +12,50 @@ pub(crate) mod network;
 fn rmcp_tool(spec: meetings_tools::ToolSpec) -> Tool {
     serde_json::from_value(spec.wire()).expect("Static MCP tool definition")
 }
+
+fn static_tools() -> &'static [(Option<crate::core::Feature>, Tool)] {
+    static TOOLS: OnceLock<Vec<(Option<crate::core::Feature>, Tool)>> = OnceLock::new();
+    TOOLS.get_or_init(|| {
+        meetings_tools::catalog()
+            .into_iter()
+            .map(|spec| {
+                let feature = crate::core::Feature::for_tool(&spec.name);
+                (feature, rmcp_tool(spec))
+            })
+            .collect()
+    })
+}
+
 pub fn tools() -> Vec<Tool> {
     let config = crate::core::Config::load();
-    meetings_tools::catalog()
-        .into_iter()
-        .filter(|tool| {
-            crate::core::Feature::for_tool(&tool.name)
-                .is_none_or(|feature| config.as_ref().is_ok_and(|c| c.features.enabled(feature)))
+    static_tools()
+        .iter()
+        .filter(|(feature, _)| {
+            feature.is_none_or(|feature| config.as_ref().is_ok_and(|c| c.features.enabled(feature)))
         })
-        .map(rmcp_tool)
+        .map(|(_, tool)| tool.clone())
         .collect()
+}
+
+pub fn tool_enabled(name: &str) -> bool {
+    let Some((feature, _)) = static_tools().iter().find(|(_, tool)| tool.name == name) else {
+        return false;
+    };
+    feature.is_none_or(|feature| {
+        crate::core::Config::load().is_ok_and(|config| config.features.enabled(feature))
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn cached_tool_catalog_matches_tool_enabled_and_reuses_definitions() {
+    assert!(std::ptr::eq(static_tools(), static_tools()));
+    let advertised = tools();
+    for spec in meetings_tools::catalog() {
+        let listed = advertised.iter().any(|tool| tool.name == spec.name);
+        assert_eq!(tool_enabled(&spec.name), listed, "{}", spec.name);
+    }
+    assert!(!tool_enabled("unknown_tool_name"));
 }
 
 #[derive(Clone)]

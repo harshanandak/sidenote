@@ -65,7 +65,7 @@ fn dispatch_inner(
                 return Err(super::invalid());
             }
             let arguments = params["arguments"].clone();
-            if !arguments.is_object() || !crate::mcp::tools().iter().any(|t| t.name == name) {
+            if !arguments.is_object() || !crate::mcp::tool_enabled(name) {
                 return Err(super::invalid());
             }
             match &access {
