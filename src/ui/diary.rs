@@ -1405,7 +1405,7 @@ pub fn feed(s: &State, k: &Kit, p: Palette, narrow: bool, _layer: &mut Vec<El>) 
             ));
         }
     } else {
-        if all.is_empty() && s.meetings.is_empty() {
+        if all.is_empty() && s.meetings.is_empty() && s.check_open {
             timeline = timeline
                 .child(roles::SECTION.wrap("No meetings yet", p.ink).mt(24.0))
                 .child(roles::SMALL.wrap("Record a meeting to begin your Diary.", p.soft))
@@ -1452,24 +1452,27 @@ pub fn feed(s: &State, k: &Kit, p: Palette, narrow: bool, _layer: &mut Vec<El>) 
             );
         }
     }
-    let mut page = col()
-        .key("diary-feed")
-        .grow(1.0)
-        .min_w(0.0)
-        .min_h(0.0)
-        .w_full()
-        .max_w(1536.0)
-        .px(if narrow { 16.0 } else { 40.0 })
-        .pt(if narrow { 8.0 } else { 18.0 })
-        .child(
-            text_title("Diary", if narrow { 26.0 } else { 30.0 }, p)
-                .key("check-top")
-                .focusable(true),
-        );
+    let embedded = s.page() == super::nav::Page::Home;
+    let mut page = col().key("diary-feed").w_full();
+    if !embedded {
+        page = page
+            .grow(1.0)
+            .min_w(0.0)
+            .min_h(0.0)
+            .w_full()
+            .max_w(1536.0)
+            .px(if narrow { 16.0 } else { 40.0 })
+            .pt(if narrow { 8.0 } else { 18.0 })
+            .child(
+                text_title("Diary", if narrow { 26.0 } else { 30.0 }, p)
+                    .key("check-top")
+                    .focusable(true),
+            );
+    }
     if s.config.features.memory {
         page = page.child(super::memory::refresh_status(&s.memory, p));
     }
-    if s.app_w.get() >= 1100.0 {
+    if !embedded && s.app_w.get() >= 1100.0 {
         page.child(
             row()
                 .w_full()
@@ -1526,15 +1529,16 @@ pub fn feed(s: &State, k: &Kit, p: Palette, narrow: bool, _layer: &mut Vec<El>) 
             false
         })
         .on_press(|s: &mut State| s.check.diary_week_open = !s.check.diary_week_open);
-        page.child(super::ask::page_scroll(
-            s,
-            col()
-                .w_full()
-                .child(toggle)
-                .children(open.then(|| rail(s, &followups, p).focus_return("diary-week-toggle")))
-                .child(timeline),
-            "check-scroll",
-        ))
+        let days = col()
+            .w_full()
+            .child(toggle)
+            .children(open.then(|| rail(s, &followups, p).focus_return("diary-week-toggle")))
+            .child(timeline);
+        if embedded {
+            page.child(days)
+        } else {
+            page.child(super::ask::page_scroll(s, days, "check-scroll"))
+        }
     }
 }
 fn rail_key(_s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
@@ -1616,7 +1620,12 @@ mod tests {
         );
         rt.on_key = Some(ui::on_key);
         rt.poll = Some(ui::poll);
-        for key in std::iter::once("view-check").chain(links.iter().copied()) {
+        rt.update(|s, _| s.open_check());
+        rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(0.0);
+        ui::memory::wait_for_workers(&mut rt);
+        for key in links.iter().copied() {
             rt.update(|_, tx| tx.focus(key, true));
             rt.frame(0.0);
             rt.key(Key::Text(" ".into()).into());

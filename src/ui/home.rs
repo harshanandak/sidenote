@@ -85,12 +85,6 @@ fn tile(
     let separator = if subline.is_empty() { "" } else { ". " };
     let accessible = format!("{count} {label}{separator}{subline}");
     let detail = roles::META.line(subline, sub_ink).a11y_hidden();
-    #[cfg(test)]
-    let detail = if key == "home-projects-tile" {
-        detail.help_when_truncated("Project names")
-    } else {
-        detail
-    };
     cards::panel(p)
         .key(key)
         .label(accessible)
@@ -408,20 +402,72 @@ fn tasks_card(
     overview_card("home-needs-you", "Needs you", Some(open), p).child(body)
 }
 
-fn overview(brief: El, needs: Option<El>, wide: bool) -> El {
+fn active_projects(s: &State, p: Palette) -> Option<El> {
+    use super::projects_page::{project_dot_color, project_entries};
+    if !s.config.features.projects {
+        return None;
+    }
+    let mut body = col().gap(roles::SECTION_GAP);
+    if !s.areas.has_projects_snapshot() {
+        body = body.child(roles::SMALL.wrap("Loading projects...", p.faint));
+    } else {
+        let mut entries = project_entries(s)
+            .into_iter()
+            .filter(|e| e.active)
+            .take(3)
+            .peekable();
+        entries.peek()?;
+        for e in entries {
+            let id = e.id;
+            let dot = project_dot_color(e.color_token.as_deref(), true, p);
+            let meta = row()
+                .child(roles::META.line(
+                    format!("{} meetings · {} open", e.meetings, e.open_tasks),
+                    p.soft,
+                ))
+                .children(
+                    (e.overdue_tasks > 0)
+                        .then(|| roles::META.line(format!(" · {} late", e.overdue_tasks), p.warn)),
+                );
+            body = body.child(
+                super::widgets::pressable(row())
+                    .key(format!("home-project-{id}"))
+                    .gap(8.0)
+                    .child(super::widgets::dot(6.0, dot).mt(7.0))
+                    .child(
+                        col()
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .child(roles::SMALL.medium().line(e.name, p.ink))
+                            .child(meta),
+                    )
+                    .on_press(move |s: &mut State| s.open_project_detail(Some(id.clone()))),
+            );
+        }
+    }
+    let action = link("All projects", p)
+        .key("home-all-projects")
+        .on_press(State::open_projects);
+    Some(overview_card("home-active-projects", "Active projects", Some(action), p).child(body))
+}
+
+fn overview(brief: El, needs: Option<El>, projects: Option<El>, wide: bool) -> El {
     const KEY: &str = "home-overview";
     let width = rune::memo::layout_with(KEY, |rect| rect[2]);
-    let cards = match (wide, width, needs) {
-        (true, Some(width), Some(needs)) => {
-            let track = (width - 2.0 * OVERVIEW_GAP) / 3.0;
-            row()
-                .items_stretch()
-                .child(brief.w(2.0 * track + OVERVIEW_GAP))
-                .child(needs.w(track))
-        }
-        (_, _, needs) => col().child(brief).children(needs),
+    let cards: Vec<_> = [Some(brief), needs, projects]
+        .into_iter()
+        .flatten()
+        .collect();
+    let grid = if let (true, Some(width)) = (wide, width) {
+        let count = cards.len() as f32;
+        let track = (width - (count - 1.0) * OVERVIEW_GAP) / count;
+        row()
+            .items_stretch()
+            .children(cards.into_iter().map(|card| card.w(track)))
+    } else {
+        col().children(cards)
     };
-    cards.key(KEY).w_full().gap(OVERVIEW_GAP)
+    grid.key(KEY).w_full().gap(OVERVIEW_GAP)
 }
 
 /// Fingerprints of everything the home cards derive from. There is no
@@ -541,10 +587,30 @@ fn home_fingerprints(s: &State) -> (u64, u64, u64, u64) {
         entry.text(name);
         nav ^= entry.finish().wrapping_add(0x9e37_79b9_7f4a_7c15);
     }
+    for (name, count) in &s.nav.project_counts {
+        let mut entry = Fnv::new();
+        entry.text(name);
+        entry.value(*count as u64);
+        nav ^= entry.finish();
+    }
+    for id in &s.areas.activity.projects {
+        teams.text(id);
+    }
+    for name in &s.tasks.projects.projects {
+        teams.text(name);
+    }
     (meetings.finish(), tasks.finish(), teams.finish(), nav)
 }
 
-fn content(s: &State, p: Palette, wide: bool, now: DateTime<Local>) -> El {
+fn content(
+    s: &State,
+    k: &Kit,
+    p: Palette,
+    wide: bool,
+    narrow: bool,
+    layer: &mut Vec<El>,
+    now: DateTime<Local>,
+) -> El {
     let today = now.date_naive();
     let owner = your_name(s);
     let summary = s.check.day_summaries.get(&today).or_else(|| {
@@ -569,6 +635,11 @@ fn content(s: &State, p: Palette, wide: bool, now: DateTime<Local>) -> El {
         && s.meetings.is_empty()
         && (!on || t.all.is_empty())
         && summary.is_none()
+        && !(s.config.features.projects
+            && s.areas.has_projects_snapshot()
+            && super::projects_page::project_entries(s)
+                .iter()
+                .any(|e| e.active))
     {
         empty_state(
             "No meetings yet",
@@ -605,6 +676,7 @@ fn content(s: &State, p: Palette, wide: bool, now: DateTime<Local>) -> El {
                     teams_fp,
                     nav_fp,
                     s.areas.has_projects_snapshot(),
+                    t.today,
                     s.areas.catalog_revision.as_str(),
                     !s.check.dates.is_empty(),
                     super::theme::palette_epoch(&p),
@@ -649,31 +721,20 @@ fn content(s: &State, p: Palette, wide: bool, now: DateTime<Local>) -> El {
                 });
                 let ds = if decisions == 1 { "" } else { "s" };
                 let qs = if questions == 1 { "" } else { "s" };
-                let projects = s.config.features.projects.then(|| {
-                    let key = "home-projects-tile";
-                    if !s.areas.has_projects_snapshot() {
-                        return cards::panel(p)
-                            .key(key)
-                            .px(16.0)
-                            .py(12.0)
-                            .child(roles::SMALL.wrap("Loading project counts...", p.faint));
-                    }
-                    let mut seen = HashSet::new();
-                    let names: Vec<_> = recent
-                        .iter()
-                        .filter_map(|meeting| s.nav.meeting_project.get(&meeting.id))
-                        .filter_map(|name| s.cached_project(name))
-                        .filter(|name| seen.insert(name.clone()))
-                        .collect();
-                    tile(
-                        key,
-                        names.len(),
-                        ["project moved", "projects moved"],
-                        names.join(", "),
-                        p.faint,
-                        p,
-                    )
-                });
+                let projects = active_projects(s, p);
+                if recent.is_empty()
+                    && summary.is_none()
+                    && (!on || (needs.is_empty() && waiting.is_empty()))
+                    && projects.is_none()
+                {
+                    return col().child(
+                        cards::panel(p)
+                            .key("home-quiet")
+                            .px(OVERVIEW_GAP)
+                            .py(roles::SECTION_GAP)
+                            .child(roles::SMALL.wrap("Quiet day — nothing needs you", p.soft)),
+                    );
+                }
                 let meetings = tile(
                     "home-meetings-tile",
                     recent.len(),
@@ -683,39 +744,55 @@ fn content(s: &State, p: Palette, wide: bool, now: DateTime<Local>) -> El {
                     p,
                 );
                 let tiles = if wide {
-                    col().equal_columns(
-                        1 + usize::from(tasks.is_some()) + usize::from(projects.is_some()),
-                    )
+                    col().equal_columns(1 + usize::from(tasks.is_some()))
                 } else {
                     col()
                 };
-                let tiles = tiles.children(tasks).children(projects).child(meetings);
+                let tiles = tiles.children(tasks).child(meetings);
                 col().gap(16.0).child(tiles.gap(16.0)).child(overview(
                     brief,
                     on.then(|| tasks_card(s, &needs, &waiting, today, p)),
+                    projects,
                     wide,
                 ))
             },
         )
     };
-    col()
+    let body = col()
         .pt(24.0)
-        .pb(ask::FADE_CLEAR)
         .child(home_screen_header(hello, date, p))
-        .child(cards)
+        .child(cards);
+    if s.config.features.daily_check && s.config.features.memory {
+        body.child(
+            roles::SECTION
+                .wrap("Diary", p.ink)
+                .key("check-top")
+                .focusable(true)
+                .mt(24.0),
+        )
+        .child(super::diary::feed(s, k, p, narrow, layer))
+    } else {
+        body.pb(ask::FADE_CLEAR)
+    }
 }
 
 pub(super) fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -> El {
     let now = Local::now();
     #[cfg(test)]
     let now = std::env::var_os(tests::TEST_MARKER).map_or(now, |_| tests::now());
-    let body = home_page_shell(narrow, |wide| content(s, p, wide, now), p);
+    let body = home_page_shell(narrow, |wide| content(s, k, p, wide, narrow, layer, now), p);
     col()
         .key("meeting-pane")
         .grow(1.0)
         .min_h(0.0)
         .min_w(0.0)
-        .children(s.notice.as_deref().map(|note| notice_bar(note, p)))
+        .children(
+            s.check
+                .notice
+                .as_deref()
+                .or(s.notice.as_deref())
+                .map(|note| notice_bar(note, p)),
+        )
         .child(ask::page_scroll(s, body, "home-scroll"))
         .child(ask::overlay(s, k, p, "home-scroll", layer))
 }
@@ -906,7 +983,6 @@ mod tests {
             let greeting = rect("home-greeting");
             let date = rect("home-date");
             let tile = rect("home-tasks-tile");
-            let projects = rect("home-projects-tile");
             let meetings = rect("home-meetings-tile");
             assert_eq!(header[0], shell[0] + (shell[2] - column_width) / 2.0);
             assert_eq!((header[0], header[2]), (greeting[0], column_width));
@@ -915,11 +991,10 @@ mod tests {
             assert_eq!(tile[1] - (date[1] + date[3]), 16.0);
             assert_eq!(rect("page-frame")[2], frame_width);
             if width == 360.0 {
-                assert_eq!([tile[2], projects[2], meetings[2]], [column_width; 3]);
-                assert_eq!(projects[1], tile[1] + tile[3] + 16.0);
-                assert_eq!(meetings[1], projects[1] + projects[3] + 16.0);
+                assert_eq!([tile[2], meetings[2]], [column_width; 2]);
+                assert_eq!(meetings[1], tile[1] + tile[3] + 16.0);
             } else {
-                assert_eq!([tile[1], projects[1], meetings[1]], [tile[1]; 3]);
+                assert_eq!(tile[1], meetings[1]);
                 assert!((meetings[0] + meetings[2] - tile[0] - column_width).abs() <= 1.0);
             }
             let elements = rt.elements();
@@ -998,8 +1073,8 @@ mod tests {
                 let width = pane.min(1000.0) - if pane >= 780.0 { 64.0 } else { 32.0 };
                 close(overview[2], width);
                 if pane >= 780.0 {
-                    let track = (width - 32.0) / 3.0;
-                    close(brief[2], 2.0 * track + 16.0);
+                    let track = (width - 16.0) / 2.0;
+                    close(brief[2], track);
                     close(needs[2], track);
                     close(needs[0], brief[0] + brief[2] + 16.0);
                     close(needs[1], brief[1]);
@@ -1342,56 +1417,36 @@ mod tests {
     }
 
     fn assert_project_count(rt: &rune::Runtime<State>) {
+        assert!(rt.find("home-active-projects").is_some());
         assert!(
             rt.elements()
                 .iter()
-                .any(|e| e.text.as_deref() == Some("project moved"))
-        );
-        assert!(
-            rt.accessibility_tree()
-                .nodes
-                .iter()
-                .any(|(_, n)| n.label() == Some("1 project moved. Vendor pilot"))
+                .any(|e| e.text.as_deref() == Some("Vendor pilot"))
         );
     }
-
     fn assert_no_project_count(rt: &rune::Runtime<State>) {
-        assert!(rt.find("home-projects-tile").is_some());
-        let moved = |text: &str| text.contains("project moved") || text.contains("projects moved");
+        assert!(rt.find("home-active-projects").is_some());
         assert!(
-            !rt.elements()
+            rt.elements()
                 .iter()
-                .filter_map(|e| e.text.as_deref())
-                .any(moved)
+                .any(|e| e.text.as_deref() == Some("Loading projects..."))
         );
-        assert!(
-            !rt.accessibility_tree()
-                .nodes
-                .iter()
-                .filter_map(|(_, n)| n.label())
-                .any(moved)
-        );
+        assert!(rt.find("home-projects-tile").is_none());
     }
-
     #[test]
-    fn projects_tile_follows_the_projects_switch() {
-        if in_parent("projects_tile_follows_the_projects_switch") {
+    fn active_projects_follows_the_projects_switch() {
+        if in_parent("active_projects_follows_the_projects_switch") {
             return;
         }
         let mut rt = projects_home(false, true);
         settle_areas(&mut rt);
         let assert_area_only = |rt: &rune::Runtime<State>| {
-            assert!(
-                rt.accessibility_tree()
-                    .nodes
-                    .iter()
-                    .any(|(_, n)| n.label() == Some("0 projects moved"))
-            );
+            assert!(rt.find("home-active-projects").is_none());
         };
         assert_area_only(&rt);
         rt.update(|s, _| s.toggle_feature(sidenote::core::Feature::Projects));
         settle(&mut rt);
-        assert!(rt.find("home-projects-tile").is_none());
+        assert!(rt.find("home-active-projects").is_none());
         let project_data = |text: &str| {
             text.contains("Vendor pilot")
                 || text.contains("project moved")
@@ -1450,8 +1505,8 @@ mod tests {
     }
 
     #[test]
-    fn projects_tile_waits_for_the_first_snapshot() {
-        if in_parent("projects_tile_waits_for_the_first_snapshot") {
+    fn active_projects_waits_for_the_first_snapshot() {
+        if in_parent("active_projects_waits_for_the_first_snapshot") {
             return;
         }
         let mut rt = projects_home(true, false);
@@ -1480,6 +1535,12 @@ mod tests {
                 s.refresh_areas();
                 wait_for_areas(s);
                 assert_eq!(s.areas.error.as_deref(), error);
+                let id = super::super::projects_page::project_entries(s)
+                    .into_iter()
+                    .find(|e| e.name == "Vendor pilot")
+                    .unwrap()
+                    .id;
+                s.areas.activity.projects.insert(id);
             });
             settle(&mut rt);
             assert_project_count(&rt);
@@ -1537,6 +1598,50 @@ mod tests {
         s.ai_notes.settings = Some(Default::default());
         s.open_ai_notes();
         assert!(super::super::ai_notes::setup_card(&s, theme::palette(false)).is_some());
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn quiet_home_keeps_the_diary_and_refreshes_active_projects() {
+        if in_parent("quiet_home_keeps_the_diary_and_refreshes_active_projects") {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let mut s = State::new();
+        s.config.features.projects = true;
+        s.config.features.daily_check = true;
+        s.config.features.memory = true;
+        s.meetings = vec![meeting(
+            root.path(),
+            TODAY - chrono::Duration::days(7),
+            r#"{"title":"Past sync"}"#,
+        )];
+        s.refresh_areas();
+        wait_for_areas(&mut s);
+        let mut rt = enter_overview(s);
+        assert!(rt.find("home-quiet").is_some());
+        assert!(rt.find("home-active-projects").is_none());
+        assert!(rt.find("diary-timeline").is_some());
+        rt.update(|s, _| {
+            s.tasks.names.push("Pilot".into());
+            s.areas
+                .activity
+                .projects
+                .insert(sidenote::core::areas::project_id("Pilot"));
+        });
+        settle(&mut rt);
+        assert!(rt.find("home-quiet").is_none());
+        let [brief, needs, projects] =
+            ["home-daily-brief", "home-needs-you", "home-active-projects"]
+                .map(|key| rt.presented(key).expect(key).0);
+        for card in [needs, projects] {
+            assert!((card[2] - brief[2]).abs() <= 1.0);
+            assert_eq!(card[1], brief[1]);
+        }
+        assert!(projects[0] > needs[0] && needs[0] > brief[0]);
+        rt.update(|s, _| s.config.features.daily_check = false);
+        settle(&mut rt);
+        assert!(rt.find("diary-timeline").is_none());
         isolated_process::acknowledge_pass();
     }
 
@@ -1732,6 +1837,8 @@ mod tests {
             assert_brief_bounds(&rt, &elements, width);
         }
 
+        rt.set_viewport((1300.0, 1600.0), 1.0);
+        settle(&mut rt);
         click(&mut rt, "home-brief-more");
         assert!(!rt.state.brief_expanded);
         assert!(rt.state.page() == Page::Home);
@@ -1973,7 +2080,7 @@ mod tests {
         }
         let keys = elements.iter().filter_map(|e| e.key.as_deref());
         let is_tile = |key: &&str| key.starts_with("home-") && key.ends_with("-tile");
-        assert_eq!(keys.filter(is_tile).count(), 3);
+        assert_eq!(keys.filter(is_tile).count(), 2);
         for excluded in ["Changed", "Conflict", "Use the old sample.", "Future item"] {
             assert!(!text.contains(&excluded), "{excluded}");
         }
@@ -1995,15 +2102,10 @@ mod tests {
                 .all(|pair| position(pair[0]) < position(pair[1]))
         );
 
-        let keys = [
-            "home-tasks-tile",
-            "home-projects-tile",
-            "home-meetings-tile",
-        ];
+        let keys = ["home-tasks-tile", "home-meetings-tile"];
         let brief_counts = "1 decision · 2 open questions";
         let expectations = [
             ["5", "tasks need you", "1 is 1 day late"],
-            ["2", "projects moved", "Vendor pilot, Design"],
             ["3", "meetings since yesterday", brief_counts],
         ];
         for width in [1500.0, 780.0, 360.0] {
@@ -2021,13 +2123,7 @@ mod tests {
                             x >= left && x + ew <= left + w && y >= top && y + eh <= top + h;
                         ew > 0.0 && eh > 0.0 && inside
                     })
-                    .filter_map(|e| {
-                        if e.text.as_deref() == Some("Vendor pilot, Design") {
-                            // Rune runtime/elements.rs:344 exposes conditional help only when text_cut is true.
-                            assert!(e.help.is_none(), "project names elided at {width}");
-                        }
-                        e.text.as_deref()
-                    })
+                    .filter_map(|e| e.text.as_deref())
                     .collect();
                 assert_eq!(visible, expected, "{key} at {width}");
                 let label = format!("{} {}. {}", expected[0], expected[1], expected[2]);

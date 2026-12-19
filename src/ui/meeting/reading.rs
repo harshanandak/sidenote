@@ -929,6 +929,7 @@ struct RailContent<'a> {
     task_notice: bool,
     questions: bool,
     memory: usize,
+    suggestion: bool,
 }
 
 impl RailContent<'_> {
@@ -937,6 +938,7 @@ impl RailContent<'_> {
             || !self.folded.is_empty()
             || self.task_notice
             || self.questions
+            || self.suggestion
             || self.memory > 0
     }
 }
@@ -954,6 +956,7 @@ fn rail_content<'a>(s: &'a State, m: &'a Meeting) -> RailContent<'a> {
         items,
         task_notice: notes_status::tasks_notice_shown(s, m),
         questions: !m.summary.to_settle.is_empty(),
+        suggestion: speaker_names::hint(s, m).is_some(),
         memory: crate::ui::memory::settled::meeting_count(s, m),
     }
 }
@@ -967,6 +970,7 @@ pub(super) fn rail(s: &State, m: &Meeting, p: Palette) -> El {
         task_notice: notice,
         questions,
         memory,
+        ..
     } = rail_content(s, m);
     let mut tasks_section = rail_section(4.0).key("meeting-tasks-card");
     let mut task_body = col().w_full().gap(8.0);
@@ -1104,6 +1108,7 @@ pub(super) fn rail(s: &State, m: &Meeting, p: Palette) -> El {
     let rail = col()
         .key("meeting-actions")
         .gap(24.0)
+        .children(speaker_names::suggestion_chip(s, m, p))
         .children(questions_card)
         .children(show_tasks.then(|| tasks_section.child(task_body)))
         .children(memory_card);

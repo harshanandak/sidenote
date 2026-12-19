@@ -526,6 +526,9 @@ impl State {
 
     /// The full report of one day, from its entry in the Diary.
     pub fn open_report(&mut self, date: NaiveDate) {
+        if !self.check_open {
+            self.open_check();
+        }
         self.pick_check(date);
         self.check.report_open = true;
     }

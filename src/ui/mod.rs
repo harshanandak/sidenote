@@ -1307,6 +1307,7 @@ impl State {
         }
         self.selected = Some(id.to_string());
         self.ask_settings.saved_all = false;
+        self.refresh_speaker_suggestions();
         self.meeting_ui.rail = meeting::reading::RailVisit::default();
         self.meeting_ui.status_open = false;
         self.transcript_filter = TextEdit::new("");
@@ -2486,6 +2487,7 @@ impl State {
                 if was_preview.is_some() || content_changed {
                     self.capture_launch_snapshot();
                 }
+                self.refresh_speaker_suggestions();
                 observe_refreshed(RefreshedStage::Snapshot);
             }
             Event::ChatProgress {
@@ -2694,6 +2696,7 @@ impl State {
         let mut changed = false;
         if let Some(graph) = result.graph {
             self.graph = graph;
+            self.refresh_speaker_suggestions();
             changed = true;
         }
         if result.options.people {
@@ -5155,6 +5158,10 @@ fn core_spec() -> AppSpec<State> {
             ("screens-more-menu", |s| {
                 scene_screens(s);
                 s.more_menu = Some(format!("more-meeting-{SCREENS_MEETING}"));
+            }),
+            ("screens-speaker-suggestion", |s| {
+                scene_perf_meeting(s);
+                meeting::speaker_names::scene_chip(s);
             }),
             ("screens-name-speaker", |s| {
                 scene_screens(s);
