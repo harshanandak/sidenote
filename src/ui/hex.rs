@@ -523,7 +523,8 @@ pub struct HexState {
     pub(super) pending_recovery_in_flight: bool,
     pub(super) connection: connection::Connection,
     was_running: bool,
-    settings_status_pending: bool,
+    pub(super) settings_status_pending: bool,
+    pub(super) annotation_probe_pending: bool,
     settings_status_at: Option<Instant>,
     caps: Option<Capabilities>,
     caps_version: Option<String>,
@@ -617,6 +618,7 @@ impl Default for HexState {
             connection: connection::Connection::default(),
             was_running: false,
             settings_status_pending: false,
+            annotation_probe_pending: false,
             settings_status_at: None,
             caps: None,
             caps_version: None,
@@ -1056,6 +1058,11 @@ impl State {
                 self.hex.settings_status_pending = false;
                 self.hex.settings_status_at = Some(Instant::now());
                 self.hex_observed_event(result);
+                if matches!(self.hex.status, Some(Ok(_)))
+                    && self.more_menu.as_deref() == Some(super::list::NEW_MENU)
+                {
+                    self.probe_annotation_recording();
+                }
             }
             Msg::NotesRequested {
                 id,
@@ -1617,8 +1624,8 @@ impl State {
         if self.hex.settings_status_pending {
             return;
         }
-        self.hex.settings_status_pending = true;
-        self.hex_spawn(|engine| Msg::SettingsStatus(sample_status(|| engine.status_for_command())));
+        self.hex.settings_status_pending = self
+            .hex_spawn(|engine| Msg::SettingsStatus(sample_status(|| engine.status_for_command())));
     }
 
     fn hex_connection_status_unknown(&self) -> bool {
