@@ -2359,6 +2359,17 @@ impl State {
     }
 
     pub fn hex_record_stop(&mut self, displayed_id: Option<String>) {
+        if let Some(live) = &self.live
+            && live.phase == super::live::Phase::Paused
+            && let Some(part) = live.session.as_ref().and_then(|m| m.parts.last())
+            && displayed_id.as_ref() == Some(&part.id)
+        {
+            let started_ms = part.started_ms;
+            self.hex_submit_stop_with(displayed_id, None, false, move |engine, id, cached| {
+                engine.record_stop_restored(id, cached, started_ms)
+            });
+            return;
+        }
         self.hex_submit_stop(displayed_id, false);
     }
 

@@ -761,6 +761,7 @@ pub type RecordStopResult = (Option<StatusSample>, Result<()>);
 enum StopScope {
     Unscoped,
     OwnedPart,
+    RestoredPart(i64),
     ObservedStart(Option<i64>),
 }
 pub type StatusSample = (Instant, Result<EngineState>);
@@ -1376,6 +1377,15 @@ impl HexEngine {
         self.stop_with_scope(expected_id, cached, StopScope::OwnedPart)
     }
 
+    pub fn record_stop_restored(
+        &self,
+        expected_id: &str,
+        cached: &Capabilities,
+        started_ms: i64,
+    ) -> RecordStopResult {
+        self.stop_with_scope(expected_id, cached, StopScope::RestoredPart(started_ms))
+    }
+
     pub fn record_stop_observed(
         &self,
         expected_id: &str,
@@ -1426,9 +1436,9 @@ impl HexEngine {
             }
             Ok(reply)
         };
-        if !expected_id.is_empty()
-            && cached.get(&Feature::RecorderScopedStop) == Some(&Support::Supported)
-        {
+        let scoped = !expected_id.is_empty()
+            && cached.get(&Feature::RecorderScopedStop) == Some(&Support::Supported);
+        let scoped_stop = || {
             let reply = request(json!({"command":"meeting-stop","id":expected_id}))?;
             if reply["status"] != "done" {
                 return Err(refused("stop-unconfirmed"));
@@ -1437,7 +1447,10 @@ impl HexEngine {
             if reply["changed"] != true {
                 return Err(refused("not-recording"));
             }
-            return Ok(());
+            Ok(())
+        };
+        if scoped && !matches!(scope, StopScope::RestoredPart(_)) {
+            return scoped_stop();
         }
         let sent = Instant::now();
         let current =
@@ -1457,22 +1470,34 @@ impl HexEngine {
             .parse_status(current, Some((&endpoint, lease_at)))
             .map_err(|_| refused("stop-unconfirmed"))?;
         let fresh_start = status.recording.as_ref().and_then(Recording::start_ms);
-        let verified = !missing_id
-            || match scope {
-                StopScope::Unscoped => true,
-                StopScope::OwnedPart => fresh_start.is_some_and(|at| {
-                    crate::core::live::recording_matches(
-                        &crate::core::meetings_dir(),
-                        expected_id,
-                        at,
-                    )
-                }),
-                StopScope::ObservedStart(start) => {
-                    start.zip(fresh_start).is_some_and(|(expected, fresh)| {
-                        expected.abs_diff(fresh) <= crate::core::live::STOP_START_TOLERANCE_MS
+        let verified = match scope {
+            StopScope::RestoredPart(saved) => {
+                let start =
+                    status
+                        .recording
+                        .as_ref()
+                        .and_then(|recording| match recording.started_at_ms {
+                            Some(ms) => i64::try_from(ms).ok(),
+                            None => fresh_start,
+                        });
+                !expected_id.is_empty()
+                    && !missing_id
+                    && saved > 0
+                    && start.is_some_and(|at| {
+                        saved.abs_diff(at) <= crate::core::live::STOP_START_TOLERANCE_MS
                     })
-                }
-            };
+            }
+            _ if !missing_id => true,
+            StopScope::Unscoped => true,
+            StopScope::OwnedPart => fresh_start.is_some_and(|at| {
+                crate::core::live::recording_matches(&crate::core::meetings_dir(), expected_id, at)
+            }),
+            StopScope::ObservedStart(start) => {
+                start.zip(fresh_start).is_some_and(|(expected, fresh)| {
+                    expected.abs_diff(fresh) <= crate::core::live::STOP_START_TOLERANCE_MS
+                })
+            }
+        };
         *observed = Some((sent, Ok(status)));
         if let Some(code) = refusal.or((!verified).then_some("recording-changed")) {
             return Err(refused(code));
@@ -1481,6 +1506,9 @@ impl HexEngine {
             return Err(HexError::unsupported(
                 CompatibilityReason::MeetingsCapabilityFalse,
             ));
+        }
+        if scoped {
+            return scoped_stop();
         }
         // This is the legacy status-check fallback, not a recorder-enforced scoped Stop.
         let reply = request(json!({"command":"meeting-stop"}))?;
