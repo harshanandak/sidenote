@@ -240,12 +240,22 @@ impl Labels {
             let exact = by_id.get(c.id.as_str()).copied().flatten();
             let sp = exact.or_else(|| overlap_sp(by_tr.get(c.track.as_str())?, c));
             let sp = sp.or(c.speaker.as_deref()).filter(|s| speakers::hex_id(s));
+            let sec = c.start as u64;
             let rec = match c.speaker.as_deref() {
+                Some(s)
+                    if sp.is_none()
+                        && s.contains('_')
+                        && !self.cluster_fingerprints.contains_key(s)
+                        && !self.names.contains_key(s)
+                        && !self.lines.get(&sec).is_some_and(|m| m.contains_key(s)) =>
+                {
+                    s.replace('_', " ")
+                }
                 Some(s) if !speakers::hex_id(s) => s.to_owned(),
                 _ if c.track == "microphone" => "You".into(),
                 _ => "Them".into(),
             };
-            let s = self.shown(c.start as u64, sp, &rec);
+            let s = self.shown(sec, sp, &rec);
             c.speaker = (s != rec)
                 .then(|| s.to_owned())
                 .or_else(|| c.speaker.take());
@@ -967,6 +977,16 @@ mod tests {
         labels.rename((&ls, &ls), &tgt("Ana Lee"), "Meera", None);
         labels.apply_routed(&mut routed);
         assert_eq!(routed.original_lines()[0].who, "Meera");
+
+        routed.segments[0].sources[0].chunk.speaker = Some("Ana_Lee".into());
+        routed.baseline[0].speaker = Some("s1".into());
+        labels.apply_routed(&mut routed);
+        assert_eq!(routed.original_lines()[0].who, "Ana_Lee");
+
+        routed.baseline[0].speaker = None;
+        labels.names.insert("Ana_Lee".into(), "Jo".into());
+        labels.apply_routed(&mut routed);
+        assert_eq!(routed.original_lines()[0].who, "Jo");
     }
 
     #[test]
