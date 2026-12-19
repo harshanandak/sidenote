@@ -3105,9 +3105,105 @@ mod tests {
         isolated_process::acknowledge_pass();
     }
 
+    fn observe_external_stop(rt: &mut Runtime<State>) {
+        use crate::ui::hex::Msg::ObservedStatus;
+        rt.update(|s, tx| {
+            let mut stopped = crate::ui::ask_switch_tests::hex_engine_recording();
+            stopped.recording = None;
+            stopped.meeting_state = "transcribing".into();
+            let sample = (Instant::now(), Ok(stopped));
+            s.events_tx.send(Hex(ObservedStatus(sample))).unwrap();
+            for _ in 0..8 {
+                crate::ui::poll(s, 0.0, tx);
+                if s.live
+                    .as_ref()
+                    .is_some_and(|live| live.phase == Phase::Making)
+                {
+                    break;
+                }
+            }
+        });
+        settle_transcript(rt);
+        assert_eq!(rt.state.live.as_ref().unwrap().phase, Phase::Making);
+    }
+
+    #[test]
+    fn external_stop_keeps_notes_retry_reachable() {
+        if run_isolated("external_stop_keeps_notes_retry_reachable") {
+            return;
+        }
+        let mut rt = navigate_to_live(Live::new(Phase::Recording, Default::default()));
+        let work = rt.state.capture_live_work();
+        rt.state.live_notes = TextEdit::default();
+        rt.update(|_, tx| tx.focus("live-notes-input", true));
+        settle_transcript(&mut rt);
+        observe_external_stop(&mut rt);
+        rt.key(rune::Key::Text("Keep this".into()).into());
+        settle_transcript(&mut rt);
+        rt.state.live_flush();
+        work.try_iter().for_each(|save| save());
+        rt.update(|s, _| {
+            assert!(s.live_saved());
+        });
+        settle_transcript(&mut rt);
+        assert!(rt.find("live-save-warning").is_some());
+        for _ in 0..3 {
+            rt.key(rune::KeyEvent {
+                key: rune::Key::Tab,
+                mods: rune::Mods {
+                    shift: true,
+                    ..Default::default()
+                },
+            });
+            settle_transcript(&mut rt);
+            if transcript_element(&rt, "live-close-retry").focused {
+                break;
+            }
+        }
+        rt.update(|_, tx| assert_eq!(tx.focused(), Some("live-close-retry")));
+        let folder = tempfile::tempdir().unwrap();
+        rt.state.live.as_mut().unwrap().folder = Some(folder.path().to_owned());
+        rt.key(rune::Key::Enter.into());
+        settle_transcript(&mut rt);
+        work.try_recv().expect("retry queued a save")();
+        rt.update(|s, tx| {
+            s.live_saved();
+            assert_eq!(s.live.as_ref().unwrap().saved, "Keep this");
+            tx.focus("live-title", true);
+        });
+        settle_transcript(&mut rt);
+        assert!(rt.find("live-editing").is_none());
+        assert!(rt.find("live-making").is_some());
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn external_stop_keeps_ask_options_reachable() {
+        if run_isolated("external_stop_keeps_ask_options_reachable") {
+            return;
+        }
+        let mut rt = navigate_to_live(Live::new(Phase::Recording, Default::default()));
+        rt.state.live_notes = TextEdit::default();
+        rt.update(|_, tx| tx.focus("ask-input", true));
+        settle_transcript(&mut rt);
+        observe_external_stop(&mut rt);
+        rt.key(rune::Key::Text("Question".into()).into());
+        settle_transcript(&mut rt);
+        rt.key(rune::Key::Tab.into());
+        settle_transcript(&mut rt);
+        rt.update(|_, tx| assert_eq!(tx.focused(), Some("ask-options")));
+        rt.key(rune::Key::Enter.into());
+        settle_transcript(&mut rt);
+        assert!(rt.state.ask_settings.scope_open);
+        assert!(rt.find("ask-options-scope").is_some());
+        rt.update(|s, tx| s.toggle_ask_hidden(tx));
+        settle_transcript(&mut rt);
+        assert!(rt.find("ask-input").is_none());
+        isolated_process::acknowledge_pass();
+    }
+
     #[test]
     fn external_stop_preserves_focused_drafts() {
-        use crate::ui::hex::Msg::ObservedStatus;
         if run_isolated("external_stop_preserves_focused_drafts") {
             return;
         }
@@ -3126,27 +3222,7 @@ mod tests {
             settle_transcript(&mut rt);
             assert!(rt.find(key).is_some() && editor(&rt.state).focused);
             assert_eq!(editor(&rt.state).text, "An invented draft");
-            rt.update(|s, tx| {
-                let mut stopped = crate::ui::ask_switch_tests::hex_engine_recording();
-                stopped.recording = None;
-                stopped.meeting_state = "transcribing".into();
-                let sample = (Instant::now(), Ok(stopped));
-                s.events_tx.send(Hex(ObservedStatus(sample))).unwrap();
-                // One poll drains at most eight queued events within four
-                // milliseconds, and frames in this harness never poll. Keep
-                // draining until the transcribing sample moves the phase.
-                for _ in 0..8 {
-                    crate::ui::poll(s, 0.0, tx);
-                    if s.live
-                        .as_ref()
-                        .is_some_and(|live| live.phase == Phase::Making)
-                    {
-                        break;
-                    }
-                }
-            });
-            settle_transcript(&mut rt);
-            assert_eq!(rt.state.live.as_ref().unwrap().phase, Phase::Making);
+            observe_external_stop(&mut rt);
             assert!(rt.find(key).is_some() && editor(&rt.state).focused);
             assert_eq!(editor(&rt.state).text, "An invented draft");
             if key == "live-notes-input" {

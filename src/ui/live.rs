@@ -345,6 +345,8 @@ pub struct Live {
     // Set only by Hex's accepted Stop reply for this live session.
     pub(super) generate_after_pause: bool,
     pause_save_pending: bool,
+    notes_focus_within: bool,
+    ask_focus_within: bool,
     notes_request: std::sync::Weak<()>,
     recovering_part: bool,
     recovery_in_flight: bool,
@@ -578,6 +580,8 @@ impl Live {
             session: None,
             generate_after_pause: false,
             pause_save_pending: false,
+            notes_focus_within: false,
+            ask_focus_within: false,
             notes_request: Default::default(),
             recovering_part: false,
             recovery_in_flight: false,
@@ -2109,6 +2113,11 @@ fn bar(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
         generate_pill_in_stack(s, p),
     )
     .focus_return("live-title")
+    .chain_on_focus_within_change(|s: &mut State, within, _| {
+        if let Some(live) = &mut s.live {
+            live.ask_focus_within = within;
+        }
+    })
 }
 
 /// The generate pill's bottom offset: the bar's 20 px inset, its 48 px height,
@@ -2178,6 +2187,7 @@ fn live_tab_row(s: &State, k: &Kit, p: Palette) -> El {
         .is_some_and(|live| live.transcript_error.is_some());
     meeting::note_frame::tab_group(p)
         .key("live-view")
+        .on_focus_within_change(notes_focus_changed)
         .label("Live view")
         .children(LABELS.into_iter().enumerate().map(|(index, name)| {
             let on = index == selected;
@@ -2231,6 +2241,16 @@ pub(super) fn live_banner(s: &State, p: Palette) -> Option<super::notes_status::
     let live = s.live.as_ref().filter(|live| live.phase == Phase::Making)?;
     super::notes_status::multipart_banner(s, live.session.as_ref()?, p)
         .filter(|banner| !banner.progress)
+}
+
+fn notes_focus_changed(s: &mut State, within: bool, _: &mut Tx) {
+    if let Some(live) = &mut s.live {
+        live.notes_focus_within = within;
+    }
+}
+
+fn keep_notes_editable(s: &State, live: &Live) -> bool {
+    s.live_notes.focused || live.notes_focus_within || matches!(live.saving, Saving::Failed(_))
 }
 
 /// The notes editor: plain text, several lines, under the "Meeting at HH:MM" heading.
@@ -2296,6 +2316,7 @@ fn notes_view(s: &State, k: &Kit, p: Palette, narrow: bool, more: Option<El>) ->
         c = c.child(
             col()
                 .key("live-save-warning")
+                .on_focus_within_change(notes_focus_changed)
                 .w_full()
                 .padding(16.0)
                 .radius(10.0)
@@ -2353,7 +2374,7 @@ fn notes_view(s: &State, k: &Kit, p: Palette, narrow: bool, more: Option<El>) ->
             .as_ref()
             .is_some_and(|live| live.tab == LiveTab::Transcript);
     let making_static = s.live.as_ref().is_some_and(|live| {
-        live.phase == Phase::Making && !s.live_notes.focused && live.session.is_some()
+        live.phase == Phase::Making && !keep_notes_editable(s, live) && live.session.is_some()
     });
     if !transcript_open && making_static {
         c = c.child(
@@ -2365,6 +2386,7 @@ fn notes_view(s: &State, k: &Kit, p: Palette, narrow: bool, more: Option<El>) ->
         c = c.child(
             col()
                 .key("live-notes")
+                .on_focus_within_change(notes_focus_changed)
                 .w_full()
                 .h(notes_h)
                 .min_h(notes_min_h)
@@ -2769,8 +2791,9 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
     } else if stopping {
         stopping_view(s, k, p, narrow)
     } else if phase == Phase::Making
-        && !s.live_notes.focused
-        && s.live.as_ref().is_some_and(|live| live.session.is_none())
+        && s.live
+            .as_ref()
+            .is_some_and(|live| live.session.is_none() && !keep_notes_editable(s, live))
     {
         making_view(s, p, narrow)
     } else {
@@ -2806,7 +2829,13 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
         .fill(p.bg)
         .child(ask::page_scroll(s, doc, "live-scroll"));
     // An external stop can arrive while the user is typing in Ask.
-    if live_ask_bar_mounted(s) {
+    if live_ask_bar_mounted(s)
+        || (!stopping
+            && !s.ask_hidden
+            && (s.live.as_ref().is_some_and(|live| live.ask_focus_within)
+                || s.ask_settings.scope_open
+                || s.runner_open))
+    {
         pane = pane.child(bar(s, k, p, layer).pr(meeting_frame.rail_slot()));
         if let Some(pill) = generate_pill(s, p) {
             pane = pane.child(
