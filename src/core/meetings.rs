@@ -783,13 +783,14 @@ impl Meeting {
     pub(super) fn line_starts_ms(&self) -> impl Iterator<Item = Option<u64>> + '_ {
         let mut starts = self.transcript_raw.lines().filter_map(|raw| {
             LINE.captures(raw.trim())?;
-            milliseconds(raw.trim().strip_prefix('[')?.split_once(']')?.0)
+            Some(milliseconds(
+                raw.trim().strip_prefix('[')?.split_once(']')?.0,
+            ))
         });
         self.lines.iter().map(move |line| {
-            starts
-                .next()
-                .or_else(|| milliseconds(&line.at))
-                .or_else(|| line.seconds?.checked_mul(1000))
+            starts.next().unwrap_or_else(|| {
+                milliseconds(&line.at).or_else(|| line.seconds?.checked_mul(1000))
+            })
         })
     }
     pub fn target(&self, stamp: &str) -> Option<usize> {
@@ -1581,6 +1582,22 @@ mod transcript_parse_tests {
 mod quick_title_tests {
     use super::*;
     use std::collections::HashSet;
+
+    #[test]
+    fn invalid_timestamp_preserves_line_slot() {
+        let dir = folder("invalid-slot");
+        fs::write(dir.join("english-summary.json"), r#"{"title":"Test"}"#).unwrap();
+        fs::write(
+            dir.join("english-transcript.md"),
+            "[00:60:00.000] You (English): First\n[00:00:01.500] Maya (English): Second\n",
+        )
+        .unwrap();
+        let meeting = Meeting::load(&dir).unwrap();
+        assert_eq!(
+            meeting.line_starts_ms().collect::<Vec<_>>(),
+            [None, Some(1500)]
+        );
+    }
 
     #[test]
     fn fractional_citation_targets_the_containing_line_and_never_the_next_one() {

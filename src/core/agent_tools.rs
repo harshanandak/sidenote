@@ -94,7 +94,7 @@ impl Catalog {
                 .todo
                 .iter()
                 .take(t.index)
-                .filter(|todo| todo.task == t.task)
+                .filter(|todo| todo.text() == t.task)
                 .count()
         });
         json!({"id": if t.manual { t.meeting_id.clone() } else { format!("{}/{}/{}", t.meeting_id, blake3::hash(t.task.as_bytes()).to_hex(), occurrence) },
@@ -600,7 +600,15 @@ impl ToolBackend for LocalBackend {
             ToolRequest::GetDailyCheck(a) => daily_check_data(&a, access),
             ToolRequest::ProposeMemory(a) => propose_memory_data(&a, access),
             ToolRequest::TranscriptSlice(a) => transcript_slice_data(&a, access),
-            ToolRequest::Card(a) => card_data(&a, access),
+            ToolRequest::Card(a) => {
+                let catalog = Catalog::load()?;
+                let authorized = authorize(access, &catalog)?;
+                let data = card_data(&a, &catalog, authorized.as_ref())?;
+                Ok(BackendResponse::Data {
+                    data,
+                    warnings: catalog.warnings,
+                })
+            }
             ToolRequest::Search(a) => search_rows(&a, access),
             ToolRequest::Fetch(a) => fetch_data(&a, access),
         }?;
@@ -768,13 +776,17 @@ fn people_index(catalog: &Catalog, authorized: Option<&Authorized>) -> BTreeSet<
             }
         }
     }
-    if let Ok(companies) = companies::Companies::load(&state_dir()) {
-        for key in companies.catalog.people.keys() {
-            let display = names.iter().find(|name| people::key(name) == *key).cloned();
-            if let Some(display) = display {
-                names.insert(display);
-            }
-        }
+    if authorized.is_none()
+        && let Ok(companies) = companies::Companies::load(&state_dir())
+    {
+        let participants: BTreeSet<_> = names.iter().map(|name| people::key(name)).collect();
+        names.extend(
+            companies
+                .catalog
+                .people
+                .into_keys()
+                .filter(|key| !key.trim().is_empty() && !participants.contains(key)),
+        );
     }
     names
 }
@@ -975,11 +987,11 @@ fn entity_id(value: &str) -> Option<(&str, &str)> {
     })
 }
 
-fn card_data(a: &meetings_tools::Card, access: &Access) -> ToolResult<BackendResponse> {
-    let catalog = Catalog::load()?;
-    let authorized = authorize(access, &catalog)?;
-    let authorized = authorized.as_ref();
-    let warnings = catalog.warnings.clone();
+fn card_data(
+    a: &meetings_tools::Card,
+    catalog: &Catalog,
+    authorized: Option<&Authorized>,
+) -> ToolResult<Value> {
     let id = match entity_id(&a.id) {
         Some((kind, id)) if kind == a.kind => id,
         Some(_) => return Err("Entity not found.".into()),
@@ -998,11 +1010,11 @@ fn card_data(a: &meetings_tools::Card, access: &Access) -> ToolResult<BackendRes
                 .find(|m| m.id == id)
                 .filter(|m| authorized.is_none_or(|auth| auth.meeting(&m.id)))
                 .ok_or_else(missing)?;
-            meeting_card(&catalog, m)
+            meeting_card(catalog, m)
         }
         "person" => {
             feature_on(Feature::People, "Settings > Experimental features")?;
-            let name = people_index(&catalog, authorized)
+            let name = people_index(catalog, authorized)
                 .into_iter()
                 .find(|name| people::key(name) == id || *name == id)
                 .ok_or_else(|| {
@@ -1010,23 +1022,23 @@ fn card_data(a: &meetings_tools::Card, access: &Access) -> ToolResult<BackendRes
                         "Person not found. Use search with kinds [\"person\"] to obtain an id.",
                     )
                 })?;
-            person_card(&catalog, authorized, &name)?
+            person_card(catalog, authorized, &name)?
         }
         "organization" => {
             feature_on(Feature::People, "Settings > Experimental features")?;
-            organization_card(&catalog, authorized, id)?
+            organization_card(catalog, authorized, id)?
         }
         "project" => {
             feature_on(Feature::Projects, "Settings > Experimental features")?;
-            project_card(&catalog, authorized, id)?
+            project_card(catalog, authorized, id)?
         }
         "task" => {
             feature_on(Feature::Tasks, "Settings > General")?;
-            task_card(&catalog, authorized, id)?
+            task_card(catalog, authorized, id)?
         }
         _ => return Err("kind must be meeting, person, organization, project or task.".into()),
     };
-    Ok(BackendResponse::Data { data, warnings })
+    Ok(data)
 }
 
 fn search_rows(a: &meetings_tools::Search, access: &Access) -> ToolResult<BackendResponse> {
@@ -1207,17 +1219,15 @@ fn fetch_data(a: &meetings_tools::Fetch, access: &Access) -> ToolResult<BackendR
             warnings,
         });
     }
-    let card = card_data(
+    let data = card_data(
         &meetings_tools::Card {
             kind: kind.to_owned(),
             id: a.id.clone(),
             if_revision: None,
         },
-        access,
+        &catalog,
+        authorized.as_ref(),
     )?;
-    let BackendResponse::Data { data, .. } = card else {
-        return Err("MCP backend returned the wrong response shape.".into());
-    };
     let title = data["title"]
         .as_str()
         .or_else(|| data["name"].as_str())
@@ -1622,7 +1632,7 @@ fn memory_rows(a: &meetings_tools::Memory, access: &Access) -> ToolResult<Backen
     let store = MemoryStore::default();
     let (file, company) = read(store.snapshot())?;
     let warnings = super::sync_state::reconcile(&state_dir());
-    let query = a.query.clone().unwrap_or_default().to_lowercase();
+    let query = nonblank(a.query.clone()).unwrap_or_default().to_lowercase();
     let projects = read(super::TaskStore::default().load_projects())?;
     let canonical_query = projects.choose_existing(&query).map(|n| n.to_lowercase());
     let scoped = ask_scope_of(&access.scope).is_some();
@@ -1844,9 +1854,6 @@ fn finding_allowed(f: &daily_check::Finding, auth: &Authorized, catalog: &Catalo
         refs.extend(citations(text));
     }
     if let Some(action) = &f.action {
-        if daily_check::action_target(action, &catalog.meetings).is_err() {
-            return false;
-        }
         refs.push(action.meeting_id.clone());
         refs.extend(citations(&action.expected_task));
         if let Some(value) = action.value.as_str() {
@@ -1885,6 +1892,12 @@ fn scope_check(
         .findings
         .into_iter()
         .filter(|f| finding_allowed(f, authorized, catalog))
+        .map(|mut finding| {
+            finding.action = finding
+                .action
+                .filter(|action| daily_check::action_target(action, &catalog.meetings).is_ok());
+            finding
+        })
         .collect();
     let memory_proposals = report.content.memory_proposals.into_iter().filter(|p| {
         p.target_id.as_ref().is_none_or(|id| authorized.memory.contains(id))
@@ -2146,6 +2159,28 @@ mod tests {
                 .iter()
                 .any(|(_, text)| text.to_lowercase().contains("launch\nreview"))
         );
+    }
+
+    #[test]
+    fn repeated_title_only_tasks_round_trip() {
+        let mut c = catalog();
+        c.meetings[0].summary.todo = serde_json::from_value(json!([
+            {"id":"first","title":"Send release"},{"id":"second","title":"Send release"}
+        ]))
+        .unwrap();
+        c.tasks = build_tasks(
+            &c.meetings,
+            &Pipeline::default(),
+            &Projects::default(),
+            &Overrides::default(),
+            &HashMap::new(),
+        );
+        assert_eq!(c.tasks.len(), 2);
+        assert_ne!(c.task(&c.tasks[0])["id"], c.task(&c.tasks[1])["id"]);
+        for task in &c.tasks {
+            let id = task_public_id(&c, task);
+            assert_eq!(find_task(&c, &id).unwrap().stable_id, task.stable_id);
+        }
     }
 
     #[test]

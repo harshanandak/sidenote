@@ -351,6 +351,14 @@ mod tests {
         assert!(authenticate(root.path(), &token).unwrap().scope().is_some());
         fs::remove_file(&output).unwrap();
         update(root.path(), "revoke", "phone", None, None).unwrap();
+        let mut dispatched = false;
+        let result =
+            super::super::direct_read(root.path(), &serde_json::to_value(&grant).unwrap(), |_| {
+                dispatched = true;
+                Ok(())
+            });
+        assert!(result.is_err());
+        assert!(!dispatched);
         update(root.path(), "grant", "phone", Some(&output), None).unwrap();
         assert!(current(root.path(), "phone").unwrap().scope().is_none());
         assert!(current(root.path(), "phone").unwrap().access().is_none());

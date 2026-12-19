@@ -79,12 +79,18 @@ fn owner_request(method: &str, params: Value, grant: Option<Value>) -> Result<Va
         Err("MCP_OWNER_UNAVAILABLE".into())
     }
 }
-/// Decodes the scope a remote grant carries. Scopeless or malformed grants fail closed.
+/// Revalidate the authenticated snapshot immediately before each direct read.
 #[cfg(target_os = "linux")]
-fn grant_access(grant: &Value) -> Result<meetings_tools::Access, String> {
+fn direct_read<T>(
+    root: &std::path::Path,
+    grant: &Value,
+    read: impl FnOnce(&meetings_tools::Access) -> Result<T, String>,
+) -> Result<T, String> {
     let grant: access::Grant =
         serde_json::from_value(grant.clone()).map_err(|_| "MCP_ACCESS_DENIED")?;
-    grant.access().ok_or_else(|| "MCP_ACCESS_DENIED".into())
+    access::check(root, &grant).map_err(|_| "MCP_ACCESS_DENIED")?;
+    let access = grant.access().ok_or("MCP_ACCESS_DENIED")?;
+    read(&access)
 }
 fn catalog(grant: Option<Value>) -> Result<Vec<Tool>, String> {
     if owner_backend() {
@@ -100,8 +106,9 @@ fn call(name: &str, arguments: Value, grant: Option<Value>) -> Result<Value, Str
     } else {
         #[cfg(target_os = "linux")]
         if let Some(grant) = &grant {
-            let access = grant_access(grant)?;
-            return agent_tools::call_with_access(name, arguments, &access);
+            return direct_read(&crate::core::state_dir(), grant, |access| {
+                agent_tools::call_with_access(name, arguments, access)
+            });
         }
         agent_tools::call(name, arguments)
     }
@@ -115,8 +122,9 @@ fn resource(uri: &str, grant: Option<Value>) -> Result<String, String> {
     } else {
         #[cfg(target_os = "linux")]
         if let Some(grant) = &grant {
-            let access = grant_access(grant)?;
-            return agent_tools::meeting_resource_with_access(uri, &access);
+            return direct_read(&crate::core::state_dir(), grant, |access| {
+                agent_tools::meeting_resource_with_access(uri, access)
+            });
         }
         agent_tools::meeting_resource(uri)
     }
