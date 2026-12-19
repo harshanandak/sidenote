@@ -430,7 +430,7 @@ fn active_projects(s: &State, p: Palette) -> Option<El> {
                         .then(|| roles::META.line(format!(" · {} late", e.overdue_tasks), p.warn)),
                 );
             body = body.child(
-                row()
+                super::widgets::pressable(row())
                     .key(format!("home-project-{id}"))
                     .gap(8.0)
                     .child(super::widgets::dot(6.0, dot).mt(7.0))
