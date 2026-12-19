@@ -4,9 +4,16 @@
 //! this file only lays the cards out. It is a child of that module, so it reads its helpers.
 use super::{
     Panel, RowId, State, TickState, View, avatar, button, cards, chevron, date_chip, owner_name,
-    pressable, project_dot, roles, shown_title, status_dot, task_tick_feedback, tick_key,
+    pressable, project_dot, roles, shown_title, status_dot, status_style, task_tick_feedback,
+    tick_key,
 };
-use crate::ui::{edit_worker::Job, icons, theme::Palette, widgets::state::empty_state};
+use crate::ui::{
+    edit_worker::Job,
+    icons,
+    kit::tokens::{Radius, Size},
+    theme::Palette,
+    widgets::state::empty_state,
+};
 use rune::{El, Key, KeyEvent, Tx, col, row};
 use rune_kit::{Kit, Menu, MenuItem, Placement, SegmentedControl};
 use sidenote::core::{self, BoardColumn, BoardView, MoveIntent, TaskItem};
@@ -28,8 +35,9 @@ const GAP: f32 = 12.0;
 /// Padding of a column and of a card, which the drag arithmetic adds up.
 const COLUMN_PAD: f32 = 8.0;
 const CARD_PAD: f32 = 11.0;
-/// The list width the four columns need, side padding included.
-pub const WIDE_MIN: f32 = 4.0 * COLUMN_MIN + 3.0 * GAP + 48.0;
+pub const CONTENT_MIN: f32 = 4.0 * COLUMN_MIN + 3.0 * GAP;
+/// Use the smaller split-pane gutters for the layout breakpoint.
+pub const WIDE_MIN: f32 = CONTENT_MIN + 48.0;
 /// Cards drawn per column before "Show more". The page scrolls as one, so this bounds the work.
 const PAGE: usize = 25;
 const DONE_PAGE: usize = 10;
@@ -481,18 +489,25 @@ fn card(
     let on = t.done;
     let selected = matches!(&tasks.panel, Some(Panel::Task(r)) if *r == me);
     let at_cursor = tasks.keyboard && tasks.cursor.as_ref() == Some(&me) && !selected;
+    let (mark, status_ink, status) = status_style(on, t.status, p);
     let tick = {
         let id = id.clone();
-        pressable(status_dot(on, 22.0, p))
-            .role("checkbox")
-            .checked(on)
-            .label(t.task.clone())
-            .key(format!("ttick-{id}-{index}"))
-            .radius(11.0)
-            .on_press(move |s: &mut State| {
-                s.tasks.card_focus = Some((id.clone(), index));
-                s.toggle_done(&id, index)
-            })
+        pressable(
+            col()
+                .size(Size::CONTROL, Size::CONTROL)
+                .center()
+                .child(icons::draw(mark, icons::ROW, status_ink).trace_name(mark.name)),
+        )
+        .role("checkbox")
+        .checked(on)
+        .label(t.task.clone())
+        .help(status)
+        .key(format!("ttick-{id}-{index}"))
+        .radius(Radius::PILL)
+        .on_press(move |s: &mut State| {
+            s.tasks.card_focus = Some((id.clone(), index));
+            s.toggle_done(&id, index)
+        })
     };
     // The grip is the one place a drag starts, so a click on the card stays a click. Drag is
     // for the wide board only; the Move button and the keys work everywhere.

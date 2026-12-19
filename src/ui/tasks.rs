@@ -1,17 +1,19 @@
 //! The Tasks view: every to-do from every meeting (and the ones added by hand) in one grouped
 //! list, one dense line each. A row opens a panel on the right, which also holds the add form.
+use super::kit::tokens::Size;
 use super::{
     PendingScroll, State, cards,
     edit_worker::{Job, SaveError},
     icons, roles,
     theme::{PAGE_TITLE, Palette, display},
     widgets::{
-        SIDE_GUTTER, hairline, label, page_shell, pane_edge, pane_layout, pane_open, panel_frame,
-        panel_top, pressable, quiet_button, spaced_caps, state::empty_state,
+        SIDE_GUTTER, hairline, label, menu_row, menu_surface, page_shell, pane_edge, pane_layout,
+        pane_open, panel_frame, panel_top, pressable, quiet_button, spaced_caps,
+        state::empty_state,
     },
 };
 use chrono::{Duration, Local, NaiveDate};
-use rune::{El, Key, KeyEvent, TextEdit, TextStyle, Tx, col, el, row, text};
+use rune::{Align, El, Key, KeyEvent, Side, TextEdit, TextStyle, Tx, col, el, row, text};
 use rune_kit::{Kit, Menu, MenuItem, Placement, TextInput};
 use sidenote::core::{
     self, DoneFilter, DueBucket, GroupKind, MANUAL, ManualTask, Meeting, Overrides, Pipeline,
@@ -1894,6 +1896,74 @@ pub(crate) fn group_label(by: TaskGrouping) -> &'static str {
     }
 }
 
+fn choose_grouping(s: &mut State, by: TaskGrouping) {
+    let timing = super::Operation::new(super::TimedAction::TaskFilter);
+    s.tasks.close_menus();
+    s.tasks.grouping = by;
+    s.tasks.grouping_loaded = true;
+    s.publish_edit(super::edit_worker::Job::Grouping {
+        store: s.tasks.store.clone(),
+        by,
+    });
+    timing.ready();
+}
+
+fn group_control(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
+    let open = s.tasks.group_menu;
+    if open {
+        let mut menu = col();
+        for by in [
+            TaskGrouping::Due,
+            TaskGrouping::Project,
+            TaskGrouping::Meeting,
+            TaskGrouping::Team,
+            TaskGrouping::Status,
+            TaskGrouping::Owner,
+        ] {
+            if by == TaskGrouping::Project && !s.config.features.projects {
+                continue;
+            }
+            let select = move |s: &mut State, tx: &mut rune::Tx| {
+                choose_grouping(s, by);
+                tx.focus("task-grouping", tx.by_keys());
+            };
+            let name = group_label(by);
+            let selected = s.tasks.grouping_loaded && s.tasks.grouping == by;
+            menu = menu.child(
+                menu_row(name, p, None, selected.then_some(&icons::CHECK), None)
+                    .key(format!(
+                        "task-group-choice-{}",
+                        name.replace(' ', "-").to_lowercase()
+                    ))
+                    .checked(selected)
+                    .on_press(select)
+                    .on_key(super::widgets::plain_enter(select)),
+            );
+        }
+        menu_surface(
+            k,
+            p,
+            layer,
+            menu,
+            (
+                "task-group-menu",
+                "task-grouping",
+                Side::Bottom,
+                Align::End,
+                Size::SEARCH_W,
+            ),
+            |s| s.tasks.group_menu = false,
+        );
+    }
+    let label = format!("Group: {}", group_label(s.tasks.grouping));
+    let trigger = super::widgets::group_button("task-grouping", label, true, p);
+    super::widgets::menu_trigger(trigger, open, p, move |s| {
+        let open = !s.tasks.group_menu;
+        s.tasks.close_menus();
+        s.tasks.group_menu = open;
+    })
+}
+
 fn toolbar(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
     let t = &s.tasks;
     let search = TextInput::new(&t.search)
@@ -1922,6 +1992,7 @@ fn toolbar(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
         .child(status_filter(s, k, p, layer))
         .children(board::filter_controls(s, k, p, layer))
         .child(filters_menu(s, k, p, layer))
+        .children((t.layout == core::TasksLayout::List).then(|| group_control(s, k, p, layer)))
         .children(any_scope.then(|| {
             button("Clear", "tasks-filters-clear", false, p)
                 .h(28.0)
@@ -2049,34 +2120,6 @@ fn filters_menu(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
                         s.tasks.filters_menu = false;
                         s.tasks.show_cleared = !s.tasks.show_cleared;
                         s.rebuild_tasks();
-                    }),
-            );
-        }
-        menu = menu.separator().group_label("Group by");
-        for by in [
-            TaskGrouping::Due,
-            TaskGrouping::Project,
-            TaskGrouping::Meeting,
-            TaskGrouping::Team,
-            TaskGrouping::Status,
-            TaskGrouping::Owner,
-        ] {
-            if by == TaskGrouping::Project && !s.config.features.projects {
-                continue;
-            }
-            menu = menu.item(
-                MenuItem::new(group_label(by))
-                    .checked(s.tasks.grouping_loaded && s.tasks.grouping == by)
-                    .on_select(move |s: &mut State| {
-                        let timing = super::Operation::new(super::TimedAction::TaskFilter);
-                        s.tasks.filters_menu = false;
-                        s.tasks.grouping = by;
-                        s.tasks.grouping_loaded = true;
-                        s.publish_edit(super::edit_worker::Job::Grouping {
-                            store: s.tasks.store.clone(),
-                            by,
-                        });
-                        timing.ready();
                     }),
             );
         }
@@ -4029,28 +4072,41 @@ fn list_column(
         );
     }
     let board_gutter = if split { 24.0 } else { 30.0 };
+    let board_width = (list_w - 2.0 * board_gutter).max(board::CONTENT_MIN);
     let board = if board_mode {
-        let width = wide_board.then_some(list_w - 2.0 * board_gutter);
+        let width = wide_board.then_some(board_width);
         board::board(s, k, p, width, layer)
     } else {
         None
     };
+    let loading = s.areas.refresh_pending
+        && !s.areas.has_snapshot
+        && s.areas.error.is_none()
+        && t.items.is_empty();
+    let all_hidden =
+        t.items.is_empty() && !t.all.is_empty() && t.cutoff.is_some() && !t.show_cleared;
     if board.is_none() && v.groups.is_empty() {
-        doc = doc.child(empty_tasks_state(s, p));
+        doc = doc.child(if loading {
+            super::widgets::state::loading_state("Loading tasks...", s, p).role("status")
+        } else if all_hidden {
+            cleared_line(s, k, p, layer)
+        } else {
+            empty_tasks_state(s, p)
+        });
     }
     for (n, g) in v.groups.iter().enumerate() {
         doc = doc.child(group_card(s, k, g, n, lay, p));
     }
     let wide = wide_board && board.is_some();
     doc = doc.children(board).pb(super::ask::FADE_CLEAR);
-    if !t.items.is_empty() || t.cutoff.is_some() {
+    if !loading && !all_hidden && (!t.items.is_empty() || t.cutoff.is_some()) {
         doc = doc.child(cleared_line(s, k, p, layer));
     }
     if !narrow && !split {
         doc = doc.child(key_hints(board_mode, p));
     }
     let content = if wide {
-        doc.px(board_gutter)
+        doc.w(board_width + 2.0 * board_gutter).px(board_gutter)
     } else if board_mode {
         page_shell(doc, None, p)
     } else {
@@ -4061,6 +4117,7 @@ fn list_column(
             .child(doc.max_w(900.0).w_full())
     };
     let viewport = super::ask::page_scroll(s, content, "tasks-scroll");
+    let viewport = if wide { viewport.scroll_xy() } else { viewport };
     col().grow(1.0).min_w(0.0).min_h(0.0).child(viewport)
 }
 
@@ -4802,8 +4859,105 @@ mod tests {
     }
 
     #[test]
+    fn tasks_wait_for_the_first_snapshot_in_both_layouts() {
+        for layout in [core::TasksLayout::List, core::TasksLayout::Board] {
+            let mut rt = tasks_page();
+            rt.update(|s, _| s.tasks.layout = layout);
+            rt.frame(0.0);
+            let elements = rt.elements();
+            assert!(
+                elements
+                    .iter()
+                    .any(|e| e.text.as_deref() == Some("Loading tasks..."))
+            );
+            assert!(
+                !elements
+                    .iter()
+                    .any(|e| e.text.as_deref() == Some("No tasks yet."))
+            );
+            assert!(rt.find("tasks-empty-add").is_none());
+        }
+    }
+
+    #[test]
+    fn tasks_show_first_load_error_in_both_layouts() {
+        let error = "Could not load Areas. Try reloading.";
+        for layout in [core::TasksLayout::List, core::TasksLayout::Board] {
+            let mut rt = tasks_page();
+            rt.update(|s, _| {
+                s.tasks.layout = layout;
+                s.areas.has_snapshot = false;
+                s.areas.error = Some(error.into());
+            });
+            rt.frame(0.0);
+            let elements = rt.elements();
+            let shows = |text: &str| elements.iter().any(|e| e.text.as_deref() == Some(text));
+            assert!(!shows("Loading tasks..."));
+            assert!(shows(error));
+        }
+    }
+
+    #[test]
+    fn dismissed_first_load_error_shows_empty_tasks_in_both_layouts() {
+        for layout in [core::TasksLayout::List, core::TasksLayout::Board] {
+            let mut rt = tasks_page();
+            rt.update(|s, _| {
+                s.tasks.layout = layout;
+                s.areas.has_snapshot = false;
+                s.areas.refresh_pending = false;
+                s.areas.error = Some("Could not load tasks".into());
+            });
+            rt.frame(0.0);
+            let (x, y) = rt.find("area-global-dismiss").expect("dismiss error");
+            rt.pointer_move(x, y);
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(0.2);
+            assert!(rt.state.areas.error.is_none());
+            assert!(!rt.state.areas.refresh_pending);
+            assert!(
+                !rt.elements()
+                    .iter()
+                    .any(|e| e.text.as_deref() == Some("Loading tasks..."))
+            );
+            assert!(rt.find("tasks-empty-add").is_some());
+        }
+    }
+
+    #[test]
+    fn tasks_hidden_by_age_offer_show_them_once_in_both_layouts() {
+        for layout in [core::TasksLayout::List, core::TasksLayout::Board] {
+            let mut rt = tasks_page();
+            rt.update(|s, _| {
+                s.tasks.layout = layout;
+                s.areas.has_snapshot = true;
+                let t = &mut s.tasks;
+                seed_manual_tasks(t, &[("old", false)]);
+                t.all = std::mem::take(&mut t.items);
+                t.all[0].manual = false;
+                t.all[0].edited = false;
+                t.all[0].meeting_date = Some(t.today - Duration::days(31));
+                t.cutoff = Some(t.today - Duration::days(30));
+                t.items = core::without_cleared(t.all.clone(), t.cutoff);
+                t.items_changed();
+            });
+            rt.frame(0.0);
+            assert_eq!(
+                rt.elements()
+                    .iter()
+                    .filter(|e| e.text.as_deref() == Some("Show them"))
+                    .count(),
+                1
+            );
+            assert!(rt.find("cleared-toggle").is_some());
+            assert!(rt.find("tasks-empty-add").is_none());
+        }
+    }
+
+    #[test]
     fn tasks_list_and_board_use_the_shared_page_empty_state() {
         let mut rt = tasks_page();
+        rt.update(|s, _| s.areas.has_snapshot = true);
         for layout in [core::TasksLayout::List, core::TasksLayout::Board] {
             rt.update(|s, _| s.tasks.layout = layout);
             rt.frame(0.0);
@@ -4819,6 +4973,38 @@ mod tests {
             let add = rt.presented("tasks-empty-add").unwrap().0;
             assert_eq!(add[1] - (body[1] + body[3]), 8.0);
         }
+    }
+
+    #[test]
+    fn overflowing_tasks_board_scrolls_on_both_axes() {
+        let mut rt = tasks_page();
+        rt.set_viewport((board::WIDE_MIN, 600.0), 1.0);
+        rt.update(|s, _| {
+            let ids: Vec<_> = (0..20).map(|i| format!("open-{i}")).collect();
+            let tasks: Vec<_> = ids.iter().map(|id| (id.as_str(), false)).collect();
+            seed_manual_tasks(&mut s.tasks, &tasks);
+            s.tasks.layout = core::TasksLayout::Board;
+            s.sidebar_sized.set(true);
+            s.sidebar_open.set(false);
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+        let [x, y, w, h] = rt.presented("tasks-scroll").unwrap().0;
+        let (x, y) = (x + w / 2.0, y + h / 2.0);
+        let column = "tasks-board-column-0";
+        let before = rt.presented(column).unwrap().0;
+        rt.wheel_event(rune::WheelEvent::new(-40.0, 0.0).at(x, y));
+        rt.settle_all();
+        rt.frame(0.0);
+        let moved = rt.presented(column).unwrap().0;
+        assert!(moved[0] < before[0]);
+        assert_eq!(rt.presented("tasks-header").unwrap().0[0], moved[0]);
+        rt.wheel(x, y, -60.0);
+        rt.settle_all();
+        rt.frame(0.0);
+        let after = rt.presented(column).unwrap().0;
+        assert!(after[1] < moved[1]);
+        assert_eq!(after[0], moved[0]);
     }
 
     #[test]
@@ -4866,7 +5052,7 @@ mod tests {
     }
 
     #[test]
-    fn filters_leave_grouping_unchecked_before_it_loads() {
+    fn group_menu_leaves_grouping_unchecked_before_it_loads() {
         let root = tempfile::tempdir().unwrap();
         TaskStore::new(root.path().into())
             .save_grouping(TaskGrouping::Status)
@@ -4881,7 +5067,7 @@ mod tests {
             rune::Env::default(),
         );
         rt.frame(0.0);
-        tap_task_control(&mut rt, "task-filters");
+        tap_task_control(&mut rt, "task-grouping");
         assert!(!rt.state.tasks.grouping_loaded);
         let tree = rt.accessibility_tree();
         let due = tree
@@ -5613,6 +5799,47 @@ mod tests {
     }
 
     #[test]
+    fn tasks_group_due_date_and_board_status_marks() {
+        let mut rt = tasks_page();
+        rt.set_viewport((1600.0, 900.0), 1.0);
+        rt.update(|s, _| {
+            s.tasks.today = NaiveDate::from_ymd_opt(2026, 11, 23).unwrap();
+            s.tasks.grouping = TaskGrouping::Status;
+            seed_task_rows(
+                &mut s.tasks,
+                r#"[
+                {"id":"waiting","task":"Pack samples","status":"waiting","due":"2026-12-15"},
+                {"id":"review","task":"Check samples","status":"review"}
+            ]"#,
+            );
+        });
+        rt.frame(0.0);
+        tap_task_control(&mut rt, "task-grouping");
+        tap_task_control(&mut rt, "task-group-choice-due-date");
+        assert_eq!(rt.state.tasks.grouping, TaskGrouping::Due);
+        assert!(!rt.state.tasks.group_menu);
+        rt.settle_all();
+        rt.frame(0.0);
+        for (n, bucket) in ["Later", "No date"].iter().enumerate() {
+            assert_eq!(
+                task_element(&rt, &format!("tgroup-fold-{n}")).label,
+                Some(format!("Fold {bucket}, 1 open"))
+            );
+        }
+        rt.update(|s, _| s.tasks.layout = core::TasksLayout::Board);
+        rt.settle_all();
+        rt.frame(0.0);
+        for mark in ["task-waiting-ring", "task-review-ring"] {
+            assert!(
+                rt.elements()
+                    .iter()
+                    .any(|e| !e.exiting && e.trace_name == Some(mark)),
+                "{mark}"
+            );
+        }
+    }
+
+    #[test]
     fn task_status_word_ring_and_due_colours_match_in_both_themes() {
         for dark in [false, true] {
             let p = super::super::theme::palette(dark);
@@ -5698,6 +5925,7 @@ mod tests {
     #[test]
     fn empty_tasks_page_offers_to_add_a_task() {
         let mut rt = tasks_page();
+        rt.update(|s, _| s.areas.has_snapshot = true);
         rt.frame(0.0);
         assert!(
             rt.elements()
@@ -5828,6 +6056,7 @@ mod tests {
             ("tasks-filter-area", area),
             ("tasks-filter-meeting", meeting),
             ("task-filters", filters),
+            ("task-grouping", rect("task-grouping")),
         ] {
             assert!(
                 same_row(search, r),
@@ -5885,6 +6114,7 @@ mod tests {
             "tasks-filter-area",
             "tasks-filter-meeting",
             "task-filters",
+            "task-grouping",
         ] {
             let (rect, opacity) = rt
                 .presented(key)

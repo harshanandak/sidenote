@@ -28,7 +28,7 @@ pub struct AreaUi {
     pub preview: Option<Preview>,
     pub error: Option<String>,
     error_is_refresh: bool,
-    has_snapshot: bool,
+    pub(super) has_snapshot: bool,
     #[cfg(test)]
     diary_refreshes: usize,
     snapshot_projects_enabled: bool,

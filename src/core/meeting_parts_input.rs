@@ -521,3 +521,21 @@ fn part_text(folder: &Path, active: bool, manifest: &Value) -> io::Result<String
     let raw = super::super::notes::render_joined_transcript(&raw);
     Ok(SpeakerNames::from_manifest(manifest, rolling).render_saved(raw))
 }
+
+#[test]
+fn paused_part_keeps_transcribing_names_only_for_rolling_rows() {
+    let folder = tempfile::tempdir().unwrap();
+    let manifest = serde_json::json!({
+        "status": "transcribing",
+        "speakers": [{"id": "s1", "name": "Alice", "from": "call_app"}]
+    });
+    let row = r#"{"source":"system","speaker":"s1","start_ms":0,"end_ms":800,"text":"Hello"}"#;
+    let speaker = || {
+        let text = part_text(folder.path(), false, &manifest).unwrap();
+        crate::core::parse_transcript(&text).remove(0).who
+    };
+    std::fs::write(folder.path().join("transcript.rolling.ndjson"), row).unwrap();
+    assert_eq!(speaker(), "Alice");
+    std::fs::write(folder.path().join("transcript.ndjson"), row).unwrap();
+    assert_eq!(speaker(), "Them");
+}

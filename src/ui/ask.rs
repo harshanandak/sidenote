@@ -1542,6 +1542,9 @@ pub(super) fn picker_model_row(label: &str, p: Palette, chosen: bool) -> El {
 }
 
 fn picker_group(s: &State, agent: &str) -> Option<PickerGroup> {
+    if agent == "Local" {
+        return None;
+    }
     picker_groups(s).into_iter().find(|group| group.0 == agent)
 }
 
@@ -1627,12 +1630,12 @@ fn picker_agents(s: &State, p: Palette, selected: Option<&str>) -> AskMenu {
     } else {
         s.ask_settings.pick.is_some()
     };
-    let (default_runner, default_model) = super::ask_settings::default_choice(s);
     let mut menu = AskMenu::default();
     let local = local_picker::configured(s);
     let default = if local {
         picker_label(s)
     } else {
+        let (default_runner, default_model) = super::ask_settings::default_choice(s);
         choice_label(s, default_runner.as_deref(), default_model.as_deref())
     };
     let auto = picker_choice("Auto", p, Some(&default), !overridden);
@@ -1652,13 +1655,16 @@ fn picker_agents(s: &State, p: Palette, selected: Option<&str>) -> AskMenu {
                 .role("status"),
         );
     }
-    let available = picker_groups(s).into_iter().map(|g| (g.0, None));
-    let missing = missing_agents(s);
-    let missing = missing.iter().map(|&name| (name, Some("Not installed")));
-    let agents = available
-        .chain(missing)
-        .filter(|_| !local)
-        .chain([("Local", Some(local_picker::agent_detail(s)))]);
+    let mut agents = Vec::new();
+    if !local {
+        agents.extend(picker_groups(s).into_iter().map(|g| (g.0, None)));
+        agents.extend(
+            missing_agents(s)
+                .into_iter()
+                .map(|name| (name, Some("Not installed"))),
+        );
+    }
+    agents.push(("Local", Some(local_picker::agent_detail(s))));
     for (agent, detail) in agents {
         let provider = agent_provider(agent);
         let mut item = ask_menu_focus(
