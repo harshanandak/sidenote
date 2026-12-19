@@ -35,6 +35,82 @@ fn recovery_enforces_a_combined_receipt_budget() {
 
 #[cfg(unix)]
 #[test]
+fn recovery_reads_the_original_records_during_a_directory_swap() {
+    let root = tempfile::tempdir().unwrap();
+    let journal = root.path().join("journal");
+    let original = root.path().join("original");
+    let replacement = root.path().join("replacement");
+    let id = "a".repeat(32);
+    let receipt = Path::new(&id).join("receipt.json");
+    let intent = format!("{id}.intent.json");
+    for (dir, phase) in [(&journal, Phase::Deleting), (&replacement, Phase::Restored)] {
+        fs::create_dir_all(dir.join(&id)).unwrap();
+        let record = Receipt {
+            title: "Synthetic meeting".into(),
+            ids: BTreeSet::new(),
+            deleted_ms: 0,
+            phase,
+            transaction: id.clone(),
+            members: vec![],
+            hex_inputs: vec![],
+            moved: vec![],
+        };
+        fs::write(dir.join(&receipt), Storage::journal_bytes(&record).unwrap()).unwrap();
+        fs::write(dir.join(&intent), serde_json::to_vec(&phase).unwrap()).unwrap();
+    }
+    let mut seen = Vec::new();
+    recovery_scan(&journal, 2, |scan, entry| {
+        fs::rename(&journal, &original)?;
+        fs::rename(&replacement, &journal)?;
+        let name = entry.file_name();
+        let phase = if name == id.as_str() {
+            let bytes = scan.read(&receipt, 4096)?;
+            Storage::validate_receipt(&id, serde_json::from_slice(&bytes)?)?.phase
+        } else {
+            serde_json::from_slice(&scan.read(Path::new(&name), 4096)?)?
+        };
+        fs::rename(&journal, &replacement)?;
+        fs::rename(&original, &journal)?;
+        seen.push(phase);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(seen, [Phase::Deleting, Phase::Deleting]);
+}
+
+#[cfg(unix)]
+#[test]
+fn recovery_refuses_linked_receipts_and_transaction_directories() {
+    use std::os::unix::fs::symlink;
+    let root = tempfile::tempdir().unwrap();
+    let journal = root.path().join("journal");
+    let transaction = journal.join("transaction");
+    fs::create_dir_all(&transaction).unwrap();
+    let source = root.path().join("source");
+    fs::write(&source, b"record").unwrap();
+    let read = || {
+        recovery_scan(&journal, 1, |scan, _| {
+            scan.read(Path::new("transaction/receipt.json"), 32)
+                .map(drop)
+        })
+    };
+    let receipt = transaction.join("receipt.json");
+    fs::hard_link(&source, &receipt).unwrap();
+    assert!(read().is_err());
+    fs::remove_file(&receipt).unwrap();
+    symlink(&source, &receipt).unwrap();
+    assert!(read().is_err());
+    fs::remove_file(&receipt).unwrap();
+    fs::rename(&source, &receipt).unwrap();
+    read().unwrap();
+    let moved = root.path().join("moved");
+    fs::rename(&transaction, &moved).unwrap();
+    symlink(&moved, &transaction).unwrap();
+    assert!(read().is_err());
+}
+
+#[cfg(unix)]
+#[test]
 fn recovery_rejects_a_swapped_directory_symlink() {
     use std::os::unix::fs::symlink;
     let root = tempfile::tempdir().unwrap();
@@ -44,7 +120,7 @@ fn recovery_rejects_a_swapped_directory_symlink() {
     let old = root.path().join("original");
     let empty = root.path().join("empty");
     fs::create_dir(&empty).unwrap();
-    let result = recovery_scan(&journal, RECOVERY_LIMIT, |_| {
+    let result = recovery_scan(&journal, RECOVERY_LIMIT, |_, _| {
         fs::rename(&journal, &old)?;
         symlink(&empty, &journal)
     });
