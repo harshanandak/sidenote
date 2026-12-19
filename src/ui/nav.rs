@@ -305,6 +305,7 @@ impl State {
     /// Meetings, with no filter.
     pub fn go_meetings(&mut self) {
         self.meetings_view = super::list::MeetingsView::All;
+        self.meetings_facet = super::list::MeetingsFacet::Any;
         self.set_filter(Filter::All);
     }
 
