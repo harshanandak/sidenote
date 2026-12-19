@@ -25,7 +25,7 @@ use sidenote::core::{
     self, AskProgress,
     ask::Cancel,
     ask_scope::{
-        AskScope, ScopeInputs, ScopeRequest, ScopedContextBuilder, ScopedRunOptions,
+        AskScope, ScopeInputs, ScopeRequest, ScopedContext, ScopedContextBuilder, ScopedRunOptions,
         is_local_connection, is_local_runner, spawn_with_options,
     },
     chat_store::{
@@ -84,9 +84,20 @@ pub struct ChatRun {
     pub requested_model: Option<String>,
     pub endpoint_local: Option<bool>,
     pub reported_model: Option<String>,
+    pub effort: Option<String>,
+    pub handoff_from_msg_id: Option<String>,
     pub context_meeting_ids: Vec<String>,
     pub context_capped: bool,
     pub started: Instant,
+}
+
+struct ChatRunPlan {
+    runner: String,
+    options: core::ask_options::Options,
+    local_target: bool,
+    context: ScopedContext,
+    visibility: u64,
+    reply_msg_id: String,
 }
 
 /// Session state for the full-page Chats workspace.
@@ -100,6 +111,7 @@ pub struct ChatsUi {
     pub rename_input: TextEdit,
     pub scope_picker: bool,
     pub scope_filter: TextEdit,
+    pub retry_model_menu: Option<String>,
     pub running: Option<ChatRun>,
     pub unsaved_replies: Vec<ChatMessageRecord>,
     pub thread_errors: HashMap<String, String>,
@@ -211,9 +223,9 @@ const PENDING_REPLY_WARNING: &str = "Save the pending reply above before sending
 fn history_through_question(
     messages: &[ChatMessageRecord],
     question_id: &str,
-) -> Option<Vec<core::Message>> {
+) -> Option<(usize, Vec<core::Message>)> {
     let end = messages.iter().position(|m| m.msg_id == question_id)?;
-    Some(to_ask_messages(&messages[..=end]))
+    Some((end, to_ask_messages(&messages[..=end])))
 }
 
 fn chat_store(s: &State) -> ChatStore {
@@ -521,6 +533,230 @@ impl State {
         }
     }
 
+    fn prepare_chat_run(
+        &mut self,
+        preview_thread_id: &str,
+        scope: &ChatScope,
+        local_locked: bool,
+    ) -> Option<ChatRunPlan> {
+        let Some(runner) = self.ask_runner_name().map(str::to_owned) else {
+            self.chats.error = Some("Choose a model in Settings before chatting.".into());
+            return None;
+        };
+        let settings = &self.ask_settings.connection.settings;
+        let connection = settings.enabled.then(|| settings.clone());
+        let options = core::ask_options::Options {
+            connection,
+            thinking: self.ask_thinking(),
+            model: self.ask_model(),
+            ..Default::default()
+        };
+        let local_target = match options.connection.as_ref() {
+            Some(settings) => is_local_connection(settings),
+            None => self
+                .runners
+                .iter()
+                .find(|r| r.name == runner)
+                .is_some_and(|r| is_local_runner(r, options.model.as_deref())),
+        };
+        if local_locked && !local_target {
+            self.chats.error = Some(
+                "This chat is locked to local models. Switch back to a local model in Settings, or start a new chat for cloud models."
+                    .into(),
+            );
+            return None;
+        }
+        let visibility_guard = core::meeting_delete::read_visibility();
+        let suppressed = match core::meeting_delete::suppressed_ids(&self.store.root) {
+            Ok(ids) => ids,
+            Err(error) => {
+                self.chats.error = Some(format!(
+                    "Could not verify deleted meetings ({error}). Refresh before chatting."
+                ));
+                self.request_refresh();
+                return None;
+            }
+        };
+        let req = ScopeRequest {
+            workspace_id: PERSONAL_WORKSPACE_ID,
+            thread_id: preview_thread_id.to_owned(),
+            scope: to_ask_scope(scope),
+        };
+        let inputs = ScopeInputs {
+            active_workspace_id: PERSONAL_WORKSPACE_ID,
+            meetings: &self.meetings,
+            suppressed_meeting_ids: &suppressed,
+            tasks: &self.tasks.all,
+            pipeline: &self.tasks.pipeline,
+            projects: &self.tasks.projects,
+            graph: Some(&self.graph),
+            orgs: Some(&self.orgs),
+            memory: &self.memory.records,
+            today: chrono::Local::now().date_naive(),
+        };
+        let context = match ScopedContextBuilder::default().build(&req, &inputs) {
+            Ok(ctx) => ctx,
+            Err(error) => {
+                self.chats.error = Some(error.to_string());
+                return None;
+            }
+        };
+        let reply_msg_id = match chat_store(self).new_message_id() {
+            Ok(id) => id,
+            Err(error) => {
+                self.chats.error = Some(error.to_string());
+                return None;
+            }
+        };
+        Some(ChatRunPlan {
+            runner,
+            options,
+            local_target,
+            context,
+            visibility: *visibility_guard,
+            reply_msg_id,
+        })
+    }
+
+    fn start_prepared_chat_run(
+        &mut self,
+        thread: ChatThreadFull,
+        question_msg_id: &str,
+        plan: ChatRunPlan,
+    ) {
+        let Some((question_index, history)) =
+            history_through_question(&thread.messages, question_msg_id)
+        else {
+            self.chats.error =
+                Some("Your question was removed before the chat started. Try again.".into());
+            return;
+        };
+        let requested_model = match &plan.options.connection {
+            Some(connection) => {
+                let model = connection.model.trim();
+                (!model.is_empty()).then(|| model.to_owned())
+            }
+            None => plan.options.model.clone(),
+        };
+        let endpoint_local = plan.options.connection.as_ref().map(is_local_connection);
+        let effort = self
+            .runners
+            .iter()
+            .find(|r| r.name == plan.runner)
+            .filter(|r| core::ask_options::supports_thinking(r))
+            .map(|_| plan.options.thinking.label().to_owned());
+        let handoff_from_msg_id = thread.messages[..question_index]
+            .iter()
+            .rev()
+            .find(|m| m.role == ChatRole::Assistant)
+            .and_then(|m| {
+                let model = m
+                    .provenance
+                    .model_reported
+                    .as_ref()
+                    .or(m.provenance.model_requested.as_ref());
+                (m.provenance.runner.as_deref() != Some(plan.runner.as_str())
+                    || model != requested_model.as_ref())
+                .then(|| m.msg_id.clone())
+            });
+        let thread_id = thread.meta.id.clone();
+        self.chats.thread_errors.remove(&thread_id);
+        let local_only = thread.meta.local_locked || plan.local_target;
+        self.hub.chat_id = Some(thread_id.clone());
+        self.upsert_chat_summary(&thread);
+        self.chats.active = Some(thread);
+
+        self.generation += 1;
+        let generation = self.generation;
+        let events = self.events_tx.clone();
+        let waker = self.waker.clone();
+        let notify_id = thread_id.clone();
+        let cancel = Cancel::new();
+        let mut context = plan.context;
+        context.thread_id = thread_id.clone();
+        let context_meeting_ids = context.authorized_meeting_ids.clone();
+        let context_capped = context.left_out > 0;
+        #[cfg(test)]
+        tests::capture_chat_run(&thread_id, &history, local_only);
+        let run = ScopedRunOptions {
+            options: plan.options,
+            local_only,
+            allow_cloud_fallback: false,
+            expected_visibility: Some(plan.visibility),
+        };
+        let rx = spawn_with_options(
+            context,
+            history,
+            plan.runner.clone(),
+            run,
+            cancel.clone(),
+            move |event| {
+                let _ = events.send(Event::ChatProgress {
+                    thread_id: notify_id.clone(),
+                    generation,
+                    event,
+                });
+                if let Some(w) = &waker {
+                    w();
+                }
+            },
+        );
+        if !self.ask_live_meeting() {
+            self.ask_settings.pick = None;
+        }
+        self.chats.running = Some(ChatRun {
+            thread_id,
+            generation,
+            reply_msg_id: plan.reply_msg_id,
+            visibility: plan.visibility,
+            cancel,
+            rx,
+            text: String::new(),
+            runner: plan.runner,
+            requested_model,
+            endpoint_local,
+            reported_model: None,
+            effort,
+            handoff_from_msg_id,
+            context_meeting_ids,
+            context_capped,
+            started: Instant::now(),
+        });
+        self.request_refresh();
+    }
+
+    pub(super) fn retry_chat_answer(&mut self, answer_msg_id: &str) {
+        if self.chats.running.is_some() {
+            return;
+        }
+        let Some(thread) = self.chats.active.clone() else {
+            return;
+        };
+        let Some(answer_index) = thread
+            .messages
+            .iter()
+            .position(|m| m.msg_id == answer_msg_id && m.role == ChatRole::Assistant)
+        else {
+            return;
+        };
+        let Some(question_msg_id) = thread.messages[..answer_index]
+            .iter()
+            .rev()
+            .find(|m| m.role == ChatRole::User)
+            .map(|m| m.msg_id.clone())
+        else {
+            return;
+        };
+        self.chats.retry_model_menu = None;
+        let thread_id = thread.meta.id.clone();
+        let scope = thread.meta.scope.clone();
+        let local_locked = thread.meta.local_locked;
+        let Some(plan) = self.prepare_chat_run(&thread_id, &scope, local_locked) else {
+            return;
+        };
+        self.start_prepared_chat_run(thread, &question_msg_id, plan);
+    }
+
     pub fn send_chat_message(&mut self) {
         if self.chats.running.is_some() {
             return;
@@ -540,22 +776,6 @@ impl State {
             return;
         }
         self.chats.error = None;
-        let Some(runner) = self.ask_runner_name().map(str::to_owned) else {
-            self.chats.error = Some("Choose a model in Settings before chatting.".into());
-            return;
-        };
-        let connection = self
-            .ask_settings
-            .connection
-            .settings
-            .enabled
-            .then(|| self.ask_settings.connection.settings.clone());
-        let options = core::ask_options::Options {
-            connection,
-            thinking: self.ask_thinking(),
-            model: self.ask_model(),
-            ..Default::default()
-        };
         let target_scope = self
             .chats
             .active
@@ -567,64 +787,15 @@ impl State {
             .active
             .as_ref()
             .is_some_and(|t| t.meta.local_locked);
-        let local_target = match options.connection.as_ref() {
-            Some(settings) => is_local_connection(settings),
-            None => self
-                .runners
-                .iter()
-                .find(|r| r.name == runner)
-                .is_some_and(|r| is_local_runner(r, options.model.as_deref())),
-        };
-        if local_locked && !local_target {
-            self.chats.error = Some(
-                "This chat is locked to local models. Switch back to a local model in Settings, or start a new chat for cloud models."
-                    .into(),
-            );
-            return;
-        }
-        let visibility_guard = core::meeting_delete::read_visibility();
-        let suppressed = match core::meeting_delete::suppressed_ids(&self.store.root) {
-            Ok(ids) => ids,
-            Err(error) => {
-                self.chats.error = Some(format!(
-                    "Could not verify deleted meetings ({error}). Refresh before chatting."
-                ));
-                self.request_refresh();
-                return;
-            }
-        };
         let preview_id = self
             .chats
             .active
             .as_ref()
-            .map(|t| t.meta.id.as_str())
-            .unwrap_or("pending");
-        let req = ScopeRequest {
-            workspace_id: PERSONAL_WORKSPACE_ID,
-            thread_id: preview_id.to_owned(),
-            scope: to_ask_scope(&target_scope),
+            .map(|t| t.meta.id.clone())
+            .unwrap_or_else(|| "pending".into());
+        let Some(plan) = self.prepare_chat_run(&preview_id, &target_scope, local_locked) else {
+            return;
         };
-        let inputs = ScopeInputs {
-            active_workspace_id: PERSONAL_WORKSPACE_ID,
-            meetings: &self.meetings,
-            suppressed_meeting_ids: &suppressed,
-            tasks: &self.tasks.all,
-            pipeline: &self.tasks.pipeline,
-            projects: &self.tasks.projects,
-            graph: Some(&self.graph),
-            orgs: Some(&self.orgs),
-            memory: &self.memory.records,
-            today: chrono::Local::now().date_naive(),
-        };
-        let mut context = match ScopedContextBuilder::default().build(&req, &inputs) {
-            Ok(ctx) => ctx,
-            Err(error) => {
-                self.chats.error = Some(error.to_string());
-                return;
-            }
-        };
-        let visibility = *visibility_guard;
-        drop(visibility_guard);
 
         let store = chat_store(self);
         let thread = match self.chats.active.clone() {
@@ -640,13 +811,6 @@ impl State {
                 }
             },
         };
-        let reply_msg_id = match store.new_message_id() {
-            Ok(id) => id,
-            Err(error) => {
-                self.chats.error = Some(error.to_string());
-                return;
-            }
-        };
         let saved_msg = match store.append_message(
             &thread.meta.id,
             ChatRole::User,
@@ -656,7 +820,7 @@ impl State {
             Vec::new(),
             AppendOptions {
                 msg_id: None,
-                lock_local: local_target,
+                lock_local: plan.local_target,
             },
         ) {
             Ok(record) => record,
@@ -670,7 +834,7 @@ impl State {
             Ok(Some(reloaded)) => reloaded,
             _ => thread,
         };
-        thread.meta.local_locked |= local_target;
+        thread.meta.local_locked |= plan.local_target;
         if !thread.messages.iter().any(|m| m.msg_id == saved_msg.msg_id) {
             if thread.meta.title_source == meetings_domain::chat::TitleSource::Auto
                 && thread.messages.is_empty()
@@ -691,76 +855,11 @@ impl State {
             thread.meta.updated_at = saved_msg.created_at.clone();
             thread.messages.push(saved_msg);
         }
-        let Some(history) = history_through_question(&thread.messages, &saved_msg_id) else {
-            self.chats.error =
-                Some("Your question was removed before the chat started. Try again.".into());
-            return;
-        };
         let thread_id = thread.meta.id.clone();
         self.chats.drafts.remove(&thread_id);
-        self.chats.thread_errors.remove(&thread_id);
         self.chats.composer = TextEdit::new("");
-        self.hub.chat_id = Some(thread_id.clone());
-        self.upsert_chat_summary(&thread);
-        self.chats.active = Some(thread.clone());
-
-        let requested_model = match &options.connection {
-            Some(connection) => {
-                let model = connection.model.trim();
-                (!model.is_empty()).then(|| model.to_owned())
-            }
-            None => options.model.clone(),
-        };
-        let endpoint_local = options.connection.as_ref().map(is_local_connection);
-        self.generation += 1;
-        let generation = self.generation;
-        let events = self.events_tx.clone();
-        let waker = self.waker.clone();
-        let notify_id = thread_id.clone();
-        let cancel = Cancel::new();
-        context.thread_id = thread_id.clone();
-        let context_meeting_ids = context.authorized_meeting_ids.clone();
-        let context_capped = context.left_out > 0;
-        let run = ScopedRunOptions {
-            options,
-            local_only: thread.meta.local_locked || local_target,
-            allow_cloud_fallback: false,
-            expected_visibility: Some(visibility),
-        };
-        let rx = spawn_with_options(
-            context,
-            history,
-            runner.clone(),
-            run,
-            cancel.clone(),
-            move |event| {
-                let _ = events.send(Event::ChatProgress {
-                    thread_id: notify_id.clone(),
-                    generation,
-                    event,
-                });
-                if let Some(w) = &waker {
-                    w();
-                }
-            },
-        );
-        self.chats.running = Some(ChatRun {
-            thread_id,
-            generation,
-            reply_msg_id,
-            visibility,
-            cancel,
-            rx,
-            text: String::new(),
-            runner,
-            requested_model,
-            endpoint_local,
-            reported_model: None,
-            context_meeting_ids,
-            context_capped,
-            started: Instant::now(),
-        });
-        self.request_refresh();
+        self.chats.retry_model_menu = None;
+        self.start_prepared_chat_run(thread, &saved_msg_id, plan);
     }
 
     pub(super) fn apply_chat_progress(
@@ -838,9 +937,11 @@ impl State {
                         model_reported: run.reported_model,
                         model_requested: run.requested_model,
                         endpoint_local: run.endpoint_local,
+                        effort: run.effort,
                         duration_ms: Some(duration_ms),
                         context_meeting_ids: run.context_meeting_ids,
                         context_capped: run.context_capped,
+                        handoff_from_msg_id: run.handoff_from_msg_id,
                         ..Default::default()
                     };
                     match chat_store(self).append_message(
@@ -1119,7 +1220,31 @@ fn scope_picker_panel(s: &State, k: &Kit, p: Palette) -> El {
     panel
 }
 
-fn message_card(msg: &ChatMessageRecord, p: Palette) -> El {
+fn retry_model_choices(s: &State, local_locked: bool) -> Vec<(String, String, Option<String>)> {
+    let mut choices = Vec::new();
+    for (agent, runner_name, models, _) in super::ask_settings::picker_groups(s) {
+        let runner = s.runners.iter().find(|r| r.name == runner_name);
+        for (model_name, model) in models {
+            if local_locked && !runner.is_some_and(|r| is_local_runner(r, model.as_deref())) {
+                continue;
+            }
+            choices.push((
+                format!("{agent} \u{b7} {model_name}"),
+                runner_name.clone(),
+                model,
+            ));
+        }
+    }
+    choices
+}
+
+fn message_card(
+    s: &State,
+    msg: &ChatMessageRecord,
+    k: &Kit,
+    p: Palette,
+    layer: &mut Vec<El>,
+) -> El {
     let is_user = msg.role == ChatRole::User;
     let provenance = (!is_user).then(|| {
         let mut parts = Vec::new();
@@ -1139,6 +1264,56 @@ fn message_card(msg: &ChatMessageRecord, p: Palette) -> El {
         }
         parts.join(" \u{b7} ")
     });
+    let actions = (!is_user).then(|| {
+        let copy_text = msg.text.clone();
+        let copy = button("Copy", ButtonVariant::Ghost, p)
+            .key(format!("chat-copy-{}", msg.msg_id))
+            .on_press(move |_s: &mut State, tx: &mut Tx| tx.copy(copy_text.clone()));
+        let running = s.chats.running.is_some();
+        let retry_id = msg.msg_id.clone();
+        let retry =
+            button("Retry", ButtonVariant::Ghost, p).key(format!("chat-retry-{}", msg.msg_id));
+        let retry = if running {
+            retry.disabled(true).inert()
+        } else {
+            retry.on_press(move |s: &mut State| s.retry_chat_answer(&retry_id))
+        };
+        let menu_key = format!("chat-retry-model-{}", msg.msg_id);
+        let open = !running && s.chats.retry_model_menu.as_deref() == Some(msg.msg_id.as_str());
+        let toggle_id = msg.msg_id.clone();
+        let retry_with = button("Retry with...", ButtonVariant::Ghost, p)
+            .key(menu_key.clone())
+            .expanded(open);
+        let retry_with = if running {
+            retry_with.disabled(true).inert()
+        } else {
+            retry_with.on_press(move |s: &mut State| {
+                s.chats.retry_model_menu =
+                    if s.chats.retry_model_menu.as_deref() == Some(toggle_id.as_str()) {
+                        None
+                    } else {
+                        Some(toggle_id.clone())
+                    };
+            })
+        };
+        let local_locked = s.chats.active.as_ref().is_some_and(|t| t.meta.local_locked);
+        let choices = retry_model_choices(s, local_locked);
+        let retry_with = super::ask_settings::retry_model_menu(
+            &menu_key,
+            retry_with,
+            open,
+            &msg.msg_id,
+            choices,
+            k,
+            layer,
+        );
+        row()
+            .items_center()
+            .gap(Space::X6)
+            .child(copy)
+            .child(retry)
+            .child(retry_with)
+    });
     cards::panel(p)
         .key(format!("chat-msg-{}", msg.msg_id))
         .w_full()
@@ -1156,9 +1331,10 @@ fn message_card(msg: &ChatMessageRecord, p: Palette) -> El {
                 .filter(|label| !label.is_empty())
                 .map(|label| roles::META.line(label, p.faint)),
         )
+        .children(actions)
 }
 
-fn conversation_pane(s: &State, k: &Kit, p: Palette) -> El {
+fn conversation_pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
     let Some(active) = &s.chats.active else {
         let mut empty = col().w_full().gap(Space::X12);
         if let Some(error) = &s.chats.error {
@@ -1293,7 +1469,7 @@ fn conversation_pane(s: &State, k: &Kit, p: Palette) -> El {
     } else {
         let mut msgs = col().w_full().gap(Space::X10);
         for msg in &active.messages {
-            msgs = msgs.child(message_card(msg, p));
+            msgs = msgs.child(message_card(s, msg, k, p, layer));
         }
         for unsaved in unsaved_here {
             let retry_id = unsaved.msg_id.clone();
@@ -1302,7 +1478,7 @@ fn conversation_pane(s: &State, k: &Kit, p: Palette) -> El {
                     .key(format!("chat-unsaved-{}", unsaved.msg_id))
                     .w_full()
                     .gap(Space::X6)
-                    .child(message_card(unsaved, p))
+                    .child(message_card(s, unsaved, k, p, layer))
                     .child(
                         row()
                             .w_full()
@@ -1385,6 +1561,7 @@ fn conversation_pane(s: &State, k: &Kit, p: Palette) -> El {
 
 /// Renders the full-page Persistent Chats workspace.
 pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool) -> El {
+    let mut layer = Vec::new();
     let count = s.chats_index.threads.len();
     let count_copy = format!("{count} {}", if count == 1 { "chat" } else { "chats" });
     let new_btn = button("New chat", ButtonVariant::Primary, p)
@@ -1396,7 +1573,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool) -> El {
             .w_full()
             .gap(Space::X16)
             .child(history_list(s, p))
-            .child(conversation_pane(s, k, p))
+            .child(conversation_pane(s, k, p, &mut layer))
     } else {
         row()
             .w_full()
@@ -1407,7 +1584,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool) -> El {
                 col()
                     .grow(Space::X1)
                     .min_w(Space::X0)
-                    .child(conversation_pane(s, k, p)),
+                    .child(conversation_pane(s, k, p, &mut layer)),
             )
     };
 
@@ -1443,6 +1620,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool) -> El {
         .min_w(Space::X0)
         .min_h(Space::X0)
         .child(viewport)
+        .children(layer)
 }
 
 #[cfg(test)]
@@ -1450,6 +1628,49 @@ mod tests {
     use super::*;
     use crate::ui::nav::Page;
     use sidenote::core::StateStore;
+
+    #[cfg(test)]
+    thread_local! {
+        static CHAT_RUN_CAPTURES: std::cell::RefCell<Vec<(String, Vec<core::Message>, bool)>> =
+            const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    #[cfg(test)]
+    pub(super) fn capture_chat_run(thread_id: &str, history: &[core::Message], local_only: bool) {
+        CHAT_RUN_CAPTURES.with(|captures| {
+            captures
+                .borrow_mut()
+                .push((thread_id.to_owned(), history.to_vec(), local_only));
+        });
+    }
+
+    #[cfg(test)]
+    fn chat_run_captures() -> Vec<(String, Vec<core::Message>, bool)> {
+        CHAT_RUN_CAPTURES.with(|captures| captures.borrow().clone())
+    }
+
+    #[cfg(test)]
+    fn clear_chat_run_captures() {
+        CHAT_RUN_CAPTURES.with(|captures| captures.borrow_mut().clear());
+    }
+
+    #[cfg(test)]
+    thread_local! {
+        static CARD_TEST_RECORD: std::cell::RefCell<Option<ChatMessageRecord>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    #[cfg(test)]
+    fn card_test_view(s: &State, _: &mut rune::Cx<State>) -> El {
+        CARD_TEST_RECORD.with(|record| {
+            let record = record.borrow();
+            let record = record.as_ref().unwrap();
+            let p = theme::palette(true);
+            let k = theme::kit(&p);
+            let mut layer = Vec::new();
+            message_card(s, record, &k, p, &mut layer)
+        })
+    }
 
     #[test]
     fn chats_workspace_creates_switches_renames_pins_forks_and_deletes_threads() {
@@ -1690,6 +1911,8 @@ mod tests {
             requested_model: None,
             endpoint_local: None,
             reported_model: None,
+            effort: None,
+            handoff_from_msg_id: None,
             context_meeting_ids: vec![meeting_id.into()],
             context_capped: false,
             started: Instant::now(),
@@ -1757,6 +1980,77 @@ mod tests {
         state
     }
 
+    fn meeting(id: &str) -> core::Meeting {
+        core::Meeting {
+            source_device_id: None,
+            folder: Default::default(),
+            device: None,
+            id: id.into(),
+            title: "Launch review".into(),
+            diary_title: String::new(),
+            summary: Default::default(),
+            summary_raw: String::new(),
+            draft_raw: String::new(),
+            transcript_raw: "We decided to ship on Friday.".into(),
+            routed: None,
+            routed_revision: String::new(),
+            summary_language: None,
+            notes_freshness: Default::default(),
+            notes: "Launch notes".into(),
+            lines: Default::default(),
+            started: None,
+            minutes: None,
+            export_path: None,
+            tags: Vec::new(),
+            search: String::new(),
+        }
+    }
+
+    fn install_fixture_runners(state: &mut State) {
+        let runners: Vec<core::Runner> =
+            serde_json::from_str(include_str!("../../default-runners.json")).unwrap();
+        state.runner_found = runners.iter().map(|r| r.name.clone()).collect();
+        state.runners = runners;
+    }
+
+    fn finish_chat_run(state: &mut State, answer: &str) -> String {
+        let (thread_id, generation) = state
+            .chats
+            .running
+            .as_ref()
+            .map(|run| (run.thread_id.clone(), run.generation))
+            .unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(Ok(answer.to_owned())).unwrap();
+        let run = state.chats.running.as_mut().unwrap();
+        run.cancel.stop();
+        run.rx = rx;
+        state.apply_chat_progress(thread_id, generation, AskProgress::Finished);
+        state
+            .chats
+            .active
+            .as_ref()
+            .unwrap()
+            .messages
+            .iter()
+            .rev()
+            .find(|m| m.role == ChatRole::Assistant)
+            .unwrap()
+            .msg_id
+            .clone()
+    }
+
+    fn send_and_finish(state: &mut State, question: &str, answer: &str) -> String {
+        state.chats.composer.text = question.into();
+        state.send_chat_message();
+        assert!(
+            state.chats.running.is_some(),
+            "chat run did not start: {:?}",
+            state.chats.error
+        );
+        finish_chat_run(state, answer)
+    }
+
     #[test]
     fn history_ends_at_the_saved_question_even_with_a_clock_skewed_later_message() {
         let messages = vec![
@@ -1769,7 +2063,7 @@ mod tests {
                 "2026-01-01T00:00:09Z",
             ),
         ];
-        let history = history_through_question(&messages, "q").unwrap();
+        let (_, history) = history_through_question(&messages, "q").unwrap();
         assert_eq!(history.len(), 2);
         assert_eq!(history.last().unwrap().text, "this send");
         assert!(history_through_question(&messages, "gone").is_none());
@@ -1919,6 +2213,8 @@ mod tests {
             requested_model: None,
             endpoint_local: None,
             reported_model: None,
+            effort: None,
+            handoff_from_msg_id: None,
             context_meeting_ids: Vec::new(),
             context_capped: false,
             started: Instant::now(),
@@ -1928,5 +2224,203 @@ mod tests {
         assert!(state.reconcile_active_chat());
         assert!(state.chats.active.is_none());
         assert!(!state.chats.reconcile_pending);
+    }
+
+    #[test]
+    fn assistant_replies_stamp_effort_and_handoff_only_on_runner_or_model_switch() {
+        clear_chat_run_captures();
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = state_in(dir.path(), "3");
+        state.meetings = vec![meeting("1700000000001-1")];
+        install_fixture_runners(&mut state);
+        state.start_new_chat(ChatScope::AllMeetings);
+
+        state.ask_settings.pick = Some(("Codex".into(), Some("gpt-6.1-terra".into())));
+        let first = send_and_finish(&mut state, "What was decided?", "Codex answer");
+        let first_reply = state
+            .chats
+            .active
+            .as_ref()
+            .unwrap()
+            .messages
+            .iter()
+            .find(|m| m.msg_id == first)
+            .unwrap();
+        assert_eq!(first_reply.provenance.effort.as_deref(), Some("Medium"));
+        assert_eq!(first_reply.provenance.handoff_from_msg_id.as_deref(), None);
+
+        state.ask_settings.pick = Some(("Claude Sonnet".into(), Some("claude-sonnet-5-5".into())));
+        let second = send_and_finish(&mut state, "Say that another way", "Claude answer");
+        let second_reply = state
+            .chats
+            .active
+            .as_ref()
+            .unwrap()
+            .messages
+            .iter()
+            .find(|m| m.msg_id == second)
+            .unwrap();
+        assert_eq!(
+            second_reply.provenance.handoff_from_msg_id.as_deref(),
+            Some(first.as_str())
+        );
+        assert_eq!(second_reply.provenance.effort.as_deref(), Some("Medium"));
+
+        state.ask_settings.pick = Some(("Claude Sonnet".into(), Some("claude-sonnet-5-5".into())));
+        let third = send_and_finish(&mut state, "Once more", "Claude again");
+        let third_reply = state
+            .chats
+            .active
+            .as_ref()
+            .unwrap()
+            .messages
+            .iter()
+            .find(|m| m.msg_id == third)
+            .unwrap();
+        assert_eq!(third_reply.provenance.handoff_from_msg_id.as_deref(), None);
+    }
+
+    #[test]
+    fn scope_fork_sends_none_of_the_parent_threads_history() {
+        clear_chat_run_captures();
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = state_in(dir.path(), "2");
+        state.meetings = vec![meeting("1700000000002-1")];
+        install_fixture_runners(&mut state);
+        state.start_new_chat(ChatScope::AllMeetings);
+        let parent_id = state.chats.active.as_ref().unwrap().meta.id.clone();
+        let store = ChatStore::new(dir.path().to_path_buf());
+        for (id, role, text) in [
+            ("parent-q", ChatRole::User, "parent secret question"),
+            ("parent-a", ChatRole::Assistant, "parent secret answer"),
+        ] {
+            store
+                .append_message(
+                    &parent_id,
+                    role,
+                    text.to_owned(),
+                    MessageStatus::Complete,
+                    MessageProvenance::default(),
+                    Vec::new(),
+                    AppendOptions {
+                        msg_id: Some(id.into()),
+                        lock_local: false,
+                    },
+                )
+                .unwrap();
+        }
+        state.sync_active_chat(Some(parent_id));
+        assert_eq!(state.chats.active.as_ref().unwrap().messages.len(), 2);
+
+        state.fork_active_chat_scope(ChatScope::Meeting("1700000000002-1".into()));
+        let fork_id = state.chats.active.as_ref().unwrap().meta.id.clone();
+        assert!(state.chats.active.as_ref().unwrap().messages.is_empty());
+        state.ask_settings.pick = Some(("Codex".into(), Some("gpt-6.1-terra".into())));
+        state.chats.composer.text = "fork question".into();
+        state.send_chat_message();
+        assert!(state.chats.running.is_some());
+
+        let captures = chat_run_captures();
+        let (captured_thread, history, _) = captures.last().unwrap();
+        assert_eq!(captured_thread, &fork_id);
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].text, "fork question");
+        assert!(history.iter().all(|m| !m.text.contains("parent secret")));
+        state.stop_chat_stream();
+        state.chats.running = None;
+    }
+
+    #[test]
+    fn retry_appends_one_answer_without_duplicating_the_question_and_stays_local() {
+        clear_chat_run_captures();
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = state_in(dir.path(), "1");
+        state.meetings = vec![meeting("1700000000003-1")];
+        let mut local = core::provider::Settings::local();
+        local.enabled = true;
+        local.base_url = "http://127.0.0.1:1/v1".into();
+        state.ask_settings.connection.settings = local;
+        state.start_new_chat(ChatScope::AllMeetings);
+
+        let first_answer = send_and_finish(&mut state, "What was decided?", "first answer");
+        let before = state.chats.active.as_ref().unwrap().messages.len();
+        state.retry_chat_answer(&first_answer);
+        assert!(state.chats.running.is_some());
+        assert_eq!(state.chats.active.as_ref().unwrap().messages.len(), before);
+
+        let second_answer = finish_chat_run(&mut state, "retried answer");
+        assert_ne!(first_answer, second_answer);
+        let messages = &state.chats.active.as_ref().unwrap().messages;
+        assert_eq!(messages.len(), before + 1);
+        assert_eq!(
+            messages.iter().filter(|m| m.role == ChatRole::User).count(),
+            1
+        );
+        assert_eq!(
+            messages
+                .iter()
+                .filter(|m| m.role == ChatRole::Assistant)
+                .count(),
+            2
+        );
+        let captures = chat_run_captures();
+        assert!(captures.last().unwrap().2);
+    }
+
+    #[test]
+    fn locked_retry_model_choices_hide_cloud_runners() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = state_in(dir.path(), "8");
+        install_fixture_runners(&mut state);
+        assert!(!retry_model_choices(&state, false).is_empty());
+        assert!(retry_model_choices(&state, true).is_empty());
+    }
+
+    fn rendered_card_keys(record: ChatMessageRecord) -> Vec<String> {
+        let dir = tempfile::tempdir().unwrap();
+        let state = state_in(dir.path(), "0");
+        CARD_TEST_RECORD.with(|slot| *slot.borrow_mut() = Some(record));
+        let mut runtime =
+            rune::Runtime::new(state, card_test_view, (800.0, 500.0), rune::Env::default());
+        runtime.frame(0.0);
+        let keys = runtime
+            .elements()
+            .into_iter()
+            .filter_map(|element| element.key)
+            .collect();
+        CARD_TEST_RECORD.with(|slot| *slot.borrow_mut() = None);
+        keys
+    }
+
+    #[test]
+    fn assistant_cards_expose_answer_actions_and_user_cards_do_not() {
+        let assistant_keys = rendered_card_keys(rec(
+            "answer-1",
+            ChatRole::Assistant,
+            "answer",
+            "2026-01-01T00:00:01Z",
+        ));
+        for key in [
+            "chat-copy-answer-1",
+            "chat-retry-answer-1",
+            "chat-retry-model-answer-1",
+        ] {
+            assert!(
+                assistant_keys.iter().any(|k| k == key),
+                "missing {key} in {assistant_keys:?}"
+            );
+        }
+
+        let user_keys = rendered_card_keys(rec(
+            "question-1",
+            ChatRole::User,
+            "question",
+            "2026-01-01T00:00:00Z",
+        ));
+        assert!(
+            !user_keys
+                .iter()
+                .any(|k| k.starts_with("chat-copy-") || k.starts_with("chat-retry-"))
+        );
     }
 }
