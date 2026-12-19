@@ -1364,6 +1364,7 @@ impl State {
         {
             self.cursor = position;
             tx.scroll_to_instant("list-scroll", x, y);
+            tx.scroll_into_view(format!("meeting-row-{id}"));
             tx.focus_when_shown(format!("meeting-{id}"), true);
         }
     }
@@ -3243,10 +3244,7 @@ fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     // text box counts as typing there.
     let tasks_view = s.view == tasks::View::Tasks;
     let ask_typing = tx.focused() == Some("ask-input");
-    let focused_row = if matches!(e.key, Key::Up | Key::Down)
-        && s.selected.is_none()
-        && s.page() == nav::Page::Meetings
-    {
+    let focused_row = if s.selected.is_none() && s.page() == nav::Page::Meetings {
         tx.focused()
             .and_then(|key| key.strip_prefix("meeting-"))
             .and_then(|id| s.notes_row_position(id))
@@ -3408,7 +3406,7 @@ fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
             }
             true
         }
-        Key::Enter if s.row_count() > 0 && (home || searching) => {
+        Key::Enter if focused_row.is_none() && s.row_count() > 0 && (home || searching) => {
             s.open_cursor(tx);
             true
         }

@@ -2110,6 +2110,42 @@ mod tests {
         settle(&mut rt);
         assert_eq!(rt.state.cursor, next);
         assert!(focused(&rt, &next_key));
+        key(&mut rt, Key::Text("/".into()));
+        assert!(rt.state.finder.is_some());
+    }
+
+    #[test]
+    fn back_to_notes_reveals_the_opening_row_when_all_notes_push_it_offscreen() {
+        crate::test_paths::isolate();
+        let meetings = (0..50)
+            .map(|i| synthetic_meeting(&format!("1793955600000-{i}"), "Invented standup"))
+            .collect();
+        let mut state = home_state(meetings);
+        let id = "1793955600000-49";
+        let target = "meeting-1793955600000-49";
+        state.config.features.projects = true;
+        state
+            .nav
+            .meeting_project
+            .insert(id.into(), "Invented Atlas".into());
+        state.set_filter(Filter::Project("Invented Atlas".into()));
+        assert_eq!(state.row_count(), 1);
+        let mut rt = render_home(state, 830.0);
+        settle(&mut rt);
+        rt.update(|_, tx| tx.focus(target, true));
+        settle(&mut rt);
+        key(&mut rt, Key::Enter);
+        settle(&mut rt);
+        assert_eq!(rt.state.selected.as_deref(), Some(id));
+        tap(&mut rt, "meeting-back");
+        assert_eq!(rt.state.row_count(), 50);
+        assert_eq!(rt.state.cursor, 49);
+        assert!(rt.scroll_offset_f64("list-scroll").unwrap().1 > 0.0);
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.key.as_deref() == Some(target) && e.focused)
+        );
     }
 
     #[test]
