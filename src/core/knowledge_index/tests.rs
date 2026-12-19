@@ -1031,3 +1031,58 @@ fn cached_handle_reopens_on_in_place_generation_change() {
     let adopted = cached.adopt(&lock).unwrap();
     assert_eq!(adopted.generation, "replacement");
 }
+
+#[test]
+fn noop_sync_writes_zero_wal_bytes_and_covering_indexes_avoid_temp_sort() {
+    let (_dir, mut index) = open();
+    let corpus = vec![
+        meeting("m1", 0, "Alpha", "roadmap planning"),
+        meeting("m2", 1, "Beta", "budget review"),
+    ];
+    sync(&mut index, &corpus);
+    index
+        .conn
+        .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+        .unwrap();
+    let wal_before = fs::metadata(wal_path(index.path()))
+        .map(|m| m.len())
+        .unwrap_or(0);
+    assert_eq!(wal_before, 0);
+
+    let again = index.sync(&[Kind::Meeting], corpus.iter().map(Ok)).unwrap();
+    assert_eq!(
+        again,
+        SyncStats {
+            unchanged: 2,
+            ..Default::default()
+        }
+    );
+    let wal_after = fs::metadata(wal_path(index.path()))
+        .map(|m| m.len())
+        .unwrap_or(0);
+    assert_eq!(wal_after, 0, "no-op sync must not write to the WAL");
+
+    for sql in [
+        "EXPLAIN QUERY PLAN SELECT kind, key, recorder, parent, started, title, payload FROM sources WHERE kind = 'meeting' ORDER BY position, key, recorder",
+        "EXPLAIN QUERY PLAN SELECT kind, key, recorder, parent, started, title, payload FROM sources WHERE kind = 'task' AND parent = 'm1' ORDER BY position, key, recorder",
+    ] {
+        let mut stmt = index.conn.prepare(sql).unwrap();
+        let details: Vec<String> = stmt
+            .query_map([], |r| r.get::<_, String>(3))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert!(
+            details.iter().all(|d| !d.contains("TEMP B-TREE")),
+            "expected covering index order without temp B-tree for {sql}: {details:?}"
+        );
+    }
+
+    let selected = index
+        .list_by_keys(Kind::Meeting, &["m2", "m1"])
+        .unwrap()
+        .into_iter()
+        .map(|r| r.key)
+        .collect::<Vec<_>>();
+    assert_eq!(selected, ["m1", "m2"]);
+}

@@ -10,7 +10,8 @@
 //! back to the same substring test over stored rows.
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params};
 use std::{
-    collections::{BTreeMap, HashMap},
+    borrow::Borrow,
+    collections::{BTreeMap, HashMap, HashSet},
     fs, io,
     path::{Path, PathBuf},
     time::{Duration, UNIX_EPOCH},
@@ -19,7 +20,7 @@ use std::{
 pub mod catalog;
 
 /// Bump when the table layout or the meaning of a stored column changes; older files are rebuilt.
-pub const SCHEMA_VERSION: i32 = 3;
+pub const SCHEMA_VERSION: i32 = 4;
 /// Sources written per transaction, so a large rebuild never holds the write lock for long.
 pub const BATCH: usize = 128;
 /// After a sync, a WAL larger than this is truncated rather than only checkpointed.
@@ -173,6 +174,26 @@ pub fn fold(text: &str) -> String {
     text.to_lowercase().replace('ς', "σ")
 }
 
+fn contains_folded(body: &str, folded_needle: &str, ascii_needle: bool) -> bool {
+    if ascii_needle && body.is_ascii() {
+        let needle = folded_needle.as_bytes();
+        let haystack = body.as_bytes();
+        return match needle {
+            [] => true,
+            [b] => haystack.iter().any(|&c| c.to_ascii_lowercase() == *b),
+            [b0, b1] => haystack
+                .windows(2)
+                .any(|w| w[0].to_ascii_lowercase() == *b0 && w[1].to_ascii_lowercase() == *b1),
+            _ => haystack.windows(needle.len()).any(|w| {
+                w.iter()
+                    .zip(needle)
+                    .all(|(&h, &n)| h.to_ascii_lowercase() == n)
+            }),
+        };
+    }
+    fold(body).contains(folded_needle)
+}
+
 const SCHEMA: &str = "
 CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
 CREATE TABLE sources(
@@ -188,8 +209,8 @@ CREATE TABLE sources(
     payload TEXT NOT NULL,
     UNIQUE(kind, key, recorder)
 );
-CREATE INDEX sources_order ON sources(kind, position);
-CREATE INDEX sources_parent ON sources(kind, parent);
+CREATE INDEX sources_order ON sources(kind, position, key, recorder);
+CREATE INDEX sources_parent ON sources(kind, parent, position, key, recorder);
 CREATE TABLE fields(
     id INTEGER PRIMARY KEY,
     source INTEGER NOT NULL,
@@ -313,6 +334,8 @@ impl KnowledgeIndex {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "journal_size_limit", WAL_TRUNCATE_BYTES as i64)?;
+        conn.pragma_update(None, "temp_store", "MEMORY")?;
+        conn.pragma_update(None, "cache_size", -8000)?;
         Ok(conn)
     }
 
@@ -414,16 +437,26 @@ impl KnowledgeIndex {
     ///
     /// Batches commit as they fill, so an interrupted sync keeps its progress; `complete` stays
     /// unset until the final batch, which also deletes rows the source no longer lists.
-    pub fn sync<I>(&mut self, kinds: &[Kind], sources: I) -> Result<SyncStats>
+    /// A no-op sync over an already-complete index performs no write transactions or checkpoints.
+    pub fn sync<I, S>(&mut self, kinds: &[Kind], sources: I) -> Result<SyncStats>
     where
-        I: IntoIterator<Item = std::result::Result<Source, String>>,
+        I: IntoIterator<Item = std::result::Result<S, String>>,
+        S: Borrow<Source>,
     {
         let mut stats = SyncStats::default();
+        let was_complete = self.is_complete()?;
         let mut known: HashMap<(Kind, String, String), (i64, String, i64)> = HashMap::new();
-        {
-            let mut stmt = self
-                .conn
-                .prepare("SELECT id, kind, key, recorder, revision, position FROM sources")?;
+        if !kinds.is_empty() {
+            let kinds_sql = kinds
+                .iter()
+                .map(|k| format!("'{}'", k.as_str()))
+                .collect::<Vec<_>>()
+                .join(",");
+            let sql = format!(
+                "SELECT id, kind, key, recorder, revision, position FROM sources \
+                 WHERE kind IN ({kinds_sql})"
+            );
+            let mut stmt = self.conn.prepare(&sql)?;
             let rows = stmt.query_map([], |r| {
                 Ok((
                     r.get::<_, i64>(0)?,
@@ -436,27 +469,47 @@ impl KnowledgeIndex {
             })?;
             for row in rows {
                 let (id, kind, key, recorder, revision, position) = row?;
-                if let Some(kind) = Kind::parse(&kind).filter(|k| kinds.contains(k)) {
+                if let Some(kind) = Kind::parse(&kind) {
                     known.insert((kind, key, recorder), (id, revision, position));
                 }
             }
         }
-        self.set_meta("complete", "0")?;
-        let mut batch = Vec::with_capacity(BATCH);
+        let mut marked_incomplete = false;
+        let mut batch: Vec<S> = Vec::with_capacity(BATCH);
         for source in sources {
-            let source = source.map_err(Error::Source)?;
+            let source = match source {
+                Ok(source) => source,
+                Err(error) => {
+                    if !marked_incomplete {
+                        let _ = self.set_meta("complete", "0");
+                    }
+                    return Err(Error::Source(error));
+                }
+            };
             batch.push(source);
             if batch.len() == BATCH {
-                self.write_batch(&mut known, std::mem::take(&mut batch), &mut stats)?;
+                self.write_batch(
+                    &mut known,
+                    std::mem::take(&mut batch),
+                    &mut stats,
+                    &mut marked_incomplete,
+                )?;
             }
         }
-        self.write_batch(&mut known, batch, &mut stats)?;
+        self.write_batch(&mut known, batch, &mut stats, &mut marked_incomplete)?;
+        if known.is_empty() && !marked_incomplete && was_complete {
+            return Ok(stats);
+        }
         let tx = self.conn.transaction()?;
         for (id, _, _) in known.into_values() {
             delete_source(&tx, id)?;
             stats.deleted += 1;
         }
-        tx.execute("UPDATE meta SET value = '1' WHERE key = 'complete'", [])?;
+        tx.execute(
+            "INSERT INTO meta(key, value) VALUES('complete', '1') \
+             ON CONFLICT(key) DO UPDATE SET value = '1'",
+            [],
+        )?;
         tx.commit()?;
         self.checkpoint()?;
         Ok(stats)
@@ -464,15 +517,17 @@ impl KnowledgeIndex {
 
     /// Writes one batch; unchanged sources cost no transaction, so a no-op sync writes nothing to
     /// the WAL.
-    fn write_batch(
+    fn write_batch<S: Borrow<Source>>(
         &mut self,
         known: &mut HashMap<(Kind, String, String), (i64, String, i64)>,
-        batch: Vec<Source>,
+        batch: Vec<S>,
         stats: &mut SyncStats,
+        marked_incomplete: &mut bool,
     ) -> Result<()> {
         let batch: Vec<_> = batch
             .into_iter()
-            .filter(|source| {
+            .filter(|entry| {
+                let source = entry.borrow();
                 let id = (source.kind, source.key.clone(), source.recorder.clone());
                 let same = known
                     .get(&id)
@@ -488,7 +543,16 @@ impl KnowledgeIndex {
             return Ok(());
         }
         let tx = self.conn.transaction()?;
-        for source in batch {
+        if !*marked_incomplete {
+            tx.execute(
+                "INSERT INTO meta(key, value) VALUES('complete', '0') \
+                 ON CONFLICT(key) DO UPDATE SET value = '0'",
+                [],
+            )?;
+            *marked_incomplete = true;
+        }
+        for entry in batch {
+            let source = entry.borrow();
             let id = (source.kind, source.key.clone(), source.recorder.clone());
             match known.remove(&id) {
                 Some((row, revision, _)) if revision == source.revision => {
@@ -500,11 +564,11 @@ impl KnowledgeIndex {
                 }
                 Some((row, _, _)) => {
                     delete_source(&tx, row)?;
-                    insert_source(&tx, &source)?;
+                    insert_source(&tx, source)?;
                     stats.updated += 1;
                 }
                 None => {
-                    insert_source(&tx, &source)?;
+                    insert_source(&tx, source)?;
                     stats.inserted += 1;
                 }
             }
@@ -544,6 +608,38 @@ impl KnowledgeIndex {
              WHERE kind = ?1 AND key = ?2 ORDER BY position, recorder",
         )?;
         let rows = stmt.query_map(params![kind.as_str(), key], row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Selected sources of `kind` in catalog order, avoiding a full table scan when `keys` is small.
+    pub fn list_by_keys(&self, kind: Kind, keys: &[&str]) -> Result<Vec<Row>> {
+        if keys.is_empty() {
+            return Ok(Vec::new());
+        }
+        if keys.len() > 500 {
+            let wanted: HashSet<&str> = keys.iter().copied().collect();
+            return Ok(self
+                .list(kind)?
+                .into_iter()
+                .filter(|r| wanted.contains(r.key.as_str()))
+                .collect());
+        }
+        let placeholders = (0..keys.len())
+            .map(|i| format!("?{}", i + 2))
+            .collect::<Vec<_>>()
+            .join(",");
+        let sql = format!(
+            "SELECT kind, key, recorder, parent, started, title, payload FROM sources \
+             WHERE kind = ?1 AND key IN ({placeholders}) ORDER BY position, key, recorder"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let mut params_vec: Vec<&dyn rusqlite::ToSql> = Vec::with_capacity(keys.len() + 1);
+        let kind_str = kind.as_str();
+        params_vec.push(&kind_str);
+        for key in keys {
+            params_vec.push(key);
+        }
+        let rows = stmt.query_map(params_vec.as_slice(), row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -611,27 +707,31 @@ impl KnowledgeIndex {
             return Ok(hits.collect::<rusqlite::Result<_>>()?);
         }
         let sql = format!(
-            "SELECT s.kind, s.key, s.recorder, s.parent, s.started, s.title, s.payload, \
-                    f.name, f.body, s.id \
+            "SELECT f.source, f.name, f.body \
              FROM sources s JOIN fields f ON f.source = s.id \
              WHERE s.kind IN ({kinds_sql}) ORDER BY s.kind, s.position, s.key, s.recorder, f.ord"
         );
         let mut stmt = self.conn.prepare_cached(&sql)?;
+        let mut row_stmt = self.conn.prepare_cached(
+            "SELECT kind, key, recorder, parent, started, title, payload FROM sources WHERE id = ?1",
+        )?;
         let mut rows = stmt.query([])?;
         let mut hits = Vec::new();
         let mut last = None;
+        let ascii_needle = folded.is_ascii();
         while let Some(r) = rows.next()? {
-            let source: i64 = r.get(9)?;
+            let source: i64 = r.get(0)?;
             if last == Some(source) {
                 continue;
             }
-            let body: String = r.get(8)?;
-            if fold(&body).contains(&folded) {
+            let body_ref = r.get_ref(2)?.as_str().map_err(rusqlite::Error::from)?;
+            if contains_folded(body_ref, &folded, ascii_needle) {
                 last = Some(source);
+                let matched_row = row_stmt.query_row([source], row)?;
                 hits.push(Hit {
-                    row: row(r)?,
-                    field: r.get(7)?,
-                    body,
+                    row: matched_row,
+                    field: r.get(1)?,
+                    body: body_ref.to_owned(),
                 });
             }
         }
@@ -790,7 +890,8 @@ impl Inventory {
         let path = root.as_os_str().as_encoded_bytes();
         self.hasher.update(&(path.len() as u64).to_le_bytes());
         self.hasher.update(path);
-        self.walk(root, Path::new(""), depth, skip);
+        let mut rel = PathBuf::new();
+        self.walk(root, &mut rel, depth, skip);
     }
     pub fn add_value(&mut self, label: &str, value: &str) {
         for part in [label, value] {
@@ -798,7 +899,7 @@ impl Inventory {
             self.hasher.update(part.as_bytes());
         }
     }
-    fn walk(&mut self, dir: &Path, rel: &Path, depth: usize, skip: &[&str]) {
+    fn walk(&mut self, dir: &Path, rel: &mut PathBuf, depth: usize, skip: &[&str]) {
         if self.entries > INVENTORY_MAX {
             return;
         }
@@ -814,8 +915,12 @@ impl Inventory {
                 }
             },
             Err(e) => {
-                self.hasher
-                    .update(format!("!{}:{:?}\n", rel.display(), e.kind()).as_bytes());
+                self.hasher.update(b"!");
+                let rel_bytes = rel.as_os_str().as_encoded_bytes();
+                self.hasher.update(&(rel_bytes.len() as u64).to_le_bytes());
+                self.hasher.update(rel_bytes);
+                self.hasher.update(b":");
+                self.hasher.update(format!("{:?}\n", e.kind()).as_bytes());
                 return;
             }
         };
@@ -831,30 +936,32 @@ impl Inventory {
             if skip.iter().any(|s| *s == name_str) {
                 continue;
             }
-            let rel = rel.join(&name);
+            rel.push(&name);
+            let rel_bytes = rel.as_os_str().as_encoded_bytes();
             let Ok(meta) = entry.metadata() else {
-                self.hasher
-                    .update(format!("?{}\n", rel.display()).as_bytes());
+                self.hasher.update(b"?");
+                self.hasher.update(&(rel_bytes.len() as u64).to_le_bytes());
+                self.hasher.update(rel_bytes);
+                self.hasher.update(b"\n");
+                rel.pop();
                 continue;
             };
+            let is_dir = meta.is_dir();
+            let len = if is_dir { 0 } else { meta.len() };
             let mtime = meta
                 .modified()
                 .ok()
                 .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
                 .map_or(0, |d| d.as_nanos());
-            self.hasher.update(
-                format!(
-                    "{}|{}|{}|{}\n",
-                    rel.display(),
-                    meta.is_dir(),
-                    if meta.is_dir() { 0 } else { meta.len() },
-                    mtime
-                )
-                .as_bytes(),
-            );
-            if meta.is_dir() && depth > 1 {
-                self.walk(&entry.path(), &rel, depth - 1, skip);
+            self.hasher.update(&(rel_bytes.len() as u64).to_le_bytes());
+            self.hasher.update(rel_bytes);
+            self.hasher.update(&[u8::from(is_dir)]);
+            self.hasher.update(&len.to_le_bytes());
+            self.hasher.update(&mtime.to_le_bytes());
+            if is_dir && depth > 1 {
+                self.walk(&entry.path(), rel, depth - 1, skip);
             }
+            rel.pop();
         }
     }
     /// `None` when the walk hit the entry cap, so the caller must not trust the stamp.

@@ -21,8 +21,10 @@ fn read<T>(result: std::io::Result<T>) -> Result<T, String> {
 
 struct Catalog {
     meetings: Vec<Meeting>,
+    meeting_index: HashMap<String, usize>,
     tasks: Vec<TaskItem>,
     all_tasks: Vec<TaskItem>,
+    tasks_by_meeting: HashMap<String, Vec<usize>>,
     pipeline: Pipeline,
     projects: Projects,
     warnings: Vec<String>,
@@ -56,10 +58,23 @@ impl Catalog {
         let mut all_tasks = build_tasks(&meetings, &pipeline, &projects, &overrides, &checked);
         read(store.load_teams())?.apply(&mut all_tasks);
         let tasks = without_cleared(all_tasks.clone(), settings.cutoff());
+        let mut meeting_index = HashMap::with_capacity(meetings.len());
+        for (idx, m) in meetings.iter().enumerate() {
+            meeting_index.entry(m.id.clone()).or_insert(idx);
+        }
+        let mut tasks_by_meeting: HashMap<String, Vec<usize>> = HashMap::new();
+        for (idx, t) in all_tasks.iter().enumerate() {
+            tasks_by_meeting
+                .entry(t.meeting_id.clone())
+                .or_default()
+                .push(idx);
+        }
         Ok(Self {
             meetings,
+            meeting_index,
             tasks,
             all_tasks,
+            tasks_by_meeting,
             pipeline,
             projects,
             warnings,
@@ -68,6 +83,9 @@ impl Catalog {
             local_device: read(super::device::DeviceSettings::read_in(&state_dir()))?.name,
         })
     }
+    fn meeting_by_id(&self, id: &str) -> Option<&Meeting> {
+        self.meeting_index.get(id).map(|&idx| &self.meetings[idx])
+    }
     fn device<'a>(&'a self, meeting: &'a Meeting) -> &'a str {
         meeting.device.as_deref().unwrap_or(&self.local_device)
     }
@@ -75,20 +93,23 @@ impl Catalog {
         if let Some(name) = self.projects.meeting_projects.get(&meeting.id) {
             return (name != super::UNSORTED).then(|| self.projects.resolve(name));
         }
-        dominant_project(self.all_tasks.iter().filter(|t| t.meeting_id == meeting.id)).or_else(
-            || {
-                self.pipeline
-                    .get(&meeting.id)
-                    .and_then(|p| p.meeting_project.as_deref())
-                    .map(|p| self.projects.resolve(p))
-                    .filter(|p| {
-                        self.projects
-                            .projects
-                            .iter()
-                            .any(|known| self.projects.resolve(known).eq_ignore_ascii_case(p))
-                    })
-            },
-        )
+        let meeting_tasks = self
+            .tasks_by_meeting
+            .get(&meeting.id)
+            .into_iter()
+            .flat_map(|idxs| idxs.iter().map(|&idx| &self.all_tasks[idx]));
+        dominant_project(meeting_tasks).or_else(|| {
+            self.pipeline
+                .get(&meeting.id)
+                .and_then(|p| p.meeting_project.as_deref())
+                .map(|p| self.projects.resolve(p))
+                .filter(|p| {
+                    self.projects
+                        .projects
+                        .iter()
+                        .any(|known| self.projects.resolve(known).eq_ignore_ascii_case(p))
+                })
+        })
     }
     fn metadata(&self, m: &Meeting) -> Value {
         json!({"id": m.id, "title": m.title, "date": m.started.map(|d| d.to_rfc3339()),
@@ -96,7 +117,7 @@ impl Catalog {
             "minutes": m.minutes, "uri": format!("meeting://{}", m.id)})
     }
     fn task(&self, t: &TaskItem) -> Value {
-        let meeting = self.meetings.iter().find(|m| m.id == t.meeting_id);
+        let meeting = self.meeting_by_id(&t.meeting_id);
         let occurrence = meeting.map_or(0, |m| {
             m.summary
                 .todo
@@ -180,6 +201,7 @@ impl Catalog {
         let mut sources = Vec::new();
         let mut recorders = HashMap::new();
         let mut people: Vec<(String, String, Vec<String>)> = Vec::new();
+        let mut people_pos: HashMap<String, usize> = HashMap::new();
         for (position, m) in self.meetings.iter().enumerate() {
             let notes = if m.notes.is_empty() {
                 super::live::read_notes_for_adoption(&m.folder).unwrap_or_else(|_| {
@@ -206,10 +228,14 @@ impl Catalog {
             });
             for name in &m.summary.people {
                 let key = super::people::key(name);
-                match people.iter_mut().find(|(k, _, _)| *k == key) {
-                    Some((_, _, ids)) => ids.push(m.id.clone()),
-                    None if !key.is_empty() => people.push((key, name.clone(), vec![m.id.clone()])),
-                    None => {}
+                if key.is_empty() {
+                    continue;
+                }
+                if let Some(&idx) = people_pos.get(&key) {
+                    people[idx].2.push(m.id.clone());
+                } else {
+                    people_pos.insert(key.clone(), people.len());
+                    people.push((key, name.clone(), vec![m.id.clone()]));
                 }
             }
             sources.push(
@@ -787,12 +813,16 @@ fn conflict_copies_changed(path: &Path) -> Change {
         .max()
 }
 
-fn task_changed(catalog: &Catalog, t: &TaskItem) -> Change {
-    let meeting = catalog
-        .meetings
-        .iter()
-        .find(|m| m.id == t.meeting_id)
-        .and_then(meeting_changed);
+fn task_changed<'a>(
+    catalog: &'a Catalog,
+    t: &'a TaskItem,
+    cache: &mut HashMap<&'a str, Change>,
+) -> Change {
+    let meeting = *cache.entry(t.meeting_id.as_str()).or_insert_with(|| {
+        catalog
+            .meeting_by_id(&t.meeting_id)
+            .and_then(meeting_changed)
+    });
     let ticks = catalog.ticks.get(&t.meeting_id).copied().flatten();
     catalog
         .overrides_changed
@@ -1275,6 +1305,7 @@ fn search_rows(a: &meetings_tools::Search, access: &Access) -> ToolResult<Backen
         }
     }
     if config.features.enabled(Feature::Tasks) && kinds.contains("task") {
+        let mut changed_cache = HashMap::new();
         for t in &catalog.tasks {
             if authorized
                 .as_ref()
@@ -1286,7 +1317,7 @@ fn search_rows(a: &meetings_tools::Search, access: &Access) -> ToolResult<Backen
             if super::search::match_ranges(&text, query).is_empty() {
                 continue;
             }
-            let changed = task_changed(&catalog, t);
+            let changed = task_changed(&catalog, t, &mut changed_cache);
             if !changed_after(changed, since) {
                 continue;
             }
@@ -1450,25 +1481,11 @@ fn meetings_rows(a: &meetings_tools::Filter, access: &Access) -> ToolResult<Back
                 .map_err(sql)?
                 .and_then(|p| serde_json::from_str(&p).ok())
                 .unwrap_or_default();
-            let (meeting_hits, task_hits) = match &query {
-                Some(query) => {
-                    let mut tasks = HashMap::new();
-                    for hit in index.search(query, &[Kind::Task]).map_err(sql)? {
-                        tasks.entry(hit.row.parent.clone()).or_insert(hit.body);
-                    }
-                    let meetings: HashMap<_, _> = index
-                        .search(query, &[Kind::Meeting])
-                        .map_err(sql)?
-                        .into_iter()
-                        .map(|hit| ((hit.row.key, hit.row.recorder), hit.body))
-                        .collect();
-                    (Some(meetings), tasks)
-                }
-                None => (None, HashMap::new()),
-            };
             let mut rows = Vec::new();
             let mut newest = None;
-            for row in index.list(Kind::Meeting).map_err(sql)? {
+            let mut push_meeting = |row: super::knowledge_index::Row,
+                                    snippet: Option<(&str, &str)>|
+             -> Result<(), String> {
                 let payload: Value = serde_json::from_str(&row.payload)
                     .map_err(|_| "Could not read the knowledge index. Retry.")?;
                 let metadata = &payload["metadata"];
@@ -1485,25 +1502,58 @@ fn meetings_rows(a: &meetings_tools::Filter, access: &Access) -> ToolResult<Back
                             .is_some_and(|device| d.eq_ignore_ascii_case(device))
                     })
                 {
-                    continue;
+                    return Ok(());
                 }
                 let mut value = metadata.clone();
-                if let (Some(query), Some(hits)) = (&query, &meeting_hits) {
-                    let body = hits
-                        .get(&(row.key.clone(), row.recorder.clone()))
-                        .or_else(|| task_hits.get(&row.key));
-                    let Some(body) = body else {
-                        continue;
-                    };
-                    value["snippet"] = json!(super::search::make_snippet(body, query).text);
+                if let Some((body, q)) = snippet {
+                    value["snippet"] = json!(super::search::make_snippet(body, q).text);
                 }
                 let changed = serde_json::from_value(payload["changed"].clone())
                     .map_err(|_| "Could not read the knowledge index. Retry.")?;
                 if !changed_after(changed, since) {
-                    continue;
+                    return Ok(());
                 }
                 newest = newest.max(changed);
                 rows.push((row.key, value));
+                Ok(())
+            };
+            match &query {
+                Some(q) => {
+                    let mut task_hits = HashMap::new();
+                    for hit in index.search(q, &[Kind::Task]).map_err(sql)? {
+                        task_hits.entry(hit.row.parent).or_insert(hit.body);
+                    }
+                    let meeting_hits = index.search(q, &[Kind::Meeting]).map_err(sql)?;
+                    if task_hits.is_empty() {
+                        for hit in meeting_hits {
+                            push_meeting(hit.row, Some((&hit.body, q)))?;
+                        }
+                    } else {
+                        let mut matched_keys = BTreeSet::new();
+                        let mut bodies = HashMap::with_capacity(meeting_hits.len());
+                        for hit in meeting_hits {
+                            matched_keys.insert(hit.row.key.clone());
+                            bodies.insert((hit.row.key, hit.row.recorder), hit.body);
+                        }
+                        for key in task_hits.keys() {
+                            matched_keys.insert(key.clone());
+                        }
+                        let key_refs: Vec<&str> = matched_keys.iter().map(String::as_str).collect();
+                        for row in index.list_by_keys(Kind::Meeting, &key_refs).map_err(sql)? {
+                            let body = bodies
+                                .get(&(row.key.clone(), row.recorder.clone()))
+                                .or_else(|| task_hits.get(&row.key));
+                            if let Some(body) = body {
+                                push_meeting(row, Some((body, q)))?;
+                            }
+                        }
+                    }
+                }
+                None => {
+                    for row in index.list(Kind::Meeting).map_err(sql)? {
+                        push_meeting(row, None)?;
+                    }
+                }
             }
             Ok(BackendResponse::Rows {
                 rows,
@@ -1663,6 +1713,7 @@ fn task_rows(a: &meetings_tools::Tasks, access: &Access) -> ToolResult<BackendRe
     let catalog = Catalog::load()?;
     let authorized = authorize(access, &catalog)?;
     let mut newest = None;
+    let mut changed_cache = HashMap::new();
     let mut rows: Vec<_> = catalog
         .tasks
         .iter()
@@ -1678,7 +1729,7 @@ fn task_rows(a: &meetings_tools::Tasks, access: &Access) -> ToolResult<BackendRe
                 && a.meeting_id.as_ref().is_none_or(|id| t.meeting_id == *id)
         })
         .filter(|t| {
-            let changed = task_changed(&catalog, t);
+            let changed = task_changed(&catalog, t, &mut changed_cache);
             let keep = changed_after(changed, since);
             if keep {
                 newest = newest.max(changed);
