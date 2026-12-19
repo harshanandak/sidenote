@@ -1028,14 +1028,20 @@ fn meeting_notes_body_follows_the_spacing_and_bullet_rules() {
     }
     let rt = page_with_every_kind();
     let row = |i: usize| rect_of(&rt, &format!("meeting-point-pt-0-{i}"));
-    let mut rows: Vec<_> = (0..5).map(row).collect();
-    rows.sort_by(|a, b| a[1].total_cmp(&b[1]));
+    let order = shown_order(&rt, 5);
+    let rows: Vec<_> = order.iter().copied().map(row).collect();
     assert_eq!(row(3)[3], 24.0, "reply row");
     for i in [0, 1, 2, 4] {
         assert_eq!(row(i)[3], 26.0, "point row {i}");
     }
-    for pair in rows.windows(2) {
-        assert_eq!(pair[1][1], pair[0][1] + pair[0][3] + 4.0, "adjacent points");
+    let is_reply = |i| i == 3;
+    for (indices, pair) in order.windows(2).zip(rows.windows(2)) {
+        let gap = if is_reply(indices[0]) && !is_reply(indices[1]) {
+            6.0
+        } else {
+            4.0
+        };
+        assert_eq!(pair[1][1], pair[0][1] + pair[0][3] + gap, "adjacent points");
     }
     let context = rect_of(&rt, "sec-context");
     let launch = rect_of(&rt, "topic-1");
