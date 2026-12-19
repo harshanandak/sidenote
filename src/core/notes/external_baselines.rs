@@ -15,6 +15,33 @@ pub(crate) const MAX_BYTES: u64 = ROLLING_MAX_BYTES;
 thread_local! {
     pub(crate) static BEFORE_PREPARED_TRANSCRIPT_READ: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::Cell::new(None) };
+    static CAPTURE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(all(test, any(windows, target_os = "linux")))]
+pub(super) fn capture_reads() -> usize {
+    CAPTURE_READS.get()
+}
+
+#[cfg(all(test, any(windows, target_os = "linux")))]
+pub(super) fn reset_capture_reads() {
+    CAPTURE_READS.set(0);
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct CaptureStamps([String; 4]);
+
+pub(super) fn capture_stamps(folder: &Path) -> io::Result<CaptureStamps> {
+    match Snapshot::open_file(&folder.join("hex-original/transcript.ndjson")) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Ok(_) => return Err(store_io::invalid("Unexpected transcript override")),
+        Err(error) => return Err(error),
+    }
+    let manifest = Snapshot::stamp(&Snapshot::open_file(&folder.join("manifest.json"))?)?;
+    let parts = Snapshot::stamp(&Snapshot::open_file(&folder.join("sidenote-parts.json"))?)?;
+    let transcript = Snapshot::stamp(&Snapshot::open_file(&folder.join("transcript.ndjson"))?)?;
+    let baselines = Snapshot::stamp(&Snapshot::open_file(&folder.join(FILE))?)?;
+    Ok(CaptureStamps([manifest, parts, transcript, baselines]))
 }
 
 pub(crate) struct PreparedSnapshot<'a> {
@@ -51,6 +78,29 @@ impl<'a> PreparedSnapshot<'a> {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(error),
         }
+    }
+
+    fn manifest_stamped(&self) -> io::Result<(Vec<u8>, String)> {
+        Snapshot::read_stamped(&self.folder.join("manifest.json"), 1024 * 1024)
+    }
+
+    fn parts_stamped(&self) -> io::Result<(Vec<u8>, String)> {
+        Snapshot::read_stamped(
+            &self.folder.join("sidenote-parts.json"),
+            file_reads::SUMMARY_MAX,
+        )
+    }
+
+    fn transcript_stamped(&self) -> io::Result<(Vec<u8>, String)> {
+        #[cfg(test)]
+        if let Some(hook) = BEFORE_PREPARED_TRANSCRIPT_READ.take() {
+            hook();
+        }
+        Snapshot::read_stamped(&self.folder.join("transcript.ndjson"), MAX_BYTES)
+    }
+
+    fn baselines_stamped(&self) -> io::Result<(Vec<u8>, String)> {
+        Snapshot::read_stamped(&self.folder.join(FILE), MAX_BYTES)
     }
 }
 
@@ -109,15 +159,23 @@ pub(crate) struct Capture {
 
 impl Capture {
     pub fn read(folder: &Path, saved: &Meeting) -> io::Result<Self> {
+        Self::read_stamped(folder, saved).map(|(capture, _)| capture)
+    }
+
+    pub(super) fn read_stamped(
+        folder: &Path,
+        saved: &Meeting,
+    ) -> io::Result<(Self, CaptureStamps)> {
+        #[cfg(test)]
+        CAPTURE_READS.set(CAPTURE_READS.get() + 1);
         if transcript::capture_transcript_override(folder, 0)?.is_some() {
             return Err(store_io::invalid("Unexpected transcript override"));
         }
         let snapshot = PreparedSnapshot::new(folder);
-        let manifest = snapshot.manifest()?;
+        let (manifest, manifest_stamp) = snapshot.manifest_stamped()?;
         let parsed: serde_json::Value = serde_json::from_slice(&manifest)?;
-        let ordered = snapshot.parts()?;
+        let (ordered, parts_stamp) = snapshot.parts_stamped()?;
         let parts: Vec<Part> = serde_json::from_slice(&ordered)?;
-        // Progress can update durations in the record. Offsets belong to the captured parts.
         if parsed["status"] != "complete"
             || !parsed["notes_requested_at_ms"].is_i64()
             || !parts
@@ -127,9 +185,9 @@ impl Capture {
         {
             return Err(store_io::invalid("Prepared recording input changed"));
         }
-        let transcript = snapshot.transcript()?;
+        let (transcript, transcript_stamp) = snapshot.transcript_stamped()?;
         valid_transcript(&transcript)?;
-        let baselines = snapshot.baselines()?.ok_or(io::ErrorKind::NotFound)?;
+        let (baselines, baselines_stamp) = snapshot.baselines_stamped()?;
         frames(&baselines, parts.len())?;
         let left_out = left_out(&parsed);
         if left_out
@@ -138,14 +196,23 @@ impl Capture {
         {
             return Err(store_io::invalid("Prepared recording input changed"));
         }
-        Ok(Self {
-            manifest,
-            ordered,
-            parts,
-            transcript,
-            baselines,
-            left_out,
-        })
+        let stamps = CaptureStamps([
+            manifest_stamp,
+            parts_stamp,
+            transcript_stamp,
+            baselines_stamp,
+        ]);
+        Ok((
+            Self {
+                manifest,
+                ordered,
+                parts,
+                transcript,
+                baselines,
+                left_out,
+            },
+            stamps,
+        ))
     }
 
     pub fn revision(&self) -> String {

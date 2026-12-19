@@ -4,6 +4,8 @@ use super::{
 };
 mod admission;
 mod attempt;
+#[cfg(any(windows, target_os = "linux"))]
+mod capture_cache;
 #[cfg(windows)]
 mod corruption;
 mod english_first;

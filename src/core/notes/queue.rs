@@ -13,7 +13,7 @@ use crate::core::{self, agent_instructions::Agent, file_reads, store_io};
 use crate::platform::CommandExt;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
@@ -235,15 +235,7 @@ pub(super) fn visible_state(
                 || (state == JobState::Running && !job_owned(root, id).unwrap_or(false)) =>
         {
             (transcript_wait && core::recording_guard::receipt_unreadable(root, id))
-                || verify_capture(&folder, &saved, revision).is_err_and(|error| {
-                    !core::meeting_delete::busy(&error)
-                        && matches!(
-                            error.kind(),
-                            io::ErrorKind::InvalidData
-                                | io::ErrorKind::UnexpectedEof
-                                | io::ErrorKind::PermissionDenied
-                        )
-                })
+                || capture_verification_refused(&folder, &saved, revision)
         }
         Ok(_) => false,
     };
@@ -251,6 +243,139 @@ pub(super) fn visible_state(
         JobState::InputBlocked
     } else {
         state
+    }
+}
+
+const VERIFY_CACHE_LIMIT: usize = 1024;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct VerifiedCapture {
+    parts: Vec<(String, i64)>,
+    revision: Option<String>,
+    stamps: external_baselines::CaptureStamps,
+    refused: bool,
+}
+
+#[derive(Default)]
+struct VerifyCache {
+    entries: HashMap<PathBuf, VerifiedCapture>,
+}
+
+fn verify_cache() -> std::sync::MutexGuard<'static, VerifyCache> {
+    static CACHE: OnceLock<Mutex<VerifyCache>> = OnceLock::new();
+    CACHE
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|poisoned| {
+            let mut cache = poisoned.into_inner();
+            cache.entries.clear();
+            cache
+        })
+}
+
+fn capture_refusal(error: &io::Error) -> bool {
+    !core::meeting_delete::busy(error)
+        && matches!(
+            error.kind(),
+            io::ErrorKind::InvalidData
+                | io::ErrorKind::UnexpectedEof
+                | io::ErrorKind::PermissionDenied
+        )
+}
+
+fn cached_capture_refused(
+    folder: &Path,
+    saved: &core::meeting_parts::Meeting,
+    revision: Option<&str>,
+    stamps: &external_baselines::CaptureStamps,
+) -> Option<bool> {
+    let cache = verify_cache();
+    let entry = cache.entries.get(folder)?;
+    let same_parts = entry.parts.len() == saved.parts.len()
+        && entry
+            .parts
+            .iter()
+            .zip(&saved.parts)
+            .all(|((id, started), part)| id == &part.id && *started == part.started_ms);
+    (same_parts && entry.revision.as_deref() == revision && entry.stamps == *stamps)
+        .then_some(entry.refused)
+}
+
+fn store_verify_cache(
+    folder: &Path,
+    saved: &core::meeting_parts::Meeting,
+    revision: Option<&str>,
+    stamps: external_baselines::CaptureStamps,
+    refused: bool,
+) {
+    let mut cache = verify_cache();
+    if !cache.entries.contains_key(folder) && cache.entries.len() >= VERIFY_CACHE_LIMIT {
+        cache.entries.clear();
+    }
+    cache.entries.insert(
+        folder.to_path_buf(),
+        VerifiedCapture {
+            parts: saved
+                .parts
+                .iter()
+                .map(|part| (part.id.clone(), part.started_ms))
+                .collect(),
+            revision: revision.map(str::to_owned),
+            stamps,
+            refused,
+        },
+    );
+}
+
+fn evict_verify_cache(folder: &Path) {
+    verify_cache().entries.remove(folder);
+}
+
+fn verify_capture_stamped(
+    folder: &Path,
+    saved: &core::meeting_parts::Meeting,
+    revision: Option<&str>,
+) -> io::Result<external_baselines::CaptureStamps> {
+    let (capture, stamps) = Capture::read_stamped(folder, saved)?;
+    if revision != Some(capture.revision().as_str()) {
+        return Err(store_io::invalid("Admitted recording input changed"));
+    }
+    Ok(stamps)
+}
+
+fn capture_verification_refused(
+    folder: &Path,
+    saved: &core::meeting_parts::Meeting,
+    revision: Option<&str>,
+) -> bool {
+    let before = external_baselines::capture_stamps(folder).ok();
+    if let Some(stamps) = &before
+        && let Some(refused) = cached_capture_refused(folder, saved, revision, stamps)
+    {
+        return refused;
+    }
+    match verify_capture_stamped(folder, saved, revision) {
+        Ok(read_stamps) => {
+            if external_baselines::capture_stamps(folder).ok().as_ref() == Some(&read_stamps) {
+                store_verify_cache(folder, saved, revision, read_stamps, false);
+            } else {
+                evict_verify_cache(folder);
+            }
+            false
+        }
+        Err(error) => {
+            let refused = capture_refusal(&error);
+            let cacheable_refusal = refused && error.kind() != io::ErrorKind::PermissionDenied;
+            if cacheable_refusal
+                && let Some(stamps) = before
+                && external_baselines::capture_stamps(folder).ok().as_ref() == Some(&stamps)
+            {
+                store_verify_cache(folder, saved, revision, stamps, true);
+            } else {
+                evict_verify_cache(folder);
+            }
+            refused
+        }
     }
 }
 
@@ -2273,7 +2398,7 @@ pub fn active(root: &Path, id: &str) -> io::Result<bool> {
     }))
 }
 
-#[cfg(all(test, windows))]
+#[cfg(all(test, any(windows, target_os = "linux")))]
 pub(super) fn bind_fixture(
     root: &Path,
     folder: &Path,

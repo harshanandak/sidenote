@@ -287,7 +287,7 @@
 
   "src/core/notes/draft.rs": "35f5f608ec64261d33eafe96f987a8b505055235b762223c5f38085870dad0f4",
 
-  "src/core/notes/external_baselines.rs": "1b269582e3eb74ce59bfe1a246e305061d8e90acee0283d0db4819d310ac3459",
+  "src/core/notes/external_baselines.rs": "f89f0f0f9374abda2d52920f2f7418f6eeb3a460384530950e6f1f939329641d",
 
   "src/core/notes/freshness.rs": "7e78c6e292e3d9c21eca9ad44690516b825de3ae2322f4ac4fc4187aedca1001",
 
@@ -310,6 +310,8 @@
   "src/core/notes/tests/admission.rs": "0b55b073964f529766e725c75391512c85fa22111cecf1fecb04428765a05942",
 
   "src/core/notes/tests/attempt.rs": "25a8bc5a4befed14582042d18d40312f9a9c33f1bbdfc832367c80d31db32aef",
+
+  "src/core/notes/tests/capture_cache.rs": "2dbe9b674c1d34c546a2a96e5d7df7a38075492eae558e3d83b5d51b0ea412de",
 
   "src/core/notes/tests/corruption.rs": "d48400d4db6732cee632c4d871402b3493162895cd902e406d29e246841ffc0b",
 

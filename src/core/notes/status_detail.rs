@@ -99,6 +99,7 @@ pub fn status_records<'a>(
         cache.jobs.clear();
     }
     cache.jobs.retain(|id, _| available.contains_key(id));
+    let mut pending = Vec::with_capacity(ids.len());
     for id in ids {
         let Some(before) = available.get(id) else {
             continue;
@@ -121,8 +122,13 @@ pub fn status_records<'a>(
             job
         };
         if let Some(job) = job {
-            result.insert(id.to_owned(), job.with_binding_state(root, id));
+            pending.push((id.to_owned(), job));
         }
+    }
+    drop(cache);
+    for (id, job) in pending {
+        let detail = job.with_binding_state(root, &id);
+        result.insert(id, detail);
     }
     result
 }
