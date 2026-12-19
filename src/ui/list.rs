@@ -2137,6 +2137,7 @@ mod tests {
         settle(&mut rt);
         assert_eq!(rt.state.selected.as_deref(), Some(id));
         tap(&mut rt, "meeting-back");
+        settle(&mut rt);
         assert_eq!(rt.state.row_count(), 50);
         assert_eq!(rt.state.cursor, 49);
         assert!(rt.scroll_offset_f64("list-scroll").unwrap().1 > 0.0);

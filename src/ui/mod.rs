@@ -414,7 +414,7 @@ pub struct State {
     pub short_recordings: Vec<core::recording_guard::ShortRecording>,
     /// The open meeting. None is the home list.
     pub selected: Option<String>,
-    notes_return: Option<(String, [f32; 2])>,
+    notes_return: Option<(String, usize, [f32; 2])>,
     pub search: TextEdit,
     pub groups: Vec<ListGroup>,
     /// Counts list rebuilds, so values worked out from the meetings know when to run again.
@@ -1340,7 +1340,7 @@ impl State {
         if self.selected.as_deref() == Some(id) {
             let id = id.to_owned();
             tx.read_scroll_offset("list-scroll", move |s: &mut State, pos, _| {
-                s.notes_return = Some((id, pos.map_or([0.0; 2], |p| p.offset)));
+                s.notes_return = Some((id, s.cursor, pos.map_or([0.0; 2], |p| p.offset)));
             });
         }
     }
@@ -1359,12 +1359,15 @@ impl State {
     fn return_to_list(&mut self, tx: &mut Tx, navigate: fn(&mut Self)) {
         let target = self.notes_return.take();
         navigate(self);
-        if let Some((id, [x, y])) = target
+        if let Some((id, original_position, [x, y])) = target
             && let Some(position) = self.notes_row_position(&id)
         {
             self.cursor = position;
-            tx.scroll_to_instant("list-scroll", x, y);
-            tx.scroll_into_view(format!("meeting-row-{id}"));
+            if position == original_position {
+                tx.scroll_to_instant("list-scroll", x, y);
+            } else {
+                tx.scroll_into_view(format!("meeting-row-{id}"));
+            }
             tx.focus_when_shown(format!("meeting-{id}"), true);
         }
     }
