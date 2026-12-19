@@ -1348,6 +1348,34 @@ fn no_agent(s: &State, pending: bool) -> bool {
         && !checking_runners(s)
 }
 
+fn agent_provider(agent: &str) -> &'static str {
+    match agent {
+        "Claude Code" => "claude",
+        "Codex" => "codex",
+        "OpenCode" => "opencode",
+        _ => "local",
+    }
+}
+
+fn options_provider(s: &State) -> &'static str {
+    if s.ask_settings.connection.settings.enabled {
+        return "auto";
+    }
+    let pick = if s.ask_live_meeting() {
+        s.ask_settings.meeting_override.as_ref()
+    } else {
+        s.ask_settings.pick.as_ref()
+    };
+    let Some((name, _)) = pick else {
+        return "auto";
+    };
+    s.runners
+        .iter()
+        .find(|r| r.name == *name)
+        .map(|r| agent_provider(core::ask_options::agent_name(r)))
+        .unwrap_or("auto")
+}
+
 fn options_button(s: &State, k: &Kit, p: Palette, icon_only: bool, layer: &mut Vec<El>) -> El {
     let scope = scope_text(s);
     let label = roles::CONTROL.line(scope, p.soft).key("ask-scope");
@@ -1365,9 +1393,13 @@ fn options_button(s: &State, k: &Kit, p: Palette, icon_only: bool, layer: &mut V
             .items_center()
             .gap(6.0)
             .child(
-                icons::draw(icons::provider_mark("claude"), icons::INLINE, p.soft)
-                    .key("ask-options-provider")
-                    .a11y_hidden(),
+                icons::draw(
+                    icons::provider_mark(options_provider(s)),
+                    icons::INLINE,
+                    p.soft,
+                )
+                .key("ask-options-provider")
+                .a11y_hidden(),
             )
             .children((!icon_only).then_some(label))
             .children((!icon_only).then(|| {
@@ -1628,12 +1660,7 @@ fn picker_agents(s: &State, p: Palette, selected: Option<&str>) -> AskMenu {
         .filter(|_| !local)
         .chain([("Local", Some(local_picker::agent_detail(s)))]);
     for (agent, detail) in agents {
-        let provider = match agent {
-            "Claude Code" => "claude",
-            "Codex" => "codex",
-            "OpenCode" => "opencode",
-            _ => "local",
-        };
+        let provider = agent_provider(agent);
         let mut item = ask_menu_focus(
             menu_row_base(agent, p, detail, Some(icons::provider_mark(provider)), None)
                 .hover(p.chip)
@@ -2749,6 +2776,23 @@ mod meeting_agent_tests {
             "unlisted-custom-model"
         );
     }
+    #[test]
+    fn options_provider_mark_follows_the_explicit_pick() {
+        crate::test_paths::isolate();
+        let mut state = State::new();
+        let runners: Vec<core::Runner> =
+            serde_json::from_str(include_str!("../../default-runners.json")).unwrap();
+        state.runner_found = runners.iter().map(|r| r.name.clone()).collect();
+        state.runners = runners;
+        state.ask_settings.connection.settings.enabled = false;
+
+        assert_eq!(options_provider(&state), "auto");
+        state.ask_settings.pick = Some(("Codex".into(), Some("gpt-6.1-terra".into())));
+        assert_eq!(options_provider(&state), "codex");
+        state.ask_settings.pick = None;
+        assert_eq!(options_provider(&state), "auto");
+    }
+
     #[test]
     fn warming_and_started_turn_have_one_distinct_status() {
         let mut run = AskRun::stand_in("Codex", &[], 14);
