@@ -798,7 +798,10 @@ fn next_steps<'a>(
         .filter(|task| task.meeting_id == m.id && !task.manual)
         .filter_map(|task| {
             let todo = m.summary.todo.get(task.index)?;
-            (task.stable_id == todo.id && task.task == todo.text()).then_some((task, todo))
+            (task.stable_id == todo.id
+                && task.task == todo.text()
+                && (!task.task.trim().is_empty() || !task.title.trim().is_empty()))
+            .then_some((task, todo))
         })
 }
 
@@ -2081,6 +2084,48 @@ mod tests {
     }
 
     #[test]
+    fn blank_next_steps_do_not_make_notes_ready_or_shift_valid_rows() {
+        if reading_test_in_parent("blank_next_steps_do_not_make_notes_ready_or_shift_valid_rows") {
+            return;
+        }
+        let empty = header_fixture(150, false, false, None);
+        let mixed = header_fixture(151, false, false, None);
+        for (id, todo) in [
+            (&empty, serde_json::json!([{}])),
+            (
+                &mixed,
+                serde_json::json!([{"id":"blank","task":"  "},{"title":"Bring maps"}]),
+            ),
+        ] {
+            let summary = serde_json::json!({"title":"Library open house", "todo":todo});
+            std::fs::write(
+                core::meetings_dir().join(id).join("english-summary.json"),
+                summary.to_string(),
+            )
+            .unwrap();
+        }
+        let mut rt = header_list(HEADER_VIEWPORTS[0], false, &[&empty, &mixed], None);
+        press_visible(&mut rt, &format!("meeting-{empty}"));
+        press_visible(&mut rt, "notes-inspector-open");
+        section_absent(&rt, "meeting-notes-state-text");
+        section_absent(&rt, "meeting-next-steps");
+        element(&rt, "meeting-empty-summary");
+        press_visible(&mut rt, "meeting-back");
+        press_visible(&mut rt, &format!("meeting-{mixed}"));
+        press_visible(&mut rt, "notes-inspector-open");
+        section_absent(&rt, "meeting-next-step-0");
+        assert_eq!(
+            element(&rt, "meeting-next-step-title-1").text.as_deref(),
+            Some("Bring maps")
+        );
+        assert_eq!(
+            element(&rt, "meeting-notes-state-text").text.as_deref(),
+            Some("Notes are ready")
+        );
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
     fn saved_meeting_facts_next_steps_and_rail_match_the_mock() {
         if reading_test_in_parent("saved_meeting_facts_next_steps_and_rail_match_the_mock") {
             return;
@@ -2109,6 +2154,11 @@ mod tests {
             "to_settle": questions.map(|question| serde_json::json!({"question": question})),
             "todo": steps.map(|(owner, task)| serde_json::json!({"owner": owner, "task": task})),
         });
+        let my_task = "Bring the visitor badges";
+        summary["todo"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({"task": my_task}));
         std::fs::write(&summary_path, summary.to_string()).unwrap();
         let path = meetings.join(&questions_only).join("english-summary.json");
         std::fs::write(path, r#"{"to_settle":[{"question":"Who has it?"}]}"#).unwrap();
@@ -2213,7 +2263,7 @@ mod tests {
             assert_eq!(rail[1].split(" · ").next(), Some(owner));
         };
         shown(&rt, "sec-next-steps", "Next steps");
-        shown(&rt, "next-steps-count", "2");
+        shown(&rt, "next-steps-count", "3");
         for (i, (owner, title)) in steps.into_iter().enumerate() {
             task_copy(&rt, i, owner, title);
         }
@@ -2248,6 +2298,8 @@ mod tests {
             rt.settle_all();
             rt.frame(0.0);
         };
+        save(&mut rt, &|s| s.set_task_mine(id, steps.len(), true));
+        task_copy(&rt, steps.len(), "You", my_task);
         for expected in ["Done", "Open"] {
             save(&mut rt, &|s| s.toggle_task_at(id, steps[0].1));
             assert_eq!(element(&rt, marker).label.as_deref(), Some(expected));
