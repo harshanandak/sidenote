@@ -206,6 +206,25 @@ fn catalog_request_refuses_pending_jobs_for_another_revision() {
         );
         assert!(!state.ai_notes.jobs.contains_key(ID));
         assert_eq!(fs::read(&path).unwrap(), before);
+
+        state.tasks.notice = None;
+        state.publish_edit(crate::ui::edit_worker::Job::Redo { id: ID.into() });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let event = state
+                .events_rx
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .expect("task rebuild receipt");
+            if matches!(event, Event::Edited(_)) {
+                state.apply_event(event);
+                break;
+            }
+        }
+        assert_eq!(
+            state.tasks.notice.as_deref(),
+            Some("Tasks were not queued. Try again after the next refresh.")
+        );
+        assert_eq!(fs::read(&path).unwrap(), before);
     }
 }
 
@@ -350,6 +369,39 @@ fn old_generate_failure_keeps_a_later_catalog_admission() {
     assert_eq!(state.live.as_ref().unwrap().phase, Phase::Making);
     assert!(state.hex.notes_error.is_none());
     assert_eq!(notes::status(ID), Some(JobState::Queued));
+}
+
+#[test]
+fn generate_reply_clears_the_matching_list_refusal() {
+    if isolated_api_test("summary_admission::generate_reply_clears_the_matching_list_refusal") {
+        return;
+    }
+    let (_api, mut state) = summary_fixture();
+    enable_app_notes(&mut state);
+    let submit = capture_summary(&mut state, ID);
+    state.go_meetings();
+    state.request_notes(ID.into(), Request::TryAgain);
+    assert_eq!(
+        state.notice.as_deref(),
+        Some(crate::ui::ai_notes::SUMMARY_STARTING)
+    );
+    submit();
+    let reply = state
+        .events_rx
+        .try_iter()
+        .find(|event| matches!(event, Event::Hex(Msg::NotesRequested { .. })))
+        .expect("Generate admission result");
+    assert!(matches!(
+        &reply,
+        Event::Hex(Msg::NotesRequested {
+            result: Ok(Some(_)),
+            ..
+        })
+    ));
+    state.apply_event(reply);
+    assert!(!state.pending_notes_submissions.contains_key(ID));
+    assert!(state.hex.summary_refusal.is_none());
+    assert!(state.notice.is_none());
 }
 
 #[test]
