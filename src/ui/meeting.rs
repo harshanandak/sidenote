@@ -1158,7 +1158,7 @@ fn transcript_panel(
         .plain()
         .placeholder("Search the transcript")
         .label("Search the transcript")
-        .height(44.0)
+        .height(Size::CONTROL)
         .on_edit(|s: &mut State| &mut s.transcript_filter)
         .on_key(transcript_key)
         .build(k)
@@ -1169,14 +1169,14 @@ fn transcript_panel(
         .grow(1.0)
         .min_w(0.0);
     let tabs = s.meeting_ui.tabs;
-    let control_h = if tabs { 44.0 } else { Size::CONTROL };
+    let control_h = Size::CONTROL;
     let mut tools = row()
         .key("transcript-toolbar")
         .items_center()
         .flex_wrap()
         .gaps(8.0, 4.0);
     if tabs {
-        tools = tools.w_full().px(14.0).py(8.0).child(search.min_w(124.0));
+        tools = tools.w_full().pb(8.0).child(search.min_w(124.0));
     }
     if m.routed.is_some() {
         tools = tools.child(
@@ -1283,9 +1283,8 @@ fn transcript_panel(
             primary && !reading::stacked_transcript(s),
         );
         return frame.key("transcript-panel").fill(p.bg).child(viewport);
-    } else if overlay {
-        frame = frame.child(el().h(8.0));
-    } else {
+    }
+    if !overlay {
         frame = frame.child(panel_top(
             "Transcript",
             "Summary",
@@ -1317,33 +1316,24 @@ fn transcript_panel(
             roles::meta(count, p).px(4.0)
         });
     let viewport = ask::detail_scroll(s, lines, "transcript-scroll", primary);
-    frame = frame
-        .child(tools)
-        .child(hairline(p).key("transcript-top-rule"))
-        .child(viewport)
-        .child(hairline(p).key("transcript-bottom-rule"))
-        .child(foot);
-    // Covering the page, the floating Ask bar sits over the panel's bottom edge. Keep the foot
-    // above it.
+    frame = frame.child(tools).child(viewport).child(foot);
     if overlay {
-        col()
-            .key("transcript-panel")
-            .w_full()
-            .min_h(0.0)
-            .fill(p.card)
-            .px(SIDE_GUTTER)
-            .items_center()
-            .child(
-                frame
-                    .key("meeting-transcript-column")
-                    .w_full()
-                    .max_w(READING_COLUMN)
-                    .grow(1.0)
-                    .child(el().h(s.overlay_h.get())),
-            )
-    } else {
-        frame.key("transcript-panel").fill(p.card)
+        // Keep the footer above the floating Ask bar.
+        frame = frame.child(el().h(s.overlay_h.get()));
     }
+    col()
+        .key("transcript-panel")
+        .w_full()
+        .min_h(0.0)
+        .px(SIDE_GUTTER)
+        .items_center()
+        .child(
+            frame
+                .key("meeting-transcript-column")
+                .w_full()
+                .max_w(READING_COLUMN)
+                .grow(1.0),
+        )
 }
 
 // ---- the page ----------------------------------------------------------------------------
@@ -1679,7 +1669,11 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
                     .child(text_title(&m.title, 24.0, p).mb(12.0))
                     .child(tab_row(s, k, m, p, layer)),
             )
-            .child(transcript_panel(s, k, m, true, true, p).grow(1.0))
+            .child(
+                transcript_panel(s, k, m, true, true, p)
+                    .pt(if narrow { 8.0 } else { 18.0 })
+                    .grow(1.0),
+            )
             .child(ask(layer, "transcript-scroll"));
     }
     let doc = page_shell(document(s, k, m, narrow, true, p, layer), None, p);
