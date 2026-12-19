@@ -1038,3 +1038,6 @@ fn merged_source_dismissal_suppresses_canonical_candidate() {
     assert!(rows[0].score >= 55);
     assert_eq!(rows[0].band, ActionBand::Suppressed);
 }
+
+#[path = "calibration_tests.rs"]
+mod calibration_tests;
