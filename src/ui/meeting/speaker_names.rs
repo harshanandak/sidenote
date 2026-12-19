@@ -7,6 +7,10 @@ use crate::ui::kit::{
     segmented::{SegmentedVariant, segment, segment_label, segmented_track},
 };
 use sidenote::core::speaker_labels::{self, Change, Words};
+use sidenote::core::{
+    graph::{PersonCore, PersonName, key},
+    recognition::{ActionBand, DecisionKind, RecognitionCache},
+};
 use std::ops::RangeInclusive;
 
 const MAX_SUGGESTED: usize = 6;
@@ -15,6 +19,8 @@ pub(in crate::ui) struct Naming {
     meeting: String,
     shown: String,
     words: Words,
+    target: Option<speaker_labels::Target>,
+    ranked: Vec<(String, String, String)>,
     /// The seconds the pressed paragraph covers, when its lines have times to find them by.
     seconds: Option<RangeInclusive<u64>>,
     here: bool,
@@ -33,7 +39,7 @@ pub(super) fn target(
     lines: &[core::Line],
     para: &paragraphs::Paragraph,
     original: bool,
-) -> Option<Option<RangeInclusive<u64>>> {
+) -> Option<(usize, Option<RangeInclusive<u64>>)> {
     let who = &lines[para.first].who;
     if who.is_empty() || (!original && lines[para.first].seconds.is_none()) {
         return None;
@@ -43,7 +49,7 @@ pub(super) fn target(
         .zip(lines[para.last].seconds)
         .filter(|(first, last)| !original && first <= last)
         .map(|(first, last)| first..=last);
-    (seconds.is_some() || who != "You").then_some(seconds)
+    (seconds.is_some() || who != "You").then_some((para.first, seconds))
 }
 
 /// Makes a speaker's name in the transcript open the dialog.
@@ -51,7 +57,7 @@ pub(super) fn pressable_name(
     name: El,
     who: &str,
     row: &str,
-    seconds: Option<RangeInclusive<u64>>,
+    (index, seconds): (usize, Option<RangeInclusive<u64>>),
     p: Palette,
 ) -> El {
     let (shown, trigger) = (who.to_owned(), format!("{row}/transcript-speaker"));
@@ -59,11 +65,17 @@ pub(super) fn pressable_name(
         .label(format!("Name speaker {who}"))
         .hover(p.chip)
         .focus_ring(Space::X2, Space::X1, p.accent)
-        .on_press(move |s: &mut State| s.name_speaker(&shown, seconds.clone(), &trigger))
+        .on_press(move |s: &mut State| s.name_speaker(index, &shown, seconds.clone(), &trigger))
 }
 
 impl State {
-    fn name_speaker(&mut self, shown: &str, seconds: Option<RangeInclusive<u64>>, trigger: &str) {
+    fn name_speaker(
+        &mut self,
+        index: usize,
+        shown: &str,
+        seconds: Option<RangeInclusive<u64>>,
+        trigger: &str,
+    ) {
         let Some(m) = self.current().filter(|m| m.device.is_none()) else {
             return;
         };
@@ -71,6 +83,48 @@ impl State {
         for line in m.lines.iter() {
             if !line.who.is_empty() && line.who != shown && !others.contains(&line.who) {
                 others.push(line.who.clone());
+            }
+        }
+        let target = seconds
+            .as_ref()
+            .and_then(|_| speaker_labels::line_target(m, index))
+            .filter(|t| t.shown == shown);
+        let mut ranked = Vec::new();
+        if let Some(raw) = target.as_ref().and_then(|t| t.raw_speaker.as_deref())
+            && let Ok(mut cache) = RecognitionCache::load(&core::state_dir())
+            && let Some(rows) = cache.meetings.get_mut(&m.id)
+        {
+            rows.sort_by_key(|r| std::cmp::Reverse(r.score));
+            for r in rows.iter().filter(|r| {
+                r.decision == DecisionKind::SpeakerTurn
+                    && r.target_speaker.as_deref() == Some(raw)
+                    && r.score >= 55
+                    && matches!(r.band, ActionBand::Suggest | ActionBand::Picker)
+            }) {
+                let Some(id) = &r.candidate_person_id else {
+                    continue;
+                };
+                let (id, conflict) = self.graph.resolve_person_id(id);
+                if conflict
+                    || ranked.iter().any(|(other, _, _)| other == &id)
+                    || self.graph.people.get(&id).is_some_and(|p| p.data.hidden)
+                {
+                    continue;
+                }
+                let Some(name) = self.graph.person_names.get(&id) else {
+                    continue;
+                };
+                ranked.push((
+                    id,
+                    name.data.display_name.clone(),
+                    r.evidence
+                        .first()
+                        .cloned()
+                        .unwrap_or_else(|| "Suggested match".into()),
+                ));
+                if ranked.len() == 3 {
+                    break;
+                }
             }
         }
         let you = shown == "You";
@@ -81,6 +135,8 @@ impl State {
             given: speaker_labels::is_given(&m.folder, shown),
             shown: shown.into(),
             words: Words::of(&m.transcript_raw),
+            target,
+            ranked,
             here: you,
             seconds,
             others,
@@ -91,21 +147,38 @@ impl State {
     }
 
     fn change_speaker(&mut self, reset: bool, tx: &mut Tx) {
+        self.save_speaker(reset, None, tx);
+    }
+
+    fn save_speaker(&mut self, reset: bool, person: Option<(&str, &str)>, tx: &mut Tx) {
         let Some(naming) = &self.meeting_ui.naming else {
             return;
         };
-        let Some(m) = self.meetings.iter().find(|m| m.id == naming.meeting) else {
+        let Some(m) = self
+            .meetings
+            .iter()
+            .find(|m| m.id == naming.meeting && m.device.is_none())
+        else {
             self.meeting_ui.naming = None;
             return;
         };
-        let name = naming.edit.text.trim().to_owned();
+        let name = person
+            .map_or(naming.edit.text.trim(), |(_, name)| name)
+            .to_owned();
         let change = match &naming.seconds {
             Some(seconds) if reset && naming.here => Change::ResetLines(seconds.clone()),
             _ if reset => Change::Reset,
             Some(seconds) if naming.here => Change::Lines(seconds.clone(), name),
             _ => Change::Everywhere(name),
         };
-        match speaker_labels::change(m, &naming.shown, naming.words, change) {
+        let result = match person {
+            Some((id, _)) => {
+                let Some(target) = &naming.target else { return };
+                speaker_labels::change_target(m, target, change, Some(id))
+            }
+            None => speaker_labels::change(m, &naming.shown, naming.words, change),
+        };
+        match result {
             Ok(()) => {
                 self.meeting_ui.naming = None;
                 self.request_refresh();
@@ -190,6 +263,130 @@ fn suggestions(naming: &Naming, p: Palette) -> Option<El> {
     })
 }
 
+fn pick(id: String, name: String, hint: &str, p: Palette) -> El {
+    pressable(
+        row()
+            .gap(Space::X8)
+            .items_center()
+            .child(roles::SECTION.wrap(&name, p.ink))
+            .child(roles::SMALL.wrap(hint, p.soft)),
+    )
+    .key(format!("speaker-person-{id}"))
+    .hover(p.chip)
+    .focus_ring(Space::X2, Space::X1, p.accent)
+    .on_press(move |s: &mut State, tx: &mut Tx| s.save_speaker(false, Some((&id, &name)), tx))
+}
+
+fn people(s: &State, n: &Naming, p: Palette) -> Vec<El> {
+    let mut rows: Vec<_> = n
+        .ranked
+        .iter()
+        .map(|(id, name, hint)| pick(id.clone(), name.clone(), hint, p))
+        .collect();
+    let typed = n.edit.text.trim().to_owned();
+    if n.target.is_none() || typed.is_empty() {
+        return rows;
+    }
+    let q = typed.to_lowercase();
+    let mut exact = false;
+    let mut matches = Vec::new();
+    let mut aliases = std::collections::BTreeMap::<String, bool>::new();
+    for (key, alias) in &s.graph.person_aliases {
+        let Some((source, _)) = key.split_once(':') else {
+            continue;
+        };
+        if !alias.data.active {
+            continue;
+        }
+        let value = alias.data.value.to_lowercase();
+        if value.contains(&q) {
+            *aliases
+                .entry(s.graph.resolve_person_id(source).0)
+                .or_default() |= value == q;
+        }
+    }
+    for (id, r) in &s.graph.person_names {
+        if s.graph.resolve_person_id(id) != (id.clone(), false)
+            || s.graph.people.get(id).is_some_and(|p| p.data.hidden)
+        {
+            continue;
+        }
+        let name = &r.data.display_name;
+        let lower = name.to_lowercase();
+        let same = lower == q || aliases.get(id) == Some(&true);
+        exact |= same;
+        if (lower.contains(&q) || aliases.contains_key(id))
+            && !n.ranked.iter().any(|(other, _, _)| other == id)
+        {
+            matches.push((!same, id, name))
+        }
+    }
+    matches.sort_by_key(|m| m.0);
+    rows.extend(
+        matches
+            .into_iter()
+            .take(6)
+            .map(|(_, id, name)| pick(id.clone(), name.clone(), "", p)),
+    );
+    if !exact {
+        rows.push(
+            button(
+                format!("+ Create person \"{typed}\""),
+                ButtonVariant::Ghost,
+                p,
+            )
+            .key("speaker-create")
+            .on_press(move |s: &mut State, tx: &mut Tx| {
+                if !s.current().is_some_and(|m| {
+                    m.device.is_none()
+                        && s.meeting_ui
+                            .naming
+                            .as_ref()
+                            .is_some_and(|n| n.meeting == m.id && n.target.is_some())
+                }) {
+                    return;
+                }
+                let typed = match speaker_labels::speaker_name(&typed) {
+                    Ok(typed) => typed,
+                    Err(e) => {
+                        if let Some(n) = &mut s.meeting_ui.naming {
+                            n.error = Some(e)
+                        }
+                        return;
+                    }
+                };
+                let store = &s.tasks.store;
+                let id = format!(
+                    "p-{}",
+                    blake3::hash(
+                        format!("{}-{:?}", typed, std::time::SystemTime::now()).as_bytes()
+                    )
+                    .to_hex()
+                );
+                let create = || {
+                    store.update_graph(key::<PersonCore>(&[&id])?, |_| {})?;
+                    store.update_graph(key::<PersonName>(&[&id])?, |n| {
+                        n.display_name = typed.clone()
+                    })?;
+                    store.graph_snapshot()
+                };
+                match create() {
+                    Ok(graph) => {
+                        s.graph = graph;
+                        s.save_speaker(false, Some((&id, &typed)), tx)
+                    }
+                    Err(e) => {
+                        if let Some(n) = &mut s.meeting_ui.naming {
+                            n.error = Some(e.to_string())
+                        }
+                    }
+                }
+            }),
+        );
+    }
+    rows
+}
+
 pub(in crate::ui) fn overlay(s: &State, k: &crate::ui::kit::Kit, p: Palette, layer: &mut Vec<El>) {
     let Some(naming) = &s.meeting_ui.naming else {
         return;
@@ -205,7 +402,11 @@ pub(in crate::ui) fn overlay(s: &State, k: &crate::ui::kit::Kit, p: Palette, lay
             p,
         ),
     ];
-    body.extend(suggestions(naming, p));
+    let picks = people(s, naming, p);
+    if picks.is_empty() {
+        body.extend(suggestions(naming, p));
+    }
+    body.extend(picks);
     if naming.seconds.is_some() && naming.shown != "You" {
         body.push(scope(naming, p));
     }
@@ -252,11 +453,30 @@ pub(in crate::ui) fn overlay(s: &State, k: &crate::ui::kit::Kit, p: Palette, lay
 /// The open meeting with the dialog over its first other speaker.
 pub(in crate::ui) fn scene(s: &mut State) {
     let found = s.current().and_then(|m| {
-        let line = m.lines.iter().find(|line| line.who != "You")?;
-        Some((line.who.clone(), line.seconds))
+        let (index, line) = m
+            .lines
+            .iter()
+            .enumerate()
+            .find(|(_, line)| line.who != "You")?;
+        Some((index, line.who.clone(), line.seconds))
     });
-    if let Some((who, at)) = found {
+    if let Some((index, who, at)) = found {
         s.set_meeting_tab(Tab::Transcript);
-        s.name_speaker(&who, at.map(|at| at..=at), "line-0/transcript-speaker");
+        s.name_speaker(
+            index,
+            &who,
+            at.map(|at| at..=at),
+            "line-0/transcript-speaker",
+        );
+        if let Some(n) = &mut s.meeting_ui.naming {
+            n.ranked = vec![
+                (
+                    "fixture-1".into(),
+                    "Priya Rao".into(),
+                    "Calendar attendee".into(),
+                ),
+                ("fixture-2".into(), "Sam Lee".into(), "Roster alias".into()),
+            ];
+        }
     }
 }
