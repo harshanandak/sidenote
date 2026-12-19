@@ -1089,7 +1089,7 @@ fn project_store_edits_resend_tasks_and_scoped_reads_ignore_outside_activity() {
         "{tasks}"
     );
     let scoped = Access::scoped(ToolScope::Meeting("100-1".into()));
-    let future = "2999-01-01T00:00:00Z";
+    let future = "2999-01-01T00:00:00.000Z";
     let all = call_json("list_projects", json!({}), &scoped).unwrap();
     let later = call_json("list_projects", json!({"since":future}), &scoped).unwrap();
     assert_eq!(data(&later)["items"], data(&all)["items"]);
