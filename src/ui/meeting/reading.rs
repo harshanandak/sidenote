@@ -3565,10 +3565,9 @@ mod tests {
                     assert!(s.close_panel());
                     s.select(&id, tx);
                 });
-                settle_reading(&mut rt);
-                press_visible(&mut rt, "notes-inspector-open");
             }
             settle_reading(&mut rt);
+            assert_eq!(rt.state.selected.as_deref(), Some(id.as_str()));
             let cached = rt
                 .state
                 .tasks
