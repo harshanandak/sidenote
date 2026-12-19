@@ -171,7 +171,7 @@ impl Labels {
                 out.push_str(line);
                 continue;
             };
-            let rec = line[r.clone()].replace('_', " ");
+            let rec = speakers::read_timed_label(&line[r.clone()]);
             let raw = speakers::hex_id(&rec);
             let slot = al.get_mut(&ms).and_then(|(vs, i, rc)| {
                 let f = vs.get(*i)?;
@@ -179,7 +179,7 @@ impl Labels {
                 ((raw && f == &rec) || (!raw && same)).then(|| (*i += 1, f.as_str()).1)
             });
             let sp = raw.then_some(rec.as_str()).or(slot);
-            let w = self.shown(ms / 1000, sp, &rec).replace(' ', "_");
+            let w = speakers::timed_label(self.shown(ms / 1000, sp, &rec));
             out.push_str(&format!("{}{w}{}", &line[..r.start], &line[r.end..]));
         }
         out
@@ -205,7 +205,7 @@ impl Labels {
             let sp = exact.or_else(|| overlap_sp(by_tr.get(c.track.as_str())?, c));
             let sp = sp.or(c.speaker.as_deref()).filter(|s| speakers::hex_id(s));
             let rec = match c.speaker.as_deref() {
-                Some(s) if !speakers::hex_id(s) => s.replace('_', " "),
+                Some(s) if !speakers::hex_id(s) => s.to_owned(),
                 _ if c.track == "microphone" => "You".into(),
                 _ => "Them".into(),
             };
@@ -372,7 +372,7 @@ fn raw_at<'a>(al: Option<&'a [SpLine]>, i: usize, s: u64, r: &'a str) -> Option<
     speakers::hex_id(r).then_some(r).or_else(hit)
 }
 fn raw_lines(t: &str, div: u64) -> Vec<SpLine> {
-    let f = |l: &str| split_line(l).map(|(m, r)| (m / div, l[r].replace('_', " ")));
+    let f = |l: &str| split_line(l).map(|(m, r)| (m / div, speakers::read_timed_label(&l[r])));
     t.split_inclusive('\n').filter_map(f).collect()
 }
 fn cluster_fps(raw: &str, recorded: &str) -> Fps {
@@ -695,6 +695,18 @@ mod tests {
         fn speakers(&self) -> Vec<&str> {
             self.meeting.lines.iter().map(|l| l.who.as_str()).collect()
         }
+    }
+
+    #[test]
+    fn applying_another_override_preserves_recorded_underscores() {
+        let mut labels = Labels::default();
+        labels.names.insert("s2".into(), "Sam Lee".into());
+        let raw = "[00:00:01] s1 (English): One\n[00:00:02] s2 (English): Two";
+        let resolved = raw.replace(" s1 ", r" jo\_smith_Jr ");
+        let rendered = labels.render_with_raw(raw, resolved);
+        let lines = crate::core::parse_transcript(&rendered);
+        assert_eq!(lines[0].who, "jo_smith Jr");
+        assert_eq!(lines[1].who, "Sam Lee");
     }
 
     #[test]
