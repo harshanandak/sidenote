@@ -398,6 +398,74 @@ fn canary_scoped_context_builder_bounds_prompts_and_materialized_views() {
     }
 }
 
+fn all_meetings_context(meetings: &[Meeting]) -> ScopedContext {
+    let suppressed = BTreeSet::new();
+    let pipeline = Pipeline::default();
+    let projects = Projects::default();
+    ScopedContextBuilder::default()
+        .build(
+            &ScopeRequest {
+                workspace_id: PERSONAL_WORKSPACE_ID,
+                thread_id: "thread-endpoint-locality".into(),
+                scope: AskScope::AllMeetings,
+            },
+            &ScopeInputs {
+                active_workspace_id: PERSONAL_WORKSPACE_ID,
+                meetings,
+                suppressed_meeting_ids: &suppressed,
+                tasks: &[],
+                pipeline: &pipeline,
+                projects: &projects,
+                graph: None,
+                orgs: None,
+                memory: &[],
+                today: today(),
+            },
+        )
+        .unwrap()
+}
+
+#[test]
+fn local_endpoint_with_bare_model_locks_the_thread_against_cloud_connections() {
+    let meeting = mk_meeting("1700000000022-1", "Sync", "SUM_LOCALITY", "TRX_LOCALITY");
+    let context = all_meetings_context(&[meeting]);
+    let local_answer: Message = serde_json::from_str(
+        r#"{"role":"assistant","text":"local answer","requested_model":"llama3.2","endpoint_local":true}"#,
+    )
+    .unwrap();
+    let history = [
+        Message {
+            role: "user".into(),
+            text: "first".into(),
+            ..Default::default()
+        },
+        local_answer,
+        Message {
+            role: "user".into(),
+            text: "second".into(),
+            ..Default::default()
+        },
+    ];
+    let run = ScopedRunOptions {
+        options: Options {
+            connection: Some(provider::Settings {
+                enabled: true,
+                ..provider::Settings::openrouter()
+            }),
+            ..Default::default()
+        },
+        local_only: false,
+        allow_cloud_fallback: false,
+        ..Default::default()
+    };
+
+    let err = ask_with_options(&context, &history, "unused", &run, |_| {}).unwrap_err();
+    assert!(
+        err.contains("local model"),
+        "cloud switch was not refused: {err}"
+    );
+}
+
 #[test]
 fn canary_context_revision_invalidates_sessions_and_local_threads_refuse_cloud() {
     let mut m1 = mk_meeting("1700000000020-1", "Sync 1", "SUM_1", "TRX_1");

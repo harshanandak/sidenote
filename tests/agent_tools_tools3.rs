@@ -824,6 +824,11 @@ fn scoped_daily_check_excludes_global_diagnostics_and_foreign_references() {
             .extend(patch.as_object().unwrap().clone());
         findings.push(finding);
     }
+    let mut stale = visible.clone();
+    stale["action"]["expected_task"] = json!("Old title");
+    findings.push(stale.clone());
+    stale["action"]["expected_task"] = json!("Old title [[200-1]]");
+    findings.push(stale);
     let warnings = ["Could not read meeting 200-1"];
     let report = json!({"date":"2026-11-13","runner":"synthetic","prompt_bytes":123,"elapsed_seconds":1,
         "meeting_count":2,"task_count":2,"kb":{"revision":"synthetic","captured_at":"synthetic","path":"synthetic","stale":false},
@@ -843,7 +848,10 @@ fn scoped_daily_check_excludes_global_diagnostics_and_foreign_references() {
         "Private task"
     );
     let scoped = read_report(Access::scoped(ToolScope::Meeting("100-1".into())));
-    assert_eq!(scoped["findings"], json!([owner["findings"][0]]));
+    assert_eq!(scoped["findings"].as_array().unwrap().len(), 2);
+    assert_eq!(scoped["findings"][0], owner["findings"][0]);
+    assert_eq!(scoped["findings"][1]["title"], "visible");
+    assert!(scoped["findings"][1]["action"].is_null());
     for section in [&scoped, &scoped["coverage"]] {
         assert_eq!(section["warnings"], json!([]));
         assert_eq!(section["meeting_count"], 0);
@@ -852,4 +860,47 @@ fn scoped_daily_check_excludes_global_diagnostics_and_foreign_references() {
     for forbidden in ["200-1", "Private task"] {
         assert!(!scoped.to_string().contains(forbidden), "{scoped}");
     }
+}
+
+#[test]
+fn stored_contact_discovery_respects_scope() {
+    let _tmp = fixture();
+    let path = sidenote::core::state_dir().join("companies.json");
+    let mut companies: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let key = sidenote::core::people::key("Hidden Guest");
+    companies["catalog"]["people"][&key] =
+        json!({"company_id":"org-1","email":"private@example.org"});
+    write(&path, &companies.to_string());
+    let id = format!("person:{key}");
+    let scoped = Access::scoped(ToolScope::Meeting("100-1".into()));
+    let args = json!({"query":"hidden","kinds":["person"]});
+    assert_eq!(
+        data(&agent_tools::call("search", args.clone()).unwrap())["items"][0]["id"],
+        id
+    );
+    assert_eq!(
+        data(&call_json("search", args, &scoped).unwrap())["items"],
+        json!([])
+    );
+    for (tool, args) in [
+        ("card", json!({"kind":"person","id":id})),
+        ("fetch", json!({"id":id})),
+    ] {
+        agent_tools::call(tool, args.clone()).unwrap();
+        assert!(call_json(tool, args, &scoped).is_err());
+    }
+}
+
+#[test]
+fn blank_memory_query_returns_visible_proposals() {
+    let _tmp = fixture();
+    agent_tools::call(
+        "propose_memory",
+        json!({"text":"Remember launch","reason":"planning","source_meeting_id":"100-1"}),
+    )
+    .unwrap();
+    let read = |args| data(&agent_tools::call("get_memory", args).unwrap())["items"].clone();
+    let all = read(json!({"scope":"proposals"}));
+    assert!(!all.as_array().unwrap().is_empty());
+    assert_eq!(read(json!({"scope":"proposals","query":"  \t "})), all);
 }

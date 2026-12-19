@@ -31,13 +31,14 @@ struct Catalog {
 }
 impl Catalog {
     fn load() -> Result<Self, String> {
-        let (meetings, warnings) = scan();
+        let (meetings, mut warnings) = scan();
         let store = TaskStore::default();
         let projects = read(store.load_projects())?;
-        let overrides_changed = file_changed(&state_dir().join("task-overrides.json"));
+        let overrides_changed =
+            checked_changed(&state_dir().join("task-overrides.json"), &mut warnings);
         let overrides = read(store.load_overrides())?;
         let settings = read(store.load_settings())?;
-        let pipeline = load_pipeline(&meetings);
+        let pipeline = super::tasks::load_pipeline_reporting(&meetings, &mut warnings);
         let mut checked = HashMap::new();
         for meeting in meetings.iter().filter(|m| !m.summary.todo.is_empty()) {
             checked.insert(
@@ -93,7 +94,7 @@ impl Catalog {
                 .todo
                 .iter()
                 .take(t.index)
-                .filter(|todo| todo.task == t.task)
+                .filter(|todo| todo.text() == t.task)
                 .count()
         });
         json!({"id": if t.manual { t.meeting_id.clone() } else { format!("{}/{}/{}", t.meeting_id, blake3::hash(t.task.as_bytes()).to_hex(), occurrence) },
@@ -189,7 +190,7 @@ impl Catalog {
             summary["todo_label"] =
                 json!("Original AI list. Read the tasks part for current tasks, edits and status.");
             let payload = json!({
-                "metadata": self.metadata(m), "changed": meeting_changed(m),
+                "metadata": self.metadata(m), "changed": meeting_changed_reporting(m, &mut warnings),
                 "summary": summary,
                 "participants": m.summary.people,
                 "decisions": m.points().filter(|p| p.kind == "decided")
@@ -599,7 +600,15 @@ impl ToolBackend for LocalBackend {
             ToolRequest::GetDailyCheck(a) => daily_check_data(&a, access),
             ToolRequest::ProposeMemory(a) => propose_memory_data(&a, access),
             ToolRequest::TranscriptSlice(a) => transcript_slice_data(&a, access),
-            ToolRequest::Card(a) => card_data(&a, access),
+            ToolRequest::Card(a) => {
+                let catalog = Catalog::load()?;
+                let authorized = authorize(access, &catalog)?;
+                let data = card_data(&a, &catalog, authorized.as_ref())?;
+                Ok(BackendResponse::Data {
+                    data,
+                    warnings: catalog.warnings,
+                })
+            }
             ToolRequest::Search(a) => search_rows(&a, access),
             ToolRequest::Fetch(a) => fetch_data(&a, access),
         }?;
@@ -663,6 +672,13 @@ fn not_suppressed(id: &str) -> ToolResult<bool> {
 
 /// Newest modification time across the files that make up one meeting's content.
 fn meeting_changed(m: &Meeting) -> Option<chrono::DateTime<chrono::Utc>> {
+    meeting_changed_reporting(m, &mut Vec::new())
+}
+
+fn meeting_changed_reporting(
+    m: &Meeting,
+    warnings: &mut Vec<String>,
+) -> Option<chrono::DateTime<chrono::Utc>> {
     [
         "manifest.json",
         "english-summary.json",
@@ -671,10 +687,22 @@ fn meeting_changed(m: &Meeting) -> Option<chrono::DateTime<chrono::Utc>> {
         "tasks.json",
     ]
     .iter()
-    .filter_map(|file| std::fs::metadata(m.folder.join(file)).ok())
-    .filter_map(|meta| meta.modified().ok())
+    .filter_map(|file| checked_changed(&m.folder.join(file), warnings))
     .max()
-    .map(chrono::DateTime::from)
+}
+
+fn checked_changed(
+    path: &Path,
+    warnings: &mut Vec<String>,
+) -> Option<chrono::DateTime<chrono::Utc>> {
+    match std::fs::metadata(path).and_then(|meta| meta.modified()) {
+        Ok(time) => Some(time.into()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(_) => {
+            warnings.push("Could not read catalog modification time".into());
+            None
+        }
+    }
 }
 
 fn file_changed(path: &Path) -> Option<chrono::DateTime<chrono::Utc>> {
@@ -748,13 +776,17 @@ fn people_index(catalog: &Catalog, authorized: Option<&Authorized>) -> BTreeSet<
             }
         }
     }
-    if let Ok(companies) = companies::Companies::load(&state_dir()) {
-        for key in companies.catalog.people.keys() {
-            let display = names.iter().find(|name| people::key(name) == *key).cloned();
-            if let Some(display) = display {
-                names.insert(display);
-            }
-        }
+    if authorized.is_none()
+        && let Ok(companies) = companies::Companies::load(&state_dir())
+    {
+        let participants: BTreeSet<_> = names.iter().map(|name| people::key(name)).collect();
+        names.extend(
+            companies
+                .catalog
+                .people
+                .into_keys()
+                .filter(|key| !key.trim().is_empty() && !participants.contains(key)),
+        );
     }
     names
 }
@@ -955,11 +987,11 @@ fn entity_id(value: &str) -> Option<(&str, &str)> {
     })
 }
 
-fn card_data(a: &meetings_tools::Card, access: &Access) -> ToolResult<BackendResponse> {
-    let catalog = Catalog::load()?;
-    let authorized = authorize(access, &catalog)?;
-    let authorized = authorized.as_ref();
-    let warnings = catalog.warnings.clone();
+fn card_data(
+    a: &meetings_tools::Card,
+    catalog: &Catalog,
+    authorized: Option<&Authorized>,
+) -> ToolResult<Value> {
     let id = match entity_id(&a.id) {
         Some((kind, id)) if kind == a.kind => id,
         Some(_) => return Err("Entity not found.".into()),
@@ -978,11 +1010,11 @@ fn card_data(a: &meetings_tools::Card, access: &Access) -> ToolResult<BackendRes
                 .find(|m| m.id == id)
                 .filter(|m| authorized.is_none_or(|auth| auth.meeting(&m.id)))
                 .ok_or_else(missing)?;
-            meeting_card(&catalog, m)
+            meeting_card(catalog, m)
         }
         "person" => {
             feature_on(Feature::People, "Settings > Experimental features")?;
-            let name = people_index(&catalog, authorized)
+            let name = people_index(catalog, authorized)
                 .into_iter()
                 .find(|name| people::key(name) == id || *name == id)
                 .ok_or_else(|| {
@@ -990,23 +1022,23 @@ fn card_data(a: &meetings_tools::Card, access: &Access) -> ToolResult<BackendRes
                         "Person not found. Use search with kinds [\"person\"] to obtain an id.",
                     )
                 })?;
-            person_card(&catalog, authorized, &name)?
+            person_card(catalog, authorized, &name)?
         }
         "organization" => {
             feature_on(Feature::People, "Settings > Experimental features")?;
-            organization_card(&catalog, authorized, id)?
+            organization_card(catalog, authorized, id)?
         }
         "project" => {
             feature_on(Feature::Projects, "Settings > Experimental features")?;
-            project_card(&catalog, authorized, id)?
+            project_card(catalog, authorized, id)?
         }
         "task" => {
             feature_on(Feature::Tasks, "Settings > General")?;
-            task_card(&catalog, authorized, id)?
+            task_card(catalog, authorized, id)?
         }
         _ => return Err("kind must be meeting, person, organization, project or task.".into()),
     };
-    Ok(BackendResponse::Data { data, warnings })
+    Ok(data)
 }
 
 fn search_rows(a: &meetings_tools::Search, access: &Access) -> ToolResult<BackendResponse> {
@@ -1187,17 +1219,15 @@ fn fetch_data(a: &meetings_tools::Fetch, access: &Access) -> ToolResult<BackendR
             warnings,
         });
     }
-    let card = card_data(
+    let data = card_data(
         &meetings_tools::Card {
             kind: kind.to_owned(),
             id: a.id.clone(),
             if_revision: None,
         },
-        access,
+        &catalog,
+        authorized.as_ref(),
     )?;
-    let BackendResponse::Data { data, .. } = card else {
-        return Err("MCP backend returned the wrong response shape.".into());
-    };
     let title = data["title"]
         .as_str()
         .or_else(|| data["name"].as_str())
@@ -1602,7 +1632,7 @@ fn memory_rows(a: &meetings_tools::Memory, access: &Access) -> ToolResult<Backen
     let store = MemoryStore::default();
     let (file, company) = read(store.snapshot())?;
     let warnings = super::sync_state::reconcile(&state_dir());
-    let query = a.query.clone().unwrap_or_default().to_lowercase();
+    let query = nonblank(a.query.clone()).unwrap_or_default().to_lowercase();
     let projects = read(super::TaskStore::default().load_projects())?;
     let canonical_query = projects.choose_existing(&query).map(|n| n.to_lowercase());
     let scoped = ask_scope_of(&access.scope).is_some();
@@ -1824,9 +1854,6 @@ fn finding_allowed(f: &daily_check::Finding, auth: &Authorized, catalog: &Catalo
         refs.extend(citations(text));
     }
     if let Some(action) = &f.action {
-        if daily_check::action_target(action, &catalog.meetings).is_err() {
-            return false;
-        }
         refs.push(action.meeting_id.clone());
         refs.extend(citations(&action.expected_task));
         if let Some(value) = action.value.as_str() {
@@ -1865,6 +1892,12 @@ fn scope_check(
         .findings
         .into_iter()
         .filter(|f| finding_allowed(f, authorized, catalog))
+        .map(|mut finding| {
+            finding.action = finding
+                .action
+                .filter(|action| daily_check::action_target(action, &catalog.meetings).is_ok());
+            finding
+        })
         .collect();
     let memory_proposals = report.content.memory_proposals.into_iter().filter(|p| {
         p.target_id.as_ref().is_none_or(|id| authorized.memory.contains(id))
@@ -2057,6 +2090,36 @@ mod tests {
         }
     }
     #[test]
+    fn unreadable_meeting_inputs_warn_the_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("100-1");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join("english-summary.json"), r#"{"title":"Test"}"#).unwrap();
+        let build = || {
+            let mut c = catalog();
+            (c.meetings, c.warnings) = super::super::meetings::scan_in(dir.path());
+            c.pipeline = super::super::tasks::load_pipeline_reporting(&c.meetings, &mut c.warnings);
+            c.sources().unwrap().warnings
+        };
+        assert!(build().is_empty());
+        for name in [
+            "tasks.json",
+            "notes.md",
+            "english-transcript.md",
+            "manifest.json",
+        ] {
+            let path = folder.join(name);
+            std::fs::create_dir(&path).unwrap();
+            assert!(!build().is_empty(), "{name}");
+            std::fs::remove_dir(path).unwrap();
+        }
+        std::fs::write(folder.join("english-summary.json"), "{}").unwrap();
+        assert!(build().is_empty());
+        std::fs::create_dir(folder.join("quick-title.json")).unwrap();
+        assert!(!build().is_empty(), "quick-title.json");
+    }
+
+    #[test]
     fn knowledge_index_warns_only_for_unreadable_notes() {
         let dir = tempfile::tempdir().unwrap();
         let build = || {
@@ -2096,6 +2159,28 @@ mod tests {
                 .iter()
                 .any(|(_, text)| text.to_lowercase().contains("launch\nreview"))
         );
+    }
+
+    #[test]
+    fn repeated_title_only_tasks_round_trip() {
+        let mut c = catalog();
+        c.meetings[0].summary.todo = serde_json::from_value(json!([
+            {"id":"first","title":"Send release"},{"id":"second","title":"Send release"}
+        ]))
+        .unwrap();
+        c.tasks = build_tasks(
+            &c.meetings,
+            &Pipeline::default(),
+            &Projects::default(),
+            &Overrides::default(),
+            &HashMap::new(),
+        );
+        assert_eq!(c.tasks.len(), 2);
+        assert_ne!(c.task(&c.tasks[0])["id"], c.task(&c.tasks[1])["id"]);
+        for task in &c.tasks {
+            let id = task_public_id(&c, task);
+            assert_eq!(find_task(&c, &id).unwrap().stable_id, task.stable_id);
+        }
     }
 
     #[test]

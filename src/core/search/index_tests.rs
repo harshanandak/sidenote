@@ -421,3 +421,12 @@ fn measure_short_query_index() {
         }
     }
 }
+
+#[test]
+fn final_sigma_preserves_original_ranges() {
+    for (body, query) in [("ΟΔΟΣ", "οδος"), ("οδος", "οδοσ"), ("ς", "ς")] {
+        let ranges = super::match_ranges(body, query);
+        assert_eq!(ranges.len(), 1);
+        assert_eq!(ranges[0], 0..body.len());
+    }
+}

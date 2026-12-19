@@ -19,7 +19,7 @@ use std::{
 pub mod catalog;
 
 /// Bump when the table layout or the meaning of a stored column changes; older files are rebuilt.
-pub const SCHEMA_VERSION: i32 = 2;
+pub const SCHEMA_VERSION: i32 = 3;
 /// Sources written per transaction, so a large rebuild never holds the write lock for long.
 pub const BATCH: usize = 128;
 /// After a sync, a WAL larger than this is truncated rather than only checkpointed.
@@ -233,7 +233,21 @@ impl Drop for RefreshLock {
     }
 }
 
+#[cfg(unix)]
+fn file_id(path: &Path) -> io::Result<(u64, [u8; 16])> {
+    use std::os::unix::fs::MetadataExt;
+    let metadata = fs::metadata(path)?;
+    Ok((metadata.dev(), u128::from(metadata.ino()).to_le_bytes()))
+}
+
+#[cfg(windows)]
+fn file_id(path: &Path) -> io::Result<(u64, [u8; 16])> {
+    super::meeting_router::inputs::file_id(&fs::File::open(path)?)
+}
+
 pub struct KnowledgeIndex {
+    identity: (u64, [u8; 16]),
+    generation: String,
     conn: Connection,
     path: PathBuf,
     /// True when `open` had to create the file from nothing.
@@ -318,7 +332,12 @@ impl KnowledgeIndex {
             [],
             |_| Ok(()),
         )?;
+        let Some(generation) = Self::generation(&conn)? else {
+            return Ok(None);
+        };
         Ok(Some(Self {
+            identity: file_id(path)?,
+            generation,
             conn,
             path: path.to_owned(),
             rebuilt: false,
@@ -329,13 +348,39 @@ impl KnowledgeIndex {
         let mut conn = Self::connect(path, timeout)?;
         let tx = conn.transaction()?;
         tx.execute_batch(SCHEMA)?;
+        let generation: String = tx.query_row(
+            "INSERT INTO meta VALUES ('generation', hex(randomblob(16))) RETURNING value",
+            [],
+            |r| r.get(0),
+        )?;
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         tx.commit()?;
         Ok(Self {
+            identity: file_id(path)?,
+            generation,
             conn,
             path: path.to_owned(),
             rebuilt: true,
         })
+    }
+
+    fn generation(conn: &Connection) -> Result<Option<String>> {
+        Ok(conn
+            .query_row("SELECT value FROM meta WHERE key = 'generation'", [], |r| {
+                r.get(0)
+            })
+            .optional()?)
+    }
+
+    fn adopt(self, lock: &RefreshLock) -> Result<Self> {
+        if file_id(&self.path).is_ok_and(|id| id == self.identity)
+            && matches!(Self::generation(&self.conn), Ok(Some(id)) if id == self.generation)
+        {
+            return Ok(self);
+        }
+        let path = self.path.clone();
+        drop(self);
+        Self::open(&path, lock)
     }
 
     pub fn path(&self) -> &Path {

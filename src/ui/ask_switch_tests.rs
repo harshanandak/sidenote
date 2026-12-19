@@ -1800,6 +1800,43 @@ fn a_connected_endpoint_answer_names_the_model_it_reported_or_says_it_did_not() 
     }
 }
 
+#[test]
+fn a_connected_local_answer_persists_endpoint_locality_in_the_legacy_store() {
+    if in_parent("a_connected_local_answer_persists_endpoint_locality_in_the_legacy_store") {
+        return;
+    }
+    let mut rt = page();
+    rt.update(|s, _| {
+        let mut local = core::provider::Settings::local();
+        local.enabled = true;
+        local.base_url = "http://127.0.0.1:1/v1".into();
+        s.ask_settings.connection.settings = local.clone();
+        let mut saved = local;
+        saved.model = "not-the-selected-model".into();
+        let settings_dir = s.store.root.join("local").join("cloud-ask");
+        std::fs::create_dir_all(&settings_dir).unwrap();
+        std::fs::write(
+            settings_dir.join("settings.json"),
+            serde_json::to_vec(&saved).unwrap(),
+        )
+        .unwrap();
+
+        s.send("What did we decide?");
+        let mut run = s.asks.remove(MEETING).unwrap();
+        run.cancel.stop();
+        let (tx, rx) = mpsc::channel();
+        tx.send(Ok("local answer".to_string())).unwrap();
+        run.rx = rx;
+        s.finish_ask(MEETING, run, None);
+    });
+    let answer = rt.state.saved.messages.last().unwrap();
+    assert_eq!(answer.text, "local answer");
+    assert_eq!(
+        serde_json::to_value(answer).unwrap()["endpoint_local"],
+        serde_json::json!(true)
+    );
+}
+
 const STOP_QUESTION: &str = "When does the beta ship?";
 const PARTIAL_ANSWER: &str = "The beta ships on Friday.";
 
