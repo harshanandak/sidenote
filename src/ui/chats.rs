@@ -223,9 +223,9 @@ const PENDING_REPLY_WARNING: &str = "Save the pending reply above before sending
 fn history_through_question(
     messages: &[ChatMessageRecord],
     question_id: &str,
-) -> Option<(usize, Vec<core::Message>)> {
+) -> Option<Vec<core::Message>> {
     let end = messages.iter().position(|m| m.msg_id == question_id)?;
-    Some((end, to_ask_messages(&messages[..=end])))
+    Some(to_ask_messages(&messages[..=end]))
 }
 
 fn chat_store(s: &State) -> ChatStore {
@@ -624,9 +624,7 @@ impl State {
         question_msg_id: &str,
         plan: ChatRunPlan,
     ) {
-        let Some((question_index, history)) =
-            history_through_question(&thread.messages, question_msg_id)
-        else {
+        let Some(history) = history_through_question(&thread.messages, question_msg_id) else {
             self.chats.error =
                 Some("Your question was removed before the chat started. Try again.".into());
             return;
@@ -645,7 +643,8 @@ impl State {
             .find(|r| r.name == plan.runner)
             .filter(|r| core::ask_options::supports_thinking(r))
             .map(|_| plan.options.thinking.label().to_owned());
-        let handoff_from_msg_id = thread.messages[..question_index]
+        let handoff_from_msg_id = thread
+            .messages
             .iter()
             .rev()
             .find(|m| m.role == ChatRole::Assistant)
@@ -2104,7 +2103,7 @@ mod tests {
                 "2026-01-01T00:00:09Z",
             ),
         ];
-        let (_, history) = history_through_question(&messages, "q").unwrap();
+        let history = history_through_question(&messages, "q").unwrap();
         assert_eq!(history.len(), 2);
         assert_eq!(history.last().unwrap().text, "this send");
         assert!(history_through_question(&messages, "gone").is_none());
@@ -2319,6 +2318,40 @@ mod tests {
             .find(|m| m.msg_id == third)
             .unwrap();
         assert_eq!(third_reply.provenance.handoff_from_msg_id.as_deref(), None);
+    }
+
+    #[test]
+    fn retry_after_runner_or_model_switch_stamps_the_retried_answer() {
+        clear_chat_run_captures();
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = state_in(dir.path(), "4");
+        state.meetings = vec![meeting("1700000000007-1")];
+        install_fixture_runners(&mut state);
+        state.start_new_chat(ChatScope::AllMeetings);
+
+        state.ask_settings.pick = Some(("Codex".into(), Some("gpt-6.1-terra".into())));
+        let retried = send_and_finish(&mut state, "What was decided?", "Codex answer");
+        state.ask_settings.pick = Some(("Claude Sonnet".into(), Some("claude-sonnet-5-5".into())));
+        state.retry_chat_answer(&retried);
+        assert!(
+            state.chats.running.is_some(),
+            "retry did not start: {:?}",
+            state.chats.error
+        );
+        let retry = finish_chat_run(&mut state, "Claude retry");
+        let retry_reply = state
+            .chats
+            .active
+            .as_ref()
+            .unwrap()
+            .messages
+            .iter()
+            .find(|m| m.msg_id == retry)
+            .unwrap();
+        assert_eq!(
+            retry_reply.provenance.handoff_from_msg_id.as_deref(),
+            Some(retried.as_str())
+        );
     }
 
     #[test]
