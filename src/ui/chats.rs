@@ -729,7 +729,7 @@ impl State {
         if self.chats.running.is_some() {
             return;
         }
-        let Some(thread) = self.chats.active.clone() else {
+        let Some(mut thread) = self.chats.active.clone() else {
             return;
         };
         if self
@@ -739,6 +739,15 @@ impl State {
             .any(|r| r.thread_id == thread.meta.id)
         {
             self.chats.error = Some(PENDING_REPLY_WARNING.into());
+            return;
+        }
+        let latest_answer = thread
+            .messages
+            .iter()
+            .rev()
+            .find(|m| m.role == ChatRole::Assistant)
+            .map(|m| m.msg_id.as_str());
+        if latest_answer != Some(answer_msg_id) {
             return;
         }
         let Some(answer_index) = thread
@@ -764,6 +773,13 @@ impl State {
         let Some(plan) = self.prepare_chat_run(&thread_id, &scope, local_locked) else {
             return;
         };
+        if plan.local_target && !thread.meta.local_locked {
+            if let Err(error) = chat_store(self).lock_local(&thread_id) {
+                self.chats.error = Some(error.to_string());
+                return;
+            }
+            thread.meta.local_locked = true;
+        }
         self.start_prepared_chat_run(thread, &question_msg_id, plan);
     }
 
@@ -1231,6 +1247,9 @@ fn scope_picker_panel(s: &State, k: &Kit, p: Palette) -> El {
 }
 
 fn retry_model_choices(s: &State, local_locked: bool) -> Vec<(String, String, Option<String>)> {
+    if s.ask_settings.connection.settings.enabled {
+        return Vec::new();
+    }
     let mut choices = Vec::new();
     for (agent, runner_name, models, _) in super::ask_settings::picker_groups(s) {
         let runner = s.runners.iter().find(|r| r.name == runner_name);
@@ -1251,6 +1270,7 @@ fn retry_model_choices(s: &State, local_locked: bool) -> Vec<(String, String, Op
 fn message_card(
     s: &State,
     msg: &ChatMessageRecord,
+    answer_actions: bool,
     k: &Kit,
     p: Palette,
     layer: &mut Vec<El>,
@@ -1279,50 +1299,54 @@ fn message_card(
         let copy = button("Copy", ButtonVariant::Ghost, p)
             .key(format!("chat-copy-{}", msg.msg_id))
             .on_press(move |_s: &mut State, tx: &mut Tx| tx.copy(copy_text.clone()));
-        let running = s.chats.running.is_some();
-        let retry_id = msg.msg_id.clone();
-        let retry =
-            button("Retry", ButtonVariant::Ghost, p).key(format!("chat-retry-{}", msg.msg_id));
-        let retry = if running {
-            retry.disabled(true).inert()
-        } else {
-            retry.on_press(move |s: &mut State| s.retry_chat_answer(&retry_id))
-        };
-        let menu_key = format!("chat-retry-model-{}", msg.msg_id);
-        let open = !running && s.chats.retry_model_menu.as_deref() == Some(msg.msg_id.as_str());
-        let toggle_id = msg.msg_id.clone();
-        let retry_with = button("Retry with...", ButtonVariant::Ghost, p)
-            .key(menu_key.clone())
-            .expanded(open);
-        let retry_with = if running {
-            retry_with.disabled(true).inert()
-        } else {
-            retry_with.on_press(move |s: &mut State| {
-                s.chats.retry_model_menu =
-                    if s.chats.retry_model_menu.as_deref() == Some(toggle_id.as_str()) {
-                        None
-                    } else {
-                        Some(toggle_id.clone())
-                    };
-            })
-        };
-        let local_locked = s.chats.active.as_ref().is_some_and(|t| t.meta.local_locked);
-        let choices = retry_model_choices(s, local_locked);
-        let retry_with = super::ask_settings::retry_model_menu(
-            &menu_key,
-            retry_with,
-            open,
-            &msg.msg_id,
-            choices,
-            k,
-            layer,
-        );
-        row()
-            .items_center()
-            .gap(Space::X6)
-            .child(copy)
-            .child(retry)
-            .child(retry_with)
+        let mut row = row().items_center().gap(Space::X6).child(copy);
+        if answer_actions {
+            let running = s.chats.running.is_some();
+            let retry_id = msg.msg_id.clone();
+            let retry =
+                button("Retry", ButtonVariant::Ghost, p).key(format!("chat-retry-{}", msg.msg_id));
+            let retry = if running {
+                retry.disabled(true).inert()
+            } else {
+                retry.on_press(move |s: &mut State| s.retry_chat_answer(&retry_id))
+            };
+            row = row.child(retry);
+
+            let local_locked = s.chats.active.as_ref().is_some_and(|t| t.meta.local_locked);
+            let choices = retry_model_choices(s, local_locked);
+            if !choices.is_empty() {
+                let menu_key = format!("chat-retry-model-{}", msg.msg_id);
+                let open =
+                    !running && s.chats.retry_model_menu.as_deref() == Some(msg.msg_id.as_str());
+                let toggle_id = msg.msg_id.clone();
+                let retry_with = button("Retry with...", ButtonVariant::Ghost, p)
+                    .key(menu_key.clone())
+                    .expanded(open);
+                let retry_with = if running {
+                    retry_with.disabled(true).inert()
+                } else {
+                    retry_with.on_press(move |s: &mut State| {
+                        s.chats.retry_model_menu =
+                            if s.chats.retry_model_menu.as_deref() == Some(toggle_id.as_str()) {
+                                None
+                            } else {
+                                Some(toggle_id.clone())
+                            };
+                    })
+                };
+                let retry_with = super::ask_settings::retry_model_menu(
+                    &menu_key,
+                    retry_with,
+                    open,
+                    &msg.msg_id,
+                    choices,
+                    k,
+                    layer,
+                );
+                row = row.child(retry_with);
+            }
+        }
+        row
     });
     cards::panel(p)
         .key(format!("chat-msg-{}", msg.msg_id))
@@ -1477,9 +1501,16 @@ fn conversation_pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El 
             p.soft,
         ));
     } else {
+        let latest_answer_id = active
+            .messages
+            .iter()
+            .rev()
+            .find(|m| m.role == ChatRole::Assistant)
+            .map(|m| m.msg_id.as_str());
         let mut msgs = col().w_full().gap(Space::X10);
         for msg in &active.messages {
-            msgs = msgs.child(message_card(s, msg, k, p, layer));
+            let answer_actions = latest_answer_id == Some(msg.msg_id.as_str());
+            msgs = msgs.child(message_card(s, msg, answer_actions, k, p, layer));
         }
         for unsaved in unsaved_here {
             let retry_id = unsaved.msg_id.clone();
@@ -1488,7 +1519,7 @@ fn conversation_pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El 
                     .key(format!("chat-unsaved-{}", unsaved.msg_id))
                     .w_full()
                     .gap(Space::X6)
-                    .child(message_card(s, unsaved, k, p, layer))
+                    .child(message_card(s, unsaved, false, k, p, layer))
                     .child(
                         row()
                             .w_full()
@@ -1666,7 +1697,7 @@ mod tests {
 
     #[cfg(test)]
     thread_local! {
-        static CARD_TEST_RECORD: std::cell::RefCell<Option<ChatMessageRecord>> =
+        static CARD_TEST_RECORD: std::cell::RefCell<Option<(ChatMessageRecord, bool)>> =
             const { std::cell::RefCell::new(None) };
     }
 
@@ -1674,11 +1705,11 @@ mod tests {
     fn card_test_view(s: &State, _: &mut rune::Cx<State>) -> El {
         CARD_TEST_RECORD.with(|record| {
             let record = record.borrow();
-            let record = record.as_ref().unwrap();
+            let (record, answer_actions) = record.as_ref().unwrap();
             let p = theme::palette(true);
             let k = theme::kit(&p);
             let mut layer = Vec::new();
-            message_card(s, record, &k, p, &mut layer)
+            message_card(s, record, *answer_actions, &k, p, &mut layer)
         })
     }
 
@@ -2378,6 +2409,77 @@ mod tests {
     }
 
     #[test]
+    fn retrying_unlocked_thread_with_local_target_persists_lock_and_blocks_later_cloud_turns() {
+        clear_chat_run_captures();
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = state_in(dir.path(), "7");
+        state.meetings = vec![meeting("1700000000005-1")];
+        let mut cloud = core::provider::Settings::openrouter();
+        cloud.enabled = true;
+        state.ask_settings.connection.settings = cloud.clone();
+        state.start_new_chat(ChatScope::AllMeetings);
+        let thread_id = state.chats.active.as_ref().unwrap().meta.id.clone();
+
+        let answer = send_and_finish(&mut state, "What was decided?", "cloud answer");
+        assert!(!state.chats.active.as_ref().unwrap().meta.local_locked);
+
+        let mut local = core::provider::Settings::local();
+        local.enabled = true;
+        local.base_url = "http://127.0.0.1:1/v1".into();
+        state.ask_settings.connection.settings = local;
+        state.retry_chat_answer(&answer);
+
+        assert!(state.chats.running.is_some());
+        assert!(state.chats.active.as_ref().unwrap().meta.local_locked);
+        let persisted = ChatStore::new(dir.path().to_path_buf())
+            .load_thread(&thread_id)
+            .unwrap()
+            .unwrap();
+        assert!(persisted.meta.local_locked);
+
+        finish_chat_run(&mut state, "retried locally");
+        state.ask_settings.connection.settings = cloud;
+        state.chats.composer.text = "Send to cloud".into();
+        state.send_chat_message();
+
+        assert!(
+            state
+                .chats
+                .error
+                .as_deref()
+                .is_some_and(|e| e.contains("locked to local models"))
+        );
+        assert!(state.chats.running.is_none());
+    }
+
+    #[test]
+    fn retry_on_non_latest_answer_starts_no_run() {
+        clear_chat_run_captures();
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = state_in(dir.path(), "8");
+        state.meetings = vec![meeting("1700000000006-1")];
+        let mut local = core::provider::Settings::local();
+        local.enabled = true;
+        local.base_url = "http://127.0.0.1:1/v1".into();
+        state.ask_settings.connection.settings = local;
+        state.start_new_chat(ChatScope::AllMeetings);
+
+        let first_answer = send_and_finish(&mut state, "First question", "first answer");
+        send_and_finish(&mut state, "Second question", "second answer");
+        let capture_count = chat_run_captures().len();
+        let message_count = state.chats.active.as_ref().unwrap().messages.len();
+
+        state.retry_chat_answer(&first_answer);
+
+        assert!(state.chats.running.is_none());
+        assert_eq!(chat_run_captures().len(), capture_count);
+        assert_eq!(
+            state.chats.active.as_ref().unwrap().messages.len(),
+            message_count
+        );
+    }
+
+    #[test]
     fn retry_respects_pending_reply_guard() {
         let dir = tempfile::tempdir().unwrap();
         let mut state = state_in(dir.path(), "9");
@@ -2414,10 +2516,69 @@ mod tests {
         assert!(retry_model_choices(&state, true).is_empty());
     }
 
-    fn rendered_card_keys(record: ChatMessageRecord) -> Vec<String> {
+    #[test]
+    fn enabled_provider_connection_hides_retry_with_choices_and_button() {
         let dir = tempfile::tempdir().unwrap();
-        let state = state_in(dir.path(), "0");
-        CARD_TEST_RECORD.with(|slot| *slot.borrow_mut() = Some(record));
+        let mut state = state_in(dir.path(), "8");
+        install_fixture_runners(&mut state);
+        assert!(!retry_model_choices(&state, false).is_empty());
+        let mut cloud = core::provider::Settings::openrouter();
+        cloud.enabled = true;
+        state.ask_settings.connection.settings = cloud;
+        assert!(retry_model_choices(&state, false).is_empty());
+
+        let keys = rendered_card_keys_with(
+            rec(
+                "connected-answer",
+                ChatRole::Assistant,
+                "answer",
+                "2026-01-01T00:00:01Z",
+            ),
+            true,
+            |state| {
+                let mut cloud = core::provider::Settings::openrouter();
+                cloud.enabled = true;
+                state.ask_settings.connection.settings = cloud;
+            },
+        );
+        assert!(keys.iter().any(|k| k == "chat-copy-connected-answer"));
+        assert!(keys.iter().any(|k| k == "chat-retry-connected-answer"));
+        assert!(
+            !keys
+                .iter()
+                .any(|k| k == "chat-retry-model-connected-answer")
+        );
+    }
+
+    #[test]
+    fn non_latest_assistant_card_keeps_copy_but_hides_retry_actions() {
+        let keys = rendered_card_keys(
+            rec(
+                "old-answer",
+                ChatRole::Assistant,
+                "answer",
+                "2026-01-01T00:00:01Z",
+            ),
+            false,
+        );
+        assert!(keys.iter().any(|k| k == "chat-copy-old-answer"));
+        assert!(!keys.iter().any(|k| k.starts_with("chat-retry-")));
+    }
+
+    fn rendered_card_keys(record: ChatMessageRecord, answer_actions: bool) -> Vec<String> {
+        rendered_card_keys_with(record, answer_actions, |_| {})
+    }
+
+    fn rendered_card_keys_with(
+        record: ChatMessageRecord,
+        answer_actions: bool,
+        configure: impl FnOnce(&mut State),
+    ) -> Vec<String> {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = state_in(dir.path(), "0");
+        install_fixture_runners(&mut state);
+        configure(&mut state);
+        CARD_TEST_RECORD.with(|slot| *slot.borrow_mut() = Some((record, answer_actions)));
         let mut runtime =
             rune::Runtime::new(state, card_test_view, (800.0, 500.0), rune::Env::default());
         runtime.frame(0.0);
@@ -2432,12 +2593,15 @@ mod tests {
 
     #[test]
     fn assistant_cards_expose_answer_actions_and_user_cards_do_not() {
-        let assistant_keys = rendered_card_keys(rec(
-            "answer-1",
-            ChatRole::Assistant,
-            "answer",
-            "2026-01-01T00:00:01Z",
-        ));
+        let assistant_keys = rendered_card_keys(
+            rec(
+                "answer-1",
+                ChatRole::Assistant,
+                "answer",
+                "2026-01-01T00:00:01Z",
+            ),
+            true,
+        );
         for key in [
             "chat-copy-answer-1",
             "chat-retry-answer-1",
@@ -2449,12 +2613,15 @@ mod tests {
             );
         }
 
-        let user_keys = rendered_card_keys(rec(
-            "question-1",
-            ChatRole::User,
-            "question",
-            "2026-01-01T00:00:00Z",
-        ));
+        let user_keys = rendered_card_keys(
+            rec(
+                "question-1",
+                ChatRole::User,
+                "question",
+                "2026-01-01T00:00:00Z",
+            ),
+            false,
+        );
         assert!(
             !user_keys
                 .iter()
