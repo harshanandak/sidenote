@@ -731,12 +731,13 @@ fn snapshot_capture(
     }
     let folder = meetings.join(id);
     let input = super::inputs::Snapshot::capture(&folder)?;
+    let input_stamp = input.revision()?;
     match super::super::recording_guard::eligibility_captured(
         root,
         id,
         &input.manifest,
         &input.transcript,
-        None,
+        Some(&input_stamp),
     )? {
         Eligibility::Eligible => {}
         Eligibility::Unknown => return Ok(None),
@@ -751,7 +752,6 @@ fn snapshot_capture(
     let config = load_config(root)?;
     let windows = input.windows.clone();
     let config_key = configuration_key(&config)?;
-    let input_stamp = input.revision()?;
     let revision = cache::key(&[], &config_key, &input_stamp, "pinned-input-v1");
     Ok(Some(CapturedJob {
         job: Job {
@@ -2451,6 +2451,14 @@ mod route_pin_tests {
         assert!(waiting(&root, id));
         let transcript = meetings_dir().join(id).join("transcript.ndjson");
         fs::write(&transcript, "{").unwrap();
+        start_worker().unwrap();
+        assert!(waiting(&root, id));
+        fs::write(&transcript, r#"{"text":"short edit"}"#).unwrap();
+        assert_eq!(
+            crate::core::recording_guard::eligibility(&root, &meetings_dir(), id).unwrap(),
+            crate::core::recording_guard::Eligibility::Short
+        );
+        fs::write(&transcript, r#"{"text":"unfinished"#).unwrap();
         start_worker().unwrap();
         assert!(waiting(&root, id));
         fs::write(&transcript, r#"{"text":"edited down"}"#).unwrap();
