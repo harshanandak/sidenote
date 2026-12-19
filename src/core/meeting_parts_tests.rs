@@ -1365,18 +1365,44 @@ fn two_completed_parts_in_one_window_settle_as_separate_meetings() {
     let root = tempfile::tempdir().unwrap();
     let state = root.path();
     let hex = state.join("hex");
-    let pending = Meeting::pending(state, 200).unwrap();
+    let mut resumed = Meeting::begin(state, "100-1", 100).unwrap();
+    resumed.pause(state).unwrap();
+    resumed.pending_start_ms = Some(200);
+    resumed.save(state).unwrap();
     part(&hex, "200-2", 1000, "complete");
     part(&hex, "210-3", 1000, "complete");
 
     assert!(!held_in(state, &hex, "200-2").unwrap());
     assert_eq!(
-        read(state, &pending.id).unwrap().unwrap().pending_start_ms,
+        read(state, &resumed.id).unwrap().unwrap().pending_start_ms,
         None
     );
     assert!(owner(state, "200-2").unwrap().is_none());
     assert!(!held_in(state, &hex, "210-3").unwrap());
     assert!(owner(state, "210-3").unwrap().is_none());
+}
+
+#[test]
+fn empty_initial_start_with_two_completed_recordings_keeps_waiting() {
+    let root = tempfile::tempdir().unwrap();
+    let state = root.path();
+    let hex = state.join("hex");
+    let pending = Meeting::pending(state, 200).unwrap();
+    part(&hex, "200-2", 1000, "complete");
+    part(&hex, "210-3", 1000, "complete");
+
+    assert_eq!(
+        held_in(state, &hex, "200-2").unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+    assert_eq!(
+        held_in(state, &hex, "210-3").unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+    assert_eq!(
+        read(state, &pending.id).unwrap().unwrap().pending_start_ms,
+        Some(200)
+    );
 }
 
 #[test]

@@ -1233,9 +1233,15 @@ fn adoption_candidate(
 /// Two completed recordings in one Resume window leave no part the attempt can
 /// name, and waiting on them never ends. Retire the attempt so neither is
 /// attached and each completion stands alone. An active or unreadable candidate
-/// keeps the wait, because the attempt may still name its part.
+/// keeps the wait, because the attempt may still name its part. Only a Resume
+/// attempt with at least one part is retired. An initial Start with no parts
+/// keeps waiting, because retiring it leaves an empty record the live Start
+/// cannot settle.
 fn retire_completed_pair(meeting: &Meeting, root: &Path, hex: &Path) -> io::Result<bool> {
-    let Some(since) = meeting.pending_start_ms else {
+    let Some(since) = meeting
+        .pending_start_ms
+        .filter(|_| !meeting.parts.is_empty())
+    else {
         return Ok(false);
     };
     let Ok(found) = window_manifests(hex, since, &meeting.parts) else {

@@ -119,46 +119,28 @@ impl State {
         growing.then_some(part)
     }
 
-    /// The listener can retire a pending Start without attaching a part (two
-    /// completions in one Resume window). Resolve the shown session from the
-    /// saved record so it leaves Starting and a new Resume is admitted. An
-    /// empty attempt waits for the recovery guards (stop confirmed, record not
-    /// busy, start confirmation elapsed) and is retried on a later tick.
-    fn parts_reconcile_retired_start(&mut self) {
-        let Some(id) = self
-            .live
-            .as_ref()
-            .and_then(|live| live.session.as_ref())
-            .filter(|m| m.pending_start_ms.is_some())
-            .map(|m| m.id.clone())
-        else {
-            return;
-        };
-        let Ok(Some(saved)) = meeting_parts::read(&core::state_dir(), &id) else {
-            return;
-        };
-        if saved.pending_start_ms.is_some() {
-            return;
-        }
-        if !saved.parts.is_empty() {
-            if let Some(live) = self.live.as_mut() {
-                live.session = Some(saved);
-            }
-            self.parts_paused();
-        } else if self.hex_stop_confirmed()
-            && !self.hex_record_busy()
-            && self.start_confirmation_left() == Some(Duration::ZERO)
-        {
-            self.parts_start_failed();
-        }
-    }
-
     pub(in crate::ui) fn parts_sync(&mut self) {
         if self.hex_stop_pending() || self.live.as_ref().is_some_and(|l| l.scene) {
             return;
         }
         self.hex_finish_stops();
-        self.parts_reconcile_retired_start();
+        let resumed = self
+            .live
+            .as_ref()
+            .and_then(|live| live.session.as_ref())
+            .filter(|m| m.pending_start_ms.is_some())
+            .and_then(|m| {
+                meeting_parts::read(&core::state_dir(), &m.id)
+                    .ok()
+                    .flatten()
+            })
+            .filter(|saved| saved.pending_start_ms.is_none() && !saved.parts.is_empty());
+        if let Some(saved) = resumed {
+            if let Some(live) = self.live.as_mut() {
+                live.session = Some(saved);
+            }
+            self.parts_paused();
+        }
         let root = core::state_dir();
         let hex = core::meetings_dir();
         let hint = hex::recording_id(self);
