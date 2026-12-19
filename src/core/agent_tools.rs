@@ -735,8 +735,8 @@ fn changed_after(
 
 type Change = Option<chrono::DateTime<chrono::Utc>>;
 
-// Relay sorts above every folder timestamp, including a missing file. Only
-// collapse it to an unknown time after combining all dependencies.
+/// Relay sorts above every folder timestamp, including a missing file. Only
+/// collapse it to an unknown time after combining all dependencies.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum StoreChange {
     Folder(Change),

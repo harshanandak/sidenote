@@ -1246,7 +1246,7 @@ pub(super) fn diagnostics<T: Serialize + DeserializeOwned + Default>(
     let (_, skipped) = session.value_report::<T>()?;
     Ok(skipped + session.view.warnings.len())
 }
-// Match Session::open_mode_preview directly because teams bypass the folder journal.
+/// Match Session::open_mode_preview directly because teams bypass the folder journal.
 pub(super) fn relay_supplies(root: &Path, store: &str) -> io::Result<bool> {
     Ok(super::relay_preview::shared::domain(store).is_some()
         && super::relay_preview::get(root)?.is_some())
