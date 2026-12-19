@@ -74,11 +74,53 @@ impl Labels {
         Ok(serde_json::from_value(v)?)
     }
     fn write_schema(&self) -> u32 {
-        if self.cluster_fingerprints.keys().any(|k| k.contains('_')) {
+        if self
+            .cluster_fingerprints
+            .keys()
+            .any(|k| speakers::needs_escape(k))
+        {
             3
         } else {
             2
         }
+    }
+    fn check_legacy_tokens<S: AsRef<str>>(
+        &self,
+        raw: impl FnOnce() -> io::Result<S>,
+    ) -> io::Result<()> {
+        if self.schema >= 3 {
+            return Ok(());
+        }
+        let saved: std::collections::BTreeSet<_> = self
+            .names
+            .keys()
+            .chain(self.people.keys())
+            .chain(
+                self.lines
+                    .values()
+                    .chain(self.line_people.values())
+                    .flat_map(|m| m.keys()),
+            )
+            .filter(|k| speakers::needs_escape(k))
+            .map(String::as_str)
+            .collect();
+        if saved.is_empty() {
+            return Ok(());
+        }
+        for line in raw()?.as_ref().lines() {
+            let Some((_, range)) = split_line(line) else {
+                continue;
+            };
+            let token = &line[range];
+            let old = token.replace('_', " ");
+            if saved.contains(old.as_str()) && speakers::read_timed_label(token) != old {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "ambiguous legacy speaker",
+                ));
+            }
+        }
+        Ok(())
     }
     fn save(&mut self, folder: &Path) -> io::Result<()> {
         self.schema = self.write_schema();
@@ -163,6 +205,11 @@ impl Labels {
     /// Keeps whole-speaker names and matching cluster `person_id` links; drops line overrides.
     pub(crate) fn without_lines(dir: &Path, n: Option<&Strs>) -> io::Result<Option<Vec<u8>>> {
         let mut l = Self::read(dir)?;
+        l.check_legacy_tokens(|| {
+            load_pair(dir)
+                .map(|(raw, _)| raw)
+                .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))
+        })?;
         let new = n.map(|(r, c)| cluster_fps(r, c)).unwrap_or_default();
         if let Some((raw, rec)) = n {
             l.migrate_recorded_keys(&new, raw, rec);
@@ -611,6 +658,9 @@ fn change_target_in((state, hex): Dirs<'_>, (m, t, c, p): TargetEdit<'_>) -> Res
         io::ErrorKind::Unsupported => "Update Sidenote on this device to change speaker names.",
         _ => "Could not read this meeting's speaker names.",
     })?;
+    l.check_legacy_tokens(|| Ok(&raw)).map_err(
+        |_| "This transcript has ambiguous legacy speaker names. No changes were saved.",
+    )?;
     let (diff, clusters) = l.sync(&raw, &recorded);
     let (raw_lines, rec_lines) = (raw_lines(&raw, 1000), raw_lines(&recorded, 1000));
     let (lines, want) = ((&raw_lines[..], &rec_lines[..]), t.raw_speaker.as_deref());
@@ -822,6 +872,47 @@ mod tests {
             labels.cluster_fingerprints
         );
         assert!(regenerated.lines.is_empty() && regenerated.line_people.is_empty());
+    }
+
+    #[test]
+    fn marker_only_names_protect_both_writes_from_rollback() {
+        let raw = "[00:00:01] ~sn1~~sn1~Alice (English): One\n[00:00:02] Them (English): Two";
+        let mut f = Fixture::with_transcript(raw);
+        f.change("~sn1~Alice", Change::Everywhere("Asha".into()))
+            .unwrap();
+        assert_rollback_refuses_rename(&mut f);
+        let folder = f.meeting.folder.clone();
+        let pair = (raw.to_owned(), raw.to_owned());
+        let bytes = Labels::without_lines(&folder, Some(&pair))
+            .unwrap()
+            .unwrap();
+        fs::write(folder.join(FILE), bytes).unwrap();
+        assert_rollback_refuses_rename(&mut f);
+        assert_eq!(Labels::read(&folder).unwrap().names["~sn1~Alice"], "Asha");
+    }
+
+    #[test]
+    fn ambiguous_legacy_marker_refuses_unrelated_edits_and_regeneration() {
+        let raw = "[00:00:01] ~sn1~~sn1~Alice (English): One\n[00:00:02] Them (English): Two";
+        let mut f = Fixture::with_transcript(raw);
+        let saved = serde_json::json!({
+            "schema": 2, "names": {"~sn1~~sn1~Alice":"Asha"},
+            "people":{"~sn1~~sn1~Alice":"person-1"},
+            "line_people":{"1":{"~sn1~~sn1~Alice":"person-2"}}
+        });
+        fs::write(f.meeting.folder.join(FILE), saved.to_string()).unwrap();
+        assert_labels_unchanged(&mut f, |f| {
+            let err = f
+                .change("Them", Change::Everywhere("Mira".into()))
+                .unwrap_err();
+            assert!(err.contains("ambiguous legacy"));
+            assert_eq!(
+                Labels::without_lines(&f.meeting.folder, None)
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::InvalidData
+            );
+        });
     }
 
     #[test]

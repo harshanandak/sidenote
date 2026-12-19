@@ -136,10 +136,14 @@ impl SpeakerNames {
 
 const ESCAPED_LABEL: &str = "~sn1~";
 
+pub(super) fn needs_escape(name: &str) -> bool {
+    name.contains('_') || name.trim_start().starts_with(ESCAPED_LABEL)
+}
+
 /// Only marked tokens use escapes. Older transcripts put literal backslashes
 /// immediately before the underscore that represents a space.
 pub(super) fn timed_label(name: &str) -> String {
-    let escaped = name.contains('_') || name.trim_start().starts_with(ESCAPED_LABEL);
+    let escaped = needs_escape(name);
     let mut label = String::with_capacity(name.len());
     for word in name.split_whitespace() {
         if !label.is_empty() {
