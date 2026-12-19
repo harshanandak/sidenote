@@ -9,7 +9,7 @@ use crate::ui::kit::{
 use sidenote::core::speaker_labels::{self, Change, Words};
 use sidenote::core::{
     graph::{PersonCore, PersonName, key},
-    recognition::{ActionBand, DecisionKind, RecognitionCache},
+    recognition::{ActionBand, DecisionKind, RecognitionCache, ScoredSuggestion},
 };
 use std::ops::RangeInclusive;
 
@@ -68,7 +68,174 @@ pub(super) fn pressable_name(
         .on_press(move |s: &mut State| s.name_speaker(index, &shown, seconds.clone(), &trigger))
 }
 
+#[derive(Default)]
+pub(in crate::ui) struct Suggestions {
+    meeting: String,
+    rows: Vec<ScoredSuggestion>,
+    hint: Option<Hint>,
+}
+
+pub(super) struct Hint {
+    index: usize,
+    raw: String,
+    name: String,
+    second: u64,
+}
+
+fn eligible(r: &ScoredSuggestion, raw: &str) -> bool {
+    r.decision == DecisionKind::SpeakerTurn
+        && r.target_speaker.as_deref() == Some(raw)
+        && r.score >= 55
+        && matches!(r.band, ActionBand::Suggest | ActionBand::Picker)
+}
+
+fn first_unbound<'a>(
+    rows: &'a [ScoredSuggestion],
+    bound: &[(String, String)],
+) -> impl Iterator<Item = &'a str> {
+    let mut seen = std::collections::HashSet::new();
+    rows.iter().filter_map(move |r| {
+        let raw = r.target_speaker.as_deref()?;
+        (eligible(r, raw) && !bound.iter().any(|(id, _)| id == raw) && seen.insert(raw))
+            .then_some(raw)
+    })
+}
+
+fn unnamed(who: &str) -> bool {
+    matches!(who, "Them" | "Speaker")
+}
+
+pub(super) fn hint<'a>(s: &'a State, m: &Meeting) -> Option<&'a Hint> {
+    let data = &s.meeting_ui.suggestions;
+    let h = data.hint.as_ref()?;
+    let line = m.lines.get(h.index)?;
+    (m.device.is_none()
+        && data.meeting == m.id
+        && unnamed(&line.who)
+        && line.seconds == Some(h.second))
+    .then_some(h)
+}
+
+pub(super) fn suggestion_chip(s: &State, m: &Meeting, p: Palette) -> Option<El> {
+    let h = hint(s, m)?;
+    let (index, second, raw, id) = (h.index, h.second, h.raw.clone(), m.id.clone());
+    let label = format!("Maybe {}?", h.name);
+    Some(
+        pressable(name_chip(label.clone(), ChipVariant::Quiet, p))
+            .key("speaker-suggestion")
+            .label(label)
+            .hover(p.chip)
+            .on_press(move |s: &mut State| {
+                let Some(m) = s.current().filter(|m| m.id == id) else {
+                    return;
+                };
+                let Some(current) = hint(s, m) else { return };
+                if current.index != index || current.second != second || current.raw != raw {
+                    return;
+                }
+                let Some(t) = speaker_labels::line_target(m, index) else {
+                    return;
+                };
+                if t.raw_speaker.as_deref() == Some(raw.as_str())
+                    && speaker_labels::person_id(&m.folder, Some(second), Some(&raw), &t.shown)
+                        .is_none()
+                {
+                    s.name_speaker(index, &t.shown, Some(second..=second), "speaker-suggestion");
+                }
+            }),
+    )
+}
+
 impl State {
+    pub(in crate::ui) fn refresh_speaker_suggestions(&mut self) {
+        self.meeting_ui.suggestions = self
+            .current()
+            .filter(|m| m.device.is_none())
+            .map(|m| {
+                let mut rows = RecognitionCache::load(&core::state_dir())
+                    .ok()
+                    .and_then(|mut c| c.meetings.remove(&m.id))
+                    .unwrap_or_default();
+                rows.sort_by_key(|r| std::cmp::Reverse(r.score));
+                let hint = self.speaker_hint(m, &rows);
+                Suggestions {
+                    meeting: m.id.clone(),
+                    rows,
+                    hint,
+                }
+            })
+            .unwrap_or_default();
+    }
+
+    fn speaker_hint(&self, m: &Meeting, rows: &[ScoredSuggestion]) -> Option<Hint> {
+        if rows.is_empty() {
+            return None;
+        }
+        let text = core::file_reads::text(
+            &m.folder.join("english-transcript.md"),
+            core::live::ROLLING_MAX_BYTES,
+        )
+        .ok()?;
+        let lines = core::parse_transcript(&text);
+        let bound = speaker_labels::bound_speakers(&m.folder);
+        first_unbound(rows, &bound).find_map(|raw| {
+            let (index, second) = lines
+                .iter()
+                .enumerate()
+                .filter(|(_, l)| l.who == raw)
+                .find_map(|(index, _)| {
+                    let line = m.lines.get(index)?;
+                    let second = line.seconds?;
+                    (unnamed(&line.who)
+                        && speaker_labels::person_id(&m.folder, Some(second), Some(raw), &line.who)
+                            .is_none()
+                        && speaker_labels::line_target(m, index)?
+                            .raw_speaker
+                            .as_deref()
+                            == Some(raw))
+                    .then_some((index, second))
+                })?;
+            let (_, name, _) = self.ranked_for(rows, raw).into_iter().next()?;
+            Some(Hint {
+                index,
+                raw: raw.into(),
+                name,
+                second,
+            })
+        })
+    }
+
+    fn ranked_for(&self, rows: &[ScoredSuggestion], raw: &str) -> Vec<(String, String, String)> {
+        let mut ranked = Vec::new();
+        for r in rows.iter().filter(|r| eligible(r, raw)) {
+            let Some(id) = &r.candidate_person_id else {
+                continue;
+            };
+            let (id, conflict) = self.graph.resolve_person_id(id);
+            if conflict
+                || ranked.iter().any(|(other, _, _)| other == &id)
+                || self.graph.people.get(&id).is_some_and(|p| p.data.hidden)
+            {
+                continue;
+            }
+            let Some(name) = self.graph.person_names.get(&id) else {
+                continue;
+            };
+            ranked.push((
+                id,
+                name.data.display_name.clone(),
+                r.evidence
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| "Suggested match".into()),
+            ));
+            if ranked.len() == 3 {
+                break;
+            }
+        }
+        ranked
+    }
+
     fn name_speaker(
         &mut self,
         index: usize,
@@ -89,44 +256,12 @@ impl State {
             .as_ref()
             .and_then(|_| speaker_labels::line_target(m, index))
             .filter(|t| t.shown == shown);
-        let mut ranked = Vec::new();
-        if let Some(raw) = target.as_ref().and_then(|t| t.raw_speaker.as_deref())
-            && let Ok(mut cache) = RecognitionCache::load(&core::state_dir())
-            && let Some(rows) = cache.meetings.get_mut(&m.id)
-        {
-            rows.sort_by_key(|r| std::cmp::Reverse(r.score));
-            for r in rows.iter().filter(|r| {
-                r.decision == DecisionKind::SpeakerTurn
-                    && r.target_speaker.as_deref() == Some(raw)
-                    && r.score >= 55
-                    && matches!(r.band, ActionBand::Suggest | ActionBand::Picker)
-            }) {
-                let Some(id) = &r.candidate_person_id else {
-                    continue;
-                };
-                let (id, conflict) = self.graph.resolve_person_id(id);
-                if conflict
-                    || ranked.iter().any(|(other, _, _)| other == &id)
-                    || self.graph.people.get(&id).is_some_and(|p| p.data.hidden)
-                {
-                    continue;
-                }
-                let Some(name) = self.graph.person_names.get(&id) else {
-                    continue;
-                };
-                ranked.push((
-                    id,
-                    name.data.display_name.clone(),
-                    r.evidence
-                        .first()
-                        .cloned()
-                        .unwrap_or_else(|| "Suggested match".into()),
-                ));
-                if ranked.len() == 3 {
-                    break;
-                }
-            }
-        }
+        let ranked = target
+            .as_ref()
+            .and_then(|t| t.raw_speaker.as_deref())
+            .filter(|_| self.meeting_ui.suggestions.meeting == m.id)
+            .map(|raw| self.ranked_for(&self.meeting_ui.suggestions.rows, raw))
+            .unwrap_or_default();
         let you = shown == "You";
         let mut edit = TextEdit::new(if you || shown == "Them" { "" } else { shown });
         edit.focused = true;
@@ -176,10 +311,14 @@ impl State {
                 let Some(target) = &naming.target else { return };
                 speaker_labels::change_target(m, target, change, Some(id))
             }
-            None => speaker_labels::change(m, &naming.shown, naming.words, change),
+            None => match &naming.target {
+                Some(target) => speaker_labels::change_target(m, target, change, None),
+                None => speaker_labels::change(m, &naming.shown, naming.words, change),
+            },
         };
         match result {
             Ok(()) => {
+                self.meeting_ui.suggestions.hint = None;
                 self.meeting_ui.naming = None;
                 self.request_refresh();
                 let done = if reset {
@@ -478,5 +617,56 @@ pub(in crate::ui) fn scene(s: &mut State) {
                 ("fixture-2".into(), "Sam Lee".into(), "Roster alias".into()),
             ];
         }
+    }
+}
+
+pub(in crate::ui) fn scene_chip(s: &mut State) {
+    s.meeting_ui.tabs = false;
+    let m = &mut s.meetings[0];
+    m.lines =
+        core::parse_transcript("[00:00:02.000] Them (English): Let us review the launch plan.")
+            .into();
+    s.meeting_ui.suggestions = Suggestions {
+        meeting: m.id.clone(),
+        hint: Some(Hint {
+            index: 0,
+            raw: "s2".into(),
+            name: "Priya Rao".into(),
+            second: 2,
+        }),
+        ..Default::default()
+    };
+}
+
+#[cfg(test)]
+mod rail_tests {
+    use super::*;
+
+    #[test]
+    fn chip_skips_bound_and_ineligible_turns_and_keeps_raw_ids_separate() {
+        let row = |raw: &str, score, band| ScoredSuggestion {
+            decision: DecisionKind::SpeakerTurn,
+            target_speaker: Some(raw.into()),
+            candidate_key: raw.into(),
+            candidate_person_id: Some(format!("person-{raw}")),
+            candidate_name: None,
+            candidate_email: None,
+            candidate_org: None,
+            score,
+            band,
+            sources: vec![],
+            evidence: vec![],
+        };
+        let rows = [
+            row("s4", 100, ActionBand::Authoritative),
+            row("s5", 99, ActionBand::Suppressed),
+            row("s2", 90, ActionBand::Suggest),
+            row("s3", 55, ActionBand::Picker),
+            row("s6", 54, ActionBand::Suggest),
+        ];
+        let bound = vec![("s2".into(), "person-s2".into())];
+        assert_eq!(first_unbound(&rows, &bound).collect::<Vec<_>>(), ["s3"]);
+        assert_eq!(first_unbound(&rows, &[]).collect::<Vec<_>>(), ["s2", "s3"]);
+        assert!(!eligible(&rows[2], "s3"));
     }
 }
