@@ -119,6 +119,16 @@ impl From<&TaskItem> for TaskIdentity {
     }
 }
 
+fn list_row_key(task: &TaskItem) -> String {
+    if task.manual {
+        format!("{}-0", task.meeting_id)
+    } else if task.stable_id.is_empty() {
+        format!("{}-{}", task.meeting_id, task.index)
+    } else {
+        format!("{}-id-{}", task.meeting_id, task.stable_id)
+    }
+}
+
 type TickKey = (String, String, usize);
 
 fn tick_key(task: &TaskItem) -> TickKey {
@@ -229,6 +239,7 @@ pub struct TasksState {
     pub hovered: Option<RowId>,
     /// The selected row: moved with the keyboard, set by opening a task.
     pub cursor: Option<RowId>,
+    list_cursor: Option<TickKey>,
     pub keyboard: bool,
     /// Folded groups, by `TaskGroup::key`. Kept for this session only.
     pub collapsed: BTreeSet<String>,
@@ -359,6 +370,7 @@ impl TasksState {
             notice,
             hovered: None,
             cursor: None,
+            list_cursor: None,
             keyboard: false,
             collapsed: BTreeSet::new(),
             done_open: false,
@@ -496,6 +508,32 @@ impl TasksState {
     /// The task list changed: everything worked out from it is built again on next use.
     pub fn items_changed(&mut self) {
         self.items_rev += 1;
+        if self.layout == core::TasksLayout::List
+            && let Some(key) = &self.list_cursor
+            && self.cursor.is_some()
+        {
+            self.cursor = self
+                .task_by_key(key)
+                .map(|t| (t.meeting_id.clone(), t.index));
+        }
+    }
+
+    fn set_cursor(&mut self, id: &str, index: usize) {
+        self.cursor = Some((id.to_owned(), index));
+        self.list_cursor = if self.layout == core::TasksLayout::List {
+            self.item(id, index).map(tick_key)
+        } else {
+            None
+        };
+    }
+
+    fn cursor_key(&self) -> Option<String> {
+        let (id, index) = self.cursor.as_ref()?;
+        if self.layout == core::TasksLayout::Board {
+            Some(format!("{id}-{index}"))
+        } else {
+            self.item(id, *index).map(list_row_key)
+        }
     }
 
     pub(super) fn confirm_task_moves(&mut self) {
@@ -809,7 +847,7 @@ impl State {
         };
         let task = Box::new(self.effective(task));
         let on = !task.done;
-        self.tasks.cursor = Some((task.meeting_id.clone(), task.index));
+        self.tasks.set_cursor(&task.meeting_id, task.index);
         self.publish_checkbox(task, on, TickState::Pending);
     }
 
@@ -1281,7 +1319,7 @@ impl State {
         t.edit_title = display.clone();
         t.edit_description = description.clone();
         t.edit_failed = false;
-        t.cursor = Some((id.to_string(), index));
+        t.set_cursor(id, index);
         t.keyboard = true;
         t.panel = Some(Panel::Task((id.to_string(), index)));
         t.ui = PanelUi::default();
@@ -1575,7 +1613,7 @@ impl State {
                 self.tasks.panel = None;
                 self.tasks.ui = PanelUi::default();
                 self.tasks.inputs = PanelInputs::default();
-                self.tasks.cursor = Some((format!("{MANUAL}/{id}"), 0));
+                self.tasks.set_cursor(&format!("{MANUAL}/{id}"), 0);
                 self.tasks.keyboard = true;
                 self.rebuild_tasks();
                 self.pending_scroll = Some(PendingScroll {
@@ -1615,10 +1653,12 @@ impl State {
             return;
         }
         self.tasks.keyboard = true;
-        self.tasks.cursor = Some((id.clone(), index));
+        self.tasks.set_cursor(&id, index);
         // A card past the first page is not drawn yet. Draw it, then scroll to it.
         self.reveal_card(&id, index);
-        tx.scroll_into_view(format!("trow-{id}-{index}"));
+        if let Some(key) = self.tasks.cursor_key() {
+            tx.scroll_into_view(format!("trow-{key}"));
+        }
     }
 
     fn cursor_row(&self) -> Option<RowId> {
@@ -2308,7 +2348,8 @@ fn compact_meta(t: &TaskItem, today: NaiveDate, p: Palette) -> El {
 
 /// How much of the row the properties take, which depends on the room the list has.
 #[derive(Clone, Copy)]
-struct RowLayout {
+struct RowLayout<'a> {
+    selected: Option<&'a TaskItem>,
     /// The project column's width; zero hides it.
     project_w: f32,
     compact: bool,
@@ -2341,7 +2382,7 @@ fn task_tick_feedback(s: &State, task: &TaskItem, scope: &str, p: Palette) -> Op
     }
 }
 
-fn task_row(s: &State, t: &TaskItem, lay: RowLayout, p: Palette) -> El {
+fn task_row(s: &State, t: &TaskItem, lay: RowLayout<'_>, p: Palette) -> El {
     let shown = s.shown_card(t);
     let t = &*shown;
     let id = t.meeting_id.clone();
@@ -2350,7 +2391,10 @@ fn task_row(s: &State, t: &TaskItem, lay: RowLayout, p: Palette) -> El {
     let tasks = &s.tasks;
     let key = tick_key(t);
     let on = t.done;
-    let selected = matches!(&tasks.panel, Some(Panel::Task(r)) if Some(r) == me.as_ref());
+    let row_key = list_row_key(t);
+    let selected = lay
+        .selected
+        .is_some_and(|task| task.meeting_id == id && task.index == index);
     let at_cursor = tasks.keyboard && tasks.cursor == me && !selected;
     let hovered = tasks.hovered == me;
     let (mark, status_ink, status) = status_style(on, t.status, p);
@@ -2415,7 +2459,7 @@ fn task_row(s: &State, t: &TaskItem, lay: RowLayout, p: Palette) -> El {
         content
     };
     let open_title = pressable(content)
-        .key(format!("ttask-{id}-{index}"))
+        .key(format!("ttask-{row_key}"))
         .label(format!("Open the task: {}", t.task))
         .w_full()
         .min_w(0.0)
@@ -2479,7 +2523,7 @@ fn task_row(s: &State, t: &TaskItem, lay: RowLayout, p: Palette) -> El {
         .items_center()
         .gap(6.0)
         .px(6.0)
-        .key(format!("trow-{id}-{index}"))
+        .key(format!("trow-{row_key}"))
         .min_h(36.0)
         .py(if lay.compact { 4.0 } else { 0.0 })
         .radius(6.0)
@@ -2507,7 +2551,7 @@ fn task_row(s: &State, t: &TaskItem, lay: RowLayout, p: Palette) -> El {
     }
     let feedback = task_tick_feedback(s, t, "ttick", p);
     let mut out = col()
-        .key(format!("task-list-row-{id}-{index}"))
+        .key(format!("task-list-row-{row_key}"))
         .w_full()
         .child(line)
         .children(feedback.map(|line| {
@@ -2690,7 +2734,7 @@ fn group_header(s: &State, k: &Kit, g: &TaskGroup, n: usize, p: Palette) -> El {
     head
 }
 
-fn group_card(s: &State, k: &Kit, g: &TaskGroup, n: usize, lay: RowLayout, p: Palette) -> El {
+fn group_card(s: &State, k: &Kit, g: &TaskGroup, n: usize, lay: RowLayout<'_>, p: Palette) -> El {
     let mut card = col()
         .key(format!("tgroup-{n}"))
         .w_full()
@@ -3908,9 +3952,8 @@ fn panel(s: &State, k: &Kit, p: Palette, overlay: bool, layer: &mut Vec<El>) -> 
         )
         .focus_return(
             s.tasks
-                .cursor
-                .as_ref()
-                .map(|(id, index)| format!("ttask-{id}-{index}"))
+                .cursor_key()
+                .map(|key| format!("ttask-{key}"))
                 .unwrap_or_else(|| {
                     if s.tasks.items.is_empty() {
                         "tasks-empty-add".into()
@@ -4045,8 +4088,16 @@ fn list_column(
     } else {
         140.0
     };
-    let lay = RowLayout { project_w, compact };
     let board_mode = t.layout == core::TasksLayout::Board;
+    let lay = RowLayout {
+        project_w,
+        compact,
+        selected: if board_mode {
+            None
+        } else {
+            s.live_panel_task()
+        },
+    };
     let wide_board = board_mode && list_w >= board::WIDE_MIN;
     t.board_single.set(board_mode && !wide_board);
     let v = if board_mode {
@@ -4535,6 +4586,10 @@ impl State {
     pub(crate) fn save_layout(&mut self, layout: core::TasksLayout) -> std::io::Result<()> {
         if self.tasks.layout != layout {
             self.tasks.layout = layout;
+            self.tasks.list_cursor = None;
+            if let Some((id, index)) = self.tasks.cursor.clone() {
+                self.tasks.set_cursor(&id, index);
+            }
             self.tasks.close_menus();
             self.tasks.board_live = None;
         }
@@ -5275,7 +5330,10 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let (mut rt, hang_guard) = stored_tasks_page(root.path());
         let lock = block_task_store(root.path(), &format!("{MEETING}.json"));
-        let (first, neighbor) = (format!("ttask-{MEETING}-0"), format!("ttask-{MEETING}-1"));
+        let (first, neighbor) = (
+            format!("ttask-{MEETING}-id-first"),
+            format!("ttask-{MEETING}-id-neighbor"),
+        );
         tap_task_control(&mut rt, &first);
         tap_task_control(&mut rt, "pdone");
         drain_task_updates(&mut rt, hang_guard);
@@ -5419,7 +5477,7 @@ mod tests {
     fn closing_a_removed_tasks_panel_keeps_its_title_draft() {
         let root = tempfile::tempdir().unwrap();
         let (mut rt, hang_guard) = stored_tasks_page(root.path());
-        tap_task_control(&mut rt, &format!("ttask-{MEETING}-0"));
+        tap_task_control(&mut rt, &format!("ttask-{MEETING}-id-first"));
         tap_task_control(&mut rt, "ptitle");
         rt.update(|s, _| {
             s.tasks.inputs.title = TextEdit::new("Gather the first batch");
@@ -5455,7 +5513,7 @@ mod tests {
         assert!(!rt.state.tasks.edit_failed);
         assert!(rt.state.tasks.inputs.title.text.is_empty());
         assert!(rt.find("tasks-notice-dismiss").is_none());
-        tap_task_control(&mut rt, &format!("ttask-{MEETING}-0"));
+        tap_task_control(&mut rt, &format!("ttask-{MEETING}-id-neighbor"));
         assert_eq!(rt.state.panel_task().unwrap().stable_id, "neighbor");
     }
 
@@ -5463,7 +5521,11 @@ mod tests {
     fn reordered_task_panel_applies_title_save_and_failure() {
         let root = tempfile::tempdir().unwrap();
         let (mut rt, hang_guard) = stored_tasks_page(root.path());
-        tap_task_control(&mut rt, &format!("ttask-{MEETING}-0"));
+        let title = format!("ttask-{MEETING}-id-first");
+        tap_task_control(&mut rt, &title);
+        rt.update(|_, tx| tx.focus(&title, true));
+        rt.frame(0.0);
+        assert!(task_element(&rt, &title).focused);
         rt.update(|s, _| {
             let meeting = &mut s.meetings[0];
             meeting.summary.todo.swap(0, 1);
@@ -5475,6 +5537,18 @@ mod tests {
             s.rebuild_tasks();
         });
         drain_task_updates(&mut rt, hang_guard);
+
+        let opened = rt.state.panel_task().unwrap();
+        assert_eq!(opened.stable_id, "first");
+        assert_eq!(opened.index, 1);
+        assert_eq!(rt.state.cursor_row(), Some((MEETING.into(), 1)));
+        assert!(task_element(&rt, &title).focused);
+        let selected = task_element(&rt, &format!("trow-{MEETING}-id-first"));
+        assert_eq!(selected.fill, super::super::theme::palette(true).sel);
+        assert_ne!(
+            task_element(&rt, &format!("trow-{MEETING}-id-neighbor")).fill,
+            selected.fill
+        );
 
         tap_task_control(&mut rt, "ptitle");
         rt.update(|s, _| s.tasks.inputs.title = TextEdit::new("Gather samples"));
@@ -5808,7 +5882,7 @@ mod tests {
         rt.settle_all();
         rt.frame(0.0);
         assert!(rt.find("tasks-panel").is_some() && rt.find(&key).is_none());
-        let button = task_element(&rt, &format!("ttask-{MEETING}-0"));
+        let button = task_element(&rt, &format!("ttask-{MEETING}-id-first"));
         let elements = rt.elements();
         let [title, status, conflict] =
             ["Collect samples", "In review", "2 versions"].map(|text| {
