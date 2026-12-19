@@ -20,14 +20,84 @@ pub struct SearchHit {
     pub source: SearchSource,
     pub snippet: Snippet,
 }
+fn find_ascii_ci(haystack: &[u8], needle_lower: &[u8]) -> Option<usize> {
+    let needle_len = needle_lower.len();
+    if needle_len == 0 {
+        return Some(0);
+    }
+    if needle_len > haystack.len() {
+        return None;
+    }
+    let first = needle_lower[0];
+    if needle_len == 1 {
+        return haystack
+            .iter()
+            .position(|byte| byte.to_ascii_lowercase() == first);
+    }
+    let last_idx = needle_len - 1;
+    let last = needle_lower[last_idx];
+    let middle = &needle_lower[1..last_idx];
+    let limit = haystack.len() - needle_len;
+    for index in 0..=limit {
+        if haystack[index].to_ascii_lowercase() == first
+            && haystack[index + last_idx].to_ascii_lowercase() == last
+            && haystack[index + 1..index + last_idx].eq_ignore_ascii_case(middle)
+        {
+            return Some(index);
+        }
+    }
+    None
+}
+
+fn ascii_snippet(text: &str, needle_lower: &[u8], first_at: usize) -> Snippet {
+    let first_end = first_at + needle_lower.len();
+    let start = first_at.saturating_sub(35);
+    let end = (first_end + 85).min(text.len());
+    let prefix = if start > 0 { "..." } else { "" };
+    let suffix = if end < text.len() { "..." } else { "" };
+    let mut snippet = String::with_capacity(prefix.len() + (end - start) + suffix.len());
+    snippet.push_str(prefix);
+    snippet.push_str(&text[start..end]);
+    snippet.push_str(suffix);
+    let mut matches = vec![first_at - start + prefix.len()..first_end - start + prefix.len()];
+    let window = &text.as_bytes()[..end];
+    let mut pos = first_end;
+    while let Some(rel) = find_ascii_ci(&window[pos..], needle_lower) {
+        let at = pos + rel;
+        let match_end = at + needle_lower.len();
+        matches.push(at - start + prefix.len()..match_end - start + prefix.len());
+        pos = match_end;
+    }
+    Snippet {
+        text: snippet,
+        matches,
+    }
+}
+
 /// Case-insensitive matching with ranges in the original UTF-8 string.
 pub fn match_ranges(text: &str, query: &str) -> Vec<Range<usize>> {
     let query = super::knowledge_index::fold(query.trim());
     if query.is_empty() {
         return Vec::new();
     }
-    let mut folded = String::new();
-    let mut originals = Vec::new();
+    if text.is_ascii() {
+        if !query.is_ascii() {
+            return Vec::new();
+        }
+        let haystack = text.as_bytes();
+        let needle = query.as_bytes();
+        let mut ranges = Vec::new();
+        let mut pos = 0;
+        while let Some(rel) = find_ascii_ci(&haystack[pos..], needle) {
+            let at = pos + rel;
+            let end = at + needle.len();
+            ranges.push(at..end);
+            pos = end;
+        }
+        return ranges;
+    }
+    let mut folded = String::with_capacity(text.len());
+    let mut originals = Vec::with_capacity(text.len());
     for (at, ch) in text.char_indices() {
         for lower in ch.to_lowercase() {
             folded.push(if lower == '\u{3c2}' { '\u{3c3}' } else { lower });
@@ -47,6 +117,27 @@ pub fn match_ranges(text: &str, query: &str) -> Vec<Range<usize>> {
     ranges
 }
 pub fn make_snippet(text: &str, query: &str) -> Snippet {
+    if text.is_ascii() {
+        let trimmed = query.trim();
+        let needle = if trimmed.is_ascii() {
+            trimmed.to_ascii_lowercase()
+        } else {
+            super::knowledge_index::fold(trimmed)
+        };
+        if needle.is_empty() || !needle.is_ascii() {
+            return Snippet {
+                text: text[..text.len().min(140)].to_owned(),
+                matches: Vec::new(),
+            };
+        }
+        return match find_ascii_ci(text.as_bytes(), needle.as_bytes()) {
+            Some(first_at) => ascii_snippet(text, needle.as_bytes(), first_at),
+            None => Snippet {
+                text: text[..text.len().min(140)].to_owned(),
+                matches: Vec::new(),
+            },
+        };
+    }
     snippet_with_ranges(text, match_ranges(text, query))
 }
 fn snippet_with_ranges(text: &str, ranges: Vec<Range<usize>>) -> Snippet {
@@ -101,19 +192,53 @@ impl Meeting {
             )))
     }
 
+    fn find_hit(&self, query: &str, lowercase: &str, ascii_query: bool) -> Option<SearchHit> {
+        if lowercase.is_empty() {
+            let (text, source) = self.search_fields().next()?;
+            return Some(SearchHit {
+                meeting_id: self.id.clone(),
+                source,
+                snippet: snippet_with_ranges(text, Vec::new()),
+            });
+        }
+        let (source, snippet) = self.search_fields().find_map(|(text, source)| {
+            if text.is_ascii() {
+                if !ascii_query {
+                    return None;
+                }
+                let first_at = find_ascii_ci(text.as_bytes(), lowercase.as_bytes())?;
+                return Some((source, ascii_snippet(text, lowercase.as_bytes(), first_at)));
+            }
+            let lowered = text.to_lowercase();
+            if !lowered.contains(lowercase) {
+                return None;
+            }
+            let snippet = if text.eq_ignore_ascii_case(&lowered)
+                && !lowercase.contains(['\u{3c2}', '\u{3c3}'])
+            {
+                let ranges = lowered
+                    .match_indices(lowercase)
+                    .map(|(start, hit)| start..start + hit.len())
+                    .collect();
+                snippet_with_ranges(text, ranges)
+            } else {
+                make_snippet(text, query)
+            };
+            Some((source, snippet))
+        })?;
+        Some(SearchHit {
+            meeting_id: self.id.clone(),
+            source,
+            snippet,
+        })
+    }
+
     pub fn search_hit(&self, query: &str) -> Option<SearchHit> {
         let q = query.trim().to_lowercase();
         if !self.search.contains(&q) {
             return None;
         }
-        let found = self
-            .search_fields()
-            .find(|(text, _)| text.to_lowercase().contains(&q))?;
-        Some(SearchHit {
-            meeting_id: self.id.clone(),
-            source: found.1,
-            snippet: make_snippet(found.0, query),
-        })
+        self.find_hit(query, &q, q.is_ascii())
     }
 }
 pub fn search(meetings: &[Meeting], query: &str) -> Vec<SearchHit> {
@@ -159,21 +284,36 @@ fn bigram(first: u8, second: u8) -> (usize, u64) {
     )
 }
 
+fn trigram(first: u8, second: u8, third: u8) -> (usize, u64) {
+    let hash = (usize::from(first) * 251 + usize::from(second)) * 251 + usize::from(third);
+    ((hash >> 6) & 127, 1 << (hash & 63))
+}
+
 fn required_grams(lowercase: &str) -> Vec<(usize, u64)> {
     match *lowercase.as_bytes() {
+        [] => Vec::new(),
         [byte] => vec![unigram(byte)],
         [first, second] => vec![bigram(first, second)],
-        _ => trigrams(lowercase).collect(),
+        _ => {
+            let mut required: Vec<(usize, u64)> = Vec::new();
+            for (word, bit) in trigrams(lowercase) {
+                if let Some((_, mask)) = required.iter_mut().find(|(existing, _)| *existing == word)
+                {
+                    *mask |= bit;
+                } else {
+                    required.push((word, bit));
+                }
+            }
+            required
+        }
     }
 }
 
 // A hash collision only admits an extra candidate for the exact substring test.
 fn trigrams(text: &str) -> impl Iterator<Item = (usize, u64)> + '_ {
-    text.as_bytes().windows(3).map(|bytes| {
-        let hash =
-            (usize::from(bytes[0]) * 251 + usize::from(bytes[1])) * 251 + usize::from(bytes[2]);
-        ((hash >> 6) & 127, 1 << (hash & 63))
-    })
+    text.as_bytes()
+        .windows(3)
+        .map(|bytes| trigram(bytes[0], bytes[1], bytes[2]))
 }
 
 impl SearchIndex {
@@ -183,19 +323,31 @@ impl SearchIndex {
             .map(|meeting| {
                 let mut short = [0; UNIGRAM_WORDS + BIGRAM_WORDS];
                 let mut long = [0; 128];
-                // Both signatures use the same lowercase cache as linear search.
-                // Folding individual fields here could disagree with its Unicode casing.
                 let bytes = meeting.search.as_bytes();
-                for &byte in bytes {
-                    let (word, bit) = unigram(byte);
+                if let Some(&first) = bytes.first() {
+                    let (word, bit) = unigram(first);
                     short[word] |= bit;
                 }
-                for pair in bytes.windows(2) {
-                    let (word, bit) = bigram(pair[0], pair[1]);
+                if bytes.len() >= 2 {
+                    let (first, second) = (bytes[0], bytes[1]);
+                    let (word, bit) = unigram(second);
+                    short[word] |= bit;
+                    let (word, bit) = bigram(first, second);
                     short[word] |= bit;
                 }
-                for (word, bit) in trigrams(&meeting.search) {
-                    long[word] |= bit;
+                if bytes.len() >= 3 {
+                    let mut prev2 = bytes[0];
+                    let mut prev1 = bytes[1];
+                    for &byte in &bytes[2..] {
+                        let (word, bit) = unigram(byte);
+                        short[word] |= bit;
+                        let (word, bit) = bigram(prev1, byte);
+                        short[word] |= bit;
+                        let (word, bit) = trigram(prev2, prev1, byte);
+                        long[word] |= bit;
+                        prev2 = prev1;
+                        prev1 = byte;
+                    }
                 }
                 DocumentGrams { short, long }
             })
@@ -214,12 +366,14 @@ impl SearchIndex {
     /// Matches are computed as the iterator advances, in catalog order.
     pub fn query<'a>(&'a self, query: &'a str) -> SearchQuery<'a> {
         let lowercase = query.trim().to_lowercase();
+        let ascii_query = lowercase.is_ascii();
         SearchQuery {
             index: self,
             documents: 0..self.documents.len(),
             query,
             required: required_grams(&lowercase),
             lowercase,
+            ascii_query,
         }
     }
 }
@@ -229,6 +383,7 @@ pub struct SearchQuery<'a> {
     documents: Range<usize>,
     query: &'a str,
     lowercase: String,
+    ascii_query: bool,
     required: Vec<(usize, u64)>,
 }
 
@@ -251,36 +406,15 @@ impl Iterator for SearchQuery<'_> {
             } else {
                 &document.long
             };
-            if self.required.iter().any(|&(word, bit)| signature[word] & bit == 0)
-                // A unigram hit is exact for the cache. Hashed hits still need verification.
+            if self
+                .required
+                .iter()
+                .any(|&(word, mask)| signature[word] & mask != mask)
                 || (self.lowercase.len() >= 2 && !meeting.search.contains(&self.lowercase))
             {
                 return None;
             }
-            let (text, source, lowercase) =
-                meeting.search_fields().find_map(|(text, source)| {
-                    if text.len() < self.lowercase.len() && text.is_ascii() {
-                        return None;
-                    }
-                    let lowercase = text.to_lowercase();
-                    lowercase
-                        .contains(&self.lowercase)
-                        .then_some((text, source, lowercase))
-                })?;
-            // ASCII-only casing differences preserve byte offsets.
-            let snippet = if !self.lowercase.is_empty() && text.eq_ignore_ascii_case(&lowercase) {
-                let ranges = lowercase
-                    .match_indices(&self.lowercase)
-                    .map(|(start, hit)| start..start + hit.len());
-                snippet_with_ranges(text, ranges.collect())
-            } else {
-                make_snippet(text, self.query)
-            };
-            Some(SearchHit {
-                meeting_id: meeting.id.clone(),
-                source,
-                snippet,
-            })
+            meeting.find_hit(self.query, &self.lowercase, self.ascii_query)
         })
     }
 }

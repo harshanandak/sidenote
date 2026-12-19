@@ -430,3 +430,119 @@ fn final_sigma_preserves_original_ranges() {
         assert_eq!(ranges[0], 0..body.len());
     }
 }
+
+#[test]
+fn ascii_fast_path_matches_reference_ranges_and_snippet_boundaries() {
+    for lead in [0, 34, 35, 36, 50] {
+        for trail in [0, 84, 85, 86, 120] {
+            let body = format!(
+                "{}Target{}target{}",
+                "a".repeat(lead),
+                "b".repeat(10),
+                "c".repeat(trail)
+            );
+            let ranges = super::match_ranges(&body, "TARGET");
+            assert_eq!(ranges, [lead..lead + 6, lead + 16..lead + 22]);
+            let expected = super::snippet_with_ranges(&body, ranges);
+            assert_eq!(super::make_snippet(&body, "TARGET"), expected);
+        }
+    }
+    assert_eq!(super::match_ranges("AaAaA", "aA"), [0..2, 2..4]);
+    assert_eq!(super::match_ranges("300 K", "\u{212a}"), [4..5]);
+    assert_eq!(
+        super::make_snippet("300 K", "\u{212a}"),
+        super::Snippet {
+            text: "300 K".into(),
+            matches: vec![4..5],
+        }
+    );
+    assert!(super::match_ranges("plain ascii body", "café").is_empty());
+    let long_ascii = "x".repeat(200);
+    let empty_hit = super::make_snippet(&long_ascii, "  ");
+    assert_eq!(empty_hit.text.len(), 140);
+    assert!(empty_hit.matches.is_empty());
+    let miss_hit = super::make_snippet(&long_ascii, "café");
+    assert_eq!(miss_hit.text.len(), 140);
+    assert!(miss_hit.matches.is_empty());
+}
+
+#[test]
+fn single_pass_grams_handle_short_lengths_and_repeated_trigrams() {
+    let mut empty = meeting("empty", "", "", "", "", "");
+    empty.search.clear();
+    let mut one = meeting("one", "x", "", "", "", "");
+    one.search = "x".into();
+    let mut two = meeting("two", "xy", "", "", "", "");
+    two.search = "xy".into();
+    let meetings = Arc::new(vec![
+        empty,
+        one,
+        two,
+        meeting("three", "xyz", "", "", "", ""),
+        meeting("repeat", "Meeting", "", "abABabABab", "", ""),
+        meeting("kelvin", "Room 300 K", "", "", "", ""),
+    ]);
+    let index = SearchIndex::from_meetings(Arc::clone(&meetings), VERSION);
+    for query in ["x", "xy", "xyz", "ababab", "\u{212a}", "missing"] {
+        let expected = search(&meetings, query);
+        let actual: Vec<_> = index.query(query).collect();
+        assert_eq!(actual.len(), expected.len(), "{query:?}");
+        for (left, right) in actual.iter().zip(&expected) {
+            assert_eq!(left.meeting_id, right.meeting_id, "{query:?}");
+            assert_eq!(left.source, right.source, "{query:?}");
+            assert_eq!(left.snippet, right.snippet, "{query:?}");
+        }
+    }
+    let query = index.query("abababab");
+    assert!(query.required.len() <= 2);
+}
+
+#[test]
+fn ascii_and_unicode_corpus_search_matches_linear_search() {
+    let meetings = Arc::new(
+        (0..128)
+            .map(|id| {
+                let raw = (0..64)
+                    .map(|line| {
+                        let marker = if id % 9 == 0 && line == 50 {
+                            "CheckPoint"
+                        } else if id % 17 == 0 && line == 40 {
+                            "Résumé"
+                        } else {
+                            "status"
+                        };
+                        format!("{line:03} speaker discussed {marker} and follow up actions")
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                meeting(
+                    &id.to_string(),
+                    &format!("Weekly Sync {id:03}"),
+                    "",
+                    "",
+                    &raw,
+                    &raw,
+                )
+            })
+            .collect::<Vec<_>>(),
+    );
+    let build_start = Instant::now();
+    let index = SearchIndex::from_meetings(Arc::clone(&meetings), VERSION);
+    let build_elapsed = build_start.elapsed();
+    for query in ["checkpoint", "CH", "c", "résumé", "weekly sync 042"] {
+        let query_start = Instant::now();
+        let actual: Vec<_> = index.query(query).collect();
+        let query_elapsed = query_start.elapsed();
+        let expected = search(&meetings, query);
+        assert_eq!(actual.len(), expected.len(), "{query:?}");
+        for (left, right) in actual.iter().zip(&expected) {
+            assert_eq!(left.meeting_id, right.meeting_id, "{query:?}");
+            assert_eq!(left.source, right.source, "{query:?}");
+            assert_eq!(left.snippet, right.snippet, "{query:?}");
+        }
+        eprintln!(
+            "search_hot_path: query={query:?} hits={} build={build_elapsed:?} query_time={query_elapsed:?}",
+            actual.len()
+        );
+    }
+}
