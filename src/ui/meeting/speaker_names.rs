@@ -308,7 +308,10 @@ impl State {
                 let Some(target) = &naming.target else { return };
                 speaker_labels::change_target(m, target, change, Some(id))
             }
-            None => speaker_labels::change(m, &naming.shown, naming.words, change),
+            None => match &naming.target {
+                Some(target) => speaker_labels::change_target(m, target, change, None),
+                None => speaker_labels::change(m, &naming.shown, naming.words, change),
+            },
         };
         match result {
             Ok(()) => {
