@@ -92,10 +92,8 @@ fn notes_fact(s: &State, m: &Meeting, p: Palette) -> Option<El> {
         (Some(Phase::Recording), _) => return None,
         (Some(Phase::Paused), _) => ("Paused", p.warn, p.ink),
         (_, Some(job)) if notes_status::is_failure(&job.state) => {
-            let label = if matches!(job.state, JobState::BackendError { .. })
-                || matches!(job.request, Some(Request::SortAgain | Request::RedoTasks))
-            {
-                notes_status::meeting_job_label(job)
+            let label = if matches!(job.request, Some(Request::SortAgain | Request::RedoTasks)) {
+                notes_status::job_label(job)
             } else {
                 "Notes failed"
             };
@@ -2293,7 +2291,6 @@ mod tests {
                 "Task sorting failed",
                 true,
             ),
-            (r#"{"state":"backend_error"}"#, "Summary failed", true),
             (
                 r#"{"state":"backend_error","request":"redo_tasks"}"#,
                 "Summary failed",

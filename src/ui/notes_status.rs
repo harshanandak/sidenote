@@ -142,9 +142,21 @@ pub fn visible_copy(
     Some((job_label(job), summary_message(job, selected)))
 }
 
+fn task_error_label(retry: bool) -> &'static str {
+    if retry {
+        "Task retry scheduled"
+    } else {
+        "Task sorting failed"
+    }
+}
+
 pub(in crate::ui) fn job_label(job: &Job) -> &'static str {
     if job.waiting_for_transcript() {
         "Waiting for the transcript"
+    } else if let (Some(Request::SortAgain), JobState::BackendError { next_try_ms, .. }) =
+        (job.request, &job.state)
+    {
+        task_error_label(next_try_ms.is_some())
     } else {
         label(&job.state)
     }
@@ -274,25 +286,10 @@ fn meeting_phase(s: &State, m: &Meeting) -> Phase {
 pub fn list_label(job: &Job) -> Option<&'static str> {
     match job.state {
         JobState::Done { .. } => visible_copy(job, None, false).map(|(title, _)| title),
-        JobState::BackendError { next_try_ms, .. } => {
-            let tasks = matches!(job.request, Some(Request::SortAgain | Request::RedoTasks));
-            Some(match (tasks, next_try_ms.is_some()) {
-                (true, true) => "Task retry scheduled",
-                (true, false) => "Task sorting failed",
-                (false, true) => "Summary retry scheduled",
-                (false, false) => "Summary failed",
-            })
+        JobState::BackendError { next_try_ms, .. } if job.request == Some(Request::RedoTasks) => {
+            Some(task_error_label(next_try_ms.is_some()))
         }
         _ => Some(job_label(job)),
-    }
-}
-
-pub(super) fn meeting_job_label(job: &Job) -> &'static str {
-    if job.request == Some(Request::SortAgain) && matches!(job.state, JobState::BackendError { .. })
-    {
-        list_label(job).unwrap_or_else(|| job_label(job))
-    } else {
-        job_label(job)
     }
 }
 
@@ -515,7 +512,7 @@ fn banner_with(s: &State, id: &str, job: &Job, p: Palette, show_engine: bool) ->
         let title = if matches!(job.state, JobState::Done { fallback: true, .. }) {
             "Summary used default instructions"
         } else {
-            meeting_job_label(job)
+            job_label(job)
         };
         (title, summary_message(job, selected))
     };
