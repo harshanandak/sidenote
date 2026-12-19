@@ -526,6 +526,10 @@ impl State {
 
     /// The full report of one day, from its entry in the Diary.
     pub fn open_report(&mut self, date: NaiveDate) {
+        // The embedded Home timeline can open a report before entering Check.
+        if self.page() == super::nav::Page::Home {
+            self.check_open = true;
+        }
         self.pick_check(date);
         self.check.report_open = true;
     }

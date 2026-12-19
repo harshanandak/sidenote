@@ -377,10 +377,10 @@ fn recording_clock_stays_visible_on_the_live_page() {
         "nav-people",
         "view-memory",
         "nav-annotations",
-        "view-check",
     ] {
         assert!(rt.find(place).is_some(), "missing {place}");
     }
+    assert!(rt.find("view-check").is_none());
     tap(&mut rt, "nav-collapse");
     assert!(rt.find("nav-meetings").is_none());
 }

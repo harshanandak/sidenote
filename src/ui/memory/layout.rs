@@ -738,7 +738,10 @@ mod tests {
         check_view(&mut rt, "Accepted", &[]);
         check_view(&mut rt, "All", &["sample"]);
 
-        click(&mut rt, "view-check");
+        rt.update(|s, _| s.open_check());
+        rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(0.0);
         let date = parse_day(SAVED_AT).unwrap();
         click(&mut rt, &format!("diary-fold-{date}:outcomes"));
         press(&mut rt, &format!("diary-memory-{date}-saved"));
