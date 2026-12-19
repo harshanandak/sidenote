@@ -916,3 +916,92 @@ fn bracketed_emails_are_canonical_and_cues_keep_original_offsets() {
     assert!(intro.iter().any(|s| s.decision == DecisionKind::SpeakerTurn
         && s.candidate_name.as_deref() == Some("Priya Nair")));
 }
+
+fn duplicate_names() -> GraphSnapshot {
+    let mut graph = GraphSnapshot::default();
+    for (id, name) in [("p1", "Priya Nair"), ("p2", "PRIYA NAIR")] {
+        graph.person_names.insert(
+            id.into(),
+            reg(PersonName {
+                display_name: name.into(),
+                locked: false,
+                updated_at: String::new(),
+            }),
+        );
+    }
+    graph
+}
+
+#[test]
+fn identical_normalized_names_suggest_a_merge() {
+    let pairs = fuzzy_merge_suggestions(&duplicate_names());
+    assert_eq!(pairs.len(), 1);
+    assert_ne!(pairs[0].left_person_id, pairs[0].right_person_id);
+}
+
+#[test]
+fn ambiguous_explicit_binding_is_not_authoritative() {
+    let root = tempfile::tempdir().unwrap();
+    let m = make_meeting(root.path(), "200-2");
+    let graph = duplicate_names();
+    let aff = Affiliations::default();
+    let domains = BTreeMap::new();
+    let orgs = OrgsSnapshot::default();
+    let ctx = SignalContext {
+        graph: &graph,
+        affiliations: &aff,
+        org_domains: &domains,
+        orgs: &orgs,
+    };
+
+    let signal = sig(
+        "hex_manifest",
+        DecisionKind::SpeakerTurn,
+        SignalKind::ExplicitSpeakerBinding,
+        Some("s1"),
+        Some("Priya Nair"),
+        None,
+    );
+    let rows = score_meeting(&m, &[signal], &ctx);
+    assert!(rows[0].candidate_person_id.is_none());
+    assert_ne!(rows[0].band, ActionBand::Authoritative);
+}
+
+#[test]
+fn merged_source_dismissal_suppresses_canonical_candidate() {
+    let root = tempfile::tempdir().unwrap();
+    let m = make_meeting(root.path(), "200-2");
+    let mut graph = duplicate_names();
+    graph.merges.insert(
+        "p2".into(),
+        reg(PersonMerge {
+            into_person_id: "p1".into(),
+            op_id: "merge".into(),
+            active: true,
+            updated_at: String::new(),
+        }),
+    );
+    let mid = crate::core::graph::meeting_identity(&m).unwrap();
+    graph.links.people.insert(
+        format!("{mid}:p2"),
+        reg(MeetingPersonLink {
+            state: ParticipantState::Dismissed,
+            locked: true,
+            updated_at: String::new(),
+        }),
+    );
+    let aff = Affiliations::default();
+    let domains = BTreeMap::new();
+    let orgs = OrgsSnapshot::default();
+    let ctx = SignalContext {
+        graph: &graph,
+        affiliations: &aff,
+        org_domains: &domains,
+        orgs: &orgs,
+    };
+
+    let rows = score_meeting(&m, &StubSource.extract(&m, &ctx), &ctx);
+    assert_eq!(rows[0].candidate_person_id.as_deref(), Some("p1"));
+    assert!(rows[0].score >= 55);
+    assert_eq!(rows[0].band, ActionBand::Suppressed);
+}
