@@ -86,7 +86,10 @@ fn eligible(r: &ScoredSuggestion, raw: &str) -> bool {
     r.decision == DecisionKind::SpeakerTurn
         && r.target_speaker.as_deref() == Some(raw)
         && r.score >= 55
-        && matches!(r.band, ActionBand::Suggest | ActionBand::Picker)
+        && matches!(
+            r.band,
+            ActionBand::Suggest | ActionBand::Picker | ActionBand::AutoLinked
+        )
 }
 
 fn first_unbound<'a>(
@@ -663,10 +666,17 @@ mod rail_tests {
             row("s2", 90, ActionBand::Suggest),
             row("s3", 55, ActionBand::Picker),
             row("s6", 54, ActionBand::Suggest),
+            row("s7", 96, ActionBand::AutoLinked),
         ];
         let bound = vec![("s2".into(), "person-s2".into())];
-        assert_eq!(first_unbound(&rows, &bound).collect::<Vec<_>>(), ["s3"]);
-        assert_eq!(first_unbound(&rows, &[]).collect::<Vec<_>>(), ["s2", "s3"]);
+        assert_eq!(
+            first_unbound(&rows, &bound).collect::<Vec<_>>(),
+            ["s3", "s7"]
+        );
+        assert_eq!(
+            first_unbound(&rows, &[]).collect::<Vec<_>>(),
+            ["s2", "s3", "s7"]
+        );
         assert!(!eligible(&rows[2], "s3"));
     }
 }
