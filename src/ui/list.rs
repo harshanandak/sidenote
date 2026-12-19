@@ -827,6 +827,9 @@ fn new_note(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
     };
     let trigger = menu_trigger(control, open, p, |s| {
         let same = s.more_menu.as_deref() == Some(NEW_MENU);
+        if !same {
+            s.probe_annotation_recording();
+        }
         s.more_menu = (!same).then(|| NEW_MENU.to_string());
     });
     if open {
@@ -836,11 +839,22 @@ fn new_note(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
                 s.more_menu = None;
                 super::nav::start_meeting_key(s, tx);
             });
+        let mut actions = col().child(meeting);
+        if s.can_start_annotation() {
+            actions = actions.child(
+                menu_row("Annotate the screen", p, None, None, None)
+                    .key("notes-new-annotation")
+                    .on_press(|s: &mut State| {
+                        s.more_menu = None;
+                        s.start_annotation();
+                    }),
+            );
+        }
         menu_surface(
             k,
             p,
             layer,
-            col().child(meeting),
+            actions,
             (NEW_MENU, "notes-new", Side::Bottom, Align::End, 240.0),
             |s| s.more_menu = None,
         );
@@ -2362,6 +2376,28 @@ mod tests {
                 .collect();
             assert_eq!(labels, ["New meeting"]);
         }
+    }
+
+    #[test]
+    fn new_note_annotation() {
+        crate::test_paths::isolate();
+        let mut state = home_state(trio_meetings());
+        state.config.features.annotations = true;
+        state.hex.status = Some(Ok(crate::ui::ask_switch_tests::hex_engine_recording()));
+        state.annotation_recording_available();
+        let mut rt = render_home(state, 1320.0);
+        tap(&mut rt, "notes-new");
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.text.as_deref() == Some("Annotate the screen"))
+        );
+        assert!(!rt.state.annotation_record_busy());
+        tap(&mut rt, "notes-new-annotation");
+        assert!(rt.state.more_menu.is_none());
+        assert!(rt.state.annotation_record_busy());
+        tap(&mut rt, "notes-new");
+        assert!(rt.find("notes-new-annotation").is_none());
     }
 
     #[test]
