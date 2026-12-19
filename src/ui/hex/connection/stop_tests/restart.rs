@@ -303,6 +303,40 @@ restart_test!(transient_status_and_an_empty_wire_id_allow_recovery, {
     assert_recovered(&mut state, &meeting.id);
 });
 
+restart_test!(retired_resume_releases_the_shown_session, {
+    let (_api, mut state) = restart_fixture();
+    let meeting = owned();
+    let root = core::state_dir();
+    let mut resume = saved(&meeting.id);
+    resume.pause(&root).unwrap();
+    resume.pending_start_ms = Some(200_000);
+    resume.save(&root).unwrap();
+    state.parts_sync();
+    assert_eq!(
+        state
+            .live
+            .as_ref()
+            .unwrap()
+            .session
+            .as_ref()
+            .unwrap()
+            .pending_start_ms,
+        Some(200_000)
+    );
+    manifest("200500-2", 200_500, "complete");
+    manifest("201000-3", 201_000, "complete");
+    assert!(!parts::held_in(&root, &core::meetings_dir(), "200500-2").unwrap());
+    assert_eq!(saved(&meeting.id).pending_start_ms, None);
+
+    state.parts_sync();
+    let live = state.live.as_ref().unwrap();
+    let shown = live.session.as_ref().unwrap();
+    assert_eq!(shown.id, meeting.id);
+    assert_eq!(shown.pending_start_ms, None);
+    assert_eq!(live.phase, Phase::Paused);
+    assert!(!state.pending_recording_start());
+});
+
 restart_test!(failed_save_keeps_both_phases_paused_and_allows_retry, {
     let (api, mut state) = restart_fixture();
     let meeting = owned();

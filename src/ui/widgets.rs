@@ -7,7 +7,9 @@ pub(super) use page::{
     reading_screen_header_gutter, screen_header, screen_header_gutter, shell_is_wide,
     wide_page_shell,
 };
-pub(super) use pane::{ASK_HEIGHT, ORDINARY_ASK_WIDTH, pane_edge, pane_layout, pane_open};
+pub(super) use pane::{
+    ASK_HEIGHT, ORDINARY_ASK_WIDTH, PANE_WIDTH, pane_edge, pane_layout, pane_open,
+};
 #[cfg(test)]
 pub use pane::{PaneLayout, PaneRect};
 
