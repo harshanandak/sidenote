@@ -664,8 +664,11 @@ pub(crate) fn enqueue_request(
     // A running job holds the job lock for its whole run. An existing job that needs no
     // change answers without taking that lock, so enqueue never waits on or fails at it.
     let allows_automatic = || {
-        core::meeting_parts::read(root, id)
-            .map(|meeting| meeting.as_ref().is_none_or(automatic_aggregate))
+        core::meeting_parts::read(root, id).map(|meeting| {
+            meeting
+                .as_ref()
+                .is_none_or(|m| m.parts.len() == 1 || automatic_aggregate(m))
+        })
     };
     let keep = |job: &Job, revision: &String, automatic: bool| {
         (mode.is_none() && unchanged(job, revision))
