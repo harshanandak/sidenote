@@ -2398,6 +2398,20 @@ mod tests {
         assert!(rt.state.annotation_record_busy());
         tap(&mut rt, "notes-new");
         assert!(rt.find("notes-new-annotation").is_none());
+        let error = "Hex could not start recording.";
+        rt.update(|s, _| {
+            s.apply_event(crate::ui::Event::Annotations(
+                crate::ui::annotations::Msg::Recording(Err(error.into())),
+            ));
+        });
+        assert!(!rt.state.annotation_record_busy());
+        rt.frame(0.0);
+        assert!(rt.find("notice-dismiss").is_some());
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.text.as_deref() == Some(error))
+        );
     }
 
     #[test]

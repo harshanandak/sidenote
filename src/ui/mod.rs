@@ -2302,7 +2302,14 @@ impl State {
             Event::ListenerProbed(status, gap) => self.listener_probed(status, gap),
             Event::Hex(msg) => self.hex_apply(msg),
             Event::Models(msg) => self.model_event(msg),
-            Event::Annotations(msg) => self.apply_annotations(msg),
+            Event::Annotations(msg) => {
+                if let annotations::Msg::Recording(Err(error)) = &msg
+                    && self.page() == nav::Page::Meetings
+                {
+                    self.notice = Some(error.clone());
+                }
+                self.apply_annotations(msg);
+            }
             Event::AnnotationRecordingAvailable => self.annotation_recording_available(),
             Event::Import(msg) => self.import_event(msg),
             Event::McpConnected(result) => {
