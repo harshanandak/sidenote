@@ -490,6 +490,8 @@ fn card(
     let selected = matches!(&tasks.panel, Some(Panel::Task(r)) if *r == me);
     let at_cursor = tasks.keyboard && tasks.cursor.as_ref() == Some(&me) && !selected;
     let (mark, status_ink, status) = status_style(on, t.status, p);
+    let shown = shown_title(s, t);
+    let label = super::task_label(shown, t);
     let tick = {
         let id = id.clone();
         pressable(
@@ -500,7 +502,7 @@ fn card(
         )
         .role("checkbox")
         .checked(on)
-        .label(t.task.clone())
+        .label(label.clone())
         .help(status)
         .key(format!("ttick-{id}-{index}"))
         .radius(Radius::PILL)
@@ -539,16 +541,12 @@ fn card(
             })
     });
     let title = if on {
-        let shown = shown_title(s, t);
         roles::SMALL
             .wrap(shown, p.faint)
             .max_lines(3)
             .strike(0, shown.len(), None)
     } else {
-        roles::SMALL
-            .bold()
-            .wrap(shown_title(s, t), p.ink)
-            .max_lines(3)
+        roles::SMALL.bold().wrap(shown, p.ink).max_lines(3)
     };
     let open_title = {
         let id = id.clone();
@@ -561,7 +559,7 @@ fn card(
             ),
         )
         .key(format!("ttask-{id}-{index}"))
-        .label(format!("Open the task: {}", t.task))
+        .label(format!("Open the task: {label}"))
         .grow(1.0)
         .min_w(0.0)
         .on_press(move |s: &mut State| {

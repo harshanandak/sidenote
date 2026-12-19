@@ -2398,6 +2398,8 @@ fn task_row(s: &State, t: &TaskItem, lay: RowLayout<'_>, p: Palette) -> El {
     let at_cursor = tasks.keyboard && tasks.cursor == me && !selected;
     let hovered = tasks.hovered == me;
     let (mark, status_ink, status) = status_style(on, t.status, p);
+    let name = shown_title(s, t);
+    let label = task_label(name, t);
     let tick = pressable(
         col()
             .size(32.0, 36.0)
@@ -2406,11 +2408,10 @@ fn task_row(s: &State, t: &TaskItem, lay: RowLayout<'_>, p: Palette) -> El {
     )
     .role("checkbox")
     .checked(on)
-    .label(t.task.clone())
+    .label(label.clone())
     .help(status)
     .key(format!("ttick-{id}-{index}"))
     .on_press(move |s: &mut State| s.toggle_list_tick(&key));
-    let name = shown_title(s, t);
     let role = if on { roles::SMALL } else { roles::NAME };
     let ink = if on { p.faint } else { p.ink };
     let title = if lay.compact {
@@ -2460,7 +2461,7 @@ fn task_row(s: &State, t: &TaskItem, lay: RowLayout<'_>, p: Palette) -> El {
     };
     let open_title = pressable(content)
         .key(format!("ttask-{row_key}"))
-        .label(format!("Open the task: {}", t.task))
+        .label(format!("Open the task: {label}"))
         .w_full()
         .min_w(0.0)
         .min_h(36.0)
@@ -4530,6 +4531,15 @@ impl State {
     }
 }
 
+fn task_label(name: &str, t: &TaskItem) -> String {
+    let meeting = t.meeting_title.trim();
+    if t.manual || meeting.is_empty() {
+        name.to_owned()
+    } else {
+        format!("{name}, from {meeting}")
+    }
+}
+
 pub(super) fn shown_title<'a>(s: &'a State, t: &'a TaskItem) -> &'a str {
     let authored = t.manual
         || s.tasks
@@ -5678,6 +5688,43 @@ mod tests {
         t.overrides.manual = serde_json::from_str(fixture).unwrap();
         t.items = core::build_tasks(&[], &t.pipeline, &t.projects, &t.overrides, &t.checked);
         t.items_changed();
+    }
+
+    #[test]
+    fn task_controls_name_the_shown_title_and_source_in_both_layouts() {
+        for layout in [core::TasksLayout::List, core::TasksLayout::Board] {
+            let mut rt = tasks_page();
+            rt.update(|s, _| {
+                let t = &mut s.tasks;
+                t.layout = layout;
+                t.show_full_titles = false;
+                seed_manual_tasks(t, &[("one", false), ("two", false), ("three", false)]);
+                for (item, (id, meeting, title)) in t.items.iter_mut().zip([
+                    ("one", "Planning", "Send follow-up"),
+                    ("two", "Retro", "Send follow-up"),
+                    ("three", "Review", "Send revised notes"),
+                ]) {
+                    item.manual = false;
+                    item.stable_id.clear();
+                    item.meeting_id = id.into();
+                    item.meeting_title = meeting.into();
+                    item.task = "Send follow-up".into();
+                    item.title = title.into();
+                }
+                t.items_changed();
+            });
+            rt.frame(0.0);
+            for (id, expected) in [
+                ("one", "Send follow-up, from Planning"),
+                ("two", "Send follow-up, from Retro"),
+                ("three", "Send revised notes, from Review"),
+            ] {
+                let tick = task_element(&rt, &format!("ttick-{id}-0"));
+                let title = task_element(&rt, &format!("ttask-{id}-0"));
+                assert_eq!(tick.label.as_deref(), Some(expected));
+                assert_eq!(title.label, Some(format!("Open the task: {expected}")));
+            }
+        }
     }
 
     #[test]
