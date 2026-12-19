@@ -3453,7 +3453,6 @@ mod tests {
             Env::default(),
             TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
         );
-        // Compare atlas coordinates and ink in the same runtime, independent of layout.
         let paint = |rt: &mut Runtime<State>, key: &str| {
             rt.paint_subtree_at_scale(key, 1.0)
                 .unwrap()
