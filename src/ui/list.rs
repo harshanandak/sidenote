@@ -2087,14 +2087,14 @@ mod tests {
         let mut rt = render_home(home_state(trio_meetings()), 830.0);
         settle(&mut rt);
         let target = "meeting-1793955600000-2";
-        let focused = |rt: &rune::Runtime<State>| {
+        let focused = |rt: &rune::Runtime<State>, target: &str| {
             rt.elements()
                 .iter()
                 .any(|e| e.key.as_deref() == Some(target) && e.focused)
         };
         rt.update(|_, tx| tx.focus(target, true));
         settle(&mut rt);
-        assert!(focused(&rt));
+        assert!(focused(&rt, target));
         key(&mut rt, Key::Enter);
         settle(&mut rt);
         assert_eq!(rt.state.selected.as_deref(), Some("1793955600000-2"));
@@ -2102,7 +2102,14 @@ mod tests {
         back(&mut rt);
         settle(&mut rt);
         assert!(rt.state.selected.is_none());
-        assert!(focused(&rt));
+        assert!(focused(&rt, target));
+        let next = rt.state.cursor + 1;
+        let item = rt.state.row_at(next).unwrap();
+        let next_key = format!("meeting-{}", rt.state.meetings[item.index].id);
+        key(&mut rt, Key::Down);
+        settle(&mut rt);
+        assert_eq!(rt.state.cursor, next);
+        assert!(focused(&rt, &next_key));
     }
 
     #[test]

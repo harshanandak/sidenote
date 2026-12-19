@@ -1349,15 +1349,18 @@ impl State {
         self.return_to_list(tx, Self::go_meetings);
     }
 
+    fn notes_row_position(&self, id: &str) -> Option<usize> {
+        self.groups
+            .iter()
+            .flat_map(|g| &g.items)
+            .position(|item| self.meetings[item.index].id == id)
+    }
+
     fn return_to_list(&mut self, tx: &mut Tx, navigate: fn(&mut Self)) {
         let target = self.notes_return.take();
         navigate(self);
         if let Some((id, [x, y])) = target
-            && let Some(position) = self
-                .groups
-                .iter()
-                .flat_map(|g| &g.items)
-                .position(|item| self.meetings[item.index].id == id)
+            && let Some(position) = self.notes_row_position(&id)
         {
             self.cursor = position;
             tx.scroll_to_instant("list-scroll", x, y);
@@ -1421,12 +1424,7 @@ impl State {
         self.pending_scroll = None;
         self.load_saved();
         self.acknowledge_floating_draft();
-        if let Some(n) = self
-            .groups
-            .iter()
-            .flat_map(|g| &g.items)
-            .position(|i| self.meetings[i.index].id == id)
-        {
+        if let Some(n) = self.notes_row_position(id) {
             self.cursor = n;
         }
         tx.scroll_to_y("meeting-scroll", 0.0);
@@ -3245,6 +3243,16 @@ fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     // text box counts as typing there.
     let tasks_view = s.view == tasks::View::Tasks;
     let ask_typing = tx.focused() == Some("ask-input");
+    let focused_row = if matches!(e.key, Key::Up | Key::Down)
+        && s.selected.is_none()
+        && s.page() == nav::Page::Meetings
+    {
+        tx.focused()
+            .and_then(|key| key.strip_prefix("meeting-"))
+            .and_then(|id| s.notes_row_position(id))
+    } else {
+        None
+    };
     let typing = if s.annotations.open {
         ask_typing
     } else if tasks_view {
@@ -3258,7 +3266,7 @@ fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
             || s.transcript_jump.focused
             || s.project_input.focused
     } else {
-        tx.focused().is_some()
+        tx.focused().is_some() && focused_row.is_none()
     };
     // Ctrl+K opens the palette from any page, and again closes it. While it is open it owns
     // Up, Down, Enter, Tab and Escape, even if a click took the focus from its box.
@@ -3384,9 +3392,17 @@ fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         // On the home list the arrows move a cursor and Enter opens; beside a meeting they
         // step through meetings, as before.
         Key::Up | Key::Down => {
+            if let Some(position) = focused_row {
+                s.cursor = position;
+            }
             s.move_cursor(if e.key == Key::Up { -1 } else { 1 }, tx);
             if home {
                 s.keyboard = true;
+                if focused_row.is_some()
+                    && let Some(item) = s.row_at(s.cursor)
+                {
+                    tx.focus_when_shown(format!("meeting-{}", s.meetings[item.index].id), true);
+                }
             } else if !searching {
                 s.open_cursor(tx);
             }
