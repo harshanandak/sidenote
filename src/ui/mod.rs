@@ -482,6 +482,7 @@ pub struct State {
     pub filter: nav::Filter,
     /// The meetings list's own All / With tasks / With decisions view.
     pub meetings_view: list::MeetingsView,
+    pub meetings_facet: list::MeetingsFacet,
     pub nav: nav::NavCache,
     pub areas: area::AreaUi,
     pub ai_notes: ai_notes::AiNotes,
@@ -990,6 +991,7 @@ impl State {
             drawer_open: Cell::new(false),
             filter: nav::Filter::All,
             meetings_view: list::MeetingsView::default(),
+            meetings_facet: list::MeetingsFacet::default(),
             nav: nav::NavCache::default(),
             areas: area::AreaUi::default(),
             ai_notes: ai_notes::AiNotes::default(),

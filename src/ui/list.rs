@@ -6,9 +6,9 @@ use super::{
     project, roles,
     theme::{PAGE_TITLE, Palette, display},
     widgets::{
-        RAIL, RAIL_GAP, SIDE_GUTTER, WIDE_GUTTER, WIDE_WIDTH, highlighted, icon_button, link,
-        menu_row, menu_surface, menu_trigger, notice_bar, page_shell, pressable, quiet_button,
-        row_button, screen_header, scroll, shell_is_wide, state::empty_state,
+        highlighted, icon_button, link, menu_row, menu_surface, menu_trigger, notice_bar,
+        page_shell, pressable, quiet_button, row_button, screen_header, scroll, shell_is_wide,
+        state::empty_state,
     },
 };
 use rune::{Align, El, Key, Side, TextEdit, TextStyle, col, el, row, text};
@@ -145,13 +145,19 @@ fn list_empty_state(s: &State, p: Palette) -> El {
                 ),
             ),
         )
-    } else if s.meetings_view != MeetingsView::All {
+    } else if s.meetings_view != MeetingsView::All || s.meetings_facet != MeetingsFacet::Any {
         (
             "No notes match this view",
             "Show all notes to see the full list.",
             Some(
-                quiet_button("Show all notes", "meetings-view-reset", p)
-                    .on_press(|s: &mut State| s.set_meetings_view(MeetingsView::All)),
+                quiet_button("Show all notes", "meetings-view-reset", p).on_press(
+                    |s: &mut State| {
+                        s.meetings_facet = MeetingsFacet::Any;
+                        s.meetings_view = MeetingsView::All;
+                        s.cursor = 0;
+                        s.refresh_list();
+                    },
+                ),
             ),
         )
     } else {
@@ -172,17 +178,37 @@ fn list_empty_state(s: &State, p: Palette) -> El {
 pub enum MeetingsView {
     #[default]
     All,
+    Mine,
+    WithOthers,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum MeetingsFacet {
+    #[default]
+    Any,
     WithTasks,
     WithDecisions,
 }
 
 impl State {
     pub(super) fn matches_meetings_view(&self, meeting: &Meeting) -> bool {
-        match self.meetings_view {
+        let has_others = || {
+            meeting.summary.people.iter().any(|name| {
+                !name.trim().is_empty()
+                    && !self.people.affiliations.is_self(name, &self.tasks.teams)
+            })
+        };
+        let owned = match self.meetings_view {
             MeetingsView::All => true,
-            MeetingsView::WithTasks => !meeting.summary.todo.is_empty(),
-            MeetingsView::WithDecisions => meeting.points().any(|p| p.kind == "decided"),
-        }
+            MeetingsView::Mine => !has_others(),
+            MeetingsView::WithOthers => has_others(),
+        };
+        owned
+            && match self.meetings_facet {
+                MeetingsFacet::Any => true,
+                MeetingsFacet::WithTasks => !meeting.summary.todo.is_empty(),
+                MeetingsFacet::WithDecisions => meeting.points().any(|p| p.kind == "decided"),
+            }
     }
 
     pub(super) fn set_meetings_view(&mut self, view: MeetingsView) {
@@ -522,40 +548,28 @@ fn count_week(s: &State, today: chrono::NaiveDate) -> WeekStats {
     (ids.len(), minutes, open.len())
 }
 
-/// Recorded minutes as the rail prints them: hours to one decimal, `.0` dropped.
+/// Recorded minutes as the chip prints them: hours to one decimal, `.0` dropped.
 fn week_hours(minutes: u64) -> String {
     let hours = format!("{:.1}", minutes as f64 / 60.0);
     format!("{} h", hours.strip_suffix(".0").unwrap_or(&hours))
 }
 
-/// The "This week" rail card: the week's meeting count, recorded hours and open tasks.
-fn week_rail(meetings: usize, minutes: u64, open: usize, p: Palette) -> El {
-    let stat = |key: &str, value: String, label: &str| {
-        col()
-            .key(key)
-            .grow(1.0)
-            .child(
-                text(value)
-                    .font(TextStyle::new(18.0, 600.0).lh(24.0))
-                    .color(p.ink),
-            )
-            .child(roles::META.line(label, p.faint))
-    };
-    col()
-        .key("meetings-week-rail")
-        .radius(12.0)
+fn week_chip(meetings: usize, minutes: u64, open: usize, p: Palette) -> El {
+    use crate::ui::kit::tokens::Space;
+    row()
+        .key("meetings-week-chip")
+        .items_center()
+        .gap(Space::X6)
+        .px(Space::X8)
+        .py(Space::X4)
+        .radius(Space::X8)
         .fill(p.card)
-        .px(14.0)
-        .py(13.0)
-        .gap(10.0)
-        .child(roles::NAV.bold().wrap("This week", p.ink))
-        .child(
-            row()
-                .gap(8.0)
-                .child(stat("week-meetings", meetings.to_string(), "meetings"))
-                .child(stat("week-recorded", week_hours(minutes), "recorded"))
-                .child(stat("week-open-tasks", open.to_string(), "open tasks")),
-        )
+        .child(roles::meta("This week ?", p))
+        .child(roles::meta(plural(meetings, "meeting", "meetings"), p).key("week-meetings"))
+        .child(roles::meta("?", p))
+        .child(roles::meta(week_hours(minutes), p).key("week-recorded"))
+        .child(roles::meta("?", p))
+        .child(roles::meta(plural(open, "open task", "open tasks"), p).key("week-open-tasks"))
 }
 
 /// The `i`-th row of the flattened day groups: its group, item, position in
@@ -581,11 +595,8 @@ fn meetings_version(s: &State, narrow: bool, p: Palette) -> (u64, u64, u64) {
     let mut hash = super::theme::Fnv::new();
     hash.value(u64::from(narrow));
     hash.text(&s.search.text);
-    hash.value(match s.meetings_view {
-        MeetingsView::All => 0,
-        MeetingsView::WithTasks => 1,
-        MeetingsView::WithDecisions => 2,
-    });
+    hash.value(s.meetings_view as u64);
+    hash.value(s.meetings_facet as u64);
     for group in &s.groups {
         match group.date {
             Some(date) => {
@@ -643,12 +654,15 @@ pub fn home(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
     let shown = s.row_count();
     let filtered = s.filter != Filter::All
         || s.meetings_view != MeetingsView::All
+        || s.meetings_facet != MeetingsFacet::Any
         || !s.search.text.trim().is_empty();
     let count = if filtered {
         format!("{shown} of {total}")
     } else {
         format!("{total}")
     };
+    let today = chrono::Local::now().date_naive();
+    let wide = shell_is_wide();
     let title = row()
         .key("meetings-title-row")
         .w_full()
@@ -656,6 +670,10 @@ pub fn home(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
         .gap(8.0)
         .child(text_title("Notes", PAGE_TITLE, p))
         .child(roles::meta(count, p))
+        .children(wide.then(|| {
+            let (meetings, minutes, open) = this_week_stats(s, today);
+            week_chip(meetings, minutes, open, p)
+        }))
         .child(el().grow(1.0))
         .child(title_more(s, k, p, layer));
     let doc = col()
@@ -676,7 +694,6 @@ pub fn home(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
         .children(super::project_merge::panel(s, k, p, layer))
         .children(super::area::project_tools(s, k, p, layer))
         .child(toolbar(s, k, p, layer));
-    let today = chrono::Local::now().date_naive();
     let total = s.row_count();
     let mut list_col = col().min_w(0.0).mt(10.0);
     if total == 0 {
@@ -742,15 +759,14 @@ pub fn home(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
         );
         row_surface(s, k, p, layer);
     }
-    // Notes only shows its rail beside the list.
-    let rail = shell_is_wide().then(|| {
-        let (week_meetings, week_minutes, week_open) = this_week_stats(s, today);
-        week_rail(week_meetings, week_minutes, week_open, p)
-    });
-    let has_rail = rail.is_some();
-    let content = page_shell(doc.child(list_col), rail, p)
-        .pt(if narrow { 8.0 } else { 20.0 })
-        .pb(ask::FADE_CLEAR);
+    let body = doc.child(list_col);
+    let content = if wide {
+        super::widgets::wide_page_shell(narrow, body, p)
+    } else {
+        page_shell(body, None, p)
+    }
+    .pt(if narrow { 8.0 } else { 20.0 })
+    .pb(ask::FADE_CLEAR);
     // "meeting-pane" is the key the Ask thread measures to size itself.
     let mut pane = col()
         .key("meeting-pane")
@@ -763,18 +779,6 @@ pub fn home(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
         pane = pane.child(notice_bar(note, p));
     }
     let ask = ask::overlay(s, k, p, "list-scroll", layer);
-    let ask = if has_rail {
-        col().w_full().items_center().child(
-            col()
-                .w_full()
-                .max_w(WIDE_WIDTH)
-                .pl(WIDE_GUTTER - SIDE_GUTTER)
-                .pr(WIDE_GUTTER - SIDE_GUTTER + RAIL_GAP + RAIL)
-                .child(ask),
-        )
-    } else {
-        ask
-    };
     pane.child(ask::page_scroll(s, content, "list-scroll"))
         .child(ask.pin(Some(0.0), None, Some(0.0), Some(0.0)))
 }
@@ -872,16 +876,30 @@ fn toolbar(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
         ))
         .child(view_tab(
             s,
-            "With tasks",
-            "meetings-view-with-tasks",
-            MeetingsView::WithTasks,
+            "Mine",
+            "meetings-view-mine",
+            MeetingsView::Mine,
             p,
         ))
         .child(view_tab(
             s,
+            "With others",
+            "meetings-view-with-others",
+            MeetingsView::WithOthers,
+            p,
+        ))
+        .child(facet_button(
+            s,
+            "With tasks",
+            "meetings-view-with-tasks",
+            MeetingsFacet::WithTasks,
+            p,
+        ))
+        .child(facet_button(
+            s,
             "With decisions",
             "meetings-view-with-decisions",
-            MeetingsView::WithDecisions,
+            MeetingsFacet::WithDecisions,
             p,
         ))
         .child(el().grow(1.0))
@@ -890,6 +908,27 @@ fn toolbar(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
                 .child(search_box(s, k, 28.0, "Search notes", p)),
         )
         .child(filter_button(s, k, p, layer))
+}
+
+fn facet_button(s: &State, label: &str, key: &str, facet: MeetingsFacet, p: Palette) -> El {
+    quiet_button(label, key, p)
+        .fill(if s.meetings_facet == facet {
+            p.sel
+        } else {
+            rune::Color::TRANSPARENT
+        })
+        .on_press(move |s: &mut State, tx: &mut rune::Tx| {
+            s.meetings_facet = if s.meetings_facet == facet {
+                MeetingsFacet::Any
+            } else {
+                facet
+            };
+            s.cursor = 0;
+            s.refresh_list();
+            if !tx.by_keys() {
+                tx.blur();
+            }
+        })
 }
 
 fn view_tab(s: &State, label: &str, key: &str, view: MeetingsView, p: Palette) -> El {
@@ -1386,7 +1425,7 @@ mod tests {
     #[test]
     fn narrow_action_keeps_title_focus_across_the_breakpoint() {
         // With the sidebar folded, 830 is the wide row and 810 the narrow one; neither
-        // shows the week rail. Rune drops focus when the focused element's path changes.
+        // shows the week chip. Rune drops focus when the focused element's path changes.
         let key = "meeting-1793955600000-1";
         for with_action in [true, false] {
             for (from, to) in [(830.0, 810.0), (810.0, 830.0)] {
@@ -1642,7 +1681,7 @@ mod tests {
         );
     }
 
-    /// A meeting on `date` at noon with recorded `minutes`, so the week rail can count it.
+    /// A meeting on `date` at noon with recorded `minutes`, so the week chip can count it.
     /// Saved (not "No summary yet"), so its row renders content like a real meeting's.
     fn week_meeting(id: &str, date: chrono::NaiveDate, minutes: Option<u64>) -> Meeting {
         week_meeting_at(id, date, (12, 0), minutes)
@@ -1696,7 +1735,7 @@ mod tests {
     }
 
     /// Renders the wide list with fixtures built for today's date. Builds again if midnight
-    /// passed during the render, so the fixtures and the rail agree on the week.
+    /// passed during the render, so the fixtures and the chip agree on the week.
     fn render_this_week(build: impl Fn(chrono::NaiveDate) -> State) -> rune::Runtime<State> {
         loop {
             let today = chrono::Local::now().date_naive();
@@ -1709,24 +1748,18 @@ mod tests {
         }
     }
 
-    /// Asserts one rail stat reads exactly `value` over `label`, so swapped stats fail.
-    fn assert_stat(rt: &rune::Runtime<State>, key: &str, value: &str, label: &str) {
+    /// Check each keyed value so swapped stats fail.
+    fn assert_stat(rt: &rune::Runtime<State>, key: &str, expected: &str) {
         let elements = rt.elements();
         let stat = elements
             .iter()
             .find(|e| e.key.as_deref() == Some(key))
-            .unwrap_or_else(|| panic!("the {key} stat"));
-        let prefix = format!("{}/", stat.path);
-        let texts: Vec<&str> = elements
-            .iter()
-            .filter(|e| e.path.starts_with(&prefix))
-            .filter_map(|e| e.text.as_deref())
-            .collect();
-        assert_eq!(texts, [value, label], "{key}");
+            .unwrap();
+        assert_eq!(stat.text.as_deref(), Some(expected), "{key}");
     }
 
     #[test]
-    fn week_rail_counts_meetings_hours_and_open_tasks() {
+    fn week_chip_counts_meetings_hours_and_open_tasks() {
         crate::test_paths::isolate();
         let rt = render_this_week(|today| {
             let monday = today.week(chrono::Weekday::Mon).first_day();
@@ -1746,13 +1779,13 @@ mod tests {
             ];
             state
         });
-        assert_stat(&rt, "week-meetings", "2", "meetings");
-        assert_stat(&rt, "week-recorded", "1.5 h", "recorded");
-        assert_stat(&rt, "week-open-tasks", "3", "open tasks");
+        assert_stat(&rt, "week-meetings", "2 meetings");
+        assert_stat(&rt, "week-recorded", "1.5 h");
+        assert_stat(&rt, "week-open-tasks", "3 open tasks");
     }
 
     #[test]
-    fn week_rail_excludes_other_weeks_and_done_tasks() {
+    fn week_chip_excludes_other_weeks_and_done_tasks() {
         crate::test_paths::isolate();
         let rt = render_this_week(|today| {
             let monday = today.week(chrono::Weekday::Mon).first_day();
@@ -1767,9 +1800,9 @@ mod tests {
             ];
             state
         });
-        assert_stat(&rt, "week-meetings", "1", "meetings");
-        assert_stat(&rt, "week-recorded", "1 h", "recorded");
-        assert_stat(&rt, "week-open-tasks", "0", "open tasks");
+        assert_stat(&rt, "week-meetings", "1 meeting");
+        assert_stat(&rt, "week-recorded", "1 h");
+        assert_stat(&rt, "week-open-tasks", "0 open tasks");
     }
 
     #[test]
@@ -1801,22 +1834,22 @@ mod tests {
     }
 
     #[test]
-    fn week_rail_hides_below_900px() {
+    fn week_chip_hides_below_900px() {
         crate::test_paths::isolate();
         let mut narrow_rt = render_home(home_state(solo_meeting()), 800.0);
         narrow_rt.settle_all();
         narrow_rt.frame(0.0);
-        assert!(narrow_rt.find("meetings-week-rail").is_none());
+        assert!(narrow_rt.find("meetings-week-chip").is_none());
         let wide = home_state(solo_meeting());
         wide.sidebar_open.set(false);
         let mut wide_rt = render_home(wide, 1200.0);
         wide_rt.settle_all();
         wide_rt.frame(0.0);
-        assert!(wide_rt.find("meetings-week-rail").is_some());
+        assert!(wide_rt.find("meetings-week-chip").is_some());
     }
 
     #[test]
-    fn week_rail_and_notes_header_use_the_shared_page_shell() {
+    fn week_chip_and_notes_header_use_the_shared_page_shell() {
         crate::test_paths::isolate();
         let state = home_state(solo_meeting());
         state.sidebar_open.set(true);
@@ -1826,10 +1859,11 @@ mod tests {
         let rect = |rt: &rune::Runtime<State>, key| rt.presented(key).unwrap().0;
         let frame = rect(&rt, "page-frame");
         let header = rect(&rt, "screen-header");
-        let rail = rect(&rt, "meetings-week-rail");
-        assert_eq!((header[0] - frame[0], header[2]), (32.0, 640.0));
-        assert_eq!((rail[0] - header[0] - header[2], rail[2]), (48.0, 288.0));
-        assert_eq!(header[1], rail[1]);
+        assert!(rt.find("meetings-week-rail").is_none());
+        let chip = rect(&rt, "meetings-week-chip");
+        assert_eq!((header[0] - frame[0], header[2]), (32.0, 976.0));
+        assert!(chip[0] + chip[2] <= header[0] + header[2]);
+        assert!(chip[1] >= header[1] && chip[1] + chip[3] <= header[1] + header[3]);
 
         rt.update(|s, _| s.sidebar_open.set(false));
         rt.set_viewport((1032.0, 900.0), 1.0);
@@ -1838,15 +1872,14 @@ mod tests {
         let frame = rect(&rt, "page-frame");
         let body = rect(&rt, "home");
         assert_eq!((body[0] - frame[0], body[2]), (16.0, 640.0));
-        assert!(rt.find("meetings-week-rail").is_none());
+        assert!(rt.find("meetings-week-chip").is_none());
 
         rt.set_viewport((WIDE_WIDTH, 900.0), 1.0);
         rt.settle_all();
         rt.frame(0.0);
         let body = rect(&rt, "home");
-        let rail = rect(&rt, "meetings-week-rail");
-        assert_eq!((rail[0] - body[0] - body[2], rail[2]), (48.0, 288.0));
-        assert_eq!(body[1], rail[1]);
+        assert_eq!(body[2], WIDE_WIDTH - 64.0);
+        assert!(rt.find("meetings-week-chip").is_some());
 
         rt.set_viewport((360.0, 900.0), 1.0);
         rt.settle_all();
@@ -1854,11 +1887,11 @@ mod tests {
         let shell = rect(&rt, "page-shell");
         let header = rect(&rt, "screen-header");
         assert_eq!((header[0] - shell[0], header[2]), (16.0, 328.0));
-        assert!(rt.find("meetings-week-rail").is_none());
+        assert!(rt.find("meetings-week-chip").is_none());
     }
 
     #[test]
-    fn week_rail_hides_just_below_the_breakpoint_at_scaled_widths() {
+    fn week_chip_hides_just_below_the_breakpoint_at_scaled_widths() {
         crate::test_paths::isolate();
         for (width, scale, docked) in [(1039.5, 2.0, false), (1244.8, 1.25, true)] {
             let state = home_state(solo_meeting());
@@ -1869,7 +1902,7 @@ mod tests {
             rt.frame(0.0);
 
             assert!(
-                rt.find("meetings-week-rail").is_none(),
+                rt.find("meetings-week-chip").is_none(),
                 "window {width} at scale {scale}"
             );
             let rect = |key| rt.presented(key).unwrap().0;
@@ -2089,6 +2122,8 @@ mod tests {
         // The search field is persistent (new): it shows while empty and unfocused.
         for key in [
             "meetings-view-all",
+            "meetings-view-mine",
+            "meetings-view-with-others",
             "meetings-view-with-tasks",
             "meetings-view-with-decisions",
             "search",
@@ -2354,6 +2389,41 @@ mod tests {
     }
 
     #[test]
+    fn ownership_combines_with_tasks_and_search() {
+        crate::test_paths::isolate();
+        let mut meetings = trio_meetings();
+        meetings[0].summary.people = vec!["Me".into()];
+        meetings[1].summary.people = vec!["You".into(), "Ada".into()];
+        meetings[2].summary.people.clear();
+        for meeting in &mut meetings[..2] {
+            meeting.summary.todo.push(core::Todo {
+                task: "Invented follow-up".into(),
+                ..Default::default()
+            });
+        }
+        let mut rt = render_home(home_state(meetings), 1334.0);
+        tap(&mut rt, "meetings-view-with-others");
+        assert_eq!(rt.state.row_count(), 1);
+        assert!(rt.find("meeting-1793955600000-2").is_some());
+        tap(&mut rt, "meetings-view-mine");
+        assert_eq!(rt.state.row_count(), 2);
+        assert!(rt.find("meeting-1793955600000-2").is_none());
+        tap(&mut rt, "meetings-view-with-tasks");
+        assert_eq!(rt.state.row_count(), 1);
+        assert!(rt.find("meeting-1793955600000-1").is_some());
+        rt.update(|s, _| {
+            s.search.text = "juniper".into();
+            s.refresh_list();
+        });
+        assert_eq!(rt.state.row_count(), 0);
+        settle(&mut rt);
+        tap(&mut rt, "meetings-view-with-tasks");
+        assert!(rt.state.meetings_facet == MeetingsFacet::Any);
+        assert_eq!(rt.state.row_count(), 1);
+        assert!(rt.find("meeting-1793955600000-3").is_some());
+    }
+
+    #[test]
     fn with_empty_view_offers_all_and_go_meetings_resets_the_view() {
         let mut rt = render_home(home_state(solo_meeting()), 1334.0);
         tap(&mut rt, "meetings-view-with-decisions");
@@ -2373,7 +2443,9 @@ mod tests {
         assert!(rt.state.meetings_view == MeetingsView::All);
         assert_eq!(rt.state.row_count(), 1, "the button brings the row back");
         tap(&mut rt, "meetings-view-with-decisions");
+        tap(&mut rt, "meetings-view-mine");
         rt.update(|s, _| s.go_meetings());
+        assert!(rt.state.meetings_facet == MeetingsFacet::Any);
         assert!(rt.state.meetings_view == MeetingsView::All);
     }
 
