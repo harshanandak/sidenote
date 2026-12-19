@@ -225,7 +225,6 @@ fn start_relay(state: &Path) -> (LocalRelay, String) {
     let lease = RELAY_TEST_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    // Hold both sockets until spawn so the OS cannot assign the same port twice.
     let service = TcpListener::bind("127.0.0.1:0").unwrap();
     let inspector = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = service.local_addr().unwrap().port();
