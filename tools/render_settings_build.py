@@ -347,6 +347,33 @@ EXTRA_PICTURE_JOBS=[
 ]
 LEGACY_SEARCH_MAPPING=json.loads((ROOT/'tools/ui-fixtures/settings-search-map.json').read_text(encoding='utf-8'))
 LEGACY_SEARCH_NAMES=[f'legacy-search-{index:02d}' for index in range(len(LEGACY_SEARCH_MAPPING))]
+
+def unavailable_setting(item,channel):
+ return item['home'] is None or (channel=='stable' and item['key']=='features.other_devices')
+
+def legacy_search_events(item,channel):
+ events=[OPEN_SETTINGS_SEARCH,dict(type='type',text=item['key'],t=.4)]
+ if not unavailable_setting(item,channel):
+  events.append(dict(type='key',name='Enter',t=1.))
+ return events
+
+def verify_legacy_search(item,channel,elements):
+ key=item['key']
+ if unavailable_setting(item,channel):
+  assert any(n.get('path','').endswith('/hex-filter/value/input') and n.get('text')==key for n in elements),key
+  assert not any((n.get('key') or '').startswith('find-setting-') for n in elements),key
+  assert any(f'No setting matches "{key}"' in (n.get('text') or '') for n in elements),key
+  return
+ page=item['home'].split(' / ')[0]
+ title_key='people-title' if page=='People' else 'settings-title'
+ assert any(n.get('key')==title_key and n.get('text')==page for n in elements),(key,page)
+ if page=='People':
+  assert any(n.get('key')=='team-editor' for n in elements),key
+ target=next((n for n in elements if n.get('key')==item['target']),None)
+ assert target is not None,(key,item['target'])
+ x,y,w,h=target['rect']
+ assert w>0 and h>0 and x<1280 and x+w>0 and y<900 and y+h>0,(key,target['rect'])
+
 RESERVED_PICTURES=(
  [entry[0] for entry in SETUP_SCENES+EXPANDED_SCENES+PICKER_JOBS+CLOUD_ASK_JOBS+EXTRA_PICTURE_JOBS]
  + ['mcp-search-'+query for query in MCP_SEARCH_QUERIES]
@@ -486,6 +513,19 @@ def self_test_render_catalogs():
  from unittest import TestCase
  from unittest.mock import patch
  case=TestCase()
+ settings={item['key']:item for item in LEGACY_SEARCH_MAPPING}
+ case.assertEqual(len(settings),49)
+ for channel,missing in [('stable',11),('dev',10)]:
+  case.assertEqual(sum(unavailable_setting(item,channel) for item in settings.values()),missing)
+ for key in ('dictation.shortcut','features.other_devices'):
+  item=settings[key]
+  empty=[dict(path='/hex-filter/value/input',text=key),dict(text=f'No setting matches "{key}". Try a shorter word.')]
+  verify_legacy_search(item,'stable',empty)
+  for invalid in (empty[:1],empty[1:],empty+[dict(key='find-setting-'+item['target'])]):
+   with case.assertRaises(AssertionError):
+    verify_legacy_search(item,'stable',invalid)
+ case.assertEqual(legacy_search_events(settings['features.other_devices'],'dev')[-1]['name'],'Enter')
+ case.assertEqual(legacy_search_events(settings['dictation.shortcut'],'dev')[-1]['type'],'type')
  with tempfile.TemporaryDirectory(prefix='sidenote-catalog-check-') as temp:
   root=Path(temp)
   page_dir,flow_dir=root/'pages',root/'flows'
@@ -919,7 +959,7 @@ def main():
   jobs=CLOUD_ASK_JOBS
  if args.search_keys:
   mapping=LEGACY_SEARCH_MAPPING
-  jobs=[(name,'settings-search',1280,'light',900,[OPEN_SETTINGS_SEARCH,dict(type='type',text=item['key'],t=.4),dict(type='key',name='Enter',t=1.)]) for name,item in zip(LEGACY_SEARCH_NAMES,mapping)]
+  jobs=[(name,'settings-search',1280,'light',900,legacy_search_events(item,args.channel)) for name,item in zip(LEGACY_SEARCH_NAMES,mapping)]
  if args.quick:jobs=[j for j in jobs if j[0] in ('updates','hex-dictation','meetings-recording') and j[2]==1280 and j[3]=='dark']
  if args.only:
   selected={name.strip() for name in args.only.split(',')}
@@ -985,12 +1025,7 @@ def main():
  if args.search_keys:
   for i,item in enumerate(mapping):
    tree=json.loads((OUT/f'settings-legacy-search-{i:02}-1280-light.json').read_text(encoding='utf-8-sig'))
-   elements=tree['elements']
-   title=next(n for n in elements if n.get('key')=='settings-title')
-   assert item['home'].startswith(title['text']),(item['key'],title.get('text'),item['home'])
-   target=next((n for n in elements if n.get('key')==item['target']),None)
-   assert target is not None,(item['key'],item['target'])
-   assert target['rect'][1]<900 and target['rect'][1]+target['rect'][3]>0,(item['key'],target['rect'])
-  print('PASS: all 49 legacy keys search to their approved page and visible destination',flush=True)
+   verify_legacy_search(item,args.channel,tree['elements'])
+  print(f'PASS: verified {len(mapping)} legacy searches against visible destinations or explicit no-match results',flush=True)
  print(f'PASS: {len(paths)} isolated renders',flush=True)
 if __name__=='__main__':main()

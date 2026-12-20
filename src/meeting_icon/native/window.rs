@@ -1607,18 +1607,19 @@ fn meeting_icon_capture_affinity_updates_live_windows() {
         );
         value
     };
+    const TIMER_HANG_GUARD: Duration = Duration::from_secs(5);
+    const { assert!(CAPTURE_POLL_MS <= 250) };
     let wait_for = |card, expected| {
-        let start = Instant::now();
-        let deadline = start + Duration::from_millis(250);
-        loop {
-            let actual = (affinity(icon), affinity(card));
-            if actual == (expected, expected) || Instant::now() >= deadline {
-                assert_eq!(actual, (expected, expected), "after {:?}", start.elapsed());
-                assert!(start.elapsed() <= Duration::from_millis(250));
-                break;
-            }
-            assert!(window.pump());
+        let deadline = Instant::now() + TIMER_HANG_GUARD;
+        let mut tick = unsafe { std::mem::zeroed() };
+        while unsafe { PeekMessageW(&mut tick, icon, WM_TIMER, WM_TIMER, PM_REMOVE) } == 0 {
+            assert!(Instant::now() < deadline, "capture timer did not fire");
+            std::thread::yield_now();
         }
+        assert_eq!(tick.message, WM_TIMER);
+        assert_eq!(tick.wParam, CAPTURE_TIMER);
+        unsafe { DispatchMessageW(&tick) };
+        assert_eq!((affinity(icon), affinity(card)), (expected, expected));
     };
 
     assert_eq!(affinity(icon), WDA_EXCLUDEFROMCAPTURE);
