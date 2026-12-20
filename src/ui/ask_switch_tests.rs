@@ -3369,6 +3369,14 @@ fn saved_meeting_ask_bounds_match_the_frame_in_reading_and_tabbed_modes() {
                 );
             };
             assert_bounds(&rt, "meeting-pane", page);
+            let (mut field, mut focus_layer) = (field, focus_layer);
+            if tabs {
+                field[0] = page[0] + (page[2] - field[2]) / 2.0;
+                focus_layer[0] = page[0] + (page[2] - focus_layer[2]) / 2.0;
+                let summary = rect_of(&rt, "summary-top");
+                assert!((summary[0] - field[0]).abs() <= 1.0);
+                assert!((summary[2] - field[2]).abs() <= 1.0);
+            }
             assert_bounds(&rt, "ask-field", field);
             for key in ["ask-thread", "thread-scroll"] {
                 assert!(rt.find(key).is_none(), "{key} is mounted while Ask is idle");
@@ -4069,10 +4077,15 @@ fn ask_card_model_chip_opens_the_picker_above_the_card() {
         return;
     }
     use sidenote::core::provider::{LOCAL_URL, OPENROUTER_URL};
-    for (base, mut rt) in [LOCAL_URL, OPENROUTER_URL]
-        .into_iter()
-        .flat_map(|base| ask_card_pages().map(move |(rt, _)| (base, rt)))
-    {
+    for base in [LOCAL_URL, OPENROUTER_URL] {
+        check_ask_card_model_picker(base);
+    }
+}
+
+/// Keep the full runtime out of nested provider iterator adapters on debug builds.
+fn check_ask_card_model_picker(base: &str) {
+    use sidenote::core::provider::LOCAL_URL;
+    for (mut rt, _) in ask_card_pages() {
         let mut runner = core::list_runners()
             .unwrap()
             .into_iter()
