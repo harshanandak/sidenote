@@ -124,6 +124,23 @@ impl State {
             return;
         }
         self.hex_finish_stops();
+        let resumed = self
+            .live
+            .as_ref()
+            .and_then(|live| live.session.as_ref())
+            .filter(|m| m.pending_start_ms.is_some())
+            .and_then(|m| {
+                meeting_parts::read(&core::state_dir(), &m.id)
+                    .ok()
+                    .flatten()
+            })
+            .filter(|saved| saved.pending_start_ms.is_none() && !saved.parts.is_empty());
+        if let Some(saved) = resumed {
+            if let Some(live) = self.live.as_mut() {
+                live.session = Some(saved);
+            }
+            self.parts_paused();
+        }
         let root = core::state_dir();
         let hex = core::meetings_dir();
         let hint = hex::recording_id(self);
@@ -318,6 +335,7 @@ impl State {
                 live.stopped = Some(Instant::now());
             }
         }
+        let recording_start = start;
         let start = start.or_else(|| live.session.as_ref().and_then(|m| m.pending_start_ms));
         {
             if confirmed
@@ -350,7 +368,7 @@ impl State {
             && !live.start_failed
             && let Some(m) = &mut live.session
             && matches!(
-                m.adopt_part(&root, &hex, active_id.as_deref(), true),
+                m.adopt_part_with_start(&root, &hex, active_id.as_deref(), true, recording_start),
                 Ok(true)
             )
         {

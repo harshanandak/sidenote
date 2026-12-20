@@ -35,9 +35,6 @@ pub(super) fn hex_program() -> Result<PathBuf, String> {
 }
 pub(in crate::ui) fn new_button(s: &State, p: Palette, narrow: bool) -> El {
     use crate::ui::widgets::{ButtonRole, button, icon_button};
-    let enabled = s.annotations.can_record
-        && s.hex.status.as_ref().is_some_and(Result::is_ok)
-        && !s.annotations.record_busy;
     let b = if narrow {
         icon_button(
             &crate::ui::icons::ANNOTATIONS,
@@ -51,7 +48,7 @@ pub(in crate::ui) fn new_button(s: &State, p: Palette, narrow: bool) -> El {
     } else {
         button("New annotation", "new-annotation", ButtonRole::Primary, p)
     };
-    if enabled {
+    if s.can_start_annotation() {
         b.help("Record your screen while you draw and talk in Hex")
             .on_press(|s: &mut State| s.start_annotation())
     } else {
@@ -59,6 +56,9 @@ pub(in crate::ui) fn new_button(s: &State, p: Palette, narrow: bool) -> El {
     }
 }
 fn run_hex_start() -> Result<(), String> {
+    if cfg!(test) {
+        return Ok(());
+    }
     let mut child = Command::new(hex_program()?)
         .args(["annotate", "start"])
         .creation_flags(0x08000000)
@@ -255,11 +255,52 @@ impl State {
             Err(e) => self.annotations.status = e.to_string(),
         }
     }
-    fn start_annotation(&mut self) {
-        if !self.config.features.annotations
+    pub(in crate::ui) fn can_start_annotation(&self) -> bool {
+        self.config.features.annotations
+            && self.annotations.can_record
+            && self.hex.status.as_ref().is_some_and(Result::is_ok)
+            && !self.annotations.record_busy
+    }
+
+    pub(in crate::ui) fn probe_annotation_recording(&mut self) {
+        if !cfg!(windows)
+            || !self.config.features.annotations
+            || self.hex.annotation_probe_pending
             || rune::tooling::headless_run().is_some()
-            || self.annotations.record_busy
         {
+            return;
+        }
+        if !matches!(self.hex.status, Some(Ok(_))) {
+            self.hex_check_settings();
+            return;
+        }
+        if self.annotations.can_record {
+            return;
+        }
+        let sender = self.events_tx.clone();
+        let wake = self.waker.clone();
+        self.hex.annotation_probe_pending = std::thread::Builder::new()
+            .spawn(move || {
+                let _ = sender.send(Event::AnnotationRecordingAvailable(hex_program().is_ok()));
+                if let Some(wake) = wake {
+                    wake();
+                }
+            })
+            .is_ok();
+    }
+
+    pub(in crate::ui) fn annotation_recording_available(&mut self, available: bool) {
+        self.hex.annotation_probe_pending = false;
+        self.annotations.can_record |= available;
+    }
+
+    #[cfg(test)]
+    pub(in crate::ui) fn annotation_record_busy(&self) -> bool {
+        self.annotations.record_busy
+    }
+
+    pub(in crate::ui) fn start_annotation(&mut self) {
+        if !self.can_start_annotation() || rune::tooling::headless_run().is_some() {
             return;
         }
         self.annotations.record_busy = true;

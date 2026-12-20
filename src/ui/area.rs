@@ -18,7 +18,7 @@ use std::collections::BTreeMap;
 
 #[derive(Default)]
 pub struct AreaUi {
-    pub open_task_after_refresh: Option<(String, usize)>,
+    pub(super) open_task_after_refresh: Option<(String, usize, Option<super::tasks::TaskIdentity>)>,
     pub meeting_projects: BTreeMap<String, super::project::MeetingProject>,
     pub project_labels: BTreeMap<String, String>,
     pub catalog: Catalog,
@@ -28,7 +28,7 @@ pub struct AreaUi {
     pub preview: Option<Preview>,
     pub error: Option<String>,
     error_is_refresh: bool,
-    has_snapshot: bool,
+    pub(super) has_snapshot: bool,
     #[cfg(test)]
     diary_refreshes: usize,
     snapshot_projects_enabled: bool,
@@ -594,9 +594,9 @@ impl State {
                 self.areas.receipts = snapshot.receipts;
                 self.rebuild_nav();
                 self.refresh_list();
-                if let Some((id, index)) = self.areas.open_task_after_refresh.take() {
+                if let Some((id, index, expected)) = self.areas.open_task_after_refresh.take() {
                     let timing = self.task_detail_response_time.take().unwrap_or_default();
-                    self.open_task_timed(&id, index, timing);
+                    self.open_task_timed(&id, index, expected, timing);
                 }
                 if self.view == super::tasks::View::Tasks {
                     super::response_time::ready(std::mem::take(&mut self.tasks_response_time));
