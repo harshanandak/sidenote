@@ -233,18 +233,31 @@ pub struct RefreshLock(fs::File);
 impl RefreshLock {
     /// Acquires `refresh.lock` beside the index at `path`, creating the index directory if needed.
     pub fn acquire(path: &Path) -> io::Result<Self> {
+        let file = Self::open_file(path)?;
+        file.lock()?;
+        Ok(Self(file))
+    }
+
+    pub fn try_acquire(path: &Path) -> io::Result<Option<Self>> {
+        let file = Self::open_file(path)?;
+        match file.try_lock() {
+            Ok(()) => Ok(Some(Self(file))),
+            Err(fs::TryLockError::WouldBlock) => Ok(None),
+            Err(fs::TryLockError::Error(error)) => Err(error),
+        }
+    }
+
+    fn open_file(path: &Path) -> io::Result<fs::File> {
         let directory = path.parent().ok_or_else(|| {
             io::Error::new(io::ErrorKind::NotFound, "missing knowledge index directory")
         })?;
         fs::create_dir_all(directory)?;
-        let file = fs::OpenOptions::new()
+        fs::OpenOptions::new()
             .create(true)
             .truncate(false)
             .read(true)
             .write(true)
-            .open(directory.join("refresh.lock"))?;
-        file.lock()?;
-        Ok(Self(file))
+            .open(directory.join("refresh.lock"))
     }
 }
 
