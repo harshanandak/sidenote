@@ -573,11 +573,13 @@ fn narrative(
 ) -> El {
     let mut body = col().key("summary-top").w_full().gap(0.0);
     if s.meeting_tab == Tab::Notes {
-        return body.child(if m.notes.is_empty() {
-            roles::READ.wrap("No personal notes for this meeting.", p.soft)
-        } else {
-            crate::ui::live::your_notes(&m.notes, p).key("sec-your-notes")
-        });
+        return body
+            .children(personal::action(s, m, p))
+            .child(if m.notes.is_empty() {
+                roles::READ.wrap("No personal notes for this meeting.", p.soft)
+            } else {
+                crate::ui::live::your_notes(&m.notes, p).key("sec-your-notes")
+            });
     }
     let banner = notes_status::meeting_banner(s, m, p);
     let error_first = banner.as_ref().is_some_and(|banner| banner.error);
@@ -3307,6 +3309,112 @@ mod tests {
         isolated_process::acknowledge_pass();
     }
 
+    #[test]
+    fn personal_notes_editor_guards_saved_bytes() {
+        if reading_test_in_parent("personal_notes_editor_guards_saved_bytes") {
+            return;
+        }
+        let id = "1800000000142-998";
+        let folder = core::meetings_dir().join(id);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(
+            folder.join("english-transcript.md"),
+            "[00:00:06.000] Maya (English): Check the schedule.\n",
+        )
+        .unwrap();
+        let path = folder.join("notes.md");
+        let page = || {
+            let mut rt = reading_page_at(Some(id), (1334., 900.), None);
+            rt.update(|s, _| s.set_meeting_tab(Tab::Notes));
+            settle_reading(&mut rt);
+            rt
+        };
+        fn click(rt: &mut Runtime<State>, key: &str) {
+            press_visible(rt, key);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            rt.update(|s, _| {
+                while s.personal.busy {
+                    let event = s
+                        .events_rx
+                        .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+                        .unwrap();
+                    s.apply_event(event);
+                }
+            });
+            settle_reading(rt);
+        }
+        fn draft(rt: &mut Runtime<State>, value: &str) {
+            rt.update(|s, _| s.personal.draft = TextEdit::new(value));
+            settle_reading(rt);
+        }
+        for summary in [false, true] {
+            if summary {
+                std::fs::write(
+                    folder.join("english-summary.json"),
+                    r#"{"title":"Review","verify":["Confirm date"]}"#,
+                )
+                .unwrap();
+            }
+            let mut rt = page();
+            assert_eq!(
+                element(&rt, "personal-open").label.as_deref(),
+                Some("Add notes")
+            );
+            click(&mut rt, "personal-open");
+            element(&rt, "personal-input");
+            draft(&mut rt, "first");
+            click(&mut rt, "personal-save");
+            assert_eq!(std::fs::read(&path).unwrap(), b"first");
+            std::fs::remove_file(&path).unwrap();
+        }
+        std::fs::write(&path, "  first\r\n").unwrap();
+        let mut rt = page();
+        assert_eq!(
+            element(&rt, "personal-open").label.as_deref(),
+            Some("Edit notes")
+        );
+        click(&mut rt, "personal-open");
+        assert_eq!(rt.state.personal.draft.text, "  first\r\n");
+        let exact = "  revised\r\nsecond line \n";
+        draft(&mut rt, exact);
+        click(&mut rt, "personal-save");
+        assert_eq!(std::fs::read(&path).unwrap(), exact.as_bytes());
+        click(&mut rt, "personal-open");
+        draft(&mut rt, "discard me");
+        click(&mut rt, "personal-cancel");
+        click(&mut rt, "personal-keep");
+        assert_eq!(rt.state.personal.draft.text, "discard me");
+        click(&mut rt, "personal-cancel");
+        click(&mut rt, "personal-discard");
+        assert_eq!(std::fs::read(&path).unwrap(), exact.as_bytes());
+        click(&mut rt, "personal-open");
+        draft(&mut rt, "mine");
+        std::fs::write(&path, "theirs").unwrap();
+        click(&mut rt, "personal-save");
+        assert_eq!(rt.state.personal.draft.text, "mine");
+        click(&mut rt, "personal-reload");
+        assert_eq!(rt.state.personal.draft.text, "theirs");
+        draft(&mut rt, "");
+        click(&mut rt, "personal-save");
+        assert_eq!(std::fs::read(&path).unwrap(), b"theirs");
+        click(&mut rt, "personal-clear");
+        assert!(std::fs::read(&path).unwrap().is_empty());
+        drop(rt);
+        let inputs = meeting_parts::inputs(&core::state_dir()).join(id);
+        std::fs::create_dir_all(&inputs).unwrap();
+        std::fs::write(inputs.join("notes.md"), "Combined notes").unwrap();
+        let parts = core::state_dir().join("local/meeting-parts");
+        std::fs::create_dir_all(&parts).unwrap();
+        let record = serde_json::json!({"id":id,"phase":"Ended","parts":[
+            {"id":"1800000000142-1","started_ms":1,"duration_ms":10},
+            {"id":"1800000000142-2","started_ms":11,"duration_ms":10}
+        ]});
+        std::fs::write(parts.join(format!("{id}.json")), record.to_string()).unwrap();
+        let rt = page();
+        element(&rt, "summary-top");
+        section_absent(&rt, "personal-open");
+        isolated_process::acknowledge_pass();
+    }
     #[test]
     fn reading_labels_its_views_and_returns_to_notes_from_transcript() {
         const ID: &str = "1800000000142-997";
