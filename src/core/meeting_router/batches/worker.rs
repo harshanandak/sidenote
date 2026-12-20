@@ -180,10 +180,8 @@ fn controller(
                     let _ = reported.send(result);
                 }
                 #[cfg(test)]
-                if cancelled {
-                    if let Some(reported) = cancel_cleanup {
-                        let _ = reported.send(result);
-                    }
+                if cancelled && let Some(reported) = cancel_cleanup {
+                    let _ = reported.send(result);
                 }
                 // Retain both job and process handles until every descendant has terminated.
                 if result.is_err() {
