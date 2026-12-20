@@ -1303,6 +1303,56 @@ fn recovery_rechecks_manifest_after_waiting_on_the_live_note() {
     assert_eq!(read(root, id).unwrap().unwrap().phase, Phase::Paused);
 }
 
+fn check_idless_resume(estimate: Option<i64>, expected: bool) {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let hex = root.join("hex");
+    part(&hex, "100-1", 1000, "complete");
+    let mut meeting = Meeting::begin(root, "100-1", 100).unwrap();
+    meeting.pause(root).unwrap();
+    meeting.pending_start_ms = Some(2000);
+    meeting.save(root).unwrap();
+    store_io::write(
+        &hex.join("3000-2/manifest.json"),
+        &serde_json::json!({"id":"3000-2","created_at_ms":3000,"status":"recording"}),
+    )
+    .unwrap();
+
+    let mut restored = read(root, &meeting.id).unwrap().unwrap();
+    let adopted = restored
+        .adopt_part_with_start(root, &hex, None, true, estimate)
+        .unwrap();
+    assert_eq!(adopted, expected, "start estimate {estimate:?}");
+    let saved = read(root, &meeting.id).unwrap().unwrap();
+    if expected {
+        assert_eq!(saved.parts[1].id, "3000-2");
+        assert_eq!(saved.pending_start_ms, None);
+    } else {
+        assert_eq!(saved.parts, meeting.parts);
+        assert_eq!(saved.pending_start_ms, Some(2000));
+        assert!(owner(root, "3000-2").unwrap().is_none());
+        assert!(matches!(
+            restored.recover_pending_start(root, &hex).unwrap(),
+            PendingStartRecovery::Waiting
+        ));
+    }
+}
+
+#[test]
+fn idless_resume_rejects_stale_recording_inside_pending_window() {
+    check_idless_resume(Some(60_000), false);
+}
+
+#[test]
+fn idless_resume_waits_without_a_start_estimate() {
+    check_idless_resume(None, false);
+}
+
+#[test]
+fn idless_resume_accepts_the_inclusive_window_boundary() {
+    check_idless_resume(Some(28_000), true);
+}
+
 #[test]
 fn restart_joins_resume_completed_before_status_arrived() {
     let root = tempfile::tempdir().unwrap();

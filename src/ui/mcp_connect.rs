@@ -300,7 +300,9 @@ pub fn section(s: &State, p: Palette) -> El {
             }
         }
         if open {
-            body = body.child(config_details(agent, &exe, p));
+            body = body.child(
+                config_details(agent, &exe, p).key(format!("connect-details-{}", client.name())),
+            );
         }
         body = body.child(super::widgets::hairline(p));
     }
@@ -338,6 +340,7 @@ pub fn section(s: &State, p: Palette) -> El {
     .on_press(|s: &mut State| s.connection.show_all = !s.connection.show_all);
     body.child(
         col()
+            .key("connect-footer")
             .w_full()
             .min_w(0.0)
             .px(Space::X16)
@@ -474,6 +477,28 @@ mod tests {
                 .split(['\u{200b}', ' '])
                 .all(|part| part.chars().count() <= 20)
         );
+    }
+    #[test]
+    fn expanding_connected_apps_keeps_the_footer_and_details_stable() {
+        if sidenote::core::CHANNEL == sidenote::core::Channel::Stable {
+            return;
+        }
+        for width in [1320.0, 360.0] {
+            let mut rt = connected_runtime(width);
+            rt.enable_key_warnings();
+            let footer = by_key(&rt.elements(), "connect-all").path.clone();
+            for open in [true, false] {
+                rt.update(|s, _| {
+                    s.connection.client = Client::ClaudeCode;
+                    s.connection.show_details = open;
+                });
+                rt.frame(0.1);
+                let warnings = rt.key_warnings().unwrap();
+                assert!(warnings.is_empty(), "{width} {open} {warnings:?}");
+                assert_eq!(by_key(&rt.elements(), "connect-all").path, footer);
+                assert_eq!(rt.find("connect-copy").is_some(), open);
+            }
+        }
     }
     #[test]
     fn connected_apps_share_one_left_edge_and_keep_the_footer_inside_the_card() {

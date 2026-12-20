@@ -95,6 +95,11 @@ impl Meeting {
                     .iter()
                     .map(|line| (line.text.as_str(), SearchSource::Transcript)),
             )
+            .chain(
+                self.lines
+                    .iter()
+                    .map(|line| (line.who.as_str(), SearchSource::Transcript)),
+            )
             .chain(std::iter::once((
                 self.transcript_raw.as_str(),
                 SearchSource::Transcript,
@@ -288,3 +293,8 @@ impl Iterator for SearchQuery<'_> {
 #[cfg(test)]
 mod index_tests;
 pub mod worker;
+
+mod grouped;
+pub use grouped::*;
+#[cfg(test)]
+mod grouped_tests;

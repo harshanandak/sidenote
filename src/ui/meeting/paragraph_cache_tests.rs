@@ -124,3 +124,20 @@ fn citation_split_keeps_original_line_mapping() {
     );
     assert_eq!(filtered.paragraphs[1].line(&lines).at, "0:02");
 }
+
+#[test]
+fn cached_saved_parts_reuses_arc_until_lines_snapshot_or_id_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let ui = super::ReadingUi::new(dir.path());
+    let lines_a: Arc<[Line]> = [line(0, "one"), line(2, "two")].into();
+    let first = ui.cached_saved_parts("1800000000999-1", &lines_a);
+    let second = ui.cached_saved_parts("1800000000999-1", &lines_a);
+    assert!(Arc::ptr_eq(&first, &second));
+
+    let lines_b: Arc<[Line]> = [line(0, "one"), line(2, "two"), line(4, "three")].into();
+    let reloaded = ui.cached_saved_parts("1800000000999-1", &lines_b);
+    assert!(!Arc::ptr_eq(&first, &reloaded));
+
+    let other = ui.cached_saved_parts("1800000000999-2", &lines_b);
+    assert!(!Arc::ptr_eq(&reloaded, &other));
+}
