@@ -399,33 +399,29 @@ mod security_tests {
         }
         .save(root)?;
         let _preview = get(root)?.unwrap();
-        let (entered, waiting) = mpsc::channel();
-        let (resume, released) = mpsc::channel();
-        let path = root.to_owned();
-        let worker = thread::spawn(move || {
-            DEVICES_TASKS_LOAD.with(|hook| {
-                *hook.borrow_mut() = Some(Box::new(move || {
-                    entered.send(()).unwrap();
-                    released.recv_timeout(Duration::from_secs(2)).unwrap();
-                }));
-            });
-            devices(&path)
+        let (send, probe) = mpsc::channel();
+        let path = root.join("local/relay/mode.lock");
+        DEVICES_TASKS_LOAD.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                let worker = thread::spawn(move || {
+                    std::fs::OpenOptions::new()
+                        .read(true)
+                        .write(true)
+                        .share_mode(0)
+                        .open(path)
+                });
+                let mode = worker.join().expect("mode lock probe panicked");
+                send.send(mode).unwrap();
+            }));
         });
-        // This hook runs with Store held after the mode-protected snapshot.
-        let mode = waiting.recv_timeout(Duration::from_secs(2)).map(|()| {
-            std::fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .share_mode(0)
-                .open(root.join("local/relay/mode.lock"))
-        });
-        let _ = resume.send(());
-        let devices = worker.join();
+        let devices = devices(root);
+        let skipped = DEVICES_TASKS_LOAD.with(|hook| hook.borrow_mut().take());
         disconnect(root)?;
-        let _mode = mode??;
+        let devices = devices?;
+        assert!(skipped.is_none(), "devices skipped the tasks load hook");
+        let _mode = probe.try_recv()??;
         assert!(
             devices
-                .expect("devices thread panicked")?
                 .iter()
                 .any(|device| device.local && device.name == "Synthetic device")
         );
