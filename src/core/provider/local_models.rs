@@ -67,11 +67,15 @@ pub enum Failure {
     Incompatible,
 }
 
-pub fn probe(endpoint: &Endpoint) -> Result<Vec<String>, Failure> {
-    probe_with(endpoint, DefaultConnector::default())
+pub fn probe(endpoint: &Endpoint, current: Option<&str>) -> Result<Vec<String>, Failure> {
+    probe_with(endpoint, current, DefaultConnector::default())
 }
 
-fn probe_with(endpoint: &Endpoint, connector: impl Connector) -> Result<Vec<String>, Failure> {
+fn probe_with(
+    endpoint: &Endpoint,
+    current: Option<&str>,
+    connector: impl Connector,
+) -> Result<Vec<String>, Failure> {
     let config = Agent::config_builder()
         .proxy(None)
         .max_redirects(0)
@@ -85,10 +89,10 @@ fn probe_with(endpoint: &Endpoint, connector: impl Connector) -> Result<Vec<Stri
     if !response.status().is_success() {
         return Err(Failure::Incompatible);
     }
-    read_catalog(response.into_body().into_reader())
+    read_catalog(response.into_body().into_reader(), current)
 }
 
-fn read_catalog(reader: impl Read) -> Result<Vec<String>, Failure> {
+fn read_catalog(reader: impl Read, current: Option<&str>) -> Result<Vec<String>, Failure> {
     let mut bytes = Vec::new();
     let mut bounded = reader.take((MAX_BYTES + 1) as u64);
     bounded
@@ -119,6 +123,12 @@ fn read_catalog(reader: impl Read) -> Result<Vec<String>, Failure> {
         .collect();
     ids.sort_unstable();
     ids.dedup();
+    if let Some(current) = current
+        && let Ok(index) = ids.binary_search_by(|id| id.as_str().cmp(current))
+        && index >= MAX_MODELS
+    {
+        ids.swap(MAX_MODELS - 1, index);
+    }
     ids.truncate(MAX_MODELS);
     if !rows.is_empty() && ids.is_empty() {
         return Err(Failure::Incompatible);
@@ -194,13 +204,16 @@ mod tests {
         let endpoint = Endpoint::local("http://localhost:11343/v1").unwrap();
         let redirect = b"HTTP/1.1 307 Temporary Redirect\r\nLocation: /unexpected\r\nContent-Length: 0\r\n\r\n";
         let valid = b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\n{\"data\":[]}";
-        assert_eq!(probe_with(&endpoint, Fixture(Some(valid))), Ok(vec![]));
         assert_eq!(
-            probe_with(&endpoint, Fixture(Some(redirect))),
+            probe_with(&endpoint, None, Fixture(Some(valid))),
+            Ok(vec![])
+        );
+        assert_eq!(
+            probe_with(&endpoint, None, Fixture(Some(redirect))),
             Err(Failure::Incompatible)
         );
         assert_eq!(
-            probe_with(&endpoint, Fixture(None)),
+            probe_with(&endpoint, None, Fixture(None)),
             Err(Failure::Unreachable)
         );
     }
@@ -225,7 +238,7 @@ mod tests {
         ]})
         .to_string();
         assert_eq!(
-            read_catalog(body.as_bytes()),
+            read_catalog(body.as_bytes(), None),
             Ok(vec![id_201, id_256, unicode_id_256])
         );
     }
@@ -234,19 +247,22 @@ mod tests {
     fn valid_catalog_bodies_stop_at_the_first_byte_over_the_limit() {
         let mut body = br#"{"data":[]}"#.to_vec();
         body.resize(65_536, b' ');
-        assert_eq!(read_catalog(body.as_slice()), Ok(vec![]));
+        assert_eq!(read_catalog(body.as_slice(), None), Ok(vec![]));
         body.push(b' ');
-        assert_eq!(read_catalog(body.as_slice()), Err(Failure::Incompatible));
+        assert_eq!(
+            read_catalog(body.as_slice(), None),
+            Err(Failure::Incompatible)
+        );
 
         body.push(b' ');
         let mut reader = std::io::Cursor::new(body);
-        assert_eq!(read_catalog(&mut reader), Err(Failure::Incompatible));
+        assert_eq!(read_catalog(&mut reader, None), Err(Failure::Incompatible));
         assert_eq!(reader.position(), 65_537);
     }
 
     #[test]
     fn catalogs_distinguish_empty_invalid_and_bounded_model_lists() {
-        let read = |body: &str| read_catalog(body.as_bytes());
+        let read = |body: &str| read_catalog(body.as_bytes(), None);
         assert_eq!(read(r#"{"data":[]}"#), Ok(vec![]));
         assert_eq!(read(r#"{"error":"fixture"}"#), Err(Failure::Incompatible));
         let fixture = r#"{"data":[{"id":"large"},{"id":"large"},{"id":"invalid\nline"}]}"#;
@@ -263,5 +279,23 @@ mod tests {
                 .len(),
             MAX_MODELS
         );
+    }
+
+    #[test]
+    fn capped_catalog_keeps_only_a_returned_valid_current_model() {
+        let mut rows: Vec<_> = (0..65)
+            .rev()
+            .map(|n| serde_json::json!({"id":format!("model-{n:03}")}))
+            .collect();
+        rows.push(serde_json::json!({"id":"model-064"}));
+        rows.push(serde_json::json!({"id":"<invalid>"}));
+        let body = serde_json::json!({"data":rows}).to_string();
+        let read = |id| read_catalog(body.as_bytes(), Some(id)).unwrap();
+        let mut expected: Vec<_> = (0..64).map(|n| format!("model-{n:03}")).collect();
+        for id in ["model-000", "model-063", "missing", "<invalid>"] {
+            assert_eq!(read(id), expected);
+        }
+        expected[63] = "model-064".into();
+        assert_eq!(read("model-064"), expected);
     }
 }

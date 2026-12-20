@@ -8,7 +8,7 @@ use crate::ui::{icons, kit::motion, notes_status, rows, tasks, widgets};
 use rune::KeyEvent;
 use rune_kit::{Placement, Popover};
 use sidenote::core::{self, TaskItem, TaskStatus, Urgency, people::Side};
-use std::{collections::BTreeSet, rc::Rc};
+use std::{borrow::Cow, collections::BTreeSet, rc::Rc};
 
 const MARKER: f32 = 16.0;
 const POINT_GAP: f32 = 9.0;
@@ -93,7 +93,7 @@ fn notes_fact(s: &State, m: &Meeting, p: Palette) -> Option<El> {
         (Some(Phase::Paused), _) => ("Paused", p.warn, p.ink),
         (_, Some(job)) if notes_status::is_failure(&job.state) => {
             let label = if matches!(job.request, Some(Request::SortAgain | Request::RedoTasks)) {
-                notes_status::label(&job.state)
+                notes_status::job_label(job)
             } else {
                 "Notes failed"
             };
@@ -342,13 +342,13 @@ fn header(
     let menu = more::menu(s, k, m, "meeting", p, layer);
     let back = crate::ui::kit::icon_button::back_button("Back to Notes", p)
         .key("meeting-back")
-        .on_press(State::go_meetings)
+        .on_press(State::back_to_notes)
         .on_key(|s: &mut State, event, tx| {
             if event.key != Key::Enter || event.mods != rune::Mods::default() {
                 return false;
             }
             if !tx.key_repeat() {
-                s.go_meetings();
+                s.back_to_notes(tx);
             }
             true
         });
@@ -768,7 +768,7 @@ fn narrative(
                             .key(format!("meeting-next-step-owner-{}", task.index))
                         }))
                         .child(
-                            READ.wrap(tasks::shown_title(s, task), p.body)
+                            READ.wrap(tasks::shown_title(s, &task), p.body)
                                 .wrap_anywhere()
                                 .min_w(120.0)
                                 .grow(1.0)
@@ -791,14 +791,44 @@ fn narrative(
 fn next_steps<'a>(
     s: &'a State,
     m: &'a Meeting,
-) -> impl Iterator<Item = (&'a TaskItem, &'a core::Todo)> {
-    s.tasks
+) -> impl Iterator<Item = (Cow<'a, TaskItem>, &'a core::Todo)> {
+    let cached: Vec<_> = s
+        .tasks
         .all
         .iter()
-        .filter(|task| task.meeting_id == m.id && !task.manual)
-        .filter_map(|task| {
-            let todo = m.summary.todo.get(task.index)?;
-            (task.stable_id == todo.id && task.task == todo.text()).then_some((task, todo))
+        .filter(|t| t.meeting_id == m.id && !t.manual)
+        .collect();
+    let mut rebuilt = None;
+    m.summary
+        .todo
+        .iter()
+        .enumerate()
+        .filter_map(move |(index, todo)| {
+            if todo.text().trim().is_empty() {
+                return None;
+            }
+            let matches =
+                |t: &&TaskItem| t.index == index && t.stable_id == todo.id && t.task == todo.text();
+            if let Some(task) = cached.iter().copied().find(matches) {
+                return Some((Cow::Borrowed(task), todo));
+            }
+            let tasks = rebuilt.get_or_insert_with(|| {
+                let mut overrides = core::Overrides::default();
+                if let Some(edits) = s.tasks.overrides.tasks.get(&m.id) {
+                    overrides.tasks.insert(m.id.clone(), edits.clone());
+                }
+                let mut tasks = core::build_tasks(
+                    std::slice::from_ref(m),
+                    &s.tasks.pipeline,
+                    &s.tasks.projects,
+                    &overrides,
+                    &s.tasks.checked,
+                );
+                s.tasks.teams.apply(&mut tasks);
+                tasks
+            });
+            let task = tasks.iter().find(matches)?;
+            Some((Cow::Owned(task.clone()), todo))
         })
 }
 
@@ -852,10 +882,10 @@ fn rail_side(name: &str, count: usize, p: Palette) -> El {
         .child(roles::META.wrap(count.to_string(), p.faint))
 }
 
-fn open_rail_task(s: &mut State, id: &str, index: usize) {
+fn open_rail_task(s: &mut State, id: &str, index: usize, identity: &tasks::TaskIdentity) {
     s.go_home();
     s.view = tasks::View::Tasks;
-    s.open_task(id, index);
+    s.open_task_matching(id, index, Some(identity.clone()));
 }
 
 fn rail_task(s: &State, t: &TaskItem, width: f32, p: Palette) -> El {
@@ -907,6 +937,7 @@ fn rail_task(s: &State, t: &TaskItem, width: f32, p: Palette) -> El {
         toggle: Some(toggle),
     };
     let id = t.meeting_id.clone();
+    let identity = tasks::TaskIdentity::from(t);
     rows::task_row(
         task,
         rows::Density::MeetingRail,
@@ -915,17 +946,23 @@ fn rail_task(s: &State, t: &TaskItem, width: f32, p: Palette) -> El {
         p,
     )
     .key(format!("meeting-task-{index}"))
-    .on_press(move |s: &mut State| open_rail_task(s, &id, index))
+    .on_press(move |s: &mut State| open_rail_task(s, &id, index, &identity))
 }
 
-fn rail_list(s: &State, list: El, tasks: &[&TaskItem], width: f32, p: Palette) -> El {
+fn rail_list(
+    s: &State,
+    list: El,
+    tasks: &[impl std::ops::Deref<Target = TaskItem>],
+    width: f32,
+    p: Palette,
+) -> El {
     list.gap(8.0)
         .children(tasks.iter().map(|task| rail_task(s, task, width, p)))
 }
 
 struct RailContent<'a> {
-    folded: Vec<&'a TaskItem>,
-    items: Vec<&'a TaskItem>,
+    folded: Vec<Cow<'a, TaskItem>>,
+    items: Vec<Cow<'a, TaskItem>>,
     task_notice: bool,
     questions: bool,
     memory: usize,
@@ -945,11 +982,8 @@ impl RailContent<'_> {
 
 fn rail_content<'a>(s: &'a State, m: &'a Meeting) -> RailContent<'a> {
     let visit = &s.meeting_ui.rail;
-    let (folded, items): (Vec<_>, Vec<_>) = s
-        .tasks
-        .all
-        .iter()
-        .filter(|t| t.meeting_id == m.id && !t.manual)
+    let (folded, items) = next_steps(s, m)
+        .map(|(task, _)| task)
         .partition(|t| t.done && !visit.kept.contains(&t.index));
     RailContent {
         folded,
@@ -984,7 +1018,7 @@ pub(super) fn rail(s: &State, m: &Meeting, p: Palette) -> El {
         .map(|(external, name)| {
             let group: Vec<_> = items
                 .iter()
-                .copied()
+                .map(Cow::as_ref)
                 .filter(|t| {
                     let side = t.owner.as_ref().and_then(|owner| {
                         s.people
@@ -1017,6 +1051,12 @@ pub(super) fn rail(s: &State, m: &Meeting, p: Palette) -> El {
         tasks_section = tasks_section.child(label.child(el().grow(1.0)).children(note));
         task_body = task_body.children(task_notice);
     }
+    let rail_key = |t: &TaskItem| {
+        (
+            format!("meeting-task-{}", t.index),
+            Some((t.index, tasks::TaskIdentity::from(t))),
+        )
+    };
     let mut keys = Vec::new();
     for (external, name, group) in groups {
         if sides {
@@ -1032,11 +1072,7 @@ pub(super) fn rail(s: &State, m: &Meeting, p: Palette) -> El {
         } else {
             "meeting-tasks"
         });
-        keys.extend(
-            group
-                .iter()
-                .map(|t| (format!("meeting-task-{}", t.index), Some(t.index))),
-        );
+        keys.extend(group.iter().map(|t| rail_key(t)));
         task_body = task_body.child(rail_list(s, list, &group, width, p));
     }
     if !folded.is_empty() {
@@ -1046,11 +1082,7 @@ pub(super) fn rail(s: &State, m: &Meeting, p: Palette) -> El {
         task_body =
             task_body.child(rows::done_line(folded.len(), visit.done_open, toggle, p).key(key));
         if visit.done_open {
-            keys.extend(
-                folded
-                    .iter()
-                    .map(|t| (format!("meeting-task-{}", t.index), Some(t.index))),
-            );
+            keys.extend(folded.iter().map(|t| rail_key(t)));
             let list = col().w_full().key("meeting-done-tasks");
             task_body = task_body.child(rail_list(s, list, &folded, width, p));
         }
@@ -1128,8 +1160,8 @@ pub(super) fn rail(s: &State, m: &Meeting, p: Palette) -> El {
             Key::Down => 1,
             Key::Enter => {
                 if !tx.key_repeat() {
-                    if let Some(index) = keys[at].1 {
-                        open_rail_task(s, &id, index);
+                    if let Some((index, identity)) = &keys[at].1 {
+                        open_rail_task(s, &id, *index, identity);
                     } else {
                         s.meeting_ui.rail.done_open ^= true;
                     }
@@ -2012,6 +2044,9 @@ mod tests {
                 let mut rt = header_list(size, dark, &[&short, &long], None);
                 for id in [&short, &long] {
                     press_visible(&mut rt, &format!("meeting-{id}"));
+                    if wide {
+                        press_visible(&mut rt, "notes-inspector-open");
+                    }
                     for open in [wide, !wide] {
                         assert_eq!(rt.state.sidebar_is_open(), open);
                         assert!(rt.elements().iter().all(|e| {
@@ -2078,6 +2113,50 @@ mod tests {
     }
 
     #[test]
+    fn blank_next_steps_do_not_make_notes_ready_or_shift_valid_rows() {
+        if reading_test_in_parent("blank_next_steps_do_not_make_notes_ready_or_shift_valid_rows") {
+            return;
+        }
+        let empty = header_fixture(150, false, false, None);
+        let mixed = header_fixture(151, false, false, None);
+        for (id, todo) in [
+            (&empty, serde_json::json!([{}])),
+            (
+                &mixed,
+                serde_json::json!([{"id":"blank","task":"  "},{"title":"Bring maps"}]),
+            ),
+        ] {
+            let summary = serde_json::json!({"title":"Library open house", "todo":todo});
+            std::fs::write(
+                core::meetings_dir().join(id).join("english-summary.json"),
+                summary.to_string(),
+            )
+            .unwrap();
+        }
+        let mut rt = header_list(HEADER_VIEWPORTS[0], false, &[&empty, &mixed], None);
+        press_visible(&mut rt, &format!("meeting-{empty}"));
+        press_visible(&mut rt, "notes-inspector-open");
+        section_absent(&rt, "meeting-notes-state-text");
+        section_absent(&rt, "meeting-next-steps");
+        element(&rt, "meeting-empty-summary");
+        press_visible(&mut rt, "meeting-back");
+        press_visible(&mut rt, &format!("meeting-{mixed}"));
+        press_visible(&mut rt, "notes-inspector-open");
+        section_absent(&rt, "meeting-next-step-0");
+        section_absent(&rt, "meeting-task-0");
+        assert_eq!(text_under(&rt, "meeting-task-1")[0], "Bring maps");
+        assert_eq!(
+            element(&rt, "meeting-next-step-title-1").text.as_deref(),
+            Some("Bring maps")
+        );
+        assert_eq!(
+            element(&rt, "meeting-notes-state-text").text.as_deref(),
+            Some("Notes are ready")
+        );
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
     fn saved_meeting_facts_next_steps_and_rail_match_the_mock() {
         if reading_test_in_parent("saved_meeting_facts_next_steps_and_rail_match_the_mock") {
             return;
@@ -2106,6 +2185,11 @@ mod tests {
             "to_settle": questions.map(|question| serde_json::json!({"question": question})),
             "todo": steps.map(|(owner, task)| serde_json::json!({"owner": owner, "task": task})),
         });
+        let my_task = "Bring the visitor badges";
+        summary["todo"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({"task": my_task}));
         std::fs::write(&summary_path, summary.to_string()).unwrap();
         let path = meetings.join(&questions_only).join("english-summary.json");
         std::fs::write(path, r#"{"to_settle":[{"question":"Who has it?"}]}"#).unwrap();
@@ -2151,6 +2235,7 @@ mod tests {
         rt.settle_all();
         rt.frame(0.0);
         press_visible(&mut rt, &format!("meeting-{title_only}"));
+        press_visible(&mut rt, "notes-inspector-open");
         section_absent(&rt, "meeting-notes-state-text");
         section_absent(&rt, "meeting-next-steps");
         section_absent(&rt, "sec-open-questions");
@@ -2171,11 +2256,13 @@ mod tests {
         rt.settle_all();
         rt.frame(0.0);
         press_visible(&mut rt, &format!("meeting-{title_only}"));
+        press_visible(&mut rt, "notes-inspector-open");
         let choose = element(&rt, "meeting-empty-summary-choose-tool");
         assert_eq!(choose.label.as_deref(), Some("Choose an AI tool"));
         press_visible(&mut rt, "meeting-back");
         let open = |rt: &mut Runtime<State>, id: &str| {
             press_visible(rt, &format!("meeting-{id}"));
+            press_visible(rt, "notes-inspector-open");
             let status = element(rt, "meeting-notes-state-text");
             assert_eq!(status.text.as_deref(), Some("Notes are ready"));
             assert!(status.rect[0] + status.rect[2] <= element(rt, "meeting-date").rect[0]);
@@ -2207,7 +2294,7 @@ mod tests {
             assert_eq!(rail[1].split(" · ").next(), Some(owner));
         };
         shown(&rt, "sec-next-steps", "Next steps");
-        shown(&rt, "next-steps-count", "2");
+        shown(&rt, "next-steps-count", "3");
         for (i, (owner, title)) in steps.into_iter().enumerate() {
             task_copy(&rt, i, owner, title);
         }
@@ -2242,6 +2329,8 @@ mod tests {
             rt.settle_all();
             rt.frame(0.0);
         };
+        save(&mut rt, &|s| s.set_task_mine(id, steps.len(), true));
+        task_copy(&rt, steps.len(), "You", my_task);
         for expected in ["Done", "Open"] {
             save(&mut rt, &|s| s.toggle_task_at(id, steps[0].1));
             assert_eq!(element(&rt, marker).label.as_deref(), Some(expected));
@@ -2281,6 +2370,11 @@ mod tests {
             ),
             (r#"{"state":"running"}"#, "Writing notes", false),
             (
+                r#"{"state":"backend_error","request":"sort_again"}"#,
+                "Task sorting failed",
+                true,
+            ),
+            (
                 r#"{"state":"backend_error","request":"redo_tasks"}"#,
                 "Summary failed",
                 true,
@@ -2299,7 +2393,7 @@ mod tests {
                 section_absent(&rt, "meeting-notes-state-text");
                 assert_one_header_status(&rt, expected);
             }
-            if expected == "Summary failed" {
+            if matches!(expected, "Summary failed" | "Task sorting failed") {
                 let banner = text_under(&rt, "notes-state-banner");
                 assert!(banner.iter().any(|text| text == expected));
             }
@@ -2787,6 +2881,7 @@ mod tests {
             for open in [true, false] {
                 assert_eq!(rt.state.sidebar_is_open(), open);
                 press_visible(&mut rt, &format!("meeting-{id}"));
+                press_visible(&mut rt, "notes-inspector-open");
                 for tab in ["segment0", "meeting-transcript"] {
                     press_visible(&mut rt, tab);
                     let rect = |key| element(&rt, key).rect;
@@ -3041,6 +3136,9 @@ mod tests {
                 for dark in [false, true] {
                     let mut rt = header_list(size, dark, &ids, Some(id));
                     press_visible(&mut rt, &format!("meeting-{id}"));
+                    if size.0 == 1334.0 {
+                        press_visible(&mut rt, "notes-inspector-open");
+                    }
                     for (tab, shown) in [
                         ("segment0", stamp == Some("english_only")),
                         ("meeting-transcript", false),
@@ -3112,6 +3210,9 @@ mod tests {
             for dark in [false, true] {
                 let mut rt = header_list(size, dark, &[&id], None);
                 press_visible(&mut rt, &format!("meeting-{id}"));
+                if wide {
+                    press_visible(&mut rt, "notes-inspector-open");
+                }
                 header_sections(&mut rt, wide);
                 header_wheel(&mut rt, rail, -10_000.0);
                 press_visible(&mut rt, "meeting-done");
@@ -3331,6 +3432,267 @@ mod tests {
             rt.settle_all();
             rt.frame(0.0);
             assert_eq!(anchor(&rt), (tabs[0], tabs[1], tabs[3]));
+        }
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn ordinary_notes_failure_offers_details_and_retry() {
+        if reading_test_in_parent("ordinary_notes_failure_offers_details_and_retry") {
+            return;
+        }
+        let id = header_fixture(898, false, true, Some("routed"));
+        let mut rt = reading_page(&id, 1320.0, None);
+        rt.update(|s, _| {
+            let job = serde_json::from_str(r#"{"state":"backend_error","exit":1}"#).unwrap();
+            s.ai_notes.jobs.insert(id.clone(), job);
+        });
+        settle_reading(&mut rt);
+        assert_eq!(
+            element(&rt, "meeting-notes-state-text").text.as_deref(),
+            Some("Notes failed")
+        );
+        let banner = text_under(&rt, "notes-state-banner");
+        assert!(banner.iter().any(|text| text == "Summary failed"));
+        element(&rt, "notes-error-details");
+        element(&rt, "notes-state-retry");
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn first_pending_submission_shows_preparing_notes() {
+        if reading_test_in_parent("first_pending_submission_shows_preparing_notes") {
+            return;
+        }
+        let id = header_fixture(899, false, false, None);
+        let mut rt = reading_page(&id, 1320.0, None);
+        rt.update(|s, _| {
+            s.pending_notes_submissions
+                .insert(id.clone(), (std::sync::Arc::new(()), 0));
+        });
+        settle_reading(&mut rt);
+        assert_eq!(text_under(&rt, "notes-state-banner"), ["Preparing notes…"]);
+        section_absent(&rt, "meeting-notes-state-text");
+        section_absent(&rt, "meeting-empty-summary");
+        isolated_process::acknowledge_pass();
+    }
+
+    const MAP_TASK: &str = "Send the maps so that volunteers can find the library";
+
+    fn next_step_fixture(index: u64, topic: bool) -> String {
+        let id = header_fixture(index, false, false, None);
+        let mut summary = serde_json::json!({
+            "title": "Library open house",
+            "made_by": {"language_passes": "routed"},
+            "context": ["Plan the open house."],
+            "todo": [{"owner": "Sam", "task": MAP_TASK}],
+        });
+        if topic {
+            summary["topics"] = serde_json::json!([{"title": "Welcome"}]);
+        }
+        std::fs::write(
+            core::meetings_dir().join(&id).join("english-summary.json"),
+            summary.to_string(),
+        )
+        .unwrap();
+        id
+    }
+
+    fn await_next_steps(s: &mut State) {
+        while s.areas.refresh_pending {
+            let event = s
+                .events_rx
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .expect("task fixture loaded");
+            s.apply_event(event);
+        }
+    }
+
+    #[test]
+    fn refreshed_todo_only_summary_agrees_with_rail_before_and_after_areas() {
+        if reading_test_in_parent(
+            "refreshed_todo_only_summary_agrees_with_rail_before_and_after_areas",
+        ) {
+            return;
+        }
+        use crate::ui::{Event, refresh};
+
+        let id = header_fixture(905, false, false, None);
+        let write_summary = |task: &str| {
+            let summary = serde_json::json!({
+                "title": "Library open house",
+                "todo": [{"task": "   "}, {"owner": "Sam", "task": task}],
+            });
+            std::fs::write(
+                core::meetings_dir().join(&id).join("english-summary.json"),
+                summary.to_string(),
+            )
+            .unwrap();
+        };
+        write_summary(MAP_TASK);
+        let mut rt = header_list(HEADER_VIEWPORTS[0], false, &[&id], None);
+        press_visible(&mut rt, &format!("meeting-{id}"));
+        press_visible(&mut rt, "notes-inspector-open");
+        rt.update(|s, _| await_next_steps(s));
+        let replacement = "Book the room";
+        write_summary(replacement);
+        rt.update(|s, _| {
+            let options = s.refresh_options();
+            let data = refresh::Data::read(options);
+            s.apply_event(Event::Refreshed(refresh::Result {
+                generation: core::mutation_generation(),
+                options,
+                data: Some(Box::new(data)),
+            }));
+            assert!(s.areas.refresh_pending);
+            assert_eq!(s.current().unwrap().summary.todo[1].text(), replacement);
+        });
+        for expected_cache in [MAP_TASK, replacement] {
+            if expected_cache == replacement {
+                assert!(
+                    rt.state
+                        .tasks
+                        .items
+                        .iter()
+                        .any(|t| { t.meeting_id == id && t.index == 1 && t.task == MAP_TASK })
+                );
+                press_visible(&mut rt, "meeting-task-1");
+                assert!(rt.state.tasks.panel.is_none());
+                rt.update(|s, tx| {
+                    await_next_steps(s);
+                    assert_eq!(s.tasks.panel, Some(tasks::Panel::Task((id.clone(), 1))));
+                    assert_eq!(s.tasks.edit_item.as_ref().unwrap().task, replacement);
+                    assert!(s.close_panel());
+                    s.select(&id, tx);
+                });
+            }
+            settle_reading(&mut rt);
+            assert_eq!(rt.state.selected.as_deref(), Some(id.as_str()));
+            let cached = rt
+                .state
+                .tasks
+                .all
+                .iter()
+                .find(|t| t.meeting_id == id && t.index == 1)
+                .unwrap();
+            assert_eq!(cached.task, expected_cache);
+            section_absent(&rt, "meeting-next-step-0");
+            section_absent(&rt, "meeting-task-0");
+            assert_eq!(text_under(&rt, "meeting-next-step-1"), ["Sam", replacement]);
+            assert_eq!(text_under(&rt, "meeting-task-1")[0], replacement);
+            assert_eq!(
+                element(&rt, "meeting-notes-state-text").text.as_deref(),
+                Some("Notes are ready")
+            );
+            section_absent(&rt, "meeting-empty-summary");
+        }
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn completed_next_step_switches_from_soft_circle_to_faint_done() {
+        if reading_test_in_parent("completed_next_step_switches_from_soft_circle_to_faint_done") {
+            return;
+        }
+        let id = next_step_fixture(900, false);
+        let detect = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
+        let mut state = State::new();
+        crate::ui::hex::SKIP_INSTALL_DETECT.set(detect);
+        state.selected = Some(id.clone());
+        state.load_saved();
+        await_next_steps(&mut state);
+        let mut rt = Runtime::with_text(
+            state,
+            |s: &State, _| {
+                let p = theme::palette(false);
+                let doc = narrative(
+                    s,
+                    s.current().unwrap(),
+                    p,
+                    &sections::Visit::default(),
+                    &mut Vec::new(),
+                );
+                col().items_start().child(doc).child(
+                    row()
+                        .child(icons::draw(&icons::CIRCLE, icons::ROW, p.soft).key("circle"))
+                        .child(icons::draw(&icons::DONE, icons::ROW, p.faint).key("done")),
+                )
+            },
+            (800.0, 600.0),
+            Env::default(),
+            TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+        );
+        let paint = |rt: &mut Runtime<State>, key: &str| {
+            rt.paint_subtree_at_scale(key, 1.0)
+                .unwrap()
+                .instances
+                .into_iter()
+                .map(|instance| (instance.uv, instance.fill))
+                .collect::<Vec<_>>()
+        };
+        let marker = "meeting-next-step-state-0";
+        for (label, reference) in [("Open", "circle"), ("Done", "done")] {
+            if label == "Done" {
+                rt.update(|s, _| {
+                    s.tasks
+                        .checked
+                        .entry(id.clone())
+                        .or_default()
+                        .insert(MAP_TASK.into());
+                });
+            }
+            settle_reading(&mut rt);
+            assert_eq!(element(&rt, marker).label.as_deref(), Some(label));
+            let expected = paint(&mut rt, reference);
+            assert!(!expected.is_empty());
+            assert_eq!(paint(&mut rt, marker), expected);
+        }
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn compact_task_title_matches_in_next_steps_and_rail() {
+        if reading_test_in_parent("compact_task_title_matches_in_next_steps_and_rail") {
+            return;
+        }
+        let id = next_step_fixture(901, false);
+        let mut rt = header_list(HEADER_VIEWPORTS[0], false, &[&id], None);
+        press_visible(&mut rt, &format!("meeting-{id}"));
+        press_visible(&mut rt, "notes-inspector-open");
+        for (full, title) in [(true, MAP_TASK), (false, "Send the maps")] {
+            rt.update(|s, _| s.tasks.show_full_titles = full);
+            settle_reading(&mut rt);
+            assert_eq!(text_under(&rt, "meeting-next-step-0"), ["Sam", title]);
+            assert_eq!(text_under(&rt, "meeting-task-0")[0], title);
+        }
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn counted_next_steps_is_the_third_phone_section() {
+        if reading_test_in_parent("counted_next_steps_is_the_third_phone_section") {
+            return;
+        }
+        for (index, topic) in [(903, false), (904, true)] {
+            let id = next_step_fixture(index, topic);
+            let mut rt = reading_page(&id, 390.0, None);
+            rt.update(|s, _| await_next_steps(s));
+            settle_reading(&mut rt);
+            assert_eq!(element(&rt, "next-steps-count").text.as_deref(), Some("1"));
+            if !topic {
+                section_absent(&rt, "meeting-sections");
+                continue;
+            }
+            section_focus(&mut rt, "meeting-sections");
+            section_key(&mut rt, Key::Enter);
+            for (key, label) in [
+                ("sec-context", "Context"),
+                ("topic-1", "Welcome"),
+                ("sec-next-steps", "Next steps"),
+            ] {
+                let item = element(&rt, &format!("section-item-{key}"));
+                assert_eq!(item.label.as_deref(), Some(label));
+            }
         }
         isolated_process::acknowledge_pass();
     }

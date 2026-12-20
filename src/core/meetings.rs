@@ -441,7 +441,7 @@ fn parse_timed_line(raw: &str) -> Option<Line> {
     Some(Line {
         seconds: Some(timed_seconds),
         at,
-        who: who.replace('_', " "),
+        who: super::speakers::read_timed_label(who),
         language: language.into(),
         text: text.into(),
     })
@@ -747,12 +747,7 @@ impl Meeting {
             .and_then(DateTime::from_timestamp_millis)
             .map(|t| t.with_timezone(&Local));
         let notes = super::live::read_notes(folder);
-        let search = format!(
-            "{title}\n{}\n{notes}\n{transcript_raw}",
-            summary.texts().collect::<Vec<_>>().join("\n")
-        )
-        .to_lowercase();
-        Ok(Self {
+        let mut meeting = Self {
             folder: folder.to_owned(),
             device: None,
             source_device_id: None,
@@ -773,8 +768,32 @@ impl Meeting {
             minutes,
             export_path: manifest.export_path,
             tags: sidenote_recorder::tags::normalize(manifest.tags),
-            search,
-        })
+            search: String::new(),
+        };
+        meeting.rebuild_search();
+        Ok(meeting)
+    }
+    fn rebuild_search(&mut self) {
+        let mut text = format!(
+            "{}\n{}\n{}\n{}",
+            self.title,
+            self.summary.texts().collect::<Vec<_>>().join("\n"),
+            self.notes,
+            self.transcript_raw
+        );
+        let mut seen = BTreeSet::new();
+        for line in self.lines.iter() {
+            if !line.who.is_empty() && seen.insert(line.who.as_str()) {
+                text.push('\n');
+                text.push_str(&line.who);
+            }
+        }
+        self.search = text.to_lowercase();
+    }
+    pub(super) fn replace_linked_transcript(&mut self, text: String) {
+        self.lines = parse_transcript(&text).into();
+        self.transcript_raw = text;
+        self.rebuild_search();
     }
     pub fn points(&self) -> impl Iterator<Item = &Point> {
         self.summary.topics.iter().flat_map(|t| &t.points)
@@ -1130,13 +1149,7 @@ fn scan_catalog_with(
                         })
                     {
                         let text = super::speaker_labels::Labels::load(&folder).render(text);
-                        m.lines = parse_transcript(&text).into();
-                        let replaced = m.transcript_raw.to_lowercase();
-                        if let Some(kept) = m.search.strip_suffix(&replaced).map(str::len) {
-                            m.search.truncate(kept);
-                        }
-                        m.search.push_str(&text.to_lowercase());
-                        m.transcript_raw = text;
+                        m.replace_linked_transcript(text);
                     }
                     m.source_device_id = own_source.clone();
                     meetings.push(m);

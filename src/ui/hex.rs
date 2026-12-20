@@ -238,6 +238,7 @@ fn plain(e: &HexError) -> &'static str {
             Some("recording-changed") => {
                 "Hex is recording a different meeting. Stop it from Hex if you meant that one."
             }
+            Some("stop-not-sent") => "Could not verify the recording. Stop was not sent.",
             Some("stop-unconfirmed") => {
                 "Could not confirm this recording. Stop was not confirmed. Stop it from Hex."
             }
@@ -522,7 +523,8 @@ pub struct HexState {
     pub(super) pending_recovery_in_flight: bool,
     pub(super) connection: connection::Connection,
     was_running: bool,
-    settings_status_pending: bool,
+    pub(super) settings_status_pending: bool,
+    pub(super) annotation_probe_pending: bool,
     settings_status_at: Option<Instant>,
     caps: Option<Capabilities>,
     caps_version: Option<String>,
@@ -616,6 +618,7 @@ impl Default for HexState {
             connection: connection::Connection::default(),
             was_running: false,
             settings_status_pending: false,
+            annotation_probe_pending: false,
             settings_status_at: None,
             caps: None,
             caps_version: None,
@@ -1055,6 +1058,11 @@ impl State {
                 self.hex.settings_status_pending = false;
                 self.hex.settings_status_at = Some(Instant::now());
                 self.hex_observed_event(result);
+                if matches!(self.hex.status, Some(Ok(_)))
+                    && self.more_menu.as_deref() == Some(super::list::NEW_MENU)
+                {
+                    self.probe_annotation_recording();
+                }
             }
             Msg::NotesRequested {
                 id,
@@ -1559,7 +1567,10 @@ impl State {
                                 },
                             ) if matches!(
                                 code.as_str(),
-                                "recording-changed" | "stop-unconfirmed" | "not-recording"
+                                "recording-changed"
+                                    | "stop-unconfirmed"
+                                    | "stop-not-sent"
+                                    | "not-recording"
                             ) =>
                             {
                                 plain(&e)
@@ -1613,8 +1624,8 @@ impl State {
         if self.hex.settings_status_pending {
             return;
         }
-        self.hex.settings_status_pending = true;
-        self.hex_spawn(|engine| Msg::SettingsStatus(sample_status(|| engine.status_for_command())));
+        self.hex.settings_status_pending = self
+            .hex_spawn(|engine| Msg::SettingsStatus(sample_status(|| engine.status_for_command())));
     }
 
     fn hex_connection_status_unknown(&self) -> bool {
@@ -2359,6 +2370,17 @@ impl State {
     }
 
     pub fn hex_record_stop(&mut self, displayed_id: Option<String>) {
+        if let Some(live) = &self.live
+            && live.phase == super::live::Phase::Paused
+            && let Some(part) = live.session.as_ref().and_then(|m| m.parts.last())
+            && displayed_id.as_ref() == Some(&part.id)
+        {
+            let started_ms = part.started_ms;
+            self.hex_submit_stop_with(displayed_id, None, false, move |engine, id, cached| {
+                engine.record_stop_restored(id, cached, started_ms)
+            });
+            return;
+        }
         self.hex_submit_stop(displayed_id, false);
     }
 
