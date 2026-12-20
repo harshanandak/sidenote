@@ -76,6 +76,41 @@ fn repeated_submission_identifies_the_existing_row_without_rewriting_it() {
 }
 
 #[test]
+fn explicit_retry_skips_a_different_revision_even_when_the_job_appears_under_lock() {
+    let root = Temp::new();
+    let folder = meeting(&root.0, PRIVATE);
+    let settings = settings_fixture();
+    let submit = || {
+        queue::enqueue_request(
+            &root.0,
+            folder.parent().unwrap(),
+            ID,
+            Some(Request::TryAgain),
+            &settings,
+            false,
+        )
+        .unwrap()
+    };
+    assert!(matches!(submit(), Admission::Queued(_)));
+    let path = queue::job_path(&root.0, ID);
+    let original = fs::read(&path).unwrap();
+    fs::write(folder.join("transcript.ndjson"), b"changed input").unwrap();
+    assert_eq!(submit(), Admission::Skipped);
+    assert_eq!(fs::read(&path).unwrap(), original);
+
+    let mut finished = queue::read(&root.0, ID).unwrap().unwrap();
+    finished.state = JobState::Empty;
+    store_io::write(&path, &finished).unwrap();
+    queue::ON_ADMISSION_LOCK.set(Some(Box::new({
+        let path = path.clone();
+        let original = original.clone();
+        move || fs::write(path, original).unwrap()
+    })));
+    assert_eq!(submit(), Admission::Skipped);
+    assert_eq!(fs::read(path).unwrap(), original);
+}
+
+#[test]
 fn preserved_summary_is_existing_until_regeneration_queues_a_new_generation() {
     let root = Temp::new();
     let folder = meeting(&root.0, PRIVATE);

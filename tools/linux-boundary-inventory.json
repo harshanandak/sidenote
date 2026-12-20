@@ -307,7 +307,7 @@
 
   "src/core/notes/tests.rs": "7769d90fbb4bf51b3eec3c96455d1997813f56b4eea4fa4956f870f63a661928",
 
-  "src/core/notes/tests/admission.rs": "0b55b073964f529766e725c75391512c85fa22111cecf1fecb04428765a05942",
+  "src/core/notes/tests/admission.rs": "772ffa21d5963393d6f748c0d05301d1849478638b3c99e6e5a831282f9ac355",
 
   "src/core/notes/tests/attempt.rs": "25a8bc5a4befed14582042d18d40312f9a9c33f1bbdfc832367c80d31db32aef",
 
@@ -587,7 +587,7 @@
 
   "src/ui/hex/connection/stop_tests/start_outcome.rs": "674b53ccbdd0236c4a6fbc47faad50bad99bb96c147e8b632e38eaca72c6a308",
 
-  "src/ui/hex/connection/stop_tests/summary_admission.rs": "7935c846c0544029b10f5e368c5afb781c46267861238c63e72c59b67e2a618a",
+  "src/ui/hex/connection/stop_tests/summary_admission.rs": "382ec12411fe7e7a411322505e063f116b77c620fec0323187e1f665e848c733",
 
   "src/ui/hex/connection/stop_tests/timing.rs": "6b56183ec3ff4130702baf68a8720373c0f555304adcb4cdfd6f44fb8a98b4cb",
 

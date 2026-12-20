@@ -678,11 +678,18 @@ pub(crate) fn enqueue_request(
                 .is_none_or(|m| m.parts.len() == 1 || automatic_aggregate(m))
         })
     };
-    let keep = |job: &Job, revision: &String, automatic: bool| {
-        (mode.is_none() && unchanged(job, revision))
-            || (mode.is_some()
-                && (job.state == JobState::Running
-                    || (job.state == JobState::Queued && (job.request.is_some() || automatic))))
+    let keep = |job: &Job, revision: &String, automatic: bool, bound: bool| {
+        if mode.is_none() {
+            return unchanged(job, revision).then(|| Admission::Existing(job.generation.clone()));
+        }
+        if !matches!(job.state, JobState::Running | JobState::Queued) {
+            return None;
+        }
+        if !bound && job.input_revision.as_ref() != Some(revision) {
+            return Some(Admission::Skipped);
+        }
+        (job.state == JobState::Running || job.request.is_some() || automatic)
+            .then(|| Admission::Existing(job.generation.clone()))
     };
     let revision = current()?;
     let previous = read(root, id)?;
@@ -691,15 +698,15 @@ pub(crate) fn enqueue_request(
             .map(|binding| binding.is_some())
     };
     let optimistic = match check(previous.as_ref()) {
-        Ok(_) => true,
-        Err(error) if binding_mismatch(&error) => false,
+        Ok(bound) => Some(bound),
+        Err(error) if binding_mismatch(&error) => None,
         Err(error) => return Err(error),
     };
-    if optimistic
+    if let Some(bound) = optimistic
         && let Some(job) = previous
-        && keep(&job, &revision, allows_automatic()?)
+        && let Some(admission) = keep(&job, &revision, allows_automatic()?, bound)
     {
-        return Ok(Admission::Existing(job.generation));
+        return Ok(admission);
     }
     let _lock = core::meeting_delete::MeetingClaim::lock(&jobs(root).join(format!("{id}.lock")))?;
     #[cfg(test)]
@@ -713,11 +720,10 @@ pub(crate) fn enqueue_request(
     if mode.is_none() && !automatic {
         return Ok(Admission::Skipped);
     }
-    if let Some(job) = previous
-        .as_ref()
-        .filter(|job| keep(job, &revision, automatic))
+    if let Some(job) = previous.as_ref()
+        && let Some(admission) = keep(job, &revision, automatic, bound)
     {
-        return Ok(Admission::Existing(job.generation.clone()));
+        return Ok(admission);
     }
     if core::retranscribe::swap_pending(&meetings.join(id)) {
         return match mode {
