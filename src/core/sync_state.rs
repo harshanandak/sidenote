@@ -1069,6 +1069,13 @@ impl Session {
         read_only: bool,
         use_preview: bool,
     ) -> io::Result<Self> {
+        let mut session = Self::open_raw(root, store, read_only, use_preview)?;
+        if !super::file_reads::refreshing() || !use_preview {
+            session.import_legacy()?;
+        }
+        Ok(session)
+    }
+    fn open_raw(root: &Path, store: &str, read_only: bool, use_preview: bool) -> io::Result<Self> {
         if !supported(store) {
             return Err(invalid("Unsupported shared store"));
         }
@@ -1106,7 +1113,7 @@ impl Session {
         } else {
             None
         };
-        let mut session = Self {
+        let session = Self {
             root: root.to_owned(),
             store: store.into(),
             own,
@@ -1120,9 +1127,6 @@ impl Session {
             return Err(invalid(
                 "Own journal is unreadable; refusing to edit or import",
             ));
-        }
-        if !super::file_reads::refreshing() || !use_preview {
-            session.import_legacy()?;
         }
         Ok(session)
     }
@@ -1145,7 +1149,34 @@ impl Session {
             return Ok(());
         }
         let _trust_lock = super::workspace_trust::trust_lock(&self.root)?;
-        let trust = super::workspace_trust::load_if_enrolled(&self.root)?;
+        self.publish_as_locked(id, changes, sources, false)?;
+        drop(_trust_lock);
+        if self.compact_journals().is_err() {
+            self.view
+                .warnings
+                .push("Could not compact device journals; original files were retained".into());
+        }
+        fence_local_mutation();
+        Ok(())
+    }
+    fn publish_as_locked(
+        &mut self,
+        id: String,
+        changes: Vec<Change>,
+        sources: BTreeSet<String>,
+        force_v2: bool,
+    ) -> io::Result<()> {
+        if self.read_only {
+            return Err(invalid("Cannot publish a read-only state view"));
+        }
+        if changes.is_empty() && sources.is_empty() {
+            return Ok(());
+        }
+        let trust = if force_v2 {
+            None
+        } else {
+            super::workspace_trust::load_if_enrolled(&self.root)?
+        };
         let mut j = Journal {
             version: if trust.is_some() { 3 } else { 2 },
             workspace_id: trust.as_ref().map(|t| t.workspace_id()),
@@ -1207,13 +1238,6 @@ impl Session {
             bytes: bytes.len() as u64,
         });
         self.view.merge(&j);
-        drop(_trust_lock);
-        if self.compact_journals().is_err() {
-            self.view
-                .warnings
-                .push("Could not compact device journals; original files were retained".into());
-        }
-        fence_local_mutation();
         Ok(())
     }
     /// Turning the relay preview off requires the exact files saved when it was turned on.
@@ -1265,6 +1289,9 @@ impl Session {
         Ok(now)
     }
     fn import_legacy(&mut self) -> io::Result<()> {
+        self.import_legacy_with_lock(false)
+    }
+    fn import_legacy_with_lock(&mut self, trust_held: bool) -> io::Result<()> {
         for path in legacy_sources(&self.root, &self.store)? {
             let bytes = match read_optional(&path) {
                 Ok(Some(bytes)) => bytes,
@@ -1418,7 +1445,11 @@ impl Session {
                     sources,
                     ..
                 } = journal;
-                self.publish_as(id, changes, sources)?;
+                if trust_held {
+                    self.publish_as_locked(id, changes, sources, true)?;
+                } else {
+                    self.publish_as(id, changes, sources)?;
+                }
             }
         }
         Ok(())
@@ -1617,6 +1648,86 @@ pub(super) fn load_report<T: Serialize + DeserializeOwned + Default>(
 }
 pub(super) fn prepare(root: &Path, store: &str) -> io::Result<()> {
     Session::open(root, store).map(|_| ())
+}
+fn store_from_legacy_relative(rel: &str) -> Option<String> {
+    if rel == "memory/company.md" || rel.starts_with("memory/company.sync-conflict-") {
+        return Some("memory/legacy.json".into());
+    }
+    let candidate = if let Some((stem, rest)) = rel.split_once(".sync-conflict-") {
+        let (_, ext) = rest.rsplit_once('.')?;
+        format!("{stem}.{ext}")
+    } else {
+        rel.to_owned()
+    };
+    supported(&candidate).then_some(candidate)
+}
+fn collect_migration_sources(
+    root: &Path,
+    own: &str,
+) -> io::Result<std::collections::BTreeMap<String, BTreeSet<String>>> {
+    let mut stores: std::collections::BTreeMap<String, BTreeSet<String>> =
+        std::collections::BTreeMap::new();
+    let base = root.join("backups/sync-migration").join(own);
+    if !base.try_exists()? {
+        return Ok(stores);
+    }
+    for source_entry in entries(&base)? {
+        let source_dir = source_entry.path();
+        if !super::file_reads::directory(&source_dir) {
+            continue;
+        }
+        let source = source_entry.file_name().to_string_lossy().into_owned();
+        let mut stack = vec![source_dir.clone()];
+        while let Some(dir) = stack.pop() {
+            for entry in entries(&dir)? {
+                let path = entry.path();
+                if super::file_reads::directory(&path) {
+                    stack.push(path);
+                    continue;
+                }
+                if entry.file_name() == "import-at" {
+                    continue;
+                }
+                let rel = path
+                    .strip_prefix(&source_dir)
+                    .map_err(|_| invalid("Invalid migration backup path"))?
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                if let Some(store) = store_from_legacy_relative(&rel) {
+                    stores.entry(store).or_default().insert(source.clone());
+                }
+            }
+        }
+    }
+    Ok(stores)
+}
+/// Reports whether any started legacy migration for `own` still lacks its final source marker.
+pub(super) fn has_pending_legacy_imports(root: &Path, own: &str) -> io::Result<bool> {
+    for (store, sources) in collect_migration_sources(root, own)? {
+        let view = read_view(root, &store, own)?;
+        if sources
+            .iter()
+            .any(|source| !view.sources.contains(&format!("{own}:{source}")))
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+/// Completes any started legacy migration as v2 while the caller already holds the trust lock.
+pub(super) fn finish_pending_legacy_imports_locked(root: &Path, own: &str) -> io::Result<()> {
+    for (store, sources) in collect_migration_sources(root, own)? {
+        let view = read_view(root, &store, own)?;
+        if sources
+            .iter()
+            .all(|source| view.sources.contains(&format!("{own}:{source}")))
+        {
+            continue;
+        }
+        let mut session = Session::open_raw(root, &store, false, false)?;
+        session.import_legacy_with_lock(true)?;
+    }
+    Ok(())
 }
 pub(super) fn folder_shared(root: &Path, store: &str) -> io::Result<Value> {
     fn read<T: Serialize + DeserializeOwned + Default>(
@@ -4889,6 +5000,86 @@ mod tests {
         }
         let (reopened, degraded) = load_report::<super::super::Saved>(a.path(), "all.json")?;
         assert!(!degraded && reopened.checked.len() == total);
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_import_chunk_published_before_enroll_completes_as_v2_and_allows_edits()
+    -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let own = DeviceSettings::load_in(root.path())?.id;
+        let checked: Vec<String> = (0..10_001)
+            .map(|index| format!("pre-enroll-legacy-{index}"))
+            .collect();
+        fs::write(
+            root.path().join("all.json"),
+            serde_json::to_vec(&json!({ "checked": checked }))?,
+        )?;
+        super::super::store_io::publish_fault::arm();
+        assert!(prepare(root.path(), "all.json").is_err());
+        let pre_paths = own_journal_paths(root.path(), &own, "all.json");
+        assert_eq!(pre_paths.len(), 1);
+        let pre_chunk: Value = serde_json::from_slice(&fs::read(&pre_paths[0])?)?;
+        assert_eq!(pre_chunk["version"], 2);
+        assert!(pre_chunk["sources"].as_array().unwrap().is_empty());
+
+        let _ws = super::super::workspace_trust::enroll(root.path())?;
+        assert!(super::super::workspace_trust::is_enrolled(root.path())?);
+        update::<super::super::Saved>(root.path(), "all.json", |s| {
+            s.checked.insert("post-enroll-edit".into());
+        })?;
+        let (reopened, degraded) = load_report::<super::super::Saved>(root.path(), "all.json")?;
+        assert!(!degraded);
+        assert!(reopened.checked.contains("post-enroll-edit"));
+        for index in 0..10_001 {
+            assert!(
+                reopened
+                    .checked
+                    .contains(&format!("pre-enroll-legacy-{index}"))
+            );
+        }
+        let journals: Vec<Value> = own_journal_paths(root.path(), &own, "all.json")
+            .iter()
+            .map(|path| serde_json::from_slice(&fs::read(path).unwrap()).unwrap())
+            .collect();
+        assert_eq!(
+            journals
+                .iter()
+                .filter(|j| !j["sources"].as_array().unwrap().is_empty())
+                .count(),
+            1
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn pairing_refuses_pending_legacy_import_without_published_chunks() -> io::Result<()> {
+        use super::super::workspace_trust as wt;
+        let (sponsor, joiner) = (tempfile::tempdir()?, tempfile::tempdir()?);
+        let _ws = wt::enroll(sponsor.path())?;
+        let invite = wt::create_pairing_invite(sponsor.path())?;
+        let request = wt::prepare_join_request(joiner.path(), &invite)?;
+        let grant = wt::approve_join_request(sponsor.path(), &invite, &request)?;
+        let joiner_id = DeviceSettings::load_in(joiner.path())?.id;
+        let source = "a".repeat(64);
+        let backup = joiner
+            .path()
+            .join("backups/sync-migration")
+            .join(&joiner_id)
+            .join(&source)
+            .join("all.json");
+        store_io::publish(&backup, b"{\"checked\":[\"pending\"]}")?;
+        let err = wt::accept_pairing_grant(joiner.path(), &invite, &grant).unwrap_err();
+        assert!(err.to_string().contains("clean data directory"), "{err}");
+        assert!(!wt::is_enrolled(joiner.path())?);
+        assert!(
+            !joiner
+                .path()
+                .join("state")
+                .join(&joiner_id)
+                .join(hash(b"all.json"))
+                .exists()
+        );
         Ok(())
     }
 }

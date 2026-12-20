@@ -518,6 +518,13 @@ fn clear_staging(root: &Path) {
 }
 
 fn activate_enrollment(root: &Path, file: &TrustFile, protected: &[u8]) -> io::Result<()> {
+    super::sync_state::finish_pending_legacy_imports_locked(root, &file.local_device_id).map_err(
+        |err| {
+            invalid(&format!(
+                "Could not complete pending legacy import before enrollment: {err}"
+            ))
+        },
+    )?;
     clear_staging(root);
     let trust_bytes = file.encoded()?;
     let staged_identity = root.join(STAGED_IDENTITY_PATH);
@@ -653,6 +660,11 @@ pub fn enroll(root: &Path) -> io::Result<Id<Workspace>> {
         return Err(invalid("Workspace trust is already enrolled"));
     }
     let settings = DeviceSettings::load_in(root)?;
+    super::sync_state::finish_pending_legacy_imports_locked(root, &settings.id).map_err(|err| {
+        invalid(&format!(
+            "Could not complete pending legacy import before enrollment: {err}"
+        ))
+    })?;
     let workspace_id = Id::<Workspace>::new_v7();
     let identity = Identity::generate();
     let protected = identity
@@ -758,6 +770,11 @@ fn reject_incompatible_local_state(
             "Existing local journal history cannot be adopted when joining a workspace; pair using a separate clean data directory",
         )
     };
+    if super::sync_state::has_pending_legacy_imports(root, local_device_id)
+        .map_err(|_| incompatible())?
+    {
+        return Err(incompatible());
+    }
     let own_dir = root.join("state").join(local_device_id);
     match store_io::reject_reparse(&own_dir) {
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
