@@ -3314,14 +3314,9 @@ mod tests {
         if reading_test_in_parent("personal_notes_editor_guards_saved_bytes") {
             return;
         }
-        let id = "1800000000142-998";
+        let fixture = header_fixture(142, false, false, None);
+        let id = fixture.as_str();
         let folder = core::meetings_dir().join(id);
-        std::fs::create_dir_all(&folder).unwrap();
-        std::fs::write(
-            folder.join("english-transcript.md"),
-            "[00:00:06.000] Maya (English): Check the schedule.\n",
-        )
-        .unwrap();
         let path = folder.join("notes.md");
         let saved = || core::live::read_notes_for_edit(&folder).unwrap();
         let page = || {
@@ -3401,6 +3396,29 @@ mod tests {
         click(&mut rt, "personal-clear");
         assert!(saved().text().is_empty());
         drop(rt);
+        {
+            use crate::ui::window::{close_accepted, request_close, reset_close_accepted};
+            reset_close_accepted();
+            let mut rt = page();
+            click(&mut rt, "personal-open");
+            draft(&mut rt, "unsaved");
+            rt.update(|s, tx| assert!(!request_close(s, tx)));
+            settle_reading(&mut rt);
+            assert!(!close_accepted());
+            click(&mut rt, "personal-keep");
+            assert_eq!(rt.state.personal.draft.text, "unsaved");
+            rt.update(|s, tx| assert!(!request_close(s, tx)));
+            settle_reading(&mut rt);
+            click(&mut rt, "personal-discard");
+            assert!(close_accepted());
+            assert!(saved().text().is_empty());
+            reset_close_accepted();
+            let mut clean = page();
+            click(&mut clean, "personal-open");
+            clean.update(|s, tx| assert!(request_close(s, tx)));
+            assert!(close_accepted());
+            reset_close_accepted();
+        }
         let inputs = meeting_parts::inputs(&core::state_dir()).join(id);
         std::fs::create_dir_all(&inputs).unwrap();
         std::fs::write(inputs.join("notes.md"), "Combined notes").unwrap();

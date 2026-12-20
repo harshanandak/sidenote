@@ -4,6 +4,7 @@ use crate::ui::{
     kit::{
         button::{ButtonVariant::*, button},
         dialog::dialog,
+        tokens::Space,
     },
 };
 use sidenote::core::{
@@ -18,6 +19,7 @@ enum Prompt {
     None,
     Clear,
     Discard,
+    Quit,
 }
 
 #[derive(Default)]
@@ -148,6 +150,32 @@ pub(in crate::ui) fn finish(s: &mut State, msg: ResultMsg) {
     }
 }
 
+impl Editor {
+    fn dirty(&self) -> bool {
+        self.original
+            .as_ref()
+            .is_some_and(|v| v.text() != self.draft.text)
+    }
+
+    pub(in crate::ui) fn allow_quit(&mut self) -> bool {
+        if !self.dirty() {
+            return true;
+        }
+        if !self.busy {
+            self.prompt = Prompt::Quit;
+        }
+        false
+    }
+}
+
+fn discard(s: &mut State, tx: &mut rune::Tx) {
+    let quit = s.personal.prompt == Prompt::Quit;
+    s.personal = Editor::default();
+    if quit {
+        crate::ui::window::request_close(s, tx);
+    }
+}
+
 fn close(s: &mut State) {
     let e = &mut s.personal;
     if e.busy {
@@ -155,11 +183,7 @@ fn close(s: &mut State) {
     }
     if e.prompt != Prompt::None {
         e.prompt = Prompt::None
-    } else if e
-        .original
-        .as_ref()
-        .is_some_and(|v| v.text() != e.draft.text)
-    {
+    } else if e.dirty() {
         e.prompt = Prompt::Discard
     } else {
         *e = Editor::default()
@@ -186,7 +210,7 @@ pub(in crate::ui) fn overlay(s: &State, p: Palette, layer: &mut Vec<El>) {
         ));
         items.push(
             row()
-                .gap(8.)
+                .gap(Space::X8)
                 .child(
                     button("Keep editing", Ghost, p)
                         .key("personal-keep")
@@ -199,7 +223,7 @@ pub(in crate::ui) fn overlay(s: &State, p: Palette, layer: &mut Vec<El>) {
                 } else {
                     button("Discard", Primary, p)
                         .key("personal-discard")
-                        .on_press(|s: &mut State| s.personal = Editor::default())
+                        .on_press(discard)
                 }),
         );
     } else {
@@ -207,7 +231,7 @@ pub(in crate::ui) fn overlay(s: &State, p: Palette, layer: &mut Vec<El>) {
             items.push(
                 col()
                     .key("personal-scroll")
-                    .h(220.)
+                    .h(roles::READ.lh * 10.)
                     .scroll(rune::ScrollSpec {
                         stick_bottom: false,
                     })
@@ -216,7 +240,7 @@ pub(in crate::ui) fn overlay(s: &State, p: Palette, layer: &mut Vec<El>) {
                             .key("personal-input")
                             .label("Your notes")
                             .w_full()
-                            .min_h(210.)
+                            .min_h(roles::READ.lh * 10. - Space::X10)
                             .color(p.body)
                             .on_edit(|s: &mut State| &mut s.personal.draft)
                             .on_submit(|s: &mut State, _| s.personal.draft.insert("\n")),
@@ -226,7 +250,7 @@ pub(in crate::ui) fn overlay(s: &State, p: Palette, layer: &mut Vec<El>) {
         if let Some(error) = &e.error {
             items.push(roles::READ.wrap(error.clone(), p.warn));
         }
-        let mut actions = row().gap(8.).child(
+        let mut actions = row().gap(Space::X8).child(
             button("Cancel", Ghost, p)
                 .key("personal-cancel")
                 .on_press(close),
