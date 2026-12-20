@@ -132,6 +132,9 @@ device. A prior removal must not be treated as proof that access was revoked.
 Distributed retirement, offline notification and old-history isolation still
 need implementation and independent re-review before removal can return.
 
+Known limitation: If a revoked device compacts its journals before it learns of
+the revocation, peers lose its pre-revoke history. Tracked in #1576.
+
 A device refuses a group it has durably retired, in either pairing direction.
 After switching groups, earlier local groups cannot be adopted again. This is a
 local guard, not a distributed revocation system. Never display, export or
