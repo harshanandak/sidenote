@@ -151,11 +151,11 @@ fn controller(
                     if !matches!(JobProcess::wait_handle(&process, 0), Ok(None)) {
                         break;
                     }
-                    if requests.recv_timeout(Duration::from_millis(10))
-                        != Err(mpsc::RecvTimeoutError::Timeout)
-                    {
+                    let poll = Duration::from_millis(10);
+                    if requests.recv_timeout(poll) != Err(mpsc::RecvTimeoutError::Timeout) {
                         break;
                     }
+                    clock.waited(poll);
                 }
                 let drained = || -> std::io::Result<bool> {
                     Ok(JobProcess::wait_handle(&process, 0)?.is_some() && job.empty()?)

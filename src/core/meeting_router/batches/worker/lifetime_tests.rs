@@ -3,11 +3,17 @@ use super::signals::Signal;
 use super::tests::{command, start, start_with_clock};
 use super::*;
 
-fn observe_response_deadline(clock: Clock) -> Receiver<Duration> {
+fn observe_response_deadline(
+    clock: Clock,
+    release_controller: Option<Sender<()>>,
+) -> Receiver<Duration> {
     let (at_deadline, deadline_hit) = mpsc::channel();
     AT_RESPONSE_DEADLINE.with(|slot| {
         *slot.borrow_mut() = Some(Box::new(move |_| {
             let _ = at_deadline.send(clock.now());
+            if let Some(release) = release_controller {
+                let _ = release.send(());
+            }
         }));
     });
     deadline_hit
@@ -25,15 +31,25 @@ pub(super) fn drive(mode: &str, output: &Path) {
         CANCEL_CLEANUP_REPORTED.with(|slot| *slot.borrow_mut() = Some(finished));
         reported
     });
+    let release_controller = matches!(mode, "deadline-timeout").then(|| {
+        let (release, gate) = mpsc::channel();
+        CONTROLLER_GATE.with(|slot| *slot.borrow_mut() = Some(gate));
+        release
+    });
     let mut worker = start_with_clock("hang", clock.clone());
     Signal::notify("fixture-ready");
     let started = clock.now();
     match mode {
         "deadline-cancel" => {
+            let cancellation_started = clock.now();
             worker.cancel.store(true, Ordering::Release);
             assert_eq!(cancel_cleanup_report.unwrap().recv().unwrap(), Ok(()));
+            assert!(
+                clock.now().saturating_sub(cancellation_started) < Duration::from_millis(500),
+                "idle cancellation deadline"
+            );
             assert!(worker.child.try_wait().unwrap().is_some());
-            let deadline_hit = observe_response_deadline(clock.clone());
+            let deadline_hit = observe_response_deadline(clock.clone(), None);
             let error = worker
                 .recognize(&ranges(Path::new("unused.wav")).remove(1))
                 .unwrap_err();
@@ -50,7 +66,7 @@ pub(super) fn drive(mode: &str, output: &Path) {
         }
         "deadline-timeout" => {
             worker.timeout = Duration::from_millis(50);
-            let deadline_hit = observe_response_deadline(clock.clone());
+            let deadline_hit = observe_response_deadline(clock.clone(), release_controller);
             let recognize_started = clock.now();
             let error = worker
                 .recognize(&ranges(Path::new("unused.wav")).remove(1))
