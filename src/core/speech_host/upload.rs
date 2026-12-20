@@ -1,7 +1,7 @@
 mod events;
 
 use super::{
-    Asr, Host, Reply, Request, WorkMode,
+    Asr, Deadline, Host, Reply, Request, WorkMode,
     journal::{Change, Journal, Piece, key},
     store_io,
 };
@@ -10,7 +10,6 @@ use sha2::{Digest, Sha256};
 use std::{
     io,
     path::{Path, PathBuf},
-    time::Instant,
 };
 
 pub(in crate::core) const MAX_WAV: u64 = 10_000_000;
@@ -25,7 +24,8 @@ pub(in crate::core) struct Upload<'a> {
     mode: WorkMode,
     since: i64,
     blocked: bool,
-    ready_at: std::time::Instant,
+    clock: &'a dyn Fn() -> i64,
+    ready_at: i64,
 }
 
 pub(in crate::core) fn digest(bytes: &[u8]) -> String {
@@ -42,6 +42,7 @@ impl<'a> Upload<'a> {
         settings: &'a Path,
         root: PathBuf,
         languages: Vec<String>,
+        clock: &'a dyn Fn() -> i64,
     ) -> Option<Self> {
         let (mode, selected_at) = WorkMode::load(settings).ok()?;
         let (since, online) = if mode == WorkMode::ThisDevice {
@@ -61,7 +62,8 @@ impl<'a> Upload<'a> {
             mode,
             since,
             blocked: false,
-            ready_at: std::time::Instant::now(),
+            clock,
+            ready_at: clock(),
         })
     }
 
@@ -99,7 +101,8 @@ impl<'a> Upload<'a> {
     }
 
     fn still_allowed(&self) -> bool {
-        if self.ready_at.elapsed() >= super::INTERVAL || crate::updates::listener_stopping() {
+        let elapsed = (self.clock)().saturating_sub(self.ready_at);
+        if elapsed >= super::INTERVAL.as_millis() as i64 || crate::updates::listener_stopping() {
             return false;
         }
         let Some(host) = &self.host else { return false };
@@ -122,7 +125,7 @@ impl<'a> Upload<'a> {
         method: &str,
         headers: &str,
         body: &[u8],
-        deadline: Option<Instant>,
+        deadline: Option<Deadline>,
     ) -> io::Result<(u32, Value)> {
         if !self.still_allowed() {
             return Err(io::ErrorKind::PermissionDenied.into());
@@ -138,6 +141,7 @@ impl<'a> Upload<'a> {
                     deadline,
                 },
                 16 << 20,
+                self.clock,
             )
             .ok_or_else(remote_error)?;
         if status == 429 {
@@ -220,8 +224,8 @@ impl<'a> Upload<'a> {
         directory: &Path,
         mut piece: Piece,
         wav: &Path,
-        (host_cutoff, deadline): (Instant, Instant),
-        local: Option<impl FnMut(&Journal, (u64, u64), Instant) -> Option<Vec<Value>>>,
+        (host_cutoff, deadline): (Deadline, Deadline),
+        local: Option<impl FnMut(&Journal, (u64, u64), Deadline) -> Option<Vec<Value>>>,
     ) -> io::Result<Option<Journal>> {
         if !matches!(piece.track.as_str(), "microphone" | "system") {
             return Err(io::ErrorKind::InvalidData.into());
@@ -231,7 +235,8 @@ impl<'a> Upload<'a> {
         } else {
             host_cutoff
         };
-        let expired = || Instant::now() >= host_cutoff;
+        let clock = self.clock;
+        let expired = || !host_cutoff.active(clock());
         let online = self.online.is_some() && !self.blocked;
         let journal_path = directory.join(format!("{}-{}.dpapi", piece.track, piece.index));
         if !online && self.mode != WorkMode::ThisDevice && !expired() && !journal_path.is_file() {
@@ -285,14 +290,14 @@ impl<'a> Upload<'a> {
             && let Some(mut local) = local
         {
             for span in journal.missing() {
-                if Instant::now() < deadline
+                if deadline.active(clock())
                     && !journal.local(span)
                     && !crate::updates::listener_stopping()
                     && WorkMode::load(self.settings).is_ok_and(|(mode, _)| mode == self.mode)
                 {
                     journal.record(vec![Change::Local(span, None)])?;
                     if let Some(readings) = local(&journal, span, deadline)
-                        && Instant::now() < deadline
+                        && deadline.active(clock())
                     {
                         journal.record(vec![Change::Local(span, Some(readings))])?;
                     }
@@ -311,7 +316,7 @@ impl<'a> Upload<'a> {
         wav: &Path,
         audio: Option<Vec<u8>>,
         journal: &mut Journal,
-        deadline: Instant,
+        deadline: Deadline,
     ) -> io::Result<()> {
         let piece = journal.piece();
         let config = self.online.as_deref().ok_or_else(remote_error)?;

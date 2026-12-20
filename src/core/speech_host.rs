@@ -188,12 +188,18 @@ impl Host {
                 deadline: None,
             },
             16 * 1024,
+            &realtime_ms,
         )
     }
 
-    fn bytes(&self, call: Request<'_>, limit: usize) -> Option<(u32, Zeroizing<Vec<u8>>)> {
+    fn bytes(
+        &self,
+        call: Request<'_>,
+        limit: usize,
+        clock: &dyn Fn() -> i64,
+    ) -> Option<(u32, Zeroizing<Vec<u8>>)> {
         let mut body = Zeroizing::new(Vec::new());
-        let status = request(&self.endpoint, &self.token, call, |_, data| {
+        let status = request(&self.endpoint, &self.token, call, clock, |_, data| {
             if data.len() > limit - body.len() {
                 return false;
             }
@@ -249,6 +255,38 @@ enum Asr {
     #[serde(rename = "needs-download")]
     NeedsDownload,
     Unavailable,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::core) struct Deadline {
+    at_ms: i64,
+    execution: Instant,
+}
+
+impl Deadline {
+    pub(in crate::core) fn new(at_ms: i64, now_ms: i64, tick: Instant) -> Self {
+        Self {
+            at_ms,
+            execution: tick + Duration::from_millis(Self::remaining_at(at_ms, now_ms)),
+        }
+    }
+
+    fn remaining_at(at_ms: i64, now_ms: i64) -> u64 {
+        at_ms.saturating_sub(now_ms).max(0) as u64
+    }
+
+    #[cfg(test)]
+    pub(in crate::core) fn remaining_ms(self, now_ms: i64) -> u64 {
+        Self::remaining_at(self.at_ms, now_ms)
+    }
+
+    pub(in crate::core) fn active(self, now_ms: i64) -> bool {
+        now_ms < self.at_ms
+    }
+
+    pub(in crate::core) fn execution(self) -> Instant {
+        self.execution
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -328,18 +366,23 @@ pub fn clear(path: &Path, monitor: &mut Option<Monitor>) -> Result<(), String> {
     Ok(())
 }
 
+fn realtime_ms() -> i64 {
+    chrono::Utc::now().timestamp_millis()
+}
+
 struct Request<'a> {
     method: &'a str,
     path: &'a str,
     headers: &'a str,
     body: &'a [u8],
-    deadline: Option<Instant>,
+    deadline: Option<Deadline>,
 }
 
 fn request(
     url: &url::Url,
     token: &[u8],
     call: Request<'_>,
+    clock: &dyn Fn() -> i64,
     mut read_body: impl FnMut(u32, &[u8]) -> bool,
 ) -> Option<u32> {
     use std::{ffi::c_void, ptr};
@@ -370,16 +413,13 @@ fn request(
     } else {
         WINHTTP_FLAG_SECURE
     };
-    let start = Instant::now();
+    let start = clock();
+    let default = start.saturating_add(15_000);
     let deadline = call
         .deadline
-        .unwrap_or(start + Duration::from_secs(15))
-        .min(start + Duration::from_secs(15));
+        .map_or(default, |deadline| deadline.at_ms.min(default));
     let timeout = || {
-        let ms = deadline
-            .saturating_duration_since(Instant::now())
-            .as_millis()
-            .min(5000);
+        let ms = deadline.saturating_sub(clock()).clamp(0, 5000);
         (ms > 0).then_some(ms as i32)
     };
     // These buffers outlive the synchronous calls; each handle is closed in reverse order.
@@ -440,7 +480,7 @@ fn request(
         let ms = timeout()?;
         if WinHttpSetTimeouts(raw, ms, ms, ms, ms) == 0
             || WinHttpReceiveResponse(raw, ptr::null_mut()) == 0
-            || Instant::now() >= deadline
+            || clock() >= deadline
         {
             return None;
         }
@@ -470,7 +510,7 @@ fn request(
                     bytes.len() as u32,
                     &mut read,
                 ) == 0
-                || Instant::now() >= deadline
+                || clock() >= deadline
             {
                 return None;
             }

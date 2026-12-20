@@ -379,13 +379,13 @@ fn upload_windows(
             &super::speech_host::journal::Piece,
             (u64, u64),
             &super::Config,
-            Instant,
+            super::speech_host::Deadline,
         ) -> super::asr::Result<Vec<Value>>,
     >,
 ) -> io::Result<()> {
     use super::{
         meeting_router::ProviderRoute,
-        speech_host::{Progress, WorkMode, journal::Piece, upload::Upload},
+        speech_host::{Deadline, Progress, WorkMode, journal::Piece, upload::Upload},
     };
     let mut config = super::Config::load_in(data)?;
     let mut routes = config
@@ -430,9 +430,13 @@ fn upload_windows(
         config.pipeline.runtime_dll =
             std::env::current_exe()?.with_file_name(crate::platform::asr_library_name());
     }
-    let Some(mut upload) =
-        Upload::new(host, settings, data.join("local/speech-uploads"), languages)
-    else {
+    let Some(mut upload) = Upload::new(
+        host,
+        settings,
+        data.join("local/speech-uploads"),
+        languages,
+        &now,
+    ) else {
         return Ok(());
     };
     let mut failure = None;
@@ -496,9 +500,13 @@ fn upload_windows(
             let wav = dir.join("audio.wav");
             let seconds = (job.end - job.start) as f64 / RATE as f64;
             let allowance = (config.asr_budget(seconds) * 1000.0).ceil() as u64;
-            let age = now().saturating_sub(job.queued_ms).max(0) as u64;
+            let now_ms = now();
             let tick = Instant::now();
-            let cutoff = |ms: u64| tick + Duration::from_millis(ms.saturating_sub(age));
+            let cutoff = |ms: u64| {
+                let age = now_ms.saturating_sub(job.queued_ms).max(0) as u64;
+                let remaining = ms.saturating_sub(age).min(i64::MAX as u64) as i64;
+                Deadline::new(now_ms.saturating_add(remaining), now_ms, tick)
+            };
             match upload.piece(
                 meeting,
                 &directory,
@@ -569,7 +577,7 @@ type LocalSpan = fn(
     &super::speech_host::journal::Piece,
     (u64, u64),
     &super::Config,
-    Instant,
+    super::speech_host::Deadline,
 ) -> super::asr::Result<Vec<Value>>;
 
 #[cfg(windows)]
@@ -583,13 +591,14 @@ fn run_local_span(
     piece: &super::speech_host::journal::Piece,
     (start, end): (u64, u64),
     config: &super::Config,
-    deadline: Instant,
+    deadline: super::speech_host::Deadline,
 ) -> super::asr::Result<Vec<Value>> {
     use super::{
         meeting_router::{batches, inputs::Snapshot, jobs::BatchOutput, production},
         speech_host::upload::{MAX_WAV, digest},
     };
-    batches::remaining(Some(deadline))?;
+    let execution = deadline.execution();
+    batches::remaining(Some(execution))?;
     let temporary = tempfile::tempdir()?;
     let input = temporary.path().join("input");
     let work = temporary.path().join("job");
@@ -622,7 +631,7 @@ fn run_local_span(
         config,
         &work,
         (&id, 0),
-        Some(deadline),
+        Some(execution),
     )?;
     let output: BatchOutput =
         serde_json::from_slice(&Snapshot::read_file(&work.join("output.json"), 16 << 20)?)?;
