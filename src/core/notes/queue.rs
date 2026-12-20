@@ -123,12 +123,20 @@ enum Input {
 thread_local! {
     pub(super) static BEFORE_PIN_CHECK: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
 }
+fn has_transcript_text(input: &str) -> bool {
+    !input
+        .strip_prefix('\u{feff}')
+        .unwrap_or(input)
+        .trim()
+        .is_empty()
+}
+
 fn saved_redo(folder: &Path, job: &Job) -> Option<Input> {
     if job.request != Some(Request::RedoTasks) {
         return None;
     }
     let saved = text(&folder.join("english-transcript.md"), file_reads::STORE_MAX).ok()?;
-    (!saved.trim().is_empty()).then_some(Input::Saved(saved))
+    has_transcript_text(&saved).then_some(Input::Saved(saved))
 }
 
 fn binding_path(folder: &Path, parts: usize) -> PathBuf {
@@ -1049,7 +1057,7 @@ fn process(
     stage(root, id, job, JobStage::Prepare)?;
     let saved_export = || -> io::Result<Option<String>> {
         let saved = text(&folder.join("english-transcript.md"), file_reads::STORE_MAX)?;
-        Ok((!saved.trim().is_empty()).then_some(saved))
+        Ok(has_transcript_text(&saved).then_some(saved))
     };
     let (routed, saved) = match input {
         _ if resume_sorting => (None, None),
@@ -1175,10 +1183,10 @@ fn process(
         saved
     } else if job.request == Some(Request::RedoTasks) {
         let existing = text(&folder.join("english-transcript.md"), file_reads::STORE_MAX)?;
-        if existing.trim().is_empty() {
-            baseline()?
-        } else {
+        if has_transcript_text(&existing) {
             existing
+        } else {
+            baseline()?
         }
     } else {
         let (raw, stamp) =
@@ -1189,7 +1197,7 @@ fn process(
         raw
     };
     let mut transcript = super::resolve_for_prompt(root, hex, id, &folder, routed.as_ref(), raw);
-    if !resume_sorting && transcript.is_empty() {
+    if !resume_sorting && !has_transcript_text(&transcript) {
         return write(root, id, job, JobState::Empty, "empty transcript");
     }
     let minutes = duration
