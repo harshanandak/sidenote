@@ -350,9 +350,9 @@ def check_linux_fixture(job):
 
 def check(workflow):
     triggers = workflow.get("on", {})
-    require(set(triggers) == {"push", "pull_request", "workflow_dispatch"}
+    require(set(triggers) == {"push", "pull_request", "merge_group", "workflow_dispatch"}
             and triggers["push"].get("branches") == ["main", "dev"],
-            "CI triggers must remain pull requests, main/dev pushes and manual dispatch")
+            "CI triggers must be pull requests, merge groups, main/dev pushes and manual dispatch")
     concurrency = workflow.get("concurrency", {})
     require(concurrency.get("group") == "ci-${{ github.ref }}", "CI must keep one concurrency group per ref")
     require(concurrency.get("cancel-in-progress") == PR_CANCEL, "only pull requests may cancel running CI")
@@ -499,7 +499,15 @@ def self_test(workflow):
                    if step.get("name") == "Verify required job results")["env"]
         env["WINDOWS_ASR_MSVC"] = env["WINDOWS_ASR_MSVC"].replace("outputs.asr", "outputs.windows")
 
+    def missing_merge_group(document):
+        del document["on"]["merge_group"]
+
+    def extra_trigger(document):
+        document["on"]["pull_request_target"] = {}
+
     valid_workflow()
+    rejects(missing_merge_group, "CI triggers must be")
+    rejects(extra_trigger, "CI triggers must be")
     rejects(pr_cache_write, "save must require")
     rejects(ui_kit_cache_writer, "ui-kit must be restore-only")
     rejects(linux_writer_without_shard, "designated writer shard")
