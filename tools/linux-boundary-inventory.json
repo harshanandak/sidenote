@@ -167,7 +167,7 @@
 
   "src/core/lid/worker.rs": "2513f3be0c5169eeabd38223c7c3ceb3442c2cb743972c52ba0c9fe66d522219",
 
-  "src/core/live.rs": "6ead76a70a3e304dd84051c6c6df737b7ef46302dd461bd09f8329cc3f95cb41",
+  "src/core/live.rs": "2cd680e5df1bf8598b52bac3d843293778e2b9c6ebdd394bb977af7794efb32a",
 
   "src/core/live/tail.rs": "37cd714e4293cb10734f267d6366d7bfd8d016096c5129fb866bfd9076fd6ab8",
 
