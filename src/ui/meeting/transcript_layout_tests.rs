@@ -460,6 +460,11 @@ fn source_jump_still_targets_the_grouped_transcript_paragraph() {
                 .is_some_and(|text| text.starts_with("Choose"))
         );
 
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.text.as_deref() == Some("Back to the summary point"))
+        );
         press(&mut rt, "back-to-summary");
         assert_eq!(rt.state.meeting_tab, Tab::Summary);
         assert_eq!(rt.state.back, None);
@@ -469,5 +474,40 @@ fn source_jump_still_targets_the_grouped_transcript_paragraph() {
             &format!("cited summary point after Back at {size:?}"),
         );
     }
+    isolated_process::acknowledge_pass();
+}
+
+#[test]
+fn meeting_ask_timestamp_returns_to_the_answer() {
+    if isolated() {
+        return;
+    }
+    let mut rt = meeting_page(
+        vec![line(Some(24), "Alex", "Blue route.")],
+        (1320.0, 800.0),
+        false,
+        cited_summary("0:24"),
+    );
+    rt.update(|s, tx| {
+        s.set_ask_scope(false);
+        s.saved.messages.push(crate::ui::Message {
+            role: "assistant".into(),
+            text: "Blue route at 0:24".into(),
+            ..Default::default()
+        });
+        s.jump("0:24", s.msg_key(0), tx);
+        s.thread_hidden = true;
+    });
+    rt.settle_all();
+    rt.frame(0.0);
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| e.text.as_deref() == Some("Back to your answer"))
+    );
+    press(&mut rt, "back-to-summary");
+    assert!(rt.state.back.is_none());
+    assert_eq!(rt.state.pending_thread.as_ref().unwrap().key, "msg-0");
+    assert!(element(&rt, "msg-0").visible[3] > 0.0);
     isolated_process::acknowledge_pass();
 }

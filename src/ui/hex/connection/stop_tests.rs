@@ -7,6 +7,7 @@ mod finishing;
 #[cfg(windows)]
 mod recovery;
 mod restart;
+mod start_resolution;
 #[cfg(windows)]
 mod summary_admission;
 mod timing;

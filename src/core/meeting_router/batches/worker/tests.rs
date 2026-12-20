@@ -234,7 +234,7 @@ fn wait_for_fixture_exit(worker: &Worker, hang_guard: Instant) {
 
 struct CleanupSync {
     release: Sender<()>,
-    reported: Receiver<()>,
+    reported: Receiver<Cleanup>,
 }
 
 impl CleanupSync {
@@ -253,9 +253,12 @@ impl CleanupSync {
             std::thread::yield_now();
         }
         self.release.send(()).unwrap();
-        self.reported
-            .recv_timeout(hang_guard.saturating_duration_since(Instant::now()))
-            .expect("controller did not report cleanup before the hang guard");
+        assert_eq!(
+            self.reported
+                .recv_timeout(hang_guard.saturating_duration_since(Instant::now()))
+                .expect("controller did not report cleanup before the hang guard"),
+            Ok(())
+        );
     }
 }
 
@@ -343,6 +346,10 @@ impl NativeLoader for Loader {
 
 pub(super) fn start(mode: &str) -> Worker {
     start_ready(command(mode))
+}
+pub(super) fn start_with_clock(mode: &str, clock: Clock) -> Worker {
+    install_clock(clock);
+    start(mode)
 }
 fn start_ready(mut command: Command) -> Worker {
     let ready = Signal::attach(&mut command, "fixture-ready");
