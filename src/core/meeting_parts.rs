@@ -853,12 +853,30 @@ impl Meeting {
         wire: Option<&str>,
         active: bool,
     ) -> io::Result<bool> {
+        self.adopt_part_with_start(root, hex, wire, active, None)
+    }
+
+    /// Only the recorder can supply the start estimate for an ID-less active part.
+    pub fn adopt_part_with_start(
+        &mut self,
+        root: &Path,
+        hex: &Path,
+        wire: Option<&str>,
+        active: bool,
+        estimated_start_ms: Option<i64>,
+    ) -> io::Result<bool> {
         let Some(since) = self.pending_start_ms else {
             return Ok(false);
         };
         let Ok(Some(candidate)) = adoption_candidate(hex, since, &self.parts) else {
             return Ok(false);
         };
+        if active && wire.is_none() {
+            let at = candidate.1;
+            if !estimated_start_ms.is_some_and(|start| in_window(start.min(at), start.max(at))) {
+                return Ok(false);
+            }
+        }
         self.adopt_candidate(root, wire, active, candidate)
     }
 
@@ -901,13 +919,8 @@ impl Meeting {
                 manifest["status"]
             ));
         }
-        if active
-            && wire.is_none()
-            && (manifest["status"] != "recording" || manifest["id"].as_str() != Some(id.as_str()))
-        {
-            return Some(format!(
-                "candidate {id} is not a recording manifest naming itself"
-            ));
+        if active && wire.is_none() {
+            return Some("ID-less active adoption needs a recording start estimate".to_owned());
         }
         match owner(root, &id) {
             Ok(Some(other)) if other.id != self.id => {
