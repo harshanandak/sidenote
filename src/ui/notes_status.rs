@@ -262,12 +262,7 @@ fn phase_for(
                     .is_some_and(|m| matches!(m.parts.as_slice(), [p] if receipt(&p.id) == Short)),
                 _ => false,
             },
-        off: s
-            .ai_notes
-            .settings
-            .as_ref()
-            .or(s.config.notes.as_ref())
-            .is_some_and(|n| n.engine() == core::notes::Engine::Off),
+        off: summary_off(s),
         draft: meeting.is_some_and(|m| super::meeting::draft_summary(m).is_some()),
         requested: session.is_some_and(|m| m.requested_parts > 0),
         summary,
@@ -307,10 +302,32 @@ fn request_button(title: &str, id: &str, mode: Request, key: &str, s: &State, p:
         b.on_press(move |s: &mut State| s.request_notes(id.clone(), mode))
     }
 }
-fn phase_banner(s: &State, id: &str, phase: Phase, p: Palette) -> Option<El> {
+fn summary_off(s: &State) -> bool {
+    s.ai_notes
+        .settings
+        .as_ref()
+        .or(s.config.notes.as_ref())
+        .is_some_and(|n| n.engine() == core::notes::Engine::Off)
+}
+
+pub(super) fn short_override(s: &State, id: &str) -> bool {
+    s.ai_notes
+        .settings
+        .as_ref()
+        .or(s.config.notes.as_ref())
+        .is_some_and(|n| n.engine() == core::notes::Engine::App)
+        && session(s, id).is_some_and(|m| m.parts.len() > 1)
+}
+
+fn phase_banner(s: &State, id: &str, phase: Phase, p: Palette) -> Option<MeetingBanner> {
     let label = phase.label()?;
     if phase == Phase::Preparing {
-        return Some(progress(label, p));
+        return Some(MeetingBanner {
+            element: progress(label, p),
+            error: false,
+            generates: false,
+            progress: true,
+        });
     }
     let can_request =
         matches!(phase, Phase::Requested | Phase::Idle) && s.notes_request_problem().is_none();
@@ -320,7 +337,15 @@ fn phase_banner(s: &State, id: &str, phase: Phase, p: Palette) -> Option<El> {
     } else {
         label
     };
+    let override_short = phase == Phase::Short && short_override(s, id);
     let action = match phase {
+        Phase::Short if override_short => {
+            let id = id.to_owned();
+            Some(
+                button("Generate notes anyway", "notes-state-anyway", p)
+                    .on_press(move |s: &mut State| s.generate_short_notes(&id)),
+            )
+        }
         Phase::Off => Some(
             button("Meeting summary settings", "notes-state-settings", p)
                 .on_press(State::open_ai_notes),
@@ -343,8 +368,8 @@ fn phase_banner(s: &State, id: &str, phase: Phase, p: Palette) -> Option<El> {
         )),
         _ => None,
     };
-    Some(
-        col()
+    Some(MeetingBanner {
+        element: col()
             .key("notes-state-banner")
             .items_start()
             .gap(8.0)
@@ -357,7 +382,10 @@ fn phase_banner(s: &State, id: &str, phase: Phase, p: Palette) -> Option<El> {
                     .filter(|_| failed)
                     .map(|error| roles::SMALL.wrap(error, p.warn).role("alert")),
             ),
-    )
+        generates: override_short || (phase == Phase::Requested && can_request),
+        error: false,
+        progress: false,
+    })
 }
 
 pub(super) fn multipart_banner(
@@ -379,12 +407,7 @@ pub(super) fn multipart_banner(
             progress,
         });
     }
-    phase_banner(s, id, phase, p).map(|element| MeetingBanner {
-        element,
-        error: false,
-        generates: phase == Phase::Requested && s.notes_request_problem().is_none(),
-        progress: phase == Phase::Preparing,
-    })
+    phase_banner(s, id, phase, p)
 }
 
 pub(in crate::ui) fn job_in_progress(s: &State, m: &Meeting) -> bool {
@@ -422,6 +445,7 @@ fn job_banner_generates(job: &Job) -> bool {
 }
 
 pub(in crate::ui) fn meeting_banner(s: &State, m: &Meeting, p: Palette) -> Option<MeetingBanner> {
+    let id = &m.id;
     match meeting_phase(s, m) {
         Phase::Job | Phase::Idle => {
             let job = local_job(s, m)?;
@@ -434,12 +458,7 @@ pub(in crate::ui) fn meeting_banner(s: &State, m: &Meeting, p: Palette) -> Optio
             })
         }
         Phase::Draft => None,
-        phase => phase_banner(s, &m.id, phase, p).map(|element| MeetingBanner {
-            element,
-            error: false,
-            generates: phase == Phase::Requested && s.notes_request_problem().is_none(),
-            progress: phase == Phase::Preparing,
-        }),
+        phase => phase_banner(s, id, phase, p),
     }
 }
 
