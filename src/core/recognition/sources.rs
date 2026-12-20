@@ -316,7 +316,7 @@ fn read_raw_speakers(folder: &Path) -> Vec<(u64, String)> {
             } else {
                 tok.split_once(':')?.0
             };
-            (!sp.is_empty()).then(|| (sec, sp.replace('_', " ")))
+            (!sp.is_empty()).then(|| (sec, speakers::read_timed_label(sp)))
         })
         .collect()
 }

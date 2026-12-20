@@ -321,6 +321,12 @@ mod tests {
             let header = element(&rt, "live-header").rect;
             assert!((header[1] + header[3] - controls[1] - controls[3] - 16.0).abs() < 0.01);
             let back = element(&rt, "live-back");
+            if size == desktop {
+                assert_eq!(title.rect[0], controls[0], "title aligns with the column");
+                assert_eq!(back.rect[0], controls[0] - 38.0, "Back hangs in the gutter");
+            } else {
+                assert_eq!(back.rect[0], controls[0], "phone Back stays inline");
+            }
             assert_eq!(back.label.as_deref(), Some("Back to Notes"));
             assert_eq!(back.help, back.label);
         }
@@ -822,6 +828,15 @@ mod tests {
         settle(&mut rt);
         assert_no_facts_row(&rt);
         assert_eq!(words(&rt, "recording-pill-time"), "12:40");
+        let live = element(&rt, "live").path;
+        assert!(
+            !rt.elements().iter().any(|e| {
+                !e.exiting
+                    && e.path.starts_with(&live)
+                    && e.text.as_deref() == Some("12:40 recorded")
+            }),
+            "the running clock must not have a second recorded-duration caption"
+        );
         rt.update(|s, _| layout_status(s, None));
         settle(&mut rt);
         assert_no_facts_row(&rt);
