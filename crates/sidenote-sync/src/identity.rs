@@ -18,6 +18,31 @@ impl Identity {
         Self(SigningKey::from_bytes(&secret))
     }
 
+    /// Create a fresh in-memory signing identity using OS randomness.
+    pub fn generate() -> Self {
+        let secret = Zeroizing::new(random32());
+        Self(SigningKey::from_bytes(&secret))
+    }
+
+    /// Seal this identity's secret seed using the platform key protector.
+    pub fn protect_bytes(&self) -> Result<Vec<u8>> {
+        let secret = Zeroizing::new(self.0.to_bytes());
+        protect(secret.as_ref())
+    }
+
+    /// Unseal a protected identity blob produced by [`Identity::protect_bytes`].
+    pub fn from_protected(bytes: &[u8]) -> Result<Self> {
+        let plain = unprotect(bytes)?;
+        let secret: [u8; 32] = plain
+            .as_slice()
+            .try_into()
+            .context("invalid identity length")?;
+        let key = Self(SigningKey::from_bytes(&secret));
+        let mut secret = secret;
+        secret.zeroize();
+        Ok(key)
+    }
+
     pub fn load_or_create(store: &Store) -> Result<Self> {
         if store.protected("identity")?.is_none() {
             let secret = Zeroizing::new(random32());
