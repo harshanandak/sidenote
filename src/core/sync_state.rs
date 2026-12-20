@@ -344,11 +344,25 @@ fn relative_state_path(root: &Path, path: &Path) -> io::Result<String> {
         .to_string_lossy()
         .replace('\\', "/"))
 }
-fn check_v3_change_time(at: u64) -> io::Result<()> {
+/// The wall clock in the nanosecond unit of every journal change timestamp.
+fn clock_nanos() -> io::Result<u64> {
     let now = chrono::Utc::now()
         .timestamp_nanos_opt()
         .ok_or_else(|| invalid("Invalid state clock"))?;
-    let now = u64::try_from(now).map_err(|_| invalid("Invalid state clock"))?;
+    u64::try_from(now).map_err(|_| invalid("Invalid state clock"))
+}
+/// Legacy seeds dated after `reference` take that instant as their change version. The payload
+/// keeps its original timestamp, and the v3 clock check still applies to every change.
+/// Clock-flagged edits already sort above every legacy seed, so they are returned unchanged.
+fn normalize_seed_time(at: u64, reference: u64) -> u64 {
+    if at & CLOCK_FLAG == 0 {
+        at.min(reference)
+    } else {
+        at
+    }
+}
+fn check_v3_change_time(at: u64) -> io::Result<()> {
+    let now = clock_nanos()?;
     let max = now
         .checked_add(V3_MAX_FUTURE_NANOS)
         .ok_or_else(|| invalid("Invalid state clock"))?;
@@ -901,7 +915,11 @@ fn compact_store(
     .len();
     let cap = super::file_reads::JOURNAL_MAX as usize;
     let mut prepared = Vec::new();
-    for (_order, change) in selected {
+    let clock = trust.is_some().then(clock_nanos).transpose()?;
+    for (_order, mut change) in selected {
+        if let Some(now) = clock {
+            change.at = normalize_seed_time(change.at, now);
+        }
         let bytes = serde_json::to_vec(&change)?.len();
         if shell + bytes > cap {
             return Err(invalid("A state change exceeds the journal limit"));
@@ -1227,6 +1245,27 @@ impl Session {
         )?;
         Ok(())
     }
+    /// The instant this device first imported `source`. It is written once, so retries and
+    /// later sessions normalize the same seeds to the same version.
+    fn import_instant(&self, source: &str) -> io::Result<u64> {
+        let path = self
+            .root
+            .join("backups/sync-migration")
+            .join(&self.own)
+            .join(source)
+            .join("import-at");
+        if let Some(bytes) = read_optional(&path)? {
+            return std::str::from_utf8(&bytes)
+                .ok()
+                .and_then(|text| text.parse().ok())
+                .ok_or_else(|| invalid("Invalid migration import time"));
+        }
+        let now = clock_nanos()?;
+        if !self.read_only && self.preview.is_none() {
+            store_io::publish(&path, now.to_string().as_bytes())?;
+        }
+        Ok(now)
+    }
     fn import_legacy(&mut self) -> io::Result<()> {
         for path in legacy_sources(&self.root, &self.store)? {
             let bytes = match read_optional(&path) {
@@ -1279,11 +1318,12 @@ impl Session {
                 }
             };
             // Legacy snapshots seed the same registers in both read and migration modes.
+            let reference = self.import_instant(&source)?;
             let changes: Vec<Change> = values
                 .into_iter()
                 .map(|(key, value)| Change {
                     key,
-                    at: legacy_time(&value),
+                    at: normalize_seed_time(legacy_time(&value), reference),
                     value: Some(value),
                 })
                 .collect();
@@ -1306,8 +1346,7 @@ impl Session {
             for change in changes {
                 let len = serde_json::to_vec(&change)?.len();
                 if !current.is_empty()
-                    && (current.len() >= V3_MAX_CHANGES
-                        || current_len + len + 1 > 4 * 1024 * 1024)
+                    && (current.len() >= V3_MAX_CHANGES || current_len + len + 1 > 4 * 1024 * 1024)
                 {
                     chunks.push(std::mem::take(&mut current));
                     current_len = shell;
@@ -4450,11 +4489,7 @@ mod tests {
         assert!(view.items.contains_key(&vec!["report".into()]));
         assert_eq!(view.pinned_applications, 1);
 
-        let rel = format!(
-            "state/{b_id}/{}/{:032x}.json",
-            hash(store.as_bytes()),
-            42
-        );
+        let rel = format!("state/{b_id}/{}/{:032x}.json", hash(store.as_bytes()), 42);
         let copy = wt::retained_copy_path(a.path(), &a_id, &rel)?;
         let with_copy = ingestion_revision(a.path())?;
         let parked = a.path().join("parked-retained-copy");
@@ -4483,7 +4518,11 @@ mod tests {
         let planted = wt::retained_copy_path(
             a.path(),
             &a_id,
-            &format!("state/{b_id}/{}/{:032x}.json", hash(other_store.as_bytes()), 77),
+            &format!(
+                "state/{b_id}/{}/{:032x}.json",
+                hash(other_store.as_bytes()),
+                77
+            ),
         )?;
         fs::create_dir_all(planted.parent().unwrap())?;
         fs::write(&planted, &post_bytes)?;
@@ -4522,14 +4561,10 @@ mod tests {
                 }],
             )?;
         }
-        let originals_bytes: u64 = fs::read_dir(
-            a.path()
-                .join("state")
-                .join(&b_id)
-                .join(hash(b"all.json")),
-        )?
-        .map(|entry| entry.unwrap().metadata().unwrap().len())
-        .sum();
+        let originals_bytes: u64 =
+            fs::read_dir(a.path().join("state").join(&b_id).join(hash(b"all.json")))?
+                .map(|entry| entry.unwrap().metadata().unwrap().len())
+                .sum();
         assert!(originals_bytes > super::super::file_reads::STORE_MAX / 2);
         assert!(originals_bytes * 2 > super::super::file_reads::STORE_MAX);
         let _ = wt::revoke_device(a.path(), &b_id)?;
@@ -4594,11 +4629,7 @@ mod tests {
     fn store_byte_limit_still_fails_for_genuinely_over_limit_unique_data() -> io::Result<()> {
         let root = tempfile::tempdir()?;
         let dev = "a".repeat(32);
-        let folder = root
-            .path()
-            .join("state")
-            .join(&dev)
-            .join(hash(b"all.json"));
+        let folder = root.path().join("state").join(&dev).join(hash(b"all.json"));
         fs::create_dir_all(&folder)?;
         let first = folder.join(format!("{:032x}.json", 1));
         fs::write(&first, vec![b'x'; 4_000_000])?;
@@ -4632,7 +4663,10 @@ mod tests {
         let _ = wt::enroll(a.path())?;
         let _ = pair_peer(a.path(), b.path())?;
         let b_id = DeviceSettings::load_in(b.path())?.id;
-        copy_tree(&a.path().join("state").join(&a_id), &b.path().join("state").join(&a_id))?;
+        copy_tree(
+            &a.path().join("state").join(&a_id),
+            &b.path().join("state").join(&a_id),
+        )?;
         let _ = wt::revoke_device(b.path(), &a_id)?;
         let rel = format!("state/{a_id}/{}/{:032x}.json", hash(b"all.json"), 1);
         let copy = wt::retained_copy_path(b.path(), &b_id, &rel)?;
@@ -4696,7 +4730,11 @@ mod tests {
         let (reopened, degraded) = load_report::<super::super::Saved>(root.path(), "all.json")?;
         assert!(!degraded);
         for index in 0..10_001 {
-            assert!(reopened.checked.contains(&format!("legacy-task-{index}-{padding}")));
+            assert!(
+                reopened
+                    .checked
+                    .contains(&format!("legacy-task-{index}-{padding}"))
+            );
         }
         assert!(reopened.checked.contains("post-migration-task"));
 
@@ -4732,9 +4770,98 @@ mod tests {
         let (after_retry, degraded) = load_report::<super::super::Saved>(root.path(), "all.json")?;
         assert!(!degraded);
         for index in 0..10_001 {
-            assert!(after_retry.checked.contains(&format!("legacy-task-{index}-{padding}")));
+            assert!(
+                after_retry
+                    .checked
+                    .contains(&format!("legacy-task-{index}-{padding}"))
+            );
         }
         assert!(after_retry.checked.contains("retry-task"));
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_import_normalizes_far_future_seed_so_enrolled_edits_still_work() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let _ = super::super::workspace_trust::enroll(root.path())?;
+        let own = DeviceSettings::load_in(root.path())?.id;
+        let far_text = (chrono::Utc::now() + chrono::Duration::days(1100)).to_rfc3339();
+        fs::write(
+            root.path().join("all.json"),
+            serde_json::to_vec(&json!({
+                "messages": [{ "role": "user", "text": "future seed", "at": far_text }]
+            }))?,
+        )?;
+        update::<super::super::Saved>(root.path(), "all.json", |s| {
+            s.checked.insert("post-migration-task".into());
+        })?;
+
+        let mut seeds = 0;
+        for path in own_journal_paths(root.path(), &own, "all.json") {
+            let journal: Value = serde_json::from_slice(&fs::read(path)?)?;
+            for change in journal["changes"].as_array().unwrap() {
+                if change["value"]["text"] == "future seed" {
+                    assert_eq!(change["value"]["at"], far_text.as_str());
+                    seeds += 1;
+                }
+            }
+        }
+        assert_eq!(seeds, 1);
+
+        let (reopened, degraded) = load_report::<super::super::Saved>(root.path(), "all.json")?;
+        assert!(!degraded && reopened.checked.contains("post-migration-task"));
+        assert!(reopened.messages.iter().any(|m| m.text == "future seed"));
+
+        let mut session = Session::open(root.path(), "all.json")?;
+        let beyond = clock_nanos()? + V3_MAX_FUTURE_NANOS + 60 * 1_000_000_000;
+        let err = session
+            .publish(
+                vec![Change {
+                    key: vec!["checked".into(), "far-future".into()],
+                    at: beyond,
+                    value: Some(json!("far-future")),
+                }],
+                BTreeSet::new(),
+            )
+            .expect_err("an ordinary far-future v3 change must still be rejected");
+        assert!(err.to_string().contains("too far in the future"));
+        drop(session);
+
+        let (after, degraded) = load_report::<super::super::Saved>(root.path(), "all.json")?;
+        assert!(!degraded && after.checked.contains("post-migration-task"));
+        assert!(!after.checked.contains("far-future"));
+        Ok(())
+    }
+
+    #[test]
+    fn enrollment_compaction_normalizes_pre_fix_far_future_v2_seed() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let own = DeviceSettings::load_in(root.path())?.id;
+        let mut journal = Journal {
+            version: 2,
+            workspace_id: None,
+            device: own.clone(),
+            id: format!("{:031}1", 0),
+            store: "all.json".into(),
+            changes: vec![Change {
+                key: vec!["checked".into(), "pre-fix-seed".into()],
+                at: clock_nanos()? + 1100 * 86_400 * 1_000_000_000,
+                value: Some(json!("pre-fix-seed")),
+            }],
+            sources: BTreeSet::new(),
+            checksum: String::new(),
+            signature: None,
+        };
+        journal.checksum = journal.checksum()?;
+        let folder = root.path().join("state").join(&own).join(hash(b"all.json"));
+        fs::create_dir_all(&folder)?;
+        fs::write(folder.join(format!("{}.json", journal.id)), journal.bytes()?)?;
+
+        let _ = super::super::workspace_trust::enroll(root.path())?;
+        let compacted = compact_store(root.path(), "all.json", &own, 0, true, |_| Ok(()))?;
+        assert!(!compacted.is_empty());
+        let (reopened, degraded) = load_report::<super::super::Saved>(root.path(), "all.json")?;
+        assert!(!degraded && reopened.checked.contains("pre-fix-seed"));
         Ok(())
     }
 
@@ -4751,10 +4878,12 @@ mod tests {
             serde_json::to_vec(&json!({ "checked": checked }))?,
         )?;
         super::super::store_io::publish_fault::arm_before_link();
-        assert!(update::<super::super::Saved>(root.path(), "all.json", |s| {
-            s.checked.insert("never-committed".into());
-        })
-        .is_err());
+        assert!(
+            update::<super::super::Saved>(root.path(), "all.json", |s| {
+                s.checked.insert("never-committed".into());
+            })
+            .is_err()
+        );
         update::<super::super::Saved>(root.path(), "all.json", |s| {
             s.checked.insert("committed-after-retry".into());
         })?;
@@ -4762,7 +4891,11 @@ mod tests {
         assert!(!degraded);
         assert!(reopened.checked.contains("committed-after-retry"));
         for index in 0..10_001 {
-            assert!(reopened.checked.contains(&format!("legacy-fault-task-{index}")));
+            assert!(
+                reopened
+                    .checked
+                    .contains(&format!("legacy-fault-task-{index}"))
+            );
         }
         let journals: Vec<Value> = own_journal_paths(root.path(), &own, "all.json")
             .iter()
