@@ -1184,11 +1184,12 @@ fn prompt_choices(s: &State, p: Palette, shown: usize, menu: &mut AskMenu) {
     menu.item(
         ask_menu_row("All prompts", p, None)
             .key("ask-options-all-prompts")
-            .on_press(|s: &mut State| {
+            .on_press(|s: &mut State, tx: &mut rune::Tx| {
                 s.ask_settings.scope_open = false;
                 s.open_hex();
                 s.hex.section = super::hex::Section::PromptLibrary;
                 super::scene_scroll(s, "agent-instructions");
+                tx.focus_when_shown("agent-instructions", tx.by_keys());
             }),
     );
 }
@@ -2460,7 +2461,11 @@ fn overlay_at(
     };
     let layer_pad = if open { 4.0 } else { 0.0 };
     let layer_bottom_pad = if reading.is_some() { layer_pad } else { 0.0 };
-    let chip_row_height = if open { 42.0 - layer_bottom_pad } else { 0.0 };
+    let chip_row_height = if open && s.ask_open {
+        42.0 - layer_bottom_pad
+    } else {
+        0.0
+    };
     let wrap_radius = if open { 28.0 } else { ASK_HEIGHT / 2.0 };
     let motion = motion_policy(s);
     let field = row()
