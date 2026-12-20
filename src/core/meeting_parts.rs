@@ -1243,18 +1243,10 @@ fn adoption_candidate(
     }
 }
 
-/// Two completed recordings in one Resume window leave no part the attempt can
-/// name, and waiting on them never ends. Retire the attempt so neither is
-/// attached and each completion stands alone. An active or unreadable candidate
-/// keeps the wait, because the attempt may still name its part. Only a Resume
-/// attempt with at least one part is retired. An initial Start with no parts
-/// keeps waiting, because retiring it leaves an empty record the live Start
-/// cannot settle.
+/// A completed pair cannot identify the attempted part. Keep waiting for
+/// active or unreadable candidates, and preserve any draft on an empty Start.
 fn retire_completed_pair(meeting: &Meeting, root: &Path, hex: &Path) -> io::Result<bool> {
-    let Some(since) = meeting
-        .pending_start_ms
-        .filter(|_| !meeting.parts.is_empty())
-    else {
+    let Some(since) = meeting.pending_start_ms else {
         return Ok(false);
     };
     let Ok(found) = window_manifests(hex, since, &meeting.parts) else {
@@ -1263,7 +1255,8 @@ fn retire_completed_pair(meeting: &Meeting, root: &Path, hex: &Path) -> io::Resu
     if found.len() < 2 || found.iter().any(|(_, _, m)| m["status"] != "complete") {
         return Ok(false);
     }
-    Ok(retire_start(root, &meeting.id, since, None)?.is_some_and(|m| m.pending_start_ms.is_none()))
+    let draft = meeting.parts.is_empty().then_some(Draft::Empty);
+    Ok(retire_start(root, &meeting.id, since, draft)?.is_none_or(|m| m.pending_start_ms.is_none()))
 }
 
 /// A finished notification can beat the UI's first status reply after Start.

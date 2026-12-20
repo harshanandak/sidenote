@@ -303,6 +303,27 @@ restart_test!(transient_status_and_an_empty_wire_id_allow_recovery, {
     assert_recovered(&mut state, &meeting.id);
 });
 
+restart_test!(retired_initial_start_releases_the_shown_session, {
+    let (_api, mut state) = restart_fixture();
+    let root = core::state_dir();
+    let pending = parts::Meeting::pending(&root, 200_000).unwrap();
+    state.parts_sync();
+    let live = state.live.as_mut().unwrap();
+    assert_eq!(live.session.as_ref().unwrap().id, pending.id);
+    live.phase = Phase::Starting;
+    assert!(state.live_install_blocker().is_some());
+
+    manifest("200500-2", 200_500, "complete");
+    manifest("201000-3", 201_000, "complete");
+    assert!(!parts::held_in(&root, &core::meetings_dir(), "200500-2").unwrap());
+    state.parts_sync();
+    assert!(state.live.is_none());
+    assert!(!state.live_open);
+    assert!(!state.pending_recording_start());
+    assert!(state.live_install_blocker().is_none());
+    assert!(parts::read(&root, &pending.id).unwrap().is_none());
+});
+
 restart_test!(retired_resume_releases_the_shown_session, {
     let (_api, mut state) = restart_fixture();
     let meeting = owned();
