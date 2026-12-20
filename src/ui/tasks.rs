@@ -5272,8 +5272,12 @@ mod tests {
 
     #[test]
     fn panel_mark_done_failure_survives_selecting_another_task() {
+        let _paths = crate::test_paths::scoped();
         let root = tempfile::tempdir().unwrap();
         let (mut rt, hang_guard) = stored_tasks_page(root.path());
+        assert_eq!(rt.state.store.root, root.path());
+        assert_eq!(rt.state.tasks.store.root, root.path());
+        assert_eq!(rt.state.tasks.notice, None, "unexpected startup notice");
         let lock = block_task_store(root.path(), &format!("{MEETING}.json"));
         let (first, neighbor) = (format!("ttask-{MEETING}-0"), format!("ttask-{MEETING}-1"));
         tap_task_control(&mut rt, &first);
@@ -5281,7 +5285,10 @@ mod tests {
         drain_task_updates(&mut rt, hang_guard);
         let retry = format!("panel-tick-retry-{MEETING}-0");
         assert!(rt.find(&retry).is_some());
-        assert!(rt.state.tasks.notice.is_none());
+        assert_eq!(
+            rt.state.tasks.notice, None,
+            "unexpected blocked-save notice"
+        );
         assert!(rt.state.store.load(MEETING).unwrap().checked.is_empty());
         assert!(!rt.state.effective(rt.state.panel_task().unwrap()).done);
 
