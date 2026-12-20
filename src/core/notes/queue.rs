@@ -123,12 +123,20 @@ enum Input {
 thread_local! {
     pub(super) static BEFORE_PIN_CHECK: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
 }
+fn has_transcript_text(input: &str) -> bool {
+    !input
+        .strip_prefix('\u{feff}')
+        .unwrap_or(input)
+        .trim()
+        .is_empty()
+}
+
 fn saved_redo(folder: &Path, job: &Job) -> Option<Input> {
     if job.request != Some(Request::RedoTasks) {
         return None;
     }
     let saved = text(&folder.join("english-transcript.md"), file_reads::STORE_MAX).ok()?;
-    (!saved.trim().is_empty()).then_some(Input::Saved(saved))
+    has_transcript_text(&saved).then_some(Input::Saved(saved))
 }
 
 fn binding_path(folder: &Path, parts: usize) -> PathBuf {
@@ -670,11 +678,18 @@ pub(crate) fn enqueue_request(
                 .is_none_or(|m| m.parts.len() == 1 || automatic_aggregate(m))
         })
     };
-    let keep = |job: &Job, revision: &String, automatic: bool| {
-        (mode.is_none() && unchanged(job, revision))
-            || (mode.is_some()
-                && (job.state == JobState::Running
-                    || (job.state == JobState::Queued && (job.request.is_some() || automatic))))
+    let keep = |job: &Job, revision: &String, automatic: bool, bound: bool| {
+        if mode.is_none() {
+            return unchanged(job, revision).then(|| Admission::Existing(job.generation.clone()));
+        }
+        if !matches!(job.state, JobState::Running | JobState::Queued) {
+            return None;
+        }
+        if !bound && job.input_revision.as_ref() != Some(revision) {
+            return Some(Admission::Skipped);
+        }
+        (job.state == JobState::Running || job.request.is_some() || automatic)
+            .then(|| Admission::Existing(job.generation.clone()))
     };
     let revision = current()?;
     let previous = read(root, id)?;
@@ -683,15 +698,15 @@ pub(crate) fn enqueue_request(
             .map(|binding| binding.is_some())
     };
     let optimistic = match check(previous.as_ref()) {
-        Ok(_) => true,
-        Err(error) if binding_mismatch(&error) => false,
+        Ok(bound) => Some(bound),
+        Err(error) if binding_mismatch(&error) => None,
         Err(error) => return Err(error),
     };
-    if optimistic
+    if let Some(bound) = optimistic
         && let Some(job) = previous
-        && keep(&job, &revision, allows_automatic()?)
+        && let Some(admission) = keep(&job, &revision, allows_automatic()?, bound)
     {
-        return Ok(Admission::Existing(job.generation));
+        return Ok(admission);
     }
     let _lock = core::meeting_delete::MeetingClaim::lock(&jobs(root).join(format!("{id}.lock")))?;
     #[cfg(test)]
@@ -705,11 +720,10 @@ pub(crate) fn enqueue_request(
     if mode.is_none() && !automatic {
         return Ok(Admission::Skipped);
     }
-    if let Some(job) = previous
-        .as_ref()
-        .filter(|job| keep(job, &revision, automatic))
+    if let Some(job) = previous.as_ref()
+        && let Some(admission) = keep(job, &revision, automatic, bound)
     {
-        return Ok(Admission::Existing(job.generation.clone()));
+        return Ok(admission);
     }
     if core::retranscribe::swap_pending(&meetings.join(id)) {
         return match mode {
@@ -1049,7 +1063,7 @@ fn process(
     stage(root, id, job, JobStage::Prepare)?;
     let saved_export = || -> io::Result<Option<String>> {
         let saved = text(&folder.join("english-transcript.md"), file_reads::STORE_MAX)?;
-        Ok((!saved.trim().is_empty()).then_some(saved))
+        Ok(has_transcript_text(&saved).then_some(saved))
     };
     let (routed, saved) = match input {
         _ if resume_sorting => (None, None),
@@ -1175,10 +1189,10 @@ fn process(
         saved
     } else if job.request == Some(Request::RedoTasks) {
         let existing = text(&folder.join("english-transcript.md"), file_reads::STORE_MAX)?;
-        if existing.trim().is_empty() {
-            baseline()?
-        } else {
+        if has_transcript_text(&existing) {
             existing
+        } else {
+            baseline()?
         }
     } else {
         let (raw, stamp) =
@@ -1189,7 +1203,7 @@ fn process(
         raw
     };
     let mut transcript = super::resolve_for_prompt(root, hex, id, &folder, routed.as_ref(), raw);
-    if !resume_sorting && transcript.is_empty() {
+    if !resume_sorting && !has_transcript_text(&transcript) {
         return write(root, id, job, JobState::Empty, "empty transcript");
     }
     let minutes = duration
