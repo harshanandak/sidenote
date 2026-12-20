@@ -266,8 +266,11 @@ fn tab_queries_use_confirmed_links_and_aliases_without_exposing_old_only_people(
         )
         .unwrap();
     }
-    let (meetings, errors) = super::super::scan_in(&f.0.join("meetings"));
+    let (mut meetings, errors) = super::super::scan_in(&f.0.join("meetings"));
     assert!(errors.is_empty());
+    for meeting in &mut meetings {
+        meeting.folder = meeting.folder.strip_prefix(&f.0).unwrap().to_owned();
+    }
     let teams = Teams {
         teams: vec![super::super::Team {
             id: "delivery".into(),
@@ -311,6 +314,12 @@ fn tab_queries_use_confirmed_links_and_aliases_without_exposing_old_only_people(
     assert_eq!(data.ours.len(), 1);
     let context = data.ask_context(&tasks, &Default::default(), &Default::default());
     assert_eq!(context.included, 1);
+    let transcript = std::path::Path::new("meetings")
+        .join("101-1")
+        .join("english-transcript.md");
+    assert!(context.text.contains(transcript.to_str().unwrap()));
+    assert_eq!(context.text.matches("Confirm prototype").count(), 1);
+    assert!(!context.text.contains("Old Only"));
     assert!(!context.text.contains("100-1"));
     let empty = query(
         "missing",
