@@ -1,8 +1,4 @@
 //! Opt-in per-workspace enrollment, device pairing, and revocable Ed25519 rosters.
-//!
-//! Legacy installations without `local/sync-trust` stay on local unsigned v2 journals.
-//! Enrolled installations persist a unique [`Id<Workspace>`] and keep the platform-protected
-//! device signing key strictly under `local/sync-trust/` so key material is never synced.
 use super::{
     DeviceSettings, device,
     store_io::{self, invalid},
@@ -13,19 +9,20 @@ use sidenote_sync::identity::{Identity, random32, verify};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs, io,
-    path::{Path, PathBuf},
+    path::Path,
 };
 
-/// Directory under the state root holding local-only trust state and protected key material.
+/// Local-only directory holding trust state and the platform-protected device signing key.
 pub const TRUST_DIR: &str = "local/sync-trust";
-const PENDING_DIR: &str = "local/sync-trust-pending";
-const TRUST_FILE: &str = "trust.json";
-const IDENTITY_FILE: &str = "device-identity.bin";
+const PENDING_IDENTITY: &str = "local/sync-trust-pending/device-identity.bin";
+const TRUST_PATH: &str = "local/sync-trust/trust.json";
+const IDENTITY_PATH: &str = "local/sync-trust/device-identity.bin";
 const TRUST_VERSION: u32 = 1;
 const MAX_TRUST_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_IDENTITY_BYTES: u64 = 64 * 1024;
 const MAX_ROSTER_EVENTS: usize = 4096;
 const MAX_ACTIVE_DEVICES: usize = 64;
+const MAX_USED_NONCES: usize = 1024;
 
 /// Action recorded in an append-only, hash-chained workspace roster event.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -35,7 +32,7 @@ pub enum RosterAction {
     Genesis,
     /// Authorizes an additional device key signed by an active member.
     Add,
-    /// Revokes an active device key and advances the roster epoch.
+    /// Revokes an active device key, pins pre-revocation history, and advances epoch.
     Revoke,
 }
 
@@ -51,6 +48,9 @@ pub struct RosterEvent {
     pub author_device_id: String,
     pub target_device_id: String,
     pub target_public_key: Option<String>,
+    /// Pre-revocation v3 journal hashes (`rel_path -> blake3_hex`) signed by the revoker.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub pinned_history: BTreeMap<String, String>,
     /// Informational timestamp only; never used to order revocation acceptance.
     pub at: u64,
     pub signature: String,
@@ -58,9 +58,8 @@ pub struct RosterEvent {
 
 impl RosterEvent {
     fn signing_bytes(&self) -> io::Result<Vec<u8>> {
-        let mut out = b"sidenote-roster-v3\0".to_vec();
-        serde_json::to_writer(
-            &mut out,
+        domain_json(
+            b"sidenote-roster-v3\0",
             &(
                 self.workspace_id,
                 self.seq,
@@ -70,15 +69,19 @@ impl RosterEvent {
                 &self.author_device_id,
                 &self.target_device_id,
                 &self.target_public_key,
+                &self.pinned_history,
                 self.at,
             ),
-        )?;
-        Ok(out)
+        )
     }
 
-    /// Returns the BLAKE3 hash of this event's canonical signed payload.
-    pub fn event_hash(&self) -> io::Result<String> {
-        Ok(blake3::hash(&self.signing_bytes()?).to_hex().to_string())
+    fn signed(mut self, identity: &Identity) -> io::Result<Self> {
+        self.at = chrono::Utc::now()
+            .timestamp_nanos_opt()
+            .and_then(|n| u64::try_from(n).ok())
+            .ok_or_else(|| invalid("Invalid clock"))?;
+        self.signature = hex::encode(identity.sign(&self.signing_bytes()?));
+        Ok(self)
     }
 }
 
@@ -141,44 +144,84 @@ struct TrustFile {
     roster: Vec<RosterEvent>,
     pinned_v2: BTreeMap<String, String>,
     pinned_revoked_v3: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    used_invite_nonces: BTreeSet<String>,
+}
+
+impl TrustFile {
+    fn from_roster(
+        workspace_id: Id<Workspace>,
+        local_device_id: String,
+        roster: &VerifiedRoster,
+        events: Vec<RosterEvent>,
+        pinned_v2: BTreeMap<String, String>,
+    ) -> Self {
+        Self {
+            version: TRUST_VERSION,
+            workspace_id,
+            local_device_id,
+            genesis_hash: roster.genesis_hash.clone(),
+            roster_head_hash: roster.head_hash.clone(),
+            roster_seq: roster.seq,
+            roster_epoch: roster.epoch,
+            roster: events,
+            pinned_v2,
+            pinned_revoked_v3: BTreeMap::new(),
+            used_invite_nonces: BTreeSet::new(),
+        }
+    }
+
+    fn sync_head(&mut self, roster: &VerifiedRoster, events: Vec<RosterEvent>) {
+        self.genesis_hash = roster.genesis_hash.clone();
+        self.roster_head_hash = roster.head_hash.clone();
+        self.roster_seq = roster.seq;
+        self.roster_epoch = roster.epoch;
+        self.roster = events;
+    }
+
+    fn save(&self, root: &Path) -> io::Result<()> {
+        let bytes = serde_json::to_vec(self)?;
+        if bytes.len() as u64 > MAX_TRUST_BYTES {
+            return Err(invalid("Workspace trust state exceeds size limit"));
+        }
+        store_io::publish_artifact(&root.join(TRUST_PATH), &bytes, true, false).map(drop)
+    }
 }
 
 /// Verified trust handle loaded from `local/sync-trust/`.
 pub struct LoadedTrust {
-    pub workspace_id: Id<Workspace>,
-    pub local_device_id: String,
+    file: TrustFile,
     pub roster: VerifiedRoster,
-    pub events: Vec<RosterEvent>,
-    pub pinned_v2: BTreeMap<String, String>,
-    pub pinned_revoked_v3: BTreeMap<String, String>,
     identity: Identity,
 }
 
 impl LoadedTrust {
+    /// Returns the enrolled workspace UUID.
+    pub fn workspace_id(&self) -> Id<Workspace> {
+        self.file.workspace_id
+    }
+    /// Returns the local device id bound to this trust state.
+    pub fn local_device_id(&self) -> &str {
+        &self.file.local_device_id
+    }
+    /// Returns a clone of the verified signed roster event chain.
+    pub fn events(&self) -> Vec<RosterEvent> {
+        self.file.roster.clone()
+    }
     /// Returns true if this device is currently active in the workspace roster.
     pub fn is_local_active(&self) -> bool {
-        self.roster
-            .active
-            .get(&self.local_device_id)
-            .is_some_and(|key| *key == self.identity.public())
+        self.roster.active.get(&self.file.local_device_id) == Some(&self.identity.public())
     }
 
-    /// Returns this device's Ed25519 public key.
-    pub fn local_public_key(&self) -> [u8; 32] {
-        self.identity.public()
-    }
-
-    /// Signs a v3 journal payload; refuses to sign when the local device is not active.
+    /// Signs a v3 journal payload; refuses when the local device is not active.
     pub fn sign_journal_v3(&self, signing_bytes: &[u8]) -> io::Result<String> {
         if !self.is_local_active() {
-            return Err(invalid(
-                "Local device is not active in the workspace roster",
-            ));
+            return Err(invalid("Local device is not active in workspace roster"));
         }
         Ok(hex::encode(self.identity.sign(signing_bytes)))
     }
 
-    /// Verifies a v3 journal against workspace binding, roster status, and pinned pre-revocation hashes.
+    /// Verifies a v3 journal against workspace binding, roster status, and signed revocation pins.
     #[allow(clippy::too_many_arguments)]
     pub fn verify_journal_v3(
         &self,
@@ -190,64 +233,46 @@ impl LoadedTrust {
         signing_bytes: &[u8],
         signature_hex: &str,
     ) -> io::Result<()> {
-        if workspace_id != self.workspace_id {
-            return Err(invalid("Journal workspace does not match local enrollment"));
+        if workspace_id != self.file.workspace_id || device_id != owner {
+            return Err(invalid("Journal workspace or author mismatch"));
         }
-        if device_id != owner {
-            return Err(invalid("Journal author does not match owning folder"));
-        }
-        let signature = decode_bytes::<64>(signature_hex, "journal signature")?;
+        let sig = decode_hex::<64>(signature_hex, "journal signature")?;
         if let Some(key) = self.roster.active.get(device_id) {
-            return verify(key, signing_bytes, &signature)
+            return verify(key, signing_bytes, &sig)
                 .map_err(|_| invalid("Invalid v3 journal signature"));
         }
-        if let Some(key) = self.roster.revoked.get(device_id) {
-            let expected = blake3::hash(raw_bytes).to_hex().to_string();
-            if self.pinned_revoked_v3.get(rel_path) != Some(&expected) {
-                return Err(invalid(
-                    "Journal from revoked device was not previously accepted",
-                ));
-            }
-            return verify(key, signing_bytes, &signature)
-                .map_err(|_| invalid("Invalid historical v3 journal signature"));
+        let key = self
+            .roster
+            .revoked
+            .get(device_id)
+            .ok_or_else(|| invalid("Unknown device not in workspace roster"))?;
+        if self.file.pinned_revoked_v3.get(rel_path)
+            != Some(&blake3::hash(raw_bytes).to_hex().to_string())
+        {
+            return Err(invalid("Revoked device journal not in pinned history"));
         }
-        Err(invalid("Unknown device not present in workspace roster"))
+        verify(key, signing_bytes, &sig)
+            .map_err(|_| invalid("Invalid historical v3 journal signature"))
     }
 
     /// Verifies an unsigned v2 journal against the exact bytes pinned at enrollment.
     pub fn verify_pinned_v2(&self, rel_path: &str, raw_bytes: &[u8]) -> io::Result<()> {
-        let actual = blake3::hash(raw_bytes).to_hex().to_string();
-        if self.pinned_v2.get(rel_path) == Some(&actual) {
+        if self.file.pinned_v2.get(rel_path) == Some(&blake3::hash(raw_bytes).to_hex().to_string())
+        {
             Ok(())
         } else {
-            Err(invalid(
-                "Unseen or modified unsigned v2 journal rejected for enrolled workspace",
-            ))
+            Err(invalid("Unseen or modified unsigned v2 journal rejected"))
         }
     }
 }
 
-fn trust_dir(root: &Path) -> PathBuf {
-    root.join(TRUST_DIR)
+fn domain_json<T: Serialize>(tag: &[u8], value: &T) -> io::Result<Vec<u8>> {
+    let mut out = tag.to_vec();
+    serde_json::to_writer(&mut out, value)?;
+    Ok(out)
 }
 
-fn trust_file_path(root: &Path) -> PathBuf {
-    trust_dir(root).join(TRUST_FILE)
-}
-
-fn identity_file_path(root: &Path) -> PathBuf {
-    trust_dir(root).join(IDENTITY_FILE)
-}
-
-fn pending_identity_path(root: &Path) -> PathBuf {
-    root.join(PENDING_DIR).join(IDENTITY_FILE)
-}
-
-fn trust_lock(root: &Path) -> io::Result<fs::File> {
-    store_io::lock(&root.join("local/locks/sync-trust.lock"))
-}
-
-fn decode_bytes<const N: usize>(value: &str, label: &str) -> io::Result<[u8; N]> {
+fn decode_hex<const N: usize>(value: &str, label: &str) -> io::Result<[u8; N]> {
     let bytes = hex::decode(value).map_err(|_| invalid(&format!("Invalid hex for {label}")))?;
     bytes
         .as_slice()
@@ -255,43 +280,19 @@ fn decode_bytes<const N: usize>(value: &str, label: &str) -> io::Result<[u8; N]>
         .map_err(|_| invalid(&format!("Invalid length for {label}")))
 }
 
-fn now_unix_nanos() -> io::Result<u64> {
-    let now = chrono::Utc::now()
-        .timestamp_nanos_opt()
-        .ok_or_else(|| invalid("Invalid clock"))?;
-    u64::try_from(now).map_err(|_| invalid("Invalid clock"))
+fn valid_pin_entry(target: &str, path: &str, digest: &str) -> bool {
+    path.starts_with(&format!("state/{target}/"))
+        && path.ends_with(".json")
+        && !path.contains('\\')
+        && !path.contains("..")
+        && digest.len() == 64
+        && digest
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
 
-fn invite_signing_bytes(
-    workspace_id: Id<Workspace>,
-    sponsor_device_id: &str,
-    sponsor_public_key: &str,
-    nonce: &str,
-    roster_head_hash: &str,
-) -> io::Result<Vec<u8>> {
-    let mut out = b"sidenote-pair-invite-v3\0".to_vec();
-    serde_json::to_writer(
-        &mut out,
-        &(
-            workspace_id,
-            sponsor_device_id,
-            sponsor_public_key,
-            nonce,
-            roster_head_hash,
-        ),
-    )?;
-    Ok(out)
-}
-
-fn join_signing_bytes(
-    workspace_id: Id<Workspace>,
-    device_id: &str,
-    public_key: &str,
-    nonce: &str,
-) -> io::Result<Vec<u8>> {
-    let mut out = b"sidenote-pair-join-v3\0".to_vec();
-    serde_json::to_writer(&mut out, &(workspace_id, device_id, public_key, nonce))?;
-    Ok(out)
+fn trust_lock(root: &Path) -> io::Result<fs::File> {
+    store_io::lock(&root.join("local/locks/sync-trust.lock"))
 }
 
 /// Validates a complete workspace roster chain from genesis.
@@ -303,113 +304,109 @@ pub fn verify_roster(
         return Err(invalid("Invalid workspace roster size"));
     }
     let workspace_id = events[0].workspace_id;
-    if workspace_id == PERSONAL_WORKSPACE_ID {
-        return Err(invalid(
-            "Enrolled workspace must not reuse the legacy personal workspace id",
-        ));
+    if workspace_id == PERSONAL_WORKSPACE_ID
+        || expected_workspace.is_some_and(|e| e != workspace_id)
+    {
+        return Err(invalid("Invalid or mismatched roster workspace id"));
     }
-    if expected_workspace.is_some_and(|expected| expected != workspace_id) {
-        return Err(invalid("Roster workspace does not match expected id"));
-    }
-
-    let mut active: BTreeMap<String, [u8; 32]> = BTreeMap::new();
-    let mut revoked: BTreeMap<String, [u8; 32]> = BTreeMap::new();
-    let mut used_keys: BTreeSet<[u8; 32]> = BTreeSet::new();
-    let mut prev_hash: Option<String> = None;
-    let mut genesis_hash = String::new();
-    let mut current_epoch = 0u64;
-
-    for (index, event) in events.iter().enumerate() {
+    let (mut active, mut revoked, mut used_keys) =
+        (BTreeMap::new(), BTreeMap::new(), BTreeSet::new());
+    let (mut prev_hash, mut genesis_hash, mut epoch) = (None, String::new(), 0u64);
+    for (index, ev) in events.iter().enumerate() {
         let seq = u64::try_from(index).map_err(|_| invalid("Roster sequence overflow"))?;
-        if event.workspace_id != workspace_id
-            || event.seq != seq
-            || !device::valid_id(&event.author_device_id)
-            || !device::valid_id(&event.target_device_id)
-            || event.prev_hash != prev_hash
+        if ev.workspace_id != workspace_id
+            || ev.seq != seq
+            || !device::valid_id(&ev.author_device_id)
+            || !device::valid_id(&ev.target_device_id)
+            || ev.prev_hash != prev_hash
         {
             return Err(invalid("Invalid roster event link or metadata"));
         }
-        let payload = event.signing_bytes()?;
-        let signature = decode_bytes::<64>(&event.signature, "roster signature")?;
+        let payload = ev.signing_bytes()?;
+        let sig = decode_hex::<64>(&ev.signature, "roster signature")?;
         let current_hash = blake3::hash(&payload).to_hex().to_string();
-
-        match event.action {
+        match ev.action {
             RosterAction::Genesis => {
                 if index != 0
-                    || event.epoch != 0
-                    || event.author_device_id != event.target_device_id
+                    || ev.epoch != 0
+                    || ev.author_device_id != ev.target_device_id
+                    || !ev.pinned_history.is_empty()
                 {
                     return Err(invalid("Invalid roster genesis event"));
                 }
-                let key_hex = event
-                    .target_public_key
-                    .as_deref()
-                    .ok_or_else(|| invalid("Genesis missing target public key"))?;
-                let key = decode_bytes::<32>(key_hex, "genesis public key")?;
-                verify(&key, &payload, &signature)
-                    .map_err(|_| invalid("Invalid roster genesis signature"))?;
-                active.insert(event.target_device_id.clone(), key);
+                let key = decode_hex::<32>(
+                    ev.target_public_key
+                        .as_deref()
+                        .ok_or_else(|| invalid("Genesis missing key"))?,
+                    "genesis public key",
+                )?;
+                verify(&key, &payload, &sig).map_err(|_| invalid("Invalid genesis signature"))?;
+                active.insert(ev.target_device_id.clone(), key);
                 used_keys.insert(key);
                 genesis_hash = current_hash.clone();
             }
             RosterAction::Add => {
-                if index == 0 || event.epoch != current_epoch {
-                    return Err(invalid("Invalid roster add epoch or position"));
-                }
-                let author_key = active
-                    .get(&event.author_device_id)
-                    .ok_or_else(|| invalid("Roster add author is not active"))?;
-                verify(author_key, &payload, &signature)
-                    .map_err(|_| invalid("Invalid roster add signature"))?;
-                if active.contains_key(&event.target_device_id)
-                    || revoked.contains_key(&event.target_device_id)
+                if index == 0
+                    || ev.epoch != epoch
+                    || !ev.pinned_history.is_empty()
+                    || active.contains_key(&ev.target_device_id)
+                    || revoked.contains_key(&ev.target_device_id)
+                    || active.len() >= MAX_ACTIVE_DEVICES
                 {
-                    return Err(invalid("Duplicate or previously revoked roster device"));
+                    return Err(invalid("Invalid roster add event"));
                 }
-                if active.len() >= MAX_ACTIVE_DEVICES {
-                    return Err(invalid("Workspace active device limit exceeded"));
-                }
-                let key_hex = event
-                    .target_public_key
-                    .as_deref()
-                    .ok_or_else(|| invalid("Add event missing target public key"))?;
-                let key = decode_bytes::<32>(key_hex, "target public key")?;
+                let author = active
+                    .get(&ev.author_device_id)
+                    .ok_or_else(|| invalid("Roster add author not active"))?;
+                verify(author, &payload, &sig).map_err(|_| invalid("Invalid add signature"))?;
+                let key = decode_hex::<32>(
+                    ev.target_public_key
+                        .as_deref()
+                        .ok_or_else(|| invalid("Add missing key"))?,
+                    "target public key",
+                )?;
                 if !used_keys.insert(key) {
                     return Err(invalid("Roster public key cannot be reused"));
                 }
-                active.insert(event.target_device_id.clone(), key);
+                active.insert(ev.target_device_id.clone(), key);
             }
             RosterAction::Revoke => {
-                let next_epoch = current_epoch
+                let next_epoch = epoch
                     .checked_add(1)
                     .ok_or_else(|| invalid("Roster epoch overflow"))?;
-                if index == 0 || event.epoch != next_epoch || event.target_public_key.is_some() {
+                if index == 0
+                    || ev.epoch != next_epoch
+                    || ev.target_public_key.is_some()
+                    || ev.pinned_history.len() > super::file_reads::ENTRIES_MAX
+                    || ev
+                        .pinned_history
+                        .iter()
+                        .any(|(p, h)| !valid_pin_entry(&ev.target_device_id, p, h))
+                {
                     return Err(invalid("Invalid roster revoke event"));
                 }
-                let author_key = active
-                    .get(&event.author_device_id)
-                    .ok_or_else(|| invalid("Roster revoke author is not active"))?;
-                verify(author_key, &payload, &signature)
-                    .map_err(|_| invalid("Invalid roster revoke signature"))?;
+                let author = active
+                    .get(&ev.author_device_id)
+                    .ok_or_else(|| invalid("Roster revoke author not active"))?;
+                verify(author, &payload, &sig).map_err(|_| invalid("Invalid revoke signature"))?;
                 if active.len() <= 1 {
-                    return Err(invalid("Cannot revoke the last active workspace device"));
+                    return Err(invalid("Cannot revoke the last active device"));
                 }
                 let removed = active
-                    .remove(&event.target_device_id)
-                    .ok_or_else(|| invalid("Cannot revoke an inactive or unknown device"))?;
-                revoked.insert(event.target_device_id.clone(), removed);
-                current_epoch = next_epoch;
+                    .remove(&ev.target_device_id)
+                    .ok_or_else(|| invalid("Target device not active"))?;
+                revoked.insert(ev.target_device_id.clone(), removed);
+                epoch = next_epoch;
             }
         }
         prev_hash = Some(current_hash);
     }
-
     Ok(VerifiedRoster {
         workspace_id,
         genesis_hash,
         head_hash: prev_hash.ok_or_else(|| invalid("Missing roster head hash"))?,
         seq: (events.len() - 1) as u64,
-        epoch: current_epoch,
+        epoch,
         active,
         revoked,
     })
@@ -430,9 +427,9 @@ pub fn verify_roster_advance(
 
 /// Returns true if any enrolled trust artifact exists under the state root.
 pub fn is_enrolled(root: &Path) -> io::Result<bool> {
-    Ok(trust_dir(root).try_exists()?
-        || trust_file_path(root).try_exists()?
-        || identity_file_path(root).try_exists()?)
+    Ok(root.join(TRUST_DIR).try_exists()?
+        || root.join(TRUST_PATH).try_exists()?
+        || root.join(IDENTITY_PATH).try_exists()?)
 }
 
 /// Loads and verifies workspace trust when enrolled, returning `Ok(None)` in legacy mode.
@@ -440,12 +437,12 @@ pub fn load_if_enrolled(root: &Path) -> io::Result<Option<LoadedTrust>> {
     if !is_enrolled(root)? {
         return Ok(None);
     }
-    Ok(Some(load_required(root)?))
+    load_required(root).map(Some)
 }
 
 /// Loads and strictly verifies workspace trust, failing closed on missing or corrupt state.
 pub fn load_required(root: &Path) -> io::Result<LoadedTrust> {
-    let trust_bytes = store_io::read_bounded(&trust_file_path(root), MAX_TRUST_BYTES)
+    let trust_bytes = store_io::read_bounded(&root.join(TRUST_PATH), MAX_TRUST_BYTES)
         .map_err(|_| invalid("Workspace trust state is missing or unreadable"))?;
     let file: TrustFile = serde_json::from_slice(&trust_bytes)
         .map_err(|_| invalid("Workspace trust state is corrupt"))?;
@@ -457,73 +454,46 @@ pub fn load_required(root: &Path) -> io::Result<LoadedTrust> {
         return Err(invalid("Local device id does not match workspace trust"));
     }
     let roster = verify_roster(Some(file.workspace_id), &file.roster)?;
-    if roster.genesis_hash != file.genesis_hash
-        || roster.head_hash != file.roster_head_hash
-        || roster.seq != file.roster_seq
-        || roster.epoch != file.roster_epoch
-    {
-        return Err(invalid("Workspace trust metadata does not match roster"));
+    if (
+        &roster.genesis_hash,
+        &roster.head_hash,
+        roster.seq,
+        roster.epoch,
+    ) != (
+        &file.genesis_hash,
+        &file.roster_head_hash,
+        file.roster_seq,
+        file.roster_epoch,
+    ) {
+        return Err(invalid("Workspace trust metadata mismatch"));
     }
-    let id_bytes = store_io::read_bounded(&identity_file_path(root), MAX_IDENTITY_BYTES)
-        .map_err(|_| invalid("Local protected device identity is missing or unreadable"))?;
+    let id_bytes = store_io::read_bounded(&root.join(IDENTITY_PATH), MAX_IDENTITY_BYTES)
+        .map_err(|_| invalid("Local protected device identity is missing"))?;
     let identity = Identity::from_protected(&id_bytes)
         .map_err(|_| invalid("Local protected device identity is corrupt"))?;
-    let expected_key = roster
+    let expected = roster
         .active
         .get(&file.local_device_id)
         .or_else(|| roster.revoked.get(&file.local_device_id))
-        .ok_or_else(|| invalid("Local device key is absent from workspace roster"))?;
-    if *expected_key != identity.public() {
-        return Err(invalid(
-            "Local protected device identity does not match workspace roster",
-        ));
+        .ok_or_else(|| invalid("Local device key absent from workspace roster"))?;
+    if *expected != identity.public() {
+        return Err(invalid("Local device identity does not match roster"));
     }
     Ok(LoadedTrust {
-        workspace_id: file.workspace_id,
-        local_device_id: file.local_device_id,
+        file,
         roster,
-        events: file.roster,
-        pinned_v2: file.pinned_v2,
-        pinned_revoked_v3: file.pinned_revoked_v3,
         identity,
     })
 }
 
-fn write_trust_file(
-    root: &Path,
-    workspace_id: Id<Workspace>,
-    local_device_id: &str,
-    roster: &VerifiedRoster,
-    events: &[RosterEvent],
-    pinned_v2: &BTreeMap<String, String>,
-    pinned_revoked_v3: &BTreeMap<String, String>,
-) -> io::Result<()> {
-    let file = TrustFile {
-        version: TRUST_VERSION,
-        workspace_id,
-        local_device_id: local_device_id.to_owned(),
-        genesis_hash: roster.genesis_hash.clone(),
-        roster_head_hash: roster.head_hash.clone(),
-        roster_seq: roster.seq,
-        roster_epoch: roster.epoch,
-        roster: events.to_vec(),
-        pinned_v2: pinned_v2.clone(),
-        pinned_revoked_v3: pinned_revoked_v3.clone(),
-    };
-    let bytes = serde_json::to_vec(&file)?;
-    if bytes.len() as u64 > MAX_TRUST_BYTES {
-        return Err(invalid("Workspace trust state exceeds size limit"));
-    }
-    store_io::publish(&trust_file_path(root), &bytes)
-}
-
-/// Scans existing v2 journal files under `state/` and pins their exact relative path and BLAKE3 hash.
+/// Scans existing v2 journals within store bounds and pins only valid v2 files by BLAKE3 hash.
 pub fn scan_v2_pins(root: &Path) -> io::Result<BTreeMap<String, String>> {
     let mut pins = BTreeMap::new();
     let state_dir = root.join("state");
     if !state_dir.try_exists()? {
         return Ok(pins);
     }
+    let (mut seen, mut total) = (0usize, 0u64);
     for owner in super::file_reads::entries(&state_dir)? {
         let name = owner.file_name().to_string_lossy().into_owned();
         if !device::valid_id(&name) || !super::file_reads::directory(&owner.path()) {
@@ -533,17 +503,27 @@ pub fn scan_v2_pins(root: &Path) -> io::Result<BTreeMap<String, String>> {
             if !super::file_reads::directory(&store_entry.path()) {
                 continue;
             }
-            for file_entry in super::file_reads::entries(&store_entry.path())? {
-                if file_entry
-                    .path()
-                    .extension()
-                    .is_none_or(|ext| ext != "json")
-                {
+            for file in super::file_reads::entries(&store_entry.path())? {
+                if file.path().extension().is_none_or(|ext| ext != "json") {
                     continue;
                 }
-                let bytes =
-                    store_io::read_bounded(&file_entry.path(), super::file_reads::JOURNAL_MAX)?;
-                let rel = file_entry
+                seen += 1;
+                if seen > super::file_reads::ENTRIES_MAX {
+                    return Err(invalid("v2 pin scan exceeded entry limit"));
+                }
+                let Ok(bytes) =
+                    store_io::read_bounded(&file.path(), super::file_reads::JOURNAL_MAX)
+                else {
+                    continue;
+                };
+                total = total
+                    .checked_add(bytes.len() as u64)
+                    .filter(|n| *n <= super::file_reads::STORE_MAX)
+                    .ok_or_else(|| invalid("v2 pin scan exceeded store byte limit"))?;
+                if !super::sync_state::is_valid_v2_journal(&bytes, &name) {
+                    continue;
+                }
+                let rel = file
                     .path()
                     .strip_prefix(root)
                     .map_err(|_| invalid("Invalid v2 pin path"))?
@@ -568,59 +548,58 @@ pub fn enroll(root: &Path) -> io::Result<Id<Workspace>> {
     let protected = identity
         .protect_bytes()
         .map_err(|_| invalid("Could not protect local device identity"))?;
-    let pinned_v2 = scan_v2_pins(root)?;
-    let mut genesis = RosterEvent {
-        workspace_id,
-        seq: 0,
-        epoch: 0,
-        prev_hash: None,
-        action: RosterAction::Genesis,
-        author_device_id: settings.id.clone(),
-        target_device_id: settings.id.clone(),
-        target_public_key: Some(hex::encode(identity.public())),
-        at: now_unix_nanos()?,
-        signature: String::new(),
-    };
-    genesis.signature = hex::encode(identity.sign(&genesis.signing_bytes()?));
-    let events = vec![genesis];
+    let events = vec![
+        RosterEvent {
+            workspace_id,
+            seq: 0,
+            epoch: 0,
+            prev_hash: None,
+            action: RosterAction::Genesis,
+            author_device_id: settings.id.clone(),
+            target_device_id: settings.id.clone(),
+            target_public_key: Some(hex::encode(identity.public())),
+            pinned_history: BTreeMap::new(),
+            at: 0,
+            signature: String::new(),
+        }
+        .signed(&identity)?,
+    ];
     let roster = verify_roster(Some(workspace_id), &events)?;
-    store_io::publish(&identity_file_path(root), &protected)?;
-    write_trust_file(
-        root,
+    let file = TrustFile::from_roster(
         workspace_id,
-        &settings.id,
+        settings.id,
         &roster,
-        &events,
-        &pinned_v2,
-        &BTreeMap::new(),
-    )?;
+        events,
+        scan_v2_pins(root)?,
+    );
+    store_io::publish(&root.join(IDENTITY_PATH), &protected)?;
+    file.save(root)?;
     let _ = load_required(root)?;
     Ok(workspace_id)
 }
 
 fn verify_invite(invite: &PairingInvite) -> io::Result<VerifiedRoster> {
     let roster = verify_roster(Some(invite.workspace_id), &invite.roster)?;
-    let sponsor_key = roster
+    let sponsor = roster
         .active
         .get(&invite.sponsor_device_id)
-        .ok_or_else(|| invalid("Pairing sponsor is not active in workspace roster"))?;
-    let declared_key = decode_bytes::<32>(&invite.sponsor_public_key, "sponsor public key")?;
-    if *sponsor_key != declared_key {
-        return Err(invalid(
-            "Pairing invite sponsor key does not match workspace roster",
-        ));
+        .ok_or_else(|| invalid("Pairing sponsor is not active"))?;
+    if *sponsor != decode_hex::<32>(&invite.sponsor_public_key, "sponsor public key")? {
+        return Err(invalid("Pairing invite sponsor key mismatch"));
     }
-    let _ = decode_bytes::<32>(&invite.nonce, "pairing nonce")?;
-    let signature = decode_bytes::<64>(&invite.signature, "pairing invite signature")?;
-    let payload = invite_signing_bytes(
-        invite.workspace_id,
-        &invite.sponsor_device_id,
-        &invite.sponsor_public_key,
-        &invite.nonce,
-        &roster.head_hash,
+    let _ = decode_hex::<32>(&invite.nonce, "pairing nonce")?;
+    let sig = decode_hex::<64>(&invite.signature, "pairing invite signature")?;
+    let payload = domain_json(
+        b"sidenote-pair-invite-v3\0",
+        &(
+            invite.workspace_id,
+            &invite.sponsor_device_id,
+            &invite.sponsor_public_key,
+            &invite.nonce,
+            &roster.head_hash,
+        ),
     )?;
-    verify(sponsor_key, &payload, &signature)
-        .map_err(|_| invalid("Invalid pairing invite signature"))?;
+    verify(sponsor, &payload, &sig).map_err(|_| invalid("Invalid pairing invite signature"))?;
     Ok(roster)
 }
 
@@ -628,61 +607,60 @@ fn verify_invite(invite: &PairingInvite) -> io::Result<VerifiedRoster> {
 pub fn create_pairing_invite(root: &Path) -> io::Result<PairingInvite> {
     let trust = load_required(root)?;
     if !trust.is_local_active() {
-        return Err(invalid("Only an active device can create a pairing invite"));
+        return Err(invalid("Only an active device can create an invite"));
     }
     let sponsor_public_key = hex::encode(trust.identity.public());
     let nonce = hex::encode(random32());
-    let payload = invite_signing_bytes(
-        trust.workspace_id,
-        &trust.local_device_id,
-        &sponsor_public_key,
-        &nonce,
-        &trust.roster.head_hash,
+    let payload = domain_json(
+        b"sidenote-pair-invite-v3\0",
+        &(
+            trust.file.workspace_id,
+            &trust.file.local_device_id,
+            &sponsor_public_key,
+            &nonce,
+            &trust.roster.head_hash,
+        ),
     )?;
-    let signature = hex::encode(trust.identity.sign(&payload));
     Ok(PairingInvite {
-        workspace_id: trust.workspace_id,
-        sponsor_device_id: trust.local_device_id,
+        workspace_id: trust.file.workspace_id,
+        sponsor_device_id: trust.file.local_device_id,
         sponsor_public_key,
         nonce,
-        roster: trust.events,
-        signature,
+        roster: trust.file.roster,
+        signature: hex::encode(trust.identity.sign(&payload)),
     })
-}
-
-fn load_or_create_pending_identity(root: &Path) -> io::Result<(Identity, Vec<u8>)> {
-    let path = pending_identity_path(root);
-    if path.try_exists()? {
-        let protected = store_io::read_bounded(&path, MAX_IDENTITY_BYTES)?;
-        let identity = Identity::from_protected(&protected)
-            .map_err(|_| invalid("Pending protected device identity is corrupt"))?;
-        return Ok((identity, protected));
-    }
-    let identity = Identity::generate();
-    let protected = identity
-        .protect_bytes()
-        .map_err(|_| invalid("Could not protect pending local device identity"))?;
-    store_io::publish(&path, &protected)?;
-    Ok((identity, protected))
 }
 
 /// Verifies an incoming pairing invite and produces a signed join request for this device.
 pub fn prepare_join_request(root: &Path, invite: &PairingInvite) -> io::Result<JoinRequest> {
     let _lock = trust_lock(root)?;
     if is_enrolled(root)? {
-        return Err(invalid(
-            "Cannot join another workspace while already enrolled",
-        ));
+        return Err(invalid("Already enrolled in a workspace"));
     }
     let _ = verify_invite(invite)?;
     let settings = DeviceSettings::load_in(root)?;
-    let (identity, _) = load_or_create_pending_identity(root)?;
+    let pending = root.join(PENDING_IDENTITY);
+    let identity = if pending.try_exists()? {
+        Identity::from_protected(&store_io::read_bounded(&pending, MAX_IDENTITY_BYTES)?)
+            .map_err(|_| invalid("Pending device identity is corrupt"))?
+    } else {
+        let id = Identity::generate();
+        store_io::publish(
+            &pending,
+            &id.protect_bytes()
+                .map_err(|_| invalid("Could not protect pending device identity"))?,
+        )?;
+        id
+    };
     let public_key = hex::encode(identity.public());
-    let payload = join_signing_bytes(
-        invite.workspace_id,
-        &settings.id,
-        &public_key,
-        &invite.nonce,
+    let payload = domain_json(
+        b"sidenote-pair-join-v3\0",
+        &(
+            invite.workspace_id,
+            &settings.id,
+            &public_key,
+            &invite.nonce,
+        ),
     )?;
     Ok(JoinRequest {
         workspace_id: invite.workspace_id,
@@ -693,66 +671,64 @@ pub fn prepare_join_request(root: &Path, invite: &PairingInvite) -> io::Result<J
     })
 }
 
-/// Verifies a join request on an active device and appends the new member to the roster.
+/// Verifies a fresh join request on an active device and appends the new member to the roster.
 pub fn approve_join_request(
     root: &Path,
     invite: &PairingInvite,
     request: &JoinRequest,
 ) -> io::Result<PairingGrant> {
     let _lock = trust_lock(root)?;
-    let trust = load_required(root)?;
+    let mut trust = load_required(root)?;
     if !trust.is_local_active() {
         return Err(invalid("Only an active device can approve pairing"));
     }
     let _ = verify_invite(invite)?;
-    if invite.workspace_id != trust.workspace_id
-        || invite.sponsor_device_id != trust.local_device_id
-        || request.workspace_id != trust.workspace_id
+    if invite.workspace_id != trust.file.workspace_id
+        || invite.sponsor_device_id != trust.file.local_device_id
+        || invite.roster != trust.file.roster
+        || trust.file.used_invite_nonces.contains(&invite.nonce)
+        || trust.file.used_invite_nonces.len() >= MAX_USED_NONCES
+        || request.workspace_id != trust.file.workspace_id
         || request.nonce != invite.nonce
         || !device::valid_id(&request.device_id)
     {
-        return Err(invalid(
-            "Pairing request does not match invite or workspace",
-        ));
+        return Err(invalid("Stale, replayed, or mismatched pairing request"));
     }
-    let req_key = decode_bytes::<32>(&request.public_key, "joiner public key")?;
-    let req_sig = decode_bytes::<64>(&request.signature, "joiner signature")?;
-    let req_payload = join_signing_bytes(
-        request.workspace_id,
-        &request.device_id,
-        &request.public_key,
-        &request.nonce,
+    let req_key = decode_hex::<32>(&request.public_key, "joiner public key")?;
+    let req_sig = decode_hex::<64>(&request.signature, "joiner signature")?;
+    let payload = domain_json(
+        b"sidenote-pair-join-v3\0",
+        &(
+            request.workspace_id,
+            &request.device_id,
+            &request.public_key,
+            &request.nonce,
+        ),
     )?;
-    verify(&req_key, &req_payload, &req_sig)
+    verify(&req_key, &payload, &req_sig)
         .map_err(|_| invalid("Invalid pairing join request signature"))?;
-
-    let mut add = RosterEvent {
-        workspace_id: trust.workspace_id,
+    let add = RosterEvent {
+        workspace_id: trust.file.workspace_id,
         seq: trust.roster.seq + 1,
         epoch: trust.roster.epoch,
         prev_hash: Some(trust.roster.head_hash.clone()),
         action: RosterAction::Add,
-        author_device_id: trust.local_device_id.clone(),
+        author_device_id: trust.file.local_device_id.clone(),
         target_device_id: request.device_id.clone(),
         target_public_key: Some(request.public_key.clone()),
-        at: now_unix_nanos()?,
+        pinned_history: BTreeMap::new(),
+        at: 0,
         signature: String::new(),
-    };
-    add.signature = hex::encode(trust.identity.sign(&add.signing_bytes()?));
-    let mut updated = trust.events.clone();
+    }
+    .signed(&trust.identity)?;
+    let mut updated = trust.file.roster.clone();
     updated.push(add);
-    let roster = verify_roster_advance(&trust.events, &updated)?;
-    write_trust_file(
-        root,
-        trust.workspace_id,
-        &trust.local_device_id,
-        &roster,
-        &updated,
-        &trust.pinned_v2,
-        &trust.pinned_revoked_v3,
-    )?;
+    trust.roster = verify_roster_advance(&trust.file.roster, &updated)?;
+    trust.file.sync_head(&trust.roster, updated.clone());
+    trust.file.used_invite_nonces.insert(invite.nonce.clone());
+    trust.file.save(root)?;
     Ok(PairingGrant {
-        workspace_id: trust.workspace_id,
+        workspace_id: trust.file.workspace_id,
         nonce: invite.nonce.clone(),
         joined_device_id: request.device_id.clone(),
         joined_public_key: request.public_key.clone(),
@@ -768,127 +744,105 @@ pub fn accept_pairing_grant(
 ) -> io::Result<Id<Workspace>> {
     let _lock = trust_lock(root)?;
     if is_enrolled(root)? {
-        return Err(invalid(
-            "Cannot accept pairing grant while already enrolled",
-        ));
+        return Err(invalid("Already enrolled in a workspace"));
     }
     let _ = verify_invite(invite)?;
     let settings = DeviceSettings::load_in(root)?;
-    let pending_path = pending_identity_path(root);
-    let protected = store_io::read_bounded(&pending_path, MAX_IDENTITY_BYTES)
+    let pending = root.join(PENDING_IDENTITY);
+    let protected = store_io::read_bounded(&pending, MAX_IDENTITY_BYTES)
         .map_err(|_| invalid("Pending pairing identity is missing"))?;
-    let identity = Identity::from_protected(&protected)
-        .map_err(|_| invalid("Pending pairing identity is corrupt"))?;
-    let local_pub = identity.public();
+    let local_pub = Identity::from_protected(&protected)
+        .map_err(|_| invalid("Pending pairing identity is corrupt"))?
+        .public();
     if grant.workspace_id != invite.workspace_id
         || grant.nonce != invite.nonce
         || grant.joined_device_id != settings.id
-        || decode_bytes::<32>(&grant.joined_public_key, "grant public key")? != local_pub
+        || decode_hex::<32>(&grant.joined_public_key, "grant public key")? != local_pub
     {
         return Err(invalid("Pairing grant does not match pending join"));
     }
     let roster = verify_roster_advance(&invite.roster, &grant.roster)?;
     if roster.active.get(&settings.id) != Some(&local_pub) {
-        return Err(invalid(
-            "Joined device key is not active in granted workspace roster",
-        ));
+        return Err(invalid("Joined device key not active in granted roster"));
     }
-    let pinned_v2 = scan_v2_pins(root)?;
-    store_io::publish(&identity_file_path(root), &protected)?;
-    write_trust_file(
-        root,
+    let file = TrustFile::from_roster(
         grant.workspace_id,
-        &settings.id,
+        settings.id,
         &roster,
-        &grant.roster,
-        &pinned_v2,
-        &BTreeMap::new(),
-    )?;
+        grant.roster.clone(),
+        scan_v2_pins(root)?,
+    );
+    store_io::publish(&root.join(IDENTITY_PATH), &protected)?;
+    file.save(root)?;
     let _ = load_required(root)?;
-    let _ = fs::remove_file(&pending_path);
-    let _ = fs::remove_dir(root.join(PENDING_DIR));
+    let _ = fs::remove_file(&pending);
+    if let Some(dir) = pending.parent() {
+        let _ = fs::remove_dir(dir);
+    }
     Ok(grant.workspace_id)
 }
 
-/// Revokes an active device after pinning its currently valid v3 history.
+/// Revokes an active device and signs the exact set of pre-revocation v3 hashes to preserve.
 pub fn revoke_device(root: &Path, target_device_id: &str) -> io::Result<Vec<RosterEvent>> {
     let _lock = trust_lock(root)?;
-    let trust = load_required(root)?;
+    let mut trust = load_required(root)?;
     if !trust.is_local_active() {
         return Err(invalid("Only an active device can revoke another device"));
     }
-    let target_key = trust
+    let target_key = *trust
         .roster
         .active
         .get(target_device_id)
-        .copied()
-        .ok_or_else(|| invalid("Target device is not active in workspace roster"))?;
-    let mut pinned_revoked_v3 = trust.pinned_revoked_v3.clone();
-    let new_pins = super::sync_state::collect_v3_pins_for_device(
+        .ok_or_else(|| invalid("Target device is not active"))?;
+    let pinned_history = super::sync_state::collect_v3_pins_for_device(
         root,
-        trust.workspace_id,
+        trust.file.workspace_id,
         target_device_id,
         &target_key,
     )?;
-    pinned_revoked_v3.extend(new_pins);
-
-    let mut revoke = RosterEvent {
-        workspace_id: trust.workspace_id,
+    let epoch = trust
+        .roster
+        .epoch
+        .checked_add(1)
+        .ok_or_else(|| invalid("Roster epoch overflow"))?;
+    let revoke = RosterEvent {
+        workspace_id: trust.file.workspace_id,
         seq: trust.roster.seq + 1,
-        epoch: trust
-            .roster
-            .epoch
-            .checked_add(1)
-            .ok_or_else(|| invalid("Roster epoch overflow"))?,
+        epoch,
         prev_hash: Some(trust.roster.head_hash.clone()),
         action: RosterAction::Revoke,
-        author_device_id: trust.local_device_id.clone(),
+        author_device_id: trust.file.local_device_id.clone(),
         target_device_id: target_device_id.to_owned(),
         target_public_key: None,
-        at: now_unix_nanos()?,
+        pinned_history: pinned_history.clone(),
+        at: 0,
         signature: String::new(),
-    };
-    revoke.signature = hex::encode(trust.identity.sign(&revoke.signing_bytes()?));
-    let mut updated = trust.events.clone();
+    }
+    .signed(&trust.identity)?;
+    let mut updated = trust.file.roster.clone();
     updated.push(revoke);
-    let roster = verify_roster_advance(&trust.events, &updated)?;
-    write_trust_file(
-        root,
-        trust.workspace_id,
-        &trust.local_device_id,
-        &roster,
-        &updated,
-        &trust.pinned_v2,
-        &pinned_revoked_v3,
-    )?;
+    trust.roster = verify_roster_advance(&trust.file.roster, &updated)?;
+    trust.file.sync_head(&trust.roster, updated.clone());
+    trust.file.pinned_revoked_v3.extend(pinned_history);
+    trust.file.save(root)?;
     Ok(updated)
 }
 
-/// Applies an authenticated roster update, pinning accepted v3 history for newly revoked devices.
+/// Applies an authenticated roster update, trusting only pins signed inside new revoke events.
 pub fn apply_roster_update(root: &Path, incoming: &[RosterEvent]) -> io::Result<VerifiedRoster> {
     let _lock = trust_lock(root)?;
-    let trust = load_required(root)?;
-    let next = verify_roster_advance(&trust.events, incoming)?;
-    let mut pinned_revoked_v3 = trust.pinned_revoked_v3.clone();
-    for (device_id, old_key) in &trust.roster.active {
-        if next.revoked.contains_key(device_id) {
-            let new_pins = super::sync_state::collect_v3_pins_for_device(
-                root,
-                trust.workspace_id,
-                device_id,
-                old_key,
-            )?;
-            pinned_revoked_v3.extend(new_pins);
+    let mut trust = load_required(root)?;
+    let next = verify_roster_advance(&trust.file.roster, incoming)?;
+    for ev in &incoming[trust.file.roster.len()..] {
+        if ev.action == RosterAction::Revoke {
+            trust
+                .file
+                .pinned_revoked_v3
+                .extend(ev.pinned_history.clone());
         }
     }
-    write_trust_file(
-        root,
-        trust.workspace_id,
-        &trust.local_device_id,
-        &next,
-        incoming,
-        &trust.pinned_v2,
-        &pinned_revoked_v3,
-    )?;
+    trust.roster = next.clone();
+    trust.file.sync_head(&trust.roster, incoming.to_vec());
+    trust.file.save(root)?;
     Ok(next)
 }

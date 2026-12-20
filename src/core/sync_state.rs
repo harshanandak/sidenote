@@ -388,6 +388,10 @@ fn parse_journal(bytes: &[u8], owner: &str, store: Option<&str>) -> io::Result<J
     }
     Ok(j)
 }
+/// Returns true when `bytes` parse as a valid unsigned v2 journal owned by `owner`.
+pub(super) fn is_valid_v2_journal(bytes: &[u8], owner: &str) -> bool {
+    parse_journal(bytes, owner, None).is_ok()
+}
 fn parse_journal_with_trust(
     bytes: &[u8],
     owner: &str,
@@ -739,7 +743,7 @@ fn compact_store(
     selected.sort_by(|a, b| a.0.cmp(&b.0));
     let shell = serde_json::to_vec(&Journal {
         version: if trust.is_some() { 3 } else { 2 },
-        workspace_id: trust.as_ref().map(|t| t.workspace_id),
+        workspace_id: trust.as_ref().map(|t| t.workspace_id()),
         device: own.into(),
         id: "0".repeat(32),
         store: store.into(),
@@ -807,7 +811,7 @@ fn compact_store(
         plan.changes.reverse();
         let mut journal = Journal {
             version: if trust.is_some() { 3 } else { 2 },
-            workspace_id: trust.as_ref().map(|t| t.workspace_id),
+            workspace_id: trust.as_ref().map(|t| t.workspace_id()),
             device: own.into(),
             id: id.clone(),
             store: store.into(),
@@ -971,7 +975,7 @@ impl Session {
         }
         let mut j = Journal {
             version: if self.trust.is_some() { 3 } else { 2 },
-            workspace_id: self.trust.as_ref().map(|t| t.workspace_id),
+            workspace_id: self.trust.as_ref().map(|t| t.workspace_id()),
             device: self.own.clone(),
             id: device::random_id()?,
             store: self.store.clone(),
@@ -3603,32 +3607,44 @@ mod tests {
         Ok(())
     }
 
+    fn journal_path(root: &Path, dev: &str, name: &str) -> PathBuf {
+        root.join("state")
+            .join(dev)
+            .join(hash(b"all.json"))
+            .join(name)
+    }
+
     #[test]
     fn enrolled_workspace_persists_unique_uuids_and_legacy_mode_stays_v2() -> io::Result<()> {
-        let legacy = tempfile::tempdir()?;
+        let (legacy, a, b) = (
+            tempfile::tempdir()?,
+            tempfile::tempdir()?,
+            tempfile::tempdir()?,
+        );
         let legacy_own = DeviceSettings::load_in(legacy.path())?.id;
         assert!(!super::super::workspace_trust::is_enrolled(legacy.path())?);
         update::<super::super::Saved>(legacy.path(), "all.json", |s| {
-            s.checked.push("legacy-task".into());
+            s.checked.insert("legacy-task".into());
         })?;
-        let legacy_paths = own_journal_paths(legacy.path(), &legacy_own, "all.json");
-        assert_eq!(legacy_paths.len(), 1);
-        let legacy_json: Value = serde_json::from_slice(&fs::read(&legacy_paths[0])?)?;
+        let legacy_json: Value = serde_json::from_slice(&fs::read(
+            &own_journal_paths(legacy.path(), &legacy_own, "all.json")[0],
+        )?)?;
         assert_eq!(legacy_json["version"], 2);
-        assert!(legacy_json.get("workspace_id").is_none());
-        assert!(legacy_json.get("signature").is_none());
+        assert!(
+            legacy_json.get("workspace_id").is_none() && legacy_json.get("signature").is_none()
+        );
 
-        let a = tempfile::tempdir()?;
-        let b = tempfile::tempdir()?;
         let ws_a = super::super::workspace_trust::enroll(a.path())?;
         let ws_b = super::super::workspace_trust::enroll(b.path())?;
-        assert_ne!(ws_a, ws_b);
-        assert_ne!(ws_a, meetings_domain::PERSONAL_WORKSPACE_ID);
-        assert_ne!(ws_b, meetings_domain::PERSONAL_WORKSPACE_ID);
+        assert!(
+            ws_a != ws_b
+                && ws_a != meetings_domain::PERSONAL_WORKSPACE_ID
+                && ws_b != meetings_domain::PERSONAL_WORKSPACE_ID
+        );
         assert!(super::super::workspace_trust::enroll(a.path()).is_err());
 
         let loaded_a = super::super::workspace_trust::load_required(a.path())?;
-        assert_eq!(loaded_a.workspace_id, ws_a);
+        assert_eq!(loaded_a.workspace_id(), ws_a);
         assert!(
             a.path()
                 .join("local/sync-trust/device-identity.bin")
@@ -3637,40 +3653,35 @@ mod tests {
         assert!(
             !a.path()
                 .join("state")
-                .join(&loaded_a.local_device_id)
+                .join(loaded_a.local_device_id())
                 .join("device-identity.bin")
                 .exists()
         );
 
         update::<super::super::Saved>(a.path(), "all.json", |s| {
-            s.checked.push("enrolled-task".into());
+            s.checked.insert("enrolled-task".into());
         })?;
-        let a_paths = own_journal_paths(a.path(), &loaded_a.local_device_id, "all.json");
-        assert_eq!(a_paths.len(), 1);
-        let a_json: Value = serde_json::from_slice(&fs::read(&a_paths[0])?)?;
+        let a_json: Value = serde_json::from_slice(&fs::read(
+            &own_journal_paths(a.path(), loaded_a.local_device_id(), "all.json")[0],
+        )?)?;
         assert_eq!(a_json["version"], 3);
         assert_eq!(a_json["workspace_id"], ws_a.to_string());
         assert!(a_json["signature"].is_string());
 
         let (reopened, degraded) = load_report::<super::super::Saved>(a.path(), "all.json")?;
-        assert!(!degraded);
-        assert_eq!(reopened.checked, vec!["enrolled-task"]);
+        assert!(!degraded && reopened.checked == BTreeSet::from(["enrolled-task".into()]));
         Ok(())
     }
 
     #[test]
     fn enrolled_v3_compaction_reopens_and_rejects_tamper_foreign_unknown_and_unseen_v2()
     -> io::Result<()> {
-        let a = tempfile::tempdir()?;
-        let b = tempfile::tempdir()?;
+        let (a, b) = (tempfile::tempdir()?, tempfile::tempdir()?);
         let a_id = DeviceSettings::load_in(a.path())?.id;
         write_journal(
             a.path(),
             &a_id,
-            &"0".repeat(31)
-                .chars()
-                .chain(std::iter::once('1'))
-                .collect::<String>(),
+            &format!("{:032x}", 1),
             "all.json",
             vec![Change {
                 key: vec!["checked".into(), "pre-enroll".into()],
@@ -3681,18 +3692,18 @@ mod tests {
         let ws_a = super::super::workspace_trust::enroll(a.path())?;
         let _ws_b = super::super::workspace_trust::enroll(b.path())?;
         let b_id = DeviceSettings::load_in(b.path())?.id;
-
         update::<super::super::Saved>(a.path(), "all.json", |s| {
-            s.checked.push("signed-task".into());
+            s.checked.insert("signed-task".into());
         })?;
         update::<super::super::Saved>(b.path(), "all.json", |s| {
-            s.checked.push("foreign-task".into());
+            s.checked.insert("foreign-task".into());
         })?;
-
-        let (before_bad, degraded) = load_report::<super::super::Saved>(a.path(), "all.json")?;
-        assert!(!degraded);
-        assert!(before_bad.checked.contains(&"pre-enroll".into()));
-        assert!(before_bad.checked.contains(&"signed-task".into()));
+        let (ok_view, degraded) = load_report::<super::super::Saved>(a.path(), "all.json")?;
+        assert!(
+            !degraded
+                && ok_view.checked.contains("pre-enroll")
+                && ok_view.checked.contains("signed-task")
+        );
 
         write_journal(
             a.path(),
@@ -3705,28 +3716,19 @@ mod tests {
                 value: Some(json!("unseen-v2")),
             }],
         );
-        let (with_unseen_v2, degraded) = load_report::<super::super::Saved>(a.path(), "all.json")?;
-        assert!(degraded);
-        assert!(!with_unseen_v2.checked.contains(&"unseen-v2".into()));
-        fs::remove_file(
-            a.path()
-                .join("state")
-                .join(&a_id)
-                .join(hash(b"all.json"))
-                .join(format!("{:032x}.json", 999)),
-        )?;
+        let (v, deg) = load_report::<super::super::Saved>(a.path(), "all.json")?;
+        assert!(deg && !v.checked.contains("unseen-v2"));
+        fs::remove_file(journal_path(a.path(), &a_id, &format!("{:032x}.json", 999)))?;
 
-        let b_paths = own_journal_paths(b.path(), &b_id, "all.json");
-        let foreign_dst = a
-            .path()
-            .join("state")
-            .join(&b_id)
-            .join(hash(b"all.json"))
-            .join(b_paths[0].file_name().unwrap());
-        store_io::publish(&foreign_dst, &fs::read(&b_paths[0])?)?;
-        let (with_foreign, degraded) = load_report::<super::super::Saved>(a.path(), "all.json")?;
-        assert!(degraded);
-        assert!(!with_foreign.checked.contains(&"foreign-task".into()));
+        let b_file = own_journal_paths(b.path(), &b_id, "all.json").remove(0);
+        let foreign_dst = journal_path(
+            a.path(),
+            &b_id,
+            &b_file.file_name().unwrap().to_string_lossy(),
+        );
+        store_io::publish(&foreign_dst, &fs::read(&b_file)?)?;
+        let (v, deg) = load_report::<super::super::Saved>(a.path(), "all.json")?;
+        assert!(deg && !v.checked.contains("foreign-task"));
         fs::remove_file(&foreign_dst)?;
 
         let unknown_id = "c".repeat(32);
@@ -3741,35 +3743,33 @@ mod tests {
                 value: Some(json!("unknown-dev")),
             }],
         );
-        let (with_unknown, degraded) = load_report::<super::super::Saved>(a.path(), "all.json")?;
-        assert!(degraded);
-        assert!(!with_unknown.checked.contains(&"unknown-dev".into()));
-        fs::remove_file(
-            a.path()
-                .join("state")
-                .join(&unknown_id)
-                .join(hash(b"all.json"))
-                .join(format!("{:032x}.json", 77)),
-        )?;
+        let (v, deg) = load_report::<super::super::Saved>(a.path(), "all.json")?;
+        assert!(deg && !v.checked.contains("unknown-dev"));
+        fs::remove_file(journal_path(
+            a.path(),
+            &unknown_id,
+            &format!("{:032x}.json", 77),
+        ))?;
 
         compact_for_test(a.path(), "all.json", &a_id, true)?;
         let compacted = own_journal_paths(a.path(), &a_id, "all.json");
-        assert_eq!(compacted.len(), 1);
         let compacted_raw = fs::read(&compacted[0])?;
-        let compacted_json: Value = serde_json::from_slice(&compacted_raw)?;
-        assert_eq!(compacted_json["version"], 3);
-        assert_eq!(compacted_json["workspace_id"], ws_a.to_string());
-        let (after_compact, degraded) = load_report::<super::super::Saved>(a.path(), "all.json")?;
-        assert!(!degraded);
-        assert!(after_compact.checked.contains(&"pre-enroll".into()));
-        assert!(after_compact.checked.contains(&"signed-task".into()));
+        let mut compacted_json: Value = serde_json::from_slice(&compacted_raw)?;
+        assert_eq!(
+            (
+                compacted.len(),
+                compacted_json["version"].as_u64(),
+                compacted_json["workspace_id"].as_str()
+            ),
+            (1, Some(3), Some(ws_a.to_string().as_str()))
+        );
+        let (v, deg) = load_report::<super::super::Saved>(a.path(), "all.json")?;
+        assert!(!deg && v.checked.contains("pre-enroll") && v.checked.contains("signed-task"));
 
-        let mut tampered = compacted_json;
-        tampered["changes"][0]["value"] = json!("tampered");
-        fs::write(&compacted[0], serde_json::to_vec(&tampered)?)?;
-        let (after_tamper, degraded) = load_report::<super::super::Saved>(a.path(), "all.json")?;
-        assert!(degraded);
-        assert!(!after_tamper.checked.contains(&"tampered".into()));
+        compacted_json["changes"][0]["value"] = json!("tampered");
+        fs::write(&compacted[0], serde_json::to_vec(&compacted_json)?)?;
+        let (v, deg) = load_report::<super::super::Saved>(a.path(), "all.json")?;
+        assert!(deg && !v.checked.contains("tampered"));
 
         fs::write(&compacted[0], &compacted_raw)?;
         fs::write(a.path().join("local/sync-trust/trust.json"), b"{corrupt")?;
@@ -3777,93 +3777,134 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn pairing_adopts_workspace_uuid_and_revocation_preserves_accepted_history_only()
-    -> io::Result<()> {
-        let a = tempfile::tempdir()?;
-        let b = tempfile::tempdir()?;
-        let ws = super::super::workspace_trust::enroll(a.path())?;
-        let invite = super::super::workspace_trust::create_pairing_invite(a.path())?;
-        let join_req = super::super::workspace_trust::prepare_join_request(b.path(), &invite)?;
-
-        let mut forged_req = join_req.clone();
-        forged_req.nonce = hex::encode([0xabu8; 32]);
-        assert!(
-            super::super::workspace_trust::approve_join_request(a.path(), &invite, &forged_req)
-                .is_err()
-        );
-
-        let grant =
-            super::super::workspace_trust::approve_join_request(a.path(), &invite, &join_req)?;
-        let adopted =
-            super::super::workspace_trust::accept_pairing_grant(b.path(), &invite, &grant)?;
-        assert_eq!(adopted, ws);
-
-        let b_id = DeviceSettings::load_in(b.path())?.id;
-        update::<super::super::Saved>(b.path(), "all.json", |s| {
-            s.checked.push("before-revoke".into());
-        })?;
-        let b_paths_before = own_journal_paths(b.path(), &b_id, "all.json");
-        assert_eq!(b_paths_before.len(), 1);
-        let synced_before = a
-            .path()
-            .join("state")
-            .join(&b_id)
-            .join(hash(b"all.json"))
-            .join(b_paths_before[0].file_name().unwrap());
-        store_io::publish(&synced_before, &fs::read(&b_paths_before[0])?)?;
-
-        let (before_revoke, degraded) = load_report::<super::super::Saved>(a.path(), "all.json")?;
-        assert!(!degraded);
-        assert!(before_revoke.checked.contains(&"before-revoke".into()));
-
-        let roster_before_revoke = super::super::workspace_trust::load_required(a.path())?.events;
-        let roster_after_revoke = super::super::workspace_trust::revoke_device(a.path(), &b_id)?;
-        assert!(
-            super::super::workspace_trust::apply_roster_update(a.path(), &roster_before_revoke)
-                .is_err()
-        );
-
-        let mut backdated_after_revoke = Journal {
+    fn pair_peer(
+        sponsor: &Path,
+        joiner: &Path,
+    ) -> io::Result<(
+        meetings_domain::Id<meetings_domain::entity::Workspace>,
+        super::super::workspace_trust::PairingInvite,
+        super::super::workspace_trust::JoinRequest,
+    )> {
+        use super::super::workspace_trust as wt;
+        let inv = wt::create_pairing_invite(sponsor)?;
+        let req = wt::prepare_join_request(joiner, &inv)?;
+        let grant = wt::approve_join_request(sponsor, &inv, &req)?;
+        let ws = wt::accept_pairing_grant(joiner, &inv, &grant)?;
+        Ok((ws, inv, req))
+    }
+    fn write_signed_v3(
+        dst_root: &Path,
+        signer_root: Option<&Path>,
+        ws: meetings_domain::Id<meetings_domain::entity::Workspace>,
+        device: &str,
+        id: u128,
+        item: &str,
+    ) -> io::Result<()> {
+        let mut j = Journal {
             version: 3,
             workspace_id: Some(ws),
-            device: b_id.clone(),
-            id: format!("{:032x}", 888),
+            device: device.into(),
+            id: format!("{id:032x}"),
             store: "all.json".into(),
             changes: vec![Change {
-                key: vec!["checked".into(), "after-revoke-backdated".into()],
+                key: vec!["checked".into(), item.into()],
                 at: 1,
-                value: Some(json!("after-revoke-backdated")),
+                value: Some(json!(item)),
             }],
             sources: BTreeSet::new(),
             checksum: String::new(),
-            signature: None,
+            signature: Some("0".repeat(128)),
         };
-        backdated_after_revoke.checksum = backdated_after_revoke.checksum()?;
-        let b_trust = super::super::workspace_trust::load_required(b.path())?;
-        backdated_after_revoke.signature =
-            Some(b_trust.sign_journal_v3(&backdated_after_revoke.signing_bytes()?)?);
-        let backdated_path = a
+        j.checksum = j.checksum()?;
+        if let Some(signer) = signer_root {
+            j.signature = Some(
+                super::super::workspace_trust::load_required(signer)?
+                    .sign_journal_v3(&j.signing_bytes()?)?,
+            );
+        }
+        store_io::publish(
+            &journal_path(dst_root, device, &format!("{id:032x}.json")),
+            &j.bytes()?,
+        )
+    }
+
+    #[test]
+    fn pairing_adopts_workspace_uuid_and_revocation_preserves_accepted_history_only()
+    -> io::Result<()> {
+        use super::super::workspace_trust as wt;
+        let (a, b, c, d) = (
+            tempfile::tempdir()?,
+            tempfile::tempdir()?,
+            tempfile::tempdir()?,
+            tempfile::tempdir()?,
+        );
+        let ws = wt::enroll(a.path())?;
+        let inv = wt::create_pairing_invite(a.path())?;
+        let req = wt::prepare_join_request(b.path(), &inv)?;
+        let mut forged = req.clone();
+        forged.nonce = hex::encode([0xabu8; 32]);
+        assert!(wt::approve_join_request(a.path(), &inv, &forged).is_err());
+        let grant = wt::approve_join_request(a.path(), &inv, &req)?;
+        assert_eq!(wt::accept_pairing_grant(b.path(), &inv, &grant)?, ws);
+
+        let b_id = DeviceSettings::load_in(b.path())?.id;
+        update::<super::super::Saved>(b.path(), "all.json", |s| {
+            s.checked.insert("before-revoke".into());
+        })?;
+        let b_file = own_journal_paths(b.path(), &b_id, "all.json").remove(0);
+        let synced = a
             .path()
             .join("state")
             .join(&b_id)
             .join(hash(b"all.json"))
-            .join(format!("{:032x}.json", 888));
-        store_io::publish(&backdated_path, &backdated_after_revoke.bytes()?)?;
+            .join(b_file.file_name().unwrap());
+        store_io::publish(&synced, &fs::read(&b_file)?)?;
+        let (before, degraded) = load_report::<super::super::Saved>(a.path(), "all.json")?;
+        assert!(!degraded && before.checked.contains("before-revoke"));
 
-        let (after_revoke, degraded) = load_report::<super::super::Saved>(a.path(), "all.json")?;
-        assert!(degraded);
-        assert!(after_revoke.checked.contains(&"before-revoke".into()));
+        let pre_revoke = wt::load_required(a.path())?.events();
+        let _ = wt::revoke_device(a.path(), &b_id)?;
+        assert!(wt::apply_roster_update(a.path(), &pre_revoke).is_err());
+        assert!(wt::approve_join_request(a.path(), &inv, &req).is_err());
+
+        write_signed_v3(
+            a.path(),
+            Some(b.path()),
+            ws,
+            &b_id,
+            888,
+            "after-revoke-backdated",
+        )?;
+        let (after, degraded) = load_report::<super::super::Saved>(a.path(), "all.json")?;
         assert!(
-            !after_revoke
-                .checked
-                .contains(&"after-revoke-backdated".into())
+            degraded
+                && after.checked.contains("before-revoke")
+                && !after.checked.contains("after-revoke-backdated")
         );
 
-        super::super::workspace_trust::apply_roster_update(b.path(), &roster_after_revoke)?;
+        let (c_ws, c_inv, c_req) = pair_peer(a.path(), c.path())?;
+        assert_eq!(c_ws, ws);
+        assert!(wt::approve_join_request(a.path(), &c_inv, &c_req).is_err());
+        let (d_ws, _, _) = pair_peer(a.path(), d.path())?;
+        assert_eq!(d_ws, ws);
+        let d_id = DeviceSettings::load_in(d.path())?.id;
+        let roster_d = wt::revoke_device(a.path(), &d_id)?;
+        write_signed_v3(
+            c.path(),
+            Some(d.path()),
+            ws,
+            &d_id,
+            901,
+            "d-slip-before-update",
+        )?;
+        wt::apply_roster_update(c.path(), &roster_d)?;
+        let (c_view, c_deg) = load_report::<super::super::Saved>(c.path(), "all.json")?;
+        assert!(c_deg && !c_view.checked.contains("d-slip-before-update"));
+
+        wt::apply_roster_update(b.path(), &roster_d)?;
         assert!(
             update::<super::super::Saved>(b.path(), "all.json", |s| {
-                s.checked.push("revoked-local-write".into());
+                s.checked.insert("revoked-write".into());
             })
             .is_err()
         );
@@ -3874,42 +3915,21 @@ mod tests {
     fn missing_trust_fails_closed_for_enrolled_data_and_v3_without_trust() -> io::Result<()> {
         let a = tempfile::tempdir()?;
         let ws = super::super::workspace_trust::enroll(a.path())?;
-        let a_id = DeviceSettings::load_in(a.path())?.id;
         update::<super::super::Saved>(a.path(), "all.json", |s| {
-            s.checked.push("secret".into());
+            s.checked.insert("secret".into());
         })?;
         fs::remove_file(a.path().join("local/sync-trust/device-identity.bin"))?;
         assert!(load_report::<super::super::Saved>(a.path(), "all.json").is_err());
 
         let bare = tempfile::tempdir()?;
         let bare_id = DeviceSettings::load_in(bare.path())?.id;
-        let mut v3 = Journal {
-            version: 3,
-            workspace_id: Some(ws),
-            device: bare_id.clone(),
-            id: format!("{:032x}", 123),
-            store: "all.json".into(),
-            changes: vec![Change {
-                key: vec!["checked".into(), "untrusted-v3".into()],
-                at: 1,
-                value: Some(json!("untrusted-v3")),
-            }],
-            sources: BTreeSet::new(),
-            checksum: String::new(),
-            signature: Some("0".repeat(128)),
-        };
-        v3.checksum = v3.checksum()?;
-        let dst = bare
-            .path()
-            .join("state")
-            .join(&bare_id)
-            .join(hash(b"all.json"))
-            .join(format!("{:032x}.json", 123));
-        store_io::publish(&dst, &v3.bytes()?)?;
+        let bad_v2 = journal_path(bare.path(), &bare_id, &format!("{:032x}.json", 1));
+        store_io::publish(&bad_v2, b"{not-valid-v2")?;
+        assert!(super::super::workspace_trust::scan_v2_pins(bare.path())?.is_empty());
+        fs::remove_file(&bad_v2)?;
+        write_signed_v3(bare.path(), None, ws, &bare_id, 123, "untrusted-v3")?;
         let (loaded, degraded) = load_report::<super::super::Saved>(bare.path(), "all.json")?;
-        assert!(degraded);
-        assert!(loaded.checked.is_empty());
-        assert_ne!(a_id, "");
+        assert!(degraded && loaded.checked.is_empty());
         Ok(())
     }
 }
