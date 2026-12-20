@@ -1746,31 +1746,134 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
             .child(ask(layer, "transcript-scroll"));
     }
     let doc = page_shell(document(s, k, m, narrow, true, p, layer), None, p);
-    let rail_slot = MeetingFrame::new(s).rail_slot();
     pane.child(
-        row()
+        col()
             .w_full()
-            .max_w(READING_COLUMN + 2.0 * SIDE_GUTTER + rail_slot)
-            .self_center()
-            .pr(rail_slot)
             .grow(1.0)
+            .min_w(0.0)
             .min_h(0.0)
-            .child(
-                col()
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .min_h(0.0)
-                    .child(ask::page_scroll(s, doc, "meeting-scroll"))
-                    .child(ask(layer, "meeting-scroll")),
-            ),
+            .child(ask::page_scroll(s, doc, "meeting-scroll").w_full())
+            .child(ask(layer, "meeting-scroll")),
     )
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::{hex, theme};
     use super::core::{Summary, Topic};
-    use super::{Meeting, Point, State, find_all, summary_sections};
-    use rune::{Env, Runtime};
+    use super::{Meeting, Point, State, find_all, pane, summary_sections};
+    use rune::{Env, Runtime, text::TextSystem};
+
+    fn tabbed_fixture(topics: usize) -> Meeting {
+        Meeting {
+            source_device_id: None,
+            folder: std::path::PathBuf::from("synthetic/tabbed-scroll"),
+            device: None,
+            id: "1800000000107-1".into(),
+            title: "Workshop".into(),
+            diary_title: String::new(),
+            summary: Summary {
+                title: "Workshop".into(),
+                kind: "Planning".into(),
+                context: vec!["The team met to plan the beta launch.".into()],
+                topics: (0..topics)
+                    .map(|topic| Topic {
+                        title: format!("Launch workstream {topic}"),
+                        points: (0..4)
+                            .map(|point| Point {
+                                kind: "decided".into(),
+                                text: format!(
+                                    "Launch decision {topic}-{point} with enough detail to wrap in the reading column."
+                                ),
+                                who: None,
+                                at: Vec::new(),
+                            })
+                            .collect(),
+                    })
+                    .collect(),
+                ..Default::default()
+            },
+            summary_raw: "{}".into(),
+            draft_raw: String::new(),
+            transcript_raw: String::new(),
+            routed: None,
+            routed_revision: String::new(),
+            summary_language: None,
+            notes_freshness: Default::default(),
+            notes: String::new(),
+            lines: Default::default(),
+            started: None,
+            minutes: None,
+            export_path: None,
+            tags: Vec::new(),
+            search: "workshop".into(),
+        }
+    }
+
+    fn tabbed_meeting(width: f32, height: f32, topics: usize) -> Runtime<State> {
+        crate::test_paths::isolate();
+        let detect = hex::SKIP_INSTALL_DETECT.replace(true);
+        let mut state = State::new_in(None, false);
+        hex::SKIP_INSTALL_DETECT.set(detect);
+        state.meeting_ui.tabs = true;
+        state.sidebar_open.set(false);
+        state.sidebar_sized.set(true);
+        state.app_w.set(width);
+        state.meetings = vec![tabbed_fixture(topics)];
+        state.selected = Some("1800000000107-1".into());
+        let mut rt = Runtime::with_text(
+            state,
+            |s, _| {
+                let p = theme::palette(false);
+                pane(s, &theme::kit(&p), p, false, &mut Vec::new())
+            },
+            (width, height),
+            Env::default(),
+            TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+        );
+        rt.settle_all();
+        rt.frame(0.0);
+        rt
+    }
+
+    fn rect(rt: &Runtime<State>, key: &str) -> [f32; 4] {
+        rt.elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("missing {key}"))
+            .rect
+    }
+
+    #[test]
+    fn tabbed_meeting_wheel_over_the_side_gutter_scrolls_the_summary() {
+        let mut rt = tabbed_meeting(1200.0, 500.0, 12);
+        rt.set_wheel_glide(false);
+        let before = rect(&rt, "summary-top")[1];
+        let pane = rect(&rt, "meeting-pane");
+        rt.wheel(pane[0] + pane[2] - 8.0, 250.0, -240.0);
+        rt.settle_all();
+        rt.frame(0.0);
+        let after = rect(&rt, "summary-top")[1];
+        assert!(
+            after < before - 100.0,
+            "wheel over the side gutter: summary y before={before}, after={after}"
+        );
+    }
+
+    #[test]
+    fn tabbed_meeting_summary_x_is_continuous_across_widths() {
+        let breakpoint = super::super::widgets::WIDE_WIDTH;
+        for (before_width, after_width) in [(breakpoint - 1.0, breakpoint), (1079.0, 1080.0)] {
+            let before = tabbed_meeting(before_width, 800.0, 1);
+            let after = tabbed_meeting(after_width, 800.0, 1);
+            let before_x = rect(&before, "summary-top")[0];
+            let after_x = rect(&after, "summary-top")[0];
+            assert!(
+                (after_x - before_x).abs() <= 1.0,
+                "summary x at {before_width}={before_x}, at {after_width}={after_x}"
+            );
+        }
+    }
 
     #[test]
     fn summary_sections_rebuild_when_the_summary_is_edited() {
