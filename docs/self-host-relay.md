@@ -1,26 +1,23 @@
 # Run your own Sidenote relay (Labs preview)
 
-> **Direction update (tunnel-first hub):** Sidenote's target architecture routes remote access
-> directly to **`sidenote serve` / hub** through an owner-managed tunnel rather than a hosted
-> Cloudflare Worker V3 relay or paid relay gate. The three direct-to-hub routes are:
-> - **Tailscale** — private tailnet forwarding directly to the hub's loopback port (do not use
->   Tailscale Funnel or expose plaintext HTTP).
-> - **Cloudflare Tunnel (`cloudflared`)** — outbound tunnel directly to the hub's loopback
->   endpoint.
-> - **OpenCode Open Tunnel (OpenTunnel, https://github.com/anomalyco/opentunnel)** — direct
->   tunnel option to the hub (no claim is made here that `opencode pair` directly serves arbitrary
->   services).
->
-> Configure those tunnel tools yourself; no tunnel deployment commands are prescribed here.
+> **Direction update (tunnel-first hub):** Target remote access goes directly to
+> **`sidenote serve` / hub** through an owner-managed tunnel rather than a hosted Cloudflare
+> Worker V3 relay or paid relay gate. The three target routes (not all validated end to end) are:
+> - **Tailscale** — private tailnet forwarding to the hub loopback port (do not use Tailscale
+>   Funnel or expose plaintext HTTP).
+> - **Cloudflare Tunnel (`cloudflared`)** — outbound tunnel to the hub loopback endpoint.
+> - **[OpenCode Open Tunnel (OpenTunnel)](https://github.com/anomalyco/opentunnel)** — direct
+>   tunnel route to the hub.
 >
 > **Current vs planned:** On `origin/main`, the binary runs headlessly via
 > `--server --device-role server|hub` and exposes a Linux loopback-only stateless Streamable HTTP
 > MCP endpoint at `http://127.0.0.1:6791/mcp` (`--mcp-port N`), gated to non-Stable, non-Full roles
 > (`src/sync_owner.rs:165`, `src/mcp/network.rs:129`), with scoped bearer tokens
-> (`--mcp-access grant|revoke`) and `--ops status|logs` — see [linux-server.md](linux-server.md)
-> and [linux-operations.md](linux-operations.md). The unified `sidenote serve` CLI and broader
-> hub capabilities (direct-tunnel pairing/recovery and expanded remote MCP beyond the current
-> read-only loopback endpoint) remain planned.
+> (`--mcp-access grant|revoke`) and `--ops status|logs`. The endpoint accepts numeric loopback
+> `Host` values only and rejects all browser `Origin` headers
+> ([linux-operations.md](linux-operations.md), [linux-server.md](linux-server.md)). The unified
+> `sidenote serve` CLI and broader hub capabilities (direct-tunnel pairing/recovery and expanded
+> remote MCP beyond the current read-only loopback endpoint) remain planned.
 >
 > **About the rest of this guide:** The sections below document the **existing opt-in Labs
 > preview** (`Settings > This PC > Sync > Labs > Relay sync (preview)`), which uses the local or

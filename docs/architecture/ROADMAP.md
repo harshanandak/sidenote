@@ -1,18 +1,19 @@
 # Roadmap: build order
 
-> **Status reconciliation (2026-12-20, against `origin/main`):** Phases 0–3 below include short
-> status notes reflecting what has landed on `main` (notably Chats `#1440`, split Projects metadata,
-> disposable SQLite WAL+FTS5 knowledge index `#1418`, and local-only People/Teams graph `#1357`).
-> Phase 4 replaces the retired Worker V3 relay plan and paid launch gate with the locked
-> **tunnel-first `sidenote serve` / hub** direction using **Tailscale**, **Cloudflare Tunnel
-> (`cloudflared`)**, or **OpenCode Open Tunnel (OpenTunnel,
-> https://github.com/anomalyco/opentunnel)** directly to the hub. Today `main` ships
-> `--server --device-role server|hub` and a Linux loopback-only MCP endpoint (`127.0.0.1:6791/mcp`,
-> gated to non-Stable, non-Full roles per `src/sync_owner.rs:165` and `src/mcp/network.rs:129`;
-> see [linux-server.md](../linux-server.md) and [linux-operations.md](../linux-operations.md));
-> the unified `sidenote serve` CLI and broader hub capabilities remain planned. The existing
-> Cloudflare Worker relay remains an opt-in Labs preview documented in
-> [self-host-relay.md](../self-host-relay.md).
+> **Status (2026-12-20, against `origin/main`):** Phases 0–3 include concise status notes
+> matching `main` (including Chats export `#1440`, split Projects metadata, SQLite WAL+FTS5
+> knowledge index `#1418`, and local-only People/Teams graph `#1357`). Phase 4 replaces the
+> retired Worker V3 relay plan and paid launch gate with the **tunnel-first `sidenote serve` /
+> hub** target architecture using **Tailscale**, **Cloudflare Tunnel (`cloudflared`)**, or
+> **[OpenCode Open Tunnel (OpenTunnel)](https://github.com/anomalyco/opentunnel)**. These are
+> target routes; not all three are validated end to end. Today `main` ships
+> `--server --device-role server|hub` and a Linux loopback-only MCP endpoint
+> (`http://127.0.0.1:6791/mcp`, gated to non-Stable, non-Full roles per `src/sync_owner.rs:165`
+> and `src/mcp/network.rs:129`; numeric loopback `Host` required, browser `Origin` rejected —
+> see [linux-operations.md](../linux-operations.md) and [linux-server.md](../linux-server.md)).
+> The unified `sidenote serve` CLI and broader hub capabilities remain planned. The existing
+> Cloudflare Worker relay stays an opt-in Labs preview
+> ([self-host-relay.md](../self-host-relay.md)).
 
 Each lane is 1 to 3 days, runs in its own worktree, and is tested only in hosted CI. Foundation
 lanes come first. Lanes with the same dependencies can run in parallel; keep 2 to 3 running at
@@ -77,13 +78,13 @@ Notation: **Deps** = lanes that must merge first. **Files** = the main files tou
 ## Phase 1: sync engine (ADR 0002, 0003)
 
 > **Status on `origin/main`:**
-> - **Identity and keys (S5):** Device identity and Ed25519 signing keys exist in
->   `crates/sidenote-sync/src/identity.rs`, backed by OS-protected storage (DPAPI on Windows;
->   `CREDENTIALS_DIRECTORY/sidenote-key` or Secret Service on Linux) for the encrypted relay
->   replica (`local/relay/replica.sqlite`).
-> - **Compaction (S4) and signed roster:** Own-journal compaction is implemented inside
->   `src/core/sync_state.rs` (landed with `#1357`). Signed roster/group state exists inside the
->   `sidenote-sync` replica used by the Labs relay preview.
+> - **Identity and keys (S5):** Device identity and Ed25519 keys live in
+>   `crates/sidenote-sync/src/identity.rs`. OS-protected storage (DPAPI on Windows;
+>   `CREDENTIALS_DIRECTORY/sidenote-key` or Secret Service on Linux) protects the **keys** only;
+>   replica content in `local/relay/replica.sqlite` is plaintext at rest.
+> - **Compaction (S4) and signed enrollment:** Own-journal compaction is implemented inside
+>   `src/core/sync_state.rs` (`#1346`, `e6f889d4`). The `sidenote-sync` replica stores signed
+>   **group enrollment** only, not a revocable roster (device removal is unavailable in preview).
 > - **Still missing:** Signed v3 folder journals (S6) are **not** implemented for
 >   `src/core/sync_state.rs`; folder journals remain v2 JSON with checksum verification rather
 >   than Ed25519 signatures. `tests/sync_conformance.rs` and `automerge-pilot-results.md` are not
@@ -337,11 +338,13 @@ for H8. M5 waits for H3 and H7. M12 and M13 wait for the M0 results. The UI lane
 ## Phase 3: chat history (ADR 0007)
 
 > **Status on `origin/main`:**
-> - **Chats (C1–C3, `#1440`):** Persistent 64-bucket chat store (`src/core/chat_store.rs`,
->   `crates/meetings-domain/src/chat.rs`), the Chats workspace UI (`#1392`), atomic
->   lock-with-append and caller-supplied message ids (`#1449`), and `meetings.chat.v1` JSON /
->   Markdown export, JSON restore, and `--export-chats` (`src/core/chat_export.rs`, `#1440`) are
->   landed.
+> - **Chats (`#1440`, `#1392`, `#1428`, `#1449`):** C3 export/restore (`meetings.chat.v1` JSON /
+>   Markdown export, JSON restore, `--export-chats`) landed in `#1440` (`src/core/chat_export.rs`).
+>   The persistent 64-bucket chat store (`src/core/chat_store.rs`,
+>   `crates/meetings-domain/src/chat.rs`), Chats workspace UI (`#1392`), lazy legacy thread
+>   metadata persistence (`#1428` / `#1404`), and atomic lock-with-append with caller-supplied
+>   message ids (`#1449`) are also landed. Full C1–C2 acceptance (including provenance capture
+>   across every harness path) is not claimed from `#1440`.
 > - **Projects:** Split project metadata registers (`src/core/project_meta.rs`) and merge chains
 >   (`src/core/project_merge.rs`) are landed.
 > - **WAL + FTS5 knowledge index (C4, `#1418`):** Disposable SQLite WAL + FTS5 index
@@ -378,62 +381,48 @@ for H8. M5 waits for H3 and H7. M12 and M13 wait for the M0 results. The UI lane
 
 ## Phase 4: tunnel-first hub, `sidenote serve`, and remote MCP (ADR 0003, 0004, 0005)
 
-> **Locked direction (replaces the Worker V3 relay plan):** Sidenote routes remote access through
-> owner-managed tunnels straight to **`sidenote serve` / hub** instead of a hosted Worker relay
-> service. Supported tunnel routes are:
-> - **Tailscale** (private tailnet forwarding to the hub loopback endpoint; do not use Funnel or
->   expose plaintext HTTP).
-> - **Cloudflare Tunnel (`cloudflared`)** (outbound tunnel direct to the hub loopback endpoint).
-> - **OpenCode Open Tunnel (OpenTunnel, https://github.com/anomalyco/opentunnel)** (direct tunnel
->   route to the hub; no claim is made here that `opencode pair` directly serves arbitrary
->   services).
->
-> No deployment commands for those tunnel tools are prescribed here; operators configure their own
-> tunnel forwarding.
->
-> **Current vs planned:** On `origin/main`, the binary provides `--server --device-role server|hub`
-> (headless supervisor) and a Linux loopback-only stateless Streamable HTTP MCP endpoint at
-> `http://127.0.0.1:6791/mcp` (`--mcp-port N`), gated to non-Stable, non-Full roles
-> (`src/sync_owner.rs:165`, `src/mcp/network.rs:129`), with scoped bearer tokens
-> (`--mcp-access grant|revoke`) and `--ops status|logs` (see
-> [linux-server.md](../linux-server.md) and [linux-operations.md](../linux-operations.md)). The
-> unified `sidenote serve` CLI and broader multi-device hub capabilities (pairing/recovery over
-> direct tunnels, team ACLs, and expanded remote MCP beyond the current read-only loopback scope)
-> remain planned.
->
-> The hosted **V3 Relay API**, its downstream V3 dependencies, **V10 Billing**, and the former
-> **paid launch gate** are **retired**. The existing Cloudflare Worker relay stays available only
-> as an opt-in Labs preview (see [self-host-relay.md](../self-host-relay.md)).
+Target remote access goes through owner-managed tunnels straight to **`sidenote serve` / hub**:
+**Tailscale**, **Cloudflare Tunnel (`cloudflared`)**, or
+**[OpenCode Open Tunnel (OpenTunnel)](https://github.com/anomalyco/opentunnel)**. These are
+target routes; not all three are validated end to end. On `origin/main`, `--server --device-role
+server|hub` runs the headless supervisor, and Linux exposes stateless Streamable HTTP MCP at
+`http://127.0.0.1:6791/mcp` (`--mcp-port N`, gated to non-Stable, non-Full roles per
+`src/sync_owner.rs:165` and `src/mcp/network.rs:129`; numeric loopback `Host` required, browser
+`Origin` rejected — see [linux-operations.md](../linux-operations.md)). The hosted Worker **V3
+Relay API**, **V10 Billing**, and the former paid launch gate are retired; the Worker relay
+remains an opt-in Labs preview ([self-host-relay.md](../self-host-relay.md)).
 
-**T1. `meetings-tools` crate** (3 days; `crates/meetings-tools/` present on `origin/main`)
+**T1. `meetings-tools` crate** (`crates/meetings-tools/` present on `origin/main`; `#1422`)
 - **Deps:** F4, F5. **Files:** `crates/meetings-tools/`, `src/mcp.rs`, `src/core/agent_tools.rs`.
 - **Accept:** the local tool list JSON snapshot is identical before and after the change, through `LocalBackend`.
 
 **V1. Server skeleton** *(superseded by `--server` / hub supervisor on `origin/main`)*
 - **Current:** Headless `server` and `hub` roles run via `sidenote --server --device-role server|hub`
-  (see [linux-server.md](../linux-server.md)). The planned `sidenote serve` CLI wraps this hub
-  surface without requiring a separate hosted Postgres/Caddy stack.
+  ([linux-server.md](../linux-server.md)). The planned `sidenote serve` CLI wraps this hub surface
+  without a hosted Postgres/Caddy stack.
 
-**V2. Auth interop spike** *(deferred until remote OAuth beyond bearer tokens is planned)*
-- **Deps:** owner decision on external OAuth clients. **Files:** `docs/architecture/spikes/auth-interop.md`.
-- **Accept:** if OAuth enrollment is added beyond `--mcp-access` bearer tokens, record Claude.ai
-  and ChatGPT interop results before selecting an IdP.
+**V2. Auth and session policy** *(active expiring sessions required; OAuth deferred)*
+- **Deps:** V1 (hub supervisor).
+- **Accept:**
+  - Remote clients use active, expiring session auth with a **proposals-only default**.
+  - Explicit scopes gate **`meetings:read`**, **`transcripts:read`**, and **`tasks:propose`**.
+  - Host configuration, credentials, and runner controls stay **local-admin-only**.
+  - External OAuth (Claude.ai / ChatGPT) is deferred as a secondary step
+    (`docs/architecture/spikes/auth-interop.md`).
 
 **V3. Relay API** *(retired — superseded by direct tunnels to `sidenote serve` / hub)*
-- Replaced by direct owner-managed **Tailscale**, **Cloudflare Tunnel (`cloudflared`)**, or
-  **OpenCode Open Tunnel (OpenTunnel, https://github.com/anomalyco/opentunnel)** forwarding
-  directly to the hub loopback endpoint. No active V3 relay service or downstream V3 dependency
-  remains on this roadmap.
+- Replaced by **Tailscale**, **Cloudflare Tunnel (`cloudflared`)**, or
+  **[OpenCode Open Tunnel (OpenTunnel)](https://github.com/anomalyco/opentunnel)** forwarding to
+  the hub loopback endpoint.
 
-**V4. Direct tunnel-to-hub transport** (replaces encrypted Worker relay transport)
-- **Deps:** direct hub listener (`sidenote serve` / current `--server` supervisor) and signed
-  folder journals (S6) if folder-journal sync moves off Syncthing.
+**V4. Direct tunnel-to-hub transport** *(replaces encrypted Worker relay transport)*
+- **Deps:** hub listener (`sidenote serve` / current `--server` supervisor) and signed folder
+  journals (S6) if folder-journal sync moves off Syncthing.
 - **Accept:**
-  - Two devices connect through **Tailscale**, **Cloudflare Tunnel (`cloudflared`)**, or
-    **OpenCode Open Tunnel (OpenTunnel, https://github.com/anomalyco/opentunnel)** directly to the
-    hub without a hosted Worker relay.
-  - Transport encryption and peer admission are enforced end to end; no unauthenticated endpoint
-    is exposed.
+  - Devices connect through **Tailscale**, **Cloudflare Tunnel (`cloudflared`)**, or
+    **[OpenCode Open Tunnel (OpenTunnel)](https://github.com/anomalyco/opentunnel)** to the hub
+    without a hosted Worker relay.
+  - Transport encryption and peer admission are enforced end to end.
 
 **V5. Pairing and recovery** (3 days)
 - **Deps:** V4. **Accept:** pairing with the check number works over the direct hub path, and a fresh device restores from the recovery key in CI.
@@ -446,8 +435,9 @@ for H8. M5 waits for H3 and H7. M12 and M13 wait for the M0 results. The UI lane
 **V7. Workspace ACL and authorization** (3 days)
 - **Deps:** V1 (hub supervisor), local-only graph (`#1357`). **Files:** `src/core/graph/`, hub authorization layer.
 - **Accept:**
-  - Cross-workspace guessed ids, pagination and search all deny.
-  - Authorization is enforced at the hub boundary, not only in the UI.
+  - Devices bind a **workspace UUID on enrollment** (distinct from the existing local-only
+    People/Teams graph in `#1357`, which has no remote workspace ACLs yet).
+  - Cross-workspace guessed ids, pagination and search all deny at the hub boundary.
 
 **V8. Copy to team** (3 days)
 - **Deps:** V7, C1. **Files:** `src/core/graph/`, team copy flow.
@@ -456,24 +446,25 @@ for H8. M5 waits for H3 and H7. M12 and M13 wait for the M0 results. The UI lane
   - The transcript is off by default.
   - `copied_from` is set and both labels show.
 
-**V9. Remote MCP** (in progress — loopback read-only endpoint on `origin/main`)
+**V9. Remote MCP** *(loopback read-only endpoint on `origin/main`)*
 - **Current:** Server and Hub expose stateless Streamable HTTP MCP on Linux at
-  `http://127.0.0.1:6791/mcp` (`--mcp-port N`), gated to non-Stable, non-Full roles
-  (`src/sync_owner.rs:165`, `src/mcp/network.rs:129`), with scoped bearer tokens
-  (`--mcp-access grant|revoke`), intended to be reached over an owner-managed tunnel
-  (**Tailscale**, **Cloudflare Tunnel (`cloudflared`)**, or **OpenCode Open Tunnel (OpenTunnel,
-  https://github.com/anomalyco/opentunnel)**; see [linux-operations.md](../linux-operations.md)).
-- **Remaining:** broader hub capabilities and optional OAuth/write scopes if approved.
+  `http://127.0.0.1:6791/mcp` (`--mcp-port N`, gated to non-Stable, non-Full roles per
+  `src/sync_owner.rs:165` and `src/mcp/network.rs:129`; numeric loopback `Host` required, browser
+  `Origin` rejected) with scoped bearer tokens (`--mcp-access grant|revoke`), intended behind
+  **Tailscale**, **Cloudflare Tunnel (`cloudflared`)**, or
+  **[OpenCode Open Tunnel (OpenTunnel)](https://github.com/anomalyco/opentunnel)**
+  ([linux-operations.md](../linux-operations.md)).
+- **Remaining:** V2 expiring session auth and explicit scopes (`meetings:read`,
+  `transcripts:read`, `tasks:propose`), broader hub capabilities, and optional deferred OAuth.
 - **Accept:**
   - Unauthorized requests return 401 and scope checks hold.
   - Results are scoped to the granted project/workspace.
   - `search` and `fetch` match the local tool snapshot.
 
 **V10. Billing** *(retired)*
-- No hosted Worker relay billing gate or paid launch tier is required for direct tunnel-to-hub
-  operation.
+- Retired with the hosted Worker relay.
 
-**Security and readiness gate (replaces former paid launch gate):**
+**Security and readiness gate:**
 - independent cryptography and security review of direct hub transport, pairing, revocation, and
   scoped MCP authorization (V4 to V9) before recommending unattended remote exposure;
 - keep the privacy statement and `SECURITY.md` aligned with the tunnel-first model.
