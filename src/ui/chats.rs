@@ -897,7 +897,29 @@ impl State {
         if !matches {
             return;
         }
-        let visibility_guard = core::meeting_delete::read_visibility();
+        self.apply_chat_progress_guarded(
+            thread_id,
+            generation,
+            event,
+            core::meeting_delete::read_visibility(),
+        );
+    }
+
+    fn apply_chat_progress_guarded(
+        &mut self,
+        thread_id: String,
+        generation: u64,
+        event: AskProgress,
+        visibility_guard: std::sync::RwLockReadGuard<'_, u64>,
+    ) {
+        let matches = self
+            .chats
+            .running
+            .as_ref()
+            .is_some_and(|r| r.thread_id == thread_id && r.generation == generation);
+        if !matches {
+            return;
+        }
         if self.chats.cancel_visibility_stale_run(*visibility_guard) {
             return;
         }
@@ -1961,25 +1983,12 @@ mod tests {
             state.start_new_chat(ChatScope::AllMeetings);
             state.chats.composer.text = "What was decided?".into();
             state.send_chat_message();
-            let (thread_id, generation) = state
-                .chats
-                .running
-                .as_ref()
-                .map(|run| (run.thread_id.clone(), run.generation))
-                .unwrap();
-            let (tx, rx) = std::sync::mpsc::channel();
-            tx.send(Ok("endpoint answer".to_string())).unwrap();
-            let run = state.chats.running.as_mut().unwrap();
-            run.cancel.stop();
-            run.rx = rx;
-            state.apply_chat_progress(thread_id, generation, AskProgress::Finished);
-
+            let reply_id = finish_chat_run(&mut state, "endpoint answer");
             let active = state.chats.active.as_ref().unwrap();
             let answer = active
                 .messages
                 .iter()
-                .rev()
-                .find(|m| m.role == ChatRole::Assistant)
+                .find(|m| m.msg_id == reply_id)
                 .unwrap();
             assert_eq!(
                 serde_json::to_value(&answer.provenance).unwrap()["endpoint_local"],
@@ -2124,30 +2133,32 @@ mod tests {
     }
 
     fn finish_chat_run(state: &mut State, answer: &str) -> String {
-        let (thread_id, generation) = state
-            .chats
-            .running
-            .as_ref()
-            .map(|run| (run.thread_id.clone(), run.generation))
-            .unwrap();
+        let run = state.chats.running.as_mut().unwrap();
+        let thread_id = run.thread_id.clone();
+        let generation = run.generation;
+        let reply_id = run.reply_msg_id.clone();
+        let visibility = std::sync::RwLock::new(run.visibility);
         let (tx, rx) = std::sync::mpsc::channel();
         tx.send(Ok(answer.to_owned())).unwrap();
-        let run = state.chats.running.as_mut().unwrap();
         run.cancel.stop();
+        run.cancel = core::ask::Cancel::new();
         run.rx = rx;
-        state.apply_chat_progress(thread_id, generation, AskProgress::Finished);
-        state
-            .chats
-            .active
-            .as_ref()
-            .unwrap()
+        state.apply_chat_progress_guarded(
+            thread_id,
+            generation,
+            AskProgress::Finished,
+            visibility.read().unwrap(),
+        );
+        let active = state.chats.active.as_ref().unwrap();
+        let reply = active
             .messages
             .iter()
-            .rev()
-            .find(|m| m.role == ChatRole::Assistant)
-            .unwrap()
-            .msg_id
-            .clone()
+            .find(|m| m.msg_id == reply_id)
+            .expect("the synthetic answer must be saved under this run's reply ID");
+        assert_eq!(reply.role, ChatRole::Assistant);
+        assert_eq!(reply.status, MessageStatus::Complete);
+        assert_eq!(reply.text, answer);
+        reply_id
     }
 
     fn send_and_finish(state: &mut State, question: &str, answer: &str) -> String {

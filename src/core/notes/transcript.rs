@@ -89,7 +89,7 @@ pub(super) fn render(raw: &str) -> String {
                 .into()
             });
         // The existing transcript reader uses a single token for a speaker label.
-        let speaker = speaker.split_whitespace().collect::<Vec<_>>().join("_");
+        let speaker = crate::core::speakers::timed_label(&speaker);
         let text = row.text.split_whitespace().collect::<Vec<_>>().join(" ");
         out.push_str(&format!(
             "[{:02}:{:02}:{:02}.{:03}] {speaker} (English): {text}\n",
@@ -319,7 +319,7 @@ fn routed_selection(
                     ms / 60_000 % 60,
                     ms / 1000 % 60,
                     ms % 1000,
-                    speaker.split_whitespace().collect::<Vec<_>>().join("_"),
+                    crate::core::speakers::timed_label(speaker),
                 );
                 text.push_str(&format!("{head}): {}\n", words(&s.text_original)));
                 heads.push(head);
@@ -432,6 +432,36 @@ garbage
         assert_eq!(meeting.lines[0].who, "Mira Stone");
         assert_eq!(meeting.lines[1].who, "Them");
         assert_eq!(meeting.lines[2].who, "You");
+        set_name("jo_smith Jr");
+        let mut reloaded = crate::core::Meeting::load(folder).unwrap();
+        assert_eq!(reloaded.lines[0].who, "jo_smith Jr");
+        let check_search = |meeting: &crate::core::Meeting, name: &str, missing: &str| {
+            use crate::core::{SearchIndex, SearchIndexVersion, SearchSource};
+            let index = SearchIndex::from_meetings(
+                std::sync::Arc::new(vec![meeting.clone()]),
+                SearchIndexVersion {
+                    catalog_epoch: 1,
+                    mutation_generation: 1,
+                    visibility_generation: 1,
+                },
+            );
+            let query = name.split_whitespace().next().unwrap();
+            for hit in [meeting.search_hit(query), index.query(query).next()] {
+                let hit = hit.unwrap();
+                assert_eq!(hit.source, SearchSource::Transcript);
+                assert_eq!(hit.snippet.text, name);
+            }
+            assert!(!meeting.search.contains(missing));
+            assert!(meeting.search_hit(missing).is_none());
+            assert!(index.query(missing).next().is_none());
+        };
+        check_search(&reloaded, "jo_smith Jr", "lee_west");
+        reloaded.replace_linked_transcript(format!(
+            "[00:00:01] {} (English): New fixture",
+            crate::core::speakers::timed_label("lee_west")
+        ));
+        check_search(&reloaded, "lee_west", "jo_smith");
+        assert!(!reloaded.search.contains("known fixture"));
         assert_eq!(
             std::fs::read_to_string(folder.join("english-transcript.md")).unwrap(),
             raw

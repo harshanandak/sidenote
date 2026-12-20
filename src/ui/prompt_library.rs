@@ -317,6 +317,7 @@ pub fn view(s: &State, p: Palette) -> El {
     match (single_pane(s), current(s)) {
         (false, Some(index)) => c.child(
             row()
+                .key("prompt-panes")
                 .w_full()
                 .grow(1.0)
                 .min_h(0.0)
