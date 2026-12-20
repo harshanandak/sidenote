@@ -2,7 +2,7 @@ use super::*;
 use crate::core::{
     meeting_router::{batches::Range, ranges::AsrRange, revision::Revision},
     model_catalog,
-    speech_host::{self, Host, WorkMode, journal::Piece, upload::digest},
+    speech_host::{self, Deadline, Host, WorkMode, journal::Piece, upload::digest},
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -164,7 +164,7 @@ impl Fixture {
                 &Piece,
                 (u64, u64),
                 &super::super::Config,
-                Instant,
+                Deadline,
             ) -> super::super::asr::Result<Vec<Value>>,
         >,
     ) -> io::Result<()> {
@@ -181,7 +181,10 @@ impl Fixture {
                 &self.settings,
                 host,
                 &self.source,
-                || self.captured_ms + self.forward_ms,
+                UploadClocks {
+                    deadline_now: || self.captured_ms + self.forward_ms,
+                    wall_now: || self.captured_ms + self.forward_ms,
+                },
                 local,
             );
             drop(active);
@@ -648,15 +651,16 @@ fn speech_host_wait_and_local_spans_share_one_deadline() {
     let mut fixture = Fixture::finished();
     fixture.run(Mode::Stall).unwrap();
     fixture.forward_ms = 21_000;
+    let logical_now = fixture.captured_ms + fixture.forward_ms;
     let mut deadlines = Vec::new();
     fixture
         .run_using(
             Mode::Dead,
             Some(
-                |_: &Path, piece: &Piece, span, _: &super::super::Config, deadline: Instant| {
-                    let left = deadline.saturating_duration_since(Instant::now());
+                |_: &Path, piece: &Piece, span, _: &super::super::Config, deadline: Deadline| {
+                    let left = deadline.remaining_ms(logical_now);
                     assert!(
-                        !left.is_zero() && left <= Duration::from_secs(10),
+                        left != 0 && left <= 10_000,
                         "Host wait must reduce the local allowance"
                     );
                     deadlines.push(deadline);

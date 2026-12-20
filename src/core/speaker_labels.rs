@@ -10,6 +10,7 @@ use super::{
 };
 use serde::{Deserialize, Serialize};
 use std::ops::{Range, RangeInclusive};
+use std::sync::{Arc, Mutex, Weak};
 use std::{borrow::Cow, collections::BTreeMap, io, path::Path};
 pub(crate) const FILE: &str = "speaker-labels.json";
 const SCHEMA: u32 = 3;
@@ -546,9 +547,128 @@ pub enum Change {
     /// Back to the recorded label only on the lines that start in these seconds.
     ResetLines(RangeInclusive<u64>),
 }
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct JoinedRow {
+    part_id: String,
+    raw: String,
+    recorded: String,
+    ms: u64,
+    second: u64,
+    index: usize,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct JoinedRows {
+    revision: String,
+    rows: Vec<JoinedRow>,
+}
+
+/// Clones of a saved view share its line allocation. A reload can have identical
+/// words and speakers with a different part boundary, so keep both views distinct.
+struct DisplayedRows {
+    meeting: String,
+    lines: Weak<[meetings::Line]>,
+    table: Arc<JoinedRows>,
+}
+
+static VIEWS: Mutex<Vec<DisplayedRows>> = Mutex::new(Vec::new());
+
+pub(crate) fn remember_rows(m: &Meeting, table: JoinedRows) {
+    if let Ok(mut views) = VIEWS.lock() {
+        views.retain(|v| v.lines.strong_count() > 0);
+        views.push(DisplayedRows {
+            meeting: m.id.clone(),
+            lines: Arc::downgrade(&m.lines),
+            table: Arc::new(table),
+        });
+    }
+}
+
+fn displayed_rows(m: &Meeting) -> Option<Arc<JoinedRows>> {
+    let lines = Arc::downgrade(&m.lines);
+    VIEWS
+        .lock()
+        .ok()?
+        .iter()
+        .find(|v| v.meeting == m.id && v.lines.ptr_eq(&lines))
+        .map(|v| Arc::clone(&v.table))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Scope {
+    meeting: String,
+    revision: String,
+    row: JoinedRow,
+}
+
+impl JoinedRows {
+    fn scope(&self, id: &str, index: usize) -> Option<Scope> {
+        Some(Scope {
+            meeting: id.into(),
+            revision: self.revision.clone(),
+            row: self.rows.get(index)?.clone(),
+        })
+    }
+}
+
+pub(crate) fn joined_view(
+    session: &meeting_parts::Meeting,
+    st: &Path,
+    hex: &Path,
+    raw: &str,
+) -> (String, Option<JoinedRows>) {
+    let aligned = || {
+        let (revision, spans, recorded) = session.pinned_speakers(st, hex, raw)?;
+        let mut names = raw_lines(&recorded, 1).into_iter();
+        let mut rows = Vec::new();
+        let mut start = 0;
+        for (part_id, end) in spans {
+            let part = raw.get(start..end)?;
+            let lines = raw_lines(part, 1);
+            if !part.is_empty() && lines.len() != meetings::parse_transcript(part).len() {
+                return None;
+            }
+            for (ms, raw) in lines {
+                let (at, recorded) = names.next()?;
+                if at != ms {
+                    return None;
+                }
+                rows.push(JoinedRow {
+                    part_id: part_id.clone(),
+                    raw,
+                    recorded,
+                    ms,
+                    second: ms / 1000,
+                    index: rows.len(),
+                });
+            }
+            start = end;
+        }
+        if names.next().is_some() || rows.len() != meetings::parse_transcript(&recorded).len() {
+            return None;
+        }
+        Some((recorded, Some(JoinedRows { revision, rows })))
+    };
+    aligned().unwrap_or_else(|| (session.prepared_text(hex, raw.into()), None))
+}
+
+fn proven_folder(dir: &Path) -> bool {
+    let st = super::state_dir();
+    let Some(id) = part_id(dir, &st) else {
+        return true;
+    };
+    raw_and_recorded((&st, &super::meetings_dir()), dir, Some(id))
+        .is_ok_and(|(_, rows)| rows.is_some())
+}
+
+pub fn is_joined(m: &Meeting) -> bool {
+    part_id(&m.folder, &super::state_dir()).is_some() || displayed_rows(m).is_some()
+}
+
 /// Who a speaker edit targets and which transcript revision the caller read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Target {
+    scope: Option<Scope>,
     pub shown: String,
     pub raw_speaker: Option<String>,
     pub words: Words,
@@ -561,6 +681,9 @@ pub fn is_given(folder: &Path, shown: &str) -> bool {
 }
 /// Linked `person_id` for a whole speaker (`sec: None`) or a specific line (`sec: Some(s)`).
 pub fn person_id(d: &Path, sec: Option<u64>, r: Option<&str>, rec: &str) -> Option<String> {
+    if !proven_folder(d) {
+        return None;
+    }
     let l = Labels::load(d);
     let ks = [r.filter(|id| speakers::hex_id(id)), Some(rec)];
     let p = |nm: Option<&Fps>, pm: Option<&Fps>| {
@@ -574,6 +697,9 @@ pub fn person_id(d: &Path, sec: Option<u64>, r: Option<&str>, rec: &str) -> Opti
 }
 /// Whole-cluster person links that survived the transcript fingerprint checks.
 pub fn bound_speakers(d: &Path) -> Vec<(String, String)> {
+    if !proven_folder(d) {
+        return Vec::new();
+    }
     let labels = Labels::load(d);
     let recorded: std::collections::BTreeSet<_> = labels
         .disk
@@ -627,6 +753,7 @@ impl Diarization {
 /// Applies `change` to the speaker shown as `shown` while the transcript still has `words`.
 pub fn change(meeting: &Meeting, shown: &str, words: Words, change: Change) -> Result<(), String> {
     let t = Target {
+        scope: None,
         shown: shown.into(),
         raw_speaker: None,
         words,
@@ -649,11 +776,26 @@ fn change_target_in((state, hex): Dirs<'_>, (m, t, c, p): TargetEdit<'_>) -> Res
     let _claim = claim.flatten().ok_or(FAILED)?;
     let _lock = lock(state, &m.id).map_err(|_| FAILED)?;
     err(swap_pending(&m.folder), RESTORE_FIRST)?;
-    let (raw, recorded) = raw_and_recorded((state, hex), &m.folder, Some(&m.id))
+    let ((raw, recorded), current) = raw_and_recorded((state, hex), &m.folder, Some(&m.id))
         .map_err(|_| "Could not read the meeting transcript. Try again.")?;
     let (words, diar) = (Words::of(&recorded), Diarization::of(&raw));
     let stale = words != t.words || t.diarization.map_or(p.is_some(), |w| w != diar);
     err(stale, CHANGED)?;
+    if let Some(scope) = &t.scope {
+        let index = scope.row.index;
+        let expected = current.as_ref().and_then(|rows| rows.scope(&m.id, index));
+        err(
+            expected.as_ref() != Some(scope)
+                || displayed_rows(m).as_deref() != current.as_ref()
+                || t.raw_speaker.as_ref()
+                    != speakers::hex_id(&scope.row.raw).then_some(&scope.row.raw)
+                || (t.raw_speaker.is_none() && p.is_some())
+                || m.lines.get(index).is_none_or(|l| l.who != t.shown),
+            CHANGED,
+        )?;
+    } else if t.raw_speaker.is_some() && part_id(&m.folder, state).is_some() {
+        return Err(CHANGED.into());
+    }
     let mut l = Labels::read(&m.folder).map_err(|e| match e.kind() {
         io::ErrorKind::Unsupported => "Update Sidenote on this device to change speaker names.",
         _ => "Could not read this meeting's speaker names.",
@@ -709,20 +851,38 @@ pub fn speaker_name(raw: &str) -> Result<String, String> {
 /// Seconds alone cannot distinguish overlapping clusters. Use the pressed line in the saved view.
 pub fn line_target(m: &Meeting, index: usize) -> Option<Target> {
     let line = m.lines.get(index)?;
-    let (raw, recorded) = load_pair(&m.folder)?;
+    let state = super::state_dir();
+    let id = part_id(&m.folder, &state);
+    let ((raw, recorded), current) =
+        raw_and_recorded((&state, &super::meetings_dir()), &m.folder, id).ok()?;
+    let scope = if is_joined(m) {
+        let table = displayed_rows(m)?;
+        if id != Some(m.id.as_str()) || current.as_ref() != Some(table.as_ref()) {
+            return None;
+        }
+        Some(table.scope(&m.id, index)?)
+    } else {
+        None
+    };
     let words = Words::of(&recorded);
     let lines = raw_lines(&raw, 1000);
     let (sec, speaker) = lines.get(index)?;
+    if let Some(target) = &scope
+        && (target.row.second != *sec || target.row.raw != *speaker)
+    {
+        return None;
+    }
     if words != Words::of(&m.transcript_raw)
         || lines.len() != m.lines.len()
         || Some(*sec) != line.seconds
-        || !speakers::hex_id(speaker)
+        || (scope.is_none() && !speakers::hex_id(speaker))
     {
         return None;
     }
     Some(Target {
+        scope,
         shown: line.who.clone(),
-        raw_speaker: Some(speaker.clone()),
+        raw_speaker: speakers::hex_id(speaker).then(|| speaker.clone()),
         words,
         diarization: Some(Diarization::of(&raw)),
     })
@@ -730,7 +890,9 @@ pub fn line_target(m: &Meeting, index: usize) -> Option<Target> {
 
 fn load_pair(dir: &Path) -> Option<(String, String)> {
     let st = super::state_dir();
-    raw_and_recorded((&st, &super::meetings_dir()), dir, part_id(dir, &st)).ok()
+    raw_and_recorded((&st, &super::meetings_dir()), dir, part_id(dir, &st))
+        .ok()
+        .map(|(pair, _)| pair)
 }
 fn part_id<'a>(dir: &'a Path, st: &Path) -> Option<&'a str> {
     let joined = dir.parent() == Some(meeting_parts::inputs(st).as_path());
@@ -741,25 +903,31 @@ pub(crate) fn recorded(dir: &Path, raw: String) -> String {
     let st = super::state_dir();
     let ses = part_id(dir, &st).and_then(|id| meeting_parts::read(&st, id).ok().flatten());
     match ses {
-        Some(s) => s.prepared_text(&super::meetings_dir(), raw),
+        Some(s) => joined_view(&s, &st, &super::meetings_dir(), &raw).0,
         None => speakers::resolve_recorded(dir, raw),
     }
 }
-fn raw_and_recorded((st, hex): Dirs<'_>, dir: &Path, id: Option<&str>) -> io::Result<Strs> {
+fn raw_and_recorded(
+    (st, hex): Dirs<'_>,
+    dir: &Path,
+    id: Option<&str>,
+) -> io::Result<(Strs, Option<JoinedRows>)> {
     let ses = id.map(|i| meeting_parts::read(st, i)).transpose()?;
     let ses = ses.flatten();
     if let Some(s) = ses.as_ref().filter(|s| s.shows_linked_text()) {
         let t = s.view_text(hex)?;
-        return Ok((t.clone(), t));
+        return Ok(((t.clone(), t), None));
     }
     let p = dir.join("english-transcript.md");
     let r = match file_reads::text(&p, super::live::ROLLING_MAX_BYTES) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
         raw => raw?,
     };
-    let f = || speakers::resolve_recorded(dir, r.clone());
-    let rec = ses.map_or_else(f, |s| s.prepared_text(hex, r.clone()));
-    Ok((r, rec))
+    let (rec, rows) = match ses {
+        Some(s) => joined_view(&s, st, hex, &r),
+        None => (speakers::resolve_recorded(dir, r.clone()), None),
+    };
+    Ok(((r, rec), rows))
 }
 
 #[cfg(test)]
@@ -797,6 +965,7 @@ mod tests {
 
         fn change(&mut self, shown: &str, change: Change) -> Result<(), String> {
             let target = Target {
+                scope: None,
                 shown: shown.to_owned(),
                 raw_speaker: None,
                 words: Words::of(&self.meeting.transcript_raw),
@@ -1074,6 +1243,7 @@ mod tests {
         f.meeting.device = Some("other".into());
         assert!(f.change("Them", Change::Everywhere("Asha".into())).is_err());
         let target = Target {
+            scope: None,
             shown: "Them".into(),
             raw_speaker: None,
             words: Words::of(&f.meeting.transcript_raw),
@@ -1154,6 +1324,7 @@ mod tests {
         let mut labels = Labels::default();
         let ls = [(2, "Them".into()), (9, "Ana Lee".into())];
         let tgt = |shown: &str| Target {
+            scope: None,
             shown: shown.into(),
             raw_speaker: None,
             words: Words::of(""),
@@ -1211,6 +1382,7 @@ mod tests {
         let raw = "[00:00:02.000] s2 (English): Two\n[00:00:02.500] s3 (English): Three\n";
         let mut f = Fixture::with_transcript(raw);
         let t_s2 = Target {
+            scope: None,
             shown: "Them".into(),
             raw_speaker: Some("s2".into()),
             words: Words::of(raw),
@@ -1254,6 +1426,7 @@ mod tests {
         let raw = "[00:00:02.000] Ana (English): Two\n";
         let mut f = Fixture::with_transcript(raw);
         let target = Target {
+            scope: None,
             shown: "Ana".into(),
             raw_speaker: None,
             words: Words::of(raw),
@@ -1307,6 +1480,7 @@ mod tests {
         let raw = "[00:00:02.000] s2 (English): Two\n[00:00:02.500] s3 (English): Three\n";
         let mut f = Fixture::with_transcript(raw);
         let t_s2 = Target {
+            scope: None,
             shown: "Them".into(),
             raw_speaker: Some("s2".into()),
             words: Words::of(raw),
@@ -1327,6 +1501,7 @@ mod tests {
 
         let mut plain = Fixture::new();
         let t_them = Target {
+            scope: None,
             shown: "Them".into(),
             raw_speaker: None,
             words: Words::of(RAW),
@@ -1357,6 +1532,7 @@ mod tests {
         assert_eq!(raw_lines(raw, 1000)[0], (2, "s2".into()));
         assert_eq!(raw_lines(raw, 1000)[1], (2, "s3".into()));
         let t_s2 = Target {
+            scope: None,
             shown: "Them".into(),
             raw_speaker: Some("s2".into()),
             words: Words::of(raw),
@@ -1400,6 +1576,7 @@ mod tests {
         assert_eq!(routed_who, ["Priya", "Them"]);
 
         let t_priya = Target {
+            scope: None,
             shown: "Priya".into(),
             raw_speaker: Some("s2".into()),
             words: Words::of(raw),
@@ -1476,6 +1653,7 @@ mod tests {
             ("s3", "Meera", "person-meera"),
         ] {
             let target = Target {
+                scope: None,
                 shown: "Them".into(),
                 raw_speaker: Some(id.into()),
                 words: Words::of(before),
@@ -1488,6 +1666,7 @@ mod tests {
 
         fs::write(f.meeting.folder.join("english-transcript.md"), swapped).unwrap();
         let stale_edit = Target {
+            scope: None,
             shown: "Priya".into(),
             raw_speaker: Some("s1".into()),
             words: Words::of(before),
@@ -1555,6 +1734,7 @@ mod tests {
             ("s3", "Ravi", "person-ravi"),
         ] {
             let target = Target {
+                scope: None,
                 shown: "Them".into(),
                 raw_speaker: Some(id.into()),
                 words: Words::of(before),
@@ -1611,6 +1791,7 @@ mod tests {
         let raw = "[00:00:05.000] s2 (English): First\n[00:00:05.500] s3 (English): Second\n";
         let mut f = Fixture::with_transcript(raw);
         let target = Target {
+            scope: None,
             shown: "Them".into(),
             raw_speaker: Some("s2".into()),
             words: Words::of(raw),
@@ -1641,6 +1822,7 @@ mod tests {
         let raw = "[00:00:02.000] s2 (English): First\n[00:00:05.000] s3 (English): Second\n";
         let mut f = Fixture::with_transcript(raw);
         let them = Target {
+            scope: None,
             shown: "Them".into(),
             raw_speaker: None,
             words: Words::of(raw),
@@ -1653,6 +1835,7 @@ mod tests {
         )
         .unwrap();
         let s2 = Target {
+            scope: None,
             shown: "Priya".into(),
             raw_speaker: Some("s2".into()),
             words: Words::of(raw),
@@ -1688,6 +1871,7 @@ mod tests {
         .unwrap();
         f.meeting = Meeting::load(&f.meeting.folder).unwrap();
         let s2 = Target {
+            scope: None,
             shown: "Ana".into(),
             raw_speaker: Some("s2".into()),
             words: Words::of(&f.meeting.transcript_raw),
@@ -1707,6 +1891,7 @@ mod tests {
         let raw = "[00:00:02.000] s2 (English): First\n[00:00:09.000] s2 (English): Second\n";
         let mut f = Fixture::with_transcript(raw);
         let them = Target {
+            scope: None,
             shown: "Them".into(),
             raw_speaker: None,
             words: Words::of(raw),
@@ -1719,6 +1904,7 @@ mod tests {
         )
         .unwrap();
         let s2 = Target {
+            scope: None,
             shown: "Priya".into(),
             raw_speaker: Some("s2".into()),
             words: Words::of(raw),
@@ -1754,6 +1940,7 @@ mod tests {
             ("s2", "Ravi", "person-ravi"),
         ] {
             let t = Target {
+                scope: None,
                 shown: "Them".into(),
                 raw_speaker: Some(id.into()),
                 words: Words::of(before),
@@ -1787,6 +1974,7 @@ mod tests {
         let raw = "[00:00:02.000] s2 (English): First\n[00:00:09.000] s2 (English): Second\n";
         let mut f = Fixture::with_transcript(raw);
         let s2_init = Target {
+            scope: None,
             shown: "Them".into(),
             raw_speaker: Some("s2".into()),
             words: Words::of(raw),
@@ -1799,6 +1987,7 @@ mod tests {
         )
         .unwrap();
         let s2_priya = Target {
+            scope: None,
             shown: "Priya".into(),
             raw_speaker: Some("s2".into()),
             words: Words::of(raw),
@@ -1811,6 +2000,7 @@ mod tests {
         )
         .unwrap();
         let s2_ravi = Target {
+            scope: None,
             shown: "Ravi".into(),
             raw_speaker: Some("s2".into()),
             words: Words::of(raw),
@@ -1877,6 +2067,7 @@ mod tests {
         let raw = "[00:00:02.000] s2 (English): First\n[00:00:09.000] s2 (English): Second\n";
         let mut f = Fixture::with_transcript(raw);
         let s2 = |shown: &str| Target {
+            scope: None,
             shown: shown.into(),
             raw_speaker: Some("s2".into()),
             words: Words::of(raw),
@@ -1930,6 +2121,7 @@ mod tests {
         let words = Words::of(raw);
         let diar = Some(Diarization::of(raw));
         let whole_them = Target {
+            scope: None,
             shown: "Them".into(),
             raw_speaker: None,
             words,
@@ -1942,6 +2134,7 @@ mod tests {
         )
         .unwrap();
         let s2 = |shown: &str| Target {
+            scope: None,
             shown: shown.into(),
             raw_speaker: Some("s2".into()),
             words,
@@ -1962,6 +2155,7 @@ mod tests {
             Some("person-priya")
         );
         let reset_priya = Target {
+            scope: None,
             shown: "Priya".into(),
             raw_speaker: None,
             words,
@@ -1980,6 +2174,7 @@ mod tests {
         f.change("Them", Change::Lines(2..=2, "Ravi".into()))
             .unwrap();
         let s2 = |shown: &str| Target {
+            scope: None,
             shown: shown.into(),
             raw_speaker: Some("s2".into()),
             words: Words::of(raw),
@@ -2014,6 +2209,7 @@ mod tests {
         f.change("Them", Change::Lines(2..=2, "Ravi".into()))
             .unwrap();
         let s2 = |shown: &str| Target {
+            scope: None,
             shown: shown.into(),
             raw_speaker: Some("s2".into()),
             words: Words::of(raw),
@@ -2031,6 +2227,7 @@ mod tests {
         f.change("Them", Change::Lines(2..=2, "Ravi".into()))
             .unwrap();
         let s2 = |shown: &str| Target {
+            scope: None,
             shown: shown.into(),
             raw_speaker: Some("s2".into()),
             words: Words::of(raw),
@@ -2067,6 +2264,7 @@ mod tests {
         let raw = "[00:00:02.000] Ana (English): First\n[00:00:09.000] Ana (English): Second\n";
         let mut f = Fixture::with_transcript(raw);
         let ana = |shown: &str| Target {
+            scope: None,
             shown: shown.into(),
             raw_speaker: None,
             words: Words::of(raw),
@@ -2103,6 +2301,7 @@ mod tests {
         let raw = "[00:00:02.000] s2 (English): First\n[00:00:09.000] s2 (English): Second\n";
         let mut f = Fixture::with_transcript(raw);
         let s2 = |shown: &str| Target {
+            scope: None,
             shown: shown.into(),
             raw_speaker: Some("s2".into()),
             words: Words::of(raw),
@@ -2143,6 +2342,7 @@ mod tests {
         let raw = "[00:00:02.000] s2 (English): First\n[00:00:05.000] s2 (English): More\n[00:00:09.000] s3 (English): Reply\n";
         let mut f = Fixture::with_transcript(raw);
         let mk = |id: &str| Target {
+            scope: None,
             shown: "Them".into(),
             raw_speaker: Some(id.into()),
             words: Words::of(raw),
@@ -2173,6 +2373,7 @@ mod tests {
         let raw = "[00:00:02.000] s2 (English): First\n[00:00:02.500] s3 (English): Second\n";
         let mut f = Fixture::with_transcript(raw);
         let mk = |id: &str| Target {
+            scope: None,
             shown: "Them".into(),
             raw_speaker: Some(id.into()),
             words: Words::of(raw),
@@ -2234,6 +2435,7 @@ mod tests {
         let rl = raw_lines(raw, 1000);
         let cl = raw_lines(rec, 1000);
         let t = Target {
+            scope: None,
             shown: "Ana".into(),
             raw_speaker: Some("s1".into()),
             words: Words::of(rec),
@@ -2264,6 +2466,7 @@ mod tests {
         let v2 = "[00:00:02.000] s2 (English): Replacement\n[00:00:09.000] s2 (English): Second\n";
         let mut f = Fixture::with_transcript(v1);
         let t = |raw: &str, shown: &str| Target {
+            scope: None,
             shown: shown.into(),
             raw_speaker: Some("s2".into()),
             words: Words::of(raw),
@@ -2321,6 +2524,7 @@ mod tests {
         let raw = "[00:00:02.000] s2 (English): First\n[00:00:09.000] s3 (English): Second\n";
         let mut f = Fixture::with_transcript(raw);
         let no_diar = Target {
+            scope: None,
             shown: "Them".into(),
             raw_speaker: Some("s2".into()),
             words: Words::of(raw),
@@ -2359,6 +2563,7 @@ mod tests {
         f.change("Them", Change::Lines(2..=2, "Ana".into()))
             .unwrap();
         let s3 = Target {
+            scope: None,
             shown: "Them".into(),
             raw_speaker: Some("s3".into()),
             words: Words::of(raw),
@@ -2404,6 +2609,7 @@ mod tests {
     fn person_link_edit_is_refused_when_its_unnumbered_target_is_gone() {
         let mut f = Fixture::new();
         let t = |shown: &str| Target {
+            scope: None,
             shown: shown.into(),
             raw_speaker: None,
             words: Words::of(RAW),
@@ -2481,5 +2687,167 @@ mod tests {
             prompt,
             "[00:00:02.000] Ana_Silva (English): First\n[00:01:05.000] Ben_Lin (English): Second\n"
         );
+    }
+
+    const LEFT: &str = "[00:00:02.000] s1 (English): First\n";
+    const RIGHT: &str = "[00:00:02.200] s1 (English): Second\n";
+
+    fn joined_view(ends: &[usize], check: impl FnOnce(&Meeting)) {
+        joined_fixture(LEFT, ends, check);
+    }
+
+    #[test]
+    fn proven_recorded_rows_can_be_named_without_a_cluster() {
+        for name in ["You", "Ana"] {
+            let first = LEFT.replace("s1", name);
+            joined_fixture(&first, &[first.len(), first.len() + RIGHT.len()], |m| {
+                let target = line_target(m, 0).unwrap();
+                assert_eq!(target.shown, name);
+                assert!(target.raw_speaker.is_none());
+                assert_eq!(target.scope.as_ref().unwrap().row.part_id, "100-1");
+                assert!(
+                    change_target(
+                        m,
+                        &target,
+                        Change::Lines(2..=2, "Alex".into()),
+                        Some("alex")
+                    )
+                    .is_err()
+                );
+                change_target(m, &target, Change::Lines(2..=2, "Alex".into()), None).unwrap();
+            });
+        }
+    }
+
+    fn save(path: std::path::PathBuf, bytes: &[u8]) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, bytes).unwrap();
+    }
+
+    fn joined_fixture(first: &str, ends: &[usize], check: impl FnOnce(&Meeting)) {
+        use crate::core::meeting_parts::{Meeting as Joined, Part, Phase};
+        let root = tempfile::tempdir().unwrap();
+        let st = root.path();
+        let hex = st.join("hex");
+        let id = "100-1";
+        let folder = meeting_parts::inputs(st).join(id);
+        let raw = format!("{first}{RIGHT}");
+        let parts = [id, "200-2"].map(|id| Part {
+            id: id.into(),
+            started_ms: 0,
+            duration_ms: 2200,
+        });
+        let session = Joined {
+            id: id.into(),
+            parts: parts.to_vec(),
+            phase: Phase::Ended,
+            requested_parts: 2,
+            ..Default::default()
+        };
+
+        save(
+            st.join("local/meeting-parts/100-1.json"),
+            &serde_json::to_vec(&session).unwrap(),
+        );
+        save(folder.join("manifest.json"), br#"{"status":"complete"}"#);
+        save(folder.join("english-summary.json"), b"{}");
+        save(folder.join("english-transcript.md"), raw.as_bytes());
+        pin_fixture(st, id, &raw, ends);
+        let prev = super::super::set_test_scoped_paths((Some(st.into()), Some(hex.clone()), None));
+        let (views, _) = meetings::scan_catalog(st, &hex, &st.join("peers"));
+        check(views.iter().find(|m| m.id == id).unwrap());
+        super::super::restore_test_scoped_paths(prev);
+    }
+
+    fn pin_fixture(st: &Path, id: &str, raw: &str, ends: &[usize]) {
+        let reading = serde_json::to_vec(&serde_json::json!({
+            "text":raw, "parts":[[id,"one"],["200-2","two"]], "part_ends":ends, "reasons":[]
+        }))
+        .unwrap();
+        let revision = blake3::hash(&reading).to_hex().to_string();
+        save(
+            st.join(format!("local/joined-transcripts/{id}/{revision}.json")),
+            &reading,
+        );
+        save(
+            crate::core::notes::queue::job_path(st, id),
+            &serde_json::to_vec(&serde_json::json!({
+                "state":"queued","attempts":0,"model":"","instructions":"","updated_at":0,
+                "message":"","transcript_revision":revision
+            }))
+            .unwrap(),
+        );
+    }
+
+    #[test]
+    fn joined_rows_keep_same_second_clusters_distinct() {
+        joined_view(&[LEFT.len(), LEFT.len() + RIGHT.len()], |m| {
+            let table = displayed_rows(m).unwrap();
+            assert_eq!(table.rows.len(), m.lines.len());
+            let left = line_target(m, 0).unwrap().scope.unwrap();
+            let right = line_target(m, 1).unwrap().scope.unwrap();
+            assert_eq!(left.row.part_id, "100-1");
+            assert_eq!(right.row.part_id, "200-2");
+            assert_eq!(left.row.raw, "s1");
+            assert_eq!(left.row.raw, right.row.raw);
+            assert_eq!((left.row.ms, right.row.ms), (2000, 2200));
+            assert_eq!((left.row.second, right.row.second), (2, 2));
+            assert_eq!(left.revision, right.revision);
+            assert_ne!(left, right);
+            let target = line_target(m, 0).unwrap();
+            let job = crate::core::notes::queue::job_path(&super::super::state_dir(), &m.id);
+            fs::remove_file(job).unwrap();
+            assert!(line_target(m, 0).is_none());
+            assert!(change_target(m, &target, Change::Everywhere("Alex".into()), None).is_err());
+            assert!(!m.folder.join(FILE).exists());
+        });
+    }
+
+    #[test]
+    fn identical_text_with_a_new_part_boundary_invalidates_the_displayed_view() {
+        joined_view(&[LEFT.len(), LEFT.len() + RIGHT.len()], |m| {
+            let target = line_target(m, 0).unwrap();
+            let state = super::super::state_dir();
+            pin_fixture(
+                &state,
+                &m.id,
+                &format!("{LEFT}{RIGHT}"),
+                &[0, LEFT.len() + RIGHT.len()],
+            );
+            let (views, _) =
+                meetings::scan_catalog(&state, &super::super::meetings_dir(), &state.join("peers"));
+            let fresh = views.iter().find(|v| v.id == m.id).unwrap();
+            assert_eq!(
+                line_target(fresh, 0).unwrap().scope.unwrap().row.part_id,
+                "200-2"
+            );
+            assert!(line_target(m, 0).is_none());
+            assert!(change_target(m, &target, Change::Everywhere("Alex".into()), None).is_err());
+            assert!(!m.folder.join(FILE).exists());
+        });
+    }
+
+    #[test]
+    fn missing_or_broken_spans_leave_text_without_targets() {
+        for ends in [
+            vec![],
+            vec![1, LEFT.len() + RIGHT.len()],
+            vec![LEFT.len(), LEFT.len()],
+        ] {
+            joined_view(&ends, |m| {
+                assert_eq!(m.lines.len(), 2);
+                assert!(displayed_rows(m).is_none());
+                let saved = serde_json::json!({
+                    "schema":2, "people":{"s1":"alex"}, "names":{"s1":"Alex"},
+                    "words_fingerprint":Words::of(&m.transcript_raw).hex(),
+                    "diarization_fingerprint":Diarization::of(&format!("{LEFT}{RIGHT}")).hex()
+                });
+                fs::write(m.folder.join(FILE), saved.to_string()).unwrap();
+                assert_eq!(person_id(&m.folder, Some(2), Some("s1"), "Them"), None);
+                assert!(bound_speakers(&m.folder).is_empty());
+                assert!(line_target(m, 0).is_none());
+                assert!(line_target(m, 1).is_none());
+            });
+        }
     }
 }

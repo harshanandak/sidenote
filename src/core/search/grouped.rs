@@ -1,4 +1,5 @@
 use super::{Meeting, SearchSource, match_ranges};
+use crate::core::{TaskItem, diary};
 use std::ops::Range;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,6 +45,7 @@ pub struct SearchCaps {
     pub meetings: usize,
     pub transcript: usize,
     pub notes: usize,
+    pub tasks: usize,
 }
 
 #[derive(Default, Debug, PartialEq, Eq)]
@@ -51,6 +53,7 @@ pub struct SearchGroups {
     pub meetings: Vec<GroupedHit>,
     pub transcript: Vec<GroupedHit>,
     pub notes: Vec<GroupedHit>,
+    pub tasks: Vec<TaskHit>,
 }
 
 /// Caps apply across the catalog, preserving meeting order within each group.
@@ -137,5 +140,82 @@ pub fn grouped_search(meetings: &[Meeting], query: &str, caps: SearchCaps) -> Se
             );
         }
     }
+    groups
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TaskField {
+    Title,
+    Description,
+    Original,
+    Owner,
+    Project,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct TaskHit {
+    pub route: diary::Route,
+    /// The editor checks both original values, even for legacy rows without an ID.
+    pub stable_id: String,
+    pub text: String,
+    pub field: TaskField,
+    pub matches: Vec<Range<usize>>,
+}
+
+/// One result per task. All words must occur, possibly across different fields.
+/// Highlight the first matching field in task filter order.
+pub fn grouped_search_with_tasks(
+    meetings: &[Meeting],
+    tasks: &[TaskItem],
+    query: &str,
+    caps: SearchCaps,
+) -> SearchGroups {
+    let mut groups = grouped_search(meetings, query, caps);
+    let words: Vec<_> = query.split_whitespace().collect();
+    if words.is_empty() {
+        return groups;
+    }
+    groups.tasks = tasks
+        .iter()
+        .filter_map(|task| {
+            let fields = [
+                (TaskField::Title, task.title.as_str()),
+                (TaskField::Description, task.description.as_str()),
+                (TaskField::Original, task.task.as_str()),
+                (TaskField::Owner, task.owner.as_deref().unwrap_or_default()),
+                (TaskField::Project, task.project.as_str()),
+            ];
+            let mut found = vec![false; words.len()];
+            let mut first = None;
+            for (field, text) in fields {
+                let mut ranges = Vec::new();
+                for (word, seen) in words.iter().zip(&mut found) {
+                    if first.is_some() && *seen {
+                        continue;
+                    }
+                    let hits = match_ranges(text, word);
+                    *seen |= !hits.is_empty();
+                    ranges.extend(hits);
+                }
+                if first.is_none() && !ranges.is_empty() {
+                    ranges.sort_unstable_by_key(|r| (r.start, r.end));
+                    ranges.dedup();
+                    first = Some((field, ranges));
+                }
+                if found.iter().all(|seen| *seen) {
+                    let (field, matches) = first?;
+                    return Some(TaskHit {
+                        route: diary::task_route(task),
+                        stable_id: task.stable_id.clone(),
+                        text: task.task.clone(),
+                        field,
+                        matches,
+                    });
+                }
+            }
+            None
+        })
+        .take(caps.tasks)
+        .collect();
     groups
 }
