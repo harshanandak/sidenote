@@ -396,6 +396,7 @@ fn home_row(
     let id = m.id.clone();
     let main = pressable(row().gap(14.0).items_center().child(text_col))
         .key(format!("meeting-{}", m.id))
+        .press_on_return()
         .label(&m.title)
         .grow(1.0)
         .min_w(0.0)
@@ -407,7 +408,7 @@ fn home_row(
                     tx.blur();
                 }
             } else {
-                s.select(&id, tx);
+                s.open_notes_row(&id, tx);
             }
         });
     // The row action ("Try again", "Choose an agent", "Turn on Meeting summary",
@@ -696,6 +697,7 @@ pub fn home(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
             week_chip(meetings, minutes, open, p)
         }))
         .child(el().grow(1.0))
+        .child(new_note(s, k, p, narrow, layer))
         .child(title_more(s, k, p, layer));
     let doc = col()
         .key("home")
@@ -806,6 +808,59 @@ pub fn home(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
         .child(ask.pin(Some(0.0), None, Some(0.0), Some(0.0)));
     super::widgets::list_and_panel(list, detail, super::widgets::PANE_WIDTH, false, p)
         .key("notes-split")
+}
+
+pub(super) const NEW_MENU: &str = "notes-new-actions";
+
+fn new_note(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -> El {
+    use super::widgets::{ButtonRole, button};
+    let open = s.more_menu.as_deref() == Some(NEW_MENU);
+    let control = if narrow {
+        icon_button(
+            &super::icons::PLUS,
+            "New note",
+            "notes-new",
+            ButtonRole::Primary,
+            p,
+        )
+    } else {
+        button("New note", "notes-new", ButtonRole::Primary, p)
+    };
+    let trigger = menu_trigger(control, open, p, |s| {
+        let same = s.more_menu.as_deref() == Some(NEW_MENU);
+        if !same {
+            s.probe_annotation_recording();
+        }
+        s.more_menu = (!same).then(|| NEW_MENU.to_string());
+    });
+    if open {
+        let meeting = menu_row("New meeting", p, None, None, None)
+            .key("notes-new-meeting")
+            .on_press(|s: &mut State, tx: &mut rune::Tx| {
+                s.more_menu = None;
+                super::nav::start_meeting_key(s, tx);
+            });
+        let mut actions = col().child(meeting);
+        if s.can_start_annotation() {
+            actions = actions.child(
+                menu_row("Annotate the screen", p, None, None, None)
+                    .key("notes-new-annotation")
+                    .on_press(|s: &mut State| {
+                        s.more_menu = None;
+                        s.start_annotation();
+                    }),
+            );
+        }
+        menu_surface(
+            k,
+            p,
+            layer,
+            actions,
+            (NEW_MENU, "notes-new", Side::Bottom, Align::End, 240.0),
+            |s| s.more_menu = None,
+        );
+    }
+    trigger
 }
 
 /// The key of the open title menu, so only one menu is ever open.
@@ -2028,6 +2083,81 @@ mod tests {
         assert!(rt.presented("notes-inspector").is_none());
     }
 
+    fn assert_notes_focus_returns(back: impl FnOnce(&mut rune::Runtime<State>)) {
+        crate::test_paths::isolate();
+        let mut rt = render_home(home_state(trio_meetings()), 830.0);
+        settle(&mut rt);
+        let target = "meeting-1793955600000-2";
+        let focused = |rt: &rune::Runtime<State>, target: &str| {
+            rt.elements()
+                .iter()
+                .any(|e| e.key.as_deref() == Some(target) && e.focused)
+        };
+        rt.update(|_, tx| tx.focus(target, true));
+        settle(&mut rt);
+        assert!(focused(&rt, target));
+        key(&mut rt, Key::Enter);
+        settle(&mut rt);
+        assert_eq!(rt.state.selected.as_deref(), Some("1793955600000-2"));
+        assert!(rt.presented(target).is_none());
+        back(&mut rt);
+        settle(&mut rt);
+        assert!(rt.state.selected.is_none());
+        assert!(focused(&rt, target));
+        let next = rt.state.cursor + 1;
+        let item = rt.state.row_at(next).unwrap();
+        let next_key = format!("meeting-{}", rt.state.meetings[item.index].id);
+        key(&mut rt, Key::Down);
+        settle(&mut rt);
+        assert_eq!(rt.state.cursor, next);
+        assert!(focused(&rt, &next_key));
+    }
+
+    #[test]
+    fn back_to_notes_reveals_the_opening_row_when_all_notes_push_it_offscreen() {
+        crate::test_paths::isolate();
+        let meetings = (0..50)
+            .map(|i| synthetic_meeting(&format!("1793955600000-{i}"), "Invented standup"))
+            .collect();
+        let mut state = home_state(meetings);
+        let id = "1793955600000-49";
+        let target = "meeting-1793955600000-49";
+        state.config.features.projects = true;
+        state
+            .nav
+            .meeting_project
+            .insert(id.into(), "Invented Atlas".into());
+        state.set_filter(Filter::Project("Invented Atlas".into()));
+        assert_eq!(state.row_count(), 1);
+        let mut rt = render_home(state, 830.0);
+        settle(&mut rt);
+        rt.update(|_, tx| tx.focus(target, true));
+        settle(&mut rt);
+        key(&mut rt, Key::Enter);
+        settle(&mut rt);
+        assert_eq!(rt.state.selected.as_deref(), Some(id));
+        tap(&mut rt, "meeting-back");
+        settle(&mut rt);
+        assert_eq!(rt.state.row_count(), 50);
+        assert_eq!(rt.state.cursor, 49);
+        assert!(rt.scroll_offset_f64("list-scroll").unwrap().1 > 0.0);
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.key.as_deref() == Some(target) && e.focused)
+        );
+    }
+
+    #[test]
+    fn escape_returns_focus_to_the_opening_notes_row() {
+        assert_notes_focus_returns(|rt| key(rt, Key::Escape));
+    }
+
+    #[test]
+    fn back_to_notes_returns_focus_to_the_opening_row() {
+        assert_notes_focus_returns(|rt| tap(rt, "meeting-back"));
+    }
+
     #[test]
     fn wide_row_click_returns_escape_and_enter_to_the_list() {
         crate::test_paths::isolate();
@@ -2294,6 +2424,137 @@ mod tests {
         assert_eq!(rt.state.cursor, 1);
         key(&mut rt, Key::Enter);
         assert_eq!(rt.state.selected.as_deref(), Some("1793955600000-2"));
+    }
+
+    #[test]
+    fn new_note_fits_and_lists_only_shipped_actions() {
+        crate::test_paths::isolate();
+        for width in [1320.0, 390.0] {
+            let mut rt = render_home(home_state(trio_meetings()), width);
+            settle(&mut rt);
+            let [x, y, w, h] = rt.presented("notes-new").unwrap().0;
+            let [left, top, span, height] = rt.presented("meetings-title-row").unwrap().0;
+            assert!(w > 0.0 && h > 0.0 && x >= left && y >= top);
+            assert!(x + w <= (left + span).min(width) + 0.5 && y + h <= top + height + 0.5);
+            assert!(x + w <= rt.presented("meetings-title-more").unwrap().0[0]);
+            tap(&mut rt, "notes-new");
+            assert_eq!(rt.state.more_menu.as_deref(), Some(NEW_MENU));
+            let elements = rt.elements();
+            let menu = elements
+                .iter()
+                .find(|e| e.key.as_deref() == Some("notes-new-actions-menu"))
+                .unwrap();
+            let prefix = format!("{}/", menu.path);
+            let labels: Vec<_> = elements
+                .iter()
+                .filter(|e| e.path.starts_with(&prefix))
+                .filter_map(|e| e.text.as_deref())
+                .collect();
+            assert_eq!(labels, ["New meeting"]);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn new_note_requests_unknown_hex_status_for_annotations() {
+        crate::test_paths::isolate();
+        let mut state = home_state(trio_meetings());
+        state.config.features.annotations = true;
+        state.hex.status = None;
+        let mut rt = render_home(state, 1320.0);
+        assert!(!rt.state.hex.settings_status_pending);
+        tap(&mut rt, "notes-new");
+        assert!(rt.state.hex.settings_status_pending);
+        assert!(rt.find("notes-new-annotation").is_none());
+    }
+
+    #[test]
+    fn new_note_annotation() {
+        crate::test_paths::isolate();
+        let mut state = home_state(trio_meetings());
+        state.config.features.annotations = true;
+        state.hex.status = Some(Ok(crate::ui::ask_switch_tests::hex_engine_recording()));
+        state.annotation_recording_available(true);
+        let mut rt = render_home(state, 1320.0);
+        tap(&mut rt, "notes-new");
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.text.as_deref() == Some("Annotate the screen"))
+        );
+        assert!(!rt.state.annotation_record_busy());
+        tap(&mut rt, "notes-new-annotation");
+        assert!(rt.state.more_menu.is_none());
+        assert!(rt.state.annotation_record_busy());
+        tap(&mut rt, "notes-new");
+        assert!(rt.find("notes-new-annotation").is_none());
+        let error = "Hex could not start recording.";
+        rt.update(|s, _| {
+            s.apply_event(crate::ui::Event::Annotations(
+                crate::ui::annotations::Msg::Recording(Err(error.into())),
+            ));
+        });
+        assert!(!rt.state.annotation_record_busy());
+        rt.frame(0.0);
+        assert!(rt.find("notice-dismiss").is_some());
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.text.as_deref() == Some(error))
+        );
+        rt.update(|s, _| {
+            use crate::ui::{Event, annotations::Msg};
+            s.apply_event(Event::Annotations(Msg::Recording(Ok(()))));
+            assert!(s.notice.is_none());
+
+            s.apply_event(Event::Annotations(Msg::Recording(Err(error.into()))));
+            s.notice = Some("Import failed".into());
+            s.apply_event(Event::Annotations(Msg::Recording(Ok(()))));
+            assert_eq!(s.notice.as_deref(), Some("Import failed"));
+        });
+    }
+
+    #[test]
+    fn new_note_meeting_reports_the_same_listener_block_as_ctrl_n() {
+        crate::test_paths::isolate();
+        let mut state = home_state(trio_meetings());
+        crate::ui::updates::settings_fixture(&mut state);
+        state.listener_probed(
+            Some(sidenote::updates::ListenerStatus {
+                ready: false,
+                preparing: true,
+                error: None,
+            }),
+            None,
+        );
+        let mut rt = render_home(state, 1320.0);
+        tap(&mut rt, "notes-new");
+        tap(&mut rt, "notes-new-meeting");
+        assert!(rt.state.more_menu.is_none());
+        assert_eq!(
+            rt.state.toast.as_ref().map(|(text, _)| text.as_str()),
+            Some("Checking the meeting listener")
+        );
+        assert!(!rt.state.hex_record_busy() && !rt.state.on_live());
+    }
+
+    #[test]
+    fn new_note_replaces_more_and_filter() {
+        crate::test_paths::isolate();
+        for (trigger, menu) in [
+            ("meetings-title-more", TITLE_MENU),
+            ("meetings-filter", FILTER_MENU),
+        ] {
+            let mut rt = render_home(home_state(trio_meetings()), 1320.0);
+            tap(&mut rt, trigger);
+            assert_eq!(rt.state.more_menu.as_deref(), Some(menu));
+            tap(&mut rt, "notes-new");
+            if rt.state.more_menu.is_none() {
+                tap(&mut rt, "notes-new");
+            }
+            assert_eq!(rt.state.more_menu.as_deref(), Some(NEW_MENU));
+            assert!(rt.find(&format!("{menu}-menu")).is_none());
+        }
     }
 
     #[test]

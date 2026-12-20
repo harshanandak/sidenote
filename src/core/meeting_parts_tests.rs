@@ -1024,7 +1024,13 @@ fn guard2_prepared_request_survives_retry_without_new_revision() {
         if !external {
             m.prepare_notes(root, &hex).unwrap();
             let admission = guard2_automatic(root, &input, &id).unwrap();
-            assert!(matches!(admission, Some(Admission::Queued(_))));
+            assert!(admission.is_none());
+            assert!(
+                !root
+                    .join("local/notes-jobs")
+                    .join(format!("{id}.json"))
+                    .exists()
+            );
             wake().unwrap();
             assert_eq!(launches.get(), 0);
             continue;
@@ -1297,6 +1303,56 @@ fn recovery_rechecks_manifest_after_waiting_on_the_live_note() {
     assert_eq!(read(root, id).unwrap().unwrap().phase, Phase::Paused);
 }
 
+fn check_idless_resume(estimate: Option<i64>, expected: bool) {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let hex = root.join("hex");
+    part(&hex, "100-1", 1000, "complete");
+    let mut meeting = Meeting::begin(root, "100-1", 100).unwrap();
+    meeting.pause(root).unwrap();
+    meeting.pending_start_ms = Some(2000);
+    meeting.save(root).unwrap();
+    store_io::write(
+        &hex.join("3000-2/manifest.json"),
+        &serde_json::json!({"id":"3000-2","created_at_ms":3000,"status":"recording"}),
+    )
+    .unwrap();
+
+    let mut restored = read(root, &meeting.id).unwrap().unwrap();
+    let adopted = restored
+        .adopt_part_with_start(root, &hex, None, true, estimate)
+        .unwrap();
+    assert_eq!(adopted, expected, "start estimate {estimate:?}");
+    let saved = read(root, &meeting.id).unwrap().unwrap();
+    if expected {
+        assert_eq!(saved.parts[1].id, "3000-2");
+        assert_eq!(saved.pending_start_ms, None);
+    } else {
+        assert_eq!(saved.parts, meeting.parts);
+        assert_eq!(saved.pending_start_ms, Some(2000));
+        assert!(owner(root, "3000-2").unwrap().is_none());
+        assert!(matches!(
+            restored.recover_pending_start(root, &hex).unwrap(),
+            PendingStartRecovery::Waiting
+        ));
+    }
+}
+
+#[test]
+fn idless_resume_rejects_stale_recording_inside_pending_window() {
+    check_idless_resume(Some(60_000), false);
+}
+
+#[test]
+fn idless_resume_waits_without_a_start_estimate() {
+    check_idless_resume(None, false);
+}
+
+#[test]
+fn idless_resume_accepts_the_inclusive_window_boundary() {
+    check_idless_resume(Some(28_000), true);
+}
+
 #[test]
 fn restart_joins_resume_completed_before_status_arrived() {
     let root = tempfile::tempdir().unwrap();
@@ -1354,6 +1410,51 @@ fn completion_waits_when_another_part_is_inside_the_resume_window() {
     let blocked = held_in(state, &hex, "200-2").unwrap_err();
     assert_eq!(blocked.kind(), io::ErrorKind::WouldBlock);
     assert!(owner(state, "200-2").unwrap().is_none());
+    assert_eq!(
+        read(state, &pending.id).unwrap().unwrap().pending_start_ms,
+        Some(200)
+    );
+}
+
+#[test]
+fn two_completed_parts_in_one_window_settle_as_separate_meetings() {
+    let root = tempfile::tempdir().unwrap();
+    let state = root.path();
+    let hex = state.join("hex");
+    let mut resumed = Meeting::begin(state, "100-1", 100).unwrap();
+    resumed.pause(state).unwrap();
+    resumed.pending_start_ms = Some(200);
+    resumed.save(state).unwrap();
+    part(&hex, "200-2", 1000, "complete");
+    part(&hex, "210-3", 1000, "complete");
+
+    assert!(!held_in(state, &hex, "200-2").unwrap());
+    assert_eq!(
+        read(state, &resumed.id).unwrap().unwrap().pending_start_ms,
+        None
+    );
+    assert!(owner(state, "200-2").unwrap().is_none());
+    assert!(!held_in(state, &hex, "210-3").unwrap());
+    assert!(owner(state, "210-3").unwrap().is_none());
+}
+
+#[test]
+fn empty_initial_start_with_two_completed_recordings_keeps_waiting() {
+    let root = tempfile::tempdir().unwrap();
+    let state = root.path();
+    let hex = state.join("hex");
+    let pending = Meeting::pending(state, 200).unwrap();
+    part(&hex, "200-2", 1000, "complete");
+    part(&hex, "210-3", 1000, "complete");
+
+    assert_eq!(
+        held_in(state, &hex, "200-2").unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+    assert_eq!(
+        held_in(state, &hex, "210-3").unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
     assert_eq!(
         read(state, &pending.id).unwrap().unwrap().pending_start_ms,
         Some(200)

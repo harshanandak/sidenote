@@ -786,8 +786,9 @@ fn capture_menu(s: &State, c: &Capture, p: Palette, layer: &mut Vec<El>) -> El {
 const TRANSCRIPT_CHUNK: usize = 28;
 
 fn capture_page(s: &State, c: &Capture, width: f32, p: Palette, layer: &mut Vec<El>) -> El {
-    let page = col().w_full().gap(14.0).child(
-        crate::ui::widgets::action("Back to annotations", p)
+    const CAPTURE_GAP: f32 = 14.0;
+    let page = col().w_full().gap(CAPTURE_GAP).child(
+        crate::ui::widgets::action("Back to Notes", p)
             .key("annotations-back")
             .self_start()
             .on_press(|s: &mut State| {
@@ -797,6 +798,7 @@ fn capture_page(s: &State, c: &Capture, width: f32, p: Palette, layer: &mut Vec<
                 s.annotations.images.clear();
                 s.annotations.review = None;
                 s.annotations.note_open = false;
+                s.go_meetings();
             }),
     );
     if s.annotations.busy || s.annotations.note_open {
@@ -827,12 +829,31 @@ fn capture_page(s: &State, c: &Capture, width: f32, p: Palette, layer: &mut Vec<
         ],
         p,
     );
-    let header = col().w_full().child(screen_header(
-        title,
-        Some(meta),
-        vec![filmstrip::view_switch(s, p), capture_menu(s, c, p, layer)],
-        p,
-    ));
+    let steps_tab = super::widgets::quiet_button("Steps", "annotation-steps", p)
+        .fill(if s.annotations.transcript {
+            Color::TRANSPARENT
+        } else {
+            p.sel
+        })
+        .checked(!s.annotations.transcript)
+        .on_press(|s: &mut State, tx: &mut rune::Tx| {
+            s.annotations.transcript = false;
+            tx.scroll_to_y("annotations-pane", 0.0);
+        });
+    let mut tabs = row().w_full().child(steps_tab).child(el().grow(1.0));
+    if !s.annotations.transcript {
+        tabs = tabs.child(filmstrip::view_switch(s, p));
+    }
+    let header = col()
+        .w_full()
+        .gap(CAPTURE_GAP)
+        .child(screen_header(
+            title,
+            Some(meta),
+            vec![capture_menu(s, c, p, layer)],
+            p,
+        ))
+        .child(tabs);
     if s.annotations.transcript {
         let transcript = &c.data.transcript;
         let mut text = col()
@@ -875,7 +896,7 @@ fn capture_page(s: &State, c: &Capture, width: f32, p: Palette, layer: &mut Vec<
         }
         return page.child(header.child(hex::settings::panel(p).child(text.padding(18.0))));
     }
-    let mut body = col().w_full().gap(14.0);
+    let mut body = col().w_full().gap(CAPTURE_GAP);
     if s.annotations.filmstrip && steps > 0 {
         body = body.child(filmstrip::view(s, c, width, p));
     } else {
@@ -1280,6 +1301,77 @@ mod tests {
             };
             assert!(!rt.elements().iter().any(obsolete_empty));
         }
+    }
+
+    #[test]
+    fn capture_steps_fit_the_column_and_back_opens_notes() {
+        use rune::{Env, Runtime, text::TextSystem};
+
+        let root = tempfile::tempdir().unwrap();
+        let store = sidenote::core::StateStore::new(root.path().to_path_buf());
+        let mut s = State::new_in(Some(store), false);
+        let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        s.annotations.captures =
+            annotations::scan(&fixtures.join("tests/fixtures/annotations")).captures;
+        s.annotations.selected = Some(s.annotations.captures[0].folder.clone());
+        s.annotations.filmstrip = true;
+        s.annotations.open = true;
+        s.annotations.captures[0]
+            .data
+            .keyframes
+            .resize(6, Keyframe::default());
+        s.annotations.transcript = true;
+        let mut rt = Runtime::with_text(
+            s,
+            super::super::view,
+            (1320.0, 900.0),
+            Env::default(),
+            TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+        );
+        rt.on_key = Some(super::super::on_key);
+        rt.settle_all();
+        rt.frame(0.0);
+        let click = |rt: &mut Runtime<State>, key: &str| {
+            let (x, y) = rt.find(key).unwrap();
+            rt.pointer_move(x, y);
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.settle_all();
+            rt.frame(0.0);
+            for _ in 0..200 {
+                if !rt.elements().iter().any(|e| e.exiting) {
+                    break;
+                }
+                rt.frame(0.05);
+            }
+            rt.settle_all();
+            rt.frame(0.0);
+        };
+        assert!(rt.presented("annotation-transcript").is_some());
+        assert!(rt.presented("annotation-view").is_none());
+        click(&mut rt, "annotation-steps");
+        assert!(!rt.state.annotations.transcript);
+        assert!(rt.presented("annotation-transcript").is_none());
+        assert!(rt.presented("annotation-view").is_some());
+        for key in ["annotation-filmstrip", "annotation-filmstrip-view"] {
+            assert_eq!(rt.presented(key).unwrap().0[2], COLUMN);
+        }
+        for (key, expected) in [(Key::Right, 1), (Key::Left, 0)] {
+            rt.key(rune::KeyEvent {
+                key,
+                mods: rune::Mods::default(),
+            });
+            rt.frame(0.0);
+            assert_eq!(rt.state.annotations.filmstrip_step, expected);
+        }
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|el| el.text.as_deref() == Some("Back to Notes"))
+        );
+        click(&mut rt, "annotations-back");
+        assert!(rt.state.page() == nav::Page::Meetings);
+        assert!(rt.state.annotations.selected.is_none());
     }
 
     #[test]

@@ -229,6 +229,7 @@ pub enum Event {
     MemoryBulkDone(memory::bulk::BulkDone),
     MemoryBulkUndone(memory::bulk::UndoDone),
     Annotations(annotations::Msg),
+    AnnotationRecordingAvailable(bool),
     TranscribeAgain(meeting::transcribe_again::Msg),
     AiNotes {
         generation: u64,
@@ -413,6 +414,7 @@ pub struct State {
     pub short_recordings: Vec<core::recording_guard::ShortRecording>,
     /// The open meeting. None is the home list.
     pub selected: Option<String>,
+    notes_return: Option<(String, usize, [f32; 2])>,
     pub search: TextEdit,
     pub groups: Vec<ListGroup>,
     /// Counts list rebuilds, so values worked out from the meetings know when to run again.
@@ -424,6 +426,7 @@ pub struct State {
     pub store: StateStore,
     pub saved: Saved,
     pub notice: Option<String>,
+    annotation_start_notice: Option<String>,
     pub transcript_original: bool,
     pub transcript_filter: TextEdit,
     /// The "Go to 14:22" box in the transcript panel.
@@ -936,6 +939,7 @@ impl State {
             config,
             feature_error,
             selected: None,
+            notes_return: None,
             meetings,
             scan_errors,
             delete_recovery_failed: false,
@@ -954,6 +958,7 @@ impl State {
             store,
             saved: Saved::default(),
             notice: None,
+            annotation_start_notice: None,
             transcript_original: false,
             transcript_filter: TextEdit::new(""),
             transcript_jump: TextEdit::new(""),
@@ -1270,6 +1275,7 @@ impl State {
     }
 
     fn reset_navigation(&mut self) {
+        self.notes_return = None;
         self.notes_inspector = None;
         self.hex.setup_on_missing = false;
         self.leave_delete_view();
@@ -1329,6 +1335,43 @@ impl State {
             .sync(target.as_deref(), &self.store.root, self.scan_tx.as_ref())
     }
 
+    fn open_notes_row(&mut self, id: &str, tx: &mut Tx) {
+        self.select(id, tx);
+        if self.selected.as_deref() == Some(id) {
+            let id = id.to_owned();
+            tx.read_scroll_offset("list-scroll", move |s: &mut State, pos, _| {
+                s.notes_return = Some((id, s.cursor, pos.map_or([0.0; 2], |p| p.offset)));
+            });
+        }
+    }
+
+    fn back_to_notes(&mut self, tx: &mut Tx) {
+        self.return_to_list(tx, Self::go_meetings);
+    }
+
+    fn notes_row_position(&self, id: &str) -> Option<usize> {
+        self.groups
+            .iter()
+            .flat_map(|g| &g.items)
+            .position(|item| self.meetings[item.index].id == id)
+    }
+
+    fn return_to_list(&mut self, tx: &mut Tx, navigate: fn(&mut Self)) {
+        let target = self.notes_return.take();
+        navigate(self);
+        if let Some((id, original_position, [x, y])) = target
+            && let Some(position) = self.notes_row_position(&id)
+        {
+            self.cursor = position;
+            if position == original_position {
+                tx.scroll_to_instant("list-scroll", x, y);
+            } else {
+                tx.scroll_into_view(format!("meeting-row-{id}"));
+            }
+            tx.focus_when_shown(format!("meeting-{id}"), true);
+        }
+    }
+
     pub fn select(&mut self, id: &str, tx: &mut Tx) {
         if self.launch_preview.is_some() {
             return;
@@ -1354,6 +1397,7 @@ impl State {
             return;
         }
         self.notes_inspector = None;
+        self.notes_return = None;
         self.selected = Some(id.to_string());
         self.ask_settings.saved_all = false;
         self.refresh_speaker_suggestions();
@@ -1384,12 +1428,7 @@ impl State {
         self.pending_scroll = None;
         self.load_saved();
         self.acknowledge_floating_draft();
-        if let Some(n) = self
-            .groups
-            .iter()
-            .flat_map(|g| &g.items)
-            .position(|i| self.meetings[i.index].id == id)
-        {
+        if let Some(n) = self.notes_row_position(id) {
             self.cursor = n;
         }
         tx.scroll_to_y("meeting-scroll", 0.0);
@@ -1430,7 +1469,11 @@ impl State {
             .row_at(self.cursor)
             .map(|i| self.meetings[i.index].id.clone())
         {
-            self.select(&id, tx);
+            if self.selected.is_none() {
+                self.open_notes_row(&id, tx);
+            } else {
+                self.select(&id, tx);
+            }
         }
     }
 
@@ -2301,7 +2344,27 @@ impl State {
             Event::ListenerProbed(status, gap) => self.listener_probed(status, gap),
             Event::Hex(msg) => self.hex_apply(msg),
             Event::Models(msg) => self.model_event(msg),
-            Event::Annotations(msg) => self.apply_annotations(msg),
+            Event::Annotations(msg) => {
+                if let annotations::Msg::Recording(result) = &msg
+                    && self.page() == nav::Page::Meetings
+                {
+                    match result {
+                        Err(error) => {
+                            self.annotation_start_notice = Some(error.clone());
+                            self.notice = Some(error.clone());
+                        }
+                        Ok(()) => {
+                            if self.annotation_start_notice.take() == self.notice {
+                                self.notice = None;
+                            }
+                        }
+                    }
+                }
+                self.apply_annotations(msg);
+            }
+            Event::AnnotationRecordingAvailable(available) => {
+                self.annotation_recording_available(available)
+            }
             Event::Import(msg) => self.import_event(msg),
             Event::McpConnected(result) => {
                 self.connection.busy = false;
@@ -3184,6 +3247,16 @@ fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     // text box counts as typing there.
     let tasks_view = s.view == tasks::View::Tasks;
     let ask_typing = tx.focused() == Some("ask-input");
+    let focused_row = if matches!(e.key, Key::Up | Key::Down)
+        && s.selected.is_none()
+        && s.page() == nav::Page::Meetings
+    {
+        tx.focused()
+            .and_then(|key| key.strip_prefix("meeting-"))
+            .and_then(|id| s.notes_row_position(id))
+    } else {
+        None
+    };
     let typing = if s.annotations.open {
         ask_typing
     } else if tasks_view {
@@ -3197,7 +3270,7 @@ fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
             || s.transcript_jump.focused
             || s.project_input.focused
     } else {
-        tx.focused().is_some()
+        tx.focused().is_some() && focused_row.is_none()
     };
     // Ctrl+K opens the palette from any page, and again closes it. While it is open it owns
     // Up, Down, Enter, Tab and Escape, even if a click took the focus from its box.
@@ -3323,9 +3396,17 @@ fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         // On the home list the arrows move a cursor and Enter opens; beside a meeting they
         // step through meetings, as before.
         Key::Up | Key::Down => {
+            if let Some(position) = focused_row {
+                s.cursor = position;
+            }
             s.move_cursor(if e.key == Key::Up { -1 } else { 1 }, tx);
             if home {
                 s.keyboard = true;
+                if focused_row.is_some()
+                    && let Some(item) = s.row_at(s.cursor)
+                {
+                    tx.focus_when_shown(format!("meeting-{}", s.meetings[item.index].id), true);
+                }
             } else if !searching {
                 s.open_cursor(tx);
             }
@@ -3351,7 +3432,7 @@ fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         }
         // Escape steps back from a meeting to the home list.
         Key::Escape if !home => {
-            s.reset_navigation();
+            s.return_to_list(tx, State::reset_navigation);
             true
         }
         _ => false,
