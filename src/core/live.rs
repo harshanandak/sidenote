@@ -11,6 +11,7 @@ use serde::Deserialize;
 use std::{
     fs, io,
     path::{Path, PathBuf},
+    sync::Arc,
     time::SystemTime,
 };
 
@@ -324,24 +325,82 @@ fn find_recording(root: &Path, start_ms: i64, mode: FolderMatch) -> Option<PathB
     found
 }
 
-/// The notes in a meeting folder, or empty when there are none or the file cannot be read.
-pub fn read_notes(folder: &Path) -> String {
-    read_notes_for_adoption(folder).unwrap_or_default()
+/// A byte-exact read of a meeting's notes for editing.
+///
+/// No whitespace or BOM normalization is applied. In particular, a UTF-8 BOM remains visible as
+/// U+FEFF at the start of `text`, so saving the unedited text preserves the original bytes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NotesSnapshot {
+    text: String,
+    bytes: Arc<[u8]>,
+    present: bool,
 }
 
-pub fn read_notes_for_adoption(folder: &Path) -> io::Result<String> {
-    let bytes = match super::file_reads::read(&folder.join(NOTES_FILE), NOTES_MAX_BYTES) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(String::new()),
-        result => result?,
-    };
-    let text = String::from_utf8_lossy(bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes));
-    Ok(text.trim().to_string())
+impl NotesSnapshot {
+    /// The exact valid UTF-8 text captured from `notes.md`.
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// Whether `notes.md` existed when this snapshot was captured. A missing file is distinct
+    /// from a present zero-byte file, so either appearance or disappearance is stale on save.
+    pub fn exists(&self) -> bool {
+        self.present
+    }
+
+    fn empty() -> Self {
+        Self {
+            text: String::new(),
+            bytes: Arc::from(&[][..]),
+            present: false,
+        }
+    }
 }
 
-/// Writes the notes with a flushed temporary file and a replacing rename, so the pipeline never
-/// reads half a file. The temporary file (`notes.<pid>.tmp`) is on the sync ignore list.
-pub fn write_notes(folder: &Path, text: &str) -> io::Result<()> {
-    let _write = NOTES_WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+/// Why a compare-and-replace notes save did not happen.
+#[derive(Debug)]
+pub enum SaveNotesError {
+    /// The file changed after `original` was captured. Carries the current text so the caller can
+    /// keep its draft and offer a fresh merge or retry.
+    Stale { current: String },
+    /// The meeting was deleted or its folder is missing.
+    DeletedOrNotFound,
+    /// Reading the current file or publishing the replacement failed.
+    Io(io::Error),
+}
+
+impl SaveNotesError {
+    fn classify(error: io::Error) -> Self {
+        if error.kind() == io::ErrorKind::NotFound {
+            Self::DeletedOrNotFound
+        } else {
+            Self::Io(error)
+        }
+    }
+}
+
+impl std::fmt::Display for SaveNotesError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Stale { .. } => f.write_str("The meeting notes changed after they were opened"),
+            Self::DeletedOrNotFound => {
+                f.write_str("The meeting was deleted or its folder is missing")
+            }
+            Self::Io(_) => f.write_str("The meeting notes could not be saved"),
+        }
+    }
+}
+
+impl std::error::Error for SaveNotesError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
+fn check_notes_target(folder: &Path) -> io::Result<()> {
     let state = super::state_dir();
     if folder.parent().is_some_and(|parent| {
         parent == super::meetings_dir() || parent == super::meeting_parts::inputs(&state)
@@ -360,6 +419,87 @@ pub fn write_notes(folder: &Path, text: &str) -> io::Result<()> {
             "The meeting folder is not there yet",
         ));
     }
+    Ok(())
+}
+
+fn invalid_notes_text() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        "Meeting notes are not valid UTF-8",
+    )
+}
+
+/// Read notes for an editing session without losing bytes or hiding failures.
+///
+/// A missing `notes.md` in an existing meeting folder is an empty snapshot. A missing or deleted
+/// meeting, invalid UTF-8, an unsafe file, or a file over `NOTES_MAX_BYTES` is an error.
+pub fn read_notes_for_edit(folder: &Path) -> io::Result<NotesSnapshot> {
+    check_notes_target(folder)?;
+    let bytes = match super::file_reads::read(&folder.join(NOTES_FILE), NOTES_MAX_BYTES) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok(NotesSnapshot::empty());
+        }
+        result => result?,
+    };
+    let text = String::from_utf8(bytes.to_vec()).map_err(|_| invalid_notes_text())?;
+    Ok(NotesSnapshot {
+        text,
+        bytes,
+        present: true,
+    })
+}
+
+/// Replace notes only when the file still contains the bytes captured by `original`.
+///
+/// The comparison and replacement happen under `NOTES_WRITE_LOCK`. Empty `new_text` is valid and
+/// clears the notes. If the file changed, no write is attempted and the stale error carries the
+/// current text; the caller keeps its own draft separately.
+pub fn save_notes_if_unchanged(
+    folder: &Path,
+    original: &NotesSnapshot,
+    new_text: &str,
+) -> Result<(), SaveNotesError> {
+    let _write = NOTES_WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    check_notes_target(folder).map_err(SaveNotesError::classify)?;
+    let (present, bytes) = match super::file_reads::read(&folder.join(NOTES_FILE), NOTES_MAX_BYTES)
+    {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            if folder.is_dir() {
+                (false, Arc::from(&[][..]))
+            } else {
+                return Err(SaveNotesError::DeletedOrNotFound);
+            }
+        }
+        result => (true, result.map_err(SaveNotesError::classify)?),
+    };
+    if present != original.present || bytes != original.bytes {
+        let current = String::from_utf8(bytes.to_vec())
+            .map_err(|_| SaveNotesError::Io(invalid_notes_text()))?;
+        return Err(SaveNotesError::Stale { current });
+    }
+    super::store_io::atomic_replace(&folder.join(NOTES_FILE), new_text.as_bytes())
+        .map_err(SaveNotesError::classify)
+}
+
+/// The notes in a meeting folder, or empty when there are none or the file cannot be read.
+pub fn read_notes(folder: &Path) -> String {
+    read_notes_for_adoption(folder).unwrap_or_default()
+}
+
+pub fn read_notes_for_adoption(folder: &Path) -> io::Result<String> {
+    let bytes = match super::file_reads::read(&folder.join(NOTES_FILE), NOTES_MAX_BYTES) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(String::new()),
+        result => result?,
+    };
+    let text = String::from_utf8_lossy(bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes));
+    Ok(text.trim().to_string())
+}
+
+/// Writes the notes with a flushed temporary file and a replacing rename, so the pipeline never
+/// reads half a file. The temporary file (`notes.<pid>.tmp`) is on the sync ignore list.
+pub fn write_notes(folder: &Path, text: &str) -> io::Result<()> {
+    let _write = NOTES_WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    check_notes_target(folder)?;
     super::store_io::atomic_write(&folder.join(NOTES_FILE), text.as_bytes())
 }
 
@@ -409,6 +549,26 @@ mod tests {
             .join(format!("live-folder-{name}-{}", std::process::id()));
         fs::create_dir_all(&root).unwrap();
         root
+    }
+
+    struct ScopedPaths(Option<crate::core::TestScopedPaths>);
+
+    impl ScopedPaths {
+        fn begin(root: &Path) -> Self {
+            let meetings = root.join("meetings");
+            fs::create_dir_all(&meetings).unwrap();
+            Self(crate::core::set_test_scoped_paths((
+                Some(root.join("state")),
+                Some(meetings),
+                Some(root.join("peers")),
+            )))
+        }
+    }
+
+    impl Drop for ScopedPaths {
+        fn drop(&mut self) {
+            crate::core::restore_test_scoped_paths(self.0.take());
+        }
     }
 
     fn manifest(root: &Path, id: &str, status: &str, created_at_ms: i64) -> PathBuf {
@@ -760,6 +920,186 @@ mod tests {
         let lines = parse_rolling(r#"{"source":"system","speaker":42,"text":"Still here"}"#);
         assert_eq!(lines[0].text, "Still here");
         assert!(lines[0].speaker.is_none());
+    }
+
+    #[test]
+    fn absent_notes_open_empty_and_missing_folders_are_refused() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().join("meeting");
+        assert_eq!(
+            read_notes_for_edit(&folder).unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
+        fs::create_dir(&folder).unwrap();
+        let snapshot = read_notes_for_edit(&folder).unwrap();
+        assert_eq!(snapshot.text(), "");
+        assert!(snapshot.bytes.is_empty());
+        save_notes_if_unchanged(&folder, &snapshot, "first note\n").unwrap();
+        assert_eq!(fs::read(folder.join(NOTES_FILE)).unwrap(), b"first note\n");
+    }
+
+    #[test]
+    fn empty_file_presence_is_part_of_stale_comparison() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path();
+        let notes = folder.join(NOTES_FILE);
+        fs::write(&notes, b"").unwrap();
+        let present = read_notes_for_edit(folder).unwrap();
+        assert!(present.exists());
+        fs::remove_file(&notes).unwrap();
+        assert!(matches!(
+            save_notes_if_unchanged(folder, &present, "draft"),
+            Err(SaveNotesError::Stale { .. })
+        ));
+        let missing = read_notes_for_edit(folder).unwrap();
+        assert!(!missing.exists());
+        fs::write(&notes, b"").unwrap();
+        assert!(matches!(
+            save_notes_if_unchanged(folder, &missing, "draft"),
+            Err(SaveNotesError::Stale { .. })
+        ));
+    }
+
+    #[test]
+    fn captured_notes_round_trip_byte_exact() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path();
+        let captured = "  first point\n\nsecond point  \n";
+        write_notes(folder, captured).unwrap();
+        let snapshot = read_notes_for_edit(folder).unwrap();
+        assert_eq!(snapshot.text(), captured);
+        save_notes_if_unchanged(folder, &snapshot, snapshot.text()).unwrap();
+        assert_eq!(
+            fs::read(folder.join(NOTES_FILE)).unwrap(),
+            captured.as_bytes()
+        );
+    }
+
+    #[test]
+    fn imported_notes_keep_a_bom_byte_exact() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path();
+        let imported = b"\xEF\xBB\xBF  imported note\r\n\r\n";
+        fs::write(folder.join(NOTES_FILE), imported).unwrap();
+        let snapshot = read_notes_for_edit(folder).unwrap();
+        assert_eq!(snapshot.text(), "\u{feff}  imported note\r\n\r\n");
+        save_notes_if_unchanged(folder, &snapshot, snapshot.text()).unwrap();
+        assert_eq!(fs::read(folder.join(NOTES_FILE)).unwrap(), imported);
+    }
+
+    #[test]
+    fn clearing_notes_is_allowed() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path();
+        write_notes(folder, "temporary note\n").unwrap();
+        let snapshot = read_notes_for_edit(folder).unwrap();
+        save_notes_if_unchanged(folder, &snapshot, "").unwrap();
+        assert_eq!(fs::read(folder.join(NOTES_FILE)).unwrap(), b"");
+    }
+
+    #[test]
+    fn stale_notes_keep_the_draft_and_report_current_text() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path();
+        write_notes(folder, "opened text\n").unwrap();
+        let snapshot = read_notes_for_edit(folder).unwrap();
+        write_notes(folder, "current text\n").unwrap();
+        let error = save_notes_if_unchanged(folder, &snapshot, "draft text\n").unwrap_err();
+        match error {
+            SaveNotesError::Stale { current } => assert_eq!(current, "current text\n"),
+            other => panic!("expected stale notes, got {other:?}"),
+        }
+        assert_eq!(
+            fs::read(folder.join(NOTES_FILE)).unwrap(),
+            b"current text\n"
+        );
+    }
+
+    #[test]
+    fn deleted_meetings_refuse_read_and_save() {
+        let temp = tempfile::tempdir().unwrap();
+        let _scoped = ScopedPaths::begin(temp.path());
+        let id = "1800000000000-1";
+        let folder = crate::core::meetings_dir().join(id);
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join(NOTES_FILE), "kept note").unwrap();
+        let snapshot = read_notes_for_edit(&folder).unwrap();
+        let suppression = crate::core::state_dir().join("local/deleted-meeting-ids.json");
+        fs::create_dir_all(suppression.parent().unwrap()).unwrap();
+        fs::write(suppression, format!("{{\"{id}\":\"transaction\"}}")).unwrap();
+        assert_eq!(
+            read_notes_for_edit(&folder).unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
+        assert!(matches!(
+            save_notes_if_unchanged(&folder, &snapshot, "draft"),
+            Err(SaveNotesError::DeletedOrNotFound)
+        ));
+    }
+
+    #[test]
+    fn a_removed_folder_is_refused_instead_of_recreated() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().join("meeting");
+        fs::create_dir(&folder).unwrap();
+        let snapshot = read_notes_for_edit(&folder).unwrap();
+        fs::remove_dir_all(&folder).unwrap();
+        assert!(matches!(
+            save_notes_if_unchanged(&folder, &snapshot, "draft"),
+            Err(SaveNotesError::DeletedOrNotFound)
+        ));
+        assert!(!folder.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_write_is_io_and_preserves_the_current_file() {
+        use std::os::unix::fs::PermissionsExt;
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().join("meeting");
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join(NOTES_FILE), "current\n").unwrap();
+        let snapshot = read_notes_for_edit(&folder).unwrap();
+        let original = fs::metadata(&folder).unwrap().permissions();
+        let mut readonly = original.clone();
+        readonly.set_mode(0o500);
+        fs::set_permissions(&folder, readonly).unwrap();
+        let result = save_notes_if_unchanged(&folder, &snapshot, "draft\n");
+        fs::set_permissions(&folder, original).unwrap();
+        assert!(
+            matches!(result, Err(SaveNotesError::Io(_))),
+            "expected write io error, got {result:?}"
+        );
+        assert_eq!(fs::read(folder.join(NOTES_FILE)).unwrap(), b"current\n");
+    }
+
+    #[test]
+    fn oversized_notes_are_refused() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path();
+        fs::write(
+            folder.join(NOTES_FILE),
+            vec![b'a'; NOTES_MAX_BYTES as usize + 1],
+        )
+        .unwrap();
+        assert_eq!(
+            read_notes_for_edit(folder).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+    }
+
+    #[test]
+    fn invalid_utf8_notes_are_refused() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path();
+        fs::write(folder.join(NOTES_FILE), [0xff, b'a']).unwrap();
+        assert_eq!(
+            read_notes_for_edit(folder).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
     }
 
     #[test]
