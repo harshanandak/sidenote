@@ -181,8 +181,10 @@ impl Fixture {
                 &self.settings,
                 host,
                 &self.source,
-                || self.captured_ms + self.forward_ms,
-                || self.captured_ms + self.forward_ms,
+                UploadClocks {
+                    deadline_now: || self.captured_ms + self.forward_ms,
+                    wall_now: || self.captured_ms + self.forward_ms,
+                },
                 local,
             );
             drop(active);

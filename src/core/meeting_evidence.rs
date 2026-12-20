@@ -356,8 +356,10 @@ impl Collector {
                     &settings,
                     host,
                     &super::meetings_dir(),
-                    super::speech_host::monotonic_ms,
-                    || chrono::Utc::now().timestamp_millis(),
+                    UploadClocks {
+                        deadline_now: super::speech_host::monotonic_ms,
+                        wall_now: || chrono::Utc::now().timestamp_millis(),
+                    },
                     local_span_runner(),
                 );
             })
@@ -367,14 +369,19 @@ impl Collector {
 }
 
 #[cfg(windows)]
+struct UploadClocks<D, W> {
+    deadline_now: D,
+    wall_now: W,
+}
+
+#[cfg(windows)]
 fn upload_windows(
     evidence: &Path,
     data: &Path,
     settings: &Path,
     host: Option<super::speech_host::Host>,
     source: &Path,
-    deadline_now: impl Fn() -> i64,
-    wall_now: impl Fn() -> i64,
+    clocks: UploadClocks<impl Fn() -> i64, impl Fn() -> i64>,
     mut local: Option<
         impl FnMut(
             &Path,
@@ -389,6 +396,10 @@ fn upload_windows(
         meeting_router::ProviderRoute,
         speech_host::{Deadline, Progress, WorkMode, journal::Piece, upload::Upload},
     };
+    let UploadClocks {
+        deadline_now,
+        wall_now,
+    } = clocks;
     let mut config = super::Config::load_in(data)?;
     let mut routes = config
         .pipeline
