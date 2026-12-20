@@ -1068,7 +1068,18 @@ impl State {
                 id,
                 request,
                 result,
-            } => self.parts_notes_requested(&id, &request, result),
+            } => {
+                let refused = self
+                    .hex
+                    .summary_refusal
+                    .as_ref()
+                    .is_some_and(|(meeting, _)| meeting == &id);
+                self.parts_notes_requested(&id, &request, result);
+                if refused && !self.pending_notes_submissions.contains_key(&id) {
+                    self.notice
+                        .take_if(|notice| notice == super::ai_notes::SUMMARY_STARTING);
+                }
+            }
             Msg::Caps(version, r) => {
                 self.hex.caps_loading = false;
                 match r {

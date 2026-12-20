@@ -3265,7 +3265,8 @@ fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     // text box counts as typing there.
     let tasks_view = s.view == tasks::View::Tasks;
     let ask_typing = tx.focused() == Some("ask-input");
-    let focused_row = if matches!(e.key, Key::Up | Key::Down)
+    let slash = matches!(&e.key, Key::Text(t) if t == "/");
+    let focused_row = if (matches!(e.key, Key::Up | Key::Down) || slash)
         && s.selected.is_none()
         && s.page() == nav::Page::Meetings
     {
@@ -3329,7 +3330,7 @@ fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         }
         return true;
     }
-    if !typing && matches!(&e.key, Key::Text(t) if t == "/") {
+    if !typing && slash {
         if s.on_hex() {
             s.focus_search();
         } else {
