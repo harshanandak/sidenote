@@ -24,6 +24,14 @@ mod sections;
 pub(super) mod speaker_names;
 pub(super) mod transcribe_again;
 
+struct CachedSavedParts {
+    state_dir: std::path::PathBuf,
+    meeting_id: String,
+    lines: std::sync::Weak<[core::Line]>,
+    mutation_generation: u64,
+    parts: Arc<[core::meeting_parts::Part]>,
+}
+
 pub struct ReadingUi {
     pub custom: bool,
     pub tabs: bool,
@@ -33,6 +41,7 @@ pub struct ReadingUi {
     sections: std::cell::RefCell<sections::Visit>,
     transcript: std::cell::RefCell<paragraphs::ParagraphCache>,
     transcript_window: std::cell::RefCell<Option<Rc<TranscriptWindow>>>,
+    saved_parts: std::cell::RefCell<Option<Box<CachedSavedParts>>>,
     transcript_anchor: Option<(String, bool, String)>,
     pub(super) suggestions: speaker_names::Suggestions,
     naming: Option<speaker_names::Naming>,
@@ -56,12 +65,45 @@ impl ReadingUi {
             sections: Default::default(),
             transcript: Default::default(),
             transcript_window: Default::default(),
+            saved_parts: Default::default(),
             transcript_anchor: None,
             suggestions: Default::default(),
             naming: None,
             partial: partial::Preview::default(),
             window_h: std::cell::Cell::new(800.0),
         }
+    }
+
+    fn cached_saved_parts(
+        &self,
+        meeting_id: &str,
+        lines: &Arc<[core::Line]>,
+    ) -> Arc<[core::meeting_parts::Part]> {
+        let state_dir = core::state_dir();
+        let mutation_generation = core::mutation_generation();
+        let lines = Arc::downgrade(lines);
+        let mut slot = self.saved_parts.borrow_mut();
+        if let Some(cached) = slot.as_ref()
+            && cached.meeting_id == meeting_id
+            && cached.state_dir == state_dir
+            && cached.mutation_generation == mutation_generation
+            && cached.lines.ptr_eq(&lines)
+        {
+            return Arc::clone(&cached.parts);
+        }
+        let saved = core::meeting_parts::read(&state_dir, meeting_id)
+            .ok()
+            .flatten();
+        let parts: Arc<[core::meeting_parts::Part]> =
+            saved.map_or_else(Vec::new, |session| session.parts).into();
+        *slot = Some(Box::new(CachedSavedParts {
+            state_dir,
+            meeting_id: meeting_id.to_owned(),
+            lines,
+            mutation_generation,
+            parts: Arc::clone(&parts),
+        }));
+        parts
     }
 }
 
@@ -738,6 +780,7 @@ mod virtual_transcript_tests;
 struct TranscriptWindow {
     prepared: Arc<paragraphs::PreparedTranscript>,
     rows: Vec<(usize, bool)>,
+    row_keys: Vec<String>,
     shown: usize,
     words: usize,
     speakers: usize,
@@ -752,31 +795,49 @@ struct TranscriptWindow {
 impl TranscriptWindow {
     fn new(prepared: Arc<paragraphs::PreparedTranscript>, m: &Meeting, filter: String) -> Self {
         let mut rows = Vec::with_capacity(prepared.paragraphs.len());
+        let mut row_keys = Vec::with_capacity(prepared.paragraphs.len());
         let mut shown = 0;
         for (index, para) in prepared.paragraphs.iter().enumerate() {
             if para.resumed {
                 rows.push((index, true));
+                row_keys.push(format!("gap-{}", para.first));
             }
             if para.matches_filter {
                 rows.push((index, false));
+                row_keys.push(format!("line-{}", para.first));
                 shown += para.last - para.first + 1;
             }
         }
+        let same_lines = Arc::ptr_eq(&prepared.lines, &m.lines);
         let mut words = 0;
         let mut names = std::collections::HashSet::new();
+        let mut order = HashMap::new();
         for line in prepared.lines.iter() {
             words += line.text.split_whitespace().count();
             names.insert(line.who.trim());
+            if same_lines
+                && line.who != "You"
+                && !line.who.is_empty()
+                && !order.contains_key(&line.who)
+            {
+                order.insert(line.who.clone(), order.len());
+            }
         }
         names.remove("");
         let speakers = names.len();
+        let speaker_order = if same_lines {
+            order
+        } else {
+            speaker_order(&m.lines)
+        };
         Self {
             prepared,
             rows,
+            row_keys,
             shown,
             words,
             speakers,
-            speaker_order: speaker_order(&m.lines),
+            speaker_order,
             time_width: Default::default(),
             filter,
             has_time: m.timed(),
@@ -807,11 +868,8 @@ impl TranscriptWindow {
         self.time_width.set(Some((epoch, width)));
         width
     }
-    fn row_key(&self, i: usize) -> String {
-        let (index, gap) = self.rows[i];
-        let first = self.prepared.paragraphs[index].first;
-        let prefix = if gap { "gap" } else { "line" };
-        format!("{prefix}-{first}")
+    fn row_key(&self, i: usize) -> &str {
+        &self.row_keys[i]
     }
 }
 
@@ -825,18 +883,19 @@ fn transcript_rows(s: &State, m: &Meeting, p: Palette) -> (El, Rc<TranscriptWind
         String::new()
     };
     let original = s.transcript_original;
-    let parts = s
+    let saved_parts;
+    let parts = match s
         .live
         .as_ref()
         .and_then(|l| l.session.as_ref())
         .filter(|session| session.id == m.id)
-        .map(|session| Cow::Borrowed(session.parts.as_slice()))
-        .unwrap_or_else(|| {
-            let saved = core::meeting_parts::read(&core::state_dir(), &m.id)
-                .ok()
-                .flatten();
-            Cow::Owned(saved.map_or_else(Vec::new, |session| session.parts))
-        });
+    {
+        Some(session) => Cow::Borrowed(session.parts.as_slice()),
+        None => {
+            saved_parts = s.meeting_ui.cached_saved_parts(&m.id, &m.lines);
+            Cow::Borrowed(saved_parts.as_ref())
+        }
+    };
     let prepared = s.meeting_ui.transcript.borrow_mut().prepare(
         m.routed.as_ref(),
         paragraphs::TranscriptInput {
@@ -873,7 +932,6 @@ fn transcript_rows(s: &State, m: &Meeting, p: Palette) -> (El, Rc<TranscriptWind
     };
     if !window.rows.is_empty() {
         let keys = Rc::clone(&window);
-        let row_keys = Rc::clone(&window);
         let data = Rc::clone(&window);
         let anchor = Rc::clone(&window);
         let id = m.id.clone();
@@ -888,21 +946,25 @@ fn transcript_rows(s: &State, m: &Meeting, p: Palette) -> (El, Rc<TranscriptWind
                     move |_: &State, i| {
                         #[cfg(test)]
                         virtual_transcript_tests::KEYS.with(|n| n.set(n.get() + 1));
-                        keys.row_key(i).into()
+                        keys.row_key(i).to_owned().into()
                     },
                     move |_: &State, i| {
                         #[cfg(test)]
                         virtual_transcript_tests::BUILDS.with(|n| n.set(n.get() + 1));
                         let (index, gap) = data.rows[i];
                         let para = &data.prepared.paragraphs[index];
+                        let hit = highlight.is_some_and(|h| (para.first..=para.last).contains(&h));
+                        let near = tabs
+                            && highlight.is_some_and(|h| h + 1 == para.first || para.last + 1 == h);
                         rune::memo::memo(
-                            row_keys.row_key(i),
+                            data.row_key(i),
                             (
                                 (
                                     Rc::as_ptr(&data) as usize,
                                     index,
                                     gap,
-                                    highlight,
+                                    hit,
+                                    near,
                                     original,
                                     tabs,
                                 ),
@@ -946,8 +1008,16 @@ fn transcript_rows(s: &State, m: &Meeting, p: Palette) -> (El, Rc<TranscriptWind
                 .virtual_fill(rune::VirtualFill::Eager)
                 .on_visible_rows(move |s: &mut State, visible| {
                     if !visible.is_empty() {
-                        s.meeting_ui.transcript_anchor =
-                            Some((id.clone(), original, anchor.row_key(visible.start)));
+                        let next_key = anchor.row_key(visible.start);
+                        let unchanged = s.meeting_ui.transcript_anchor.as_ref().is_some_and(
+                            |(aid, aorig, akey)| {
+                                aid == &id && *aorig == original && akey == next_key
+                            },
+                        );
+                        if !unchanged {
+                            s.meeting_ui.transcript_anchor =
+                                Some((id.clone(), original, next_key.to_owned()));
+                        }
                     }
                     false
                 }),
