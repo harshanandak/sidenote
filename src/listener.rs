@@ -181,7 +181,19 @@ fn pipeline_ids(ids: &BTreeSet<String>) -> io::Result<()> {
 }
 /// App submissions carry a queue receipt. Successful script dispatch returns None.
 pub fn generate_meeting(id: &str) -> io::Result<Option<crate::core::notes::Submission>> {
-    if crate::core::notes::settings()?.engine() == crate::core::notes::Engine::App {
+    generate_meeting_with_override(id, false)
+}
+
+pub fn generate_short_meeting(id: &str) -> io::Result<Option<crate::core::notes::Submission>> {
+    generate_meeting_with_override(id, true)
+}
+
+fn generate_meeting_with_override(
+    id: &str,
+    short: bool,
+) -> io::Result<Option<crate::core::notes::Submission>> {
+    let settings = crate::core::notes::settings()?;
+    if settings.engine() == crate::core::notes::Engine::App {
         if crate::core::meeting_router::jobs::notes_enabled(&crate::core::state_dir())?
             && let Some(meeting) = crate::core::meeting_parts::read(&crate::core::state_dir(), id)?
         {
@@ -191,12 +203,26 @@ pub fn generate_meeting(id: &str) -> io::Result<Option<crate::core::notes::Submi
             }
             crate::core::meeting_router::jobs::start_worker().map_err(io::Error::other)?;
         }
+        if short {
+            let admission = crate::core::notes::queue::enqueue_short(
+                &crate::core::state_dir(),
+                id,
+                &crate::core::notes::settings()?,
+            )?;
+            return Ok(Some(crate::core::notes::Submission {
+                admission,
+                wake: crate::core::notes::queue::start_worker(),
+            }));
+        }
         crate::core::notes::submit(id, crate::core::notes::Request::TryAgain).map(Some)
     } else if crate::core::notes::settings()?.engine() == crate::core::notes::Engine::Off {
         Err(io::Error::other("Notes are off"))
     } else {
         crate::core::meeting_parts::prepare_script_update(&crate::core::state_dir(), id)?;
         pipeline(Some(id))?;
+        if short {
+            crate::core::recording_guard::keep_in(&crate::core::state_dir(), id)?;
+        }
         Ok(None)
     }
 }

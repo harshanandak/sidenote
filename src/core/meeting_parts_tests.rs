@@ -50,8 +50,19 @@ fn multipart_admission_skips_short_input_until_explicitly_kept() {
         recording_guard::receipt(root, id),
         recording_guard::Eligibility::Short
     );
-    recording_guard::keep_in(root, id).unwrap();
-    assert!(matches!(submit(), Admission::Queued(_)));
+    let mut settings = NotesSettings {
+        engine: "off".into(),
+        helper: Some(notes::Helper::Codex),
+        enabled_at_ms: Some(1),
+        ..NotesSettings::default()
+    };
+    assert!(queue::enqueue_short(root, id, &settings).is_err());
+    assert!(!recording_guard::is_kept(root, id));
+    settings.engine = "app".into();
+    assert!(matches!(
+        queue::enqueue_short(root, id, &settings).unwrap(),
+        Admission::Queued(_)
+    ));
     assert!(recording_guard::is_kept(root, id));
     assert_eq!(
         fs::read_to_string(folder.join("transcript.ndjson"))

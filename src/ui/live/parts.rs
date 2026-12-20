@@ -1364,6 +1364,9 @@ impl State {
     }
 
     pub(in crate::ui) fn generate_short_notes(&mut self, id: &str) {
+        if !crate::ui::notes_status::short_override(self, id) {
+            return;
+        }
         if self.hex_stop_pending() || self.pending_notes_submissions.contains_key(id) {
             return;
         }
@@ -1428,11 +1431,10 @@ impl State {
                 let pending = Arc::downgrade(&submission);
                 if !self.live_work(move || {
                     let result = (if anyway {
-                        core::recording_guard::keep_in(&root, &meeting)
+                        sidenote::listener::generate_short_meeting(&meeting)
                     } else {
-                        Ok(())
+                        sidenote::listener::generate_meeting(&meeting)
                     })
-                    .and_then(|()| sidenote::listener::generate_meeting(&meeting))
                     .map_err(|_| {
                         use sidenote::hex_engine::{CompatibilityReason, HexError};
                         HexError::unsupported(CompatibilityReason::NotesRequestUnavailable)
@@ -1651,14 +1653,27 @@ mod left_out_tests {
         assert!(!state.pending_notes_submissions.contains_key(&id));
         assert!(state.hex.notes_error.is_none());
         assert_eq!(state.live.as_ref().unwrap().phase, Phase::Making);
+        state.ai_notes.settings = Some(core::notes::NotesSettings {
+            engine: "off".into(),
+            ..Default::default()
+        });
+        assert!(!crate::ui::notes_status::short_override(&state, &id));
+        state.generate_short_notes(&id);
+        assert!(work.try_recv().is_err());
+        assert!(!core::recording_guard::is_kept(&root, &id));
+        state.ai_notes.settings = Some(core::notes::NotesSettings {
+            engine: "app".into(),
+            ..Default::default()
+        });
         let view = |s: &State, _: &mut rune::Cx<State>| {
-            crate::ui::notes_status::multipart_banner(
+            let banner = crate::ui::notes_status::multipart_banner(
                 s,
                 s.live.as_ref().unwrap().session.as_ref().unwrap(),
                 crate::ui::theme::palette(false),
             )
-            .unwrap()
-            .element
+            .unwrap();
+            assert!(banner.generates);
+            banner.element
         };
         let mut rt = rune::Runtime::new(state, view, (360.0, 480.0), rune::Env::default());
         rt.frame(0.0);
