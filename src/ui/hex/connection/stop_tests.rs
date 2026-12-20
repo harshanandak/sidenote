@@ -1348,6 +1348,7 @@ fn shutdown_after_expired_stop_releases_controls_and_preserves_recovery() {
 
 #[cfg(windows)]
 fn summary_fixture() -> (Fixture, State) {
+    use sidenote::core::recording_guard::{MIN_DURATION_MS, MIN_WORDS};
     use sidenote::core::{self, meeting_parts};
     use std::fs;
 
@@ -1359,12 +1360,12 @@ fn summary_fixture() -> (Fixture, State) {
         fs::create_dir_all(&folder).unwrap();
         fs::write(
             folder.join("manifest.json"),
-            r#"{"status":"complete","duration_ms":1000}"#,
+            json!({"status":"complete","duration_ms":MIN_DURATION_MS}).to_string(),
         )
         .unwrap();
         fs::write(
             folder.join("transcript.ndjson"),
-            r#"{"start_ms":0,"end_ms":1000,"text":"Synthetic part","source":"microphone"}"#,
+            json!({"start_ms":0,"end_ms":MIN_DURATION_MS,"text":"Synthetic ".repeat(MIN_WORDS),"source":"microphone"}).to_string(),
         )
         .unwrap();
     }
