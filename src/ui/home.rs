@@ -409,7 +409,12 @@ fn active_projects(s: &State, p: Palette) -> Option<El> {
     }
     let mut body = col().gap(roles::SECTION_GAP);
     if !s.areas.has_projects_snapshot() {
-        body = body.child(roles::SMALL.wrap("Loading projects...", p.faint));
+        let status = if s.areas.refresh_pending || s.areas.refresh_generation == 0 {
+            "Loading projects..."
+        } else {
+            "Projects unavailable. Try reloading."
+        };
+        body = body.child(roles::SMALL.wrap(status, p.faint));
     } else {
         let mut entries = project_entries(s)
             .into_iter()
@@ -1427,13 +1432,19 @@ mod tests {
                 .any(|e| e.text.as_deref() == Some("Vendor pilot"))
         );
     }
-    fn assert_no_project_count(rt: &rune::Runtime<State>) {
+    fn assert_project_status(rt: &rune::Runtime<State>, expected: &str) {
         assert!(rt.find("home-active-projects").is_some());
-        assert!(
-            rt.elements()
-                .iter()
-                .any(|e| e.text.as_deref() == Some("Loading projects..."))
-        );
+        for status in [
+            "Loading projects...",
+            "Projects unavailable. Try reloading.",
+        ] {
+            assert_eq!(
+                rt.elements()
+                    .iter()
+                    .any(|e| e.text.as_deref() == Some(status)),
+                status == expected
+            );
+        }
         assert!(rt.find("home-projects-tile").is_none());
     }
     #[test]
@@ -1493,12 +1504,12 @@ mod tests {
             assert!(s.areas.refresh_pending);
         });
         settle(&mut rt);
-        assert_no_project_count(&rt);
+        assert_project_status(&rt, "Loading projects...");
         settle_areas(&mut rt);
         settle_memory(&mut rt);
         rt.update(|s, _| assert!(s.areas.error.is_some()));
         settle(&mut rt);
-        assert_no_project_count(&rt);
+        assert_project_status(&rt, "Projects unavailable. Try reloading.");
         std::fs::write(&device, serde_json::to_vec(&saved_device).unwrap()).unwrap();
         rt.update(|s, _| s.refresh_areas());
         settle(&mut rt);
@@ -1513,7 +1524,7 @@ mod tests {
             return;
         }
         let mut rt = projects_home(true, false);
-        assert_no_project_count(&rt);
+        assert_project_status(&rt, "Loading projects...");
         let root = sidenote::core::state_dir();
         rt.update(|s, _| {
             assert!(s.areas.refresh_pending && s.areas.error.is_none());
@@ -1525,7 +1536,10 @@ mod tests {
             );
         });
         settle(&mut rt);
-        assert_no_project_count(&rt);
+        assert_project_status(&rt, "Projects unavailable. Try reloading.");
+        rt.update(|s, _| s.areas.error = None);
+        settle(&mut rt);
+        assert_project_status(&rt, "Projects unavailable. Try reloading.");
         std::fs::rename(root.join("device.lock"), root.join("blocked-device-lock")).unwrap();
         for error in [
             None,
@@ -1547,6 +1561,11 @@ mod tests {
             });
             settle(&mut rt);
             assert_project_count(&rt);
+            assert!(
+                rt.elements()
+                    .iter()
+                    .any(|e| e.text.as_deref() == Some("1 meetings · 0 open"))
+            );
         }
         isolated_process::acknowledge_pass();
     }
