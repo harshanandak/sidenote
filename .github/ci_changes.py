@@ -68,7 +68,7 @@ def classify(paths, event_name, event):
     # The surviving main push's diff can omit changes from a replaced pending run.
     main_push = event_name == "push" and event.get("ref") == "refs/heads/main"
     kept = {p for p in paths if p in RUST_KEPT_FILES or p.startswith(RUST_KEPT_PREFIXES)}
-    run_all = main_push or workflow or bool(paths - (docs | relay | tools | rust))
+    run_all = main_push or event_name == "merge_group" or workflow or bool(paths - (docs | relay | tools | rust))
     # Only known UI paths may use the reduced matrix. Other assets may be core inputs.
     force_full = force_full_matrix(event_name, event)
     run_rust = force_full or run_all or bool(rust | kept)
@@ -85,7 +85,10 @@ def changed_jobs():
     event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
     event_name = os.environ["GITHUB_EVENT_NAME"]
     push = event_name == "push"
-    before = event["before"] if push else git("rev-parse", "HEAD^1").decode().strip()
+    if event_name == "merge_group":
+        before = event["merge_group"]["base_sha"]
+    else:
+        before = event["before"] if push else git("rev-parse", "HEAD^1").decode().strip()
     if push and (not before.strip("0") or subprocess.run(
         ["git", "cat-file", "-e", before + "^{commit}"], capture_output=True
     ).returncode):
@@ -114,6 +117,9 @@ def self_test():
     docs = {"docs/design.md", "CODE_OF_CONDUCT.md", "CONTRIBUTING.md"}
     main_pr = {"pull_request": {"base": {"ref": "main"}}}
     main_push = {"ref": "refs/heads/main"}
+    group = classify(docs, "merge_group", {})
+    check_full(group)
+    assert group["tools"] and group["relay"] and group["asr"], group
     for paths in [docs, *({path} for path in docs)]:
         result = classify(paths, "pull_request", main_pr)
         assert result["docs_only"], result
