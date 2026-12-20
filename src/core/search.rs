@@ -293,3 +293,8 @@ impl Iterator for SearchQuery<'_> {
 #[cfg(test)]
 mod index_tests;
 pub mod worker;
+
+mod grouped;
+pub use grouped::*;
+#[cfg(test)]
+mod grouped_tests;
