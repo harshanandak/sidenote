@@ -218,6 +218,12 @@ mod tests {
                     s.meeting_ui.tabs = tabs;
                 });
                 settle(&mut rt);
+                let (mut field, mut focus) = (field, focus);
+                if tabs {
+                    let pane = rt.presented("meeting-pane").expect("meeting-pane").0;
+                    field[0] = pane[0] + (pane[2] - field[2]) / 2.0;
+                    focus[0] = field[0] - wrap_lead;
+                }
                 bounds(&rt, "ask-field", field);
                 let (x, y) = rt.find("ask-input").unwrap();
                 rt.pointer_move(x, y);
