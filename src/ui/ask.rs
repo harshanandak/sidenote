@@ -1189,7 +1189,14 @@ fn prompt_choices(s: &State, p: Palette, shown: usize, menu: &mut AskMenu) {
                 s.open_hex();
                 s.hex.section = super::hex::Section::PromptLibrary;
                 super::scene_scroll(s, "agent-instructions");
-                tx.return_focus("agent-instructions", tx.by_keys());
+                let focus_key = if super::prompt_library::single_pane(s)
+                    && s.ai_notes.library.selected.is_some()
+                {
+                    "prompt-back"
+                } else {
+                    "prompt-row-meeting-summary"
+                };
+                tx.focus_when_shown(focus_key, tx.by_keys());
             }),
     );
 }
@@ -2461,11 +2468,7 @@ fn overlay_at(
     };
     let layer_pad = if open { 4.0 } else { 0.0 };
     let layer_bottom_pad = if reading.is_some() { layer_pad } else { 0.0 };
-    let chip_row_height = if open && s.ask_open {
-        42.0 - layer_bottom_pad
-    } else {
-        0.0
-    };
+    let chip_row_height = if open { 42.0 - layer_bottom_pad } else { 0.0 };
     let wrap_radius = if open { 28.0 } else { ASK_HEIGHT / 2.0 };
     let motion = motion_policy(s);
     let field = row()

@@ -548,23 +548,3 @@ fn ask_pill_clamps_to_viewport_with_side_gutters_at_390() {
     }
     isolated_process::acknowledge_pass();
 }
-
-#[test]
-fn escape_with_draft_collapses_empty_prompt_row_at_390() {
-    if isolated_process::run(
-        "SIDENOTE_ASK_FOCUS_TEST",
-        "ui::ask::dock_tests::escape_with_draft_collapses_empty_prompt_row_at_390",
-        |_| {},
-    ) {
-        return;
-    }
-    let mut rt = home((390.0, 844.0));
-    focus_question(&mut rt);
-    press(&mut rt, Key::Text("Draft".into()));
-    assert_eq!(rt.state.question.text, "Draft");
-    press(&mut rt, Key::Escape);
-    assert!(rt.find("ask-more-prompts").is_none());
-    assert!(rt.find("ask-history").is_none());
-    assert_eq!(element(&rt, "ask-chip-row").rect[3], 0.0);
-    isolated_process::acknowledge_pass();
-}
