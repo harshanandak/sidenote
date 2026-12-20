@@ -104,6 +104,21 @@ pub struct PanelInputs {
 
 pub type RowId = (String, usize);
 
+#[derive(Clone)]
+pub(super) struct TaskIdentity {
+    stable_id: String,
+    text: String,
+}
+
+impl From<&TaskItem> for TaskIdentity {
+    fn from(task: &TaskItem) -> Self {
+        Self {
+            stable_id: task.stable_id.clone(),
+            text: task.task.clone(),
+        }
+    }
+}
+
 type TickKey = (String, String, usize);
 
 fn tick_key(task: &TaskItem) -> TickKey {
@@ -1173,10 +1188,20 @@ impl State {
 
     /// Opens a task in the panel and selects its row.
     pub fn open_task(&mut self, id: &str, index: usize) -> bool {
+        self.open_task_matching(id, index, None)
+    }
+
+    pub(super) fn open_task_matching(
+        &mut self,
+        id: &str,
+        index: usize,
+        expected: Option<TaskIdentity>,
+    ) -> bool {
         let same = matches!(&self.tasks.panel, Some(Panel::Task((old, old_index))) if old == id && *old_index == index);
         self.open_task_timed(
             id,
             index,
+            expected,
             if !same {
                 super::Operation::new(super::TimedAction::TaskDetails)
             } else {
@@ -1189,6 +1214,7 @@ impl State {
         &mut self,
         id: &str,
         index: usize,
+        expected: Option<TaskIdentity>,
         timing: super::Operation,
     ) -> bool {
         if self.keep_task_draft() {
@@ -1198,18 +1224,19 @@ impl State {
             return false;
         }
         self.tasks.reveal_cleared(id, index);
-        let Some(title) = self.tasks.item(id, index).map(|t| t.task.clone()) else {
+        let Some(item) = self.tasks.item(id, index).filter(|t| {
+            expected
+                .as_ref()
+                .is_none_or(|e| t.stable_id == e.stable_id && t.task == e.text)
+        }) else {
             if self.areas.refresh_pending {
-                self.areas.open_task_after_refresh = Some((id.into(), index));
+                self.areas.open_task_after_refresh = Some((id.into(), index, expected));
                 self.task_detail_response_time = Some(timing);
             }
             return false;
         };
-        let display = self
-            .tasks
-            .item(id, index)
-            .map(|item| shown_title(self, item).to_string())
-            .unwrap_or_else(|| title.clone());
+        let title = item.task.clone();
+        let display = shown_title(self, item).to_string();
         let t = &mut self.tasks;
         t.rename = None;
         t.close_menus();
