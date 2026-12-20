@@ -1184,11 +1184,19 @@ fn prompt_choices(s: &State, p: Palette, shown: usize, menu: &mut AskMenu) {
     menu.item(
         ask_menu_row("All prompts", p, None)
             .key("ask-options-all-prompts")
-            .on_press(|s: &mut State| {
+            .on_press(|s: &mut State, tx: &mut rune::Tx| {
                 s.ask_settings.scope_open = false;
                 s.open_hex();
                 s.hex.section = super::hex::Section::PromptLibrary;
                 super::scene_scroll(s, "agent-instructions");
+                let focus_key = if super::prompt_library::single_pane(s)
+                    && s.ai_notes.library.selected.is_some()
+                {
+                    "prompt-back"
+                } else {
+                    "prompt-row-meeting-summary"
+                };
+                tx.focus_when_shown(focus_key, tx.by_keys());
             }),
     );
 }
