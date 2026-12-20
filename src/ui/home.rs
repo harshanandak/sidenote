@@ -402,18 +402,23 @@ fn tasks_card(
     overview_card("home-needs-you", "Needs you", Some(open), p).child(body)
 }
 
+fn project_status(s: &State) -> Option<&'static str> {
+    if s.areas.has_projects_snapshot() {
+        None
+    } else if s.areas.refresh_failed {
+        Some("Projects unavailable. Try reloading.")
+    } else {
+        Some("Loading projects...")
+    }
+}
+
 fn active_projects(s: &State, p: Palette) -> Option<El> {
     use super::projects_page::{project_dot_color, project_entries};
     if !s.config.features.projects {
         return None;
     }
     let mut body = col().gap(roles::SECTION_GAP);
-    if !s.areas.has_projects_snapshot() {
-        let status = if s.areas.refresh_pending || s.areas.refresh_generation == 0 {
-            "Loading projects..."
-        } else {
-            "Projects unavailable. Try reloading."
-        };
+    if let Some(status) = project_status(s) {
         body = body.child(roles::SMALL.wrap(status, p.faint));
     } else {
         let mut entries = project_entries(s)
@@ -680,7 +685,7 @@ fn content(
                     tasks_fp,
                     teams_fp,
                     nav_fp,
-                    s.areas.has_projects_snapshot(),
+                    project_status(s),
                     t.today,
                     s.areas.catalog_revision.as_str(),
                     !s.check.dates.is_empty(),
@@ -1548,8 +1553,12 @@ mod tests {
             if error.is_some() {
                 std::fs::write(root.join("device.json"), "invalid").unwrap();
             }
+            rt.update(|s, _| s.refresh_areas());
+            settle(&mut rt);
+            if error.is_none() {
+                assert_project_status(&rt, "Loading projects...");
+            }
             rt.update(|s, _| {
-                s.refresh_areas();
                 wait_for_areas(s);
                 assert_eq!(s.areas.error.as_deref(), error);
                 let id = super::super::projects_page::project_entries(s)

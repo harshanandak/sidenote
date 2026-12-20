@@ -40,6 +40,7 @@ pub struct AreaUi {
     pub generation: u64,
     pub refresh_generation: u64,
     pub refresh_pending: bool,
+    pub(super) refresh_failed: bool,
     pub refresh_again: bool,
     pub alias_names: std::collections::BTreeSet<String>,
     pub own_device: String,
@@ -110,6 +111,7 @@ impl State {
         }
         self.areas.refresh_generation += 1;
         self.areas.refresh_pending = true;
+        self.areas.refresh_failed = false;
         let generation = self.areas.refresh_generation;
         let has_snapshot = self.areas.has_snapshot;
         let mutation_generation = core::mutation_generation();
@@ -347,6 +349,7 @@ impl State {
             });
         if result.is_err() {
             self.areas.refresh_pending = false;
+            self.areas.refresh_failed = true;
             self.task_detail_response_time = None;
             super::response_time::failed(std::mem::take(&mut self.tasks_response_time));
             if self.areas.error.is_none() || self.areas.error_is_refresh {
@@ -493,6 +496,7 @@ impl State {
                 return;
             }
             self.areas.refresh_pending = false;
+            self.areas.refresh_failed = result.is_err();
         } else {
             if generation != self.areas.generation {
                 return;
