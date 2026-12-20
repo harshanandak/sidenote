@@ -335,6 +335,7 @@ impl State {
                 live.stopped = Some(Instant::now());
             }
         }
+        let recording_start = start;
         let start = start.or_else(|| live.session.as_ref().and_then(|m| m.pending_start_ms));
         {
             if confirmed
@@ -367,7 +368,7 @@ impl State {
             && !live.start_failed
             && let Some(m) = &mut live.session
             && matches!(
-                m.adopt_part(&root, &hex, active_id.as_deref(), true),
+                m.adopt_part_with_start(&root, &hex, active_id.as_deref(), true, recording_start),
                 Ok(true)
             )
         {
