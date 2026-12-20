@@ -33,6 +33,7 @@ fn with_capabilities<F: Future<Output = ()>>(
     let meetings = root.path().join("meetings");
     let peers = root.path().join("peers");
     let folder = meetings.join("100-1");
+    fs::create_dir_all(&state).unwrap();
     fs::create_dir_all(&folder).unwrap();
     fs::create_dir(&peers).unwrap();
     fs::write(
@@ -52,7 +53,7 @@ fn with_capabilities<F: Future<Output = ()>>(
     .unwrap();
     fs::write(
         folder.join("english-transcript.md"),
-        "[00:00:01] Speaker: Secret transcript canary phrase\n",
+        "[00:00:01.000] Speaker (English): Secret transcript canary phrase\n",
     )
     .unwrap();
     let grants = state.join("local/mcp/clients.json");
@@ -128,6 +129,17 @@ impl Client {
     async fn denied(&self, request: Request<Body>) {
         let body = self.send(request, StatusCode::UNAUTHORIZED).await;
         assert_eq!(&body[..], b"MCP_REQUEST_REJECTED");
+    }
+
+    async fn call_tool(&self, name: &str, arguments: Value) -> Value {
+        let mut body = params();
+        body["name"] = json!(name);
+        body["arguments"] = arguments;
+        let mut request = self.modern("tools/call", body);
+        request
+            .headers_mut()
+            .insert(NAME, HeaderValue::from_str(name).unwrap());
+        self.result(request).await
     }
 
     async fn rpc(&self, request: Request<Body>, status: StatusCode) -> Value {
@@ -301,53 +313,90 @@ fn proposals_only_grant_denies_reads_and_queues_pending_task_proposal() {
             .collect();
         assert_eq!(names, vec!["propose_task"]);
 
-        let mut call_body = params();
-        call_body["name"] = json!("get_meeting");
-        call_body["arguments"] = json!({"id": "100-1"});
-        let denied = client.result(client.modern("tools/call", call_body)).await;
+        let denied = client.call_tool("get_meeting", json!({"id": "100-1"})).await;
         assert_eq!(denied["isError"], true);
 
-        let mut propose = params();
-        propose["name"] = json!("propose_task");
-        propose["arguments"] = json!({"title": "Send notes", "reason": "Action item"});
-        let queued = client.result(client.modern("tools/call", propose)).await;
+        let cited_denied = client
+            .call_tool(
+                "propose_task",
+                json!({
+                    "title": "Follow up",
+                    "reason": "Testing oracle refusal",
+                    "source_meeting_id": "100-1"
+                }),
+            )
+            .await;
+        assert_eq!(cited_denied["isError"], true);
+
+        let queued = client
+            .call_tool(
+                "propose_task",
+                json!({"title": "Send notes", "reason": "Action item"}),
+            )
+            .await;
         assert_ne!(queued["isError"], true);
-        let structured = &queued["structuredContent"]["data"];
-        assert_eq!(structured["status"], "pending");
-        assert_eq!(structured["reviewRequired"], true);
-        let stored = crate::core::task_proposals::TaskProposalStore::new(client.state)
+        let structured = &queued["structuredContent"];
+        assert_eq!(structured["warnings"], json!([]));
+        assert_eq!(structured["data"]["status"], "pending");
+        assert_eq!(structured["data"]["reviewRequired"], true);
+        let stored = crate::core::task_proposals::TaskProposalStore::new(client.state.clone())
             .load()
             .unwrap();
         assert_eq!(stored.len(), 1);
+        assert!(!client.state.join("tasks.json").exists());
+        assert!(!client.state.join("task-overrides.json").exists());
     });
 }
 
 #[test]
 fn meetings_read_without_transcripts_read_never_leaks_transcript() {
     with_capabilities(&["meetings:read"], |client| async move {
-        let mut fetch_body = params();
-        fetch_body["name"] = json!("fetch");
-        fetch_body["arguments"] = json!({"id": "meeting:100-1"});
-        let fetched = client.result(client.modern("tools/call", fetch_body)).await;
+        let list = client.result(client.modern("tools/list", params())).await;
+        let mut names: Vec<_> = list["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|tool| tool["name"].as_str())
+            .collect();
+        names.sort();
+        assert_eq!(
+            names,
+            vec!["get_meeting", "list_meetings", "search_meetings"]
+        );
+
+        let fetched = client.call_tool("get_meeting", json!({"id": "100-1"})).await;
+        assert_ne!(fetched["isError"], true);
+        assert!(fetched["structuredContent"]["data"].get("tasks").is_none());
         assert!(
             !fetched
                 .to_string()
                 .contains("Secret transcript canary phrase")
         );
 
-        let mut details_body = params();
-        details_body["name"] = json!("get_meeting");
-        details_body["arguments"] = json!({"id": "100-1", "parts": ["transcript"]});
-        let details = client
-            .result(client.modern("tools/call", details_body))
-            .await;
-        assert_eq!(details["isError"], true);
+        for (name, args) in [
+            ("get_meeting", json!({"id": "100-1", "parts": ["transcript"]})),
+            ("get_meeting", json!({"id": "100-1", "parts": ["tasks"]})),
+            ("fetch", json!({"id": "meeting:100-1"})),
+            ("card", json!({"kind": "meeting", "id": "100-1"})),
+            ("search", json!({"query": "Secret transcript canary"})),
+            ("list_tasks", json!({})),
+            ("list_teams", json!({})),
+            ("get_memory", json!({"scope": "records"})),
+            ("list_projects", json!({})),
+            ("get_daily_check", json!({"date": "2026-11-13"})),
+            ("propose_task", json!({"title": "No", "reason": "No"})),
+            ("propose_memory", json!({"text": "No", "reason": "No"})),
+            (
+                "transcript_slice",
+                json!({"id": "100-1", "from_ms": 0, "to_ms": 60000}),
+            ),
+        ] {
+            let reply = client.call_tool(name, args).await;
+            assert_eq!(reply["isError"], true, "{name} must be denied");
+        }
 
-        let mut search_body = params();
-        search_body["name"] = json!("search_meetings");
-        search_body["arguments"] = json!({"query": "Secret transcript canary"});
         let searched = client
-            .result(client.modern("tools/call", search_body))
+            .call_tool("search_meetings", json!({"query": "Secret transcript canary"}))
             .await;
         assert_eq!(
             searched["structuredContent"]["data"]["items"]
@@ -356,25 +405,32 @@ fn meetings_read_without_transcripts_read_never_leaks_transcript() {
                 .len(),
             0
         );
+    });
+}
 
-        let mut entity_search = params();
-        entity_search["name"] = json!("search");
-        entity_search["arguments"] = json!({"query": "Secret transcript canary"});
-        let found = client
-            .result(client.modern("tools/call", entity_search))
+#[test]
+fn transcripts_read_allows_transcript_slice_only() {
+    with_capabilities(&["transcripts:read"], |client| async move {
+        let list = client.result(client.modern("tools/list", params())).await;
+        let names: Vec<_> = list["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|tool| tool["name"].as_str())
+            .collect();
+        assert_eq!(names, vec!["transcript_slice"]);
+
+        let reply = client
+            .call_tool(
+                "transcript_slice",
+                json!({"id": "100-1", "from_ms": 0, "to_ms": 60000}),
+            )
             .await;
-        assert_eq!(
-            found["structuredContent"]["data"]["items"]
-                .as_array()
-                .unwrap()
-                .len(),
-            0
+        assert_ne!(reply["isError"], true);
+        assert!(
+            reply
+                .to_string()
+                .contains("Secret transcript canary phrase")
         );
-
-        let mut slice = params();
-        slice["name"] = json!("transcript_slice");
-        slice["arguments"] = json!({"id": "100-1", "from_ms": 0, "to_ms": 60000});
-        let sliced = client.result(client.modern("tools/call", slice)).await;
-        assert_eq!(sliced["isError"], true);
     });
 }

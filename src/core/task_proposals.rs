@@ -83,7 +83,7 @@ impl TaskProposalStore {
     }
 
     pub fn load(&self) -> io::Result<Vec<PendingTaskProposal>> {
-        let bytes = match store_io::read_bounded(&self.path(), MAX_STORE_BYTES) {
+        let bytes = match store_io::read_bounded(&self.path(), MAX_STORE_BYTES as u64) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(error) => return Err(error),

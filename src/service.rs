@@ -148,9 +148,10 @@ pub fn configure(args: &[OsString]) -> Result<(), &'static str> {
     ROLE.set(role).map_err(|_| "DEVICE_CONFIG_FAILED")?;
     HEADLESS.store(
         role != DeviceRole::Full
-            && args
-                .iter()
-                .any(|a| a == "--server" || a == "serve" || a == "--listen" || a == "--mcp"),
+            && (is_serve_command(args)
+                || args
+                    .iter()
+                    .any(|a| a == "--server" || a == "--listen" || a == "--mcp")),
         Ordering::Release,
     );
     Ok(())
@@ -177,11 +178,23 @@ fn role_or_full(result: std::io::Result<DeviceRole>, report: impl FnOnce()) -> D
     })
 }
 
+pub fn is_serve_command(args: &[OsString]) -> bool {
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        if matches!(
+            arg.to_str(),
+            Some("--data-dir" | "--meetings-dir" | "--peers-dir" | "--device-role")
+        ) {
+            iter.next();
+            continue;
+        }
+        return arg == "serve";
+    }
+    false
+}
+
 pub fn requested(args: &[OsString]) -> bool {
-    if args
-        .iter()
-        .any(|a| a == "--server" || a == "serve" || a == "--listen")
-    {
+    if is_serve_command(args) || args.iter().any(|a| a == "--server" || a == "--listen") {
         return true;
     }
     // Persisted roles apply to ordinary launch, leaving explicit one-shot commands usable.
@@ -688,5 +701,27 @@ mod tests {
             );
         }
         assert!(serde_json::from_str::<DeviceRole>("\"unknown\"").is_err());
+    }
+
+    #[test]
+    fn serve_command_ignores_option_values_and_other_commands() {
+        let args = |items: &[&str]| items.iter().map(OsString::from).collect::<Vec<_>>();
+        assert!(is_serve_command(&args(&["serve"])));
+        assert!(is_serve_command(&args(&["--data-dir", "/abs/data", "serve"])));
+        assert!(is_serve_command(&args(&[
+            "--device-role",
+            "server",
+            "serve",
+        ])));
+        assert!(!is_serve_command(&args(&["--data-dir", "serve"])));
+        assert!(!is_serve_command(&args(&[
+            "--mcp-access",
+            "grant",
+            "serve",
+            "/abs/token",
+            "all",
+        ])));
+        assert!(!is_serve_command(&args(&["--mcp", "--scope", "meeting:serve"])));
+        assert!(!is_serve_command(&args(&["tools", "list"])));
     }
 }

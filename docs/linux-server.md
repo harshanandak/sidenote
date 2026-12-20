@@ -41,11 +41,14 @@ sidenote --mcp-access revoke NAME
 Scoped session grants default to proposals-only (`tasks:propose`) with a 1-hour TTL
 (maximum 24 hours). Explicit capabilities are `meetings:read`, `transcripts:read` and
 `tasks:propose`. Unknown capabilities, missing expiry, elapsed expiry, and revoked tokens
-fail closed on both discovery and invocation. Without `transcripts:read`, `transcript_slice`
-and `get_meeting` transcript parts are denied, `fetch` omits raw transcripts, and search
-excludes transcript bodies. `tasks:propose` queues pending proposals via `propose_task`
-without mutating live tasks or mapping to `propose_memory`. Host, runner, credential and
-admin configuration are never exposed over MCP. Speech grants (`grant NAME /abs/path speech`
+fail closed on both discovery and invocation. `meetings:read` allows meeting-only tools
+(`list_meetings`, `search_meetings`, `get_meeting` without `tasks` or `transcript` parts,
+and `meeting://` resources). Without `transcripts:read`, `transcript_slice` and
+`get_meeting` transcript parts are denied, `fetch` is denied on `meetings:read`, and
+`search_meetings` excludes transcript and task bodies. `tasks:propose` queues pending
+proposals via `propose_task` without mutating live tasks, exposing catalog warnings or
+meeting existence, or mapping to `propose_memory`. Host, runner, credential and admin
+configuration are never exposed over MCP. Speech grants (`grant NAME /abs/path speech`
 and `revoke NAME speech`) remain separate and reject scope, capability and TTL options.
 
 `--device-role full|server|hub` updates the device-local `device.json` while preserving

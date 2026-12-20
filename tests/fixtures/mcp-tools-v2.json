@@ -1548,5 +1548,115 @@
       "type": "object"
     },
     "title": "Fetch one search result"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": false,
+      "title": "Propose a task for review"
+    },
+    "description": "Queue a task proposal for the user to review in Sidenote. Never creates or modifies tasks automatically. Repeating the same proposal returns the same id and status.",
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "description": {
+          "description": "Optional details, at most 4000 UTF-8 bytes.",
+          "maxLength": 4000,
+          "type": "string"
+        },
+        "due": {
+          "description": "Optional due date.",
+          "maxLength": 64,
+          "type": "string"
+        },
+        "owner": {
+          "description": "Optional suggested owner.",
+          "maxLength": 200,
+          "type": "string"
+        },
+        "project": {
+          "description": "Optional suggested project.",
+          "maxLength": 200,
+          "type": "string"
+        },
+        "reason": {
+          "description": "Why this task should be added, at most 2000 UTF-8 bytes.",
+          "maxLength": 2000,
+          "minLength": 1,
+          "type": "string"
+        },
+        "source_meeting_id": {
+          "description": "Optional meeting id obtained from search/list.",
+          "type": "string"
+        },
+        "title": {
+          "description": "Proposed task title, at most 500 UTF-8 bytes.",
+          "maxLength": 500,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "title",
+        "reason"
+      ],
+      "type": "object"
+    },
+    "name": "propose_task",
+    "outputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "data": {
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "reviewRequired": {
+              "type": "boolean"
+            },
+            "status": {
+              "enum": [
+                "pending",
+                "accepted",
+                "rejected"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "status",
+            "reviewRequired"
+          ],
+          "type": "object"
+        },
+        "notes": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "warnings": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "data",
+        "warnings",
+        "notes",
+        "truncated"
+      ],
+      "type": "object"
+    },
+    "title": "Propose a task for review"
   }
 ]

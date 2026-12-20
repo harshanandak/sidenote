@@ -194,25 +194,6 @@ pub fn catalog() -> Vec<ToolSpec> {
             ),
         ),
         definition(
-            "propose_task",
-            "Propose a task for review",
-            "Queue a task proposal for the user to review in Sidenote. Never creates or modifies tasks automatically. Repeating the same proposal returns the same id and status.",
-            object(
-                json!({"title":{"type":"string","minLength":1,"maxLength":500,"description":"Proposed task title, at most 500 UTF-8 bytes."},
-                "reason":{"type":"string","minLength":1,"maxLength":2000,"description":"Why this task should be added, at most 2000 UTF-8 bytes."},
-                "description":{"type":"string","maxLength":4000,"description":"Optional details, at most 4000 UTF-8 bytes."},
-                "source_meeting_id":string("Optional meeting id obtained from search/list."),
-                "due":{"type":"string","maxLength":64,"description":"Optional due date."},
-                "owner":{"type":"string","maxLength":200,"description":"Optional suggested owner."},
-                "project":{"type":"string","maxLength":200,"description":"Optional suggested project."}}),
-                &["title", "reason"],
-            ),
-            object(
-                json!({"id":{"type":"string"},"status":{"type":"string","enum":["pending","accepted","rejected"]},"reviewRequired":{"type":"boolean"}}),
-                &["id", "status", "reviewRequired"],
-            ),
-        ),
-        definition(
             "transcript_slice",
             "Read a transcript slice",
             "Read one meeting's transcript lines inside a millisecond range, optionally one speaker. Returns at_ms, speaker, text and a [[<id>@hh:mm:ss]] citation per line. Loads only the requested meeting. Use get_meeting metadata for duration before slicing.",
@@ -271,6 +252,25 @@ pub fn catalog() -> Vec<ToolSpec> {
                 json!({"id":{"type":"string"},"kind":{"type":"string"},"title":{"type":"string"},
                     "uri":{"type":"string"},"text":{"type":"string"},"card":{"type":"object"},"revision":{"type":"string"}}),
                 &["id", "kind", "text"],
+            ),
+        ),
+        definition(
+            "propose_task",
+            "Propose a task for review",
+            "Queue a task proposal for the user to review in Sidenote. Never creates or modifies tasks automatically. Repeating the same proposal returns the same id and status.",
+            object(
+                json!({"title":{"type":"string","minLength":1,"maxLength":500,"description":"Proposed task title, at most 500 UTF-8 bytes."},
+                "reason":{"type":"string","minLength":1,"maxLength":2000,"description":"Why this task should be added, at most 2000 UTF-8 bytes."},
+                "description":{"type":"string","maxLength":4000,"description":"Optional details, at most 4000 UTF-8 bytes."},
+                "source_meeting_id":string("Optional meeting id obtained from search/list."),
+                "due":{"type":"string","maxLength":64,"description":"Optional due date."},
+                "owner":{"type":"string","maxLength":200,"description":"Optional suggested owner."},
+                "project":{"type":"string","maxLength":200,"description":"Optional suggested project."}}),
+                &["title", "reason"],
+            ),
+            object(
+                json!({"id":{"type":"string"},"status":{"type":"string","enum":["pending","accepted","rejected"]},"reviewRequired":{"type":"boolean"}}),
+                &["id", "status", "reviewRequired"],
             ),
         ),
     ]

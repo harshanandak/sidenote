@@ -54,6 +54,7 @@ impl Grant {
     pub(crate) fn capabilities(&self) -> Option<&BTreeSet<meetings_tools::Capability>> {
         self.capabilities.as_ref()
     }
+    #[cfg(test)]
     pub(crate) fn expires_at_ms(&self) -> Option<i64> {
         self.expires_at_ms
     }

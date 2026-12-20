@@ -151,8 +151,7 @@ impl Capability {
         match tool {
             "propose_task" => caps.contains(&Self::TasksPropose),
             "transcript_slice" => caps.contains(&Self::TranscriptsRead),
-            "list_meetings" | "search_meetings" | "get_meeting" | "list_tasks" | "list_teams"
-            | "get_memory" | "list_projects" | "get_daily_check" | "card" | "search" | "fetch" => {
+            "list_meetings" | "search_meetings" | "get_meeting" => {
                 caps.contains(&Self::MeetingsRead)
             }
             _ => false,
@@ -867,11 +866,11 @@ mod tests {
                 "list_projects",
                 "get_daily_check",
                 "propose_memory",
-                "propose_task",
                 "transcript_slice",
                 "card",
                 "search",
                 "fetch",
+                "propose_task",
             ]
         );
     }

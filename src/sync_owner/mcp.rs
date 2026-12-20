@@ -246,10 +246,19 @@ mod tests {
         )
         .unwrap();
         let names: Vec<_> = listed.iter().filter_map(|t| t["name"].as_str()).collect();
-        assert!(names.iter().all(|n| *n == "propose_task"));
+        assert_eq!(names, vec!["propose_task"]);
         for denied in [
             "get_meeting",
             "search_meetings",
+            "list_meetings",
+            "list_tasks",
+            "list_teams",
+            "get_memory",
+            "list_projects",
+            "get_daily_check",
+            "card",
+            "search",
+            "fetch",
             "transcript_slice",
             "propose_memory",
             "unknown_tool",
@@ -273,5 +282,39 @@ mod tests {
             )
             .is_err()
         );
+
+        let meetings_only = Access::scoped(ToolScope::AllMeetings)
+            .with_capabilities(std::collections::BTreeSet::from([Capability::MeetingsRead]));
+        let listed: Vec<Value> = serde_json::from_value(
+            dispatch("tools", json!({}), false, Some(meetings_only.clone())).unwrap(),
+        )
+        .unwrap();
+        let mut names: Vec<_> = listed.iter().filter_map(|t| t["name"].as_str()).collect();
+        names.sort();
+        assert_eq!(names, vec!["get_meeting", "list_meetings", "search_meetings"]);
+        for denied in [
+            "list_tasks",
+            "list_teams",
+            "get_memory",
+            "list_projects",
+            "get_daily_check",
+            "card",
+            "search",
+            "fetch",
+            "transcript_slice",
+            "propose_task",
+            "propose_memory",
+            "unknown_tool",
+        ] {
+            assert!(
+                dispatch(
+                    "call",
+                    json!({"name": denied, "arguments": {}}),
+                    false,
+                    Some(meetings_only.clone()),
+                )
+                .is_err()
+            );
+        }
     }
 }

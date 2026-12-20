@@ -670,7 +670,7 @@ impl ToolBackend for LocalBackend {
             ToolRequest::Search(a) => search_rows(&a, access),
             ToolRequest::Fetch(a) => fetch_data(&a, access),
         }?;
-        if !matches!(access.scope, ToolScope::AllMeetings) {
+        if !matches!(access.scope, ToolScope::AllMeetings) || access.capabilities.is_some() {
             let (BackendResponse::Data { warnings, .. } | BackendResponse::Rows { warnings, .. }) =
                 &mut response;
             warnings.clear();
@@ -1558,8 +1558,10 @@ fn meetings_rows(a: &meetings_tools::Filter, access: &Access) -> ToolResult<Back
             match &query {
                 Some(q) => {
                     let mut task_hits = HashMap::new();
-                    for hit in index.search(q, &[Kind::Task]).map_err(sql)? {
-                        task_hits.entry(hit.row.parent).or_insert(hit.body);
+                    if access.capabilities.is_none() {
+                        for hit in index.search(q, &[Kind::Task]).map_err(sql)? {
+                            task_hits.entry(hit.row.parent).or_insert(hit.body);
+                        }
                     }
                     let meeting_hits = index
                         .search_filtered(q, &[Kind::Meeting], access.allows_transcripts())
@@ -1623,6 +1625,9 @@ fn meetings_rows(a: &meetings_tools::Filter, access: &Access) -> ToolResult<Back
                 .search_hit_filtered(query, access.allows_transcripts())
                 .map(|hit| hit.snippet.text)
                 .or_else(|| {
+                    if access.capabilities.is_some() {
+                        return None;
+                    }
                     catalog
                         .tasks
                         .iter()
@@ -1671,15 +1676,22 @@ fn meetings_rows(a: &meetings_tools::Filter, access: &Access) -> ToolResult<Back
 
 fn meeting_data(a: &meetings_tools::GetMeeting, access: &Access) -> ToolResult<BackendResponse> {
     let parts = a.parts.clone().unwrap_or_else(|| {
-        vec![
-            "summary".into(),
-            "decisions".into(),
-            "tasks".into(),
-            "metadata".into(),
-        ]
+        if access.capabilities.is_some() {
+            vec!["summary".into(), "decisions".into(), "metadata".into()]
+        } else {
+            vec![
+                "summary".into(),
+                "decisions".into(),
+                "tasks".into(),
+                "metadata".into(),
+            ]
+        }
     });
     if parts.is_empty() {
         return Err("parts must contain at least one part.".into());
+    }
+    if access.capabilities.is_some() && parts.iter().any(|part| part == "tasks") {
+        return Err("MCP_ACCESS_DENIED".into());
     }
     if !access.allows_transcripts() && parts.iter().any(|part| part == "transcript") {
         return Err("MCP_ACCESS_DENIED".into());
@@ -2219,11 +2231,20 @@ fn propose_task_data(
 ) -> ToolResult<BackendResponse> {
     let mut warnings = Vec::new();
     if let Some(id) = &a.source_meeting_id {
+        if access.capabilities.is_some() && !access.allows_tool("get_meeting") {
+            return Err("MCP_ACCESS_DENIED".into());
+        }
         let missing = "Source meeting not found. Search for a valid id or omit source_meeting_id.";
         if ask_scope_of(&access.scope).is_some() {
             let catalog = Catalog::load()?;
             warnings = catalog.warnings.clone();
-            let authorized = authorize(access, &catalog)?;
+            let authorized = authorize(access, &catalog).map_err(|_| {
+                if access.capabilities.is_some() {
+                    ToolError::new("MCP_ACCESS_DENIED")
+                } else {
+                    ToolError::new("Scope unavailable.")
+                }
+            })?;
             if !catalog.meetings.iter().any(|m| m.id == *id)
                 || authorized.as_ref().is_some_and(|auth| !auth.meeting(id))
             {
@@ -2237,7 +2258,10 @@ fn propose_task_data(
             }
         }
     } else if ask_scope_of(&access.scope).is_some() {
-        authorize(access, &Catalog::load()?)?;
+        authorize(access, &Catalog::load()?).map_err(|_| ToolError::new("MCP_ACCESS_DENIED"))?;
+    }
+    if access.capabilities.is_some() {
+        warnings.clear();
     }
     let draft = super::task_proposals::TaskProposalDraft {
         title: a.title.trim().into(),

@@ -70,7 +70,6 @@ static BENCH_ALLOCATOR: bench_alloc::Counting = bench_alloc::Counting;
 fn unavailable_in_stable(args: &[std::ffi::OsString]) -> Option<&str> {
     const DEV_FLAGS: &[&str] = &[
         "--server",
-        "serve",
         "--speech-worker",
         "--speech-port",
         "--sync-control",
@@ -86,6 +85,9 @@ fn unavailable_in_stable(args: &[std::ffi::OsString]) -> Option<&str> {
         .any(|pair| pair[0] == "--device-role" && (pair[1] == "server" || pair[1] == "hub"))
     {
         return Some("Server or hub mode");
+    }
+    if sidenote::service::is_serve_command(args) {
+        return Some("serve");
     }
     args.iter()
         .filter_map(|arg| arg.to_str())
