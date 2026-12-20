@@ -975,15 +975,38 @@ fn compact_store(
         });
     }
     inputs.sort_by(|a, b| a.journal.id.cmp(&b.journal.id));
-    let count_trigger = inputs.len() >= COMPACT_FILES;
     let current_bytes = inputs.iter().map(|input| input.bytes).sum::<u64>();
-    let byte_trigger = current_bytes >= COMPACT_BYTES;
-    if inputs.is_empty() || !force && !count_trigger && !byte_trigger {
-        return Ok(own_files(&inputs));
+    let total_inputs = inputs.len();
+    let max = inputs
+        .iter()
+        .map(|input| input.journal.id.as_str())
+        .max()
+        .map(str::to_owned);
+    let (deferred_inputs, compactable_inputs): (Vec<_>, Vec<_>) =
+        inputs.into_iter().partition(|input| {
+            trust.is_some()
+                && input.journal.version == 2
+                && input
+                    .journal
+                    .changes
+                    .iter()
+                    .any(|change| check_v3_change_time(change.at).is_err())
+        });
+    let count_trigger = compactable_inputs.len() >= COMPACT_FILES;
+    let compactable_bytes = compactable_inputs
+        .iter()
+        .map(|input| input.bytes)
+        .sum::<u64>();
+    let byte_trigger = compactable_bytes >= COMPACT_BYTES;
+    if compactable_inputs.is_empty() || !force && !count_trigger && !byte_trigger {
+        let mut kept = own_files(&deferred_inputs);
+        kept.extend(own_files(&compactable_inputs));
+        kept.sort_by(|a, b| a.id.cmp(&b.id).then_with(|| a.path.cmp(&b.path)));
+        return Ok(kept);
     }
     let mut by_key: BTreeMap<Key, Vec<(CompactOrder, Change)>> = BTreeMap::new();
     let mut sources = BTreeSet::new();
-    for input in &inputs {
+    for input in &compactable_inputs {
         sources.extend(input.journal.sources.iter().cloned());
         for (index, change) in input.journal.changes.iter().enumerate() {
             by_key.entry(change.key.clone()).or_default().push((
@@ -1038,11 +1061,7 @@ fn compact_store(
     .len();
     let cap = super::file_reads::JOURNAL_MAX as usize;
     let mut prepared = Vec::new();
-    let clock = trust.is_some().then(clock_nanos).transpose()?;
-    for (_order, mut change) in selected {
-        if let Some(now) = clock {
-            change.at = normalize_seed_time(change.at, now);
-        }
+    for (_order, change) in selected {
         let bytes = serde_json::to_vec(&change)?.len();
         if shell + bytes > cap {
             return Err(invalid("A state change exceeds the journal limit"));
@@ -1084,12 +1103,8 @@ fn compact_store(
         };
         chunks[index].add_source(source, bytes);
     }
-    let max = inputs
-        .iter()
-        .map(|input| input.journal.id.as_str())
-        .max()
-        .ok_or_else(|| invalid("Missing device journal"))?;
-    let mut next = u128::from_str_radix(max, 16).map_err(|_| invalid("Invalid device journal"))?;
+    let max = max.ok_or_else(|| invalid("Missing device journal"))?;
+    let mut next = u128::from_str_radix(&max, 16).map_err(|_| invalid("Invalid device journal"))?;
     let mut publications = Vec::new();
     for mut plan in chunks {
         next = next
@@ -1132,12 +1147,15 @@ fn compact_store(
         .iter()
         .map(|(_, _, bytes)| bytes.len() as u64)
         .sum::<u64>();
-    let useful = count_trigger && publications.len() * 2 <= inputs.len()
-        || byte_trigger && compacted_bytes <= current_bytes - current_bytes / 4;
+    let useful = count_trigger && publications.len() * 2 <= compactable_inputs.len()
+        || byte_trigger && compacted_bytes <= compactable_bytes - compactable_bytes / 4;
     let recoverable = other_bytes + current_bytes + compacted_bytes <= super::file_reads::STORE_MAX
-        && inputs.len() + publications.len() < super::file_reads::ENTRIES_MAX;
+        && total_inputs + publications.len() < super::file_reads::ENTRIES_MAX;
     if !recoverable || !force && !useful {
-        return Ok(own_files(&inputs));
+        let mut kept = own_files(&deferred_inputs);
+        kept.extend(own_files(&compactable_inputs));
+        kept.sort_by(|a, b| a.id.cmp(&b.id).then_with(|| a.path.cmp(&b.path)));
+        return Ok(kept);
     }
     for (path, _, bytes) in publications.iter().rev() {
         store_io::publish(path, bytes)?;
@@ -1151,7 +1169,7 @@ fn compact_store(
         }
     }
     let mut kept = None;
-    for input in &inputs {
+    for input in &compactable_inputs {
         match fs::remove_file(&input.path) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => kept = Some(error),
             _ => {}
@@ -1161,14 +1179,18 @@ fn compact_store(
     if let Some(error) = kept {
         return Err(error);
     }
-    Ok(publications
-        .into_iter()
-        .map(|(path, journal, bytes)| OwnJournalFile {
-            path,
-            id: journal.id,
-            bytes: bytes.len() as u64,
-        })
-        .collect())
+    let mut result = own_files(&deferred_inputs);
+    result.extend(
+        publications
+            .into_iter()
+            .map(|(path, journal, bytes)| OwnJournalFile {
+                path,
+                id: journal.id,
+                bytes: bytes.len() as u64,
+            }),
+    );
+    result.sort_by(|a, b| a.id.cmp(&b.id).then_with(|| a.path.cmp(&b.path)));
+    Ok(result)
 }
 
 struct Session {
@@ -5129,6 +5151,130 @@ mod tests {
         assert!(!compacted.is_empty());
         let (reopened, degraded) = load_report::<super::super::Saved>(root.path(), "all.json")?;
         assert!(!degraded && reopened.checked.contains("pre-fix-seed"));
+        Ok(())
+    }
+
+    #[test]
+    fn compaction_preserves_winner_with_competing_far_future_v2_seeds() -> io::Result<()> {
+        let (a, b) = (tempfile::tempdir()?, tempfile::tempdir()?);
+        let a_id = DeviceSettings::load_in(a.path())?.id;
+        let b_id = DeviceSettings::load_in(b.path())?.id;
+        let future_winner = clock_nanos()? + 1200 * 86_400 * 1_000_000_000;
+        let future_loser = future_winner - 86_400 * 1_000_000_000;
+        let key = vec!["checked".into(), "competing".into()];
+        let write_v2 =
+            |root: &Path, device: &str, id: u128, at: u64, val: &str| -> io::Result<PathBuf> {
+                let mut j = Journal {
+                    version: 2,
+                    workspace_id: None,
+                    device: device.into(),
+                    id: format!("{id:032x}"),
+                    store: "all.json".into(),
+                    changes: vec![Change {
+                        key: key.clone(),
+                        at,
+                        value: Some(json!(val)),
+                    }],
+                    sources: BTreeSet::new(),
+                    checksum: String::new(),
+                    signature: None,
+                };
+                j.checksum = j.checksum()?;
+                let path = root
+                    .join("state")
+                    .join(device)
+                    .join(hash(b"all.json"))
+                    .join(format!("{id:032x}.json"));
+                store_io::publish(&path, &j.bytes()?)?;
+                Ok(path)
+            };
+        let a_v2 = write_v2(a.path(), &a_id, 1, future_winner, "winner-a")?;
+        let _b_v2 = write_v2(a.path(), &b_id, 1, future_loser, "loser-b")?;
+
+        let _ = super::super::workspace_trust::enroll(a.path())?;
+        let before = read_view(a.path(), "all.json", &a_id)?;
+        assert_eq!(
+            before.items.get(&key).and_then(|r| r.value.as_ref()),
+            Some(&json!("winner-a"))
+        );
+
+        let _ = compact_store(a.path(), "all.json", &a_id, 0, true, |_| Ok(()))?;
+        assert!(a_v2.exists());
+
+        let after = read_view(a.path(), "all.json", &a_id)?;
+        assert_eq!(
+            after.items.get(&key).and_then(|r| r.value.as_ref()),
+            Some(&json!("winner-a"))
+        );
+        let (reopened, degraded) = load_report::<super::super::Saved>(a.path(), "all.json")?;
+        assert!(!degraded);
+        assert!(reopened.checked.contains("winner-a"));
+        assert!(!reopened.checked.contains("loser-b"));
+        Ok(())
+    }
+
+    #[test]
+    fn compaction_defers_far_future_v2_journal_and_compacts_other_journals() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let own = DeviceSettings::load_in(root.path())?.id;
+        let folder = root.path().join("state").join(&own).join(hash(b"all.json"));
+        fs::create_dir_all(&folder)?;
+        let future_at = clock_nanos()? + 1200 * 86_400 * 1_000_000_000;
+        let mut far_v2 = Journal {
+            version: 2,
+            workspace_id: None,
+            device: own.clone(),
+            id: format!("{:032x}", 1),
+            store: "all.json".into(),
+            changes: vec![Change {
+                key: vec!["checked".into(), "deferred-future".into()],
+                at: future_at,
+                value: Some(json!("deferred-future")),
+            }],
+            sources: BTreeSet::new(),
+            checksum: String::new(),
+            signature: None,
+        };
+        far_v2.checksum = far_v2.checksum()?;
+        let far_path = folder.join(format!("{}.json", far_v2.id));
+        store_io::publish(&far_path, &far_v2.bytes()?)?;
+
+        let mut normal_paths = Vec::new();
+        for id in 2..=3_u128 {
+            let mut j = Journal {
+                version: 2,
+                workspace_id: None,
+                device: own.clone(),
+                id: format!("{id:032x}"),
+                store: "all.json".into(),
+                changes: vec![Change {
+                    key: vec!["checked".into(), format!("normal-{id}")],
+                    at: 10 + id as u64,
+                    value: Some(json!(format!("normal-{id}"))),
+                }],
+                sources: BTreeSet::new(),
+                checksum: String::new(),
+                signature: None,
+            };
+            j.checksum = j.checksum()?;
+            let path = folder.join(format!("{}.json", j.id));
+            store_io::publish(&path, &j.bytes()?)?;
+            normal_paths.push(path);
+        }
+
+        let _ = super::super::workspace_trust::enroll(root.path())?;
+        let compacted = compact_store(root.path(), "all.json", &own, 0, true, |_| Ok(()))?;
+        assert!(far_path.exists());
+        for path in &normal_paths {
+            assert!(!path.exists());
+        }
+        assert_eq!(compacted.len(), 2);
+
+        let (reopened, degraded) = load_report::<super::super::Saved>(root.path(), "all.json")?;
+        assert!(!degraded);
+        assert!(reopened.checked.contains("deferred-future"));
+        assert!(reopened.checked.contains("normal-2"));
+        assert!(reopened.checked.contains("normal-3"));
         Ok(())
     }
 
