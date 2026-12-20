@@ -539,6 +539,13 @@ impl State {
             Ok(Some(submission)) if submission.admission != core::notes::Admission::Skipped => {
                 self.apply_notes_admission(id, submission);
             }
+            Ok(Some(_))
+                if core::recording_guard::receipt(&self.store.root, id)
+                    == core::recording_guard::Eligibility::Short =>
+            {
+                self.hex.notes_error.take_if(|(meeting, _)| meeting == id);
+                self.request_refresh();
+            }
             _ => {
                 self.parts_notes_failed(
                     id,
@@ -1356,14 +1363,32 @@ impl State {
         self.generate_meeting_notes(m.clone(), live.generate_after_pause);
     }
 
-    fn generate_meeting_notes(&mut self, mut prepared: Meeting, retry: bool) -> bool {
+    pub(in crate::ui) fn generate_short_notes(&mut self, id: &str) {
+        if self.hex_stop_pending() || self.pending_notes_submissions.contains_key(id) {
+            return;
+        }
+        if let Ok(Some(meeting)) = meeting_parts::read(&core::state_dir(), id)
+            && meeting.phase == SavedPhase::Ended
+            && meeting.parts.len() > 1
+            && core::recording_guard::receipt(&core::state_dir(), id)
+                == core::recording_guard::Eligibility::Short
+        {
+            self.submit_parts_notes(meeting, true, true);
+        }
+    }
+
+    fn generate_meeting_notes(&mut self, prepared: Meeting, retry: bool) -> bool {
+        self.submit_parts_notes(prepared, retry, false)
+    }
+
+    fn submit_parts_notes(&mut self, mut prepared: Meeting, retry: bool, anyway: bool) -> bool {
         if self.updates.applying {
             return false;
         }
         let root = core::state_dir();
         let id = prepared.id.clone();
         let unprepared = prepared.requested_parts != prepared.parts.len();
-        let preparation = if prepared.phase != SavedPhase::Ended || unprepared {
+        let preparation = if anyway || prepared.phase != SavedPhase::Ended || unprepared {
             self.hex.parts_notice.take_if(|(meeting, _)| meeting == &id);
             super::super::recording_end::close_lost_meeting_parts(self, &prepared);
             prepared.prepare_notes_leaving_out(&root, &core::meetings_dir(), true)
@@ -1402,7 +1427,13 @@ impl State {
                 let submission = Arc::new(());
                 let pending = Arc::downgrade(&submission);
                 if !self.live_work(move || {
-                    let result = sidenote::listener::generate_meeting(&meeting).map_err(|_| {
+                    let result = (if anyway {
+                        core::recording_guard::keep_in(&root, &meeting)
+                    } else {
+                        Ok(())
+                    })
+                    .and_then(|()| sidenote::listener::generate_meeting(&meeting))
+                    .map_err(|_| {
                         use sidenote::hex_engine::{CompatibilityReason, HexError};
                         HexError::unsupported(CompatibilityReason::NotesRequestUnavailable)
                     });
@@ -1591,6 +1622,58 @@ mod left_out_tests {
         state.live = Some(live);
         state.selected = Some(meeting.id.clone());
         (state, meeting)
+    }
+
+    #[test]
+    fn skipped_short_meeting_shows_the_override_instead_of_an_engine_failure() {
+        let _scope = crate::test_paths::scoped();
+        let (mut state, meeting) = state_with_paused_meeting();
+        write_part(FIRST, "complete", None);
+        write_part(SECOND, "complete", None);
+        let work = state.capture_live_work();
+        let id = meeting.id.clone();
+        assert!(state.generate_meeting_notes(meeting, true));
+        drop(work.try_recv().unwrap());
+        let root = core::state_dir();
+        assert_eq!(
+            core::recording_guard::eligibility(&root, &meeting_parts::inputs(&root), &id).unwrap(),
+            core::recording_guard::Eligibility::Short
+        );
+        let request = state.pending_notes_submissions[&id].0.clone();
+        state.parts_notes_requested(
+            &id,
+            &request,
+            Ok(Some(core::notes::Submission {
+                admission: core::notes::Admission::Skipped,
+                wake: Ok(()),
+            })),
+        );
+        assert!(!state.pending_notes_submissions.contains_key(&id));
+        assert!(state.hex.notes_error.is_none());
+        assert_eq!(state.live.as_ref().unwrap().phase, Phase::Making);
+        let view = |s: &State, _: &mut rune::Cx<State>| {
+            crate::ui::notes_status::multipart_banner(
+                s,
+                s.live.as_ref().unwrap().session.as_ref().unwrap(),
+                crate::ui::theme::palette(false),
+            )
+            .unwrap()
+            .element
+        };
+        let mut rt = rune::Runtime::new(state, view, (360.0, 480.0), rune::Env::default());
+        rt.frame(0.0);
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.text.as_deref() == Some("Too short for notes"))
+        );
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.label.as_deref() == Some("Generate notes anyway"))
+        );
+        rt.update(|s, _| s.generate_short_notes(&id));
+        assert!(work.try_recv().is_ok());
     }
 
     #[test]

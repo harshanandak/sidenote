@@ -321,6 +321,13 @@ fn phase_banner(s: &State, id: &str, phase: Phase, p: Palette) -> Option<El> {
         label
     };
     let action = match phase {
+        Phase::Short if session(s, id).is_some_and(|m| m.parts.len() > 1) => {
+            let id = id.to_owned();
+            Some(
+                button("Generate notes anyway", "notes-state-anyway", p)
+                    .on_press(move |s: &mut State| s.generate_short_notes(&id)),
+            )
+        }
         Phase::Off => Some(
             button("Meeting summary settings", "notes-state-settings", p)
                 .on_press(State::open_ai_notes),

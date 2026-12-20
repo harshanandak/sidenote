@@ -660,6 +660,14 @@ pub(crate) fn enqueue_request(
     {
         return Ok(Admission::Skipped);
     }
+    if matches!(mode, Some(Request::MakeNotes | Request::TryAgain))
+        && meetings == core::meeting_parts::inputs(root)
+        && core::meeting_parts::read(root, id)?.is_some_and(|m| m.parts.len() > 1)
+        && core::recording_guard::eligibility(root, meetings, id)?
+            == core::recording_guard::Eligibility::Short
+    {
+        return Ok(Admission::Skipped);
+    }
     let _update_activity = crate::updates::activity(crate::updates::ActivityKind::NotesEnqueue)?;
     let source = core::meeting_parts::source(root, meetings, id);
     let meetings = source.as_path();

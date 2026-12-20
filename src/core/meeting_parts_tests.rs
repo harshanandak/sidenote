@@ -19,6 +19,87 @@ fn guard2_automatic(root: &Path, source: &Path, id: &str) -> io::Result<Option<A
     queue::enqueue_request(root, source, id, None, &settings, false)
         .map(|admission| (admission != Admission::Skipped).then_some(admission))
 }
+#[test]
+fn multipart_admission_skips_short_input_until_explicitly_kept() {
+    use crate::core::{notes, recording_guard};
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let hex = root.join("hex");
+    let mut meeting = guard2_recording(root, &hex);
+    meeting.pause(root).unwrap();
+    let folder = meeting.prepare_notes(root, &hex).unwrap();
+    let id = &meeting.id;
+    let submit = || {
+        queue::enqueue_request(
+            root,
+            &inputs(root),
+            id,
+            Some(notes::Request::TryAgain),
+            &NotesSettings {
+                helper: Some(notes::Helper::Codex),
+                enabled_at_ms: Some(1),
+                ..NotesSettings::default()
+            },
+            false,
+        )
+        .unwrap()
+    };
+    assert_eq!(submit(), Admission::Skipped);
+    assert!(notes::status_record(root, id).is_none());
+    assert_eq!(
+        recording_guard::receipt(root, id),
+        recording_guard::Eligibility::Short
+    );
+    recording_guard::keep_in(root, id).unwrap();
+    assert!(matches!(submit(), Admission::Queued(_)));
+    assert!(recording_guard::is_kept(root, id));
+    assert_eq!(
+        fs::read_to_string(folder.join("transcript.ndjson"))
+            .unwrap()
+            .lines()
+            .count(),
+        2
+    );
+    assert_eq!(
+        notes::status_record(root, id).unwrap().request,
+        Some(notes::Request::TryAgain)
+    );
+}
+
+#[test]
+fn long_multipart_admission_needs_no_override() {
+    use crate::core::{notes, recording_guard};
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let hex = root.join("hex");
+    let mut meeting = guard2_recording(root, &hex);
+    for part in &meeting.parts {
+        let row = serde_json::json!({"start_ms":0,"end_ms":19000,"text":"synthetic words ".repeat(10),"source":"microphone"});
+        fs::write(
+            hex.join(&part.id).join("transcript.ndjson"),
+            row.to_string(),
+        )
+        .unwrap();
+    }
+    meeting.pause(root).unwrap();
+    meeting.prepare_notes(root, &hex).unwrap();
+    let admission = queue::enqueue_request(
+        root,
+        &inputs(root),
+        &meeting.id,
+        Some(notes::Request::TryAgain),
+        &NotesSettings {
+            helper: Some(notes::Helper::Codex),
+            enabled_at_ms: Some(1),
+            ..NotesSettings::default()
+        },
+        false,
+    )
+    .unwrap();
+    assert!(matches!(admission, Admission::Queued(_)));
+    assert!(!recording_guard::is_kept(root, &meeting.id));
+}
+
 fn named_part(hex: &Path, id: &str, name: &str, start: u64) {
     let folder = hex.join(id);
     let mut manifest = crate::core::speakers::manifest(&folder).unwrap();
