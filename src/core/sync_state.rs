@@ -1318,20 +1318,21 @@ pub(super) fn stamps(root: &Path, store: &str) -> io::Result<BTreeMap<Key, u64>>
     Ok(stamps_and_removals(root, store)?.0)
 }
 
-/// `stamps`, plus when each removed `checked` item was removed (its tombstone). Removed items
-/// never appear in the first map, so checked state read from it stays unchanged.
+/// Present stamps and the latest untick. Relay tombstones retain only a hashed task identity.
 pub(super) fn stamps_and_removals(
     root: &Path,
     store: &str,
-) -> io::Result<(BTreeMap<Key, u64>, BTreeMap<Key, u64>)> {
+) -> io::Result<(BTreeMap<Key, u64>, Option<u64>)> {
     let session = Session::open_mode(root, store, true)?;
-    let removed: BTreeMap<Key, u64> = session
+    let mut removed = session
         .view
         .items
         .iter()
-        .filter(|(k, r)| r.value.is_none() && k.first().is_some_and(|f| f == "checked"))
-        .map(|(k, r)| (k.clone(), r.at & !(1 << 63)))
-        .collect();
+        .filter(|(k, r)| {
+            r.value.is_none() && matches!(k.as_slice(), [field, _] if field == "checked")
+        })
+        .map(|(_, r)| r.at & !(1 << 63))
+        .max();
     let mut out: BTreeMap<_, _> = session
         .view
         .items
@@ -1344,7 +1345,9 @@ pub(super) fn stamps_and_removals(
     {
         let prior = out.clone();
         out.retain(|k, _| k.first().is_none_or(|k| k != "checked"));
-        for (key, at) in preview.check_stamps(store)? {
+        let relay = preview.check_stamps(store)?;
+        removed = removed.max(relay.last_removal);
+        for (key, at) in relay.present {
             out.insert(
                 key.clone(),
                 at.unwrap_or_else(|| prior.get(&key).copied().unwrap_or(0)),

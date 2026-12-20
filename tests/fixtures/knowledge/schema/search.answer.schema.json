@@ -114,6 +114,53 @@
               "maximum": 7
             },
             "uniqueItems": true
+          },
+          "captures": {
+            "description": "The primary identifies the group. Cite, speaker and time describe the recording that matched.",
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "primary_capture_ref",
+              "also_recorded_by"
+            ],
+            "properties": {
+              "primary_capture_ref": {
+                "type": "string",
+                "maxLength": 256,
+                "pattern": "^meeting:[A-Za-z0-9._~-]+$"
+              },
+              "also_recorded_by": {
+                "type": "array",
+                "maxItems": 16,
+                "uniqueItems": true,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "recorder_ref",
+                    "capture_ref",
+                    "uri"
+                  ],
+                  "properties": {
+                    "recorder_ref": {
+                      "type": "string",
+                      "maxLength": 256,
+                      "pattern": "^[^\\s]+$"
+                    },
+                    "capture_ref": {
+                      "type": "string",
+                      "maxLength": 256,
+                      "pattern": "^meeting:[A-Za-z0-9._~-]+$"
+                    },
+                    "uri": {
+                      "type": "string",
+                      "maxLength": 258,
+                      "pattern": "^meeting://[A-Za-z0-9._~-]+$"
+                    }
+                  }
+                }
+              }
+            }
           }
         }
       }
@@ -143,6 +190,13 @@
           "items": {
             "type": "string"
           }
+        },
+        "index_age_ms": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
         }
       }
     },
@@ -174,6 +228,13 @@
           }
         }
       }
+    },
+    "next_cursor": {
+      "description": "Opaque continuation for this batch. Omit when there is no next page.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512,
+      "pattern": "^[A-Za-z0-9_-]+$"
     }
   },
   "allOf": [

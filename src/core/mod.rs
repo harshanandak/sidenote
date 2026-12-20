@@ -60,6 +60,7 @@ pub mod notes;
 pub mod orgs;
 mod paths;
 pub(crate) use paths::ReadOnlyScope;
+pub mod personal_notes;
 pub mod project_merge;
 pub mod project_meta;
 pub mod prompt_library;
