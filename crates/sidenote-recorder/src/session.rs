@@ -3847,7 +3847,7 @@ mod tests {
         assert!(cuts.len() >= 2, "the fixture must produce chunks: {cuts:?}");
         let audio = &full_audio;
         let chunk_count = cuts.len();
-        let inactivity_timeout = Duration::from_secs(1);
+        let watchdog = Duration::from_secs(10);
 
         let release = Arc::new((Mutex::new(false), Condvar::new()));
         let (factory_started_sender, factory_started) = mpsc::channel();
@@ -3874,7 +3874,7 @@ mod tests {
                 Ok(Box::new(FakeTranscriber) as Box<dyn Transcriber>)
             }),
         );
-        recorder.transcription_join_timeout = inactivity_timeout;
+        recorder.transcription_join_timeout = watchdog;
         let recorder = Arc::new(recorder);
         let id = recorder
             .start(&StartRequest {
@@ -3885,7 +3885,7 @@ mod tests {
             })
             .unwrap();
         factory_started
-            .recv_timeout(Duration::from_secs(10))
+            .recv_timeout(watchdog)
             .expect("the transcription factory to start");
         {
             let progress = {
@@ -3896,13 +3896,16 @@ mod tests {
                 }
             };
             let mut progress_state = lock(&progress.state);
-            let load_age = inactivity_timeout + Duration::from_secs(1);
-            progress_state.factory_started_at = Instant::now()
+            let load_age = recorder.transcription_join_timeout + Duration::from_secs(1);
+            assert!(load_age < LOAD_TIMEOUT);
+            let now = Instant::now();
+            progress_state.test_now = Some(now);
+            progress_state.factory_started_at = now
                 .checked_sub(load_age)
                 .expect("the test clock must represent a load older than the inactivity budget");
         }
         exhausted
-            .recv_timeout(Duration::from_secs(10))
+            .recv_timeout(watchdog)
             .expect("capture to deliver every fixture packet while the factory is blocked");
 
         let (stop_sender, stop_done) = mpsc::channel();
@@ -3914,12 +3917,12 @@ mod tests {
             })
         };
         capture_dropped
-            .recv_timeout(Duration::from_secs(10))
+            .recv_timeout(watchdog)
             .expect("stop to end capture while the factory is blocked");
         *lock(&release.0) = true;
         release.1.notify_all();
         let report = stop_done
-            .recv_timeout(Duration::from_secs(10))
+            .recv_timeout(watchdog)
             .expect("stop to finish after the factory is released")
             .unwrap();
         stopper.join().unwrap();

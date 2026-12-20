@@ -143,14 +143,15 @@ impl StateStore {
             super::sync_state::stamps_and_removals(&self.root, &format!("{id}.json"))?;
         Ok(present
             .into_iter()
-            .chain(removed)
             .filter_map(|(key, at)| match key.as_slice() {
-                [field, _] if field == "checked" && at > 0 => i64::try_from(at)
-                    .ok()
-                    .map(chrono::DateTime::from_timestamp_nanos),
+                [field, _] if field == "checked" => Some(at),
                 _ => None,
             })
-            .max())
+            .chain(removed)
+            .filter(|at| *at > 0)
+            .filter_map(|at| i64::try_from(at).ok())
+            .max()
+            .map(chrono::DateTime::from_timestamp_nanos))
     }
     pub fn set_tick_view(
         &self,

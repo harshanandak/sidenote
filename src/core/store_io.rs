@@ -173,6 +173,7 @@ pub(crate) fn relay_reason(error: &io::Error) -> Option<&'static str> {
 pub(crate) fn os_code(error: &io::Error) -> Option<i32> {
     error
         .raw_os_error()
+        .or_else(|| error.get_ref()?.downcast_ref::<io::Error>()?.raw_os_error())
         .or_else(|| error.get_ref()?.downcast_ref::<RelayFailure>()?.1)
 }
 
