@@ -80,6 +80,30 @@ fn recovery_reads_the_original_records_during_a_directory_swap() {
 
 #[cfg(unix)]
 #[test]
+fn unix_recovery_entries_keep_reading_the_open_directory_during_a_swap() {
+    use std::os::unix::fs::OpenOptionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let journal = root.path().join("journal");
+    let original = root.path().join("original");
+    fs::create_dir(&journal).unwrap();
+    fs::write(journal.join("kept"), "").unwrap();
+    let handle = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY)
+        .open(&journal)
+        .unwrap();
+    let entries = UnixRecoveryEntries::open(&handle).unwrap();
+    fs::rename(&journal, &original).unwrap();
+    fs::create_dir(&journal).unwrap();
+    fs::write(journal.join("swapped"), "").unwrap();
+    let names = entries
+        .map(|entry| entry.unwrap().file_name())
+        .collect::<Vec<_>>();
+    assert_eq!(names, [std::ffi::OsString::from("kept")]);
+}
+
+#[cfg(unix)]
+#[test]
 fn recovery_refuses_linked_receipts_and_transaction_directories() {
     use std::os::unix::fs::symlink;
     let root = tempfile::tempdir().unwrap();
