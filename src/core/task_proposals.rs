@@ -1,4 +1,4 @@
-//! Review queue for pending task proposals submitted by agents; never mutates tasks.
+//! Review queue for pending task proposals; only explicit local acceptance creates a task.
 use super::{
     state_dir, store_io,
     tasks::{ManualTask, TaskStore},
@@ -152,22 +152,26 @@ impl TaskProposalStore {
         Ok(entry)
     }
 
-    /// Accepts one pending proposal into `TaskStore` as a `ManualTask` and removes it from the queue.
-    pub fn accept(&self, id: &str) -> io::Result<String> {
+    fn load_pending_for_decision(
+        &self,
+        id: &str,
+    ) -> io::Result<(std::fs::File, Vec<PendingTaskProposal>, usize)> {
         if !valid_id(id) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "TASK_PROPOSAL_INVALID",
             ));
         }
-        let _lock = store_io::lock(&self.lock_path())?;
-        let mut proposals = self.load()?;
+        let lock = store_io::lock(&self.lock_path())?;
+        let proposals = self.load()?;
         let index = proposals
             .iter()
             .position(|entry| entry.id == id && entry.status == ProposalStatus::Pending)
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "TASK_PROPOSAL_NOT_FOUND"))?;
-        let entry = proposals[index].clone();
-        let manual_id = format!("proposal-{}", entry.id);
+        Ok((lock, proposals, index))
+    }
+
+    fn manual_task_for(entry: &PendingTaskProposal, manual_id: String) -> ManualTask {
         let mut other = Map::new();
         other.insert("proposal_id".into(), Value::String(entry.id.clone()));
         other.insert(
@@ -182,37 +186,34 @@ impl TaskProposalStore {
         {
             other.insert("source_meeting_id".into(), Value::String(source));
         }
-        let task = ManualTask {
+        let non_empty = |value: &Option<String>| value.clone().filter(|s| !s.trim().is_empty());
+        ManualTask {
             status: None,
             waiting_on: None,
             subtasks: Vec::new(),
             subtask_ticks: Default::default(),
             assignment: None,
             n: 0,
-            id: manual_id.clone(),
+            id: manual_id,
             task: entry.proposal.title.clone(),
             title: Some(entry.proposal.title.clone()),
-            description: entry
-                .proposal
-                .description
-                .clone()
-                .filter(|s| !s.trim().is_empty()),
-            project: entry
-                .proposal
-                .project
-                .clone()
-                .filter(|s| !s.trim().is_empty()),
-            owner: entry
-                .proposal
-                .owner
-                .clone()
-                .filter(|s| !s.trim().is_empty()),
-            due: entry.proposal.due.clone().filter(|s| !s.trim().is_empty()),
+            description: non_empty(&entry.proposal.description),
+            project: non_empty(&entry.proposal.project),
+            owner: non_empty(&entry.proposal.owner),
+            due: non_empty(&entry.proposal.due),
             mine: None,
             done: false,
             added: Local::now().format("%Y-%m-%d").to_string(),
             other,
-        };
+        }
+    }
+
+    /// Accepts one pending proposal into `TaskStore` as a `ManualTask` and removes it from the queue.
+    pub fn accept(&self, id: &str) -> io::Result<String> {
+        let (_lock, mut proposals, index) = self.load_pending_for_decision(id)?;
+        let entry = proposals[index].clone();
+        let manual_id = format!("proposal-{}", entry.id);
+        let task = Self::manual_task_for(&entry, manual_id.clone());
         TaskStore::new(self.root.clone()).update_overrides(|overrides| {
             if !overrides
                 .manual
@@ -229,18 +230,7 @@ impl TaskProposalStore {
 
     /// Rejects one pending proposal and removes it from the queue to free capacity.
     pub fn reject(&self, id: &str) -> io::Result<()> {
-        if !valid_id(id) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "TASK_PROPOSAL_INVALID",
-            ));
-        }
-        let _lock = store_io::lock(&self.lock_path())?;
-        let mut proposals = self.load()?;
-        let index = proposals
-            .iter()
-            .position(|entry| entry.id == id && entry.status == ProposalStatus::Pending)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "TASK_PROPOSAL_NOT_FOUND"))?;
+        let (_lock, mut proposals, index) = self.load_pending_for_decision(id)?;
         proposals.remove(index);
         self.write_proposals(&proposals)?;
         Ok(())
@@ -328,23 +318,48 @@ mod tests {
     fn writes_exact_checked_bytes_near_cap_and_rejects_oversized_without_corrupting() {
         let root = tempfile::tempdir().unwrap();
         let store = TaskProposalStore::new(root.path().to_path_buf());
-        let mut draft = sample_draft("near-cap");
-        draft.description = Some("a".repeat(500 * 1024));
-        let entry = store.stage(&draft).unwrap();
+        let valid_draft = |idx: usize| TaskProposalDraft {
+            title: format!("t{idx:03}{}", "x".repeat(496)),
+            reason: "r".repeat(2000),
+            description: Some("d".repeat(4000)),
+            source_meeting_id: None,
+            due: None,
+            owner: None,
+            project: None,
+        };
+        let mut count = 0usize;
+        let mut last = None;
+        let overflow_draft = loop {
+            let draft = valid_draft(count);
+            assert!(draft.title.len() <= 500);
+            assert!(draft.reason.len() <= 2000);
+            assert!(draft.description.as_ref().unwrap().len() <= 4000);
+            match store.stage(&draft) {
+                Ok(entry) => {
+                    count += 1;
+                    last = Some((draft, entry));
+                }
+                Err(_) => break draft,
+            }
+        };
+        let (last_draft, last_entry) = last.unwrap();
+        let file = ProposalFile {
+            proposals: store.load().unwrap(),
+        };
+        assert_eq!(file.proposals.len(), count);
+        let compact = serde_json::to_vec(&file).unwrap();
+        let pretty = serde_json::to_vec_pretty(&file).unwrap();
+        assert!(compact.len() <= MAX_STORE_BYTES);
+        assert!(pretty.len() > MAX_STORE_BYTES);
         let raw = std::fs::read(TaskProposalStore::path_for(root.path())).unwrap();
-        assert!(raw.len() <= MAX_STORE_BYTES);
-        assert_eq!(store.load().unwrap().len(), 1);
-        assert_eq!(store.stage(&draft).unwrap().id, entry.id);
-
-        let mut overflow = sample_draft("overflow");
-        overflow.description = Some("b".repeat(20 * 1024));
-        assert!(store.stage(&overflow).is_err());
+        assert_eq!(raw, compact);
+        assert_eq!(store.stage(&last_draft).unwrap().id, last_entry.id);
+        assert!(store.stage(&overflow_draft).is_err());
         assert_eq!(
             std::fs::read(TaskProposalStore::path_for(root.path())).unwrap(),
-            raw
+            compact
         );
-        assert_eq!(store.load().unwrap().len(), 1);
-        assert_eq!(store.stage(&draft).unwrap().id, entry.id);
+        assert_eq!(store.load().unwrap().len(), count);
     }
 
     #[test]

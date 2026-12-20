@@ -112,7 +112,7 @@ impl Meeting {
 
     pub fn search_hit_filtered(&self, query: &str, include_transcript: bool) -> Option<SearchHit> {
         let q = query.trim().to_lowercase();
-        if q.is_empty() || !self.search.contains(&q) {
+        if !self.search.contains(&q) {
             return None;
         }
         let found = self
