@@ -262,7 +262,7 @@ impl Job {
 }
 pub enum Completion {
     Company(Result<Box<core::companies::Companies>, String>),
-    Redo(Result<(), SaveError>),
+    Redo(Result<core::notes::Admission, SaveError>),
     V2 {
         result: Result<Box<core::EditView<core::Overrides>>, SaveError>,
         added: Option<String>,
@@ -673,7 +673,8 @@ impl State {
             Completion::Redo(result) => {
                 self.tasks.notice = Some(
                     match result {
-                        Ok(()) => "Tasks queued. Your changes will be kept.",
+                        Ok(core::notes::Admission::Skipped) => "Tasks were not queued. Try again after the next refresh.",
+                        Ok(core::notes::Admission::Queued(_) | core::notes::Admission::Existing(_)) => "Tasks queued. Your changes will be kept.",
                         Err(_) => {
                             "Could not queue tasks. Check Meeting summary in Settings, then try again."
                         }

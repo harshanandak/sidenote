@@ -12,6 +12,10 @@ outcomes = MODULE["outcomes"]
 listed = MODULE["listed"]
 verify_shards = MODULE["verify_shards"]
 verify_shard_arguments = MODULE["verify_shard_arguments"]
+RECOVERY_CASES = [
+    "core::meeting_delete::recovery_tests::recovery_withholds_a_busy_lock",
+    "core::settle::recovery_tests::recovery_rejects_linked_records",
+]
 STABLE_UI_CASES = [
     "ui::hex::settings::tests::privacy_connected_apps_disclosure_fits_and_opens_the_page_on_dev",
     "ui::hex::settings::tests::stable_hides_sync_and_external_app_setup",
@@ -37,6 +41,8 @@ def shard_reports(job):
                 args.extend(["--features", features.lstrip("!")])
             key = ["app", "lib", name]
             selected = ["unit::shared"]
+            if name == "dev_lib":
+                selected.extend(RECOVERY_CASES)
             if name == "stable_ui":
                 args = ["--locked", "-p", "sidenote", "--bin", "sidenote", "--", "--exact", *STABLE_UI_CASES]
                 selected = STABLE_UI_CASES
@@ -194,6 +200,15 @@ class InventoryContract(unittest.TestCase):
         shards["ui-asr"] = []
         with self.assertRaisesRegex(ValueError, "misplaced Windows command"):
             verify_shards(shards, "windows")
+
+    def test_windows_recovery_modules_must_run(self):
+        shards = shard_reports("windows")
+        report = shards["library-asr"][0]
+        for case in RECOVERY_CASES:
+            for selected, ignored in (([case], []), (RECOVERY_CASES, [case])):
+                report["suites"] = [suite(report["expected"][0], selected, ignored)]
+                with self.assertRaisesRegex(ValueError, "recovery tests missing or ignored"):
+                    verify_shards(shards, "windows")
 
     def test_windows_filter_change_with_consistent_outcomes(self):
         name = "core::meeting_evidence::speech_host_tests::speech_host_without_runtime_does_not_consume_a_local_attempt"

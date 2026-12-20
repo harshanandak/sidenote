@@ -171,13 +171,44 @@ fn meeting(value: &Value) -> Option<&Value> {
         .values()
         .find(|v| v["task"] == "Synthetic generated task")
 }
-#[cfg(windows)]
-fn available_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
+fn startup_diagnostics(path: &Path, elapsed: Duration, connected: bool) -> String {
+    use std::io::{Read, Seek, SeekFrom};
+    let tail = || -> std::io::Result<String> {
+        let mut file = std::fs::File::open(path)?;
+        let end = file.metadata()?.len();
+        file.seek(SeekFrom::Start(end.saturating_sub(4096)))?;
+        let mut bytes = Vec::new();
+        file.take(4096).read_to_end(&mut bytes)?;
+        Ok(String::from_utf8_lossy(&bytes).into_owned())
+    };
+    let log = match tail() {
+        Ok(text) if text.trim().is_empty() => "(no output)".to_owned(),
+        Ok(text) => text,
+        Err(error) => format!("(cannot read log: {error})"),
+    };
+    format!("elapsed={elapsed:?}, TCP connected={connected}, Wrangler log tail:\n{log}")
+}
+
+#[test]
+fn startup_diagnostics_keep_recent_output_and_connection_progress() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("wrangler.log");
+    let elapsed = Duration::from_secs(45);
+    std::fs::write(&path, "").unwrap();
+    let silent = startup_diagnostics(&path, elapsed, false);
+    assert!(silent.contains("TCP connected=false"));
+    assert!(silent.contains("(no output)"));
+    let mut bytes = vec![b'x'; 5000];
+    bytes.push(0xff);
+    bytes.extend_from_slice(b"workerd failed to bind");
+    std::fs::write(&path, bytes).unwrap();
+    let failure = startup_diagnostics(&path, elapsed, true);
+    assert!(failure.contains("elapsed=45s, TCP connected=true"));
+    assert!(failure.ends_with("workerd failed to bind"));
+    assert_eq!(
+        failure.matches('x').count(),
+        4096 - 1 - "workerd failed to bind".len()
+    );
 }
 
 #[cfg(windows)]
@@ -194,8 +225,12 @@ fn start_relay(state: &Path) -> (LocalRelay, String) {
     let lease = RELAY_TEST_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let port = available_port();
-    let inspector = available_port();
+    let service = TcpListener::bind("127.0.0.1:0").unwrap();
+    let inspector = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = service.local_addr().unwrap().port();
+    let inspector_port = inspector.local_addr().unwrap().port();
+    let log_path = state.with_extension("wrangler.log");
+    let log = std::fs::File::create(&log_path).unwrap();
     let local = Path::new(env!("CARGO_MANIFEST_DIR")).join("relay/node_modules/.bin/wrangler.exe");
     let mut command = if local.is_file() {
         Command::new(local)
@@ -220,11 +255,11 @@ fn start_relay(state: &Path) -> (LocalRelay, String) {
             "--inspector-ip",
             "127.0.0.1",
             "--inspector-port",
-            &inspector.to_string(),
+            &inspector_port.to_string(),
             "--show-interactive-dev-session",
             "false",
             "--log-level",
-            "none",
+            "error",
             "--persist-to",
         ])
         .arg(state)
@@ -233,24 +268,30 @@ fn start_relay(state: &Path) -> (LocalRelay, String) {
         .env("CI", "true")
         .env("BROWSER", "none")
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        .stdout(log.try_clone().unwrap())
+        .stderr(log);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x08000000);
     }
+    drop((service, inspector));
     let mut process = Process(command.spawn().expect("start local Wrangler"));
-    let deadline = Instant::now() + Duration::from_secs(45);
+    let started = Instant::now();
+    let deadline = started + Duration::from_secs(45);
+    let mut connected = false;
     loop {
-        assert!(
-            process.0.try_wait().unwrap().is_none(),
-            "local Wrangler exited before health check"
-        );
+        if let Some(status) = process.0.try_wait().unwrap() {
+            panic!(
+                "local Wrangler exited before health check ({status}): {}",
+                startup_diagnostics(&log_path, started.elapsed(), connected)
+            );
+        }
         if let Ok(mut socket) = TcpStream::connect_timeout(
             &format!("127.0.0.1:{port}").parse().unwrap(),
             Duration::from_millis(250),
         ) {
+            connected = true;
             socket
                 .set_read_timeout(Some(Duration::from_secs(1)))
                 .unwrap();
@@ -263,7 +304,11 @@ fn start_relay(state: &Path) -> (LocalRelay, String) {
                 break;
             }
         }
-        assert!(Instant::now() < deadline, "local Wrangler startup timeout");
+        assert!(
+            Instant::now() < deadline,
+            "local Wrangler startup timeout: {}",
+            startup_diagnostics(&log_path, started.elapsed(), connected)
+        );
         thread::sleep(Duration::from_millis(100));
     }
     (
@@ -1229,25 +1274,38 @@ fn three_peers_refuse_unavailable_removal_without_claiming_revocation() {
 }
 
 #[cfg(windows)]
-fn sync_control(address: &str, root: &Path, action: &str) -> Value {
+fn sync_control(address: &str, root: &Path) -> impl Fn(&str) -> Value {
     let room = relay_preview::Settings::load(root).unwrap().room;
-    let url = format!(
-        "{}/__test/sync-{action}/{room}",
-        address.replacen("ws://", "http://", 1)
-    );
+    let base = address.replacen("ws://", "http://", 1);
     let agent = ureq::Agent::config_builder()
         .proxy(None)
         .timeout_global(Some(Duration::from_secs(3)))
         .build()
         .new_agent();
-    let response = agent
-        .post(&url)
-        .send_empty()
-        .unwrap()
-        .body_mut()
-        .read_to_string()
-        .unwrap();
-    serde_json::from_str(&response).unwrap()
+    move |action| {
+        let started = Instant::now();
+        let failure = |phase: &str, error: ureq::Error| -> ! {
+            let reason = match error {
+                ureq::Error::Timeout(kind) => format!("timeout {kind:?}"),
+                ureq::Error::StatusCode(code) => format!("HTTP {code}"),
+                ureq::Error::Io(error) => format!("I/O {:?}", error.kind()),
+                _ => "control transport error".into(),
+            };
+            panic!(
+                "relay sync-{action} {phase} after {:?}: {reason}",
+                started.elapsed()
+            )
+        };
+        let response = agent
+            .post(format!("{base}/__test/sync-{action}/{room}"))
+            .send_empty()
+            .unwrap_or_else(|error| failure("request", error))
+            .body_mut()
+            .read_to_string()
+            .unwrap_or_else(|error| failure("response body", error));
+        serde_json::from_str(&response)
+            .unwrap_or_else(|error| panic!("relay sync-{action} invalid JSON: {error}"))
+    }
 }
 #[cfg(windows)]
 #[test]
@@ -1265,14 +1323,22 @@ fn killed_sender_recovers_after_relay_observed_an_interrupted_exchange() {
     pair_apps(&mut aa, &mut bb, &a);
     let first = aa.request(json!({"op":"add","task":{"task":"Synthetic before crash"}}));
     wait_for(&mut bb, |t| find(t, &first).is_some());
-    sync_control(&address, &a, "pause");
+    let control = sync_control(&address, &a);
+    let paused = control("pause");
+    assert_eq!(paused["paused"], 1);
+    assert_eq!(paused["observed"], 0);
     let mut committed = Vec::new();
     for i in 0..12 {
         let mut rng = (i as u32 + 1).wrapping_mul(0x9e3779b9);
         committed.push(aa.request(json!({"op":"add","task":{"task":format!("Synthetic durable edit {i}: {}",(0..8000).map(|_|{rng^=rng<<13;rng^=rng>>17;rng^=rng<<5;(b'a'+(rng%26) as u8) as char}).collect::<String>())}})));
     }
     let deadline = Instant::now() + Duration::from_secs(10);
-    while sync_control(&address, &a, "status")["observed"] != 1 {
+    loop {
+        let status = control("status");
+        assert_eq!(status["paused"], 1, "relay resumed before sender kill");
+        if status["observed"] == 1 {
+            break;
+        }
         assert!(
             Instant::now() < deadline,
             "no active exchange reached the relay"
@@ -1285,7 +1351,9 @@ fn killed_sender_recovers_after_relay_observed_an_interrupted_exchange() {
         "exchange was already complete before kill"
     );
     drop(aa);
-    sync_control(&address, &a, "resume");
+    let resumed = control("resume");
+    assert_eq!(resumed["paused"], 0);
+    assert_eq!(resumed["observed"], 1);
     let mut restarted = App::start(&a);
     let local = restarted.request(json!({"op":"list"}));
     for id in &committed {
