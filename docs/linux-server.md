@@ -50,8 +50,19 @@ and `meeting://` resources). Without `transcripts:read`, `transcript_slice` and
 `get_meeting` transcript parts are denied, `fetch` is denied on `meetings:read`, and
 `search_meetings` excludes transcript and task bodies. `tasks:propose` queues pending
 proposals via `propose_task` without mutating live tasks, exposing catalog warnings or
-meeting existence, or mapping to `propose_memory`. Host, runner, credential and admin
-configuration are never exposed over MCP. Speech grants (`grant NAME /abs/path speech`
+meeting existence, or mapping to `propose_memory`. Review queued proposals locally on the
+host (never over MCP):
+
+```sh
+sidenote --task-proposals list
+sidenote --task-proposals accept ID
+sidenote --task-proposals reject ID
+```
+
+`list` outputs JSON containing pending proposal details. Only explicit `accept` creates a
+`ManualTask` via `TaskStore`; both `accept` and `reject` remove the entry from the queue
+to free capacity. Host, runner, credential and admin configuration are never exposed over
+MCP. Speech grants (`grant NAME /abs/path speech`
 and `revoke NAME speech`) remain separate and reject scope, capability and TTL options.
 
 `--device-role full|server|hub` updates the device-local `device.json` while preserving

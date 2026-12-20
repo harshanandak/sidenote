@@ -76,6 +76,7 @@ fn unavailable_in_stable(args: &[std::ffi::OsString]) -> Option<&str> {
         "--mcp",
         "--mcp-access",
         "--mcp-port",
+        "--task-proposals",
         "--ops",
         "--cpu-models",
         "--relay-preview-headless",
@@ -253,6 +254,9 @@ fn main() {
     #[cfg(target_os = "linux")]
     if args.iter().any(|a| a == "--mcp-access") {
         std::process::exit(sidenote::mcp::access::cli(&args));
+    }
+    if args.iter().any(|a| a == "--task-proposals") {
+        std::process::exit(sidenote::core::task_proposals::cli(&args));
     }
     #[cfg(target_os = "linux")]
     if args.iter().any(|a| a == "--ops") {

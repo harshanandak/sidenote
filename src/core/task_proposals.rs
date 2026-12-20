@@ -1,8 +1,12 @@
 //! Review queue for pending task proposals submitted by agents; never mutates tasks.
-use super::{state_dir, store_io};
+use super::{
+    state_dir, store_io,
+    tasks::{ManualTask, TaskStore},
+};
 use chrono::Local;
 use meetings_domain::proposal::ProposalStatus;
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
 use std::{
     io,
     path::{Path, PathBuf},
@@ -10,6 +14,13 @@ use std::{
 
 const MAX_PROPOSALS: usize = 500;
 const MAX_STORE_BYTES: usize = 512 * 1024;
+
+fn valid_id(id: &str) -> bool {
+    id.len() == 24
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskProposalDraft {
@@ -93,6 +104,26 @@ impl TaskProposalStore {
         Ok(file.proposals)
     }
 
+    fn write_proposals(&self, proposals: &[PendingTaskProposal]) -> io::Result<()> {
+        let file = ProposalFile {
+            proposals: proposals.to_vec(),
+        };
+        let bytes = serde_json::to_vec(&file)?;
+        if bytes.len() > MAX_STORE_BYTES {
+            return Err(io::Error::other("TASK_PROPOSALS_FULL"));
+        }
+        store_io::atomic_write(&self.path(), &bytes)
+    }
+
+    /// Returns only pending task proposals awaiting explicit local review.
+    pub fn list_pending(&self) -> io::Result<Vec<PendingTaskProposal>> {
+        Ok(self
+            .load()?
+            .into_iter()
+            .filter(|entry| entry.status == ProposalStatus::Pending)
+            .collect())
+    }
+
     /// Queues a pending task proposal idempotently without modifying any live task list.
     pub fn stage(&self, draft: &TaskProposalDraft) -> io::Result<PendingTaskProposal> {
         if draft.title.trim().is_empty() || draft.reason.trim().is_empty() {
@@ -117,12 +148,102 @@ impl TaskProposalStore {
             created_at: Local::now().to_rfc3339(),
         };
         proposals.push(entry.clone());
-        let file = ProposalFile { proposals };
-        if serde_json::to_vec(&file)?.len() > MAX_STORE_BYTES {
-            return Err(io::Error::other("TASK_PROPOSALS_FULL"));
-        }
-        store_io::write(&self.path(), &file)?;
+        self.write_proposals(&proposals)?;
         Ok(entry)
+    }
+
+    /// Accepts one pending proposal into `TaskStore` as a `ManualTask` and removes it from the queue.
+    pub fn accept(&self, id: &str) -> io::Result<String> {
+        if !valid_id(id) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "TASK_PROPOSAL_INVALID",
+            ));
+        }
+        let _lock = store_io::lock(&self.lock_path())?;
+        let mut proposals = self.load()?;
+        let index = proposals
+            .iter()
+            .position(|entry| entry.id == id && entry.status == ProposalStatus::Pending)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "TASK_PROPOSAL_NOT_FOUND"))?;
+        let entry = proposals[index].clone();
+        let manual_id = format!("proposal-{}", entry.id);
+        let mut other = Map::new();
+        other.insert("proposal_id".into(), Value::String(entry.id.clone()));
+        other.insert(
+            "proposal_reason".into(),
+            Value::String(entry.proposal.reason.clone()),
+        );
+        if let Some(source) = entry
+            .proposal
+            .source_meeting_id
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+        {
+            other.insert("source_meeting_id".into(), Value::String(source));
+        }
+        let task = ManualTask {
+            status: None,
+            waiting_on: None,
+            subtasks: Vec::new(),
+            subtask_ticks: Default::default(),
+            assignment: None,
+            n: 0,
+            id: manual_id.clone(),
+            task: entry.proposal.title.clone(),
+            title: Some(entry.proposal.title.clone()),
+            description: entry
+                .proposal
+                .description
+                .clone()
+                .filter(|s| !s.trim().is_empty()),
+            project: entry
+                .proposal
+                .project
+                .clone()
+                .filter(|s| !s.trim().is_empty()),
+            owner: entry
+                .proposal
+                .owner
+                .clone()
+                .filter(|s| !s.trim().is_empty()),
+            due: entry.proposal.due.clone().filter(|s| !s.trim().is_empty()),
+            mine: None,
+            done: false,
+            added: Local::now().format("%Y-%m-%d").to_string(),
+            other,
+        };
+        TaskStore::new(self.root.clone()).update_overrides(|overrides| {
+            if !overrides
+                .manual
+                .iter()
+                .any(|existing| existing.id == manual_id)
+            {
+                overrides.manual.push(task);
+            }
+        })?;
+        proposals.remove(index);
+        self.write_proposals(&proposals)?;
+        Ok(manual_id)
+    }
+
+    /// Rejects one pending proposal and removes it from the queue to free capacity.
+    pub fn reject(&self, id: &str) -> io::Result<()> {
+        if !valid_id(id) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "TASK_PROPOSAL_INVALID",
+            ));
+        }
+        let _lock = store_io::lock(&self.lock_path())?;
+        let mut proposals = self.load()?;
+        let index = proposals
+            .iter()
+            .position(|entry| entry.id == id && entry.status == ProposalStatus::Pending)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "TASK_PROPOSAL_NOT_FOUND"))?;
+        proposals.remove(index);
+        self.write_proposals(&proposals)?;
+        Ok(())
     }
 
     pub fn path_for(root: &Path) -> PathBuf {
@@ -130,27 +251,218 @@ impl TaskProposalStore {
     }
 }
 
+fn run_cli(store: &TaskProposalStore, args: &[std::ffi::OsString]) -> (i32, String) {
+    let fields = args
+        .iter()
+        .skip_while(|a| *a != "--task-proposals")
+        .skip(1)
+        .map(|a| a.to_str())
+        .collect::<Vec<_>>();
+    let result = match fields.as_slice() {
+        [Some("list")] => store
+            .list_pending()
+            .map(|proposals| json!({"ok": true, "proposals": proposals})),
+        [Some("accept"), Some(id)] => store
+            .accept(id)
+            .map(|task_id| json!({"ok": true, "status": "accepted", "id": id, "task_id": task_id})),
+        [Some("reject"), Some(id)] => store
+            .reject(id)
+            .map(|()| json!({"ok": true, "status": "rejected", "id": id})),
+        _ => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "TASK_PROPOSAL_INVALID",
+        )),
+    };
+    match result {
+        Ok(value) => (0, value.to_string()),
+        Err(error) => {
+            let code = match error.kind() {
+                io::ErrorKind::NotFound => "TASK_PROPOSAL_NOT_FOUND",
+                io::ErrorKind::InvalidInput => "TASK_PROPOSAL_INVALID",
+                _ => "TASK_PROPOSAL_REJECTED",
+            };
+            (2, json!({"ok": false, "error": code}).to_string())
+        }
+    }
+}
+
+pub fn cli(args: &[std::ffi::OsString]) -> i32 {
+    let (code, output) = run_cli(&TaskProposalStore::default(), args);
+    if code == 0 {
+        println!("{output}");
+    } else {
+        eprintln!("{output}");
+    }
+    code
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sample_draft(title: &str) -> TaskProposalDraft {
+        TaskProposalDraft {
+            title: title.into(),
+            reason: "Mentioned during review".into(),
+            description: Some("Confirm owner dates".into()),
+            source_meeting_id: Some("100-1".into()),
+            due: Some("2026-12-30".into()),
+            owner: Some("Alex".into()),
+            project: Some("alpha".into()),
+        }
+    }
 
     #[test]
     fn stage_is_idempotent_and_stays_pending() {
         let root = tempfile::tempdir().unwrap();
         let store = TaskProposalStore::new(root.path().to_path_buf());
-        let draft = TaskProposalDraft {
-            title: "Follow up on launch checklist".into(),
-            reason: "Mentioned during review".into(),
-            description: Some("Confirm owner dates".into()),
-            source_meeting_id: Some("100-1".into()),
-            due: Some("2026-12-30".into()),
-            owner: None,
-            project: Some("alpha".into()),
-        };
+        let draft = sample_draft("Follow up on launch checklist");
         let first = store.stage(&draft).unwrap();
         assert_eq!(first.status, ProposalStatus::Pending);
         let second = store.stage(&draft).unwrap();
         assert_eq!(second.id, first.id);
         assert_eq!(store.load().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn writes_exact_checked_bytes_near_cap_and_rejects_oversized_without_corrupting() {
+        let root = tempfile::tempdir().unwrap();
+        let store = TaskProposalStore::new(root.path().to_path_buf());
+        let mut draft = sample_draft("near-cap");
+        draft.description = Some("a".repeat(500 * 1024));
+        let entry = store.stage(&draft).unwrap();
+        let raw = std::fs::read(TaskProposalStore::path_for(root.path())).unwrap();
+        assert!(raw.len() <= MAX_STORE_BYTES);
+        assert_eq!(store.load().unwrap().len(), 1);
+        assert_eq!(store.stage(&draft).unwrap().id, entry.id);
+
+        let mut overflow = sample_draft("overflow");
+        overflow.description = Some("b".repeat(20 * 1024));
+        assert!(store.stage(&overflow).is_err());
+        assert_eq!(
+            std::fs::read(TaskProposalStore::path_for(root.path())).unwrap(),
+            raw
+        );
+        assert_eq!(store.load().unwrap().len(), 1);
+        assert_eq!(store.stage(&draft).unwrap().id, entry.id);
+    }
+
+    #[test]
+    fn accept_reject_preserve_fields_avoid_duplicates_and_free_capacity() {
+        let root = tempfile::tempdir().unwrap();
+        let store = TaskProposalStore::new(root.path().to_path_buf());
+        let first = store.stage(&sample_draft("Ship release")).unwrap();
+        let second = store.stage(&sample_draft("Archive notes")).unwrap();
+        let task_id = format!("proposal-{}", first.id);
+        TaskStore::new(root.path().to_path_buf())
+            .update_overrides(|overrides| {
+                overrides.manual.push(ManualTask {
+                    status: None,
+                    waiting_on: None,
+                    subtasks: Vec::new(),
+                    subtask_ticks: Default::default(),
+                    assignment: None,
+                    n: 0,
+                    id: task_id.clone(),
+                    task: "Ship release".into(),
+                    title: Some("Ship release".into()),
+                    description: Some("Confirm owner dates".into()),
+                    project: Some("alpha".into()),
+                    owner: Some("Alex".into()),
+                    due: Some("2026-12-30".into()),
+                    mine: None,
+                    done: false,
+                    added: "2026-12-20".into(),
+                    other: Map::new(),
+                });
+            })
+            .unwrap();
+        assert_eq!(store.accept(&first.id).unwrap(), task_id);
+        let overrides = TaskStore::new(root.path().to_path_buf())
+            .load_overrides()
+            .unwrap();
+        assert_eq!(overrides.manual.len(), 1);
+        assert_eq!(overrides.manual[0].id, task_id);
+        assert_eq!(overrides.manual[0].owner.as_deref(), Some("Alex"));
+        assert_eq!(overrides.manual[0].project.as_deref(), Some("alpha"));
+        assert_eq!(overrides.manual[0].due.as_deref(), Some("2026-12-30"));
+
+        store.reject(&second.id).unwrap();
+        assert!(store.list_pending().unwrap().is_empty());
+
+        let fresh = store.stage(&sample_draft("Third task")).unwrap();
+        let created_id = store.accept(&fresh.id).unwrap();
+        let overrides = TaskStore::new(root.path().to_path_buf())
+            .load_overrides()
+            .unwrap();
+        let created = overrides
+            .manual
+            .iter()
+            .find(|t| t.id == created_id)
+            .unwrap();
+        assert_eq!(created.task, "Third task");
+        assert_eq!(
+            created
+                .other
+                .get("source_meeting_id")
+                .and_then(Value::as_str),
+            Some("100-1")
+        );
+        assert_eq!(
+            created.other.get("proposal_reason").and_then(Value::as_str),
+            Some("Mentioned during review")
+        );
+    }
+
+    #[test]
+    fn cli_rejects_bad_ids_and_remote_capabilities_never_expose_review_tools() {
+        let root = tempfile::tempdir().unwrap();
+        let store = TaskProposalStore::new(root.path().to_path_buf());
+        let args = |items: &[&str]| {
+            items
+                .iter()
+                .map(std::ffi::OsString::from)
+                .collect::<Vec<_>>()
+        };
+        let queued = store
+            .stage(&sample_draft("Review\n\"quoted\" task"))
+            .unwrap();
+        let (code, out) = run_cli(&store, &args(&["--task-proposals", "list"]));
+        assert_eq!(code, 0);
+        let parsed: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(parsed["ok"], true);
+        assert_eq!(parsed["proposals"][0]["id"], queued.id);
+        assert_eq!(
+            parsed["proposals"][0]["proposal"]["title"],
+            "Review\n\"quoted\" task"
+        );
+        assert!(!out.contains('\n'));
+
+        let (code, err) = run_cli(&store, &args(&["--task-proposals", "accept", "../bad"]));
+        assert_eq!(code, 2);
+        assert!(!err.contains("../bad"));
+
+        let (code, accepted) = run_cli(&store, &args(&["--task-proposals", "accept", &queued.id]));
+        assert_eq!(code, 0);
+        assert_eq!(
+            serde_json::from_str::<Value>(&accepted).unwrap()["status"],
+            "accepted"
+        );
+        let (code, _) = run_cli(&store, &args(&["--task-proposals", "reject", &queued.id]));
+        assert_eq!(code, 2);
+
+        let caps = std::collections::BTreeSet::from([
+            meetings_tools::Capability::MeetingsRead,
+            meetings_tools::Capability::TranscriptsRead,
+            meetings_tools::Capability::TasksPropose,
+        ]);
+        for tool in [
+            "list_task_proposals",
+            "accept_task_proposal",
+            "reject_task_proposal",
+            "task_proposals",
+        ] {
+            assert!(!meetings_tools::Capability::allows_tool(&caps, tool));
+        }
     }
 }
