@@ -1640,6 +1640,23 @@ impl State {
         }
     }
 
+    fn return_to_answer(&mut self, key: String) {
+        self.thread_hidden = false;
+        self.pending_thread = Some(PendingScroll {
+            key,
+            center: false,
+            left: 3,
+        });
+    }
+
+    fn returns_to_answer(&self) -> bool {
+        !self.citation_returns.is_empty()
+            || self
+                .back
+                .as_deref()
+                .is_some_and(|key| key.starts_with("msg-") || key.starts_with("all-msg-"))
+    }
+
     pub fn go_back(&mut self, tx: &mut Tx) {
         if self.memory_back {
             let key = self.back.take();
@@ -1687,12 +1704,13 @@ impl State {
             }
             self.back = returns.last().map(|(key, _)| key.clone());
             self.citation_returns = returns;
-            self.thread_hidden = false;
-            self.pending_thread = Some(PendingScroll {
-                key,
-                center: false,
-                left: 3,
-            });
+            self.return_to_answer(key);
+            return;
+        }
+        if self.returns_to_answer()
+            && let Some(key) = self.back.take()
+        {
+            self.return_to_answer(key);
             return;
         }
         let Some(origin) = self.back.take() else {
@@ -3247,7 +3265,8 @@ fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     // text box counts as typing there.
     let tasks_view = s.view == tasks::View::Tasks;
     let ask_typing = tx.focused() == Some("ask-input");
-    let focused_row = if matches!(e.key, Key::Up | Key::Down)
+    let slash = matches!(&e.key, Key::Text(t) if t == "/");
+    let focused_row = if (matches!(e.key, Key::Up | Key::Down) || slash)
         && s.selected.is_none()
         && s.page() == nav::Page::Meetings
     {
@@ -3311,7 +3330,7 @@ fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         }
         return true;
     }
-    if !typing && matches!(&e.key, Key::Text(t) if t == "/") {
+    if !typing && slash {
         if s.on_hex() {
             s.focus_search();
         } else {

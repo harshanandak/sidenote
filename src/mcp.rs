@@ -7,6 +7,8 @@ pub mod access;
 pub mod cli;
 #[cfg(target_os = "linux")]
 pub(crate) mod network;
+#[cfg(test)]
+mod protocol_tests;
 
 fn rmcp_tool(spec: meetings_tools::ToolSpec) -> Tool {
     serde_json::from_value(spec.wire()).expect("Static MCP tool definition")

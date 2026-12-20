@@ -20,6 +20,8 @@ pub(super) struct TranscriptionProgress {
 }
 
 pub(super) struct TranscriptionProgressState {
+    #[cfg(test)]
+    pub(super) test_now: Option<Instant>,
     pub(super) factory_started_at: Instant,
     factory_finished: bool,
     backlog_total: usize,
@@ -28,10 +30,22 @@ pub(super) struct TranscriptionProgressState {
     worker_ended: bool,
 }
 
+impl TranscriptionProgressState {
+    fn now(&self) -> Instant {
+        #[cfg(test)]
+        if let Some(now) = self.test_now {
+            return now;
+        }
+        Instant::now()
+    }
+}
+
 impl TranscriptionProgress {
     pub(super) fn new() -> Self {
         Self {
             state: Mutex::new(TranscriptionProgressState {
+                #[cfg(test)]
+                test_now: None,
                 factory_started_at: Instant::now(),
                 factory_finished: false,
                 backlog_total: 0,
@@ -56,7 +70,7 @@ impl TranscriptionProgress {
         state.factory_finished = true;
         state.backlog_total = backlog_total;
         if backlog_total > 0 {
-            state.backlog_progress_at = Some(Instant::now());
+            state.backlog_progress_at = Some(state.now());
         }
         drop(state);
         self.changed.notify_all();
@@ -65,7 +79,7 @@ impl TranscriptionProgress {
     fn note_backlog_completed(&self) {
         let mut state = lock(&self.state);
         state.backlog_completed += 1;
-        state.backlog_progress_at = Some(Instant::now());
+        state.backlog_progress_at = Some(state.now());
         drop(state);
         self.changed.notify_all();
     }
@@ -99,7 +113,7 @@ impl TranscriptionProgress {
             if guard.factory_finished || guard.worker_ended {
                 break;
             }
-            let elapsed = guard.factory_started_at.elapsed();
+            let elapsed = guard.now().duration_since(guard.factory_started_at);
             if elapsed >= load_timeout {
                 return false;
             }
@@ -114,8 +128,8 @@ impl TranscriptionProgress {
             if guard.worker_ended || guard.backlog_completed >= guard.backlog_total {
                 return true;
             }
-            let progress_at = guard.backlog_progress_at.unwrap_or_else(Instant::now);
-            let inactive = progress_at.elapsed();
+            let now = guard.now();
+            let inactive = now.duration_since(guard.backlog_progress_at.unwrap_or(now));
             if inactive >= inactivity_timeout {
                 return false;
             }
