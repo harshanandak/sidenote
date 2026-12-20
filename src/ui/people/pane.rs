@@ -182,7 +182,9 @@ fn history_section(
     (total > 0).then(|| {
         col()
             .key(format!("person-history-{noun}"))
-            .w_full()
+            .self_stretch()
+            .mx(-Space::X10)
+            .px(Space::X10)
             .gap(Space::X0)
             .children(rows.chain(control_button))
     })
