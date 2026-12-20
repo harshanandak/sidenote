@@ -27,6 +27,9 @@ fn refresh_lock_excludes_another_process_until_drop() {
         } else {
             file.try_lock().unwrap();
         }
+        drop(file);
+        let attempt = RefreshLock::try_acquire(&KnowledgeIndex::path_in(&owner)).unwrap();
+        assert_eq!(attempt.is_none(), held);
         let independent = open_lock(&state);
         independent.try_lock().unwrap();
         isolated_process::acknowledge_pass();
@@ -47,4 +50,18 @@ fn refresh_lock_excludes_another_process_until_drop() {
     probe(true);
     drop(guard);
     probe(false);
+    let guard = RefreshLock::try_acquire(&KnowledgeIndex::path_in(owner.path()))
+        .unwrap()
+        .unwrap();
+    probe(true);
+    drop(guard);
+    probe(false);
+}
+
+#[test]
+fn try_acquire_reports_directory_errors_as_errors() {
+    let root = tempfile::tempdir().unwrap();
+    let path = KnowledgeIndex::path_in(root.path());
+    File::create_new(path.parent().unwrap()).unwrap();
+    assert!(RefreshLock::try_acquire(&path).is_err());
 }

@@ -166,6 +166,10 @@ pub fn checked_metadata(path: &Path) -> io::Result<fs::Metadata> {
     }
     Ok(m)
 }
+pub(crate) fn read_fresh(path: &Path, cap: u64) -> io::Result<Arc<[u8]>> {
+    super::meeting_router::inputs::Snapshot::read_file(path, cap).map(Arc::<[u8]>::from)
+}
+
 pub fn read(path: &Path, cap: u64) -> io::Result<Arc<[u8]>> {
     if let Some(cached) =
         CACHE.with(|c| c.borrow().as_ref().and_then(|c| c.files.get(path).cloned()))
