@@ -3369,6 +3369,14 @@ fn saved_meeting_ask_bounds_match_the_frame_in_reading_and_tabbed_modes() {
                 );
             };
             assert_bounds(&rt, "meeting-pane", page);
+            let (mut field, mut focus_layer) = (field, focus_layer);
+            if tabs {
+                field[0] = page[0] + (page[2] - field[2]) / 2.0;
+                focus_layer[0] = page[0] + (page[2] - focus_layer[2]) / 2.0;
+                let summary = rect_of(&rt, "summary-top");
+                assert!((summary[0] - field[0]).abs() <= 1.0);
+                assert!((summary[2] - field[2]).abs() <= 1.0);
+            }
             assert_bounds(&rt, "ask-field", field);
             for key in ["ask-thread", "thread-scroll"] {
                 assert!(rt.find(key).is_none(), "{key} is mounted while Ask is idle");

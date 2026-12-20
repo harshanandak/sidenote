@@ -395,7 +395,7 @@ impl State {
             || matches!(error, HexError::Failed { code: Some(code), .. }
             if matches!(
                 code.as_str(),
-                "recording-changed" | "not-recording" | "busy" | "meeting-mismatch"
+                "recording-changed" | "not-recording" | "busy" | "meeting-mismatch" | "stop-not-sent"
             ));
         let wait_for_scoped = self
             .hex
