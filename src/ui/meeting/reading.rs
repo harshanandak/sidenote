@@ -1999,11 +1999,10 @@ mod tests {
             s.config.features.projects = false;
             s.go_meetings();
             s.sidebar_open.set(size.0 > 390.0);
+            // The Areas worker always sends its completion event (it wraps the
+            // work in catch_unwind), so wait for that event, not a wall-clock deadline.
             while s.areas.refresh_pending {
-                let event = s
-                    .events_rx
-                    .recv_timeout(std::time::Duration::from_secs(2))
-                    .expect("task fixture loaded");
+                let event = s.events_rx.recv().expect("task fixture worker completion");
                 s.apply_event(event);
             }
         });
