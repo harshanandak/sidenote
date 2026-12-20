@@ -252,6 +252,39 @@ fn check_actions(rt: &mut Runtime<State>) {
 }
 
 #[test]
+fn all_prompts_focuses_prompt_library_not_ask_input() {
+    if isolated_process::run(
+        "SIDENOTE_ASK_FOCUS_TEST",
+        "ui::ask::dock_tests::all_prompts_focuses_prompt_library_not_ask_input",
+        |_| {},
+    ) {
+        return;
+    }
+    let mut rt = home((1334.0, 900.0));
+    focus_question(&mut rt);
+    rt.update(|_, tx| tx.focus("ask-more-prompts", true));
+    settle(&mut rt);
+    press(&mut rt, Key::Enter);
+    assert!(element(&rt, "ask-options-all-prompts").focused);
+    press(&mut rt, Key::Enter);
+    let library = element(&rt, "agent-instructions");
+    let focused = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.focused)
+        .expect("All prompts should move focus");
+    assert_ne!(focused.key.as_deref(), Some("ask-input"));
+    assert!(
+        focused.path.starts_with(&library.path),
+        "focus {} ({:?}) should be inside Prompt Library {}",
+        focused.path,
+        focused.key,
+        library.path
+    );
+    isolated_process::acknowledge_pass();
+}
+
+#[test]
 fn ask_picker_shows_no_tooltip_for_a_model_that_fits() {
     let mut rt = home((1320.0, 800.0));
     rt.update(|s, _| {

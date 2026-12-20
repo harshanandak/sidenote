@@ -6,7 +6,7 @@ use super::kit::tokens::{Elevation, Radius, Size, Space};
 use super::widgets::{
     ButtonRole, COLUMN, SIDE_GUTTER, button, pressable, spaced_caps,
     state::{empty_state, error_state, loading_state},
-    wide_page_shell,
+    wide_page_shell_with_outset,
 };
 use super::{
     State, cards,
@@ -44,7 +44,7 @@ const TABLE_ROW_PADDING: f32 = 12.0;
 const TABLE_ROW_GAP: f32 = 8.0;
 const PERSON_MIN: f32 = 138.0;
 const COMPANY_CELL: f32 = 88.0;
-const MEETINGS_CELL: f32 = 64.0;
+const MEETINGS_CELL: f32 = 68.0;
 const LAST_SEEN_CELL: f32 = 56.0;
 const OPEN_CELL: f32 = 30.0;
 const HEADER_ROW_AT: f32 = 480.0;
@@ -444,7 +444,7 @@ fn roster_line(line: El, person: El, last: El, meetings: El, tasks: El, menu: El
         .items_center()
         .hover_group()
         .child(person.grow(1.0).min_w(0.0))
-        .child(last.w(80.0))
+        .child(last.w(76.0))
         .child(row().w(MEETINGS_CELL).justify_end().child(meetings))
         .child(row().w(46.0).justify_end().child(tasks))
         .child(menu.w(32.0))
@@ -950,6 +950,7 @@ fn list(
             .child(manage_actions(s, p))
     };
     let doc = col()
+        .px(Space::X10)
         .pt(22.0)
         .pb(32.0)
         .child(head.mb(Space::X14))
@@ -965,7 +966,8 @@ fn list(
             },
             layer,
         ));
-    super::ask::page_scroll(s, wide_page_shell(width < 780.0, doc, p), "people-scroll")
+    let page = wide_page_shell_with_outset(width < 780.0, doc, p, Space::X10);
+    super::ask::page_scroll(s, page, "people-scroll")
 }
 
 pub(super) fn content(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
@@ -1138,6 +1140,11 @@ fn section(
                 .then(|| super::companies::company_notice(s, p).map(|notice| notice.mt(Space::X12)))
                 .flatten(),
         );
+    let mut out = col()
+        .self_stretch()
+        .mx(-Space::X10)
+        .px(Space::X10)
+        .child(out);
     if filtered.is_empty() {
         let (title, body, action) = if !query.is_empty() {
             (
@@ -2003,6 +2010,15 @@ mod tests {
             .find(|e| e.key.as_deref() == Some("person-design person 01"))
             .unwrap();
         assert_eq!(row.rect[3], 36.0);
+    }
+
+    #[test]
+    fn roster_highlights_fit_inside_the_page_at_both_widths() {
+        for width in [390.0, 1280.0] {
+            let rt = fixture(width, 900.0);
+            let warnings = rt.overflow_warnings();
+            assert!(warnings.is_empty(), "{width} {warnings:?}");
+        }
     }
 
     #[test]
