@@ -529,22 +529,28 @@ struct RetainedCopy {
     rel_path: String,
 }
 
+/// Enumerates pinned retained copies, per store for readers or across stores for discovery.
+/// Reader scans bound physical copy bytes separately from the logical store total: copies are
+/// byte-for-byte duplicates of content once inside the logical limit, so the same constant
+/// bounds them without ever rejecting legitimate preservation.
 fn scan_retained_copies(
     root: &Path,
-    store_hash: &str,
+    store_hash: Option<&str>,
     trust: &super::workspace_trust::LoadedTrust,
-    total: &mut u64,
 ) -> io::Result<Vec<RetainedCopy>> {
     let mut copies = Vec::new();
-    if !trust
-        .roster
-        .revoked_pins
-        .keys()
-        .any(|path| path.split('/').nth(2) == Some(store_hash))
-    {
+    let relevant = match store_hash {
+        Some(store_hash) => trust
+            .roster
+            .revoked_pins
+            .keys()
+            .any(|path| path.split('/').nth(2) == Some(store_hash)),
+        None => !trust.roster.revoked_pins.is_empty(),
+    };
+    if !relevant {
         return Ok(copies);
     }
-    let mut seen = 0usize;
+    let (mut seen, mut physical) = (0usize, 0u64);
     for owner in entries(&root.join("state"))? {
         if !device::valid_id(&owner.file_name().to_string_lossy())
             || !super::file_reads::directory(&owner.path())
@@ -558,7 +564,8 @@ fn scan_retained_copies(
                 continue;
             }
             for store_dir in entries(&target.path())? {
-                if store_dir.file_name().to_str() != Some(store_hash)
+                let store_dir_name = store_dir.file_name().to_string_lossy().into_owned();
+                if store_hash.is_some_and(|expected| expected != store_dir_name)
                     || !super::file_reads::directory(&store_dir.path())
                 {
                     continue;
@@ -572,15 +579,17 @@ fn scan_retained_copies(
                         return Err(invalid("Retained journal entry limit exceeded"));
                     }
                     let file_name = file.file_name().to_string_lossy().into_owned();
-                    let rel_path = format!("state/{target_name}/{store_hash}/{file_name}");
+                    let rel_path = format!("state/{target_name}/{store_dir_name}/{file_name}");
                     if !trust.roster.revoked_pins.contains_key(&rel_path) {
                         continue;
                     }
-                    if let Ok(meta) = super::file_reads::checked_metadata(&file.path()) {
-                        *total = (*total)
+                    if store_hash.is_some()
+                        && let Ok(meta) = super::file_reads::checked_metadata(&file.path())
+                    {
+                        physical = physical
                             .checked_add(meta.len())
                             .filter(|n| *n <= super::file_reads::STORE_MAX)
-                            .ok_or_else(|| invalid("Store byte limit exceeded"))?;
+                            .ok_or_else(|| invalid("Retained journal byte limit exceeded"))?;
                     }
                     copies.push(RetainedCopy {
                         path: file.path(),
@@ -591,6 +600,27 @@ fn scan_retained_copies(
         }
     }
     Ok(copies)
+}
+
+/// Reads a retained copy only when its bytes exactly match the authenticated pin, then parses
+/// it through the same trust verification as the original journal.
+fn read_verified_retained(
+    copy: &RetainedCopy,
+    store: Option<&str>,
+    trust: &super::workspace_trust::LoadedTrust,
+) -> io::Result<(Vec<u8>, Journal)> {
+    let pin = trust
+        .roster
+        .revoked_pins
+        .get(&copy.rel_path)
+        .ok_or_else(|| invalid("Retained copy is not pinned"))?;
+    let bytes = store_io::read_bounded(&copy.path, super::file_reads::JOURNAL_MAX)?;
+    if hash(&bytes) != *pin {
+        return Err(invalid("Retained copy digest differs from its pin"));
+    }
+    let owner = copy.rel_path.split('/').nth(1).unwrap_or_default();
+    let journal = parse_journal_with_trust(&bytes, owner, store, &copy.rel_path, Some(trust))?;
+    Ok((bytes, journal))
 }
 
 fn read_view(root: &Path, store: &str, own: &str) -> io::Result<View> {
@@ -664,10 +694,9 @@ fn read_view_once(
     }
     let trust = super::workspace_trust::load_if_enrolled(root)?;
     let retained = match trust.as_ref() {
-        Some(trust) => scan_retained_copies(root, &store_hash, trust, &mut total)?,
+        Some(trust) => scan_retained_copies(root, Some(&store_hash), trust)?,
         None => Vec::new(),
     };
-    view.other_bytes = total - view.own_files.iter().map(|file| file.bytes).sum::<u64>();
     view.own_files
         .sort_by(|a, b| a.id.cmp(&b.id).then_with(|| a.path.cmp(&b.path)));
     let mut again = false;
@@ -708,19 +737,12 @@ fn read_view_once(
             if applied_pins.contains(&(copy.rel_path.clone(), pin.clone())) {
                 continue;
             }
-            let bytes = match store_io::read_bounded(&copy.path, super::file_reads::JOURNAL_MAX) {
-                Ok(bytes) if hash(&bytes) == *pin => bytes,
-                _ => {
-                    view.warnings.push(format!(
-                        "Unreadable or replaced retained device state for {store}; copy was ignored"
-                    ));
-                    continue;
-                }
-            };
-            let owner = copy.rel_path.split('/').nth(1).unwrap_or_default();
-            match parse_journal_with_trust(&bytes, owner, Some(store), &copy.rel_path, Some(trust))
-            {
-                Ok(journal) => {
+            match read_verified_retained(&copy, Some(store), trust) {
+                Ok((bytes, journal)) => {
+                    total = total
+                        .checked_add(bytes.len() as u64)
+                        .filter(|n| *n <= super::file_reads::STORE_MAX)
+                        .ok_or_else(|| invalid("Store byte limit exceeded"))?;
                     applied_pins.insert((copy.rel_path.clone(), pin.clone()));
                     #[cfg(test)]
                     {
@@ -734,6 +756,7 @@ fn read_view_once(
             }
         }
     }
+    view.other_bytes = total - view.own_files.iter().map(|file| file.bytes).sum::<u64>();
     Ok((!again).then_some(view))
 }
 
@@ -1088,6 +1111,17 @@ impl Session {
         Ok(session)
     }
     fn publish(&mut self, changes: Vec<Change>, sources: BTreeSet<String>) -> io::Result<()> {
+        let id = device::random_id()?;
+        self.publish_as(id, changes, sources)
+    }
+    /// A deterministic id makes a retried publication byte-identical, so an existing file with
+    /// the same bytes is the already-committed chunk rather than a conflict.
+    fn publish_as(
+        &mut self,
+        id: String,
+        changes: Vec<Change>,
+        sources: BTreeSet<String>,
+    ) -> io::Result<()> {
         if self.read_only {
             return Err(invalid("Cannot publish a read-only state view"));
         }
@@ -1100,7 +1134,7 @@ impl Session {
             version: if trust.is_some() { 3 } else { 2 },
             workspace_id: trust.as_ref().map(|t| t.workspace_id()),
             device: self.own.clone(),
-            id: device::random_id()?,
+            id,
             store: self.store.clone(),
             changes,
             sources,
@@ -1124,6 +1158,19 @@ impl Session {
             .join(hash(self.store.as_bytes()))
             .join(format!("{}.json", j.id));
         let bytes = j.bytes()?;
+        if store_io::read_bounded(&path, super::file_reads::JOURNAL_MAX)
+            .is_ok_and(|existing| existing == bytes)
+        {
+            if !self.view.own_files.iter().any(|file| file.id == j.id) {
+                self.view.own_files.push(OwnJournalFile {
+                    path,
+                    id: j.id.clone(),
+                    bytes: bytes.len() as u64,
+                });
+            }
+            self.view.merge(&j);
+            return Ok(());
+        }
         let current_bytes = self.view.other_bytes.saturating_add(
             self.view
                 .own_files
@@ -1232,7 +1279,7 @@ impl Session {
                 }
             };
             // Legacy snapshots seed the same registers in both read and migration modes.
-            let changes = values
+            let changes: Vec<Change> = values
                 .into_iter()
                 .map(|(key, value)| Change {
                     key,
@@ -1240,27 +1287,73 @@ impl Session {
                     value: Some(value),
                 })
                 .collect();
-            let mut journal = Journal {
+            let mut probe = Journal {
                 version: 2,
                 workspace_id: None,
                 device: self.own.clone(),
                 id: source[..32].into(),
                 store: self.store.clone(),
                 checksum: String::new(),
-                sources: BTreeSet::from([source.clone()]),
-                changes,
+                sources: BTreeSet::new(),
+                changes: Vec::new(),
                 signature: None,
             };
-            journal.checksum = journal.checksum()?;
-            // Check the exact publication size before backup; generated IDs have this same length.
-            if journal.bytes().is_err() {
+            probe.checksum = probe.checksum()?;
+            let shell = probe.bytes()?.len() + source.len() + 512;
+            let mut chunks: Vec<Vec<Change>> = Vec::new();
+            let mut current: Vec<Change> = Vec::new();
+            let mut current_len = shell;
+            for change in changes {
+                let len = serde_json::to_vec(&change)?.len();
+                if !current.is_empty()
+                    && (current.len() >= V3_MAX_CHANGES
+                        || current_len + len + 1 > 4 * 1024 * 1024)
+                {
+                    chunks.push(std::mem::take(&mut current));
+                    current_len = shell;
+                }
+                current_len += len + 1;
+                current.push(change);
+            }
+            if !current.is_empty() || chunks.is_empty() {
+                chunks.push(current);
+            }
+            let last = chunks.len() - 1;
+            let mut journals = Vec::new();
+            let mut oversized = false;
+            for (index, chunk) in chunks.into_iter().enumerate() {
+                let mut journal = Journal {
+                    version: 2,
+                    workspace_id: None,
+                    device: self.own.clone(),
+                    id: hash(&serde_json::to_vec(&(&source, index))?)[..32].into(),
+                    store: self.store.clone(),
+                    checksum: String::new(),
+                    sources: if index == last {
+                        BTreeSet::from([source.clone()])
+                    } else {
+                        BTreeSet::new()
+                    },
+                    changes: chunk,
+                    signature: None,
+                };
+                journal.checksum = journal.checksum()?;
+                if journal.bytes().is_err() {
+                    oversized = true;
+                    break;
+                }
+                journals.push(journal);
+            }
+            if oversized {
                 self.view.warnings.push("Could not import a legacy state file within the journal limit; it was retained".into());
                 continue;
             }
             if self.read_only || self.preview.is_some() {
                 // Apply exactly the same seed registers in memory without migration or backups.
-                journal.sources.clear();
-                self.view.merge_owned(journal);
+                for mut journal in journals {
+                    journal.sources.clear();
+                    self.view.merge_owned(journal);
+                }
                 continue;
             }
             let backup = self
@@ -1281,7 +1374,15 @@ impl Session {
             if hash(&verified) != hash(&bytes) {
                 return Err(invalid("Migration backup verification failed"));
             }
-            self.publish(journal.changes, journal.sources)?;
+            for journal in journals {
+                let Journal {
+                    id,
+                    changes,
+                    sources,
+                    ..
+                } = journal;
+                self.publish_as(id, changes, sources)?;
+            }
         }
         Ok(())
     }
@@ -2370,6 +2471,13 @@ pub(super) fn stores(root: &Path) -> io::Result<Vec<String>> {
             }
         }
     }
+    if let Some(trust) = trust.as_ref() {
+        for copy in scan_retained_copies(root, None, trust)? {
+            if let Ok((_, journal)) = read_verified_retained(&copy, None, trust) {
+                stores.insert(journal.store);
+            }
+        }
+    }
     Ok(stores.into_iter().collect())
 }
 #[cfg(any(target_os = "linux", debug_assertions, feature = "relay-qualification"))]
@@ -2392,6 +2500,13 @@ pub(super) fn ingestion_revision(root: &Path) -> io::Result<String> {
                 {
                     journals.insert((journal.device, journal.id, journal.store, journal.checksum));
                 }
+            }
+        }
+    }
+    if let Some(trust) = trust.as_ref() {
+        for copy in scan_retained_copies(root, None, trust)? {
+            if let Ok((_, journal)) = read_verified_retained(&copy, None, trust) {
+                journals.insert((journal.device, journal.id, journal.store, journal.checksum));
             }
         }
     }
@@ -4257,8 +4372,7 @@ mod tests {
         let pins = BTreeMap::from([(rel_path, blake3::hash(&original_bytes).to_hex().to_string())]);
         wt::retain_pinned_journals(a.path(), &a_id, &pins)?;
         let trust = wt::load_required(a.path())?;
-        let mut total = 0;
-        assert!(scan_retained_copies(a.path(), &hash(b"all.json"), &trust, &mut total)?.is_empty());
+        assert!(scan_retained_copies(a.path(), Some(&hash(b"all.json")), &trust)?.is_empty());
         let view = read_view(a.path(), "all.json", &a_id)?;
         assert!(view.warnings.is_empty());
         assert!(
@@ -4267,6 +4381,401 @@ mod tests {
         );
         let (_, degraded) = load_report::<super::super::Saved>(a.path(), "all.json")?;
         assert!(!degraded);
+        Ok(())
+    }
+
+    fn write_signed_v3_store(
+        dst_root: &Path,
+        signer_root: &Path,
+        ws: meetings_domain::Id<meetings_domain::entity::Workspace>,
+        device: &str,
+        store: &str,
+        id: u128,
+        changes: Vec<Change>,
+    ) -> io::Result<PathBuf> {
+        let mut j = Journal {
+            version: 3,
+            workspace_id: Some(ws),
+            device: device.into(),
+            id: format!("{id:032x}"),
+            store: store.into(),
+            changes,
+            sources: BTreeSet::new(),
+            checksum: String::new(),
+            signature: Some("0".repeat(128)),
+        };
+        j.checksum = j.checksum()?;
+        j.signature = Some(
+            super::super::workspace_trust::load_required(signer_root)?
+                .sign_journal_v3(&j.signing_bytes()?)?,
+        );
+        let path = dst_root
+            .join("state")
+            .join(device)
+            .join(hash(store.as_bytes()))
+            .join(format!("{id:032x}.json"));
+        store_io::publish(&path, &j.bytes()?)?;
+        Ok(path)
+    }
+
+    #[test]
+    fn revoked_device_retention_discovers_retained_only_stores_and_tracks_late_copies()
+    -> io::Result<()> {
+        use super::super::workspace_trust as wt;
+        let (a, b) = (tempfile::tempdir()?, tempfile::tempdir()?);
+        let ws = wt::enroll(a.path())?;
+        let _ = pair_peer(a.path(), b.path())?;
+        let (a_id, b_id) = (
+            DeviceSettings::load_in(a.path())?.id,
+            DeviceSettings::load_in(b.path())?.id,
+        );
+        let store = "checks/2024-01-02.json";
+        let original = write_signed_v3_store(
+            a.path(),
+            b.path(),
+            ws,
+            &b_id,
+            store,
+            42,
+            vec![Change {
+                key: vec!["report".into()],
+                at: 10,
+                value: Some(json!({"schema_version": 1, "date": "2024-01-02"})),
+            }],
+        )?;
+        let _ = wt::revoke_device(a.path(), &b_id)?;
+        fs::remove_file(&original)?;
+        assert!(stores(a.path())?.contains(&store.to_string()));
+        let view = read_view(a.path(), store, &a_id)?;
+        assert!(view.items.contains_key(&vec!["report".into()]));
+        assert_eq!(view.pinned_applications, 1);
+
+        let rel = format!(
+            "state/{b_id}/{}/{:032x}.json",
+            hash(store.as_bytes()),
+            42
+        );
+        let copy = wt::retained_copy_path(a.path(), &a_id, &rel)?;
+        let with_copy = ingestion_revision(a.path())?;
+        let parked = a.path().join("parked-retained-copy");
+        fs::rename(&copy, &parked)?;
+        assert_ne!(ingestion_revision(a.path())?, with_copy);
+        assert!(!stores(a.path())?.contains(&store.to_string()));
+        fs::rename(&parked, &copy)?;
+        assert_eq!(ingestion_revision(a.path())?, with_copy);
+
+        let other_store = "checks/2024-02-02.json";
+        let post_pin = write_signed_v3_store(
+            a.path(),
+            b.path(),
+            ws,
+            &b_id,
+            other_store,
+            77,
+            vec![Change {
+                key: vec!["report".into()],
+                at: 11,
+                value: Some(json!({"schema_version": 1, "date": "2024-02-02"})),
+            }],
+        )?;
+        let post_bytes = fs::read(&post_pin)?;
+        fs::remove_file(&post_pin)?;
+        let planted = wt::retained_copy_path(
+            a.path(),
+            &a_id,
+            &format!("state/{b_id}/{}/{:032x}.json", hash(other_store.as_bytes()), 77),
+        )?;
+        fs::create_dir_all(planted.parent().unwrap())?;
+        fs::write(&planted, &post_bytes)?;
+        assert!(!stores(a.path())?.contains(&other_store.to_string()));
+        assert!(stores(a.path())?.contains(&store.to_string()));
+
+        fs::write(&copy, &post_bytes)?;
+        assert!(!stores(a.path())?.contains(&store.to_string()));
+        let tampered = read_view(a.path(), store, &a_id)?;
+        assert!(!tampered.items.contains_key(&vec!["report".into()]));
+        Ok(())
+    }
+
+    #[test]
+    fn retained_copies_do_not_double_charge_deduped_originals() -> io::Result<()> {
+        use super::super::workspace_trust as wt;
+        let (a, b) = (tempfile::tempdir()?, tempfile::tempdir()?);
+        let ws = wt::enroll(a.path())?;
+        let _ = pair_peer(a.path(), b.path())?;
+        let (a_id, b_id) = (
+            DeviceSettings::load_in(a.path())?.id,
+            DeviceSettings::load_in(b.path())?.id,
+        );
+        for index in 0..36_u128 {
+            write_signed_v3_store(
+                a.path(),
+                b.path(),
+                ws,
+                &b_id,
+                "all.json",
+                index + 1,
+                vec![Change {
+                    key: vec!["checked".into(), format!("bulk-{index}")],
+                    at: 10,
+                    value: Some(json!("x".repeat(3_950_000))),
+                }],
+            )?;
+        }
+        let originals_bytes: u64 = fs::read_dir(
+            a.path()
+                .join("state")
+                .join(&b_id)
+                .join(hash(b"all.json")),
+        )?
+        .map(|entry| entry.unwrap().metadata().unwrap().len())
+        .sum();
+        assert!(originals_bytes > super::super::file_reads::STORE_MAX / 2);
+        assert!(originals_bytes * 2 > super::super::file_reads::STORE_MAX);
+        let _ = wt::revoke_device(a.path(), &b_id)?;
+
+        let view = read_view(a.path(), "all.json", &a_id)?;
+        assert_eq!(view.pinned_applications, 36);
+        assert_eq!(view.other_bytes, originals_bytes);
+        assert!(view.warnings.is_empty());
+
+        let mut session = Session::open(a.path(), "all.json")?;
+        session.publish(
+            vec![Change {
+                key: vec!["checked".into(), "after-revoke-edit".into()],
+                at: 50,
+                value: Some(json!("after-revoke-edit")),
+            }],
+            BTreeSet::new(),
+        )?;
+        Ok(())
+    }
+
+    #[test]
+    fn retained_copy_accounting_charges_unique_logical_data_once() -> io::Result<()> {
+        use super::super::workspace_trust as wt;
+        let (a, b) = (tempfile::tempdir()?, tempfile::tempdir()?);
+        let ws = wt::enroll(a.path())?;
+        let _ = pair_peer(a.path(), b.path())?;
+        let (a_id, b_id) = (
+            DeviceSettings::load_in(a.path())?.id,
+            DeviceSettings::load_in(b.path())?.id,
+        );
+        let original = write_signed_v3_store(
+            a.path(),
+            b.path(),
+            ws,
+            &b_id,
+            "all.json",
+            42,
+            vec![Change {
+                key: vec!["checked".into(), "logical".into()],
+                at: 10,
+                value: Some(json!("logical")),
+            }],
+        )?;
+        let len = fs::metadata(&original)?.len();
+        let _ = wt::revoke_device(a.path(), &b_id)?;
+        let both = read_view(a.path(), "all.json", &a_id)?;
+        assert_eq!(both.other_bytes, len);
+        fs::remove_file(&original)?;
+        let copies_only = read_view(a.path(), "all.json", &a_id)?;
+        assert_eq!(copies_only.other_bytes, len);
+        assert_eq!(copies_only.pinned_applications, 1);
+        assert!(
+            copies_only
+                .items
+                .contains_key(&vec!["checked".into(), "logical".into()])
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn store_byte_limit_still_fails_for_genuinely_over_limit_unique_data() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let dev = "a".repeat(32);
+        let folder = root
+            .path()
+            .join("state")
+            .join(&dev)
+            .join(hash(b"all.json"));
+        fs::create_dir_all(&folder)?;
+        let first = folder.join(format!("{:032x}.json", 1));
+        fs::write(&first, vec![b'x'; 4_000_000])?;
+        for index in 2..=68_u32 {
+            fs::hard_link(&first, folder.join(format!("{index:032x}.json")))?;
+        }
+        let error = read_view(root.path(), "all.json", &dev).err().unwrap();
+        assert!(error.to_string().contains("Store byte limit exceeded"));
+        Ok(())
+    }
+
+    #[test]
+    fn revoked_device_retention_preserves_genesis_pinned_v2_and_rejects_tampered_copy()
+    -> io::Result<()> {
+        use super::super::workspace_trust as wt;
+        let (a, b) = (tempfile::tempdir()?, tempfile::tempdir()?);
+        let a_id = DeviceSettings::load_in(a.path())?.id;
+        write_journal(
+            a.path(),
+            &a_id,
+            &format!("{:032x}", 1),
+            "all.json",
+            vec![Change {
+                key: vec!["checked".into(), "v2-history".into()],
+                at: 10,
+                value: Some(json!("v2-history")),
+            }],
+        );
+        let v2_original = journal_path(a.path(), &a_id, &format!("{:032x}.json", 1));
+        let v2_bytes = fs::read(&v2_original)?;
+        let _ = wt::enroll(a.path())?;
+        let _ = pair_peer(a.path(), b.path())?;
+        let b_id = DeviceSettings::load_in(b.path())?.id;
+        copy_tree(&a.path().join("state").join(&a_id), &b.path().join("state").join(&a_id))?;
+        let _ = wt::revoke_device(b.path(), &a_id)?;
+        let rel = format!("state/{a_id}/{}/{:032x}.json", hash(b"all.json"), 1);
+        let copy = wt::retained_copy_path(b.path(), &b_id, &rel)?;
+        assert_eq!(fs::read(&copy)?, v2_bytes);
+
+        compact_for_test(a.path(), "all.json", &a_id, true)?;
+        assert!(!v2_original.exists());
+        let b_device_state = b.path().join("state").join(&a_id);
+        fs::remove_dir_all(&b_device_state)?;
+        copy_tree(&a.path().join("state").join(&a_id), &b_device_state)?;
+
+        let view = read_view(b.path(), "all.json", &b_id)?;
+        let key = vec!["checked".into(), "v2-history".into()];
+        assert_eq!(
+            projection(&view)[&key],
+            (10, a_id.clone(), Some(json!("v2-history")))
+        );
+
+        let mut tampered_journal = String::from_utf8(v2_bytes).unwrap();
+        tampered_journal = tampered_journal.replace("v2-history", "x2-history");
+        fs::write(&copy, tampered_journal.as_bytes())?;
+        let rejected = read_view(b.path(), "all.json", &b_id)?;
+        assert!(!rejected.items.contains_key(&key));
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_import_chunks_oversized_migration_and_retries_without_duplicates() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let _ = super::super::workspace_trust::enroll(root.path())?;
+        let own = DeviceSettings::load_in(root.path())?.id;
+        let padding = "x".repeat(400);
+        let checked: Vec<String> = (0..10_001)
+            .map(|index| format!("legacy-task-{index}-{padding}"))
+            .collect();
+        fs::write(
+            root.path().join("all.json"),
+            serde_json::to_vec(&json!({ "checked": checked }))?,
+        )?;
+        update::<super::super::Saved>(root.path(), "all.json", |s| {
+            s.checked.insert("post-migration-task".into());
+        })?;
+
+        let paths = own_journal_paths(root.path(), &own, "all.json");
+        assert!(paths.len() >= 2);
+        let mut marker_bearing = 0;
+        for path in &paths {
+            let bytes = fs::read(path)?;
+            assert!(bytes.len() <= 4 * 1024 * 1024);
+            let journal: Value = serde_json::from_slice(&bytes)?;
+            assert!(
+                journal["changes"].as_array().unwrap().len() <= V3_MAX_CHANGES,
+                "chunk exceeds the v3 change limit"
+            );
+            if !journal["sources"].as_array().unwrap().is_empty() {
+                marker_bearing += 1;
+            }
+        }
+        assert_eq!(marker_bearing, 1);
+
+        let (reopened, degraded) = load_report::<super::super::Saved>(root.path(), "all.json")?;
+        assert!(!degraded);
+        for index in 0..10_001 {
+            assert!(reopened.checked.contains(&format!("legacy-task-{index}-{padding}")));
+        }
+        assert!(reopened.checked.contains("post-migration-task"));
+
+        let committed: BTreeMap<_, _> = paths
+            .iter()
+            .map(|path| {
+                let name = path.file_name().unwrap().to_owned();
+                fs::read(path).map(|bytes| (name, hash(&bytes)))
+            })
+            .collect::<io::Result<_>>()?;
+        let marker_path = paths
+            .iter()
+            .find(|path| {
+                let journal: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+                !journal["sources"].as_array().unwrap().is_empty()
+            })
+            .unwrap()
+            .clone();
+        fs::remove_file(&marker_path)?;
+
+        update::<super::super::Saved>(root.path(), "all.json", |s| {
+            s.checked.insert("retry-task".into());
+        })?;
+        let retried: BTreeMap<_, _> = own_journal_paths(root.path(), &own, "all.json")
+            .into_iter()
+            .filter(|path| committed.contains_key(&path.file_name().unwrap().to_owned()))
+            .map(|path| {
+                let name = path.file_name().unwrap().to_owned();
+                fs::read(path).map(|bytes| (name, hash(&bytes)))
+            })
+            .collect::<io::Result<_>>()?;
+        assert_eq!(retried, committed);
+        let (after_retry, degraded) = load_report::<super::super::Saved>(root.path(), "all.json")?;
+        assert!(!degraded);
+        for index in 0..10_001 {
+            assert!(after_retry.checked.contains(&format!("legacy-task-{index}-{padding}")));
+        }
+        assert!(after_retry.checked.contains("retry-task"));
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_import_retry_after_publish_fault_commits_each_chunk_once() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let _ = super::super::workspace_trust::enroll(root.path())?;
+        let own = DeviceSettings::load_in(root.path())?.id;
+        let checked: Vec<String> = (0..10_001)
+            .map(|index| format!("legacy-fault-task-{index}"))
+            .collect();
+        fs::write(
+            root.path().join("all.json"),
+            serde_json::to_vec(&json!({ "checked": checked }))?,
+        )?;
+        super::super::store_io::publish_fault::arm_before_link();
+        assert!(update::<super::super::Saved>(root.path(), "all.json", |s| {
+            s.checked.insert("never-committed".into());
+        })
+        .is_err());
+        update::<super::super::Saved>(root.path(), "all.json", |s| {
+            s.checked.insert("committed-after-retry".into());
+        })?;
+        let (reopened, degraded) = load_report::<super::super::Saved>(root.path(), "all.json")?;
+        assert!(!degraded);
+        assert!(reopened.checked.contains("committed-after-retry"));
+        for index in 0..10_001 {
+            assert!(reopened.checked.contains(&format!("legacy-fault-task-{index}")));
+        }
+        let journals: Vec<Value> = own_journal_paths(root.path(), &own, "all.json")
+            .iter()
+            .map(|path| serde_json::from_slice(&fs::read(path).unwrap()).unwrap())
+            .collect();
+        assert!(journals.len() >= 2);
+        assert_eq!(
+            journals
+                .iter()
+                .filter(|j| !j["sources"].as_array().unwrap().is_empty())
+                .count(),
+            1
+        );
         Ok(())
     }
 

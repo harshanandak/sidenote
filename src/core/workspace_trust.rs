@@ -905,7 +905,7 @@ pub fn accept_pairing_grant(
     Ok(grant.workspace_id)
 }
 
-/// Revokes an active device and signs the exact set of pre-revocation v3 hashes to preserve.
+/// Revokes an active device and signs the exact pre-revocation v3 and genesis-pinned v2 hashes to preserve.
 pub fn revoke_device(root: &Path, target_device_id: &str) -> io::Result<Vec<RosterEvent>> {
     let _lock = trust_lock(root)?;
     let mut trust = load_required(root)?;
@@ -917,12 +917,25 @@ pub fn revoke_device(root: &Path, target_device_id: &str) -> io::Result<Vec<Rost
         .active
         .get(target_device_id)
         .ok_or_else(|| invalid("Target device is not active"))?;
-    let pinned_history = super::sync_state::collect_v3_pins_for_device(
+    let mut pinned_history = super::sync_state::collect_v3_pins_for_device(
         root,
         trust.file.workspace_id,
         target_device_id,
         &target_key,
     )?;
+    let target_prefix = format!("state/{target_device_id}/");
+    for (rel, digest) in trust.roster.pinned_v2.clone() {
+        if !rel.starts_with(&target_prefix) {
+            continue;
+        }
+        let Ok(bytes) = store_io::read_bounded(&root.join(&rel), super::file_reads::JOURNAL_MAX)
+        else {
+            continue;
+        };
+        if blake3::hash(&bytes).to_hex().to_string() == digest {
+            pinned_history.insert(rel, digest);
+        }
+    }
     retain_pinned_journals(root, &trust.file.local_device_id, &pinned_history)?;
     let epoch = trust
         .roster

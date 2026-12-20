@@ -437,7 +437,7 @@
 
   "src/core/summary_edits.rs": "6df7641cfe3f2ff44bdc97a8b4be19904f6c7be9e864b387cb26d8f104ff6062",
 
-  "src/core/sync_state.rs": "4e5c0666ee762cb2941a4ecb4893c97b5864c3cd2e9aaf1afc0d8d3402020db2",
+  "src/core/sync_state.rs": "731b40f3912010e03f66bdfeeb930391b4d5ed33a2bbf951cf84593c6c05b26d",
 
   "src/core/tasks.rs": "c58059a65dc60c9cb36b067613f3a4e1ce5072de3226103339eeb53ffe9d37f1",
 
@@ -449,7 +449,7 @@
 
   "src/core/ui_prefs.rs": "648da1fb2a937974cd83048770024e0f997cfb3b1a13b40f0f9760736aa3e411",
 
-  "src/core/workspace_trust.rs": "6945923906867c65cde6db9433745cf5aad14dbd09c528d7bbd84b40e4b4e7cc",
+  "src/core/workspace_trust.rs": "96f386066d6e9fc8a4708b3ebf952a608cfcd7afe3074788d927fba3af1aed9e",
 
   "src/desktop/startup.rs": "78c96cf9dd9d501ec7fdc81ef7b91f79bd9e1cbc700418717ee696f4d4bf2830",
 
