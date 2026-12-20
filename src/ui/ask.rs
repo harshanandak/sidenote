@@ -2365,7 +2365,7 @@ fn overlay_at(
                 super::widgets::button(
                     if s.check_back {
                         "\u{2039} Back to the check"
-                    } else if !s.citation_returns.is_empty() {
+                    } else if s.returns_to_answer() {
                         "\u{2039} Back to your answer"
                     } else {
                         "\u{2191} Back to the summary point"
