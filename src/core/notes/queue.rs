@@ -655,7 +655,7 @@ pub(crate) fn enqueue_short(
         false,
         true,
     )?;
-    if admission != Admission::Skipped {
+    if matches!(admission, Admission::Existing(_)) {
         core::recording_guard::keep_in(root, id)?;
     }
     Ok(admission)
@@ -851,6 +851,12 @@ fn enqueue_with_override(
     let generation = Generation::new()?;
     next.generation = Some(generation.clone());
     store_io::write(&job_path(root, id), &next)?;
+    if short_override && let Err(error) = core::recording_guard::keep_in(root, id) {
+        if read(root, id)?.is_some_and(|job| job.generation.as_ref() == Some(&generation)) {
+            fs::remove_file(job_path(root, id))?;
+        }
+        return Err(error);
+    }
     Ok(Admission::Queued(generation))
 }
 

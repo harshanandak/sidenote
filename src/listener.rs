@@ -215,14 +215,13 @@ fn generate_meeting_with_override(
             }));
         }
         crate::core::notes::submit(id, crate::core::notes::Request::TryAgain).map(Some)
-    } else if crate::core::notes::settings()?.engine() == crate::core::notes::Engine::Off {
+    } else if short {
+        Err(io::Error::other("Short recordings require built-in notes"))
+    } else if settings.engine() == crate::core::notes::Engine::Off {
         Err(io::Error::other("Notes are off"))
     } else {
         crate::core::meeting_parts::prepare_script_update(&crate::core::state_dir(), id)?;
         pipeline(Some(id))?;
-        if short {
-            crate::core::recording_guard::keep_in(&crate::core::state_dir(), id)?;
-        }
         Ok(None)
     }
 }
@@ -1128,6 +1127,34 @@ mod lifecycle_tests;
 #[cfg(test)]
 mod pipeline_tests {
     use super::*;
+    #[test]
+    fn scripts_refuse_short_override_without_keeping_recording() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let id = "1793946600000-2";
+        let config = serde_json::json!({
+            "version": 1,
+            "features": {},
+            "notes": crate::core::notes::NotesSettings {
+                engine: "scripts".into(),
+                script: Some(root.join("notes.ps1")),
+                ..Default::default()
+            }
+        });
+        fs::write(
+            root.join("config.json"),
+            serde_json::to_vec(&config).unwrap(),
+        )
+        .unwrap();
+        let previous = crate::core::set_test_scoped_paths((Some(root.to_owned()), None, None));
+        let result = generate_short_meeting(id);
+        crate::core::restore_test_scoped_paths(previous);
+        assert_eq!(
+            result.err().unwrap().to_string(),
+            "Short recordings require built-in notes"
+        );
+        assert!(!crate::core::recording_guard::is_kept(root, id));
+    }
     #[cfg(all(windows, feature = "desktop"))]
     #[test]
     fn saved_enabled_meeting_overlay_does_not_launch() {

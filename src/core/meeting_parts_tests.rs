@@ -59,6 +59,17 @@ fn multipart_admission_skips_short_input_until_explicitly_kept() {
     assert!(queue::enqueue_short(root, id, &settings).is_err());
     assert!(!recording_guard::is_kept(root, id));
     settings.engine = "app".into();
+    let guard = root
+        .join("local/recording-guard")
+        .join(format!("{id}.json"));
+    let saved = guard.with_extension("saved");
+    fs::rename(&guard, &saved).unwrap();
+    fs::create_dir(&guard).unwrap();
+    assert!(queue::enqueue_short(root, id, &settings).is_err());
+    assert!(!queue::job_path(root, id).exists());
+    fs::remove_dir(&guard).unwrap();
+    fs::rename(saved, guard).unwrap();
+    assert_eq!(submit(), Admission::Skipped);
     assert!(matches!(
         queue::enqueue_short(root, id, &settings).unwrap(),
         Admission::Queued(_)
