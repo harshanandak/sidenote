@@ -192,8 +192,7 @@ fn generate_meeting_with_override(
     id: &str,
     short: bool,
 ) -> io::Result<Option<crate::core::notes::Submission>> {
-    let settings = crate::core::notes::settings()?;
-    if settings.engine() == crate::core::notes::Engine::App {
+    if crate::core::notes::settings()?.engine() == crate::core::notes::Engine::App {
         if crate::core::meeting_router::jobs::notes_enabled(&crate::core::state_dir())?
             && let Some(meeting) = crate::core::meeting_parts::read(&crate::core::state_dir(), id)?
         {
@@ -217,7 +216,7 @@ fn generate_meeting_with_override(
         crate::core::notes::submit(id, crate::core::notes::Request::TryAgain).map(Some)
     } else if short {
         Err(io::Error::other("Short recordings require built-in notes"))
-    } else if settings.engine() == crate::core::notes::Engine::Off {
+    } else if crate::core::notes::settings()?.engine() == crate::core::notes::Engine::Off {
         Err(io::Error::other("Notes are off"))
     } else {
         crate::core::meeting_parts::prepare_script_update(&crate::core::state_dir(), id)?;
