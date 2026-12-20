@@ -396,6 +396,7 @@ fn home_row(
     let id = m.id.clone();
     let main = pressable(row().gap(14.0).items_center().child(text_col))
         .key(format!("meeting-{}", m.id))
+        .press_on_return()
         .label(&m.title)
         .grow(1.0)
         .min_w(0.0)
@@ -407,7 +408,7 @@ fn home_row(
                     tx.blur();
                 }
             } else {
-                s.select(&id, tx);
+                s.open_notes_row(&id, tx);
             }
         });
     // The row action ("Try again", "Choose an agent", "Turn on Meeting summary",
@@ -2080,6 +2081,81 @@ mod tests {
         assert!(rt.state.page() == super::super::nav::Page::Home);
         assert!(rt.state.notes_inspector.is_none());
         assert!(rt.presented("notes-inspector").is_none());
+    }
+
+    fn assert_notes_focus_returns(back: impl FnOnce(&mut rune::Runtime<State>)) {
+        crate::test_paths::isolate();
+        let mut rt = render_home(home_state(trio_meetings()), 830.0);
+        settle(&mut rt);
+        let target = "meeting-1793955600000-2";
+        let focused = |rt: &rune::Runtime<State>, target: &str| {
+            rt.elements()
+                .iter()
+                .any(|e| e.key.as_deref() == Some(target) && e.focused)
+        };
+        rt.update(|_, tx| tx.focus(target, true));
+        settle(&mut rt);
+        assert!(focused(&rt, target));
+        key(&mut rt, Key::Enter);
+        settle(&mut rt);
+        assert_eq!(rt.state.selected.as_deref(), Some("1793955600000-2"));
+        assert!(rt.presented(target).is_none());
+        back(&mut rt);
+        settle(&mut rt);
+        assert!(rt.state.selected.is_none());
+        assert!(focused(&rt, target));
+        let next = rt.state.cursor + 1;
+        let item = rt.state.row_at(next).unwrap();
+        let next_key = format!("meeting-{}", rt.state.meetings[item.index].id);
+        key(&mut rt, Key::Down);
+        settle(&mut rt);
+        assert_eq!(rt.state.cursor, next);
+        assert!(focused(&rt, &next_key));
+    }
+
+    #[test]
+    fn back_to_notes_reveals_the_opening_row_when_all_notes_push_it_offscreen() {
+        crate::test_paths::isolate();
+        let meetings = (0..50)
+            .map(|i| synthetic_meeting(&format!("1793955600000-{i}"), "Invented standup"))
+            .collect();
+        let mut state = home_state(meetings);
+        let id = "1793955600000-49";
+        let target = "meeting-1793955600000-49";
+        state.config.features.projects = true;
+        state
+            .nav
+            .meeting_project
+            .insert(id.into(), "Invented Atlas".into());
+        state.set_filter(Filter::Project("Invented Atlas".into()));
+        assert_eq!(state.row_count(), 1);
+        let mut rt = render_home(state, 830.0);
+        settle(&mut rt);
+        rt.update(|_, tx| tx.focus(target, true));
+        settle(&mut rt);
+        key(&mut rt, Key::Enter);
+        settle(&mut rt);
+        assert_eq!(rt.state.selected.as_deref(), Some(id));
+        tap(&mut rt, "meeting-back");
+        settle(&mut rt);
+        assert_eq!(rt.state.row_count(), 50);
+        assert_eq!(rt.state.cursor, 49);
+        assert!(rt.scroll_offset_f64("list-scroll").unwrap().1 > 0.0);
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.key.as_deref() == Some(target) && e.focused)
+        );
+    }
+
+    #[test]
+    fn escape_returns_focus_to_the_opening_notes_row() {
+        assert_notes_focus_returns(|rt| key(rt, Key::Escape));
+    }
+
+    #[test]
+    fn back_to_notes_returns_focus_to_the_opening_row() {
+        assert_notes_focus_returns(|rt| tap(rt, "meeting-back"));
     }
 
     #[test]

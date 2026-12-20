@@ -5,7 +5,14 @@ use std::mem::{size_of, size_of_val};
 use std::sync::Arc;
 use std::time::Instant;
 
-fn meeting(id: &str, title: &str, summary: &str, notes: &str, raw: &str, line: &str) -> Meeting {
+pub(super) fn meeting(
+    id: &str,
+    title: &str,
+    summary: &str,
+    notes: &str,
+    raw: &str,
+    line: &str,
+) -> Meeting {
     let summary = Summary {
         title: summary.into(),
         ..Summary::default()
