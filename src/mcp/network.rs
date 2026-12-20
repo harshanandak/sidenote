@@ -105,6 +105,25 @@ async fn authorize(
     }
     response.unwrap_or_else(|_| reject(StatusCode::GATEWAY_TIMEOUT))
 }
+fn router(root: PathBuf) -> Router {
+    let service: StreamableHttpService<Meetings, LocalSessionManager> = StreamableHttpService::new(
+        || Ok(Meetings { remote: true }),
+        Default::default(),
+        StreamableHttpServerConfig::default()
+            .with_legacy_session_mode(false)
+            .with_json_response(true)
+            .with_sse_keep_alive(None)
+            .with_max_request_body_bytes(64 * 1024),
+    );
+    let root = Arc::new(root);
+    let slots = Arc::new(tokio::sync::Semaphore::new(8));
+    Router::new()
+        .nest_service("/mcp", service)
+        .layer(middleware::from_fn(move |request, next| {
+            authorize(root.clone(), slots.clone(), request, next)
+        }))
+}
+
 impl Endpoint {
     pub(crate) fn bind(root: &std::path::Path) -> io::Result<Self> {
         if matches!(crate::core::CHANNEL, crate::core::Channel::Stable) {
@@ -150,23 +169,7 @@ impl Endpoint {
                 Ok(listener) => listener,
                 Err(_) => return,
             };
-            let service: StreamableHttpService<Meetings, LocalSessionManager> =
-                StreamableHttpService::new(
-                    || Ok(Meetings { remote: true }),
-                    Default::default(),
-                    StreamableHttpServerConfig::default()
-                        .with_legacy_session_mode(false)
-                        .with_json_response(true)
-                        .with_sse_keep_alive(None)
-                        .with_max_request_body_bytes(64 * 1024),
-                );
-            let root = Arc::new(self.root.clone());
-            let slots = Arc::new(tokio::sync::Semaphore::new(8));
-            let router = Router::new()
-                .nest_service("/mcp", service)
-                .layer(middleware::from_fn(move |request, next| {
-                    authorize(root.clone(), slots.clone(), request, next)
-                }));
+            let router = router(self.root.clone());
             tokio::select! {
                 _ = serve(listener, router) => {},
                 _ = async move {
@@ -184,6 +187,9 @@ impl Drop for Endpoint {
         let _ = std::fs::remove_file(self.root.join("local/mcp/endpoint.json"));
     }
 }
+
+#[cfg(test)]
+mod protocol_tests;
 
 #[cfg(test)]
 mod tests {
