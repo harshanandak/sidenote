@@ -218,20 +218,26 @@ fn current_stamp(index: &KnowledgeIndex) -> Result<Option<String>, Error> {
 /// the incomplete catalog until an unrelated file change.
 pub fn sync(index: &mut KnowledgeIndex, built: &Built, stamp: Option<&str>) -> Result<(), Error> {
     index.set_meta("inventory", "")?;
-    index.sync(&ALL_KINDS, built.sources.iter().cloned().map(Ok))?;
-    for (key, value) in &built.meta {
-        index.set_meta(&format!("x:{key}"), value)?;
-    }
-    index.set_meta(
-        "warnings",
-        &serde_json::to_string(&built.warnings).unwrap_or_else(|_| "[]".into()),
-    )?;
+    index.sync(&ALL_KINDS, built.sources.iter().map(Ok))?;
+    let warnings_json = serde_json::to_string(&built.warnings).unwrap_or_else(|_| "[]".into());
     let inventory = if built.warnings.is_empty() {
         stamp.unwrap_or("")
     } else {
         ""
     };
-    index.set_meta("inventory", inventory)?;
+    let tx = index.conn.transaction()?;
+    {
+        let mut stmt = tx.prepare_cached(
+            "INSERT INTO meta(key, value) VALUES(?1, ?2) \
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        )?;
+        for (key, value) in &built.meta {
+            stmt.execute(rusqlite::params![format!("x:{key}"), value])?;
+        }
+        stmt.execute(rusqlite::params!["warnings", warnings_json])?;
+        stmt.execute(rusqlite::params!["inventory", inventory])?;
+    }
+    tx.commit()?;
     Ok(())
 }
 

@@ -202,14 +202,16 @@ pub(in crate::core) fn publish_binding(
     })
 }
 
+fn automatic_aggregate(meeting: &core::meeting_parts::Meeting) -> bool {
+    meeting.ended_in_hex() && meeting.requested_parts == meeting.parts.len()
+}
+
 fn current_binding(
     root: &Path,
     id: &str,
     revision: Option<&str>,
 ) -> io::Result<Option<(PathBuf, core::meeting_parts::Meeting)>> {
-    let Some(saved) = core::meeting_parts::read(root, id)?
-        .filter(|saved| saved.ended_in_hex() && saved.requested_parts == saved.parts.len())
-    else {
+    let Some(saved) = core::meeting_parts::read(root, id)?.filter(automatic_aggregate) else {
         return Ok(None);
     };
     let folder = core::meeting_parts::inputs(root).join(id);
@@ -305,7 +307,7 @@ fn job_input(
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error),
         }
-        let automatic_aggregate = m.ended_in_hex() && m.requested_parts == m.parts.len();
+        let automatic_aggregate = automatic_aggregate(&m);
         if automatic_aggregate {
             match (retained_capture(&folder, &m, job), receipt) {
                 (Ok(Some(capture)), Some(revision)) => {
@@ -484,9 +486,7 @@ pub(crate) fn accepted(root: &Path, meetings: &Path, id: &str) -> io::Result<boo
 }
 
 fn matches_input(root: &Path, folder: &Path, id: &str, job: &Job) -> io::Result<bool> {
-    if let Some(saved) = core::meeting_parts::read(root, id)?
-        .filter(|saved| saved.ended_in_hex() && saved.requested_parts == saved.parts.len())
-    {
+    if let Some(saved) = core::meeting_parts::read(root, id)?.filter(automatic_aggregate) {
         let capture = retained_capture(folder, &saved, job);
         if !matches!(capture, Ok(None)) {
             return Ok(capture.is_ok());
@@ -663,9 +663,18 @@ pub(crate) fn enqueue_request(
     };
     // A running job holds the job lock for its whole run. An existing job that needs no
     // change answers without taking that lock, so enqueue never waits on or fails at it.
-    let keep = |job: &Job, revision: &String| {
+    let allows_automatic = || {
+        core::meeting_parts::read(root, id).map(|meeting| {
+            meeting
+                .as_ref()
+                .is_none_or(|m| m.parts.len() == 1 || automatic_aggregate(m))
+        })
+    };
+    let keep = |job: &Job, revision: &String, automatic: bool| {
         (mode.is_none() && unchanged(job, revision))
-            || (mode.is_some() && matches!(job.state, JobState::Running | JobState::Queued))
+            || (mode.is_some()
+                && (job.state == JobState::Running
+                    || (job.state == JobState::Queued && (job.request.is_some() || automatic))))
     };
     let revision = current()?;
     let previous = read(root, id)?;
@@ -678,7 +687,10 @@ pub(crate) fn enqueue_request(
         Err(error) if binding_mismatch(&error) => false,
         Err(error) => return Err(error),
     };
-    if optimistic && let Some(job) = previous.filter(|job| keep(job, &revision)) {
+    if optimistic
+        && let Some(job) = previous
+        && keep(&job, &revision, allows_automatic()?)
+    {
         return Ok(Admission::Existing(job.generation));
     }
     let _lock = core::meeting_delete::MeetingClaim::lock(&jobs(root).join(format!("{id}.lock")))?;
@@ -689,7 +701,14 @@ pub(crate) fn enqueue_request(
     let revision = current()?;
     let previous = read(root, id)?;
     let bound = check(previous.as_ref())?;
-    if let Some(job) = previous.as_ref().filter(|job| keep(job, &revision)) {
+    let automatic = allows_automatic()?;
+    if mode.is_none() && !automatic {
+        return Ok(Admission::Skipped);
+    }
+    if let Some(job) = previous
+        .as_ref()
+        .filter(|job| keep(job, &revision, automatic))
+    {
         return Ok(Admission::Existing(job.generation.clone()));
     }
     if core::retranscribe::swap_pending(&meetings.join(id)) {
