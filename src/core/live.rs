@@ -459,19 +459,25 @@ pub fn save_notes_if_unchanged(
     original: &NotesSnapshot,
     new_text: &str,
 ) -> Result<(), SaveNotesError> {
+    if new_text.len() as u64 > NOTES_MAX_BYTES {
+        return Err(SaveNotesError::Io(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Meeting notes are too large to save",
+        )));
+    }
     let _write = NOTES_WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     check_notes_target(folder).map_err(SaveNotesError::classify)?;
-    let (present, bytes) = match super::file_reads::read(&folder.join(NOTES_FILE), NOTES_MAX_BYTES)
-    {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            if folder.is_dir() {
-                (false, Arc::from(&[][..]))
-            } else {
-                return Err(SaveNotesError::DeletedOrNotFound);
+    let (present, bytes) =
+        match super::file_reads::read_fresh(&folder.join(NOTES_FILE), NOTES_MAX_BYTES) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                if folder.is_dir() {
+                    (false, Arc::from(&[][..]))
+                } else {
+                    return Err(SaveNotesError::DeletedOrNotFound);
+                }
             }
-        }
-        result => (true, result.map_err(SaveNotesError::classify)?),
-    };
+            result => (true, result.map_err(SaveNotesError::classify)?),
+        };
     if present != original.present || bytes != original.bytes {
         let current = String::from_utf8(bytes.to_vec())
             .map_err(|_| SaveNotesError::Io(invalid_notes_text()))?;
@@ -1016,6 +1022,25 @@ mod tests {
     }
 
     #[test]
+    fn scoped_cached_bytes_do_not_hide_an_intervening_edit() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path();
+        write_notes(folder, "opened text\n").unwrap();
+        let _scope = crate::core::file_reads::Scope::begin();
+        let snapshot = read_notes_for_edit(folder).unwrap();
+        fs::write(folder.join(NOTES_FILE), "current text\n").unwrap();
+        let error = save_notes_if_unchanged(folder, &snapshot, "draft text\n").unwrap_err();
+        match error {
+            SaveNotesError::Stale { current } => assert_eq!(current, "current text\n"),
+            other => panic!("expected stale notes, got {other:?}"),
+        }
+        assert_eq!(
+            fs::read(folder.join(NOTES_FILE)).unwrap(),
+            b"current text\n"
+        );
+    }
+
+    #[test]
     fn deleted_meetings_refuse_read_and_save() {
         let temp = tempfile::tempdir().unwrap();
         let _scoped = ScopedPaths::begin(temp.path());
@@ -1089,6 +1114,23 @@ mod tests {
             read_notes_for_edit(folder).unwrap_err().kind(),
             io::ErrorKind::InvalidData
         );
+    }
+
+    #[test]
+    fn oversized_replacements_are_refused_without_writing() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path();
+        write_notes(folder, "current\n").unwrap();
+        let snapshot = read_notes_for_edit(folder).unwrap();
+        let oversized = "a".repeat(NOTES_MAX_BYTES as usize + 1);
+        let result = save_notes_if_unchanged(folder, &snapshot, &oversized);
+        match &result {
+            Err(SaveNotesError::Io(error)) => {
+                assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+            }
+            other => panic!("expected invalid-input error, got {other:?}"),
+        }
+        assert_eq!(fs::read(folder.join(NOTES_FILE)).unwrap(), b"current\n");
     }
 
     #[test]
