@@ -70,6 +70,7 @@ static BENCH_ALLOCATOR: bench_alloc::Counting = bench_alloc::Counting;
 fn unavailable_in_stable(args: &[std::ffi::OsString]) -> Option<&str> {
     const DEV_FLAGS: &[&str] = &[
         "--server",
+        "serve",
         "--speech-worker",
         "--speech-port",
         "--sync-control",

@@ -35,10 +35,12 @@ pub(super) fn dispatch(
     read_only: bool,
     access: Option<meetings_tools::Access>,
 ) -> io::Result<Value> {
-    // MCP reads inherit --mcp semantics inside the owner; explicit local proposals may write.
-    let _read = crate::core::ReadOnlyScope::begin(
-        !(method == "call" && params["name"] == "propose_memory"),
-    );
+    let allow_write = method == "call"
+        && matches!(
+            params["name"].as_str(),
+            Some("propose_memory" | "propose_task")
+        );
+    let _read = crate::core::ReadOnlyScope::begin(!allow_write);
     REQUESTS.fetch_add(1, Ordering::Relaxed);
     let result = dispatch_inner(method, params, read_only, access);
     if result.is_err() {
@@ -56,12 +58,17 @@ fn dispatch_inner(
         "tools" => Ok(serde_json::to_value(
             crate::mcp::tools()
                 .into_iter()
-                .filter(|t| !read_only || read_tool(&t.name))
+                .filter(|t| {
+                    (!read_only || read_tool(&t.name))
+                        && access.as_ref().is_none_or(|a| a.allows_tool(&t.name))
+                })
                 .collect::<Vec<_>>(),
         )?),
         "call" => {
             let name = params["name"].as_str().ok_or_else(super::invalid)?;
-            if read_only && !read_tool(name) {
+            if (read_only && !read_tool(name))
+                || access.as_ref().is_some_and(|a| !a.allows_tool(name))
+            {
                 return Err(super::invalid());
             }
             let arguments = params["arguments"].clone();
@@ -76,6 +83,12 @@ fn dispatch_inner(
         }
         "resource" => {
             let uri = params["uri"].as_str().ok_or_else(super::invalid)?;
+            if access
+                .as_ref()
+                .is_some_and(|a| !a.allows_tool("get_meeting"))
+            {
+                return Err(super::invalid());
+            }
             let text = match &access {
                 Some(access) => crate::core::agent_tools::meeting_resource_with_access(uri, access),
                 None => crate::core::agent_tools::meeting_resource(uri),
@@ -222,5 +235,43 @@ mod tests {
             assert!(dispatch("call", json!({"name":name,"arguments":{}}), true, None).is_err());
         }
         assert!(read_tool("get_meeting"));
+    }
+    #[test]
+    fn capability_gates_enforce_discovery_invocation_and_resources() {
+        use meetings_tools::{Access, Capability, ToolScope};
+        let proposals_only =
+            Access::scoped(ToolScope::AllMeetings).with_capabilities(Capability::default_session());
+        let listed: Vec<Value> = serde_json::from_value(
+            dispatch("tools", json!({}), false, Some(proposals_only.clone())).unwrap(),
+        )
+        .unwrap();
+        let names: Vec<_> = listed.iter().filter_map(|t| t["name"].as_str()).collect();
+        assert!(names.iter().all(|n| *n == "propose_task"));
+        for denied in [
+            "get_meeting",
+            "search_meetings",
+            "transcript_slice",
+            "propose_memory",
+            "unknown_tool",
+        ] {
+            assert!(
+                dispatch(
+                    "call",
+                    json!({"name": denied, "arguments": {}}),
+                    false,
+                    Some(proposals_only.clone()),
+                )
+                .is_err()
+            );
+        }
+        assert!(
+            dispatch(
+                "resource",
+                json!({"uri": "meeting://100-1"}),
+                false,
+                Some(proposals_only),
+            )
+            .is_err()
+        );
     }
 }

@@ -150,7 +150,7 @@ pub fn configure(args: &[OsString]) -> Result<(), &'static str> {
         role != DeviceRole::Full
             && args
                 .iter()
-                .any(|a| a == "--server" || a == "--listen" || a == "--mcp"),
+                .any(|a| a == "--server" || a == "serve" || a == "--listen" || a == "--mcp"),
         Ordering::Release,
     );
     Ok(())
@@ -178,7 +178,10 @@ fn role_or_full(result: std::io::Result<DeviceRole>, report: impl FnOnce()) -> D
 }
 
 pub fn requested(args: &[OsString]) -> bool {
-    if args.iter().any(|a| a == "--server" || a == "--listen") {
+    if args
+        .iter()
+        .any(|a| a == "--server" || a == "serve" || a == "--listen")
+    {
         return true;
     }
     // Persisted roles apply to ordinary launch, leaving explicit one-shot commands usable.

@@ -17,9 +17,17 @@ struct Client {
     router: Router,
     auth: HeaderValue,
     grants: PathBuf,
+    state: PathBuf,
 }
 
 fn with_client<F: Future<Output = ()>>(exercise: impl FnOnce(Client) -> F) {
+    with_capabilities(&["meetings:read"], exercise);
+}
+
+fn with_capabilities<F: Future<Output = ()>>(
+    capabilities: &[&str],
+    exercise: impl FnOnce(Client) -> F,
+) {
     let root = tempfile::tempdir().unwrap();
     let state = root.path().join("state");
     let meetings = root.path().join("meetings");
@@ -27,6 +35,11 @@ fn with_client<F: Future<Output = ()>>(exercise: impl FnOnce(Client) -> F) {
     let folder = meetings.join("100-1");
     fs::create_dir_all(&folder).unwrap();
     fs::create_dir(&peers).unwrap();
+    fs::write(
+        state.join("config.json"),
+        r#"{"version":1,"features":{"tasks":true}}"#,
+    )
+    .unwrap();
     fs::write(
         folder.join("manifest.json"),
         r#"{"status":"complete","created_at_ms":1767225600000,"ended_at_ms":1767229200000}"#,
@@ -37,15 +50,26 @@ fn with_client<F: Future<Output = ()>>(exercise: impl FnOnce(Client) -> F) {
         r#"{"title":"Synthetic HTTP meeting"}"#,
     )
     .unwrap();
+    fs::write(
+        folder.join("english-transcript.md"),
+        "[00:00:01] Speaker: Secret transcript canary phrase\n",
+    )
+    .unwrap();
     let grants = state.join("local/mcp/clients.json");
     let bearer = format!(
         "fixture.{}",
         hex::encode(sidenote_sync::identity::random32())
     );
     let revision = blake3::hash(bearer.as_bytes()).to_hex().to_string();
+    let expires_at_ms = chrono::Utc::now().timestamp_millis() + 3_600_000;
     crate::core::store_io::write(
         &grants,
-        &json!({"fixture":{"revision":revision,"scope":meetings_tools::ToolScope::AllMeetings}}),
+        &json!({"fixture":{
+            "revision": revision,
+            "scope": meetings_tools::ToolScope::AllMeetings,
+            "capabilities": capabilities,
+            "expires_at_ms": expires_at_ms
+        }}),
     )
     .unwrap();
     let mut auth = HeaderValue::from_str(&format!("Bearer {bearer}")).unwrap();
@@ -54,6 +78,7 @@ fn with_client<F: Future<Output = ()>>(exercise: impl FnOnce(Client) -> F) {
         router: router(state.clone()),
         auth,
         grants,
+        state: state.clone(),
     };
     let paths = (Some(state), Some(meetings), Some(peers));
     tokio::runtime::Builder::new_current_thread()
@@ -261,5 +286,95 @@ fn authenticated_requests_still_obey_the_body_limit() {
                 StatusCode::PAYLOAD_TOO_LARGE,
             )
             .await;
+    });
+}
+
+#[test]
+fn proposals_only_grant_denies_reads_and_queues_pending_task_proposal() {
+    with_capabilities(&["tasks:propose"], |client| async move {
+        let list = client.result(client.modern("tools/list", params())).await;
+        let names: Vec<_> = list["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|tool| tool["name"].as_str())
+            .collect();
+        assert_eq!(names, vec!["propose_task"]);
+
+        let mut call_body = params();
+        call_body["name"] = json!("get_meeting");
+        call_body["arguments"] = json!({"id": "100-1"});
+        let denied = client.result(client.modern("tools/call", call_body)).await;
+        assert_eq!(denied["isError"], true);
+
+        let mut propose = params();
+        propose["name"] = json!("propose_task");
+        propose["arguments"] = json!({"title": "Send notes", "reason": "Action item"});
+        let queued = client.result(client.modern("tools/call", propose)).await;
+        assert_ne!(queued["isError"], true);
+        let structured = &queued["structuredContent"]["data"];
+        assert_eq!(structured["status"], "pending");
+        assert_eq!(structured["reviewRequired"], true);
+        let stored = crate::core::task_proposals::TaskProposalStore::new(client.state)
+            .load()
+            .unwrap();
+        assert_eq!(stored.len(), 1);
+    });
+}
+
+#[test]
+fn meetings_read_without_transcripts_read_never_leaks_transcript() {
+    with_capabilities(&["meetings:read"], |client| async move {
+        let mut fetch_body = params();
+        fetch_body["name"] = json!("fetch");
+        fetch_body["arguments"] = json!({"id": "meeting:100-1"});
+        let fetched = client.result(client.modern("tools/call", fetch_body)).await;
+        assert!(
+            !fetched
+                .to_string()
+                .contains("Secret transcript canary phrase")
+        );
+
+        let mut details_body = params();
+        details_body["name"] = json!("get_meeting");
+        details_body["arguments"] = json!({"id": "100-1", "parts": ["transcript"]});
+        let details = client
+            .result(client.modern("tools/call", details_body))
+            .await;
+        assert_eq!(details["isError"], true);
+
+        let mut search_body = params();
+        search_body["name"] = json!("search_meetings");
+        search_body["arguments"] = json!({"query": "Secret transcript canary"});
+        let searched = client
+            .result(client.modern("tools/call", search_body))
+            .await;
+        assert_eq!(
+            searched["structuredContent"]["data"]["items"]
+                .as_array()
+                .unwrap()
+                .len(),
+            0
+        );
+
+        let mut entity_search = params();
+        entity_search["name"] = json!("search");
+        entity_search["arguments"] = json!({"query": "Secret transcript canary"});
+        let found = client
+            .result(client.modern("tools/call", entity_search))
+            .await;
+        assert_eq!(
+            found["structuredContent"]["data"]["items"]
+                .as_array()
+                .unwrap()
+                .len(),
+            0
+        );
+
+        let mut slice = params();
+        slice["name"] = json!("transcript_slice");
+        slice["arguments"] = json!({"id": "100-1", "from_ms": 0, "to_ms": 60000});
+        let sliced = client.result(client.modern("tools/call", slice)).await;
+        assert_eq!(sliced["isError"], true);
     });
 }

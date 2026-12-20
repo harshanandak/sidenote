@@ -23,6 +23,31 @@ Start an isolated service with one of the persisted device roles:
 ./target/x86_64-unknown-linux-gnu/debug/sidenote --server --device-role server --data-dir /absolute/private/data
 ```
 
+`sidenote serve` invokes the same service lifetime as `--server` and keeps the same
+Stable refusal, device-role gating, process lock and shutdown behavior. The HTTP MCP
+listener binds loopback only (`127.0.0.1:<port>`, default `6791`, override `--mcp-port`).
+Expose it only through a private tunnel such as Tailscale, cloudflared, or OpenCode Open
+Tunnel; forwarded headers (`X-Forwarded-Host`, `X-Forwarded-For`, `Forwarded`) are never
+trusted and `Origin` headers are rejected.
+
+Issue short-lived session grants locally on the host:
+
+```sh
+sidenote --mcp-access grant NAME /absolute/token/path all --ttl 3600
+sidenote --mcp-access grant NAME /absolute/token/path project:alpha --caps meetings:read,tasks:propose --ttl 1800
+sidenote --mcp-access revoke NAME
+```
+
+Scoped session grants default to proposals-only (`tasks:propose`) with a 1-hour TTL
+(maximum 24 hours). Explicit capabilities are `meetings:read`, `transcripts:read` and
+`tasks:propose`. Unknown capabilities, missing expiry, elapsed expiry, and revoked tokens
+fail closed on both discovery and invocation. Without `transcripts:read`, `transcript_slice`
+and `get_meeting` transcript parts are denied, `fetch` omits raw transcripts, and search
+excludes transcript bodies. `tasks:propose` queues pending proposals via `propose_task`
+without mutating live tasks or mapping to `propose_memory`. Host, runner, credential and
+admin configuration are never exposed over MCP. Speech grants (`grant NAME /abs/path speech`
+and `revoke NAME speech`) remain separate and reject scope, capability and TTL options.
+
 `--device-role full|server|hub` updates the device-local `device.json` while preserving
 the device identity. Existing configurations default to `full`. Restart after changing
 the role. Ordinary launches of `server` and `hub` run the service without a window.

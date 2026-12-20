@@ -87,6 +87,7 @@ pub(crate) mod store_io;
 pub use store_io::{LockProof, UiLockBudget};
 pub mod summary_edits;
 mod sync_state;
+pub mod task_proposals;
 pub use daily_check::{apply_action, company_memory, latest_check, list_checks, load_check};
 pub use device::DeviceSettings;
 mod grouping;

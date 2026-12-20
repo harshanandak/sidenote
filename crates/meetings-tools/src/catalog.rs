@@ -50,12 +50,12 @@ fn definition(
         input["properties"]["since"] =
             string("RFC 3339 watermark; only items changed after it are returned.");
     }
-    if name != "propose_memory" {
+    if !matches!(name, "propose_memory" | "propose_task") {
         input["properties"]["if_revision"] = string(
             "Conditional retrieval token from an earlier identical call; returns notModified when unchanged.",
         );
     }
-    let data = if name == "propose_memory" {
+    let data = if matches!(name, "propose_memory" | "propose_task") {
         data
     } else {
         let unchanged = object(
@@ -74,7 +74,7 @@ fn definition(
             "notes":{"type":"array","items":{"type":"string"}},"truncated":{"type":"boolean"}}),
             &["data", "warnings", "notes", "truncated"],
         ),
-        annotations: json!({"title":title,"readOnlyHint":name != "propose_memory","idempotentHint":true,
+        annotations: json!({"title":title,"readOnlyHint":!matches!(name, "propose_memory" | "propose_task"),"idempotentHint":true,
             "destructiveHint":false,"openWorldHint":false}),
     }
 }
@@ -187,6 +187,25 @@ pub fn catalog() -> Vec<ToolSpec> {
                 "source_meeting_id":string("Optional meeting id obtained from search/list."),
                 "reason":{"type":"string","minLength":1,"maxLength":2000,"description":"Why this should be remembered, at most 2000 UTF-8 bytes."}}),
                 &["text", "reason"],
+            ),
+            object(
+                json!({"id":{"type":"string"},"status":{"type":"string","enum":["pending","accepted","rejected"]},"reviewRequired":{"type":"boolean"}}),
+                &["id", "status", "reviewRequired"],
+            ),
+        ),
+        definition(
+            "propose_task",
+            "Propose a task for review",
+            "Queue a task proposal for the user to review in Sidenote. Never creates or modifies tasks automatically. Repeating the same proposal returns the same id and status.",
+            object(
+                json!({"title":{"type":"string","minLength":1,"maxLength":500,"description":"Proposed task title, at most 500 UTF-8 bytes."},
+                "reason":{"type":"string","minLength":1,"maxLength":2000,"description":"Why this task should be added, at most 2000 UTF-8 bytes."},
+                "description":{"type":"string","maxLength":4000,"description":"Optional details, at most 4000 UTF-8 bytes."},
+                "source_meeting_id":string("Optional meeting id obtained from search/list."),
+                "due":{"type":"string","maxLength":64,"description":"Optional due date."},
+                "owner":{"type":"string","maxLength":200,"description":"Optional suggested owner."},
+                "project":{"type":"string","maxLength":200,"description":"Optional suggested project."}}),
+                &["title", "reason"],
             ),
             object(
                 json!({"id":{"type":"string"},"status":{"type":"string","enum":["pending","accepted","rejected"]},"reviewRequired":{"type":"boolean"}}),
