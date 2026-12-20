@@ -1,6 +1,6 @@
 use super::*;
 use crate::ui::{hex, isolated_process, scene_agents, theme, view};
-use rune::{Color, ElementInfo, Env, Runtime, text::TextSystem};
+use rune::{Color, ElementInfo, Env, Key, KeyEvent, Runtime, text::TextSystem};
 use sidenote::core::meeting_parts;
 
 const ID: &str = "1800000000144-998";
@@ -27,7 +27,12 @@ fn line(seconds: Option<u64>, who: &str, words: &str) -> core::Line {
     }
 }
 
-fn page(lines: Vec<core::Line>, size: (f32, f32), dark: bool) -> Runtime<State> {
+fn meeting_page(
+    lines: Vec<core::Line>,
+    size: (f32, f32),
+    dark: bool,
+    summary: core::Summary,
+) -> Runtime<State> {
     let detect = hex::SKIP_INSTALL_DETECT.replace(true);
     let mut state = State::new_in(None, false);
     hex::SKIP_INSTALL_DETECT.set(detect);
@@ -35,6 +40,11 @@ fn page(lines: Vec<core::Line>, size: (f32, f32), dark: bool) -> Runtime<State> 
     state.sidebar_open.set(size.0 >= 1000.0);
     state.theme_mode = core::ThemeMode::System;
     scene_agents(&mut state, &["codex"]);
+    let summary_raw = if summary.has_sections() {
+        serde_json::to_string(&summary).unwrap()
+    } else {
+        String::new()
+    };
     state.meetings = vec![Meeting {
         source_device_id: None,
         id: ID.into(),
@@ -42,8 +52,8 @@ fn page(lines: Vec<core::Line>, size: (f32, f32), dark: bool) -> Runtime<State> 
         title: "Map workshop".into(),
         diary_title: "Map workshop".into(),
         device: None,
-        summary: Default::default(),
-        summary_raw: String::new(),
+        summary,
+        summary_raw,
         draft_raw: String::new(),
         transcript_raw: String::new(),
         routed: None,
@@ -67,9 +77,15 @@ fn page(lines: Vec<core::Line>, size: (f32, f32), dark: bool) -> Runtime<State> 
         Env::default(),
         TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
     );
+    rt.on_key = Some(crate::ui::on_key);
     rt.set_system_dark(dark);
     rt.settle_all();
     rt.frame(0.0);
+    rt
+}
+
+fn page(lines: Vec<core::Line>, size: (f32, f32), dark: bool) -> Runtime<State> {
+    let mut rt = meeting_page(lines, size, dark, core::Summary::default());
     rt.update(|s, _| s.toggle_transcript());
     rt.settle_all();
     rt.frame(0.0);
@@ -90,6 +106,114 @@ fn element(rt: &Runtime<State>, key: &str) -> ElementInfo {
 fn timestamp_width(rt: &mut Runtime<State>, stamp: &str) -> f32 {
     let style = rune::TextStyle::new(11.5, 500.0).features("'tnum' 1");
     rt.text.measure(stamp, style, 1.0).0
+}
+
+fn settle(rt: &mut Runtime<State>) {
+    rt.settle_all();
+    rt.frame(0.0);
+}
+
+fn press(rt: &mut Runtime<State>, key: &str) {
+    let [x, y, w, h] = element(rt, key).visible;
+    assert!(w > 0.0 && h > 0.0, "{key} must be visible");
+    let (x, y) = (x + w / 2.0, y + h / 2.0);
+    rt.pointer_move(x, y);
+    rt.frame(0.2);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    settle(rt);
+}
+
+fn press_transcript_shortcut(rt: &mut Runtime<State>) {
+    rt.key(KeyEvent {
+        key: Key::Text("t".into()),
+        mods: rune::Mods::default(),
+    });
+    settle(rt);
+}
+
+fn cited_summary(stamp: &str) -> core::Summary {
+    core::Summary {
+        context: vec!["The route decision needs a citation.".into()],
+        topics: vec![core::Topic {
+            title: "Route".into(),
+            points: vec![core::Point {
+                kind: "decided".into(),
+                text: "Choose the blue route.".into(),
+                at: vec![stamp.into()],
+                ..Default::default()
+            }],
+        }],
+        ..Default::default()
+    }
+}
+
+fn assert_fully_visible(element: &ElementInfo, label: &str) {
+    assert!(
+        element.visible[2] + 0.5 >= element.rect[2] && element.visible[3] + 0.5 >= element.rect[3],
+        "{label} clipped: rect {:?}, visible {:?}",
+        element.rect,
+        element.visible
+    );
+}
+
+fn assert_reading_transcript(rt: &Runtime<State>, column: [f32; 4], size: (f32, f32)) {
+    assert_eq!(rt.state.meeting_tab, Tab::Transcript);
+    assert!(rt.find("line-0").is_some());
+    let surface = element(rt, "meeting-transcript-surface");
+    assert_eq!(
+        (surface.rect[0], surface.rect[2]),
+        (column[0], column[2]),
+        "transcript column at {size:?}"
+    );
+    let scroll = element(rt, "transcript-scroll");
+    assert!(
+        scroll.rect[3] >= 56.0,
+        "transcript viewport at {size:?}: {:?}",
+        scroll.rect
+    );
+    assert_eq!(scroll.visible, scroll.rect, "transcript viewport clipped");
+    let dock = element(rt, "meeting-bottom-bar");
+    assert!(
+        surface.rect[1] + surface.rect[3] <= dock.rect[1],
+        "Ask dock overlaps transcript at {size:?}: surface {:?}, dock {:?}",
+        surface.rect,
+        dock.rect
+    );
+    let ask = element(rt, "ask-pill");
+    assert!(ask.rect[1] >= dock.rect[1]);
+    assert!(ask.rect[1] + ask.rect[3] <= size.1);
+    assert_eq!(ask.visible, ask.rect, "Ask pill clipped at {size:?}");
+}
+
+#[test]
+fn transcript_tab_and_shortcut_open_the_reading_column_clear_of_the_ask_dock() {
+    if isolated() {
+        return;
+    }
+    let lines: Vec<core::Line> = (0..12)
+        .map(|i| {
+            line(
+                Some(i * 6),
+                if i % 2 == 0 { "Guide" } else { "You" },
+                "A note on the map.",
+            )
+        })
+        .collect();
+    for size in [(1320.0, 800.0), (1320.0, 480.0)] {
+        let mut rt = meeting_page(lines.clone(), size, false, cited_summary("0:06"));
+        assert_eq!(rt.state.meeting_tab, Tab::Summary);
+        let column = element(&rt, "sec-context").rect;
+
+        press(&mut rt, "meeting-view/meeting-transcript");
+        assert_reading_transcript(&rt, column, size);
+
+        press(&mut rt, "meeting-view/segment0");
+        assert_eq!(rt.state.meeting_tab, Tab::Summary);
+        press_transcript_shortcut(&mut rt);
+        assert_reading_transcript(&rt, column, size);
+    }
+    isolated_process::acknowledge_pass();
 }
 
 #[test]
@@ -276,7 +400,7 @@ fn source_jump_still_targets_the_grouped_transcript_paragraph() {
     }
     .save(&core::state_dir())
     .unwrap();
-    let lines = (0..48)
+    let lines: Vec<core::Line> = (0..48)
         .map(|i| {
             let (speaker, words) = match i {
                 22 => ("Guide", "Before the break."),
@@ -288,35 +412,62 @@ fn source_jump_still_targets_the_grouped_transcript_paragraph() {
             line(Some(i), speaker, words)
         })
         .collect();
-    let mut rt = page(lines, (1320.0, 820.0), false);
-    for (key, expected) in [
-        ("meeting-gap-23", "Recording resumed"),
-        ("line-22/transcript-words", "Before the break."),
-    ] {
-        assert_eq!(element(&rt, key).text.as_deref(), Some(expected));
-    }
-    assert!(rt.find("line-24").is_none());
+    for size in [(1320.0, 800.0), (1320.0, 480.0)] {
+        let mut rt = meeting_page(lines.clone(), size, false, cited_summary("0:24"));
+        press(&mut rt, "meeting-view/meeting-transcript");
+        for (key, expected) in [
+            ("meeting-gap-23", "Recording resumed"),
+            ("line-22/transcript-words", "Before the break."),
+        ] {
+            assert_eq!(element(&rt, key).text.as_deref(), Some(expected));
+        }
+        assert!(rt.find("line-24").is_none());
 
-    rt.update(|s, tx| s.jump("0:24", "meeting-source".into(), tx));
-    rt.settle_all();
-    rt.frame(0.0);
-    assert_eq!(
-        element(&rt, "line-23/transcript-words").text.as_deref(),
-        Some("After the break.")
-    );
-    assert_eq!(rt.state.highlight, Some(24));
-    assert_eq!(element(&rt, "line-24").fill, theme::palette(false).hit);
-    let target = element(&rt, "line-24/transcript-words");
-    assert_eq!(target.text.as_deref(), Some("Choose the blue route."));
-    assert_eq!(target.visible, target.rect);
-    assert!(target.scrolled[1] > 0.0);
-    let [x, y, _, h] = target.rect;
-    rt.pointer_down(x + 2.0, y + h / 2.0);
-    rt.pointer_move(x + 80.0, y + h / 2.0);
-    rt.pointer_up(x + 80.0, y + h / 2.0);
-    assert!(
-        rt.selected_text()
-            .is_some_and(|text| text.starts_with("Choose"))
-    );
+        press(&mut rt, "meeting-view/segment0");
+        press(&mut rt, "meeting-source-pt-0-0");
+        assert_eq!(rt.state.meeting_tab, Tab::Transcript);
+        assert_eq!(
+            element(&rt, "line-23/transcript-words").text.as_deref(),
+            Some("After the break.")
+        );
+        assert_eq!(rt.state.highlight, Some(24));
+        assert_eq!(rt.state.back.as_deref(), Some("pt-0-0"));
+        let hit = theme::palette(false).hit;
+        assert_eq!(element(&rt, "line-24").fill, hit);
+        let mut highlighted: Vec<String> = rt
+            .elements()
+            .into_iter()
+            .filter(|e| e.fill == hit)
+            .filter_map(|e| e.key)
+            .filter(|key| {
+                key.strip_prefix("line-")
+                    .is_some_and(|index| index.parse::<usize>().is_ok())
+            })
+            .collect();
+        highlighted.sort();
+        highlighted.dedup();
+        assert_eq!(highlighted, vec!["line-24".to_string()]);
+        let target = element(&rt, "line-24/transcript-words");
+        assert_eq!(target.text.as_deref(), Some("Choose the blue route."));
+        assert_eq!(target.visible, target.rect);
+        assert!(target.scrolled[1] > 0.0);
+        let [x, y, _, h] = target.rect;
+        rt.pointer_down(x + 2.0, y + h / 2.0);
+        rt.pointer_move(x + 80.0, y + h / 2.0);
+        rt.pointer_up(x + 80.0, y + h / 2.0);
+        assert!(
+            rt.selected_text()
+                .is_some_and(|text| text.starts_with("Choose"))
+        );
+
+        press(&mut rt, "back-to-summary");
+        assert_eq!(rt.state.meeting_tab, Tab::Summary);
+        assert_eq!(rt.state.back, None);
+        let source = element(&rt, "meeting-point-pt-0-0");
+        assert_fully_visible(
+            &source,
+            &format!("cited summary point after Back at {size:?}"),
+        );
+    }
     isolated_process::acknowledge_pass();
 }
