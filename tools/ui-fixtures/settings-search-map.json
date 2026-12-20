@@ -72,7 +72,7 @@
   {
     "key": "dictation.shortcut",
     "owner": "Hex",
-    "home": "Hex and dictation / Hex / Shortcuts",
+    "home": null,
     "preserve_controls": [
       "hs-dictation.shortcut"
     ],
@@ -86,7 +86,7 @@
   {
     "key": "dictation.language",
     "owner": "Hex",
-    "home": "Hex and dictation / Hex / Dictation",
+    "home": null,
     "preserve_controls": [
       "hs-dictation.language"
     ],
@@ -100,7 +100,7 @@
   {
     "key": "dictation.max_seconds",
     "owner": "Hex",
-    "home": "Hex and dictation / Hex / Dictation",
+    "home": null,
     "preserve_controls": [
       "hs-dictation.max_seconds"
     ],
@@ -142,7 +142,7 @@
   {
     "key": "cloud.api_key",
     "owner": "Hex",
-    "home": "Hex and dictation / Hex / Advanced / Cloud connection",
+    "home": null,
     "preserve_controls": [
       "hs-cloud.api_key"
     ],
@@ -184,7 +184,7 @@
   {
     "key": "dictation.paste_method",
     "owner": "Hex",
-    "home": "Hex and dictation / Hex / Dictation",
+    "home": null,
     "preserve_controls": [
       "hs-dictation.paste_method"
     ],
@@ -198,7 +198,7 @@
   {
     "key": "dictation.remove_filler_words",
     "owner": "Hex",
-    "home": "Hex and dictation / Hex / Dictation",
+    "home": null,
     "preserve_controls": [
       "hs-dictation.remove_filler_words"
     ],
@@ -240,7 +240,7 @@
   {
     "key": "shortcuts.paste_last",
     "owner": "Hex",
-    "home": "Hex and dictation / Hex / Shortcuts",
+    "home": null,
     "preserve_controls": [
       "hs-shortcuts.paste_last"
     ],
@@ -254,7 +254,7 @@
   {
     "key": "shortcuts.toggle_meeting",
     "owner": "Hex",
-    "home": "Hex and dictation / Hex / Shortcuts",
+    "home": null,
     "preserve_controls": [
       "hs-shortcuts.toggle_meeting"
     ],
@@ -310,7 +310,7 @@
   {
     "key": "network.proxy",
     "owner": "Hex",
-    "home": "Hex and dictation / Hex / Advanced / Connection",
+    "home": null,
     "preserve_controls": [
       "hs-network.proxy"
     ],
@@ -554,7 +554,7 @@
   {
     "key": "hex.model",
     "owner": "Hex",
-    "home": "Hex and dictation / Hex / Speech model",
+    "home": null,
     "preserve_controls": [
       "hex-model-parakeet-v3"
     ],
