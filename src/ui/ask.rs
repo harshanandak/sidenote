@@ -1189,7 +1189,7 @@ fn prompt_choices(s: &State, p: Palette, shown: usize, menu: &mut AskMenu) {
                 s.open_hex();
                 s.hex.section = super::hex::Section::PromptLibrary;
                 super::scene_scroll(s, "agent-instructions");
-                tx.focus_when_shown("agent-instructions", tx.by_keys());
+                tx.return_focus("agent-instructions", tx.by_keys());
             }),
     );
 }
