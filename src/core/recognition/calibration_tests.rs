@@ -164,6 +164,42 @@ fn golden_precision_and_recall() {
 }
 
 #[test]
+fn unlink_survives_email_deactivation_until_speaker_evidence_changes() {
+    let root = tempfile::tempdir().unwrap();
+    let mut graph = catalog();
+    graph.person_names.remove("p1");
+    let m = fixture(root.path(), "calendar");
+    let set_email = |email: &str| {
+        let manifest = serde_json::json!({"status":"complete","speakers":[{
+            "id":"s1","name":"Priya Nair","email":email,"from":"calendar"
+        }]});
+        fs::write(m.folder.join("manifest.json"), manifest.to_string()).unwrap();
+    };
+    let band = |cache: &RecognitionCache| {
+        cache.meetings[&m.id]
+            .iter()
+            .find(|r| {
+                r.target_speaker.as_deref() == Some("s1")
+                    && r.candidate_person_id.as_deref() == Some("p2")
+            })
+            .unwrap()
+            .band
+    };
+    set_email("priya@northwind.io");
+    let cache = refresh(root.path(), &m, &graph);
+    let revision = &cache.revisions[&m.id]["s1"];
+    assert!(RecognitionCache::unlink(root.path(), &m.id, "s1", "p2", revision).unwrap());
+
+    graph.person_emails.get_mut("p2:work").unwrap().data.active = false;
+    assert_eq!(
+        band(&refresh(root.path(), &m, &graph)),
+        ActionBand::Suppressed
+    );
+    set_email("other@northwind.io");
+    assert_eq!(band(&refresh(root.path(), &m, &graph)), ActionBand::Suggest);
+}
+
+#[test]
 fn unlink_survives_merge_until_speaker_evidence_changes() {
     let root = tempfile::tempdir().unwrap();
     let mut graph = catalog();

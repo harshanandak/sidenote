@@ -42,7 +42,7 @@ hex = "0.4"
 # Same pinned crate as crates/sidenote-sync; the knowledge index uses a separate DB file.
 rusqlite = { version = "0.41", features = ["bundled"] }
 zeroize = "1"
-rmcp = { version = "=3.9.0", default-features = false, features = ["server", "transport-io"] }
+rmcp = { version = "=3.12.0", default-features = false, features = ["server", "transport-io"] }
 tokio = { version = "1", features = ["rt", "io-std", "signal"] }
 rune = { optional = true, git = "https://github.com/anomalyco/rune", rev = "979e013df78e6d735e93a76376e48c7a0855da20", default-features = false, features = ["accessibility", "cpu-boot", "devtools", "png", "wayland-csd-frame", "x11"] }
 rfd = { version = "0.18", optional = true, default-features = false, features = ["xdg-portal"] }
@@ -78,7 +78,7 @@ libc = "0.2"
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
 hyper = { version = "1", default-features = false, features = ["server", "http1"] }
 hyper-util = { version = "0.1", default-features = false, features = ["tokio", "service"] }
-rmcp = { version = "=3.9.0", default-features = false, features = ["transport-streamable-http-server"] }
+rmcp = { version = "=3.12.0", default-features = false, features = ["transport-streamable-http-server"] }
 
 [features]
 dev = []

@@ -41,7 +41,7 @@ WINDOWS_ARGUMENT_FINGERPRINTS = {
     "boundary": "be12bb966c9890a23fa810975e01074a548a57b1ebc42f32df821171310be94e",
     "desktop": "380d4bd63f6739bef0f1a41a0234936b52ae9748d4e85e3c4516f919de1637af",
     "dev_bin": "38c5daf6b7cfb5b2e359b506e0598003afe8153fb3b1eeb35cf7408a6e20eda8",
-    "dev_lib": "92e4cea4e7fabefcd383ed3f5c867715f8e263da464efec415ee7248e18bc7f9",
+    "dev_lib": "65a0eedc43c09ecd4224f23b7569461a686dca5a023c4cbc0cf2253e02384108",
     "no_asr": "4bd5a185e206eb0dea9324420902fc92e154110347bfe40e01b4c29815d6abcd",
     "routing": "2788e3ca9a8258c04dcc8770f7fbb20f3d96b0bcc0a3b55827b9a9b43eaa1774",
     "stress_bin": "07986abd9e5c10900a5393294dba173399bcecbe944f36107e549223c40de8f2",
@@ -104,6 +104,11 @@ def verify(reports, commands):
         expected, suites = report["expected"], report["suites"]
         require(expected and Counter(map(tuple, expected)) == Counter(tuple(s["key"]) for s in suites),
                 f"{command}: missing, duplicate or mismatched suite (including doctests)")
+        if command == "dev_lib":
+            active = [name for suite in suites for name in suite["selected"] if name not in suite["ignored"]]
+            for module in ("meeting_delete", "settle"):
+                require(any(name.startswith(f"core::{module}::recovery_tests::") for name in active),
+                        f"dev_lib: {module} recovery tests missing or ignored")
         if command == "stable_ui":
             exact = report["args"][report["args"].index("--exact") + 1:]
             selected = Counter(name for suite in suites for name in suite["selected"] if name not in suite["ignored"])

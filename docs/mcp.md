@@ -115,21 +115,21 @@ These overrides apply to the whole executable, including the window, daily check
 and MCP early paths. Pass flags as separate arguments. Flags take precedence over
 environment variables. Empty environment values are ignored.
 
-| Folder | Flag | Environment | Default |
+| Folder | Flag | Environment | Windows default without overrides |
 | --- | --- | --- | --- |
-| App state and device journals | `--data-dir` | `SIDENOTE_DATA_DIR` | `%APPDATA%\sidenote` |
+| App state and device journals | `--data-dir` | `SIDENOTE_DATA_DIR` | `%APPDATA%\sidenote` if it exists, otherwise `%APPDATA%\hex-meetings` |
 | Local Hex meeting text | `--meetings-dir` | `SIDENOTE_HEX_DIR` | `%APPDATA%\hex\meetings` |
-| Peer meeting folders | `--peers-dir` | `SIDENOTE_PEERS_DIR` | `%APPDATA%\sidenote-peers` |
+| Peer meeting folders | `--peers-dir` | `SIDENOTE_PEERS_DIR` | `%APPDATA%\sidenote-peers` unless only `%APPDATA%\hex-meetings-peers` exists |
 
 `SIDENOTE_STATE_DIR` remains a fallback alias for the data folder. Every
 `SIDENOTE_*` environment name accepts its old `HEX_MEETINGS_*` name too. For each
 suffix, a nonempty Sidenote value wins over its old alias. DATA_DIR wins over
 STATE_DIR. Flags win over both. Benchmark and render controls accept the aliases too.
 
-For state and peers independently, if the new folder does not exist and the old
-`%APPDATA%\hex-meetings` or `%APPDATA%\hex-meetings-peers` exists, Sidenote uses
-that old folder in place. It never moves or copies it. If both exist, the Sidenote
-folder wins; use `--data-dir` or `--peers-dir` to keep selecting the legacy folder.
+Sidenote uses existing folders in place. If both versions of a folder exist,
+use `--data-dir` or `--peers-dir` to select the legacy folder explicitly.
+See [Windows folder defaults](sync.md#windows-folder-defaults) for examples.
+
 Exports follow the selected state root. Background logs use `<state-root>\sidenote.log`
 unless the old `%LOCALAPPDATA%\hex-meeting-watch.log` exists and the new log does
 not. Explicit data overrides also isolate logs under that root. Existing client registration names
