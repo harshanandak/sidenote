@@ -443,6 +443,12 @@ pub(crate) fn versions_from_doc(
     Ok(out)
 }
 
+#[derive(Default)]
+pub(crate) struct CheckStamps {
+    pub(crate) present: BTreeMap<Vec<String>, Option<u64>>,
+    pub(crate) last_removal: Option<u64>,
+}
+
 impl Preview {
     pub(crate) fn shared_value(&self, store: &str, default: Value) -> io::Result<Value> {
         let domain = domain(store).ok_or_else(|| failed("shared domain"))?;
@@ -474,15 +480,16 @@ impl Preview {
                 .map_err(failed)
         }
     }
-    pub(crate) fn check_stamps(
-        &self,
-        store: &str,
-    ) -> io::Result<BTreeMap<Vec<String>, Option<u64>>> {
+    pub(crate) fn check_stamps(&self, store: &str) -> io::Result<CheckStamps> {
         let doc = self
             .device
             .load(&domain(store).ok_or_else(|| failed("domain"))?)
             .map_err(failed)?;
-        let mut out = BTreeMap::new();
+        Self::check_stamps_from_doc(&doc, store)
+    }
+
+    fn check_stamps_from_doc(doc: &Automerge, store: &str) -> io::Result<CheckStamps> {
+        let mut out = CheckStamps::default();
         for key in doc.keys(ROOT) {
             let [scope, path]: [String; 2] = serde_json::from_str(&key)?;
             if scope != prefix(store) || path == "$ready" {
@@ -492,12 +499,7 @@ impl Preview {
             if path.len() != 2 || path[0] != "o:checked" {
                 continue;
             }
-            let Some(node) = node(&doc, store, &path).map_err(failed)? else {
-                continue;
-            };
-            let Some(task) = node.value.as_str() else {
-                continue;
-            };
+            let selected = node(doc, store, &path).map_err(failed)?;
             let choice = versions::decode(
                 doc.get(ROOT, &key)
                     .map_err(failed)?
@@ -515,7 +517,13 @@ impl Preview {
                     .and_then(|d| d.timestamp_nanos_opt())
                     .and_then(|n| u64::try_from(n).ok())
             };
-            out.insert(vec!["checked".into(), task.into()], at);
+            if choice.value["kind"] == "x" {
+                out.last_removal = out.last_removal.max(at);
+            } else if let Some(node) = selected
+                && let Some(task) = node.value.as_str()
+            {
+                out.present.insert(vec!["checked".into(), task.into()], at);
+            }
         }
         Ok(out)
     }
@@ -870,6 +878,50 @@ mod tests {
         )?;
         Ok(doc)
     }
+    #[test]
+    fn relay_check_removals_advance_the_watermark_without_becoming_ticks() -> anyhow::Result<()> {
+        let store = "100-1.json";
+        let original = json!({"checked":["Imported"]});
+        let both = json!({"checked":["Imported", "Send release"]});
+        let mut doc = seed(store, &original)?;
+        apply(&mut doc, store, &original, &both, "A", "a", false)?;
+        let before = Preview::check_stamps_from_doc(&doc, store)?;
+        let key = |task: &str| vec!["checked".to_owned(), task.to_owned()];
+        let tick = before.present[&key("Send release")].unwrap();
+        assert_eq!(before.last_removal, None);
+
+        apply(&mut doc, store, &both, &original, "B", "b", false)?;
+        let after = Preview::check_stamps_from_doc(&doc, store)?;
+        assert!(after.last_removal.unwrap() > tick);
+        assert_eq!(after.present, BTreeMap::from([(key("Imported"), None)]));
+
+        apply(&mut doc, store, &original, &both, "A", "a", false)?;
+        let reticked = Preview::check_stamps_from_doc(&doc, store)?;
+        assert_eq!(reticked.last_removal, None);
+        assert!(reticked.present[&key("Send release")] > after.last_removal);
+        Ok(())
+    }
+
+    #[cfg(all(windows, feature = "dev"))]
+    #[test]
+    fn relay_only_untick_advances_the_task_since_checkpoint() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut settings = Settings::load(root.path())?;
+        settings.enabled = true;
+        settings.save(root.path())?;
+        let store = crate::core::StateStore::new(root.path().to_owned());
+        let id = "100-1";
+        store.set_tick(id, "Send release", true)?;
+        let checkpoint = store.last_tick_change(id)?.unwrap();
+        assert_eq!(store.tick_times(id)?["Send release"], checkpoint);
+        store.set_tick(id, "Send release", false)?;
+        assert!(store.last_tick_change(id)?.unwrap() > checkpoint);
+        assert!(store.tick_times(id)?.is_empty());
+        assert!(!store.load(id)?.checked.contains("Send release"));
+        disconnect(root.path())?;
+        Ok(())
+    }
+
     #[test]
     fn independent_fields_members_and_aliases_merge_without_array_winners() -> anyhow::Result<()> {
         let store = "teams.json";

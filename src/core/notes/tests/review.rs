@@ -264,15 +264,20 @@ fn break_capture(folder: &Path) -> (PathBuf, String) {
 
 #[test]
 fn unknown_redo_defers_broken_tail_without_saved_input() {
-    assert_redo_deferral(false);
+    assert_redo_deferral(false, "");
+}
+
+#[test]
+fn unknown_redo_defers_bom_only_and_preserves_bom_before_text() {
+    assert_redo_deferral(false, "\u{feff}");
 }
 
 #[test]
 fn routing_disabled_after_selection_uses_saved_redo_or_defers() {
-    assert_redo_deferral(true);
+    assert_redo_deferral(true, "");
 }
 
-fn assert_redo_deferral(disable_after_pin: bool) {
+fn assert_redo_deferral(disable_after_pin: bool, prefix: &str) {
     let (root, folder, settings, _) = pinned_redo();
     let config = root.0.join("config.json");
     let enabled = fs::read(&config).unwrap();
@@ -319,10 +324,12 @@ fn assert_redo_deferral(disable_after_pin: bool) {
     fs::create_dir(&saved_path).unwrap();
     drain(&root.0, &settings, &mut unexpected);
     fs::remove_dir(&saved_path).unwrap();
-    fs::write(&saved_path, " \r\n").unwrap();
-    drain(&root.0, &settings, &mut unexpected);
-    assert!(unexpected.calls.is_empty());
-    assert_eq!(state(&root.0), JobState::Queued);
+    for blank in [" \r\n", "\u{feff}\n"] {
+        fs::write(&saved_path, blank).unwrap();
+        drain(&root.0, &settings, &mut unexpected);
+        assert!(unexpected.calls.is_empty());
+        assert_eq!(state(&root.0), JobState::Queued);
+    }
     assert_eq!(
         [&notes, &tasks, &overrides].map(|path| fs::read(path).unwrap()),
         outputs
@@ -330,11 +337,11 @@ fn assert_redo_deferral(disable_after_pin: bool) {
     assert_eq!(fs::read_dir(journals).unwrap().count(), 1);
     assert_eq!(fs::read_to_string(&capture).unwrap(), broken);
 
-    let saved = "[00:00:01.000] You (English): Use the saved proof.\r\n";
-    fs::write(&saved_path, saved).unwrap();
+    let saved = format!("{prefix}[00:00:01.000] You (English): Use the saved proof.\r\n");
+    fs::write(&saved_path, &saved).unwrap();
     fs::write(config, enabled).unwrap();
     disable_routing();
-    assert_redo_input(&root.0, &settings, saved);
+    assert_redo_input(&root.0, &settings, &saved);
     assert_eq!(fs::read_to_string(&saved_path).unwrap(), saved);
     assert_eq!(fs::read_to_string(&capture).unwrap(), broken);
 }

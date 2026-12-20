@@ -56,16 +56,12 @@ pub(super) fn calibrate(
         if row.decision != DecisionKind::SpeakerTurn || row.band != ActionBand::Suggest {
             continue;
         }
-        let (Some(speaker), Some(person), Some(email)) = (
+        let (Some(speaker), Some(email)) = (
             row.target_speaker.as_deref(),
-            row.candidate_person_id.as_deref(),
             row.candidate_email.as_deref(),
         ) else {
             continue;
         };
-        if !speakers::hex_id(speaker) || !unique_owner(graph, email, person) {
-            continue;
-        }
         let evidence: Vec<_> = signals
             .iter()
             .filter(|s| {
@@ -80,6 +76,20 @@ pub(super) fn calibrate(
         }) else {
             continue;
         };
+        let Ok(bytes) = serde_json::to_vec(&evidence) else {
+            continue;
+        };
+        cache
+            .revisions
+            .entry(meeting.into())
+            .or_default()
+            .insert(speaker.into(), blake3::hash(&bytes).to_hex().to_string());
+        let Some(person) = row.candidate_person_id.as_deref() else {
+            continue;
+        };
+        if !speakers::hex_id(speaker) || !unique_owner(graph, email, person) {
+            continue;
+        }
         let runner = rows
             .iter()
             .filter(|other| {
@@ -99,14 +109,6 @@ pub(super) fn calibrate(
             runner.unwrap_or_default(),
             conflict,
         ) {
-            let Ok(bytes) = serde_json::to_vec(&evidence) else {
-                continue;
-            };
-            cache
-                .revisions
-                .entry(meeting.into())
-                .or_default()
-                .insert(speaker.into(), blake3::hash(&bytes).to_hex().to_string());
             rows[i].band = ActionBand::AutoLinked;
         }
     }
@@ -124,7 +126,7 @@ impl RecognitionCache {
                 continue;
             }
             for row in self.meetings.get_mut(&d.meeting).into_iter().flatten() {
-                if row.band == ActionBand::AutoLinked
+                if matches!(row.band, ActionBand::Suggest | ActionBand::AutoLinked)
                     && row.target_speaker.as_ref() == Some(&d.speaker)
                     && row
                         .candidate_person_id

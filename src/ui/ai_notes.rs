@@ -21,6 +21,8 @@ use std::{
 pub(super) const SUMMARY_STARTING: &str =
     "Notes are still starting for this meeting. Try again in a moment.";
 const SUMMARY_NOT_QUEUED: &str = "The meeting summary was not queued.";
+const SUMMARY_BUSY: &str = "Meeting summaries are busy. Try again in a moment.";
+const SUMMARY_REQUEST: &str = "Adding the meeting summary to the queue...";
 const SUMMARY_WAKE_FAILED: &str = "Summary queued. The notes worker could not start.";
 pub const HELPERS: [Helper; 3] = [Helper::Claude, Helper::Codex, Helper::OpenCode];
 pub const INSTALL_URL: &str = "https://code.claude.com/docs/en/setup";
@@ -343,7 +345,22 @@ impl State {
     }
     fn notes_work(&mut self, work: Work, label: &'static str) {
         if self.ai_notes.pending.is_some() || self.ai_notes.scene {
+            if matches!(work, Work::Request(..)) {
+                if self.selected.is_none() {
+                    self.notice = Some(SUMMARY_BUSY.into());
+                } else {
+                    self.ai_notes.error = Some(SUMMARY_BUSY.into());
+                }
+            }
             return;
+        }
+        if matches!(work, Work::Request(..)) {
+            self.notice.take_if(|message| {
+                matches!(
+                    message.as_str(),
+                    SUMMARY_BUSY | SUMMARY_NOT_QUEUED | SUMMARY_STARTING
+                )
+            });
         }
         self.ai_notes.pending = Some(label);
         self.ai_notes.helper_save = label == SAVING_HELPER;
@@ -381,10 +398,10 @@ impl State {
             })
             .is_err()
         {
-            self.ai_notes.pending = None;
-            self.ai_notes.retry_after_save = None;
-            self.ai_notes.error =
-                Some("Could not start the Meeting summary worker. Try again.".into());
+            self.notes_finished(
+                generation,
+                Err("Could not start the Meeting summary worker. Try again.".into()),
+            );
         }
     }
     pub fn refresh_ai_notes(&mut self) {
@@ -445,10 +462,13 @@ impl State {
         if generation != self.ai_notes.generation {
             return;
         }
-        self.ai_notes.pending = None;
+        let request = self.ai_notes.pending.take() == Some(SUMMARY_REQUEST);
         match result {
             Err(error) => {
                 self.ai_notes.retry_after_save = None;
+                if request && self.selected.is_none() {
+                    self.notice = Some(SUMMARY_NOT_QUEUED.into());
+                }
                 self.ai_notes.error = Some(error);
             }
             Ok(Completion::Loaded(snapshot)) => {
@@ -536,6 +556,9 @@ impl State {
             notes::Admission::Queued(generation) => Some(generation),
             notes::Admission::Existing(generation) => generation.as_ref(),
             notes::Admission::Skipped => {
+                if self.selected.is_none() {
+                    self.notice = Some(SUMMARY_NOT_QUEUED.into());
+                }
                 self.hex.notes_error = Some((id.into(), SUMMARY_NOT_QUEUED));
                 return;
             }
@@ -637,6 +660,9 @@ impl State {
         if !self.pending_notes_submissions.contains_key(id) {
             return false;
         }
+        if self.selected.is_none() {
+            self.notice = Some(SUMMARY_STARTING.into());
+        }
         self.hex.summary_refusal = Some((id.into(), SUMMARY_STARTING));
         true
     }
@@ -669,13 +695,13 @@ impl State {
             return;
         }
         if let Some(problem) = self.notes_request_problem() {
+            if self.selected.is_none() {
+                self.notice = Some(problem.clone());
+            }
             self.ai_notes.error = Some(problem);
             return;
         }
-        self.notes_work(
-            Work::Request(id, mode),
-            "Adding the meeting summary to the queue...",
-        );
+        self.notes_work(Work::Request(id, mode), SUMMARY_REQUEST);
     }
     pub fn notes_request_problem(&self) -> Option<String> {
         if let Some(helper) = self.ai_notes.fallback {

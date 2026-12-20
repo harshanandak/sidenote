@@ -301,8 +301,12 @@ pub fn regenerate(meeting_id: &str) -> io::Result<()> {
     submit_request(meeting_id, Request::TryAgain, true)?.wake
 }
 
-pub fn request(meeting_id: &str, mode: Request) -> io::Result<()> {
-    submit(meeting_id, mode)?.wake
+pub fn request(meeting_id: &str, mode: Request) -> io::Result<Admission> {
+    let submission = submit(meeting_id, mode)?;
+    if submission.admission != Admission::Skipped {
+        submission.wake?;
+    }
+    Ok(submission.admission)
 }
 
 /// Submit to the durable queue and report whether requesting a worker wake succeeded.

@@ -701,13 +701,16 @@ fn content(
                 );
                 let (needs_rows, waiting_rows) =
                     home_rows::task_sections(&t.all, owner, &t.teams, t.cutoff, today);
-                let mut needs: Vec<&TaskItem> =
-                    needs_rows.iter().map(|row| &t.all[row.index]).collect();
-                let waiting: Vec<&TaskItem> =
-                    waiting_rows.iter().map(|row| &t.all[row.index]).collect();
                 let future = s.meetings.iter().filter(|m| m.started > Some(now));
                 let future: HashSet<_> = future.map(|m| m.id.as_str()).collect();
-                needs.retain(|task| !future.contains(task.meeting_id.as_str()));
+                let visible_tasks = |rows: &[home_rows::TaskRow]| {
+                    rows.iter()
+                        .map(|row| &t.all[row.index])
+                        .filter(|task| !future.contains(task.meeting_id.as_str()))
+                        .collect::<Vec<_>>()
+                };
+                let needs = visible_tasks(&needs_rows);
+                let waiting = visible_tasks(&waiting_rows);
                 let tasks = on.then(|| {
                     let (late, subline) = late_tasks(&needs, today);
                     tile(
@@ -2017,7 +2020,11 @@ mod tests {
         )
         .unwrap();
         let future = r#"{"title":"Future","topics":[{"points":[{"type":"decided","text":"Future decision"}]}],
-            "to_settle":[{"question":"Future question"}],"todo":[{"task":"Future item","owner":"Casey Morgan","due":"2026-11-24"}]}"#;
+            "to_settle":[{"question":"Future question"}],"todo":[
+                {"task":"Future item","owner":"Casey Morgan","due":"2026-11-24"},
+                {"task":"Future delegation","owner":"Lee","due":"2026-11-24"},
+                {"task":"Future blocker","owner":"Casey Morgan","status":"waiting","waiting_on":{"text":"Approval"}}
+            ]}"#;
         state.meetings.extend(
             [1, 2].map(|days| meeting(root.path(), today + chrono::Days::new(days), future)),
         );
@@ -2081,9 +2088,17 @@ mod tests {
         let keys = elements.iter().filter_map(|e| e.key.as_deref());
         let is_tile = |key: &&str| key.starts_with("home-") && key.ends_with("-tile");
         assert_eq!(keys.filter(is_tile).count(), 2);
-        for excluded in ["Changed", "Conflict", "Use the old sample.", "Future item"] {
+        for excluded in [
+            "Changed",
+            "Conflict",
+            "Use the old sample.",
+            "Future item",
+            "Future delegation",
+            "Future blocker",
+        ] {
             assert!(!text.contains(&excluded), "{excluded}");
         }
+        assert!(rt.find("home-waiting-more").is_none());
         let position = |value| text.iter().position(|&text| text == value).unwrap();
         let order = [
             "Needs you",
