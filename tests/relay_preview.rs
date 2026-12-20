@@ -1274,25 +1274,38 @@ fn three_peers_refuse_unavailable_removal_without_claiming_revocation() {
 }
 
 #[cfg(windows)]
-fn sync_control(address: &str, root: &Path, action: &str) -> Value {
+fn sync_control(address: &str, root: &Path) -> impl Fn(&str) -> Value {
     let room = relay_preview::Settings::load(root).unwrap().room;
-    let url = format!(
-        "{}/__test/sync-{action}/{room}",
-        address.replacen("ws://", "http://", 1)
-    );
+    let base = address.replacen("ws://", "http://", 1);
     let agent = ureq::Agent::config_builder()
         .proxy(None)
         .timeout_global(Some(Duration::from_secs(3)))
         .build()
         .new_agent();
-    let response = agent
-        .post(&url)
-        .send_empty()
-        .unwrap()
-        .body_mut()
-        .read_to_string()
-        .unwrap();
-    serde_json::from_str(&response).unwrap()
+    move |action| {
+        let started = Instant::now();
+        let failure = |phase: &str, error: ureq::Error| -> ! {
+            let reason = match error {
+                ureq::Error::Timeout(kind) => format!("timeout {kind:?}"),
+                ureq::Error::StatusCode(code) => format!("HTTP {code}"),
+                ureq::Error::Io(error) => format!("I/O {:?}", error.kind()),
+                _ => "control transport error".into(),
+            };
+            panic!(
+                "relay sync-{action} {phase} after {:?}: {reason}",
+                started.elapsed()
+            )
+        };
+        let response = agent
+            .post(format!("{base}/__test/sync-{action}/{room}"))
+            .send_empty()
+            .unwrap_or_else(|error| failure("request", error))
+            .body_mut()
+            .read_to_string()
+            .unwrap_or_else(|error| failure("response body", error));
+        serde_json::from_str(&response)
+            .unwrap_or_else(|error| panic!("relay sync-{action} invalid JSON: {error}"))
+    }
 }
 #[cfg(windows)]
 #[test]
@@ -1310,14 +1323,22 @@ fn killed_sender_recovers_after_relay_observed_an_interrupted_exchange() {
     pair_apps(&mut aa, &mut bb, &a);
     let first = aa.request(json!({"op":"add","task":{"task":"Synthetic before crash"}}));
     wait_for(&mut bb, |t| find(t, &first).is_some());
-    sync_control(&address, &a, "pause");
+    let control = sync_control(&address, &a);
+    let paused = control("pause");
+    assert_eq!(paused["paused"], 1);
+    assert_eq!(paused["observed"], 0);
     let mut committed = Vec::new();
     for i in 0..12 {
         let mut rng = (i as u32 + 1).wrapping_mul(0x9e3779b9);
         committed.push(aa.request(json!({"op":"add","task":{"task":format!("Synthetic durable edit {i}: {}",(0..8000).map(|_|{rng^=rng<<13;rng^=rng>>17;rng^=rng<<5;(b'a'+(rng%26) as u8) as char}).collect::<String>())}})));
     }
     let deadline = Instant::now() + Duration::from_secs(10);
-    while sync_control(&address, &a, "status")["observed"] != 1 {
+    loop {
+        let status = control("status");
+        assert_eq!(status["paused"], 1, "relay resumed before sender kill");
+        if status["observed"] == 1 {
+            break;
+        }
         assert!(
             Instant::now() < deadline,
             "no active exchange reached the relay"
@@ -1330,7 +1351,9 @@ fn killed_sender_recovers_after_relay_observed_an_interrupted_exchange() {
         "exchange was already complete before kill"
     );
     drop(aa);
-    sync_control(&address, &a, "resume");
+    let resumed = control("resume");
+    assert_eq!(resumed["paused"], 0);
+    assert_eq!(resumed["observed"], 1);
     let mut restarted = App::start(&a);
     let local = restarted.request(json!({"op":"list"}));
     for id in &committed {
