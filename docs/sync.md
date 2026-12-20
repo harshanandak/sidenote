@@ -7,15 +7,28 @@ meeting source files; its shared app data uses the relay collection instead.
 Syncthing moves files. Sidenote reads peer text and merges immutable state journals in
 memory. The app does not install Syncthing or configure shares or scheduled tasks.
 
-New installs use `%APPDATA%\sidenote` for state and `%APPDATA%\sidenote-peers`
-for peers. Each falls back to its old `hex-meetings` or `hex-meetings-peers` folder
-when the new folder does not exist. Existing shares stay in place. The examples
-below show legacy installs; replace those roots with the selected Sidenote roots
-only on new installs. See [Data folders](mcp.md#data-folders).
+## Windows folder defaults
+
+Without overrides, Sidenote chooses the two folders independently on each device.
+
+| Folder | If the Sidenote folder exists | If it is missing |
+| --- | --- | --- |
+| State and device journals | `%APPDATA%\sidenote` | Use `%APPDATA%\hex-meetings` even if it does not exist yet. |
+| Peer meetings | `%APPDATA%\sidenote-peers` | Use `%APPDATA%\hex-meetings-peers` if it exists. Otherwise use `%APPDATA%\sidenote-peers`. |
+
+For example, on a device with none of these folders, use `%APPDATA%\hex-meetings`
+for state and `%APPDATA%\sidenote-peers` for peers.
+
+With `--data-dir`, Sidenote uses that folder for state and looks for peers in
+`<data-dir>\peers` unless you specify a separate peer folder with `--peers-dir`
+or `SIDENOTE_PEERS_DIR`.
+See [Data folders](mcp.md#data-folders) for the equivalent environment variables.
 
 ## Folders and device ownership
 
-Use one outgoing meeting share for each recording device and a separate state share:
+Use one outgoing meeting share for each recording device and a separate state share.
+This example uses the legacy state and peer folders on both devices. Substitute
+the folders selected on each device when configuring its shares.
 
 | Source | Destination on another device | Direction |
 | --- | --- | --- |
@@ -35,10 +48,11 @@ Do not copy this file to another installation. Keep it when reinstalling onto th
 
 ## Single writer state
 
-Only `state/` is shared inside the state share. A change is published at:
+Only `state/` is shared inside the state share. Each change creates a file under
+the selected state folder.
 
 ```text
-%APPDATA%\hex-meetings\state\<device-id>\<logical-store-hash>\<random-transaction-id>.json
+<state-root>\state\<device-id>\<logical-store-hash>\<random-transaction-id>.json
 ```
 
 Each installation writes only its own device directory. Files are immutable: the app writes
@@ -168,8 +182,9 @@ Apply this template on both ends; this repository change does not deploy live co
 
 ## State share `.stignore`
 
-Copy [state.stignore](sync/state.stignore) to `%APPDATA%\hex-meetings\.stignore` on every
-device. The exact file is:
+On every device, copy [state.stignore](sync/state.stignore) to
+`<state-root>\.stignore` in the selected state folder. In the legacy example,
+that file is `%APPDATA%\hex-meetings\.stignore`.
 
 ```text
 // Local inputs, caches, settings and backups never travel between devices.
