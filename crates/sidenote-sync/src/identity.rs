@@ -14,8 +14,7 @@ pub struct Identity(SigningKey);
 impl Identity {
     #[cfg(all(test, target_os = "linux"))]
     pub(crate) fn ephemeral() -> Self {
-        let secret = Zeroizing::new(random32());
-        Self(SigningKey::from_bytes(&secret))
+        Self::generate()
     }
 
     /// Create a fresh in-memory signing identity using OS randomness.
@@ -45,18 +44,9 @@ impl Identity {
 
     pub fn load_or_create(store: &Store) -> Result<Self> {
         if store.protected("identity")?.is_none() {
-            let secret = Zeroizing::new(random32());
-            store.insert_protected("identity", &protect(secret.as_ref())?)?;
+            store.insert_protected("identity", &Self::generate().protect_bytes()?)?;
         }
-        let bytes = unprotect(&store.protected("identity")?.context("identity missing")?)?;
-        let secret: [u8; 32] = bytes
-            .as_slice()
-            .try_into()
-            .context("invalid identity length")?;
-        let key = Self(SigningKey::from_bytes(&secret));
-        let mut secret = secret;
-        secret.zeroize();
-        Ok(key)
+        Self::from_protected(&store.protected("identity")?.context("identity missing")?)
     }
 
     pub fn public(&self) -> [u8; 32] {

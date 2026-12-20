@@ -367,17 +367,13 @@ fn read_journal_checked(
     let rel = relative_state_path(root, path)?;
     parse_journal_with_trust(&bytes, owner, store, &rel, trust)
 }
-fn parse_journal(bytes: &[u8], owner: &str, store: Option<&str>) -> io::Result<Journal> {
+fn parse_journal_envelope(bytes: &[u8], owner: &str, store: Option<&str>) -> io::Result<Journal> {
     let j: Journal = serde_json::from_slice(bytes)?;
-    if j.version != 2
-        || j.workspace_id.is_some()
-        || j.signature.is_some()
-        || j.device != owner
+    if j.device != owner
         || !device::valid_id(owner)
         || !device::valid_id(&j.id)
         || !supported(&j.store)
         || store.is_some_and(|s| s != j.store)
-        || j.checksum != j.checksum()?
     {
         return Err(invalid("Invalid device journal, schema or checksum"));
     }
@@ -385,6 +381,17 @@ fn parse_journal(bytes: &[u8], owner: &str, store: Option<&str>) -> io::Result<J
         if change.key.is_empty() || change.key.len() > 3 {
             return Err(invalid("Invalid state item key"));
         }
+    }
+    Ok(j)
+}
+fn parse_journal(bytes: &[u8], owner: &str, store: Option<&str>) -> io::Result<Journal> {
+    let j = parse_journal_envelope(bytes, owner, store)?;
+    if j.version != 2
+        || j.workspace_id.is_some()
+        || j.signature.is_some()
+        || j.checksum != j.checksum()?
+    {
+        return Err(invalid("Invalid device journal, schema or checksum"));
     }
     Ok(j)
 }
@@ -402,20 +409,7 @@ fn parse_journal_with_trust(
     let Some(trust) = trust else {
         return parse_journal(bytes, owner, store);
     };
-    let j: Journal = serde_json::from_slice(bytes)?;
-    if j.device != owner
-        || !device::valid_id(owner)
-        || !device::valid_id(&j.id)
-        || !supported(&j.store)
-        || store.is_some_and(|s| s != j.store)
-    {
-        return Err(invalid("Invalid device journal, schema or checksum"));
-    }
-    for change in &j.changes {
-        if change.key.is_empty() || change.key.len() > 3 {
-            return Err(invalid("Invalid state item key"));
-        }
-    }
+    let j = parse_journal_envelope(bytes, owner, store)?;
     match j.version {
         2 => {
             if j.workspace_id.is_some() || j.signature.is_some() || j.checksum != j.checksum()? {
@@ -441,15 +435,7 @@ fn parse_journal_with_trust(
             if j.checksum != j.checksum()? {
                 return Err(invalid("Invalid v3 journal checksum"));
             }
-            trust.verify_journal_v3(
-                owner,
-                ws,
-                &j.device,
-                rel_path,
-                bytes,
-                &j.signing_bytes()?,
-                sig,
-            )?;
+            trust.verify_journal_v3(ws, &j.device, rel_path, bytes, &j.signing_bytes()?, sig)?;
             Ok(j)
         }
         _ => Err(invalid("Unsupported journal version")),
@@ -675,6 +661,7 @@ fn compact_store(
     force: bool,
     mut stopped: impl FnMut(CompactStage) -> io::Result<()>,
 ) -> io::Result<Vec<OwnJournalFile>> {
+    let _trust_lock = super::workspace_trust::trust_lock(root)?;
     let trust = super::workspace_trust::load_if_enrolled(root)?;
     let folder = root.join("state").join(own).join(hash(store.as_bytes()));
     let mut inputs = Vec::new();
@@ -890,7 +877,6 @@ struct Session {
     _lock: Option<fs::File>,
     _relay_mode_lock: Option<fs::File>,
     preview: Option<std::sync::Arc<super::relay_preview::Preview>>,
-    trust: Option<super::workspace_trust::LoadedTrust>,
     read_only: bool,
     view: View,
 }
@@ -929,7 +915,6 @@ impl Session {
                     .join(format!("{}.lock", hash(store.as_bytes()))),
             )?)
         };
-        let trust = super::workspace_trust::load_if_enrolled(root)?;
         let view = read_view(root, store, &own)?;
         let relay_mode_lock = if matches!(super::CHANNEL, super::Channel::Dev)
             && !read_only
@@ -952,7 +937,6 @@ impl Session {
             _lock: lock,
             _relay_mode_lock: relay_mode_lock,
             preview,
-            trust,
             read_only,
             view,
         };
@@ -973,9 +957,11 @@ impl Session {
         if changes.is_empty() && sources.is_empty() {
             return Ok(());
         }
+        let _trust_lock = super::workspace_trust::trust_lock(&self.root)?;
+        let trust = super::workspace_trust::load_if_enrolled(&self.root)?;
         let mut j = Journal {
-            version: if self.trust.is_some() { 3 } else { 2 },
-            workspace_id: self.trust.as_ref().map(|t| t.workspace_id()),
+            version: if trust.is_some() { 3 } else { 2 },
+            workspace_id: trust.as_ref().map(|t| t.workspace_id()),
             device: self.own.clone(),
             id: device::random_id()?,
             store: self.store.clone(),
@@ -985,7 +971,7 @@ impl Session {
             signature: None,
         };
         j.checksum = j.checksum()?;
-        if let Some(trust) = &self.trust {
+        if let Some(trust) = &trust {
             if j.changes.len() > V3_MAX_CHANGES {
                 return Err(invalid("v3 journal exceeds change limit"));
             }
@@ -1021,6 +1007,7 @@ impl Session {
             bytes: bytes.len() as u64,
         });
         self.view.merge(&j);
+        drop(_trust_lock);
         if self.compact_journals().is_err() {
             self.view
                 .warnings
@@ -1469,6 +1456,7 @@ pub(super) fn manual_journal_files(root: &Path) -> io::Result<BTreeMap<String, V
     let mut paths = Vec::new();
     let store_hash = hash(store.as_bytes());
     let refreshing = super::file_reads::refreshing();
+    let trust = super::workspace_trust::load_if_enrolled(root)?;
     for owner in entries(&root.join("state"))? {
         let name = owner.file_name().to_string_lossy().into_owned();
         if !device::valid_id(&name) || !super::file_reads::directory(&owner.path()) {
@@ -1483,13 +1471,8 @@ pub(super) fn manual_journal_files(root: &Path) -> io::Result<BTreeMap<String, V
         }
         for entry in entries(&owner.path().join(&store_hash))? {
             if entry.path().extension().is_some_and(|ext| ext == "json") {
-                let journal = read_journal_checked(
-                    root,
-                    &entry.path(),
-                    &name,
-                    Some(store),
-                    super::workspace_trust::load_if_enrolled(root)?.as_ref(),
-                )?;
+                let journal =
+                    read_journal_checked(root, &entry.path(), &name, Some(store), trust.as_ref())?;
                 if journal
                     .changes
                     .iter()
@@ -2230,6 +2213,7 @@ pub(super) fn stores(root: &Path) -> io::Result<Vec<String>> {
             }
         }
     }
+    let trust = super::workspace_trust::load_if_enrolled(root)?;
     for owner in entries(&root.join("state"))? {
         let name = owner.file_name().to_string_lossy().into_owned();
         if !device::valid_id(&name) || !super::file_reads::directory(&owner.path()) {
@@ -2241,13 +2225,8 @@ pub(super) fn stores(root: &Path) -> io::Result<Vec<String>> {
             }
             for file in entries(&folder.path())? {
                 if file.path().extension().is_some_and(|e| e == "json")
-                    && let Ok(j) = read_journal_checked(
-                        root,
-                        &file.path(),
-                        &name,
-                        None,
-                        super::workspace_trust::load_if_enrolled(root)?.as_ref(),
-                    )
+                    && let Ok(j) =
+                        read_journal_checked(root, &file.path(), &name, None, trust.as_ref())
                 {
                     stores.insert(j.store);
                 }
@@ -2259,6 +2238,7 @@ pub(super) fn stores(root: &Path) -> io::Result<Vec<String>> {
 #[cfg(any(target_os = "linux", debug_assertions, feature = "relay-qualification"))]
 pub(super) fn ingestion_revision(root: &Path) -> io::Result<String> {
     let mut journals = BTreeSet::new();
+    let trust = super::workspace_trust::load_if_enrolled(root)?;
     for owner in entries(&root.join("state"))? {
         let name = owner.file_name().to_string_lossy().into_owned();
         if !device::valid_id(&name) || !super::file_reads::directory(&owner.path()) {
@@ -2270,13 +2250,8 @@ pub(super) fn ingestion_revision(root: &Path) -> io::Result<String> {
             }
             for file in entries(&folder.path())? {
                 if file.path().extension().is_some_and(|e| e == "json")
-                    && let Ok(journal) = read_journal_checked(
-                        root,
-                        &file.path(),
-                        &name,
-                        None,
-                        super::workspace_trust::load_if_enrolled(root)?.as_ref(),
-                    )
+                    && let Ok(journal) =
+                        read_journal_checked(root, &file.path(), &name, None, trust.as_ref())
                 {
                     journals.insert((journal.device, journal.id, journal.store, journal.checksum));
                 }
@@ -2289,6 +2264,7 @@ pub(super) fn reconcile(root: &Path) -> Vec<String> {
     let mut errors = Vec::new();
     let inspect = || -> io::Result<Vec<String>> {
         let mut warnings = Vec::new();
+        let trust = super::workspace_trust::load_if_enrolled(root)?;
         for owner in entries(&root.join("state"))? {
             let name = owner.file_name().to_string_lossy().into_owned();
             if !device::valid_id(&name) || !super::file_reads::directory(&owner.path()) {
@@ -2300,14 +2276,8 @@ pub(super) fn reconcile(root: &Path) -> Vec<String> {
                 }
                 for file in entries(&folder.path())? {
                     if file.path().extension().is_some_and(|e| e == "json")
-                        && read_journal_checked(
-                            root,
-                            &file.path(),
-                            &name,
-                            None,
-                            super::workspace_trust::load_if_enrolled(root)?.as_ref(),
-                        )
-                        .is_err_and(|e| e.kind() != io::ErrorKind::NotFound)
+                        && read_journal_checked(root, &file.path(), &name, None, trust.as_ref())
+                            .is_err_and(|e| e.kind() != io::ErrorKind::NotFound)
                     {
                         warnings.push(
                             "Unreadable or incomplete device journal; file retained for retry"
@@ -3885,6 +3855,22 @@ mod tests {
         let (c_ws, c_inv, c_req) = pair_peer(a.path(), c.path())?;
         assert_eq!(c_ws, ws);
         assert!(wt::approve_join_request(a.path(), &c_inv, &c_req).is_err());
+        let fname = b_file.file_name().unwrap().to_string_lossy();
+        store_io::publish(&journal_path(c.path(), &b_id, &fname), &fs::read(&b_file)?)?;
+        write_signed_v3(
+            c.path(),
+            Some(b.path()),
+            ws,
+            &b_id,
+            888,
+            "after-revoke-backdated",
+        )?;
+        let (c_b, c_b_deg) = load_report::<super::super::Saved>(c.path(), "all.json")?;
+        assert!(
+            c_b_deg
+                && c_b.checked.contains("before-revoke")
+                && !c_b.checked.contains("after-revoke-backdated")
+        );
         let (d_ws, _, _) = pair_peer(a.path(), d.path())?;
         assert_eq!(d_ws, ws);
         let d_id = DeviceSettings::load_in(d.path())?.id;

@@ -22,7 +22,6 @@ const MAX_TRUST_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_IDENTITY_BYTES: u64 = 64 * 1024;
 const MAX_ROSTER_EVENTS: usize = 4096;
 const MAX_ACTIVE_DEVICES: usize = 64;
-const MAX_USED_NONCES: usize = 1024;
 
 /// Action recorded in an append-only, hash-chained workspace roster event.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -95,6 +94,7 @@ pub struct VerifiedRoster {
     pub epoch: u64,
     pub active: BTreeMap<String, [u8; 32]>,
     pub revoked: BTreeMap<String, [u8; 32]>,
+    pub revoked_pins: BTreeMap<String, String>,
 }
 
 /// Signed pairing invitation created by an active workspace device.
@@ -143,9 +143,6 @@ struct TrustFile {
     roster_epoch: u64,
     roster: Vec<RosterEvent>,
     pinned_v2: BTreeMap<String, String>,
-    pinned_revoked_v3: BTreeMap<String, String>,
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    used_invite_nonces: BTreeSet<String>,
 }
 
 impl TrustFile {
@@ -166,8 +163,6 @@ impl TrustFile {
             roster_epoch: roster.epoch,
             roster: events,
             pinned_v2,
-            pinned_revoked_v3: BTreeMap::new(),
-            used_invite_nonces: BTreeSet::new(),
         }
     }
 
@@ -222,10 +217,8 @@ impl LoadedTrust {
     }
 
     /// Verifies a v3 journal against workspace binding, roster status, and signed revocation pins.
-    #[allow(clippy::too_many_arguments)]
     pub fn verify_journal_v3(
         &self,
-        owner: &str,
         workspace_id: Id<Workspace>,
         device_id: &str,
         rel_path: &str,
@@ -233,8 +226,8 @@ impl LoadedTrust {
         signing_bytes: &[u8],
         signature_hex: &str,
     ) -> io::Result<()> {
-        if workspace_id != self.file.workspace_id || device_id != owner {
-            return Err(invalid("Journal workspace or author mismatch"));
+        if workspace_id != self.file.workspace_id {
+            return Err(invalid("Journal workspace mismatch"));
         }
         let sig = decode_hex::<64>(signature_hex, "journal signature")?;
         if let Some(key) = self.roster.active.get(device_id) {
@@ -246,7 +239,7 @@ impl LoadedTrust {
             .revoked
             .get(device_id)
             .ok_or_else(|| invalid("Unknown device not in workspace roster"))?;
-        if self.file.pinned_revoked_v3.get(rel_path)
+        if self.roster.revoked_pins.get(rel_path)
             != Some(&blake3::hash(raw_bytes).to_hex().to_string())
         {
             return Err(invalid("Revoked device journal not in pinned history"));
@@ -291,7 +284,8 @@ fn valid_pin_entry(target: &str, path: &str, digest: &str) -> bool {
             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
 
-fn trust_lock(root: &Path) -> io::Result<fs::File> {
+/// Acquires the local trust lock so publication observes concurrent enrollment or revocation.
+pub(super) fn trust_lock(root: &Path) -> io::Result<fs::File> {
     store_io::lock(&root.join("local/locks/sync-trust.lock"))
 }
 
@@ -311,6 +305,7 @@ pub fn verify_roster(
     }
     let (mut active, mut revoked, mut used_keys) =
         (BTreeMap::new(), BTreeMap::new(), BTreeSet::new());
+    let mut revoked_pins = BTreeMap::new();
     let (mut prev_hash, mut genesis_hash, mut epoch) = (None, String::new(), 0u64);
     for (index, ev) in events.iter().enumerate() {
         let seq = u64::try_from(index).map_err(|_| invalid("Roster sequence overflow"))?;
@@ -396,6 +391,7 @@ pub fn verify_roster(
                     .remove(&ev.target_device_id)
                     .ok_or_else(|| invalid("Target device not active"))?;
                 revoked.insert(ev.target_device_id.clone(), removed);
+                revoked_pins.extend(ev.pinned_history.clone());
                 epoch = next_epoch;
             }
         }
@@ -409,6 +405,7 @@ pub fn verify_roster(
         epoch,
         active,
         revoked,
+        revoked_pins,
     })
 }
 
@@ -686,8 +683,6 @@ pub fn approve_join_request(
     if invite.workspace_id != trust.file.workspace_id
         || invite.sponsor_device_id != trust.file.local_device_id
         || invite.roster != trust.file.roster
-        || trust.file.used_invite_nonces.contains(&invite.nonce)
-        || trust.file.used_invite_nonces.len() >= MAX_USED_NONCES
         || request.workspace_id != trust.file.workspace_id
         || request.nonce != invite.nonce
         || !device::valid_id(&request.device_id)
@@ -725,7 +720,6 @@ pub fn approve_join_request(
     updated.push(add);
     trust.roster = verify_roster_advance(&trust.file.roster, &updated)?;
     trust.file.sync_head(&trust.roster, updated.clone());
-    trust.file.used_invite_nonces.insert(invite.nonce.clone());
     trust.file.save(root)?;
     Ok(PairingGrant {
         workspace_id: trust.file.workspace_id,
@@ -823,24 +817,15 @@ pub fn revoke_device(root: &Path, target_device_id: &str) -> io::Result<Vec<Rost
     updated.push(revoke);
     trust.roster = verify_roster_advance(&trust.file.roster, &updated)?;
     trust.file.sync_head(&trust.roster, updated.clone());
-    trust.file.pinned_revoked_v3.extend(pinned_history);
     trust.file.save(root)?;
     Ok(updated)
 }
 
-/// Applies an authenticated roster update, trusting only pins signed inside new revoke events.
+/// Applies an authenticated roster update; signed revoke pins live in the verified roster.
 pub fn apply_roster_update(root: &Path, incoming: &[RosterEvent]) -> io::Result<VerifiedRoster> {
     let _lock = trust_lock(root)?;
     let mut trust = load_required(root)?;
     let next = verify_roster_advance(&trust.file.roster, incoming)?;
-    for ev in &incoming[trust.file.roster.len()..] {
-        if ev.action == RosterAction::Revoke {
-            trust
-                .file
-                .pinned_revoked_v3
-                .extend(ev.pinned_history.clone());
-        }
-    }
     trust.roster = next.clone();
     trust.file.sync_head(&trust.roster, incoming.to_vec());
     trust.file.save(root)?;
