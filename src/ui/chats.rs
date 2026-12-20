@@ -889,6 +889,14 @@ impl State {
         generation: u64,
         event: AskProgress,
     ) {
+        let matches = self
+            .chats
+            .running
+            .as_ref()
+            .is_some_and(|r| r.thread_id == thread_id && r.generation == generation);
+        if !matches {
+            return;
+        }
         self.apply_chat_progress_guarded(
             thread_id,
             generation,
