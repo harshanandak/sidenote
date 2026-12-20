@@ -676,10 +676,188 @@ const RECYCLE_LOCK: &str = "local/deleted-meetings.lock";
 pub(crate) const RECOVERY_LIMIT: usize = 128;
 
 #[cfg(feature = "desktop")]
+pub(super) struct RecoveryEntry {
+    name: std::ffi::OsString,
+}
+
+#[cfg(feature = "desktop")]
+impl RecoveryEntry {
+    pub(super) fn file_name(&self) -> std::ffi::OsString {
+        self.name.clone()
+    }
+}
+
+#[cfg(all(feature = "desktop", unix, any(not(target_os = "linux"), test)))]
+unsafe extern "C" {
+    #[cfg_attr(
+        any(
+            target_os = "macos",
+            target_os = "ios",
+            target_os = "tvos",
+            target_os = "watchos",
+            target_os = "visionos",
+            target_os = "freebsd"
+        ),
+        link_name = "__error"
+    )]
+    #[cfg_attr(
+        any(
+            target_os = "openbsd",
+            target_os = "netbsd",
+            target_os = "android",
+            target_os = "espidf",
+            target_os = "vxworks",
+            target_os = "cygwin",
+            target_env = "newlib"
+        ),
+        link_name = "__errno"
+    )]
+    #[cfg_attr(
+        any(target_os = "solaris", target_os = "illumos"),
+        link_name = "___errno"
+    )]
+    #[cfg_attr(target_os = "haiku", link_name = "_errnop")]
+    #[cfg_attr(
+        any(
+            target_os = "linux",
+            target_os = "hurd",
+            target_os = "redox",
+            target_os = "dragonfly",
+            target_os = "emscripten",
+        ),
+        link_name = "__errno_location"
+    )]
+    #[cfg_attr(target_os = "aix", link_name = "_Errno")]
+    #[cfg_attr(target_os = "nto", link_name = "__get_errno_ptr")]
+    fn errno_location() -> *mut libc::c_int;
+}
+
+#[cfg(all(feature = "desktop", unix, any(not(target_os = "linux"), test)))]
+struct UnixRecoveryEntries {
+    stream: *mut libc::DIR,
+}
+
+#[cfg(all(feature = "desktop", unix, any(not(target_os = "linux"), test)))]
+impl UnixRecoveryEntries {
+    fn open(directory: &fs::File) -> io::Result<Self> {
+        use std::os::fd::{AsRawFd, IntoRawFd};
+        let clone = directory.try_clone()?;
+        let stream = unsafe { libc::fdopendir(clone.as_raw_fd()) };
+        if stream.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let _ = clone.into_raw_fd();
+        Ok(Self { stream })
+    }
+}
+
+#[cfg(all(feature = "desktop", unix, any(not(target_os = "linux"), test)))]
+impl Iterator for UnixRecoveryEntries {
+    type Item = io::Result<RecoveryEntry>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        use std::{
+            ffi::{CStr, OsStr},
+            os::unix::ffi::OsStrExt,
+        };
+        loop {
+            unsafe {
+                *errno_location() = 0;
+            }
+            let entry = unsafe { libc::readdir(self.stream) };
+            if entry.is_null() {
+                let error = unsafe { *errno_location() };
+                if error == 0 {
+                    return None;
+                }
+                return Some(Err(io::Error::from_raw_os_error(error)));
+            }
+            let name = unsafe { CStr::from_ptr((&raw const (*entry).d_name).cast()) }.to_bytes();
+            if name == b"." || name == b".." {
+                continue;
+            }
+            return Some(Ok(RecoveryEntry {
+                name: OsStr::from_bytes(name).to_os_string(),
+            }));
+        }
+    }
+}
+
+#[cfg(all(feature = "desktop", unix, any(not(target_os = "linux"), test)))]
+impl Drop for UnixRecoveryEntries {
+    fn drop(&mut self) {
+        unsafe {
+            libc::closedir(self.stream);
+        }
+    }
+}
+
+#[cfg(feature = "desktop")]
+pub(super) struct RecoveryDirectory {
+    #[cfg(unix)]
+    handle: fs::File,
+    #[cfg(windows)]
+    path: PathBuf,
+}
+
+#[cfg(feature = "desktop")]
+impl RecoveryDirectory {
+    pub(super) fn read(&self, relative: &Path, cap: u64) -> io::Result<Vec<u8>> {
+        if relative.as_os_str().is_empty()
+            || !relative
+                .components()
+                .all(|part| matches!(part, Component::Normal(_)))
+        {
+            return Err(invalid());
+        }
+        #[cfg(windows)]
+        let file = open_hex_file(&self.path.join(relative))?;
+        #[cfg(unix)]
+        let file = {
+            use std::{
+                ffi::CString,
+                os::{
+                    fd::{AsRawFd, FromRawFd},
+                    unix::ffi::OsStrExt,
+                },
+            };
+            let mut parts = relative.components().peekable();
+            let mut child = None;
+            while let Some(part) = parts.next() {
+                let name = CString::new(part.as_os_str().as_bytes()).map_err(|_| invalid())?;
+                let parent = child.as_ref().unwrap_or(&self.handle);
+                let flags = libc::O_RDONLY
+                    | libc::O_CLOEXEC
+                    | libc::O_NOFOLLOW
+                    | libc::O_NONBLOCK
+                    | if parts.peek().is_some() {
+                        libc::O_DIRECTORY
+                    } else {
+                        0
+                    };
+                let fd = unsafe { libc::openat(parent.as_raw_fd(), name.as_ptr(), flags) };
+                if fd < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                child = Some(unsafe { fs::File::from_raw_fd(fd) });
+            }
+            let file = child.ok_or_else(invalid)?;
+            let metadata = file.metadata()?;
+            if !metadata.is_file() {
+                return Err(invalid());
+            }
+            identity(relative, &metadata)?;
+            file
+        };
+        recovery_read(file, cap)
+    }
+}
+
+#[cfg(feature = "desktop")]
 pub(super) fn recovery_scan(
     path: &Path,
     limit: usize,
-    mut visit: impl FnMut(fs::DirEntry) -> io::Result<()>,
+    mut visit: impl FnMut(&RecoveryDirectory, RecoveryEntry) -> io::Result<()>,
 ) -> io::Result<()> {
     let Some(m) = metadata(path)? else {
         return Ok(());
@@ -691,12 +869,7 @@ pub(super) fn recovery_scan(
     #[cfg(target_os = "linux")]
     let pin = store_io::checked_parent_existing(&path.join("unused"))?;
     #[cfg(target_os = "linux")]
-    let enumeration = {
-        if identity(&pin.path, &fs::metadata(&pin.path)?)? != before {
-            return Err(invalid());
-        }
-        &pin.path
-    };
+    let enumeration = &pin.path;
     #[cfg(windows)]
     let _pin = {
         use std::os::windows::fs::OpenOptionsExt;
@@ -716,11 +889,39 @@ pub(super) fn recovery_scan(
     };
     #[cfg(not(target_os = "linux"))]
     let enumeration = path;
-    for (index, entry) in fs::read_dir(enumeration)?.enumerate() {
+    #[cfg(unix)]
+    let directory = {
+        use std::os::unix::fs::OpenOptionsExt;
+        #[cfg(target_os = "linux")]
+        let flags = libc::O_DIRECTORY;
+        #[cfg(not(target_os = "linux"))]
+        let flags = libc::O_DIRECTORY | libc::O_NOFOLLOW;
+        let handle = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(flags)
+            .open(enumeration)?;
+        if identity(path, &handle.metadata()?)? != before {
+            return Err(invalid());
+        }
+        RecoveryDirectory { handle }
+    };
+    #[cfg(windows)]
+    let directory = RecoveryDirectory {
+        path: path.to_owned(),
+    };
+    #[cfg(any(target_os = "linux", windows))]
+    let entries = fs::read_dir(enumeration)?.map(|entry| {
+        entry.map(|entry| RecoveryEntry {
+            name: entry.file_name(),
+        })
+    });
+    #[cfg(all(unix, not(target_os = "linux")))]
+    let entries = UnixRecoveryEntries::open(&directory.handle)?;
+    for (index, entry) in entries.enumerate() {
         if index == limit {
             return Err(store_io::invalid("Recovery scan limit exceeded"));
         }
-        visit(entry?)?;
+        visit(&directory, entry?)?;
     }
     if identity(path, &metadata(path)?.ok_or_else(invalid)?)? != before {
         return Err(invalid());
@@ -729,10 +930,10 @@ pub(super) fn recovery_scan(
 }
 
 #[cfg(feature = "desktop")]
-pub(super) fn recovery_read(path: &Path, cap: u64) -> io::Result<Vec<u8>> {
+fn recovery_read(file: fs::File, cap: u64) -> io::Result<Vec<u8>> {
     use io::Read;
     let mut bytes = Vec::new();
-    open_hex_file(path)?.take(cap + 1).read_to_end(&mut bytes)?;
+    file.take(cap + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > cap {
         return Err(invalid());
     }
@@ -778,22 +979,21 @@ pub fn recovery_lock(state: &Path) -> io::Result<RecoveryLock> {
 
 #[cfg(feature = "desktop")]
 pub fn recovery_pending(state: &Path) -> io::Result<bool> {
-    let hidden = decode_suppression(recovery_read(
-        &suppression_path(state),
-        file_reads::SUMMARY_MAX,
-    ))?;
+    let hidden = decode_suppression(
+        open_hex_file(&suppression_path(state))
+            .and_then(|file| recovery_read(file, file_reads::SUMMARY_MAX)),
+    )?;
     let mut owners: BTreeSet<_> = hidden.values().map(String::as_str).collect();
     let mut pending = false;
     let dir = state.join("local/deleted-meetings");
     let mut remaining = 2 * 1024 * 1024;
-    // Records are opened by pathname, so a directory swap-and-restore goes undetected (#929).
-    recovery_scan(&dir, RECOVERY_LIMIT, |entry| {
+    recovery_scan(&dir, RECOVERY_LIMIT, |scan, entry| {
         let name = entry.file_name();
         let id = name
             .to_str()
             .filter(|id| super::device::valid_id(id))
             .ok_or_else(invalid)?;
-        let bytes = recovery_read(&dir.join(id).join("receipt.json"), remaining)?;
+        let bytes = scan.read(&Path::new(id).join("receipt.json"), remaining)?;
         remaining -= bytes.len() as u64;
         let receipt = Storage::validate_receipt(id, serde_json::from_slice(&bytes)?)?;
         let suppressed = owners.remove(id);

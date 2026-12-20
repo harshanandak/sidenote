@@ -13,7 +13,7 @@ use crate::core::{
         Basis, MemoryFile, MemoryProposal, MemoryRecord, MemorySource, PendingProposal, ProposalOp,
         ProposalStatus, RecordStatus, RecordType, source_fingerprint,
     },
-    settle,
+    settle, store_io,
 };
 use serde_json::json;
 use sha2::Digest;
@@ -1045,10 +1045,7 @@ fn memory_file() -> MemoryFile {
 }
 
 fn write(path: &Path, bytes: impl AsRef<[u8]>) -> io::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    fs::write(path, bytes)
+    store_io::atomic_write(path, bytes.as_ref())
 }
 
 fn generate(fixture: &Path, work: &Path) -> io::Result<(String, String)> {
@@ -1146,12 +1143,80 @@ fn fixture_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/knowledge")
 }
 
-fn write_target() -> (PathBuf, PathBuf) {
-    let target = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target");
-    (
-        target.join("knowledge-fixtures"),
-        target.join("knowledge-fixtures-work"),
-    )
+fn write_target(target: &Path) -> io::Result<(PathBuf, String)> {
+    let names = ["knowledge-fixtures", "knowledge-fixtures-work"];
+    let [fixture, work] = names.map(|name| target.join(name));
+    let parent = store_io::checked_parent(&fixture)?;
+    let outputs = names.map(|name| parent.path.join(name));
+    for output in &outputs {
+        match fs::symlink_metadata(output) {
+            Ok(meta) if meta.is_dir() && !crate::platform::linked(&meta) => {}
+            Ok(_) => return Err(io::Error::other("Unsafe fixture output directory")),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+    }
+    for output in &outputs {
+        match fs::remove_dir_all(output) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+        fs::create_dir(output)?;
+    }
+    let (revision, _) = generate(&fixture, &work)?;
+    Ok((fixture, revision))
+}
+
+#[cfg(unix)]
+#[test]
+fn engine_fixture_rejects_redirected_target_before_cleanup_or_writes() {
+    let temp = tempfile::tempdir().unwrap();
+    let outside = temp.path().join("outside");
+    let target = temp.path().join("target");
+    let existing = outside.join("knowledge-fixtures");
+    fs::create_dir_all(existing.join("keep")).unwrap();
+    std::os::unix::fs::symlink(&outside, &target).unwrap();
+
+    assert!(write_target(&target).is_err());
+    assert!(existing.join("keep").is_dir());
+    assert!(!outside.join("knowledge-fixtures-work").exists());
+    let folder = existing.join("hex-input").join(MEETING_ID);
+    for name in ["manifest.json", "transcript.ndjson", "notes.md"] {
+        assert!(!folder.join(name).exists());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn engine_fixture_checks_work_link_before_replacing_fixture() {
+    let temp = tempfile::tempdir().unwrap();
+    let target = temp.path().join("target");
+    let keep = target.join("knowledge-fixtures/keep");
+    fs::create_dir_all(&keep).unwrap();
+    std::os::unix::fs::symlink(temp.path(), target.join("knowledge-fixtures-work")).unwrap();
+    assert!(write_target(&target).is_err());
+    assert!(keep.is_dir());
+}
+
+#[test]
+fn engine_fixture_replaces_old_output_trees() {
+    let temp = tempfile::tempdir().unwrap();
+    let target = temp.path().join("target");
+    for name in ["knowledge-fixtures", "knowledge-fixtures-work"] {
+        fs::create_dir_all(target.join(name).join("old")).unwrap();
+    }
+    let (fixture, revision) = write_target(&target).unwrap();
+    assert!(!fixture.join("old").exists());
+    assert!(!target.join("knowledge-fixtures-work/old").exists());
+    assert!(
+        fixture
+            .join("hex-input")
+            .join(MEETING_ID)
+            .join("revisions")
+            .join(format!("{revision}.json"))
+            .is_file()
+    );
 }
 
 fn generate_in_temp() -> (tempfile::TempDir, PathBuf, (String, String)) {
@@ -1165,18 +1230,11 @@ fn generate_in_temp() -> (tempfile::TempDir, PathBuf, (String, String)) {
 #[test]
 fn engine_fixture_generation_matches_committed_snapshots() {
     if std::env::var_os("SIDENOTE_WRITE_FIXTURES").is_some() {
-        let (fixture, work) = write_target();
-        if fixture.exists() {
-            fs::remove_dir_all(&fixture).expect("replace generated fixture tree");
-        }
-        if work.exists() {
-            fs::remove_dir_all(&work).expect("replace generated fixture work tree");
-        }
-        let revisions = generate(&fixture, &work).expect("write engine fixture tree");
+        let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("target");
+        let (fixture, revision) = write_target(&target).expect("write engine fixture tree");
         eprintln!(
-            "wrote knowledge fixtures to {} (revision {})",
-            fixture.display(),
-            revisions.0
+            "wrote knowledge fixtures to {} (revision {revision})",
+            fixture.display()
         );
         return;
     }

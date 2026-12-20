@@ -24,6 +24,14 @@ mod sections;
 pub(super) mod speaker_names;
 pub(super) mod transcribe_again;
 
+struct CachedSavedParts {
+    state_dir: std::path::PathBuf,
+    meeting_id: String,
+    lines: std::sync::Weak<[core::Line]>,
+    mutation_generation: u64,
+    parts: Arc<[core::meeting_parts::Part]>,
+}
+
 pub struct ReadingUi {
     pub custom: bool,
     pub tabs: bool,
@@ -33,6 +41,7 @@ pub struct ReadingUi {
     sections: std::cell::RefCell<sections::Visit>,
     transcript: std::cell::RefCell<paragraphs::ParagraphCache>,
     transcript_window: std::cell::RefCell<Option<Rc<TranscriptWindow>>>,
+    saved_parts: std::cell::RefCell<Option<Box<CachedSavedParts>>>,
     transcript_anchor: Option<(String, bool, String)>,
     pub(super) suggestions: speaker_names::Suggestions,
     naming: Option<speaker_names::Naming>,
@@ -56,12 +65,45 @@ impl ReadingUi {
             sections: Default::default(),
             transcript: Default::default(),
             transcript_window: Default::default(),
+            saved_parts: Default::default(),
             transcript_anchor: None,
             suggestions: Default::default(),
             naming: None,
             partial: partial::Preview::default(),
             window_h: std::cell::Cell::new(800.0),
         }
+    }
+
+    fn cached_saved_parts(
+        &self,
+        meeting_id: &str,
+        lines: &Arc<[core::Line]>,
+    ) -> Arc<[core::meeting_parts::Part]> {
+        let state_dir = core::state_dir();
+        let mutation_generation = core::mutation_generation();
+        let lines = Arc::downgrade(lines);
+        let mut slot = self.saved_parts.borrow_mut();
+        if let Some(cached) = slot.as_ref()
+            && cached.meeting_id == meeting_id
+            && cached.state_dir == state_dir
+            && cached.mutation_generation == mutation_generation
+            && cached.lines.ptr_eq(&lines)
+        {
+            return Arc::clone(&cached.parts);
+        }
+        let saved = core::meeting_parts::read(&state_dir, meeting_id)
+            .ok()
+            .flatten();
+        let parts: Arc<[core::meeting_parts::Part]> =
+            saved.map_or_else(Vec::new, |session| session.parts).into();
+        *slot = Some(Box::new(CachedSavedParts {
+            state_dir,
+            meeting_id: meeting_id.to_owned(),
+            lines,
+            mutation_generation,
+            parts: Arc::clone(&parts),
+        }));
+        parts
     }
 }
 
@@ -738,6 +780,7 @@ mod virtual_transcript_tests;
 struct TranscriptWindow {
     prepared: Arc<paragraphs::PreparedTranscript>,
     rows: Vec<(usize, bool)>,
+    row_keys: Vec<String>,
     shown: usize,
     words: usize,
     speakers: usize,
@@ -752,31 +795,49 @@ struct TranscriptWindow {
 impl TranscriptWindow {
     fn new(prepared: Arc<paragraphs::PreparedTranscript>, m: &Meeting, filter: String) -> Self {
         let mut rows = Vec::with_capacity(prepared.paragraphs.len());
+        let mut row_keys = Vec::with_capacity(prepared.paragraphs.len());
         let mut shown = 0;
         for (index, para) in prepared.paragraphs.iter().enumerate() {
             if para.resumed {
                 rows.push((index, true));
+                row_keys.push(format!("gap-{}", para.first));
             }
             if para.matches_filter {
                 rows.push((index, false));
+                row_keys.push(format!("line-{}", para.first));
                 shown += para.last - para.first + 1;
             }
         }
+        let same_lines = Arc::ptr_eq(&prepared.lines, &m.lines);
         let mut words = 0;
         let mut names = std::collections::HashSet::new();
+        let mut order = HashMap::new();
         for line in prepared.lines.iter() {
             words += line.text.split_whitespace().count();
             names.insert(line.who.trim());
+            if same_lines
+                && line.who != "You"
+                && !line.who.is_empty()
+                && !order.contains_key(&line.who)
+            {
+                order.insert(line.who.clone(), order.len());
+            }
         }
         names.remove("");
         let speakers = names.len();
+        let speaker_order = if same_lines {
+            order
+        } else {
+            speaker_order(&m.lines)
+        };
         Self {
             prepared,
             rows,
+            row_keys,
             shown,
             words,
             speakers,
-            speaker_order: speaker_order(&m.lines),
+            speaker_order,
             time_width: Default::default(),
             filter,
             has_time: m.timed(),
@@ -807,11 +868,8 @@ impl TranscriptWindow {
         self.time_width.set(Some((epoch, width)));
         width
     }
-    fn row_key(&self, i: usize) -> String {
-        let (index, gap) = self.rows[i];
-        let first = self.prepared.paragraphs[index].first;
-        let prefix = if gap { "gap" } else { "line" };
-        format!("{prefix}-{first}")
+    fn row_key(&self, i: usize) -> &str {
+        &self.row_keys[i]
     }
 }
 
@@ -825,18 +883,19 @@ fn transcript_rows(s: &State, m: &Meeting, p: Palette) -> (El, Rc<TranscriptWind
         String::new()
     };
     let original = s.transcript_original;
-    let parts = s
+    let saved_parts;
+    let parts = match s
         .live
         .as_ref()
         .and_then(|l| l.session.as_ref())
         .filter(|session| session.id == m.id)
-        .map(|session| Cow::Borrowed(session.parts.as_slice()))
-        .unwrap_or_else(|| {
-            let saved = core::meeting_parts::read(&core::state_dir(), &m.id)
-                .ok()
-                .flatten();
-            Cow::Owned(saved.map_or_else(Vec::new, |session| session.parts))
-        });
+    {
+        Some(session) => Cow::Borrowed(session.parts.as_slice()),
+        None => {
+            saved_parts = s.meeting_ui.cached_saved_parts(&m.id, &m.lines);
+            Cow::Borrowed(saved_parts.as_ref())
+        }
+    };
     let prepared = s.meeting_ui.transcript.borrow_mut().prepare(
         m.routed.as_ref(),
         paragraphs::TranscriptInput {
@@ -873,7 +932,6 @@ fn transcript_rows(s: &State, m: &Meeting, p: Palette) -> (El, Rc<TranscriptWind
     };
     if !window.rows.is_empty() {
         let keys = Rc::clone(&window);
-        let row_keys = Rc::clone(&window);
         let data = Rc::clone(&window);
         let anchor = Rc::clone(&window);
         let id = m.id.clone();
@@ -888,21 +946,25 @@ fn transcript_rows(s: &State, m: &Meeting, p: Palette) -> (El, Rc<TranscriptWind
                     move |_: &State, i| {
                         #[cfg(test)]
                         virtual_transcript_tests::KEYS.with(|n| n.set(n.get() + 1));
-                        keys.row_key(i).into()
+                        keys.row_key(i).to_owned().into()
                     },
                     move |_: &State, i| {
                         #[cfg(test)]
                         virtual_transcript_tests::BUILDS.with(|n| n.set(n.get() + 1));
                         let (index, gap) = data.rows[i];
                         let para = &data.prepared.paragraphs[index];
+                        let hit = highlight.is_some_and(|h| (para.first..=para.last).contains(&h));
+                        let near = tabs
+                            && highlight.is_some_and(|h| h + 1 == para.first || para.last + 1 == h);
                         rune::memo::memo(
-                            row_keys.row_key(i),
+                            data.row_key(i),
                             (
                                 (
                                     Rc::as_ptr(&data) as usize,
                                     index,
                                     gap,
-                                    highlight,
+                                    hit,
+                                    near,
                                     original,
                                     tabs,
                                 ),
@@ -946,8 +1008,16 @@ fn transcript_rows(s: &State, m: &Meeting, p: Palette) -> (El, Rc<TranscriptWind
                 .virtual_fill(rune::VirtualFill::Eager)
                 .on_visible_rows(move |s: &mut State, visible| {
                     if !visible.is_empty() {
-                        s.meeting_ui.transcript_anchor =
-                            Some((id.clone(), original, anchor.row_key(visible.start)));
+                        let next_key = anchor.row_key(visible.start);
+                        let unchanged = s.meeting_ui.transcript_anchor.as_ref().is_some_and(
+                            |(aid, aorig, akey)| {
+                                aid == &id && *aorig == original && akey == next_key
+                            },
+                        );
+                        if !unchanged {
+                            s.meeting_ui.transcript_anchor =
+                                Some((id.clone(), original, next_key.to_owned()));
+                        }
                     }
                     false
                 }),
@@ -1676,31 +1746,134 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
             .child(ask(layer, "transcript-scroll"));
     }
     let doc = page_shell(document(s, k, m, narrow, true, p, layer), None, p);
-    let rail_slot = MeetingFrame::new(s).rail_slot();
     pane.child(
-        row()
+        col()
             .w_full()
-            .max_w(READING_COLUMN + 2.0 * SIDE_GUTTER + rail_slot)
-            .self_center()
-            .pr(rail_slot)
             .grow(1.0)
+            .min_w(0.0)
             .min_h(0.0)
-            .child(
-                col()
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .min_h(0.0)
-                    .child(ask::page_scroll(s, doc, "meeting-scroll"))
-                    .child(ask(layer, "meeting-scroll")),
-            ),
+            .child(ask::page_scroll(s, doc, "meeting-scroll").w_full())
+            .child(ask(layer, "meeting-scroll")),
     )
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::{hex, theme};
     use super::core::{Summary, Topic};
-    use super::{Meeting, Point, State, find_all, summary_sections};
-    use rune::{Env, Runtime};
+    use super::{Meeting, Point, State, find_all, pane, summary_sections};
+    use rune::{Env, Runtime, text::TextSystem};
+
+    fn tabbed_fixture(topics: usize) -> Meeting {
+        Meeting {
+            source_device_id: None,
+            folder: std::path::PathBuf::from("synthetic/tabbed-scroll"),
+            device: None,
+            id: "1800000000107-1".into(),
+            title: "Workshop".into(),
+            diary_title: String::new(),
+            summary: Summary {
+                title: "Workshop".into(),
+                kind: "Planning".into(),
+                context: vec!["The team met to plan the beta launch.".into()],
+                topics: (0..topics)
+                    .map(|topic| Topic {
+                        title: format!("Launch workstream {topic}"),
+                        points: (0..4)
+                            .map(|point| Point {
+                                kind: "decided".into(),
+                                text: format!(
+                                    "Launch decision {topic}-{point} with enough detail to wrap in the reading column."
+                                ),
+                                who: None,
+                                at: Vec::new(),
+                            })
+                            .collect(),
+                    })
+                    .collect(),
+                ..Default::default()
+            },
+            summary_raw: "{}".into(),
+            draft_raw: String::new(),
+            transcript_raw: String::new(),
+            routed: None,
+            routed_revision: String::new(),
+            summary_language: None,
+            notes_freshness: Default::default(),
+            notes: String::new(),
+            lines: Default::default(),
+            started: None,
+            minutes: None,
+            export_path: None,
+            tags: Vec::new(),
+            search: "workshop".into(),
+        }
+    }
+
+    fn tabbed_meeting(width: f32, height: f32, topics: usize) -> Runtime<State> {
+        crate::test_paths::isolate();
+        let detect = hex::SKIP_INSTALL_DETECT.replace(true);
+        let mut state = State::new_in(None, false);
+        hex::SKIP_INSTALL_DETECT.set(detect);
+        state.meeting_ui.tabs = true;
+        state.sidebar_open.set(false);
+        state.sidebar_sized.set(true);
+        state.app_w.set(width);
+        state.meetings = vec![tabbed_fixture(topics)];
+        state.selected = Some("1800000000107-1".into());
+        let mut rt = Runtime::with_text(
+            state,
+            |s, _| {
+                let p = theme::palette(false);
+                pane(s, &theme::kit(&p), p, false, &mut Vec::new())
+            },
+            (width, height),
+            Env::default(),
+            TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+        );
+        rt.settle_all();
+        rt.frame(0.0);
+        rt
+    }
+
+    fn rect(rt: &Runtime<State>, key: &str) -> [f32; 4] {
+        rt.elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("missing {key}"))
+            .rect
+    }
+
+    #[test]
+    fn tabbed_meeting_wheel_over_the_side_gutter_scrolls_the_summary() {
+        let mut rt = tabbed_meeting(1200.0, 500.0, 12);
+        rt.set_wheel_glide(false);
+        let before = rect(&rt, "summary-top")[1];
+        let pane = rect(&rt, "meeting-pane");
+        rt.wheel(pane[0] + pane[2] - 8.0, 250.0, -240.0);
+        rt.settle_all();
+        rt.frame(0.0);
+        let after = rect(&rt, "summary-top")[1];
+        assert!(
+            after < before - 100.0,
+            "wheel over the side gutter: summary y before={before}, after={after}"
+        );
+    }
+
+    #[test]
+    fn tabbed_meeting_summary_x_is_continuous_across_widths() {
+        let breakpoint = super::super::widgets::WIDE_WIDTH;
+        for (before_width, after_width) in [(breakpoint - 1.0, breakpoint), (1079.0, 1080.0)] {
+            let before = tabbed_meeting(before_width, 800.0, 1);
+            let after = tabbed_meeting(after_width, 800.0, 1);
+            let before_x = rect(&before, "summary-top")[0];
+            let after_x = rect(&after, "summary-top")[0];
+            assert!(
+                (after_x - before_x).abs() <= 1.0,
+                "summary x at {before_width}={before_x}, at {after_width}={after_x}"
+            );
+        }
+    }
 
     #[test]
     fn summary_sections_rebuild_when_the_summary_is_edited() {
