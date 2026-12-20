@@ -20,12 +20,19 @@ pub(super) fn drive(mode: &str, output: &Path) {
         CONTROLLER_REPORTED.with(|slot| *slot.borrow_mut() = Some(finished));
         reported
     });
+    let cancel_cleanup_report = matches!(mode, "deadline-cancel").then(|| {
+        let (finished, reported) = mpsc::channel();
+        CANCEL_CLEANUP_REPORTED.with(|slot| *slot.borrow_mut() = Some(finished));
+        reported
+    });
     let mut worker = start_with_clock("hang", clock.clone());
     Signal::notify("fixture-ready");
     let started = clock.now();
     match mode {
         "deadline-cancel" => {
             worker.cancel.store(true, Ordering::Release);
+            assert_eq!(cancel_cleanup_report.unwrap().recv().unwrap(), Ok(()));
+            assert!(worker.child.try_wait().unwrap().is_some());
             let deadline_hit = observe_response_deadline(clock.clone());
             let error = worker
                 .recognize(&ranges(Path::new("unused.wav")).remove(1))

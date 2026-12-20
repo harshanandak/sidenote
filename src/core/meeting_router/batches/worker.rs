@@ -97,6 +97,7 @@ type DeadlineHook = Box<dyn FnOnce(&Worker)>;
 std::thread_local! {
     static CONTROLLER_GATE: std::cell::RefCell<Option<Receiver<()>>> = const { std::cell::RefCell::new(None) };
     static CONTROLLER_REPORTED: std::cell::RefCell<Option<Sender<Cleanup>>> = const { std::cell::RefCell::new(None) };
+    static CANCEL_CLEANUP_REPORTED: std::cell::RefCell<Option<Sender<Cleanup>>> = const { std::cell::RefCell::new(None) };
     static AT_RESPONSE_DEADLINE: std::cell::RefCell<Option<DeadlineHook>> = const { std::cell::RefCell::new(None) };
     static NEXT_CLOCK: std::cell::RefCell<Option<Clock>> = const { std::cell::RefCell::new(None) };
 }
@@ -124,6 +125,8 @@ fn controller(
     let gate = CONTROLLER_GATE.with(|slot| slot.borrow_mut().take());
     #[cfg(test)]
     let reported = CONTROLLER_REPORTED.with(|slot| slot.borrow_mut().take());
+    #[cfg(test)]
+    let cancel_cleanup = CANCEL_CLEANUP_REPORTED.with(|slot| slot.borrow_mut().take());
     let (stop, requests) = mpsc::channel();
     let (finished, cleanup) = mpsc::channel();
     drop(
@@ -135,9 +138,19 @@ fn controller(
                 if let Some(gate) = gate {
                     let _ = gate.recv();
                 }
-                while !cancel.load(Ordering::Acquire)
-                    && matches!(JobProcess::wait_handle(&process, 0), Ok(None))
-                {
+                #[cfg(test)]
+                let mut cancelled = false;
+                loop {
+                    if cancel.load(Ordering::Acquire) {
+                        #[cfg(test)]
+                        {
+                            cancelled = matches!(JobProcess::wait_handle(&process, 0), Ok(None));
+                        }
+                        break;
+                    }
+                    if !matches!(JobProcess::wait_handle(&process, 0), Ok(None)) {
+                        break;
+                    }
                     if requests.recv_timeout(Duration::from_millis(10))
                         != Err(mpsc::RecvTimeoutError::Timeout)
                     {
@@ -165,6 +178,12 @@ fn controller(
                 #[cfg(test)]
                 if let Some(reported) = reported {
                     let _ = reported.send(result);
+                }
+                #[cfg(test)]
+                if cancelled {
+                    if let Some(reported) = cancel_cleanup {
+                        let _ = reported.send(result);
+                    }
                 }
                 // Retain both job and process handles until every descendant has terminated.
                 if result.is_err() {
