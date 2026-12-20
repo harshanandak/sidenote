@@ -4855,7 +4855,10 @@ mod tests {
         journal.checksum = journal.checksum()?;
         let folder = root.path().join("state").join(&own).join(hash(b"all.json"));
         fs::create_dir_all(&folder)?;
-        fs::write(folder.join(format!("{}.json", journal.id)), journal.bytes()?)?;
+        fs::write(
+            folder.join(format!("{}.json", journal.id)),
+            journal.bytes()?,
+        )?;
 
         let _ = super::super::workspace_trust::enroll(root.path())?;
         let compacted = compact_store(root.path(), "all.json", &own, 0, true, |_| Ok(()))?;
