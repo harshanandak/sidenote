@@ -17,9 +17,14 @@ pub const TRUST_DIR: &str = "local/sync-trust";
 const PENDING_IDENTITY: &str = "local/sync-trust-pending/device-identity.bin";
 const TRUST_PATH: &str = "local/sync-trust/trust.json";
 const IDENTITY_PATH: &str = "local/sync-trust/device-identity.bin";
+const ACTIVATION_PATH: &str = "local/sync-trust.activated";
+const STAGING_DIR: &str = "local/sync-trust-staging";
+const STAGED_TRUST_PATH: &str = "local/sync-trust-staging/trust.json";
+const STAGED_IDENTITY_PATH: &str = "local/sync-trust-staging/device-identity.bin";
 const TRUST_VERSION: u32 = 1;
 const MAX_TRUST_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_IDENTITY_BYTES: u64 = 64 * 1024;
+const MAX_MARKER_BYTES: u64 = 4096;
 const MAX_ROSTER_EVENTS: usize = 4096;
 const MAX_ACTIVE_DEVICES: usize = 64;
 pub(super) const RETAINED_DIR: &str = "retained-revoked";
@@ -146,6 +151,15 @@ struct TrustFile {
     roster: Vec<RosterEvent>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ActivationMarker {
+    version: u32,
+    workspace_id: Id<Workspace>,
+    local_device_id: String,
+    genesis_hash: String,
+}
+
 impl TrustFile {
     fn from_roster(
         workspace_id: Id<Workspace>,
@@ -173,11 +187,16 @@ impl TrustFile {
         self.roster = events;
     }
 
-    fn save(&self, root: &Path) -> io::Result<()> {
+    fn encoded(&self) -> io::Result<Vec<u8>> {
         let bytes = serde_json::to_vec(self)?;
         if bytes.len() as u64 > MAX_TRUST_BYTES {
             return Err(invalid("Workspace trust state exceeds size limit"));
         }
+        Ok(bytes)
+    }
+
+    fn save(&self, root: &Path) -> io::Result<()> {
+        let bytes = self.encoded()?;
         store_io::publish_artifact(&root.join(TRUST_PATH), &bytes, true, false).map(drop)
     }
 }
@@ -457,11 +476,9 @@ pub fn verify_roster_advance(
     Ok(next)
 }
 
-/// Returns true if any enrolled trust artifact exists under the state root.
+/// Returns true once the atomic enrollment activation marker exists under the state root.
 pub fn is_enrolled(root: &Path) -> io::Result<bool> {
-    Ok(root.join(TRUST_DIR).try_exists()?
-        || root.join(TRUST_PATH).try_exists()?
-        || root.join(IDENTITY_PATH).try_exists()?)
+    root.join(ACTIVATION_PATH).try_exists()
 }
 
 /// Loads and verifies workspace trust when enrolled, returning `Ok(None)` in legacy mode.
@@ -472,11 +489,12 @@ pub fn load_if_enrolled(root: &Path) -> io::Result<Option<LoadedTrust>> {
     load_required(root).map(Some)
 }
 
-/// Loads and strictly verifies workspace trust, failing closed on missing or corrupt state.
-pub fn load_required(root: &Path) -> io::Result<LoadedTrust> {
-    let trust_bytes = store_io::read_bounded(&root.join(TRUST_PATH), MAX_TRUST_BYTES)
-        .map_err(|_| invalid("Workspace trust state is missing or unreadable"))?;
-    let file: TrustFile = serde_json::from_slice(&trust_bytes)
+fn verify_trust_payloads(
+    root: &Path,
+    trust_bytes: &[u8],
+    id_bytes: &[u8],
+) -> io::Result<LoadedTrust> {
+    let file: TrustFile = serde_json::from_slice(trust_bytes)
         .map_err(|_| invalid("Workspace trust state is corrupt"))?;
     if file.version != TRUST_VERSION || !device::valid_id(&file.local_device_id) {
         return Err(invalid("Invalid workspace trust version or device id"));
@@ -499,9 +517,7 @@ pub fn load_required(root: &Path) -> io::Result<LoadedTrust> {
     ) {
         return Err(invalid("Workspace trust metadata mismatch"));
     }
-    let id_bytes = store_io::read_bounded(&root.join(IDENTITY_PATH), MAX_IDENTITY_BYTES)
-        .map_err(|_| invalid("Local protected device identity is missing"))?;
-    let identity = Identity::from_protected(&id_bytes)
+    let identity = Identity::from_protected(id_bytes)
         .map_err(|_| invalid("Local protected device identity is corrupt"))?;
     let expected = roster
         .active
@@ -516,6 +532,91 @@ pub fn load_required(root: &Path) -> io::Result<LoadedTrust> {
         roster,
         identity,
     })
+}
+
+fn clear_staging(root: &Path) {
+    let _ = fs::remove_file(root.join(STAGED_TRUST_PATH));
+    let _ = fs::remove_file(root.join(STAGED_IDENTITY_PATH));
+    let _ = fs::remove_dir(root.join(STAGING_DIR));
+}
+
+fn activate_enrollment(root: &Path, file: &TrustFile, protected: &[u8]) -> io::Result<()> {
+    clear_staging(root);
+    let trust_bytes = file.encoded()?;
+    let staged_identity = root.join(STAGED_IDENTITY_PATH);
+    let staged_trust = root.join(STAGED_TRUST_PATH);
+    store_io::publish_artifact(&staged_identity, protected, true, false)?;
+    #[cfg(test)]
+    activation_fault::check(ActivationStep::StageIdentity)?;
+    store_io::publish_artifact(&staged_trust, &trust_bytes, true, false)?;
+    #[cfg(test)]
+    activation_fault::check(ActivationStep::StageTrust)?;
+    let staged_id_bytes = store_io::read_bounded(&staged_identity, MAX_IDENTITY_BYTES)?;
+    let staged_trust_bytes = store_io::read_bounded(&staged_trust, MAX_TRUST_BYTES)?;
+    let validated = verify_trust_payloads(root, &staged_trust_bytes, &staged_id_bytes)?;
+    store_io::publish_artifact(&root.join(IDENTITY_PATH), &staged_id_bytes, true, false)?;
+    #[cfg(test)]
+    activation_fault::check(ActivationStep::PublishIdentity)?;
+    store_io::publish_artifact(&root.join(TRUST_PATH), &staged_trust_bytes, true, false)?;
+    #[cfg(test)]
+    activation_fault::check(ActivationStep::PublishTrust)?;
+    let live_id_bytes = store_io::read_bounded(&root.join(IDENTITY_PATH), MAX_IDENTITY_BYTES)?;
+    let live_trust_bytes = store_io::read_bounded(&root.join(TRUST_PATH), MAX_TRUST_BYTES)?;
+    let live = verify_trust_payloads(root, &live_trust_bytes, &live_id_bytes)?;
+    if (
+        live.file.workspace_id,
+        live.file.local_device_id.as_str(),
+        live.file.genesis_hash.as_str(),
+    ) != (
+        validated.file.workspace_id,
+        validated.file.local_device_id.as_str(),
+        validated.file.genesis_hash.as_str(),
+    ) {
+        return Err(invalid(
+            "Activated workspace trust does not match staged state",
+        ));
+    }
+    let marker = ActivationMarker {
+        version: TRUST_VERSION,
+        workspace_id: live.file.workspace_id,
+        local_device_id: live.file.local_device_id,
+        genesis_hash: live.file.genesis_hash,
+    };
+    let marker_bytes = serde_json::to_vec(&marker)?;
+    store_io::publish(&root.join(ACTIVATION_PATH), &marker_bytes)?;
+    #[cfg(test)]
+    activation_fault::check(ActivationStep::PublishMarker)?;
+    let _ = load_required(root)?;
+    clear_staging(root);
+    Ok(())
+}
+
+/// Loads and strictly verifies workspace trust, failing closed on missing or corrupt state.
+pub fn load_required(root: &Path) -> io::Result<LoadedTrust> {
+    let marker_bytes = store_io::read_bounded(&root.join(ACTIVATION_PATH), MAX_MARKER_BYTES)
+        .map_err(|_| invalid("Workspace trust activation marker is missing or unreadable"))?;
+    let marker: ActivationMarker = serde_json::from_slice(&marker_bytes)
+        .map_err(|_| invalid("Workspace trust activation marker is corrupt"))?;
+    if marker.version != TRUST_VERSION || !device::valid_id(&marker.local_device_id) {
+        return Err(invalid("Invalid workspace trust activation marker"));
+    }
+    let trust_bytes = store_io::read_bounded(&root.join(TRUST_PATH), MAX_TRUST_BYTES)
+        .map_err(|_| invalid("Workspace trust state is missing or unreadable"))?;
+    let id_bytes = store_io::read_bounded(&root.join(IDENTITY_PATH), MAX_IDENTITY_BYTES)
+        .map_err(|_| invalid("Local protected device identity is missing"))?;
+    let loaded = verify_trust_payloads(root, &trust_bytes, &id_bytes)?;
+    if (
+        loaded.file.workspace_id,
+        loaded.file.local_device_id.as_str(),
+        loaded.file.genesis_hash.as_str(),
+    ) != (
+        marker.workspace_id,
+        marker.local_device_id.as_str(),
+        marker.genesis_hash.as_str(),
+    ) {
+        return Err(invalid("Workspace trust activation marker mismatch"));
+    }
+    Ok(loaded)
 }
 
 /// Scans existing v2 journals within store bounds and pins only valid v2 files by BLAKE3 hash.
@@ -624,9 +725,7 @@ pub fn enroll(root: &Path) -> io::Result<Id<Workspace>> {
     ];
     let roster = verify_roster(Some(workspace_id), &events)?;
     let file = TrustFile::from_roster(workspace_id, settings.id, &roster, events);
-    store_io::publish(&root.join(IDENTITY_PATH), &protected)?;
-    file.save(root)?;
-    let _ = load_required(root)?;
+    activate_enrollment(root, &file, &protected)?;
     Ok(workspace_id)
 }
 
@@ -895,9 +994,7 @@ pub fn accept_pairing_grant(
         &roster,
         grant.roster.clone(),
     );
-    store_io::publish(&root.join(IDENTITY_PATH), &protected)?;
-    file.save(root)?;
-    let _ = load_required(root)?;
+    activate_enrollment(root, &file, &protected)?;
     let _ = fs::remove_file(&pending);
     if let Some(dir) = pending.parent() {
         let _ = fs::remove_dir(dir);
@@ -973,4 +1070,172 @@ pub fn apply_roster_update(root: &Path, incoming: &[RosterEvent]) -> io::Result<
     trust.file.sync_head(&trust.roster, incoming.to_vec());
     trust.file.save(root)?;
     Ok(next)
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ActivationStep {
+    StageIdentity,
+    StageTrust,
+    PublishIdentity,
+    PublishTrust,
+    PublishMarker,
+}
+
+#[cfg(test)]
+mod activation_fault {
+    use super::ActivationStep;
+    use std::{cell::Cell, io};
+
+    thread_local! {
+        static FAULT: Cell<Option<ActivationStep>> = const { Cell::new(None) };
+    }
+
+    pub(super) fn arm(step: ActivationStep) {
+        FAULT.set(Some(step));
+    }
+
+    pub(super) fn check(step: ActivationStep) -> io::Result<()> {
+        if FAULT.get() == Some(step) {
+            FAULT.set(None);
+            return Err(io::Error::other(format!(
+                "simulated activation fault at {step:?}"
+            )));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ALL_STEPS: [ActivationStep; 5] = [
+        ActivationStep::StageIdentity,
+        ActivationStep::StageTrust,
+        ActivationStep::PublishIdentity,
+        ActivationStep::PublishTrust,
+        ActivationStep::PublishMarker,
+    ];
+
+    #[test]
+    fn enroll_recovers_after_fault_at_every_activation_step() -> io::Result<()> {
+        for step in ALL_STEPS {
+            let root = tempfile::tempdir()?;
+            activation_fault::arm(step);
+            let err = enroll(root.path()).unwrap_err();
+            assert!(
+                err.to_string().contains("simulated activation fault"),
+                "{step:?}: {err}"
+            );
+            if step == ActivationStep::PublishMarker {
+                assert!(is_enrolled(root.path())?, "{step:?}");
+                let loaded = load_required(root.path())?;
+                assert!(loaded.is_local_active(), "{step:?}");
+                assert!(enroll(root.path()).is_err(), "{step:?}");
+            } else {
+                assert!(!is_enrolled(root.path())?, "{step:?}");
+                assert!(load_if_enrolled(root.path())?.is_none(), "{step:?}");
+                let ws = enroll(root.path())?;
+                assert!(is_enrolled(root.path())?, "{step:?}");
+                let loaded = load_required(root.path())?;
+                assert_eq!(loaded.workspace_id(), ws, "{step:?}");
+                assert!(loaded.is_local_active(), "{step:?}");
+                assert!(!root.path().join(STAGING_DIR).exists(), "{step:?}");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn accept_pairing_grant_recovers_after_fault_at_every_activation_step() -> io::Result<()> {
+        for step in ALL_STEPS {
+            let sponsor = tempfile::tempdir()?;
+            let joiner = tempfile::tempdir()?;
+            let ws = enroll(sponsor.path())?;
+            let invite = create_pairing_invite(sponsor.path())?;
+            let request = prepare_join_request(joiner.path(), &invite)?;
+            let grant = approve_join_request(sponsor.path(), &invite, &request)?;
+            activation_fault::arm(step);
+            let err = accept_pairing_grant(joiner.path(), &invite, &grant).unwrap_err();
+            assert!(
+                err.to_string().contains("simulated activation fault"),
+                "{step:?}: {err}"
+            );
+            if step == ActivationStep::PublishMarker {
+                assert!(is_enrolled(joiner.path())?, "{step:?}");
+                let loaded = load_required(joiner.path())?;
+                assert_eq!(loaded.workspace_id(), ws, "{step:?}");
+                assert!(loaded.is_local_active(), "{step:?}");
+                assert!(accept_pairing_grant(joiner.path(), &invite, &grant).is_err());
+            } else {
+                assert!(!is_enrolled(joiner.path())?, "{step:?}");
+                assert!(load_if_enrolled(joiner.path())?.is_none(), "{step:?}");
+                assert!(joiner.path().join(PENDING_IDENTITY).exists(), "{step:?}");
+                let joined_ws = accept_pairing_grant(joiner.path(), &invite, &grant)?;
+                assert_eq!(joined_ws, ws, "{step:?}");
+                assert!(is_enrolled(joiner.path())?, "{step:?}");
+                let loaded = load_required(joiner.path())?;
+                assert_eq!(loaded.workspace_id(), ws, "{step:?}");
+                assert!(loaded.is_local_active(), "{step:?}");
+                assert!(!joiner.path().join(PENDING_IDENTITY).exists(), "{step:?}");
+                assert!(!joiner.path().join(STAGING_DIR).exists(), "{step:?}");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn bare_directory_and_partial_staging_are_not_enrolled() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        fs::create_dir_all(root.path().join(TRUST_DIR))?;
+        assert!(!is_enrolled(root.path())?);
+        assert!(load_if_enrolled(root.path())?.is_none());
+
+        fs::create_dir_all(root.path().join(STAGING_DIR))?;
+        fs::write(root.path().join(STAGED_IDENTITY_PATH), b"partial")?;
+        assert!(!is_enrolled(root.path())?);
+        assert!(load_if_enrolled(root.path())?.is_none());
+
+        fs::write(root.path().join(IDENTITY_PATH), b"orphan-identity")?;
+        assert!(!is_enrolled(root.path())?);
+        assert!(load_if_enrolled(root.path())?.is_none());
+
+        let ws = enroll(root.path())?;
+        assert!(is_enrolled(root.path())?);
+        assert_eq!(load_required(root.path())?.workspace_id(), ws);
+        assert!(!root.path().join(STAGING_DIR).exists());
+        Ok(())
+    }
+
+    #[test]
+    fn damaged_activated_trust_fails_closed_without_v2_downgrade() -> io::Result<()> {
+        type DamageFn = fn(&Path) -> io::Result<()>;
+        let cases: [(&str, DamageFn); 5] = [
+            ("corrupt_trust", |root| {
+                fs::write(root.join(TRUST_PATH), b"{corrupt")
+            }),
+            ("missing_trust", |root| {
+                fs::remove_file(root.join(TRUST_PATH))
+            }),
+            ("corrupt_identity", |root| {
+                fs::write(root.join(IDENTITY_PATH), b"bad-key")
+            }),
+            ("missing_trust_dir", |root| {
+                fs::remove_dir_all(root.join(TRUST_DIR))
+            }),
+            ("corrupt_marker", |root| {
+                fs::write(root.join(ACTIVATION_PATH), b"{corrupt")
+            }),
+        ];
+        for (name, damage) in cases {
+            let root = tempfile::tempdir()?;
+            let _ = enroll(root.path())?;
+            damage(root.path())?;
+            assert!(is_enrolled(root.path())?, "{name}");
+            assert!(load_if_enrolled(root.path()).is_err(), "{name}");
+            assert!(enroll(root.path()).is_err(), "{name}");
+        }
+        Ok(())
+    }
 }
