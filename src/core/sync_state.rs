@@ -749,12 +749,13 @@ fn compact_store(
         }
         prepared.push(CompactChange { change, bytes });
     }
+    let max_changes = trust.is_some().then_some(V3_MAX_CHANGES);
     let mut chunks = vec![ChunkPlan::new(shell)];
     for change in prepared {
-        if !chunks
-            .last()
-            .is_some_and(|chunk| chunk.fits(change.bytes, chunk.changes.len()))
-        {
+        if !chunks.last().is_some_and(|chunk| {
+            max_changes.is_none_or(|cap| chunk.changes.len() < cap)
+                && chunk.fits(change.bytes, chunk.changes.len())
+        }) {
             chunks.push(ChunkPlan::new(shell));
         }
         chunks
@@ -3916,6 +3917,121 @@ mod tests {
         write_signed_v3(bare.path(), None, ws, &bare_id, 123, "untrusted-v3")?;
         let (loaded, degraded) = load_report::<super::super::Saved>(bare.path(), "all.json")?;
         assert!(degraded && loaded.checked.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn pairing_transfers_signed_genesis_v2_pins_across_hops_and_ignores_joiner_v2() -> io::Result<()>
+    {
+        use super::super::workspace_trust as wt;
+        let (a, b, c) = (
+            tempfile::tempdir()?,
+            tempfile::tempdir()?,
+            tempfile::tempdir()?,
+        );
+        let (a_id, b_id) = (
+            DeviceSettings::load_in(a.path())?.id,
+            DeviceSettings::load_in(b.path())?.id,
+        );
+        let pre_name = format!("{:032x}.json", 1);
+        write_journal(
+            a.path(),
+            &a_id,
+            &format!("{:032x}", 1),
+            "all.json",
+            vec![Change {
+                key: vec!["checked".into(), "pre-enroll-a".into()],
+                at: 1,
+                value: Some(json!("pre-enroll-a")),
+            }],
+        );
+        let _ws = wt::enroll(a.path())?;
+        write_journal(
+            b.path(),
+            &b_id,
+            &format!("{:032x}", 2),
+            "all.json",
+            vec![Change {
+                key: vec!["checked".into(), "joiner-untrusted-b".into()],
+                at: 1,
+                value: Some(json!("joiner-untrusted-b")),
+            }],
+        );
+        let _ = pair_peer(a.path(), b.path())?;
+        let pre_bytes = fs::read(journal_path(a.path(), &a_id, &pre_name))?;
+        store_io::publish(&journal_path(b.path(), &a_id, &pre_name), &pre_bytes)?;
+        let (b_view, b_deg) = load_report::<super::super::Saved>(b.path(), "all.json")?;
+        assert!(b_deg, "untrusted preexisting joiner v2 must be rejected");
+        assert!(
+            b_view.checked.contains("pre-enroll-a"),
+            "genuine sponsor pre-enrollment v2 must be accepted after pairing"
+        );
+        assert!(!b_view.checked.contains("joiner-untrusted-b"));
+
+        fs::remove_file(journal_path(b.path(), &b_id, &format!("{:032x}.json", 2)))?;
+        let _ = pair_peer(b.path(), c.path())?;
+        store_io::publish(&journal_path(c.path(), &a_id, &pre_name), &pre_bytes)?;
+        let (c_view, c_deg) = load_report::<super::super::Saved>(c.path(), "all.json")?;
+        assert!(!c_deg && c_view.checked.contains("pre-enroll-a"));
+
+        let mut c_trust: Value =
+            serde_json::from_slice(&fs::read(c.path().join("local/sync-trust/trust.json"))?)?;
+        c_trust["roster"][0]["pinned_history"]["state/tampered.json"] = json!("0".repeat(64));
+        fs::write(
+            c.path().join("local/sync-trust/trust.json"),
+            serde_json::to_vec(&c_trust)?,
+        )?;
+        assert!(load_report::<super::super::Saved>(c.path(), "all.json").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn enrolled_compaction_splits_over_v3_max_changes_and_reopens_equally() -> io::Result<()> {
+        let a = tempfile::tempdir()?;
+        let ws = super::super::workspace_trust::enroll(a.path())?;
+        let a_id = DeviceSettings::load_in(a.path())?.id;
+        let trust = super::super::workspace_trust::load_required(a.path())?;
+        let total = V3_MAX_CHANGES + 25;
+        let split = total / 2;
+        for (idx, range) in [(1u128, 0..split), (2u128, split..total)] {
+            let changes = range
+                .map(|i| {
+                    let name = format!("t{i}");
+                    Change {
+                        key: vec!["checked".into(), name.clone()],
+                        at: i as u64 + 1,
+                        value: Some(json!(name)),
+                    }
+                })
+                .collect();
+            let mut j = Journal {
+                version: 3,
+                workspace_id: Some(ws),
+                device: a_id.clone(),
+                id: format!("{idx:032x}"),
+                store: "all.json".into(),
+                changes,
+                sources: BTreeSet::new(),
+                checksum: String::new(),
+                signature: None,
+            };
+            j.checksum = j.checksum()?;
+            j.signature = Some(trust.sign_journal_v3(&j.signing_bytes()?)?);
+            store_io::publish(
+                &journal_path(a.path(), &a_id, &format!("{idx:032x}.json")),
+                &j.bytes()?,
+            )?;
+        }
+        compact_for_test(a.path(), "all.json", &a_id, true)?;
+        let paths = own_journal_paths(a.path(), &a_id, "all.json");
+        assert!(paths.len() > 1);
+        for p in &paths {
+            let j: Value = serde_json::from_slice(&fs::read(p)?)?;
+            assert_eq!(j["version"], 3);
+            assert!(j["changes"].as_array().unwrap().len() <= V3_MAX_CHANGES);
+        }
+        let (reopened, degraded) = load_report::<super::super::Saved>(a.path(), "all.json")?;
+        assert!(!degraded && reopened.checked.len() == total);
         Ok(())
     }
 }

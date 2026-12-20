@@ -94,6 +94,7 @@ pub struct VerifiedRoster {
     pub epoch: u64,
     pub active: BTreeMap<String, [u8; 32]>,
     pub revoked: BTreeMap<String, [u8; 32]>,
+    pub pinned_v2: BTreeMap<String, String>,
     pub revoked_pins: BTreeMap<String, String>,
 }
 
@@ -142,7 +143,6 @@ struct TrustFile {
     roster_seq: u64,
     roster_epoch: u64,
     roster: Vec<RosterEvent>,
-    pinned_v2: BTreeMap<String, String>,
 }
 
 impl TrustFile {
@@ -151,7 +151,6 @@ impl TrustFile {
         local_device_id: String,
         roster: &VerifiedRoster,
         events: Vec<RosterEvent>,
-        pinned_v2: BTreeMap<String, String>,
     ) -> Self {
         Self {
             version: TRUST_VERSION,
@@ -162,7 +161,6 @@ impl TrustFile {
             roster_seq: roster.seq,
             roster_epoch: roster.epoch,
             roster: events,
-            pinned_v2,
         }
     }
 
@@ -248,9 +246,10 @@ impl LoadedTrust {
             .map_err(|_| invalid("Invalid historical v3 journal signature"))
     }
 
-    /// Verifies an unsigned v2 journal against the exact bytes pinned at enrollment.
+    /// Verifies an unsigned v2 journal against the exact bytes signed in genesis.
     pub fn verify_pinned_v2(&self, rel_path: &str, raw_bytes: &[u8]) -> io::Result<()> {
-        if self.file.pinned_v2.get(rel_path) == Some(&blake3::hash(raw_bytes).to_hex().to_string())
+        if self.roster.pinned_v2.get(rel_path)
+            == Some(&blake3::hash(raw_bytes).to_hex().to_string())
         {
             Ok(())
         } else {
@@ -273,8 +272,15 @@ fn decode_hex<const N: usize>(value: &str, label: &str) -> io::Result<[u8; N]> {
         .map_err(|_| invalid(&format!("Invalid length for {label}")))
 }
 
-fn valid_pin_entry(target: &str, path: &str, digest: &str) -> bool {
-    path.starts_with(&format!("state/{target}/"))
+fn valid_pin_entry(target: Option<&str>, path: &str, digest: &str) -> bool {
+    let valid_path = match target {
+        Some(dev) => path.starts_with(&format!("state/{dev}/")),
+        None => path
+            .strip_prefix("state/")
+            .and_then(|rest| rest.split_once('/'))
+            .is_some_and(|(dev, _)| device::valid_id(dev)),
+    };
+    valid_path
         && path.ends_with(".json")
         && !path.contains('\\')
         && !path.contains("..")
@@ -305,7 +311,7 @@ pub fn verify_roster(
     }
     let (mut active, mut revoked, mut used_keys) =
         (BTreeMap::new(), BTreeMap::new(), BTreeSet::new());
-    let mut revoked_pins = BTreeMap::new();
+    let (mut pinned_v2, mut revoked_pins) = (BTreeMap::new(), BTreeMap::new());
     let (mut prev_hash, mut genesis_hash, mut epoch) = (None, String::new(), 0u64);
     for (index, ev) in events.iter().enumerate() {
         let seq = u64::try_from(index).map_err(|_| invalid("Roster sequence overflow"))?;
@@ -325,7 +331,11 @@ pub fn verify_roster(
                 if index != 0
                     || ev.epoch != 0
                     || ev.author_device_id != ev.target_device_id
-                    || !ev.pinned_history.is_empty()
+                    || ev.pinned_history.len() > super::file_reads::ENTRIES_MAX
+                    || ev
+                        .pinned_history
+                        .iter()
+                        .any(|(p, h)| !valid_pin_entry(None, p, h))
                 {
                     return Err(invalid("Invalid roster genesis event"));
                 }
@@ -338,6 +348,7 @@ pub fn verify_roster(
                 verify(&key, &payload, &sig).map_err(|_| invalid("Invalid genesis signature"))?;
                 active.insert(ev.target_device_id.clone(), key);
                 used_keys.insert(key);
+                pinned_v2.extend(ev.pinned_history.clone());
                 genesis_hash = current_hash.clone();
             }
             RosterAction::Add => {
@@ -376,7 +387,7 @@ pub fn verify_roster(
                     || ev
                         .pinned_history
                         .iter()
-                        .any(|(p, h)| !valid_pin_entry(&ev.target_device_id, p, h))
+                        .any(|(p, h)| !valid_pin_entry(Some(&ev.target_device_id), p, h))
                 {
                     return Err(invalid("Invalid roster revoke event"));
                 }
@@ -405,6 +416,7 @@ pub fn verify_roster(
         epoch,
         active,
         revoked,
+        pinned_v2,
         revoked_pins,
     })
 }
@@ -555,20 +567,14 @@ pub fn enroll(root: &Path) -> io::Result<Id<Workspace>> {
             author_device_id: settings.id.clone(),
             target_device_id: settings.id.clone(),
             target_public_key: Some(hex::encode(identity.public())),
-            pinned_history: BTreeMap::new(),
+            pinned_history: scan_v2_pins(root)?,
             at: 0,
             signature: String::new(),
         }
         .signed(&identity)?,
     ];
     let roster = verify_roster(Some(workspace_id), &events)?;
-    let file = TrustFile::from_roster(
-        workspace_id,
-        settings.id,
-        &roster,
-        events,
-        scan_v2_pins(root)?,
-    );
+    let file = TrustFile::from_roster(workspace_id, settings.id, &roster, events);
     store_io::publish(&root.join(IDENTITY_PATH), &protected)?;
     file.save(root)?;
     let _ = load_required(root)?;
@@ -764,7 +770,6 @@ pub fn accept_pairing_grant(
         settings.id,
         &roster,
         grant.roster.clone(),
-        scan_v2_pins(root)?,
     );
     store_io::publish(&root.join(IDENTITY_PATH), &protected)?;
     file.save(root)?;
