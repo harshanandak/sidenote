@@ -9,7 +9,7 @@ use sidenote_sync::identity::{Identity, random32, verify};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs, io,
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 /// Local-only directory holding trust state and the platform-protected device signing key.
@@ -22,6 +22,7 @@ const MAX_TRUST_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_IDENTITY_BYTES: u64 = 64 * 1024;
 const MAX_ROSTER_EVENTS: usize = 4096;
 const MAX_ACTIVE_DEVICES: usize = 64;
+pub(super) const RETAINED_DIR: &str = "retained-revoked";
 
 /// Action recorded in an append-only, hash-chained workspace roster event.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -290,6 +291,28 @@ fn valid_pin_entry(target: Option<&str>, path: &str, digest: &str) -> bool {
             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
 
+/// Returns the synced retained-copy location for an original pinned journal path.
+pub(super) fn retained_copy_path(root: &Path, owner: &str, rel_path: &str) -> io::Result<PathBuf> {
+    let parts: Vec<_> = rel_path.split('/').collect();
+    let safe_parts = parts.len() == 4
+        && parts[0] == "state"
+        && device::valid_id(parts[1])
+        && parts[3].ends_with(".json")
+        && parts[1..]
+            .iter()
+            .all(|part| !part.is_empty() && *part != "." && *part != ".." && !part.contains('\\'));
+    if !safe_parts {
+        return Err(invalid("Invalid pinned journal path"));
+    }
+    Ok(root
+        .join("state")
+        .join(owner)
+        .join(RETAINED_DIR)
+        .join(parts[1])
+        .join(parts[2])
+        .join(parts[3]))
+}
+
 /// Acquires the local trust lock so publication observes concurrent enrollment or revocation.
 pub(super) fn trust_lock(root: &Path) -> io::Result<fs::File> {
     store_io::lock(&root.join("local/locks/sync-trust.lock"))
@@ -543,6 +566,32 @@ pub fn scan_v2_pins(root: &Path) -> io::Result<BTreeMap<String, String>> {
         }
     }
     Ok(pins)
+}
+
+/// Copies pinned journal bytes into this device's synced retained area without replacement.
+pub(super) fn retain_pinned_journals(
+    root: &Path,
+    owner: &str,
+    pinned_history: &BTreeMap<String, String>,
+) -> io::Result<()> {
+    for (rel_path, digest) in pinned_history {
+        let bytes = store_io::read_bounded(&root.join(rel_path), super::file_reads::JOURNAL_MAX)?;
+        if blake3::hash(&bytes).to_hex().to_string() != *digest {
+            return Err(invalid("Pinned journal changed before revocation"));
+        }
+        let copy = retained_copy_path(root, owner, rel_path)?;
+        match store_io::read_bounded(&copy, super::file_reads::JOURNAL_MAX) {
+            Ok(existing) if existing == bytes => continue,
+            Ok(_) => return Err(invalid("Retained journal copy conflicts")),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err),
+        }
+        store_io::publish(&copy, &bytes)?;
+        if store_io::read_bounded(&copy, super::file_reads::JOURNAL_MAX)? != bytes {
+            return Err(invalid("Retained journal copy verification failed"));
+        }
+    }
+    Ok(())
 }
 
 /// Opts this installation into a new unique workspace UUID with a signed roster and protected key.
@@ -874,6 +923,7 @@ pub fn revoke_device(root: &Path, target_device_id: &str) -> io::Result<Vec<Rost
         target_device_id,
         &target_key,
     )?;
+    retain_pinned_journals(root, &trust.file.local_device_id, &pinned_history)?;
     let epoch = trust
         .roster
         .epoch
