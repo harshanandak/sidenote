@@ -124,22 +124,28 @@ impl State {
             return;
         }
         self.hex_finish_stops();
-        let resumed = self
+        if let Some(pending) = self
             .live
             .as_ref()
+            .filter(|live| !live.start_failed)
             .and_then(|live| live.session.as_ref())
-            .filter(|m| m.pending_start_ms.is_some())
-            .and_then(|m| {
-                meeting_parts::read(&core::state_dir(), &m.id)
-                    .ok()
-                    .flatten()
-            })
-            .filter(|saved| saved.pending_start_ms.is_none() && !saved.parts.is_empty());
-        if let Some(saved) = resumed {
-            if let Some(live) = self.live.as_mut() {
-                live.session = Some(saved);
+            && pending.pending_start_ms.is_some()
+            && let Ok(saved) = meeting_parts::read(&core::state_dir(), &pending.id)
+        {
+            match saved {
+                Some(m) if m.pending_start_ms.is_none() && !m.parts.is_empty() => {
+                    if let Some(live) = self.live.as_mut() {
+                        live.session = Some(m);
+                    }
+                    self.parts_paused();
+                }
+                saved
+                    if pending.parts.is_empty() && saved.as_ref().is_none_or(Meeting::is_empty) =>
+                {
+                    self.parts_start_failed();
+                }
+                _ => {}
             }
-            self.parts_paused();
         }
         let root = core::state_dir();
         let hex = core::meetings_dir();
@@ -700,7 +706,7 @@ impl State {
             retire()
         };
         match outcome {
-            Ok(Some(saved)) => {
+            Ok(Some(saved)) if !has_draft || !saved.is_empty() => {
                 if saved.pending_start_ms.is_none() && !saved.parts.is_empty() {
                     if confirmed
                         .as_deref()
@@ -717,7 +723,7 @@ impl State {
                 live.retirement_error = None;
                 true
             }
-            Ok(None) => {
+            Ok(_) => {
                 self.live = None;
                 self.live_open = false;
                 self.request_refresh();

@@ -1439,7 +1439,27 @@ fn two_completed_parts_in_one_window_settle_as_separate_meetings() {
 }
 
 #[test]
-fn empty_initial_start_with_two_completed_recordings_keeps_waiting() {
+fn ambiguous_initial_start_releases_both_recordings_and_discards_empty_view() {
+    let root = tempfile::tempdir().unwrap();
+    let state = root.path();
+    let hex = state.join("hex");
+    let pending = Meeting::pending(state, 200).unwrap();
+    let ids = ["200-2", "210-3"];
+    for id in ids {
+        part(&hex, id, 1000, "complete");
+    }
+    for id in ids {
+        assert!(!held_in(state, &hex, id).unwrap());
+        assert!(owner(state, id).unwrap().is_none());
+        assert!(hex.join(id).join("manifest.json").is_file());
+        assert!(hex.join(id).join("transcript.ndjson").is_file());
+    }
+    assert!(read(state, &pending.id).unwrap().is_none());
+    assert!(!inputs(state).join(&pending.id).exists());
+}
+
+#[test]
+fn empty_initial_start_with_two_completed_recordings_and_an_active_one_keeps_waiting() {
     let root = tempfile::tempdir().unwrap();
     let state = root.path();
     let hex = state.join("hex");
@@ -1447,6 +1467,7 @@ fn empty_initial_start_with_two_completed_recordings_keeps_waiting() {
     part(&hex, "200-2", 1000, "complete");
     part(&hex, "210-3", 1000, "complete");
 
+    part(&hex, "220-4", 1000, "recording");
     assert_eq!(
         held_in(state, &hex, "200-2").unwrap_err().kind(),
         io::ErrorKind::WouldBlock

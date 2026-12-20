@@ -472,6 +472,8 @@ impl ChatStore {
     }
 
     /// Appends one message to an existing thread, auto-titling on the first user question.
+    /// A busy bucket returns `WouldBlock` before the edit. Once the edit is staged,
+    /// preserve publication errors because the message may already be durable.
     #[allow(clippy::too_many_arguments)]
     pub fn append_message(
         &self,
@@ -550,6 +552,13 @@ impl ChatStore {
             bucket.insert(meta_key.clone(), serde_json::to_value(&reg)?);
             saved = Some(record);
             Ok(())
+        })
+        .map_err(|error| {
+            if cfg!(windows) && saved.is_none() && matches!(error.raw_os_error(), Some(32 | 33)) {
+                io::Error::new(io::ErrorKind::WouldBlock, error)
+            } else {
+                error
+            }
         })?;
         self.maybe_rebuild_index();
         saved.ok_or_else(|| invalid("Chat message append failed"))
@@ -1491,6 +1500,44 @@ mod tests {
             bucket_after["thread_meta:future-1"]["schema_version"],
             json!(2)
         );
+    }
+
+    #[test]
+    fn busy_bucket_defers_the_entire_append_until_the_writer_releases_it() {
+        let (_dir, store) = test_store();
+        let thread = store
+            .create_thread(ChatScope::AllMeetings, None, false)
+            .unwrap();
+        let append = || {
+            store.append_message(
+                &thread.id,
+                ChatRole::User,
+                "First question".into(),
+                MessageStatus::Complete,
+                MessageProvenance::default(),
+                Vec::new(),
+                AppendOptions {
+                    msg_id: Some("retry-after-lock".into()),
+                    lock_local: true,
+                },
+            )
+        };
+        let stores = BTreeSet::from([bucket_store(&thread.id)]);
+        let held = sync_state::settle_locks(&store.root, &stores).unwrap();
+        let error = append().unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+        #[cfg(windows)]
+        assert!(matches!(store_io::os_code(&error), Some(32 | 33)));
+        let before = store.load_thread(&thread.id).unwrap().unwrap();
+        assert_eq!(before.meta, thread);
+        assert!(before.messages.is_empty());
+        drop(held);
+
+        let saved = append().unwrap();
+        let after = store.load_thread(&thread.id).unwrap().unwrap();
+        assert_eq!(after.messages, [saved]);
+        assert!(after.meta.local_locked);
+        assert_eq!(after.meta.title, "First question");
     }
 
     fn concurrent_appends(
