@@ -28,7 +28,7 @@ pub(crate) fn handoff(id: &str) -> io::Result<Acceptance> {
     let state = core::state_dir();
     let meetings = core::meetings_dir();
     handoff_in(&state, &meetings, id, Config::load, || {
-        super::pipeline_with(&state, &meetings, Some(id), super::PipelineMode::Automatic).map(drop)
+        super::pipeline_with(&state, &meetings, Some(id), true)
     })
 }
 fn summary(folder: &Path) -> io::Result<bool> {
