@@ -313,7 +313,9 @@ fn proposals_only_grant_denies_reads_and_queues_pending_task_proposal() {
             .collect();
         assert_eq!(names, vec!["propose_task"]);
 
-        let denied = client.call_tool("get_meeting", json!({"id": "100-1"})).await;
+        let denied = client
+            .call_tool("get_meeting", json!({"id": "100-1"}))
+            .await;
         assert_eq!(denied["isError"], true);
 
         let cited_denied = client
@@ -364,7 +366,9 @@ fn meetings_read_without_transcripts_read_never_leaks_transcript() {
             vec!["get_meeting", "list_meetings", "search_meetings"]
         );
 
-        let fetched = client.call_tool("get_meeting", json!({"id": "100-1"})).await;
+        let fetched = client
+            .call_tool("get_meeting", json!({"id": "100-1"}))
+            .await;
         assert_ne!(fetched["isError"], true);
         assert!(fetched["structuredContent"]["data"].get("tasks").is_none());
         assert!(
@@ -374,7 +378,10 @@ fn meetings_read_without_transcripts_read_never_leaks_transcript() {
         );
 
         for (name, args) in [
-            ("get_meeting", json!({"id": "100-1", "parts": ["transcript"]})),
+            (
+                "get_meeting",
+                json!({"id": "100-1", "parts": ["transcript"]}),
+            ),
             ("get_meeting", json!({"id": "100-1", "parts": ["tasks"]})),
             ("fetch", json!({"id": "meeting:100-1"})),
             ("card", json!({"kind": "meeting", "id": "100-1"})),
@@ -396,7 +403,10 @@ fn meetings_read_without_transcripts_read_never_leaks_transcript() {
         }
 
         let searched = client
-            .call_tool("search_meetings", json!({"query": "Secret transcript canary"}))
+            .call_tool(
+                "search_meetings",
+                json!({"query": "Secret transcript canary"}),
+            )
             .await;
         assert_eq!(
             searched["structuredContent"]["data"]["items"]

@@ -707,7 +707,11 @@ mod tests {
     fn serve_command_ignores_option_values_and_other_commands() {
         let args = |items: &[&str]| items.iter().map(OsString::from).collect::<Vec<_>>();
         assert!(is_serve_command(&args(&["serve"])));
-        assert!(is_serve_command(&args(&["--data-dir", "/abs/data", "serve"])));
+        assert!(is_serve_command(&args(&[
+            "--data-dir",
+            "/abs/data",
+            "serve"
+        ])));
         assert!(is_serve_command(&args(&[
             "--device-role",
             "server",
@@ -721,7 +725,11 @@ mod tests {
             "/abs/token",
             "all",
         ])));
-        assert!(!is_serve_command(&args(&["--mcp", "--scope", "meeting:serve"])));
+        assert!(!is_serve_command(&args(&[
+            "--mcp",
+            "--scope",
+            "meeting:serve"
+        ])));
         assert!(!is_serve_command(&args(&["tools", "list"])));
     }
 }

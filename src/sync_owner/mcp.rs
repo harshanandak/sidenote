@@ -291,7 +291,10 @@ mod tests {
         .unwrap();
         let mut names: Vec<_> = listed.iter().filter_map(|t| t["name"].as_str()).collect();
         names.sort();
-        assert_eq!(names, vec!["get_meeting", "list_meetings", "search_meetings"]);
+        assert_eq!(
+            names,
+            vec!["get_meeting", "list_meetings", "search_meetings"]
+        );
         for denied in [
             "list_tasks",
             "list_teams",
