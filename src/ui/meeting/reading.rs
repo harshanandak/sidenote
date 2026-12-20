@@ -3323,6 +3323,7 @@ mod tests {
         )
         .unwrap();
         let path = folder.join("notes.md");
+        let saved = || core::live::read_notes_for_edit(&folder).unwrap();
         let page = || {
             let mut rt = reading_page_at(Some(id), (1334., 900.), None);
             rt.update(|s, _| s.set_meeting_tab(Tab::Notes));
@@ -3364,7 +3365,7 @@ mod tests {
             element(&rt, "personal-input");
             draft(&mut rt, "first");
             click(&mut rt, "personal-save");
-            assert_eq!(std::fs::read(&path).unwrap(), b"first");
+            assert_eq!(saved().text().as_bytes(), b"first");
             std::fs::remove_file(&path).unwrap();
         }
         std::fs::write(&path, "  first\r\n").unwrap();
@@ -3378,7 +3379,7 @@ mod tests {
         let exact = "  revised\r\nsecond line \n";
         draft(&mut rt, exact);
         click(&mut rt, "personal-save");
-        assert_eq!(std::fs::read(&path).unwrap(), exact.as_bytes());
+        assert_eq!(saved().text().as_bytes(), exact.as_bytes());
         click(&mut rt, "personal-open");
         draft(&mut rt, "discard me");
         click(&mut rt, "personal-cancel");
@@ -3386,7 +3387,7 @@ mod tests {
         assert_eq!(rt.state.personal.draft.text, "discard me");
         click(&mut rt, "personal-cancel");
         click(&mut rt, "personal-discard");
-        assert_eq!(std::fs::read(&path).unwrap(), exact.as_bytes());
+        assert_eq!(saved().text().as_bytes(), exact.as_bytes());
         click(&mut rt, "personal-open");
         draft(&mut rt, "mine");
         std::fs::write(&path, "theirs").unwrap();
@@ -3396,9 +3397,9 @@ mod tests {
         assert_eq!(rt.state.personal.draft.text, "theirs");
         draft(&mut rt, "");
         click(&mut rt, "personal-save");
-        assert_eq!(std::fs::read(&path).unwrap(), b"theirs");
+        assert_eq!(saved().text().as_bytes(), b"theirs");
         click(&mut rt, "personal-clear");
-        assert!(std::fs::read(&path).unwrap().is_empty());
+        assert!(saved().text().is_empty());
         drop(rt);
         let inputs = meeting_parts::inputs(&core::state_dir()).join(id);
         std::fs::create_dir_all(&inputs).unwrap();

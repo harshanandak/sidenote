@@ -1,4 +1,4 @@
-﻿use super::*;
+use super::*;
 use crate::ui::{
     Event,
     kit::{
@@ -82,27 +82,22 @@ fn run(s: &mut State, work: impl FnOnce(PathBuf) -> ResultMsg + Send + 'static) 
     let (events, wake) = (s.events_tx.clone(), s.waker.clone());
     s.personal.prompt = Prompt::None;
     s.personal.busy = true;
-    if std::thread::Builder::new()
-        .name("personal-notes".into())
-        .spawn(move || {
-            let id = folder
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or_default();
-            let msg = if meeting_parts::read(&core::state_dir(), id)
-                .is_ok_and(|m| finished(m.as_ref()))
-            {
-                work(folder)
-            } else {
-                ResultMsg::Blocked
-            };
-            let _ = events.send(Event::PersonalNotes(msg));
-            if let Some(wake) = wake {
-                wake()
-            }
-        })
-        .is_err()
-    {
+    if !s.live_work(move || {
+        let id = folder
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default();
+        let msg = if meeting_parts::read(&core::state_dir(), id).is_ok_and(|m| finished(m.as_ref()))
+        {
+            work(folder)
+        } else {
+            ResultMsg::Blocked
+        };
+        let _ = events.send(Event::PersonalNotes(msg));
+        if let Some(wake) = wake {
+            wake()
+        }
+    }) {
         s.personal.busy = false;
         s.personal.error = Some("Could not start the notes worker.".into());
     }
