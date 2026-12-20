@@ -143,7 +143,7 @@ const OUTCOME_MAX: u64 = 4096;
 fn read_intent(
     id: &str,
     path: &Path,
-    read: fn(&Path, u64) -> io::Result<Vec<u8>>,
+    read: impl FnOnce(&Path, u64) -> io::Result<Vec<u8>>,
 ) -> io::Result<Intent> {
     if !valid_log_id(id) {
         return Err(invalid("Settle history has an invalid entry."));
@@ -171,12 +171,11 @@ pub fn recovery_lock(root: &Path) -> io::Result<super::meeting_delete::RecoveryL
 
 #[cfg(feature = "desktop")]
 pub fn recovery_pending(root: &Path) -> io::Result<bool> {
-    use super::meeting_delete::{RECOVERY_LIMIT, recovery_read, recovery_scan};
+    use super::meeting_delete::{RECOVERY_LIMIT, recovery_scan};
     let dir = root.join("memory/settle-log");
     let mut intents = BTreeSet::new();
     let mut outcomes = BTreeSet::new();
-    // Records are opened by pathname, so a directory swap-and-restore goes undetected (#929).
-    recovery_scan(&dir, 2 * RECOVERY_LIMIT, |entry| {
+    recovery_scan(&dir, 2 * RECOVERY_LIMIT, |scan, entry| {
         let name = entry.file_name();
         let name = name
             .to_str()
@@ -185,13 +184,13 @@ pub fn recovery_pending(root: &Path) -> io::Result<bool> {
             if intents.len() == RECOVERY_LIMIT {
                 return Err(invalid("Settle intent limit exceeded"));
             }
-            read_intent(id, &dir.join(name), recovery_read)?;
+            read_intent(id, Path::new(name), |path, cap| scan.read(path, cap))?;
             intents.insert(id.to_owned());
         } else if let Some(id) = name
             .strip_suffix(".done.json")
             .filter(|id| valid_log_id(id))
         {
-            Store::decode_outcome(id, &recovery_read(&dir.join(name), OUTCOME_MAX)?)?;
+            Store::decode_outcome(id, &scan.read(Path::new(name), OUTCOME_MAX)?)?;
             outcomes.insert(id.to_owned());
         } else {
             return Err(invalid("Invalid settle outcome entry"));
