@@ -115,27 +115,22 @@ fn validate(note: &PersonalNote) -> Result<(), CodecError> {
         if !ids.insert(&block.id) {
             return Err(CodecError::DuplicateBlockId);
         }
-        if let BlockKind::Reference { target, .. } = &block.kind {
-            if super::note_catalog::parse(target).is_none() {
-                return Err(CodecError::InvalidReference);
-            }
+        if let BlockKind::Reference { target, .. } = &block.kind
+            && super::note_catalog::parse(target).is_none()
+        {
+            return Err(CodecError::InvalidReference);
         }
     }
     Ok(())
 }
 
-pub fn try_encode(note: &PersonalNote) -> Result<Vec<u8>, CodecError> {
+pub fn encode(note: &PersonalNote) -> Result<Vec<u8>, CodecError> {
     validate(note)?;
     let bytes = serde_json::to_vec(note).map_err(CodecError::Json)?;
     if bytes.len() > PERSONAL_NOTE_MAX_BYTES {
         return Err(CodecError::TooLarge);
     }
     Ok(bytes)
-}
-
-/// Panics for invalid or oversized records. Use try_encode for unchecked edits.
-pub fn encode(note: &PersonalNote) -> Vec<u8> {
-    try_encode(note).expect("expected a valid personal note within the size limit")
 }
 
 pub fn decode(bytes: &[u8]) -> Result<PersonalNote, CodecError> {
@@ -191,10 +186,10 @@ mod tests {
     fn unicode_and_all_blocks_round_trip_stably() {
         let original = note();
         assert_eq!(original.id.to_string(), ID);
-        let bytes = encode(&original);
+        let bytes = encode(&original).unwrap();
         let decoded = decode(&bytes).unwrap();
         assert_eq!(decoded, original);
-        assert_eq!(encode(&decoded), bytes);
+        assert_eq!(encode(&decoded).unwrap(), bytes);
     }
 
     #[test]
@@ -275,13 +270,13 @@ mod tests {
     fn inclusive_byte_limit() {
         let mut n = note();
         n.title.clear();
-        n.title = "x".repeat(PERSONAL_NOTE_MAX_BYTES - encode(&n).len());
-        let mut bytes = encode(&n);
+        n.title = "x".repeat(PERSONAL_NOTE_MAX_BYTES - encode(&n).unwrap().len());
+        let mut bytes = encode(&n).unwrap();
         assert_eq!(decode(&bytes).unwrap(), n);
         bytes.push(b' ');
         assert!(matches!(decode(&bytes), Err(CodecError::TooLarge)));
         n.title.push('x');
-        assert!(matches!(try_encode(&n), Err(CodecError::TooLarge)));
+        assert!(matches!(encode(&n), Err(CodecError::TooLarge)));
     }
 
     #[test]
