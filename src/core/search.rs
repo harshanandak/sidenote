@@ -95,6 +95,11 @@ impl Meeting {
                     .iter()
                     .map(|line| (line.text.as_str(), SearchSource::Transcript)),
             )
+            .chain(
+                self.lines
+                    .iter()
+                    .map(|line| (line.who.as_str(), SearchSource::Transcript)),
+            )
             .chain(std::iter::once((
                 self.transcript_raw.as_str(),
                 SearchSource::Transcript,

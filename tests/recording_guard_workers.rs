@@ -73,6 +73,10 @@ fn old_queued_short_jobs_are_skipped_by_both_worker_processes() {
     }
     let notes_before = fs::read(&notes).unwrap();
     let routing_before = fs::read(&routing).unwrap();
+    fs::write(meetings.join(unknown_id).join("transcript.ndjson"), "{").unwrap();
+    let unknown_routing = routing.with_file_name(format!("{unknown_id}.json"));
+    write(&unknown_routing, json!({"id":unknown_id,"generation":1}));
+    let unknown_before = fs::read(&unknown_routing).unwrap();
     for flag in ["--notes-pending", "--route-pending"] {
         let output = Command::new(env!("CARGO_BIN_EXE_sidenote"))
             .arg(flag)
@@ -90,9 +94,13 @@ fn old_queued_short_jobs_are_skipped_by_both_worker_processes() {
             .output()
             .unwrap();
         assert!(output.status.success(), "worker failed: {flag}");
+        if flag == "--notes-pending" {
+            assert_eq!(fs::read(&routing).unwrap(), routing_before);
+        }
+        assert_eq!(fs::read(&unknown_routing).unwrap(), unknown_before);
     }
     assert_eq!(fs::read(&notes).unwrap(), notes_before);
-    assert_eq!(fs::read(&routing).unwrap(), routing_before);
+    assert!(!routing.try_exists().unwrap());
     assert!(!folder.join("english-transcript.md").exists());
     assert!(!state.join("local/router-work").exists());
     let decision: serde_json::Value = serde_json::from_slice(

@@ -853,12 +853,30 @@ impl Meeting {
         wire: Option<&str>,
         active: bool,
     ) -> io::Result<bool> {
+        self.adopt_part_with_start(root, hex, wire, active, None)
+    }
+
+    /// Only the recorder can supply the start estimate for an ID-less active part.
+    pub fn adopt_part_with_start(
+        &mut self,
+        root: &Path,
+        hex: &Path,
+        wire: Option<&str>,
+        active: bool,
+        estimated_start_ms: Option<i64>,
+    ) -> io::Result<bool> {
         let Some(since) = self.pending_start_ms else {
             return Ok(false);
         };
         let Ok(Some(candidate)) = adoption_candidate(hex, since, &self.parts) else {
             return Ok(false);
         };
+        if active && wire.is_none() {
+            let at = candidate.1;
+            if !estimated_start_ms.is_some_and(|start| in_window(start.min(at), start.max(at))) {
+                return Ok(false);
+            }
+        }
         self.adopt_candidate(root, wire, active, candidate)
     }
 
@@ -901,13 +919,8 @@ impl Meeting {
                 manifest["status"]
             ));
         }
-        if active
-            && wire.is_none()
-            && (manifest["status"] != "recording" || manifest["id"].as_str() != Some(id.as_str()))
-        {
-            return Some(format!(
-                "candidate {id} is not a recording manifest naming itself"
-            ));
+        if active && wire.is_none() {
+            return Some("ID-less active adoption needs a recording start estimate".to_owned());
         }
         match owner(root, &id) {
             Ok(Some(other)) if other.id != self.id => {
@@ -1178,13 +1191,14 @@ pub fn unclaimed_for_recovery(root: &Path, hex: &Path, id: &str) -> io::Result<b
     })
 }
 
-fn adoption_candidate(
+/// Every unowned recording manifest inside the Resume window.
+fn window_manifests(
     hex: &Path,
     since: i64,
     owned: &[Part],
-) -> io::Result<Option<(String, i64, serde_json::Value)>> {
+) -> io::Result<Vec<(String, i64, serde_json::Value)>> {
     let mut entries = file_reads::dir_iter(hex)?;
-    let mut found = None;
+    let mut found = Vec::new();
     for entry in entries.by_ref().take(file_reads::ENTRIES_MAX) {
         let entry = entry?;
         if !file_reads::directory(&entry.path()) {
@@ -1199,19 +1213,57 @@ fn adoption_candidate(
         let at = manifest["created_at_ms"]
             .as_i64()
             .ok_or_else(|| store_io::invalid("Recording manifest has no start time"))?;
-        if in_window(since, at)
-            && (!manifest_matches_part(&manifest, &id)
-                || found.replace((id, at, manifest)).is_some())
-        {
-            return Err(store_io::invalid(
-                "Could not identify the resumed recording",
-            ));
+        if in_window(since, at) {
+            if !manifest_matches_part(&manifest, &id) {
+                return Err(store_io::invalid(
+                    "Could not identify the resumed recording",
+                ));
+            }
+            found.push((id, at, manifest));
         }
     }
     if entries.next().is_some() {
         return Err(store_io::invalid("Could not scan all recording manifests"));
     }
     Ok(found)
+}
+
+fn adoption_candidate(
+    hex: &Path,
+    since: i64,
+    owned: &[Part],
+) -> io::Result<Option<(String, i64, serde_json::Value)>> {
+    let mut found = window_manifests(hex, since, owned)?;
+    match found.len() {
+        0 => Ok(None),
+        1 => Ok(found.pop()),
+        _ => Err(store_io::invalid(
+            "Could not identify the resumed recording",
+        )),
+    }
+}
+
+/// Two completed recordings in one Resume window leave no part the attempt can
+/// name, and waiting on them never ends. Retire the attempt so neither is
+/// attached and each completion stands alone. An active or unreadable candidate
+/// keeps the wait, because the attempt may still name its part. Only a Resume
+/// attempt with at least one part is retired. An initial Start with no parts
+/// keeps waiting, because retiring it leaves an empty record the live Start
+/// cannot settle.
+fn retire_completed_pair(meeting: &Meeting, root: &Path, hex: &Path) -> io::Result<bool> {
+    let Some(since) = meeting
+        .pending_start_ms
+        .filter(|_| !meeting.parts.is_empty())
+    else {
+        return Ok(false);
+    };
+    let Ok(found) = window_manifests(hex, since, &meeting.parts) else {
+        return Ok(false);
+    };
+    if found.len() < 2 || found.iter().any(|(_, _, m)| m["status"] != "complete") {
+        return Ok(false);
+    }
+    Ok(retire_start(root, &meeting.id, since, None)?.is_some_and(|m| m.pending_start_ms.is_none()))
 }
 
 /// A finished notification can beat the UI's first status reply after Start.
@@ -1228,8 +1280,13 @@ pub fn held_in(root: &Path, hex: &Path, id: &str) -> io::Result<bool> {
     if let Some(at) = manifest["created_at_ms"].as_i64() {
         let mut contenders = pending_at(root, at)?;
         if let Some(mut meeting) = contenders.next() {
-            if contenders.next().is_none() && meeting.adopt_part(root, hex, Some(id), false)? {
-                return Ok(true);
+            if contenders.next().is_none() {
+                if meeting.adopt_part(root, hex, Some(id), false)? {
+                    return Ok(true);
+                }
+                if retire_completed_pair(&meeting, root, hex)? {
+                    return held(root, id);
+                }
             }
             return Err(io::ErrorKind::WouldBlock.into());
         }

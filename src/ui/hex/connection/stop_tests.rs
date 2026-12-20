@@ -700,6 +700,86 @@ fn stale_stop_refuses_replacement_recording_through_ui_and_engine() {
 }
 
 #[test]
+fn restored_stop_refuses_a_new_recording_with_the_same_id() {
+    if isolated_api_test("restored_stop_refuses_a_new_recording_with_the_same_id") {
+        return;
+    }
+    let (api, mut state, _) = Fixture::start();
+    attach_owned_recording(&mut state, "100-1");
+    let live = state.live.as_mut().unwrap();
+    live.phase = crate::ui::live::Phase::Paused;
+    live.session
+        .as_mut()
+        .unwrap()
+        .parts
+        .last_mut()
+        .unwrap()
+        .started_ms = 100_000;
+    api.data.lock().unwrap().commands.clear();
+    Fixture::stop(&mut state);
+    api.assert_stops(0);
+    assert!(
+        state
+            .hex
+            .error
+            .unwrap()
+            .contains("recording a different meeting")
+    );
+}
+
+#[test]
+fn restored_scoped_preflight_failure_releases_the_stop_wait() {
+    if isolated_api_test("restored_scoped_preflight_failure_releases_the_stop_wait") {
+        return;
+    }
+    let (api, mut state, _) = Fixture::start_scoped();
+    attach_owned_recording(&mut state, "100-1");
+    state.live.as_mut().unwrap().phase = crate::ui::live::Phase::Paused;
+    {
+        let mut data = api.data.lock().unwrap();
+        data.commands.clear();
+        data.status_reply = Some(json!({"version":6,"status":"status","meeting":{}}));
+    }
+    Fixture::stop(&mut state);
+    api.assert_stops(0);
+    assert_eq!(api.data.lock().unwrap().commands, ["status"]);
+    assert!(!state.hex_stop_pending());
+    assert!(!state.hex_record_busy());
+    assert!(state.hex.error.unwrap().contains("Stop was not sent"));
+}
+
+#[test]
+fn restored_scoped_stop_checks_the_start_before_sending_the_id() {
+    if isolated_api_test("restored_scoped_stop_checks_the_start_before_sending_the_id") {
+        return;
+    }
+    let (api, state, _) = Fixture::start_scoped();
+    {
+        let mut data = api.data.lock().unwrap();
+        data.commands.clear();
+        data.status_reply = Some(json!({
+            "version":6,"status":"status","app_version":"test","model":{},
+            "capture":{"state":"idle"},"capabilities":{"meetings":true},
+            "features":{"meetings":true},
+            "meeting":{"state":"recording","id":"100-1","started_at_ms":130_000}
+        }));
+    }
+    let stop = |start| {
+        state
+            .hex
+            .engine
+            .record_stop_restored("100-1", &api::scoped_caps(), start)
+            .1
+    };
+    assert!(stop(100_000).is_err());
+    api.assert_stops(0);
+    stop(130_000).unwrap();
+    let data = api.data.lock().unwrap();
+    assert_eq!(data.commands, ["status", "status", "meeting-stop"]);
+    assert_eq!(data.stop_requests[0]["id"], "100-1");
+}
+
+#[test]
 fn capable_stop_sends_scoped_id_without_preflight_and_acknowledges_owned_part() {
     if isolated_api_test(
         "capable_stop_sends_scoped_id_without_preflight_and_acknowledges_owned_part",

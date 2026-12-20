@@ -321,19 +321,30 @@ mod tests {
             let header = element(&rt, "live-header").rect;
             assert!((header[1] + header[3] - controls[1] - controls[3] - 16.0).abs() < 0.01);
             let back = element(&rt, "live-back");
+            if size == desktop {
+                assert_eq!(title.rect[0], controls[0], "title aligns with the column");
+                assert_eq!(back.rect[0], controls[0] - 38.0, "Back hangs in the gutter");
+            } else {
+                assert_eq!(back.rect[0], controls[0], "phone Back stays inline");
+            }
             assert_eq!(back.label.as_deref(), Some("Back to Notes"));
             assert_eq!(back.help, back.label);
         }
         rt.update(|_, tx| tx.focus("live-back", true));
         settle(&mut rt);
         assert!(element(&rt, "live-back").focused);
+        assert_eq!(rt.state.live_notes.text, DRAFT);
+        let edited = format!("{DRAFT} Send the invite.");
+        rt.update(|s, _| s.live_notes = TextEdit::new(&edited));
+        assert!(!rt.state.live.as_ref().unwrap().can_close(&edited));
         rt.key(rune::Key::Text(" ".into()).into());
         settle(&mut rt);
         assert!(rt.state.page() == nav::Page::Meetings && rt.state.hex_recording());
+        assert!(rt.state.live.as_ref().unwrap().can_close(&edited));
         assert!(element(&rt, "meetings-title-more").focused);
         tap(&mut rt, "recording-pill-time");
         assert!(rt.state.on_live());
-        assert_eq!(rt.state.live_notes.text, DRAFT);
+        assert_eq!(rt.state.live_notes.text, edited);
         isolated_process::acknowledge_pass();
     }
 
@@ -817,6 +828,15 @@ mod tests {
         settle(&mut rt);
         assert_no_facts_row(&rt);
         assert_eq!(words(&rt, "recording-pill-time"), "12:40");
+        let live = element(&rt, "live").path;
+        assert!(
+            !rt.elements().iter().any(|e| {
+                !e.exiting
+                    && e.path.starts_with(&live)
+                    && e.text.as_deref() == Some("12:40 recorded")
+            }),
+            "the running clock must not have a second recorded-duration caption"
+        );
         rt.update(|s, _| layout_status(s, None));
         settle(&mut rt);
         assert_no_facts_row(&rt);

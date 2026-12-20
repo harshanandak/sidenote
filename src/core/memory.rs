@@ -1,4 +1,6 @@
 //! Owner-controlled company claims. records.json is authoritative; Markdown is a projection.
+#[cfg(test)]
+mod annotation_tests;
 mod revision;
 #[cfg(test)]
 mod undo_tests;
@@ -53,7 +55,80 @@ pub enum MemorySource {
         revision: Option<String>,
     },
 }
+/// Frame index and one-based mark number from the original capture manifest.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AnnotationRef {
+    pub capture_id: String,
+    pub keyframe_index: u64,
+    pub mark_number: usize,
+}
+
+const ANNOTATION: &str = "sidenote:annotation:";
+
+impl AnnotationRef {
+    fn encode(&self) -> String {
+        format!(
+            "{ANNOTATION}v1:{}:{}:{}",
+            hex::encode(&self.capture_id),
+            self.keyframe_index,
+            self.mark_number,
+        )
+    }
+}
+
 impl MemorySource {
+    /// Resolves the original one-based mark number to its frame. Older readers
+    /// preserve the reference as a KB source whose path cannot name a KB file.
+    pub fn from_annotation_mark(
+        capture: &super::annotations::Capture,
+        mark_number: usize,
+    ) -> Option<Self> {
+        let mark = capture.data.marks.get(mark_number.checked_sub(1)?)?;
+        let frame = capture.frame_for_mark(mark)?;
+        if !super::annotations::valid_capture_id(&capture.data.id) {
+            return None;
+        }
+        let reference = AnnotationRef {
+            capture_id: capture.data.id.clone(),
+            keyframe_index: frame.index,
+            mark_number,
+        };
+        Some(Self::Kb {
+            path: reference.encode(),
+            revision: None,
+        })
+    }
+
+    pub(super) fn is_annotation(&self) -> bool {
+        matches!(self, Self::Kb { path, .. } if path.starts_with(ANNOTATION))
+    }
+
+    /// Accepts only the canonical encoding used for source fingerprints.
+    pub fn annotation_ref(&self) -> Option<AnnotationRef> {
+        let Self::Kb {
+            path,
+            revision: None,
+        } = self
+        else {
+            return None;
+        };
+        let body = path.strip_prefix(ANNOTATION)?.strip_prefix("v1:")?;
+        let (id, rest) = body.split_once(':')?;
+        let (frame, mark) = rest.split_once(':')?;
+        if id.len() > 128 * 4 * 2 || frame.len() > 20 || mark.len() > 20 {
+            return None;
+        }
+        let reference = AnnotationRef {
+            capture_id: String::from_utf8(hex::decode(id).ok()?).ok()?,
+            keyframe_index: frame.parse().ok()?,
+            mark_number: mark.parse().ok()?,
+        };
+        (reference.mark_number != 0
+            && super::annotations::valid_capture_id(&reference.capture_id)
+            && reference.encode() == *path)
+            .then_some(reference)
+    }
+
     pub fn reference(&self) -> &str {
         match self {
             Self::Meeting { reference } => reference,
@@ -1254,6 +1329,7 @@ fn validate_reviewable_proposal(p: &MemoryProposal) -> io::Result<()> {
     for source in &p.sources {
         let valid = match source {
             MemorySource::Meeting { reference } => meeting.is_match(reference),
+            _ if source.is_annotation() => source.annotation_ref().is_some(),
             MemorySource::Kb { path, revision } => {
                 super::daily_check::safe_kb_path(path)
                     && revision
@@ -1263,7 +1339,7 @@ fn validate_reviewable_proposal(p: &MemoryProposal) -> io::Result<()> {
         };
         if !valid {
             return Err(invalid(
-                "Proposal source needs an exact meeting reference or KB path and captured revision",
+                "Proposal source needs an exact meeting reference, annotation mark, or KB path and captured revision",
             ));
         }
     }
@@ -1300,6 +1376,9 @@ fn render(file: &MemoryFile) -> String {
                 .iter()
                 .map(|s| match s {
                     MemorySource::Meeting { reference } => reference.clone(),
+                    MemorySource::Kb { path, .. } if s.is_annotation() => {
+                        format!("Annotation `{path}`")
+                    }
                     MemorySource::Kb { path, revision } => format!(
                         "`{path}` (revision: {})",
                         revision.as_deref().unwrap_or("unknown")

@@ -59,14 +59,14 @@ fn run(n: usize) {
 
     let t = Instant::now();
     let full = index
-        .sync(&[Kind::Meeting], sources.iter().cloned().map(Ok))
+        .sync(&[Kind::Meeting], sources.iter().map(Ok))
         .unwrap();
     let full_ms = ms(t);
     assert_eq!(full.inserted, n);
 
     let t = Instant::now();
     let noop = index
-        .sync(&[Kind::Meeting], sources.iter().cloned().map(Ok))
+        .sync(&[Kind::Meeting], sources.iter().map(Ok))
         .unwrap();
     let noop_ms = ms(t);
     assert_eq!(noop.unchanged, n);
@@ -75,7 +75,7 @@ fn run(n: usize) {
     sources[n / 2].revision = sources[n / 2].content_revision();
     let t = Instant::now();
     let one = index
-        .sync(&[Kind::Meeting], sources.iter().cloned().map(Ok))
+        .sync(&[Kind::Meeting], sources.iter().map(Ok))
         .unwrap();
     let one_ms = ms(t);
     assert_eq!((one.updated, one.unchanged), (1, n - 1));
