@@ -677,10 +677,18 @@ fn narrative(
             None,
         ));
         first = false;
+        let mut after_reply = false;
         for (i, (pi, pt)) in decisions_first(&topic.points).into_iter().enumerate() {
-            body = body.child(
-                point(s, pt, format!("pt-{ti}-{pi}"), timed, p).mt(if i == 0 { 0.0 } else { 4.0 }),
-            );
+            let reply = pt.kind == "response";
+            let gap = if i == 0 {
+                0.0
+            } else if after_reply && !reply {
+                6.0
+            } else {
+                4.0
+            };
+            body = body.child(point(s, pt, format!("pt-{ti}-{pi}"), timed, p).mt(gap));
+            after_reply = reply;
         }
     }
     if !summary.verify.is_empty() {
@@ -1727,7 +1735,9 @@ mod tests {
             "context": ["Set up the library open house."],
             "topics": [{"title": "Welcome", "points": [
                 {"type": "open", "text": "How many maps should we print?"},
-                {"type": "response", "text": "Use the small print run first, then count the maps."}
+                {"type": "response", "text": "Use the small print run first, then count the maps."},
+                {"type": "response", "text": "Keep a spare box at the desk."},
+                {"type": "open", "text": "Who will staff the desk?"}
             ]}],
         });
         std::fs::write(
@@ -1745,6 +1755,8 @@ mod tests {
         assert_eq!(gap("ctx-0", "topic-1"), 24.0);
         assert_eq!(gap("topic-1", "meeting-point-pt-0-0"), 8.0);
         assert_eq!(gap("meeting-point-pt-0-0", "meeting-point-pt-0-1"), 4.0);
+        assert_eq!(gap("meeting-point-pt-0-1", "meeting-point-pt-0-2"), 4.0);
+        assert_eq!(gap("meeting-point-pt-0-2", "meeting-point-pt-0-3"), 6.0);
         let text_x = |key| element(&rt, key).rect[0];
         assert_eq!(
             text_x("meeting-point-text-pt-0-1") - text_x("meeting-point-text-pt-0-0"),
