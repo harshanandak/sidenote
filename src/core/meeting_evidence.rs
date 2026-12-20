@@ -356,6 +356,7 @@ impl Collector {
                     &settings,
                     host,
                     &super::meetings_dir(),
+                    super::speech_host::monotonic_ms,
                     || chrono::Utc::now().timestamp_millis(),
                     local_span_runner(),
                 );
@@ -372,7 +373,8 @@ fn upload_windows(
     settings: &Path,
     host: Option<super::speech_host::Host>,
     source: &Path,
-    now: impl Fn() -> i64,
+    deadline_now: impl Fn() -> i64,
+    wall_now: impl Fn() -> i64,
     mut local: Option<
         impl FnMut(
             &Path,
@@ -435,7 +437,7 @@ fn upload_windows(
         settings,
         data.join("local/speech-uploads"),
         languages,
-        &now,
+        &deadline_now,
     ) else {
         return Ok(());
     };
@@ -500,12 +502,17 @@ fn upload_windows(
             let wav = dir.join("audio.wav");
             let seconds = (job.end - job.start) as f64 / RATE as f64;
             let allowance = (config.asr_budget(seconds) * 1000.0).ceil() as u64;
-            let now_ms = now();
+            let deadline_now_ms = deadline_now();
+            let wall_now_ms = wall_now();
             let tick = Instant::now();
             let cutoff = |ms: u64| {
-                let age = now_ms.saturating_sub(job.queued_ms).max(0) as u64;
+                let age = wall_now_ms.saturating_sub(job.queued_ms).max(0) as u64;
                 let remaining = ms.saturating_sub(age).min(i64::MAX as u64) as i64;
-                Deadline::new(now_ms.saturating_add(remaining), now_ms, tick)
+                Deadline::new(
+                    deadline_now_ms.saturating_add(remaining),
+                    deadline_now_ms,
+                    tick,
+                )
             };
             match upload.piece(
                 meeting,

@@ -182,6 +182,7 @@ impl Fixture {
                 host,
                 &self.source,
                 || self.captured_ms + self.forward_ms,
+                || self.captured_ms + self.forward_ms,
                 local,
             );
             drop(active);

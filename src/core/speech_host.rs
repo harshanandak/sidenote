@@ -5,7 +5,7 @@ use sidenote_sync::identity::{protect, unprotect};
 use std::{
     fs, io,
     path::{Path, PathBuf},
-    sync::mpsc,
+    sync::{OnceLock, mpsc},
     time::{Duration, Instant},
 };
 use zeroize::Zeroizing;
@@ -188,7 +188,7 @@ impl Host {
                 deadline: None,
             },
             16 * 1024,
-            &realtime_ms,
+            &monotonic_ms,
         )
     }
 
@@ -366,8 +366,13 @@ pub fn clear(path: &Path, monitor: &mut Option<Monitor>) -> Result<(), String> {
     Ok(())
 }
 
-fn realtime_ms() -> i64 {
-    chrono::Utc::now().timestamp_millis()
+pub(in crate::core) fn monotonic_ms() -> i64 {
+    static ORIGIN: OnceLock<Instant> = OnceLock::new();
+    ORIGIN
+        .get_or_init(Instant::now)
+        .elapsed()
+        .as_millis()
+        .min(i64::MAX as u128) as i64
 }
 
 struct Request<'a> {
