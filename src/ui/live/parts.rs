@@ -1626,9 +1626,11 @@ mod left_out_tests {
         (state, meeting)
     }
 
-    #[test]
-    fn skipped_short_meeting_shows_the_override_instead_of_an_engine_failure() {
-        let _scope = crate::test_paths::scoped();
+    fn skipped_short_state() -> (
+        State,
+        String,
+        std::sync::mpsc::Receiver<crate::ui::live::Work>,
+    ) {
         let (mut state, meeting) = state_with_paused_meeting();
         write_part(FIRST, "complete", None);
         write_part(SECOND, "complete", None);
@@ -1653,6 +1655,52 @@ mod left_out_tests {
         assert!(!state.pending_notes_submissions.contains_key(&id));
         assert!(state.hex.notes_error.is_none());
         assert_eq!(state.live.as_ref().unwrap().phase, Phase::Making);
+        (state, id, work)
+    }
+
+    #[test]
+    fn short_banner_offers_generation_only_on_the_queue_engine() {
+        let _scope = crate::test_paths::scoped();
+        let (mut state, _, _work) = skipped_short_state();
+        state.ai_notes.settings = Some(core::notes::NotesSettings {
+            engine: "scripts".into(),
+            script: Some("hex-meeting-watch.ps1".into()),
+            ..Default::default()
+        });
+        let view = |s: &State, _: &mut rune::Cx<State>| {
+            crate::ui::notes_status::multipart_banner(
+                s,
+                s.live.as_ref().unwrap().session.as_ref().unwrap(),
+                crate::ui::theme::palette(false),
+            )
+            .unwrap()
+            .element
+        };
+        let mut rt = rune::Runtime::new(state, view, (360.0, 480.0), rune::Env::default());
+        for (time, offered) in [(0.0, false), (1.0, true)] {
+            if offered {
+                rt.update(|s, _| s.ai_notes.settings.as_mut().unwrap().engine = "app".into());
+            }
+            rt.frame(time);
+            assert!(
+                rt.elements()
+                    .iter()
+                    .any(|e| e.text.as_deref() == Some("Too short for notes"))
+            );
+            assert_eq!(
+                rt.elements()
+                    .iter()
+                    .any(|e| e.label.as_deref() == Some("Generate notes anyway")),
+                offered
+            );
+        }
+    }
+
+    #[test]
+    fn skipped_short_meeting_shows_the_override_instead_of_an_engine_failure() {
+        let _scope = crate::test_paths::scoped();
+        let (mut state, id, work) = skipped_short_state();
+        let root = core::state_dir();
         state.ai_notes.settings = Some(core::notes::NotesSettings {
             engine: "off".into(),
             ..Default::default()

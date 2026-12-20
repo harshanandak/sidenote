@@ -311,7 +311,12 @@ fn summary_off(s: &State) -> bool {
 }
 
 pub(super) fn short_override(s: &State, id: &str) -> bool {
-    !summary_off(s) && session(s, id).is_some_and(|m| m.parts.len() > 1)
+    s.ai_notes
+        .settings
+        .as_ref()
+        .or(s.config.notes.as_ref())
+        .is_some_and(|n| n.engine() == core::notes::Engine::App)
+        && session(s, id).is_some_and(|m| m.parts.len() > 1)
 }
 
 fn phase_banner(s: &State, id: &str, phase: Phase, p: Palette) -> Option<MeetingBanner> {
