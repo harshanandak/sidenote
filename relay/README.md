@@ -1,6 +1,10 @@
 # Sidenote relay
 
-Copied from synccore-r1 (461afde). See the [Sync guide](../docs/sync.md) for app setup.
+The Sidenote relay forwards encrypted sync traffic between online devices without
+storing meeting content. It keeps limited metadata, including public device keys,
+pairing deadlines and login counters. See the [self-host guide](../docs/self-host-relay.md)
+to run a relay, the [Sync guide](../docs/sync.md) for app setup and the
+[integration tests](../tests/relay_preview.rs) for how devices pair and sync.
 
 ## Self-hosting
 
