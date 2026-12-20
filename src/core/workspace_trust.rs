@@ -634,14 +634,88 @@ pub fn create_pairing_invite(root: &Path) -> io::Result<PairingInvite> {
     })
 }
 
+fn read_bounded_uncached(path: &Path, cap: u64) -> io::Result<Vec<u8>> {
+    use std::io::Read;
+    store_io::reject_reparse(path)?;
+    let file = fs::File::open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(invalid("Local journal entry is not a regular file"));
+    }
+    let mut bytes = Vec::new();
+    file.take(cap.saturating_add(1)).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > cap {
+        return Err(invalid("Local journal exceeds size limit"));
+    }
+    Ok(bytes)
+}
+
+fn reject_incompatible_local_state(
+    root: &Path,
+    local_device_id: &str,
+    roster: &VerifiedRoster,
+) -> io::Result<()> {
+    let incompatible = || {
+        invalid(
+            "Existing local journal history cannot be adopted when joining a workspace; pair using a separate clean data directory",
+        )
+    };
+    let own_dir = root.join("state").join(local_device_id);
+    match store_io::reject_reparse(&own_dir) {
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(err),
+        Ok(()) => {}
+    }
+    let store_dirs = match fs::read_dir(&own_dir) {
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(_) => return Err(incompatible()),
+        Ok(iter) => iter,
+    };
+    let (mut seen, mut total) = (0usize, 0u64);
+    for store_entry in store_dirs {
+        let store_path = store_entry.map_err(|_| incompatible())?.path();
+        store_io::reject_reparse(&store_path).map_err(|_| incompatible())?;
+        if !store_path.is_dir() {
+            continue;
+        }
+        for file_entry in fs::read_dir(&store_path).map_err(|_| incompatible())? {
+            let file_path = file_entry.map_err(|_| incompatible())?.path();
+            if file_path.extension().is_none_or(|ext| ext != "json") {
+                continue;
+            }
+            seen += 1;
+            if seen > super::file_reads::ENTRIES_MAX {
+                return Err(incompatible());
+            }
+            let bytes = read_bounded_uncached(&file_path, super::file_reads::JOURNAL_MAX)
+                .map_err(|_| incompatible())?;
+            total = total
+                .checked_add(bytes.len() as u64)
+                .filter(|n| *n <= super::file_reads::STORE_MAX)
+                .ok_or_else(incompatible)?;
+            let rel = file_path
+                .strip_prefix(root)
+                .map_err(|_| incompatible())?
+                .to_string_lossy()
+                .replace('\\', "/");
+            if roster.pinned_v2.get(&rel) != Some(&blake3::hash(&bytes).to_hex().to_string())
+                || !super::sync_state::is_valid_v2_journal(&bytes, local_device_id)
+            {
+                return Err(incompatible());
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Verifies an incoming pairing invite and produces a signed join request for this device.
 pub fn prepare_join_request(root: &Path, invite: &PairingInvite) -> io::Result<JoinRequest> {
     let _lock = trust_lock(root)?;
     if is_enrolled(root)? {
         return Err(invalid("Already enrolled in a workspace"));
     }
-    let _ = verify_invite(invite)?;
+    let roster = verify_invite(invite)?;
     let settings = DeviceSettings::load_in(root)?;
+    reject_incompatible_local_state(root, &settings.id, &roster)?;
     let pending = root.join(PENDING_IDENTITY);
     let identity = if pending.try_exists()? {
         Identity::from_protected(&store_io::read_bounded(&pending, MAX_IDENTITY_BYTES)?)
@@ -765,6 +839,7 @@ pub fn accept_pairing_grant(
     if roster.active.get(&settings.id) != Some(&local_pub) {
         return Err(invalid("Joined device key not active in granted roster"));
     }
+    reject_incompatible_local_state(root, &settings.id, &roster)?;
     let file = TrustFile::from_roster(
         grant.workspace_id,
         settings.id,

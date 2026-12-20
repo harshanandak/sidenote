@@ -449,7 +449,7 @@
 
   "src/core/ui_prefs.rs": "648da1fb2a937974cd83048770024e0f997cfb3b1a13b40f0f9760736aa3e411",
 
-  "src/core/workspace_trust.rs": "bd93c03ee28e2df772615f362ab98abbd98f48deff878cbd1d7055b7319ae63b",
+  "src/core/workspace_trust.rs": "b097aafe281335a035205016368ba181713b3673938dda8da47806dbf36c1fc3",
 
   "src/desktop/startup.rs": "78c96cf9dd9d501ec7fdc81ef7b91f79bd9e1cbc700418717ee696f4d4bf2830",
 

@@ -3921,17 +3921,19 @@ mod tests {
     }
 
     #[test]
-    fn pairing_transfers_signed_genesis_v2_pins_across_hops_and_ignores_joiner_v2() -> io::Result<()>
-    {
+    fn pairing_transfers_signed_genesis_v2_pins_across_hops_and_refuses_dirty_joiner()
+    -> io::Result<()> {
         use super::super::workspace_trust as wt;
-        let (a, b, c) = (
+        let (a, dirty, b, c, late) = (
+            tempfile::tempdir()?,
+            tempfile::tempdir()?,
             tempfile::tempdir()?,
             tempfile::tempdir()?,
             tempfile::tempdir()?,
         );
-        let (a_id, b_id) = (
+        let (a_id, dirty_id) = (
             DeviceSettings::load_in(a.path())?.id,
-            DeviceSettings::load_in(b.path())?.id,
+            DeviceSettings::load_in(dirty.path())?.id,
         );
         let pre_name = format!("{:032x}.json", 1);
         write_journal(
@@ -3947,28 +3949,65 @@ mod tests {
         );
         let _ws = wt::enroll(a.path())?;
         write_journal(
-            b.path(),
-            &b_id,
+            dirty.path(),
+            &dirty_id,
             &format!("{:032x}", 2),
             "all.json",
             vec![Change {
-                key: vec!["checked".into(), "joiner-untrusted-b".into()],
+                key: vec!["checked".into(), "joiner-untrusted".into()],
                 at: 1,
-                value: Some(json!("joiner-untrusted-b")),
+                value: Some(json!("joiner-untrusted")),
             }],
         );
+        let dirty_inv = wt::create_pairing_invite(a.path())?;
+        let err = wt::prepare_join_request(dirty.path(), &dirty_inv).unwrap_err();
+        assert!(err.to_string().contains("clean data directory"), "{err}");
+        assert!(!wt::is_enrolled(dirty.path())?);
+        assert!(
+            !dirty
+                .path()
+                .join("local/sync-trust-pending/device-identity.bin")
+                .exists()
+        );
+        update::<super::super::Saved>(dirty.path(), "all.json", |s| {
+            s.checked.insert("legacy-still-writable".into());
+        })?;
+        let (dirty_view, dirty_deg) = load_report::<super::super::Saved>(dirty.path(), "all.json")?;
+        assert!(!dirty_deg);
+        assert!(dirty_view.checked.contains("joiner-untrusted"));
+        assert!(dirty_view.checked.contains("legacy-still-writable"));
+
+        let late_id = DeviceSettings::load_in(late.path())?.id;
+        let late_inv = wt::create_pairing_invite(a.path())?;
+        let late_req = wt::prepare_join_request(late.path(), &late_inv)?;
+        let late_grant = wt::approve_join_request(a.path(), &late_inv, &late_req)?;
+        store_io::publish(
+            &journal_path(late.path(), &late_id, &format!("{:032x}.json", 3)),
+            b"{malformed",
+        )?;
+        let late_err = wt::accept_pairing_grant(late.path(), &late_inv, &late_grant).unwrap_err();
+        assert!(
+            late_err.to_string().contains("clean data directory"),
+            "{late_err}"
+        );
+        assert!(!wt::is_enrolled(late.path())?);
+        fs::remove_file(journal_path(
+            late.path(),
+            &late_id,
+            &format!("{:032x}.json", 3),
+        ))?;
+        update::<super::super::Saved>(late.path(), "all.json", |s| {
+            s.checked.insert("late-still-writable".into());
+        })?;
+        let (late_view, late_deg) = load_report::<super::super::Saved>(late.path(), "all.json")?;
+        assert!(!late_deg && late_view.checked.contains("late-still-writable"));
+
         let _ = pair_peer(a.path(), b.path())?;
         let pre_bytes = fs::read(journal_path(a.path(), &a_id, &pre_name))?;
         store_io::publish(&journal_path(b.path(), &a_id, &pre_name), &pre_bytes)?;
         let (b_view, b_deg) = load_report::<super::super::Saved>(b.path(), "all.json")?;
-        assert!(b_deg, "untrusted preexisting joiner v2 must be rejected");
-        assert!(
-            b_view.checked.contains("pre-enroll-a"),
-            "genuine sponsor pre-enrollment v2 must be accepted after pairing"
-        );
-        assert!(!b_view.checked.contains("joiner-untrusted-b"));
+        assert!(!b_deg && b_view.checked.contains("pre-enroll-a"));
 
-        fs::remove_file(journal_path(b.path(), &b_id, &format!("{:032x}.json", 2)))?;
         let _ = pair_peer(b.path(), c.path())?;
         store_io::publish(&journal_path(c.path(), &a_id, &pre_name), &pre_bytes)?;
         let (c_view, c_deg) = load_report::<super::super::Saved>(c.path(), "all.json")?;
