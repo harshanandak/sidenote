@@ -1265,12 +1265,10 @@ fn meeting_meta_facts_and_popover_work_by_keyboard() {
         date.format("%a %-d %b, %H:%M")
     );
     rt.update(|s, tx| {
-        let deadline = Instant::now() + Duration::from_secs(2);
+        // The Areas worker always sends its completion event (catch_unwind, then send),
+        // so wait for that event itself rather than a wall-clock deadline.
         while s.areas.refresh_pending {
-            let event = s
-                .events_rx
-                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-                .expect("area worker finished");
+            let event = s.events_rx.recv().expect("area worker finished");
             s.apply_event(event);
         }
         tx.focus(more.as_str(), true);
@@ -1382,12 +1380,8 @@ fn tasks_page(size: (f32, f32), notes: bool) -> Runtime<State> {
     // The tasks come from the area worker's snapshot.
     rt.update(|s, _| {
         s.refresh_areas();
-        let deadline = Instant::now() + Duration::from_secs(2);
         while s.areas.refresh_pending {
-            let event = s
-                .events_rx
-                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-                .expect("area worker finished");
+            let event = s.events_rx.recv().expect("area worker finished");
             s.apply_event(event);
         }
     });
@@ -6857,12 +6851,8 @@ fn page_with_meta(
         }
     });
     rt.update(|s, _| {
-        let deadline = Instant::now() + Duration::from_secs(2);
         while s.areas.refresh_pending {
-            let event = s
-                .events_rx
-                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-                .expect("area worker finished");
+            let event = s.events_rx.recv().expect("area worker finished");
             s.apply_event(event);
         }
     });
