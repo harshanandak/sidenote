@@ -24,7 +24,9 @@ Start an isolated service with one of the persisted device roles:
 ```
 
 `sidenote serve` invokes the same service lifetime as `--server` and keeps the same
-Stable refusal, device-role gating, process lock and shutdown behavior. The HTTP MCP
+Stable refusal, device-role gating, process lock and shutdown behavior. Pass
+`--device-role server` or `--device-role hub` (or persist that role in `device.json`);
+Linux network MCP is started only for the `server` and `hub` roles. The HTTP MCP
 listener binds loopback only (`127.0.0.1:<port>`, default `6791`, override `--mcp-port`).
 Expose it only through a private tunnel such as Tailscale, cloudflared, or OpenCode Open
 Tunnel; forwarded headers (`X-Forwarded-Host`, `X-Forwarded-For`, `Forwarded`) are never
@@ -39,9 +41,10 @@ sidenote --mcp-access revoke NAME
 ```
 
 Scoped session grants default to proposals-only (`tasks:propose`) with a 1-hour TTL
-(maximum 24 hours). Explicit capabilities are `meetings:read`, `transcripts:read` and
-`tasks:propose`. Unknown capabilities, missing expiry, elapsed expiry, and revoked tokens
-fail closed on both discovery and invocation. `meetings:read` allows meeting-only tools
+(maximum 24 hours). Scoped grants issued before this change lack `capabilities` and
+`expires_at_ms`; they fail closed and must be reissued. Explicit capabilities are
+`meetings:read`, `transcripts:read` and `tasks:propose`. Unknown capabilities, missing
+expiry, elapsed expiry, and revoked tokens fail closed on both discovery and invocation. `meetings:read` allows meeting-only tools
 (`list_meetings`, `search_meetings`, `get_meeting` without `tasks` or `transcript` parts,
 and `meeting://` resources). Without `transcripts:read`, `transcript_slice` and
 `get_meeting` transcript parts are denied, `fetch` is denied on `meetings:read`, and
