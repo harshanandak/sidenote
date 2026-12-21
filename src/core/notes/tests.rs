@@ -2389,7 +2389,6 @@ fn persistent_transient_job_read_error_quarantines_after_bound() {
         let wake_at = entries[ID]["next_at"].as_i64().unwrap();
         assert!((before + delay..=after + delay).contains(&wake_at));
 
-        // Repeat while not due: failure count and deadline must stay unchanged.
         let mut fake = Fake::new(vec![]);
         drain(&root.0, &s, &mut fake);
         let unchanged = read_retry_json(&root.0);
@@ -2455,11 +2454,9 @@ fn listener_reads_do_not_modify_retry_metadata_and_worker_prunes_stale_entries()
     fs::write(&marker, serde_json::to_vec(&seeded).unwrap()).unwrap();
     let before_bytes = fs::read(&marker).unwrap();
 
-    // Listener scheduling reads stay strictly read-only even with stale/missing entries.
     assert_eq!(queue::next_retry_at(&root.0, 0), None);
     assert_eq!(fs::read(&marker).unwrap(), before_bytes);
 
-    // While the job is unreadable and backed off, start_worker_in must not launch early.
     queue::JOB_READ_ERROR.set(Some(std::io::ErrorKind::Interrupted));
     assert_eq!(queue::next_retry_at(&root.0, 0), Some(due));
     let mut launched = false;
@@ -2471,7 +2468,6 @@ fn listener_reads_do_not_modify_retry_metadata_and_worker_prunes_stale_entries()
     assert!(!launched);
     assert_eq!(fs::read(&marker).unwrap(), before_bytes);
 
-    // Once due, start_worker_in launches so the worker can retry or quarantine.
     queue::start_worker_in(&root.0, &root.0.join("meetings"), due, || {
         launched = true;
         Ok(())
@@ -2480,7 +2476,6 @@ fn listener_reads_do_not_modify_retry_metadata_and_worker_prunes_stale_entries()
     assert!(launched);
     assert_eq!(fs::read(&marker).unwrap(), before_bytes);
 
-    // Under worker.lock, drain prunes the missing job entry and retains the live failing job.
     let mut fake = Fake::new(vec![]);
     drain(&root.0, &s, &mut fake);
     let pruned = read_retry_json(&root.0);
