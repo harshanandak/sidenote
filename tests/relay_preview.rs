@@ -709,18 +709,20 @@ fn two_apps_real_pairing_migration_rollback_conflict_resolution_and_removal() {
     app_b.request(json!({"op":"memory-edit","text":"Synthetic Memory B"}));
     app_a.request(json!({"op":"online"}));
     app_b.request(json!({"op":"online"}));
-    let find_owner = |v: &Value| {
+    fn find_owner<'a>(v: &'a Value, shared: &Value) -> Option<&'a Value> {
         v.as_array()
             .unwrap()
             .iter()
-            .find(|c| c["domain"] == "" && c["task_id"] == shared && c["field"] == "owner")
-    };
+            .find(|c| c["domain"] == "" && &c["task_id"] == shared && c["field"] == "owner")
+    }
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         let a_versions = app_a.request(json!({"op":"conflicts"}));
         let b_versions = app_b.request(json!({"op":"conflicts"}));
-        if let (Some(a_owner), Some(b_owner)) = (find_owner(&a_versions), find_owner(&b_versions))
-            && a_owner["choices"].as_array().is_some_and(|v| v.len() == 2)
+        if let (Some(a_owner), Some(b_owner)) = (
+            find_owner(&a_versions, &shared),
+            find_owner(&b_versions, &shared),
+        ) && a_owner["choices"].as_array().is_some_and(|v| v.len() == 2)
             && b_owner["choices"].as_array().is_some_and(|v| v.len() == 2)
         {
             assert!(
