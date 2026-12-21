@@ -73,6 +73,108 @@ fn transient_io(error: &io::Error) -> bool {
         || (cfg!(windows) && matches!(error.raw_os_error(), Some(5)))
 }
 const TRANSIENT_DEFER_MESSAGE: &str = "local notes data temporarily unavailable; deferred";
+const TRANSIENT_READ_RETRY_FILE: &str = "transient-retry.json";
+const TRANSIENT_READ_RETRY_LIMIT: u32 = 2;
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct TransientReadRetry {
+    failures: u32,
+    next_at: i64,
+}
+fn transient_read_retry_delay(failures: u32) -> Option<i64> {
+    (failures <= TRANSIENT_READ_RETRY_LIMIT)
+        .then(|| backend_retry_delay(failures))
+        .flatten()
+}
+fn transient_retry_path(root: &Path) -> PathBuf {
+    jobs(root).join(TRANSIENT_READ_RETRY_FILE)
+}
+fn read_transient_retries(root: &Path) -> io::Result<BTreeMap<String, TransientReadRetry>> {
+    #[cfg(test)]
+    if let Some(kind) = RETRY_METADATA_READ_ERROR.get() {
+        return Err(io::Error::from(kind));
+    }
+    match store_io::read_bounded(&transient_retry_path(root), file_reads::JOURNAL_MAX) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(io::Error::from),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(BTreeMap::new()),
+        Err(e) => Err(e),
+    }
+}
+fn write_transient_retries_locked(
+    root: &Path,
+    entries: &BTreeMap<String, TransientReadRetry>,
+) -> io::Result<()> {
+    let path = transient_retry_path(root);
+    if entries.is_empty() {
+        return match fs::remove_file(&path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e),
+        };
+    }
+    store_io::write(&path, entries)
+}
+fn quarantine_unreadable_job(root: &Path, id: &str, path: &Path) -> io::Result<bool> {
+    let Some(_recycle) = core::meeting_delete::claim_write(root, id)? else {
+        return Ok(false);
+    };
+    let target = path.with_extension(format!(
+        "json.{}.quarantined",
+        chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+    ));
+    let quarantined = fs::rename(path, target).is_ok();
+    let message = if quarantined {
+        "unreadable job quarantined"
+    } else {
+        "unreadable job skipped; quarantine could not be written"
+    };
+    let _ = log(root, id, message);
+    Ok(quarantined)
+}
+fn defer_transient_read(
+    root: &Path,
+    id: &str,
+    path: &Path,
+    current_time: i64,
+    retries: &mut Option<BTreeMap<String, TransientReadRetry>>,
+    retries_dirty: &mut bool,
+) -> io::Result<bool> {
+    let Some(map) = retries.as_mut() else {
+        let _ = log(
+            root,
+            id,
+            "unreadable job deferred; retry metadata unavailable",
+        );
+        return Ok(true);
+    };
+    if let Some(entry) = map.get(id)
+        && entry.next_at > current_time
+    {
+        return Ok(true);
+    }
+    let failures = map
+        .get(id)
+        .map_or(0, |entry| entry.failures)
+        .saturating_add(1);
+    if let Some(delay) = transient_read_retry_delay(failures) {
+        map.insert(
+            id.to_owned(),
+            TransientReadRetry {
+                failures,
+                next_at: current_time.saturating_add(delay),
+            },
+        );
+        *retries_dirty = true;
+        let _ = log(root, id, TRANSIENT_DEFER_MESSAGE);
+        return Ok(true);
+    }
+    if quarantine_unreadable_job(root, id, path)? {
+        if map.remove(id).is_some() {
+            *retries_dirty = true;
+        }
+        return Ok(false);
+    }
+    Ok(true)
+}
 impl Job {
     fn new(request: Option<Request>, settings: &NotesSettings) -> Self {
         Self {
@@ -448,6 +550,10 @@ thread_local! {
         const { std::cell::Cell::new(None) };
     pub(super) static AFTER_PUBLISH_ERROR: std::cell::Cell<Option<io::ErrorKind>> =
         const { std::cell::Cell::new(None) };
+    pub(super) static JOB_READ_ERROR: std::cell::Cell<Option<io::ErrorKind>> =
+        const { std::cell::Cell::new(None) };
+    pub(super) static RETRY_METADATA_READ_ERROR: std::cell::Cell<Option<io::ErrorKind>> =
+        const { std::cell::Cell::new(None) };
 }
 pub(super) fn valid_id(id: &str) -> bool {
     !id.is_empty()
@@ -483,6 +589,10 @@ fn job_stamp(path: &Path) -> io::Result<JobStamp> {
 }
 // Only scheduling uses this cache; claiming work still rereads the locked job.
 fn scheduled_job(root: &Path, id: &str) -> io::Result<Option<Arc<Job>>> {
+    #[cfg(test)]
+    if let Some(kind) = JOB_READ_ERROR.get() {
+        return Err(io::Error::from(kind));
+    }
     static CACHE: OnceLock<Mutex<ScheduleCache>> = OnceLock::new();
     let path = job_path(root, id);
     let mut cache = CACHE
@@ -1706,8 +1816,22 @@ pub(super) fn drain_locked(
         }
         let mut ready = Vec::new();
         let mut missing = Vec::new();
+        let mut seen_ids = HashSet::new();
+        let mut retries_dirty = false;
         let suppressed = core::meeting_delete::suppressed_ids(root)?;
         store_io::reject_reparse(&jobs(root))?;
+        let mut retries = match read_transient_retries(root) {
+            Ok(map) => Some(map),
+            Err(error) => {
+                let _ = log(
+                    root,
+                    "transient-retry",
+                    &format!("metadata read failed: {error}"),
+                );
+                None
+            }
+        };
+        let current_time = now();
         for entry in fs::read_dir(jobs(root))? {
             let entry = entry?;
             let path = entry.path();
@@ -1717,39 +1841,69 @@ pub(super) fn drain_locked(
             let Some(id) = path.file_stem().and_then(|s| s.to_str()) else {
                 continue;
             };
-            if !valid_id(id) || suppressed.contains(id) || deferred.contains(id) {
+            if !valid_id(id) {
+                continue;
+            }
+            seen_ids.insert(id.to_owned());
+            if suppressed.contains(id) || deferred.contains(id) {
                 continue;
             }
             match scheduled_job(root, id) {
-                Ok(Some(job)) if job.ready(now(), root) => {
-                    if job_input(root, meetings, id, &job, false)?.is_some() {
-                        ready.push(id.to_owned());
-                    } else if job.state == JobState::InputBlocked {
+                Ok(Some(job)) => {
+                    if let Some(map) = retries.as_mut()
+                        && map.remove(id).is_some()
+                    {
+                        retries_dirty = true;
+                    }
+                    if job.ready(current_time, root) {
+                        if job_input(root, meetings, id, &job, false)?.is_some() {
+                            ready.push(id.to_owned());
+                        } else if job.state == JobState::InputBlocked {
+                            deferred.insert(id.to_owned());
+                        }
+                    } else if job.state == JobState::HelperMissing
+                        && !binding_refused(root, id, job.input_revision.as_deref())
+                    {
+                        missing.push(id.to_owned());
+                    }
+                }
+                Ok(None) => {
+                    if let Some(map) = retries.as_mut()
+                        && map.remove(id).is_some()
+                    {
+                        retries_dirty = true;
+                    }
+                }
+                Err(error) if transient_io(&error) => {
+                    if defer_transient_read(
+                        root,
+                        id,
+                        &path,
+                        current_time,
+                        &mut retries,
+                        &mut retries_dirty,
+                    )? {
                         deferred.insert(id.to_owned());
                     }
                 }
-                Ok(Some(job))
-                    if job.state == JobState::HelperMissing
-                        && !binding_refused(root, id, job.input_revision.as_deref()) =>
-                {
-                    missing.push(id.to_owned())
-                }
                 Err(_) => {
-                    let Some(_recycle) = core::meeting_delete::claim_write(root, id)? else {
-                        continue;
-                    };
-                    let target = path.with_extension(format!(
-                        "json.{}.quarantined",
-                        chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
-                    ));
-                    let message = if fs::rename(&path, target).is_ok() {
-                        "unreadable job quarantined"
-                    } else {
-                        "unreadable job skipped; quarantine could not be written"
-                    };
-                    let _ = log(root, id, message);
+                    if quarantine_unreadable_job(root, id, &path)?
+                        && let Some(map) = retries.as_mut()
+                        && map.remove(id).is_some()
+                    {
+                        retries_dirty = true;
+                    }
                 }
-                _ => {}
+            }
+        }
+        if let Some(map) = retries.as_mut() {
+            let before = map.len();
+            map.retain(|id, _| valid_id(id) && !suppressed.contains(id) && seen_ids.contains(id));
+            if map.len() != before {
+                retries_dirty = true;
+            }
+            if retries_dirty {
+                write_transient_retries_locked(root, map)?;
             }
         }
         if !missing.is_empty()
@@ -2094,6 +2248,7 @@ pub(crate) fn next_retry_at(root: &Path, time: i64) -> Option<i64> {
     }
     let suppressed = core::meeting_delete::suppressed_ids(root).ok()?;
     let entries = fs::read_dir(jobs(root)).ok()?;
+    let mut read_retries: Option<Option<BTreeMap<String, TransientReadRetry>>> = None;
     let mut earliest: Option<i64> = None;
     for entry in entries.flatten() {
         let path = entry.path();
@@ -2106,22 +2261,27 @@ pub(crate) fn next_retry_at(root: &Path, time: i64) -> Option<i64> {
         if !valid_id(id) || suppressed.contains(id) {
             continue;
         }
-        let Ok(Some(job)) = scheduled_job(root, id) else {
-            continue;
-        };
-        let due = match job.state {
-            JobState::BackendError {
-                next_try_ms: Some(at),
-                ..
-            } => Some(at.max(time)),
-            JobState::Queued | JobState::Running | JobState::InputBlocked
-                if job.message == WAITING_FOR_TRANSCRIPT =>
-            {
-                job.next_try_at.map(|at| at.max(time))
-            }
-            JobState::Queued if job.transient_deferrals > 0 => {
-                job.next_try_at.map(|at| at.max(time))
-            }
+        let due = match scheduled_job(root, id) {
+            Ok(Some(job)) => match job.state {
+                JobState::BackendError {
+                    next_try_ms: Some(at),
+                    ..
+                } => Some(at.max(time)),
+                JobState::Queued | JobState::Running | JobState::InputBlocked
+                    if job.message == WAITING_FOR_TRANSCRIPT =>
+                {
+                    job.next_try_at.map(|at| at.max(time))
+                }
+                JobState::Queued if job.transient_deferrals > 0 => {
+                    job.next_try_at.map(|at| at.max(time))
+                }
+                _ => None,
+            },
+            Err(error) if transient_io(&error) => read_retries
+                .get_or_insert_with(|| read_transient_retries(root).ok())
+                .as_ref()
+                .and_then(|map| map.get(id))
+                .map(|entry| entry.next_at.max(time)),
             _ => None,
         };
         if let Some(at) = due {
@@ -2161,6 +2321,7 @@ pub(in crate::core) fn start_worker_in(
 ) -> io::Result<()> {
     store_io::reject_reparse(&jobs(root))?;
     let suppressed = core::meeting_delete::suppressed_ids(root)?;
+    let mut read_retries: Option<Option<BTreeMap<String, TransientReadRetry>>> = None;
     if !fs::read_dir(jobs(root)).is_ok_and(|entries| {
         entries.flatten().any(|e| {
             let path = e.path();
@@ -2179,6 +2340,14 @@ pub(in crate::core) fn start_worker_in(
                         && job_input(root, meetings, id, &job, false)
                             .is_ok_and(|input| input.is_some())
                 }
+                Err(error) if transient_io(&error) => match read_retries
+                    .get_or_insert_with(|| read_transient_retries(root).ok())
+                    .as_ref()
+                    .and_then(|map| map.get(id))
+                {
+                    Some(entry) => entry.next_at <= time,
+                    None => true,
+                },
                 Err(_) => true,
                 Ok(None) => false,
             }
