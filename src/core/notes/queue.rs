@@ -29,6 +29,8 @@ pub(super) struct Job {
     #[serde(flatten)]
     pub state: JobState,
     pub attempts: u32,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub transient_deferrals: u32,
     pub next_try_at: Option<i64>,
     pub helper: Option<Helper>,
     pub model: String,
@@ -53,12 +55,31 @@ pub(super) struct Job {
     #[serde(default)]
     pub translation: Option<translation::Disposition>,
 }
+fn is_zero(value: &u32) -> bool {
+    *value == 0
+}
+fn backend_retry_delay(attempt: u32) -> Option<i64> {
+    match attempt {
+        1 => Some(15 * 60_000),
+        2 => Some(60 * 60_000),
+        _ => None,
+    }
+}
+fn transient_io(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+    ) || core::meeting_delete::busy(error)
+        || (cfg!(windows) && matches!(error.raw_os_error(), Some(5)))
+}
+const TRANSIENT_DEFER_MESSAGE: &str = "local notes data temporarily unavailable; deferred";
 impl Job {
     fn new(request: Option<Request>, settings: &NotesSettings) -> Self {
         Self {
             stage: JobStage::Pipeline,
             state: JobState::Queued,
             attempts: 0,
+            transient_deferrals: 0,
             next_try_at: None,
             helper: settings.effective_helper(),
             model: settings
@@ -86,12 +107,17 @@ impl Job {
         }
     }
     fn ready(&self, time: i64, root: &Path) -> bool {
-        (matches!(
-            self.state,
-            JobState::Queued | JobState::Running | JobState::InputBlocked
-        ) && (self.message != WAITING_FOR_TRANSCRIPT
-            || !core::meeting_router::jobs::notes_enabled(root).unwrap_or(false)
-            || self.next_try_at.is_none_or(|at| at <= time)))
+        let transient_waiting = self.state == JobState::Queued
+            && self.message == TRANSIENT_DEFER_MESSAGE
+            && self.next_try_at.is_some_and(|at| at > time);
+        (!transient_waiting
+            && matches!(
+                self.state,
+                JobState::Queued | JobState::Running | JobState::InputBlocked
+            )
+            && (self.message != WAITING_FOR_TRANSCRIPT
+                || !core::meeting_router::jobs::notes_enabled(root).unwrap_or(false)
+                || self.next_try_at.is_none_or(|at| at <= time)))
             || matches!(self.state, JobState::BackendError {next_try_ms: Some(at), ..} if at <= time)
     }
     pub(super) fn waiting_for_transcript(&self) -> bool {
@@ -416,6 +442,13 @@ pub(super) fn job_owned(root: &Path, id: &str) -> io::Result<bool> {
         result => result.map(|_| false),
     }
 }
+#[cfg(test)]
+thread_local! {
+    pub(super) static PROCESS_ERROR: std::cell::Cell<Option<io::ErrorKind>> =
+        const { std::cell::Cell::new(None) };
+    pub(super) static AFTER_PUBLISH_ERROR: std::cell::Cell<Option<io::ErrorKind>> =
+        const { std::cell::Cell::new(None) };
+}
 pub(super) fn valid_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 100
@@ -538,8 +571,10 @@ fn write(root: &Path, id: &str, job: &mut Job, state: JobState, message: &str) -
         job.active_attempt = None;
     }
     let sorting_pending = job.sorting_pending;
+    let transient_deferrals = job.transient_deferrals;
     if matches!(state, JobState::Done { .. }) {
         job.sorting_pending = false;
+        job.transient_deferrals = 0;
     }
     job.state = state;
     job.updated_at = now();
@@ -548,8 +583,10 @@ fn write(root: &Path, id: &str, job: &mut Job, state: JobState, message: &str) -
         JobState::BackendError { next_try_ms, .. } => next_try_ms,
         _ => None,
     };
-    store_io::write(&job_path(root, id), job)
-        .inspect_err(|_| job.sorting_pending = sorting_pending)?;
+    store_io::write(&job_path(root, id), job).inspect_err(|_| {
+        job.sorting_pending = sorting_pending;
+        job.transient_deferrals = transient_deferrals;
+    })?;
     let _ = log(root, id, message);
     Ok(())
 }
@@ -929,11 +966,7 @@ fn failure(root: &Path, id: &str, job: &mut Job, error: Failure) -> io::Result<(
         Failure::TimedOut => (JobState::TimedOut, "agent timed out"),
         Failure::BadOutput => (JobState::BadOutput, "invalid agent output"),
         Failure::Backend { exit } => {
-            let delay = match job.attempts {
-                1 => Some(15 * 60_000),
-                2 => Some(60 * 60_000),
-                _ => None,
-            };
+            let delay = backend_retry_delay(job.attempts);
             (
                 JobState::BackendError {
                     next_try_ms: delay.map(|d| now() + d),
@@ -997,6 +1030,10 @@ fn process(
     run: &mut impl Run,
     input: Input,
 ) -> io::Result<()> {
+    #[cfg(test)]
+    if let Some(kind) = PROCESS_ERROR.take() {
+        return Err(io::Error::from(kind));
+    }
     let captured = match input {
         Input::Original(ref capture) => capture.as_deref(),
         _ => None,
@@ -1514,6 +1551,10 @@ fn process(
         core::meetings::paused_delete_tests::at(
             core::meetings::paused_delete_tests::Point::NotesPublished,
         );
+        #[cfg(test)]
+        if let Some(kind) = AFTER_PUBLISH_ERROR.take() {
+            return Err(io::Error::from(kind));
+        }
         (summary, answer.fallback)
     };
     let tasks_enabled = match core::Config::load_in(root) {
@@ -1840,7 +1881,26 @@ pub(super) fn drain_locked(
             store_io::write(&job_path(root, &id), &before)?;
             return Ok(());
         }
-        if result.is_err() {
+        if let Err(error) = result {
+            if transient_io(&error) {
+                let deferrals = job.transient_deferrals.saturating_add(1);
+                if let Some(delay) = backend_retry_delay(deferrals) {
+                    let time = now();
+                    job.transient_deferrals = deferrals;
+                    job.active_attempt = None;
+                    job.sorting_pending |= !job.replace_summary
+                        && job.request != Some(Request::RedoTasks)
+                        && meetings.join(&id).join("english-summary.json").is_file();
+                    job.state = JobState::Queued;
+                    job.updated_at = time;
+                    job.message = TRANSIENT_DEFER_MESSAGE.into();
+                    job.next_try_at = Some(time.saturating_add(delay));
+                    store_io::write(&job_path(root, &id), &job)?;
+                    let _ = log(root, &id, TRANSIENT_DEFER_MESSAGE);
+                    deferred.insert(id);
+                    continue;
+                }
+            }
             // Filesystem and parse errors are intentionally reduced to a fixed message.
             write(
                 root,
@@ -2057,6 +2117,9 @@ pub(crate) fn next_retry_at(root: &Path, time: i64) -> Option<i64> {
             JobState::Queued | JobState::Running | JobState::InputBlocked
                 if job.message == WAITING_FOR_TRANSCRIPT =>
             {
+                job.next_try_at.map(|at| at.max(time))
+            }
+            JobState::Queued if job.transient_deferrals > 0 => {
                 job.next_try_at.map(|at| at.max(time))
             }
             _ => None,
