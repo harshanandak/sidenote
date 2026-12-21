@@ -35,7 +35,7 @@ pub(in crate::ui) struct Editor {
 
 pub enum ResultMsg {
     Loaded(std::io::Result<NotesSnapshot>),
-    Saved(Result<(), SaveNotesError>),
+    Saved(Result<(PathBuf, String), SaveNotesError>),
     Blocked,
 }
 
@@ -120,7 +120,8 @@ fn save(s: &mut State) {
     }
     let text = e.draft.text.clone();
     run(s, move |folder| {
-        ResultMsg::Saved(save_notes_if_unchanged(&folder, &original, &text))
+        let result = save_notes_if_unchanged(&folder, &original, &text);
+        ResultMsg::Saved(result.map(|()| (folder, text)))
     })
 }
 
@@ -138,8 +139,15 @@ pub(in crate::ui) fn finish(s: &mut State, msg: ResultMsg) {
             e.error = Some(format!("Could not open notes. {err}"));
             e.reload = true;
         }
-        ResultMsg::Saved(Ok(())) => {
+        ResultMsg::Saved(Ok((folder, text))) => {
             *e = Editor::default();
+            let notes = text.strip_prefix('\u{FEFF}').unwrap_or(&text).trim();
+            for meeting in &mut s.meetings {
+                if meeting.folder == folder {
+                    meeting.notes.clear();
+                    meeting.notes.push_str(notes);
+                }
+            }
             s.request_refresh();
         }
         ResultMsg::Saved(Err(err)) => {

@@ -3390,6 +3390,12 @@ mod tests {
         assert_eq!(saved().text().as_bytes(), b"theirs");
         click(&mut rt, "personal-clear");
         assert!(saved().text().is_empty());
+        assert!(rt.state.personal.draft.text.is_empty());
+        assert_eq!(
+            element(&rt, "personal-open").label.as_deref(),
+            Some("Add notes")
+        );
+        section_absent(&rt, "sec-your-notes");
         drop(rt);
         {
             use crate::ui::window::{close_accepted, request_close, reset_close_accepted};
