@@ -135,6 +135,10 @@ need implementation and independent re-review before removal can return.
 Known limitation: If a revoked device compacts its journals before it learns of
 the revocation, peers lose its pre-revoke history. Tracked in #1576.
 
+Known limitation: Enrolled compaction is skipped for any store directory where
+this device owns a pre-enrollment v2 journal. Enrollment is opt-in with no UI
+yet, and `ENTRIES_MAX` (8192) per directory leaves headroom. Tracked in #1577.
+
 A device refuses a group it has durably retired, in either pairing direction.
 After switching groups, earlier local groups cannot be adopted again. This is a
 local guard, not a distributed revocation system. Never display, export or

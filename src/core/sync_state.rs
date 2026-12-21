@@ -885,24 +885,17 @@ fn compact_store(
         .map(|input| input.journal.id.as_str())
         .max()
         .map(str::to_owned);
-    let (external_inputs, compactable_inputs): (Vec<_>, Vec<_>) = inputs
-        .into_iter()
-        .partition(|input| trust.is_some() && input.journal.version == 2);
-    let count_trigger = compactable_inputs.len() >= COMPACT_FILES;
-    let compactable_bytes = compactable_inputs
-        .iter()
-        .map(|input| input.bytes)
-        .sum::<u64>();
-    let byte_trigger = compactable_bytes >= COMPACT_BYTES;
-    if compactable_inputs.is_empty() || !force && !count_trigger && !byte_trigger {
-        let mut kept = own_files(&external_inputs);
-        kept.extend(own_files(&compactable_inputs));
-        kept.sort_by(|a, b| a.id.cmp(&b.id).then_with(|| a.path.cmp(&b.path)));
-        return Ok(kept);
+    if trust.is_some() && inputs.iter().any(|input| input.journal.version == 2) {
+        return Ok(own_files(&inputs));
     }
-    let mut by_key: BTreeMap<Key, Vec<(CompactOrder, bool, Change)>> = BTreeMap::new();
+    let count_trigger = inputs.len() >= COMPACT_FILES;
+    let byte_trigger = current_bytes >= COMPACT_BYTES;
+    if inputs.is_empty() || !force && !count_trigger && !byte_trigger {
+        return Ok(own_files(&inputs));
+    }
+    let mut by_key: BTreeMap<Key, Vec<(CompactOrder, Change)>> = BTreeMap::new();
     let mut sources = BTreeSet::new();
-    for input in &compactable_inputs {
+    for input in &inputs {
         sources.extend(input.journal.sources.iter().cloned());
         for (index, change) in input.journal.changes.iter().enumerate() {
             by_key.entry(change.key.clone()).or_default().push((
@@ -911,20 +904,6 @@ fn compact_store(
                     input.journal.id.clone(),
                     std::cmp::Reverse(index),
                 ),
-                true,
-                change.clone(),
-            ));
-        }
-    }
-    for input in &external_inputs {
-        for (index, change) in input.journal.changes.iter().enumerate() {
-            by_key.entry(change.key.clone()).or_default().push((
-                (
-                    change.at,
-                    input.journal.id.clone(),
-                    std::cmp::Reverse(index),
-                ),
-                false,
                 change.clone(),
             ));
         }
@@ -935,18 +914,16 @@ fn compact_store(
         let winner = versions
             .last()
             .ok_or_else(|| invalid("Missing state register"))?;
-        if winner.1 {
-            selected.push((winner.0.clone(), winner.2.clone()));
-        }
+        selected.push((winner.0.clone(), winner.1.clone()));
         if store != super::summary_edits::FILE {
             continue;
         }
-        let mut kept: BTreeSet<String> = summary_history(store, &winner.2.key, &winner.2.value)
+        let mut kept: BTreeSet<String> = summary_history(store, &winner.1.key, &winner.1.value)
             .unwrap_or_default()
             .iter()
             .map(super::summary_edits::snapshot_id)
             .collect();
-        for (order, compactable, change) in versions[..versions.len() - 1].iter().rev() {
+        for (order, change) in versions[..versions.len() - 1].iter().rev() {
             let ids: Vec<_> = summary_history(store, &change.key, &change.value)
                 .unwrap_or_default()
                 .iter()
@@ -954,9 +931,7 @@ fn compact_store(
                 .collect();
             if ids.iter().any(|id| !kept.contains(id)) {
                 kept.extend(ids);
-                if *compactable {
-                    selected.push((order.clone(), change.clone()));
-                }
+                selected.push((order.clone(), change.clone()));
             }
         }
     }
@@ -1066,15 +1041,12 @@ fn compact_store(
         .iter()
         .map(|(_, _, bytes)| bytes.len() as u64)
         .sum::<u64>();
-    let useful = count_trigger && publications.len() * 2 <= compactable_inputs.len()
-        || byte_trigger && compacted_bytes <= compactable_bytes - compactable_bytes / 4;
+    let useful = count_trigger && publications.len() * 2 <= inputs.len()
+        || byte_trigger && compacted_bytes <= current_bytes - current_bytes / 4;
     let recoverable = other_bytes + current_bytes + compacted_bytes <= super::file_reads::STORE_MAX
         && total_inputs + publications.len() < super::file_reads::ENTRIES_MAX;
     if !recoverable || !force && !useful {
-        let mut kept = own_files(&external_inputs);
-        kept.extend(own_files(&compactable_inputs));
-        kept.sort_by(|a, b| a.id.cmp(&b.id).then_with(|| a.path.cmp(&b.path)));
-        return Ok(kept);
+        return Ok(own_files(&inputs));
     }
     for (path, _, bytes) in publications.iter().rev() {
         store_io::publish(path, bytes)?;
@@ -1088,7 +1060,7 @@ fn compact_store(
         }
     }
     let mut kept = None;
-    for input in &compactable_inputs {
+    for input in &inputs {
         match fs::remove_file(&input.path) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => kept = Some(error),
             _ => {}
@@ -1098,16 +1070,14 @@ fn compact_store(
     if let Some(error) = kept {
         return Err(error);
     }
-    let mut result = own_files(&external_inputs);
-    result.extend(
-        publications
-            .into_iter()
-            .map(|(path, journal, bytes)| OwnJournalFile {
-                path,
-                id: journal.id,
-                bytes: bytes.len() as u64,
-            }),
-    );
+    let mut result: Vec<_> = publications
+        .into_iter()
+        .map(|(path, journal, bytes)| OwnJournalFile {
+            path,
+            id: journal.id,
+            bytes: bytes.len() as u64,
+        })
+        .collect();
     result.sort_by(|a, b| a.id.cmp(&b.id).then_with(|| a.path.cmp(&b.path)));
     Ok(result)
 }
@@ -4165,8 +4135,24 @@ mod tests {
             &format!("{:032x}.json", 77),
         ))?;
 
+        let before_compact = own_journal_paths(a.path(), &a_id, "all.json");
+        assert_eq!(before_compact.len(), 2);
+        let pre_v2_path = before_compact[0].clone();
+        let pre_v2_bytes = fs::read(&pre_v2_path)?;
+        compact_for_test(a.path(), "all.json", &a_id, true)?;
+        let while_v2 = own_journal_paths(a.path(), &a_id, "all.json");
+        assert_eq!(while_v2, before_compact);
+        assert_eq!(fs::read(&pre_v2_path)?, pre_v2_bytes);
+        let (v, deg) = load_report::<super::super::Saved>(a.path(), "all.json")?;
+        assert!(!deg && v.checked.contains("pre-enroll") && v.checked.contains("signed-task"));
+
+        fs::remove_file(&pre_v2_path)?;
+        let second_v3 = journal_path(a.path(), &a_id, &format!("{:032x}.json", 78));
+        write_signed_v3(a.path(), Some(a.path()), ws_a, &a_id, 78, "signed-second")?;
         compact_for_test(a.path(), "all.json", &a_id, true)?;
         let compacted = own_journal_paths(a.path(), &a_id, "all.json");
+        assert_eq!(compacted.len(), 1);
+        assert!(!second_v3.exists());
         let compacted_raw = fs::read(&compacted[0])?;
         let mut compacted_json: Value = serde_json::from_slice(&compacted_raw)?;
         assert_eq!(
@@ -4178,7 +4164,7 @@ mod tests {
             (1, Some(3), Some(ws_a.to_string().as_str()))
         );
         let (v, deg) = load_report::<super::super::Saved>(a.path(), "all.json")?;
-        assert!(!deg && v.checked.contains("pre-enroll") && v.checked.contains("signed-task"));
+        assert!(!deg && v.checked.contains("signed-task") && v.checked.contains("signed-second"));
 
         compacted_json["changes"][0]["value"] = json!("tampered");
         fs::write(&compacted[0], serde_json::to_vec(&compacted_json)?)?;
@@ -4875,9 +4861,9 @@ mod tests {
         let compacted = compact_store(root.path(), "all.json", &own, 0, true, |_| Ok(()))?;
         assert_eq!(fs::read(&far_path)?, far_bytes);
         for path in &v3_paths {
-            assert!(!path.exists());
+            assert!(path.exists());
         }
-        assert_eq!(compacted.len(), 2);
+        assert_eq!(compacted.len(), 3);
 
         let (reopened, degraded) = load_report::<super::super::Saved>(root.path(), "all.json")?;
         assert!(!degraded);
