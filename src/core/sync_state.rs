@@ -471,6 +471,7 @@ pub(super) fn collect_v3_pins_for_device(
     root: &Path,
     trust: &super::workspace_trust::LoadedTrust,
     device_id: &str,
+    mut on_pin: impl FnMut(&str, &[u8], &str) -> io::Result<()>,
 ) -> io::Result<BTreeMap<String, String>> {
     let mut pins = BTreeMap::new();
     visit_journals(
@@ -480,7 +481,9 @@ pub(super) fn collect_v3_pins_for_device(
         Some(device_id),
         Some(trust),
         |rel_path, bytes, _| {
-            pins.insert(rel_path.to_owned(), hash(bytes));
+            let digest = hash(bytes);
+            on_pin(rel_path, bytes, &digest)?;
+            pins.insert(rel_path.to_owned(), digest);
             Ok(())
         },
         |_, _, _| Ok(()),
@@ -538,13 +541,13 @@ impl Drop for JournalBytesGuard {
 }
 
 #[cfg(test)]
-fn reset_peak_journal_bytes() {
+pub(crate) fn reset_peak_journal_bytes() {
     LIVE_JOURNAL_BYTES.with(|live| live.set(0));
     PEAK_JOURNAL_BYTES.with(|peak| peak.set(0));
 }
 
 #[cfg(test)]
-fn peak_journal_bytes() -> usize {
+pub(crate) fn peak_journal_bytes() -> usize {
     PEAK_JOURNAL_BYTES.with(std::cell::Cell::get)
 }
 #[cfg(test)]
@@ -1812,22 +1815,32 @@ pub(super) fn folder_shared(root: &Path, store: &str) -> io::Result<Value> {
         _ => read::<super::Saved>(root, store),
     }
 }
-pub(super) fn shared_files(root: &Path) -> io::Result<BTreeMap<String, Vec<u8>>> {
+/// Streams every physical shared backup source without retaining the workspace in memory.
+pub(super) fn stream_shared_files(
+    root: &Path,
+    mut on_file: impl FnMut(&str, &[u8]) -> io::Result<()>,
+) -> io::Result<()> {
     let trust = super::workspace_trust::load_if_enrolled(root)?;
-    let mut files = BTreeMap::new();
+    let mut total = 0u64;
+    let mut emit = |relative: &str, bytes: &[u8]| -> io::Result<()> {
+        total = total
+            .checked_add(bytes.len() as u64)
+            .filter(|n| *n <= super::file_reads::STORE_MAX)
+            .ok_or_else(|| invalid("Shared backup exceeds store limit"))?;
+        on_file(relative, bytes)
+    };
     for store in stores(root)?
         .into_iter()
         .filter(|s| super::relay_preview::shared::domain(s).is_some())
     {
         for path in legacy_sources(root, &store)? {
             let bytes = store_io::read_bounded(&path, super::file_reads::STORE_MAX)?;
-            files.insert(
-                path.strip_prefix(root)
-                    .map_err(|_| invalid("backup path"))?
-                    .to_string_lossy()
-                    .replace('\\', "/"),
-                bytes,
-            );
+            let relative = path
+                .strip_prefix(root)
+                .map_err(|_| invalid("backup path"))?
+                .to_string_lossy()
+                .replace('\\', "/");
+            emit(&relative, &bytes)?;
         }
         visit_journals(
             root,
@@ -1846,23 +1859,19 @@ pub(super) fn shared_files(root: &Path) -> io::Result<BTreeMap<String, Vec<u8>>>
                 {
                     return Ok(());
                 }
-                files.insert(rel_path.to_owned(), bytes.to_vec());
-                Ok(())
+                emit(rel_path, bytes)
             },
             |_, _, error| Err(error),
         )?;
     }
     if root.join("teams.json").try_exists()? {
-        files.insert(
-            "teams.json".into(),
-            store_io::read_bounded(&root.join("teams.json"), super::file_reads::JOURNAL_MAX)?,
-        );
+        let bytes =
+            store_io::read_bounded(&root.join("teams.json"), super::file_reads::JOURNAL_MAX)?;
+        emit("teams.json", &bytes)?;
     }
-    if files.values().map(Vec::len).sum::<usize>() as u64 > super::file_reads::STORE_MAX {
-        return Err(invalid("Shared backup exceeds store limit"));
-    }
-    Ok(files)
+    Ok(())
 }
+
 pub(super) fn folder_manual(root: &Path) -> io::Result<(Vec<super::ManualTask>, Vec<String>)> {
     let session = Session::open_mode_preview(root, "task-overrides.json", true, false)?;
     let (value, skipped) = session.value_report::<super::Overrides>()?;
@@ -1886,10 +1895,20 @@ pub(super) fn folder_manual(root: &Path) -> io::Result<(Vec<super::ManualTask>, 
     ))
 }
 
-pub(super) fn manual_journal_files(root: &Path) -> io::Result<BTreeMap<String, Vec<u8>>> {
+/// Streams verified manual-task journals and legacy inputs one file at a time.
+pub(super) fn stream_manual_journal_files(
+    root: &Path,
+    mut on_file: impl FnMut(&str, &[u8]) -> io::Result<()>,
+) -> io::Result<()> {
     let store = "task-overrides.json";
-    let mut files = BTreeMap::new();
-    let mut total = 0usize;
+    let mut total = 0u64;
+    let mut emit = |relative: &str, bytes: &[u8]| -> io::Result<()> {
+        total = total
+            .checked_add(bytes.len() as u64)
+            .filter(|n| *n <= super::file_reads::STORE_MAX)
+            .ok_or_else(|| invalid("Task backup exceeds the store limit"))?;
+        on_file(relative, bytes)
+    };
     let trust = super::workspace_trust::load_if_enrolled(root)?;
     visit_journals(
         root,
@@ -1903,11 +1922,7 @@ pub(super) fn manual_journal_files(root: &Path) -> io::Result<BTreeMap<String, V
                 .iter()
                 .any(|c| c.key.first().is_some_and(|k| k == "manual"))
             {
-                total += bytes.len();
-                if total as u64 > super::file_reads::STORE_MAX {
-                    return Err(invalid("Task backup exceeds the store limit"));
-                }
-                files.insert(rel_path.to_owned(), bytes.to_vec());
+                emit(rel_path, bytes)?;
             }
             Ok(())
         },
@@ -1917,18 +1932,24 @@ pub(super) fn manual_journal_files(root: &Path) -> io::Result<BTreeMap<String, V
         if let Some(bytes) = read_optional(&path)?
             && parse(&bytes)?.get("manual").is_some()
         {
-            total += bytes.len();
-            if total as u64 > super::file_reads::STORE_MAX {
-                return Err(invalid("Task backup exceeds the store limit"));
-            }
             let relative = path
                 .strip_prefix(root)
                 .map_err(|_| invalid("Invalid task backup path"))?
                 .to_string_lossy()
                 .replace('\\', "/");
-            files.insert(relative, bytes.to_vec());
+            emit(&relative, bytes.as_ref())?;
         }
     }
+    Ok(())
+}
+
+#[cfg(all(test, windows, feature = "dev"))]
+pub(super) fn manual_journal_files(root: &Path) -> io::Result<BTreeMap<String, Vec<u8>>> {
+    let mut files = BTreeMap::new();
+    stream_manual_journal_files(root, |relative, bytes| {
+        files.insert(relative.to_owned(), bytes.to_vec());
+        Ok(())
+    })?;
     Ok(files)
 }
 pub(super) fn writer(root: &Path, store: &str, key: Vec<String>) -> io::Result<Option<String>> {
@@ -5738,6 +5759,330 @@ mod tests {
                 .contains("Local device is not active in workspace roster"),
             "{err}"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn revoke_publishes_exact_v2_v3_bytes() -> io::Result<()> {
+        use super::super::workspace_trust as wt;
+        let (a, b) = (tempfile::tempdir()?, tempfile::tempdir()?);
+        let b_id = DeviceSettings::load_in(b.path())?.id;
+        let v2_name = format!("{:032x}.json", 1);
+        write_journal(
+            b.path(),
+            &b_id,
+            &format!("{:032x}", 1),
+            "all.json",
+            vec![Change {
+                key: vec!["checked".into(), "genesis-v2".into()],
+                at: 1,
+                value: Some(json!("genesis-v2")),
+            }],
+        );
+        let v2_bytes = fs::read(journal_path(b.path(), &b_id, &v2_name))?;
+        let ws = wt::enroll(b.path())?;
+        let _ = pair_peer(b.path(), a.path())?;
+        let v3_path = write_signed_v3_changes(
+            b.path(),
+            Some(b.path()),
+            ws,
+            &b_id,
+            2,
+            vec![Change {
+                key: vec!["checked".into(), "post-enroll-v3".into()],
+                at: 2,
+                value: Some(json!("post-enroll-v3")),
+            }],
+        )?;
+        let v3_name = v3_path.file_name().unwrap().to_string_lossy().into_owned();
+        let v3_bytes = fs::read(&v3_path)?;
+        store_io::publish(&journal_path(a.path(), &b_id, &v2_name), &v2_bytes)?;
+        store_io::publish(&journal_path(a.path(), &b_id, &v3_name), &v3_bytes)?;
+
+        let roster = wt::revoke_device(a.path(), &b_id)?;
+        let revoke = roster.last().unwrap();
+        assert_eq!(revoke.action, wt::RosterAction::Revoke);
+        let store_hash = hash(b"all.json");
+        let v2_rel = format!("state/{b_id}/{store_hash}/{v2_name}");
+        let v3_rel = format!("state/{b_id}/{store_hash}/{v3_name}");
+        let v2_digest = hash(&v2_bytes);
+        let v3_digest = hash(&v3_bytes);
+        assert_eq!(revoke.pinned_history.get(&v2_rel), Some(&v2_digest));
+        assert_eq!(revoke.pinned_history.get(&v3_rel), Some(&v3_digest));
+        assert_eq!(
+            fs::read(wt::retained_blob_path(a.path(), &v2_digest)?)?,
+            v2_bytes
+        );
+        assert_eq!(
+            fs::read(wt::retained_blob_path(a.path(), &v3_digest)?)?,
+            v3_bytes
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn publish_failure_preserves_roster() -> io::Result<()> {
+        use super::super::workspace_trust as wt;
+        let (a, b) = (tempfile::tempdir()?, tempfile::tempdir()?);
+        let ws = wt::enroll(a.path())?;
+        let _ = pair_peer(a.path(), b.path())?;
+        let b_id = DeviceSettings::load_in(b.path())?.id;
+        let v3_path = write_signed_v3_changes(
+            b.path(),
+            Some(b.path()),
+            ws,
+            &b_id,
+            10,
+            vec![Change {
+                key: vec!["checked".into(), "before-fault".into()],
+                at: 1,
+                value: Some(json!("before-fault")),
+            }],
+        )?;
+        let v3_bytes = fs::read(&v3_path)?;
+        let v3_name = v3_path.file_name().unwrap().to_string_lossy().into_owned();
+        store_io::publish(&journal_path(a.path(), &b_id, &v3_name), &v3_bytes)?;
+        let before = wt::load_required(a.path())?.events();
+        let blob_path = wt::retained_blob_path(a.path(), &hash(&v3_bytes))?;
+
+        store_io::publish_fault::arm_before_link();
+        let err = wt::revoke_device(a.path(), &b_id).unwrap_err();
+        assert!(err.to_string().contains("pre-link"), "{err}");
+        let loaded = wt::load_required(a.path())?;
+        assert_eq!(loaded.events(), before);
+        assert!(loaded.roster.active.contains_key(&b_id));
+        assert!(!blob_path.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn retry_reuses_verified_blob() -> io::Result<()> {
+        use super::super::workspace_trust as wt;
+        let (a, b) = (tempfile::tempdir()?, tempfile::tempdir()?);
+        let ws = wt::enroll(a.path())?;
+        let _ = pair_peer(a.path(), b.path())?;
+        let b_id = DeviceSettings::load_in(b.path())?.id;
+        let v3_path = write_signed_v3_changes(
+            b.path(),
+            Some(b.path()),
+            ws,
+            &b_id,
+            11,
+            vec![Change {
+                key: vec!["checked".into(), "retry-item".into()],
+                at: 1,
+                value: Some(json!("retry-item")),
+            }],
+        )?;
+        let v3_bytes = fs::read(&v3_path)?;
+        let v3_name = v3_path.file_name().unwrap().to_string_lossy().into_owned();
+        store_io::publish(&journal_path(a.path(), &b_id, &v3_name), &v3_bytes)?;
+        let digest = hash(&v3_bytes);
+        let blob_path = wt::retained_blob_path(a.path(), &digest)?;
+
+        store_io::publish_fault::arm();
+        let err = wt::revoke_device(a.path(), &b_id).unwrap_err();
+        assert!(err.to_string().contains("post-link"), "{err}");
+        assert_eq!(fs::read(&blob_path)?, v3_bytes);
+        assert!(
+            wt::load_required(a.path())?
+                .roster
+                .active
+                .contains_key(&b_id)
+        );
+
+        let roster = wt::revoke_device(a.path(), &b_id)?;
+        let revoke = roster.last().unwrap();
+        let rel = format!("state/{b_id}/{}/{v3_name}", hash(b"all.json"));
+        assert_eq!(revoke.pinned_history.get(&rel), Some(&digest));
+        assert_eq!(fs::read(&blob_path)?, v3_bytes);
+        Ok(())
+    }
+
+    #[test]
+    fn retry_reuses_blob_without_staging() -> io::Result<()> {
+        use super::super::workspace_trust as wt;
+        let (a, b) = (tempfile::tempdir()?, tempfile::tempdir()?);
+        let ws = wt::enroll(a.path())?;
+        let _ = pair_peer(a.path(), b.path())?;
+        let b_id = DeviceSettings::load_in(b.path())?.id;
+        let v3_path = write_signed_v3_changes(
+            b.path(),
+            Some(b.path()),
+            ws,
+            &b_id,
+            13,
+            vec![Change {
+                key: vec!["checked".into(), "reuse-no-stage".into()],
+                at: 1,
+                value: Some(json!("reuse-no-stage")),
+            }],
+        )?;
+        let v3_bytes = fs::read(&v3_path)?;
+        let v3_name = v3_path.file_name().unwrap().to_string_lossy().into_owned();
+        store_io::publish(&journal_path(a.path(), &b_id, &v3_name), &v3_bytes)?;
+        let digest = hash(&v3_bytes);
+        let blob_path = wt::retained_blob_path(a.path(), &digest)?;
+        store_io::publish(&blob_path, &v3_bytes)?;
+
+        store_io::publish_fault::arm_before_link();
+        let roster = wt::revoke_device(a.path(), &b_id)?;
+        let revoke = roster.last().unwrap();
+        let rel = format!("state/{b_id}/{}/{v3_name}", hash(b"all.json"));
+        assert_eq!(revoke.pinned_history.get(&rel), Some(&digest));
+        assert_eq!(fs::read(&blob_path)?, v3_bytes);
+        assert!(
+            store_io::publish_fault::fail_before_link(&blob_path).is_err(),
+            "publish fault must remain unconsumed when reusing an existing blob"
+        );
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn retained_fifo_is_refused_without_blocking() -> io::Result<()> {
+        use super::super::workspace_trust as wt;
+        use std::os::unix::ffi::OsStrExt;
+        let (a, b) = (tempfile::tempdir()?, tempfile::tempdir()?);
+        let ws = wt::enroll(a.path())?;
+        let _ = pair_peer(a.path(), b.path())?;
+        let b_id = DeviceSettings::load_in(b.path())?.id;
+        let v3_path = write_signed_v3_changes(
+            b.path(),
+            Some(b.path()),
+            ws,
+            &b_id,
+            14,
+            vec![Change {
+                key: vec!["checked".into(), "fifo-target".into()],
+                at: 1,
+                value: Some(json!("fifo-target")),
+            }],
+        )?;
+        let v3_bytes = fs::read(&v3_path)?;
+        let v3_name = v3_path.file_name().unwrap().to_string_lossy().into_owned();
+        store_io::publish(&journal_path(a.path(), &b_id, &v3_name), &v3_bytes)?;
+        let digest = hash(&v3_bytes);
+        let blob_path = wt::retained_blob_path(a.path(), &digest)?;
+        fs::create_dir_all(blob_path.parent().unwrap())?;
+        let name = std::ffi::CString::new(blob_path.as_os_str().as_bytes())
+            .map_err(|err| io::Error::new(io::ErrorKind::InvalidInput, err))?;
+        // SAFETY: `name` is a valid NUL-terminated path created from `blob_path`.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        let before = wt::load_required(a.path())?.events();
+
+        let err = wt::revoke_device(a.path(), &b_id).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("Local journal entry is not a regular file"),
+            "{err}"
+        );
+        let loaded = wt::load_required(a.path())?;
+        assert_eq!(loaded.events(), before);
+        assert!(loaded.roster.active.contains_key(&b_id));
+        Ok(())
+    }
+
+    #[test]
+    fn corrupt_existing_blob_refused() -> io::Result<()> {
+        use super::super::workspace_trust as wt;
+        let (a, b) = (tempfile::tempdir()?, tempfile::tempdir()?);
+        let ws = wt::enroll(a.path())?;
+        let _ = pair_peer(a.path(), b.path())?;
+        let b_id = DeviceSettings::load_in(b.path())?.id;
+        let v3_path = write_signed_v3_changes(
+            b.path(),
+            Some(b.path()),
+            ws,
+            &b_id,
+            12,
+            vec![Change {
+                key: vec!["checked".into(), "corrupt-target".into()],
+                at: 1,
+                value: Some(json!("corrupt-target")),
+            }],
+        )?;
+        let v3_bytes = fs::read(&v3_path)?;
+        let v3_name = v3_path.file_name().unwrap().to_string_lossy().into_owned();
+        store_io::publish(&journal_path(a.path(), &b_id, &v3_name), &v3_bytes)?;
+        let digest = hash(&v3_bytes);
+        let blob_path = wt::retained_blob_path(a.path(), &digest)?;
+        store_io::publish(&blob_path, b"corrupt-retained-blob")?;
+        let before = wt::load_required(a.path())?.events();
+
+        let err = wt::revoke_device(a.path(), &b_id).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("Retained journal blob verification failed"),
+            "{err}"
+        );
+        let loaded = wt::load_required(a.path())?;
+        assert_eq!(loaded.events(), before);
+        assert!(loaded.roster.active.contains_key(&b_id));
+        Ok(())
+    }
+
+    #[test]
+    fn retained_dir_is_not_a_journal_owner() -> io::Result<()> {
+        use super::super::workspace_trust as wt;
+        assert!(!device::valid_id("retained-v1"));
+        let root = tempfile::tempdir()?;
+        let dev = "a".repeat(32);
+        write_journal(
+            root.path(),
+            &dev,
+            &format!("{:032x}", 1),
+            "all.json",
+            vec![Change {
+                key: vec!["checked".into(), "retained-copy".into()],
+                at: 1,
+                value: Some(json!("retained-copy")),
+            }],
+        );
+        let src = journal_path(root.path(), &dev, &format!("{:032x}.json", 1));
+        let bytes = fs::read(&src)?;
+        let digest = hash(&bytes);
+        fs::remove_dir_all(root.path().join("state").join(&dev))?;
+
+        store_io::publish(&wt::retained_blob_path(root.path(), &digest)?, &bytes)?;
+        store_io::publish(
+            &root
+                .path()
+                .join(wt::RETAINED_DIR)
+                .join(hash(b"all.json"))
+                .join(format!("{:032x}.json", 1)),
+            &bytes,
+        )?;
+        store_io::publish(
+            &root
+                .path()
+                .join(wt::RETAINED_DIR)
+                .join(&digest[..2])
+                .join(format!("{digest}.json")),
+            &bytes,
+        )?;
+
+        assert!(collect_v2_pins(root.path())?.is_empty());
+        let (folders, own_files) = preflight_state_folders(root.path(), None, None, None, false)?;
+        assert!(folders.is_empty());
+        assert!(own_files.is_empty());
+        let seen = std::cell::Cell::new(0usize);
+        visit_journals(
+            root.path(),
+            None,
+            None,
+            None,
+            None,
+            |_, _, _| {
+                seen.set(seen.get() + 1);
+                Ok(())
+            },
+            |_, _, _| {
+                seen.set(seen.get() + 1);
+                Ok(())
+            },
+        )?;
+        assert_eq!(seen.get(), 0);
         Ok(())
     }
 }
