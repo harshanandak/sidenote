@@ -519,11 +519,9 @@ fn clear_staging(root: &Path) {
 }
 
 fn activate_enrollment(root: &Path, file: &TrustFile, protected: &[u8]) -> io::Result<()> {
-    if super::sync_state::has_pending_legacy_imports(root, &file.local_device_id)? {
-        return Err(io::Error::new(
-            io::ErrorKind::WouldBlock,
-            "A legacy import is still pending; retry enrollment",
-        ));
+    if let Some(msg) = super::sync_state::pending_legacy_import_error(root, &file.local_device_id)?
+    {
+        return Err(invalid(&msg));
     }
     clear_staging(root);
     let trust_bytes = file.encoded()?;
@@ -611,20 +609,12 @@ pub fn scan_v2_pins(root: &Path) -> io::Result<BTreeMap<String, String>> {
 /// Opts this installation into a new unique workspace UUID with a signed roster and protected key.
 pub fn enroll(root: &Path) -> io::Result<Id<Workspace>> {
     let settings = DeviceSettings::load_in(root)?;
-    super::sync_state::finish_pending_legacy_imports(root, &settings.id).map_err(|err| {
-        invalid(&format!(
-            "Could not complete pending legacy import before enrollment: {err}"
-        ))
-    })?;
     let _lock = trust_lock(root)?;
     if is_enrolled(root)? {
         return Err(invalid("Workspace trust is already enrolled"));
     }
-    if super::sync_state::has_pending_legacy_imports(root, &settings.id)? {
-        return Err(io::Error::new(
-            io::ErrorKind::WouldBlock,
-            "A pending legacy import appeared during enrollment; retry enrollment",
-        ));
+    if let Some(msg) = super::sync_state::pending_legacy_import_error(root, &settings.id)? {
+        return Err(invalid(&msg));
     }
     let workspace_id = Id::<Workspace>::new_v7();
     let identity = Identity::generate();
@@ -731,10 +721,8 @@ fn reject_incompatible_local_state(
             "Existing local journal history cannot be adopted when joining a workspace; pair using a separate clean data directory",
         )
     };
-    if super::sync_state::has_pending_legacy_imports(root, local_device_id)
-        .map_err(|_| incompatible())?
-    {
-        return Err(incompatible());
+    if let Some(msg) = super::sync_state::pending_legacy_import_error(root, local_device_id)? {
+        return Err(invalid(&msg));
     }
     let own_dir = root.join("state").join(local_device_id);
     match store_io::reject_reparse(&own_dir) {

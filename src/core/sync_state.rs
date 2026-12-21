@@ -1768,33 +1768,21 @@ fn collect_migration_sources(
     }
     Ok(stores)
 }
-/// Reports whether any started legacy migration for `own` still lacks its final source marker.
-pub(super) fn has_pending_legacy_imports(root: &Path, own: &str) -> io::Result<bool> {
+/// Returns an actionable error naming the store and backup path if any started legacy migration
+/// for `own` still lacks its final source marker.
+pub(super) fn pending_legacy_import_error(root: &Path, own: &str) -> io::Result<Option<String>> {
     for (store, sources) in collect_migration_sources(root, own)? {
         let view = read_view(root, &store, own)?;
-        if sources
-            .iter()
-            .any(|source| !view.sources.contains(&format!("{own}:{source}")))
-        {
-            return Ok(true);
+        for source in sources {
+            if !view.sources.contains(&format!("{own}:{source}")) {
+                let backup = format!("backups/sync-migration/{own}/{source}");
+                return Ok(Some(format!(
+                    "Pending legacy import for store {store} (backup {backup}); resolve before enrolling or pairing"
+                )));
+            }
         }
     }
-    Ok(false)
-}
-/// Completes any started legacy migration through ordinary sessions in store-then-trust lock order.
-/// Callers must NOT hold the trust lock when calling this function.
-pub(super) fn finish_pending_legacy_imports(root: &Path, own: &str) -> io::Result<()> {
-    for (store, sources) in collect_migration_sources(root, own)? {
-        let view = read_view(root, &store, own)?;
-        if sources
-            .iter()
-            .all(|source| view.sources.contains(&format!("{own}:{source}")))
-        {
-            continue;
-        }
-        let _ = Session::open_mode_preview(root, &store, false, false)?;
-    }
-    Ok(())
+    Ok(None)
 }
 pub(super) fn folder_shared(root: &Path, store: &str) -> io::Result<Value> {
     fn read<T: Serialize + DeserializeOwned + Default>(
@@ -5179,8 +5167,7 @@ mod tests {
     }
 
     #[test]
-    fn legacy_import_chunk_published_before_enroll_completes_as_v2_and_allows_edits()
-    -> io::Result<()> {
+    fn enroll_refuses_pending_legacy_import_naming_store_and_backup() -> io::Result<()> {
         let root = tempfile::tempdir()?;
         let own = DeviceSettings::load_in(root.path())?.id;
         let checked: Vec<String> = (0..10_001)
@@ -5198,32 +5185,11 @@ mod tests {
         assert_eq!(pre_chunk["version"], 2);
         assert!(pre_chunk["sources"].as_array().unwrap().is_empty());
 
-        let _ws = super::super::workspace_trust::enroll(root.path())?;
-        assert!(super::super::workspace_trust::is_enrolled(root.path())?);
-        update::<super::super::Saved>(root.path(), "all.json", |s| {
-            s.checked.insert("post-enroll-edit".into());
-        })?;
-        let (reopened, degraded) = load_report::<super::super::Saved>(root.path(), "all.json")?;
-        assert!(!degraded);
-        assert!(reopened.checked.contains("post-enroll-edit"));
-        for index in 0..10_001 {
-            assert!(
-                reopened
-                    .checked
-                    .contains(&format!("pre-enroll-legacy-{index}"))
-            );
-        }
-        let journals: Vec<Value> = own_journal_paths(root.path(), &own, "all.json")
-            .iter()
-            .map(|path| serde_json::from_slice(&fs::read(path).unwrap()).unwrap())
-            .collect();
-        assert_eq!(
-            journals
-                .iter()
-                .filter(|j| !j["sources"].as_array().unwrap().is_empty())
-                .count(),
-            1
-        );
+        let err = super::super::workspace_trust::enroll(root.path()).unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("all.json"), "{msg}");
+        assert!(msg.contains("backups/sync-migration/"), "{msg}");
+        assert!(!super::super::workspace_trust::is_enrolled(root.path())?);
         Ok(())
     }
 
@@ -5245,7 +5211,9 @@ mod tests {
             .join("all.json");
         store_io::publish(&backup, b"{\"checked\":[\"pending\"]}")?;
         let err = wt::accept_pairing_grant(joiner.path(), &invite, &grant).unwrap_err();
-        assert!(err.to_string().contains("clean data directory"), "{err}");
+        let msg = err.to_string();
+        assert!(msg.contains("all.json"), "{msg}");
+        assert!(msg.contains("backups/sync-migration/"), "{msg}");
         assert!(!wt::is_enrolled(joiner.path())?);
         assert!(
             !joiner
@@ -5296,14 +5264,9 @@ mod tests {
         writer
             .join()
             .map_err(|_| invalid("Writer thread panicked"))??;
-        match enroll_res {
-            Ok(_) => {
-                assert!(super::super::workspace_trust::is_enrolled(root.path())?);
-            }
-            Err(err) => {
-                assert_eq!(err.kind(), io::ErrorKind::WouldBlock, "{err}");
-            }
-        }
+        let err = enroll_res.unwrap_err();
+        assert!(err.to_string().contains("backups/sync-migration/"), "{err}");
+        assert!(!super::super::workspace_trust::is_enrolled(root.path())?);
         assert!(
             !own_journal_paths(root.path(), &own, "all.json").is_empty(),
             "pending chunk preserved"
