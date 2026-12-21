@@ -974,6 +974,7 @@ fn compact_store(
     })?
     .len();
     let cap = super::file_reads::JOURNAL_MAX as usize;
+    let selected_empty = selected.is_empty();
     let mut prepared = Vec::new();
     for (_order, change) in selected {
         let bytes = serde_json::to_vec(&change)?.len();
@@ -983,7 +984,7 @@ fn compact_store(
         prepared.push(CompactChange { change, bytes });
     }
     let max_changes = trust.is_some().then_some(V3_MAX_CHANGES);
-    let mut chunks = if selected.is_empty() && sources.is_empty() {
+    let mut chunks = if selected_empty && sources.is_empty() {
         Vec::new()
     } else {
         vec![ChunkPlan::new(shell)]
