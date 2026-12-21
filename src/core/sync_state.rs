@@ -588,7 +588,7 @@ fn peak_journal_bytes() -> usize {
 
 /// Streams verified original journals one at a time without buffering the workspace.
 type StateFolder = (String, String, PathBuf);
-/// Checks per-store physical byte and entry limits from metadata before any journal file is read.
+/// Checks per-store physical byte limits and per-directory entry limits from metadata before any journal file is read.
 fn preflight_state_folders(
     root: &Path,
     store: Option<&str>,
@@ -627,18 +627,12 @@ fn preflight_state_folders(
         }
     }
     let mut originals_physical: BTreeMap<String, u64> = BTreeMap::new();
-    let mut originals_count: BTreeMap<String, usize> = BTreeMap::new();
     let mut own_files = Vec::new();
     for (name, folder_hash, folder_path) in &owner_folders {
         for entry in entries(folder_path)? {
             if entry.path().extension().is_none_or(|e| e != "json") {
                 continue;
             }
-            let count = originals_count.entry(folder_hash.clone()).or_default();
-            *count = count
-                .checked_add(1)
-                .filter(|n| *n <= super::file_reads::ENTRIES_MAX)
-                .ok_or_else(|| invalid("Store entry limit exceeded"))?;
             let mut bytes = 0;
             if let Ok(meta) = super::file_reads::checked_metadata(&entry.path()) {
                 bytes = meta.len();
@@ -664,7 +658,7 @@ fn preflight_state_folders(
     }
     Ok((owner_folders, own_files))
 }
-/// Collects BLAKE3 pins for valid v2 journals while enforcing byte and entry limits per logical store.
+/// Collects BLAKE3 pins for valid v2 journals using per-store byte limits and per-directory entry limits.
 pub(super) fn collect_v2_pins(root: &Path) -> io::Result<BTreeMap<String, String>> {
     let mut pins = BTreeMap::new();
     if !root.join("state").try_exists()? {
@@ -5203,6 +5197,65 @@ mod tests {
         let err = super::super::workspace_trust::enroll(over.path()).unwrap_err();
         assert!(err.to_string().contains("Store byte limit"), "{err}");
         assert!(!super::super::workspace_trust::is_enrolled(over.path())?);
+        Ok(())
+    }
+
+    #[test]
+    fn multi_device_store_below_per_dir_entry_limit_stays_readable_and_over_dir_fails_before_read()
+    -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let _own = DeviceSettings::load_in(root.path())?.id;
+        let devices = ["a".repeat(32), "b".repeat(32), "c".repeat(32)];
+        let per_dir = 2800usize;
+        for (d_idx, dev) in devices.iter().enumerate() {
+            let dir = root.path().join("state").join(dev).join(hash(b"all.json"));
+            fs::create_dir_all(&dir)?;
+            for idx in 1..=per_dir {
+                let id = format!("{idx:032x}");
+                let mut j = Journal {
+                    version: 2,
+                    workspace_id: None,
+                    device: dev.clone(),
+                    id: id.clone(),
+                    store: "all.json".into(),
+                    changes: if idx == 1 {
+                        vec![Change {
+                            key: vec!["checked".into(), format!("seen-{d_idx}")],
+                            at: 1,
+                            value: Some(json!(format!("seen-{d_idx}"))),
+                        }]
+                    } else {
+                        Vec::new()
+                    },
+                    sources: BTreeSet::new(),
+                    checksum: String::new(),
+                    signature: None,
+                };
+                j.checksum = j.checksum()?;
+                fs::write(dir.join(format!("{id}.json")), j.bytes()?)?;
+            }
+        }
+        let (loaded, degraded) = load_report::<super::super::Saved>(root.path(), "all.json")?;
+        assert!(!degraded);
+        for d_idx in 0..devices.len() {
+            assert!(loaded.checked.contains(&format!("seen-{d_idx}")));
+        }
+
+        let over = tempfile::tempdir()?;
+        let over_id = DeviceSettings::load_in(over.path())?.id;
+        let over_dir = over
+            .path()
+            .join("state")
+            .join(&over_id)
+            .join(hash(b"all.json"));
+        fs::create_dir_all(&over_dir)?;
+        for idx in 0..=super::super::file_reads::ENTRIES_MAX {
+            fs::write(over_dir.join(format!("{idx:032x}.json")), b"{}")?;
+        }
+        let scope = super::super::file_reads::Scope::begin();
+        let err = load_report::<super::super::Saved>(over.path(), "all.json").unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData, "{err}");
+        assert_eq!(scope.stats().bytes, 0);
         Ok(())
     }
 }
