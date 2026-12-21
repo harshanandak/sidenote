@@ -93,7 +93,7 @@ pub(super) fn short_day(date: NaiveDate, today: NaiveDate) -> String {
     match (today - date).num_days() {
         0 => "Today".to_string(),
         1 => "Yesterday".to_string(),
-        2..=7 => date.format("%a %-d").to_string(),
+        2..=7 => date.format("%a %-d %b").to_string(),
         _ if date.year() == today.year() => date.format("%-d %b").to_string(),
         _ => date.format("%-d %b %Y").to_string(),
     }
@@ -263,7 +263,7 @@ fn meeting_row(meeting: &Meeting, today: NaiveDate, p: Palette) -> El {
             .px(Space::X10)
             .mx(-Space::X10)
             .radius(Radius::ROW)
-            .children(date.map(|date| roles::META.line(date, p.soft).w(56.0)))
+            .children(date.map(|date| roles::META.line(date, p.soft).w(72.0)))
             .child(
                 roles::SMALL
                     .line(full.clone(), p.ink)
