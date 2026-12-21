@@ -186,7 +186,31 @@ pub fn mark(stage: Stage, at: impl FnOnce() -> Instant) {
 fn within(path: &str, parent: &str) -> bool {
     path == parent || path.starts_with(&format!("{parent}/"))
 }
-fn exposed<S: 'static>(rt: &rune::Runtime<S>, el: &rune::ElementInfo) -> bool {
+fn overlaps(a: [f32; 4], b: [f32; 4]) -> bool {
+    let [ax, ay, aw, ah] = a;
+    let [bx, by, bw, bh] = b;
+    aw > 0.0
+        && ah > 0.0
+        && bw > 0.0
+        && bh > 0.0
+        && ax < bx + bw
+        && bx < ax + aw
+        && ay < by + bh
+        && by < ay + ah
+}
+fn exiting_overlap(elements: &[rune::ElementInfo], el: &rune::ElementInfo) -> bool {
+    elements.iter().any(|other| {
+        other.exiting
+            && other.opacity > 0.001
+            && other.layer_opacity > 0.001
+            && overlaps(other.visible, el.rect)
+    })
+}
+fn exposed<S: 'static>(
+    rt: &rune::Runtime<S>,
+    elements: &[rune::ElementInfo],
+    el: &rune::ElementInfo,
+) -> bool {
     let [x, y, w, h] = el.rect;
     let [vx, vy, vw, vh] = el.visible;
     let (width, height) = rt.window_viewport();
@@ -196,7 +220,7 @@ fn exposed<S: 'static>(rt: &rune::Runtime<S>, el: &rune::ElementInfo) -> bool {
     let picked = rt
         .element_at(x + w * 0.5, y + h * 0.5)
         .is_some_and(|picked| picked.path() == el.path);
-    inside && unclipped && picked
+    inside && unclipped && picked && !exiting_overlap(elements, el)
 }
 fn useful_content<S: 'static>(rt: &rune::Runtime<S>, expected: &[(String, String)]) -> usize {
     let elements = rt.elements();
@@ -212,7 +236,7 @@ fn useful_content<S: 'static>(rt: &rune::Runtime<S>, expected: &[(String, String
                             && !el.exiting
                             && !el.inert
                             && !el.revealing
-                            && exposed(rt, el)
+                            && exposed(rt, &elements, el)
                     })
             })
         })
