@@ -709,19 +709,22 @@ fn two_apps_real_pairing_migration_rollback_conflict_resolution_and_removal() {
     app_b.request(json!({"op":"memory-edit","text":"Synthetic Memory B"}));
     app_a.request(json!({"op":"online"}));
     app_b.request(json!({"op":"online"}));
+    let find_owner = |v: &Value| {
+        v.as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["domain"] == "" && c["task_id"] == shared && c["field"] == "owner")
+    };
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         let a_versions = app_a.request(json!({"op":"conflicts"}));
         let b_versions = app_b.request(json!({"op":"conflicts"}));
-        if a_versions[0]["choices"]
-            .as_array()
-            .is_some_and(|v| v.len() == 2)
-            && b_versions[0]["choices"]
-                .as_array()
-                .is_some_and(|v| v.len() == 2)
+        if let (Some(a_owner), Some(b_owner)) = (find_owner(&a_versions), find_owner(&b_versions))
+            && a_owner["choices"].as_array().is_some_and(|v| v.len() == 2)
+            && b_owner["choices"].as_array().is_some_and(|v| v.len() == 2)
         {
             assert!(
-                a_versions[0]["choices"]
+                a_owner["choices"]
                     .as_array()
                     .unwrap()
                     .iter()
@@ -751,15 +754,28 @@ fn two_apps_real_pairing_migration_rollback_conflict_resolution_and_removal() {
         assert!(Instant::now() < deadline, "resolution log did not sync");
         thread::sleep(Duration::from_millis(30));
     }
-    let conflicts = app_a.request(json!({"op":"conflicts"}));
-    let memory = conflicts
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|c| {
-            c["domain"] == "memory" && c["field"].as_str().is_some_and(|p| p.contains("o:text"))
-        })
-        .expect("Memory text versions");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let memory = loop {
+        let conflicts = app_a.request(json!({"op":"conflicts"}));
+        if let Some(memory) = conflicts
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| {
+                c["domain"] == "memory"
+                    && c["field"].as_str().is_some_and(|p| p.contains("o:text"))
+                    && c["choices"].as_array().is_some_and(|v| v.len() == 2)
+            })
+            .cloned()
+        {
+            break memory;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "Memory text conflict did not arrive"
+        );
+        thread::sleep(Duration::from_millis(30));
+    };
     let choice = memory["choices"]
         .as_array()
         .unwrap()
