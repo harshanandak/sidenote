@@ -100,7 +100,7 @@ pub fn end_in_hex(root: &Path, id: &str, expected_part: &str) -> io::Result<Opti
     if let Some(hook) = BEFORE_END_RECORD_LOCK.take() {
         hook();
     }
-    let _lock = store_io::lock(&record.with_extension("lock"))?;
+    let _lock = super::meeting_delete::MeetingClaim::lock(&record.with_extension("lock"))?;
     let Some(mut saved) = read(root, id)? else {
         return Ok(None);
     };
@@ -142,7 +142,8 @@ pub fn pause_failed_submission(
     };
     let _claim = meeting.claim(root)?;
     let path = path(root, id)?;
-    let _lock = store_io::lock(&path.with_extension("lock")).map_err(record_busy)?;
+    let _lock = super::meeting_delete::MeetingClaim::lock(&path.with_extension("lock"))
+        .map_err(record_busy)?;
     let Some(mut saved) = read_locked(&path, id)? else {
         return Ok(None);
     };
@@ -205,7 +206,7 @@ pub fn mark_restore_skipped(root: &Path, id: &str) -> io::Result<bool> {
         return Err(store_io::invalid("Invalid meeting id"));
     }
     let path = restore_skips_path(root);
-    let _lock = store_io::lock(&path.with_extension("lock"))?;
+    let _lock = super::meeting_delete::MeetingClaim::lock(&path.with_extension("lock"))?;
     let mut skipped = restore_skips(root);
     if !skipped.insert(id.to_owned()) {
         return Ok(false);
@@ -262,7 +263,7 @@ fn with_part_owner<T>(
     let lock = root
         .join("local/meeting-part-owners")
         .join(format!("{part}.lock"));
-    let _part = store_io::lock(&lock).map_err(record_busy)?;
+    let _part = super::meeting_delete::MeetingClaim::lock(&lock).map_err(record_busy)?;
     // Undo takes the exclusive recycle claim for each part before restoring its record.
     let _recycle =
         super::meeting_delete::claim_write(root, part)?.ok_or(io::ErrorKind::NotFound)?;
@@ -287,7 +288,7 @@ pub fn discard_pending(root: &Path, id: &str, draft: Draft) -> io::Result<bool> 
         .unwrap_or_else(|e| e.into_inner());
     let record = path(root, id)?;
     let _claim = super::meeting_delete::claim_write(root, id)?.ok_or(io::ErrorKind::NotFound)?;
-    let _lock = store_io::lock(&record.with_extension("lock"))?;
+    let _lock = super::meeting_delete::MeetingClaim::lock(&record.with_extension("lock"))?;
     let Some(m) = read(root, id)? else {
         return Ok(false);
     };
@@ -316,7 +317,7 @@ pub fn retire_start(
     let Some(_claim) = super::meeting_delete::claim_write(root, id)? else {
         return Ok(None);
     };
-    let _lock = store_io::lock(&record.with_extension("lock"))?;
+    let _lock = super::meeting_delete::MeetingClaim::lock(&record.with_extension("lock"))?;
     let Some(mut m) = read(root, id)? else {
         return Ok(None);
     };
@@ -386,7 +387,7 @@ pub fn restore_empty(root: &Path, id: &str) -> io::Result<Option<Meeting>> {
     if let Some(hook) = &*RESTORE_EMPTY_LOCK_HOOK.lock().unwrap() {
         let _ = hook.send(());
     }
-    let _lock = store_io::lock(&record.with_extension("lock"))?;
+    let _lock = super::meeting_delete::MeetingClaim::lock(&record.with_extension("lock"))?;
     let Some(mut m) = read(root, id)? else {
         return Ok(None);
     };
@@ -500,7 +501,7 @@ impl Meeting {
     pub fn write_view(&self, root: &Path) -> io::Result<()> {
         let _claim = self.claim(root)?;
         let record = path(root, &self.id)?;
-        let _lock = store_io::lock(&record.with_extension("lock"))?;
+        let _lock = super::meeting_delete::MeetingClaim::lock(&record.with_extension("lock"))?;
         if read_locked(&record, &self.id)?.is_some_and(|saved| saved.requested_parts > 0) {
             return Ok(());
         }
@@ -510,7 +511,7 @@ impl Meeting {
     fn repair_missing_view(&self, root: &Path) -> io::Result<Self> {
         let _claim = self.claim(root)?;
         let record = path(root, &self.id)?;
-        let _lock = store_io::lock(&record.with_extension("lock"))?;
+        let _lock = super::meeting_delete::MeetingClaim::lock(&record.with_extension("lock"))?;
         let saved = read_locked(&record, &self.id)?.ok_or(io::ErrorKind::NotFound)?;
         let view = inputs(root).join(&saved.id).join("manifest.json");
         match std::fs::symlink_metadata(view) {
@@ -549,7 +550,7 @@ impl Meeting {
 
     fn save_record(&self, root: &Path, resumed: Option<&str>) -> io::Result<Self> {
         let path = path(root, &self.id)?;
-        let _lock = store_io::lock(&path.with_extension("lock"))?;
+        let _lock = super::meeting_delete::MeetingClaim::lock(&path.with_extension("lock"))?;
         self.save_record_locked(&path, resumed)
     }
     fn save_record_locked(&self, path: &Path, resumed: Option<&str>) -> io::Result<Self> {
@@ -601,7 +602,7 @@ impl Meeting {
     ) -> io::Result<()> {
         let _claim = self.claim(root)?;
         let record = path(root, &self.id)?;
-        let _lock = store_io::lock(&record.with_extension("lock"))?;
+        let _lock = super::meeting_delete::MeetingClaim::lock(&record.with_extension("lock"))?;
         let mut saved = read(root, &self.id)?.ok_or(io::ErrorKind::NotFound)?;
         let same_request = saved.requested_parts == self.requested_parts;
         let mut changed = false;
@@ -637,7 +638,7 @@ impl Meeting {
         // writes; the record uses create-only publication.
         let _claim = m.claim(root)?;
         let record = path(root, &m.id)?;
-        let _lock = store_io::lock(&record.with_extension("lock"))?;
+        let _lock = super::meeting_delete::MeetingClaim::lock(&record.with_extension("lock"))?;
         if read(root, &m.id)?.is_some() {
             return Err(io::Error::from(io::ErrorKind::AlreadyExists));
         }
@@ -737,7 +738,7 @@ impl Meeting {
         next.resume_part(id, started_ms);
         let _claim = next.claim(root)?;
         let record = path(root, &self.id)?;
-        let _lock = store_io::lock(&record.with_extension("lock"))?;
+        let _lock = super::meeting_delete::MeetingClaim::lock(&record.with_extension("lock"))?;
         let Some(mut saved) = read_locked(&record, &self.id)? else {
             return Ok(false);
         };
@@ -986,7 +987,7 @@ impl Meeting {
     pub fn recover_recording(&mut self, root: &Path, hex: &Path, part: &str) -> io::Result<bool> {
         let _claim = self.claim(root)?;
         let record = path(root, &self.id)?;
-        let _lock = store_io::lock(&record.with_extension("lock"))?;
+        let _lock = super::meeting_delete::MeetingClaim::lock(&record.with_extension("lock"))?;
         let mut saved = read_locked(&record, &self.id)?.ok_or(io::ErrorKind::NotFound)?;
         if !saved.can_recover_recording(part) {
             return Ok(false);
@@ -1063,7 +1064,7 @@ impl Meeting {
     pub fn restore_view(mut self, root: &Path, hex: &Path) -> io::Result<Self> {
         let _claim = self.claim(root)?;
         let record = path(root, &self.id)?;
-        let _lock = store_io::lock(&record.with_extension("lock"))?;
+        let _lock = super::meeting_delete::MeetingClaim::lock(&record.with_extension("lock"))?;
         self = read_locked(&record, &self.id)?.ok_or(io::ErrorKind::NotFound)?;
         self.refresh(hex)?;
         if self.phase == Phase::Recording {
