@@ -219,11 +219,6 @@ impl State {
         if !self.config.features.people {
             return;
         }
-        // Companies' return actions pass the legacy External index.
-        if self.companies.open && tab == 1 {
-            self.open_people();
-            return;
-        }
         if self.view != tasks::View::People {
             self.open_people();
         }
@@ -890,6 +885,35 @@ fn manage_actions(s: &State, p: Palette) -> El {
         }))
 }
 
+fn filtered_people<'a>(
+    s: &State,
+    people: &'a [Person],
+    tab: usize,
+    query: &str,
+) -> Vec<&'a Person> {
+    people
+        .iter()
+        .filter(|person| {
+            let company = person_company_parts(s, person)
+                .filter(|_| !(person.manual_side && person.side == Some(Side::External)))
+                .map(|(name, aliases)| format!("{name} {aliases}"))
+                .unwrap_or_default();
+            let searchable = format!(
+                "{} {} {} {} {}",
+                person.name,
+                person.aliases.join(" "),
+                person
+                    .team
+                    .as_ref()
+                    .map_or(UNASSIGNED_LABEL, |team| team.name.as_str()),
+                person.company.as_deref().unwrap_or(""),
+                company
+            );
+            on_tab(person, tab) && (query.is_empty() || searchable.to_lowercase().contains(query))
+        })
+        .collect()
+}
+
 fn list(
     s: &State,
     k: &Kit,
@@ -901,9 +925,11 @@ fn list(
 ) -> El {
     let tab = s.people.tab;
     let compact = width < COLUMN + 2.0 * SIDE_GUTTER;
-    let in_tab = || people.iter().filter(|person| on_tab(person, tab));
-    let count = in_tab().count();
-    let teams = in_tab()
+    let query = s.people.search.text.to_lowercase();
+    let filtered = filtered_people(s, people, tab, &query);
+    let count = filtered.len();
+    let teams = filtered
+        .iter()
         .filter_map(|person| person.team.as_ref())
         .map(|team| (&team.id, &team.name))
         .collect::<BTreeSet<_>>()
@@ -959,6 +985,7 @@ fn list(
             k,
             p,
             people,
+            filtered,
             Frame {
                 compact,
                 card_edit,
@@ -972,11 +999,15 @@ fn list(
 
 pub(super) fn content(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
     let compact = s.app_w.get() - nav::width(s) < 900.0;
+    let roster = roster(s);
+    let query = s.people.search.text.to_lowercase();
+    let filtered = filtered_people(s, &roster, s.people.tab, &query);
     section(
         s,
         k,
         p,
-        &roster(s),
+        &roster,
+        filtered,
         Frame {
             compact,
             card_edit: false,
@@ -1003,11 +1034,12 @@ struct Frame {
     actions: Option<El>,
 }
 
-fn section(
+fn section<'a>(
     s: &State,
     k: &Kit,
     p: Palette,
-    people: &[Person],
+    people: &'a [Person],
+    filtered: Vec<&'a Person>,
     frame: Frame,
     layer: &mut Vec<El>,
 ) -> El {
@@ -1019,27 +1051,6 @@ fn section(
     s.people.opener_visible.set(false);
     let tab = s.people.tab;
     let query = s.people.search.text.to_lowercase();
-    let filtered: Vec<_> = people
-        .iter()
-        .filter(|person| {
-            let company = person_company_parts(s, person)
-                .filter(|_| !(person.manual_side && person.side == Some(Side::External)))
-                .map(|(name, aliases)| format!("{name} {aliases}"))
-                .unwrap_or_default();
-            let searchable = format!(
-                "{} {} {} {} {}",
-                person.name,
-                person.aliases.join(" "),
-                person
-                    .team
-                    .as_ref()
-                    .map_or(UNASSIGNED_LABEL, |team| team.name.as_str()),
-                person.company.as_deref().unwrap_or(""),
-                company
-            );
-            on_tab(person, tab) && (query.is_empty() || searchable.to_lowercase().contains(&query))
-        })
-        .collect();
     let grouped = s.people.grouping != Grouping::None;
     let label = format!("Group: {}", s.people.grouping.label());
     let open = s.more_menu.as_deref() == Some("people-group-menu");
@@ -2488,5 +2499,55 @@ mod tests {
         rt.frame(0.2);
         assert!(rt.find("person-earlier only").is_none());
         assert!(rt.find("people-group-unassigned").is_none());
+    }
+
+    #[test]
+    fn company_breadcrumb_opens_external_tab_after_our_team() {
+        let mut rt = fixture(1320.0, 900.0);
+        rt.update(|s, _| {
+            let mut orgs = core::orgs::OrgsSnapshot::default();
+            orgs.orgs.insert(
+                "acme".into(),
+                meetings_domain::entity::Register::new(
+                    meetings_domain::PERSONAL_WORKSPACE_ID,
+                    core::orgs::Organization {
+                        name: "Acme".into(),
+                        ..Default::default()
+                    },
+                ),
+            );
+            s.orgs = std::sync::Arc::new(orgs);
+            s.open_people_tab(0);
+            s.open_company(Some("acme".into()));
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(rt.state.companies.open);
+        tap(&mut rt, "company-breadcrumb");
+        assert!(!rt.state.companies.open);
+        assert_eq!(rt.state.view, tasks::View::People);
+        assert_eq!(rt.state.people.tab, 1);
+    }
+
+    #[test]
+    fn people_header_totals_follow_search_filter() {
+        let mut rt = fixture(1320.0, 900.0);
+        rt.update(|s, _| s.open_people_tab(EVERYONE));
+        rt.frame(0.0);
+        let shows = |rt: &Runtime<State>, text| {
+            rt.elements()
+                .iter()
+                .any(|e| e.text.as_deref() == Some(text))
+        };
+        assert!(shows(&rt, "42 people · 6 teams · grouped by team"));
+
+        rt.update(|s, _| s.people.search = TextEdit::new("Design Person 30"));
+        rt.frame(0.0);
+        assert!(shows(&rt, "1 person · 1 team · grouped by team"));
+        assert!(!shows(&rt, "42 people · 6 teams · grouped by team"));
+
+        rt.update(|s, _| s.people.search = TextEdit::new("No Such Person"));
+        rt.frame(0.0);
+        assert!(shows(&rt, "0 people · grouped by team"));
     }
 }

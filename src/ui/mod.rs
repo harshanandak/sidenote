@@ -3364,7 +3364,7 @@ fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
             s.companies.editing = false;
             s.companies.merging = false;
         } else {
-            s.open_people_tab(1);
+            s.open_people();
         }
         tx.blur();
         return true;
