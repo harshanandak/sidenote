@@ -149,26 +149,35 @@ fn meeting_facts(m: &Meeting, p: Palette) -> Option<El> {
 }
 
 fn view_switch(s: &State, k: &Kit, m: &Meeting, p: Palette) -> El {
-    let selected = match main_tab(s, m) {
-        Tab::Summary => 0,
-        Tab::Notes => 1,
-        Tab::Transcript => 2,
-    };
+    let current = main_tab(s, m);
+    let tabs: Vec<(usize, Tab, &str, &str)> = [
+        (0, Tab::Summary, MEETING_TAB_LABELS[0], READING_TAB_KEYS[0]),
+        (1, Tab::Notes, MEETING_TAB_LABELS[1], READING_TAB_KEYS[1]),
+        (
+            2,
+            Tab::Transcript,
+            MEETING_TAB_LABELS[2],
+            READING_TAB_KEYS[2],
+        ),
+    ]
+    .into_iter()
+    .filter(|(_, tab, _, _)| *tab != Tab::Notes || !m.notes.is_empty())
+    .collect();
+    let count = tabs.len();
     note_frame::tab_group(p)
         .key("meeting-view")
         .label("Meeting view")
         .children(
-            MEETING_TAB_LABELS
-                .into_iter()
+            tabs.into_iter()
                 .enumerate()
-                .map(|(index, name)| {
-                    let on = index == selected;
-                    let enabled = index != 2 || !m.lines.is_empty();
+                .map(|(pos, (index, tab, name, key))| {
+                    let on = tab == current;
+                    let enabled = tab != Tab::Transcript || !m.lines.is_empty();
                     let mut control = row()
-                        .key(READING_TAB_KEYS[index].to_owned())
+                        .key(key.to_owned())
                         .role("radio")
                         .label(name)
-                        .position_in_set(index + 1, 3)
+                        .position_in_set(pos + 1, count)
                         .disabled(!enabled)
                         .layer_opacity(if enabled { 1.0 } else { 0.5 })
                         .focusable(enabled)
@@ -181,11 +190,7 @@ fn view_switch(s: &State, k: &Kit, m: &Meeting, p: Palette) -> El {
                         .token_motion(k.motion.control)
                         .hover(p.button_hover)
                         .on_press(move |s: &mut State| {
-                            s.set_meeting_tab(match index {
-                                0 => Tab::Summary,
-                                1 => Tab::Notes,
-                                _ => Tab::Transcript,
-                            });
+                            s.set_meeting_tab(tab);
                         })
                         .child(
                             (if on { CONTROL.bold() } else { CONTROL })
@@ -572,7 +577,7 @@ fn narrative(
     sections: &mut Vec<sections::Section>,
 ) -> El {
     let mut body = col().key("summary-top").w_full().gap(0.0);
-    if s.meeting_tab == Tab::Notes {
+    if main_tab(s, m) == Tab::Notes {
         return body
             .children(personal::action(s, m, p))
             .child(if m.notes.is_empty() {
@@ -1281,7 +1286,12 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
         (None, None, None)
     } else {
         let mut visit = s.meeting_ui.sections.borrow_mut();
-        visit.sync(m, s.meeting_tab, strip, s.ask_settings.reduced_motion.get());
+        visit.sync(
+            m,
+            main_tab(s, m),
+            strip,
+            s.ask_settings.reduced_motion.get(),
+        );
         let mut sections = Vec::new();
         let mut doc = narrative(s, m, p, &visit, &mut sections);
         visit.retain(&sections);
@@ -1289,6 +1299,9 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
         let chip = (!strip && sections.len() >= 3).then(|| visit.chip(&sections, k, p, layer));
         if !wide {
             doc = doc.child(rail(s, m, p).mt(roles::SECTION_TOP));
+        }
+        if main_tab(s, m) == Tab::Summary && m.notes.is_empty() {
+            doc = doc.children(personal::action(s, m, p).map(|action| action.mt(Space::X16)));
         }
         (Some(doc), marks, chip)
     };
@@ -2627,16 +2640,20 @@ mod tests {
 
         rt.update(|s, _| s.set_meeting_tab(Tab::Notes));
         settle_reading(&mut rt);
-        section_absent(&rt, "meeting-empty-summary-generate");
+        assert_eq!(rt.state.meeting_tab, Tab::Summary);
+        section_absent(&rt, "segment1");
         assert_eq!(
-            element(&rt, "meeting-generate").label.as_deref(),
+            element(&rt, "meeting-empty-summary-generate")
+                .label
+                .as_deref(),
             Some("Generate notes")
         );
         assert_eq!(
             generate_action_count(&rt),
             1,
-            "Generate pill missing on the empty Your notes tab"
+            "selecting empty Your notes changed the generate action"
         );
+        section_absent(&rt, "meeting-generate");
 
         rt.update(|s, _| s.set_meeting_tab(Tab::Summary));
         for (record, banner_retries) in [
@@ -3151,12 +3168,12 @@ mod tests {
                     for (tab, shown) in [
                         ("segment0", stamp == Some("english_only")),
                         ("meeting-transcript", false),
-                        ("segment1", false),
                     ] {
                         press_visible(&mut rt, tab);
                         assert_eq!(rt.find("meeting-english-only").is_some(), shown);
                         assert_eq!(element(&rt, "meeting-status-slot").rect[3] == 0.0, !shown);
                     }
+                    section_absent(&rt, "segment1");
                     if stamp.is_none() && summary {
                         press_visible(&mut rt, "segment0");
                         header_status_update(&mut rt, id);
@@ -3515,6 +3532,125 @@ mod tests {
             assert!(returned.visible[3] > 0.0, "{width}");
             assert_eq!(returned.scrolled[1], offset);
         }
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn meeting_without_notes_hides_the_notes_tab() {
+        if reading_test_in_parent("meeting_without_notes_hides_the_notes_tab") {
+            return;
+        }
+        let mut catalog = Vec::new();
+        for (index, notes) in [(300, None), (301, Some(" \r\n\t"))] {
+            let id = header_fixture(index, false, true, Some("routed"));
+            if let Some(notes) = notes {
+                std::fs::write(core::meetings_dir().join(&id).join("notes.md"), notes).unwrap();
+            }
+            catalog.push(id.clone());
+            let ids: Vec<_> = catalog.iter().map(String::as_str).collect();
+            let rt = reading_page(&id, 1334.0, None);
+            assert_isolated_catalog(&rt, &ids);
+            assert_eq!(rt.state.meeting_tab, Tab::Summary);
+            assert_eq!(
+                main_tab(&rt.state, rt.state.current().unwrap()),
+                Tab::Summary
+            );
+            section_absent(&rt, "segment1");
+            element(&rt, "sec-context");
+        }
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn meeting_with_notes_opens_them_from_the_tab() {
+        if reading_test_in_parent("meeting_with_notes_opens_them_from_the_tab") {
+            return;
+        }
+        let id = header_fixture(302, false, true, Some("routed"));
+        std::fs::write(
+            core::meetings_dir().join(&id).join("notes.md"),
+            "Bring paper maps.\n",
+        )
+        .unwrap();
+        let mut rt = reading_page(&id, 1334.0, None);
+        assert_isolated_catalog(&rt, &[&id]);
+        assert_eq!(
+            element(&rt, "segment1").label.as_deref(),
+            Some("Your notes")
+        );
+        press_visible(&mut rt, "segment1");
+        assert_eq!(rt.state.meeting_tab, Tab::Notes);
+        assert_eq!(main_tab(&rt.state, rt.state.current().unwrap()), Tab::Notes);
+        element(&rt, "sec-your-notes");
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn clearing_notes_hides_the_tab_and_returns_to_summary() {
+        if reading_test_in_parent("clearing_notes_hides_the_tab_and_returns_to_summary") {
+            return;
+        }
+        fn click(rt: &mut Runtime<State>, key: &str) {
+            press_visible(rt, key);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            rt.update(|s, _| {
+                while s.personal.busy {
+                    let event = s
+                        .events_rx
+                        .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+                        .unwrap();
+                    s.apply_event(event);
+                }
+            });
+            settle_reading(rt);
+        }
+
+        let id = header_fixture(303, false, true, Some("routed"));
+        let folder = core::meetings_dir().join(&id);
+        std::fs::write(folder.join("notes.md"), "Bring paper maps.\n").unwrap();
+        let mut rt = reading_page(&id, 1334.0, None);
+        assert_isolated_catalog(&rt, &[&id]);
+        press_visible(&mut rt, "segment1");
+        assert_eq!(rt.state.meeting_tab, Tab::Notes);
+        click(&mut rt, "personal-open");
+        element(&rt, "personal-input");
+        rt.update(|s, _| s.personal.draft = TextEdit::new(""));
+        settle_reading(&mut rt);
+        click(&mut rt, "personal-save");
+        click(&mut rt, "personal-clear");
+        assert!(
+            core::live::read_notes_for_edit(&folder)
+                .unwrap()
+                .text()
+                .is_empty()
+        );
+        assert_eq!(rt.state.meeting_tab, Tab::Summary);
+        section_absent(&rt, "segment1");
+        element(&rt, "sec-context");
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn switching_meetings_does_not_carry_notes_selection() {
+        if reading_test_in_parent("switching_meetings_does_not_carry_notes_selection") {
+            return;
+        }
+        let with_notes = header_fixture(304, false, true, Some("routed"));
+        std::fs::write(
+            core::meetings_dir().join(&with_notes).join("notes.md"),
+            "Bring paper maps.\n",
+        )
+        .unwrap();
+        let without_notes = header_fixture(305, false, true, Some("routed"));
+        let mut rt = reading_page(&with_notes, 1334.0, None);
+        assert_isolated_catalog(&rt, &[&with_notes, &without_notes]);
+        press_visible(&mut rt, "segment1");
+        assert_eq!(rt.state.meeting_tab, Tab::Notes);
+        rt.update(|s, tx| s.select(&without_notes, tx));
+        settle_reading(&mut rt);
+        assert_eq!(rt.state.meeting_tab, Tab::Summary);
+        section_absent(&rt, "segment1");
+        element(&rt, "sec-context");
         isolated_process::acknowledge_pass();
     }
 

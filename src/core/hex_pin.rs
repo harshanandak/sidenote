@@ -4,7 +4,6 @@ use crate::hex_policy::{Ownership, RegistryValue, disabled_value};
 use serde::{Deserialize, Serialize};
 use std::{
     cell::{Cell, RefCell},
-    fs::File,
     io,
     path::{Path, PathBuf},
 };
@@ -162,7 +161,7 @@ const REVERSE_FINALIZE: Phase = Phase::Pending(Pending::ReverseFinalize);
 pub(crate) const REJECTION_ATTEMPTS: u8 = 3;
 
 pub(crate) struct Session {
-    _lock: File,
+    _lock: store_io::LockGuard,
     path: PathBuf,
     journal: RefCell<Journal>,
     replaced: Cell<bool>,
