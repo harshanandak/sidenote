@@ -57,14 +57,16 @@ fn fact(icon: &'static rune::Icon, p: Palette) -> El {
         .child(icons::draw(icon, 15.0, p.faint).a11y_hidden())
 }
 
-fn explicit_phase(root: &std::path::Path, id: &str) -> Option<core::meeting_parts::Phase> {
+fn explicit_phase(root: &std::path::Path, id: &str) -> Option<Option<core::meeting_parts::Phase>> {
     #[derive(serde::Deserialize)]
     struct RawPhase {
         phase: Option<core::meeting_parts::Phase>,
     }
     let path = root.join("local/meeting-parts").join(format!("{id}.json"));
     let bytes = core::file_reads::read(&path, core::file_reads::SUMMARY_MAX).ok()?;
-    serde_json::from_slice::<RawPhase>(&bytes).ok()?.phase
+    serde_json::from_slice::<RawPhase>(&bytes)
+        .ok()
+        .map(|raw| raw.phase)
 }
 
 fn notes_fact(s: &State, m: &Meeting, p: Palette) -> Option<El> {
@@ -100,7 +102,7 @@ fn notes_fact(s: &State, m: &Meeting, p: Palette) -> Option<El> {
     };
     let phase = session.as_ref().and_then(|session| {
         if session.phase == Phase::Paused {
-            explicit_phase(&s.store.root, &m.id)
+            explicit_phase(&s.store.root, &m.id).unwrap_or(Some(Phase::Paused))
         } else {
             Some(session.phase)
         }
