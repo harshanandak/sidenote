@@ -668,9 +668,55 @@ pub(super) fn collect_v2_pins(root: &Path) -> io::Result<BTreeMap<String, String
     )?;
     Ok(pins)
 }
+/// Splits a validated `state/<owner>/<store_hash>/<file>.json` pin path into its components.
+fn split_pinned_rel_path(rel_path: &str) -> Option<(&str, &str, &str)> {
+    let rest = rel_path.strip_prefix("state/")?;
+    let (owner, rest) = rest.split_once('/')?;
+    let (folder_hash, file_name) = rest.split_once('/')?;
+    if file_name.contains('/') || !file_name.ends_with(".json") || !device::valid_id(owner) {
+        return None;
+    }
+    Some((owner, folder_hash, file_name))
+}
+fn incomplete_history_error(rel_path: &str, detail: &str) -> io::Error {
+    invalid(&format!(
+        "revoked device history incomplete ({rel_path}): {detail}"
+    ))
+}
+fn read_verified_retained_blob(
+    root: &Path,
+    owner: &str,
+    folder_hash: &str,
+    rel_path: &str,
+    expected_digest: &str,
+    store: Option<&str>,
+    trust: &super::workspace_trust::LoadedTrust,
+) -> io::Result<(Vec<u8>, Journal)> {
+    let blob_path = super::workspace_trust::retained_blob_path(root, expected_digest)
+        .map_err(|_| incomplete_history_error(rel_path, "invalid retained digest"))?;
+    let raw = store_io::read_bounded(&blob_path, super::file_reads::JOURNAL_MAX)
+        .map_err(|_| incomplete_history_error(rel_path, "missing or unreadable retained blob"))?;
+    if hash(&raw) != expected_digest {
+        return Err(incomplete_history_error(
+            rel_path,
+            "retained blob digest mismatch",
+        ));
+    }
+    let journal = parse_journal_with_trust(&raw, owner, store, rel_path, Some(trust))
+        .map_err(|e| incomplete_history_error(rel_path, &e.to_string()))?;
+    if hash(journal.store.as_bytes()) != folder_hash {
+        return Err(incomplete_history_error(
+            rel_path,
+            "retained blob store does not match state directory",
+        ));
+    }
+    Ok((raw, journal))
+}
 /// Physical scan limits and accepted logical bytes are tracked separately per store so rejected
 /// or unpinned replacements never charge the logical total and discovery never shares one budget.
 /// A per-store metadata pass checks byte and entry limits before opening any journal file.
+/// For revoked devices, each signed pin replays exactly once from a matching original file or,
+/// when absent or mismatched, from its digest-verified retained blob under `state/retained-v1`.
 fn visit_journals(
     root: &Path,
     store: Option<&str>,
@@ -687,11 +733,53 @@ fn visit_journals(
         scan_owner,
         super::file_reads::refreshing(),
     )?;
+    let store_hash = store.map(|s| hash(s.as_bytes()));
+    let mut revoked_pins: BTreeMap<&str, (&str, &str, &str)> = BTreeMap::new();
+    if let Some(loaded) = trust {
+        for (rel, digest) in &loaded.roster.revoked_pins {
+            let Some((owner, folder_hash, _)) = split_pinned_rel_path(rel) else {
+                return Err(incomplete_history_error(rel, "unsupported pin path"));
+            };
+            if scan_owner.is_some_and(|id| id != owner)
+                || store_hash.as_deref().is_some_and(|h| h != folder_hash)
+            {
+                continue;
+            }
+            revoked_pins.insert(rel.as_str(), (owner, folder_hash, digest.as_str()));
+        }
+    }
+    let mut replayed_pins: BTreeSet<String> = BTreeSet::new();
     let mut summary = JournalScanSummary {
         own_files,
         ..JournalScanSummary::default()
     };
     let mut logical_bytes: BTreeMap<String, u64> = BTreeMap::new();
+    let mut logical_entries: BTreeMap<(String, String), usize> = BTreeMap::new();
+    let charge_accepted = |summary: &mut JournalScanSummary,
+                           logical_bytes: &mut BTreeMap<String, u64>,
+                           logical_entries: &mut BTreeMap<(String, String), usize>,
+                           folder_hash: &str,
+                           device: &str,
+                           len: u64|
+     -> io::Result<()> {
+        let count = logical_entries
+            .entry((device.to_owned(), folder_hash.to_owned()))
+            .or_default();
+        *count = count
+            .checked_add(1)
+            .filter(|n| *n <= super::file_reads::ENTRIES_MAX)
+            .ok_or_else(|| invalid("Store entry limit exceeded"))?;
+        let logical = logical_bytes.entry(folder_hash.to_owned()).or_default();
+        *logical = logical
+            .checked_add(len)
+            .filter(|n| *n <= super::file_reads::STORE_MAX)
+            .ok_or_else(|| invalid("Store byte limit exceeded"))?;
+        summary.accepted_logical_bytes = summary.accepted_logical_bytes.saturating_add(len);
+        if !own.is_some_and(|id| id == device) {
+            summary.accepted_other_bytes = summary.accepted_other_bytes.saturating_add(len);
+        }
+        Ok(())
+    };
     for (name, folder_hash, folder_path) in owner_folders {
         for entry in entries(&folder_path)? {
             if entry.path().extension().is_none_or(|e| e != "json") {
@@ -709,24 +797,61 @@ fn visit_journals(
             );
             match verified {
                 Ok((raw, rel_path, journal)) => {
+                    if let Some((_, _, expected_digest)) = revoked_pins.get(rel_path.as_str())
+                        && (hash(&raw) != *expected_digest
+                            || !replayed_pins.insert(rel_path.clone()))
+                    {
+                        continue;
+                    }
                     #[cfg(test)]
                     let _guard = JournalBytesGuard::track(raw.len());
-                    let len = raw.len() as u64;
-                    let logical = logical_bytes.entry(folder_hash.clone()).or_default();
-                    *logical = logical
-                        .checked_add(len)
-                        .filter(|n| *n <= super::file_reads::STORE_MAX)
-                        .ok_or_else(|| invalid("Store byte limit exceeded"))?;
-                    summary.accepted_logical_bytes =
-                        summary.accepted_logical_bytes.saturating_add(len);
-                    if !own.is_some_and(|id| id == journal.device) {
-                        summary.accepted_other_bytes =
-                            summary.accepted_other_bytes.saturating_add(len);
-                    }
+                    charge_accepted(
+                        &mut summary,
+                        &mut logical_bytes,
+                        &mut logical_entries,
+                        &folder_hash,
+                        &journal.device,
+                        raw.len() as u64,
+                    )?;
                     on_verified(&rel_path, &raw, journal)?;
                 }
-                Err(error) => on_unreadable(path, name.clone(), error)?,
+                Err(error) => {
+                    let is_pinned = relative_state_path(root, &path)
+                        .ok()
+                        .is_some_and(|rel| revoked_pins.contains_key(rel.as_str()));
+                    if !is_pinned {
+                        on_unreadable(path, name.clone(), error)?;
+                    }
+                }
             }
+        }
+    }
+    if let Some(loaded) = trust {
+        for (&rel_path, &(owner, folder_hash, expected_digest)) in &revoked_pins {
+            if replayed_pins.contains(rel_path) {
+                continue;
+            }
+            let (raw, journal) = read_verified_retained_blob(
+                root,
+                owner,
+                folder_hash,
+                rel_path,
+                expected_digest,
+                store,
+                loaded,
+            )?;
+            #[cfg(test)]
+            let _guard = JournalBytesGuard::track(raw.len());
+            charge_accepted(
+                &mut summary,
+                &mut logical_bytes,
+                &mut logical_entries,
+                folder_hash,
+                &journal.device,
+                raw.len() as u64,
+            )?;
+            replayed_pins.insert(rel_path.to_owned());
+            on_verified(rel_path, &raw, journal)?;
         }
     }
     summary
@@ -4363,10 +4488,10 @@ mod tests {
         Ok(())
     }
 
-    /// Pins the documented limitation: a revoked device compacting before learning of
-    /// revocation causes peers to lose its pre-revoke history.
+    /// Ensures pinned pre-revoke history survives when a revoked device compacts before learning
+    /// of its revocation, while post-pin unpinned writes remain ignored.
     #[test]
-    fn revoked_device_compacting_before_learning_revocation_loses_pre_revoke_history()
+    fn revoked_device_compacting_before_learning_revocation_keeps_pre_revoke_history()
     -> io::Result<()> {
         use super::super::workspace_trust as wt;
         let (a, b) = (tempfile::tempdir()?, tempfile::tempdir()?);
@@ -4416,7 +4541,10 @@ mod tests {
         copy_tree(&b.path().join("state").join(&b_id), &a_device_state)?;
 
         let after = read_view(a.path(), "all.json", &a_id)?;
-        assert!(!after.items.contains_key(&key));
+        assert_eq!(
+            after.items.get(&key).and_then(|r| r.value.as_ref()),
+            Some(&json!("pre-revoke"))
+        );
         assert!(
             !after
                 .items
@@ -6083,6 +6211,315 @@ mod tests {
             },
         )?;
         assert_eq!(seen.get(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn retained_blob_replays_after_original_deleted() -> io::Result<()> {
+        use super::super::workspace_trust as wt;
+        let (a, b) = (tempfile::tempdir()?, tempfile::tempdir()?);
+        let ws = wt::enroll(a.path())?;
+        let _ = pair_peer(a.path(), b.path())?;
+        let a_id = DeviceSettings::load_in(a.path())?.id;
+        let b_id = DeviceSettings::load_in(b.path())?.id;
+        let key = vec!["checked".into(), "retained-after-delete".into()];
+        let v3_path = write_signed_v3_changes(
+            b.path(),
+            Some(b.path()),
+            ws,
+            &b_id,
+            20,
+            vec![Change {
+                key: key.clone(),
+                at: 10,
+                value: Some(json!("retained-after-delete")),
+            }],
+        )?;
+        let v3_name = v3_path.file_name().unwrap().to_string_lossy().into_owned();
+        let v3_bytes = fs::read(&v3_path)?;
+        let a_copy = journal_path(a.path(), &b_id, &v3_name);
+        store_io::publish(&a_copy, &v3_bytes)?;
+
+        let _ = wt::revoke_device(a.path(), &b_id)?;
+        fs::remove_dir_all(a.path().join("state").join(&b_id))?;
+        assert!(!a_copy.exists());
+
+        let view = read_view(a.path(), "all.json", &a_id)?;
+        assert!(view.items.contains_key(&key));
+        assert!(view.warnings.is_empty());
+        assert!(stores(a.path())?.contains(&"all.json".to_owned()));
+        let (saved, degraded) = load_report::<super::super::Saved>(a.path(), "all.json")?;
+        assert!(!degraded);
+        assert!(saved.checked.contains("retained-after-delete"));
+        Ok(())
+    }
+
+    #[test]
+    fn third_peer_replays_from_synced_blob() -> io::Result<()> {
+        use super::super::workspace_trust as wt;
+        let (a, b, c) = (
+            tempfile::tempdir()?,
+            tempfile::tempdir()?,
+            tempfile::tempdir()?,
+        );
+        let ws = wt::enroll(a.path())?;
+        let _ = pair_peer(a.path(), b.path())?;
+        let _ = pair_peer(a.path(), c.path())?;
+        let b_id = DeviceSettings::load_in(b.path())?.id;
+        let c_id = DeviceSettings::load_in(c.path())?.id;
+        let key = vec!["checked".into(), "third-peer-retained".into()];
+        let v3_path = write_signed_v3_changes(
+            b.path(),
+            Some(b.path()),
+            ws,
+            &b_id,
+            21,
+            vec![Change {
+                key: key.clone(),
+                at: 10,
+                value: Some(json!("third-peer-retained")),
+            }],
+        )?;
+        let v3_name = v3_path.file_name().unwrap().to_string_lossy().into_owned();
+        let v3_bytes = fs::read(&v3_path)?;
+        let digest = hash(&v3_bytes);
+        store_io::publish(&journal_path(a.path(), &b_id, &v3_name), &v3_bytes)?;
+
+        let roster = wt::revoke_device(a.path(), &b_id)?;
+        let a_blob = wt::retained_blob_path(a.path(), &digest)?;
+        let c_blob = wt::retained_blob_path(c.path(), &digest)?;
+        store_io::publish(&c_blob, &fs::read(&a_blob)?)?;
+        wt::apply_roster_update(c.path(), &roster)?;
+        assert!(!journal_path(c.path(), &b_id, &v3_name).exists());
+
+        let view = read_view(c.path(), "all.json", &c_id)?;
+        assert!(view.items.contains_key(&key));
+        assert!(view.warnings.is_empty());
+        let (saved, degraded) = load_report::<super::super::Saved>(c.path(), "all.json")?;
+        assert!(!degraded);
+        assert!(saved.checked.contains("third-peer-retained"));
+        Ok(())
+    }
+
+    #[test]
+    fn tampered_blob_reports_incomplete_history() -> io::Result<()> {
+        use super::super::workspace_trust as wt;
+        let (a, b) = (tempfile::tempdir()?, tempfile::tempdir()?);
+        let ws = wt::enroll(a.path())?;
+        let _ = pair_peer(a.path(), b.path())?;
+        let a_id = DeviceSettings::load_in(a.path())?.id;
+        let b_id = DeviceSettings::load_in(b.path())?.id;
+        let v3_path = write_signed_v3_changes(
+            b.path(),
+            Some(b.path()),
+            ws,
+            &b_id,
+            22,
+            vec![Change {
+                key: vec!["checked".into(), "tampered-target".into()],
+                at: 10,
+                value: Some(json!("tampered-target")),
+            }],
+        )?;
+        let v3_name = v3_path.file_name().unwrap().to_string_lossy().into_owned();
+        let v3_bytes = fs::read(&v3_path)?;
+        let digest = hash(&v3_bytes);
+        let a_copy = journal_path(a.path(), &b_id, &v3_name);
+        store_io::publish(&a_copy, &v3_bytes)?;
+
+        let _ = wt::revoke_device(a.path(), &b_id)?;
+        fs::remove_file(&a_copy)?;
+        let blob_path = wt::retained_blob_path(a.path(), &digest)?;
+        fs::write(&blob_path, b"tampered-blob-bytes")?;
+
+        let err = read_view(a.path(), "all.json", &a_id)
+            .err()
+            .expect("expected incomplete-history error");
+        assert!(
+            err.to_string()
+                .contains("revoked device history incomplete"),
+            "{err}"
+        );
+        assert!(
+            wt::load_required(a.path())?
+                .roster
+                .revoked
+                .contains_key(&b_id)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn missing_original_and_blob_reports_incomplete_history() -> io::Result<()> {
+        use super::super::workspace_trust as wt;
+        let (a, b) = (tempfile::tempdir()?, tempfile::tempdir()?);
+        let ws = wt::enroll(a.path())?;
+        let _ = pair_peer(a.path(), b.path())?;
+        let a_id = DeviceSettings::load_in(a.path())?.id;
+        let b_id = DeviceSettings::load_in(b.path())?.id;
+        let v3_path = write_signed_v3_changes(
+            b.path(),
+            Some(b.path()),
+            ws,
+            &b_id,
+            23,
+            vec![Change {
+                key: vec!["checked".into(), "missing-target".into()],
+                at: 10,
+                value: Some(json!("missing-target")),
+            }],
+        )?;
+        let v3_name = v3_path.file_name().unwrap().to_string_lossy().into_owned();
+        let v3_bytes = fs::read(&v3_path)?;
+        let digest = hash(&v3_bytes);
+        let a_copy = journal_path(a.path(), &b_id, &v3_name);
+        store_io::publish(&a_copy, &v3_bytes)?;
+
+        let _ = wt::revoke_device(a.path(), &b_id)?;
+        fs::remove_file(&a_copy)?;
+        fs::remove_file(wt::retained_blob_path(a.path(), &digest)?)?;
+
+        let err = read_view(a.path(), "all.json", &a_id)
+            .err()
+            .expect("expected incomplete-history error");
+        assert!(
+            err.to_string()
+                .contains("revoked device history incomplete"),
+            "{err}"
+        );
+        assert!(
+            wt::load_required(a.path())?
+                .roster
+                .revoked
+                .contains_key(&b_id)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn original_and_blob_replay_once() -> io::Result<()> {
+        use super::super::workspace_trust as wt;
+        let (a, b) = (tempfile::tempdir()?, tempfile::tempdir()?);
+        let ws = wt::enroll(a.path())?;
+        let _ = pair_peer(a.path(), b.path())?;
+        let a_id = DeviceSettings::load_in(a.path())?.id;
+        let b_id = DeviceSettings::load_in(b.path())?.id;
+        let v3_path = write_signed_v3_changes(
+            b.path(),
+            Some(b.path()),
+            ws,
+            &b_id,
+            24,
+            vec![Change {
+                key: vec!["checked".into(), "replay-once".into()],
+                at: 10,
+                value: Some(json!("replay-once")),
+            }],
+        )?;
+        let v3_name = v3_path.file_name().unwrap().to_string_lossy().into_owned();
+        let v3_bytes = fs::read(&v3_path)?;
+        let digest = hash(&v3_bytes);
+        let a_copy = journal_path(a.path(), &b_id, &v3_name);
+        store_io::publish(&a_copy, &v3_bytes)?;
+
+        let _ = wt::revoke_device(a.path(), &b_id)?;
+        assert!(a_copy.exists());
+        assert!(wt::retained_blob_path(a.path(), &digest)?.exists());
+
+        let trust = wt::load_required(a.path())?;
+        let mut seen = Vec::new();
+        let summary = visit_journals(
+            a.path(),
+            Some("all.json"),
+            Some(&a_id),
+            None,
+            Some(&trust),
+            |rel_path, raw, _| {
+                seen.push((rel_path.to_owned(), raw.len()));
+                Ok(())
+            },
+            |_, _, err| Err(err),
+        )?;
+        let expected_rel = format!("state/{b_id}/{}/{v3_name}", hash(b"all.json"));
+        assert_eq!(seen, vec![(expected_rel, v3_bytes.len())]);
+        assert_eq!(summary.accepted_logical_bytes, v3_bytes.len() as u64);
+        assert_eq!(summary.accepted_other_bytes, v3_bytes.len() as u64);
+        Ok(())
+    }
+
+    #[test]
+    fn unpinned_revoked_journal_still_ignored() -> io::Result<()> {
+        use super::super::workspace_trust as wt;
+        let (a, b) = (tempfile::tempdir()?, tempfile::tempdir()?);
+        let ws = wt::enroll(a.path())?;
+        let _ = pair_peer(a.path(), b.path())?;
+        let b_id = DeviceSettings::load_in(b.path())?.id;
+        let v3_path = write_signed_v3_changes(
+            b.path(),
+            Some(b.path()),
+            ws,
+            &b_id,
+            25,
+            vec![Change {
+                key: vec!["checked".into(), "pinned-retained".into()],
+                at: 10,
+                value: Some(json!("pinned-retained")),
+            }],
+        )?;
+        let v3_name = v3_path.file_name().unwrap().to_string_lossy().into_owned();
+        let v3_bytes = fs::read(&v3_path)?;
+        let a_copy = journal_path(a.path(), &b_id, &v3_name);
+        store_io::publish(&a_copy, &v3_bytes)?;
+
+        let _ = wt::revoke_device(a.path(), &b_id)?;
+        fs::remove_file(&a_copy)?;
+        write_signed_v3(
+            a.path(),
+            Some(b.path()),
+            ws,
+            &b_id,
+            26,
+            "unpinned-after-revoke",
+        )?;
+
+        let (saved, degraded) = load_report::<super::super::Saved>(a.path(), "all.json")?;
+        assert!(degraded);
+        assert!(saved.checked.contains("pinned-retained"));
+        assert!(!saved.checked.contains("unpinned-after-revoke"));
+        Ok(())
+    }
+
+    #[test]
+    fn unsupported_pin_shape_reports_incomplete_history() -> io::Result<()> {
+        use super::super::workspace_trust as wt;
+        let (a, b) = (tempfile::tempdir()?, tempfile::tempdir()?);
+        let _ = wt::enroll(a.path())?;
+        let _ = pair_peer(a.path(), b.path())?;
+        let a_id = DeviceSettings::load_in(a.path())?.id;
+        let b_id = DeviceSettings::load_in(b.path())?.id;
+        let _ = wt::revoke_device(a.path(), &b_id)?;
+
+        let mut trust = wt::load_required(a.path())?;
+        let bad_pin = format!("state/{b_id}/x.json");
+        trust.roster.revoked_pins.insert(bad_pin, "0".repeat(64));
+
+        let err = visit_journals(
+            a.path(),
+            Some("all.json"),
+            Some(&a_id),
+            Some(&a_id),
+            Some(&trust),
+            |_, _, _| Ok(()),
+            |_, _, _| Ok(()),
+        )
+        .err()
+        .expect("expected incomplete-history error for unsupported pin shape");
+        assert!(
+            err.to_string()
+                .contains("revoked device history incomplete"),
+            "{err}"
+        );
+        assert!(err.to_string().contains("unsupported pin path"), "{err}");
         Ok(())
     }
 }

@@ -73,7 +73,7 @@ fn existing_parent(root: &Path) -> Option<PathBuf> {
 }
 
 fn metadata_path(path: &Path, state: &Path) -> bool {
-    if relay_replica_path(path, state) {
+    if relay_replica_path(path, state) || retained_blob_path(path, state) {
         return true;
     }
     let Some(extension) = path.extension().and_then(|extension| extension.to_str()) else {
@@ -81,6 +81,11 @@ fn metadata_path(path: &Path, state: &Path) -> bool {
     };
     matches!(extension, "json" | "md" | "ndjson")
         || path.file_name() == Some(std::ffi::OsStr::new("sidenote-part-baselines.bin"))
+}
+
+pub(super) fn retained_blob_path(path: &Path, state: &Path) -> bool {
+    path.strip_prefix(state)
+        .is_ok_and(|relative| relative.starts_with("state/retained-v1"))
 }
 
 fn relay_replica_path(path: &Path, state: &Path) -> bool {
@@ -223,5 +228,31 @@ mod tests {
                 "{path:?} unexpectedly produced a refresh hint"
             );
         }
+    }
+
+    #[test]
+    fn retained_blob_events_are_scoped_to_the_state_root() {
+        let roots = Roots {
+            state: PathBuf::from("/state"),
+            meetings: PathBuf::from("/meetings"),
+            peers: PathBuf::from("/peers"),
+        };
+        let hex = "0".repeat(64);
+        let blob = roots
+            .state
+            .join("state/retained-v1/ab")
+            .join(format!("{hex}.blob"));
+        assert!(metadata_path(&blob, &roots.state));
+        assert!(matches!(
+            event_hint(&blob, &roots),
+            Some(Hint::Root(ref root)) if root == &roots.state
+        ));
+        assert!(
+            event_hint(
+                &roots.state.join("state/other").join(format!("{hex}.blob")),
+                &roots
+            )
+            .is_none()
+        );
     }
 }

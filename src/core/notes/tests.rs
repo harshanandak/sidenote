@@ -2137,3 +2137,135 @@ fn resume_while_notes_are_queued_keeps_the_requested_snapshot() {
 }
 
 mod edited_summary;
+
+#[test]
+fn next_retry_at_includes_transiently_deferred_job() {
+    let root = Temp::new();
+    meeting(&root.0, PRIVATE);
+    let s = settings_fixture();
+    enqueue(&root.0, &s, None);
+    queue::PROCESS_ERROR.set(Some(std::io::ErrorKind::Interrupted));
+    let mut fake = Fake::new(vec![]);
+    drain(&root.0, &s, &mut fake);
+    let job = queue::read(&root.0, ID).unwrap().unwrap();
+    assert_eq!(job.state, JobState::Queued);
+    assert_eq!(job.transient_deferrals, 1);
+    let due = job.next_try_at.unwrap();
+    assert_eq!(queue::next_retry_at(&root.0, due - 1), Some(due));
+    assert_eq!(queue::next_retry_at(&root.0, due), Some(due));
+    assert_eq!(
+        queue::next_retry_at(&root.0, due + 1_000),
+        Some(due + 1_000)
+    );
+}
+
+#[test]
+fn transient_process_error_defers_with_backoff_then_terminal_backend_error() {
+    let root = Temp::new();
+    meeting(&root.0, PRIVATE);
+    let s = settings_fixture();
+    enqueue(&root.0, &s, None);
+
+    for (expected_deferrals, delay) in [(1, Some(15 * 60_000)), (2, Some(60 * 60_000)), (3, None)] {
+        queue::PROCESS_ERROR.set(Some(if expected_deferrals == 2 {
+            std::io::ErrorKind::TimedOut
+        } else {
+            std::io::ErrorKind::Interrupted
+        }));
+        let before = chrono::Utc::now().timestamp_millis();
+        let mut fake = Fake::new(vec![]);
+        drain(&root.0, &s, &mut fake);
+        let after = chrono::Utc::now().timestamp_millis();
+        let mut job = queue::read(&root.0, ID).unwrap().unwrap();
+        match delay {
+            Some(delay) => {
+                assert_eq!(job.state, JobState::Queued);
+                assert_eq!(job.transient_deferrals, expected_deferrals);
+                let due = job.next_try_at.unwrap();
+                assert!((before + delay..=after + delay).contains(&due));
+
+                queue::PROCESS_ERROR.set(Some(std::io::ErrorKind::Interrupted));
+                drain(&root.0, &s, &mut fake);
+                assert_eq!(
+                    queue::PROCESS_ERROR.take(),
+                    Some(std::io::ErrorKind::Interrupted)
+                );
+                assert_eq!(
+                    queue::read(&root.0, ID).unwrap().unwrap().next_try_at,
+                    Some(due)
+                );
+
+                job.next_try_at = Some(0);
+                store_io::write(&queue::job_path(&root.0, ID), &job).unwrap();
+            }
+            None => {
+                assert_eq!(
+                    job.state,
+                    JobState::BackendError {
+                        next_try_ms: None,
+                        exit: None,
+                    }
+                );
+                assert_eq!(job.next_try_at, None);
+            }
+        }
+    }
+}
+
+#[test]
+fn transient_timeout_after_publication_resumes_task_sorting() {
+    let root = Temp::new();
+    let folder = meeting(&root.0, PRIVATE);
+    let s = settings_fixture();
+    enqueue(&root.0, &s, None);
+    queue::AFTER_PUBLISH_ERROR.set(Some(std::io::ErrorKind::TimedOut));
+    let mut fake = Fake::new(vec![Ok(summary())]);
+    drain(&root.0, &s, &mut fake);
+
+    assert_eq!(fake.calls.len(), 1);
+    assert_eq!(fake.calls[0].1, helper::NOTES_TIMEOUT);
+    assert!(folder.join("english-summary.json").is_file());
+    assert!(!folder.join("tasks.json").exists());
+    let mut job = queue::read(&root.0, ID).unwrap().unwrap();
+    assert_eq!(job.state, JobState::Queued);
+    assert_eq!(job.transient_deferrals, 1);
+    assert!(job.sorting_pending);
+
+    job.next_try_at = Some(0);
+    store_io::write(&queue::job_path(&root.0, ID), &job).unwrap();
+    fake.replies.push_back(Ok(sorted()));
+    drain(&root.0, &s, &mut fake);
+
+    assert_eq!(fake.calls.len(), 2);
+    assert_eq!(fake.calls[1].1, helper::TASKS_TIMEOUT);
+    assert!(folder.join("tasks.json").exists());
+    let done = queue::read(&root.0, ID).unwrap().unwrap();
+    assert!(matches!(
+        done.state,
+        JobState::Done {
+            tasks_failed: false,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn non_transient_process_error_fails_immediately_without_deferring() {
+    let root = Temp::new();
+    meeting(&root.0, PRIVATE);
+    let s = settings_fixture();
+    enqueue(&root.0, &s, None);
+    queue::PROCESS_ERROR.set(Some(std::io::ErrorKind::InvalidData));
+    let mut fake = Fake::new(vec![]);
+    drain(&root.0, &s, &mut fake);
+    let job = queue::read(&root.0, ID).unwrap().unwrap();
+    assert_eq!(
+        job.state,
+        JobState::BackendError {
+            next_try_ms: None,
+            exit: None,
+        }
+    );
+    assert_eq!(job.transient_deferrals, 0);
+    assert_eq!(job.next_try_at, None);
+}
