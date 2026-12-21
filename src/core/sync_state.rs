@@ -587,19 +587,15 @@ fn peak_journal_bytes() -> usize {
 }
 
 /// Streams verified original journals one at a time without buffering the workspace.
-/// Physical scan limits and accepted logical bytes are tracked separately per store so rejected
-/// or unpinned replacements never charge the logical total and discovery never shares one budget.
-/// A per-store metadata pass checks byte and entry limits before opening any journal file.
-fn visit_journals(
+type StateFolder = (String, String, PathBuf);
+/// Checks per-store physical byte and entry limits from metadata before any journal file is read.
+fn preflight_state_folders(
     root: &Path,
     store: Option<&str>,
     own: Option<&str>,
-    trust: Option<&super::workspace_trust::LoadedTrust>,
-    mut on_verified: impl FnMut(&str, &[u8], Journal) -> io::Result<()>,
-    mut on_unreadable: impl FnMut(PathBuf, String, io::Error) -> io::Result<()>,
-) -> io::Result<JournalScanSummary> {
+    refreshing: bool,
+) -> io::Result<(Vec<StateFolder>, Vec<OwnJournalFile>)> {
     let store_hash = store.map(|s| hash(s.as_bytes()));
-    let refreshing = super::file_reads::refreshing();
     let mut owner_folders: Vec<(String, String, PathBuf)> = Vec::new();
     for owner in entries(&root.join("state"))? {
         let name = owner.file_name().to_string_lossy().into_owned();
@@ -632,7 +628,7 @@ fn visit_journals(
     }
     let mut originals_physical: BTreeMap<String, u64> = BTreeMap::new();
     let mut originals_count: BTreeMap<String, usize> = BTreeMap::new();
-    let mut summary = JournalScanSummary::default();
+    let mut own_files = Vec::new();
     for (name, folder_hash, folder_path) in &owner_folders {
         for entry in entries(folder_path)? {
             if entry.path().extension().is_none_or(|e| e != "json") {
@@ -653,7 +649,7 @@ fn visit_journals(
                     .ok_or_else(|| invalid("Store byte limit exceeded"))?;
             }
             if own.is_some_and(|id| id == name) {
-                summary.own_files.push(OwnJournalFile {
+                own_files.push(OwnJournalFile {
                     id: entry
                         .file_name()
                         .to_string_lossy()
@@ -666,6 +662,50 @@ fn visit_journals(
             }
         }
     }
+    Ok((owner_folders, own_files))
+}
+/// Collects BLAKE3 pins for valid v2 journals while enforcing byte and entry limits per logical store.
+pub(super) fn collect_v2_pins(root: &Path) -> io::Result<BTreeMap<String, String>> {
+    let mut pins = BTreeMap::new();
+    if !root.join("state").try_exists()? {
+        return Ok(pins);
+    }
+    let (owner_folders, _) = preflight_state_folders(root, None, None, false)?;
+    for (name, _, folder_path) in owner_folders {
+        for entry in entries(&folder_path)? {
+            if entry.path().extension().is_none_or(|e| e != "json") {
+                continue;
+            }
+            let path = entry.path();
+            let Ok(bytes) = store_io::read_bounded(&path, super::file_reads::JOURNAL_MAX) else {
+                continue;
+            };
+            if !is_valid_v2_journal(&bytes, &name) {
+                continue;
+            }
+            let rel = relative_state_path(root, &path)?;
+            pins.insert(rel, blake3::hash(&bytes).to_hex().to_string());
+        }
+    }
+    Ok(pins)
+}
+/// Physical scan limits and accepted logical bytes are tracked separately per store so rejected
+/// or unpinned replacements never charge the logical total and discovery never shares one budget.
+/// A per-store metadata pass checks byte and entry limits before opening any journal file.
+fn visit_journals(
+    root: &Path,
+    store: Option<&str>,
+    own: Option<&str>,
+    trust: Option<&super::workspace_trust::LoadedTrust>,
+    mut on_verified: impl FnMut(&str, &[u8], Journal) -> io::Result<()>,
+    mut on_unreadable: impl FnMut(PathBuf, String, io::Error) -> io::Result<()>,
+) -> io::Result<JournalScanSummary> {
+    let (owner_folders, own_files) =
+        preflight_state_folders(root, store, own, super::file_reads::refreshing())?;
+    let mut summary = JournalScanSummary {
+        own_files,
+        ..JournalScanSummary::default()
+    };
     let mut logical_bytes: BTreeMap<String, u64> = BTreeMap::new();
     for (name, folder_hash, folder_path) in owner_folders {
         for entry in entries(&folder_path)? {
@@ -5118,6 +5158,51 @@ mod tests {
             !own_journal_paths(root.path(), &own, "all.json").is_empty(),
             "pending chunk preserved"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn enroll_allows_multiple_100mib_stores_and_rejects_single_over_limit_store() -> io::Result<()>
+    {
+        let root = tempfile::tempdir()?;
+        let own = DeviceSettings::load_in(root.path())?.id;
+        let payload = "x".repeat(3_900_000);
+        let stores = ["all.json", "projects.json", "companies.json"];
+        for store in stores {
+            for idx in 1u128..=26 {
+                write_journal(
+                    root.path(),
+                    &own,
+                    &format!("{idx:032x}"),
+                    store,
+                    vec![Change {
+                        key: vec!["checked".into(), format!("big-{idx}")],
+                        at: idx as u64,
+                        value: Some(json!(payload)),
+                    }],
+                );
+            }
+        }
+        let pins = super::super::workspace_trust::scan_v2_pins(root.path())?;
+        assert_eq!(pins.len(), 26 * 3);
+        let _ws = super::super::workspace_trust::enroll(root.path())?;
+        assert!(super::super::workspace_trust::is_enrolled(root.path())?);
+
+        let over = tempfile::tempdir()?;
+        let over_id = DeviceSettings::load_in(over.path())?.id;
+        let over_dir = over
+            .path()
+            .join("state")
+            .join(&over_id)
+            .join(hash(b"all.json"));
+        fs::create_dir_all(&over_dir)?;
+        for idx in 0..65 {
+            fs::File::create(over_dir.join(format!("large-{idx}.json")))?
+                .set_len(super::super::file_reads::JOURNAL_MAX)?;
+        }
+        let err = super::super::workspace_trust::enroll(over.path()).unwrap_err();
+        assert!(err.to_string().contains("Store byte limit"), "{err}");
+        assert!(!super::super::workspace_trust::is_enrolled(over.path())?);
         Ok(())
     }
 }

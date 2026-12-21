@@ -602,54 +602,9 @@ pub fn load_required(root: &Path) -> io::Result<LoadedTrust> {
     Ok(loaded)
 }
 
-/// Scans existing v2 journals within store bounds and pins only valid v2 files by BLAKE3 hash.
+/// Scans existing v2 journals within per-store bounds and pins only valid v2 files by BLAKE3 hash.
 pub fn scan_v2_pins(root: &Path) -> io::Result<BTreeMap<String, String>> {
-    let mut pins = BTreeMap::new();
-    let state_dir = root.join("state");
-    if !state_dir.try_exists()? {
-        return Ok(pins);
-    }
-    let (mut seen, mut total) = (0usize, 0u64);
-    for owner in super::file_reads::entries(&state_dir)? {
-        let name = owner.file_name().to_string_lossy().into_owned();
-        if !device::valid_id(&name) || !super::file_reads::directory(&owner.path()) {
-            continue;
-        }
-        for store_entry in super::file_reads::entries(&owner.path())? {
-            if !super::file_reads::directory(&store_entry.path()) {
-                continue;
-            }
-            for file in super::file_reads::entries(&store_entry.path())? {
-                if file.path().extension().is_none_or(|ext| ext != "json") {
-                    continue;
-                }
-                seen += 1;
-                if seen > super::file_reads::ENTRIES_MAX {
-                    return Err(invalid("v2 pin scan exceeded entry limit"));
-                }
-                let Ok(bytes) =
-                    store_io::read_bounded(&file.path(), super::file_reads::JOURNAL_MAX)
-                else {
-                    continue;
-                };
-                total = total
-                    .checked_add(bytes.len() as u64)
-                    .filter(|n| *n <= super::file_reads::STORE_MAX)
-                    .ok_or_else(|| invalid("v2 pin scan exceeded store byte limit"))?;
-                if !super::sync_state::is_valid_v2_journal(&bytes, &name) {
-                    continue;
-                }
-                let rel = file
-                    .path()
-                    .strip_prefix(root)
-                    .map_err(|_| invalid("Invalid v2 pin path"))?
-                    .to_string_lossy()
-                    .replace('\\', "/");
-                pins.insert(rel, blake3::hash(&bytes).to_hex().to_string());
-            }
-        }
-    }
-    Ok(pins)
+    super::sync_state::collect_v2_pins(root)
 }
 
 /// Opts this installation into a new unique workspace UUID with a signed roster and protected key.
