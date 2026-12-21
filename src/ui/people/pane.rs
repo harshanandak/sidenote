@@ -93,7 +93,7 @@ pub(super) fn short_day(date: NaiveDate, today: NaiveDate) -> String {
     match (today - date).num_days() {
         0 => "Today".to_string(),
         1 => "Yesterday".to_string(),
-        2..=7 => date.format("%a %-d").to_string(),
+        2..=7 => date.format("%a %-d %b").to_string(),
         _ if date.year() == today.year() => date.format("%-d %b").to_string(),
         _ => date.format("%-d %b %Y").to_string(),
     }
