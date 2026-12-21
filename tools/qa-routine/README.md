@@ -32,13 +32,14 @@ Options:
 - `--deadline SECS`: Total suite wall-clock deadline (default `120`).
 - `--step-deadline SECS`: Per-step process deadline (default `25`).
 - `--expect-note TEXT`: Expected substring in the saved and restarted Markdown note.
+- `--miss-query TEXT`: Non-matching search query used for the negative filtering control.
 - `--keep`: Keep the temporary directory on success (always kept on failure).
 
 ## Output
 
 Prints compact single-line JSON:
 
-- Success: `{"ok":true,"steps":13,"elapsed_s":55.94,"checks":{"log_scan":"stdout_stderr_and_sidenote_log","audio_capture":false},"failed":null}` (exit `0`).
+- Success: `{"ok":true,"steps":15,"elapsed_s":63.0,"checks":{"log_scan":"stdout_stderr_and_sidenote_log","audio_capture":false},"failed":null}` (exit `0`).
 - Failure: `{"ok":false,"step":"...","reason":"...","elapsed_s":...,"checks":{"log_scan":"stdout_stderr_and_sidenote_log","audio_capture":false},"artifacts":{"screenshot":"...","tree":"...","log":"...","app_log":"...","diagnostics":"..."}}` (exit `1`, or `124` on timeout).
 
 ## Coverage

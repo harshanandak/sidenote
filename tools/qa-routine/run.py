@@ -32,6 +32,7 @@ FIXTURE_MEETING_SRC = ROOT / "tools" / "ui-fixtures" / "screens" / "meetings" / 
 
 NOTE_V1_TOKEN = "QA_MD_TOKEN_V1"
 NOTE_V2_TOKEN = "QA_MD_TOKEN_V2"
+MISS_QUERY_DEFAULT = "QA_NO_MATCH_TOKEN_ZZZ"
 PROJECT_NAME = "QA Atlas Project"
 TASK_TITLE = "QA Followup Task"
 
@@ -402,6 +403,23 @@ def write_script(tmp_root: Path, name: str, events: list[dict[str, Any]]) -> Pat
     return path
 
 
+def search_input_text(tree: dict[str, Any]) -> str:
+    search_node = find_key(tree, "search")
+    if search_node is None:
+        return ""
+    search_path = search_node.get("path")
+    if isinstance(search_path, str) and search_path:
+        prefix = f"{search_path}/"
+        for el in elements_list(tree):
+            path = el.get("path")
+            if isinstance(path, str) and path.startswith(prefix) and el.get("role") == "textbox":
+                text = el.get("text")
+                if isinstance(text, str):
+                    return text
+    text = search_node.get("text")
+    return text if isinstance(text, str) else ""
+
+
 def find_project_id_in_tree(tree: dict[str, Any]) -> str | None:
     for el in elements_list(tree):
         key = el.get("key")
@@ -485,17 +503,100 @@ def run_suite(args: argparse.Namespace) -> dict[str, Any]:
             )
         done("02_note_create_edit")
 
-        # 3a. Restart and search via the actual search UI; assert a RESULT node distinct from query input
+        # 3a. Restart and verify search filtering: (a) baseline visible, (b) miss hides it, (c) token restores it
+        result_key = f"meeting-{FIXTURE_MEETING_ID}"
+        before_search_script = write_script(
+            tmp_root,
+            "03a_note_search_before",
+            [
+                {"t": 0.2, "type": "tap", "key": "nav-meetings"},
+                {"t": 0.6, "type": "mark", "name": "end"},
+            ],
+        )
+        before_tree, before_art, _ = run_step(
+            step="03a_note_search_before",
+            exe=args.exe,
+            tmp_root=tmp_root,
+            env=env,
+            script_path=before_search_script,
+            step_deadline=args.step_deadline,
+            total_deadline_at=total_deadline_at,
+        )
+        if find_key(before_tree, result_key) is None:
+            raise QaFailure(
+                "03a_note_search_before",
+                f"target meeting {result_key!r} not visible before search query",
+                artifacts=before_art,
+            )
+        done("03a_note_search_before")
+
+        miss_search_script = write_script(
+            tmp_root,
+            "03a_note_search_miss",
+            [
+                {"t": 0.2, "type": "tap", "key": "nav-meetings"},
+                {"t": 0.5, "type": "tap", "key": "search"},
+                {"t": 0.7, "paste": args.miss_query},
+                {"t": 1.0, "type": "mark", "name": "end"},
+            ],
+        )
+        miss_tree, miss_art, _ = run_step(
+            step="03a_note_search_miss",
+            exe=args.exe,
+            tmp_root=tmp_root,
+            env=env,
+            script_path=miss_search_script,
+            step_deadline=args.step_deadline,
+            total_deadline_at=total_deadline_at,
+        )
+        miss_input = search_input_text(miss_tree)
+        if args.miss_query not in miss_input:
+            raise QaFailure(
+                "03a_note_search_miss",
+                f"non-matching query {args.miss_query!r} not present in search input (got {miss_input!r})",
+                artifacts=miss_art,
+            )
+        if find_key(miss_tree, result_key) is not None:
+            raise QaFailure(
+                "03a_note_search_miss",
+                f"search did not filter out {result_key!r} for non-matching query {args.miss_query!r}",
+                artifacts=miss_art,
+            )
+        done("03a_note_search_miss")
+
+        match_search_script = write_script(
+            tmp_root,
+            "03a_note_search_results",
+            [
+                {"t": 0.2, "type": "tap", "key": "nav-meetings"},
+                {"t": 0.5, "type": "tap", "key": "search"},
+                {"t": 0.7, "paste": args.expect_note},
+                {"t": 1.1, "type": "mark", "name": "end"},
+            ],
+        )
         search_tree, search_art, _ = run_step(
             step="03a_note_search_results",
             exe=args.exe,
             tmp_root=tmp_root,
             env=env,
-            script_path=SCRIPTS_DIR / "03_note_restart_search.json",
+            script_path=match_search_script,
             step_deadline=args.step_deadline,
             total_deadline_at=total_deadline_at,
         )
-        result_key = f"meeting-{FIXTURE_MEETING_ID}"
+        search_node = find_key(search_tree, "search")
+        if search_node is None:
+            raise QaFailure(
+                "03a_note_search_results",
+                "search input box missing from search results tree",
+                artifacts=search_art,
+            )
+        match_input = search_input_text(search_tree)
+        if args.expect_note not in match_input:
+            raise QaFailure(
+                "03a_note_search_results",
+                f"expected query {args.expect_note!r} not present in search input (got {match_input!r})",
+                artifacts=search_art,
+            )
         result_node = find_key(search_tree, result_key)
         if result_node is None:
             raise QaFailure(
@@ -503,13 +604,9 @@ def run_suite(args: argparse.Namespace) -> dict[str, Any]:
                 f"search UI did not return expected result row {result_key!r}",
                 artifacts=search_art,
             )
-        if find_key(search_tree, "search") is None:
-            raise QaFailure(
-                "03a_note_search_results",
-                "search input box missing from search results tree",
-                artifacts=search_art,
-            )
-        if result_node is find_key(search_tree, "search"):
+        search_path = search_node.get("path") or ""
+        result_path = result_node.get("path") or ""
+        if result_node is search_node or (search_path and result_path.startswith(f"{search_path}/")):
             raise QaFailure(
                 "03a_note_search_results",
                 "search result node must be distinct from the query input",
@@ -834,6 +931,7 @@ def main() -> int:
     parser.add_argument("--deadline", type=float, default=120.0, help="Total suite deadline in seconds")
     parser.add_argument("--step-deadline", type=float, default=25.0, help="Per-step deadline in seconds")
     parser.add_argument("--expect-note", default=NOTE_V2_TOKEN, help="Expected token in persisted note")
+    parser.add_argument("--miss-query", default=MISS_QUERY_DEFAULT, help="Non-matching query for negative search control")
     parser.add_argument("--keep", action="store_true", help="Keep temp directory on success")
     args = parser.parse_args()
 
