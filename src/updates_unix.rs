@@ -1,6 +1,9 @@
 use super::ActivityKind;
 pub use crate::update_state::{CheckRequest, ListenerStatus, Phase, Status};
-use std::{fs::File, io};
+use std::io;
+pub struct ListenerLock {
+    _guard: crate::core::store_io::LockGuard,
+}
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub struct ActivityGuard;
 impl ActivityGuard {
@@ -10,8 +13,9 @@ impl ActivityGuard {
 pub fn activity(_: ActivityKind) -> io::Result<Option<ActivityGuard>> {
     Ok(None)
 }
-pub fn listener_lock() -> io::Result<Option<File>> {
-    crate::core::store_io::lock(&crate::core::state_dir().join("local/service.lock")).map(Some)
+pub fn listener_lock() -> io::Result<Option<ListenerLock>> {
+    crate::core::store_io::lock(&crate::core::state_dir().join("local/service.lock"))
+        .map(|_guard| Some(ListenerLock { _guard }))
 }
 pub fn listener_stopping() -> bool {
     listener_stop_source().is_some()
