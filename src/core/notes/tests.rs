@@ -2139,7 +2139,7 @@ fn resume_while_notes_are_queued_keeps_the_requested_snapshot() {
 mod edited_summary;
 
 #[test]
-fn transient_job_read_error_defers_then_quarantines_past_bound() {
+fn transient_job_read_error_skips_then_recovers_while_parse_error_quarantines() {
     let root = Temp::new();
     meeting(&root.0, PRIVATE);
     let s = settings_fixture();
@@ -2159,41 +2159,58 @@ fn transient_job_read_error_defers_then_quarantines_past_bound() {
     };
 
     queue::JOB_READ_ERROR.set(Some(std::io::ErrorKind::Interrupted));
-    let before = chrono::Utc::now().timestamp_millis();
     let mut fake = Fake::new(vec![]);
     drain(&root.0, &s, &mut fake);
-    let after = chrono::Utc::now().timestamp_millis();
     assert!(path.exists());
     assert_eq!(quarantined_count(), 0);
-    let first_due = queue::read_deferral_next_try(&root.0, ID).unwrap();
-    assert!((before + 15 * 60_000..=after + 15 * 60_000).contains(&first_due));
+    let skipped = queue::read(&root.0, ID).unwrap().unwrap();
+    assert_eq!(skipped.state, JobState::Queued);
 
-    queue::JOB_READ_ERROR.set(Some(std::io::ErrorKind::Interrupted));
+    let mut fake = Fake::new(vec![Ok(summary()), Ok(sorted())]);
     drain(&root.0, &s, &mut fake);
+    let done = queue::read(&root.0, ID).unwrap().unwrap();
+    assert!(matches!(done.state, JobState::Done { .. }));
+    assert_eq!(quarantined_count(), 0);
+
+    let bad_root = Temp::new();
+    let bad_path = queue::job_path(&bad_root.0, ID);
+    fs::create_dir_all(bad_path.parent().unwrap()).unwrap();
+    fs::write(&bad_path, "{not json").unwrap();
+    let mut fake = Fake::new(vec![]);
+    drain(&bad_root.0, &s, &mut fake);
+    assert!(!bad_path.exists());
+    let bad_quarantined = fs::read_dir(bad_path.parent().unwrap())
+        .unwrap()
+        .flatten()
+        .filter(|entry| {
+            entry
+                .path()
+                .extension()
+                .is_some_and(|ext| ext == "quarantined")
+        })
+        .count();
+    assert_eq!(bad_quarantined, 1);
+}
+
+#[test]
+fn next_retry_at_includes_transiently_deferred_job() {
+    let root = Temp::new();
+    meeting(&root.0, PRIVATE);
+    let s = settings_fixture();
+    enqueue(&root.0, &s, None);
+    queue::PROCESS_ERROR.set(Some(std::io::ErrorKind::Interrupted));
+    let mut fake = Fake::new(vec![]);
+    drain(&root.0, &s, &mut fake);
+    let job = queue::read(&root.0, ID).unwrap().unwrap();
+    assert_eq!(job.state, JobState::Queued);
+    assert_eq!(job.transient_deferrals, 1);
+    let due = job.next_try_at.unwrap();
+    assert_eq!(queue::next_retry_at(&root.0, due - 1), Some(due));
+    assert_eq!(queue::next_retry_at(&root.0, due), Some(due));
     assert_eq!(
-        queue::JOB_READ_ERROR.take(),
-        Some(std::io::ErrorKind::Interrupted)
+        queue::next_retry_at(&root.0, due + 1_000),
+        Some(due + 1_000)
     );
-    assert_eq!(queue::read_deferral_next_try(&root.0, ID), Some(first_due));
-    assert!(path.exists());
-    assert_eq!(quarantined_count(), 0);
-
-    queue::set_read_deferral_due(&root.0, ID, 0);
-    queue::JOB_READ_ERROR.set(Some(std::io::ErrorKind::TimedOut));
-    let before = chrono::Utc::now().timestamp_millis();
-    drain(&root.0, &s, &mut fake);
-    let after = chrono::Utc::now().timestamp_millis();
-    assert!(path.exists());
-    assert_eq!(quarantined_count(), 0);
-    let second_due = queue::read_deferral_next_try(&root.0, ID).unwrap();
-    assert!((before + 60 * 60_000..=after + 60 * 60_000).contains(&second_due));
-
-    queue::set_read_deferral_due(&root.0, ID, 0);
-    queue::JOB_READ_ERROR.set(Some(std::io::ErrorKind::Interrupted));
-    drain(&root.0, &s, &mut fake);
-    assert!(!path.exists());
-    assert_eq!(quarantined_count(), 1);
-    assert_eq!(queue::read_deferral_next_try(&root.0, ID), None);
 }
 
 #[test]

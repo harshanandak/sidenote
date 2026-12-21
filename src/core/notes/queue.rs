@@ -443,66 +443,6 @@ pub(super) fn job_owned(root: &Path, id: &str) -> io::Result<bool> {
         result => result.map(|_| false),
     }
 }
-#[derive(Default)]
-struct ReadDeferrals {
-    entries: BTreeMap<(PathBuf, String), (u32, i64)>,
-}
-fn read_deferrals() -> &'static Mutex<ReadDeferrals> {
-    static DEFERRALS: OnceLock<Mutex<ReadDeferrals>> = OnceLock::new();
-    DEFERRALS.get_or_init(Default::default)
-}
-fn read_deferred_until(root: &Path, id: &str, time: i64) -> bool {
-    let cache = read_deferrals()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    cache
-        .entries
-        .get(&(root.to_owned(), id.to_owned()))
-        .is_some_and(|&(_, next_try_at)| next_try_at > time)
-}
-fn defer_read(root: &Path, id: &str, time: i64) -> Option<i64> {
-    let mut cache = read_deferrals()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let key = (root.to_owned(), id.to_owned());
-    let attempts = cache
-        .entries
-        .get(&key)
-        .map_or(0, |&(count, _)| count)
-        .saturating_add(1);
-    if let Some(delay) = backend_retry_delay(attempts) {
-        let next_try_at = time.saturating_add(delay);
-        cache.entries.insert(key, (attempts, next_try_at));
-        Some(next_try_at)
-    } else {
-        cache.entries.remove(&key);
-        None
-    }
-}
-fn clear_read_deferral(root: &Path, id: &str) {
-    let mut cache = read_deferrals()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    cache.entries.remove(&(root.to_owned(), id.to_owned()));
-}
-#[cfg(test)]
-pub(super) fn read_deferral_next_try(root: &Path, id: &str) -> Option<i64> {
-    read_deferrals()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .entries
-        .get(&(root.to_owned(), id.to_owned()))
-        .map(|&(_, next_try_at)| next_try_at)
-}
-#[cfg(test)]
-pub(super) fn set_read_deferral_due(root: &Path, id: &str, due_ms: i64) {
-    let mut cache = read_deferrals()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let Some(entry) = cache.entries.get_mut(&(root.to_owned(), id.to_owned())) {
-        entry.1 = due_ms;
-    }
-}
 #[cfg(test)]
 thread_local! {
     pub(super) static JOB_READ_ERROR: std::cell::Cell<Option<io::ErrorKind>> =
@@ -1781,15 +1721,7 @@ pub(super) fn drain_locked(
             if !valid_id(id) || suppressed.contains(id) || deferred.contains(id) {
                 continue;
             }
-            if read_deferred_until(root, id, now()) {
-                deferred.insert(id.to_owned());
-                continue;
-            }
-            let scheduled = scheduled_job(root, id);
-            if scheduled.is_ok() {
-                clear_read_deferral(root, id);
-            }
-            match scheduled {
+            match scheduled_job(root, id) {
                 Ok(Some(job)) if job.ready(now(), root) => {
                     if job_input(root, meetings, id, &job, false)?.is_some() {
                         ready.push(id.to_owned());
@@ -1804,12 +1736,11 @@ pub(super) fn drain_locked(
                     missing.push(id.to_owned())
                 }
                 Err(error) => {
-                    if transient_io(&error) && defer_read(root, id, now()).is_some() {
-                        let _ = log(root, id, "unreadable job temporarily unavailable; deferred");
+                    if transient_io(&error) {
+                        let _ = log(root, id, "unreadable job temporarily unavailable; skipped");
                         deferred.insert(id.to_owned());
                         continue;
                     }
-                    clear_read_deferral(root, id);
                     let Some(_recycle) = core::meeting_delete::claim_write(root, id)? else {
                         continue;
                     };
@@ -2189,6 +2120,9 @@ pub(crate) fn next_retry_at(root: &Path, time: i64) -> Option<i64> {
             JobState::Queued | JobState::Running | JobState::InputBlocked
                 if job.message == WAITING_FOR_TRANSCRIPT =>
             {
+                job.next_try_at.map(|at| at.max(time))
+            }
+            JobState::Queued if job.transient_deferrals > 0 => {
                 job.next_try_at.map(|at| at.max(time))
             }
             _ => None,
