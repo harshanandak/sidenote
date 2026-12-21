@@ -12,3 +12,7 @@ be0fe9fc6e2f6db44b1c3ee503b0c8bcda310bb1 = { pr = 3316, status = "ported", note 
 5f009c91640a81c1442cc560d1c3a8433e5c8c58 = { pr = 3885, status = "ported", note = "fix(transcription): drop Norwegian Whisper subtitle credits (#3883) (#3885)" }
 1c821a53cc639c2291d43cd7d50f6f1aa537a011 = { pr = 3891, status = "skipped", note = "session.rs already holds and decodes again while the joined text still ends in a question mark" }
 b8c538f81349583cc2b8ccc72a35692011a74c99 = { pr = 4107, status = "skipped", note = "Extends a Lab Sidenote never ported to Hex's Windows dictation loop; Sidenote has no dictation of its own" }
+6554fa9f09ff81723c957d45d0210f3101ecc3fb = { pr = 4142, status = "skipped", note = "Speaker diarization and resegmentation are Hex internals not ported here; SideNote only consumes the resulting speaker timing and labels" }
+348ae39e87df45aac808ca6317e5a9f9b75da1b8 = { pr = 4174, status = "ported", note = "Ported as a Vulkan preflight in sidenote-asr; zero-GPU or loader errors choose CPU before ggml registration or enumeration" }
+4347630ce9a8dedbd46489fdecd42be4d48c23ca = { pr = 4239, status = "ported", note = "Already present: AsrEngine::load_on performs one warm-up and never loads a second CPU benchmarking copy" }
+d799f93842a081bb4bfdd41639565fd46511c81d = { pr = 4240, status = "skipped", note = "SideNote has no Hex dictation engine or Free memory when idle worker; unload-idle is only cataloged as an upstream Hex integration setting" }
