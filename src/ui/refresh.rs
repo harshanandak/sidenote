@@ -632,7 +632,14 @@ fn walk_checked(path: &Path, out: &mut Metadata, depth: usize, watched: Option<&
                 .is_some_and(|e| matches!(e.to_str(), Some("json" | "md" | "ndjson")))
                 || path
                     .file_name()
-                    .is_some_and(|n| n == "sidenote-part-baselines.bin"))
+                    .is_some_and(|n| n == "sidenote-part-baselines.bin")
+                || (path.extension().is_some_and(|e| e == "blob")
+                    && path.parent().and_then(Path::parent).is_some_and(|dir| {
+                        dir.file_name().is_some_and(|name| name == "retained-v1")
+                            && dir.parent().is_some_and(|state| {
+                                state.file_name().is_some_and(|n| n == "state")
+                            })
+                    })))
         {
             out.files.push((path, m.len(), m.modified().ok()));
         } else if !m.is_file() {
