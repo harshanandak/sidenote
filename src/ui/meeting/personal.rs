@@ -141,8 +141,6 @@ pub(in crate::ui) fn finish(s: &mut State, msg: ResultMsg) {
         }
         ResultMsg::Saved(Ok((folder, text))) => {
             *e = Editor::default();
-            // Match core::live::read_notes_for_adoption normalization so the open
-            // view updates immediately (including in headless runs where scan_tx is None).
             let notes = text.strip_prefix('\u{FEFF}').unwrap_or(&text).trim();
             for meeting in &mut s.meetings {
                 if meeting.folder == folder {
