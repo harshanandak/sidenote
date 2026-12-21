@@ -4471,10 +4471,10 @@ mod tests {
         Ok(())
     }
 
-    /// Pins the documented limitation: a revoked device compacting before learning of
-    /// revocation causes peers to lose its pre-revoke history.
+    /// Ensures pinned pre-revoke history survives when a revoked device compacts before learning
+    /// of its revocation, while post-pin unpinned writes remain ignored.
     #[test]
-    fn revoked_device_compacting_before_learning_revocation_loses_pre_revoke_history()
+    fn revoked_device_compacting_before_learning_revocation_keeps_pre_revoke_history()
     -> io::Result<()> {
         use super::super::workspace_trust as wt;
         let (a, b) = (tempfile::tempdir()?, tempfile::tempdir()?);
@@ -4524,7 +4524,10 @@ mod tests {
         copy_tree(&b.path().join("state").join(&b_id), &a_device_state)?;
 
         let after = read_view(a.path(), "all.json", &a_id)?;
-        assert!(!after.items.contains_key(&key));
+        assert_eq!(
+            after.items.get(&key).and_then(|r| r.value.as_ref()),
+            Some(&json!("pre-revoke"))
+        );
         assert!(
             !after
                 .items
