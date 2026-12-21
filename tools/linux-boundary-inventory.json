@@ -299,13 +299,13 @@
 
   "src/core/notes/partial.rs": "6b9a7a2e36a0f581dd34f422aa76d53cc1898299b8f3637a43b8d130e057f38f",
 
-  "src/core/notes/queue.rs": "10cb823a916b92e7752359ed208259268827d0028e60cd3997311cd98001f257",
+  "src/core/notes/queue.rs": "31d196f8e2e7c6039c4d47c12ce9efa035d4efd19a56d289be606a1853bcd25a",
 
   "src/core/notes/source.rs": "9d8254ca385ca626605954802ef193781b6d0c2f31193b997d828ae99a8c3a84",
 
   "src/core/notes/status_detail.rs": "26adca34398d89de3ae74de45b8e4341e2107c0253fd3ec16491eb797376b48b",
 
-  "src/core/notes/tests.rs": "ac2168777f28d7d76051e2c0e07e3487400b62dab975e924fc17257099682975",
+  "src/core/notes/tests.rs": "7769d90fbb4bf51b3eec3c96455d1997813f56b4eea4fa4956f870f63a661928",
 
   "src/core/notes/tests/admission.rs": "772ffa21d5963393d6f748c0d05301d1849478638b3c99e6e5a831282f9ac355",
 

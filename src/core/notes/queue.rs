@@ -13,7 +13,7 @@ use crate::core::{self, agent_instructions::Agent, file_reads, store_io};
 use crate::platform::CommandExt;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, BTreeSet, HashSet},
+    collections::{BTreeMap, HashSet},
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
@@ -73,86 +73,6 @@ fn transient_io(error: &io::Error) -> bool {
         || (cfg!(windows) && matches!(error.raw_os_error(), Some(5)))
 }
 const TRANSIENT_DEFER_MESSAGE: &str = "local notes data temporarily unavailable; deferred";
-const TRANSIENT_WAKE_FILE: &str = "transient-retry.json";
-
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
-struct TransientReadRetry {
-    failures: u32,
-    next_at: i64,
-}
-type TransientReadRetries = BTreeMap<String, TransientReadRetry>;
-
-fn transient_wake_path(root: &Path) -> PathBuf {
-    jobs(root).join(TRANSIENT_WAKE_FILE)
-}
-fn read_transient_retries(root: &Path) -> TransientReadRetries {
-    store_io::read_bounded(&transient_wake_path(root), file_reads::JOURNAL_MAX)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default()
-}
-fn clear_transient_wake(root: &Path) {
-    let _ = fs::remove_file(transient_wake_path(root));
-}
-fn write_transient_retries(root: &Path, retries: &TransientReadRetries) {
-    if retries.is_empty() {
-        clear_transient_wake(root);
-    } else {
-        let _ = store_io::write(&transient_wake_path(root), retries);
-    }
-}
-fn transient_retry_job_live(job: &Job) -> bool {
-    matches!(
-        job.state,
-        JobState::Queued | JobState::Running | JobState::InputBlocked | JobState::HelperMissing
-    ) || matches!(
-        job.state,
-        JobState::BackendError {
-            next_try_ms: Some(_),
-            ..
-        }
-    )
-}
-fn live_transient_retries(root: &Path, suppressed: &BTreeSet<String>) -> TransientReadRetries {
-    let mut retries = read_transient_retries(root);
-    retries.retain(|id, _| {
-        valid_id(id)
-            && !suppressed.contains(id)
-            && match scheduled_job(root, id) {
-                Ok(Some(job)) => transient_retry_job_live(&job),
-                Ok(None) => false,
-                Err(_) => true,
-            }
-    });
-    retries
-}
-fn prune_transient_retries_locked(
-    root: &Path,
-    suppressed: &BTreeSet<String>,
-) -> TransientReadRetries {
-    let mut retries = read_transient_retries(root);
-    if retries.is_empty() {
-        if transient_wake_path(root).exists() {
-            clear_transient_wake(root);
-        }
-        return retries;
-    }
-    let before = retries.len();
-    retries.retain(|id, _| {
-        valid_id(id)
-            && !suppressed.contains(id)
-            && match scheduled_job(root, id) {
-                Ok(Some(job)) => transient_retry_job_live(&job),
-                Ok(None) => false,
-                Err(_) => true,
-            }
-    });
-    if retries.len() != before {
-        write_transient_retries(root, &retries);
-    }
-    retries
-}
-
 impl Job {
     fn new(request: Option<Request>, settings: &NotesSettings) -> Self {
         Self {
@@ -524,8 +444,6 @@ pub(super) fn job_owned(root: &Path, id: &str) -> io::Result<bool> {
 }
 #[cfg(test)]
 thread_local! {
-    pub(super) static JOB_READ_ERROR: std::cell::Cell<Option<io::ErrorKind>> =
-        const { std::cell::Cell::new(None) };
     pub(super) static PROCESS_ERROR: std::cell::Cell<Option<io::ErrorKind>> =
         const { std::cell::Cell::new(None) };
     pub(super) static AFTER_PUBLISH_ERROR: std::cell::Cell<Option<io::ErrorKind>> =
@@ -593,10 +511,6 @@ fn scheduled_job(root: &Path, id: &str) -> io::Result<Option<Arc<Job>>> {
         return Ok(Some(job.clone()));
     }
     cache.jobs.remove(id);
-    #[cfg(test)]
-    if let Some(kind) = JOB_READ_ERROR.take() {
-        return Err(io::Error::from(kind));
-    }
     let job = read(root, id)?.map(Arc::new);
     if let Some(job) = &job
         && job_stamp(&path).is_ok_and(|after| after == before)
@@ -1794,7 +1708,6 @@ pub(super) fn drain_locked(
         let mut missing = Vec::new();
         let suppressed = core::meeting_delete::suppressed_ids(root)?;
         store_io::reject_reparse(&jobs(root))?;
-        let mut transient_retries = prune_transient_retries_locked(root, &suppressed);
         for entry in fs::read_dir(jobs(root))? {
             let entry = entry?;
             let path = entry.path();
@@ -1807,18 +1720,7 @@ pub(super) fn drain_locked(
             if !valid_id(id) || suppressed.contains(id) || deferred.contains(id) {
                 continue;
             }
-            if transient_retries
-                .get(id)
-                .is_some_and(|retry| retry.next_at > now())
-            {
-                deferred.insert(id.to_owned());
-                continue;
-            }
-            let scheduled = scheduled_job(root, id);
-            if matches!(&scheduled, Ok(Some(_))) && transient_retries.remove(id).is_some() {
-                write_transient_retries(root, &transient_retries);
-            }
-            match scheduled {
+            match scheduled_job(root, id) {
                 Ok(Some(job)) if job.ready(now(), root) => {
                     if job_input(root, meetings, id, &job, false)?.is_some() {
                         ready.push(id.to_owned());
@@ -1832,29 +1734,7 @@ pub(super) fn drain_locked(
                 {
                     missing.push(id.to_owned())
                 }
-                Err(error) => {
-                    if transient_io(&error) {
-                        let failures = transient_retries
-                            .get(id)
-                            .map_or(1, |retry| retry.failures.saturating_add(1));
-                        if let Some(delay) = backend_retry_delay(failures) {
-                            transient_retries.insert(
-                                id.to_owned(),
-                                TransientReadRetry {
-                                    failures,
-                                    next_at: now().saturating_add(delay),
-                                },
-                            );
-                            write_transient_retries(root, &transient_retries);
-                            let _ =
-                                log(root, id, "unreadable job temporarily unavailable; skipped");
-                            deferred.insert(id.to_owned());
-                            continue;
-                        }
-                    }
-                    if transient_retries.remove(id).is_some() {
-                        write_transient_retries(root, &transient_retries);
-                    }
+                Err(_) => {
                     let Some(_recycle) = core::meeting_delete::claim_write(root, id)? else {
                         continue;
                     };
@@ -2247,10 +2127,6 @@ pub(crate) fn next_retry_at(root: &Path, time: i64) -> Option<i64> {
         if let Some(at) = due {
             earliest = Some(earliest.map_or(at, |prev| prev.min(at)));
         }
-    }
-    for retry in live_transient_retries(root, &suppressed).values() {
-        let due = retry.next_at.max(time);
-        earliest = Some(earliest.map_or(due, |prev| prev.min(due)));
     }
     earliest
 }
