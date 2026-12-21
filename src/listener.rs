@@ -860,7 +860,7 @@ pub(crate) fn watch_update_stop() {
     });
 }
 
-pub(crate) fn acquire_lock() -> io::Result<Option<fs::File>> {
+pub(crate) fn acquire_lock() -> io::Result<Option<crate::updates::ListenerLock>> {
     retry_lock(crate::updates::listener_lock, std::thread::sleep, 30)
 }
 fn retry_lock<T>(
@@ -903,7 +903,7 @@ pub(crate) fn overlay_startup_fixture() -> bool {
     std::env::var_os("SIDENOTE_TEST_OVERLAY_STARTUP").is_some()
 }
 
-fn listener_startup() -> (Option<fs::File>, bool) {
+fn listener_startup() -> (Option<crate::updates::ListenerLock>, bool) {
     let instance = match acquire_lock() {
         Ok(lock) => lock,
         Err(error) => {

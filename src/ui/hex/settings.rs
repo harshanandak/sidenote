@@ -2976,7 +2976,15 @@ fn privacy(s: &State, k: &Kit, p: Palette) -> El {
     ai_notes::section(s, k, p, ai_notes::Part::Privacy)
 }
 
-fn body(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>, page: Page, tab: usize) -> El {
+fn body(
+    s: &State,
+    k: &Kit,
+    p: Palette,
+    system_dark: bool,
+    layer: &mut Vec<El>,
+    page: Page,
+    tab: usize,
+) -> El {
     match (page, tab) {
         (Page::Experimental, _) => col().w_full().mt(18.0).child(
             panel(p).children(AppFeature::EXPERIMENTAL.into_iter().map(|test| {
@@ -3120,7 +3128,7 @@ fn body(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>, page: Page, tab: us
             .children(hex_import_card(p)),
         (Page::Appearance, _) => col()
             .w_full()
-            .child(appearance::mode_picker(s, p))
+            .child(appearance::mode_picker(s, p, system_dark))
             .child(card(
                 "Hex · Preferences",
                 hex_rows(s, k, p, layer, page, tab, false),
@@ -3256,9 +3264,9 @@ pub fn pane(
     s: &State,
     k: &Kit,
     p: Palette,
-    _narrow: bool,
     sidebar_k: &Kit,
     sidebar_p: Palette,
+    system_dark: bool,
     layer: &mut Vec<El>,
 ) -> El {
     let (page, tab) = active(s);
@@ -3296,7 +3304,7 @@ pub fn pane(
     if let Some(problem) = &s.feature_error {
         doc = doc.child(roles::SMALL.wrap(problem, p.warn).role("alert"));
     }
-    doc = doc.child(body(s, k, p, layer, page, tab));
+    doc = doc.child(body(s, k, p, system_dark, layer, page, tab));
     if drawer {
         let top = Some(crate::ui::TITLEBAR_H);
         layer.push(
@@ -4691,6 +4699,10 @@ pub(in crate::ui) mod tests {
             assert!(rt.find("sidenote-theme-options").is_some());
             assert_appearance(&mut rt, false, 2, true);
         }
+        let mut rt = appearance_runtime(root.path(), (1280.0, 800.0));
+        rt.set_system_dark(true);
+        tap_appearance(&mut rt, "theme-mode-light");
+        assert_appearance(&mut rt, false, 0, true);
         isolated_process::acknowledge_pass();
     }
 
@@ -4735,6 +4747,7 @@ pub(in crate::ui) mod tests {
 
     fn assert_appearance(rt: &mut rune::Runtime<State>, dark: bool, selected: usize, docked: bool) {
         settle_appearance(rt);
+        let system_dark = rt.env().system_dark;
         let palette = crate::ui::theme::palette(dark);
         let elements = rt.elements();
         let element = |key: &str| {
@@ -4763,7 +4776,7 @@ pub(in crate::ui) mod tests {
         for (index, key, label, preview_dark) in [
             (0, "theme-mode-light", "Light", false),
             (1, "theme-mode-dark", "Dark", true),
-            (2, "theme-mode-system", "Match Windows", dark),
+            (2, "theme-mode-system", "Match Windows", system_dark),
         ] {
             let radio = element(key);
             assert_eq!(radio.role, "radio");

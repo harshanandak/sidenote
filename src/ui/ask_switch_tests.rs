@@ -8640,13 +8640,11 @@ fn meeting_header_matches_design_spacing() {
     let facts = rect("meeting-facts-row");
     assert_eq!(view.rect[1] - (facts[1] + facts[3]), 14.0);
     assert_eq!((view.rect[3], view.radius), (28.0, 9.0));
-    for (i, key) in ["segment0", "segment1", "meeting-transcript"]
-        .into_iter()
-        .enumerate()
-    {
+    for (i, key) in [(0, "segment0"), (2, "meeting-transcript")] {
         let label = rect(&format!("meeting-view-label-{i}"));
         assert!((rect(key)[2] - label[2] - 24.0).abs() < 0.01, "{key}");
     }
+    assert!(rt.find("segment1").is_none());
     let more = format!("more-meeting-{MEETING}-button");
     assert_eq!(rect(&more)[1] - rect("meeting-title")[1], 2.0);
     let controls = rect("meeting-controls");
