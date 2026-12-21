@@ -113,7 +113,23 @@ fn transient_retry_job_live(job: &Job) -> bool {
         }
     )
 }
-fn prune_transient_retries(root: &Path, suppressed: &BTreeSet<String>) -> TransientReadRetries {
+fn live_transient_retries(root: &Path, suppressed: &BTreeSet<String>) -> TransientReadRetries {
+    let mut retries = read_transient_retries(root);
+    retries.retain(|id, _| {
+        valid_id(id)
+            && !suppressed.contains(id)
+            && match scheduled_job(root, id) {
+                Ok(Some(job)) => transient_retry_job_live(&job),
+                Ok(None) => false,
+                Err(_) => true,
+            }
+    });
+    retries
+}
+fn prune_transient_retries_locked(
+    root: &Path,
+    suppressed: &BTreeSet<String>,
+) -> TransientReadRetries {
     let mut retries = read_transient_retries(root);
     if retries.is_empty() {
         if transient_wake_path(root).exists() {
@@ -121,21 +137,17 @@ fn prune_transient_retries(root: &Path, suppressed: &BTreeSet<String>) -> Transi
         }
         return retries;
     }
-    let mut changed = false;
-    for id in retries.keys().cloned().collect::<Vec<_>>() {
-        let drop = !valid_id(&id)
-            || suppressed.contains(&id)
-            || match scheduled_job(root, &id) {
-                Ok(Some(job)) => !transient_retry_job_live(&job),
-                Ok(None) => true,
-                Err(_) => false,
-            };
-        if drop {
-            retries.remove(&id);
-            changed = true;
-        }
-    }
-    if changed {
+    let before = retries.len();
+    retries.retain(|id, _| {
+        valid_id(id)
+            && !suppressed.contains(id)
+            && match scheduled_job(root, id) {
+                Ok(Some(job)) => transient_retry_job_live(&job),
+                Ok(None) => false,
+                Err(_) => true,
+            }
+    });
+    if retries.len() != before {
         write_transient_retries(root, &retries);
     }
     retries
@@ -1782,7 +1794,7 @@ pub(super) fn drain_locked(
         let mut missing = Vec::new();
         let suppressed = core::meeting_delete::suppressed_ids(root)?;
         store_io::reject_reparse(&jobs(root))?;
-        let mut transient_retries = read_transient_retries(root);
+        let mut transient_retries = prune_transient_retries_locked(root, &suppressed);
         for entry in fs::read_dir(jobs(root))? {
             let entry = entry?;
             let path = entry.path();
@@ -2236,7 +2248,7 @@ pub(crate) fn next_retry_at(root: &Path, time: i64) -> Option<i64> {
             earliest = Some(earliest.map_or(at, |prev| prev.min(at)));
         }
     }
-    for retry in prune_transient_retries(root, &suppressed).values() {
+    for retry in live_transient_retries(root, &suppressed).values() {
         let due = retry.next_at.max(time);
         earliest = Some(earliest.map_or(due, |prev| prev.min(due)));
     }

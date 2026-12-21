@@ -2259,6 +2259,7 @@ fn transient_retry_entry_is_pruned_for_terminal_or_deleted_jobs() {
         drain(&root.0, &s, &mut fake);
         let marker = transient_retry_path(&root.0);
         assert!(marker.is_file());
+        let before_bytes = fs::read(&marker).unwrap();
 
         if terminal {
             let mut job = queue::read(&root.0, ID).unwrap().unwrap();
@@ -2273,6 +2274,10 @@ fn transient_retry_entry_is_pruned_for_terminal_or_deleted_jobs() {
 
         let time = chrono::Utc::now().timestamp_millis();
         assert_eq!(queue::next_retry_at(&root.0, time), None);
+        assert_eq!(fs::read(&marker).unwrap(), before_bytes);
+
+        let mut fake = Fake::new(vec![]);
+        drain(&root.0, &s, &mut fake);
         assert!(!marker.exists());
     }
 }
