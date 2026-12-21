@@ -2960,7 +2960,7 @@ pub fn recording_start(s: &State) -> Option<(chrono::DateTime<chrono::Local>, bo
     ))
 }
 
-const LINUX_OFF: &str = "Recording is not available on Linux yet.";
+const LINUX_OFF: &str = super::updates::LISTENER_UNSUPPORTED_LINUX;
 /// Matches the live page's fact for a recording whose state is not known yet.
 const CHECKING_RECORDING: &str = "Checking the recording\u{2026}";
 pub(super) const CHECKING: &str = RecorderState::SettingUp.label();
@@ -3924,10 +3924,12 @@ pub(super) mod notes_stop_tests {
             (recorder_color(restart, p), restart.label().into())
         );
         assert_eq!(page_note(&s).as_deref(), Some(restart.guidance()));
-        assert_eq!(
-            start_block_reason(&s),
-            Some(crate::ui::updates::LISTENER_DOWN)
-        );
+        let start_reason = if cfg!(target_os = "linux") {
+            LINUX_OFF
+        } else {
+            crate::ui::updates::LISTENER_DOWN
+        };
+        assert_eq!(start_block_reason(&s), Some(start_reason));
         assert_eq!(stop_blocked(&s), Some(restart.guidance()));
     }
 
@@ -3945,7 +3947,9 @@ pub(super) mod notes_stop_tests {
 
     #[test]
     fn listener_down_follows_the_self_heal_budget() {
-        use crate::ui::updates::{LISTENER_DOWN, LISTENER_HEAL_STARTING, listener_start_blocked};
+        use crate::ui::updates::{
+            LISTENER_DOWN, LISTENER_HEAL_STARTING, listener_start_blocked_for_platform,
+        };
         let restart = if cfg!(target_os = "linux") {
             RecorderState::NeedsAttention(RecorderAction::Unavailable)
         } else {
@@ -3959,20 +3963,32 @@ pub(super) mod notes_stop_tests {
         let mut s = recorder_fixture();
         set_listener_ready(&mut s, false);
         assert_eq!(recorder_state(&s), restart, "the heal never started");
-        assert_eq!(listener_start_blocked(&s), Some(LISTENER_DOWN));
+        assert_eq!(
+            listener_start_blocked_for_platform(&s, false),
+            Some(LISTENER_DOWN)
+        );
         s.updates.arm_listener_heal_for_tests();
         assert_eq!(recorder_state(&s), healing, "the heal is armed");
-        assert_eq!(listener_start_blocked(&s), Some(LISTENER_HEAL_STARTING));
+        assert_eq!(
+            listener_start_blocked_for_platform(&s, false),
+            Some(LISTENER_HEAL_STARTING)
+        );
         s.updates.spend_listener_heal_for_tests(true);
         assert_eq!(
             recorder_state(&s),
             healing,
             "the final automatic retry is still in flight"
         );
-        assert_eq!(listener_start_blocked(&s), Some(LISTENER_HEAL_STARTING));
+        assert_eq!(
+            listener_start_blocked_for_platform(&s, false),
+            Some(LISTENER_HEAL_STARTING)
+        );
         s.updates.spend_listener_heal_for_tests(false);
         assert_eq!(recorder_state(&s), restart, "the budget is spent");
-        assert_eq!(listener_start_blocked(&s), Some(LISTENER_DOWN));
+        assert_eq!(
+            listener_start_blocked_for_platform(&s, false),
+            Some(LISTENER_DOWN)
+        );
     }
 
     #[test]
@@ -4099,10 +4115,7 @@ pub(super) mod notes_stop_tests {
         assert_eq!(state.action_label(), None);
         assert_eq!(indicator(&s, p), (p.warn, LINUX_OFF.into()));
         assert_eq!(page_note(&s).as_deref(), Some(LINUX_OFF));
-        assert_eq!(
-            start_block_reason(&s),
-            Some(crate::ui::updates::LISTENER_DOWN)
-        );
+        assert_eq!(start_block_reason(&s), Some(LINUX_OFF));
         assert_eq!(stop_blocked(&s), Some(LINUX_OFF));
     }
 
