@@ -149,26 +149,35 @@ fn meeting_facts(m: &Meeting, p: Palette) -> Option<El> {
 }
 
 fn view_switch(s: &State, k: &Kit, m: &Meeting, p: Palette) -> El {
-    let selected = match main_tab(s, m) {
-        Tab::Summary => 0,
-        Tab::Notes => 1,
-        Tab::Transcript => 2,
-    };
+    let current = main_tab(s, m);
+    let tabs: Vec<(usize, Tab, &str, &str)> = [
+        (0, Tab::Summary, MEETING_TAB_LABELS[0], READING_TAB_KEYS[0]),
+        (1, Tab::Notes, MEETING_TAB_LABELS[1], READING_TAB_KEYS[1]),
+        (
+            2,
+            Tab::Transcript,
+            MEETING_TAB_LABELS[2],
+            READING_TAB_KEYS[2],
+        ),
+    ]
+    .into_iter()
+    .filter(|(_, tab, _, _)| *tab != Tab::Notes || !m.notes.is_empty())
+    .collect();
+    let count = tabs.len();
     note_frame::tab_group(p)
         .key("meeting-view")
         .label("Meeting view")
         .children(
-            MEETING_TAB_LABELS
-                .into_iter()
+            tabs.into_iter()
                 .enumerate()
-                .map(|(index, name)| {
-                    let on = index == selected;
-                    let enabled = index != 2 || !m.lines.is_empty();
+                .map(|(pos, (index, tab, name, key))| {
+                    let on = tab == current;
+                    let enabled = tab != Tab::Transcript || !m.lines.is_empty();
                     let mut control = row()
-                        .key(READING_TAB_KEYS[index].to_owned())
+                        .key(key.to_owned())
                         .role("radio")
                         .label(name)
-                        .position_in_set(index + 1, 3)
+                        .position_in_set(pos + 1, count)
                         .disabled(!enabled)
                         .layer_opacity(if enabled { 1.0 } else { 0.5 })
                         .focusable(enabled)
@@ -181,11 +190,7 @@ fn view_switch(s: &State, k: &Kit, m: &Meeting, p: Palette) -> El {
                         .token_motion(k.motion.control)
                         .hover(p.button_hover)
                         .on_press(move |s: &mut State| {
-                            s.set_meeting_tab(match index {
-                                0 => Tab::Summary,
-                                1 => Tab::Notes,
-                                _ => Tab::Transcript,
-                            });
+                            s.set_meeting_tab(tab);
                         })
                         .child(
                             (if on { CONTROL.bold() } else { CONTROL })
@@ -572,7 +577,7 @@ fn narrative(
     sections: &mut Vec<sections::Section>,
 ) -> El {
     let mut body = col().key("summary-top").w_full().gap(0.0);
-    if s.meeting_tab == Tab::Notes {
+    if main_tab(s, m) == Tab::Notes {
         return body
             .children(personal::action(s, m, p))
             .child(if m.notes.is_empty() {
@@ -1281,7 +1286,12 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
         (None, None, None)
     } else {
         let mut visit = s.meeting_ui.sections.borrow_mut();
-        visit.sync(m, s.meeting_tab, strip, s.ask_settings.reduced_motion.get());
+        visit.sync(
+            m,
+            main_tab(s, m),
+            strip,
+            s.ask_settings.reduced_motion.get(),
+        );
         let mut sections = Vec::new();
         let mut doc = narrative(s, m, p, &visit, &mut sections);
         visit.retain(&sections);
@@ -2627,16 +2637,20 @@ mod tests {
 
         rt.update(|s, _| s.set_meeting_tab(Tab::Notes));
         settle_reading(&mut rt);
-        section_absent(&rt, "meeting-empty-summary-generate");
+        assert_eq!(rt.state.meeting_tab, Tab::Summary);
+        section_absent(&rt, "segment1");
         assert_eq!(
-            element(&rt, "meeting-generate").label.as_deref(),
+            element(&rt, "meeting-empty-summary-generate")
+                .label
+                .as_deref(),
             Some("Generate notes")
         );
         assert_eq!(
             generate_action_count(&rt),
             1,
-            "Generate pill missing on the empty Your notes tab"
+            "selecting empty Your notes changed the generate action"
         );
+        section_absent(&rt, "meeting-generate");
 
         rt.update(|s, _| s.set_meeting_tab(Tab::Summary));
         for (record, banner_retries) in [
@@ -3151,12 +3165,12 @@ mod tests {
                     for (tab, shown) in [
                         ("segment0", stamp == Some("english_only")),
                         ("meeting-transcript", false),
-                        ("segment1", false),
                     ] {
                         press_visible(&mut rt, tab);
                         assert_eq!(rt.find("meeting-english-only").is_some(), shown);
                         assert_eq!(element(&rt, "meeting-status-slot").rect[3] == 0.0, !shown);
                     }
+                    section_absent(&rt, "segment1");
                     if stamp.is_none() && summary {
                         press_visible(&mut rt, "segment0");
                         header_status_update(&mut rt, id);
