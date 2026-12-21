@@ -541,13 +541,13 @@ impl Drop for JournalBytesGuard {
 }
 
 #[cfg(test)]
-fn reset_peak_journal_bytes() {
+pub(crate) fn reset_peak_journal_bytes() {
     LIVE_JOURNAL_BYTES.with(|live| live.set(0));
     PEAK_JOURNAL_BYTES.with(|peak| peak.set(0));
 }
 
 #[cfg(test)]
-fn peak_journal_bytes() -> usize {
+pub(crate) fn peak_journal_bytes() -> usize {
     PEAK_JOURNAL_BYTES.with(std::cell::Cell::get)
 }
 #[cfg(test)]
@@ -1943,22 +1943,32 @@ pub(super) fn folder_shared(root: &Path, store: &str) -> io::Result<Value> {
         _ => read::<super::Saved>(root, store),
     }
 }
-pub(super) fn shared_files(root: &Path) -> io::Result<BTreeMap<String, Vec<u8>>> {
+/// Streams every physical shared backup source without retaining the workspace in memory.
+pub(super) fn stream_shared_files(
+    root: &Path,
+    mut on_file: impl FnMut(&str, &[u8]) -> io::Result<()>,
+) -> io::Result<()> {
     let trust = super::workspace_trust::load_if_enrolled(root)?;
-    let mut files = BTreeMap::new();
+    let mut total = 0u64;
+    let mut emit = |relative: &str, bytes: &[u8]| -> io::Result<()> {
+        total = total
+            .checked_add(bytes.len() as u64)
+            .filter(|n| *n <= super::file_reads::STORE_MAX)
+            .ok_or_else(|| invalid("Shared backup exceeds store limit"))?;
+        on_file(relative, bytes)
+    };
     for store in stores(root)?
         .into_iter()
         .filter(|s| super::relay_preview::shared::domain(s).is_some())
     {
         for path in legacy_sources(root, &store)? {
             let bytes = store_io::read_bounded(&path, super::file_reads::STORE_MAX)?;
-            files.insert(
-                path.strip_prefix(root)
-                    .map_err(|_| invalid("backup path"))?
-                    .to_string_lossy()
-                    .replace('\\', "/"),
-                bytes,
-            );
+            let relative = path
+                .strip_prefix(root)
+                .map_err(|_| invalid("backup path"))?
+                .to_string_lossy()
+                .replace('\\', "/");
+            emit(&relative, &bytes)?;
         }
         visit_journals(
             root,
@@ -1977,23 +1987,19 @@ pub(super) fn shared_files(root: &Path) -> io::Result<BTreeMap<String, Vec<u8>>>
                 {
                     return Ok(());
                 }
-                files.insert(rel_path.to_owned(), bytes.to_vec());
-                Ok(())
+                emit(rel_path, bytes)
             },
             |_, _, error| Err(error),
         )?;
     }
     if root.join("teams.json").try_exists()? {
-        files.insert(
-            "teams.json".into(),
-            store_io::read_bounded(&root.join("teams.json"), super::file_reads::JOURNAL_MAX)?,
-        );
+        let bytes =
+            store_io::read_bounded(&root.join("teams.json"), super::file_reads::JOURNAL_MAX)?;
+        emit("teams.json", &bytes)?;
     }
-    if files.values().map(Vec::len).sum::<usize>() as u64 > super::file_reads::STORE_MAX {
-        return Err(invalid("Shared backup exceeds store limit"));
-    }
-    Ok(files)
+    Ok(())
 }
+
 pub(super) fn folder_manual(root: &Path) -> io::Result<(Vec<super::ManualTask>, Vec<String>)> {
     let session = Session::open_mode_preview(root, "task-overrides.json", true, false)?;
     let (value, skipped) = session.value_report::<super::Overrides>()?;
@@ -2017,10 +2023,20 @@ pub(super) fn folder_manual(root: &Path) -> io::Result<(Vec<super::ManualTask>, 
     ))
 }
 
-pub(super) fn manual_journal_files(root: &Path) -> io::Result<BTreeMap<String, Vec<u8>>> {
+/// Streams verified manual-task journals and legacy inputs one file at a time.
+pub(super) fn stream_manual_journal_files(
+    root: &Path,
+    mut on_file: impl FnMut(&str, &[u8]) -> io::Result<()>,
+) -> io::Result<()> {
     let store = "task-overrides.json";
-    let mut files = BTreeMap::new();
-    let mut total = 0usize;
+    let mut total = 0u64;
+    let mut emit = |relative: &str, bytes: &[u8]| -> io::Result<()> {
+        total = total
+            .checked_add(bytes.len() as u64)
+            .filter(|n| *n <= super::file_reads::STORE_MAX)
+            .ok_or_else(|| invalid("Task backup exceeds the store limit"))?;
+        on_file(relative, bytes)
+    };
     let trust = super::workspace_trust::load_if_enrolled(root)?;
     visit_journals(
         root,
@@ -2034,11 +2050,7 @@ pub(super) fn manual_journal_files(root: &Path) -> io::Result<BTreeMap<String, V
                 .iter()
                 .any(|c| c.key.first().is_some_and(|k| k == "manual"))
             {
-                total += bytes.len();
-                if total as u64 > super::file_reads::STORE_MAX {
-                    return Err(invalid("Task backup exceeds the store limit"));
-                }
-                files.insert(rel_path.to_owned(), bytes.to_vec());
+                emit(rel_path, bytes)?;
             }
             Ok(())
         },
@@ -2048,18 +2060,24 @@ pub(super) fn manual_journal_files(root: &Path) -> io::Result<BTreeMap<String, V
         if let Some(bytes) = read_optional(&path)?
             && parse(&bytes)?.get("manual").is_some()
         {
-            total += bytes.len();
-            if total as u64 > super::file_reads::STORE_MAX {
-                return Err(invalid("Task backup exceeds the store limit"));
-            }
             let relative = path
                 .strip_prefix(root)
                 .map_err(|_| invalid("Invalid task backup path"))?
                 .to_string_lossy()
                 .replace('\\', "/");
-            files.insert(relative, bytes.to_vec());
+            emit(&relative, bytes.as_ref())?;
         }
     }
+    Ok(())
+}
+
+#[cfg(all(test, windows, feature = "dev"))]
+pub(super) fn manual_journal_files(root: &Path) -> io::Result<BTreeMap<String, Vec<u8>>> {
+    let mut files = BTreeMap::new();
+    stream_manual_journal_files(root, |relative, bytes| {
+        files.insert(relative.to_owned(), bytes.to_vec());
+        Ok(())
+    })?;
     Ok(files)
 }
 pub(super) fn writer(root: &Path, store: &str, key: Vec<String>) -> io::Result<Option<String>> {
