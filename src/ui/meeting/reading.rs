@@ -656,11 +656,20 @@ fn narrative(
                 .mb(12.0),
         );
     }
+    let add_notes = || {
+        m.notes
+            .is_empty()
+            .then(|| personal::action(s, m, p))
+            .flatten()
+            .map(|action| action.mt(16.0))
+    };
     if (!m.has_summary() && draft.is_none()) || !summary_has_content(summary, !steps.is_empty()) {
         if notes_status::job_in_progress(s, m) || error_first {
             return body;
         }
-        return body.child(bottom_banner.unwrap_or_else(|| empty_summary(s, m, p)));
+        return body
+            .child(bottom_banner.unwrap_or_else(|| empty_summary(s, m, p)))
+            .children(add_notes());
     }
     let mut first = true;
     let mut heading =
@@ -800,6 +809,7 @@ fn narrative(
                 .filter(|_| !notes_status::job_in_progress(s, m))
                 .map(|banner| banner.mt(16.0)),
         )
+        .children(add_notes())
         .children(crate::ui::notes_status::provenance(m, p))
 }
 
