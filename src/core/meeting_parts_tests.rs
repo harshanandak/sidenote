@@ -609,12 +609,10 @@ fn ended_notes_admission_acquires_record_lock_while_a_process_is_starting() {
     });
     forked.read_exact(&mut [0]).unwrap();
     drop(lock);
-    let result = ended
-        .admit_ended_notes(root, &hex, Automatic, |_, _, _| Ok(None::<()>))
-        .unwrap();
+    let result = ended.admit_ended_notes(root, &hex, Automatic, |_, _, _| Ok(None::<()>));
     finish.write_all(&[1]).unwrap();
     assert!(starting.join().unwrap().success());
-    assert!(matches!(result, EndedNotes::Prepared(None)));
+    assert!(matches!(result.unwrap(), EndedNotes::Prepared(None)));
 }
 
 fn receipt_at_revision(legacy: &[u8], revision: &str) -> Vec<u8> {
