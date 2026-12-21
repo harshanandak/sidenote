@@ -757,15 +757,17 @@ fn visit_journals(
         ..JournalScanSummary::default()
     };
     let mut logical_bytes: BTreeMap<String, u64> = BTreeMap::new();
-    let mut logical_entries: BTreeMap<String, usize> = BTreeMap::new();
+    let mut logical_entries: BTreeMap<(String, String), usize> = BTreeMap::new();
     let charge_accepted = |summary: &mut JournalScanSummary,
                            logical_bytes: &mut BTreeMap<String, u64>,
-                           logical_entries: &mut BTreeMap<String, usize>,
+                           logical_entries: &mut BTreeMap<(String, String), usize>,
                            folder_hash: &str,
                            device: &str,
                            len: u64|
      -> io::Result<()> {
-        let count = logical_entries.entry(folder_hash.to_owned()).or_default();
+        let count = logical_entries
+            .entry((device.to_owned(), folder_hash.to_owned()))
+            .or_default();
         *count = count
             .checked_add(1)
             .filter(|n| *n <= super::file_reads::ENTRIES_MAX)
