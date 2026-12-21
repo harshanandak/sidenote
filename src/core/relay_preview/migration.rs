@@ -699,13 +699,13 @@ mod streaming_tests {
         let order = visit_order(root)?;
         assert_eq!(order.len(), 3);
         let pins = collect_pins(root, BackupKind::Manual)?;
-        let manifest = manifest(&pins);
-        let backup = backup_path(root, &manifest)?;
+        let expected = manifest(&pins);
+        let backup = backup_path(root, &expected)?;
         let last = root.join(&order[2]);
         let mut bytes = std::fs::read(&last)?;
         bytes.push(b'\n');
         std::fs::write(&last, bytes)?;
-        let error = commit_manual(root, &pins, &manifest).unwrap_err();
+        let error = commit_manual(root, &pins, &expected).unwrap_err();
         assert!(
             error
                 .to_string()
@@ -724,11 +724,11 @@ mod streaming_tests {
         let order = visit_order(root)?;
         assert_eq!(order.len(), 3);
         let pins = collect_pins(root, BackupKind::Manual)?;
-        let manifest = manifest(&pins);
-        let backup = backup_path(root, &manifest)?;
+        let expected = manifest(&pins);
+        let backup = backup_path(root, &expected)?;
         let bad_copy = backup.join(&order[2]);
         store_io::publish(&bad_copy, b"corrupted")?;
-        let error = commit_manual(root, &pins, &manifest).unwrap_err();
+        let error = commit_manual(root, &pins, &expected).unwrap_err();
         assert!(
             error
                 .to_string()
@@ -746,10 +746,10 @@ mod streaming_tests {
         let order = visit_order(root)?;
         assert_eq!(order.len(), 2);
         let pins = collect_pins(root, BackupKind::Manual)?;
-        let manifest = manifest(&pins);
-        let backup = backup_path(root, &manifest)?;
+        let expected = manifest(&pins);
+        let backup = backup_path(root, &expected)?;
         std::fs::remove_file(root.join(&order[1]))?;
-        let error = commit_manual(root, &pins, &manifest).unwrap_err();
+        let error = commit_manual(root, &pins, &expected).unwrap_err();
         assert!(
             error
                 .to_string()
