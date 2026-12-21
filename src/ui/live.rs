@@ -1042,10 +1042,41 @@ impl State {
             self.new_meeting_continue();
         }
     }
+    pub(in crate::ui) fn paused_live_id(s: &State) -> Option<String> {
+        s.live
+            .as_ref()
+            .and_then(|live| live.session.as_ref())
+            .map(|session| session.id.clone())
+            .filter(|id| {
+                meeting_state::derive(s, Some(id)).state == meeting_state::MeetingState::Paused
+                    && !s.hex_has_finishing(id)
+            })
+    }
+
+    /// A paused meeting must not be left behind or end silently when another one starts:
+    /// it gets its notes first, through the same path as its Generate notes button.
+    /// Returns whether the new meeting may start now.
+    fn generate_paused_before_new(&mut self) -> bool {
+        let Some(id) = Self::paused_live_id(self) else {
+            return true;
+        };
+        let held = self.native_recording_active() || self.hex_recording();
+        self.meeting_generate_for(&id);
+        if held {
+            self.hex.new_meeting_after_generate = self.hex_stop_pending();
+            return false;
+        }
+        self.pending_notes_submissions.contains_key(&id)
+    }
+
     pub(super) fn new_meeting_continue(&mut self) {
         if self.pending_recording_start() {
             self.hex.connection.finish_action();
             self.open_live();
+            return;
+        }
+        if !self.generate_paused_before_new() {
+            self.hex.connection.finish_action();
             return;
         }
         if hex::start_blocked(self).is_some() {
@@ -1166,6 +1197,14 @@ impl State {
 
     /// Called after each Hex sample and each scan: moves the page along its three phases.
     pub fn live_sync(&mut self) {
+        if self.hex.new_meeting_after_generate
+            && !self.hex_stop_pending()
+            && !self.hex_record_busy()
+            && !self.native_recording_active()
+        {
+            self.hex.new_meeting_after_generate = false;
+            self.new_meeting();
+        }
         if self.hex_expire_start()
             || self.hex_stop_pending()
             || self.live_delete_running()
@@ -4026,7 +4065,12 @@ pub(super) use parts_scene::{
 mod recording_control;
 #[cfg(test)]
 pub(super) use meeting_state::recording_elapsed_secs;
+#[cfg(test)]
+pub(super) use meeting_state::{Control, MeetingState, controls, derive};
 pub(super) use parts_scene::scene as parts_scene;
+pub(super) fn paused_live_id(s: &State) -> Option<String> {
+    State::paused_live_id(s)
+}
 pub(super) use recording_control::{
     RecordingStatus, generate_pill, generate_pill_in_stack, generate_pill_shown,
     live_ask_bar_mounted, live_status_line, parts_control, recording_note, status as parts_status,

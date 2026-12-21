@@ -252,6 +252,18 @@ fn person_history() {
         ] {
             assert_eq!(rows(&pane(&rt), section), expected[..batch]);
             let control = format!("person-more-{section}");
+            let more_label = match section {
+                "tasks" => "Show 1 more task",
+                "meetings" => "Show 1 more meeting",
+                _ => unreachable!(),
+            };
+            assert_eq!(
+                rt.elements()
+                    .iter()
+                    .find(|el| el.key.as_deref() == Some(control.as_str()))
+                    .and_then(|el| el.label.as_deref()),
+                Some(more_label)
+            );
             rt.update(|_, tx| tx.scroll_into_view_in("people-detail-scroll", &control));
             settle(&mut rt);
             tap(&mut rt, &control);
@@ -378,8 +390,19 @@ fn short_day_boundaries() {
     let days_ago = |days: i64| today - chrono::Duration::days(days);
     assert_eq!(super::short_day(days_ago(0), today), "Today");
     assert_eq!(super::short_day(days_ago(1), today), "Yesterday");
-    assert_eq!(super::short_day(days_ago(2), today), "Sun 13");
-    assert_eq!(super::short_day(days_ago(7), today), "Tue 8");
+    assert_eq!(super::short_day(days_ago(2), today), "Sun 13 Dec");
+    assert_eq!(super::short_day(days_ago(7), today), "Tue 8 Dec");
+    let feb = super::short_day(
+        NaiveDate::from_ymd_opt(2027, 2, 1).unwrap(),
+        NaiveDate::from_ymd_opt(2027, 2, 4).unwrap(),
+    );
+    let mar = super::short_day(
+        NaiveDate::from_ymd_opt(2027, 3, 1).unwrap(),
+        NaiveDate::from_ymd_opt(2027, 3, 4).unwrap(),
+    );
+    assert_eq!(feb, "Mon 1 Feb");
+    assert_eq!(mar, "Mon 1 Mar");
+    assert_ne!(feb, mar);
     assert_eq!(super::short_day(days_ago(8), today), "7 Dec");
     assert_eq!(
         super::short_day(NaiveDate::from_ymd_opt(2026, 11, 23).unwrap(), today),

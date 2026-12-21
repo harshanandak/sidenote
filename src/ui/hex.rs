@@ -559,6 +559,9 @@ pub struct HexState {
     pending_stop_receipts: Vec<stop::ReceiptWrite>,
     finishing_stops: Vec<stop::ReceiptWrite>,
     notes_stop_recording: Option<u64>,
+    /// New meeting was pressed while the recorder still held a paused meeting: Generate
+    /// notes stops it first, and the new meeting starts once that Stop has finished.
+    pub(super) new_meeting_after_generate: bool,
     vocab_busy: bool,
     busy_keys: HashSet<String>,
     /// Keys whose draft takes the value Hex reports next, because the write just went through.
@@ -651,6 +654,7 @@ impl Default for HexState {
             pending_stop_receipts: Vec::new(),
             finishing_stops: Vec::new(),
             notes_stop_recording: None,
+            new_meeting_after_generate: false,
             vocab_busy: false,
             busy_keys: HashSet::new(),
             fresh: HashSet::new(),
@@ -2970,6 +2974,20 @@ pub fn start_blocked(s: &State) -> Option<&'static str> {
     reason
 }
 
+/// Like [`start_blocked`], except New meeting may generate and close a paused native meeting.
+pub(in crate::ui) fn new_meeting_blocked(s: &State) -> Option<&'static str> {
+    let allow_paused_native = s.native_paused() && super::live::paused_live_id(s).is_some();
+    let reason = super::updates::listener_start_blocked(s).or_else(|| {
+        native_start_block_reason_with(
+            s,
+            sidenote::recorder::native_availability(),
+            allow_paused_native,
+        )
+    });
+    s.hex.connection.log_blocked(reason);
+    reason
+}
+
 fn start_block_reason(s: &State) -> Option<&'static str> {
     super::updates::listener_start_blocked(s).or_else(|| recorder_start_block_reason(s))
 }
@@ -2980,9 +2998,17 @@ fn native_start_block_reason(
     s: &State,
     availability: sidenote_recorder::Availability,
 ) -> Option<&'static str> {
+    native_start_block_reason_with(s, availability, false)
+}
+
+fn native_start_block_reason_with(
+    s: &State,
+    availability: sidenote_recorder::Availability,
+    allow_paused_native: bool,
+) -> Option<&'static str> {
     if s.hex_stop_pending() {
         Some(WAIT_FOR_STOP)
-    } else if s.native_recording_active() {
+    } else if s.native_recording_active() && !allow_paused_native {
         Some("Already recording")
     } else if s.hex.record_busy {
         Some("Working")
