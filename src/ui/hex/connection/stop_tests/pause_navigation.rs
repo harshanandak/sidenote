@@ -138,6 +138,7 @@ fn new_meeting_generates_the_paused_meetings_notes_then_starts() {
     let (_api, mut state) = recording_elsewhere();
     pause_from_here(&mut state);
     let fake = Fixture::use_fake_native(&mut state);
+    assert_eq!(crate::ui::nav::start_meeting_block(&state), None);
     state.new_meeting();
     assert!(state.pending_notes_submissions.contains_key(PART));
     assert_eq!(saved().phase, meeting_parts::Phase::Ended);
@@ -186,4 +187,5 @@ fn native_recorder_keeps_its_meeting_when_another_meeting_is_selected() {
             .map(|m| m.id.clone()),
         Some(live_id)
     );
+    assert!(crate::ui::nav::start_meeting_block(&state).is_some());
 }

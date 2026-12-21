@@ -1042,20 +1042,22 @@ impl State {
             self.new_meeting_continue();
         }
     }
-    /// A paused meeting must not be left behind or end silently when another one starts:
-    /// it gets its notes first, through the same path as its Generate notes button.
-    /// Returns whether the new meeting may start now.
-    fn generate_paused_before_new(&mut self) -> bool {
-        let Some(id) = self
-            .live
+    pub(in crate::ui) fn paused_live_id(s: &State) -> Option<String> {
+        s.live
             .as_ref()
             .and_then(|live| live.session.as_ref())
             .map(|session| session.id.clone())
             .filter(|id| {
-                meeting_state::derive(self, Some(id)).state == meeting_state::MeetingState::Paused
-                    && !self.hex_has_finishing(id)
+                meeting_state::derive(s, Some(id)).state == meeting_state::MeetingState::Paused
+                    && !s.hex_has_finishing(id)
             })
-        else {
+    }
+
+    /// A paused meeting must not be left behind or end silently when another one starts:
+    /// it gets its notes first, through the same path as its Generate notes button.
+    /// Returns whether the new meeting may start now.
+    fn generate_paused_before_new(&mut self) -> bool {
+        let Some(id) = Self::paused_live_id(self) else {
             return true;
         };
         let held = self.native_recording_active() || self.hex_recording();
@@ -4066,6 +4068,9 @@ pub(super) use meeting_state::recording_elapsed_secs;
 #[cfg(test)]
 pub(super) use meeting_state::{Control, MeetingState, controls, derive};
 pub(super) use parts_scene::scene as parts_scene;
+pub(super) fn paused_live_id(s: &State) -> Option<String> {
+    State::paused_live_id(s)
+}
 pub(super) use recording_control::{
     RecordingStatus, generate_pill, generate_pill_in_stack, generate_pill_shown,
     live_ask_bar_mounted, live_status_line, parts_control, recording_note, status as parts_status,
