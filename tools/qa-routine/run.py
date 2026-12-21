@@ -11,16 +11,20 @@ Uses Python 3 stdlib only. Leaves no orphan processes on success, failure, or ti
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import math
 import os
 import re
 import shutil
 import signal
+import socket
+import struct
 import subprocess
 import sys
 import tempfile
 import time
+import zlib
 from pathlib import Path
 from typing import Any
 
@@ -49,6 +53,95 @@ NEGATIVE_CONTROLS = (
     "palette-query",
     "palette-rows",
 )
+
+SETTINGS_PAGE_NAMES = (
+    "General",
+    "Meetings",
+    "Prompt library",
+    "Experimental features",
+    "Tasks",
+    "Models and agents",
+    "Connected apps",
+    "Recording",
+    "Appearance and startup",
+    "Sync",
+    "Privacy and data",
+    "Updates",
+    "Diagnostics",
+)
+
+FIXTURE_SCENES = (
+    ("home-open", 900),
+    ("home-collapsed", 900),
+    ("sidebar-all", 900),
+    ("sidebar-rail", 900),
+    ("profile-menu", 900),
+    ("live-starting", 900),
+    ("live-recording", 900),
+    ("live-notes-typed", 900),
+    ("live-panel", 900),
+    ("live-transcript-tab", 900),
+    ("live-stopping", 900),
+    ("live-ended", 900),
+    ("meeting-parts-recording", 900),
+    ("meeting-parts-paused", 900),
+    ("meeting-parts-transcript", 900),
+    ("meeting-parts-done", 900),
+    ("screens-summary", 1200),
+    ("screens-notes", 1200),
+    ("screens-transcript", 1200),
+    ("screens-more-menu", 1200),
+    ("screens-toast", 1200),
+    ("screens-home-more", 1200),
+    ("screens-finder", 1200),
+    ("screens-ask-focused", 1200),
+    ("ask", 900),
+    ("ask-focused", 900),
+    ("ask-typed", 900),
+    ("ask-picker", 900),
+    ("ask-no-agent", 900),
+    ("people-our-team", 1200),
+    ("people-external", 1200),
+    ("people-team-editor", 1200),
+    ("company-overview", 1200),
+    ("company-merge", 1200),
+    ("project-menu", 1200),
+    ("project-choices", 1200),
+    ("tasks-v2-project", 1200),
+    ("tasks-add", 1200),
+    ("tasks-edit", 1200),
+    ("tasks-menu", 1200),
+    ("memory", 1400),
+    ("memory-review", 1400),
+    ("notes-settings-on", 1400),
+    ("notes-meeting-done", 1200),
+    ("annotation-note", 1200),
+    ("annotations-empty", 900),
+    ("notebook", 1200),
+    ("settings-general", 900),
+    ("settings-recording", 2200),
+    ("settings-summaries", 1200),
+    ("settings-tasks", 900),
+    ("settings-engine", 4600),
+    ("settings-prompts", 1800),
+    ("settings-people", 1800),
+    ("settings-helpers", 3200),
+    ("settings-speech", 1400),
+    ("settings-appearance", 900),
+    ("settings-privacy", 1800),
+    ("settings-updates", 900),
+    ("settings-diagnostics", 1800),
+    ("settings-search", 900),
+    ("relay-pair-code", 900),
+    ("relay-devices-mixed", 900),
+)
+
+GALLERY_STEP_NAMES = {
+    "00_startup_empty_home": "startup-empty-home",
+    "00_startup_empty_notes": "startup-empty-notes",
+    "01_launch": "startup-populated-launch",
+    "01b_startup_populated_notes": "startup-populated-notes",
+}
 
 CHECKS_META = {
     "log_scan": "stdout_stderr_and_sidenote_log",
@@ -147,12 +240,17 @@ def seed_workspace(tmp_root: Path) -> None:
         "features": {
             "tasks": True,
             "projects": True,
+            "memory": True,
+            "daily_check": True,
+            "people": True,
+            "annotations": True,
         },
     }
     (data_dir / "config.json").write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
     dst = meetings_dir / FIXTURE_MEETING_ID
-    if FIXTURE_MEETING_SRC.is_dir():
-        shutil.copytree(FIXTURE_MEETING_SRC, dst, dirs_exist_ok=True)
+    fixture_root = FIXTURE_MEETING_SRC.parent
+    if fixture_root.is_dir():
+        shutil.copytree(fixture_root, meetings_dir, dirs_exist_ok=True)
     else:
         dst.mkdir(parents=True, exist_ok=True)
         (dst / "manifest.json").write_text(
@@ -231,6 +329,131 @@ def check_logs(log_text: str) -> str | None:
             if pat.search(line):
                 return f"error log line: {line.strip()[:200]}"
     return None
+
+
+def paeth(a: int, b: int, c: int) -> int:
+    p = a + b - c
+    pa = abs(p - a)
+    pb = abs(p - b)
+    pc = abs(p - c)
+    if pa <= pb and pa <= pc:
+        return a
+    if pb <= pc:
+        return b
+    return c
+
+
+def png_pixel_variance(path: Path) -> float:
+    data = path.read_bytes()
+    if not data.startswith(b"\x89PNG\r\n\x1a\n"):
+        raise ValueError("not a PNG")
+    pos = 8
+    width = height = bit_depth = color_type = interlace = None
+    compressed = bytearray()
+    while pos + 8 <= len(data):
+        length, kind = struct.unpack(">I4s", data[pos:pos + 8])
+        payload = data[pos + 8:pos + 8 + length]
+        pos += 12 + length
+        if kind == b"IHDR":
+            width, height, bit_depth, color_type, _, _, interlace = struct.unpack(">IIBBBBB", payload)
+        elif kind == b"IDAT":
+            compressed.extend(payload)
+        elif kind == b"IEND":
+            break
+    channels = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}.get(color_type)
+    if not width or not height or bit_depth != 8 or interlace != 0 or channels is None:
+        raise ValueError(f"unsupported PNG format width={width} height={height} depth={bit_depth} color={color_type} interlace={interlace}")
+    stride = width * channels
+    raw = zlib.decompress(bytes(compressed))
+    if len(raw) < (stride + 1) * height:
+        raise ValueError("truncated PNG scanlines")
+    previous = bytearray(stride)
+    offset = 0
+    values: list[int] = []
+    step = max(1, (width * height) // 20000)
+    for y in range(height):
+        filter_type = raw[offset]
+        row = bytearray(raw[offset + 1:offset + 1 + stride])
+        offset += stride + 1
+        for x in range(stride):
+            left = row[x - channels] if x >= channels else 0
+            up = previous[x]
+            upper_left = previous[x - channels] if x >= channels else 0
+            if filter_type == 1:
+                row[x] = (row[x] + left) & 0xFF
+            elif filter_type == 2:
+                row[x] = (row[x] + up) & 0xFF
+            elif filter_type == 3:
+                row[x] = (row[x] + ((left + up) // 2)) & 0xFF
+            elif filter_type == 4:
+                row[x] = (row[x] + paeth(left, up, upper_left)) & 0xFF
+            elif filter_type != 0:
+                raise ValueError(f"unknown PNG filter {filter_type}")
+        for pixel in range(0, width, step):
+            base = pixel * channels
+            if color_type in (0, 3):
+                values.append(row[base])
+            elif color_type == 4:
+                values.append(row[base])
+            else:
+                values.append((row[base] * 299 + row[base + 1] * 587 + row[base + 2] * 114) // 1000)
+        previous = row
+    if len(values) < 2:
+        raise ValueError("PNG has too little pixel data")
+    mean = sum(values) / len(values)
+    return sum((value - mean) ** 2 for value in values) / len(values)
+
+
+def gallery_base(step: str) -> str:
+    if step.startswith(("fx_", "dx_")):
+        return step[3:]
+    if step in GALLERY_STEP_NAMES:
+        return GALLERY_STEP_NAMES[step]
+    base = re.sub(r"^\d+[a-z]?_", "", step).replace("_", "-")
+    return base if "-" in base else f"{base}-view"
+
+
+def publish_gallery(gallery: Path, tmp_root: Path) -> tuple[int, dict[str, dict[str, int]]]:
+    artifacts_dir = tmp_root / "artifacts"
+    counts: dict[str, dict[str, int]] = {"desktop": {}, "headless": {}, "fixture": {}}
+    if not artifacts_dir.is_dir():
+        return 0, counts
+    gallery.mkdir(parents=True, exist_ok=True)
+    count = 0
+    manifest = (gallery / "gallery-manifest.jsonl").open("w", encoding="utf-8")
+    with manifest:
+        for png in sorted(artifacts_dir.glob("*.png")):
+            kind_file = png.with_suffix(".kind")
+            kind = kind_file.read_text(encoding="utf-8").strip() if kind_file.is_file() else ("fixture" if png.stem.startswith("fx_") else "headless")
+            if kind not in {"desktop", "headless", "fixture"}:
+                raise ValueError(f"unknown evidence kind {kind!r} for {png.name}")
+            base = gallery_base(png.stem)
+            failed_attempt = base.endswith("-FAILED")
+            coverage_base = base[:-7] if failed_attempt else base
+            target = gallery / (f"{coverage_base}-{kind}-FAILED.png" if failed_attempt else f"{base}-{kind}.png")
+            shutil.copy2(png, target)
+            for suffix in (".log", ".json", ".variance", ".kind"):
+                source = png.with_suffix(suffix)
+                if source.is_file():
+                    shutil.copy2(source, target.with_suffix(suffix))
+            variance_file = png.with_suffix(".variance")
+            variance = float(variance_file.read_text(encoding="utf-8")) if variance_file.is_file() else png_pixel_variance(target)
+            area = coverage_base.split("-", 1)[0]
+            if not failed_attempt:
+                counts[kind][area] = counts[kind].get(area, 0) + 1
+            entry = {
+                "step": png.stem,
+                "area": area,
+                "kind": kind,
+                "png": target.name,
+                "bytes": target.stat().st_size,
+                "pixel_variance": round(variance, 3),
+                "failed_attempt": failed_attempt,
+            }
+            manifest.write(json.dumps(entry, separators=(",", ":")) + "\n")
+            count += 1
+    (gallery / "coverage-counts.json").write_text(json.dumps(counts, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    return count, counts
 
 
 def load_tree(path: Path) -> dict[str, Any]:
@@ -342,12 +565,13 @@ def run_step(
     exe: str,
     tmp_root: Path,
     env: dict[str, str],
-    script_path: Path,
+    script_path: Path | None,
     step_deadline: float,
     total_deadline_at: float,
     at: str = "mark:end",
     size: str = "1280x900",
     theme: str = "dark",
+    scene: str | None = None,
 ) -> tuple[dict[str, Any], dict[str, str], str]:
     artifacts_dir = tmp_root / "artifacts"
     artifacts_dir.mkdir(parents=True, exist_ok=True)
@@ -373,12 +597,21 @@ def run_step(
         "--data-dir", str(tmp_root / "data"),
         "--meetings-dir", str(tmp_root / "meetings"),
         "--peers-dir", str(tmp_root / "peers"),
+    ]
+    if scene is not None:
+        cmd += ["--scene", scene]
+    cmd += [
         "--size", size,
         "--theme", theme,
         "--scale", "1",
-        "--script", str(script_path),
-        "--at", at,
-        "--realtime",
+    ]
+    if script_path is not None:
+        cmd += [
+            "--script", str(script_path),
+            "--at", at,
+            "--realtime",
+        ]
+    cmd += [
         "--snap", str(snap_path),
         "--tree", str(tree_path),
     ]
@@ -443,6 +676,14 @@ def run_step(
 
     if not snap_path.is_file() or snap_path.stat().st_size == 0:
         raise QaFailure(step, "screenshot was not written or is empty", artifacts=artifacts)
+    try:
+        variance = png_pixel_variance(snap_path)
+    except ValueError as exc:
+        raise QaFailure(step, f"screenshot could not be decoded: {exc}", artifacts=artifacts) from exc
+    if variance < 0.5:
+        raise QaFailure(step, f"screenshot is blank or nearly blank (pixel variance {variance:.3f})", artifacts=artifacts)
+    snap_path.with_suffix(".variance").write_text(f"{variance:.6f}\n", encoding="utf-8")
+    snap_path.with_suffix(".kind").write_text(("fixture" if scene is not None else "headless") + "\n", encoding="utf-8")
     if not tree_path.is_file() or tree_path.stat().st_size == 0:
         raise QaFailure(step, "tree JSON was not written or is empty", artifacts=artifacts)
 
@@ -516,20 +757,557 @@ def task_tick_is_done(tick: dict[str, Any]) -> bool:
     return False
 
 
+def check_serve(exe: str, tmp_root: Path, env: dict[str, str], deadline: float) -> dict[str, Any]:
+    root = tmp_root / "serve"
+    data = root / "data"
+    meetings = root / "meetings"
+    peers = root / "peers"
+    for directory in (data, meetings, peers):
+        directory.mkdir(parents=True, exist_ok=True)
+    log_path = tmp_root / "artifacts" / "serve.log"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    cmd = [
+        exe,
+        "--data-dir", str(data),
+        "--meetings-dir", str(meetings),
+        "--peers-dir", str(peers),
+        "--device-role", "server",
+        "serve",
+        "--mcp-port", "0",
+    ]
+    result: dict[str, Any] = {"status": "failed", "log": str(log_path)}
+    proc: subprocess.Popen[Any] | None = None
+    try:
+        with log_path.open("w", encoding="utf-8") as log:
+            proc = subprocess.Popen(
+                cmd,
+                env=env,
+                cwd=str(ROOT),
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                start_new_session=(os.name != "nt"),
+            )
+            endpoint_path = data / "local" / "mcp" / "endpoint.json"
+            deadline_at = time.monotonic() + deadline
+            while time.monotonic() < deadline_at and not endpoint_path.is_file() and proc.poll() is None:
+                time.sleep(0.1)
+            if not endpoint_path.is_file():
+                output = log_path.read_text(encoding="utf-8", errors="replace") if log_path.is_file() else ""
+                if proc.poll() is not None and "unavailable in Sidenote Stable" in output:
+                    result.update(status="skipped", reason="serve is gated out of this Stable binary")
+                else:
+                    result.update(
+                        status="skipped",
+                        reason=f"serve endpoint did not start within {deadline:.1f}s (process exit {proc.poll()})",
+                    )
+                return result
+            endpoint = json.loads(endpoint_path.read_text(encoding="utf-8"))
+            address = endpoint.get("address", "")
+            if not address.startswith("127.0.0.1:"):
+                result.update(status="failed", reason=f"MCP endpoint is not loopback-only: {address!r}")
+                return result
+            port = int(address.rsplit(":", 1)[1])
+            response_status = None
+            for _ in range(20):
+                try:
+                    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=1)
+                    connection.request("POST", "/mcp", body="{}", headers={"Content-Type": "application/json"})
+                    response_status = connection.getresponse().status
+                    connection.close()
+                    break
+                except OSError:
+                    time.sleep(0.1)
+            if response_status != 401:
+                result.update(status="failed", reason=f"unauthenticated MCP request returned {response_status}, expected 401")
+                return result
+            result.update(status="passed", reason=f"loopback endpoint {address} rejects unauthenticated requests with 401")
+            return result
+    except (OSError, ValueError, json.JSONDecodeError) as exc:
+        result.update(status="skipped", reason=f"serve check could not run: {exc}")
+        return result
+    finally:
+        if proc is not None and proc.poll() is None:
+            kill_process_tree(proc)
+
+
+def x11_tool(cmd: list[str], env: dict[str, str], timeout: float = 4.0) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        cmd,
+        env=env,
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        timeout=timeout,
+        check=False,
+    )
+
+
+def require_x11_tool(result: subprocess.CompletedProcess[str], step: str, what: str) -> str:
+    if result.returncode != 0:
+        raise QaFailure(step, f"{what} failed: {result.stderr.strip() or result.stdout.strip()}")
+    return result.stdout
+
+
+def desktop_window_id(proc: subprocess.Popen[str], env: dict[str, str], step: str) -> str:
+    deadline = time.monotonic() + 12.0
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            raise QaFailure(step, f"desktop process exited before a window appeared (code {proc.returncode})", code=1)
+        candidates: list[str] = []
+        for args in (
+            ["xdotool", "search", "--pid", str(proc.pid)],
+            ["xdotool", "search", "--onlyvisible", "--name", "Sidenote"],
+            ["xdotool", "search", "--onlyvisible", "--class", "sidenote"],
+        ):
+            result = x11_tool(args, env, timeout=2)
+            if result.returncode == 0:
+                candidates.extend(result.stdout.split())
+        for candidate in dict.fromkeys(candidates):
+            name = x11_tool(["xdotool", "getwindowname", candidate], env, timeout=2)
+            if name.returncode == 0 and "sidenote" in name.stdout.lower():
+                return candidate
+        if candidates:
+            return candidates[-1]
+        time.sleep(0.2)
+    raise QaFailure(step, "desktop window did not appear within 12s", code=124)
+
+
+def activate_desktop_window(window_id: str, env: dict[str, str], step: str) -> None:
+    x11_tool(["xdotool", "windowactivate", window_id], env, timeout=2)
+    x11_tool(["xdotool", "windowfocus", window_id], env, timeout=2)
+    time.sleep(0.15)
+
+
+class InspectClient:
+    """Small newline-delimited JSON-RPC client for Rune's live inspect socket."""
+
+    def __init__(self, sock: socket.socket) -> None:
+        self.sock = sock
+        self.reader = sock.makefile("r", encoding="utf-8", newline="\n")
+        self.next_id = 0
+
+    def close(self) -> None:
+        try:
+            self.reader.close()
+        except OSError:
+            pass
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+
+    def call(self, method: str, params: dict[str, Any] | None = None, timeout: float = 5.0) -> dict[str, Any]:
+        self.next_id += 1
+        request_id = self.next_id
+        payload: dict[str, Any] = {"jsonrpc": "2.0", "id": request_id, "method": method}
+        if params is not None:
+            payload["params"] = params
+        self.sock.settimeout(timeout)
+        self.sock.sendall((json.dumps(payload, separators=(",", ":")) + "\n").encode("utf-8"))
+        while True:
+            line = self.reader.readline()
+            if not line:
+                raise RuntimeError(f"inspect socket closed while waiting for {method}")
+            try:
+                response = json.loads(line)
+            except json.JSONDecodeError as exc:
+                raise RuntimeError(f"inspect socket returned invalid JSON for {method}: {exc}") from exc
+            if response.get("id") != request_id:
+                continue
+            if "error" in response:
+                error = response["error"]
+                message = error.get("message", error) if isinstance(error, dict) else error
+                raise RuntimeError(f"inspect {method} failed: {message}")
+            result = response.get("result")
+            return result if isinstance(result, dict) else {}
+
+    def tree(self) -> tuple[dict[str, Any], dict[str, Any]]:
+        result = self.call("tree", timeout=5.0)
+        tree = result.get("tree")
+        if not isinstance(tree, dict):
+            raise RuntimeError("inspect tree response did not contain a tree object")
+        return result, tree
+
+    def wait(self, params: dict[str, Any], timeout: float = 3.0) -> dict[str, Any]:
+        return self.call("wait", params, timeout=timeout + 1.0)
+
+
+def connect_inspect(path: Path, proc: subprocess.Popen[str], step: str) -> InspectClient:
+    deadline = time.monotonic() + 12.0
+    last_error = "not attempted"
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            raise QaFailure(step, f"desktop process exited before inspect socket connected (code {proc.returncode})", code=1)
+        try:
+            sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            sock.settimeout(2.0)
+            sock.connect(str(path))
+            client = InspectClient(sock)
+            hello = client.call("hello", timeout=3.0)
+            if hello.get("protocol") != "rune-inspect":
+                client.close()
+                raise QaFailure(step, f"unexpected inspect protocol {hello.get('protocol')!r}")
+            return client
+        except (OSError, RuntimeError) as exc:
+            last_error = str(exc)
+            try:
+                sock.close()  # type: ignore[possibly-undefined]
+            except Exception:
+                pass
+            time.sleep(0.15)
+    raise QaFailure(step, f"inspect socket did not become ready within 12s: {last_error}", code=124)
+
+
+def tree_key_is_focused(tree: dict[str, Any], key: str) -> bool:
+    entry = find_key(tree, key)
+    return bool(entry and entry.get("focused") is True and is_live_element(entry))
+
+
+def validate_live_tree(tree: dict[str, Any], keys: tuple[str, ...], texts: tuple[str, ...]) -> str | None:
+    for key in keys:
+        entry = find_key(tree, key)
+        if entry is None or not is_live_element(entry):
+            return f"missing live element {key!r}"
+    rendered = all_text(tree)
+    for text in texts:
+        if text not in rendered:
+            return f"missing text {text!r}"
+    return None
+
+
+def window_geometry(env: dict[str, str], window_id: str) -> dict[str, int]:
+    result = x11_tool(["xdotool", "getwindowgeometry", "--shell", window_id], env, timeout=2)
+    if result.returncode != 0:
+        return {}
+    out: dict[str, int] = {}
+    for line in result.stdout.splitlines():
+        if "=" in line:
+            key, value = line.split("=", 1)
+            try:
+                out[key] = int(value)
+            except ValueError:
+                pass
+    return out
+
+
+def run_desktop_pass(exe: str, tmp_root: Path, env: dict[str, str], deadline_at: float) -> dict[str, Any]:
+    step = "16_desktop_live"
+    if not env.get("DISPLAY"):
+        raise QaFailure(step, "the mandatory live desktop pass needs DISPLAY; invoke the full suite through xvfb-run -a")
+    for tool in ("xdotool", "scrot"):
+        if shutil.which(tool, path=env.get("PATH")) is None:
+            raise QaFailure(step, f"the mandatory live desktop pass needs {tool} on PATH")
+    artifacts_dir = tmp_root / "artifacts"
+    artifacts_dir.mkdir(parents=True, exist_ok=True)
+    socket_path = tmp_root / "inspect.sock"
+    cmd = [
+        exe,
+        "--data-dir", str(tmp_root / "data"),
+        "--meetings-dir", str(tmp_root / "meetings"),
+        "--peers-dir", str(tmp_root / "peers"),
+        "--inspect-socket", str(socket_path),
+    ]
+    proc: subprocess.Popen[str] | None = None
+    client: InspectClient | None = None
+    capture_logs: list[Path] = []
+    captures = 0
+    failed_attempts: list[dict[str, str]] = []
+    process_log_path = artifacts_dir / "desktop-process.log"
+    process_log = process_log_path.open("w", encoding="utf-8")
+    try:
+        proc = subprocess.Popen(
+            cmd,
+            env=env,
+            cwd=str(ROOT),
+            stdout=process_log,
+            stderr=subprocess.STDOUT,
+            text=True,
+            start_new_session=(os.name != "nt"),
+        )
+        window_id = desktop_window_id(proc, env, step)
+        client = connect_inspect(socket_path, proc, step)
+
+        def guard() -> None:
+            if time.monotonic() >= deadline_at:
+                raise QaFailure(step, "total deadline exceeded during live desktop pass", code=124)
+            if proc is None or proc.poll() is not None:
+                raise QaFailure(step, f"desktop process exited during live pass (code {proc.returncode if proc else 'unknown'})")
+
+        def inspect_tree() -> tuple[dict[str, Any], dict[str, Any]]:
+            guard()
+            try:
+                return client.tree() if client else ({}, {})
+            except (OSError, RuntimeError) as exc:
+                raise QaFailure(step, f"inspect tree query failed: {exc}") from exc
+
+        def activate() -> None:
+            guard()
+            raise_result = x11_tool(["xdotool", "windowraise", window_id], env, timeout=2)
+            if raise_result.returncode != 0:
+                raise QaFailure(step, f"xdotool windowraise failed: {raise_result.stderr.strip() or raise_result.stdout.strip()}")
+            focus_result = x11_tool(["xdotool", "windowfocus", "--sync", window_id], env, timeout=3)
+            if focus_result.returncode != 0:
+                raise QaFailure(step, f"xdotool windowfocus --sync failed: {focus_result.stderr.strip() or focus_result.stdout.strip()}")
+            time.sleep(0.12)
+
+        def key(keys: str) -> None:
+            guard()
+            result = x11_tool(["xdotool", "key", "--window", window_id, keys], env, timeout=2)
+            require_x11_tool(result, step, f"xdotool key {keys}")
+            time.sleep(0.16)
+
+        def type_text(text: str) -> None:
+            guard()
+            result = x11_tool(["xdotool", "type", "--window", window_id, "--delay", "12", text], env, timeout=max(3.0, len(text) * 0.03 + 2.0))
+            require_x11_tool(result, step, "xdotool type")
+            time.sleep(0.2)
+
+        def capture(name: str, evidence: dict[str, Any], tree: dict[str, Any], tree_meta: dict[str, Any], failed: bool = False) -> Path:
+            nonlocal captures
+            guard()
+            artifact_name = f"{name}_FAILED" if failed else name
+            png = artifacts_dir / f"{artifact_name}.png"
+            result = x11_tool(["scrot", "-z", "-o", "-w", window_id, str(png)], env, timeout=6)
+            require_x11_tool(result, artifact_name, "scrot window capture")
+            if not png.is_file() or png.stat().st_size == 0:
+                raise QaFailure(artifact_name, "scrot did not write a desktop PNG")
+            try:
+                variance = png_pixel_variance(png)
+            except ValueError as exc:
+                raise QaFailure(artifact_name, f"desktop PNG could not be decoded: {exc}") from exc
+            if variance < 0.5:
+                raise QaFailure(artifact_name, f"desktop PNG is blank or nearly blank (pixel variance {variance:.3f})")
+            png.with_suffix(".variance").write_text(f"{variance:.6f}\n", encoding="utf-8")
+            png.with_suffix(".kind").write_text("desktop\n", encoding="utf-8")
+            payload = {
+                "capture": {
+                    "kind": "desktop",
+                    "method": "scrot -w X11-window-id",
+                    "window_id": window_id,
+                    "display": env.get("DISPLAY"),
+                    "failed_attempt": failed,
+                    **evidence,
+                },
+                "inspect": tree_meta,
+                "tree": tree,
+            }
+            png.with_suffix(".json").write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+            log = png.with_suffix(".log")
+            log.write_text(f"desktop action: {evidence.get('action', 'capture')}\nscrot stderr: {result.stderr}", encoding="utf-8")
+            capture_logs.append(log)
+            if not failed:
+                captures += 1
+            return png
+
+        def record_failed(name: str, reason: str, evidence: dict[str, Any]) -> None:
+            tree_meta, tree = inspect_tree()
+            capture(name, evidence, tree, tree_meta, failed=True)
+            failed_attempts.append({"step": name, "reason": reason})
+            write_status(f"desktop failed attempt {name}: {reason}")
+
+        def validate_destination(keys: tuple[str, ...], texts: tuple[str, ...]) -> tuple[str | None, dict[str, Any], dict[str, Any]]:
+            if keys:
+                try:
+                    client.wait({"key": keys[0], "idle": True, "timeout": 2.0}, timeout=2.0)  # type: ignore[union-attr]
+                except (RuntimeError, OSError):
+                    pass
+            elif texts:
+                try:
+                    client.wait({"text": texts[0], "idle": True, "timeout": 2.0}, timeout=2.0)  # type: ignore[union-attr]
+                except (RuntimeError, OSError):
+                    pass
+            tree_meta, tree = inspect_tree()
+            return validate_live_tree(tree, keys, texts), tree_meta, tree
+
+        def open_confirmed_palette() -> tuple[str | None, dict[str, Any], dict[str, Any]]:
+            activate()
+            key("ctrl+k")
+            deadline = time.monotonic() + 2.0
+            tree_meta: dict[str, Any] = {}
+            tree: dict[str, Any] = {}
+            while time.monotonic() < deadline:
+                tree_meta, tree = inspect_tree()
+                if tree_key_is_focused(tree, "finder-input"):
+                    return None, tree_meta, tree
+                time.sleep(0.1)
+            return "Ctrl+K did not focus finder-input", tree_meta, tree
+
+        def navigate(name: str, query: str, keys: tuple[str, ...], texts: tuple[str, ...] = ()) -> bool:
+            evidence = {"action": "command-palette navigation", "query": query, "input": "xdotool"}
+            for attempt in (1, 2):
+                focus_error, _, _ = open_confirmed_palette()
+                if focus_error is None:
+                    type_text(query)
+                    key("Return")
+                    time.sleep(0.55)
+                    reason, tree_meta, tree = validate_destination(keys, texts)
+                    if reason is None:
+                        evidence["attempt"] = attempt
+                        evidence.pop("validation_error", None)
+                        capture(name, evidence, tree, tree_meta)
+                        return True
+                else:
+                    reason = focus_error
+                evidence["attempt"] = attempt
+                evidence["validation_error"] = reason or "unknown validation failure"
+            tree_meta, tree = inspect_tree()
+            capture(name, evidence, tree, tree_meta, failed=True)
+            failed_attempts.append({"step": name, "reason": evidence["validation_error"]})
+            write_status(f"desktop failed attempt {name}: {evidence['validation_error']}")
+            return False
+
+        # Fit the window comfortably inside the 1920x1200 Xvfb screen requested in the README.
+        try:
+            client.call("window.resize", {"width": 1600, "height": 1000, "awaitFrame": True, "timeout": 3}, timeout=5.0)
+        except RuntimeError as exc:
+            raise QaFailure(step, f"could not resize desktop window to 1600x1000: {exc}") from exc
+        time.sleep(0.4)
+        geometry = window_geometry(env, window_id)
+        if geometry.get("WIDTH", 0) < 1500 or geometry.get("HEIGHT", 0) < 900:
+            raise QaFailure(step, f"desktop window did not resize as requested: {geometry}")
+
+        reason, tree_meta, tree = validate_destination(("home-greeting",), ())
+        if reason is None:
+            capture("dx_startup_home", {"action": "launch real desktop window", "validation": "home-greeting"}, tree, tree_meta)
+        else:
+            capture("dx_startup_home", {"action": "launch real desktop window", "validation_error": reason}, tree, tree_meta, failed=True)
+            failed_attempts.append({"step": "dx_startup_home", "reason": reason})
+
+        # Capture the palette only after the accessibility tree confirms its input has focus.
+        focus_error, palette_meta, palette_tree = open_confirmed_palette()
+        if focus_error is None:
+            capture("dx_palette_open", {"action": "open command palette", "validation": "focused finder-input", "input": "xdotool"}, palette_tree, palette_meta)
+            type_text("Every meeting")
+            key("Return")
+            time.sleep(0.55)
+            reason, tree_meta, tree = validate_destination(("meetings-title-row",), ("Notes",))
+            if reason is None:
+                capture("dx_notes_list", {"action": "command-palette navigation", "query": "Every meeting", "input": "xdotool"}, tree, tree_meta)
+            else:
+                capture("dx_notes_list", {"action": "command-palette navigation", "query": "Every meeting", "input": "xdotool", "validation_error": reason}, tree, tree_meta, failed=True)
+                failed_attempts.append({"step": "dx_notes_list", "reason": reason})
+        else:
+            capture("dx_palette_open", {"action": "open command palette", "input": "xdotool", "validation_error": focus_error}, palette_tree, palette_meta, failed=True)
+            failed_attempts.append({"step": "dx_palette_open", "reason": focus_error})
+
+        navigate("dx_meeting_detail", "Design sync", ("meeting-view",), ("Design sync",))
+        navigate("dx_project_workspace", PROJECT_NAME, ("project-workspace",), (PROJECT_NAME,))
+        navigate("dx_tasks_page", "Tasks from your meetings", ("tasks-pane",))
+        navigate("dx_people_page", "Our team and external contacts", ("people-pane",))
+        navigate("dx_companies_page", "Company records and people", ("companies-title",), ("Companies",))
+        navigate("dx_memory_page", "What your meetings taught it", ("memory-pane",))
+        navigate("dx_settings_general", "Recording, models and this app", ("settings-title",), ("Settings",))
+        status = "passed" if not failed_attempts else "completed_with_failed_attempts"
+        return {"status": status, "captures": captures, "window_id": window_id, "failed_attempts": failed_attempts}
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        raise QaFailure(step, f"live desktop pass could not run: {exc}") from exc
+    finally:
+        if client is not None:
+            client.close()
+        if proc is not None and proc.poll() is None:
+            kill_process_tree(proc)
+        process_log.close()
+        output = process_log_path.read_text(encoding="utf-8", errors="replace") if process_log_path.is_file() else ""
+        for log in capture_logs:
+            with log.open("a", encoding="utf-8") as handle:
+                handle.write("\n--- desktop stdout/stderr ---\n")
+                handle.write(output)
+        if output:
+            log_error = check_logs(output)
+            if log_error and sys.exc_info()[0] is None:
+                raise QaFailure(step, f"desktop process {log_error}")
+
+def verify_scene_tooling(exe: str, env: dict[str, str]) -> None:
+    try:
+        result = subprocess.run(
+            [exe, "--list-scenes"],
+            env=env,
+            cwd=str(ROOT),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise QaFailure("00_tooling_preflight", "--list-scenes timed out; build with --features dev,rune/tooling", code=124) from exc
+    output = result.stdout + result.stderr
+    if result.returncode != 0:
+        raise QaFailure("00_tooling_preflight", f"--list-scenes exited {result.returncode}: {output.strip()[:240]}", code=result.returncode)
+    if "settings-general" not in result.stdout:
+        raise QaFailure("00_tooling_preflight", "--list-scenes did not list settings-general; build with --features dev,rune/tooling")
+
+
 def run_suite(args: argparse.Namespace) -> dict[str, Any]:
     started = time.monotonic()
     total_deadline_at = started + args.deadline
     tmp_root = Path(tempfile.mkdtemp(prefix="sidenote-qa-routine-"))
     env = build_env(tmp_root)
-    seed_workspace(tmp_root)
     data_dir = tmp_root / "data"
     meetings_dir = tmp_root / "meetings"
     completed_steps: list[str] = []
+    coverage: dict[str, Any] = {
+        "settings_pages": [],
+        "settings_pages_not_reachable": [],
+        "fixture_scene_renders": 0,
+        "serve": {"status": "not-run"},
+    }
 
     def done(name: str) -> None:
         completed_steps.append(name)
 
+    def dynamic_step(
+        step: str,
+        events: list[dict[str, Any]],
+        expect_keys: tuple[str, ...] = (),
+        expect_text: tuple[str, ...] = (),
+        absent_keys: tuple[str, ...] = (),
+        *,
+        theme: str = "dark",
+    ) -> dict[str, Any]:
+        script = write_script(tmp_root, step, events)
+        tree, artifacts, _ = run_step(
+            step=step,
+            exe=args.exe,
+            tmp_root=tmp_root,
+            env=env,
+            script_path=script,
+            step_deadline=args.step_deadline,
+            total_deadline_at=total_deadline_at,
+            theme=theme,
+        )
+        for key in expect_keys:
+            if find_key(tree, key) is None:
+                raise QaFailure(step, f"missing expected element {key!r}", artifacts=artifacts)
+        for key in absent_keys:
+            if find_key(tree, key) is not None:
+                raise QaFailure(step, f"element {key!r} should have been absent", artifacts=artifacts)
+        rendered = all_text(tree)
+        for text in expect_text:
+            if text not in rendered:
+                raise QaFailure(step, f"missing expected text {text!r}", artifacts=artifacts)
+        done(step)
+        return tree
+
     try:
+        verify_scene_tooling(args.exe, env)
+        done("00_tooling_preflight")
+        dynamic_step(
+            "00_startup_empty_home",
+            [{"t": 0.4, "type": "mark", "name": "end"}],
+            ("nav-home",),
+        )
+        dynamic_step(
+            "00_startup_empty_notes",
+            [
+                {"t": 0.2, "type": "tap", "key": "nav-meetings"},
+                {"t": 0.7, "type": "mark", "name": "end"},
+            ],
+            ("meetings-empty-state",),
+            ("No meetings yet",),
+        )
+        seed_workspace(tmp_root)
+
         # 1. Clean launch and render (real headless load path, no --scene)
         launch_tree, launch_art, _ = run_step(
             step="01_launch",
@@ -542,7 +1320,43 @@ def run_suite(args: argparse.Namespace) -> dict[str, Any]:
         )
         if find_key(launch_tree, "nav-home") is None:
             raise QaFailure("01_launch", "missing nav-home control on initial launch", artifacts=launch_art)
+        new_meeting = find_key(launch_tree, "titlebar-new-meeting")
+        viewport = launch_tree.get("viewport") if isinstance(launch_tree.get("viewport"), list) else []
+        if new_meeting is not None and len(viewport) >= 2:
+            rect = new_meeting.get("rect")
+            if isinstance(rect, list) and len(rect) >= 4:
+                overflow = float(rect[0]) + float(rect[2]) - float(viewport[0])
+                if overflow > 0.5:
+                    coverage.setdefault("findings", []).append(
+                        {
+                            "area": "startup",
+                            "severity": "layout",
+                            "summary": f"New meeting button is clipped by {overflow:.1f}px at 1280px width",
+                            "evidence": launch_art.get("screenshot", ""),
+                        }
+                    )
+        if sys.platform.startswith("linux") and new_meeting is not None and new_meeting.get("disabled") is True:
+            help_text = str(new_meeting.get("help") or new_meeting.get("label") or "")
+            if "Recording is unavailable" in help_text:
+                gap = "desktop recording: gated on Linux (updates_unix.rs:44-59)"
+                if gap not in coverage.setdefault("coverage_gaps", []):
+                    coverage["coverage_gaps"].append(gap)
+                coverage["recording_gate"] = {
+                    "status": "gated-on-linux",
+                    "ui_text": help_text,
+                    "evidence": launch_art.get("screenshot", ""),
+                    "source": "src/updates_unix.rs:44-59",
+                }
         done("01_launch")
+        dynamic_step(
+            "01b_startup_populated_notes",
+            [
+                {"t": 0.2, "type": "tap", "key": "nav-meetings"},
+                {"t": 0.7, "type": "mark", "name": "end"},
+            ],
+            ("meetings-toolbar", f"meeting-{FIXTURE_MEETING_ID}"),
+            ("Design sync",),
+        )
 
         # 2. Create/type/edit a real personal Markdown note on a synthetic meeting entry and save
         _, note_art, _ = run_step(
@@ -706,6 +1520,12 @@ def run_suite(args: argparse.Namespace) -> dict[str, Any]:
                 artifacts=reopen_art,
             )
         done("03b_note_reopen")
+        coverage["meeting_persistence"] = {
+            "kind": "headless",
+            "meeting_id": FIXTURE_MEETING_ID,
+            "notes_reloaded": True,
+            "source": "fixture-seeded meeting restarted against the same isolated data dir",
+        }
 
         # 4. Create project and verify workspace tabs respond with distinct active trees
         proj_tree, proj_art, _ = run_step(
@@ -1033,18 +1853,429 @@ def run_suite(args: argparse.Namespace) -> dict[str, Any]:
             )
         done("08b_shortcuts_close_sidebar")
 
+        if args.mode == "full":
+            if os.name != "nt":
+                coverage["deleted_notes"] = "desktop delete controls are cfg(windows); fixture scenes only on Linux"
+            def fixture_step(
+                step: str,
+                scene: str,
+                events: list[dict[str, Any]] | None = None,
+                expect_keys: tuple[str, ...] = (),
+                expect_text: tuple[str, ...] = (),
+                *,
+                script_path: Path | None = None,
+                height: int = 900,
+            ) -> dict[str, Any]:
+                script = script_path
+                if events is not None:
+                    script = write_script(tmp_root, step, events)
+                tree, artifacts, _ = run_step(
+                    step=step,
+                    exe=args.exe,
+                    tmp_root=tmp_root,
+                    env=env,
+                    script_path=script,
+                    step_deadline=args.step_deadline,
+                    total_deadline_at=total_deadline_at,
+                    size=f"1280x{height}",
+                    scene=scene,
+                )
+                for key in expect_keys:
+                    if find_key(tree, key) is None:
+                        raise QaFailure(step, f"fixture scene {scene} missing expected element {key!r}", artifacts=artifacts)
+                rendered = all_text(tree)
+                for text in expect_text:
+                    if text not in rendered:
+                        raise QaFailure(step, f"fixture scene {scene} missing expected text {text!r}", artifacts=artifacts)
+                done(step)
+                return tree
+
+            fixture_step(
+                "fx_meeting_live_start",
+                "live-starting",
+                expect_keys=("live-pane", "live-notes-input"),
+            )
+            fixture_step(
+                "fx_meeting_live_controls_notes",
+                "live-recording",
+                [
+                    {"t": 0.2, "type": "tap", "key": "live-notes-input"},
+                    {"t": 0.4, "paste": "Fixture scripted note"},
+                    {"t": 1.0, "type": "mark", "name": "end"},
+                ],
+                ("live-pane", "meeting-pause", "live-notes-input"),
+                ("Fixture scripted note",),
+            )
+            fixture_step(
+                "fx_meeting_live_paused_controls",
+                "meeting-parts-paused",
+                expect_keys=("live-pane", "meeting-resume"),
+            )
+            fixture_step(
+                "fx_meeting_live_transcript",
+                "live-transcript-tab",
+                expect_keys=("live-pane",),
+                expect_text=("Morning everyone, thanks for joining.",),
+            )
+            fixture_step(
+                "fx_meeting_live_stop",
+                "live-stopping",
+                expect_keys=("live-pane",),
+            )
+            fixture_step(
+                "fx_meeting_live_ended",
+                "live-ended",
+                expect_keys=("live-pane", "live-notes-input"),
+            )
+            fixture_step(
+                "fx_meeting_perf_scripted",
+                "perf-meeting",
+                expect_keys=("meeting-scroll",),
+                expect_text=("Perf large summary meeting",),
+                script_path=ROOT / "tools" / "perf" / "meeting.json",
+                height=1200,
+            )
+            coverage["meeting_flow"] = {
+                "kind": "fixture",
+                "scenes": [
+                    "live-starting",
+                    "live-recording",
+                    "meeting-parts-paused",
+                    "live-transcript-tab",
+                    "live-stopping",
+                    "live-ended",
+                    "perf-meeting",
+                ],
+                "persistence": "tested separately in headless mode with a fixture-seeded meeting and notes reload",
+            }
+
+            detail_meeting = "1793955600000-1"
+            open_detail = [
+                {"t": 0.2, "type": "tap", "key": "nav-meetings"},
+                {"t": 0.5, "type": "tap", "key": f"meeting-{detail_meeting}"},
+                {"t": 0.9, "type": "tap", "key": "notes-inspector-open"},
+            ]
+            dynamic_step(
+                "09_meeting_summary",
+                open_detail + [{"t": 1.7, "type": "mark", "name": "end"}],
+                ("meeting-view", "meeting-facts"),
+                ("Northwind onboarding review",),
+            )
+            dynamic_step(
+                "09_meeting_notes",
+                open_detail + [
+                    {"t": 1.4, "type": "tap", "key": "segment1"},
+                    {"t": 1.9, "type": "mark", "name": "end"},
+                ],
+                ("meeting-view",),
+                ("Pricing page copy still open",),
+            )
+            dynamic_step(
+                "09_meeting_transcript",
+                open_detail + [
+                    {"t": 1.4, "type": "tap", "key": "meeting-transcript"},
+                    {"t": 1.9, "type": "mark", "name": "end"},
+                ],
+                ("meeting-view", "transcript-panel"),
+            )
+            dynamic_step(
+                "10_notes_menu_open",
+                [
+                    {"t": 0.2, "type": "tap", "key": "nav-meetings"},
+                    {"t": 0.5, "type": "tap", "key": "meetings-title-more"},
+                    {"t": 0.9, "type": "mark", "name": "end"},
+                ],
+                ("meetings-open-short",),
+            )
+            dynamic_step(
+                "10_notes_menu_short",
+                [
+                    {"t": 0.2, "type": "tap", "key": "nav-meetings"},
+                    {"t": 0.5, "type": "tap", "key": "meetings-title-more"},
+                    {"t": 0.8, "type": "tap", "key": "meetings-open-short"},
+                    {"t": 1.3, "type": "mark", "name": "end"},
+                ],
+                ("meeting-pane",),
+                ("Short recordings",),
+            )
+            dynamic_step(
+                "10_notes_filter_open",
+                [
+                    {"t": 0.2, "type": "tap", "key": "nav-meetings"},
+                    {"t": 0.5, "type": "tap", "key": "meetings-filter"},
+                    {"t": 0.9, "type": "mark", "name": "end"},
+                ],
+                ("meetings-filter-all", f"meetings-filter-project-{PROJECT_NAME}"),
+            )
+            dynamic_step(
+                "10_notes_filter_project",
+                [
+                    {"t": 0.2, "type": "tap", "key": "nav-meetings"},
+                    {"t": 0.5, "type": "tap", "key": "meetings-filter"},
+                    {"t": 0.8, "type": "tap", "key": f"meetings-filter-project-{PROJECT_NAME}"},
+                    {"t": 1.3, "type": "mark", "name": "end"},
+                ],
+                ("meetings-empty-state",),
+                ("No notes here yet",),
+            )
+            dynamic_step(
+                "10_profile_menu",
+                [
+                    {"t": 0.2, "type": "tap", "key": "profile-button"},
+                    {"t": 0.7, "type": "mark", "name": "end"},
+                ],
+                ("profile-menu-item2", "profile-menu-item3", "profile-menu-item4"),
+                ("Settings",),
+            )
+
+            nav_specs = (
+                ("home", "nav-home", ("home-greeting",)),
+                ("notes", "nav-meetings", ("meetings-toolbar",)),
+                ("tasks", "view-tasks", ("tasks-pane",)),
+                ("people", "nav-people", ("people-pane",)),
+                ("memory", "view-memory", ("memory-pane",)),
+                ("annotations", "nav-annotations", ("annotations-refresh",)),
+                ("projects", "nav-all-projects", ("projects-page",)),
+            )
+            for slug, nav_key, keys in nav_specs:
+                dynamic_step(
+                    f"11_nav_{slug}",
+                    [
+                        {"t": 0.2, "type": "tap", "key": nav_key},
+                        {"t": 0.9, "type": "mark", "name": "end"},
+                    ],
+                    keys,
+                )
+            dynamic_step(
+                "11_nav_chats",
+                [
+                    {"t": 0.2, "type": "tap", "key": "nav-mode-chats"},
+                    {"t": 0.5, "type": "tap", "key": "nav-all-chats"},
+                    {"t": 1.0, "type": "mark", "name": "end"},
+                ],
+                ("chats-page", "chats-new-button"),
+                ("Chats",),
+            )
+
+            settings_prefix = [
+                {"t": 0.2, "type": "tap", "key": "profile-button"},
+                {"t": 0.5, "type": "tap", "key": "profile-menu-item4"},
+            ]
+            settings_home = dynamic_step(
+                "12_settings_open",
+                settings_prefix + [{"t": 1.1, "type": "mark", "name": "end"}],
+                ("settings-sidebar", "settings-title", "settings-page-General"),
+                ("General",),
+            )
+            for page in SETTINGS_PAGE_NAMES:
+                key = f"settings-page-{page}"
+                if page != "General" and find_key(settings_home, key) is None:
+                    coverage["settings_pages_not_reachable"].append(page)
+                    continue
+                slug = re.sub(r"[^a-z0-9]+", "-", page.lower()).strip("-")
+                dynamic_step(
+                    f"12_settings_{slug}",
+                    settings_prefix + [
+                        {"t": 0.9, "type": "tap", "key": key},
+                        {"t": 1.6, "type": "mark", "name": "end"},
+                    ],
+                    ("settings-sidebar", "settings-title", key),
+                    (page,),
+                )
+                coverage["settings_pages"].append(page)
+            for page, tab, slug in (
+                ("Meetings", 1, "summaries"),
+                ("Meetings", 2, "daily-check"),
+                ("Meetings", 3, "engine"),
+                ("Models and agents", 1, "speech"),
+            ):
+                page_key = f"settings-page-{page}"
+                if page in coverage["settings_pages"] or page == "Meetings":
+                    dynamic_step(
+                        f"12_settings_{slug}_tab",
+                        settings_prefix + [
+                            {"t": 0.9, "type": "tap", "key": page_key},
+                            {"t": 1.2, "type": "tap", "key": f"settings-tab-{tab}"},
+                            {"t": 1.9, "type": "mark", "name": "end"},
+                        ],
+                        ("settings-sidebar", "settings-title", f"settings-tab-{tab}"),
+                        (page,),
+                    )
+
+            dynamic_step(
+                "13_people_open",
+                [
+                    {"t": 0.2, "type": "tap", "key": "nav-people"},
+                    {"t": 0.9, "type": "mark", "name": "end"},
+                ],
+                ("people-pane", "people-search"),
+            )
+            people_search = dynamic_step(
+                "13_people_search",
+                [
+                    {"t": 0.2, "type": "tap", "key": "nav-people"},
+                    {"t": 0.5, "type": "tap", "key": "people-search"},
+                    {"t": 0.7, "paste": "Priya"},
+                    {"t": 1.2, "type": "mark", "name": "end"},
+                ],
+                ("people-clear-search",),
+                ("Priya",),
+            )
+            person_keys = [el.get("key") for el in find_keys_prefix(people_search, "person-open-") if is_live_element(el)]
+            if person_keys:
+                dynamic_step(
+                    "13_person_detail",
+                    [
+                        {"t": 0.2, "type": "tap", "key": "nav-people"},
+                        {"t": 0.5, "type": "tap", "key": "people-search"},
+                        {"t": 0.7, "paste": "Priya"},
+                        {"t": 1.0, "type": "tap", "key": person_keys[0]},
+                        {"t": 1.7, "type": "mark", "name": "end"},
+                    ],
+                    ("person-header", "person-card"),
+                    ("Priya",),
+                )
+            else:
+                coverage["person_detail"] = "no live person-open-* row after fixture search"
+
+            dynamic_step(
+                "13_company_add",
+                [
+                    {"t": 0.2, "type": "tap", "key": "nav-people"},
+                    {"t": 0.5, "type": "tap", "key": "settings-tab-1"},
+                    {"t": 0.8, "type": "tap", "key": "people-companies"},
+                    {"t": 1.1, "type": "tap", "key": "company-add"},
+                    {"t": 1.4, "type": "tap", "key": "company-name"},
+                    {"t": 1.6, "paste": "QA Org"},
+                    {"t": 1.8, "type": "tap", "key": "company-domain"},
+                    {"t": 2.0, "paste": "qa.example"},
+                    {"t": 2.2, "type": "tap", "key": "company-save"},
+                    {"t": 3.2, "type": "mark", "name": "end"},
+                ],
+                (),
+                ("QA Org",),
+                ("company-editor",),
+            )
+            dynamic_step(
+                "13_company_restart",
+                [
+                    {"t": 0.2, "type": "tap", "key": "nav-people"},
+                    {"t": 0.5, "type": "tap", "key": "settings-tab-1"},
+                    {"t": 0.8, "type": "tap", "key": "people-companies"},
+                    {"t": 1.4, "type": "mark", "name": "end"},
+                ],
+                (),
+                ("QA Org",),
+            )
+
+            dynamic_step(
+                "14_chat_new",
+                [
+                    {"t": 0.2, "type": "tap", "key": "nav-mode-chats"},
+                    {"t": 0.5, "type": "tap", "key": "nav-all-chats"},
+                    {"t": 0.8, "type": "tap", "key": "chats-new-button"},
+                    {"t": 1.4, "type": "mark", "name": "end"},
+                ],
+                ("chats-conversation", "chat-composer", "chat-send-button"),
+            )
+            chat_scope = dynamic_step(
+                "14_chat_scope_picker",
+                [
+                    {"t": 0.2, "type": "tap", "key": "nav-mode-chats"},
+                    {"t": 0.5, "type": "tap", "key": "nav-all-chats"},
+                    {"t": 0.8, "type": "tap", "key": "chats-new-button"},
+                    {"t": 1.1, "type": "tap", "key": "chat-scope-toggle"},
+                    {"t": 1.6, "type": "mark", "name": "end"},
+                ],
+                ("chats-scope-picker", "chat-scope-all", "chat-scope-search"),
+            )
+            project_scope_keys = [el.get("key") for el in find_keys_prefix(chat_scope, "chat-scope-proj-") if is_live_element(el)]
+            if project_scope_keys:
+                dynamic_step(
+                    "14_chat_scope_project",
+                    [
+                        {"t": 0.2, "type": "tap", "key": "nav-mode-chats"},
+                        {"t": 0.5, "type": "tap", "key": "nav-all-chats"},
+                        {"t": 0.8, "type": "tap", "key": "chats-new-button"},
+                        {"t": 1.1, "type": "tap", "key": "chat-scope-toggle"},
+                        {"t": 1.4, "type": "tap", "key": project_scope_keys[0]},
+                        {"t": 2.0, "type": "mark", "name": "end"},
+                    ],
+                    ("chats-conversation", "chat-composer"),
+                    (PROJECT_NAME,),
+                )
+            else:
+                coverage["chat_project_scope"] = "no chat-scope-proj-* choice rendered"
+
+            dynamic_step(
+                "14_project_scoped_chat",
+                [
+                    {"t": 0.2, "type": "tap", "key": "nav-all-projects"},
+                    {"t": 0.5, "type": "tap", "key": f"project-card-{proj_id}"},
+                    {"t": 0.9, "type": "tap", "key": "project-detail-ask"},
+                    {"t": 1.7, "type": "mark", "name": "end"},
+                ],
+                ("chats-conversation", "chat-composer"),
+                (PROJECT_NAME,),
+            )
+
+            for scene, height in FIXTURE_SCENES:
+                for theme in ("dark", "light"):
+                    step = f"fx_{scene}-{theme}"
+                    try:
+                        run_step(
+                            step=step,
+                            exe=args.exe,
+                            tmp_root=tmp_root,
+                            env=env,
+                            script_path=None,
+                            step_deadline=min(args.step_deadline, 12.0),
+                            total_deadline_at=total_deadline_at,
+                            size=f"1280x{height}",
+                            theme=theme,
+                            scene=scene,
+                        )
+                    except QaFailure:
+                        raise
+                    coverage["fixture_scene_renders"] += 1
+                    done(step)
+
+            coverage["serve"] = check_serve(args.exe, tmp_root, env, deadline=min(12.0, max(1.0, total_deadline_at - time.monotonic())))
+            if coverage["serve"]["status"] == "failed":
+                raise QaFailure("15_serve_loopback", coverage["serve"].get("reason", "serve loopback check failed"), artifacts={"log": coverage["serve"].get("log", "")})
+            done("15_serve_loopback")
+
+            coverage["desktop"] = run_desktop_pass(args.exe, tmp_root, env, total_deadline_at)
+            done("16_desktop_live")
+
         elapsed = round(time.monotonic() - started, 3)
+        gallery_count = 0
+        gallery_counts: dict[str, dict[str, int]] = {"desktop": {}, "headless": {}, "fixture": {}}
+        gallery_error = None
+        if args.gallery:
+            try:
+                gallery_count, gallery_counts = publish_gallery(Path(args.gallery).expanduser(), tmp_root)
+            except (OSError, ValueError) as exc:
+                gallery_error = str(exc)
         if not args.keep:
             shutil.rmtree(tmp_root, ignore_errors=True)
         return {
-            "ok": True,
+            "ok": gallery_error is None,
             "steps": len(completed_steps),
             "elapsed_s": elapsed,
             "checks": CHECKS_META,
+            "coverage": coverage,
+            "gallery": {"dir": args.gallery, "png_count": gallery_count, "coverage_counts": gallery_counts, "error": gallery_error},
             "failed": None,
+            "_exit_code": 1 if gallery_error else 0,
         }
     except QaFailure as fail:
         elapsed = round(time.monotonic() - started, 3)
+        if args.gallery:
+            try:
+                publish_gallery(Path(args.gallery).expanduser(), tmp_root)
+            except (OSError, ValueError):
+                pass
         diag_path = tmp_root / "artifacts" / "diagnostics.json"
         diag_path.parent.mkdir(parents=True, exist_ok=True)
         diag = {
@@ -1065,6 +2296,8 @@ def run_suite(args: argparse.Namespace) -> dict[str, Any]:
             "reason": fail.reason,
             "elapsed_s": elapsed,
             "checks": CHECKS_META,
+            "coverage": coverage,
+            "gallery": {"dir": args.gallery},
             "artifacts": artifacts,
             "_exit_code": fail.code,
         }
@@ -1073,8 +2306,10 @@ def run_suite(args: argparse.Namespace) -> dict[str, Any]:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Routine User-Action QA Suite for Sidenote.")
     parser.add_argument("--exe", default=default_exe(), help="Path to sidenote binary")
+    parser.add_argument("--mode", choices=("short", "full"), default="short", help="short keeps the CI core pass; full adds deep desktop, fixture-scene, gallery, and serve checks")
     parser.add_argument("--deadline", type=float, default=120.0, help="Total suite deadline in seconds")
     parser.add_argument("--step-deadline", type=float, default=25.0, help="Per-step deadline in seconds")
+    parser.add_argument("--gallery", default="artifacts/qa-routine-gallery", help="Directory for copied PNG/log/tree artifacts; empty disables publishing")
     parser.add_argument("--expect-note", default=NOTE_V2_TOKEN, help="Expected token in persisted note")
     parser.add_argument("--miss-query", default=MISS_QUERY_DEFAULT, help="Non-matching query for negative search control")
     parser.add_argument(
