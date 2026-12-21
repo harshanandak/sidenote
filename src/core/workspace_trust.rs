@@ -735,13 +735,13 @@ fn reject_incompatible_local_state(
         Err(_) => return Err(incompatible()),
         Ok(iter) => iter,
     };
-    let (mut seen, mut total) = (0usize, 0u64);
     for store_entry in store_dirs {
         let store_path = store_entry.map_err(|_| incompatible())?.path();
         store_io::reject_reparse(&store_path).map_err(|_| incompatible())?;
         if !store_path.is_dir() {
             continue;
         }
+        let (mut seen, mut total) = (0usize, 0u64);
         for file_entry in fs::read_dir(&store_path).map_err(|_| incompatible())? {
             let file_path = file_entry.map_err(|_| incompatible())?.path();
             if file_path.extension().is_none_or(|ext| ext != "json") {
