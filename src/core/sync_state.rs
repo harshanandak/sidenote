@@ -5402,7 +5402,7 @@ mod tests {
             fs::write(over_dir.join(format!("{idx:032x}.json")), b"{}")?;
         }
         let scope = super::super::file_reads::Scope::begin();
-        let err = load_report::<super::super::Saved>(over.path(), "all.json").unwrap_err();
+        let err = read_view(over.path(), "all.json", &over_id).err().unwrap();
         assert_eq!(err.kind(), io::ErrorKind::InvalidData, "{err}");
         assert_eq!(scope.stats().bytes, 0);
         Ok(())
