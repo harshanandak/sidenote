@@ -296,10 +296,13 @@ mod tests {
                 );
                 let view = rect("meeting-view");
                 assert_eq!((view[0], view[1], view[3]), (left, view_y, 28.0));
-                let label_width: f32 = (0..3)
+                assert!(rt.find("segment1").is_none());
+                assert!(rt.find("meeting-view-label-1").is_none());
+                let label_width: f32 = [0, 2]
+                    .into_iter()
                     .map(|index| rect(&format!("meeting-view-label-{index}"))[2])
                     .sum();
-                let view_width = label_width + 3.0 * 24.0 + 4.0 + 2.0 * 2.0;
+                let view_width = label_width + 2.0 * 24.0 + 4.0 + 2.0;
                 assert!((view[2] - view_width).abs() < 0.01, "{width}: {view:?}");
 
                 if status_height > 0.0 {
