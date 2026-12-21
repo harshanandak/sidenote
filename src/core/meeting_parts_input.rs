@@ -128,7 +128,9 @@ impl Meeting {
         if let Some(hook) = BEFORE_PREPARE_LOCK.take() {
             hook();
         }
-        let _lock = store_io::try_lock(&record.with_extension("lock")).map_err(record_busy)?;
+        let _lock =
+            crate::core::meeting_delete::MeetingClaim::try_lock(&record.with_extension("lock"))
+                .map_err(record_busy)?;
         let Some(mut saved) = read_locked(&record, &self.id)?
             .filter(|saved| saved.ended_in_hex() && saved.same_parts(self))
         else {
@@ -157,7 +159,8 @@ impl Meeting {
     ) -> io::Result<PreparedNotes> {
         let _claim = self.claim(root)?;
         let record = path(root, &self.id)?;
-        let _lock = store_io::lock(&record.with_extension("lock"))?;
+        let _lock =
+            crate::core::meeting_delete::MeetingClaim::lock(&record.with_extension("lock"))?;
         let mut saved = read_locked(&record, &self.id)?.ok_or(io::ErrorKind::NotFound)?;
         if !saved.same_parts(self) {
             return Err(store_io::invalid("The saved recording changed"));
