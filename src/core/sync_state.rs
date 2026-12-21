@@ -466,63 +466,25 @@ fn parse_journal_with_trust(
         _ => Err(invalid("Unsupported journal version")),
     }
 }
-/// Scans a device's state folder and pins all currently valid v3 journals matching the given key.
+/// Pins a target device's verified v3 and genesis-pinned v2 journals through shared discovery.
 pub(super) fn collect_v3_pins_for_device(
     root: &Path,
-    workspace_id: meetings_domain::Id<meetings_domain::entity::Workspace>,
+    trust: &super::workspace_trust::LoadedTrust,
     device_id: &str,
-    public_key: &[u8; 32],
 ) -> io::Result<BTreeMap<String, String>> {
     let mut pins = BTreeMap::new();
-    let device_dir = root.join("state").join(device_id);
-    if !device_dir.try_exists()? {
-        return Ok(pins);
-    }
-    for store_entry in entries(&device_dir)? {
-        if !super::file_reads::directory(&store_entry.path()) {
-            continue;
-        }
-        for file_entry in entries(&store_entry.path())? {
-            if file_entry.path().extension().is_none_or(|e| e != "json") {
-                continue;
-            }
-            let Ok(bytes) =
-                store_io::read_bounded(&file_entry.path(), super::file_reads::JOURNAL_MAX)
-            else {
-                continue;
-            };
-            let Ok(j) = serde_json::from_slice::<Journal>(&bytes) else {
-                continue;
-            };
-            if j.version != 3
-                || j.workspace_id != Some(workspace_id)
-                || j.device != device_id
-                || !device::valid_id(&j.id)
-                || !supported(&j.store)
-                || j.changes.len() > V3_MAX_CHANGES
-            {
-                continue;
-            }
-            if j.checksum().ok().as_deref() != Some(j.checksum.as_str()) {
-                continue;
-            }
-            let Some(sig_hex) = j.signature.as_deref() else {
-                continue;
-            };
-            let Ok(sig_bytes) = hex::decode(sig_hex) else {
-                continue;
-            };
-            let Ok(signing) = j.signing_bytes() else {
-                continue;
-            };
-            if sidenote_sync::identity::verify(public_key, &signing, &sig_bytes).is_err() {
-                continue;
-            }
-            if let Ok(rel) = relative_state_path(root, &file_entry.path()) {
-                pins.insert(rel, hash(&bytes));
-            }
-        }
-    }
+    visit_journals(
+        root,
+        None,
+        None,
+        Some(device_id),
+        Some(trust),
+        |rel_path, bytes, _| {
+            pins.insert(rel_path.to_owned(), hash(bytes));
+            Ok(())
+        },
+        |_, _, _| Ok(()),
+    )?;
     Ok(pins)
 }
 fn entries(path: &Path) -> io::Result<Vec<std::sync::Arc<fs::DirEntry>>> {
@@ -614,13 +576,17 @@ fn preflight_state_folders(
     root: &Path,
     store: Option<&str>,
     own: Option<&str>,
+    scan_owner: Option<&str>,
     refreshing: bool,
 ) -> io::Result<(Vec<StateFolder>, Vec<OwnJournalFile>)> {
     let store_hash = store.map(|s| hash(s.as_bytes()));
     let mut owner_folders: Vec<(String, String, PathBuf)> = Vec::new();
     for owner in entries(&root.join("state"))? {
         let name = owner.file_name().to_string_lossy().into_owned();
-        if !device::valid_id(&name) || !super::file_reads::directory(&owner.path()) {
+        if scan_owner.is_some_and(|id| id != name)
+            || !device::valid_id(&name)
+            || !super::file_reads::directory(&owner.path())
+        {
             continue;
         }
         match store_hash.as_deref() {
@@ -685,23 +651,18 @@ pub(super) fn collect_v2_pins(root: &Path) -> io::Result<BTreeMap<String, String
     if !root.join("state").try_exists()? {
         return Ok(pins);
     }
-    let (owner_folders, _) = preflight_state_folders(root, None, None, false)?;
-    for (name, _, folder_path) in owner_folders {
-        for entry in entries(&folder_path)? {
-            if entry.path().extension().is_none_or(|e| e != "json") {
-                continue;
-            }
-            let path = entry.path();
-            let Ok(bytes) = store_io::read_bounded(&path, super::file_reads::JOURNAL_MAX) else {
-                continue;
-            };
-            if !is_valid_v2_journal(&bytes, &name) {
-                continue;
-            }
-            let rel = relative_state_path(root, &path)?;
-            pins.insert(rel, blake3::hash(&bytes).to_hex().to_string());
-        }
-    }
+    visit_journals(
+        root,
+        None,
+        None,
+        None,
+        None,
+        |rel_path, bytes, _| {
+            pins.insert(rel_path.to_owned(), hash(bytes));
+            Ok(())
+        },
+        |_, _, _| Ok(()),
+    )?;
     Ok(pins)
 }
 /// Physical scan limits and accepted logical bytes are tracked separately per store so rejected
@@ -711,12 +672,18 @@ fn visit_journals(
     root: &Path,
     store: Option<&str>,
     own: Option<&str>,
+    scan_owner: Option<&str>,
     trust: Option<&super::workspace_trust::LoadedTrust>,
     mut on_verified: impl FnMut(&str, &[u8], Journal) -> io::Result<()>,
     mut on_unreadable: impl FnMut(PathBuf, String, io::Error) -> io::Result<()>,
 ) -> io::Result<JournalScanSummary> {
-    let (owner_folders, own_files) =
-        preflight_state_folders(root, store, own, super::file_reads::refreshing())?;
+    let (owner_folders, own_files) = preflight_state_folders(
+        root,
+        store,
+        own,
+        scan_owner,
+        super::file_reads::refreshing(),
+    )?;
     let mut summary = JournalScanSummary {
         own_files,
         ..JournalScanSummary::default()
@@ -728,7 +695,16 @@ fn visit_journals(
                 continue;
             }
             let path = entry.path();
-            match read_journal_with_bytes(root, &path, &name, store, trust) {
+            let verified = read_journal_with_bytes(root, &path, &name, store, trust).and_then(
+                |(raw, rel_path, journal)| {
+                    if hash(journal.store.as_bytes()) == folder_hash {
+                        Ok((raw, rel_path, journal))
+                    } else {
+                        Err(invalid("Journal store does not match state directory"))
+                    }
+                },
+            );
+            match verified {
                 Ok((raw, rel_path, journal)) => {
                     #[cfg(test)]
                     let _guard = JournalBytesGuard::track(raw.len());
@@ -791,6 +767,7 @@ fn read_view_once(
         root,
         Some(store),
         Some(own),
+        None,
         trust.as_ref(),
         |_, _, journal| {
             view.merge_owned(journal);
@@ -1856,6 +1833,7 @@ pub(super) fn shared_files(root: &Path) -> io::Result<BTreeMap<String, Vec<u8>>>
             root,
             Some(&store),
             None,
+            None,
             trust.as_ref(),
             |rel_path, bytes, journal| {
                 if store != "task-overrides.json"
@@ -1916,6 +1894,7 @@ pub(super) fn manual_journal_files(root: &Path) -> io::Result<BTreeMap<String, V
     visit_journals(
         root,
         Some(store),
+        None,
         None,
         trust.as_ref(),
         |rel_path, bytes, journal| {
@@ -2664,6 +2643,7 @@ pub(super) fn stores(root: &Path) -> io::Result<Vec<String>> {
         root,
         None,
         None,
+        None,
         trust.as_ref(),
         |_, _, journal| {
             stores.insert(journal.store);
@@ -2679,6 +2659,7 @@ pub(super) fn ingestion_revision(root: &Path) -> io::Result<String> {
     let mut journals = BTreeSet::new();
     visit_journals(
         root,
+        None,
         None,
         None,
         trust.as_ref(),
@@ -4527,6 +4508,167 @@ mod tests {
         }
         let error = read_view(root.path(), "all.json", &dev).err().unwrap();
         assert!(error.to_string().contains("Store byte limit exceeded"));
+        Ok(())
+    }
+
+    #[test]
+    fn discovery_enforces_store_hash() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let dev = "a".repeat(32);
+        write_journal(
+            root.path(),
+            &dev,
+            &format!("{:032x}", 1),
+            "all.json",
+            vec![Change {
+                key: vec!["checked".into(), "correct-folder".into()],
+                at: 1,
+                value: Some(json!("correct-folder")),
+            }],
+        );
+        let mut misplaced = Journal {
+            version: 2,
+            workspace_id: None,
+            device: dev.clone(),
+            id: format!("{:032x}", 2),
+            store: "projects.json".into(),
+            changes: vec![Change {
+                key: vec!["checked".into(), "wrong-folder".into()],
+                at: 1,
+                value: Some(json!("wrong-folder")),
+            }],
+            sources: BTreeSet::new(),
+            checksum: String::new(),
+            signature: None,
+        };
+        misplaced.checksum = misplaced.checksum()?;
+        let wrong_path = root
+            .path()
+            .join("state")
+            .join(&dev)
+            .join(hash(b"all.json"))
+            .join(format!("{:032x}.json", 2));
+        store_io::publish(&wrong_path, &misplaced.bytes()?)?;
+
+        let discovered = stores(root.path())?;
+        assert!(discovered.iter().any(|store| store == "all.json"));
+        assert!(!discovered.iter().any(|store| store == "projects.json"));
+        let pins = super::super::workspace_trust::scan_v2_pins(root.path())?;
+        let correct = format!("state/{dev}/{}/{:032x}.json", hash(b"all.json"), 1);
+        assert_eq!(pins.keys().cloned().collect::<Vec<_>>(), vec![correct]);
+        Ok(())
+    }
+
+    #[test]
+    fn multi_owner_store_budget() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let owners = ["a".repeat(32), "b".repeat(32)];
+        for (owner, count) in owners.iter().zip([32usize, 33usize]) {
+            let mut journal = Journal {
+                version: 2,
+                workspace_id: None,
+                device: owner.clone(),
+                id: format!("{:032x}", 1),
+                store: "all.json".into(),
+                changes: vec![Change {
+                    key: vec!["checked".into(), format!("{owner}-fit")],
+                    at: 1,
+                    value: Some(json!("fit")),
+                }],
+                sources: BTreeSet::new(),
+                checksum: String::new(),
+                signature: None,
+            };
+            let folder = root
+                .path()
+                .join("state")
+                .join(owner)
+                .join(hash(b"all.json"));
+            fs::create_dir_all(&folder)?;
+            for index in 1..=count {
+                journal.id = format!("{index:032x}");
+                journal.checksum = journal.checksum()?;
+                let mut bytes = journal.bytes()?;
+                bytes.resize(super::super::file_reads::JOURNAL_MAX as usize, b' ');
+                assert!(parse_journal(&bytes, owner, Some("all.json")).is_ok());
+                fs::write(folder.join(format!("{index:032x}.json")), bytes)?;
+            }
+        }
+
+        let error = read_view(root.path(), "all.json", &owners[0])
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("Store byte limit exceeded"));
+        fs::remove_dir_all(root.path().join("state").join(&owners[1]))?;
+        let view = read_view(root.path(), "all.json", &owners[0])?;
+        assert!(
+            view.items
+                .contains_key(&vec!["checked".into(), format!("{}-fit", owners[0])]),
+            "keys: {:?}; warnings: {:?}",
+            view.items.keys().collect::<Vec<_>>(),
+            view.warnings
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_candidate_never_pinned() -> io::Result<()> {
+        use super::super::workspace_trust as wt;
+        let (a, b, staging) = (
+            tempfile::tempdir()?,
+            tempfile::tempdir()?,
+            tempfile::tempdir()?,
+        );
+        let a_id = DeviceSettings::load_in(a.path())?.id;
+        write_journal(
+            a.path(),
+            &a_id,
+            &format!("{:032x}", 1),
+            "all.json",
+            vec![Change {
+                key: vec!["checked".into(), "genesis-v2".into()],
+                at: 1,
+                value: Some(json!("genesis-v2")),
+            }],
+        );
+        let genesis_bytes = fs::read(journal_path(a.path(), &a_id, &format!("{:032x}.json", 1)))?;
+        let ws = wt::enroll(a.path())?;
+        let _ = pair_peer(a.path(), b.path())?;
+        store_io::publish(
+            &journal_path(b.path(), &a_id, &format!("{:032x}.json", 1)),
+            &genesis_bytes,
+        )?;
+        write_signed_v3(b.path(), Some(a.path()), ws, &a_id, 2, "valid-v3-history")?;
+        let staged = write_signed_v3_changes(
+            staging.path(),
+            Some(a.path()),
+            ws,
+            &a_id,
+            3,
+            vec![Change {
+                key: vec!["checked".into(), "misplaced-v3-history".into()],
+                at: 1,
+                value: Some(json!("misplaced-v3-history")),
+            }],
+        )?;
+        let wrong_hash = "0".repeat(64);
+        let wrong_dir = b.path().join("state").join(&a_id).join(&wrong_hash);
+        fs::create_dir_all(&wrong_dir)?;
+        fs::write(
+            wrong_dir.join(format!("{:032x}.json", 3)),
+            fs::read(staged)?,
+        )?;
+
+        let roster = wt::revoke_device(b.path(), &a_id)?;
+        let pins = &roster.last().unwrap().pinned_history;
+        let store_hash = hash(b"all.json");
+        let genesis_rel = format!("state/{a_id}/{store_hash}/{:032x}.json", 1);
+        let v3_rel = format!("state/{a_id}/{store_hash}/{:032x}.json", 2);
+        let wrong_rel = format!("state/{a_id}/{wrong_hash}/{:032x}.json", 3);
+        assert!(pins.contains_key(&genesis_rel));
+        assert!(pins.contains_key(&v3_rel));
+        assert!(!pins.contains_key(&wrong_rel));
+        assert_eq!(pins.len(), 2);
         Ok(())
     }
 
