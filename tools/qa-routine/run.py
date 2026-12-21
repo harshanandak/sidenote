@@ -1119,7 +1119,9 @@ def check_serve(exe: str, tmp_root: Path, env: dict[str, str], deadline: float) 
             return result
     except (OSError, ValueError, json.JSONDecodeError) as exc:
         exit_code = proc.poll() if proc is not None else None
-        result.update(status="failed", reason=f"serve check could not run (process exit {exit_code}): {exc}")
+        output = log_path.read_text(encoding="utf-8", errors="replace") if log_path.is_file() else ""
+        tail = " ".join(output.strip().split())[-500:] or "<empty>"
+        result.update(status="failed", reason=f"serve check could not run (process exit {exit_code}): {exc}; stderr tail: {tail}")
         return result
     finally:
         if proc is not None and proc.poll() is None:
@@ -1281,8 +1283,8 @@ def validate_live_tree(tree: dict[str, Any], keys: tuple[str, ...], texts: tuple
     return None
 
 
-def window_geometry(env: dict[str, str], window_id: str) -> dict[str, int]:
-    result = x11_tool(["xdotool", "getwindowgeometry", "--shell", window_id], env, timeout=2)
+def window_geometry(env: dict[str, str], window_id: str, timeout: float = 2.0) -> dict[str, int]:
+    result = x11_tool(["xdotool", "getwindowgeometry", "--shell", window_id], env, timeout=timeout)
     if result.returncode != 0:
         return {}
     out: dict[str, int] = {}
@@ -1361,23 +1363,23 @@ def run_desktop_pass(exe: str, tmp_root: Path, env: dict[str, str], deadline_at:
 
         def activate() -> None:
             guard()
-            raise_result = x11_tool(["xdotool", "windowraise", window_id], env, timeout=2)
+            raise_result = x11_tool(["xdotool", "windowraise", window_id], env, timeout=budget(2.0))
             if raise_result.returncode != 0:
                 raise QaFailure(step, f"xdotool windowraise failed: {raise_result.stderr.strip() or raise_result.stdout.strip()}")
-            focus_result = x11_tool(["xdotool", "windowfocus", "--sync", window_id], env, timeout=3)
+            focus_result = x11_tool(["xdotool", "windowfocus", "--sync", window_id], env, timeout=budget(3.0))
             if focus_result.returncode != 0:
                 raise QaFailure(step, f"xdotool windowfocus --sync failed: {focus_result.stderr.strip() or focus_result.stdout.strip()}")
             time.sleep(0.12)
 
         def key(keys: str) -> None:
             guard()
-            result = x11_tool(["xdotool", "key", "--window", window_id, keys], env, timeout=2)
+            result = x11_tool(["xdotool", "key", "--window", window_id, keys], env, timeout=budget(2.0))
             require_x11_tool(result, step, f"xdotool key {keys}")
             time.sleep(0.16)
 
         def type_text(text: str) -> None:
             guard()
-            result = x11_tool(["xdotool", "type", "--window", window_id, "--delay", "12", text], env, timeout=max(3.0, len(text) * 0.03 + 2.0))
+            result = x11_tool(["xdotool", "type", "--window", window_id, "--delay", "12", text], env, timeout=budget(max(3.0, len(text) * 0.03 + 2.0)))
             require_x11_tool(result, step, "xdotool type")
             time.sleep(0.2)
 
@@ -1559,7 +1561,7 @@ def run_desktop_pass(exe: str, tmp_root: Path, env: dict[str, str], deadline_at:
         except RuntimeError as exc:
             raise QaFailure(step, f"could not resize desktop window to 1600x1000: {exc}") from exc
         time.sleep(0.4)
-        geometry = window_geometry(env, window_id)
+        geometry = window_geometry(env, window_id, timeout=budget(2.0))
         if geometry.get("WIDTH", 0) < 1500 or geometry.get("HEIGHT", 0) < 900:
             raise QaFailure(step, f"desktop window did not resize as requested: {geometry}")
 

@@ -64,6 +64,13 @@ class QaRoutineNegativeTests(unittest.TestCase):
         result = qa.check_serve("/bin/false", self.root, dict(os.environ), deadline=2.0)
         self.assertEqual(result["status"], "failed")
         self.assertIn("exited with code 1", result["reason"])
+        self.assertIn("stderr tail", result["reason"])
+
+    def test_missing_serve_command_is_failed_with_process_context(self):
+        result = qa.check_serve(str(self.root / "missing-sidenote"), self.root, dict(os.environ), deadline=2.0)
+        self.assertEqual(result["status"], "failed")
+        self.assertIn("process exit None", result["reason"])
+        self.assertIn("stderr tail", result["reason"])
 
     def test_desktop_failed_attempt_becomes_suite_failure(self):
         desktop = {"failed_attempts": [{"step": "dx_tasks_page", "reason": "missing tasks-pane"}]}
