@@ -10,6 +10,8 @@
 
 mod engine;
 mod vad;
+#[cfg(all(target_os = "windows", target_arch = "x86_64", feature = "vulkan"))]
+mod vulkan;
 
 use sidenote_recorder::ASR_SAMPLE_RATE;
 use sidenote_recorder::protocol::{

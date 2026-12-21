@@ -92,29 +92,77 @@ fn job_cancel() -> Option<transcribe_cpp::CancelToken> {
 /// Backend chosen when transcribe.cpp's backends were first registered.
 static BACKEND: OnceLock<Backend> = OnceLock::new();
 
+/// Whether the automatic backend set may start. On x64 Windows with Vulkan
+/// compiled in, a loader that lists no usable GPU makes ggml's device
+/// enumeration retry forever (Hex #4173), so the worker must choose the CPU
+/// before registering or enumerating backends.
+#[cfg(all(target_os = "windows", target_arch = "x86_64", feature = "vulkan"))]
+fn vulkan_gpu_probe() -> bool {
+    crate::vulkan::lists_a_gpu()
+}
+
+/// Non-Windows builds and builds without Vulkan have no Vulkan probe to make.
+#[cfg(not(all(target_os = "windows", target_arch = "x86_64", feature = "vulkan")))]
+fn vulkan_gpu_probe() -> bool {
+    true
+}
+
+/// Registers the automatic backend set and enumerates its devices, unless the
+/// platform probe already rules GPU use out. The boolean is `false` only for
+/// that probe; backend registration errors remain errors.
+fn init_auto_backend_with<E>(
+    vulkan_gpu: impl FnOnce() -> bool,
+    init_default: impl FnOnce() -> Result<(), E>,
+    enumerate_devices: impl FnOnce(),
+) -> Result<bool, E> {
+    if !vulkan_gpu() {
+        return Ok(false);
+    }
+    init_default()?;
+    enumerate_devices();
+    Ok(true)
+}
+
+fn init_cpu_backend() -> Result<(), Error> {
+    transcribe_cpp::init_backends_with(
+        None::<&Path>,
+        transcribe_cpp::BackendMask::for_backend(Backend::Cpu),
+    )
+}
+
+/// Resolves the backend after automatic initialization. Any automatic failure
+/// or negative GPU probe falls back to the CPU alone, as Hex does.
+fn backend_after_auto<E>(
+    auto: Result<bool, E>,
+    init_cpu: impl FnOnce() -> Result<(), E>,
+) -> Result<Backend, E> {
+    match auto {
+        Ok(true) => Ok(Backend::Auto),
+        Ok(false) | Err(_) => {
+            init_cpu()?;
+            Ok(Backend::Cpu)
+        }
+    }
+}
+
 /// Registers transcribe.cpp's backends once per process, adapted from Hex's
-/// `init_backends`: register everything and enumerate the devices so every
-/// backend starts now; if that fails, register the CPU alone. Unlike Hex the
-/// worker has no settings-driven CPU choice or crash marker, and the `gpu`
-/// flag on each load selects the requested backend afterwards.
+/// `init_backends`: probe a Windows Vulkan loader before it can hang ggml,
+/// register everything and enumerate the devices so every backend starts now;
+/// if either step fails or no usable GPU exists, register the CPU alone.
+/// Unlike Hex the worker has no settings-driven CPU choice or crash marker,
+/// and the `gpu` flag on each load selects the requested backend afterwards.
 pub(crate) fn ensure_backends() -> Result<Backend, Error> {
     if let Some(backend) = BACKEND.get() {
         return Ok(*backend);
     }
     transcribe_cpp::init_logging();
-    match transcribe_cpp::init_backends_default() {
-        Ok(()) => {
-            drop(transcribe_cpp::devices());
-            Ok(*BACKEND.get_or_init(|| Backend::Auto))
-        }
-        Err(_) => {
-            transcribe_cpp::init_backends_with(
-                None::<&Path>,
-                transcribe_cpp::BackendMask::for_backend(Backend::Cpu),
-            )?;
-            Ok(*BACKEND.get_or_init(|| Backend::Cpu))
-        }
-    }
+    let auto = init_auto_backend_with(
+        vulkan_gpu_probe,
+        transcribe_cpp::init_backends_default,
+        || drop(transcribe_cpp::devices()),
+    );
+    let backend = backend_after_auto(auto, init_cpu_backend)?;
+    Ok(*BACKEND.get_or_init(|| backend))
 }
 
 /// Compute backends to report on `Ready`: `"vulkan"` only when a Vulkan device
@@ -1073,6 +1121,91 @@ impl AsrEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cpu_fallback_probes_vulkan_before_backend_work() {
+        use std::cell::RefCell;
+
+        let steps = RefCell::new(Vec::new());
+        let auto = init_auto_backend_with(
+            || {
+                steps.borrow_mut().push("probe");
+                false
+            },
+            || {
+                steps.borrow_mut().push("register");
+                Ok::<(), &'static str>(())
+            },
+            || steps.borrow_mut().push("enumerate"),
+        );
+        let backend = backend_after_auto(auto, || {
+            steps.borrow_mut().push("cpu");
+            Ok::<(), &'static str>(())
+        })
+        .unwrap();
+        assert_eq!(backend, Backend::Cpu);
+        assert_eq!(
+            steps.borrow().as_slice(),
+            ["probe", "cpu"].as_slice(),
+            "GPU registration and device enumeration must not run once the probe rules them out"
+        );
+    }
+
+    #[test]
+    fn automatic_backend_registration_enumerates_after_registering() {
+        use std::cell::RefCell;
+
+        let steps = RefCell::new(Vec::new());
+        let auto = init_auto_backend_with(
+            || {
+                steps.borrow_mut().push("probe");
+                true
+            },
+            || {
+                steps.borrow_mut().push("register");
+                Ok::<(), &'static str>(())
+            },
+            || steps.borrow_mut().push("enumerate"),
+        );
+        let backend = backend_after_auto(auto, || {
+            steps.borrow_mut().push("cpu");
+            Ok::<(), &'static str>(())
+        })
+        .unwrap();
+        assert_eq!(backend, Backend::Auto);
+        assert_eq!(
+            steps.borrow().as_slice(),
+            ["probe", "register", "enumerate"].as_slice()
+        );
+    }
+
+    #[test]
+    fn cpu_fallback_follows_failed_automatic_registration() {
+        use std::cell::RefCell;
+
+        let steps = RefCell::new(Vec::new());
+        let auto = init_auto_backend_with(
+            || {
+                steps.borrow_mut().push("probe");
+                true
+            },
+            || {
+                steps.borrow_mut().push("register");
+                Err::<(), &'static str>("registration failed")
+            },
+            || steps.borrow_mut().push("enumerate"),
+        );
+        let backend = backend_after_auto(auto, || {
+            steps.borrow_mut().push("cpu");
+            Ok::<(), &'static str>(())
+        })
+        .unwrap();
+        assert_eq!(backend, Backend::Cpu);
+        assert_eq!(
+            steps.borrow().as_slice(),
+            ["probe", "register", "cpu"].as_slice()
+        );
+    }
 
     #[test]
     fn gpu_sessions_bound_decoder_threads_and_cpu_sessions_keep_library_default() {
