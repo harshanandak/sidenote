@@ -550,6 +550,16 @@ pub(super) mod publish_fault {
         FAULT.set(Some(Fault::BeforeLink));
     }
     fn targeted(path: &Path) -> bool {
+        let retained_blob = path.extension().is_some_and(|name| name == "blob")
+            && path.parent().and_then(Path::parent).is_some_and(|dir| {
+                dir.file_name().is_some_and(|name| name == "retained-v1")
+                    && dir
+                        .parent()
+                        .is_some_and(|state| state.file_name().is_some_and(|name| name == "state"))
+            });
+        if retained_blob {
+            return true;
+        }
         if path.extension().is_none_or(|name| name != "json") {
             return false;
         }

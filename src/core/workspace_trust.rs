@@ -14,6 +14,8 @@ use std::{
 
 /// Local-only directory holding trust state and the platform-protected device signing key.
 pub const TRUST_DIR: &str = "local/sync-trust";
+/// Content-addressed directory retaining exact bytes of revoked device journals.
+pub(super) const RETAINED_DIR: &str = "state/retained-v1";
 const PENDING_IDENTITY: &str = "local/sync-trust-pending/device-identity.bin";
 const TRUST_PATH: &str = "local/sync-trust/trust.json";
 const IDENTITY_PATH: &str = "local/sync-trust/device-identity.bin";
@@ -919,6 +921,38 @@ pub fn accept_pairing_grant(
     Ok(grant.workspace_id)
 }
 
+/// Derives the content-addressed path under `state/retained-v1/` for a lowercase BLAKE3 hex digest.
+pub(super) fn retained_blob_path(root: &Path, digest: &str) -> io::Result<std::path::PathBuf> {
+    if digest.len() != 64
+        || !digest
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    {
+        return Err(invalid("Invalid retained journal digest"));
+    }
+    Ok(root
+        .join(RETAINED_DIR)
+        .join(&digest[..2])
+        .join(format!("{digest}.blob")))
+}
+
+fn capture_retained_blob(root: &Path, digest: &str, bytes: &[u8]) -> io::Result<()> {
+    if bytes.len() as u64 > super::file_reads::JOURNAL_MAX {
+        return Err(invalid("Retained journal exceeds size limit"));
+    }
+    let path = retained_blob_path(root, digest)?;
+    match store_io::publish(&path, bytes) {
+        Ok(()) => {}
+        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(err) => return Err(err),
+    }
+    let read_back = read_bounded_uncached(&path, super::file_reads::JOURNAL_MAX)?;
+    if read_back != bytes || blake3::hash(&read_back).to_hex().to_string() != digest {
+        return Err(invalid("Retained journal blob verification failed"));
+    }
+    Ok(())
+}
+
 /// Revokes an active device and signs the exact pre-revocation v3 and genesis-pinned v2 hashes to preserve.
 pub fn revoke_device(root: &Path, target_device_id: &str) -> io::Result<Vec<RosterEvent>> {
     let _lock = trust_lock(root)?;
@@ -929,8 +963,12 @@ pub fn revoke_device(root: &Path, target_device_id: &str) -> io::Result<Vec<Rost
     if !trust.roster.active.contains_key(target_device_id) {
         return Err(invalid("Target device is not active"));
     }
-    let pinned_history =
-        super::sync_state::collect_v3_pins_for_device(root, &trust, target_device_id)?;
+    let pinned_history = super::sync_state::collect_v3_pins_for_device(
+        root,
+        &trust,
+        target_device_id,
+        |_, bytes, digest| capture_retained_blob(root, digest, bytes),
+    )?;
     let epoch = trust
         .roster
         .epoch
