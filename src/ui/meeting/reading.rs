@@ -656,20 +656,11 @@ fn narrative(
                 .mb(12.0),
         );
     }
-    let add_notes = || {
-        m.notes
-            .is_empty()
-            .then(|| personal::action(s, m, p))
-            .flatten()
-            .map(|action| action.mt(16.0))
-    };
     if (!m.has_summary() && draft.is_none()) || !summary_has_content(summary, !steps.is_empty()) {
         if notes_status::job_in_progress(s, m) || error_first {
             return body;
         }
-        return body
-            .child(bottom_banner.unwrap_or_else(|| empty_summary(s, m, p)))
-            .children(add_notes());
+        return body.child(bottom_banner.unwrap_or_else(|| empty_summary(s, m, p)));
     }
     let mut first = true;
     let mut heading =
@@ -809,7 +800,6 @@ fn narrative(
                 .filter(|_| !notes_status::job_in_progress(s, m))
                 .map(|banner| banner.mt(16.0)),
         )
-        .children(add_notes())
         .children(crate::ui::notes_status::provenance(m, p))
 }
 
@@ -1309,6 +1299,9 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
         let chip = (!strip && sections.len() >= 3).then(|| visit.chip(&sections, k, p, layer));
         if !wide {
             doc = doc.child(rail(s, m, p).mt(roles::SECTION_TOP));
+        }
+        if main_tab(s, m) == Tab::Summary && m.notes.is_empty() {
+            doc = doc.children(personal::action(s, m, p).map(|action| action.mt(Space::X16)));
         }
         (Some(doc), marks, chip)
     };
