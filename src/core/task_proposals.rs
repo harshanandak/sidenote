@@ -14,6 +14,9 @@ use std::{
 
 const MAX_PROPOSALS: usize = 500;
 const MAX_STORE_BYTES: usize = 512 * 1024;
+/// Decided-proposal tombstones kept so retried proposals stay idempotent; oldest evicted first.
+/// Each is ~100 bytes, so the bound adds at most ~50 KB to the store file.
+const MAX_DECIDED: usize = 500;
 
 fn valid_id(id: &str) -> bool {
     id.len() == 24
@@ -46,10 +49,19 @@ pub struct PendingTaskProposal {
     pub created_at: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct DecidedProposal {
+    id: String,
+    status: ProposalStatus,
+    decided_at: String,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 struct ProposalFile {
     #[serde(default)]
     proposals: Vec<PendingTaskProposal>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    decided: Vec<DecidedProposal>,
 }
 
 pub fn proposal_id(draft: &TaskProposalDraft) -> String {
@@ -94,21 +106,23 @@ impl TaskProposalStore {
     }
 
     pub fn load(&self) -> io::Result<Vec<PendingTaskProposal>> {
-        let bytes = match store_io::read_bounded(&self.path(), MAX_STORE_BYTES as u64) {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(error) => return Err(error),
-        };
-        let file: ProposalFile = serde_json::from_slice(&bytes)
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "TASK_PROPOSALS_INVALID"))?;
-        Ok(file.proposals)
+        Ok(self.load_file()?.proposals)
     }
 
-    fn write_proposals(&self, proposals: &[PendingTaskProposal]) -> io::Result<()> {
-        let file = ProposalFile {
-            proposals: proposals.to_vec(),
+    fn load_file(&self) -> io::Result<ProposalFile> {
+        let bytes = match store_io::read_bounded(&self.path(), MAX_STORE_BYTES as u64) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Ok(ProposalFile::default());
+            }
+            Err(error) => return Err(error),
         };
-        let bytes = serde_json::to_vec(&file)?;
+        serde_json::from_slice(&bytes)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "TASK_PROPOSALS_INVALID"))
+    }
+
+    fn write_file(&self, file: &ProposalFile) -> io::Result<()> {
+        let bytes = serde_json::to_vec(file)?;
         if bytes.len() > MAX_STORE_BYTES {
             return Err(io::Error::other("TASK_PROPOSALS_FULL"));
         }
@@ -134,11 +148,19 @@ impl TaskProposalStore {
         }
         let id = proposal_id(draft);
         let _lock = store_io::lock(&self.lock_path())?;
-        let mut proposals = self.load()?;
-        if let Some(existing) = proposals.iter().find(|entry| entry.id == id) {
+        let mut file = self.load_file()?;
+        if let Some(decided) = file.decided.iter().find(|entry| entry.id == id) {
+            return Ok(PendingTaskProposal {
+                id,
+                proposal: draft.clone(),
+                status: decided.status,
+                created_at: decided.decided_at.clone(),
+            });
+        }
+        if let Some(existing) = file.proposals.iter().find(|entry| entry.id == id) {
             return Ok(existing.clone());
         }
-        if proposals.len() >= MAX_PROPOSALS {
+        if file.proposals.len() >= MAX_PROPOSALS {
             return Err(io::Error::other("TASK_PROPOSALS_FULL"));
         }
         let entry = PendingTaskProposal {
@@ -147,15 +169,15 @@ impl TaskProposalStore {
             status: ProposalStatus::Pending,
             created_at: Local::now().to_rfc3339(),
         };
-        proposals.push(entry.clone());
-        self.write_proposals(&proposals)?;
+        file.proposals.push(entry.clone());
+        self.write_file(&file)?;
         Ok(entry)
     }
 
     fn load_pending_for_decision(
         &self,
         id: &str,
-    ) -> io::Result<(std::fs::File, Vec<PendingTaskProposal>, usize)> {
+    ) -> io::Result<(std::fs::File, ProposalFile, usize)> {
         if !valid_id(id) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -163,12 +185,13 @@ impl TaskProposalStore {
             ));
         }
         let lock = store_io::lock(&self.lock_path())?;
-        let proposals = self.load()?;
-        let index = proposals
+        let file = self.load_file()?;
+        let index = file
+            .proposals
             .iter()
             .position(|entry| entry.id == id && entry.status == ProposalStatus::Pending)
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "TASK_PROPOSAL_NOT_FOUND"))?;
-        Ok((lock, proposals, index))
+        Ok((lock, file, index))
     }
 
     fn manual_task_for(entry: &PendingTaskProposal, manual_id: String) -> ManualTask {
@@ -208,10 +231,28 @@ impl TaskProposalStore {
         }
     }
 
+    /// Moves the decided entry out of the queue (freeing capacity) into the bounded tombstone list.
+    fn record_decision(
+        &self,
+        mut file: ProposalFile,
+        index: usize,
+        status: ProposalStatus,
+    ) -> io::Result<()> {
+        let entry = file.proposals.remove(index);
+        file.decided.push(DecidedProposal {
+            id: entry.id,
+            status,
+            decided_at: Local::now().to_rfc3339(),
+        });
+        let excess = file.decided.len().saturating_sub(MAX_DECIDED);
+        file.decided.drain(..excess);
+        self.write_file(&file)
+    }
+
     /// Accepts one pending proposal into `TaskStore` as a `ManualTask` and removes it from the queue.
     pub fn accept(&self, id: &str) -> io::Result<String> {
-        let (_lock, mut proposals, index) = self.load_pending_for_decision(id)?;
-        let entry = proposals[index].clone();
+        let (_lock, file, index) = self.load_pending_for_decision(id)?;
+        let entry = file.proposals[index].clone();
         let manual_id = format!("proposal-{}", entry.id);
         let task = Self::manual_task_for(&entry, manual_id.clone());
         TaskStore::new(self.root.clone()).update_overrides(|overrides| {
@@ -223,17 +264,14 @@ impl TaskProposalStore {
                 overrides.manual.push(task);
             }
         })?;
-        proposals.remove(index);
-        self.write_proposals(&proposals)?;
+        self.record_decision(file, index, ProposalStatus::Accepted)?;
         Ok(manual_id)
     }
 
     /// Rejects one pending proposal and removes it from the queue to free capacity.
     pub fn reject(&self, id: &str) -> io::Result<()> {
-        let (_lock, mut proposals, index) = self.load_pending_for_decision(id)?;
-        proposals.remove(index);
-        self.write_proposals(&proposals)?;
-        Ok(())
+        let (_lock, file, index) = self.load_pending_for_decision(id)?;
+        self.record_decision(file, index, ProposalStatus::Rejected)
     }
 
     pub fn path_for(root: &Path) -> PathBuf {
@@ -345,6 +383,7 @@ mod tests {
         let (last_draft, last_entry) = last.unwrap();
         let file = ProposalFile {
             proposals: store.load().unwrap(),
+            decided: Vec::new(),
         };
         assert_eq!(file.proposals.len(), count);
         let compact = serde_json::to_vec(&file).unwrap();
@@ -426,6 +465,61 @@ mod tests {
         assert_eq!(
             created.other.get("proposal_reason").and_then(Value::as_str),
             Some("Mentioned during review")
+        );
+    }
+
+    #[test]
+    fn retried_stage_after_accept_or_reject_returns_decided_status_without_requeue() {
+        let root = tempfile::tempdir().unwrap();
+        let store = TaskProposalStore::new(root.path().to_path_buf());
+        let accepted = sample_draft("Accepted one");
+        let rejected = sample_draft("Rejected one");
+        let keep = sample_draft("Still pending");
+        let accepted_id = store.stage(&accepted).unwrap().id;
+        let rejected_id = store.stage(&rejected).unwrap().id;
+        store.stage(&keep).unwrap();
+        store.accept(&accepted_id).unwrap();
+        store.reject(&rejected_id).unwrap();
+        let queue_before = std::fs::read(TaskProposalStore::path_for(root.path())).unwrap();
+
+        let again = store.stage(&accepted).unwrap();
+        assert_eq!(
+            (again.id.as_str(), again.status),
+            (accepted_id.as_str(), ProposalStatus::Accepted)
+        );
+        let again = store.stage(&rejected).unwrap();
+        assert_eq!(
+            (again.id.as_str(), again.status),
+            (rejected_id.as_str(), ProposalStatus::Rejected)
+        );
+
+        assert_eq!(store.list_pending().unwrap().len(), 1);
+        assert_eq!(
+            std::fs::read(TaskProposalStore::path_for(root.path())).unwrap(),
+            queue_before
+        );
+    }
+
+    #[test]
+    fn decided_store_is_bounded_and_evicts_oldest() {
+        let root = tempfile::tempdir().unwrap();
+        let store = TaskProposalStore::new(root.path().to_path_buf());
+        let drafts: Vec<_> = (0..MAX_DECIDED + 3)
+            .map(|i| sample_draft(&format!("Task {i}")))
+            .collect();
+        for draft in &drafts {
+            let id = store.stage(draft).unwrap().id;
+            store.reject(&id).unwrap();
+        }
+        let file = store.load_file().unwrap();
+        assert_eq!(file.decided.len(), MAX_DECIDED);
+        assert!(file.proposals.is_empty());
+        let newest = store.stage(drafts.last().unwrap()).unwrap();
+        assert_eq!(newest.status, ProposalStatus::Rejected);
+        // The oldest tombstone was evicted, so it can be re-queued as pending.
+        assert_eq!(
+            store.stage(&drafts[0]).unwrap().status,
+            ProposalStatus::Pending
         );
     }
 
