@@ -50,7 +50,7 @@ pub(super) fn read(root: &Path) -> io::Result<Vec<u8>> {
     })
 }
 
-pub(super) fn lock(root: &Path) -> io::Result<std::fs::File> {
+pub(super) fn lock(root: &Path) -> io::Result<store_io::LockGuard> {
     operation(
         store_io::lock(&root.join("local/config.lock")).map_err(|error| {
             if cfg!(windows) && matches!(error.raw_os_error(), Some(32 | 33)) {

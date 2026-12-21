@@ -1276,8 +1276,8 @@ struct Session {
     root: PathBuf,
     store: String,
     own: String,
-    _lock: Option<fs::File>,
-    _relay_mode_lock: Option<fs::File>,
+    _lock: Option<store_io::LockGuard>,
+    _relay_mode_lock: Option<store_io::LockGuard>,
     preview: Option<std::sync::Arc<super::relay_preview::Preview>>,
     read_only: bool,
     view: View,
@@ -2181,7 +2181,10 @@ pub(super) fn same_settle_version(saved: &str, current: &str) -> bool {
             .is_some_and(|(old, new)| device::valid_id(&old.2) && (old.0, old.1) == (new.0, new.1))
 }
 
-pub(super) fn settle_locks(root: &Path, stores: &BTreeSet<String>) -> io::Result<Vec<fs::File>> {
+pub(super) fn settle_locks(
+    root: &Path,
+    stores: &BTreeSet<String>,
+) -> io::Result<Vec<store_io::LockGuard>> {
     stores
         .iter()
         .map(|store| {

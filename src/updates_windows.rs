@@ -1281,20 +1281,24 @@ impl From<io::Error> for WindowLockError {
         }
     }
 }
-pub fn window_lock() -> Result<Option<File>, WindowLockError> {
+pub(crate) fn window_lock() -> Result<Option<crate::core::store_io::LockGuard>, WindowLockError> {
     if !installed() {
         return Ok(None);
     }
     exclusive("update-window.lock")
-        .map(Some)
+        .map(|file| Some(crate::core::store_io::LockGuard::from_locked(file)))
         .map_err(Into::into)
 }
 
-pub fn listener_lock() -> io::Result<Option<File>> {
+pub struct ListenerLock {
+    _file: File,
+}
+
+pub fn listener_lock() -> io::Result<Option<ListenerLock>> {
     if !installed() {
         return Ok(None);
     }
-    exclusive("update-listener.lock").map(Some)
+    exclusive("update-listener.lock").map(|_file| Some(ListenerLock { _file }))
 }
 pub fn ensure_listener() -> Result<(), String> {
     if !installed() {
@@ -1345,7 +1349,7 @@ pub fn probe_listener() -> Option<ListenerStatus> {
     }
     Some(finish_listener(&result))
 }
-fn listener_probe(mut probe: impl FnMut() -> io::Result<Option<File>>) -> Result<(), String> {
+fn listener_probe<T>(mut probe: impl FnMut() -> io::Result<Option<T>>) -> Result<(), String> {
     match probe() {
         Ok(lock) => {
             drop(lock);
@@ -1355,9 +1359,9 @@ fn listener_probe(mut probe: impl FnMut() -> io::Result<Option<File>>) -> Result
         Err(_) => Err("Could not check whether the listener is running.".into()),
     }
 }
-fn wait_for_listener(
+fn wait_for_listener<T>(
     deadline: Instant,
-    mut probe: impl FnMut() -> io::Result<Option<File>>,
+    mut probe: impl FnMut() -> io::Result<Option<T>>,
     mut wait: impl FnMut(Duration),
 ) -> Result<(), String> {
     loop {
@@ -2283,7 +2287,7 @@ fn admit_for_install(
         }
     }
 }
-fn wait_for_listener_stop() -> Result<Option<File>, &'static str> {
+fn wait_for_listener_stop() -> Result<Option<ListenerLock>, &'static str> {
     let deadline = Instant::now() + Duration::from_secs(8);
     loop {
         if let Ok(lock) = listener_lock() {

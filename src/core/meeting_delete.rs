@@ -574,7 +574,7 @@ pub fn suppressed_ids(state: &Path) -> io::Result<BTreeSet<String>> {
 }
 
 pub struct MeetingClaim {
-    _file: fs::File,
+    _file: store_io::LockGuard,
 }
 
 impl MeetingClaim {
@@ -584,14 +584,6 @@ impl MeetingClaim {
 
     pub(crate) fn try_lock(path: &Path) -> io::Result<Self> {
         store_io::try_lock(path).map(|_file| Self { _file })
-    }
-}
-
-#[cfg(unix)]
-impl Drop for MeetingClaim {
-    fn drop(&mut self) {
-        // A forked child can still hold a copy of the descriptor before exec.
-        let _ = self._file.unlock();
     }
 }
 
@@ -607,7 +599,7 @@ pub(super) fn try_claim_source_edit(state: &Path, id: &str) -> io::Result<Option
 fn claim_write_with(
     state: &Path,
     id: &str,
-    lock: impl FnOnce(&Path) -> io::Result<fs::File>,
+    lock: impl FnOnce(&Path) -> io::Result<store_io::LockGuard>,
 ) -> io::Result<Option<MeetingClaim>> {
     let claim = MeetingClaim {
         _file: lock(&claim_path(state, id)?)?,
@@ -955,7 +947,9 @@ impl RecoveryLock {
                 // On Windows the read handle denies the writer's exclusive read/write open.
                 #[cfg(unix)]
                 file.try_lock()?;
-                Some(MeetingClaim { _file: file })
+                Some(MeetingClaim {
+                    _file: store_io::LockGuard::from_locked(file),
+                })
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => None,
             Err(e) => return Err(e),

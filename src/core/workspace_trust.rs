@@ -312,7 +312,7 @@ fn valid_pin_entry(target: Option<&str>, path: &str, digest: &str) -> bool {
 }
 
 /// Acquires the local trust lock so publication observes concurrent enrollment or revocation.
-pub(super) fn trust_lock(root: &Path) -> io::Result<fs::File> {
+pub(super) fn trust_lock(root: &Path) -> io::Result<store_io::LockGuard> {
     store_io::lock(&root.join("local/locks/sync-trust.lock"))
 }
 

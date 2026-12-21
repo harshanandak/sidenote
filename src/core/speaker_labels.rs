@@ -715,7 +715,7 @@ pub fn bound_speakers(d: &Path) -> Vec<(String, String)> {
         .collect()
 }
 /// Held while the names, or the transcript they belong to, are written.
-pub(crate) fn lock(state: &Path, id: &str) -> io::Result<std::fs::File> {
+pub(crate) fn lock(state: &Path, id: &str) -> io::Result<store_io::LockGuard> {
     store_io::lock(&state.join(format!("local/speaker-labels/{id}.lock")))
 }
 /// Identifies a transcript by its times and words, whoever is named as saying them.

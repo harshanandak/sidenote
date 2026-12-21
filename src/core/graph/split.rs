@@ -28,7 +28,7 @@ struct PendingSplitLinks {
     meeting_uuids: Vec<String>,
 }
 
-fn split_lock(root: &Path) -> io::Result<fs::File> {
+fn split_lock(root: &Path) -> io::Result<store_io::LockGuard> {
     store_io::lock(&root.join("local/locks/graph-split.lock"))
 }
 

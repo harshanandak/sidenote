@@ -160,7 +160,7 @@ impl ModelStore {
     fn dir(&self, m: &Model) -> PathBuf {
         self.root.join(m.id)
     }
-    fn lock(&self, m: &Model) -> io::Result<File> {
+    fn lock(&self, m: &Model) -> io::Result<store_io::LockGuard> {
         store_io::lock(&self.root.join(format!("{}.lock", m.id)))
     }
     /// Only complete, verified installations have a receipt. Never returns Hex's paths.
