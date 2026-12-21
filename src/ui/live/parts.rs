@@ -23,10 +23,30 @@ pub(in crate::ui) const PART_FINISHING_WAIT: &str =
 const WAIT_FOR_PARTS: &str =
     "Wait for the recorder to finish all parts, then Generate notes again.";
 
-fn restore_candidates(root: &Path) -> std::io::Result<(Vec<Meeting>, bool)> {
+fn cleanup_empty(
+    root: &Path,
+    id: &str,
+    cleanup_failed: &mut bool,
+    retry: &mut bool,
+) -> Option<Meeting> {
+    match meeting_parts::restore_empty(root, id) {
+        Ok(fresh) => fresh,
+        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+            *retry = true;
+            None
+        }
+        Err(_) => {
+            *cleanup_failed = true;
+            None
+        }
+    }
+}
+
+fn restore_candidates(root: &Path) -> std::io::Result<(Vec<Meeting>, bool, bool)> {
     let skipped = meeting_parts::restore_skips(root);
     let mut candidates = Vec::new();
     let mut cleanup_failed = false;
+    let mut retry = false;
     for m in meeting_parts::list(root)?
         .into_iter()
         .filter(|m| m.phase != SavedPhase::Ended || m.pending_start_ms.is_some())
@@ -38,13 +58,11 @@ fn restore_candidates(root: &Path) -> std::io::Result<(Vec<Meeting>, bool)> {
             candidates.push(m);
             continue;
         }
-        match meeting_parts::restore_empty(root, &m.id) {
-            Ok(Some(fresh)) => candidates.push(fresh),
-            Ok(None) => {}
-            Err(_) => cleanup_failed = true,
+        if let Some(fresh) = cleanup_empty(root, &m.id, &mut cleanup_failed, &mut retry) {
+            candidates.push(fresh);
         }
     }
-    Ok((candidates, cleanup_failed))
+    Ok((candidates, cleanup_failed, retry))
 }
 
 fn set_wall_start(live: &mut Live, m: &Meeting) {
@@ -183,11 +201,11 @@ impl State {
         if restoring || switching.is_some() {
             self.hex.parts_restore_checked = true;
             let candidates = match switching {
-                Some(owner) => Ok((vec![owner.clone()], false)),
+                Some(owner) => Ok((vec![owner.clone()], false, false)),
                 None => restore_candidates(&root),
             };
             match candidates {
-                Ok((mut all, mut cleanup_failed)) => {
+                Ok((mut all, mut cleanup_failed, mut retry)) => {
                     if restoring {
                         self.hex.restored_pending_starts = all
                             .iter()
@@ -203,7 +221,6 @@ impl State {
                     });
                     all.reverse();
                     let mut restored = None;
-                    let mut retry = false;
                     for candidate in all {
                         if meeting_parts::restore_skips(&root).contains(&candidate.id) {
                             continue;
@@ -233,13 +250,11 @@ impl State {
                             }
                         };
                         if m.is_empty() {
-                            match meeting_parts::restore_empty(&root, &m.id) {
-                                Ok(Some(fresh)) => {
-                                    restored = Some(fresh);
-                                    break;
-                                }
-                                Ok(None) => {}
-                                Err(_) => cleanup_failed = true,
+                            if let Some(fresh) =
+                                cleanup_empty(&root, &m.id, &mut cleanup_failed, &mut retry)
+                            {
+                                restored = Some(fresh);
+                                break;
                             }
                         } else {
                             restored = Some(m);
@@ -1857,5 +1872,63 @@ mod left_out_tests {
         assert_eq!(status(), "complete");
         assert_eq!(state.hex.error, None);
         assert_eq!(state.hex.parts_notice, None);
+    }
+
+    fn empty_meeting_record(root: &Path) -> (String, PathBuf) {
+        let mut meeting = Meeting::pending(root, 1_765_262_401_000).unwrap();
+        meeting.pending_start_ms = None;
+        meeting.save(root).unwrap();
+        let _ = std::fs::remove_dir_all(meeting_parts::inputs(root).join(&meeting.id));
+        let lock = root
+            .join("local/meeting-parts")
+            .join(format!("{}.lock", meeting.id));
+        (meeting.id, lock)
+    }
+
+    #[test]
+    fn empty_restore_busy_lock_reschedules_and_cleans_up_once_free() {
+        let _scope = crate::test_paths::scoped();
+        let root = core::state_dir();
+        let (id, lock) = empty_meeting_record(&root);
+        let held = std::fs::OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(&lock)
+            .unwrap();
+        held.lock().unwrap();
+
+        let mut state = State::new();
+        state.hex.parts_restore_checked = false;
+        state.parts_sync();
+        assert_eq!(state.hex.error, None);
+        assert!(!state.hex.parts_restore_checked);
+        assert!(meeting_parts::read(&root, &id).unwrap().is_some());
+
+        drop(held);
+        state.parts_sync();
+        assert_eq!(state.hex.error, None);
+        assert!(state.hex.parts_restore_checked);
+        assert!(meeting_parts::read(&root, &id).unwrap().is_none());
+    }
+
+    #[test]
+    fn empty_restore_non_busy_error_marks_cleanup_failed() {
+        let _scope = crate::test_paths::scoped();
+        let root = core::state_dir();
+        let (id, lock) = empty_meeting_record(&root);
+        let _ = std::fs::remove_file(&lock);
+        std::fs::create_dir_all(&lock).unwrap();
+
+        let mut state = State::new();
+        state.hex.parts_restore_checked = false;
+        state.parts_sync();
+        assert_eq!(
+            state.hex.error,
+            Some("Could not clean up an empty meeting.")
+        );
+        assert!(state.hex.parts_restore_checked);
+        assert!(meeting_parts::read(&root, &id).unwrap().is_some());
     }
 }
