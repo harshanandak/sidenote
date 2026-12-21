@@ -516,7 +516,6 @@ mod tests {
         assert!(file.proposals.is_empty());
         let newest = store.stage(drafts.last().unwrap()).unwrap();
         assert_eq!(newest.status, ProposalStatus::Rejected);
-        // The oldest tombstone was evicted, so it can be re-queued as pending.
         assert_eq!(
             store.stage(&drafts[0]).unwrap().status,
             ProposalStatus::Pending
