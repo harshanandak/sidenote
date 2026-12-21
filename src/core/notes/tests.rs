@@ -2269,3 +2269,222 @@ fn non_transient_process_error_fails_immediately_without_deferring() {
     assert_eq!(job.transient_deferrals, 0);
     assert_eq!(job.next_try_at, None);
 }
+
+struct ReadFaultGuard;
+
+impl Drop for ReadFaultGuard {
+    fn drop(&mut self) {
+        queue::JOB_READ_ERROR.set(None);
+        queue::RETRY_METADATA_READ_ERROR.set(None);
+    }
+}
+
+fn transient_retry_path(root: &Path) -> PathBuf {
+    root.join("local/notes-jobs/transient-retry.json")
+}
+
+fn read_retry_json(root: &Path) -> serde_json::Value {
+    let bytes = fs::read(transient_retry_path(root)).unwrap();
+    serde_json::from_slice(&bytes).unwrap()
+}
+
+fn make_retry_due(root: &Path, id: &str) {
+    let mut entries = read_retry_json(root);
+    entries[id]["next_at"] = serde_json::json!(0);
+    fs::write(
+        transient_retry_path(root),
+        serde_json::to_vec(&entries).unwrap(),
+    )
+    .unwrap();
+}
+
+fn quarantined_count(path: &Path) -> usize {
+    fs::read_dir(path.parent().unwrap())
+        .unwrap()
+        .flatten()
+        .filter(|entry| {
+            entry
+                .path()
+                .extension()
+                .is_some_and(|ext| ext == "quarantined")
+        })
+        .count()
+}
+
+#[test]
+fn transient_job_read_error_recovers_without_quarantine_while_parse_error_quarantines() {
+    let _guard = ReadFaultGuard;
+    let root = Temp::new();
+    meeting(&root.0, PRIVATE);
+    let s = settings_fixture();
+    enqueue(&root.0, &s, None);
+    let path = queue::job_path(&root.0, ID);
+
+    queue::JOB_READ_ERROR.set(Some(std::io::ErrorKind::Interrupted));
+    let before = chrono::Utc::now().timestamp_millis();
+    let mut fake = Fake::new(vec![]);
+    drain(&root.0, &s, &mut fake);
+    let after = chrono::Utc::now().timestamp_millis();
+
+    assert!(path.exists());
+    assert_eq!(quarantined_count(&path), 0);
+    assert_eq!(
+        queue::read(&root.0, ID).unwrap().unwrap().state,
+        JobState::Queued
+    );
+
+    let marker = transient_retry_path(&root.0);
+    assert!(marker.is_file());
+    let entries = read_retry_json(&root.0);
+    assert_eq!(entries[ID]["failures"].as_u64(), Some(1));
+    let wake_at = entries[ID]["next_at"].as_i64().unwrap();
+    let delay = 15 * 60_000;
+    assert!((before + delay..=after + delay).contains(&wake_at));
+    assert_eq!(queue::next_retry_at(&root.0, before), Some(wake_at));
+    assert_eq!(queue::next_retry_at(&root.0, wake_at), Some(wake_at));
+    assert_eq!(
+        queue::next_retry_at(&root.0, wake_at + 1_000),
+        Some(wake_at + 1_000)
+    );
+
+    queue::JOB_READ_ERROR.set(None);
+    let mut fake = Fake::new(vec![Ok(summary()), Ok(sorted())]);
+    drain(&root.0, &s, &mut fake);
+    let done = queue::read(&root.0, ID).unwrap().unwrap();
+    assert!(matches!(done.state, JobState::Done { .. }));
+    assert_eq!(quarantined_count(&path), 0);
+    assert_eq!(queue::next_retry_at(&root.0, wake_at), None);
+    assert!(!marker.exists());
+
+    let bad_root = Temp::new();
+    let bad_path = queue::job_path(&bad_root.0, ID);
+    fs::create_dir_all(bad_path.parent().unwrap()).unwrap();
+    fs::write(&bad_path, "{not json").unwrap();
+    let mut fake = Fake::new(vec![]);
+    drain(&bad_root.0, &s, &mut fake);
+    assert!(!bad_path.exists());
+    assert_eq!(quarantined_count(&bad_path), 1);
+}
+
+#[test]
+fn persistent_transient_job_read_error_quarantines_after_bound() {
+    let _guard = ReadFaultGuard;
+    let root = Temp::new();
+    meeting(&root.0, PRIVATE);
+    let s = settings_fixture();
+    enqueue(&root.0, &s, None);
+    let path = queue::job_path(&root.0, ID);
+    let marker = transient_retry_path(&root.0);
+
+    queue::JOB_READ_ERROR.set(Some(std::io::ErrorKind::Interrupted));
+    for (expected_failures, delay) in [(1, 15 * 60_000), (2, 60 * 60_000)] {
+        let before = chrono::Utc::now().timestamp_millis();
+        let mut fake = Fake::new(vec![]);
+        drain(&root.0, &s, &mut fake);
+        let after = chrono::Utc::now().timestamp_millis();
+        assert!(path.exists());
+        assert_eq!(quarantined_count(&path), 0);
+        let entries = read_retry_json(&root.0);
+        assert_eq!(entries[ID]["failures"].as_u64(), Some(expected_failures));
+        let wake_at = entries[ID]["next_at"].as_i64().unwrap();
+        assert!((before + delay..=after + delay).contains(&wake_at));
+
+        // Repeat while not due: failure count and deadline must stay unchanged.
+        let mut fake = Fake::new(vec![]);
+        drain(&root.0, &s, &mut fake);
+        let unchanged = read_retry_json(&root.0);
+        assert_eq!(unchanged[ID]["failures"].as_u64(), Some(expected_failures));
+        assert_eq!(unchanged[ID]["next_at"].as_i64(), Some(wake_at));
+
+        make_retry_due(&root.0, ID);
+    }
+
+    let mut fake = Fake::new(vec![]);
+    drain(&root.0, &s, &mut fake);
+    assert!(!path.exists());
+    assert_eq!(quarantined_count(&path), 1);
+    assert!(!marker.exists());
+}
+
+#[test]
+fn failed_retry_metadata_read_preserves_count_and_deadline() {
+    let _guard = ReadFaultGuard;
+    let root = Temp::new();
+    meeting(&root.0, PRIVATE);
+    let s = settings_fixture();
+    enqueue(&root.0, &s, None);
+    let path = queue::job_path(&root.0, ID);
+    let marker = transient_retry_path(&root.0);
+
+    queue::JOB_READ_ERROR.set(Some(std::io::ErrorKind::Interrupted));
+    let mut fake = Fake::new(vec![]);
+    drain(&root.0, &s, &mut fake);
+    let before_bytes = fs::read(&marker).unwrap();
+    let before_entries = read_retry_json(&root.0);
+    assert_eq!(before_entries[ID]["failures"].as_u64(), Some(1));
+
+    queue::RETRY_METADATA_READ_ERROR.set(Some(std::io::ErrorKind::TimedOut));
+    let mut fake = Fake::new(vec![]);
+    drain(&root.0, &s, &mut fake);
+    assert!(path.exists());
+    assert_eq!(quarantined_count(&path), 0);
+    assert_eq!(fs::read(&marker).unwrap(), before_bytes);
+
+    queue::RETRY_METADATA_READ_ERROR.set(None);
+    assert_eq!(
+        queue::next_retry_at(&root.0, 0),
+        before_entries[ID]["next_at"].as_i64()
+    );
+    assert_eq!(fs::read(&marker).unwrap(), before_bytes);
+}
+
+#[test]
+fn listener_reads_do_not_modify_retry_metadata_and_worker_prunes_stale_entries() {
+    let _guard = ReadFaultGuard;
+    let root = Temp::new();
+    meeting(&root.0, PRIVATE);
+    let s = settings_fixture();
+    enqueue(&root.0, &s, None);
+    let marker = transient_retry_path(&root.0);
+    let missing_id = "9999999999-999";
+    let due = chrono::Utc::now().timestamp_millis() + 10 * 60_000;
+    let seeded = serde_json::json!({
+        ID: { "failures": 1, "next_at": due },
+        missing_id: { "failures": 2, "next_at": due }
+    });
+    fs::write(&marker, serde_json::to_vec(&seeded).unwrap()).unwrap();
+    let before_bytes = fs::read(&marker).unwrap();
+
+    // Listener scheduling reads stay strictly read-only even with stale/missing entries.
+    assert_eq!(queue::next_retry_at(&root.0, 0), None);
+    assert_eq!(fs::read(&marker).unwrap(), before_bytes);
+
+    // While the job is unreadable and backed off, start_worker_in must not launch early.
+    queue::JOB_READ_ERROR.set(Some(std::io::ErrorKind::Interrupted));
+    assert_eq!(queue::next_retry_at(&root.0, 0), Some(due));
+    let mut launched = false;
+    queue::start_worker_in(&root.0, &root.0.join("meetings"), due - 1, || {
+        launched = true;
+        Ok(())
+    })
+    .unwrap();
+    assert!(!launched);
+    assert_eq!(fs::read(&marker).unwrap(), before_bytes);
+
+    // Once due, start_worker_in launches so the worker can retry or quarantine.
+    queue::start_worker_in(&root.0, &root.0.join("meetings"), due, || {
+        launched = true;
+        Ok(())
+    })
+    .unwrap();
+    assert!(launched);
+    assert_eq!(fs::read(&marker).unwrap(), before_bytes);
+
+    // Under worker.lock, drain prunes the missing job entry and retains the live failing job.
+    let mut fake = Fake::new(vec![]);
+    drain(&root.0, &s, &mut fake);
+    let pruned = read_retry_json(&root.0);
+    assert!(pruned.get(missing_id).is_none());
+    assert_eq!(pruned[ID]["failures"].as_u64(), Some(1));
+    assert_eq!(pruned[ID]["next_at"].as_i64(), Some(due));
+}
