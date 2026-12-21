@@ -1283,6 +1283,12 @@ def connect_inspect(path: Path, proc: subprocess.Popen[str], step: str, deadline
     raise QaFailure(step, f"inspect socket did not become ready within the remaining deadline budget: {last_error}", code=124)
 
 
+def reconnect_inspect_client(client: InspectClient | None, connect: Callable[[], InspectClient]) -> InspectClient:
+    if client is not None:
+        client.close()
+    return connect()
+
+
 def tree_key_is_focused(tree: dict[str, Any], key: str) -> bool:
     entry = find_key(tree, key)
     if entry and entry.get("focused") is True and is_live_element(entry):
@@ -1379,11 +1385,41 @@ def run_desktop_pass(exe: str, tmp_root: Path, env: dict[str, str], deadline_at:
                 raise QaFailure(step, "total deadline exceeded during live desktop pass", code=124)
             return max(0.1, min(seconds, remaining))
 
+        class InspectTransportError(Exception):
+            pass
+
+        def reconnect_inspect() -> str | None:
+            nonlocal client
+            try:
+                client = reconnect_inspect_client(
+                    client,
+                    lambda: connect_inspect(socket_path, proc, step, deadline_at),
+                )
+            except QaFailure as exc:
+                client = None
+                return f"inspect transport failure: inspect reconnect failed: {exc.reason}"
+            return None
+
+        def transport_error_detail(where: str, exc: BaseException) -> str:
+            reconnect_error = reconnect_inspect()
+            detail = f"inspect transport failure during {where}: {exc}"
+            if reconnect_error is not None:
+                detail += f"; {reconnect_error}"
+            return detail
+
         def inspect_tree() -> tuple[dict[str, Any], dict[str, Any]]:
             guard()
+            if client is None:
+                reconnect_error = reconnect_inspect()
+                if reconnect_error is not None:
+                    raise InspectTransportError(reconnect_error)
             try:
                 return client.tree(timeout=budget(5.0)) if client else ({}, {})
-            except (OSError, RuntimeError) as exc:
+            except OSError as exc:
+                raise InspectTransportError(transport_error_detail("inspect tree query", exc)) from exc
+            except RuntimeError as exc:
+                if "inspect socket closed" in str(exc) or "invalid JSON" in str(exc):
+                    raise InspectTransportError(transport_error_detail("inspect tree query", exc)) from exc
                 raise QaFailure(step, f"inspect tree query failed: {exc}") from exc
 
         def pause(seconds: float) -> None:
@@ -1489,19 +1525,36 @@ def run_desktop_pass(exe: str, tmp_root: Path, env: dict[str, str], deadline_at:
             failed_attempts.append({"step": name, "reason": reason})
             write_status(f"desktop failed attempt {name}: {reason}")
 
+        def wait_for_destination(params: dict[str, Any]) -> str | None:
+            guard()
+            if client is None:
+                reconnect_error = reconnect_inspect()
+                if reconnect_error is not None:
+                    return reconnect_error
+            server_wait = budget(2.0)
+            try:
+                client.wait(  # type: ignore[union-attr]
+                    {**params, "idle": True, "timeout": server_wait},
+                    timeout=budget(server_wait + 2.0),
+                )
+            except OSError as exc:
+                return transport_error_detail("destination wait", exc)
+            except RuntimeError as exc:
+                if "inspect socket closed" in str(exc) or "invalid JSON" in str(exc):
+                    return transport_error_detail("destination wait", exc)
+            return None
+
         def validate_destination(keys: tuple[str, ...], texts: tuple[str, ...]) -> tuple[str | None, dict[str, Any], dict[str, Any]]:
+            wait_error = None
             if keys:
-                try:
-                    client.wait({"key": keys[0], "idle": True, "timeout": budget(2.0)}, timeout=budget(2.0))  # type: ignore[union-attr]
-                except (RuntimeError, OSError):
-                    pass
+                wait_error = wait_for_destination({"key": keys[0]})
             elif texts:
-                try:
-                    client.wait({"text": texts[0], "idle": True, "timeout": budget(2.0)}, timeout=budget(2.0))  # type: ignore[union-attr]
-                except (RuntimeError, OSError):
-                    pass
-            tree_meta, tree = inspect_tree()
-            return validate_live_tree(tree, keys, texts), tree_meta, tree
+                wait_error = wait_for_destination({"text": texts[0]})
+            try:
+                tree_meta, tree = inspect_tree()
+            except InspectTransportError as exc:
+                return wait_error or str(exc), {}, {}
+            return wait_error or validate_live_tree(tree, keys, texts), tree_meta, tree
 
         def open_confirmed_palette() -> tuple[str | None, dict[str, Any], dict[str, Any]]:
             activate()
@@ -1510,7 +1563,10 @@ def run_desktop_pass(exe: str, tmp_root: Path, env: dict[str, str], deadline_at:
             tree_meta: dict[str, Any] = {}
             tree: dict[str, Any] = {}
             while time.monotonic() < deadline:
-                tree_meta, tree = inspect_tree()
+                try:
+                    tree_meta, tree = inspect_tree()
+                except InspectTransportError as exc:
+                    return str(exc), tree_meta, tree
                 if tree_key_is_focused(tree, "finder-input"):
                     return None, tree_meta, tree
                 pause(0.1)
@@ -1556,33 +1612,41 @@ def run_desktop_pass(exe: str, tmp_root: Path, env: dict[str, str], deadline_at:
 
         def navigate(name: str, query: str, keys: tuple[str, ...], texts: tuple[str, ...] = ()) -> bool:
             evidence = {"action": "command-palette navigation", "query": query, "input": "xdotool"}
+            tree_meta: dict[str, Any] = {}
+            tree: dict[str, Any] = {}
             for attempt in (1, 2):
-                focus_error, _, _ = open_confirmed_palette()
-                if focus_error is None:
-                    type_text(query)
-                    pause(0.2)
-                    _, palette_tree = inspect_tree()
-                    row_index = finder_row_choice(palette_tree, query)
-                    if row_index is None:
-                        reason = f"command palette has no row matching {query!r}"
-                        key("Escape")
+                try:
+                    focus_error, palette_meta, palette_tree = open_confirmed_palette()
+                    tree_meta, tree = palette_meta, palette_tree
+                    if focus_error is None:
+                        type_text(query)
+                        pause(0.2)
+                        inspect_meta, palette_tree = inspect_tree()
+                        tree_meta, tree = inspect_meta, palette_tree
+                        row_index = finder_row_choice(palette_tree, query)
+                        if row_index is None:
+                            reason = f"command palette has no row matching {query!r}"
+                            key("Escape")
+                        else:
+                            for _ in range(row_index):
+                                key("Down")
+                            key("Return")
+                            pause(0.55)
+                            reason, tree_meta, tree = validate_destination(keys, texts)
+                            if reason is None:
+                                evidence["attempt"] = attempt
+                                evidence["finder_row"] = row_index
+                                evidence.pop("validation_error", None)
+                                capture(name, evidence, tree, tree_meta)
+                                return True
                     else:
-                        for _ in range(row_index):
-                            key("Down")
-                        key("Return")
-                        pause(0.55)
-                        reason, tree_meta, tree = validate_destination(keys, texts)
-                        if reason is None:
-                            evidence["attempt"] = attempt
-                            evidence["finder_row"] = row_index
-                            evidence.pop("validation_error", None)
-                            capture(name, evidence, tree, tree_meta)
-                            return True
-                else:
-                    reason = focus_error
+                        reason = focus_error
+                except InspectTransportError as exc:
+                    reason = str(exc)
                 evidence["attempt"] = attempt
                 evidence["validation_error"] = reason or "unknown validation failure"
-            tree_meta, tree = inspect_tree()
+                if isinstance(reason, str) and reason.startswith("inspect transport failure"):
+                    break
             capture(name, evidence, tree, tree_meta, failed=True)
             failed_attempts.append({"step": name, "reason": evidence["validation_error"]})
             write_status(f"desktop failed attempt {name}: {evidence['validation_error']}")

@@ -4,8 +4,10 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import socket
 import struct
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 import zlib
@@ -174,6 +176,41 @@ class QaRoutineNegativeTests(unittest.TestCase):
         self.assertIsNone(qa.validate_settings_page_tree(tree, "General", ("notes-identity",)))
         self.assertIn("expected active page", qa.validate_settings_page_tree(tree, "Meetings", ()))
         self.assertIn("not the active tab", qa.validate_settings_tab_tree(tree, 1, ()))
+
+    def test_inspect_socketpair_reconnect_recovers_tree(self):
+        first_client_sock, first_server_sock = socket.socketpair()
+        first_client = qa.InspectClient(first_client_sock)
+        try:
+            with self.assertRaises(TimeoutError):
+                first_client.tree(timeout=0.05)
+        finally:
+            first_server_sock.close()
+
+        second_client_sock, second_server_sock = socket.socketpair()
+
+        def respond_to_tree():
+            try:
+                reader = second_server_sock.makefile("r", encoding="utf-8", newline="\n")
+                request = json.loads(reader.readline())
+                response = {
+                    "jsonrpc": "2.0",
+                    "id": request["id"],
+                    "result": {"tree": {"elements": [{"key": "root", "text": "recovered"}]}},
+                }
+                second_server_sock.sendall((json.dumps(response) + "\n").encode("utf-8"))
+            finally:
+                second_server_sock.close()
+
+        responder = threading.Thread(target=respond_to_tree)
+        responder.start()
+        recovered = qa.reconnect_inspect_client(first_client, lambda: qa.InspectClient(second_client_sock))
+        try:
+            _, tree = recovered.tree(timeout=1.0)
+            self.assertEqual(tree["elements"][0]["text"], "recovered")
+        finally:
+            recovered.close()
+            responder.join(1.0)
+        self.assertFalse(responder.is_alive())
 
     def test_real_settings_tab_trees_pass_combined_validation(self):
         cases = {
