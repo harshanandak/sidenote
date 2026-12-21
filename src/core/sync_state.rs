@@ -5882,6 +5882,90 @@ mod tests {
     }
 
     #[test]
+    fn retry_reuses_blob_without_staging() -> io::Result<()> {
+        use super::super::workspace_trust as wt;
+        let (a, b) = (tempfile::tempdir()?, tempfile::tempdir()?);
+        let ws = wt::enroll(a.path())?;
+        let _ = pair_peer(a.path(), b.path())?;
+        let b_id = DeviceSettings::load_in(b.path())?.id;
+        let v3_path = write_signed_v3_changes(
+            b.path(),
+            Some(b.path()),
+            ws,
+            &b_id,
+            13,
+            vec![Change {
+                key: vec!["checked".into(), "reuse-no-stage".into()],
+                at: 1,
+                value: Some(json!("reuse-no-stage")),
+            }],
+        )?;
+        let v3_bytes = fs::read(&v3_path)?;
+        let v3_name = v3_path.file_name().unwrap().to_string_lossy().into_owned();
+        store_io::publish(&journal_path(a.path(), &b_id, &v3_name), &v3_bytes)?;
+        let digest = hash(&v3_bytes);
+        let blob_path = wt::retained_blob_path(a.path(), &digest)?;
+        store_io::publish(&blob_path, &v3_bytes)?;
+
+        store_io::publish_fault::arm_before_link();
+        let roster = wt::revoke_device(a.path(), &b_id)?;
+        let revoke = roster.last().unwrap();
+        let rel = format!("state/{b_id}/{}/{v3_name}", hash(b"all.json"));
+        assert_eq!(revoke.pinned_history.get(&rel), Some(&digest));
+        assert_eq!(fs::read(&blob_path)?, v3_bytes);
+        assert!(
+            store_io::publish_fault::fail_before_link(&blob_path).is_err(),
+            "publish fault must remain unconsumed when reusing an existing blob"
+        );
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn retained_fifo_is_refused_without_blocking() -> io::Result<()> {
+        use super::super::workspace_trust as wt;
+        use std::os::unix::ffi::OsStrExt;
+        let (a, b) = (tempfile::tempdir()?, tempfile::tempdir()?);
+        let ws = wt::enroll(a.path())?;
+        let _ = pair_peer(a.path(), b.path())?;
+        let b_id = DeviceSettings::load_in(b.path())?.id;
+        let v3_path = write_signed_v3_changes(
+            b.path(),
+            Some(b.path()),
+            ws,
+            &b_id,
+            14,
+            vec![Change {
+                key: vec!["checked".into(), "fifo-target".into()],
+                at: 1,
+                value: Some(json!("fifo-target")),
+            }],
+        )?;
+        let v3_bytes = fs::read(&v3_path)?;
+        let v3_name = v3_path.file_name().unwrap().to_string_lossy().into_owned();
+        store_io::publish(&journal_path(a.path(), &b_id, &v3_name), &v3_bytes)?;
+        let digest = hash(&v3_bytes);
+        let blob_path = wt::retained_blob_path(a.path(), &digest)?;
+        fs::create_dir_all(blob_path.parent().unwrap())?;
+        let name = std::ffi::CString::new(blob_path.as_os_str().as_bytes())
+            .map_err(|err| io::Error::new(io::ErrorKind::InvalidInput, err))?;
+        // SAFETY: `name` is a valid NUL-terminated path created from `blob_path`.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        let before = wt::load_required(a.path())?.events();
+
+        let err = wt::revoke_device(a.path(), &b_id).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("Local journal entry is not a regular file"),
+            "{err}"
+        );
+        let loaded = wt::load_required(a.path())?;
+        assert_eq!(loaded.events(), before);
+        assert!(loaded.roster.active.contains_key(&b_id));
+        Ok(())
+    }
+
+    #[test]
     fn corrupt_existing_blob_refused() -> io::Result<()> {
         use super::super::workspace_trust as wt;
         let (a, b) = (tempfile::tempdir()?, tempfile::tempdir()?);
@@ -5964,7 +6048,7 @@ mod tests {
         let (folders, own_files) = preflight_state_folders(root.path(), None, None, None, false)?;
         assert!(folders.is_empty());
         assert!(own_files.is_empty());
-        let mut seen = 0usize;
+        let seen = std::cell::Cell::new(0usize);
         visit_journals(
             root.path(),
             None,
@@ -5972,15 +6056,15 @@ mod tests {
             None,
             None,
             |_, _, _| {
-                seen += 1;
+                seen.set(seen.get() + 1);
                 Ok(())
             },
             |_, _, _| {
-                seen += 1;
+                seen.set(seen.get() + 1);
                 Ok(())
             },
         )?;
-        assert_eq!(seen, 0);
+        assert_eq!(seen.get(), 0);
         Ok(())
     }
 }

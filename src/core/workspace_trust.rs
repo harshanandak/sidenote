@@ -701,6 +701,9 @@ pub fn create_pairing_invite(root: &Path) -> io::Result<PairingInvite> {
 fn read_bounded_uncached(path: &Path, cap: u64) -> io::Result<Vec<u8>> {
     use std::io::Read;
     store_io::reject_reparse(path)?;
+    if !fs::symlink_metadata(path)?.is_file() {
+        return Err(invalid("Local journal entry is not a regular file"));
+    }
     let file = fs::File::open(path)?;
     if !file.metadata()?.is_file() {
         return Err(invalid("Local journal entry is not a regular file"));
@@ -941,14 +944,21 @@ fn capture_retained_blob(root: &Path, digest: &str, bytes: &[u8]) -> io::Result<
         return Err(invalid("Retained journal exceeds size limit"));
     }
     let path = retained_blob_path(root, digest)?;
-    match store_io::publish(&path, bytes) {
-        Ok(()) => {}
-        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
-        Err(err) => return Err(err),
-    }
+    let reused = if path.try_exists()? {
+        true
+    } else {
+        match store_io::publish(&path, bytes) {
+            Ok(()) => false,
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => true,
+            Err(err) => return Err(err),
+        }
+    };
     let read_back = read_bounded_uncached(&path, super::file_reads::JOURNAL_MAX)?;
     if read_back != bytes || blake3::hash(&read_back).to_hex().to_string() != digest {
         return Err(invalid("Retained journal blob verification failed"));
+    }
+    if reused {
+        store_io::sync_parent(&path)?;
     }
     Ok(())
 }

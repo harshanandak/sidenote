@@ -433,11 +433,11 @@
 
   "src/core/speech_sessions.rs": "61acd03987a7ada59244f50877470d96c4859d4989a125abc983051c6afff6a8",
 
-  "src/core/store_io.rs": "97566b2ca6d49312a135fc3fbf9e85969b7a8e9a2ffad8ff2e968e91985a6a2c",
+  "src/core/store_io.rs": "2f0cb9a1ccacc8f67e69de2cce00c78c2f79b6db5ff6479825c256582e089879",
 
   "src/core/summary_edits.rs": "6df7641cfe3f2ff44bdc97a8b4be19904f6c7be9e864b387cb26d8f104ff6062",
 
-  "src/core/sync_state.rs": "9270a88e6b9f7c860c9dd0e6c0b561238b32d1918f8907b8a541b3d9e818e448",
+  "src/core/sync_state.rs": "97ae70ff8a5e58a8a787f1538315732e12219b1e68ed1b418e29af3602bb79fd",
 
   "src/core/task_proposals.rs": "7135c003ca7353147eeaa0c916388a64cae2f716e3e0c0ad0f8c4372b562f889",
 

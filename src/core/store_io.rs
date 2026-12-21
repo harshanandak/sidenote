@@ -478,6 +478,16 @@ pub(super) fn publish(path: &Path, bytes: &[u8]) -> io::Result<()> {
     publish_artifact(path, bytes, false, false).map(drop)
 }
 
+#[cfg(unix)]
+pub(crate) fn sync_parent(path: &Path) -> io::Result<()> {
+    fs::File::open(path.parent().ok_or(io::ErrorKind::InvalidInput)?)?.sync_all()
+}
+
+#[cfg(not(unix))]
+pub(crate) fn sync_parent(_path: &Path) -> io::Result<()> {
+    Ok(())
+}
+
 pub(super) fn publish_artifact(
     path: &Path,
     bytes: &[u8],
