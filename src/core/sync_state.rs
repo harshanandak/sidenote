@@ -798,11 +798,11 @@ fn visit_journals(
             );
             match verified {
                 Ok((raw, rel_path, journal)) => {
-                    if let Some((_, _, expected_digest)) = revoked_pins.get(rel_path.as_str()) {
-                        if hash(&raw) != *expected_digest || !replayed_pins.insert(rel_path.clone())
-                        {
-                            continue;
-                        }
+                    if let Some((_, _, expected_digest)) = revoked_pins.get(rel_path.as_str())
+                        && (hash(&raw) != *expected_digest
+                            || !replayed_pins.insert(rel_path.clone()))
+                    {
+                        continue;
                     }
                     #[cfg(test)]
                     let _guard = JournalBytesGuard::track(raw.len());
