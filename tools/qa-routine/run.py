@@ -35,6 +35,20 @@ NOTE_V2_TOKEN = "QA_MD_TOKEN_V2"
 MISS_QUERY_DEFAULT = "QA_NO_MATCH_TOKEN_ZZZ"
 PROJECT_NAME = "QA Atlas Project"
 TASK_TITLE = "QA Followup Task"
+PALETTE_QUERY = "QA Atlas"
+PROJECT_TAB_MARKERS = {
+    "project-tab-meetings": "No meetings linked yet",
+    "project-tab-tasks": "No tasks in this project",
+    "project-tab-decisions": "No decisions yet",
+    "project-tab-overview": "Project context",
+}
+NEGATIVE_CONTROLS = (
+    "tab-content",
+    "tab-indicator",
+    "palette-input",
+    "palette-query",
+    "palette-rows",
+)
 
 CHECKS_META = {
     "log_scan": "stdout_stderr_and_sidenote_log",
@@ -156,7 +170,21 @@ def seed_workspace(tmp_root: Path) -> None:
             encoding="utf-8",
         )
         (dst / "english-summary.json").write_text(
-            json.dumps({"title": "Design sync", "todo": []}, indent=2),
+            json.dumps(
+                {
+                    "title": "Design sync",
+                    "todo": [
+                        {
+                            "task": "Update the welcome screen mock",
+                            "owner": "Priya",
+                            "due": None,
+                            "due_default": False,
+                            "at": [],
+                        }
+                    ],
+                },
+                indent=2,
+            ),
             encoding="utf-8",
         )
         (dst / "english-transcript.md").write_text(
@@ -247,11 +275,42 @@ def all_text(tree: dict[str, Any]) -> str:
     return non_input_text(tree, set())
 
 
+def is_live_element(el: dict[str, Any]) -> bool:
+    return el.get("exiting") is not True and el.get("inert") is not True
+
+
+def live_all_text(tree: dict[str, Any]) -> str:
+    parts: list[str] = []
+    for el in elements_list(tree):
+        if not is_live_element(el):
+            continue
+        t = element_text(el)
+        if t:
+            parts.append(t)
+    return "\n".join(parts)
+
+
 def tree_signature(tree: dict[str, Any]) -> str:
     items = []
     for el in elements_list(tree):
         items.append((el.get("key"), el.get("text"), el.get("checked"), el.get("rect")))
     return json.dumps(items, separators=(",", ":"), sort_keys=False)
+
+
+def rect_values(rect: Any) -> list[float] | None:
+    if not isinstance(rect, list) or len(rect) != 4:
+        return None
+    if any(not isinstance(v, (int, float)) or not math.isfinite(v) for v in rect):
+        return None
+    return [float(v) for v in rect]
+
+
+def rects_close(a: Any, b: Any, tolerance: float) -> bool:
+    av = rect_values(a)
+    bv = rect_values(b)
+    if av is None or bv is None:
+        return False
+    return all(abs(x - y) <= tolerance for x, y in zip(av, bv))
 
 
 def assert_layout_sane(tree: dict[str, Any], step: str, artifacts: dict[str, str]) -> None:
@@ -403,21 +462,25 @@ def write_script(tmp_root: Path, name: str, events: list[dict[str, Any]]) -> Pat
     return path
 
 
-def search_input_text(tree: dict[str, Any]) -> str:
-    search_node = find_key(tree, "search")
-    if search_node is None:
+def input_text(tree: dict[str, Any], key: str) -> str:
+    input_node = find_key(tree, key)
+    if input_node is None:
         return ""
-    search_path = search_node.get("path")
-    if isinstance(search_path, str) and search_path:
-        prefix = f"{search_path}/"
+    input_path = input_node.get("path")
+    if isinstance(input_path, str) and input_path:
+        prefix = f"{input_path}/"
         for el in elements_list(tree):
             path = el.get("path")
             if isinstance(path, str) and path.startswith(prefix) and el.get("role") == "textbox":
                 text = el.get("text")
                 if isinstance(text, str):
                     return text
-    text = search_node.get("text")
+    text = input_node.get("text")
     return text if isinstance(text, str) else ""
+
+
+def search_input_text(tree: dict[str, Any]) -> str:
+    return input_text(tree, "search")
 
 
 def find_project_id_in_tree(tree: dict[str, Any]) -> str | None:
@@ -661,10 +724,10 @@ def run_suite(args: argparse.Namespace) -> dict[str, Any]:
             raise QaFailure("04_project_create", "project workspace did not open after creation", artifacts=proj_art)
         done("04_project_create")
 
-        # 4b. Verify switching project tabs moves the active indicator and changes the view tree
+        # 4b. Verify switching project tabs selects the requested tab and dispatches its own view
         tab_indicator_rects: dict[str, Any] = {}
         tab_signatures: dict[str, str] = {}
-        for tab_key in ("project-tab-meetings", "project-tab-tasks", "project-tab-decisions", "project-tab-overview"):
+        for tab_key in PROJECT_TAB_MARKERS:
             tab_script = write_script(
                 tmp_root,
                 f"04b_{tab_key}",
@@ -686,9 +749,48 @@ def run_suite(args: argparse.Namespace) -> dict[str, Any]:
             tab_el = find_key(tab_tree, tab_key)
             if tab_el is None:
                 raise QaFailure(f"04b_{tab_key}", f"missing tab {tab_key!r}", artifacts=tab_art)
+
+            live_tab_text = live_all_text(tab_tree)
+            expected_marker = PROJECT_TAB_MARKERS[tab_key]
+            if args.negative_control == "tab-content" and tab_key == "project-tab-meetings":
+                expected_marker = "QA_NEGATIVE_CONTROL_WRONG_TAB_CONTENT"
+            if expected_marker not in live_tab_text:
+                raise QaFailure(
+                    "04b_project_tabs",
+                    f"tab {tab_key!r} missing expected active content {expected_marker!r}",
+                    artifacts=tab_art,
+                )
+            for other_key, other_marker in PROJECT_TAB_MARKERS.items():
+                if other_key != tab_key and other_marker in live_tab_text:
+                    raise QaFailure(
+                        "04b_project_tabs",
+                        f"tab {tab_key!r} also shows active content for {other_key!r}: {other_marker!r}",
+                        artifacts=tab_art,
+                    )
+
             sel_el = find_key(tab_tree, "project-tabs-selected")
-            if sel_el is not None:
-                tab_indicator_rects[tab_key] = tuple(sel_el.get("rect") or ())
+            if sel_el is None:
+                raise QaFailure(
+                    "04b_project_tabs",
+                    f"selected indicator missing for tab {tab_key!r}",
+                    artifacts=tab_art,
+                )
+            indicator_tab = tab_el
+            if args.negative_control == "tab-indicator":
+                wrong_key = "project-tab-overview" if tab_key != "project-tab-overview" else "project-tab-meetings"
+                indicator_tab = find_key(tab_tree, wrong_key) or tab_el
+            indicator_path = indicator_tab.get("path") or ""
+            selected_path = sel_el.get("path") or ""
+            path_tied = bool(indicator_path) and selected_path.startswith(f"{indicator_path}/")
+            rect_tied = rects_close(sel_el.get("rect"), indicator_tab.get("rect"), tolerance=2.5)
+            if not (path_tied and rect_tied):
+                raise QaFailure(
+                    "04b_project_tabs",
+                    f"selected indicator not tied to tab {tab_key!r}: path {selected_path!r} vs {indicator_path!r}, rect {sel_el.get('rect')!r} vs {indicator_tab.get('rect')!r}",
+                    artifacts=tab_art,
+                )
+
+            tab_indicator_rects[tab_key] = tuple(sel_el.get("rect") or ())
             tab_signatures[tab_key] = tree_signature(tab_tree)
         if len(set(tab_signatures.values())) < 4:
             raise QaFailure("04b_project_tabs", "dead click: switching project tabs did not produce 4 distinct views")
@@ -850,9 +952,52 @@ def run_suite(args: argparse.Namespace) -> dict[str, Any]:
         )
         if find_key(palette_tree, "finder") is None:
             raise QaFailure("08a_palette_open", "Ctrl+K did not open command palette (finder missing)", artifacts=palette_art)
+        finder_input_key = "finder-input"
+        if args.negative_control == "palette-input":
+            finder_input_key = "finder-input-negative-control"
+        finder_input = find_key(palette_tree, finder_input_key)
+        if finder_input is None or not is_live_element(finder_input):
+            raise QaFailure(
+                "08a_palette_open",
+                f"command palette input {finder_input_key!r} missing after tap",
+                artifacts=palette_art,
+            )
+        finder_query = input_text(palette_tree, finder_input_key)
+        expected_palette_query = PALETTE_QUERY
+        if args.negative_control == "palette-query":
+            expected_palette_query = "QA_NEGATIVE_CONTROL_WRONG_PALETTE_QUERY"
+        if expected_palette_query not in finder_query:
+            raise QaFailure(
+                "08a_palette_open",
+                f"command palette input missing query {expected_palette_query!r} (got {finder_query!r})",
+                artifacts=palette_art,
+            )
         palette_rows = find_keys_prefix(palette_tree, "finder-row-")
         if not palette_rows:
             raise QaFailure("08a_palette_open", "command palette opened with zero finder-row-* entries", artifacts=palette_art)
+        live_palette_rows = [el for el in palette_rows if is_live_element(el)]
+        if not live_palette_rows:
+            raise QaFailure(
+                "08a_palette_open",
+                "command palette has zero live finder-row-* entries after filtering",
+                artifacts=palette_art,
+            )
+        row_query = PALETTE_QUERY
+        if args.negative_control == "palette-rows":
+            row_query = "QA_NEGATIVE_CONTROL_UNMATCHED_ROW_QUERY"
+        mismatched_rows = []
+        for row in live_palette_rows:
+            label = row.get("label")
+            if not isinstance(label, str) or not label:
+                label = element_text(row)
+            if row_query.casefold() not in label.casefold():
+                mismatched_rows.append(f"{row.get('key')}={label!r}")
+        if mismatched_rows:
+            raise QaFailure(
+                "08a_palette_open",
+                f"finder rows do not match query {row_query!r}: {', '.join(mismatched_rows)}",
+                artifacts=palette_art,
+            )
         done("08a_palette_open")
 
         # 8b. Escape closes command palette and Ctrl+\ toggles sidebar state
@@ -932,6 +1077,11 @@ def main() -> int:
     parser.add_argument("--step-deadline", type=float, default=25.0, help="Per-step deadline in seconds")
     parser.add_argument("--expect-note", default=NOTE_V2_TOKEN, help="Expected token in persisted note")
     parser.add_argument("--miss-query", default=MISS_QUERY_DEFAULT, help="Non-matching query for negative search control")
+    parser.add_argument(
+        "--negative-control",
+        choices=NEGATIVE_CONTROLS,
+        help="Deliberately corrupt one tab or palette oracle so that assertion must fail",
+    )
     parser.add_argument("--keep", action="store_true", help="Keep temp directory on success")
     args = parser.parse_args()
 

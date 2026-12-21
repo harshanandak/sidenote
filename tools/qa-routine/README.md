@@ -33,6 +33,7 @@ Options:
 - `--step-deadline SECS`: Per-step process deadline (default `25`).
 - `--expect-note TEXT`: Expected substring in the saved and restarted Markdown note.
 - `--miss-query TEXT`: Non-matching search query used for the negative filtering control.
+- `--negative-control NAME`: Deliberately corrupt one oracle (`tab-content`, `tab-indicator`, `palette-input`, `palette-query`, or `palette-rows`) so the named assertion must fail; used only to prove the assertion is live.
 - `--keep`: Keep the temporary directory on success (always kept on failure).
 
 ## Output
@@ -46,6 +47,6 @@ Prints compact single-line JSON:
 
 1. Clean launch and render on the real headless load path (no `--scene`), failing on panics, uncaught errors, error log lines, and 5xx / failed local API log lines.
 2. Create, type, edit, and save a real personal Markdown note attached to a synthetic meeting entry; restart and verify the persisted text on disk and in the reopened meeting view; verify the real search UI returns the matching result row distinct from the `search` input box.
-3. Create and open a project, switch workspace tabs (`Meetings`, `Tasks`, `Decisions`, `Overview`) asserting active state on each, restart, and verify persistence.
+3. Create and open a project, switch workspace tabs (`Meetings`, `Tasks`, `Decisions`, `Overview`) asserting each tab's own live content and tying the moving selection indicator to the requested tab, restart, and verify persistence.
 4. Open Chats (asserting `chats-page` / `chats-pane`), open Tasks (asserting `tasks-pane`), create a manual task, toggle its completion state, restart, and verify persisted state.
-5. Navigation, keyboard shortcuts (`Ctrl+K`, `Escape`, `Ctrl+\`), command palette (asserting `finder` is open with `finder-row-*` entries, then closed after `Escape`), layout bounds sanity, and dead-click assertions.
+5. Navigation, keyboard shortcuts (`Ctrl+K`, `Escape`, `Ctrl+\`), command palette (asserting `finder` is open, `finder-input` contains the typed query, live `finder-row-*` labels match that query, then the palette closes after `Escape`), layout bounds sanity, and dead-click assertions.
