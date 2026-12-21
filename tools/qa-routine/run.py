@@ -1626,7 +1626,7 @@ def run_desktop_pass(exe: str, tmp_root: Path, env: dict[str, str], deadline_at:
         navigate("dx_project_filter", PROJECT_NAME, ("meetings-filter",), ("1 of 5", "Design sync"))
         navigate("dx_tasks_page", "Tasks from your meetings", ("tasks-pane",))
         navigate("dx_people_page", "Our team and external contacts", ("people-pane",))
-        navigate("dx_companies_page", "Company records and people", ("companies-title",), ("Companies",))
+        navigate("dx_companies_page", "Companies", ("companies-title",), ("Companies",))
         navigate("dx_memory_page", "What your meetings taught it", ("memory-pane",))
         navigate("dx_settings_general", "Recording, models and this app", ("settings-title",))
         status = "passed" if not failed_attempts else "completed_with_failed_attempts"
