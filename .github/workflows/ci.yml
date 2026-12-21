@@ -527,8 +527,7 @@ jobs:
             core::notes::tests::edited_summary:: \
             core::note_edit_tool::tests:: \
             core::note_edit_tool::transport::tests:: \
-            core::meeting_delete::recovery_tests:: core::settle::recovery_tests:: \
-            --skip=meeting_icon_capture_affinity_updates_live_windows
+            core::meeting_delete::recovery_tests:: core::settle::recovery_tests::
       - name: Test Windows evidence without ASR
         if: matrix.shard == 'admission-stress'
         shell: bash
