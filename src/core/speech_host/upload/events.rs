@@ -1,11 +1,11 @@
 use super::{Upload, remote_error};
 use crate::core::speech_host::{
-    Request,
+    Deadline, Request,
     journal::{Change, Journal},
     request,
 };
 use serde_json::Value;
-use std::{collections::BTreeSet, io, time::Instant};
+use std::{collections::BTreeSet, io};
 
 const FRAME_LIMIT: usize = 128 << 10;
 
@@ -17,7 +17,7 @@ impl Upload<'_> {
         id: &str,
         journal: &mut Journal,
         latest: u64,
-        deadline: Instant,
+        deadline: Deadline,
     ) -> io::Result<()> {
         if latest < journal.cursor() {
             return self.snapshot(piece_path, id, journal, None, true, deadline);
@@ -47,6 +47,7 @@ impl Upload<'_> {
                 body: &[],
                 deadline: Some(deadline),
             },
+            self.clock,
             |_, data| stream.feed(data, journal).is_ok() && !stream.terminal,
         );
         self.snapshot(piece_path, id, journal, stream.expected, false, deadline)
@@ -59,7 +60,7 @@ impl Upload<'_> {
         journal: &mut Journal,
         expected: Option<u64>,
         reset: bool,
-        deadline: Instant,
+        deadline: Deadline,
     ) -> io::Result<()> {
         let (status, data) = self.send(path, "GET", "", &[], Some(deadline))?;
         if status == 404 && !journal.replacement() {

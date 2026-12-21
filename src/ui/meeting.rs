@@ -1322,7 +1322,7 @@ fn transcript_panel(
                     "Back to Memory"
                 } else if s.check_back {
                     "Back to the check"
-                } else if !s.citation_returns.is_empty() {
+                } else if s.returns_to_answer() {
                     "Back to your answer"
                 } else {
                     "Back to the summary point"

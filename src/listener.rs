@@ -181,6 +181,17 @@ fn pipeline_ids(ids: &BTreeSet<String>) -> io::Result<()> {
 }
 /// App submissions carry a queue receipt. Successful script dispatch returns None.
 pub fn generate_meeting(id: &str) -> io::Result<Option<crate::core::notes::Submission>> {
+    generate_meeting_with_override(id, false)
+}
+
+pub fn generate_short_meeting(id: &str) -> io::Result<Option<crate::core::notes::Submission>> {
+    generate_meeting_with_override(id, true)
+}
+
+fn generate_meeting_with_override(
+    id: &str,
+    short: bool,
+) -> io::Result<Option<crate::core::notes::Submission>> {
     if crate::core::notes::settings()?.engine() == crate::core::notes::Engine::App {
         if crate::core::meeting_router::jobs::notes_enabled(&crate::core::state_dir())?
             && let Some(meeting) = crate::core::meeting_parts::read(&crate::core::state_dir(), id)?
@@ -191,7 +202,20 @@ pub fn generate_meeting(id: &str) -> io::Result<Option<crate::core::notes::Submi
             }
             crate::core::meeting_router::jobs::start_worker().map_err(io::Error::other)?;
         }
+        if short {
+            let admission = crate::core::notes::queue::enqueue_short(
+                &crate::core::state_dir(),
+                id,
+                &crate::core::notes::settings()?,
+            )?;
+            return Ok(Some(crate::core::notes::Submission {
+                admission,
+                wake: crate::core::notes::queue::start_worker(),
+            }));
+        }
         crate::core::notes::submit(id, crate::core::notes::Request::TryAgain).map(Some)
+    } else if short {
+        Err(io::Error::other("Short recordings require built-in notes"))
     } else if crate::core::notes::settings()?.engine() == crate::core::notes::Engine::Off {
         Err(io::Error::other("Notes are off"))
     } else {
@@ -1102,6 +1126,34 @@ mod lifecycle_tests;
 #[cfg(test)]
 mod pipeline_tests {
     use super::*;
+    #[test]
+    fn scripts_refuse_short_override_without_keeping_recording() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let id = "1793946600000-2";
+        let config = serde_json::json!({
+            "version": 1,
+            "features": {},
+            "notes": crate::core::notes::NotesSettings {
+                engine: "scripts".into(),
+                script: Some(root.join("notes.ps1")),
+                ..Default::default()
+            }
+        });
+        fs::write(
+            root.join("config.json"),
+            serde_json::to_vec(&config).unwrap(),
+        )
+        .unwrap();
+        let previous = crate::core::set_test_scoped_paths((Some(root.to_owned()), None, None));
+        let result = generate_short_meeting(id);
+        crate::core::restore_test_scoped_paths(previous);
+        assert_eq!(
+            result.err().unwrap().to_string(),
+            "Short recordings require built-in notes"
+        );
+        assert!(!crate::core::recording_guard::is_kept(root, id));
+    }
     #[cfg(all(windows, feature = "desktop"))]
     #[test]
     fn saved_enabled_meeting_overlay_does_not_launch() {

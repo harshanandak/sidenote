@@ -143,6 +143,9 @@ fn cached_classification(path: &Path, key: &Option<(String, String)>) -> Option<
 fn is_cached_unknown(path: &Path, key: &Option<(String, String)>) -> bool {
     cached_classification(path, key) == Some(Eligibility::Unknown)
 }
+pub const MIN_DURATION_MS: u32 = 30_000;
+pub const MIN_WORDS: usize = 25;
+
 fn classify_reader(raw: &[u8], reader: &mut impl BufRead) -> Option<Eligibility> {
     let manifest: serde_json::Value =
         serde_json::from_slice(raw.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(raw)).ok()?;
@@ -177,20 +180,22 @@ fn classify_reader(raw: &[u8], reader: &mut impl BufRead) -> Option<Eligibility>
             continue;
         }
         let segment: Segment = serde_json::from_str(line.trim_start_matches('\u{feff}')).ok()?;
-        if count < 25 {
+        if count < MIN_WORDS {
             count += WORD
                 .find_iter(&segment.text)
                 .filter(|m| m.as_str().chars().any(char::is_alphanumeric))
-                .take(25 - count)
+                .take(MIN_WORDS - count)
                 .count();
         }
         // Continue validating after 25 words: a later partial JSON line is still UNKNOWN.
     }
-    Some(if duration < 30_000.0 || count < 25 {
-        Eligibility::Short
-    } else {
-        Eligibility::Eligible
-    })
+    Some(
+        if duration < f64::from(MIN_DURATION_MS) || count < MIN_WORDS {
+            Eligibility::Short
+        } else {
+            Eligibility::Eligible
+        },
+    )
 }
 /// The shared enqueue and worker-claim gate. UNKNOWN is retried without starting work.
 /// A receipt recorded at the folder's current input revision already carries

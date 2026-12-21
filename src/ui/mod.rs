@@ -1643,6 +1643,23 @@ impl State {
         }
     }
 
+    fn return_to_answer(&mut self, key: String) {
+        self.thread_hidden = false;
+        self.pending_thread = Some(PendingScroll {
+            key,
+            center: false,
+            left: 3,
+        });
+    }
+
+    fn returns_to_answer(&self) -> bool {
+        !self.citation_returns.is_empty()
+            || self
+                .back
+                .as_deref()
+                .is_some_and(|key| key.starts_with("msg-") || key.starts_with("all-msg-"))
+    }
+
     pub fn go_back(&mut self, tx: &mut Tx) {
         if self.memory_back {
             let key = self.back.take();
@@ -1690,12 +1707,13 @@ impl State {
             }
             self.back = returns.last().map(|(key, _)| key.clone());
             self.citation_returns = returns;
-            self.thread_hidden = false;
-            self.pending_thread = Some(PendingScroll {
-                key,
-                center: false,
-                left: 3,
-            });
+            self.return_to_answer(key);
+            return;
+        }
+        if self.returns_to_answer()
+            && let Some(key) = self.back.take()
+        {
+            self.return_to_answer(key);
             return;
         }
         let Some(origin) = self.back.take() else {
