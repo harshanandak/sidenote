@@ -1166,8 +1166,13 @@ pub fn listener_preparing_scene(s: &mut State) {
 
 pub(in crate::ui) const LISTENER_DOWN: &str =
     "Recording is unavailable. Restart Sidenote to retry.";
+pub(in crate::ui) const LISTENER_UNSUPPORTED_LINUX: &str =
+    "Recording is not available on Linux yet.";
 
-pub fn listener_start_blocked(s: &State) -> Option<&'static str> {
+pub(in crate::ui) fn listener_start_blocked_for_platform(
+    s: &State,
+    listener_unsupported: bool,
+) -> Option<&'static str> {
     if s.updates.applying && applying_phase(&s.updates.status.phase) {
         return Some("Wait for Sidenote to finish installing the update.");
     }
@@ -1179,7 +1184,9 @@ pub fn listener_start_blocked(s: &State) -> Option<&'static str> {
     if status.preparing {
         Some("Checking the meeting listener")
     } else if !status.ready {
-        Some(if s.updates.listener_heal_unfinished() {
+        Some(if listener_unsupported {
+            LISTENER_UNSUPPORTED_LINUX
+        } else if s.updates.listener_heal_unfinished() {
             LISTENER_HEAL_STARTING
         } else {
             LISTENER_DOWN
@@ -1187,6 +1194,10 @@ pub fn listener_start_blocked(s: &State) -> Option<&'static str> {
     } else {
         None
     }
+}
+
+pub fn listener_start_blocked(s: &State) -> Option<&'static str> {
+    listener_start_blocked_for_platform(s, cfg!(target_os = "linux"))
 }
 
 pub fn listener_ready(s: &State) -> bool {
@@ -1650,6 +1661,45 @@ mod listener_tests {
     }
 
     #[test]
+    fn listener_down_copy_reflects_platform_support() {
+        crate::test_paths::isolate();
+        let mut state = State::new();
+        state.updates.scene = true;
+        state.updates.status.phase = Phase::Idle;
+        state.updates.listener = updates::ListenerStatus {
+            ready: false,
+            preparing: false,
+            error: Some("Synthetic listener down".into()),
+        };
+        let linux =
+            listener_start_blocked_for_platform(&state, true).expect("listener blocks start");
+        assert_eq!(linux, LISTENER_UNSUPPORTED_LINUX);
+        assert!(!linux.contains("Restart"), "{linux}");
+        assert_eq!(
+            listener_start_blocked_for_platform(&state, false),
+            Some(LISTENER_DOWN),
+            "a transient listener failure keeps the restart guidance"
+        );
+        let current_platform = if cfg!(target_os = "linux") {
+            LISTENER_UNSUPPORTED_LINUX
+        } else {
+            LISTENER_DOWN
+        };
+        assert_eq!(listener_start_blocked(&state), Some(current_platform));
+        state.updates.arm_listener_heal_for_tests();
+        assert_eq!(
+            listener_start_blocked_for_platform(&state, true),
+            Some(LISTENER_UNSUPPORTED_LINUX),
+            "platform support takes precedence over a futile retry"
+        );
+        assert_eq!(
+            listener_start_blocked_for_platform(&state, false),
+            Some(LISTENER_HEAL_STARTING)
+        );
+        while state.events_rx.try_recv().is_ok() {}
+    }
+
+    #[test]
     fn listener_failure_arms_the_heal_before_the_next_probe() {
         crate::test_paths::isolate();
         let mut state = State::new();
@@ -1663,10 +1713,16 @@ mod listener_tests {
         assert!(state.updates.listener_heal_unfinished());
         assert!(state.updates.heal_armed());
         state.updates.scene = true;
-        assert_eq!(listener_start_blocked(&state), Some(LISTENER_HEAL_STARTING));
+        assert_eq!(
+            listener_start_blocked_for_platform(&state, false),
+            Some(LISTENER_HEAL_STARTING)
+        );
         state.updates.spend_listener_heal_for_tests(false);
         assert!(state.updates.heal_exhausted());
-        assert_eq!(listener_start_blocked(&state), Some(LISTENER_DOWN));
+        assert_eq!(
+            listener_start_blocked_for_platform(&state, false),
+            Some(LISTENER_DOWN)
+        );
         while state.events_rx.try_recv().is_ok() {}
     }
 
