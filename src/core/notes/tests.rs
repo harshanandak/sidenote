@@ -2138,61 +2138,22 @@ fn resume_while_notes_are_queued_keeps_the_requested_snapshot() {
 
 mod edited_summary;
 
-#[test]
-fn transient_job_read_error_skips_then_recovers_while_parse_error_quarantines() {
-    let root = Temp::new();
-    meeting(&root.0, PRIVATE);
-    let s = settings_fixture();
-    enqueue(&root.0, &s, None);
-    let path = queue::job_path(&root.0, ID);
-    let quarantined_count = || {
-        fs::read_dir(path.parent().unwrap())
-            .unwrap()
-            .flatten()
-            .filter(|entry| {
-                entry
-                    .path()
-                    .extension()
-                    .is_some_and(|ext| ext == "quarantined")
-            })
-            .count()
-    };
+fn transient_retry_path(root: &Path) -> PathBuf {
+    root.join("local/notes-jobs/transient-retry.json")
+}
 
-    queue::JOB_READ_ERROR.set(Some(std::io::ErrorKind::Interrupted));
-    let mut fake = Fake::new(vec![]);
-    drain(&root.0, &s, &mut fake);
-    assert!(path.exists());
-    assert_eq!(quarantined_count(), 0);
-    let skipped = queue::read(&root.0, ID).unwrap().unwrap();
-    assert_eq!(skipped.state, JobState::Queued);
+fn transient_retries(root: &Path) -> serde_json::Value {
+    serde_json::from_slice(&fs::read(transient_retry_path(root)).unwrap()).unwrap()
+}
 
-    let before = chrono::Utc::now().timestamp_millis();
-    let wake_at = queue::next_retry_at(&root.0, before)
-        .expect("skipped transient read error should schedule a bounded retry wake");
-    let delay = i64::try_from(crate::core::corpus_watch::FALLBACK_POLL.as_millis()).unwrap();
-    assert!(wake_at > before);
-    assert!(wake_at <= before.saturating_add(delay).saturating_add(1_000));
-    assert_eq!(queue::next_retry_at(&root.0, wake_at), Some(wake_at));
-    assert_eq!(
-        queue::next_retry_at(&root.0, wake_at + 1_000),
-        Some(wake_at + 1_000)
-    );
+fn make_transient_retry_due(root: &Path) {
+    let mut entries = transient_retries(root);
+    entries[ID]["next_at"] = 0.into();
+    fs::write(transient_retry_path(root), entries.to_string()).unwrap();
+}
 
-    let mut fake = Fake::new(vec![Ok(summary()), Ok(sorted())]);
-    drain(&root.0, &s, &mut fake);
-    let done = queue::read(&root.0, ID).unwrap().unwrap();
-    assert!(matches!(done.state, JobState::Done { .. }));
-    assert_eq!(quarantined_count(), 0);
-    assert_eq!(queue::next_retry_at(&root.0, wake_at), None);
-
-    let bad_root = Temp::new();
-    let bad_path = queue::job_path(&bad_root.0, ID);
-    fs::create_dir_all(bad_path.parent().unwrap()).unwrap();
-    fs::write(&bad_path, "{not json").unwrap();
-    let mut fake = Fake::new(vec![]);
-    drain(&bad_root.0, &s, &mut fake);
-    assert!(!bad_path.exists());
-    let bad_quarantined = fs::read_dir(bad_path.parent().unwrap())
+fn quarantined_count(job_path: &Path) -> usize {
+    fs::read_dir(job_path.parent().unwrap())
         .unwrap()
         .flatten()
         .filter(|entry| {
@@ -2201,8 +2162,119 @@ fn transient_job_read_error_skips_then_recovers_while_parse_error_quarantines() 
                 .extension()
                 .is_some_and(|ext| ext == "quarantined")
         })
-        .count();
-    assert_eq!(bad_quarantined, 1);
+        .count()
+}
+
+#[test]
+fn transient_job_read_error_uses_json_backoff_then_recovers_while_parse_error_quarantines() {
+    let root = Temp::new();
+    meeting(&root.0, PRIVATE);
+    let s = settings_fixture();
+    enqueue(&root.0, &s, None);
+    let path = queue::job_path(&root.0, ID);
+
+    queue::JOB_READ_ERROR.set(Some(std::io::ErrorKind::Interrupted));
+    let before = chrono::Utc::now().timestamp_millis();
+    let mut fake = Fake::new(vec![]);
+    drain(&root.0, &s, &mut fake);
+    let after = chrono::Utc::now().timestamp_millis();
+    assert!(path.exists());
+    assert_eq!(quarantined_count(&path), 0);
+    let skipped = queue::read(&root.0, ID).unwrap().unwrap();
+    assert_eq!(skipped.state, JobState::Queued);
+
+    let marker = transient_retry_path(&root.0);
+    assert!(marker.is_file());
+    assert!(!root.0.join("local/notes-jobs/transient-retry").exists());
+    let entries = transient_retries(&root.0);
+    assert_eq!(entries[ID]["failures"].as_u64(), Some(1));
+    let wake_at = entries[ID]["next_at"].as_i64().unwrap();
+    let delay = 15 * 60_000;
+    assert!((before + delay..=after + delay).contains(&wake_at));
+    assert_eq!(queue::next_retry_at(&root.0, before), Some(wake_at));
+    assert_eq!(queue::next_retry_at(&root.0, wake_at), Some(wake_at));
+    assert_eq!(
+        queue::next_retry_at(&root.0, wake_at + 1_000),
+        Some(wake_at + 1_000)
+    );
+
+    make_transient_retry_due(&root.0);
+    let mut fake = Fake::new(vec![Ok(summary()), Ok(sorted())]);
+    drain(&root.0, &s, &mut fake);
+    let done = queue::read(&root.0, ID).unwrap().unwrap();
+    assert!(matches!(done.state, JobState::Done { .. }));
+    assert_eq!(quarantined_count(&path), 0);
+    assert_eq!(queue::next_retry_at(&root.0, wake_at), None);
+    assert!(!marker.exists());
+
+    let bad_root = Temp::new();
+    let bad_path = queue::job_path(&bad_root.0, ID);
+    fs::create_dir_all(bad_path.parent().unwrap()).unwrap();
+    fs::write(&bad_path, "{not json").unwrap();
+    let mut fake = Fake::new(vec![]);
+    drain(&bad_root.0, &s, &mut fake);
+    assert!(!bad_path.exists());
+    assert_eq!(quarantined_count(&bad_path), 1);
+}
+
+#[test]
+fn third_transient_job_read_error_quarantines() {
+    let root = Temp::new();
+    meeting(&root.0, PRIVATE);
+    let s = settings_fixture();
+    enqueue(&root.0, &s, None);
+    let path = queue::job_path(&root.0, ID);
+
+    for (expected_failures, delay) in [(1, 15 * 60_000), (2, 60 * 60_000)] {
+        queue::JOB_READ_ERROR.set(Some(std::io::ErrorKind::Interrupted));
+        let before = chrono::Utc::now().timestamp_millis();
+        let mut fake = Fake::new(vec![]);
+        drain(&root.0, &s, &mut fake);
+        let after = chrono::Utc::now().timestamp_millis();
+        assert!(path.exists());
+        let entries = transient_retries(&root.0);
+        assert_eq!(entries[ID]["failures"].as_u64(), Some(expected_failures));
+        let next_at = entries[ID]["next_at"].as_i64().unwrap();
+        assert!((before + delay..=after + delay).contains(&next_at));
+        make_transient_retry_due(&root.0);
+    }
+
+    queue::JOB_READ_ERROR.set(Some(std::io::ErrorKind::Interrupted));
+    let mut fake = Fake::new(vec![]);
+    drain(&root.0, &s, &mut fake);
+    assert!(!path.exists());
+    assert_eq!(quarantined_count(&path), 1);
+    assert!(!transient_retry_path(&root.0).exists());
+}
+
+#[test]
+fn transient_retry_entry_is_pruned_for_terminal_or_deleted_jobs() {
+    for terminal in [true, false] {
+        let root = Temp::new();
+        meeting(&root.0, PRIVATE);
+        let s = settings_fixture();
+        enqueue(&root.0, &s, None);
+        queue::JOB_READ_ERROR.set(Some(std::io::ErrorKind::Interrupted));
+        let mut fake = Fake::new(vec![]);
+        drain(&root.0, &s, &mut fake);
+        let marker = transient_retry_path(&root.0);
+        assert!(marker.is_file());
+
+        if terminal {
+            let mut job = queue::read(&root.0, ID).unwrap().unwrap();
+            job.state = JobState::Done {
+                fallback: false,
+                tasks_failed: false,
+            };
+            store_io::write(&queue::job_path(&root.0, ID), &job).unwrap();
+        } else {
+            fs::remove_file(queue::job_path(&root.0, ID)).unwrap();
+        }
+
+        let time = chrono::Utc::now().timestamp_millis();
+        assert_eq!(queue::next_retry_at(&root.0, time), None);
+        assert!(!marker.exists());
+    }
 }
 
 #[test]
@@ -2277,6 +2349,43 @@ fn transient_process_error_defers_with_backoff_then_terminal_backend_error() {
             }
         }
     }
+}
+
+#[test]
+fn transient_timeout_after_publication_resumes_task_sorting() {
+    let root = Temp::new();
+    let folder = meeting(&root.0, PRIVATE);
+    let s = settings_fixture();
+    enqueue(&root.0, &s, None);
+    queue::AFTER_PUBLISH_ERROR.set(Some(std::io::ErrorKind::TimedOut));
+    let mut fake = Fake::new(vec![Ok(summary())]);
+    drain(&root.0, &s, &mut fake);
+
+    assert_eq!(fake.calls.len(), 1);
+    assert_eq!(fake.calls[0].1, helper::NOTES_TIMEOUT);
+    assert!(folder.join("english-summary.json").is_file());
+    assert!(!folder.join("tasks.json").exists());
+    let mut job = queue::read(&root.0, ID).unwrap().unwrap();
+    assert_eq!(job.state, JobState::Queued);
+    assert_eq!(job.transient_deferrals, 1);
+    assert!(job.sorting_pending);
+
+    job.next_try_at = Some(0);
+    store_io::write(&queue::job_path(&root.0, ID), &job).unwrap();
+    fake.replies.push_back(Ok(sorted()));
+    drain(&root.0, &s, &mut fake);
+
+    assert_eq!(fake.calls.len(), 2);
+    assert_eq!(fake.calls[1].1, helper::TASKS_TIMEOUT);
+    assert!(folder.join("tasks.json").exists());
+    let done = queue::read(&root.0, ID).unwrap().unwrap();
+    assert!(matches!(
+        done.state,
+        JobState::Done {
+            tasks_failed: false,
+            ..
+        }
+    ));
 }
 
 #[test]
