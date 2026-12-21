@@ -24,7 +24,7 @@ const LOCK_RETRY_DELAY: Duration = Duration::from_millis(50);
 pub(crate) struct LockGuard(fs::File);
 
 impl LockGuard {
-    #[cfg(feature = "desktop")]
+    #[cfg(any(windows, feature = "desktop"))]
     pub(crate) fn from_locked(file: fs::File) -> Self {
         Self(file)
     }

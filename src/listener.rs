@@ -903,7 +903,7 @@ pub(crate) fn overlay_startup_fixture() -> bool {
     std::env::var_os("SIDENOTE_TEST_OVERLAY_STARTUP").is_some()
 }
 
-fn listener_startup() -> (Option<fs::File>, bool) {
+fn listener_startup() -> (Option<crate::updates::ListenerLock>, bool) {
     let instance = match acquire_lock() {
         Ok(lock) => lock,
         Err(error) => {

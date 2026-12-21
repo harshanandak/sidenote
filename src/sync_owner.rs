@@ -146,10 +146,10 @@ pub struct Owner {
     stop: Arc<AtomicBool>,
     threads: Vec<thread::JoinHandle<()>>,
     controller: Arc<Mutex<Controller>>,
-    _lock: std::fs::File,
+    _lock: store_io::LockGuard,
 }
 impl Owner {
-    pub fn start(root: &Path, lock: std::fs::File) -> io::Result<Self> {
+    pub(crate) fn start(root: &Path, lock: store_io::LockGuard) -> io::Result<Self> {
         require_dev()?;
         let controller = Arc::new(Mutex::new(Controller::new(root)?));
         let stop = Arc::new(AtomicBool::new(false));

@@ -1281,12 +1281,12 @@ impl From<io::Error> for WindowLockError {
         }
     }
 }
-pub fn window_lock() -> Result<Option<File>, WindowLockError> {
+pub(crate) fn window_lock() -> Result<Option<crate::core::store_io::LockGuard>, WindowLockError> {
     if !installed() {
         return Ok(None);
     }
     exclusive("update-window.lock")
-        .map(Some)
+        .map(|file| Some(crate::core::store_io::LockGuard::from_locked(file)))
         .map_err(Into::into)
 }
 

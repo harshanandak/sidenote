@@ -4,7 +4,6 @@ use crate::hex_policy::{Ownership, RegistryValue, disabled_value};
 use serde::{Deserialize, Serialize};
 use std::{
     cell::{Cell, RefCell},
-    fs::File,
     io,
     path::{Path, PathBuf},
 };
