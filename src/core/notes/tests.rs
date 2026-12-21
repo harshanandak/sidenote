@@ -2137,3 +2137,135 @@ fn resume_while_notes_are_queued_keeps_the_requested_snapshot() {
 }
 
 mod edited_summary;
+
+#[test]
+fn transient_job_read_error_defers_then_quarantines_past_bound() {
+    let root = Temp::new();
+    meeting(&root.0, PRIVATE);
+    let s = settings_fixture();
+    enqueue(&root.0, &s, None);
+    let path = queue::job_path(&root.0, ID);
+    let quarantined_count = || {
+        fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .flatten()
+            .filter(|entry| {
+                entry
+                    .path()
+                    .extension()
+                    .is_some_and(|ext| ext == "quarantined")
+            })
+            .count()
+    };
+
+    queue::JOB_READ_ERROR.set(Some(std::io::ErrorKind::Interrupted));
+    let before = chrono::Utc::now().timestamp_millis();
+    let mut fake = Fake::new(vec![]);
+    drain(&root.0, &s, &mut fake);
+    let after = chrono::Utc::now().timestamp_millis();
+    assert!(path.exists());
+    assert_eq!(quarantined_count(), 0);
+    let first_due = queue::read_deferral_next_try(&root.0, ID).unwrap();
+    assert!((before + 15 * 60_000..=after + 15 * 60_000).contains(&first_due));
+
+    queue::JOB_READ_ERROR.set(Some(std::io::ErrorKind::Interrupted));
+    drain(&root.0, &s, &mut fake);
+    assert_eq!(
+        queue::JOB_READ_ERROR.take(),
+        Some(std::io::ErrorKind::Interrupted)
+    );
+    assert_eq!(queue::read_deferral_next_try(&root.0, ID), Some(first_due));
+    assert!(path.exists());
+    assert_eq!(quarantined_count(), 0);
+
+    queue::set_read_deferral_due(&root.0, ID, 0);
+    queue::JOB_READ_ERROR.set(Some(std::io::ErrorKind::TimedOut));
+    let before = chrono::Utc::now().timestamp_millis();
+    drain(&root.0, &s, &mut fake);
+    let after = chrono::Utc::now().timestamp_millis();
+    assert!(path.exists());
+    assert_eq!(quarantined_count(), 0);
+    let second_due = queue::read_deferral_next_try(&root.0, ID).unwrap();
+    assert!((before + 60 * 60_000..=after + 60 * 60_000).contains(&second_due));
+
+    queue::set_read_deferral_due(&root.0, ID, 0);
+    queue::JOB_READ_ERROR.set(Some(std::io::ErrorKind::Interrupted));
+    drain(&root.0, &s, &mut fake);
+    assert!(!path.exists());
+    assert_eq!(quarantined_count(), 1);
+    assert_eq!(queue::read_deferral_next_try(&root.0, ID), None);
+}
+
+#[test]
+fn transient_process_error_defers_with_backoff_then_terminal_backend_error() {
+    let root = Temp::new();
+    meeting(&root.0, PRIVATE);
+    let s = settings_fixture();
+    enqueue(&root.0, &s, None);
+
+    for (expected_deferrals, delay) in [(1, Some(15 * 60_000)), (2, Some(60 * 60_000)), (3, None)] {
+        queue::PROCESS_ERROR.set(Some(if expected_deferrals == 2 {
+            std::io::ErrorKind::TimedOut
+        } else {
+            std::io::ErrorKind::Interrupted
+        }));
+        let before = chrono::Utc::now().timestamp_millis();
+        let mut fake = Fake::new(vec![]);
+        drain(&root.0, &s, &mut fake);
+        let after = chrono::Utc::now().timestamp_millis();
+        let mut job = queue::read(&root.0, ID).unwrap().unwrap();
+        match delay {
+            Some(delay) => {
+                assert_eq!(job.state, JobState::Queued);
+                assert_eq!(job.transient_deferrals, expected_deferrals);
+                let due = job.next_try_at.unwrap();
+                assert!((before + delay..=after + delay).contains(&due));
+
+                queue::PROCESS_ERROR.set(Some(std::io::ErrorKind::Interrupted));
+                drain(&root.0, &s, &mut fake);
+                assert_eq!(
+                    queue::PROCESS_ERROR.take(),
+                    Some(std::io::ErrorKind::Interrupted)
+                );
+                assert_eq!(
+                    queue::read(&root.0, ID).unwrap().unwrap().next_try_at,
+                    Some(due)
+                );
+
+                job.next_try_at = Some(0);
+                store_io::write(&queue::job_path(&root.0, ID), &job).unwrap();
+            }
+            None => {
+                assert_eq!(
+                    job.state,
+                    JobState::BackendError {
+                        next_try_ms: None,
+                        exit: None,
+                    }
+                );
+                assert_eq!(job.next_try_at, None);
+            }
+        }
+    }
+}
+
+#[test]
+fn non_transient_process_error_fails_immediately_without_deferring() {
+    let root = Temp::new();
+    meeting(&root.0, PRIVATE);
+    let s = settings_fixture();
+    enqueue(&root.0, &s, None);
+    queue::PROCESS_ERROR.set(Some(std::io::ErrorKind::InvalidData));
+    let mut fake = Fake::new(vec![]);
+    drain(&root.0, &s, &mut fake);
+    let job = queue::read(&root.0, ID).unwrap().unwrap();
+    assert_eq!(
+        job.state,
+        JobState::BackendError {
+            next_try_ms: None,
+            exit: None,
+        }
+    );
+    assert_eq!(job.transient_deferrals, 0);
+    assert_eq!(job.next_try_at, None);
+}
