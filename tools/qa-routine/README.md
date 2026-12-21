@@ -18,19 +18,60 @@ temporary workspace (`HOME`, `XDG_*`, `APPDATA`, `LOCALAPPDATA`, `--data-dir`,
 ## Requirements
 
 - Python 3 (stdlib only)
-- Built `sidenote` binary (Linux `x86_64-unknown-linux-gnu` or Windows)
+- Built `sidenote` binary (Linux `x86_64-unknown-linux-gnu` or Windows) with Rune
+  tooling enabled. On the Linux QA boxes build it with:
+
+  ```bash
+  flock /home/boxes/box-check.lock cargo build --release --locked -j2 \
+    --target x86_64-unknown-linux-gnu --features dev,rune/tooling --bin sidenote
+  ```
+
+  Verify tooling before running the suite with the binary this build produced:
+  `target/x86_64-unknown-linux-gnu/release/sidenote --list-scenes` must print
+  `settings-general` and exit. Do not substitute a `sidenote` found on `PATH`.
+  Without `rune/tooling`, `--snap`/`--tree` are not active and a release binary
+  keeps running as the ordinary desktop app.
+- Linux full mode additionally needs `xvfb-run`, `xdotool`, and `scrot` for the
+  mandatory live desktop pass.
 
 ## Run
 
 ```bash
 python3 tools/qa-routine/run.py --exe /path/to/sidenote
+xvfb-run -a -s "-screen 0 1920x1200x24" \
+  python3 tools/qa-routine/run.py --mode full --deadline 10800 \
+  --exe target/x86_64-unknown-linux-gnu/release/sidenote --gallery /path/to/qa-gallery
 ```
+
+The default `short` mode is the CI core pass and stops at the first failed assertion.
+`full` adds empty/populated startup, deeper navigation and workspace checks, every
+reachable Settings page, a curated fixture-scene gallery in dark and light, a
+loopback-only `serve` probe, and a live desktop pass. Full-mode capabilities run as
+separate restarted application processes with their own step deadlines. A failed
+capability is recorded in `coverage.failures`, its artifacts are renamed with a
+`FAILED` suffix, and later capabilities still run so one product bug cannot hide the
+rest of the evidence; after the gallery is published the process exits nonzero if any
+capability failed. The desktop pass launches the ordinary windowed binary (not `--snap`)
+with an inspect socket, resizes it to 1600×1000 inside the 1920×1200 Xvfb screen,
+drives keyboard input through `xdotool`, validates palette focus and every destination
+through the live accessibility/tree socket, and captures the real X11 window with
+`scrot -w`. A navigation that cannot be validated is retried once, then saved as
+`<area>-<state>-desktop-FAILED.png` and excluded from coverage counts.
+
+Native desktop recording is gated on Linux: `src/updates_unix.rs` hardcodes the listener
+as not ready, so the suite does not attempt real audio capture there. The meeting start,
+controls, transcript, notes, stop, and ended states are covered through deterministic
+`live-*`, `meeting-parts-*`, and `perf-meeting` fixture scenes and labeled `fixture`;
+persistence is covered separately by restarting the real headless load path against the
+same isolated data directory and labeled `headless`.
 
 Options:
 
 - `--exe PATH`: Path to the `sidenote` binary (defaults to `$SIDENOTE_EXE`, then `target/debug/sidenote`, then `PATH`).
-- `--deadline SECS`: Total suite wall-clock deadline (default `120`).
+- `--mode short|full`: CI core pass or the deep pass (default `short`).
+- `--deadline SECS`: Total suite wall-clock deadline (default `120`; use up to `10800` for full).
 - `--step-deadline SECS`: Per-step process deadline (default `25`).
+- `--gallery DIR`: Directory receiving `<area>-<state>-<desktop|headless|fixture>.png` plus matching logs, evidence/tree JSON, `gallery-manifest.jsonl`, per-label/per-area `coverage-counts.json`, unmatched serve/process/app logs, and an `index.md` listing every image with its label and non-blank/layout/log check result (default `artifacts/qa-routine-gallery`; empty disables publishing). `desktop` means a real window captured from X11; `headless` means `--snap`/`--tree` against real isolated state; `fixture` means a synthesized `--scene` render.
 - `--expect-note TEXT`: Expected substring in the saved and restarted Markdown note.
 - `--miss-query TEXT`: Non-matching search query used for the negative filtering control.
 - `--negative-control NAME`: Deliberately corrupt one oracle (`tab-content`, `tab-indicator`, `palette-input`, `palette-query`, or `palette-rows`) so the named assertion must fail; used only to prove the assertion is live.
@@ -40,8 +81,8 @@ Options:
 
 Prints compact single-line JSON:
 
-- Success: `{"ok":true,"steps":15,"elapsed_s":63.0,"checks":{"log_scan":"stdout_stderr_and_sidenote_log","audio_capture":false},"failed":null}` (exit `0`).
-- Failure: `{"ok":false,"step":"...","reason":"...","elapsed_s":...,"checks":{"log_scan":"stdout_stderr_and_sidenote_log","audio_capture":false},"artifacts":{"screenshot":"...","tree":"...","log":"...","app_log":"...","diagnostics":"..."}}` (exit `1`, or `124` on timeout).
+- Success: `{"ok":true,"steps":15,"elapsed_s":63.0,"checks":{"log_scan":"stdout_stderr_and_sidenote_log","audio_capture":false},"coverage":{},"gallery":{"png_count":0,"coverage_counts":{"desktop":{},"headless":{},"fixture":{}}},"failed":null}` (exit `0`; counts and step totals vary by mode).
+- Failure: `{"ok":false,"step":"...","reason":"...","elapsed_s":...,"checks":{"log_scan":"stdout_stderr_and_sidenote_log","audio_capture":false},"artifacts":{"screenshot":"...","tree":"...","log":"...","app_log":"...","diagnostics":"..."}}` (exit `1`, or `124` on timeout). In full mode, independently captured capability failures instead appear under `coverage.failures` after all later steps have had a chance to run; artifacts for those attempts use `*_FAILED` names and are excluded from coverage counts.
 
 ## Coverage
 
@@ -50,3 +91,5 @@ Prints compact single-line JSON:
 3. Create and open a project, switch workspace tabs (`Meetings`, `Tasks`, `Decisions`, `Overview`) asserting each tab's own live content and tying the moving selection indicator to the requested tab, restart, and verify persistence.
 4. Open Chats (asserting `chats-page` / `chats-pane`), open Tasks (asserting `tasks-pane`), create a manual task, toggle its completion state, restart, and verify persisted state.
 5. Navigation, keyboard shortcuts (`Ctrl+K`, `Escape`, `Ctrl+\`), command palette (asserting `finder` is open, `finder-input` contains the typed query, live `finder-row-*` labels match that query, then the palette closes after `Escape`), layout bounds sanity, and dead-click assertions.
+6. Full mode only: fixture-labeled meeting lifecycle states (start, controls, transcript, notes, stop, and ended); headless meeting/note restart persistence; notes menus, filters, annotations and editor controls; Projects/People/Companies workspace surfaces; Chats and Ask composer controls; Memory; reachable Settings pages in dark and light where defined; loopback-only `serve` readiness; and validated live desktop navigation across Home, Notes, meeting detail, Projects, Tasks, People, Companies, Memory and Settings. Native desktop recording remains gated out on Linux rather than exercised.
+7. Full mode only: deterministic fixture scene gallery for compact, overflow, empty/error, and platform-specific states that cannot be reached honestly through the isolated real-state pass. Fixture images are labeled `fixture` rather than presented as desktop coverage.

@@ -1,0 +1,238 @@
+"""Negative-path unit tests for the QA routine; no GUI or app process is needed."""
+
+import importlib.util
+import json
+import os
+from pathlib import Path
+import socket
+import struct
+import tempfile
+import threading
+import unittest
+from unittest.mock import patch
+import zlib
+
+MODULE_PATH = Path(__file__).with_name("run.py")
+spec = importlib.util.spec_from_file_location("qa_routine_run", MODULE_PATH)
+qa = importlib.util.module_from_spec(spec)
+assert spec.loader is not None
+spec.loader.exec_module(qa)
+
+
+def chunk(tag: bytes, data: bytes) -> bytes:
+    return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data))
+
+
+def write_png(path: Path, width: int = 8, height: int = 8) -> None:
+    rows = []
+    for y in range(height):
+        row = bytearray([0])
+        for x in range(width):
+            value = 255 if (x + y) % 2 else 0
+            row.extend((value, value, value))
+        rows.append(bytes(row))
+    payload = (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+        + chunk(b"IDAT", zlib.compress(b"".join(rows)))
+        + chunk(b"IEND", b"")
+    )
+    path.write_bytes(payload)
+
+
+def write_capture(artifacts: Path, step: str, *, failed: bool | None = False) -> Path:
+    png = artifacts / f"{step}.png"
+    write_png(png)
+    png.with_suffix(".json").write_text(
+        json.dumps({"elements": [{"key": "root", "text": "ok", "rect": [0, 0, 8, 8]}]}) + "\n",
+        encoding="utf-8",
+    )
+    if failed is not None:
+        validation = {"step": step, "failed_attempt": failed, "reason": "synthetic failure" if failed else None}
+        png.with_suffix(".validation").write_text(json.dumps(validation) + "\n", encoding="utf-8")
+    return png
+
+
+def remove_capture(artifacts: Path, step: str) -> None:
+    for path in artifacts.glob(f"{step}.*"):
+        path.unlink()
+
+
+class QaRoutineNegativeTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+
+    def test_false_serve_command_is_failed_not_skipped(self):
+        result = qa.check_serve("/bin/false", self.root, dict(os.environ), deadline=2.0)
+        self.assertEqual(result["status"], "failed")
+        self.assertIn("exited with code 1", result["reason"])
+        self.assertIn("stderr tail", result["reason"])
+
+    def test_missing_serve_command_is_failed_with_process_context(self):
+        result = qa.check_serve(str(self.root / "missing-sidenote"), self.root, dict(os.environ), deadline=2.0)
+        self.assertEqual(result["status"], "failed")
+        self.assertIn("process exit None", result["reason"])
+        self.assertIn("stderr tail", result["reason"])
+
+    def test_desktop_failed_attempt_becomes_suite_failure(self):
+        desktop = {"failed_attempts": [{"step": "dx_tasks_page", "reason": "missing tasks-pane"}]}
+        failures = qa.desktop_validation_failures(desktop, self.root)
+        self.assertEqual([failure.step for failure in failures], ["dx_tasks_page"])
+        coverage = {"failures": [{"step": failure.step, "reason": failure.reason} for failure in failures]}
+        self.assertFalse(qa.suite_result_ok(coverage, None, []))
+
+    def test_failed_capture_is_excluded_from_gallery_coverage(self):
+        artifacts = self.root / "artifacts"
+        artifacts.mkdir()
+        write_capture(artifacts, "01_good", failed=False)
+        write_capture(artifacts, "02_bad", failed=True)
+        count, counts, validation_failures = qa.publish_gallery(self.root / "gallery", self.root)
+        self.assertEqual(count, 2)
+        self.assertEqual(validation_failures, [])
+        self.assertEqual(sum(sum(area.values()) for area in counts.values()), 1)
+        entries = [json.loads(line) for line in (self.root / "gallery" / "gallery-manifest.jsonl").read_text().splitlines()]
+        by_step = {entry["step"]: entry for entry in entries}
+        self.assertFalse(by_step["01_good"]["failed_attempt"])
+        self.assertTrue(by_step["02_bad"]["failed_attempt"])
+        self.assertIn("-FAILED.png", by_step["02_bad"]["png"])
+
+    def test_unvalidated_capture_is_reported_and_excluded(self):
+        artifacts = self.root / "artifacts"
+        artifacts.mkdir()
+        write_capture(artifacts, "01_unknown", failed=None)
+        _, counts, validation_failures = qa.publish_gallery(self.root / "gallery", self.root)
+        self.assertEqual(sum(sum(area.values()) for area in counts.values()), 0)
+        self.assertEqual(validation_failures[0]["step"], "01_unknown")
+        self.assertIn("missing positive capture validation", validation_failures[0]["reason"])
+
+    def test_interrupted_inventory_replacement_keeps_old_gallery(self):
+        artifacts = self.root / "artifacts"
+        artifacts.mkdir()
+        gallery = self.root / "gallery"
+        write_capture(artifacts, "01_old", failed=False)
+        qa.publish_gallery(gallery, self.root)
+        manifest = gallery / "gallery-manifest.jsonl"
+        old_manifest = manifest.read_bytes()
+        old_pngs = sorted(path.name for path in gallery.glob("old-view-headless*.png"))
+        self.assertTrue(old_pngs)
+        unrelated = gallery / "operator-notes.txt"
+        unrelated.write_text("keep me\n", encoding="utf-8")
+
+        remove_capture(artifacts, "01_old")
+        write_capture(artifacts, "02_new", failed=False)
+        old_counts = (gallery / "coverage-counts.json").read_bytes()
+        real_rename = qa.os.rename
+
+        def interrupt_stage_swap(source, target):
+            if Path(target) == gallery and Path(source).name.startswith(f".{gallery.name}-staging-"):
+                raise RuntimeError("simulated inventory interruption")
+            return real_rename(source, target)
+
+        with patch.object(qa.os, "rename", interrupt_stage_swap):
+            with self.assertRaisesRegex(RuntimeError, "simulated inventory interruption"):
+                qa.publish_gallery(gallery, self.root)
+        self.assertEqual(manifest.read_bytes(), old_manifest)
+        self.assertEqual((gallery / "coverage-counts.json").read_bytes(), old_counts)
+        for name in old_pngs:
+            self.assertTrue((gallery / name).is_file(), name)
+        self.assertTrue(unrelated.is_file())
+
+        qa.publish_gallery(gallery, self.root)
+        self.assertFalse(list(gallery.glob("old-view-headless*.png")))
+        self.assertTrue(list(gallery.glob("new-view-headless*.png")))
+        self.assertTrue(unrelated.is_file())
+        self.assertNotIn("01_old", manifest.read_text(encoding="utf-8"))
+
+    def test_failing_run_keeps_workspace(self):
+        marker = self.root / "marker"
+        marker.write_text("evidence", encoding="utf-8")
+        qa.cleanup_tmp_workspace(self.root, ok=False, keep=False)
+        self.assertTrue(marker.is_file())
+
+    def test_successful_run_workspace_is_removed(self):
+        workspace = self.root / "success-workspace"
+        workspace.mkdir()
+        qa.cleanup_tmp_workspace(workspace, ok=True, keep=False)
+        self.assertFalse(workspace.exists())
+
+    def test_malformed_png_decode_is_value_error(self):
+        malformed = self.root / "bad.png"
+        malformed.write_bytes(
+            b"\x89PNG\r\n\x1a\n"
+            + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0))
+            + chunk(b"IEND", b"")
+        )
+        with self.assertRaises(ValueError):
+            qa.png_pixel_variance(malformed)
+
+    def test_settings_validation_requires_selected_page_and_tab(self):
+        tree = {
+            "elements": [
+                {"key": "settings-title", "text": "General"},
+                {"key": "notes-identity"},
+                {"key": "settings-tab-1", "itemSelected": False},
+            ]
+        }
+        self.assertIsNone(qa.validate_settings_page_tree(tree, "General", ("notes-identity",)))
+        self.assertIn("expected active page", qa.validate_settings_page_tree(tree, "Meetings", ()))
+        self.assertIn("not the active tab", qa.validate_settings_tab_tree(tree, 1, ()))
+
+    def test_inspect_socketpair_reconnect_recovers_tree(self):
+        first_client_sock, first_server_sock = socket.socketpair()
+        first_client = qa.InspectClient(first_client_sock)
+        try:
+            with self.assertRaises(TimeoutError):
+                first_client.tree(timeout=0.05)
+        finally:
+            first_server_sock.close()
+
+        second_client_sock, second_server_sock = socket.socketpair()
+
+        def respond_to_tree():
+            try:
+                reader = second_server_sock.makefile("r", encoding="utf-8", newline="\n")
+                request = json.loads(reader.readline())
+                response = {
+                    "jsonrpc": "2.0",
+                    "id": request["id"],
+                    "result": {"tree": {"elements": [{"key": "root", "text": "recovered"}]}},
+                }
+                second_server_sock.sendall((json.dumps(response) + "\n").encode("utf-8"))
+            finally:
+                second_server_sock.close()
+
+        responder = threading.Thread(target=respond_to_tree)
+        responder.start()
+        recovered = qa.reconnect_inspect_client(first_client, lambda: qa.InspectClient(second_client_sock))
+        try:
+            _, tree = recovered.tree(timeout=1.0)
+            self.assertEqual(tree["elements"][0]["text"], "recovered")
+        finally:
+            recovered.close()
+            responder.join(1.0)
+        self.assertFalse(responder.is_alive())
+
+    def test_real_settings_tab_trees_pass_combined_validation(self):
+        cases = {
+            "settings-summaries-tab-headless.json": ("Meetings", 1),
+            "settings-daily-check-tab-headless.json": ("Meetings", 2),
+            "settings-engine-tab-headless.json": ("Meetings", 3),
+            "settings-speech-tab-headless.json": ("Models and agents", 1),
+        }
+        fixture_dir = Path(__file__).with_name("testdata")
+        trees = {}
+        for filename, expected in cases.items():
+            payload = json.loads((fixture_dir / filename).read_text(encoding="utf-8"))
+            trees[expected] = payload
+            with self.subTest(fixture=filename, page=expected[0], tab=expected[1]):
+                self.assertIsNone(qa.validate_settings_tree(payload, *expected))
+        for expected, tree in trees.items():
+            for wrong in cases.values():
+                if wrong == expected:
+                    continue
+                with self.subTest(fixture=expected, wrong_page=wrong[0], wrong_tab=wrong[1]):
+                    self.assertIsNotNone(qa.validate_settings_tree(tree, *wrong))
+
+
+if __name__ == "__main__":
+    unittest.main()
