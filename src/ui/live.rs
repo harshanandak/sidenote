@@ -668,7 +668,7 @@ impl Live {
         meeting.device.is_none() && self.meeting_id().is_some_and(|id| meeting.id == id)
     }
 
-    fn matches_delete_id(&self, id: &str) -> bool {
+    pub(super) fn matches_delete_id(&self, id: &str) -> bool {
         self.session.as_ref().is_some_and(|session| {
             session.id == id || session.parts.iter().any(|part| part.id == id)
         }) || !self.known.contains(id) && self.meeting_id().as_deref() == Some(id)
