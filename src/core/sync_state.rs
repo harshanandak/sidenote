@@ -589,6 +589,7 @@ fn peak_journal_bytes() -> usize {
 /// Streams verified original journals one at a time without buffering the workspace.
 /// Physical scan limits and accepted logical bytes are tracked separately per store so rejected
 /// or unpinned replacements never charge the logical total and discovery never shares one budget.
+/// A per-store metadata pass checks byte and entry limits before opening any journal file.
 fn visit_journals(
     root: &Path,
     store: Option<&str>,
@@ -599,15 +600,13 @@ fn visit_journals(
 ) -> io::Result<JournalScanSummary> {
     let store_hash = store.map(|s| hash(s.as_bytes()));
     let refreshing = super::file_reads::refreshing();
-    let mut originals_physical: BTreeMap<String, u64> = BTreeMap::new();
-    let mut logical_bytes: BTreeMap<String, u64> = BTreeMap::new();
-    let mut summary = JournalScanSummary::default();
+    let mut owner_folders: Vec<(String, String, PathBuf)> = Vec::new();
     for owner in entries(&root.join("state"))? {
         let name = owner.file_name().to_string_lossy().into_owned();
         if !device::valid_id(&name) || !super::file_reads::directory(&owner.path()) {
             continue;
         }
-        let folders = match store_hash.as_deref() {
+        match store_hash.as_deref() {
             Some(expected) => {
                 if refreshing
                     && !entries(&owner.path())?
@@ -616,66 +615,83 @@ fn visit_journals(
                 {
                     continue;
                 }
-                vec![(expected.to_string(), owner.path().join(expected))]
+                owner_folders.push((name, expected.to_string(), owner.path().join(expected)));
             }
-            None => entries(&owner.path())?
-                .into_iter()
-                .filter(|folder| super::file_reads::directory(&folder.path()))
-                .map(|folder| {
-                    (
-                        folder.file_name().to_string_lossy().into_owned(),
-                        folder.path(),
-                    )
-                })
-                .collect(),
-        };
-        for (folder_hash, folder_path) in folders {
-            for entry in entries(&folder_path)? {
-                if entry.path().extension().is_none_or(|e| e != "json") {
-                    continue;
+            None => {
+                for folder in entries(&owner.path())? {
+                    if super::file_reads::directory(&folder.path()) {
+                        owner_folders.push((
+                            name.clone(),
+                            folder.file_name().to_string_lossy().into_owned(),
+                            folder.path(),
+                        ));
+                    }
                 }
-                let mut bytes = 0;
-                if let Ok(meta) = super::file_reads::checked_metadata(&entry.path()) {
-                    bytes = meta.len();
-                    let physical = originals_physical.entry(folder_hash.clone()).or_default();
-                    *physical = physical
-                        .checked_add(bytes)
+            }
+        }
+    }
+    let mut originals_physical: BTreeMap<String, u64> = BTreeMap::new();
+    let mut originals_count: BTreeMap<String, usize> = BTreeMap::new();
+    let mut summary = JournalScanSummary::default();
+    for (name, folder_hash, folder_path) in &owner_folders {
+        for entry in entries(folder_path)? {
+            if entry.path().extension().is_none_or(|e| e != "json") {
+                continue;
+            }
+            let count = originals_count.entry(folder_hash.clone()).or_default();
+            *count = count
+                .checked_add(1)
+                .filter(|n| *n <= super::file_reads::ENTRIES_MAX)
+                .ok_or_else(|| invalid("Store entry limit exceeded"))?;
+            let mut bytes = 0;
+            if let Ok(meta) = super::file_reads::checked_metadata(&entry.path()) {
+                bytes = meta.len();
+                let physical = originals_physical.entry(folder_hash.clone()).or_default();
+                *physical = physical
+                    .checked_add(bytes)
+                    .filter(|n| *n <= super::file_reads::STORE_MAX)
+                    .ok_or_else(|| invalid("Store byte limit exceeded"))?;
+            }
+            if own.is_some_and(|id| id == name) {
+                summary.own_files.push(OwnJournalFile {
+                    id: entry
+                        .file_name()
+                        .to_string_lossy()
+                        .strip_suffix(".json")
+                        .unwrap_or_default()
+                        .into(),
+                    path: entry.path(),
+                    bytes,
+                });
+            }
+        }
+    }
+    let mut logical_bytes: BTreeMap<String, u64> = BTreeMap::new();
+    for (name, folder_hash, folder_path) in owner_folders {
+        for entry in entries(&folder_path)? {
+            if entry.path().extension().is_none_or(|e| e != "json") {
+                continue;
+            }
+            let path = entry.path();
+            match read_journal_with_bytes(root, &path, &name, store, trust) {
+                Ok((raw, rel_path, journal)) => {
+                    #[cfg(test)]
+                    let _guard = JournalBytesGuard::track(raw.len());
+                    let len = raw.len() as u64;
+                    let logical = logical_bytes.entry(folder_hash.clone()).or_default();
+                    *logical = logical
+                        .checked_add(len)
                         .filter(|n| *n <= super::file_reads::STORE_MAX)
                         .ok_or_else(|| invalid("Store byte limit exceeded"))?;
-                }
-                if own.is_some_and(|id| id == name) {
-                    summary.own_files.push(OwnJournalFile {
-                        id: entry
-                            .file_name()
-                            .to_string_lossy()
-                            .strip_suffix(".json")
-                            .unwrap_or_default()
-                            .into(),
-                        path: entry.path(),
-                        bytes,
-                    });
-                }
-                let path = entry.path();
-                match read_journal_with_bytes(root, &path, &name, store, trust) {
-                    Ok((raw, rel_path, journal)) => {
-                        #[cfg(test)]
-                        let _guard = JournalBytesGuard::track(raw.len());
-                        let len = raw.len() as u64;
-                        let logical = logical_bytes.entry(folder_hash.clone()).or_default();
-                        *logical = logical
-                            .checked_add(len)
-                            .filter(|n| *n <= super::file_reads::STORE_MAX)
-                            .ok_or_else(|| invalid("Store byte limit exceeded"))?;
-                        summary.accepted_logical_bytes =
-                            summary.accepted_logical_bytes.saturating_add(len);
-                        if !own.is_some_and(|id| id == journal.device) {
-                            summary.accepted_other_bytes =
-                                summary.accepted_other_bytes.saturating_add(len);
-                        }
-                        on_verified(&rel_path, &raw, journal)?;
+                    summary.accepted_logical_bytes =
+                        summary.accepted_logical_bytes.saturating_add(len);
+                    if !own.is_some_and(|id| id == journal.device) {
+                        summary.accepted_other_bytes =
+                            summary.accepted_other_bytes.saturating_add(len);
                     }
-                    Err(error) => on_unreadable(path, name.clone(), error)?,
+                    on_verified(&rel_path, &raw, journal)?;
                 }
+                Err(error) => on_unreadable(path, name.clone(), error)?,
             }
         }
     }
