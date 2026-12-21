@@ -860,7 +860,7 @@ pub(crate) fn watch_update_stop() {
     });
 }
 
-pub(crate) fn acquire_lock() -> io::Result<Option<fs::File>> {
+pub(crate) fn acquire_lock() -> io::Result<Option<crate::updates::ListenerLock>> {
     retry_lock(crate::updates::listener_lock, std::thread::sleep, 30)
 }
 fn retry_lock<T>(

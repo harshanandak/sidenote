@@ -162,7 +162,7 @@ const REVERSE_FINALIZE: Phase = Phase::Pending(Pending::ReverseFinalize);
 pub(crate) const REJECTION_ATTEMPTS: u8 = 3;
 
 pub(crate) struct Session {
-    _lock: File,
+    _lock: store_io::LockGuard,
     path: PathBuf,
     journal: RefCell<Journal>,
     replaced: Cell<bool>,

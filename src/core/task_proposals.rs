@@ -177,7 +177,7 @@ impl TaskProposalStore {
     fn load_pending_for_decision(
         &self,
         id: &str,
-    ) -> io::Result<(std::fs::File, ProposalFile, usize)> {
+    ) -> io::Result<(store_io::LockGuard, ProposalFile, usize)> {
         if !valid_id(id) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,

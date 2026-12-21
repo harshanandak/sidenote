@@ -18,15 +18,42 @@ use std::{fs, io, io::Write, path::Path, time::Duration};
 const LOCK_RETRIES: usize = 4;
 const LOCK_RETRY_DELAY: Duration = Duration::from_millis(50);
 
-pub(crate) fn lock(path: &Path) -> io::Result<fs::File> {
+#[derive(Debug)]
+#[must_use]
+pub(crate) struct LockGuard(fs::File);
+
+impl LockGuard {
+    #[cfg(feature = "desktop")]
+    pub(crate) fn from_locked(file: fs::File) -> Self {
+        Self(file)
+    }
+}
+
+impl std::ops::Deref for LockGuard {
+    type Target = fs::File;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+#[cfg(unix)]
+impl Drop for LockGuard {
+    fn drop(&mut self) {
+        // A forked child can still hold a copy of the descriptor before exec.
+        let _ = self.0.unlock();
+    }
+}
+
+pub(crate) fn lock(path: &Path) -> io::Result<LockGuard> {
     lock_with(path, false, LOCK_RETRIES)
 }
 
-pub(crate) fn shared_lock(path: &Path) -> io::Result<fs::File> {
+pub(crate) fn shared_lock(path: &Path) -> io::Result<LockGuard> {
     lock_with(path, true, LOCK_RETRIES)
 }
 
-pub(crate) fn try_lock(path: &Path) -> io::Result<fs::File> {
+pub(crate) fn try_lock(path: &Path) -> io::Result<LockGuard> {
     lock_with(path, false, 0)
 }
 
@@ -266,7 +293,7 @@ fn open_parent(path: &Path, create: bool) -> io::Result<Parent> {
     })
 }
 #[cfg(windows)]
-fn lock_with(path: &Path, shared: bool, retries: usize) -> io::Result<fs::File> {
+fn lock_with(path: &Path, shared: bool, retries: usize) -> io::Result<LockGuard> {
     let _parent = checked_parent(path)?;
     for attempt in 0..=retries {
         match fs::OpenOptions::new()
@@ -285,7 +312,7 @@ fn lock_with(path: &Path, shared: bool, retries: usize) -> io::Result<fs::File> 
                 if !super::file_reads::regular(&file.metadata()?) {
                     return Err(invalid("Unsafe lock file"));
                 }
-                return Ok(file);
+                return Ok(LockGuard(file));
             }
             Err(e) => return Err(e),
         }
@@ -724,7 +751,7 @@ fn open_parent(path: &Path, create: bool) -> io::Result<Parent> {
     })
 }
 #[cfg(unix)]
-fn lock_with(path: &Path, shared: bool, retries: usize) -> io::Result<fs::File> {
+fn lock_with(path: &Path, shared: bool, retries: usize) -> io::Result<LockGuard> {
     use std::os::{fd::AsRawFd, unix::fs::OpenOptionsExt};
     let parent = checked_parent(path)?;
     let file = fs::OpenOptions::new()
@@ -749,7 +776,7 @@ fn lock_with(path: &Path, shared: bool, retries: usize) -> io::Result<fs::File> 
     let proof = UiLockBudget::observe(path, deadline);
     for attempt in 0..=retries {
         if unsafe { libc::flock(file.as_raw_fd(), mode | libc::LOCK_NB) } == 0 {
-            return Ok(file);
+            return Ok(LockGuard(file));
         }
         let error = io::Error::last_os_error();
         if error.kind() != io::ErrorKind::WouldBlock || attempt == retries {
@@ -842,6 +869,40 @@ mod unix_tests {
     }
 
     #[test]
+    fn guard_drop_releases_lock_while_a_process_is_starting() {
+        use std::{
+            io::{Read, Write},
+            os::unix::{net::UnixStream, process::CommandExt},
+            process::Command,
+        };
+
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("writer.lock");
+        let guard = super::lock(&path).unwrap();
+        let (mut forked, child_forked) = UnixStream::pair().unwrap();
+        let (mut finish, child_finish) = UnixStream::pair().unwrap();
+        let starting = std::thread::spawn(move || {
+            let mut command = Command::new("true");
+            unsafe {
+                command.pre_exec(move || {
+                    (&child_forked).write_all(&[1])?;
+                    (&child_finish).read_exact(&mut [0])
+                });
+            }
+            command.status().unwrap()
+        });
+        forked.read_exact(&mut [0]).unwrap();
+        drop(guard);
+        let reacquired = super::try_lock(&path);
+        finish.write_all(&[1]).unwrap();
+        assert!(starting.join().unwrap().success());
+        assert!(
+            reacquired.is_ok(),
+            "lock must be released on guard drop even while a forked child holds the fd"
+        );
+    }
+
+    #[test]
     fn parent_traversal_is_rejected_before_opening_directories() {
         let error = super::checked_parent(std::path::Path::new(
             "/tmp/../sidenote-traversal-proof/file.json",
@@ -855,6 +916,19 @@ mod unix_tests {
 #[cfg(test)]
 mod retry_tests {
     use super::*;
+    #[test]
+    fn guard_drop_releases_lock() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("guard.lock");
+        let guard = super::lock(&path).unwrap();
+        let err = super::try_lock(&path).expect_err("held lock must reject try_lock");
+        assert!(
+            err.kind() == io::ErrorKind::WouldBlock
+                || (cfg!(windows) && matches!(err.raw_os_error(), Some(32 | 33)))
+        );
+        drop(guard);
+        let _reacquired = super::try_lock(&path).expect("try_lock must succeed after guard drop");
+    }
     #[test]
     fn busy_defers_but_other_settings_errors_propagate() {
         assert_eq!(defer_busy(Ok(true)).unwrap(), Some(true));
