@@ -3649,7 +3649,8 @@ fn window_focus(s: &mut State, focused: bool, _: &mut Tx) {
 /// is present the root is inert, passing every input through without
 /// running a handler inside.
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
-    let dark = s.theme_mode.is_dark(cx.system_dark());
+    let system_dark = cx.system_dark();
+    let dark = s.theme_mode.is_dark(system_dark);
     let p = theme::palette(dark);
     if s.row_sheet {
         return rows::scene(s, cx, p);
@@ -3767,7 +3768,16 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     } else if on_memory {
         memory::pane(s, &k, p, narrow, &mut layer)
     } else if on_hex {
-        hex::pane(s, &k, p, narrow, &sidebar_k, sidebar, &mut layer)
+        hex::pane(
+            s,
+            &k,
+            p,
+            narrow,
+            &sidebar_k,
+            sidebar,
+            system_dark,
+            &mut layer,
+        )
     } else if on_live {
         live::pane(s, &k, p, narrow, &mut layer)
     } else if on_home {
