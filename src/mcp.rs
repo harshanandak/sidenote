@@ -99,6 +99,15 @@ fn catalog(grant: Option<Value>) -> Result<Vec<Tool>, String> {
         serde_json::from_value(owner_request("tools", json!({}), grant)?)
             .map_err(|_| "MCP_OWNER_UNAVAILABLE".into())
     } else {
+        #[cfg(target_os = "linux")]
+        if let Some(grant) = &grant {
+            return direct_read(&crate::core::state_dir(), grant, |access| {
+                Ok(tools()
+                    .into_iter()
+                    .filter(|tool| access.allows_tool(&tool.name))
+                    .collect())
+            });
+        }
         Ok(tools())
     }
 }
@@ -156,7 +165,10 @@ impl Meetings {
             let Some(grant) = &grant else {
                 return Err(ErrorData::invalid_request("MCP_ACCESS_DENIED", None));
             };
-            if grant.get("scope").is_none() {
+            if grant.get("scope").is_none()
+                || grant.get("capabilities").is_none()
+                || grant.get("expires_at_ms").is_none()
+            {
                 return Err(ErrorData::invalid_request("MCP_ACCESS_DENIED", None));
             }
         }

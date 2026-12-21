@@ -439,6 +439,8 @@
 
   "src/core/sync_state.rs": "1a41c45a1db6d40298dc9b87af69d172edd45816ee6a1e25d668bda955f304db",
 
+  "src/core/task_proposals.rs": "7135c003ca7353147eeaa0c916388a64cae2f716e3e0c0ad0f8c4372b562f889",
+
   "src/core/tasks.rs": "c58059a65dc60c9cb36b067613f3a4e1ce5072de3226103339eeb53ffe9d37f1",
 
   "src/core/tasks_board.rs": "8f5a42ca8e567a2dcec60d7be25e46447de4a18cf3ced72a9c8f7a2919b89b0e",
@@ -489,7 +491,7 @@
 
   "src/mcp/access.rs": "c0f0380bb004feaa3ea9ee8b862cd034dadfd5102c18e8f8d5a178a4d0bf6d3c",
 
-  "src/mcp/network.rs": "83d33f4acfce1a0f84bc70021b7cbe710ab1fc22f10c3ddfc58b96d51663789f",
+  "src/mcp/network.rs": "a595f7bf371dddf283d360514e7adddce0ba856f931e3c3d6ddb5ebefd972ca7",
 
   "src/meeting_icon.rs": "f12ced1b2bbc36b67d35adfbff29fe724268f843b6e2ac5cd45c7e20c87a23f9",
 

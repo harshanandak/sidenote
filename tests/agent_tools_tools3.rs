@@ -631,7 +631,7 @@ fn catalog_outputs_validate_on_first_and_conditional_reads() {
             result
         };
         let result = run(args.clone());
-        if name != "propose_memory" {
+        if !matches!(name, "propose_memory" | "propose_task") {
             let revision = data(&result)["revision"].as_str().unwrap();
             args["if_revision"] = json!(revision);
             assert_eq!(
@@ -660,6 +660,10 @@ fn catalog_outputs_validate_on_first_and_conditional_reads() {
     for (name, args) in cases {
         check(name, args);
     }
+    check(
+        "propose_task",
+        json!({"title":"Synthetic task","source_meeting_id":"100-1","reason":"Synthetic review"}),
+    );
     check(
         "transcript_slice",
         json!({"id":"100-1","from_ms":0,"to_ms":200000}),

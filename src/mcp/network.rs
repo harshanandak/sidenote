@@ -259,6 +259,35 @@ mod tests {
             StatusCode::SERVICE_UNAVAILABLE
         );
     }
+    #[tokio::test]
+    async fn forwarded_headers_do_not_bypass_loopback_host_check() {
+        let root = tempfile::tempdir().unwrap();
+        let root = Arc::new(root.path().to_path_buf());
+        let slots = Arc::new(tokio::sync::Semaphore::new(4));
+        let router = Router::new()
+            .fallback(|| async { "unreachable" })
+            .layer(middleware::from_fn(move |request, next| {
+                authorize(root.clone(), slots.clone(), request, next)
+            }));
+        let response = hyper_util::service::TowerToHyperService::new(router);
+        use hyper::service::Service;
+        let request = Request::builder()
+            .uri("/mcp")
+            .header("host", "public.example.com")
+            .header("x-forwarded-host", "127.0.0.1:6791")
+            .header("x-forwarded-for", "127.0.0.1")
+            .header("forwarded", "host=127.0.0.1:6791;for=127.0.0.1")
+            .header(
+                "authorization",
+                format!("Bearer synthetic.{}", "0".repeat(64)),
+            )
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(
+            response.call(request).await.unwrap().status(),
+            StatusCode::FORBIDDEN
+        );
+    }
     async fn server() -> (
         std::net::SocketAddr,
         tokio::task::JoinHandle<io::Result<()>>,

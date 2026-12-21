@@ -690,6 +690,16 @@ impl KnowledgeIndex {
     /// In the FTS path, the bare columns come from the row that holds `MIN(f.ord)`: the first
     /// matching field.
     pub fn search(&self, query: &str, kinds: &[Kind]) -> Result<Vec<Hit>> {
+        self.search_filtered(query, kinds, true)
+    }
+
+    /// Searches indexed fields, optionally excluding raw transcript bodies.
+    pub fn search_filtered(
+        &self,
+        query: &str,
+        kinds: &[Kind],
+        include_transcript: bool,
+    ) -> Result<Vec<Hit>> {
         let folded = fold(query.trim());
         if folded.is_empty() || kinds.is_empty() {
             return Ok(Vec::new());
@@ -699,6 +709,11 @@ impl KnowledgeIndex {
             .map(|k| format!("'{}'", k.as_str()))
             .collect::<Vec<_>>()
             .join(",");
+        let field_filter = if include_transcript {
+            ""
+        } else {
+            " AND f.name != 'transcript'"
+        };
         if folded.chars().count() >= 3 {
             let phrase = format!("\"{}\"", folded.replace('"', "\"\""));
             let sql = format!(
@@ -706,7 +721,7 @@ impl KnowledgeIndex {
                         f.name, f.body, MIN(f.ord) \
                  FROM fields_fts JOIN fields f ON f.id = fields_fts.rowid \
                  JOIN sources s ON s.id = f.source \
-                 WHERE fields_fts MATCH ?1 AND s.kind IN ({kinds_sql}) \
+                 WHERE fields_fts MATCH ?1 AND s.kind IN ({kinds_sql}){field_filter} \
                  GROUP BY s.id ORDER BY s.kind, s.position, s.key, s.recorder"
             );
             let mut stmt = self.conn.prepare_cached(&sql)?;
@@ -722,7 +737,7 @@ impl KnowledgeIndex {
         let sql = format!(
             "SELECT f.source, f.name, f.body \
              FROM sources s JOIN fields f ON f.source = s.id \
-             WHERE s.kind IN ({kinds_sql}) ORDER BY s.kind, s.position, s.key, s.recorder, f.ord"
+             WHERE s.kind IN ({kinds_sql}){field_filter} ORDER BY s.kind, s.position, s.key, s.recorder, f.ord"
         );
         let mut stmt = self.conn.prepare_cached(&sql)?;
         let mut row_stmt = self.conn.prepare_cached(
