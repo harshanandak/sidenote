@@ -2523,7 +2523,7 @@ mod tests {
         rt.settle_all();
         rt.frame(0.0);
         assert!(rt.state.companies.open);
-        tap(&mut rt, "company-breadcrumb");
+        tap(&mut rt, "company-breadcrumb-parent");
         assert!(!rt.state.companies.open);
         assert_eq!(rt.state.view, tasks::View::People);
         assert_eq!(rt.state.people.tab, 1);
