@@ -76,7 +76,6 @@ fn unavailable_in_stable(args: &[std::ffi::OsString]) -> Option<&str> {
         "--mcp",
         "--mcp-access",
         "--mcp-port",
-        "--task-proposals",
         "--ops",
         "--cpu-models",
         "--relay-preview-headless",
