@@ -3605,14 +3605,14 @@ mod tests {
         std::fs::write(
             parts_dir.join(format!("{missing}.json")),
             format!(
-                r#"{{"id":"{missing}","parts":[{{"id":"{missing}","started_ms":1,"duration_ms":60000}}]}}"#
+                r#"{{"id":"{missing}","parts":[{{"id":"{missing}-1","started_ms":1,"duration_ms":60000}}]}}"#
             ),
         )
         .unwrap();
         std::fs::write(
             parts_dir.join(format!("{paused}.json")),
             format!(
-                r#"{{"id":"{paused}","phase":"Paused","parts":[{{"id":"{paused}","started_ms":1,"duration_ms":60000}}]}}"#
+                r#"{{"id":"{paused}","phase":"Paused","parts":[{{"id":"{paused}-1","started_ms":1,"duration_ms":60000}}]}}"#
             ),
         )
         .unwrap();
