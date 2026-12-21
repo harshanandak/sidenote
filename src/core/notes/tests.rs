@@ -2166,11 +2166,24 @@ fn transient_job_read_error_skips_then_recovers_while_parse_error_quarantines() 
     let skipped = queue::read(&root.0, ID).unwrap().unwrap();
     assert_eq!(skipped.state, JobState::Queued);
 
+    let before = chrono::Utc::now().timestamp_millis();
+    let wake_at = queue::next_retry_at(&root.0, before)
+        .expect("skipped transient read error should schedule a bounded retry wake");
+    let delay = i64::try_from(crate::core::corpus_watch::FALLBACK_POLL.as_millis()).unwrap();
+    assert!(wake_at > before);
+    assert!(wake_at <= before.saturating_add(delay).saturating_add(1_000));
+    assert_eq!(queue::next_retry_at(&root.0, wake_at), Some(wake_at));
+    assert_eq!(
+        queue::next_retry_at(&root.0, wake_at + 1_000),
+        Some(wake_at + 1_000)
+    );
+
     let mut fake = Fake::new(vec![Ok(summary()), Ok(sorted())]);
     drain(&root.0, &s, &mut fake);
     let done = queue::read(&root.0, ID).unwrap().unwrap();
     assert!(matches!(done.state, JobState::Done { .. }));
     assert_eq!(quarantined_count(), 0);
+    assert_eq!(queue::next_retry_at(&root.0, wake_at), None);
 
     let bad_root = Temp::new();
     let bad_path = queue::job_path(&bad_root.0, ID);

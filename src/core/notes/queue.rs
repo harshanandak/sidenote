@@ -73,6 +73,24 @@ fn transient_io(error: &io::Error) -> bool {
         || (cfg!(windows) && matches!(error.raw_os_error(), Some(5)))
 }
 const TRANSIENT_DEFER_MESSAGE: &str = "local notes data temporarily unavailable; deferred";
+const TRANSIENT_WAKE_FILE: &str = "transient-retry";
+
+fn transient_read_retry_delay() -> i64 {
+    i64::try_from(core::corpus_watch::FALLBACK_POLL.as_millis()).unwrap_or(30_000)
+}
+fn transient_wake_path(root: &Path) -> PathBuf {
+    jobs(root).join(TRANSIENT_WAKE_FILE)
+}
+fn record_transient_wake(root: &Path, wake_ms: i64) -> io::Result<()> {
+    store_io::write(&transient_wake_path(root), &wake_ms)
+}
+fn read_transient_wake(root: &Path) -> Option<i64> {
+    let bytes = store_io::read_bounded(&transient_wake_path(root), 32).ok()?;
+    std::str::from_utf8(&bytes).ok()?.trim().parse::<i64>().ok()
+}
+fn clear_transient_wake(root: &Path) {
+    let _ = fs::remove_file(transient_wake_path(root));
+}
 
 impl Job {
     fn new(request: Option<Request>, settings: &NotesSettings) -> Self {
@@ -1695,6 +1713,7 @@ pub(super) fn drain_locked(
 ) -> io::Result<()> {
     let _ = partial::sweep(root);
     let mut deferred = HashSet::new();
+    let mut skipped_transient = false;
     loop {
         if crate::service::stopping() {
             return Ok(());
@@ -1737,6 +1756,13 @@ pub(super) fn drain_locked(
                 }
                 Err(error) => {
                     if transient_io(&error) {
+                        if !skipped_transient {
+                            skipped_transient = true;
+                            let _ = record_transient_wake(
+                                root,
+                                now().saturating_add(transient_read_retry_delay()),
+                            );
+                        }
                         let _ = log(root, id, "unreadable job temporarily unavailable; skipped");
                         deferred.insert(id.to_owned());
                         continue;
@@ -1804,6 +1830,9 @@ pub(super) fn drain_locked(
             )
         });
         let Some(id) = ready.into_iter().next() else {
+            if !skipped_transient {
+                clear_transient_wake(root);
+            }
             return Ok(());
         };
         #[cfg(all(test, windows))]
@@ -2130,6 +2159,10 @@ pub(crate) fn next_retry_at(root: &Path, time: i64) -> Option<i64> {
         if let Some(at) = due {
             earliest = Some(earliest.map_or(at, |prev| prev.min(at)));
         }
+    }
+    if let Some(at) = read_transient_wake(root) {
+        let due = at.max(time);
+        earliest = Some(earliest.map_or(due, |prev| prev.min(due)));
     }
     earliest
 }
