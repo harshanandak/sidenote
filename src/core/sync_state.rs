@@ -734,23 +734,20 @@ fn visit_journals(
         super::file_reads::refreshing(),
     )?;
     let store_hash = store.map(|s| hash(s.as_bytes()));
-    let revoked_pins: BTreeMap<&str, (&str, &str, &str)> = match trust {
-        Some(loaded) => loaded
-            .roster
-            .revoked_pins
-            .iter()
-            .filter_map(|(rel, digest)| {
-                let (owner, folder_hash, _) = split_pinned_rel_path(rel)?;
-                if scan_owner.is_some_and(|id| id != owner)
-                    || store_hash.as_deref().is_some_and(|h| h != folder_hash)
-                {
-                    return None;
-                }
-                Some((rel.as_str(), (owner, folder_hash, digest.as_str())))
-            })
-            .collect(),
-        None => BTreeMap::new(),
-    };
+    let mut revoked_pins: BTreeMap<&str, (&str, &str, &str)> = BTreeMap::new();
+    if let Some(loaded) = trust {
+        for (rel, digest) in &loaded.roster.revoked_pins {
+            let Some((owner, folder_hash, _)) = split_pinned_rel_path(rel) else {
+                return Err(incomplete_history_error(rel, "unsupported pin path"));
+            };
+            if scan_owner.is_some_and(|id| id != owner)
+                || store_hash.as_deref().is_some_and(|h| h != folder_hash)
+            {
+                continue;
+            }
+            revoked_pins.insert(rel.as_str(), (owner, folder_hash, digest.as_str()));
+        }
+    }
     let mut replayed_pins: BTreeSet<String> = BTreeSet::new();
     let mut summary = JournalScanSummary {
         own_files,
@@ -6489,6 +6486,40 @@ mod tests {
         assert!(degraded);
         assert!(saved.checked.contains("pinned-retained"));
         assert!(!saved.checked.contains("unpinned-after-revoke"));
+        Ok(())
+    }
+
+    #[test]
+    fn unsupported_pin_shape_reports_incomplete_history() -> io::Result<()> {
+        use super::super::workspace_trust as wt;
+        let (a, b) = (tempfile::tempdir()?, tempfile::tempdir()?);
+        let _ = wt::enroll(a.path())?;
+        let _ = pair_peer(a.path(), b.path())?;
+        let a_id = DeviceSettings::load_in(a.path())?.id;
+        let b_id = DeviceSettings::load_in(b.path())?.id;
+        let _ = wt::revoke_device(a.path(), &b_id)?;
+
+        let mut trust = wt::load_required(a.path())?;
+        let bad_pin = format!("state/{b_id}/x.json");
+        trust.roster.revoked_pins.insert(bad_pin, "0".repeat(64));
+
+        let err = visit_journals(
+            a.path(),
+            Some("all.json"),
+            Some(&a_id),
+            Some(&a_id),
+            Some(&trust),
+            |_, _, _| Ok(()),
+            |_, _, _| Ok(()),
+        )
+        .err()
+        .expect("expected incomplete-history error for unsupported pin shape");
+        assert!(
+            err.to_string()
+                .contains("revoked device history incomplete"),
+            "{err}"
+        );
+        assert!(err.to_string().contains("unsupported pin path"), "{err}");
         Ok(())
     }
 }
