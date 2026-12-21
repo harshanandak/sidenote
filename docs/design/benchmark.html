@@ -5,10 +5,10 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Sidenote benchmark</title>
 <meta name="description" content="The locked visual reference for the Sidenote desktop UI: calm, decluttered, one workspace. Supersedes design-2026-11-30.html.">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600&family=Fraunces:opsz,wght@9..144,400&display=swap" rel="stylesheet">
 <style>
+/* Bundled app fonts (assets/fonts); system fallback when opened outside the repo. */
+@font-face{font-family:Figtree;src:local("Figtree"),url(../../assets/fonts/Figtree-Variable.ttf) format("truetype");font-weight:300 900}
+@font-face{font-family:Fraunces;src:local("Fraunces"),url(../../assets/fonts/Fraunces-Variable.ttf) format("truetype");font-weight:100 900}
 /* ---------- Document chrome (not part of the app) ---------- */
 :root{--doc-bg:#fbf9f4;--doc-ink:#1f2118;--doc-soft:#4f5143;--doc-line:#e2d9c6;--doc-card:#fffdf8;--doc-chip:#ece4d3;--doc-accent:#55682a;--doc-do:#2e7a1f;--doc-dont:#b42318}
 @media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--doc-bg:#161813;--doc-ink:#eef0e6;--doc-soft:#b3b8a2;--doc-line:#34372e;--doc-card:#22251d;--doc-chip:#2c2f26;--doc-accent:#b7ce64;--doc-do:#8fd37a;--doc-dont:#f4a19a}}
@@ -18,16 +18,16 @@ html,body{margin:0;background:var(--doc-bg);color:var(--doc-ink);font:400 14.5px
 .doc{max-width:1240px;margin:0 auto;padding:40px 16px 96px}
 .doc h1{font:400 34px/40px Fraunces,Georgia,serif;margin:0 0 8px;letter-spacing:-.2px}
 .doc h2{font:400 24px/30px Fraunces,Georgia,serif;margin:72px 0 6px;scroll-margin-top:72px}
-.doc h2 .n{font:600 12px/16px Figtree;color:var(--doc-soft);display:block;letter-spacing:.6px;text-transform:uppercase;margin-bottom:6px}
-.doc h3{font:600 14px/20px Figtree;margin:28px 0 6px}
+.doc h2 .n{font:600 12px/16px Figtree,system-ui,sans-serif;color:var(--doc-soft);display:block;letter-spacing:.6px;text-transform:uppercase;margin-bottom:6px}
+.doc h3{font:600 14px/20px Figtree,system-ui,sans-serif;margin:28px 0 6px}
 .doc p{margin:0 0 12px;max-width:760px}
 .lede{color:var(--doc-soft);font-size:16px;line-height:26px;max-width:780px}
 .meta{color:var(--doc-soft);font-size:12.5px;line-height:19px}
 .bar{position:sticky;top:0;z-index:20;background:color-mix(in srgb,var(--doc-bg) 88%,transparent);backdrop-filter:blur(8px);border-bottom:1px solid var(--doc-line)}
 .bar-in{max-width:1240px;margin:0 auto;padding:10px 16px;display:flex;gap:12px;align-items:center;flex-wrap:wrap}
-.bar-in b{font:600 13px/20px Figtree;margin-right:auto}
+.bar-in b{font:600 13px/20px Figtree,system-ui,sans-serif;margin-right:auto}
 .seg-doc{display:inline-flex;background:var(--doc-chip);border-radius:9px;padding:2px}
-.seg-doc button{all:unset;cursor:pointer;font:500 12.5px/18px Figtree;padding:4px 12px;border-radius:7px;color:var(--doc-soft)}
+.seg-doc button{all:unset;cursor:pointer;font:500 12.5px/18px Figtree,system-ui,sans-serif;padding:4px 12px;border-radius:7px;color:var(--doc-soft)}
 .seg-doc button[aria-pressed="true"]{background:var(--doc-card);color:var(--doc-ink);box-shadow:0 0 0 1px var(--doc-line)}
 .seg-doc button:focus-visible{outline:2px solid var(--doc-accent);outline-offset:1px}
 .toc{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:4px 24px;margin:24px 0 0;padding:16px 20px;border:1px solid var(--doc-line);border-radius:12px;background:var(--doc-card)}
@@ -39,11 +39,11 @@ html,body{margin:0;background:var(--doc-bg);color:var(--doc-ink);font:400 14.5px
 .rule b{display:block;font-weight:600;margin-bottom:2px}
 .dd{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px;margin:12px 0 20px;max-width:1000px}
 .dd>div{border-radius:12px;padding:12px 16px;font-size:13px;line-height:20px;border:1px solid var(--doc-line);background:var(--doc-card)}
-.dd h4{margin:0 0 4px;font:600 12px/16px Figtree;letter-spacing:.5px;text-transform:uppercase}
+.dd h4{margin:0 0 4px;font:600 12px/16px Figtree,system-ui,sans-serif;letter-spacing:.5px;text-transform:uppercase}
 .dd .do h4{color:var(--doc-do)}.dd .dont h4{color:var(--doc-dont)}
 .dd ul{margin:0;padding-left:18px}
 .dd li{margin:2px 0}
-.cap{font:600 12.5px/18px Figtree;color:var(--doc-soft);margin:20px 0 8px}
+.cap{font:600 12.5px/18px Figtree,system-ui,sans-serif;color:var(--doc-soft);margin:20px 0 8px}
 .cap span{font-weight:400}
 .scroll{overflow-x:auto;padding:2px 2px 12px;-webkit-overflow-scrolling:touch}
 .strip{display:flex;flex-wrap:wrap;gap:16px;align-items:flex-start}
@@ -52,28 +52,28 @@ table.tk th,table.tk td{padding:7px 12px 7px 0;border-bottom:1px solid var(--doc
 table.tk th{font-weight:600;color:var(--doc-soft)}
 table.tk code,.doc code{font:500 12px/18px ui-monospace,SFMono-Regular,Consolas,monospace;background:var(--doc-chip);padding:1px 5px;border-radius:5px}
 .sw{display:inline-block;width:12px;height:12px;border-radius:4px;vertical-align:-2px;margin-right:6px;box-shadow:0 0 0 1px #0000001f}
-.replay{all:unset;cursor:pointer;font:500 12.5px/18px Figtree;color:var(--doc-accent);margin-left:8px}
+.replay{all:unset;cursor:pointer;font:500 12.5px/18px Figtree,system-ui,sans-serif;color:var(--doc-accent);margin-left:8px}
 .replay:focus-visible{outline:2px solid var(--doc-accent);outline-offset:2px;border-radius:4px}
 
 /* ---------- App tokens: shipped Olive preset (src/ui/theme.rs `olive`) ---------- */
-.app{--bg:#f5f0e6;--card:#fffdf8;--raised:#fffdf8;--ink:#1f2118;--body:#3b3d31;--soft:#4f5143;--faint:#5f6152;--line:#e2d9c6;--strong:#d8ceb9;--mark:#8d8b79;--chip:#ece4d3;--sel:#e9e1cf;--accent:#55682a;--on-accent:#ffffff;--link:#55682a;--ok:#2e7a1f;--warn:#8f5200;--warnbg:#f8ead2;--danger:#b42318;--shadow:#2f3a281f;
+.app{--bg:#f5f0e6;--card:#fffdf8;--raised:#fffdf8;--ink:#1f2118;--body:#3b3d31;--soft:#4f5143;--faint:#5f6152;--line:#e2d9c6;--strong:#d8ceb9;--mark:#8d8b79;--chip:#ece4d3;--sel:#e9e1cf;--accent:#55682a;--on-accent:#ffffff;--link:#55682a;--ok:#2e7a1f;--warn:#8f5200;--warnbg:#f8ead2;--danger:#b42318;--shadow:#2f3a281f;--segon:#fffdf8;--field:#d8ceb9;
   --side:#2f3a28;--s-ink:#f3f1e8;--s-body:#e6e8da;--s-soft:#d9dccb;--s-faint:#c3c8b0;--s-quiet:#3b4732;--s-sel:#45533b;--s-line:#3d4a35;--s-link:#b8cf6c;--s-warn:#e8b25e}
-.app.dark{--bg:#1b1d17;--card:#2b2e25;--raised:#32352c;--ink:#eef0e6;--body:#d3d7c6;--soft:#b3b8a2;--faint:#a7a890;--line:#3f4337;--strong:#3f4337;--mark:#6d7360;--chip:#353930;--sel:#3a3d32;--accent:#b7ce64;--on-accent:#141a08;--link:#b8cf6c;--ok:#8fd37a;--warn:#e8b25e;--warnbg:#2e2414;--danger:#f4a19a;--shadow:#00000066;
+.app.dark{--bg:#1b1d17;--card:#2b2e25;--raised:#32352c;--ink:#eef0e6;--body:#d3d7c6;--soft:#b3b8a2;--faint:#a7a890;--line:#3f4337;--strong:#3f4337;--mark:#6d7360;--chip:#353930;--sel:#3a3d32;--accent:#b7ce64;--on-accent:#141a08;--link:#b8cf6c;--ok:#8fd37a;--warn:#e8b25e;--warnbg:#2e2414;--danger:#f4a19a;--shadow:#00000066;--segon:#5f6459;--field:#6a7061;
   --side:#252820;--s-ink:#eef0e6;--s-body:#d3d7c6;--s-soft:#b3b8a2;--s-faint:#a7a890;--s-quiet:#353930;--s-sel:#32352c;--s-line:#3f4337;--s-link:#b8cf6c;--s-warn:#e8b25e}
 .app{font-family:Figtree,system-ui,sans-serif;color:var(--ink);background:var(--bg);-webkit-font-smoothing:antialiased}
 .app .ic{display:block;flex:none}
 
 /* Text roles: docs/design/typography.md */
 .t-page{font:400 26px/33px Fraunces,Georgia,serif;letter-spacing:-.1px}
-.t-section{font:600 14px/20px Figtree}
-.t-title{font:600 14.5px/22px Figtree}
-.t-read{font:400 14.5px/23px Figtree}
-.t-small{font:400 12.5px/19px Figtree}
-.t-name{font:600 12.5px/19px Figtree}
-.t-control{font:500 13px/19px Figtree}
-.t-meta{font:400 12px/18px Figtree;color:var(--faint);font-feature-settings:'tnum' 1}
-.t-group{font:600 13px/20px Figtree}
-.t-caption{font:600 11px/16px Figtree;letter-spacing:.6px;text-transform:uppercase;color:var(--faint)}
+.t-section{font:600 14px/20px Figtree,system-ui,sans-serif}
+.t-title{font:600 14.5px/22px Figtree,system-ui,sans-serif}
+.t-read{font:400 14.5px/23px Figtree,system-ui,sans-serif}
+.t-small{font:400 12.5px/19px Figtree,system-ui,sans-serif}
+.t-name{font:600 12.5px/19px Figtree,system-ui,sans-serif}
+.t-control{font:500 13px/19px Figtree,system-ui,sans-serif}
+.t-meta{font:400 12px/18px Figtree,system-ui,sans-serif;color:var(--faint);font-feature-settings:'tnum' 1}
+.t-group{font:600 13px/20px Figtree,system-ui,sans-serif}
+.t-caption{font:600 12px/16px Figtree,system-ui,sans-serif;letter-spacing:.5px;text-transform:uppercase;color:var(--faint)}
 .tn{font-feature-settings:'tnum' 1}
 .trunc{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .row{display:flex;align-items:center}
@@ -84,41 +84,44 @@ table.tk code,.doc code{font:500 12px/18px ui-monospace,SFMono-Regular,Consolas,
 .win{position:relative;display:flex;background:var(--bg);width:1120px;height:680px;border-radius:12px;overflow:hidden;box-shadow:0 0 0 1px var(--doc-line),0 12px 40px #1f21180f}
 .win.short{height:560px}
 .win.tall{height:740px}
+body.full .win{width:1320px;height:820px}
 
 /* Sidebar 204 */
 .sb{width:204px;flex:none;background:var(--side);color:var(--s-body);display:flex;flex-direction:column;padding:12px 10px 10px}
 .sb-top{display:flex;align-items:center;gap:8px;padding:2px 6px 12px}
 .logo{width:20px;height:20px;border-radius:6px;background:var(--s-link);display:grid;place-items:center;color:var(--side);font:700 11px/1 Figtree}
-.word{font:600 14px/20px Figtree;color:var(--s-ink)}
-.sb-search{display:flex;align-items:center;gap:8px;height:30px;padding:0 8px;border-radius:8px;background:var(--s-quiet);color:var(--s-faint);font:400 12.5px/18px Figtree;margin-bottom:6px}
-.sb-search kbd{margin-left:auto;font:500 11px/16px Figtree;color:var(--s-faint)}
-.sb-new{display:flex;align-items:center;gap:8px;height:30px;padding:0 8px;border-radius:8px;color:var(--s-ink);font:500 13px/19px Figtree;margin-bottom:8px}
-.nav{display:flex;align-items:center;gap:10px;height:30px;padding:0 8px;border-radius:8px;color:var(--s-soft);font:500 13px/19px Figtree}
+.word{font:600 14px/20px Figtree,system-ui,sans-serif;color:var(--s-ink)}
+.sb-search{display:flex;align-items:center;gap:8px;height:30px;padding:0 8px;border-radius:8px;background:var(--s-quiet);color:var(--s-faint);font:400 12.5px/18px Figtree,system-ui,sans-serif;margin-bottom:6px}
+.sb-search kbd{margin-left:auto;font:500 11px/16px Figtree,system-ui,sans-serif;color:var(--s-faint)}
+.sb-new{display:flex;align-items:center;gap:8px;height:30px;padding:0 8px;border-radius:8px;color:var(--s-ink);font:500 13px/19px Figtree,system-ui,sans-serif;margin-bottom:8px}
+.nav{display:flex;align-items:center;gap:10px;height:30px;padding:0 8px;border-radius:8px;color:var(--s-soft);font:500 13px/19px Figtree,system-ui,sans-serif}
 .nav.on{background:var(--s-sel);color:var(--s-ink)}
-.nav .cnt{margin-left:auto;font:500 11.5px/16px Figtree;color:var(--s-faint);font-feature-settings:'tnum' 1}
+.nav .cnt{margin-left:auto;font:500 12px/18px Figtree,system-ui,sans-serif;color:var(--s-faint);font-feature-settings:'tnum' 1}
 .nav .dot{width:6px;height:6px;border-radius:3px;background:var(--s-link);margin-left:auto}
 .live{display:flex;align-items:center;gap:8px;height:36px;padding:0 8px;margin:0 0 10px;border-radius:10px;background:var(--s-quiet);color:var(--s-ink)}
-.live .nm{font:500 12.5px/18px Figtree}
-.live .tm{margin-left:auto;font:500 12px/18px Figtree;font-feature-settings:'tnum' 1;color:var(--s-soft)}
+.live .nm{font:500 12.5px/18px Figtree,system-ui,sans-serif}
+.live .tm{margin-left:auto;font:500 12px/18px Figtree,system-ui,sans-serif;font-feature-settings:'tnum' 1;color:var(--s-soft)}
 .live.paused .tm{color:var(--s-warn)}
 .ldot{width:8px;height:8px;border-radius:4px;background:var(--s-link);flex:none;animation:breathe 2.4s ease-in-out infinite}
 .live.paused .ldot{background:var(--s-warn);animation:none;border-radius:2px;width:8px;height:8px;box-shadow:none}
 @keyframes breathe{0%,100%{opacity:1}50%{opacity:.45}}
 .sb-sep{height:1px;background:var(--s-line);margin:10px 4px}
 .kseg{display:flex;background:var(--s-quiet);border-radius:8px;padding:2px;margin:0 2px 6px}
-.kseg span{flex:1;text-align:center;font:500 12px/18px Figtree;padding:3px 0;border-radius:6px;color:var(--s-soft)}
+.kseg span{flex:1;text-align:center;font:500 12px/18px Figtree,system-ui,sans-serif;padding:3px 0;border-radius:6px;color:var(--s-soft)}
 .kseg span.on{background:var(--s-sel);color:var(--s-ink);box-shadow:0 0 0 1px var(--s-line)}
 .sb-list{flex:1;min-height:0;overflow:hidden}
-.li{display:flex;align-items:center;gap:8px;height:28px;padding:0 8px;border-radius:8px;color:var(--s-soft);font:400 12.5px/18px Figtree}
+.li{display:flex;align-items:center;gap:8px;height:28px;padding:0 8px;border-radius:8px;color:var(--s-soft);font:400 12.5px/18px Figtree,system-ui,sans-serif}
 .li .ic{color:var(--s-faint)}
 .li.on{background:var(--s-sel);color:var(--s-ink)}
-.li .when{margin-left:auto;font-size:11.5px;color:var(--s-faint);font-feature-settings:'tnum' 1}
-.sb-empty{padding:6px 8px;font:400 12px/18px Figtree;color:var(--s-faint)}
-.sb-more{padding:2px 8px;font:500 12px/18px Figtree;color:var(--s-faint)}
+.li .when{margin-left:auto;font-size:12px;color:var(--s-faint);font-feature-settings:'tnum' 1}
+.sb-empty{padding:6px 8px;font:400 12px/18px Figtree,system-ui,sans-serif;color:var(--s-faint)}
+.sb-more{padding:2px 8px;font:500 12px/18px Figtree,system-ui,sans-serif;color:var(--s-faint)}
 .sb-foot{display:flex;align-items:center;gap:8px;padding:8px 6px 0;border-top:1px solid var(--s-line);margin-top:6px}
-.av{width:20px;height:20px;border-radius:10px;flex:none;display:grid;place-items:center;font:600 9.5px/1 Figtree;color:#fff}
-.sb-foot .who{font:500 12.5px/18px Figtree;color:var(--s-ink)}
-.sb-foot .sync{font:400 11.5px/16px Figtree;color:var(--s-faint)}
+.av{width:20px;height:20px;border-radius:10px;flex:none;display:grid;place-items:center;font:600 9.5px/1 Figtree;background:var(--chip);color:var(--ink)}
+.sb .av{background:var(--s-sel);color:var(--s-ink)}
+.rowi.on .av{background:var(--card)}
+.sb-foot .who{font:500 12.5px/18px Figtree,system-ui,sans-serif;color:var(--s-ink)}
+.sb-foot .sync{font:400 12px/18px Figtree,system-ui,sans-serif;color:var(--s-faint)}
 .sb-foot .gear{margin-left:auto;color:var(--s-faint)}
 
 /* Main column */
@@ -128,18 +131,19 @@ table.tk code,.doc code{font:500 12px/18px ui-monospace,SFMono-Regular,Consolas,
 .col.wide{max-width:1040px}
 .hdr{display:flex;align-items:flex-end;gap:12px;margin-bottom:4px}
 .hdr .acts{margin-left:auto;display:flex;gap:6px;align-items:center}
-.ibtn{width:28px;height:28px;border-radius:8px;display:grid;place-items:center;color:var(--soft)}
+.ibtn{width:32px;height:32px;border-radius:16px;display:grid;place-items:center;color:var(--soft)}
 .ibtn:hover{background:var(--chip)}
-.btn{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 12px;border-radius:14px;font:500 12.5px/18px Figtree;color:var(--ink);background:var(--card);box-shadow:0 0 0 1px var(--strong);white-space:nowrap}
+.btn{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 12px;border-radius:14px;font:500 13px/19px Figtree,system-ui,sans-serif;color:var(--ink);background:var(--card);box-shadow:0 0 0 1px var(--strong);white-space:nowrap}
 .btn.primary{background:var(--accent);color:var(--on-accent);box-shadow:none}
 .btn.quiet{background:transparent;box-shadow:none;color:var(--soft)}
-.btn.sm{height:26px;padding:0 10px;font-size:12px}
+.btn.sm{padding:0 10px}
+.btn:focus-visible,.round:focus-visible,.ring{outline:2px solid var(--accent);outline-offset:2px}
 .tabs{display:flex;gap:2px;margin:18px 0 18px;border-bottom:1px solid var(--line)}
-.tab{font:500 13px/19px Figtree;color:var(--soft);padding:6px 10px 9px;position:relative}
+.tab{font:500 13px/19px Figtree,system-ui,sans-serif;color:var(--soft);padding:6px 10px 9px;position:relative}
 .tab.on{color:var(--ink)}
 .tab.on::after{content:"";position:absolute;left:10px;right:10px;bottom:-1px;height:2px;border-radius:2px;background:var(--ink)}
-.tab .c{font:500 11.5px/16px Figtree;color:var(--faint);margin-left:4px;font-feature-settings:'tnum' 1}
-.pill-count{font:500 12px/18px Figtree;color:var(--soft);background:var(--chip);border-radius:9px;padding:0 7px;font-feature-settings:'tnum' 1}
+.tab .c{font:500 12px/18px Figtree,system-ui,sans-serif;color:var(--faint);margin-left:4px;font-feature-settings:'tnum' 1}
+.pill-count{font:500 12px/18px Figtree,system-ui,sans-serif;color:var(--soft);background:var(--chip);border-radius:9px;padding:0 7px;font-feature-settings:'tnum' 1}
 
 /* Right panel */
 .rp{width:300px;flex:none;border-left:1px solid var(--line);background:var(--bg);padding:20px 18px;display:flex;flex-direction:column;gap:14px}
@@ -149,7 +153,7 @@ table.tk code,.doc code{font:500 12px/18px ui-monospace,SFMono-Regular,Consolas,
 .card{background:var(--card);border-radius:12px;box-shadow:0 0 0 1px var(--line),0 1px 2px var(--shadow)}
 .rowi{display:flex;align-items:center;gap:10px;height:36px;padding:0 10px;border-radius:8px}
 .rowi.on{background:var(--sel)}
-.chip{display:inline-flex;align-items:center;gap:5px;height:26px;padding:0 10px;border-radius:13px;background:var(--chip);color:var(--soft);font:500 12px/18px Figtree;white-space:nowrap}
+.chip{display:inline-flex;align-items:center;gap:5px;height:26px;padding:0 10px;border-radius:13px;background:var(--chip);color:var(--soft);font:500 12px/18px Figtree,system-ui,sans-serif;white-space:nowrap}
 .chip.on{background:var(--ink);color:var(--bg)}
 .ksep{color:var(--mark);padding:0 4px}
 
@@ -157,25 +161,26 @@ table.tk code,.doc code{font:500 12px/18px ui-monospace,SFMono-Regular,Consolas,
 .dock{position:absolute;left:0;right:0;bottom:18px;display:flex;flex-direction:column;align-items:center;gap:10px;pointer-events:none;padding:0 32px}
 .dock>*{pointer-events:auto}
 .ask{width:100%;max-width:640px;height:48px;border-radius:24px;background:var(--raised);display:flex;align-items:center;gap:8px;padding:0 8px 0 10px;box-shadow:0 0 0 1px var(--line),0 8px 24px var(--shadow)}
-.ask .scope{display:inline-flex;align-items:center;gap:5px;height:28px;padding:0 10px;border-radius:14px;background:var(--chip);color:var(--soft);font:500 12px/18px Figtree;white-space:nowrap}
-.ask .ph{flex:1;color:var(--faint);font:400 14px/20px Figtree}
+.ask .scope{display:inline-flex;align-items:center;gap:5px;height:28px;padding:0 10px;border-radius:14px;background:var(--chip);color:var(--soft);font:500 12px/18px Figtree,system-ui,sans-serif;white-space:nowrap}
+.ask .ph{flex:1;color:var(--faint);font:400 14px/20px Figtree,system-ui,sans-serif}
 .ask .send{width:32px;height:32px;border-radius:16px;display:grid;place-items:center;background:var(--chip);color:var(--faint)}
 .ask.focus{box-shadow:0 0 0 1.5px var(--accent),0 8px 24px var(--shadow)}
 .ask.focus .send{background:var(--accent);color:var(--on-accent)}
 .ask-sheet{width:100%;max-width:640px;border-radius:18px;background:var(--raised);box-shadow:0 0 0 1px var(--line),0 -6px 28px var(--shadow);padding:8px}
-.ask-sheet .sg{display:flex;align-items:center;gap:10px;height:34px;padding:0 10px;border-radius:8px;font:400 13px/19px Figtree;color:var(--body)}
+.ask-sheet .sg{display:flex;align-items:center;gap:10px;height:34px;padding:0 10px;border-radius:8px;font:400 13px/19px Figtree,system-ui,sans-serif;color:var(--body)}
 .ask-sheet .sg .ic{color:var(--faint)}
 .ask-sheet .sg.on{background:var(--sel)}
-.ask-sheet .sg kbd{margin-left:auto;font:500 11px/16px Figtree;color:var(--faint)}
+.ask-sheet .sg kbd{margin-left:auto;font:500 11px/16px Figtree,system-ui,sans-serif;color:var(--faint)}
 
 /* Meeting bar (Size::MEETING_BAR 40, Radius 20) */
 .mbar{display:inline-flex;align-items:center;gap:8px;height:40px;padding:0 6px 0 14px;border-radius:20px;background:var(--raised);box-shadow:0 0 0 1px var(--line),0 8px 24px var(--shadow);color:var(--ink)}
-.mbar .lbl{font:500 12.5px/18px Figtree;white-space:nowrap}
-.mbar .tm{font:500 12.5px/18px Figtree;color:var(--soft);font-feature-settings:'tnum' 1}
+.mbar .lbl{font:500 12.5px/18px Figtree,system-ui,sans-serif;white-space:nowrap}
+.mbar .tm{font:500 12.5px/18px Figtree,system-ui,sans-serif;color:var(--soft);font-feature-settings:'tnum' 1}
 .mbar .round{width:28px;height:28px;border-radius:14px;display:grid;place-items:center;background:var(--chip);color:var(--ink)}
 .mbar.paused{background:var(--warnbg);box-shadow:0 0 0 1px color-mix(in srgb,var(--warn) 35%,transparent),0 8px 24px var(--shadow);padding-left:12px}
 .mbar.paused .lbl{color:var(--warn)}
-.mbar.paused .pg{color:var(--warn)}
+.mbar.paused .flat{width:44px}
+.mbar.paused .flat i{width:36px}
 .mbar .btn{height:28px}
 .mbar.writing{padding-right:14px}
 .shimmer{background:linear-gradient(90deg,var(--soft) 0%,var(--ink) 40%,var(--soft) 80%);background-size:200% 100%;-webkit-background-clip:text;background-clip:text;color:transparent;animation:shim 2.4s linear infinite}
@@ -195,69 +200,70 @@ table.tk code,.doc code{font:500 12px/18px ui-monospace,SFMono-Regular,Consolas,
 @media (prefers-reduced-motion:reduce){.wave svg,.ldot,.shimmer{animation:none!important}.wave .amp{animation:none}}
 
 /* Transcript and notes */
-.tr{display:grid;grid-template-columns:64px 1fr;gap:4px 14px;margin:0 0 14px}
-.tr .who{font:600 12.5px/19px Figtree;color:var(--ink)}
-.tr .at{font:400 12px/18px Figtree;color:var(--faint);font-feature-settings:'tnum' 1}
-.tr .tx{font:400 14.5px/23px Figtree;color:var(--body)}
+.tr{display:grid;grid-template-columns:64px 1fr;gap:2px 14px;margin:0 0 12px}
+.tr .who{font:600 12.5px/19px Figtree,system-ui,sans-serif;color:var(--ink)}
+.tr .at{font:400 12px/18px Figtree,system-ui,sans-serif;color:var(--faint);font-feature-settings:'tnum' 1}
+.tr .tx{font:400 12.5px/19px Figtree,system-ui,sans-serif;color:var(--ink)}
 .tr.liveline .tx{color:var(--soft)}
-.sum h5{font:600 14px/20px Figtree;margin:18px 0 6px}
-.sum ul{margin:0;padding-left:18px;font:400 14.5px/23px Figtree;color:var(--body)}
+.sum h5{font:600 14px/20px Figtree,system-ui,sans-serif;margin:18px 0 6px}
+.sum ul{margin:0;padding-left:18px;font:400 14.5px/23px Figtree,system-ui,sans-serif;color:var(--ink)}
 .sum li{margin:3px 0}
-.empty{padding:56px 0;text-align:center;color:var(--soft);font:400 13.5px/21px Figtree}
+.empty{padding:56px 0;text-align:center;color:var(--soft);font:400 13.5px/21px Figtree,system-ui,sans-serif}
 .empty .ic{margin:0 auto 10px;color:var(--mark)}
 
 /* People */
-.plist .grp{font:600 13px/20px Figtree;color:var(--soft);margin:16px 10px 4px}
-.plist .rowi{height:44px}
-.plist .nm{font:600 12.5px/19px Figtree}
-.plist .sub{font:400 12px/18px Figtree;color:var(--faint)}
-.facts{display:grid;grid-template-columns:96px 1fr;gap:6px 12px;font:400 12.5px/19px Figtree}
+.plist .grp{font:600 13px/20px Figtree,system-ui,sans-serif;color:var(--soft);margin:16px 10px 4px}
+.plist .rowi{height:48px}
+.plist .nm{font:600 12.5px/19px Figtree,system-ui,sans-serif}
+.plist .sub{font:400 12px/18px Figtree,system-ui,sans-serif;color:var(--faint)}
+.facts{display:grid;grid-template-columns:96px 1fr;gap:6px 12px;font:400 12.5px/19px Figtree,system-ui,sans-serif}
 .facts dt{color:var(--faint)}
 .facts dd{margin:0;color:var(--body)}
 
 /* Memory and decisions */
 .dq{padding:18px 20px}
-.dq .q{font:600 15px/23px Figtree;color:var(--ink)}
-.quote{margin:12px 0 0;padding:10px 12px;border-radius:10px;background:var(--bg);font:400 13px/20px Figtree;color:var(--body);border-left:2px solid var(--mark)}
-.quote .src{display:block;margin-top:6px;font:400 12px/18px Figtree;color:var(--faint)}
+.dq .q{font:600 14.5px/22px Figtree,system-ui,sans-serif;color:var(--ink)}
+.quote{margin:12px 0 0;padding:10px 12px;border-radius:10px;background:var(--bg);font:400 12.5px/19px Figtree,system-ui,sans-serif;color:var(--soft);border-left:2px solid var(--mark)}
+.quote .src{display:block;margin-top:6px;font:400 12px/18px Figtree,system-ui,sans-serif;color:var(--faint)}
 .opts{display:flex;gap:8px;align-items:center;margin-top:14px;flex-wrap:wrap}
-.kb{font:500 11px/16px Figtree;color:var(--faint);border:1px solid var(--line);border-radius:5px;padding:0 5px;margin-left:2px}
-.qrow{display:flex;align-items:center;gap:10px;height:40px;padding:0 12px;border-radius:8px;font:400 13px/19px Figtree;color:var(--body)}
-.qrow .why{margin-left:auto;font:400 12px/18px Figtree;color:var(--faint);white-space:nowrap}
+.kb{font:500 11px/16px Figtree,system-ui,sans-serif;color:var(--faint);border:1px solid var(--line);border-radius:5px;padding:0 5px;margin-left:2px}
+.qrow{display:flex;align-items:center;gap:10px;height:36px;padding:0 12px;border-radius:8px;font:400 12.5px/19px Figtree,system-ui,sans-serif;color:var(--body)}
+.qrow .why{margin-left:auto;font:400 12px/18px Figtree,system-ui,sans-serif;color:var(--faint);white-space:nowrap}
 .qrow.on{background:var(--sel);color:var(--ink)}
-.tag{font:500 11px/16px Figtree;padding:1px 7px;border-radius:8px;background:var(--chip);color:var(--soft);white-space:nowrap}
+.tag{font:500 11px/16px Figtree,system-ui,sans-serif;padding:1px 7px;border-radius:8px;background:var(--chip);color:var(--soft);white-space:nowrap}
 .tag.warn{background:var(--warnbg);color:var(--warn)}
-.quietline{display:flex;align-items:center;gap:8px;font:400 12.5px/19px Figtree;color:var(--soft);padding:10px 12px;border-radius:10px;background:var(--card);box-shadow:0 0 0 1px var(--line)}
-.quietline a{color:var(--link);text-decoration:none;font-weight:500;margin-left:auto}
+.quietline{display:flex;align-items:center;gap:8px;font:400 12.5px/19px Figtree,system-ui,sans-serif;color:var(--soft);padding:10px 12px;border-radius:10px;background:var(--card);box-shadow:0 0 0 1px var(--line)}
+.quietline a{color:var(--link);text-decoration:none;font-weight:500}
+.quietline a:first-of-type{margin-left:auto}
 .mem{display:flex;gap:12px;padding:12px 2px;border-bottom:1px solid var(--line)}
 .mem:last-child{border-bottom:0}
-.mem .t{font:400 14px/22px Figtree;color:var(--ink)}
-.mem .s{font:400 12px/18px Figtree;color:var(--faint);margin-top:2px}
+.mem .t{font:400 14.5px/23px Figtree,system-ui,sans-serif;color:var(--ink)}
+.mem .s{font:400 12px/18px Figtree,system-ui,sans-serif;color:var(--faint);margin-top:2px}
 
 /* Settings */
-.ss .grp{font:600 11px/16px Figtree;letter-spacing:.5px;text-transform:uppercase;color:var(--s-faint);margin:14px 8px 4px}
+.ss .grp{font:400 12px/18px Figtree,system-ui,sans-serif;color:var(--s-faint);margin:14px 8px 2px}
 .ss .grp:first-of-type{margin-top:4px}
 .set-card{background:var(--card);border-radius:12px;box-shadow:0 0 0 1px var(--line),0 1px 2px var(--shadow);margin:0 0 18px}
-.set-row{display:flex;align-items:center;gap:16px;min-height:44px;padding:10px 16px;border-bottom:1px solid var(--line)}
+.set-row{display:flex;align-items:center;gap:16px;min-height:44px;padding:3px 16px;border-bottom:1px solid var(--line)}
 .set-row:last-child{border-bottom:0}
 .set-row .l{flex:1;min-width:0}
-.set-row .n{font:600 12.5px/19px Figtree;color:var(--ink)}
-.set-row .h{font:400 12px/18px Figtree;color:var(--faint)}
-.sel{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 10px;border-radius:8px;background:var(--bg);box-shadow:0 0 0 1px var(--strong);font:500 12.5px/18px Figtree;color:var(--ink);white-space:nowrap}
+.set-row .n{font:600 12.5px/19px Figtree,system-ui,sans-serif;color:var(--ink)}
+.set-row .h{font:400 12px/18px Figtree,system-ui,sans-serif;color:var(--faint)}
+.sel{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 10px;border-radius:8px;background:var(--bg);box-shadow:0 0 0 1px var(--field);font:500 13px/19px Figtree,system-ui,sans-serif;color:var(--ink);white-space:nowrap}
 .sw2{width:34px;height:20px;border-radius:10px;background:var(--strong);position:relative;flex:none}
-.sw2::after{content:"";position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:8px;background:var(--card);box-shadow:0 1px 2px #0003}
+.sw2::after{content:"";position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:8px;background:var(--card);box-shadow:0 1px 2px var(--shadow)}
 .sw2.on{background:var(--accent)}
 .sw2.on::after{left:16px;background:var(--on-accent)}
 .seg{display:inline-flex;background:var(--chip);border-radius:9px;padding:2px}
-.seg span{font:500 12px/18px Figtree;padding:3px 10px;border-radius:7px;color:var(--soft);white-space:nowrap}
-.seg span.on{background:var(--card);color:var(--ink);box-shadow:0 0 0 1px var(--line)}
-.stat{display:inline-flex;align-items:center;gap:6px;font:500 12px/18px Figtree;color:var(--ok)}
+.seg span{font:500 12px/18px Figtree,system-ui,sans-serif;padding:3px 10px;border-radius:7px;color:var(--soft);white-space:nowrap}
+.seg span.on{background:var(--segon);color:var(--ink);box-shadow:0 0 0 1px var(--line)}
+.stat{display:inline-flex;align-items:center;gap:6px;font:500 12px/18px Figtree,system-ui,sans-serif;color:var(--ok)}
 .stat i{width:7px;height:7px;border-radius:4px;background:var(--ok)}
 .stat.off{color:var(--faint)}.stat.off i{background:var(--mark)}
 .meter{width:120px;height:6px;border-radius:3px;background:var(--chip);overflow:hidden}
 .meter i{display:block;height:100%;width:46%;background:var(--accent);border-radius:3px}
 .mono{font:500 12px/18px ui-monospace,Consolas,monospace;color:var(--soft)}
-.disclose{display:flex;align-items:center;gap:6px;font:500 12.5px/19px Figtree;color:var(--soft);padding:6px 2px}
+.disclose{display:flex;align-items:center;gap:6px;font:500 12.5px/19px Figtree,system-ui,sans-serif;color:var(--soft);padding:6px 2px}
 
 /* Thumbnails (Ask parity strip) */
 .thumb{width:360px;flex:none}
@@ -268,7 +274,7 @@ table.tk code,.doc code{font:500 12px/18px ui-monospace,SFMono-Regular,Consolas,
 .thumb .mini .ask{height:40px;border-radius:20px}
 .thumb .mini .ask .ph{font-size:12.5px}
 .thumb .mini .ask .send{width:28px;height:28px}
-.thumb .lab{font:600 12.5px/18px Figtree;color:var(--doc-soft);margin:8px 2px 0}
+.thumb .lab{font:600 12.5px/18px Figtree,system-ui,sans-serif;color:var(--doc-soft);margin:8px 2px 0}
 .thumb .lab span{font-weight:400}
 </style>
 </head>
@@ -280,12 +286,17 @@ table.tk code,.doc code{font:500 12px/18px ui-monospace,SFMono-Regular,Consolas,
     <button type="button" data-app-theme="light" aria-pressed="true">Light</button>
     <button type="button" data-app-theme="dark" aria-pressed="false">Dark</button>
   </div>
+  <span class="meta">Size</span>
+  <div class="seg-doc" role="group" aria-label="Frame size">
+    <button type="button" data-size="fit" aria-pressed="true">Fit</button>
+    <button type="button" data-size="full" aria-pressed="false">1320 × 820</button>
+  </div>
 </div></div>
 
 <div class="doc">
 <h1>Sidenote benchmark</h1>
 <p class="lede">The single visual reference for the desktop app. Every screen is one calm, coherent workspace: fewer badges, fewer words, no floating leftovers. When code and this page disagree, this page wins. When this page is silent, keep what ships and remove rather than add.</p>
-<p class="meta">Supersedes <code>reviews/hex-meetings-2026-11-30/design-2026-11-30.html</code> (kept outside git; historical). Tokens are the shipped <code>src/ui/kit/tokens.rs</code> values and the default Olive preset in <code>src/ui/theme.rs</code>. New tokens this page adds are marked <b>new</b> in the token table. Contract for implementers: <code>docs/design/benchmark.md</code>.</p>
+<p class="meta">Supersedes <code>reviews/hex-meetings-2026-11-30/design-2026-11-30.html</code> (kept outside git; historical). Tokens are the shipped <code>src/ui/kit/tokens.rs</code> values and the default Olive preset in <code>src/ui/theme.rs</code>. The two new tokens are marked <b>new</b> in the token table. Contract for implementers: <code>docs/design/benchmark.md</code>.</p>
 
 <nav class="toc" aria-label="Areas">
   <a href="#principles"><span>·</span>Principles</a>
@@ -334,17 +345,18 @@ table.tk code,.doc code{font:500 12px/18px ui-monospace,SFMono-Regular,Consolas,
 </div>
 
 <h2 id="tokens"><span class="n">Reference</span>Tokens</h2>
-<p>Names match <code>src/ui/kit/tokens.rs</code> and the <code>MeaningTokens</code> fields in <code>src/ui/theme.rs</code>. Only the rows marked <b>new</b> need code.</p>
+<p>Names match <code>src/ui/kit/tokens.rs</code>, the <code>MeaningTokens</code> fields in <code>src/ui/theme.rs</code> and the text roles in <code>docs/design/typography.md</code>. Only the rows marked <b>new</b> need code. Every colour on this page, avatars included, is an Olive token.</p>
 <div class="scroll"><table class="tk">
 <tr><th>Token</th><th>Value</th><th>Used for</th></tr>
 <tr><td><code>Size::SIDEBAR</code></td><td>204</td><td>Left sidebar width</td></tr>
 <tr><td><code>Size::PAGE_MAX</code> / <code>PAGE_GUTTER</code></td><td>1040 / 32</td><td>List pages (People, Memory, Decisions). Reading pages (meeting, Settings panes) cap at 720.</td></tr>
 <tr><td><code>Size::NAV</code> · <code>Radius::NAV</code></td><td>30 · 8</td><td>Sidebar places</td></tr>
-<tr><td><code>Size::ROW</code> / <code>ROW_TALL</code> / <code>SETTINGS_ROW</code></td><td>36 / 48 / 44</td><td>List rows, People rows (44 in this page), settings rows</td></tr>
-<tr><td><code>Size::CONTROL</code> · <code>Radius::BUTTON</code></td><td>28 · 14</td><td>Buttons; pill shaped</td></tr>
+<tr><td><code>Size::ROW</code> / <code>ROW_TALL</code> / <code>SETTINGS_ROW</code></td><td>36 / 48 / 44</td><td>List rows and the decision queue · People rows · settings rows (min height; two-line rows pad 3 px)</td></tr>
+<tr><td><code>Size::CONTROL</code> · <code>Radius::BUTTON</code></td><td>28 · 14</td><td>Buttons and selects; pill shaped; 500 13/19</td></tr>
+<tr><td><code>Size::ICON_BUTTON</code> · <code>Radius::ICON_BUTTON</code></td><td>32 · 16</td><td>Header icon buttons</td></tr>
 <tr><td><code>Size::ASK</code> · <code>Radius::ASK</code></td><td>48 · 24</td><td>Ask bar; width 640, clamped to the column minus 2 × 32</td></tr>
 <tr><td><code>Size::MEETING_BAR</code> · <code>Radius::MEETING_BAR</code> <b>new</b></td><td>40 · 20</td><td>Meeting bar; replaces <code>LIVE_PILL</code> 32/16 so 28 px controls fit with 6 px inset</td></tr>
-<tr><td><code>Space::DOCK_GAP</code> <b>new</b> · <code>Space::DOCK_BOTTOM</code> <b>new</b></td><td>10 · 18</td><td>Gap between meeting bar and Ask bar; dock distance from window bottom</td></tr>
+<tr><td><code>Space::X10</code> · <code>Space::X18</code></td><td>10 · 18</td><td>Dock: gap between meeting bar and Ask bar · distance from window bottom</td></tr>
 <tr><td><code>Size::INSPECTOR</code> <b>new</b></td><td>300</td><td>Right panel (meeting details, person detail)</td></tr>
 <tr><td><code>Radius::CARD</code> / <code>SHEET</code></td><td>12 / 18</td><td>Cards, settings groups / Ask suggestion sheet</td></tr>
 <tr><td><code>Elevation::ring</code> + <code>card</code></td><td>0 0 0 1 line · 0 1 2 shadow</td><td>Cards</td></tr>
@@ -361,7 +373,8 @@ table.tk code,.doc code{font:500 12px/18px ui-monospace,SFMono-Regular,Consolas,
 <tr><td>accent_solid</td><td><i class="sw" style="background:#55682a"></i>#55682a</td><td><i class="sw" style="background:#b7ce64"></i>#b7ce64</td><td>Primary button, recording wave, focus ring</td></tr>
 <tr><td>warning / warning_fill</td><td><i class="sw" style="background:#8f5200"></i>#8f5200 on #f8ead2</td><td><i class="sw" style="background:#e8b25e"></i>#e8b25e on #2e2414</td><td>Paused state only (and real warnings)</td></tr>
 <tr><td>text primary / secondary / tertiary</td><td>#1f2118 / #4f5143 / #5f6152</td><td>#eef0e6 / #b3b8a2 / #a7a890</td><td><code>ink</code> / <code>soft</code> / <code>faint</code></td></tr>
-<tr><td>quiet_fill / selected_fill / border_subtle</td><td>#ece4d3 / #e9e1cf / #e2d9c6</td><td>#353930 / #3a3d32 / #3f4337</td><td>Chips, hover / selected row / lines</td></tr>
+<tr><td>quiet_fill / selected_fill / border_subtle</td><td>#ece4d3 / #e9e1cf / #e2d9c6</td><td>#353930 / #3a3d32 / #3f4337</td><td>Chips, avatars, hover / selected row / lines</td></tr>
+<tr><td>segment_on / field_line</td><td>#fffdf8 / #d8ceb9</td><td>#5f6459 / #6a7061</td><td>Selected segment / select and field outline</td></tr>
 </table></div>
 
 <!-- 1 -->
@@ -379,9 +392,11 @@ table.tk code,.doc code{font:500 12px/18px ui-monospace,SFMono-Regular,Consolas,
 
 <!-- 2 -->
 <h2 id="a2"><span class="n">Area 2</span>Recording and Paused</h2>
-<p>Two states, told apart at a glance without reading. Recording: olive wave that moves, a round pause button. Paused: the bar fills amber, the wave settles into a still amber line, the word “Paused” and the time appear, and two actions replace the pause button: <b>Resume</b> and <b>Generate notes</b>. The sidebar live row turns amber and its dot becomes a still square.</p>
+<p>Two states, told apart at a glance without reading. Recording: olive wave that moves, a round pause button. Paused: the bar fills amber, the wave settles into a still amber line, the word “Paused” appears, and two actions replace the pause button: <b>Resume</b> and <b>Generate notes</b>. The time stays in the sidebar, whose live row turns amber with a still square dot. Every action shows a 2 px olive focus ring on keyboard focus.</p>
 <div class="cap">The four states of the bar <span>· left to right, in order</span></div>
 <div class="strip" data-strip="bar-states"></div>
+<div class="cap">Transition <span>· 180 ms cross-fade; instant with reduced motion</span><button class="replay" type="button" data-demo="bar">Pause / resume</button></div>
+<div class="strip" data-strip="bar-demo"></div>
 <div class="cap">Paused meeting</div>
 <div class="scroll"><div data-frame="meeting-paused"></div></div>
 
@@ -419,6 +434,8 @@ table.tk code,.doc code{font:500 12px/18px ui-monospace,SFMono-Regular,Consolas,
   <div class="do"><h4>Do</h4><ul><li>Cross-fade the list in 180 ms; keep the switch fixed.</li><li>Empty Chats: “No chats yet.” in <code>faint</code>.</li><li>Show at most 8 items, then “Show all”.</li></ul></div>
   <div class="dont"><h4>Don't</h4><ul><li>A header row “All Chats 0” that floats above the list while it loads.</li><li>Different row heights between Projects and Chats.</li><li>A “New project” button in the list header; use Ctrl K or the Projects page.</li></ul></div>
 </div>
+<div class="cap">Switch <span>· the list cross-fades in place</span><button class="replay" type="button" data-demo="switch">Switch Projects / Chats</button></div>
+<div class="strip" data-strip="switch-demo"></div>
 
 <!-- 7 -->
 <h2 id="a7"><span class="n">Area 7</span>Global Ask bar</h2>
@@ -430,26 +447,28 @@ table.tk code,.doc code{font:500 12px/18px ui-monospace,SFMono-Regular,Consolas,
 
 <!-- 8 -->
 <h2 id="a8"><span class="n">Area 8</span>People</h2>
-<p>A scannable list grouped by team, 44 px rows: avatar, name, role · company, and when you last met. Selecting a person opens the 300 px right panel: facts, upcoming and recent meetings, open tasks with them, and what Sidenote remembers about them. No per-row badges, no coloured tags, no warning boxes about the roster file.</p>
+<p>A scannable list grouped by team, 48 px rows: avatar, name, role · company, and when you last met. Selecting a person opens the 300 px right panel: facts, upcoming and recent meetings, open tasks with them, and what Sidenote remembers about them. No per-row badges, no coloured tags, no warning boxes about the roster file.</p>
 <div class="scroll"><div data-frame="people"></div></div>
 
 <!-- 9 -->
 <h2 id="a9"><span class="n">Area 9</span>Memory</h2>
-<p>Memory has two tabs: <b>Decisions</b> (the queue that needs you) and <b>Remembered</b> (what Sidenote knows). Remembered reads like a list of short notes, each with its source on one line. Memory notes you write yourself sit at the top. <b>Tidy up</b> groups duplicates and stale facts so they can be merged or forgotten in one pass.</p>
+<p>Memory has two tabs: <b>Decisions</b> (the queue that needs you) and <b>Remembered</b> (what Sidenote knows). Remembered reads like a list of short notes, each with its source on one line. Memory notes you write yourself sit at the top. <b>Tidy up</b> groups duplicates and stale facts so they can be merged or forgotten in one pass; every change can be undone.</p>
 <div class="scroll"><div data-frame="memory"></div></div>
+<div class="cap">Tidy up <span>· duplicates merge, stale facts go, one Undo</span></div>
+<div class="scroll"><div data-frame="tidy"></div></div>
 
 <!-- 10 -->
 <h2 id="a10"><span class="n">Area 10</span>Decisions</h2>
 <p>A ranked decision inbox, from the decision-inbox research (<code>inspiration-kb/sources/decision-inbox-agention-268659.md</code>): each item carries its context, its options and a default, so you can act without opening anything. What we took and what we left:</p>
 <div class="dd">
-  <div class="do"><h4>Taken</h4><ul><li>One focused card at a time with the question, the quote it came from and its meeting, plus Accept (default), Edit, Not a decision.</li><li>Accepting slides the next card in; you never bounce back to the list (the main complaint in replies).</li><li>Keyboard: A accept, E edit, X dismiss, J/K next/previous.</li><li>Only contradictions, replacements and high-stakes items queue. High-confidence facts are accepted on their own and listed in one quiet line with Undo.</li></ul></div>
+  <div class="do"><h4>Taken</h4><ul><li>One focused card at a time with the question, the quote it came from and its meeting, plus Accept (default), Edit, Not a decision.</li><li>Accepting slides the next card in; you never bounce back to the list (the main complaint in replies).</li><li>Keyboard: A accept, E edit, X dismiss, J/K next/previous.</li><li>Ranked: contradictions first, then replacements, then other high-impact decisions. Nothing else queues; facts Sidenote is sure of are remembered on their own and listed in one quiet line with Review and Undo.</li><li>The count appears once, in the sidebar. The filled Accept button is the default; no “Default” label.</li></ul></div>
   <div class="dont"><h4>Left out</h4><ul><li>Auto-approving predicted next steps (rubber-stamp risk).</li><li>Hosted inbox or sending content off the device.</li><li>Counters like “80 things need you”; show the count once, in the sidebar.</li></ul></div>
 </div>
 <div class="scroll"><div data-frame="decisions"></div></div>
 
 <!-- 11 -->
 <h2 id="a11"><span class="n">Area 11</span>Settings</h2>
-<p>The Settings sidebar keeps its five groups and names. Panes are rebuilt as grouped cards of 44 px rows, one left-aligned column up to 720 px, current features only: the native recorder and on-device speech model, <code>sidenote serve</code> over a tunnel, device keys, workspaces and spaces, and Ask runners over ACP or CLI. Engine internals sit in Diagnostics; no pane says “Hex”.</p>
+<p>The Settings sidebar keeps its five groups and its 13 pages exactly as shipped (<code>Page::ALL</code>): Tasks shows only with the Tasks feature on; Sync and Connected apps only on the Dev channel. Panes are rebuilt as grouped cards of 44 px rows, one left-aligned column up to 720 px, current features only: the native recorder and on-device speech model, <code>sidenote serve</code> over a tunnel, device keys, workspaces and spaces, and Ask runners over ACP or CLI. Engine internals sit in Diagnostics; no pane says “Hex”.</p>
 <div class="cap">Recording <span>· native recorder and speech model</span></div>
 <div class="scroll"><div data-frame="set-recording"></div></div>
 <div class="cap">Sync <span>· serve from this PC over a tunnel, device keys</span></div>
@@ -504,8 +523,7 @@ cal:'<rect x="4" y="5.5" width="16" height="14" rx="2"/><path d="M4 10h16M8.5 3.
 doc:'<path d="M7 3.5h7l4 4V20a.5.5 0 0 1-.5.5h-10A.5.5 0 0 1 7 20z"/>'
 };
 const ic=(n,s=16,w=1.75)=>`<svg class="ic" width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${P[n]}</svg>`;
-const AV={PN:'#7a6a3a',TR:'#4f6b8a',HS:'#8a4f6b',LO:'#5d7a4a',MC:'#6b5d8a',AB:'#8a6a4f',HN:'#55682a'};
-const av=(i,s=20)=>`<span class="av" style="background:${AV[i]||'#6d7360'};width:${s}px;height:${s}px;border-radius:${s/2}px;font-size:${s*.45}px">${i}</span>`;
+const av=(i,s=20)=>`<span class="av" style="width:${s}px;height:${s}px;border-radius:${s/2}px;font-size:${s*.42}px">${i}</span>`;
 
 /* Calm wave: sine path spanning two periods of the 84 px window. */
 function sine(w,h,periods,amp){let d='';const mid=h/2;for(let x=0;x<=w;x+=2){const y=mid+Math.sin(x/w*periods*2*Math.PI)*amp;d+=(x?'L':'M')+x+' '+y.toFixed(2)}return d}
@@ -513,19 +531,16 @@ const WA=sine(168,24,4,6.5),WB=sine(168,24,6,4);
 const wave=()=>`<div class="wave" aria-label="Recording"><div class="amp"><svg class="a" viewBox="0 0 168 24"><path d="${WA}"/></svg><svg class="b" viewBox="0 0 168 24"><path d="${WB}"/></svg></div></div>`;
 
 function mbar(state,opts={}){
-  if(state==='rec')return `<div class="mbar">${wave()}${opts.time?`<span class="tm">24:10</span>`:''}<span class="round" title="Pause">${ic('pause',14,2)}</span></div>`;
+  if(state==='rec')return `<div class="mbar">${wave()}${opts.time?`<span class="tm">24:10</span>`:''}<span class="round" tabindex="0" role="button" aria-label="Pause">${ic('pause',14,2)}</span></div>`;
   if(state==='start')return `<div class="mbar"><div class="flat"><i style="background:var(--accent);opacity:.6"></i></div><span class="round">${ic('pause',14,2)}</span></div>`;
-  if(state==='paused')return `<div class="mbar paused"><span class="pg">${ic('pause',14,2)}</span><span class="lbl">Paused</span><span class="tm">24:10</span><span style="width:4px"></span><span class="btn sm">${ic('play',12,2)}Resume</span><span class="btn sm primary">Generate notes</span></div>`;
+  if(state==='paused')return `<div class="mbar paused"><div class="flat"><i></i></div><span class="lbl">Paused</span>${opts.time?`<span class="tm">24:10</span>`:''}<span style="width:4px"></span><span class="btn sm" tabindex="0" role="button">${ic('play',12,2)}Resume</span><span class="btn sm primary${opts.ring?' ring':''}" tabindex="0" role="button">Generate notes</span></div>`;
   if(state==='writing')return `<div class="mbar writing"><span style="color:var(--soft)">${ic('spark',14)}</span><span class="lbl shimmer">Writing notes…</span></div>`;
   return '';
 }
 function ask(scope,focus){return `<div class="ask${focus?' focus':''}"><span class="scope">${scope}${ic('down',12)}</span><span class="ph">${focus?'<span style="color:var(--ink)">What did we agree on pricing</span><span style="display:inline-block;width:1px;height:16px;background:var(--accent);vertical-align:-3px;margin-left:1px"></span>':'Ask anything'}</span><span class="send">${ic('up',16,2)}</span></div>`}
 function dock(o){return `<div class="dock">${o.sheet||''}${o.meeting?mbar(o.meeting):''}${o.ask===false?'':ask(o.scope||'All notes',o.focus)}</div>`}
 
-function sidebar(o={}){
-  const nav=(k,label,icon,extra='')=>`<div class="nav${o.active===k?' on':''}">${ic(icon)}${label}${extra}</div>`;
-  const live=o.live?`<div class="live${o.live==='paused'?' paused':''}"><span class="ldot"></span><span class="nm trunc">Vendor pilot sync</span><span class="tm">24:10</span></div>`:'';
-  const mode=o.mode||'projects';
+function sidebarList(mode,o={}){
   let list='';
   if(mode==='projects'){
     list=[['Pilot launch',true],['Pricing review'],['Clinic onboarding'],['Hiring: design'],['Q1 planning']].map(([n,on])=>`<div class="li${on&&o.active==='project'?' on':''}">${ic('folder',14)}<span class="trunc">${n}</span></div>`).join('')+`<div class="sb-more">Show all</div>`;
@@ -534,6 +549,13 @@ function sidebar(o={}){
   }else{
     list=[['Pricing across vendor calls','2h'],['Who owns the pilot timeline','Mon'],['Draft clinic follow-up','Fri']].map(([n,w],i)=>`<div class="li${i===0&&o.active==='chat'?' on':''}"><span class="trunc">${n}</span><span class="when">${w}</span></div>`).join('');
   }
+  return list;
+}
+function sidebar(o={}){
+  const nav=(k,label,icon,extra='')=>`<div class="nav${o.active===k?' on':''}">${ic(icon)}${label}${extra}</div>`;
+  const live=o.live?`<div class="live${o.live==='paused'?' paused':''}"><span class="ldot"></span><span class="nm trunc">Vendor pilot sync</span><span class="tm">24:10</span></div>`:'';
+  const mode=o.mode||'projects';
+  const list=sidebarList(mode,o);
   return `<aside class="sb">
     <div class="sb-top"><span class="logo">S</span><span class="word">Sidenote</span></div>
     <div class="sb-search">${ic('search',14)}Search<kbd>Ctrl K</kbd></div>
@@ -583,7 +605,7 @@ const F={
 'meeting-paused':()=>win('',sidebar({active:'notes',live:'paused'})+`<main class="main"><div class="page"><div class="col">${meetingHeader()}${tabs(['Summary','Transcript','Your notes'],'Your notes')}
   <div class="t-read" style="color:var(--body)"><p style="margin:0 0 10px">Two clinics first. Ask Priya which two.</p><p style="margin:0 0 10px">Pricing per seat during pilot; revisit week 6.</p><p style="margin:0;color:var(--faint)">|</p></div></div></div>${dock({meeting:'paused',scope:'This meeting'})}</main>`),
 'ask-focus':()=>win('short',sidebar({active:'notes'})+`<main class="main"><div class="page"><div class="col wide"><div class="hdr"><div class="t-page">Notes</div></div><div class="t-meta">188 notes · 164 meetings · 24 personal</div>
-  <div style="margin-top:22px">${[['Vendor pilot sync','Today · 14:23 · Priya Nair, Tom Reed'],['Clinic onboarding review','Yesterday · 11:00 · Hana Sato'],['Pricing page copy','Mon · personal note'],['Design hiring loop','Fri · 16:30 · Mei Chen, Ade Bello']].map(([t,m],i)=>`<div class="rowi" style="height:52px;${i?'':'background:var(--sel)'}"><span style="color:var(--faint)">${ic(i===2?'doc':'mic',16)}</span><div class="grow"><div class="t-name" style="font-size:13.5px">${t}</div><div class="t-meta">${m}</div></div></div>`).join('')}</div></div></div>
+  <div style="margin-top:22px">${[['Vendor pilot sync','Today · 14:23 · Priya Nair, Tom Reed'],['Clinic onboarding review','Yesterday · 11:00 · Hana Sato'],['Pricing page copy','Mon · personal note'],['Design hiring loop','Fri · 16:30 · Mei Chen, Ade Bello']].map(([t,m],i)=>`<div class="rowi" style="height:52px;${i?'':'background:var(--sel)'}"><span style="color:var(--faint)">${ic(i===2?'doc':'mic',16)}</span><div class="grow"><div class="t-name">${t}</div><div class="t-meta">${m}</div></div></div>`).join('')}</div></div></div>
   ${dock({scope:'All notes',focus:true,sheet:`<div class="ask-sheet">${[['spark','Summarise this week',''],['search','What did we decide about pricing',''],['tasks','What do I owe people','']].map(([i,t],k)=>`<div class="sg${k===1?' on':''}">${ic(i,15)}${t}<kbd>${k===1?'Enter':''}</kbd></div>`).join('')}</div>`})}</main>`),
 'people':()=>win('',sidebar({active:'people'})+`<main class="main"><div class="page" style="padding-bottom:120px"><div class="col wide">
   <div class="hdr"><div><div class="t-page">People</div><div class="t-meta" style="margin-top:2px">42 people · 6 teams</div></div><div class="acts"><span class="seg"><span class="on">Team</span><span>Company</span><span>Recent</span></span></div></div>
@@ -601,32 +623,39 @@ const F={
    <div><div class="t-caption" style="margin-bottom:6px">You owe Priya</div><div class="row t-small" style="gap:8px">${ic('tasks',14)}<span style="color:var(--ink)">Send revised pricing sheet</span><span class="t-meta" style="margin-left:auto">Fri</span></div></div>
    <div><div class="t-caption" style="margin-bottom:6px">Remembered</div><div class="t-small" style="color:var(--body)">Prefers pilots that start small. Decides on clinic rollout with Luis.</div></div>
   </aside>`),
-'memory':()=>win('',sidebar({active:'memory'})+`<main class="main"><div class="page"><div class="col wide" style="max-width:760px">
+'memory':()=>win('',sidebar({active:'memory'})+`<main class="main"><div class="page"><div class="col">
   <div class="hdr"><div class="t-page">Memory</div><div class="acts"><span class="btn quiet">${ic('merge',14)}Tidy up</span><span class="btn">${ic('plus',14)}Memory note</span></div></div>
-  <div class="tabs" style="margin-top:14px"><span class="tab">Decisions<span class="c">4</span></span><span class="tab on">Remembered</span></div>
+  <div class="tabs" style="margin-top:14px"><span class="tab">Decisions</span><span class="tab on">Remembered</span></div>
   <div class="t-caption" style="margin:4px 0 2px">Your notes</div>
   <div class="mem"><span style="color:var(--accent)">${ic('edit',16)}</span><div><div class="t">Call clinics “sites” in customer-facing copy, never “locations”.</div><div class="s">You · 2 Dec</div></div></div>
   <div class="t-caption" style="margin:18px 0 2px">From meetings</div>
   ${[['Pilot starts with two clinics, not five.','Vendor pilot sync · Today · Priya Nair'],['Pricing stays per seat until week 6 of the pilot.','Vendor pilot sync · Today · Priya Nair'],['Hana owns the vendor pricing sheet.','Pricing review · 9 Dec'],['Design hiring loop has four stages; the take-home is optional.','Design hiring loop · Fri']].map(([t,s])=>`<div class="mem"><span style="color:var(--mark)">${ic('memory',16)}</span><div class="grow"><div class="t">${t}</div><div class="s">${s}</div></div></div>`).join('')}
   </div></div>${dock({scope:'Memory'})}</main>`),
-'decisions':()=>win('tall',sidebar({active:'memory'})+`<main class="main"><div class="page"><div class="col wide" style="max-width:760px">
+'decisions':()=>win('tall',sidebar({active:'memory'})+`<main class="main"><div class="page"><div class="col">
   <div class="hdr"><div class="t-page">Memory</div><div class="acts"><span class="btn quiet">${ic('merge',14)}Tidy up</span><span class="btn">${ic('plus',14)}Memory note</span></div></div>
-  <div class="tabs" style="margin-top:14px"><span class="tab on">Decisions<span class="c">4</span></span><span class="tab">Remembered</span></div>
+  <div class="tabs" style="margin-top:14px"><span class="tab on">Decisions</span><span class="tab">Remembered</span></div>
   <div class="card dq">
-   <div class="row" style="gap:8px;margin-bottom:8px"><span class="tag warn">Replaces a decision</span><span class="t-meta">1 of 4</span></div>
    <div class="q">Pilot starts with two clinics, not five.</div>
    <div class="t-small" style="color:var(--soft);margin-top:4px">Replaces “Pilot covers all five clinics” from Pricing review, 9 Dec.</div>
    <div class="quote">“The clinics want the pilot to start with two sites, not five. Smaller blast radius while we learn.”<span class="src">Priya Nair · Vendor pilot sync · Today 14:31</span></div>
-   <div class="opts"><span class="btn primary">${ic('check',14,2)}Accept<span class="kb" style="border-color:#ffffff55;color:inherit">A</span></span><span class="btn">${ic('edit',14)}Edit<span class="kb">E</span></span><span class="btn quiet">Not a decision<span class="kb">X</span></span><span class="t-meta" style="margin-left:auto">Default: accept · J next</span></div>
+   <div class="opts"><span class="btn primary ring" tabindex="0" role="button">${ic('check',14,2)}Accept<span class="kb" style="border-color:color-mix(in srgb,var(--on-accent) 40%,transparent);color:inherit">A</span></span><span class="btn" tabindex="0" role="button">${ic('edit',14)}Edit<span class="kb">E</span></span><span class="btn quiet" tabindex="0" role="button">Not a decision<span class="kb">X</span></span><span class="t-meta" style="margin-left:auto">J next · K previous</span></div>
   </div>
   <div class="t-caption" style="margin:22px 0 6px">Up next</div>
   ${[['Hana owns the revised pricing sheet, due Friday','Owner change'],['Pilot length is eight weeks','Conflicts with 6 weeks'],['Clinic pricing is per seat during pilot','From 2 meetings']].map(([t,w])=>`<div class="qrow"><span style="color:var(--mark)">${ic('chev',14)}</span>${t}<span class="why">${w}</span></div>`).join('')}
-  <div style="margin-top:18px" class="quietline">${ic('check',14)}18 facts accepted on their own today, each with its source.<a href="#a10">Review</a></div>
+  <div style="margin-top:18px" class="quietline">${ic('check',14)}18 facts remembered today, each with its source.<a href="#a10">Review</a><a href="#a10">Undo</a></div>
+  </div></div>${dock({scope:'Memory'})}</main>`),
+'tidy':()=>win('short',sidebar({active:'memory'})+`<main class="main"><div class="page"><div class="col">
+  <div class="hdr"><div class="t-page">Tidy up</div><div class="acts"><span class="btn primary" tabindex="0" role="button">Apply 3 changes</span></div></div>
+  <div class="t-meta" style="margin:2px 0 18px">Nothing changes until you apply. Undo stays available for 30 days.</div>
+  <div class="t-group" style="margin:0 0 8px">Same fact, said twice</div>
+  <div class="card" style="padding:12px 16px;margin-bottom:18px"><div class="mem" style="padding:6px 0"><span style="color:var(--accent)">${ic('merge',16)}</span><div class="grow"><div class="t">Pilot starts with two clinics, not five.</div><div class="s">Keeps both sources: Vendor pilot sync · Today, Clinic onboarding review · Yesterday</div></div><span class="seg"><span class="on">Merge</span><span>Keep both</span></span></div></div>
+  <div class="t-group" style="margin:0 0 8px">No longer true</div>
+  <div class="card" style="padding:4px 16px">${[['Pilot covers all five clinics.','Replaced today by a decision you accepted'],['Hana is on leave until 10 Dec.','Date has passed']].map(([t,w])=>`<div class="mem" style="padding:10px 0"><span style="color:var(--mark)">${ic('x',16)}</span><div class="grow"><div class="t" style="color:var(--soft);text-decoration:line-through;text-decoration-color:var(--mark)">${t}</div><div class="s">${w}</div></div><span class="seg"><span class="on">Forget</span><span>Keep</span></span></div>`).join('')}</div>
   </div></div>${dock({scope:'Memory'})}</main>`),
 };
 
 /* Settings */
-const SETS=[['You and meetings',['General','Meetings','Prompt library','Experimental','People']],['Your work',['Tasks']],['Ask and agents',['Models and agents','Connected apps']],['This PC',['Recording','Appearance and startup','Sync']],['Data and maintenance',['Privacy and data','Updates','Diagnostics']]];
+const SETS=[['You and meetings',['General','Meetings','Prompt library','Experimental']],['Your work',['Tasks']],['Ask and agents',['Models and agents','Connected apps']],['This PC',['Recording','Appearance and startup','Sync']],['Data and maintenance',['Privacy and data','Updates','Diagnostics']]];
 function setNav(on){return `<aside class="sb ss"><div class="sb-top" style="padding-bottom:8px"><span style="color:var(--s-soft)">${ic('back',16)}</span><span class="word">Settings</span></div><div class="sb-search">${ic('search',14)}Search settings</div>${SETS.map(([g,items])=>`<div class="grp">${g}</div>${items.map(i=>`<div class="nav${i===on?' on':''}" style="height:28px">${i}</div>`).join('')}`).join('')}</aside>`}
 const row=(n,h,ctl)=>`<div class="set-row"><div class="l"><div class="n">${n}</div>${h?`<div class="h">${h}</div>`:''}</div>${ctl}</div>`;
 const group=(title,rows)=>`<div class="t-group" style="margin:0 0 8px">${title}</div><div class="set-card">${rows.join('')}</div>`;
@@ -666,16 +695,18 @@ F['set-general']=()=>setPage('General','General','You and where your notes live.
 /* Strips */
 function strips(){
   const out={};
-  out['bar-states']=()=>[['Starting','start','Flat line rises to the wave in 600 ms'],['Recording','rec','Olive wave drifting; pause button'],['Paused','paused','Amber fill, still line, two actions'],['Writing notes','writing','After Generate notes; leaves when ready']].map(([n,s,d])=>`<div><div class="app" data-themed style="padding:22px 26px;border-radius:12px;box-shadow:0 0 0 1px var(--doc-line);min-width:0;width:280px;display:flex;justify-content:center">${mbar(s)}</div><div class="cap" style="margin:8px 2px 0">${n} <span>· ${d}</span></div></div>`).join('');
+  out['bar-states']=()=>[['Starting','start','Flat line rises to the wave in 600 ms'],['Recording','rec','Olive wave drifting; pause button'],['Paused','paused','Amber fill, still line, two actions; focus ring shown'],['Writing notes','writing','After Generate notes; leaves when ready']].map(([n,s,d])=>`<div><div class="app" data-themed style="padding:22px 26px;border-radius:12px;box-shadow:0 0 0 1px var(--doc-line);min-width:280px;display:flex;justify-content:center">${mbar(s,{ring:s==='paused'})}</div><div class="cap" style="margin:8px 2px 0">${n} <span>· ${d}</span></div></div>`).join('');
   const panel=(title,inner,h=300)=>`<div><div class="app" data-themed style="width:384px;height:${h}px;border-radius:12px;box-shadow:0 0 0 1px var(--doc-line);padding:18px 22px;overflow:hidden">${inner}</div><div class="cap" style="margin:8px 2px 0">${title}</div></div>`;
   out['tabs']=()=>[
     panel('Live · Summary <span>· Your notes hidden while empty</span>',tabs(['Summary','Transcript'],'Summary')+`<div class="empty">${ic('spark',20)}The summary appears when you generate notes.</div>`),
-    panel('Live · Transcript <span>· no hint text</span>',tabs(['Summary','Transcript'],'Transcript')+TR.slice(1).map(([w,a,t,l])=>`<div class="tr${l?' liveline':''}" style="grid-template-columns:52px 1fr"><div><div class="who">${w}</div><div class="at">${a}</div></div><div class="tx" style="font-size:13.5px;line-height:21px">${t}</div></div>`).join('')),
+    panel('Live · Transcript <span>· no hint text</span>',tabs(['Summary','Transcript'],'Transcript')+TR.slice(1).map(([w,a,t,l])=>`<div class="tr${l?' liveline':''}" style="grid-template-columns:52px 1fr"><div><div class="who">${w}</div><div class="at">${a}</div></div><div class="tx">${t}</div></div>`).join('')),
     panel('Finished · with your notes <span>· all three tabs</span>',tabs(['Summary','Transcript','Your notes'],'Summary')+`<div class="sum"><h5 style="margin-top:0">Decisions</h5><ul><li>Pilot starts with two clinics.</li><li>Per-seat pricing until week 6.</li></ul><h5>Next steps</h5><ul><li>Hana sends the pricing sheet by Friday.</li></ul></div>`)
   ].join('');
   const sbWrap=(o,cap)=>`<div><div class="app" data-themed style="height:560px;display:flex;border-radius:12px;overflow:hidden;box-shadow:0 0 0 1px var(--doc-line)">${sidebar(o)}</div><div class="cap" style="margin:8px 2px 0">${cap}</div></div>`;
   out['sidebars']=()=>sbWrap({active:'notes',mode:'projects'},'Projects <span>· idle</span>')+sbWrap({active:'notes',mode:'chats',chatsEmpty:true,live:'rec'},'Chats, empty <span>· one quiet line, no “0”</span>')+sbWrap({active:'chat',mode:'chats',live:'paused'},'Chats <span>· meeting paused</span>');
   out['ask-parity']=()=>[['Notes','All notes'],['Meeting','This meeting'],['Projects','Pilot launch'],['Chats','This chat'],['People','Priya Nair'],['Memory','Memory']].map(([p,s])=>`<div class="thumb"><div class="mini app" data-themed><div class="lines"><i style="width:40%;height:12px"></i><i style="width:85%"></i><i style="width:70%"></i><i style="width:78%"></i></div>${dock({scope:s})}</div><div class="lab">${p} <span>· scope “${s}”</span></div></div>`).join('');
+  out['bar-demo']=()=>`<div class="app" data-themed style="padding:22px 26px;border-radius:12px;box-shadow:0 0 0 1px var(--doc-line);width:420px;height:84px;display:flex;justify-content:center;align-items:center"><div id="bar-demo-slot">${mbar('rec')}</div></div>`;
+  out['switch-demo']=()=>`<div class="app" data-themed style="border-radius:12px;overflow:hidden;box-shadow:0 0 0 1px var(--doc-line);display:flex"><div class="sb" id="switch-demo-slot" style="height:220px;padding-top:12px"><div class="kseg"><span class="on">Projects</span><span>Chats</span></div><div class="sb-list">${sidebarList('projects')}</div></div></div>`;
   return out;
 }
 
@@ -692,6 +723,11 @@ function applyTheme(){
   document.querySelectorAll('[data-app-theme]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.appTheme===appTheme)));
 }
 document.querySelectorAll('[data-app-theme]').forEach(b=>b.addEventListener('click',()=>{appTheme=b.dataset.appTheme;try{localStorage.setItem('sn-bench-theme',appTheme)}catch(e){}applyTheme()}));
+document.querySelectorAll('[data-size]').forEach(b=>b.addEventListener('click',()=>{document.body.classList.toggle('full',b.dataset.size==='full');document.querySelectorAll('[data-size]').forEach(x=>x.setAttribute('aria-pressed',String(x===b)))}));
+const DEMO={bar:'rec',sw:'projects'};
+function fade(el,html){const rm=matchMedia('(prefers-reduced-motion: reduce)').matches;if(rm){el.innerHTML=html;applyTheme();return}el.style.transition='opacity 90ms ease-out';el.style.opacity='0';setTimeout(()=>{el.innerHTML=html;applyTheme();el.style.transition='opacity 180ms ease-out';el.style.opacity='1'},90)}
+document.querySelector('[data-demo="bar"]').addEventListener('click',()=>{DEMO.bar=DEMO.bar==='rec'?'paused':'rec';fade(document.querySelector('#bar-demo-slot'),mbar(DEMO.bar))});
+document.querySelector('[data-demo="switch"]').addEventListener('click',()=>{DEMO.sw=DEMO.sw==='projects'?'chats':'projects';const el=document.querySelector('#switch-demo-slot');el.querySelectorAll('.kseg span').forEach((x,i)=>x.classList.toggle('on',(i===0)===(DEMO.sw==='projects')));fade(el.querySelector('.sb-list'),sidebarList(DEMO.sw))});
 document.querySelector('[data-replay]').addEventListener('click',()=>{document.querySelectorAll('.wave .amp').forEach(a=>{a.style.animation='none';void a.offsetWidth;a.style.animation=''})});
 render();
 </script>
