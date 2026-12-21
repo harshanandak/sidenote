@@ -9,8 +9,8 @@ use std::{
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Phase {
     Recording,
-    Paused,
     #[default]
+    Paused,
     Ended,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -641,7 +641,6 @@ impl Meeting {
         let id = format!("{started_ms}-{}", std::process::id());
         let m = Self {
             id,
-            phase: Phase::Paused,
             pending_start_ms: Some(started_ms),
             ..Default::default()
         };

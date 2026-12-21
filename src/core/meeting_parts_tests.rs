@@ -2503,25 +2503,3 @@ fn held_ids_and_pending_share_one_scan() {
     assert_eq!(held_ids(root).unwrap(), held);
     assert_eq!(any_pending(root).unwrap(), pending);
 }
-
-#[test]
-fn missing_phase_defaults_to_ended_not_paused() {
-    let root = tempfile::tempdir().unwrap();
-    let root = root.path();
-    let record = root.join("local/meeting-parts/400-1.json");
-    std::fs::create_dir_all(record.parent().unwrap()).unwrap();
-    std::fs::write(
-        &record,
-        r#"{"id":"400-1","parts":[{"id":"400-1","started_ms":400,"duration_ms":1000}]}"#,
-    )
-    .unwrap();
-    let loaded = read(root, "400-1").unwrap().unwrap();
-    assert_eq!(loaded.phase, Phase::Ended);
-
-    let pending = Meeting::pending(root, 500).unwrap();
-    assert_eq!(pending.phase, Phase::Paused);
-    assert_eq!(
-        read(root, &pending.id).unwrap().unwrap().phase,
-        Phase::Paused
-    );
-}

@@ -57,6 +57,16 @@ fn fact(icon: &'static rune::Icon, p: Palette) -> El {
         .child(icons::draw(icon, 15.0, p.faint).a11y_hidden())
 }
 
+fn explicit_phase(root: &std::path::Path, id: &str) -> Option<core::meeting_parts::Phase> {
+    #[derive(serde::Deserialize)]
+    struct RawPhase {
+        phase: Option<core::meeting_parts::Phase>,
+    }
+    let path = root.join("local/meeting-parts").join(format!("{id}.json"));
+    let bytes = core::file_reads::read(&path, core::file_reads::SUMMARY_MAX).ok()?;
+    serde_json::from_slice::<RawPhase>(&bytes).ok()?.phase
+}
+
 fn notes_fact(s: &State, m: &Meeting, p: Palette) -> Option<El> {
     use core::{
         meeting_parts::Phase,
@@ -88,7 +98,14 @@ fn notes_fact(s: &State, m: &Meeting, p: Palette) -> Option<El> {
             _ => false,
         }
     };
-    let (label, dot, ink) = match (session.as_ref().map(|session| session.phase), job) {
+    let phase = session.as_ref().and_then(|session| {
+        if session.phase == Phase::Paused {
+            explicit_phase(&s.store.root, &m.id)
+        } else {
+            Some(session.phase)
+        }
+    });
+    let (label, dot, ink) = match (phase, job) {
         (Some(Phase::Recording), _) => return None,
         (Some(Phase::Paused), _) => ("Paused", p.warn, p.ink),
         (_, Some(job)) if notes_status::is_failure(&job.state) => {
@@ -3573,6 +3590,46 @@ mod tests {
             rt.frame(0.0);
             assert_eq!(anchor(&rt), (tabs[0], tabs[1], tabs[3]));
         }
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn missing_phase_shows_notes_ready_not_paused() {
+        if reading_test_in_parent("missing_phase_shows_notes_ready_not_paused") {
+            return;
+        }
+        let missing = header_fixture(895, false, true, Some("routed"));
+        let paused = header_fixture(896, false, true, Some("routed"));
+        let parts_dir = core::state_dir().join("local/meeting-parts");
+        std::fs::create_dir_all(&parts_dir).unwrap();
+        std::fs::write(
+            parts_dir.join(format!("{missing}.json")),
+            format!(
+                r#"{{"id":"{missing}","parts":[{{"id":"{missing}","started_ms":1,"duration_ms":60000}}]}}"#
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            parts_dir.join(format!("{paused}.json")),
+            format!(
+                r#"{{"id":"{paused}","phase":"Paused","parts":[{{"id":"{paused}","started_ms":1,"duration_ms":60000}}]}}"#
+            ),
+        )
+        .unwrap();
+        let mut rt = header_list(HEADER_VIEWPORTS[0], false, &[&missing, &paused], None);
+        press_visible(&mut rt, &format!("meeting-{missing}"));
+        press_visible(&mut rt, "notes-inspector-open");
+        assert_eq!(
+            element(&rt, "meeting-notes-state-text").text.as_deref(),
+            Some("Notes are ready")
+        );
+        press_visible(&mut rt, "meeting-back");
+        press_visible(&mut rt, &format!("meeting-{paused}"));
+        press_visible(&mut rt, "notes-inspector-open");
+        assert_eq!(
+            element(&rt, "meeting-notes-state-text").text.as_deref(),
+            Some("Paused")
+        );
         isolated_process::acknowledge_pass();
     }
 
