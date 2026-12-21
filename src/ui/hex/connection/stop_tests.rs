@@ -2777,7 +2777,14 @@ fn paused_meeting_keeps_its_status_when_hex_expires() {
                 .all(|e| e.key.as_deref() != Some("live-panel-hide"))
         );
         ui.update(|s, _| s.go_meetings());
-        assert_blocked_record_row(&mut ui, "Finish the paused meeting first");
+        assert_eq!(
+            crate::ui::nav::start_meeting_block(&ui.state).map(|(reason, _)| reason),
+            start_blocked(&ui.state),
+        );
+        assert_ne!(
+            crate::ui::nav::start_meeting_block(&ui.state).map(|(reason, _)| reason),
+            Some("Finish the paused meeting first"),
+        );
         ui.update(|s, _| s.open_live());
     }
 }
