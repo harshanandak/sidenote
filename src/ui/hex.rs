@@ -559,6 +559,9 @@ pub struct HexState {
     pending_stop_receipts: Vec<stop::ReceiptWrite>,
     finishing_stops: Vec<stop::ReceiptWrite>,
     notes_stop_recording: Option<u64>,
+    /// New meeting was pressed while the recorder still held a paused meeting: Generate
+    /// notes stops it first, and the new meeting starts once that Stop has finished.
+    pub(super) new_meeting_after_generate: bool,
     vocab_busy: bool,
     busy_keys: HashSet<String>,
     /// Keys whose draft takes the value Hex reports next, because the write just went through.
@@ -651,6 +654,7 @@ impl Default for HexState {
             pending_stop_receipts: Vec::new(),
             finishing_stops: Vec::new(),
             notes_stop_recording: None,
+            new_meeting_after_generate: false,
             vocab_busy: false,
             busy_keys: HashSet::new(),
             fresh: HashSet::new(),

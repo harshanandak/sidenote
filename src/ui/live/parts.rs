@@ -1163,7 +1163,8 @@ impl State {
             {
                 return true;
             }
-            if self.hex_recording() || !self.live_close() {
+            // The recorder still belongs to the live meeting while it records or sits paused.
+            if self.hex_recording() || self.native_recording_active() || !self.live_close() {
                 return false;
             }
         }

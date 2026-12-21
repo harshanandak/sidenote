@@ -55,6 +55,11 @@ pub(super) fn reconcile_accepted_status(state: &mut State, sent: Instant) {
     let (Some((id, part)), Some(Ok(status))) = (confirmed_part(state), &state.hex.status) else {
         return;
     };
+    // Our own Pause or Generate stop is not an end in Hex: its receipt finishes the meeting
+    // as Paused or hands it to notes. Writing Ended here would pre-empt it.
+    if state.hex_stop_pending() || state.hex_has_finishing(id) {
+        return;
+    }
     let ended = match status.meeting_state.as_str() {
         "stopping" | "finishing" | "transcribing" | "idle" | "stopped" | "complete"
         | "finished" => true,
