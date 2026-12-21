@@ -2,7 +2,9 @@
 //! while recording, and coming back, never ends the meeting. Only Generate notes does,
 //! and starting a new meeting generates the paused one's notes first.
 use super::*;
-use crate::ui::live::{Control, MeetingState, Phase, controls, derive};
+#[cfg(windows)]
+use crate::ui::live::Phase;
+use crate::ui::live::{Control, MeetingState, controls, derive};
 use sidenote::core::{self, meeting_parts};
 
 const PART: &str = "100-1";
