@@ -14,17 +14,25 @@ pub struct Identity(SigningKey);
 impl Identity {
     #[cfg(all(test, target_os = "linux"))]
     pub(crate) fn ephemeral() -> Self {
+        Self::generate()
+    }
+
+    /// Create a fresh in-memory signing identity using OS randomness.
+    pub fn generate() -> Self {
         let secret = Zeroizing::new(random32());
         Self(SigningKey::from_bytes(&secret))
     }
 
-    pub fn load_or_create(store: &Store) -> Result<Self> {
-        if store.protected("identity")?.is_none() {
-            let secret = Zeroizing::new(random32());
-            store.insert_protected("identity", &protect(secret.as_ref())?)?;
-        }
-        let bytes = unprotect(&store.protected("identity")?.context("identity missing")?)?;
-        let secret: [u8; 32] = bytes
+    /// Seal this identity's secret seed using the platform key protector.
+    pub fn protect_bytes(&self) -> Result<Vec<u8>> {
+        let secret = Zeroizing::new(self.0.to_bytes());
+        protect(secret.as_ref())
+    }
+
+    /// Unseal a protected identity blob produced by [`Identity::protect_bytes`].
+    pub fn from_protected(bytes: &[u8]) -> Result<Self> {
+        let plain = unprotect(bytes)?;
+        let secret: [u8; 32] = plain
             .as_slice()
             .try_into()
             .context("invalid identity length")?;
@@ -32,6 +40,13 @@ impl Identity {
         let mut secret = secret;
         secret.zeroize();
         Ok(key)
+    }
+
+    pub fn load_or_create(store: &Store) -> Result<Self> {
+        if store.protected("identity")?.is_none() {
+            store.insert_protected("identity", &Self::generate().protect_bytes()?)?;
+        }
+        Self::from_protected(&store.protected("identity")?.context("identity missing")?)
     }
 
     pub fn public(&self) -> [u8; 32] {
