@@ -1983,6 +1983,24 @@ mod tests {
     }
 
     #[test]
+    fn ui_created_company_reappears_when_directory_reopens_from_the_same_data_dir() {
+        let root = tempfile::tempdir().unwrap();
+        let mut rt = directory(root.path());
+        tap(&mut rt, "company-add");
+        rt.update(|s, _| {
+            s.companies.name = TextEdit::new("QA Org");
+            s.companies.domains = TextEdit::new("qa.example");
+        });
+        tap(&mut rt, "company-save");
+        drain(&mut rt);
+        assert!(shows(&rt, "QA Org"));
+        drop(rt);
+
+        let restarted = directory(root.path());
+        assert!(shows(&restarted, "QA Org"));
+    }
+
+    #[test]
     fn company_directory_and_overview_use_the_shared_shell_header_and_states() {
         let root = tempfile::tempdir().unwrap();
         let mut rt = directory(root.path());
