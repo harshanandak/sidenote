@@ -1163,7 +1163,7 @@ impl State {
             {
                 return true;
             }
-            if self.hex_recording() || !self.live_close() {
+            if self.hex_recording() || self.native_recording_active() || !self.live_close() {
                 return false;
             }
         }
