@@ -554,7 +554,10 @@ impl ChatStore {
             Ok(())
         })
         .map_err(|error| {
-            if cfg!(windows) && saved.is_none() && matches!(error.raw_os_error(), Some(32 | 33)) {
+            if cfg!(windows)
+                && saved.is_none()
+                && matches!(store_io::os_code(&error), Some(32 | 33))
+            {
                 io::Error::new(io::ErrorKind::WouldBlock, error)
             } else {
                 error

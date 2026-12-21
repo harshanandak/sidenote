@@ -173,7 +173,7 @@ impl Session {
     pub(crate) fn open(root: &Path) -> Result<Self> {
         let lock = store_io::try_lock(&root.join("journal.lock")).map_err(|error| {
             if error.kind() == io::ErrorKind::WouldBlock
-                || (cfg!(windows) && matches!(error.raw_os_error(), Some(32 | 33)))
+                || (cfg!(windows) && matches!(store_io::os_code(&error), Some(32 | 33)))
             {
                 Phase::Pending(Pending::Busy)
             } else {

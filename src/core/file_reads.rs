@@ -124,7 +124,7 @@ pub fn error(path: &Path, error: &io::Error) {
     CACHE.with(|c| {
         if let Some(c) = c.borrow_mut().as_mut() {
             c.stats.skipped += 1;
-            c.stats.temporary |= matches!(error.raw_os_error(), Some(32 | 33));
+            c.stats.temporary |= matches!(super::store_io::os_code(error), Some(32 | 33));
         }
     });
 }
@@ -200,7 +200,7 @@ pub fn read(path: &Path, cap: u64) -> io::Result<Arc<[u8]>> {
                 c.stats.temporary |= result
                     .as_ref()
                     .err()
-                    .is_some_and(|e| matches!(e.raw_os_error(), Some(32 | 33)));
+                    .is_some_and(|e| matches!(super::store_io::os_code(e), Some(32 | 33)));
                 c.failed.push(path.into());
             }
             if !result

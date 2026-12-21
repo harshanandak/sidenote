@@ -150,12 +150,15 @@ fn replace_open_file(
         FileRenameInfoEx, SetFileInformationByHandle,
     };
     if let Some(source) = published {
-        return source.sync_all();
+        return source
+            .sync_all()
+            .map_err(|e| crate::core::store_io::op_error("replace_open_file sync", to, e));
     }
     let source = std::fs::OpenOptions::new()
         .access_mode(DELETE | GENERIC_WRITE)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_WRITE_THROUGH)
-        .open(from)?;
+        .open(from)
+        .map_err(|e| crate::core::store_io::op_error("replace_open_file open", from, e))?;
     let name: Vec<u16> = to.as_os_str().encode_wide().collect();
     let bytes = std::mem::size_of::<FILE_RENAME_INFO>() + name.len() * 2;
     // The variable-length Win32 structure needs pointer-aligned storage.
@@ -182,15 +185,34 @@ fn replace_open_file(
                 .map_err(|_| io::Error::other("Rename path too long"))?,
         ) == 0
         {
-            return Err(io::Error::last_os_error());
+            return Err(crate::core::store_io::op_error(
+                "replace_open_file rename",
+                to,
+                io::Error::last_os_error(),
+            ));
         }
     }
     // WRITE_THROUGH flushes rename metadata; sync_all (FlushFileBuffers) completes before success.
-    published.insert(source).sync_all()
+    published
+        .insert(source)
+        .sync_all()
+        .map_err(|e| crate::core::store_io::op_error("replace_open_file sync", to, e))
 }
 fn move_file(from: &Path, to: &Path, flags: u32) -> io::Result<()> {
-    let from = rename_path(from)?;
-    let to = rename_path(to)?;
+    let replace = flags & MOVEFILE_REPLACE_EXISTING != 0;
+    let move_stage = if replace {
+        "MoveFileExW replace"
+    } else {
+        "MoveFileExW publish"
+    };
+    let path_stage = if replace {
+        "replace rename_path"
+    } else {
+        "publish rename_path"
+    };
+    let from =
+        rename_path(from).map_err(|e| crate::core::store_io::op_error(path_stage, from, e))?;
+    let to = rename_path(to).map_err(|e| crate::core::store_io::op_error(path_stage, to, e))?;
     let mut published = None;
     move_file_using(
         &from,
@@ -205,7 +227,11 @@ fn move_file(from: &Path, to: &Path, flags: u32) -> io::Result<()> {
                 )
             } == 0
             {
-                Err(io::Error::last_os_error())
+                Err(crate::core::store_io::op_error(
+                    move_stage,
+                    &to,
+                    io::Error::last_os_error(),
+                ))
             } else {
                 Ok(())
             }
@@ -226,17 +252,23 @@ fn move_file_using(
             return replace_once();
         }
         if let Err(error) = move_once() {
-            if error.raw_os_error() == Some(5) && flags & MOVEFILE_REPLACE_EXISTING != 0 {
+            if crate::core::store_io::os_code(&error) == Some(5)
+                && flags & MOVEFILE_REPLACE_EXISTING != 0
+            {
                 fallback = true;
                 return replace_once();
             }
             // MoveFileEx can report access denied for a locked destination. Confirm sharing before retrying.
-            if error.raw_os_error() == Some(5) {
+            if crate::core::store_io::os_code(&error) == Some(5) {
                 for path in [&to, &from] {
                     if let Err(sharing) = std::fs::File::open(path)
-                        && matches!(sharing.raw_os_error(), Some(32 | 33))
+                        && matches!(crate::core::store_io::os_code(&sharing), Some(32 | 33))
                     {
-                        return Err(sharing);
+                        return Err(crate::core::store_io::op_error(
+                            "publish sharing_check",
+                            path,
+                            sharing,
+                        ));
                     }
                 }
             }

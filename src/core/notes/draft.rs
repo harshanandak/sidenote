@@ -148,7 +148,7 @@ pub(super) fn generate(
     let _lock = match store_io::lock(&path(root, id).with_extension("lock")) {
         Ok(lock) => lock,
         Err(e)
-            if (cfg!(windows) && matches!(e.raw_os_error(), Some(32 | 33)))
+            if (cfg!(windows) && matches!(store_io::os_code(&e), Some(32 | 33)))
                 || (cfg!(unix) && e.kind() == io::ErrorKind::WouldBlock) =>
         {
             return Ok(Outcome::Skipped);

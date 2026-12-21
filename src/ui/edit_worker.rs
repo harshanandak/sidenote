@@ -75,7 +75,7 @@ pub enum SaveError {
 }
 impl SaveError {
     pub fn from(e: &io::Error) -> Self {
-        if matches!(e.raw_os_error(), Some(32 | 33)) {
+        if matches!(sidenote::core::io_os_code(e), Some(32 | 33)) {
             return Self::Busy;
         }
         match e.kind() {

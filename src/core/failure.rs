@@ -99,7 +99,7 @@ impl<S: fmt::Debug> fmt::Debug for StagedIo<S> {
         f.debug_struct("StagedIo")
             .field("stage", &self.stage)
             .field("kind", &self.source.kind())
-            .field("os", &self.source.raw_os_error())
+            .field("os", &crate::core::store_io::os_code(&self.source))
             .finish()
     }
 }

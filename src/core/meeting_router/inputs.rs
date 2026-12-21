@@ -194,23 +194,36 @@ impl Directory {
                     .read(true)
                     .share_mode(3)
                     .custom_flags(0x02200000)
-                    .open(&parent)?;
+                    .open(&parent)
+                    .map_err(|e| {
+                        crate::core::store_io::op_error("inputs::open_regular parent", &parent, e)
+                    })?;
                 if !f.metadata()?.is_dir() || f.metadata()?.file_attributes() & 0x400 != 0 {
                     return Err(invalid());
                 }
                 self._pins.push(f);
             }
+            let target = self.path.join(relative);
             fs::OpenOptions::new()
                 .read(true)
                 .share_mode(1)
                 .custom_flags(0x00200000)
-                .open(self.path.join(relative))
+                .open(&target)
+                .map_err(|e| {
+                    crate::core::store_io::op_error("inputs::open_regular open", &target, e)
+                })
         })();
         match result {
             Err(e) if !required && e.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e),
             Ok(f) => {
-                let m = f.metadata()?;
+                let m = f.metadata().map_err(|e| {
+                    crate::core::store_io::op_error(
+                        "inputs::open_regular metadata",
+                        Path::new(relative),
+                        e,
+                    )
+                })?;
                 #[cfg(windows)]
                 if m.file_attributes() & 0x400 != 0 {
                     return Err(invalid());

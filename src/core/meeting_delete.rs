@@ -616,7 +616,8 @@ fn claim_write_with(
 }
 
 pub fn busy(error: &io::Error) -> bool {
-    error.kind() == io::ErrorKind::WouldBlock || matches!(error.raw_os_error(), Some(32 | 33))
+    error.kind() == io::ErrorKind::WouldBlock
+        || matches!(super::store_io::os_code(error), Some(32 | 33))
 }
 
 impl DeleteStage {

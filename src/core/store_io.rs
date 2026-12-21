@@ -170,9 +170,54 @@ pub(crate) fn relay_reason(error: &io::Error) -> Option<&'static str> {
         _ => None,
     }
 }
+#[derive(Debug)]
+pub(crate) struct OpError {
+    pub stage: &'static str,
+    pub path: String,
+    pub os_code: Option<i32>,
+    pub source: io::Error,
+}
+impl std::fmt::Display for OpError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.os_code {
+            Some(code) => write!(
+                f,
+                "{} [{}] (os {code}): {}",
+                self.stage, self.path, self.source
+            ),
+            None => write!(f, "{} [{}]: {}", self.stage, self.path, self.source),
+        }
+    }
+}
+impl std::error::Error for OpError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.source)
+    }
+}
+pub(crate) fn op_error(stage: &'static str, path: &Path, source: io::Error) -> io::Error {
+    if source.get_ref().is_some_and(|e| e.is::<OpError>()) {
+        return source;
+    }
+    let os_code = os_code(&source);
+    let kind = source.kind();
+    let path = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "<root>".into());
+    io::Error::new(
+        kind,
+        OpError {
+            stage,
+            path,
+            os_code,
+            source,
+        },
+    )
+}
 pub(crate) fn os_code(error: &io::Error) -> Option<i32> {
     error
         .raw_os_error()
+        .or_else(|| error.get_ref()?.downcast_ref::<OpError>()?.os_code)
         .or_else(|| error.get_ref()?.downcast_ref::<io::Error>()?.raw_os_error())
         .or_else(|| error.get_ref()?.downcast_ref::<RelayFailure>()?.1)
 }
@@ -238,20 +283,23 @@ fn open_parent(path: &Path, create: bool) -> io::Result<Parent> {
     for p in parent.ancestors().collect::<Vec<_>>().into_iter().rev() {
         if create && let Err(e) = fs::symlink_metadata(p) {
             if e.kind() != io::ErrorKind::NotFound {
-                return Err(e);
+                return Err(op_error("open_parent symlink_metadata", p, e));
             }
             match fs::create_dir(p) {
                 Ok(()) => {}
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-                Err(e) => return Err(e),
+                Err(e) => return Err(op_error("open_parent create_dir", p, e)),
             }
         }
         let file = fs::OpenOptions::new()
             .read(true)
             .share_mode(3)
             .custom_flags(0x02000000 | 0x00200000)
-            .open(p)?;
-        let m = file.metadata()?;
+            .open(p)
+            .map_err(|e| op_error("open_parent open", p, e))?;
+        let m = file
+            .metadata()
+            .map_err(|e| op_error("open_parent metadata", p, e))?;
         if !m.is_dir() || m.file_attributes() & 0x400 != 0 {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
@@ -331,6 +379,7 @@ fn temporary(
             .create_new(true)
             .share_mode(0)
             .open(&name)
+            .map_err(|e| op_error("temporary create", &name, e))
     })?;
     let mut temp = Temp {
         path: name,
@@ -338,9 +387,11 @@ fn temporary(
         _parent: parent,
     };
     let file = temp.file.as_mut().unwrap();
-    file.write_all(bytes)?;
+    file.write_all(bytes)
+        .map_err(|e| op_error("temporary write", &temp.path, e))?;
     check(WriteStage::Flush)?;
-    file.sync_all()?;
+    file.sync_all()
+        .map_err(|e| op_error("temporary sync", &temp.path, e))?;
     temp.file.take();
     Ok(temp)
 }
@@ -599,7 +650,7 @@ pub(crate) fn retry_sharing_violation<T>(
 ) -> io::Result<T> {
     for attempt in 0..5 {
         match action() {
-            Err(error) if matches!(error.raw_os_error(), Some(32 | 33)) && attempt < 4 => {
+            Err(error) if matches!(os_code(&error), Some(32 | 33)) && attempt < 4 => {
                 std::thread::sleep(std::time::Duration::from_millis(50));
             }
             result => return result,
@@ -879,5 +930,56 @@ mod retry_tests {
             .unwrap();
             assert_eq!((value, attempts), (3, 3));
         }
+    }
+    #[test]
+    fn op_error_names_stage_code_and_file_name_without_parent_path() {
+        let path = Path::new("/secret/user/dir/target.json");
+        let source = io::Error::from_raw_os_error(5);
+        let expected_kind = source.kind();
+        let err = op_error("MoveFileExW replace", path, source);
+        assert_eq!(err.kind(), expected_kind);
+        assert_eq!(os_code(&err), Some(5));
+        let text = err.to_string();
+        assert!(text.contains("MoveFileExW replace"));
+        assert!(text.contains("[target.json]"));
+        assert!(text.contains("(os 5)"));
+        assert!(!text.contains("secret"));
+        assert!(!text.contains("user"));
+        let outer = op_error("outer stage", Path::new("/other/name.tmp"), err);
+        let outer_text = outer.to_string();
+        assert!(outer_text.contains("MoveFileExW replace"));
+        assert!(!outer_text.contains("outer stage"));
+    }
+    #[test]
+    fn sharing_retry_handles_wrapped_op_errors() {
+        let path = Path::new("state.json");
+        let mut attempts = 0;
+        let value = retry_sharing_violation(|| {
+            attempts += 1;
+            if attempts < 3 {
+                Err(op_error(
+                    "temporary create",
+                    path,
+                    io::Error::from_raw_os_error(32),
+                ))
+            } else {
+                Ok(attempts)
+            }
+        })
+        .unwrap();
+        assert_eq!((value, attempts), (3, 3));
+        let mut attempts = 0;
+        let err = retry_sharing_violation::<()>(|| {
+            attempts += 1;
+            Err(op_error(
+                "replace_open_file rename",
+                path,
+                io::Error::from_raw_os_error(5),
+            ))
+        })
+        .unwrap_err();
+        assert_eq!(attempts, 1);
+        assert_eq!(os_code(&err), Some(5));
+        assert!(err.to_string().contains("replace_open_file rename"));
     }
 }

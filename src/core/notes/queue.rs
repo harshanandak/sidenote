@@ -1020,7 +1020,7 @@ fn process(
     let _claim = match meeting_job::claim(&folder) {
         Ok(claim) => claim,
         Err(e)
-            if matches!(e.raw_os_error(), Some(32 | 33))
+            if matches!(store_io::os_code(&e), Some(32 | 33))
                 || e.kind() == io::ErrorKind::WouldBlock =>
         {
             let _ = log(root, id, "notes deferred engine busy");
@@ -1602,7 +1602,7 @@ pub(super) fn drain(
     let _worker = match store_io::lock(&jobs(root).join("worker.lock")) {
         Ok(lock) => lock,
         Err(e)
-            if (cfg!(windows) && matches!(e.raw_os_error(), Some(32 | 33)))
+            if (cfg!(windows) && matches!(store_io::os_code(&e), Some(32 | 33)))
                 || (cfg!(unix) && e.kind() == io::ErrorKind::WouldBlock) =>
         {
             return Ok(());
@@ -2162,7 +2162,7 @@ pub fn run_pending() -> io::Result<()> {
     let _worker = match store_io::lock(&jobs(&root).join("worker.lock")) {
         Ok(lock) => lock,
         Err(e)
-            if (cfg!(windows) && matches!(e.raw_os_error(), Some(32 | 33)))
+            if (cfg!(windows) && matches!(store_io::os_code(&e), Some(32 | 33)))
                 || (cfg!(unix) && e.kind() == io::ErrorKind::WouldBlock) =>
         {
             return Ok(());

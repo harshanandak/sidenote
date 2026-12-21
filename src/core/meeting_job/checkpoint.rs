@@ -101,7 +101,7 @@ impl Job {
     pub fn open(folder: &Path, inputs: [u8; 32]) -> io::Result<Self> {
         (|| {
             let claim = claim(folder).map_err(|e| {
-                if matches!(e.raw_os_error(), Some(32 | 33)) {
+                if matches!(crate::core::store_io::os_code(&e), Some(32 | 33)) {
                     io::ErrorKind::WouldBlock.into()
                 } else {
                     e

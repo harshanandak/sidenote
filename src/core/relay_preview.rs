@@ -346,7 +346,7 @@ fn failed_root(mut cause: &(dyn std::error::Error + 'static)) -> io::Error {
                 InvalidData | UnexpectedEof => "relay_decode",
                 _ => "relay_io",
             };
-            return category(error.kind(), reason, error.raw_os_error());
+            return category(error.kind(), reason, super::store_io::os_code(error));
         }
         if let Some(Failure(reason)) = cause.downcast_ref::<Failure>() {
             return match reason {

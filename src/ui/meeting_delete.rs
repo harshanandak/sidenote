@@ -183,7 +183,7 @@ fn reason(error: DeleteError) -> Cow<'static, str> {
             }
             kind => {
                 let (stage, step) = failure.stage.details();
-                let code = failure.source.raw_os_error().map_or_else(
+                let code = sidenote::core::io_os_code(&failure.source).map_or_else(
                     || format!("{kind:?}"),
                     |code| code.to_string(),
                 );
@@ -222,7 +222,7 @@ fn log_delete(stage: &str, error: Option<&io::Error>, partial: Option<bool>, det
     let partial = partial.map_or("unknown", |value| if value { "true" } else { "false" });
     let kind = error.map_or_else(|| "none".into(), |e| format!("{:?}", e.kind()));
     let os = error
-        .and_then(io::Error::raw_os_error)
+        .and_then(sidenote::core::io_os_code)
         .map_or_else(|| "none".into(), |code| code.to_string());
     sidenote::listener::log(&format!(
         "meeting_delete failed stage={stage} kind={kind} os={os} partial={partial}{details}"

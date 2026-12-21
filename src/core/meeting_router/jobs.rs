@@ -221,7 +221,7 @@ fn pending_lock(root: &Path, id: &str) -> io::Result<MeetingClaim> {
         match MeetingClaim::lock(&queue(root).join(format!("{id}.lock"))) {
             Ok(lock) => return Ok(lock),
             Err(e)
-                if ((cfg!(windows) && e.raw_os_error() == Some(32))
+                if ((cfg!(windows) && crate::core::store_io::os_code(&e) == Some(32))
                     || (cfg!(unix) && e.kind() == io::ErrorKind::WouldBlock))
                     && start.elapsed() < Duration::from_secs(10) =>
             {
@@ -1219,7 +1219,7 @@ fn run_pending_in(
     let _lock = match store_io::lock(&root.join("local/meeting-router.lock")) {
         Ok(lock) => lock,
         Err(e)
-            if ((cfg!(windows) && e.raw_os_error() == Some(32))
+            if ((cfg!(windows) && crate::core::store_io::os_code(&e) == Some(32))
                 || (cfg!(unix) && e.kind() == io::ErrorKind::WouldBlock)) =>
         {
             return Ok(());

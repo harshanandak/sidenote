@@ -528,7 +528,7 @@ pub(super) fn collect_v3_pins_for_device(
 fn entries(path: &Path) -> io::Result<Vec<std::sync::Arc<fs::DirEntry>>> {
     store_io::reject_reparse(path)?;
     super::file_reads::entries(path).map_err(|e| {
-        if matches!(e.raw_os_error(), Some(32 | 33)) {
+        if matches!(store_io::os_code(&e), Some(32 | 33)) {
             e
         } else {
             invalid("Could not read the saved data")

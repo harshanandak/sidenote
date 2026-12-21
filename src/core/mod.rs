@@ -119,6 +119,10 @@ pub fn validation_message(error: &std::io::Error) -> Option<&str> {
     store_io::message(error)
 }
 
+pub fn io_os_code(error: &std::io::Error) -> Option<i32> {
+    store_io::os_code(error)
+}
+
 pub mod companies;
 pub mod people;
 pub mod tasks_board;

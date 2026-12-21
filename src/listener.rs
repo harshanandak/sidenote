@@ -87,7 +87,7 @@ pub fn log_area_io_error(refresh: bool, error: &io::Error) {
     log(&format!(
         "areas {stage} io_error kind={:?} raw_os_error={:?}",
         error.kind(),
-        error.raw_os_error()
+        crate::core::store_io::os_code(error)
     ));
 }
 /// Existing catch-up and queue drains, owned by the service instead of a window.
@@ -296,7 +296,7 @@ fn pipeline_with(
         &state.join("local/notes-script.lock"),
     ) {
         Ok(lock) => lock,
-        Err(e) if matches!(e.raw_os_error(), Some(32 | 33)) => return Ok(()),
+        Err(e) if matches!(crate::core::store_io::os_code(&e), Some(32 | 33)) => return Ok(()),
         Err(e) => return Err(Stage::CatchUpScriptLock.error(e)),
     };
     let (mut command, filtered) =
@@ -871,7 +871,9 @@ fn retry_lock<T>(
     for attempt in 0..=retries {
         match acquire() {
             Err(error)
-                if cfg!(windows) && error.raw_os_error() == Some(32) && attempt < retries =>
+                if cfg!(windows)
+                    && crate::core::store_io::os_code(&error) == Some(32)
+                    && attempt < retries =>
             {
                 wait(Duration::from_millis(100));
             }
@@ -882,7 +884,7 @@ fn retry_lock<T>(
 }
 pub(crate) fn log_lock_exit(error: &io::Error) {
     // The repeating task can race a manual start; an existing listener is expected.
-    if !(cfg!(windows) && error.raw_os_error() == Some(32)) {
+    if !(cfg!(windows) && crate::core::store_io::os_code(error) == Some(32)) {
         log(&format!("exit reason=lock-error kind={:?}", error.kind()));
     }
 }
