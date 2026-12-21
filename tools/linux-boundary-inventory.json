@@ -199,7 +199,7 @@
 
   "src/core/meeting_parts_left_out_tests.rs": "b2956c9c6c36de44cf1c67c30e6b10c2d13c2d4a1b295f8991581bec600318bd",
 
-  "src/core/meeting_parts_tests.rs": "0e45f4af752c05ff7d5ec2f86d16ba3b14695edfc80c4f9749fb7b052ca045f6",
+  "src/core/meeting_parts_tests.rs": "fd3cb2367a911bbb970b8d0f43db6b287b6b8fd3f6d9606091b5d72e646cf5dc",
 
   "src/core/meeting_router/batches.rs": "a2a6fcc5e17ae3c4feeceb525ae8a38f1bf6291058d9ba7a6cfa990fb3bcf576",
 
