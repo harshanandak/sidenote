@@ -27,6 +27,6 @@ jobs:
           set -euo pipefail
           if [ -z "${WEBHOOK_URL:-}" ]; then echo "T3_SIDENOTE_QA_WEBHOOK_URL not set; skipping QA webhook."; exit 0; fi
           payload=$(jq -n --arg branch main --arg sha "$HEAD_SHA" --arg workflow "$WORKFLOW_NAME" '{branch:$branch,sha:$sha,workflow:$workflow}')
-          status=$(curl -sS --max-time 15 -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' --data "$payload" "$WEBHOOK_URL")
+          status=$(curl -fsS --max-time 15 -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' --data "$payload" "$WEBHOOK_URL")
           case "$status" in 2??) ;; *) echo "QA webhook returned HTTP $status"; exit 1 ;; esac
           echo "QA webhook sent for $HEAD_SHA"
