@@ -325,6 +325,7 @@ impl State {
         match OrgsSnapshot::load(&self.store.root) {
             Ok(orgs) => {
                 self.orgs = orgs;
+                self.resolve_selected_org();
                 self.companies.org_read_error = false;
             }
             Err(_) => self.companies.org_read_error = true,
@@ -2013,6 +2014,39 @@ mod tests {
 
         let restarted = directory(root.path());
         assert!(shows(&restarted, "QA Org"));
+    }
+
+    #[test]
+    fn retry_company_read_reconciles_selected_company_after_on_disk_merge() {
+        let root = tempfile::tempdir().unwrap();
+        let store = core::TaskStore::new(root.path().to_path_buf());
+        store
+            .update_org("gone", |o| o.name = "Gone".into())
+            .unwrap();
+        store
+            .update_org("keep", |o| o.name = "Keep".into())
+            .unwrap();
+        store
+            .update_org("other", |o| o.name = "Other".into())
+            .unwrap();
+        let mut rt = directory(root.path());
+        rt.update(|s, _| {
+            s.orgs = store.orgs_snapshot().unwrap();
+            s.companies.open = true;
+            s.companies.selected = Some("gone".into());
+        });
+        store.merge_orgs("gone", "keep").unwrap();
+        rt.update(|s, _| {
+            s.retry_company_read();
+            assert_eq!(s.companies.selected.as_deref(), Some("keep"));
+            assert_eq!(s.ask_key(), core::company_ask_key("keep"));
+            s.companies.merging = true;
+        });
+        rt.frame(0.0);
+        assert!(rt.find("company-merge-dialog").is_some());
+        assert!(rt.find("company-merge-target-keep").is_none());
+        assert!(rt.find("company-merge-target-gone").is_none());
+        assert!(rt.find("company-merge-target-other").is_some());
     }
 
     #[test]
