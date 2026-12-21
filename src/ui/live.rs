@@ -1061,7 +1061,6 @@ impl State {
         let held = self.native_recording_active() || self.hex_recording();
         self.meeting_generate_for(&id);
         if held {
-            // Stop is asynchronous; `live_sync` starts the new meeting after it.
             self.hex.new_meeting_after_generate = self.hex_stop_pending();
             return false;
         }
