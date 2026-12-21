@@ -1096,6 +1096,70 @@ fn compact_store(
     Ok(result)
 }
 
+type JournalChunk = (String, Vec<Change>, BTreeSet<String>);
+/// Splits changes into journal-sized chunks under `V3_MAX_CHANGES` and 4 MiB, attaching
+/// `sources` only to the final chunk and assigning deterministic ids per `(base_id, index)`.
+fn plan_journal_chunks(
+    own: &str,
+    store: &str,
+    base_id: &str,
+    changes: Vec<Change>,
+    sources: BTreeSet<String>,
+    trust_present: bool,
+) -> io::Result<Vec<JournalChunk>> {
+    let mut probe = Journal {
+        version: if trust_present { 3 } else { 2 },
+        workspace_id: trust_present.then(meetings_domain::Id::new_v7),
+        device: own.into(),
+        id: "0".repeat(32),
+        store: store.into(),
+        checksum: String::new(),
+        sources: BTreeSet::new(),
+        changes: Vec::new(),
+        signature: trust_present.then(|| "0".repeat(128)),
+    };
+    probe.checksum = probe.checksum()?;
+    let sources_len = serde_json::to_vec(&sources)?.len();
+    let shell = probe.bytes()?.len() + sources_len + 512;
+    let max_bytes = super::file_reads::JOURNAL_MAX as usize;
+    let mut chunks: Vec<Vec<Change>> = Vec::new();
+    let mut current: Vec<Change> = Vec::new();
+    let mut current_len = shell;
+    for change in changes {
+        let len = serde_json::to_vec(&change)?.len();
+        if shell + len > max_bytes {
+            return Err(invalid("A state change exceeds the journal limit"));
+        }
+        if !current.is_empty()
+            && (current.len() >= V3_MAX_CHANGES || current_len + len + 1 > max_bytes)
+        {
+            chunks.push(std::mem::take(&mut current));
+            current_len = shell;
+        }
+        current_len += len + 1;
+        current.push(change);
+    }
+    if !current.is_empty() || chunks.is_empty() {
+        chunks.push(current);
+    }
+    let last = chunks.len() - 1;
+    let keep_base = chunks.len() == 1 && base_id.len() == 32;
+    let mut planned = Vec::with_capacity(chunks.len());
+    for (index, chunk) in chunks.into_iter().enumerate() {
+        let id = if keep_base {
+            base_id.to_owned()
+        } else {
+            hash(&serde_json::to_vec(&(base_id, index))?)[..32].to_owned()
+        };
+        let chunk_sources = if index == last {
+            sources.clone()
+        } else {
+            BTreeSet::new()
+        };
+        planned.push((id, chunk, chunk_sources));
+    }
+    Ok(planned)
+}
 struct Session {
     root: PathBuf,
     store: String,
@@ -1177,11 +1241,20 @@ impl Session {
         Ok(session)
     }
     fn publish(&mut self, changes: Vec<Change>, sources: BTreeSet<String>) -> io::Result<()> {
-        let id = device::random_id()?;
-        self.publish_as(id, changes, sources)
+        let base_id = hash(&serde_json::to_vec(&(
+            &self.own,
+            &self.store,
+            &changes,
+            &sources,
+        ))?)[..32]
+            .to_owned();
+        self.publish_as(base_id, changes, sources)
     }
-    /// A deterministic id makes a retried publication byte-identical, so an existing file with
-    /// the same bytes is the already-committed chunk rather than a conflict.
+    /// Splits oversized edits at `V3_MAX_CHANGES` and 4 MiB using deterministic chunk ids so
+    /// retries are byte-identical and already-committed chunks are recognized rather than
+    /// conflicting. `sources` are attached only to the final chunk so a source marker commits
+    /// only after every preceding chunk is on disk. Partial publication of a split edit is
+    /// acceptable because LWW registers converge on retry.
     fn publish_as(
         &mut self,
         id: String,
@@ -1196,74 +1269,88 @@ impl Session {
         }
         let _trust_lock = super::workspace_trust::trust_lock(&self.root)?;
         let trust = super::workspace_trust::load_if_enrolled(&self.root)?;
-        let mut j = Journal {
-            version: if trust.is_some() { 3 } else { 2 },
-            workspace_id: trust.as_ref().map(|t| t.workspace_id()),
-            device: self.own.clone(),
-            id,
-            store: self.store.clone(),
+        let chunks = plan_journal_chunks(
+            &self.own,
+            &self.store,
+            &id,
             changes,
             sources,
-            checksum: String::new(),
-            signature: None,
-        };
-        j.checksum = j.checksum()?;
-        if let Some(trust) = &trust {
-            if j.changes.len() > V3_MAX_CHANGES {
-                return Err(invalid("v3 journal exceeds change limit"));
+            trust.is_some(),
+        )?;
+        let mut published_any = false;
+        for (chunk_id, chunk_changes, chunk_sources) in chunks {
+            let mut j = Journal {
+                version: if trust.is_some() { 3 } else { 2 },
+                workspace_id: trust.as_ref().map(|t| t.workspace_id()),
+                device: self.own.clone(),
+                id: chunk_id,
+                store: self.store.clone(),
+                changes: chunk_changes,
+                sources: chunk_sources,
+                checksum: String::new(),
+                signature: None,
+            };
+            j.checksum = j.checksum()?;
+            if let Some(trust) = &trust {
+                if j.changes.len() > V3_MAX_CHANGES {
+                    return Err(invalid("v3 journal exceeds change limit"));
+                }
+                for change in &j.changes {
+                    check_v3_change_time(change.at)?;
+                }
+                j.signature = Some(trust.sign_journal_v3(&j.signing_bytes()?)?);
             }
-            for change in &j.changes {
-                check_v3_change_time(change.at)?;
+            let path = self
+                .root
+                .join("state")
+                .join(&self.own)
+                .join(hash(self.store.as_bytes()))
+                .join(format!("{}.json", j.id));
+            let bytes = j.bytes()?;
+            if store_io::read_bounded(&path, super::file_reads::JOURNAL_MAX)
+                .is_ok_and(|existing| existing == bytes)
+            {
+                if !self.view.own_files.iter().any(|file| file.id == j.id) {
+                    self.view.own_files.push(OwnJournalFile {
+                        path,
+                        id: j.id.clone(),
+                        bytes: bytes.len() as u64,
+                    });
+                }
+                self.view.merge(&j);
+                continue;
             }
-            j.signature = Some(trust.sign_journal_v3(&j.signing_bytes()?)?);
-        }
-        let path = self
-            .root
-            .join("state")
-            .join(&self.own)
-            .join(hash(self.store.as_bytes()))
-            .join(format!("{}.json", j.id));
-        let bytes = j.bytes()?;
-        if store_io::read_bounded(&path, super::file_reads::JOURNAL_MAX)
-            .is_ok_and(|existing| existing == bytes)
-        {
-            if !self.view.own_files.iter().any(|file| file.id == j.id) {
-                self.view.own_files.push(OwnJournalFile {
-                    path,
-                    id: j.id.clone(),
-                    bytes: bytes.len() as u64,
-                });
+            let current_bytes = self.view.other_bytes.saturating_add(
+                self.view
+                    .own_files
+                    .iter()
+                    .map(|file| file.bytes)
+                    .sum::<u64>(),
+            );
+            if current_bytes
+                .checked_add(bytes.len() as u64)
+                .is_none_or(|total| total > super::file_reads::STORE_MAX)
+            {
+                return Err(invalid("Store byte limit exceeded"));
             }
+            store_io::publish(&path, &bytes)?;
+            self.view.own_files.push(OwnJournalFile {
+                path,
+                id: j.id.clone(),
+                bytes: bytes.len() as u64,
+            });
             self.view.merge(&j);
-            return Ok(());
+            published_any = true;
         }
-        let current_bytes = self.view.other_bytes.saturating_add(
-            self.view
-                .own_files
-                .iter()
-                .map(|file| file.bytes)
-                .sum::<u64>(),
-        );
-        if current_bytes
-            .checked_add(bytes.len() as u64)
-            .is_none_or(|total| total > super::file_reads::STORE_MAX)
-        {
-            return Err(invalid("Store byte limit exceeded"));
-        }
-        store_io::publish(&path, &bytes)?;
-        self.view.own_files.push(OwnJournalFile {
-            path,
-            id: j.id.clone(),
-            bytes: bytes.len() as u64,
-        });
-        self.view.merge(&j);
         drop(_trust_lock);
-        if self.compact_journals().is_err() {
-            self.view
-                .warnings
-                .push("Could not compact device journals; original files were retained".into());
+        if published_any {
+            if self.compact_journals().is_err() {
+                self.view
+                    .warnings
+                    .push("Could not compact device journals; original files were retained".into());
+            }
+            fence_local_mutation();
         }
-        fence_local_mutation();
         Ok(())
     }
     /// Turning the relay preview off requires the exact files saved when it was turned on.
@@ -1375,53 +1462,32 @@ impl Session {
                     value: Some(value),
                 })
                 .collect();
-            let mut probe = Journal {
-                version: 2,
-                workspace_id: None,
-                device: self.own.clone(),
-                id: source[..32].into(),
-                store: self.store.clone(),
-                checksum: String::new(),
-                sources: BTreeSet::new(),
-                changes: Vec::new(),
-                signature: None,
-            };
-            probe.checksum = probe.checksum()?;
-            let shell = probe.bytes()?.len() + source.len() + 512;
-            let mut chunks: Vec<Vec<Change>> = Vec::new();
-            let mut current: Vec<Change> = Vec::new();
-            let mut current_len = shell;
-            for change in changes {
-                let len = serde_json::to_vec(&change)?.len();
-                if !current.is_empty()
-                    && (current.len() >= V3_MAX_CHANGES || current_len + len + 1 > 4 * 1024 * 1024)
-                {
-                    chunks.push(std::mem::take(&mut current));
-                    current_len = shell;
+            let chunks = match plan_journal_chunks(
+                &self.own,
+                &self.store,
+                &source,
+                changes,
+                BTreeSet::from([source.clone()]),
+                false,
+            ) {
+                Ok(chunks) => chunks,
+                Err(_) => {
+                    self.view.warnings.push("Could not import a legacy state file within the journal limit; it was retained".into());
+                    continue;
                 }
-                current_len += len + 1;
-                current.push(change);
-            }
-            if !current.is_empty() || chunks.is_empty() {
-                chunks.push(current);
-            }
-            let last = chunks.len() - 1;
-            let mut journals = Vec::new();
+            };
             let mut oversized = false;
-            for (index, chunk) in chunks.into_iter().enumerate() {
+            let mut journals = Vec::new();
+            for (id, chunk_changes, chunk_sources) in chunks {
                 let mut journal = Journal {
                     version: 2,
                     workspace_id: None,
                     device: self.own.clone(),
-                    id: hash(&serde_json::to_vec(&(&source, index))?)[..32].into(),
+                    id,
                     store: self.store.clone(),
                     checksum: String::new(),
-                    sources: if index == last {
-                        BTreeSet::from([source.clone()])
-                    } else {
-                        BTreeSet::new()
-                    },
-                    changes: chunk,
+                    sources: chunk_sources,
+                    changes: chunk_changes,
                     signature: None,
                 };
                 journal.checksum = journal.checksum()?;
@@ -1461,15 +1527,11 @@ impl Session {
             if hash(&verified) != hash(&bytes) {
                 return Err(invalid("Migration backup verification failed"));
             }
+            let mut merged = Vec::new();
             for journal in journals {
-                let Journal {
-                    id,
-                    changes,
-                    sources,
-                    ..
-                } = journal;
-                self.publish_as(id, changes, sources)?;
+                merged.extend(journal.changes);
             }
+            self.publish_as(source.clone(), merged, BTreeSet::from([source]))?;
         }
         Ok(())
     }
@@ -5256,6 +5318,46 @@ mod tests {
         let err = load_report::<super::super::Saved>(over.path(), "all.json").unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidData, "{err}");
         assert_eq!(scope.stats().bytes, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn clear_history_over_v3_max_changes_succeeds_and_retries_after_mid_chunk_fault()
+    -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let _ = super::super::workspace_trust::enroll(root.path())?;
+        let own = DeviceSettings::load_in(root.path())?.id;
+        let total = V3_MAX_CHANGES + 1;
+        update::<super::super::Saved>(root.path(), "all.json", |s| {
+            for index in 0..total {
+                s.messages.push(super::super::persistence::Message {
+                    role: "user".into(),
+                    text: format!("m-{index}"),
+                    id: Some(format!("id-{index}")),
+                    ..Default::default()
+                });
+            }
+        })?;
+        super::super::store_io::publish_fault::arm();
+        assert!(
+            update::<super::super::Saved>(root.path(), "all.json", |s| {
+                s.messages.clear();
+            })
+            .is_err()
+        );
+        update::<super::super::Saved>(root.path(), "all.json", |s| {
+            s.messages.clear();
+        })?;
+        let (reopened, degraded) = load_report::<super::super::Saved>(root.path(), "all.json")?;
+        assert!(!degraded);
+        assert!(reopened.messages.is_empty());
+        let paths = own_journal_paths(root.path(), &own, "all.json");
+        assert!(paths.len() >= 2);
+        for path in paths {
+            let j: Value = serde_json::from_slice(&fs::read(path)?)?;
+            assert_eq!(j["version"], 3);
+            assert!(j["changes"].as_array().unwrap().len() <= V3_MAX_CHANGES);
+        }
         Ok(())
     }
 }
