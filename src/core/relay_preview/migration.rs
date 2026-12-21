@@ -137,15 +137,59 @@ fn previous_baseline(
     Ok(current.baseline.clone())
 }
 
+fn verify_existing_copies(
+    backup: &Path,
+    kind: BackupKind,
+    pins: &SourcePins,
+    backup_error: &'static str,
+) -> io::Result<()> {
+    for (relative, pin) in pins {
+        let destination = backup.join(relative);
+        if destination.try_exists()? {
+            let saved = store_io::read_bounded(&destination, kind.cap())?;
+            if saved.len() as u64 != pin.len || hash(&saved) != pin.digest {
+                return Err(store_io::invalid(backup_error));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn remove_published(published: &[PathBuf]) {
+    for path in published {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+#[cfg(test)]
+type PassHook = Box<dyn FnOnce() + 'static>;
+
+#[cfg(test)]
+thread_local! {
+    static BETWEEN_PASSES: std::cell::RefCell<Option<PassHook>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+fn run_between_passes() {
+    let hook = BETWEEN_PASSES.with(|slot| slot.borrow_mut().take());
+    if let Some(hook) = hook {
+        hook();
+    }
+}
+
 fn check_sources(
     root: &Path,
     backup: &Path,
     kind: BackupKind,
     pins: &SourcePins,
-    publish: bool,
+    mut published: Option<&mut Vec<PathBuf>>,
     source_changed: &'static str,
     backup_error: &'static str,
 ) -> io::Result<()> {
+    if published.is_some() {
+        verify_existing_copies(backup, kind, pins, backup_error)?;
+    }
     let mut seen = BTreeSet::new();
     kind.visit(root, |relative, bytes| {
         let pin = pins
@@ -155,8 +199,11 @@ fn check_sources(
             return Err(store_io::invalid(source_changed));
         }
         let destination = backup.join(relative);
-        if publish && !destination.try_exists()? {
+        if let Some(published) = published.as_deref_mut()
+            && !destination.try_exists()?
+        {
             store_io::publish(&destination, bytes)?;
+            published.push(destination);
         }
         seen.insert(relative.to_owned());
         Ok(())
@@ -181,24 +228,34 @@ fn commit_backup(
     manifest: &Manifest,
     source_changed: &'static str,
 ) -> io::Result<()> {
-    check_sources(
-        root,
-        backup,
-        kind,
-        pins,
-        true,
-        source_changed,
-        kind.backup_error(),
-    )?;
-    store_io::write(&backup.join("manifest.json"), manifest)?;
-    let verified: Manifest = store_io::read(&backup.join("manifest.json"))?;
-    if verified != *manifest {
-        return Err(store_io::invalid(kind.manifest_error()));
+    #[cfg(test)]
+    run_between_passes();
+    let mut published = Vec::new();
+    let result = (|| {
+        check_sources(
+            root,
+            backup,
+            kind,
+            pins,
+            Some(&mut published),
+            source_changed,
+            kind.backup_error(),
+        )?;
+        store_io::write(&backup.join("manifest.json"), manifest)?;
+        let verified: Manifest = store_io::read(&backup.join("manifest.json"))?;
+        if verified != *manifest {
+            return Err(store_io::invalid(kind.manifest_error()));
+        }
+        Ok(())
+    })();
+    if result.is_err() {
+        remove_published(&published);
     }
-    Ok(())
+    result
 }
 
 pub(super) fn enable(root: &Path, settings: &mut Settings) -> io::Result<()> {
+    let _uncached = super::super::file_reads::Uncached::begin();
     let (tasks, deleted) = super::super::sync_state::folder_manual(root)?;
     let pins = collect_pins(root, BackupKind::Manual)?;
     let mut manifest = manifest(&pins);
@@ -268,6 +325,7 @@ pub(super) fn enable(root: &Path, settings: &mut Settings) -> io::Result<()> {
 }
 
 pub(super) fn verify(root: &Path, receipt: &str) -> io::Result<()> {
+    let _uncached = super::super::file_reads::Uncached::begin();
     if receipt.is_empty() {
         return Ok(());
     }
@@ -293,7 +351,7 @@ pub(super) fn verify(root: &Path, receipt: &str) -> io::Result<()> {
         &backup,
         BackupKind::Manual,
         &current,
-        false,
+        None,
         "Newer folder task edits were found. Preview stays on to protect them. Keep the newer folder data; do not restore an older backup.",
         "Task backup bytes changed; preview remains on",
     )
@@ -329,6 +387,7 @@ pub(super) fn needs_shared_import(root: &Path, receipt: &str) -> bool {
 }
 
 pub(super) fn enable_shared(root: &Path, settings: &mut Settings) -> io::Result<()> {
+    let _uncached = super::super::file_reads::Uncached::begin();
     let pins = collect_pins(root, BackupKind::Shared)?;
     let own = super::super::DeviceSettings::read_in(root)?;
     let mut stores = super::super::sync_state::stores(root)?;
@@ -403,6 +462,7 @@ pub(super) fn enable_shared(root: &Path, settings: &mut Settings) -> io::Result<
     Ok(())
 }
 pub(super) fn verify_shared(root: &Path, receipt: &str) -> io::Result<()> {
+    let _uncached = super::super::file_reads::Uncached::begin();
     if receipt.is_empty() {
         return Ok(());
     }
@@ -428,7 +488,7 @@ pub(super) fn verify_shared(root: &Path, receipt: &str) -> io::Result<()> {
         &backup,
         BackupKind::Shared,
         &pins,
-        false,
+        None,
         "Newer shared folder edits were found. Preview stays on to protect them. Keep the newer folder data; do not restore an older backup.",
         "Shared backup bytes changed; preview remains on",
     )
@@ -561,6 +621,143 @@ mod streaming_tests {
             super::super::super::sync_state::peak_journal_bytes(),
             largest
         );
+        Ok(())
+    }
+
+    fn visit_order(root: &Path) -> io::Result<Vec<String>> {
+        let mut order = Vec::new();
+        BackupKind::Manual.visit(root, |relative, _| {
+            order.push(relative.to_owned());
+            Ok(())
+        })?;
+        Ok(order)
+    }
+
+    fn has_manifest(dir: &Path) -> io::Result<bool> {
+        if !dir.try_exists()? {
+            return Ok(false);
+        }
+        for entry in std::fs::read_dir(dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            if entry.file_type()?.is_dir() {
+                if has_manifest(&path)? {
+                    return Ok(true);
+                }
+            } else if entry.file_name() == "manifest.json" {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    #[test]
+    fn scoped_migration_rejects_source_changed_between_passes() -> io::Result<()> {
+        let fixture = tempfile::tempdir()?;
+        let root = fixture.path();
+        add_manual(root, "Synthetic scoped source".into())?;
+        let pins = collect_pins(root, BackupKind::Manual)?;
+        let relative = pins
+            .keys()
+            .next()
+            .ok_or_else(|| store_io::invalid("Missing backup source"))?
+            .clone();
+        let source = root.join(&relative);
+        let mut settings = Settings::load(root)?;
+        let _scope = super::super::super::file_reads::Scope::begin();
+        super::super::super::file_reads::read(
+            &source,
+            super::super::super::file_reads::JOURNAL_MAX,
+        )?;
+        let mutate_path = source.clone();
+        BETWEEN_PASSES.with(|slot| {
+            *slot.borrow_mut() = Some(Box::new(move || {
+                let mut bytes = std::fs::read(&mutate_path).expect("read source");
+                bytes.push(b'\n');
+                std::fs::write(&mutate_path, bytes).expect("mutate source");
+            }));
+        });
+        let error = enable(root, &mut settings).unwrap_err();
+        let _ = BETWEEN_PASSES.with(|slot| slot.borrow_mut().take());
+        assert!(
+            error
+                .to_string()
+                .contains("Task backup verification failed")
+        );
+        assert!(settings.backup.is_empty());
+        assert!(!has_manifest(&root.join("local/relay/backups"))?);
+        Ok(())
+    }
+
+    #[test]
+    fn refused_backup_leaves_no_new_copies() -> io::Result<()> {
+        let changed = tempfile::tempdir()?;
+        let root = changed.path();
+        add_manual(root, "First".into())?;
+        add_manual(root, "Second".into())?;
+        add_manual(root, "Third".into())?;
+        let order = visit_order(root)?;
+        assert_eq!(order.len(), 3);
+        let pins = collect_pins(root, BackupKind::Manual)?;
+        let manifest = manifest(&pins);
+        let backup = backup_path(root, &manifest)?;
+        let last = root.join(&order[2]);
+        let mut bytes = std::fs::read(&last)?;
+        bytes.push(b'\n');
+        std::fs::write(&last, bytes)?;
+        let error = commit_manual(root, &pins, &manifest).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("Task backup verification failed")
+        );
+        for relative in &order {
+            assert!(!backup.join(relative).try_exists()?);
+        }
+        assert!(!backup.join("manifest.json").try_exists()?);
+
+        let bad_existing = tempfile::tempdir()?;
+        let root = bad_existing.path();
+        add_manual(root, "First".into())?;
+        add_manual(root, "Second".into())?;
+        add_manual(root, "Third".into())?;
+        let order = visit_order(root)?;
+        assert_eq!(order.len(), 3);
+        let pins = collect_pins(root, BackupKind::Manual)?;
+        let manifest = manifest(&pins);
+        let backup = backup_path(root, &manifest)?;
+        let bad_copy = backup.join(&order[2]);
+        store_io::publish(&bad_copy, b"corrupted")?;
+        let error = commit_manual(root, &pins, &manifest).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("Task backup verification failed")
+        );
+        assert!(!backup.join(&order[0]).try_exists()?);
+        assert!(!backup.join(&order[1]).try_exists()?);
+        assert_eq!(std::fs::read(&bad_copy)?, b"corrupted");
+        assert!(!backup.join("manifest.json").try_exists()?);
+
+        let missing = tempfile::tempdir()?;
+        let root = missing.path();
+        add_manual(root, "First".into())?;
+        add_manual(root, "Second".into())?;
+        let order = visit_order(root)?;
+        assert_eq!(order.len(), 2);
+        let pins = collect_pins(root, BackupKind::Manual)?;
+        let manifest = manifest(&pins);
+        let backup = backup_path(root, &manifest)?;
+        std::fs::remove_file(root.join(&order[1]))?;
+        let error = commit_manual(root, &pins, &manifest).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("Task backup verification failed")
+        );
+        assert!(!backup.join(&order[0]).try_exists()?);
+        assert!(!backup.join(&order[1]).try_exists()?);
+        assert!(!backup.join("manifest.json").try_exists()?);
         Ok(())
     }
 }
