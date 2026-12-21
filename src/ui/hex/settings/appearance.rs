@@ -9,7 +9,7 @@ const MODES: [(ThemeMode, &str, &str); 3] = [
     (ThemeMode::System, "theme-mode-system", "Match Windows"),
 ];
 
-pub(super) fn mode_picker(s: &State, p: Palette) -> El {
+pub(super) fn mode_picker(s: &State, p: Palette, system_dark: bool) -> El {
     let control = row()
         .key("sidenote-theme-options")
         .role("radiogroup")
@@ -30,7 +30,7 @@ pub(super) fn mode_picker(s: &State, p: Palette) -> El {
                     let preview = match mode {
                         ThemeMode::Light => palette(false),
                         ThemeMode::Dark => palette(true),
-                        ThemeMode::System => p,
+                        ThemeMode::System => palette(system_dark),
                     };
                     col()
                         .key(key)

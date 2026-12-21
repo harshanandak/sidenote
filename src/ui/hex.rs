@@ -3763,14 +3763,14 @@ pub fn pane(
     s: &State,
     k: &Kit,
     p: Palette,
-    narrow: bool,
     sidebar_k: &Kit,
     sidebar_p: Palette,
+    system_dark: bool,
     layer: &mut Vec<El>,
 ) -> El {
     // Settings hides Ask at the root: no pill, dock, thread or menus mount here. Every other
     // page keeps its existing `ask::overlay` mount untouched.
-    settings::pane(s, k, p, narrow, sidebar_k, sidebar_p, layer)
+    settings::pane(s, k, p, sidebar_k, sidebar_p, system_dark, layer)
 }
 
 pub fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
