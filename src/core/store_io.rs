@@ -18,6 +18,7 @@ use std::{fs, io, io::Write, path::Path, time::Duration};
 const LOCK_RETRIES: usize = 4;
 const LOCK_RETRY_DELAY: Duration = Duration::from_millis(50);
 
+/// OS-released store lock guard that explicitly unlocks on Unix drop so forked children cannot hold it.
 #[derive(Debug)]
 #[must_use]
 pub(crate) struct LockGuard(fs::File);
@@ -40,7 +41,6 @@ impl std::ops::Deref for LockGuard {
 #[cfg(unix)]
 impl Drop for LockGuard {
     fn drop(&mut self) {
-        // A forked child can still hold a copy of the descriptor before exec.
         let _ = self.0.unlock();
     }
 }
