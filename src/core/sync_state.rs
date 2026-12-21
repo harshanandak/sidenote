@@ -1501,12 +1501,9 @@ impl Session {
                     checksum: String::new(),
                     sources: chunk_sources,
                     changes: chunk_changes,
-                    signature: None,
+                    signature: trust.as_ref().map(|_| "0".repeat(128)),
                 };
                 journal.checksum = journal.checksum()?;
-                if let Some(trust) = &trust {
-                    journal.signature = Some(trust.sign_journal_v3(&journal.signing_bytes()?)?);
-                }
                 if journal.bytes().is_err() {
                     oversized = true;
                     break;
@@ -1521,6 +1518,7 @@ impl Session {
                 // Apply exactly the same seed registers in memory without migration or backups.
                 for mut journal in journals {
                     journal.sources.clear();
+                    journal.signature = None;
                     self.view.merge_owned(journal);
                 }
                 continue;
@@ -5568,6 +5566,36 @@ mod tests {
             .unwrap_err();
         assert!(err.to_string().contains("mid-chunk"), "{err}");
         assert!(mutation_generation() > before);
+        Ok(())
+    }
+
+    #[test]
+    fn revoked_device_reads_unmigrated_legacy_snapshot_and_refuses_publish() -> io::Result<()> {
+        use super::super::workspace_trust as wt;
+        let (a, b) = (tempfile::tempdir()?, tempfile::tempdir()?);
+        let _ws = wt::enroll(a.path())?;
+        let a_id = DeviceSettings::load_in(a.path())?.id;
+        let _ = pair_peer(a.path(), b.path())?;
+        let roster = wt::revoke_device(b.path(), &a_id)?;
+        wt::apply_roster_update(a.path(), &roster)?;
+
+        fs::write(
+            a.path().join("all.json"),
+            serde_json::to_vec(&json!({ "checked": ["legacy-seed-after-revoke"] }))?,
+        )?;
+        let (loaded, degraded) = load_report::<super::super::Saved>(a.path(), "all.json")?;
+        assert!(!degraded);
+        assert!(loaded.checked.contains("legacy-seed-after-revoke"));
+
+        let err = update::<super::super::Saved>(a.path(), "all.json", |s| {
+            s.checked.insert("should-be-refused".into());
+        })
+        .unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("Local device is not active in workspace roster"),
+            "{err}"
+        );
         Ok(())
     }
 }
