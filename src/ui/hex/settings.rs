@@ -3264,7 +3264,6 @@ pub fn pane(
     s: &State,
     k: &Kit,
     p: Palette,
-    _narrow: bool,
     sidebar_k: &Kit,
     sidebar_p: Palette,
     system_dark: bool,

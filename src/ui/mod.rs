@@ -3768,16 +3768,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     } else if on_memory {
         memory::pane(s, &k, p, narrow, &mut layer)
     } else if on_hex {
-        hex::pane(
-            s,
-            &k,
-            p,
-            narrow,
-            &sidebar_k,
-            sidebar,
-            system_dark,
-            &mut layer,
-        )
+        hex::pane(s, &k, p, &sidebar_k, sidebar, system_dark, &mut layer)
     } else if on_live {
         live::pane(s, &k, p, narrow, &mut layer)
     } else if on_home {
