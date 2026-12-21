@@ -2057,7 +2057,11 @@ fn empty_restore_cleanup_rereads_and_retains_the_record_lock() {
     let lock = record.with_extension("lock");
     let held = store_io::lock(&lock).unwrap();
     let (hook, waiting) = std::sync::mpsc::channel();
-    *RESTORE_EMPTY_LOCK_HOOK.lock().unwrap() = Some(hook);
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    *RESTORE_EMPTY_LOCK_HOOK.lock().unwrap() = Some(RestoreEmptyLockHook {
+        waiting: hook,
+        release: release_rx,
+    });
     let state = root.path().to_owned();
     let id = empty.id.clone();
     let worker = std::thread::spawn(move || restore_empty(&state, &id));
@@ -2071,6 +2075,7 @@ fn empty_restore_cleanup_rereads_and_retains_the_record_lock() {
     published.parts.push(part);
     store_io::write(&record, &published).unwrap();
     drop(held);
+    release_tx.send(()).unwrap();
     let fresh = worker.join().unwrap().unwrap().unwrap();
     assert_eq!(fresh.parts.len(), 1);
     assert_eq!(fresh.parts[0].id, "200-2");

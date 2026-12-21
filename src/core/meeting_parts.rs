@@ -373,7 +373,13 @@ fn generated_empty_manifest(path: &Path, expected: &serde_json::Value) -> io::Re
 }
 
 #[cfg(test)]
-static RESTORE_EMPTY_LOCK_HOOK: std::sync::Mutex<Option<std::sync::mpsc::Sender<()>>> =
+struct RestoreEmptyLockHook {
+    waiting: std::sync::mpsc::Sender<()>,
+    release: std::sync::mpsc::Receiver<()>,
+}
+
+#[cfg(test)]
+static RESTORE_EMPTY_LOCK_HOOK: std::sync::Mutex<Option<RestoreEmptyLockHook>> =
     std::sync::Mutex::new(None);
 
 /// Restore-time cleanup for one empty record. The returned meeting is a fresh non-empty record.
@@ -384,8 +390,13 @@ pub fn restore_empty(root: &Path, id: &str) -> io::Result<Option<Meeting>> {
     let record = path(root, id)?;
     let _claim = super::meeting_delete::claim_write(root, id)?.ok_or(io::ErrorKind::NotFound)?;
     #[cfg(test)]
-    if let Some(hook) = &*RESTORE_EMPTY_LOCK_HOOK.lock().unwrap() {
-        let _ = hook.send(());
+    let release = RESTORE_EMPTY_LOCK_HOOK.lock().unwrap().take().map(|hook| {
+        let _ = hook.waiting.send(());
+        hook.release
+    });
+    #[cfg(test)]
+    if let Some(release) = release {
+        let _ = release.recv();
     }
     let _lock = super::meeting_delete::MeetingClaim::lock(&record.with_extension("lock"))?;
     let Some(mut m) = read(root, id)? else {
