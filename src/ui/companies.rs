@@ -321,12 +321,24 @@ pub(super) fn org_query<'a>(
 }
 
 impl State {
+    fn reload_orgs(&mut self) {
+        match OrgsSnapshot::load(&self.store.root) {
+            Ok(orgs) => {
+                self.orgs = orgs;
+                self.companies.org_read_error = false;
+            }
+            Err(_) => self.companies.org_read_error = true,
+        }
+    }
     pub fn open_company(&mut self, id: Option<String>) {
         if !self.config.features.people {
             return;
         }
         self.go_home();
         self.companies.reload(&self.store.root);
+        if !self.companies.read_error && self.orgs.orgs.is_empty() {
+            self.reload_orgs();
+        }
         self.migrate_orgs();
         self.show_company(id);
     }
@@ -335,6 +347,9 @@ impl State {
             self.request_refresh();
         }
         self.companies.reload(&self.store.root);
+        if !self.companies.read_error {
+            self.reload_orgs();
+        }
         self.companies.migrating = false;
         self.migrate_orgs();
         if self.companies.open
