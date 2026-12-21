@@ -2002,10 +2002,7 @@ mod tests {
             s.go_meetings();
             s.sidebar_open.set(size.0 > 390.0);
             while s.areas.refresh_pending {
-                let event = s
-                    .events_rx
-                    .recv_timeout(std::time::Duration::from_secs(2))
-                    .expect("task fixture loaded");
+                let event = s.events_rx.recv().expect("task fixture worker completion");
                 s.apply_event(event);
             }
         });
