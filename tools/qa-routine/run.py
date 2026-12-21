@@ -603,18 +603,32 @@ def gallery_owned_files(gallery: Path) -> set[str]:
 
 
 def commit_gallery_stage(gallery: Path, stage: Path) -> None:
-    """Move a complete staged inventory in without ever emptying the existing gallery."""
-    gallery.mkdir(parents=True, exist_ok=True)
-    staged = {path.name for path in stage.iterdir() if path.is_file()}
-    for source in sorted(stage.iterdir()):
-        if source.is_file() and source.name != GALLERY_FILES_MANIFEST:
-            shutil.copy2(source, gallery / source.name)
-    stale = gallery_owned_files(gallery) - staged
-    for name in sorted(stale):
-        target = gallery / name
-        if target.is_file() or target.is_symlink():
-            target.unlink()
-    shutil.copy2(stage / GALLERY_FILES_MANIFEST, gallery / GALLERY_FILES_MANIFEST)
+    """Atomically swap in a complete staged inventory while preserving operator files."""
+    gallery.parent.mkdir(parents=True, exist_ok=True)
+    staged = {path.name for path in stage.iterdir()}
+    backup: Path | None = None
+    if gallery.exists() or gallery.is_symlink():
+        if not gallery.is_dir():
+            raise ValueError(f"gallery path exists and is not a directory: {gallery}")
+        owned = gallery_owned_files(gallery)
+        for source in sorted(gallery.iterdir()):
+            if source.name in owned or source.name in staged:
+                continue
+            target = stage / source.name
+            if source.is_dir() and not source.is_symlink():
+                shutil.copytree(source, target, symlinks=True)
+            elif source.is_file() or source.is_symlink():
+                shutil.copy2(source, target, follow_symlinks=False)
+        backup = gallery.parent / f".{gallery.name}-previous-{os.getpid()}-{time.time_ns()}"
+        os.rename(gallery, backup)
+        try:
+            os.rename(stage, gallery)
+        except Exception:
+            os.rename(backup, gallery)
+            raise
+        shutil.rmtree(backup)
+    else:
+        os.rename(stage, gallery)
 
 
 def publish_gallery(gallery: Path, tmp_root: Path) -> tuple[int, dict[str, dict[str, int]], list[dict[str, str]]]:
@@ -1068,6 +1082,14 @@ def check_serve(exe: str, tmp_root: Path, env: dict[str, str], deadline: float) 
     ]
     result: dict[str, Any] = {"status": "failed", "log": str(log_path)}
     proc: subprocess.Popen[Any] | None = None
+
+    def log_tail() -> str:
+        try:
+            output = log_path.read_text(encoding="utf-8", errors="replace") if log_path.is_file() else ""
+        except OSError as exc:
+            return f"<unreadable: {exc}>"
+        return " ".join(output.strip().split())[-500:] or "<empty>"
+
     try:
         with log_path.open("w", encoding="utf-8") as log:
             proc = subprocess.Popen(
@@ -1119,8 +1141,7 @@ def check_serve(exe: str, tmp_root: Path, env: dict[str, str], deadline: float) 
             return result
     except (OSError, ValueError, json.JSONDecodeError) as exc:
         exit_code = proc.poll() if proc is not None else None
-        output = log_path.read_text(encoding="utf-8", errors="replace") if log_path.is_file() else ""
-        tail = " ".join(output.strip().split())[-500:] or "<empty>"
+        tail = log_tail()
         result.update(status="failed", reason=f"serve check could not run (process exit {exit_code}): {exc}; stderr tail: {tail}")
         return result
     finally:
@@ -1399,9 +1420,11 @@ def run_desktop_pass(exe: str, tmp_root: Path, env: dict[str, str], deadline_at:
             log.write_text(f"desktop action: {evidence.get('action', 'capture')}\nscrot stderr: {result.stderr}", encoding="utf-8")
             capture_logs.append(log)
 
-            def write_metadata(capture_error: str | None = None) -> None:
+            def write_metadata(capture_error: str | None = None, *, validation_complete: bool = False) -> None:
                 validation_error = capture_error or evidence.get("validation_error")
-                failed_attempt = failed or capture_error is not None
+                failed_attempt = failed or capture_error is not None or validation_error is not None or not validation_complete
+                if validation_error is None and not validation_complete:
+                    validation_error = "capture validation incomplete"
                 capture_evidence = dict(evidence)
                 if validation_error:
                     capture_evidence["validation_error"] = validation_error
@@ -1445,7 +1468,7 @@ def run_desktop_pass(exe: str, tmp_root: Path, env: dict[str, str], deadline_at:
                 write_metadata(reason)
                 raise QaFailure(artifact_name, reason, artifacts=artifacts)
             png.with_suffix(".variance").write_text(f"{variance:.6f}\n", encoding="utf-8")
-            write_metadata()
+            write_metadata(validation_complete=True)
             if not failed:
                 captures += 1
             return png

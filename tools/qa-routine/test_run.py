@@ -118,17 +118,19 @@ class QaRoutineNegativeTests(unittest.TestCase):
 
         remove_capture(artifacts, "01_old")
         write_capture(artifacts, "02_new", failed=False)
-        real_copy2 = qa.shutil.copy2
+        old_counts = (gallery / "coverage-counts.json").read_bytes()
+        real_rename = qa.os.rename
 
-        def interrupt_manifest_copy(source, target):
-            if Path(target).parent == gallery and Path(target).name == "gallery-manifest.jsonl":
+        def interrupt_stage_swap(source, target):
+            if Path(target) == gallery and Path(source).name.startswith(f".{gallery.name}-staging-"):
                 raise RuntimeError("simulated inventory interruption")
-            return real_copy2(source, target)
+            return real_rename(source, target)
 
-        with patch.object(qa.shutil, "copy2", interrupt_manifest_copy):
+        with patch.object(qa.os, "rename", interrupt_stage_swap):
             with self.assertRaisesRegex(RuntimeError, "simulated inventory interruption"):
                 qa.publish_gallery(gallery, self.root)
         self.assertEqual(manifest.read_bytes(), old_manifest)
+        self.assertEqual((gallery / "coverage-counts.json").read_bytes(), old_counts)
         for name in old_pngs:
             self.assertTrue((gallery / name).is_file(), name)
         self.assertTrue(unrelated.is_file())
