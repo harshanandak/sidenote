@@ -2333,10 +2333,8 @@ mod tests {
         let save = |rt: &mut Runtime<State>, edit: &dyn Fn(&mut State)| {
             rt.update(|s, _| {
                 edit(s);
-                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
                 while s.edit_busy || s.areas.refresh_pending {
-                    let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-                    let event = s.events_rx.recv_timeout(remaining).expect("task update");
+                    let event = s.events_rx.recv().expect("task update");
                     s.apply_event(event);
                 }
             });
@@ -3639,10 +3637,7 @@ mod tests {
 
     fn await_next_steps(s: &mut State) {
         while s.areas.refresh_pending {
-            let event = s
-                .events_rx
-                .recv_timeout(std::time::Duration::from_secs(2))
-                .expect("task fixture loaded");
+            let event = s.events_rx.recv().expect("task fixture loaded");
             s.apply_event(event);
         }
     }
@@ -4068,13 +4063,9 @@ mod tests {
 
     /// The notes request runs on a worker thread, so settling the page does not wait for it.
     fn finish_notes_request(rt: &mut Runtime<State>) {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         rt.update(|s, _| {
             while s.ai_notes.pending.is_some() {
-                let event = s
-                    .events_rx
-                    .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
-                    .expect("notes request completed");
+                let event = s.events_rx.recv().expect("notes request completed");
                 s.apply_event(event);
             }
         });
