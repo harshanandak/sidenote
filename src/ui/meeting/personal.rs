@@ -148,6 +148,12 @@ pub(in crate::ui) fn finish(s: &mut State, msg: ResultMsg) {
                     meeting.notes.push_str(notes);
                 }
             }
+            if notes.is_empty()
+                && s.meeting_tab == Tab::Notes
+                && s.current().is_some_and(|m| m.folder == folder)
+            {
+                s.meeting_tab = Tab::Summary;
+            }
             s.request_refresh();
         }
         ResultMsg::Saved(Err(err)) => {

@@ -2496,6 +2496,11 @@ impl State {
                         self.selected = None;
                         self.saved = Saved::default();
                     }
+                    if self.meeting_tab == meeting::Tab::Notes
+                        && self.current().is_some_and(|m| m.notes.is_empty())
+                    {
+                        self.meeting_tab = meeting::Tab::Summary;
+                    }
                     if !self.asks.is_empty() {
                         let visible: HashSet<_> =
                             self.meetings.iter().map(|m| m.id.clone()).collect();

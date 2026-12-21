@@ -41,6 +41,10 @@ upstream = [
 ported = ["3c39a2ef3de40048088335c9e22f86084e57ce4b", "45ae4612f3d34b67ee81744c0e331bb43a25a3f2", "fdc7ac86d009f8409d1b6aff4608352504299d1b", "72201b8eca2e214882930a2ad0ae55121fe57161", "8117450117a5c82285ace985caad0cef6aaefd16", "1f5d25fc44916e5a769a2a5aad0308e532bf74f1"]
 
 [[files]]
+local = "crates/sidenote-asr/src/vulkan.rs"
+upstream = ["src/windows/vulkan.rs@348ae39e87df45aac808ca6317e5a9f9b75da1b8"]
+
+[[files]]
 local = "crates/sidenote-asr/src/vad.rs"
 upstream = ["src/transcription/speech_detector.rs@68f866e9c77bfd86b2b4b6d32f6a9fc207768a78"]
 ported = ["5e3f3926ad275954b0c79d9a9be47893a16bd729", "d16e36e3d63243a7a71fd75f665efd687c94a945"]

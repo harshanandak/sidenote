@@ -694,6 +694,7 @@ dependencies = [
  "hound",
  "sidenote-recorder",
  "transcribe-cpp",
+ "windows-sys",
 ]
 
 [[package]]

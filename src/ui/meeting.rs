@@ -400,6 +400,9 @@ impl State {
     /// Picks the tab that shows in the main column.
     pub fn set_meeting_tab(&mut self, tab: Tab) {
         self.meeting_ui.status_open = false;
+        if tab == Tab::Notes && self.current().is_none_or(|m| m.notes.is_empty()) {
+            return;
+        }
         if tab == Tab::Transcript && self.current().is_none_or(|m| m.lines.is_empty()) {
             return;
         }
