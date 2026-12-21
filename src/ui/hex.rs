@@ -559,6 +559,9 @@ pub struct HexState {
     pending_stop_receipts: Vec<stop::ReceiptWrite>,
     finishing_stops: Vec<stop::ReceiptWrite>,
     notes_stop_recording: Option<u64>,
+    /// New meeting was pressed while the recorder still held a paused meeting: Generate
+    /// notes stops it first, and the new meeting starts once that Stop has finished.
+    pub(super) new_meeting_after_generate: bool,
     vocab_busy: bool,
     busy_keys: HashSet<String>,
     /// Keys whose draft takes the value Hex reports next, because the write just went through.
@@ -651,6 +654,7 @@ impl Default for HexState {
             pending_stop_receipts: Vec::new(),
             finishing_stops: Vec::new(),
             notes_stop_recording: None,
+            new_meeting_after_generate: false,
             vocab_busy: false,
             busy_keys: HashSet::new(),
             fresh: HashSet::new(),
@@ -2956,7 +2960,7 @@ pub fn recording_start(s: &State) -> Option<(chrono::DateTime<chrono::Local>, bo
     ))
 }
 
-const LINUX_OFF: &str = "Recording is not available on Linux yet.";
+const LINUX_OFF: &str = super::updates::LISTENER_UNSUPPORTED_LINUX;
 /// Matches the live page's fact for a recording whose state is not known yet.
 const CHECKING_RECORDING: &str = "Checking the recording\u{2026}";
 pub(super) const CHECKING: &str = RecorderState::SettingUp.label();
@@ -2966,6 +2970,20 @@ pub(super) const WAIT_FOR_STOP: &str =
 /// Why a new recording cannot start right now, in words fit for a tooltip.
 pub fn start_blocked(s: &State) -> Option<&'static str> {
     let reason = start_block_reason(s);
+    s.hex.connection.log_blocked(reason);
+    reason
+}
+
+/// Like [`start_blocked`], except New meeting may generate and close a paused native meeting.
+pub(in crate::ui) fn new_meeting_blocked(s: &State) -> Option<&'static str> {
+    let allow_paused_native = s.native_paused() && super::live::paused_live_id(s).is_some();
+    let reason = super::updates::listener_start_blocked(s).or_else(|| {
+        native_start_block_reason_with(
+            s,
+            sidenote::recorder::native_availability(),
+            allow_paused_native,
+        )
+    });
     s.hex.connection.log_blocked(reason);
     reason
 }
@@ -2980,9 +2998,17 @@ fn native_start_block_reason(
     s: &State,
     availability: sidenote_recorder::Availability,
 ) -> Option<&'static str> {
+    native_start_block_reason_with(s, availability, false)
+}
+
+fn native_start_block_reason_with(
+    s: &State,
+    availability: sidenote_recorder::Availability,
+    allow_paused_native: bool,
+) -> Option<&'static str> {
     if s.hex_stop_pending() {
         Some(WAIT_FOR_STOP)
-    } else if s.native_recording_active() {
+    } else if s.native_recording_active() && !allow_paused_native {
         Some("Already recording")
     } else if s.hex.record_busy {
         Some("Working")
@@ -3898,10 +3924,12 @@ pub(super) mod notes_stop_tests {
             (recorder_color(restart, p), restart.label().into())
         );
         assert_eq!(page_note(&s).as_deref(), Some(restart.guidance()));
-        assert_eq!(
-            start_block_reason(&s),
-            Some(crate::ui::updates::LISTENER_DOWN)
-        );
+        let start_reason = if cfg!(target_os = "linux") {
+            LINUX_OFF
+        } else {
+            crate::ui::updates::LISTENER_DOWN
+        };
+        assert_eq!(start_block_reason(&s), Some(start_reason));
         assert_eq!(stop_blocked(&s), Some(restart.guidance()));
     }
 
@@ -3919,7 +3947,9 @@ pub(super) mod notes_stop_tests {
 
     #[test]
     fn listener_down_follows_the_self_heal_budget() {
-        use crate::ui::updates::{LISTENER_DOWN, LISTENER_HEAL_STARTING, listener_start_blocked};
+        use crate::ui::updates::{
+            LISTENER_DOWN, LISTENER_HEAL_STARTING, listener_start_blocked_for_platform,
+        };
         let restart = if cfg!(target_os = "linux") {
             RecorderState::NeedsAttention(RecorderAction::Unavailable)
         } else {
@@ -3933,20 +3963,32 @@ pub(super) mod notes_stop_tests {
         let mut s = recorder_fixture();
         set_listener_ready(&mut s, false);
         assert_eq!(recorder_state(&s), restart, "the heal never started");
-        assert_eq!(listener_start_blocked(&s), Some(LISTENER_DOWN));
+        assert_eq!(
+            listener_start_blocked_for_platform(&s, false),
+            Some(LISTENER_DOWN)
+        );
         s.updates.arm_listener_heal_for_tests();
         assert_eq!(recorder_state(&s), healing, "the heal is armed");
-        assert_eq!(listener_start_blocked(&s), Some(LISTENER_HEAL_STARTING));
+        assert_eq!(
+            listener_start_blocked_for_platform(&s, false),
+            Some(LISTENER_HEAL_STARTING)
+        );
         s.updates.spend_listener_heal_for_tests(true);
         assert_eq!(
             recorder_state(&s),
             healing,
             "the final automatic retry is still in flight"
         );
-        assert_eq!(listener_start_blocked(&s), Some(LISTENER_HEAL_STARTING));
+        assert_eq!(
+            listener_start_blocked_for_platform(&s, false),
+            Some(LISTENER_HEAL_STARTING)
+        );
         s.updates.spend_listener_heal_for_tests(false);
         assert_eq!(recorder_state(&s), restart, "the budget is spent");
-        assert_eq!(listener_start_blocked(&s), Some(LISTENER_DOWN));
+        assert_eq!(
+            listener_start_blocked_for_platform(&s, false),
+            Some(LISTENER_DOWN)
+        );
     }
 
     #[test]
@@ -4073,10 +4115,7 @@ pub(super) mod notes_stop_tests {
         assert_eq!(state.action_label(), None);
         assert_eq!(indicator(&s, p), (p.warn, LINUX_OFF.into()));
         assert_eq!(page_note(&s).as_deref(), Some(LINUX_OFF));
-        assert_eq!(
-            start_block_reason(&s),
-            Some(crate::ui::updates::LISTENER_DOWN)
-        );
+        assert_eq!(start_block_reason(&s), Some(LINUX_OFF));
         assert_eq!(stop_blocked(&s), Some(LINUX_OFF));
     }
 
