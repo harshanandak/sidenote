@@ -611,6 +611,8 @@
 
   "src/ui/mcp_connect.rs": "32d6578dcff6bc56acab4ee26112c89174dca7c5f38f3ab89460a4142928f6a9",
 
+  "src/ui/meeting/reading.rs": "33c670ce98cc3b1d3409b5d9f6852fcbfb994446526d3dc1f0304a6d1b31c0b4",
+
   "src/ui/meeting/speaker_names.rs": "413776ed7201f321261543a14f79988419a2ff776e5770b3876fae5cf2a1691f",
 
   "src/ui/meeting/transcribe_again.rs": "042d7dc17e74c81f2cc8d338f87a3362b9df36f9e8be3686da873fedbc974579",
