@@ -1085,13 +1085,6 @@ impl Session {
         read_only: bool,
         use_preview: bool,
     ) -> io::Result<Self> {
-        let mut session = Self::open_raw(root, store, read_only, use_preview)?;
-        if !super::file_reads::refreshing() || !use_preview {
-            session.import_legacy()?;
-        }
-        Ok(session)
-    }
-    fn open_raw(root: &Path, store: &str, read_only: bool, use_preview: bool) -> io::Result<Self> {
         if !supported(store) {
             return Err(invalid("Unsupported shared store"));
         }
@@ -1129,7 +1122,7 @@ impl Session {
         } else {
             None
         };
-        let session = Self {
+        let mut session = Self {
             root: root.to_owned(),
             store: store.into(),
             own,
@@ -1143,6 +1136,9 @@ impl Session {
             return Err(invalid(
                 "Own journal is unreadable; refusing to edit or import",
             ));
+        }
+        if !super::file_reads::refreshing() || !use_preview {
+            session.import_legacy()?;
         }
         Ok(session)
     }
@@ -1165,34 +1161,7 @@ impl Session {
             return Ok(());
         }
         let _trust_lock = super::workspace_trust::trust_lock(&self.root)?;
-        self.publish_as_locked(id, changes, sources, false)?;
-        drop(_trust_lock);
-        if self.compact_journals().is_err() {
-            self.view
-                .warnings
-                .push("Could not compact device journals; original files were retained".into());
-        }
-        fence_local_mutation();
-        Ok(())
-    }
-    fn publish_as_locked(
-        &mut self,
-        id: String,
-        changes: Vec<Change>,
-        sources: BTreeSet<String>,
-        force_v2: bool,
-    ) -> io::Result<()> {
-        if self.read_only {
-            return Err(invalid("Cannot publish a read-only state view"));
-        }
-        if changes.is_empty() && sources.is_empty() {
-            return Ok(());
-        }
-        let trust = if force_v2 {
-            None
-        } else {
-            super::workspace_trust::load_if_enrolled(&self.root)?
-        };
+        let trust = super::workspace_trust::load_if_enrolled(&self.root)?;
         let mut j = Journal {
             version: if trust.is_some() { 3 } else { 2 },
             workspace_id: trust.as_ref().map(|t| t.workspace_id()),
@@ -1254,6 +1223,13 @@ impl Session {
             bytes: bytes.len() as u64,
         });
         self.view.merge(&j);
+        drop(_trust_lock);
+        if self.compact_journals().is_err() {
+            self.view
+                .warnings
+                .push("Could not compact device journals; original files were retained".into());
+        }
+        fence_local_mutation();
         Ok(())
     }
     /// Turning the relay preview off requires the exact files saved when it was turned on.
@@ -1305,9 +1281,6 @@ impl Session {
         Ok(now)
     }
     fn import_legacy(&mut self) -> io::Result<()> {
-        self.import_legacy_with_lock(false)
-    }
-    fn import_legacy_with_lock(&mut self, trust_held: bool) -> io::Result<()> {
         for path in legacy_sources(&self.root, &self.store)? {
             let bytes = match read_optional(&path) {
                 Ok(Some(bytes)) => bytes,
@@ -1461,11 +1434,7 @@ impl Session {
                     sources,
                     ..
                 } = journal;
-                if trust_held {
-                    self.publish_as_locked(id, changes, sources, true)?;
-                } else {
-                    self.publish_as(id, changes, sources)?;
-                }
+                self.publish_as(id, changes, sources)?;
             }
         }
         Ok(())
@@ -1730,8 +1699,9 @@ pub(super) fn has_pending_legacy_imports(root: &Path, own: &str) -> io::Result<b
     }
     Ok(false)
 }
-/// Completes any started legacy migration as v2 while the caller already holds the trust lock.
-pub(super) fn finish_pending_legacy_imports_locked(root: &Path, own: &str) -> io::Result<()> {
+/// Completes any started legacy migration through ordinary sessions in store-then-trust lock order.
+/// Callers must NOT hold the trust lock when calling this function.
+pub(super) fn finish_pending_legacy_imports(root: &Path, own: &str) -> io::Result<()> {
     for (store, sources) in collect_migration_sources(root, own)? {
         let view = read_view(root, &store, own)?;
         if sources
@@ -1740,8 +1710,7 @@ pub(super) fn finish_pending_legacy_imports_locked(root: &Path, own: &str) -> io
         {
             continue;
         }
-        let mut session = Session::open_raw(root, &store, false, false)?;
-        session.import_legacy_with_lock(true)?;
+        let _ = Session::open_mode_preview(root, &store, false, false)?;
     }
     Ok(())
 }
@@ -5095,6 +5064,59 @@ mod tests {
                 .join(&joiner_id)
                 .join(hash(b"all.json"))
                 .exists()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn enroll_completes_with_concurrent_store_writer_without_lock_inversion() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let own = DeviceSettings::load_in(root.path())?.id;
+        let checked: Vec<String> = (0..10_001)
+            .map(|index| format!("concurrent-enroll-{index}"))
+            .collect();
+        fs::write(
+            root.path().join("all.json"),
+            serde_json::to_vec(&json!({ "checked": checked }))?,
+        )?;
+        super::super::store_io::publish_fault::arm();
+        assert!(prepare(root.path(), "all.json").is_err());
+
+        let lock_path = root
+            .path()
+            .join("local/locks")
+            .join(format!("{}.lock", hash(b"all.json")));
+        let writer_root = root.path().to_path_buf();
+        let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+        let writer = std::thread::spawn(move || -> io::Result<()> {
+            let store_lock = store_io::lock(&lock_path)?;
+            locked_tx
+                .send(())
+                .map_err(|_| invalid("Lock signal failed"))?;
+            std::thread::sleep(std::time::Duration::from_millis(80));
+            let trust_lock = super::super::workspace_trust::trust_lock(&writer_root)?;
+            drop(trust_lock);
+            drop(store_lock);
+            Ok(())
+        });
+        locked_rx
+            .recv()
+            .map_err(|_| invalid("Writer failed to acquire store lock"))?;
+        let enroll_res = super::super::workspace_trust::enroll(root.path());
+        writer
+            .join()
+            .map_err(|_| invalid("Writer thread panicked"))??;
+        match enroll_res {
+            Ok(_) => {
+                assert!(super::super::workspace_trust::is_enrolled(root.path())?);
+            }
+            Err(err) => {
+                assert_eq!(err.kind(), io::ErrorKind::WouldBlock, "{err}");
+            }
+        }
+        assert!(
+            !own_journal_paths(root.path(), &own, "all.json").is_empty(),
+            "pending chunk preserved"
         );
         Ok(())
     }

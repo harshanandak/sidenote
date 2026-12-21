@@ -518,13 +518,12 @@ fn clear_staging(root: &Path) {
 }
 
 fn activate_enrollment(root: &Path, file: &TrustFile, protected: &[u8]) -> io::Result<()> {
-    super::sync_state::finish_pending_legacy_imports_locked(root, &file.local_device_id).map_err(
-        |err| {
-            invalid(&format!(
-                "Could not complete pending legacy import before enrollment: {err}"
-            ))
-        },
-    )?;
+    if super::sync_state::has_pending_legacy_imports(root, &file.local_device_id)? {
+        return Err(io::Error::new(
+            io::ErrorKind::WouldBlock,
+            "A legacy import is still pending; retry enrollment",
+        ));
+    }
     clear_staging(root);
     let trust_bytes = file.encoded()?;
     let staged_identity = root.join(STAGED_IDENTITY_PATH);
@@ -655,16 +654,22 @@ pub fn scan_v2_pins(root: &Path) -> io::Result<BTreeMap<String, String>> {
 
 /// Opts this installation into a new unique workspace UUID with a signed roster and protected key.
 pub fn enroll(root: &Path) -> io::Result<Id<Workspace>> {
-    let _lock = trust_lock(root)?;
-    if is_enrolled(root)? {
-        return Err(invalid("Workspace trust is already enrolled"));
-    }
     let settings = DeviceSettings::load_in(root)?;
-    super::sync_state::finish_pending_legacy_imports_locked(root, &settings.id).map_err(|err| {
+    super::sync_state::finish_pending_legacy_imports(root, &settings.id).map_err(|err| {
         invalid(&format!(
             "Could not complete pending legacy import before enrollment: {err}"
         ))
     })?;
+    let _lock = trust_lock(root)?;
+    if is_enrolled(root)? {
+        return Err(invalid("Workspace trust is already enrolled"));
+    }
+    if super::sync_state::has_pending_legacy_imports(root, &settings.id)? {
+        return Err(io::Error::new(
+            io::ErrorKind::WouldBlock,
+            "A pending legacy import appeared during enrollment; retry enrollment",
+        ));
+    }
     let workspace_id = Id::<Workspace>::new_v7();
     let identity = Identity::generate();
     let protected = identity
