@@ -478,6 +478,16 @@ pub(super) fn publish(path: &Path, bytes: &[u8]) -> io::Result<()> {
     publish_artifact(path, bytes, false, false).map(drop)
 }
 
+#[cfg(unix)]
+pub(crate) fn sync_parent(path: &Path) -> io::Result<()> {
+    fs::File::open(path.parent().ok_or(io::ErrorKind::InvalidInput)?)?.sync_all()
+}
+
+#[cfg(not(unix))]
+pub(crate) fn sync_parent(_path: &Path) -> io::Result<()> {
+    Ok(())
+}
+
 pub(super) fn publish_artifact(
     path: &Path,
     bytes: &[u8],
@@ -550,6 +560,16 @@ pub(super) mod publish_fault {
         FAULT.set(Some(Fault::BeforeLink));
     }
     fn targeted(path: &Path) -> bool {
+        let retained_blob = path.extension().is_some_and(|name| name == "blob")
+            && path.parent().and_then(Path::parent).is_some_and(|dir| {
+                dir.file_name().is_some_and(|name| name == "retained-v1")
+                    && dir
+                        .parent()
+                        .is_some_and(|state| state.file_name().is_some_and(|name| name == "state"))
+            });
+        if retained_blob {
+            return true;
+        }
         if path.extension().is_none_or(|name| name != "json") {
             return false;
         }

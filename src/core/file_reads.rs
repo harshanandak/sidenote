@@ -27,7 +27,26 @@ pub(crate) struct Cache {
     stats: Stats,
     failed: Vec<PathBuf>,
 }
-thread_local! {static CACHE:RefCell<Option<Cache>>=const {RefCell::new(None)};}
+thread_local! {
+    static CACHE: RefCell<Option<Cache>> = const { RefCell::new(None) };
+    static UNCACHED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+/// Bypasses the refresh cache on this thread until dropped.
+pub(crate) struct Uncached(std::marker::PhantomData<std::rc::Rc<()>>);
+impl Uncached {
+    pub(crate) fn begin() -> Self {
+        UNCACHED.with(|depth| depth.set(depth.get() + 1));
+        Self(Default::default())
+    }
+}
+impl Drop for Uncached {
+    fn drop(&mut self) {
+        UNCACHED.with(|depth| depth.set(depth.get().saturating_sub(1)));
+    }
+}
+fn uncached() -> bool {
+    UNCACHED.with(|depth| depth.get() > 0)
+}
 pub struct Scope(std::marker::PhantomData<std::rc::Rc<()>>);
 impl Scope {
     pub fn begin() -> Self {
@@ -171,6 +190,9 @@ pub(crate) fn read_fresh(path: &Path, cap: u64) -> io::Result<Arc<[u8]>> {
 }
 
 pub fn read(path: &Path, cap: u64) -> io::Result<Arc<[u8]>> {
+    if uncached() {
+        return read_fresh(path, cap);
+    }
     if let Some(cached) =
         CACHE.with(|c| c.borrow().as_ref().and_then(|c| c.files.get(path).cloned()))
     {
@@ -236,8 +258,10 @@ pub(super) fn forget(path: &Path) {
 /// List a folder. When an entry disappears meanwhile, start again, because its replacement may be
 /// absent from this listing. Every restart needs another missing name, so this always ends.
 pub fn entries(path: &Path) -> io::Result<Vec<Arc<fs::DirEntry>>> {
-    if let Some(cached) =
-        CACHE.with(|c| c.borrow().as_ref().and_then(|c| c.dirs.get(path).cloned()))
+    let uncached = uncached();
+    if !uncached
+        && let Some(cached) =
+            CACHE.with(|c| c.borrow().as_ref().and_then(|c| c.dirs.get(path).cloned()))
     {
         return Ok(cached);
     }
@@ -281,13 +305,18 @@ pub fn entries(path: &Path) -> io::Result<Vec<Arc<fs::DirEntry>>> {
         Ok(out)
     })();
     match &result {
-        Ok(out) => CACHE.with(|c| {
-            if let Some(c) = c.borrow_mut().as_mut() {
-                c.stats.entries += out.len();
-                c.dirs.insert(path.into(), out.clone());
+        Ok(out) => {
+            if !uncached {
+                CACHE.with(|c| {
+                    if let Some(c) = c.borrow_mut().as_mut() {
+                        c.stats.entries += out.len();
+                        c.dirs.insert(path.into(), out.clone());
+                    }
+                });
             }
-        }),
-        Err(e) => error(path, e),
+        }
+        Err(e) if !uncached => error(path, e),
+        Err(_) => {}
     }
     result
 }
