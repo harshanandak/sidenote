@@ -321,12 +321,25 @@ pub(super) fn org_query<'a>(
 }
 
 impl State {
+    fn reload_orgs(&mut self) {
+        match OrgsSnapshot::load(&self.store.root) {
+            Ok(orgs) => {
+                self.orgs = orgs;
+                self.resolve_selected_org();
+                self.companies.org_read_error = false;
+            }
+            Err(_) => self.companies.org_read_error = true,
+        }
+    }
     pub fn open_company(&mut self, id: Option<String>) {
         if !self.config.features.people {
             return;
         }
         self.go_home();
         self.companies.reload(&self.store.root);
+        if !self.companies.read_error && self.orgs.orgs.is_empty() {
+            self.reload_orgs();
+        }
         self.migrate_orgs();
         self.show_company(id);
     }
@@ -335,6 +348,9 @@ impl State {
             self.request_refresh();
         }
         self.companies.reload(&self.store.root);
+        if !self.companies.read_error {
+            self.reload_orgs();
+        }
         self.companies.migrating = false;
         self.migrate_orgs();
         if self.companies.open
@@ -1980,6 +1996,57 @@ mod tests {
         rt.frame(0.0);
         assert!(!shows(&rt, "Saving changes..."));
         assert!(shows(&rt, "Cedar"));
+    }
+
+    #[test]
+    fn ui_created_company_reappears_when_directory_reopens_from_the_same_data_dir() {
+        let root = tempfile::tempdir().unwrap();
+        let mut rt = directory(root.path());
+        tap(&mut rt, "company-add");
+        rt.update(|s, _| {
+            s.companies.name = TextEdit::new("QA Org");
+            s.companies.domains = TextEdit::new("qa.example");
+        });
+        tap(&mut rt, "company-save");
+        drain(&mut rt);
+        assert!(shows(&rt, "QA Org"));
+        drop(rt);
+
+        let restarted = directory(root.path());
+        assert!(shows(&restarted, "QA Org"));
+    }
+
+    #[test]
+    fn retry_company_read_reconciles_selected_company_after_on_disk_merge() {
+        let root = tempfile::tempdir().unwrap();
+        let store = core::TaskStore::new(root.path().to_path_buf());
+        store
+            .update_org("gone", |o| o.name = "Gone".into())
+            .unwrap();
+        store
+            .update_org("keep", |o| o.name = "Keep".into())
+            .unwrap();
+        store
+            .update_org("other", |o| o.name = "Other".into())
+            .unwrap();
+        let mut rt = directory(root.path());
+        rt.update(|s, _| {
+            s.orgs = store.orgs_snapshot().unwrap();
+            s.companies.open = true;
+            s.companies.selected = Some("gone".into());
+        });
+        store.merge_orgs("gone", "keep").unwrap();
+        rt.update(|s, _| {
+            s.retry_company_read();
+            assert_eq!(s.companies.selected.as_deref(), Some("keep"));
+            assert_eq!(s.ask_key(), core::company_ask_key("keep"));
+            s.companies.merging = true;
+        });
+        rt.frame(0.0);
+        assert!(rt.find("company-merge-dialog").is_some());
+        assert!(rt.find("company-merge-target-keep").is_none());
+        assert!(rt.find("company-merge-target-gone").is_none());
+        assert!(rt.find("company-merge-target-other").is_some());
     }
 
     #[test]
