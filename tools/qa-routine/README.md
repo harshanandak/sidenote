@@ -26,9 +26,11 @@ temporary workspace (`HOME`, `XDG_*`, `APPDATA`, `LOCALAPPDATA`, `--data-dir`,
     --target x86_64-unknown-linux-gnu --features dev,rune/tooling --bin sidenote
   ```
 
-  Verify tooling before running the suite: `sidenote --list-scenes` must print
-  `settings-general` and exit. Without `rune/tooling`, `--snap`/`--tree` are not
-  active and a release binary keeps running as the ordinary desktop app.
+  Verify tooling before running the suite with the binary this build produced:
+  `target/x86_64-unknown-linux-gnu/release/sidenote --list-scenes` must print
+  `settings-general` and exit. Do not substitute a `sidenote` found on `PATH`.
+  Without `rune/tooling`, `--snap`/`--tree` are not active and a release binary
+  keeps running as the ordinary desktop app.
 - Linux full mode additionally needs `xvfb-run`, `xdotool`, and `scrot` for the
   mandatory live desktop pass.
 
@@ -38,7 +40,7 @@ temporary workspace (`HOME`, `XDG_*`, `APPDATA`, `LOCALAPPDATA`, `--data-dir`,
 python3 tools/qa-routine/run.py --exe /path/to/sidenote
 xvfb-run -a -s "-screen 0 1920x1200x24" \
   python3 tools/qa-routine/run.py --mode full --deadline 10800 \
-  --exe /path/to/sidenote --gallery /path/to/qa-gallery
+  --exe target/x86_64-unknown-linux-gnu/release/sidenote --gallery /path/to/qa-gallery
 ```
 
 The default `short` mode is the CI core pass and stops at the first failed assertion.

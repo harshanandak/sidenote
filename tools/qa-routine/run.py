@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import http.client
+from collections.abc import Callable
 import json
 import math
 import os
@@ -69,6 +70,29 @@ SETTINGS_PAGE_NAMES = (
     "Updates",
     "Diagnostics",
 )
+
+SETTINGS_PAGE_CONTENT = {
+    "General": ("notes-identity",),
+    "Meetings": ("recorder-microphone-row",),
+    "Prompt library": ("prompt-list",),
+    "Experimental features": ("feature-People",),
+    "Tasks": ("work-tasks-layout",),
+    "Models and agents": ("ask-agent-row",),
+    "Connected apps": ("mcp-connect",),
+    "Recording": ("recorder-microphone-row",),
+    "Appearance and startup": ("sidenote-theme-mode",),
+    "Sync": ("this-pc-name",),
+    "Privacy and data": ("notes-privacy",),
+    "Updates": ("updates-section", "updates-unavailable"),
+    "Diagnostics": ("response-times",),
+}
+
+SETTINGS_TAB_CONTENT = {
+    ("Meetings", 1): ("notes-options",),
+    ("Meetings", 2): ("feature-Daily check",),
+    ("Meetings", 3): ("meeting-engine",),
+    ("Models and agents", 1): ("speech-models",),
+}
 
 FIXTURE_SCENES = (
     ("home-open", 900),
@@ -350,21 +374,24 @@ def png_pixel_variance(path: Path) -> float:
     pos = 8
     width = height = bit_depth = color_type = interlace = None
     compressed = bytearray()
-    while pos + 8 <= len(data):
-        length, kind = struct.unpack(">I4s", data[pos:pos + 8])
-        payload = data[pos + 8:pos + 8 + length]
-        pos += 12 + length
-        if kind == b"IHDR":
-            width, height, bit_depth, color_type, _, _, interlace = struct.unpack(">IIBBBBB", payload)
-        elif kind == b"IDAT":
-            compressed.extend(payload)
-        elif kind == b"IEND":
-            break
-    channels = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}.get(color_type)
-    if not width or not height or bit_depth != 8 or interlace != 0 or channels is None:
-        raise ValueError(f"unsupported PNG format width={width} height={height} depth={bit_depth} color={color_type} interlace={interlace}")
-    stride = width * channels
-    raw = zlib.decompress(bytes(compressed))
+    try:
+        while pos + 8 <= len(data):
+            length, kind = struct.unpack(">I4s", data[pos:pos + 8])
+            payload = data[pos + 8:pos + 8 + length]
+            pos += 12 + length
+            if kind == b"IHDR":
+                width, height, bit_depth, color_type, _, _, interlace = struct.unpack(">IIBBBBB", payload)
+            elif kind == b"IDAT":
+                compressed.extend(payload)
+            elif kind == b"IEND":
+                break
+        channels = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}.get(color_type)
+        if not width or not height or bit_depth != 8 or interlace != 0 or channels is None:
+            raise ValueError(f"unsupported PNG format width={width} height={height} depth={bit_depth} color={color_type} interlace={interlace}")
+        stride = width * channels
+        raw = zlib.decompress(bytes(compressed))
+    except (struct.error, zlib.error) as exc:
+        raise ValueError(f"invalid PNG data: {exc}") from exc
     if len(raw) < (stride + 1) * height:
         raise ValueError("truncated PNG scanlines")
     previous = bytearray(stride)
@@ -420,14 +447,15 @@ def gallery_tree_payload(path: Path) -> dict[str, Any]:
     return payload if isinstance(payload, dict) else {}
 
 
-def artifact_validation_result(png: Path) -> tuple[bool, str | None]:
+def artifact_validation_result(png: Path) -> tuple[bool, str | None, bool]:
+    """Return (failed, reason, validated); unvalidated captures are never coverage."""
     validation_path = png.with_suffix(".validation")
     if validation_path.is_file():
         try:
             payload = json.loads(validation_path.read_text(encoding="utf-8"))
             if isinstance(payload, dict) and isinstance(payload.get("failed_attempt"), bool):
                 reason = payload.get("reason")
-                return payload["failed_attempt"], reason if isinstance(reason, str) else None
+                return payload["failed_attempt"], reason if isinstance(reason, str) else None, True
         except (OSError, json.JSONDecodeError):
             pass
     tree_path = png.with_suffix(".json")
@@ -437,10 +465,10 @@ def artifact_validation_result(png: Path) -> tuple[bool, str | None]:
             capture = payload.get("capture") if isinstance(payload, dict) else None
             if isinstance(capture, dict) and isinstance(capture.get("failed_attempt"), bool):
                 reason = capture.get("validation_error")
-                return capture["failed_attempt"], reason if isinstance(reason, str) else None
+                return capture["failed_attempt"], reason if isinstance(reason, str) else None, True
         except (OSError, json.JSONDecodeError):
             pass
-    return False, None
+    return False, None, False
 
 
 def strip_failed_suffix(base: str) -> str:
@@ -528,64 +556,143 @@ def write_gallery_index(gallery: Path, entries: list[dict[str, Any]], counts: di
     (gallery / "index.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
-def publish_gallery(gallery: Path, tmp_root: Path) -> tuple[int, dict[str, dict[str, int]]]:
+GALLERY_FILES_MANIFEST = "gallery-files.json"
+GALLERY_GENERATED_BASENAMES = {
+    "gallery-manifest.jsonl",
+    "coverage-counts.json",
+    "index.md",
+    GALLERY_FILES_MANIFEST,
+}
+
+
+def gallery_check_failures(checks: dict[str, Any]) -> list[str]:
+    failures = []
+    for name, value in checks.items():
+        if isinstance(value, str) and value.startswith("fail"):
+            failures.append(f"{name} {value}")
+    return failures
+
+
+def gallery_owned_files(gallery: Path) -> set[str]:
+    """Files known to be generated by an earlier publication; never operator files."""
+    owned = set(GALLERY_GENERATED_BASENAMES)
+    state_path = gallery / GALLERY_FILES_MANIFEST
+    if state_path.is_file():
+        try:
+            payload = json.loads(state_path.read_text(encoding="utf-8"))
+            files = payload.get("files") if isinstance(payload, dict) else None
+            if isinstance(files, list):
+                owned.update(name for name in files if isinstance(name, str) and Path(name).name == name)
+        except (OSError, json.JSONDecodeError):
+            pass
+    legacy_manifest = gallery / "gallery-manifest.jsonl"
+    if legacy_manifest.is_file():
+        try:
+            for line in legacy_manifest.read_text(encoding="utf-8").splitlines():
+                try:
+                    entry = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                png = entry.get("png") if isinstance(entry, dict) else None
+                if isinstance(png, str) and Path(png).name == png:
+                    owned.add(png)
+                    owned.update(f"{Path(png).stem}{suffix}" for suffix in (".log", ".json", ".variance", ".kind", ".validation"))
+        except OSError:
+            pass
+    return owned
+
+
+def commit_gallery_stage(gallery: Path, stage: Path) -> None:
+    """Move a complete staged inventory in without ever emptying the existing gallery."""
+    gallery.mkdir(parents=True, exist_ok=True)
+    staged = {path.name for path in stage.iterdir() if path.is_file()}
+    for source in sorted(stage.iterdir()):
+        if source.is_file() and source.name != GALLERY_FILES_MANIFEST:
+            shutil.copy2(source, gallery / source.name)
+    stale = gallery_owned_files(gallery) - staged
+    for name in sorted(stale):
+        target = gallery / name
+        if target.is_file() or target.is_symlink():
+            target.unlink()
+    shutil.copy2(stage / GALLERY_FILES_MANIFEST, gallery / GALLERY_FILES_MANIFEST)
+
+
+def publish_gallery(gallery: Path, tmp_root: Path) -> tuple[int, dict[str, dict[str, int]], list[dict[str, str]]]:
     artifacts_dir = tmp_root / "artifacts"
     counts: dict[str, dict[str, int]] = {"desktop": {}, "headless": {}, "fixture": {}}
+    validation_failures: list[dict[str, str]] = []
     if not artifacts_dir.is_dir():
-        return 0, counts
-    gallery.mkdir(parents=True, exist_ok=True)
-    count = 0
-    entries: list[dict[str, Any]] = []
-    copied_logs: set[str] = set()
-    manifest = (gallery / "gallery-manifest.jsonl").open("w", encoding="utf-8")
-    with manifest:
-        for png in sorted(artifacts_dir.glob("*.png")):
-            kind_file = png.with_suffix(".kind")
-            kind = kind_file.read_text(encoding="utf-8").strip() if kind_file.is_file() else ("fixture" if png.stem.startswith("fx_") else "headless")
-            if kind not in {"desktop", "headless", "fixture"}:
-                raise ValueError(f"unknown evidence kind {kind!r} for {png.name}")
-            base = gallery_base(png.stem)
-            failed_attempt, validation_reason = artifact_validation_result(png)
-            coverage_base = strip_failed_suffix(base)
-            target = gallery / (f"{coverage_base}-{kind}-FAILED.png" if failed_attempt else f"{coverage_base}-{kind}.png")
-            shutil.copy2(png, target)
-            for suffix in (".log", ".json", ".variance", ".kind", ".validation"):
-                source = png.with_suffix(suffix)
-                if source.is_file():
-                    shutil.copy2(source, target.with_suffix(suffix))
-                    if suffix == ".log":
-                        copied_logs.add(str(source))
-            variance_file = png.with_suffix(".variance")
-            variance = float(variance_file.read_text(encoding="utf-8")) if variance_file.is_file() else png_pixel_variance(target)
-            area = coverage_base.split("-", 1)[0]
-            if not failed_attempt:
-                counts[kind][area] = counts[kind].get(area, 0) + 1
-            entry = {
-                "step": png.stem,
-                "area": area,
-                "kind": kind,
-                "png": target.name,
-                "bytes": target.stat().st_size,
-                "pixel_variance": round(variance, 3),
-                "failed_attempt": failed_attempt,
-                "validation_error": validation_reason,
-                "checks": gallery_check_result(target, variance),
-            }
-            entries.append(entry)
-            manifest.write(json.dumps(entry, separators=(",", ":")) + "\n")
-            count += 1
-    for log in sorted(artifacts_dir.glob("*.log")):
-        if str(log) not in copied_logs:
-            shutil.copy2(log, gallery / log.name)
-    for target_name, source in (
-        ("sidenote-app.log", tmp_root / "data" / "sidenote.log"),
-        ("serve-sidenote-app.log", tmp_root / "serve" / "data" / "sidenote.log"),
-    ):
-        if source.is_file():
-            shutil.copy2(source, gallery / target_name)
-    (gallery / "coverage-counts.json").write_text(json.dumps(counts, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    write_gallery_index(gallery, entries, counts)
-    return count, counts
+        return 0, counts, validation_failures
+    gallery.parent.mkdir(parents=True, exist_ok=True)
+    stage = Path(tempfile.mkdtemp(prefix=f".{gallery.name}-staging-", dir=str(gallery.parent)))
+    try:
+        count = 0
+        entries: list[dict[str, Any]] = []
+        copied_logs: set[str] = set()
+        manifest = (stage / "gallery-manifest.jsonl").open("w", encoding="utf-8")
+        with manifest:
+            for png in sorted(artifacts_dir.glob("*.png")):
+                kind_file = png.with_suffix(".kind")
+                kind = kind_file.read_text(encoding="utf-8").strip() if kind_file.is_file() else ("fixture" if png.stem.startswith("fx_") else "headless")
+                if kind not in {"desktop", "headless", "fixture"}:
+                    raise ValueError(f"unknown evidence kind {kind!r} for {png.name}")
+                base = gallery_base(png.stem)
+                validation_failed, validation_reason, validated = artifact_validation_result(png)
+                variance_file = png.with_suffix(".variance")
+                variance = float(variance_file.read_text(encoding="utf-8")) if variance_file.is_file() else png_pixel_variance(png)
+                checks = gallery_check_result(png, variance)
+                check_failures = gallery_check_failures(checks)
+                publication_issues = []
+                if not validated:
+                    publication_issues.append("missing positive capture validation")
+                publication_issues.extend(check_failures)
+                failed_attempt = validation_failed or bool(publication_issues)
+                if publication_issues:
+                    validation_reason = "; ".join(part for part in [validation_reason, *publication_issues] if part)
+                    validation_failures.append({"step": png.stem, "reason": validation_reason or "gallery validation failed"})
+                coverage_base = strip_failed_suffix(base)
+                target = stage / (f"{coverage_base}-{kind}-FAILED.png" if failed_attempt else f"{coverage_base}-{kind}.png")
+                shutil.copy2(png, target)
+                for suffix in (".log", ".json", ".variance", ".kind", ".validation"):
+                    source = png.with_suffix(suffix)
+                    if source.is_file():
+                        shutil.copy2(source, target.with_suffix(suffix))
+                        if suffix == ".log":
+                            copied_logs.add(str(source))
+                area = coverage_base.split("-", 1)[0]
+                if not failed_attempt:
+                    counts[kind][area] = counts[kind].get(area, 0) + 1
+                entry = {
+                    "step": png.stem,
+                    "area": area,
+                    "kind": kind,
+                    "png": target.name,
+                    "bytes": target.stat().st_size,
+                    "pixel_variance": round(variance, 3),
+                    "failed_attempt": failed_attempt,
+                    "validation_error": validation_reason,
+                    "checks": checks,
+                }
+                entries.append(entry)
+                manifest.write(json.dumps(entry, separators=(",", ":")) + "\n")
+                count += 1
+        for log in sorted(artifacts_dir.glob("*.log")):
+            if str(log) not in copied_logs:
+                shutil.copy2(log, stage / log.name)
+        for target_name, source in (
+            ("sidenote-app.log", tmp_root / "data" / "sidenote.log"),
+            ("serve-sidenote-app.log", tmp_root / "serve" / "data" / "sidenote.log"),
+        ):
+            if source.is_file():
+                shutil.copy2(source, stage / target_name)
+        (stage / "coverage-counts.json").write_text(json.dumps(counts, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        write_gallery_index(stage, entries, counts)
+        generated = sorted(path.name for path in stage.iterdir() if path.is_file())
+        (stage / GALLERY_FILES_MANIFEST).write_text(json.dumps({"files": generated + [GALLERY_FILES_MANIFEST]}, indent=2) + "\n", encoding="utf-8")
+        commit_gallery_stage(gallery, stage)
+        return count, counts, validation_failures
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
 
 def load_tree(path: Path) -> dict[str, Any]:
     return json.loads(path.read_text(encoding="utf-8"))
@@ -642,6 +749,30 @@ def live_all_text(tree: dict[str, Any]) -> str:
         if t:
             parts.append(t)
     return "\n".join(parts)
+
+
+def validate_settings_page_tree(tree: dict[str, Any], page: str, content_keys: tuple[str, ...]) -> str | None:
+    title = find_key(tree, "settings-title")
+    if title is None:
+        return "missing settings-title element"
+    actual = title.get("text")
+    if actual != page:
+        return f"settings-title shows {actual!r}, expected active page {page!r}"
+    if content_keys and not any((el := find_key(tree, key)) is not None and is_live_element(el) for key in content_keys):
+        return f"active Settings page {page!r} missing content element (expected one of {', '.join(content_keys)})"
+    return None
+
+
+def validate_settings_tab_tree(tree: dict[str, Any], tab: int, content_keys: tuple[str, ...]) -> str | None:
+    key = f"settings-tab-{tab}"
+    tab_el = find_key(tree, key)
+    if tab_el is None:
+        return f"missing Settings tab {key!r}"
+    if tab_el.get("itemSelected") is not True:
+        return f"Settings tab {key!r} is not the active tab"
+    if content_keys and not any((el := find_key(tree, content_key)) is not None and is_live_element(el) for content_key in content_keys):
+        return f"active Settings tab {key!r} missing content element (expected one of {', '.join(content_keys)})"
+    return None
 
 
 def tree_signature(tree: dict[str, Any]) -> str:
@@ -825,6 +956,8 @@ def run_step(
         raise QaFailure(step, f"invalid tree JSON: {exc}", artifacts=artifacts) from exc
 
     assert_layout_sane(tree, step, artifacts)
+    validation = {"step": step, "failed_attempt": False, "reason": None}
+    snap_path.with_suffix(".validation").write_text(json.dumps(validation, indent=2) + "\n", encoding="utf-8")
     return tree, artifacts, output
 
 
@@ -941,13 +1074,16 @@ def check_serve(exe: str, tmp_root: Path, env: dict[str, str], deadline: float) 
                 time.sleep(0.1)
             if not endpoint_path.is_file():
                 output = log_path.read_text(encoding="utf-8", errors="replace") if log_path.is_file() else ""
-                if proc.poll() is not None and "unavailable in Sidenote Stable" in output:
+                exit_code = proc.poll()
+                if exit_code is not None and "unavailable in Sidenote Stable" in output:
                     result.update(status="skipped", reason="serve is gated out of this Stable binary")
                 else:
-                    result.update(
-                        status="skipped",
-                        reason=f"serve endpoint did not start within {deadline:.1f}s (process exit {proc.poll()})",
-                    )
+                    tail = " ".join(output.strip().split())[-500:] or "<empty>"
+                    if exit_code is None:
+                        detail = f"serve endpoint did not start within {deadline:.1f}s (process still running, exit code none)"
+                    else:
+                        detail = f"serve process exited with code {exit_code} before writing its endpoint"
+                    result.update(status="failed", reason=f"{detail}; stderr tail: {tail}")
                 return result
             endpoint = json.loads(endpoint_path.read_text(encoding="utf-8"))
             address = endpoint.get("address", "")
@@ -956,22 +1092,24 @@ def check_serve(exe: str, tmp_root: Path, env: dict[str, str], deadline: float) 
                 return result
             port = int(address.rsplit(":", 1)[1])
             response_status = None
-            for _ in range(20):
+            while time.monotonic() < deadline_at:
                 try:
-                    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=1)
+                    remaining = deadline_at - time.monotonic()
+                    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=max(0.1, min(1.0, remaining)))
                     connection.request("POST", "/mcp", body="{}", headers={"Content-Type": "application/json"})
                     response_status = connection.getresponse().status
                     connection.close()
                     break
                 except OSError:
-                    time.sleep(0.1)
+                    time.sleep(min(0.1, max(0.0, deadline_at - time.monotonic())))
             if response_status != 401:
                 result.update(status="failed", reason=f"unauthenticated MCP request returned {response_status}, expected 401")
                 return result
             result.update(status="passed", reason=f"loopback endpoint {address} rejects unauthenticated requests with 401")
             return result
     except (OSError, ValueError, json.JSONDecodeError) as exc:
-        result.update(status="skipped", reason=f"serve check could not run: {exc}")
+        exit_code = proc.poll() if proc is not None else None
+        result.update(status="failed", reason=f"serve check could not run (process exit {exit_code}): {exc}")
         return result
     finally:
         if proc is not None and proc.poll() is None:
@@ -996,28 +1134,29 @@ def require_x11_tool(result: subprocess.CompletedProcess[str], step: str, what: 
     return result.stdout
 
 
-def desktop_window_id(proc: subprocess.Popen[str], env: dict[str, str], step: str) -> str:
-    deadline = time.monotonic() + 12.0
+def desktop_window_id(proc: subprocess.Popen[str], env: dict[str, str], step: str, deadline_at: float) -> str:
+    deadline = min(time.monotonic() + 12.0, deadline_at)
     while time.monotonic() < deadline:
         if proc.poll() is not None:
             raise QaFailure(step, f"desktop process exited before a window appeared (code {proc.returncode})", code=1)
+        x11_timeout = max(0.1, min(2.0, deadline - time.monotonic()))
         candidates: list[str] = []
         for args in (
             ["xdotool", "search", "--pid", str(proc.pid)],
             ["xdotool", "search", "--onlyvisible", "--name", "Sidenote"],
             ["xdotool", "search", "--onlyvisible", "--class", "sidenote"],
         ):
-            result = x11_tool(args, env, timeout=2)
+            result = x11_tool(args, env, timeout=x11_timeout)
             if result.returncode == 0:
                 candidates.extend(result.stdout.split())
         for candidate in dict.fromkeys(candidates):
-            name = x11_tool(["xdotool", "getwindowname", candidate], env, timeout=2)
+            name = x11_tool(["xdotool", "getwindowname", candidate], env, timeout=x11_timeout)
             if name.returncode == 0 and "sidenote" in name.stdout.lower():
                 return candidate
         if candidates:
             return candidates[-1]
-        time.sleep(0.2)
-    raise QaFailure(step, "desktop window did not appear within 12s", code=124)
+        time.sleep(min(0.2, max(0.0, deadline - time.monotonic())))
+    raise QaFailure(step, "desktop window did not appear within the remaining deadline budget", code=124)
 
 
 def activate_desktop_window(window_id: str, env: dict[str, str], step: str) -> None:
@@ -1070,29 +1209,29 @@ class InspectClient:
             result = response.get("result")
             return result if isinstance(result, dict) else {}
 
-    def tree(self) -> tuple[dict[str, Any], dict[str, Any]]:
-        result = self.call("tree", timeout=5.0)
+    def tree(self, timeout: float = 5.0) -> tuple[dict[str, Any], dict[str, Any]]:
+        result = self.call("tree", timeout=timeout)
         tree = result.get("tree")
         if not isinstance(tree, dict):
             raise RuntimeError("inspect tree response did not contain a tree object")
         return result, tree
 
     def wait(self, params: dict[str, Any], timeout: float = 3.0) -> dict[str, Any]:
-        return self.call("wait", params, timeout=timeout + 1.0)
+        return self.call("wait", params, timeout=timeout)
 
 
-def connect_inspect(path: Path, proc: subprocess.Popen[str], step: str) -> InspectClient:
-    deadline = time.monotonic() + 12.0
+def connect_inspect(path: Path, proc: subprocess.Popen[str], step: str, deadline_at: float) -> InspectClient:
+    deadline = min(time.monotonic() + 12.0, deadline_at)
     last_error = "not attempted"
     while time.monotonic() < deadline:
         if proc.poll() is not None:
             raise QaFailure(step, f"desktop process exited before inspect socket connected (code {proc.returncode})", code=1)
         try:
             sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            sock.settimeout(2.0)
+            sock.settimeout(max(0.1, min(2.0, deadline - time.monotonic())))
             sock.connect(str(path))
             client = InspectClient(sock)
-            hello = client.call("hello", timeout=3.0)
+            hello = client.call("hello", timeout=max(0.1, min(3.0, deadline - time.monotonic())))
             if hello.get("protocol") != "rune-inspect":
                 client.close()
                 raise QaFailure(step, f"unexpected inspect protocol {hello.get('protocol')!r}")
@@ -1103,8 +1242,8 @@ def connect_inspect(path: Path, proc: subprocess.Popen[str], step: str) -> Inspe
                 sock.close()  # type: ignore[possibly-undefined]
             except Exception:
                 pass
-            time.sleep(0.15)
-    raise QaFailure(step, f"inspect socket did not become ready within 12s: {last_error}", code=124)
+            time.sleep(min(0.15, max(0.0, deadline - time.monotonic())))
+    raise QaFailure(step, f"inspect socket did not become ready within the remaining deadline budget: {last_error}", code=124)
 
 
 def tree_key_is_focused(tree: dict[str, Any], key: str) -> bool:
@@ -1169,6 +1308,8 @@ def run_desktop_pass(exe: str, tmp_root: Path, env: dict[str, str], deadline_at:
     capture_logs: list[Path] = []
     captures = 0
     failed_attempts: list[dict[str, str]] = []
+    if time.monotonic() >= deadline_at:
+        raise QaFailure(step, "total deadline exceeded before live desktop launch", code=124)
     process_log_path = artifacts_dir / "desktop-process.log"
     process_log = process_log_path.open("w", encoding="utf-8")
 
@@ -1186,8 +1327,8 @@ def run_desktop_pass(exe: str, tmp_root: Path, env: dict[str, str], deadline_at:
             text=True,
             start_new_session=(os.name != "nt"),
         )
-        window_id = desktop_window_id(proc, env, step)
-        client = connect_inspect(socket_path, proc, step)
+        window_id = desktop_window_id(proc, env, step, deadline_at)
+        client = connect_inspect(socket_path, proc, step, deadline_at)
 
         def guard() -> None:
             if time.monotonic() >= deadline_at:
@@ -1195,10 +1336,16 @@ def run_desktop_pass(exe: str, tmp_root: Path, env: dict[str, str], deadline_at:
             if proc is None or proc.poll() is not None:
                 raise QaFailure(step, f"desktop process exited during live pass (code {proc.returncode if proc else 'unknown'})")
 
+        def budget(seconds: float) -> float:
+            remaining = deadline_at - time.monotonic()
+            if remaining <= 0:
+                raise QaFailure(step, "total deadline exceeded during live desktop pass", code=124)
+            return max(0.1, min(seconds, remaining))
+
         def inspect_tree() -> tuple[dict[str, Any], dict[str, Any]]:
             guard()
             try:
-                return client.tree() if client else ({}, {})
+                return client.tree(timeout=budget(5.0)) if client else ({}, {})
             except (OSError, RuntimeError) as exc:
                 raise QaFailure(step, f"inspect tree query failed: {exc}") from exc
 
@@ -1229,40 +1376,64 @@ def run_desktop_pass(exe: str, tmp_root: Path, env: dict[str, str], deadline_at:
             guard()
             artifact_name = f"{name}_FAILED" if failed else name
             png = artifacts_dir / f"{artifact_name}.png"
-            result = x11_tool(["scrot", "-z", "-o", "-w", window_id, str(png)], env, timeout=6)
-            require_x11_tool(result, artifact_name, "scrot window capture")
-            if not png.is_file() or png.stat().st_size == 0:
-                raise QaFailure(artifact_name, "scrot did not write a desktop PNG")
-            try:
-                variance = png_pixel_variance(png)
-            except ValueError as exc:
-                raise QaFailure(artifact_name, f"desktop PNG could not be decoded: {exc}") from exc
-            if variance < 0.5:
-                raise QaFailure(artifact_name, f"desktop PNG is blank or nearly blank (pixel variance {variance:.3f})")
-            png.with_suffix(".variance").write_text(f"{variance:.6f}\n", encoding="utf-8")
+            artifacts = {
+                "screenshot": str(png),
+                "tree": str(png.with_suffix(".json")),
+                "log": str(png.with_suffix(".log")),
+            }
+            result = x11_tool(["scrot", "-z", "-o", "-w", window_id, str(png)], env, timeout=budget(6.0))
             png.with_suffix(".kind").write_text("desktop\n", encoding="utf-8")
-            payload = {
-                "capture": {
-                    "kind": "desktop",
-                    "method": "scrot -w X11-window-id",
-                    "window_id": window_id,
-                    "display": env.get("DISPLAY"),
-                    "failed_attempt": failed,
-                    **evidence,
-                },
-                "inspect": tree_meta,
-                "tree": tree,
-            }
-            png.with_suffix(".json").write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
-            validation = {
-                "step": artifact_name,
-                "failed_attempt": failed,
-                "reason": evidence.get("validation_error"),
-            }
-            png.with_suffix(".validation").write_text(json.dumps(validation, indent=2) + "\n", encoding="utf-8")
             log = png.with_suffix(".log")
             log.write_text(f"desktop action: {evidence.get('action', 'capture')}\nscrot stderr: {result.stderr}", encoding="utf-8")
             capture_logs.append(log)
+
+            def write_metadata(capture_error: str | None = None) -> None:
+                validation_error = capture_error or evidence.get("validation_error")
+                failed_attempt = failed or capture_error is not None
+                capture_evidence = dict(evidence)
+                if validation_error:
+                    capture_evidence["validation_error"] = validation_error
+                payload = {
+                    "capture": {
+                        "kind": "desktop",
+                        "method": "scrot -w X11-window-id",
+                        "window_id": window_id,
+                        "display": env.get("DISPLAY"),
+                        "failed_attempt": failed_attempt,
+                        **capture_evidence,
+                    },
+                    "inspect": tree_meta,
+                    "tree": tree,
+                }
+                png.with_suffix(".json").write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+                validation = {
+                    "step": artifact_name,
+                    "failed_attempt": failed_attempt,
+                    "reason": validation_error,
+                }
+                png.with_suffix(".validation").write_text(json.dumps(validation, indent=2) + "\n", encoding="utf-8")
+
+            write_metadata()
+            if result.returncode != 0:
+                reason = f"scrot window capture failed: {result.stderr.strip() or result.stdout.strip()}"
+                write_metadata(reason)
+                raise QaFailure(artifact_name, reason, artifacts=artifacts)
+            if not png.is_file() or png.stat().st_size == 0:
+                reason = "scrot did not write a desktop PNG"
+                write_metadata(reason)
+                raise QaFailure(artifact_name, reason, artifacts=artifacts)
+            try:
+                variance = png_pixel_variance(png)
+            except ValueError as exc:
+                reason = f"desktop PNG could not be decoded: {exc}"
+                write_metadata(reason)
+                raise QaFailure(artifact_name, reason, artifacts=artifacts) from exc
+            if variance < 0.5:
+                reason = f"desktop PNG is blank or nearly blank (pixel variance {variance:.3f})"
+                write_metadata(reason)
+                raise QaFailure(artifact_name, reason, artifacts=artifacts)
+            png.with_suffix(".variance").write_text(f"{variance:.6f}\n", encoding="utf-8")
+            write_metadata()
             if not failed:
                 captures += 1
             return png
@@ -1276,12 +1447,12 @@ def run_desktop_pass(exe: str, tmp_root: Path, env: dict[str, str], deadline_at:
         def validate_destination(keys: tuple[str, ...], texts: tuple[str, ...]) -> tuple[str | None, dict[str, Any], dict[str, Any]]:
             if keys:
                 try:
-                    client.wait({"key": keys[0], "idle": True, "timeout": 2.0}, timeout=2.0)  # type: ignore[union-attr]
+                    client.wait({"key": keys[0], "idle": True, "timeout": budget(2.0)}, timeout=budget(2.0))  # type: ignore[union-attr]
                 except (RuntimeError, OSError):
                     pass
             elif texts:
                 try:
-                    client.wait({"text": texts[0], "idle": True, "timeout": 2.0}, timeout=2.0)  # type: ignore[union-attr]
+                    client.wait({"text": texts[0], "idle": True, "timeout": budget(2.0)}, timeout=budget(2.0))  # type: ignore[union-attr]
                 except (RuntimeError, OSError):
                     pass
             tree_meta, tree = inspect_tree()
@@ -1290,7 +1461,7 @@ def run_desktop_pass(exe: str, tmp_root: Path, env: dict[str, str], deadline_at:
         def open_confirmed_palette() -> tuple[str | None, dict[str, Any], dict[str, Any]]:
             activate()
             key("ctrl+k")
-            deadline = time.monotonic() + 2.0
+            deadline = min(time.monotonic() + 2.0, deadline_at)
             tree_meta: dict[str, Any] = {}
             tree: dict[str, Any] = {}
             while time.monotonic() < deadline:
@@ -1374,7 +1545,7 @@ def run_desktop_pass(exe: str, tmp_root: Path, env: dict[str, str], deadline_at:
 
         # Fit the window comfortably inside the 1920x1200 Xvfb screen requested in the README.
         try:
-            client.call("window.resize", {"width": 1600, "height": 1000, "awaitFrame": True, "timeout": 3}, timeout=5.0)
+            client.call("window.resize", {"width": 1600, "height": 1000, "awaitFrame": True, "timeout": budget(3.0)}, timeout=budget(5.0))
         except RuntimeError as exc:
             raise QaFailure(step, f"could not resize desktop window to 1600x1000: {exc}") from exc
         time.sleep(0.4)
@@ -1447,11 +1618,41 @@ def verify_scene_tooling(exe: str, env: dict[str, str]) -> None:
         )
     except subprocess.TimeoutExpired as exc:
         raise QaFailure("00_tooling_preflight", "--list-scenes timed out; build with --features dev,rune/tooling", code=124) from exc
+    except OSError as exc:
+        raise QaFailure("00_tooling_preflight", f"could not launch --list-scenes: {exc}") from exc
     output = result.stdout + result.stderr
     if result.returncode != 0:
         raise QaFailure("00_tooling_preflight", f"--list-scenes exited {result.returncode}: {output.strip()[:240]}", code=result.returncode)
     if "settings-general" not in result.stdout:
         raise QaFailure("00_tooling_preflight", "--list-scenes did not list settings-general; build with --features dev,rune/tooling")
+
+
+def cleanup_tmp_workspace(tmp_root: Path, ok: bool, keep: bool) -> None:
+    if not keep and ok:
+        shutil.rmtree(tmp_root, ignore_errors=True)
+
+
+def suite_result_ok(coverage: dict[str, Any], gallery_error: str | None, gallery_validation_failures: list[dict[str, str]]) -> bool:
+    return gallery_error is None and not gallery_validation_failures and not coverage.get("failures")
+
+
+def desktop_validation_failures(desktop_result: dict[str, Any], tmp_root: Path) -> list[QaFailure]:
+    failures = []
+    for attempt in desktop_result.get("failed_attempts", []):
+        attempt_step = str(attempt.get("step", "16_desktop_live"))
+        base = tmp_root / "artifacts" / f"{attempt_step}_FAILED"
+        failures.append(
+            QaFailure(
+                attempt_step,
+                str(attempt.get("reason", "desktop destination validation failed")),
+                artifacts={
+                    "screenshot": str(base.with_suffix(".png")),
+                    "tree": str(base.with_suffix(".json")),
+                    "log": str(base.with_suffix(".log")),
+                },
+            )
+        )
+    return failures
 
 
 def run_suite(args: argparse.Namespace) -> dict[str, Any]:
@@ -1473,35 +1674,42 @@ def run_suite(args: argparse.Namespace) -> dict[str, Any]:
         completed_steps.append(name)
 
     def mark_failed_artifacts(step: str, artifacts: dict[str, str], reason: str, code: int) -> dict[str, str]:
-        marked: dict[str, str] = {}
+        marked = dict(artifacts)
         artifacts_dir = tmp_root / "artifacts"
         artifacts_dir.mkdir(parents=True, exist_ok=True)
-        validation_path = artifacts_dir / f"{step}_FAILED.validation"
-        validation_path.write_text(
-            json.dumps({"step": step, "failed_attempt": True, "reason": reason, "code": code}, indent=2) + "\n",
-            encoding="utf-8",
-        )
+        payload = {"step": step, "failed_attempt": True, "reason": reason, "code": code}
+        screenshot_raw = artifacts.get("screenshot")
+        png = Path(screenshot_raw) if screenshot_raw else artifacts_dir / f"{step}.png"
+        if png.parent != artifacts_dir:
+            validation_path = artifacts_dir / f"{step}_FAILED.validation"
+            validation_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+            marked["validation"] = str(validation_path)
+            return marked
+
+        failed_png = png if png.stem.endswith("_FAILED") else png.with_name(f"{png.stem}_FAILED.png")
+        try:
+            if png.exists() and png != failed_png:
+                if failed_png.exists():
+                    failed_png.unlink()
+                png.rename(failed_png)
+            for suffix in (".json", ".log", ".kind", ".variance", ".validation"):
+                source = png.with_suffix(suffix)
+                target = failed_png.with_suffix(suffix)
+                if source.exists() and source != target:
+                    if target.exists():
+                        target.unlink()
+                    source.rename(target)
+        except OSError:
+            pass
+        validation_path = failed_png.with_suffix(".validation")
+        validation_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
         marked["validation"] = str(validation_path)
         for kind, raw in artifacts.items():
             path = Path(raw)
-            marked[kind] = raw
-            if path.parent != artifacts_dir or path.stem != step or not path.exists():
-                continue
-            failed = path.with_name(f"{step}_FAILED{path.suffix}")
-            try:
-                if failed.exists():
-                    failed.unlink()
-                path.rename(failed)
-                marked[kind] = str(failed)
-                for suffix in (".kind", ".variance"):
-                    sidecar = path.with_suffix(suffix)
-                    if sidecar.exists():
-                        sidecar_target = failed.with_suffix(suffix)
-                        if sidecar_target.exists():
-                            sidecar_target.unlink()
-                        sidecar.rename(sidecar_target)
-            except OSError:
-                pass
+            if path == png:
+                marked[kind] = str(failed_png)
+            elif path.parent == png.parent and path.stem == png.stem:
+                marked[kind] = str(failed_png.with_suffix(path.suffix))
         return marked
 
     def record_failure(fail: QaFailure) -> None:
@@ -1516,16 +1724,31 @@ def run_suite(args: argparse.Namespace) -> dict[str, Any]:
         if not any(item.get("step") == fail.step for item in failures):
             failures.append(entry)
         if fail.step == "13_company_restart":
-            coverage.setdefault("findings", []).append(
-                {
-                    "area": "people",
-                    "severity": "bug",
-                    "summary": "Company created in the UI does not reappear after restart",
-                    "detail": "QA Org was created, appeared as a visible row, and was written to the isolated organizations.json journal, but the restarted UI showed the empty companies list.",
-                    "evidence": artifacts.get("screenshot", ""),
-                    "repro": "In one isolated data dir: People -> External -> All companies -> Add company; enter QA Org and qa.example; save. Restart the app in the same data dir, return to All companies, and observe 'No companies yet'.",
-                }
-            )
+            diagnosis_proven = False
+            tree_raw = artifacts.get("tree")
+            orgs_path = data_dir / "organizations.json"
+            try:
+                journal = orgs_path.read_text(encoding="utf-8") if orgs_path.is_file() else ""
+                rendered = all_text(load_tree(Path(tree_raw))) if tree_raw and Path(tree_raw).is_file() else ""
+                diagnosis_proven = (
+                    "13_company_add" in completed_steps
+                    and "QA Org" in journal
+                    and "No companies yet" in rendered
+                    and "QA Org" not in rendered
+                )
+            except (OSError, json.JSONDecodeError):
+                diagnosis_proven = False
+            if diagnosis_proven:
+                coverage.setdefault("findings", []).append(
+                    {
+                        "area": "people",
+                        "severity": "bug",
+                        "summary": "Company created in the UI does not reappear after restart",
+                        "detail": "QA Org was created, appeared as a visible row, and was written to the isolated organizations.json journal, but the restarted UI showed the empty companies list.",
+                        "evidence": artifacts.get("screenshot", ""),
+                        "repro": "In one isolated data dir: People -> External -> All companies -> Add company; enter QA Org and qa.example; save. Restart the app in the same data dir, return to All companies, and observe 'No companies yet'.",
+                    }
+                )
 
     def dynamic_step(
         step: str,
@@ -1535,6 +1758,7 @@ def run_suite(args: argparse.Namespace) -> dict[str, Any]:
         absent_keys: tuple[str, ...] = (),
         *,
         theme: str = "dark",
+        validate: Callable[[dict[str, Any], dict[str, str]], None] | None = None,
     ) -> dict[str, Any] | None:
         try:
             script = write_script(tmp_root, step, events)
@@ -1558,6 +1782,8 @@ def run_suite(args: argparse.Namespace) -> dict[str, Any]:
             for text in expect_text:
                 if text not in rendered:
                     raise QaFailure(step, f"missing expected text {text!r}", artifacts=artifacts)
+            if validate is not None:
+                validate(tree, artifacts)
             done(step)
             return tree
         except QaFailure as fail:
@@ -1585,574 +1811,624 @@ def run_suite(args: argparse.Namespace) -> dict[str, Any]:
         )
         seed_workspace(tmp_root)
 
-        # 1. Clean launch and render (real headless load path, no --scene)
-        launch_tree, launch_art, _ = run_step(
-            step="01_launch",
-            exe=args.exe,
-            tmp_root=tmp_root,
-            env=env,
-            script_path=SCRIPTS_DIR / "01_launch.json",
-            step_deadline=args.step_deadline,
-            total_deadline_at=total_deadline_at,
-        )
-        for chrome_key in ("nav", "page-header", "nav-home"):
-            if find_key(launch_tree, chrome_key) is None:
-                raise QaFailure("01_launch", f"missing {chrome_key} control on initial launch", artifacts=launch_art)
-        new_meeting = find_key(launch_tree, "titlebar-new-meeting")
-        viewport = launch_tree.get("viewport") if isinstance(launch_tree.get("viewport"), list) else []
-        if new_meeting is not None and len(viewport) >= 2:
-            rect = new_meeting.get("rect")
-            if isinstance(rect, list) and len(rect) >= 4:
-                overflow = float(rect[0]) + float(rect[2]) - float(viewport[0])
-                if overflow > 0.5:
-                    coverage.setdefault("findings", []).append(
-                        {
-                            "area": "startup",
-                            "severity": "layout",
-                            "summary": f"New meeting button is clipped by {overflow:.1f}px at 1280px width",
-                            "evidence": launch_art.get("screenshot", ""),
-                        }
-                    )
-        if sys.platform.startswith("linux") and new_meeting is not None and new_meeting.get("disabled") is True:
-            help_text = str(new_meeting.get("help") or new_meeting.get("label") or "")
-            if "Recording is unavailable" in help_text:
-                gap = "desktop recording: gated on Linux (updates_unix.rs:44-59)"
-                if gap not in coverage.setdefault("coverage_gaps", []):
-                    coverage["coverage_gaps"].append(gap)
-                coverage["recording_gate"] = {
-                    "status": "gated-on-linux",
-                    "ui_text": help_text,
-                    "evidence": launch_art.get("screenshot", ""),
-                    "source": "src/updates_unix.rs:44-59",
-                }
-        done("01_launch")
-        dynamic_step(
-            "01b_startup_populated_notes",
-            [
-                {"t": 0.2, "type": "tap", "key": "nav-meetings"},
-                {"t": 0.7, "type": "mark", "name": "end"},
-            ],
-            ("meetings-toolbar", f"meeting-{FIXTURE_MEETING_ID}"),
-            ("Design sync",),
-        )
+        core_state: dict[str, Any] = {"launch_tree": {}}
 
-        # 2. Create/type/edit a real personal Markdown note on a synthetic meeting entry and save
-        _, note_art, _ = run_step(
-            step="02_note_create_edit",
-            exe=args.exe,
-            tmp_root=tmp_root,
-            env=env,
-            script_path=SCRIPTS_DIR / "02_note_create_edit.json",
-            step_deadline=args.step_deadline,
-            total_deadline_at=total_deadline_at,
-        )
-        notes_file = meetings_dir / FIXTURE_MEETING_ID / "notes.md"
-        if not notes_file.is_file():
-            raise QaFailure("02_note_create_edit", "notes.md was not created on disk", artifacts=note_art)
-        saved_md = notes_file.read_text(encoding="utf-8")
-        expected_md = f"# QA Routine Note\nInitial token: {NOTE_V1_TOKEN}\nEdited token: {args.expect_note}"
-        if saved_md != expected_md:
-            raise QaFailure(
-                "02_note_create_edit",
-                f"notes.md lost exact multiline Markdown bytes (expected {expected_md!r}, got {saved_md!r})",
-                artifacts=note_art,
-            )
-        done("02_note_create_edit")
+        def capability(name: str, check: Callable[[], None]) -> None:
+            try:
+                check()
+            except QaFailure as fail:
+                if args.mode != "full":
+                    raise
+                record_failure(fail)
+                coverage.setdefault("capabilities_interrupted", []).append({"capability": name, "step": fail.step})
 
-        # 3a. Restart and verify search filtering: (a) baseline visible, (b) miss hides it, (c) token restores it
-        result_key = f"meeting-{FIXTURE_MEETING_ID}"
-        before_search_script = write_script(
-            tmp_root,
-            "03a_note_search_before",
-            [
-                {"t": 0.2, "type": "tap", "key": "nav-meetings"},
-                {"t": 0.6, "type": "mark", "name": "end"},
-            ],
-        )
-        before_tree, before_art, _ = run_step(
-            step="03a_note_search_before",
-            exe=args.exe,
-            tmp_root=tmp_root,
-            env=env,
-            script_path=before_search_script,
-            step_deadline=args.step_deadline,
-            total_deadline_at=total_deadline_at,
-        )
-        if find_key(before_tree, result_key) is None:
-            raise QaFailure(
-                "03a_note_search_before",
-                f"target meeting {result_key!r} not visible before search query",
-                artifacts=before_art,
-            )
-        done("03a_note_search_before")
-
-        miss_search_script = write_script(
-            tmp_root,
-            "03a_note_search_miss",
-            [
-                {"t": 0.2, "type": "tap", "key": "nav-meetings"},
-                {"t": 0.5, "type": "tap", "key": "search"},
-                {"t": 0.7, "paste": args.miss_query},
-                {"t": 1.0, "type": "mark", "name": "end"},
-            ],
-        )
-        miss_tree, miss_art, _ = run_step(
-            step="03a_note_search_miss",
-            exe=args.exe,
-            tmp_root=tmp_root,
-            env=env,
-            script_path=miss_search_script,
-            step_deadline=args.step_deadline,
-            total_deadline_at=total_deadline_at,
-        )
-        miss_input = search_input_text(miss_tree)
-        if args.miss_query not in miss_input:
-            raise QaFailure(
-                "03a_note_search_miss",
-                f"non-matching query {args.miss_query!r} not present in search input (got {miss_input!r})",
-                artifacts=miss_art,
-            )
-        if find_key(miss_tree, result_key) is not None:
-            raise QaFailure(
-                "03a_note_search_miss",
-                f"search did not filter out {result_key!r} for non-matching query {args.miss_query!r}",
-                artifacts=miss_art,
-            )
-        done("03a_note_search_miss")
-
-        match_search_script = write_script(
-            tmp_root,
-            "03a_note_search_results",
-            [
-                {"t": 0.2, "type": "tap", "key": "nav-meetings"},
-                {"t": 0.5, "type": "tap", "key": "search"},
-                {"t": 0.7, "paste": args.expect_note},
-                {"t": 1.1, "type": "mark", "name": "end"},
-            ],
-        )
-        search_tree, search_art, _ = run_step(
-            step="03a_note_search_results",
-            exe=args.exe,
-            tmp_root=tmp_root,
-            env=env,
-            script_path=match_search_script,
-            step_deadline=args.step_deadline,
-            total_deadline_at=total_deadline_at,
-        )
-        search_node = find_key(search_tree, "search")
-        if search_node is None:
-            raise QaFailure(
-                "03a_note_search_results",
-                "search input box missing from search results tree",
-                artifacts=search_art,
-            )
-        match_input = search_input_text(search_tree)
-        if args.expect_note not in match_input:
-            raise QaFailure(
-                "03a_note_search_results",
-                f"expected query {args.expect_note!r} not present in search input (got {match_input!r})",
-                artifacts=search_art,
-            )
-        result_node = find_key(search_tree, result_key)
-        if result_node is None:
-            raise QaFailure(
-                "03a_note_search_results",
-                f"search UI did not return expected result row {result_key!r}",
-                artifacts=search_art,
-            )
-        search_path = search_node.get("path") or ""
-        result_path = result_node.get("path") or ""
-        if result_node is search_node or (search_path and result_path.startswith(f"{search_path}/")):
-            raise QaFailure(
-                "03a_note_search_results",
-                "search result node must be distinct from the query input",
-                artifacts=search_art,
-            )
-        done("03a_note_search_results")
-
-        # 3b. Restart, reopen the meeting note, and assert persisted note text is rendered
-        reopen_script = write_script(
-            tmp_root,
-            "03b_note_reopen",
-            [
-                {"t": 0.2, "type": "tap", "key": "nav-meetings"},
-                {"t": 0.5, "type": "tap", "key": result_key},
-                {"t": 0.8, "type": "tap", "key": "notes-inspector-open"},
-                {"t": 1.1, "type": "tap", "key": "segment1"},
-                {"t": 1.4, "type": "mark", "name": "end"},
-            ],
-        )
-        reopen_tree, reopen_art, _ = run_step(
-            step="03b_note_reopen",
-            exe=args.exe,
-            tmp_root=tmp_root,
-            env=env,
-            script_path=reopen_script,
-            step_deadline=args.step_deadline,
-            total_deadline_at=total_deadline_at,
-        )
-        rendered_note = non_input_text(reopen_tree, {"search"})
-        if args.expect_note not in rendered_note or NOTE_V1_TOKEN not in rendered_note:
-            raise QaFailure(
-                "03b_note_reopen",
-                f"reopened note view missing persisted token {args.expect_note!r}",
-                artifacts=reopen_art,
-            )
-        done("03b_note_reopen")
-        coverage["meeting_persistence"] = {
-            "kind": "headless",
-            "meeting_id": FIXTURE_MEETING_ID,
-            "notes_reloaded": True,
-            "source": "fixture-seeded meeting restarted against the same isolated data dir",
-        }
-
-        # 4. Create project and verify workspace tabs respond with distinct active trees
-        proj_tree, proj_art, _ = run_step(
-            step="04_project_create",
-            exe=args.exe,
-            tmp_root=tmp_root,
-            env=env,
-            script_path=SCRIPTS_DIR / "04_project_create.json",
-            step_deadline=args.step_deadline,
-            total_deadline_at=total_deadline_at,
-        )
-        proj_id = find_project_id_in_tree(proj_tree)
-        if not proj_id:
-            raise QaFailure("04_project_create", "created project nav-project-* entry not found in tree", artifacts=proj_art)
-        if find_key(proj_tree, "project-workspace") is None:
-            raise QaFailure("04_project_create", "project workspace did not open after creation", artifacts=proj_art)
-        done("04_project_create")
-
-        # 4b. Verify switching project tabs selects the requested tab and dispatches its own view
-        tab_indicator_rects: dict[str, Any] = {}
-        tab_signatures: dict[str, str] = {}
-        for tab_key in PROJECT_TAB_MARKERS:
-            tab_script = write_script(
-                tmp_root,
-                f"04b_{tab_key}",
-                [
-                    {"t": 0.2, "type": "tap", "key": f"nav-project-{proj_id}"},
-                    {"t": 0.6, "type": "tap", "key": tab_key},
-                    {"t": 0.9, "type": "mark", "name": "end"},
-                ],
-            )
-            tab_tree, tab_art, _ = run_step(
-                step=f"04b_{tab_key}",
+        def check_startup() -> None:
+            # 1. Clean launch and render (real headless load path, no --scene)
+            launch_tree, launch_art, _ = run_step(
+                step="01_launch",
                 exe=args.exe,
                 tmp_root=tmp_root,
                 env=env,
-                script_path=tab_script,
+                script_path=SCRIPTS_DIR / "01_launch.json",
                 step_deadline=args.step_deadline,
                 total_deadline_at=total_deadline_at,
             )
-            tab_el = find_key(tab_tree, tab_key)
-            if tab_el is None:
-                raise QaFailure(f"04b_{tab_key}", f"missing tab {tab_key!r}", artifacts=tab_art)
+            for chrome_key in ("nav", "page-header", "nav-home"):
+                if find_key(launch_tree, chrome_key) is None:
+                    raise QaFailure("01_launch", f"missing {chrome_key} control on initial launch", artifacts=launch_art)
+            new_meeting = find_key(launch_tree, "titlebar-new-meeting")
+            viewport = launch_tree.get("viewport") if isinstance(launch_tree.get("viewport"), list) else []
+            if new_meeting is not None and len(viewport) >= 2:
+                rect = new_meeting.get("rect")
+                if isinstance(rect, list) and len(rect) >= 4:
+                    overflow = float(rect[0]) + float(rect[2]) - float(viewport[0])
+                    if overflow > 0.5:
+                        coverage.setdefault("findings", []).append(
+                            {
+                                "area": "startup",
+                                "severity": "layout",
+                                "summary": f"New meeting button is clipped by {overflow:.1f}px at 1280px width",
+                                "evidence": launch_art.get("screenshot", ""),
+                            }
+                        )
+            if sys.platform.startswith("linux") and new_meeting is not None and new_meeting.get("disabled") is True:
+                help_text = str(new_meeting.get("help") or new_meeting.get("label") or "")
+                if "Recording is unavailable" in help_text:
+                    gap = "desktop recording: gated on Linux (updates_unix.rs:44-59)"
+                    if gap not in coverage.setdefault("coverage_gaps", []):
+                        coverage["coverage_gaps"].append(gap)
+                    coverage["recording_gate"] = {
+                        "status": "gated-on-linux",
+                        "ui_text": help_text,
+                        "evidence": launch_art.get("screenshot", ""),
+                        "source": "src/updates_unix.rs:44-59",
+                    }
+            done("01_launch")
+            core_state["launch_tree"] = launch_tree
+            dynamic_step(
+                "01b_startup_populated_notes",
+                [
+                    {"t": 0.2, "type": "tap", "key": "nav-meetings"},
+                    {"t": 0.7, "type": "mark", "name": "end"},
+                ],
+                ("meetings-toolbar", f"meeting-{FIXTURE_MEETING_ID}"),
+                ("Design sync",),
+            )
 
-            live_tab_text = live_all_text(tab_tree)
-            expected_marker = PROJECT_TAB_MARKERS[tab_key]
-            if args.negative_control == "tab-content" and tab_key == "project-tab-meetings":
-                expected_marker = "QA_NEGATIVE_CONTROL_WRONG_TAB_CONTENT"
-            if expected_marker not in live_tab_text:
+        capability("startup", check_startup)
+
+        def check_notes() -> None:
+            # 2. Create/type/edit a real personal Markdown note on a synthetic meeting entry and save
+            _, note_art, _ = run_step(
+                step="02_note_create_edit",
+                exe=args.exe,
+                tmp_root=tmp_root,
+                env=env,
+                script_path=SCRIPTS_DIR / "02_note_create_edit.json",
+                step_deadline=args.step_deadline,
+                total_deadline_at=total_deadline_at,
+            )
+            notes_file = meetings_dir / FIXTURE_MEETING_ID / "notes.md"
+            if not notes_file.is_file():
+                raise QaFailure("02_note_create_edit", "notes.md was not created on disk", artifacts=note_art)
+            saved_md = notes_file.read_text(encoding="utf-8")
+            expected_md = f"# QA Routine Note\nInitial token: {NOTE_V1_TOKEN}\nEdited token: {NOTE_V2_TOKEN}"
+            if saved_md != expected_md:
                 raise QaFailure(
-                    "04b_project_tabs",
-                    f"tab {tab_key!r} missing expected active content {expected_marker!r}",
-                    artifacts=tab_art,
+                    "02_note_create_edit",
+                    f"notes.md lost exact multiline Markdown bytes (expected {expected_md!r}, got {saved_md!r})",
+                    artifacts=note_art,
                 )
-            for other_key, other_marker in PROJECT_TAB_MARKERS.items():
-                if other_key != tab_key and other_marker in live_tab_text:
+            if args.expect_note not in saved_md:
+                raise QaFailure(
+                    "02_note_create_edit",
+                    f"notes.md does not contain expected note substring {args.expect_note!r}",
+                    artifacts=note_art,
+                )
+            done("02_note_create_edit")
+
+            # 3a. Restart and verify search filtering: (a) baseline visible, (b) miss hides it, (c) token restores it
+            result_key = f"meeting-{FIXTURE_MEETING_ID}"
+            before_search_script = write_script(
+                tmp_root,
+                "03a_note_search_before",
+                [
+                    {"t": 0.2, "type": "tap", "key": "nav-meetings"},
+                    {"t": 0.6, "type": "mark", "name": "end"},
+                ],
+            )
+            before_tree, before_art, _ = run_step(
+                step="03a_note_search_before",
+                exe=args.exe,
+                tmp_root=tmp_root,
+                env=env,
+                script_path=before_search_script,
+                step_deadline=args.step_deadline,
+                total_deadline_at=total_deadline_at,
+            )
+            if find_key(before_tree, result_key) is None:
+                raise QaFailure(
+                    "03a_note_search_before",
+                    f"target meeting {result_key!r} not visible before search query",
+                    artifacts=before_art,
+                )
+            done("03a_note_search_before")
+
+            miss_search_script = write_script(
+                tmp_root,
+                "03a_note_search_miss",
+                [
+                    {"t": 0.2, "type": "tap", "key": "nav-meetings"},
+                    {"t": 0.5, "type": "tap", "key": "search"},
+                    {"t": 0.7, "paste": args.miss_query},
+                    {"t": 1.0, "type": "mark", "name": "end"},
+                ],
+            )
+            miss_tree, miss_art, _ = run_step(
+                step="03a_note_search_miss",
+                exe=args.exe,
+                tmp_root=tmp_root,
+                env=env,
+                script_path=miss_search_script,
+                step_deadline=args.step_deadline,
+                total_deadline_at=total_deadline_at,
+            )
+            miss_input = search_input_text(miss_tree)
+            if args.miss_query not in miss_input:
+                raise QaFailure(
+                    "03a_note_search_miss",
+                    f"non-matching query {args.miss_query!r} not present in search input (got {miss_input!r})",
+                    artifacts=miss_art,
+                )
+            if find_key(miss_tree, result_key) is not None:
+                raise QaFailure(
+                    "03a_note_search_miss",
+                    f"search did not filter out {result_key!r} for non-matching query {args.miss_query!r}",
+                    artifacts=miss_art,
+                )
+            done("03a_note_search_miss")
+
+            match_search_script = write_script(
+                tmp_root,
+                "03a_note_search_results",
+                [
+                    {"t": 0.2, "type": "tap", "key": "nav-meetings"},
+                    {"t": 0.5, "type": "tap", "key": "search"},
+                    {"t": 0.7, "paste": args.expect_note},
+                    {"t": 1.1, "type": "mark", "name": "end"},
+                ],
+            )
+            search_tree, search_art, _ = run_step(
+                step="03a_note_search_results",
+                exe=args.exe,
+                tmp_root=tmp_root,
+                env=env,
+                script_path=match_search_script,
+                step_deadline=args.step_deadline,
+                total_deadline_at=total_deadline_at,
+            )
+            search_node = find_key(search_tree, "search")
+            if search_node is None:
+                raise QaFailure(
+                    "03a_note_search_results",
+                    "search input box missing from search results tree",
+                    artifacts=search_art,
+                )
+            match_input = search_input_text(search_tree)
+            if args.expect_note not in match_input:
+                raise QaFailure(
+                    "03a_note_search_results",
+                    f"expected query {args.expect_note!r} not present in search input (got {match_input!r})",
+                    artifacts=search_art,
+                )
+            result_node = find_key(search_tree, result_key)
+            if result_node is None:
+                raise QaFailure(
+                    "03a_note_search_results",
+                    f"search UI did not return expected result row {result_key!r}",
+                    artifacts=search_art,
+                )
+            search_path = search_node.get("path") or ""
+            result_path = result_node.get("path") or ""
+            if result_node is search_node or (search_path and result_path.startswith(f"{search_path}/")):
+                raise QaFailure(
+                    "03a_note_search_results",
+                    "search result node must be distinct from the query input",
+                    artifacts=search_art,
+                )
+            done("03a_note_search_results")
+
+            # 3b. Restart, reopen the meeting note, and assert persisted note text is rendered
+            reopen_script = write_script(
+                tmp_root,
+                "03b_note_reopen",
+                [
+                    {"t": 0.2, "type": "tap", "key": "nav-meetings"},
+                    {"t": 0.5, "type": "tap", "key": result_key},
+                    {"t": 0.8, "type": "tap", "key": "notes-inspector-open"},
+                    {"t": 1.1, "type": "tap", "key": "segment1"},
+                    {"t": 1.4, "type": "mark", "name": "end"},
+                ],
+            )
+            reopen_tree, reopen_art, _ = run_step(
+                step="03b_note_reopen",
+                exe=args.exe,
+                tmp_root=tmp_root,
+                env=env,
+                script_path=reopen_script,
+                step_deadline=args.step_deadline,
+                total_deadline_at=total_deadline_at,
+            )
+            rendered_note = non_input_text(reopen_tree, {"search"})
+            if args.expect_note not in rendered_note or NOTE_V1_TOKEN not in rendered_note:
+                raise QaFailure(
+                    "03b_note_reopen",
+                    f"reopened note view missing persisted token {args.expect_note!r}",
+                    artifacts=reopen_art,
+                )
+            done("03b_note_reopen")
+            coverage["meeting_persistence"] = {
+                "kind": "headless",
+                "meeting_id": FIXTURE_MEETING_ID,
+                "notes_reloaded": True,
+                "source": "fixture-seeded meeting restarted against the same isolated data dir",
+            }
+
+        capability("notes", check_notes)
+
+        def check_projects() -> None:
+            # 4. Create project and verify workspace tabs respond with distinct active trees
+            proj_tree, proj_art, _ = run_step(
+                step="04_project_create",
+                exe=args.exe,
+                tmp_root=tmp_root,
+                env=env,
+                script_path=SCRIPTS_DIR / "04_project_create.json",
+                step_deadline=args.step_deadline,
+                total_deadline_at=total_deadline_at,
+            )
+            proj_id = find_project_id_in_tree(proj_tree)
+            if not proj_id:
+                raise QaFailure("04_project_create", "created project nav-project-* entry not found in tree", artifacts=proj_art)
+            if find_key(proj_tree, "project-workspace") is None:
+                raise QaFailure("04_project_create", "project workspace did not open after creation", artifacts=proj_art)
+            done("04_project_create")
+            core_state["proj_id"] = proj_id
+
+            # 4b. Verify switching project tabs selects the requested tab and dispatches its own view
+            tab_indicator_rects: dict[str, Any] = {}
+            tab_signatures: dict[str, str] = {}
+            for tab_key in PROJECT_TAB_MARKERS:
+                tab_script = write_script(
+                    tmp_root,
+                    f"04b_{tab_key}",
+                    [
+                        {"t": 0.2, "type": "tap", "key": f"nav-project-{proj_id}"},
+                        {"t": 0.6, "type": "tap", "key": tab_key},
+                        {"t": 0.9, "type": "mark", "name": "end"},
+                    ],
+                )
+                tab_tree, tab_art, _ = run_step(
+                    step=f"04b_{tab_key}",
+                    exe=args.exe,
+                    tmp_root=tmp_root,
+                    env=env,
+                    script_path=tab_script,
+                    step_deadline=args.step_deadline,
+                    total_deadline_at=total_deadline_at,
+                )
+                tab_el = find_key(tab_tree, tab_key)
+                if tab_el is None:
+                    raise QaFailure(f"04b_{tab_key}", f"missing tab {tab_key!r}", artifacts=tab_art)
+
+                live_tab_text = live_all_text(tab_tree)
+                expected_marker = PROJECT_TAB_MARKERS[tab_key]
+                if args.negative_control == "tab-content" and tab_key == "project-tab-meetings":
+                    expected_marker = "QA_NEGATIVE_CONTROL_WRONG_TAB_CONTENT"
+                if expected_marker not in live_tab_text:
                     raise QaFailure(
                         "04b_project_tabs",
-                        f"tab {tab_key!r} also shows active content for {other_key!r}: {other_marker!r}",
+                        f"tab {tab_key!r} missing expected active content {expected_marker!r}",
+                        artifacts=tab_art,
+                    )
+                for other_key, other_marker in PROJECT_TAB_MARKERS.items():
+                    if other_key != tab_key and other_marker in live_tab_text:
+                        raise QaFailure(
+                            "04b_project_tabs",
+                            f"tab {tab_key!r} also shows active content for {other_key!r}: {other_marker!r}",
+                            artifacts=tab_art,
+                        )
+
+                sel_el = find_key(tab_tree, "project-tabs-selected")
+                if sel_el is None:
+                    raise QaFailure(
+                        "04b_project_tabs",
+                        f"selected indicator missing for tab {tab_key!r}",
+                        artifacts=tab_art,
+                    )
+                indicator_tab = tab_el
+                if args.negative_control == "tab-indicator":
+                    wrong_key = "project-tab-overview" if tab_key != "project-tab-overview" else "project-tab-meetings"
+                    indicator_tab = find_key(tab_tree, wrong_key) or tab_el
+                indicator_path = indicator_tab.get("path") or ""
+                selected_path = sel_el.get("path") or ""
+                path_tied = bool(indicator_path) and selected_path.startswith(f"{indicator_path}/")
+                rect_tied = rects_close(sel_el.get("rect"), indicator_tab.get("rect"), tolerance=2.5)
+                if not (path_tied and rect_tied):
+                    raise QaFailure(
+                        "04b_project_tabs",
+                        f"selected indicator not tied to tab {tab_key!r}: path {selected_path!r} vs {indicator_path!r}, rect {sel_el.get('rect')!r} vs {indicator_tab.get('rect')!r}",
                         artifacts=tab_art,
                     )
 
-            sel_el = find_key(tab_tree, "project-tabs-selected")
-            if sel_el is None:
-                raise QaFailure(
-                    "04b_project_tabs",
-                    f"selected indicator missing for tab {tab_key!r}",
-                    artifacts=tab_art,
-                )
-            indicator_tab = tab_el
-            if args.negative_control == "tab-indicator":
-                wrong_key = "project-tab-overview" if tab_key != "project-tab-overview" else "project-tab-meetings"
-                indicator_tab = find_key(tab_tree, wrong_key) or tab_el
-            indicator_path = indicator_tab.get("path") or ""
-            selected_path = sel_el.get("path") or ""
-            path_tied = bool(indicator_path) and selected_path.startswith(f"{indicator_path}/")
-            rect_tied = rects_close(sel_el.get("rect"), indicator_tab.get("rect"), tolerance=2.5)
-            if not (path_tied and rect_tied):
-                raise QaFailure(
-                    "04b_project_tabs",
-                    f"selected indicator not tied to tab {tab_key!r}: path {selected_path!r} vs {indicator_path!r}, rect {sel_el.get('rect')!r} vs {indicator_tab.get('rect')!r}",
-                    artifacts=tab_art,
-                )
+                tab_indicator_rects[tab_key] = tuple(sel_el.get("rect") or ())
+                tab_signatures[tab_key] = tree_signature(tab_tree)
+            if len(set(tab_signatures.values())) < 4:
+                raise QaFailure("04b_project_tabs", "dead click: switching project tabs did not produce 4 distinct views")
+            if tab_indicator_rects and len(set(tab_indicator_rects.values())) < 4:
+                raise QaFailure("04b_project_tabs", "project-tabs-selected indicator did not move for every tab")
+            done("04b_project_tabs")
 
-            tab_indicator_rects[tab_key] = tuple(sel_el.get("rect") or ())
-            tab_signatures[tab_key] = tree_signature(tab_tree)
-        if len(set(tab_signatures.values())) < 4:
-            raise QaFailure("04b_project_tabs", "dead click: switching project tabs did not produce 4 distinct views")
-        if tab_indicator_rects and len(set(tab_indicator_rects.values())) < 4:
-            raise QaFailure("04b_project_tabs", "project-tabs-selected indicator did not move for every tab")
-        done("04b_project_tabs")
+            # 5. Restart and verify project persistence & open it
+            proj_restart_script = write_script(
+                tmp_root,
+                "05_project_restart_dyn",
+                [
+                    {"t": 0.2, "type": "tap", "key": f"nav-project-{proj_id}"},
+                    {"t": 0.7, "type": "mark", "name": "end"},
+                ],
+            )
+            proj_re_tree, proj_re_art, _ = run_step(
+                step="05_project_restart",
+                exe=args.exe,
+                tmp_root=tmp_root,
+                env=env,
+                script_path=proj_restart_script,
+                step_deadline=args.step_deadline,
+                total_deadline_at=total_deadline_at,
+            )
+            if find_key(proj_re_tree, "project-workspace") is None:
+                raise QaFailure("05_project_restart", "project workspace did not open after restart", artifacts=proj_re_art)
+            if PROJECT_NAME not in all_text(proj_re_tree):
+                raise QaFailure("05_project_restart", f"project {PROJECT_NAME!r} missing after restart", artifacts=proj_re_art)
+            done("05_project_restart")
 
-        # 5. Restart and verify project persistence & open it
-        proj_restart_script = write_script(
-            tmp_root,
-            "05_project_restart_dyn",
-            [
-                {"t": 0.2, "type": "tap", "key": f"nav-project-{proj_id}"},
-                {"t": 0.7, "type": "mark", "name": "end"},
-            ],
-        )
-        proj_re_tree, proj_re_art, _ = run_step(
-            step="05_project_restart",
-            exe=args.exe,
-            tmp_root=tmp_root,
-            env=env,
-            script_path=proj_restart_script,
-            step_deadline=args.step_deadline,
-            total_deadline_at=total_deadline_at,
-        )
-        if find_key(proj_re_tree, "project-workspace") is None:
-            raise QaFailure("05_project_restart", "project workspace did not open after restart", artifacts=proj_re_art)
-        if PROJECT_NAME not in all_text(proj_re_tree):
-            raise QaFailure("05_project_restart", f"project {PROJECT_NAME!r} missing after restart", artifacts=proj_re_art)
-        done("05_project_restart")
+        capability("projects", check_projects)
 
-        # 6a. Open Chats and verify chats page/pane is active
-        chats_script = write_script(
-            tmp_root,
-            "06a_chats_open",
-            [
-                {"t": 0.2, "type": "tap", "key": "nav-mode-chats"},
-                {"t": 0.4, "type": "tap", "key": "nav-all-chats"},
-                {"t": 0.8, "type": "mark", "name": "end"},
-            ],
-        )
-        chats_tree, chats_art, _ = run_step(
-            step="06a_chats_open",
-            exe=args.exe,
-            tmp_root=tmp_root,
-            env=env,
-            script_path=chats_script,
-            step_deadline=args.step_deadline,
-            total_deadline_at=total_deadline_at,
-        )
-        if find_key(chats_tree, "chats-page") is None and find_key(chats_tree, "chats-pane") is None:
-            raise QaFailure("06a_chats_open", "chats view did not open (missing chats-page/chats-pane)", artifacts=chats_art)
-        done("06a_chats_open")
+        def check_chats() -> None:
+            # 6a. Open Chats and verify chats page/pane is active
+            chats_script = write_script(
+                tmp_root,
+                "06a_chats_open",
+                [
+                    {"t": 0.2, "type": "tap", "key": "nav-mode-chats"},
+                    {"t": 0.4, "type": "tap", "key": "nav-all-chats"},
+                    {"t": 0.8, "type": "mark", "name": "end"},
+                ],
+            )
+            chats_tree, chats_art, _ = run_step(
+                step="06a_chats_open",
+                exe=args.exe,
+                tmp_root=tmp_root,
+                env=env,
+                script_path=chats_script,
+                step_deadline=args.step_deadline,
+                total_deadline_at=total_deadline_at,
+            )
+            if find_key(chats_tree, "chats-page") is None and find_key(chats_tree, "chats-pane") is None:
+                raise QaFailure("06a_chats_open", "chats view did not open (missing chats-page/chats-pane)", artifacts=chats_art)
+            done("06a_chats_open")
 
-        # 6b. Open Tasks and create a task
-        chats_tasks_tree, ct_art, _ = run_step(
-            step="06b_tasks_create",
-            exe=args.exe,
-            tmp_root=tmp_root,
-            env=env,
-            script_path=SCRIPTS_DIR / "06_chats_and_tasks.json",
-            step_deadline=args.step_deadline,
-            total_deadline_at=total_deadline_at,
-        )
-        if find_key(chats_tasks_tree, "tasks-pane") is None:
-            raise QaFailure("06b_tasks_create", "tasks pane is not active after opening Tasks", artifacts=ct_art)
-        tick_before = find_manual_tick_in_tree(chats_tasks_tree)
-        if tick_before is None:
-            raise QaFailure("06b_tasks_create", f"manual task tick for {TASK_TITLE!r} missing from tree", artifacts=ct_art)
-        if TASK_TITLE not in all_text(chats_tasks_tree):
-            raise QaFailure("06b_tasks_create", f"task {TASK_TITLE!r} missing from rendered tree", artifacts=ct_art)
-        toggle_key = str(tick_before["key"])
-        open_before_toggle = parse_open_task_count(chats_tasks_tree)
-        done("06b_tasks_create")
+        capability("chats", check_chats)
 
-        # 6c. Toggle the newly created task and verify its state flipped
-        toggle_script = write_script(
-            tmp_root,
-            "06c_task_toggle",
-            [
-                {"t": 0.2, "type": "tap", "key": "view-tasks"},
-                {"t": 0.6, "type": "tap", "key": toggle_key},
-                {"t": 1.1, "type": "mark", "name": "end"},
-            ],
-        )
-        tog_tree, tog_art, _ = run_step(
-            step="06c_task_toggle",
-            exe=args.exe,
-            tmp_root=tmp_root,
-            env=env,
-            script_path=toggle_script,
-            step_deadline=args.step_deadline,
-            total_deadline_at=total_deadline_at,
-        )
-        open_after_toggle = parse_open_task_count(tog_tree)
-        tick_after = find_key(tog_tree, toggle_key)
-        if tick_after is not None and not task_tick_is_done(tick_after):
-            raise QaFailure(
+        def check_tasks() -> None:
+            # 6b. Open Tasks and create a task
+            chats_tasks_tree, ct_art, _ = run_step(
+                step="06b_tasks_create",
+                exe=args.exe,
+                tmp_root=tmp_root,
+                env=env,
+                script_path=SCRIPTS_DIR / "06_chats_and_tasks.json",
+                step_deadline=args.step_deadline,
+                total_deadline_at=total_deadline_at,
+            )
+            if find_key(chats_tasks_tree, "tasks-pane") is None:
+                raise QaFailure("06b_tasks_create", "tasks pane is not active after opening Tasks", artifacts=ct_art)
+            tick_before = find_manual_tick_in_tree(chats_tasks_tree)
+            if tick_before is None:
+                raise QaFailure("06b_tasks_create", f"manual task tick for {TASK_TITLE!r} missing from tree", artifacts=ct_art)
+            if TASK_TITLE not in all_text(chats_tasks_tree):
+                raise QaFailure("06b_tasks_create", f"task {TASK_TITLE!r} missing from rendered tree", artifacts=ct_art)
+            toggle_key = str(tick_before["key"])
+            open_before_toggle = parse_open_task_count(chats_tasks_tree)
+            done("06b_tasks_create")
+
+            # 6c. Toggle the newly created task and verify its state flipped
+            toggle_script = write_script(
+                tmp_root,
                 "06c_task_toggle",
-                f"task toggle {toggle_key!r} remained open after click",
-                artifacts=tog_art,
+                [
+                    {"t": 0.2, "type": "tap", "key": "view-tasks"},
+                    {"t": 0.6, "type": "tap", "key": toggle_key},
+                    {"t": 1.1, "type": "mark", "name": "end"},
+                ],
             )
-        if open_before_toggle is not None and open_after_toggle != open_before_toggle - 1:
-            raise QaFailure(
-                "06c_task_toggle",
-                f"expected open task count {open_before_toggle - 1}, got {open_after_toggle}",
-                artifacts=tog_art,
+            tog_tree, tog_art, _ = run_step(
+                step="06c_task_toggle",
+                exe=args.exe,
+                tmp_root=tmp_root,
+                env=env,
+                script_path=toggle_script,
+                step_deadline=args.step_deadline,
+                total_deadline_at=total_deadline_at,
             )
-        done("06c_task_toggle")
+            open_after_toggle = parse_open_task_count(tog_tree)
+            tick_after = find_key(tog_tree, toggle_key)
+            if tick_after is not None and not task_tick_is_done(tick_after):
+                raise QaFailure(
+                    "06c_task_toggle",
+                    f"task toggle {toggle_key!r} remained open after click",
+                    artifacts=tog_art,
+                )
+            if open_before_toggle is not None and open_after_toggle != open_before_toggle - 1:
+                raise QaFailure(
+                    "06c_task_toggle",
+                    f"expected open task count {open_before_toggle - 1}, got {open_after_toggle}",
+                    artifacts=tog_art,
+                )
+            done("06c_task_toggle")
 
-        # 7. Restart, reveal completed tasks via Done filter, and positively assert the same task persisted as done
-        tasks_re_script = write_script(
-            tmp_root,
-            "07_tasks_restart_done",
-            [
-                {"t": 0.2, "type": "tap", "key": "view-tasks"},
-                {"t": 0.5, "type": "tap", "key": "task-status-filter"},
-                {"t": 0.8, "type": "tap", "key": "tasks-status-menu-item1"},
-                {"t": 1.15, "type": "mark", "name": "end"},
-            ],
-        )
-        tasks_re_tree, tasks_re_art, _ = run_step(
-            step="07_tasks_restart",
-            exe=args.exe,
-            tmp_root=tmp_root,
-            env=env,
-            script_path=tasks_re_script,
-            step_deadline=args.step_deadline,
-            total_deadline_at=total_deadline_at,
-        )
-        if find_key(tasks_re_tree, "tasks-pane") is None:
-            raise QaFailure("07_tasks_restart", "tasks pane did not open after restart", artifacts=tasks_re_art)
-        re_tick = find_key(tasks_re_tree, toggle_key)
-        if re_tick is None:
-            raise QaFailure(
-                "07_tasks_restart",
-                f"completed task {toggle_key!r} ({TASK_TITLE!r}) absent after revealing Done filter on restart",
-                artifacts=tasks_re_art,
+            # 7. Restart, reveal completed tasks via Done filter, and positively assert the same task persisted as done
+            tasks_re_script = write_script(
+                tmp_root,
+                "07_tasks_restart_done",
+                [
+                    {"t": 0.2, "type": "tap", "key": "view-tasks"},
+                    {"t": 0.5, "type": "tap", "key": "task-status-filter"},
+                    {"t": 0.8, "type": "tap", "key": "tasks-status-menu-item1"},
+                    {"t": 1.15, "type": "mark", "name": "end"},
+                ],
             )
-        if TASK_TITLE not in all_text(tasks_re_tree):
-            raise QaFailure(
-                "07_tasks_restart",
-                f"completed task title {TASK_TITLE!r} absent after restart",
-                artifacts=tasks_re_art,
+            tasks_re_tree, tasks_re_art, _ = run_step(
+                step="07_tasks_restart",
+                exe=args.exe,
+                tmp_root=tmp_root,
+                env=env,
+                script_path=tasks_re_script,
+                step_deadline=args.step_deadline,
+                total_deadline_at=total_deadline_at,
             )
-        if not task_tick_is_done(re_tick) and re_tick.get("checked") is False:
-            raise QaFailure("07_tasks_restart", f"task {toggle_key!r} reopened after restart", artifacts=tasks_re_art)
-        done("07_tasks_restart")
+            if find_key(tasks_re_tree, "tasks-pane") is None:
+                raise QaFailure("07_tasks_restart", "tasks pane did not open after restart", artifacts=tasks_re_art)
+            re_tick = find_key(tasks_re_tree, toggle_key)
+            if re_tick is None:
+                raise QaFailure(
+                    "07_tasks_restart",
+                    f"completed task {toggle_key!r} ({TASK_TITLE!r}) absent after revealing Done filter on restart",
+                    artifacts=tasks_re_art,
+                )
+            if TASK_TITLE not in all_text(tasks_re_tree):
+                raise QaFailure(
+                    "07_tasks_restart",
+                    f"completed task title {TASK_TITLE!r} absent after restart",
+                    artifacts=tasks_re_art,
+                )
+            if not task_tick_is_done(re_tick) and re_tick.get("checked") is False:
+                raise QaFailure("07_tasks_restart", f"task {toggle_key!r} reopened after restart", artifacts=tasks_re_art)
+            done("07_tasks_restart")
 
-        # 8a. Command palette shortcut (Ctrl+K): assert finder is visible with entries
-        palette_tree, palette_art, _ = run_step(
-            step="08a_palette_open",
-            exe=args.exe,
-            tmp_root=tmp_root,
-            env=env,
-            script_path=SCRIPTS_DIR / "08_nav_palette_layout.json",
-            step_deadline=args.step_deadline,
-            total_deadline_at=total_deadline_at,
-        )
-        if find_key(palette_tree, "finder") is None:
-            raise QaFailure("08a_palette_open", "Ctrl+K did not open command palette (finder missing)", artifacts=palette_art)
-        finder_input_key = "finder-input"
-        if args.negative_control == "palette-input":
-            finder_input_key = "finder-input-negative-control"
-        finder_input = find_key(palette_tree, finder_input_key)
-        if finder_input is None or not is_live_element(finder_input):
-            raise QaFailure(
-                "08a_palette_open",
-                f"command palette input {finder_input_key!r} missing after tap",
-                artifacts=palette_art,
-            )
-        finder_query = input_text(palette_tree, finder_input_key)
-        expected_palette_query = PALETTE_QUERY
-        if args.negative_control == "palette-query":
-            expected_palette_query = "QA_NEGATIVE_CONTROL_WRONG_PALETTE_QUERY"
-        if expected_palette_query not in finder_query:
-            raise QaFailure(
-                "08a_palette_open",
-                f"command palette input missing query {expected_palette_query!r} (got {finder_query!r})",
-                artifacts=palette_art,
-            )
-        palette_rows = find_keys_prefix(palette_tree, "finder-row-")
-        if not palette_rows:
-            raise QaFailure("08a_palette_open", "command palette opened with zero finder-row-* entries", artifacts=palette_art)
-        live_palette_rows = [el for el in palette_rows if is_live_element(el)]
-        if not live_palette_rows:
-            raise QaFailure(
-                "08a_palette_open",
-                "command palette has zero live finder-row-* entries after filtering",
-                artifacts=palette_art,
-            )
-        row_query = PALETTE_QUERY
-        if args.negative_control == "palette-rows":
-            row_query = "QA_NEGATIVE_CONTROL_UNMATCHED_ROW_QUERY"
-        mismatched_rows = []
-        for row in live_palette_rows:
-            label = row.get("label")
-            if not isinstance(label, str) or not label:
-                label = element_text(row)
-            if row_query.casefold() not in label.casefold():
-                mismatched_rows.append(f"{row.get('key')}={label!r}")
-        if mismatched_rows:
-            raise QaFailure(
-                "08a_palette_open",
-                f"finder rows do not match query {row_query!r}: {', '.join(mismatched_rows)}",
-                artifacts=palette_art,
-            )
-        done("08a_palette_open")
+        capability("tasks", check_tasks)
 
-        # 8b. Escape closes command palette and Ctrl+\ toggles sidebar state
-        shortcuts_script = write_script(
-            tmp_root,
-            "08b_shortcuts_close_sidebar",
-            [
-                {"t": 0.2, "type": "tap", "key": "nav-home"},
-                {"t": 0.5, "type": "key", "name": "k", "cmd": True},
-                {"t": 0.8, "type": "key", "name": "Escape"},
-                {"t": 1.1, "type": "key", "name": "\\", "cmd": True},
-                {"t": 1.4, "type": "mark", "name": "end"},
-            ],
-        )
-        shortcuts_tree, shortcuts_art, _ = run_step(
-            step="08b_shortcuts_close_sidebar",
-            exe=args.exe,
-            tmp_root=tmp_root,
-            env=env,
-            script_path=shortcuts_script,
-            step_deadline=args.step_deadline,
-            total_deadline_at=total_deadline_at,
-        )
-        if find_key(shortcuts_tree, "finder") is not None:
-            raise QaFailure("08b_shortcuts_close_sidebar", "Escape did not close command palette", artifacts=shortcuts_art)
-        nav_before = find_key(launch_tree, "nav")
-        nav_after = find_key(shortcuts_tree, "nav")
-        if nav_before is not None and nav_after is not None and nav_before.get("rect") == nav_after.get("rect"):
-            raise QaFailure(
+        def check_palette() -> None:
+            # 8a. Command palette shortcut (Ctrl+K): assert finder is visible with entries
+            palette_tree, palette_art, _ = run_step(
+                step="08a_palette_open",
+                exe=args.exe,
+                tmp_root=tmp_root,
+                env=env,
+                script_path=SCRIPTS_DIR / "08_nav_palette_layout.json",
+                step_deadline=args.step_deadline,
+                total_deadline_at=total_deadline_at,
+            )
+            if find_key(palette_tree, "finder") is None:
+                raise QaFailure("08a_palette_open", "Ctrl+K did not open command palette (finder missing)", artifacts=palette_art)
+            finder_input_key = "finder-input"
+            if args.negative_control == "palette-input":
+                finder_input_key = "finder-input-negative-control"
+            finder_input = find_key(palette_tree, finder_input_key)
+            if finder_input is None or not is_live_element(finder_input):
+                raise QaFailure(
+                    "08a_palette_open",
+                    f"command palette input {finder_input_key!r} missing after tap",
+                    artifacts=palette_art,
+                )
+            finder_query = input_text(palette_tree, finder_input_key)
+            expected_palette_query = PALETTE_QUERY
+            if args.negative_control == "palette-query":
+                expected_palette_query = "QA_NEGATIVE_CONTROL_WRONG_PALETTE_QUERY"
+            if expected_palette_query not in finder_query:
+                raise QaFailure(
+                    "08a_palette_open",
+                    f"command palette input missing query {expected_palette_query!r} (got {finder_query!r})",
+                    artifacts=palette_art,
+                )
+            palette_rows = find_keys_prefix(palette_tree, "finder-row-")
+            if not palette_rows:
+                raise QaFailure("08a_palette_open", "command palette opened with zero finder-row-* entries", artifacts=palette_art)
+            live_palette_rows = [el for el in palette_rows if is_live_element(el)]
+            if not live_palette_rows:
+                raise QaFailure(
+                    "08a_palette_open",
+                    "command palette has zero live finder-row-* entries after filtering",
+                    artifacts=palette_art,
+                )
+            row_query = PALETTE_QUERY
+            if args.negative_control == "palette-rows":
+                row_query = "QA_NEGATIVE_CONTROL_UNMATCHED_ROW_QUERY"
+            mismatched_rows = []
+            for row in live_palette_rows:
+                label = row.get("label")
+                if not isinstance(label, str) or not label:
+                    label = element_text(row)
+                if row_query.casefold() not in label.casefold():
+                    mismatched_rows.append(f"{row.get('key')}={label!r}")
+            if mismatched_rows:
+                raise QaFailure(
+                    "08a_palette_open",
+                    f"finder rows do not match query {row_query!r}: {', '.join(mismatched_rows)}",
+                    artifacts=palette_art,
+                )
+            done("08a_palette_open")
+
+        capability("palette", check_palette)
+
+        def check_shortcuts() -> None:
+            # 8b. Escape closes command palette and Ctrl+\ toggles sidebar state
+            launch_tree = core_state.get("launch_tree") or {}
+            shortcuts_script = write_script(
+                tmp_root,
                 "08b_shortcuts_close_sidebar",
-                "Ctrl+\\ did not change sidebar geometry or visibility",
-                artifacts=shortcuts_art,
+                [
+                    {"t": 0.2, "type": "tap", "key": "nav-home"},
+                    {"t": 0.5, "type": "key", "name": "k", "cmd": True},
+                    {"t": 0.8, "type": "key", "name": "Escape"},
+                    {"t": 1.1, "type": "key", "name": "\\", "cmd": True},
+                    {"t": 1.4, "type": "mark", "name": "end"},
+                ],
             )
-        done("08b_shortcuts_close_sidebar")
+            shortcuts_tree, shortcuts_art, _ = run_step(
+                step="08b_shortcuts_close_sidebar",
+                exe=args.exe,
+                tmp_root=tmp_root,
+                env=env,
+                script_path=shortcuts_script,
+                step_deadline=args.step_deadline,
+                total_deadline_at=total_deadline_at,
+            )
+            if find_key(shortcuts_tree, "finder") is not None:
+                raise QaFailure("08b_shortcuts_close_sidebar", "Escape did not close command palette", artifacts=shortcuts_art)
+            nav_before = find_key(launch_tree, "nav")
+            nav_after = find_key(shortcuts_tree, "nav")
+            if nav_before is not None and nav_after is not None and nav_before.get("rect") == nav_after.get("rect"):
+                raise QaFailure(
+                    "08b_shortcuts_close_sidebar",
+                    "Ctrl+\\ did not change sidebar geometry or visibility",
+                    artifacts=shortcuts_art,
+                )
+            done("08b_shortcuts_close_sidebar")
+
+        capability("shortcuts", check_shortcuts)
+
+        proj_id = str(core_state.get("proj_id") or "")
+        notes_file = meetings_dir / FIXTURE_MEETING_ID / "notes.md"
+        result_key = f"meeting-{FIXTURE_MEETING_ID}"
 
         if args.mode == "full":
             if os.name != "nt":
                 coverage["deleted_notes"] = "desktop delete controls are cfg(windows); fixture scenes only on Linux"
-            dynamic_step(
-                "08c_project_link_meeting",
-                [
-                    {"t": 0.2, "type": "tap", "key": f"nav-project-{proj_id}"},
-                    {"t": 0.6, "type": "tap", "key": "project-tab-meetings"},
-                    {"t": 0.9, "type": "tap", "key": "project-toggle-link-meetings"},
-                    {"t": 1.3, "type": "tap", "key": f"project-link-meeting-{FIXTURE_MEETING_ID}"},
-                    {"t": 2.2, "type": "mark", "name": "end"},
-                ],
-                (f"project-meeting-{FIXTURE_MEETING_ID}",),
-                ("Design sync",),
-            )
-            coverage["project_meeting_link"] = {
+            project_link_tree = None
+            if proj_id:
+                project_link_tree = dynamic_step(
+                    "08c_project_link_meeting",
+                    [
+                        {"t": 0.2, "type": "tap", "key": f"nav-project-{proj_id}"},
+                        {"t": 0.6, "type": "tap", "key": "project-tab-meetings"},
+                        {"t": 0.9, "type": "tap", "key": "project-toggle-link-meetings"},
+                        {"t": 1.3, "type": "tap", "key": f"project-link-meeting-{FIXTURE_MEETING_ID}"},
+                        {"t": 2.2, "type": "mark", "name": "end"},
+                    ],
+                    (f"project-meeting-{FIXTURE_MEETING_ID}",),
+                    ("Design sync",),
+                )
+            project_link_coverage = {
                 "kind": "headless",
                 "project": PROJECT_NAME,
                 "meeting_id": FIXTURE_MEETING_ID,
-                "linked": True,
+                "linked": project_link_tree is not None,
             }
+            if not proj_id:
+                project_link_coverage["skipped"] = "04_project_create did not complete"
+            coverage["project_meeting_link"] = project_link_coverage
 
             def fixture_step(
                 step: str,
@@ -2237,17 +2513,19 @@ def run_suite(args: argparse.Namespace) -> dict[str, Any]:
                 script_path=ROOT / "tools" / "perf" / "meeting.json",
                 height=1200,
             )
+            meeting_scene_steps = [
+                ("live-starting", "fx_meeting_live_start"),
+                ("live-recording", "fx_meeting_live_controls_notes"),
+                ("meeting-parts-paused", "fx_meeting_live_paused_controls"),
+                ("live-transcript-tab", "fx_meeting_live_transcript"),
+                ("live-stopping", "fx_meeting_live_stop"),
+                ("live-ended", "fx_meeting_live_ended"),
+                ("perf-meeting", "fx_meeting_perf_scripted"),
+            ]
             coverage["meeting_flow"] = {
                 "kind": "fixture",
-                "scenes": [
-                    "live-starting",
-                    "live-recording",
-                    "meeting-parts-paused",
-                    "live-transcript-tab",
-                    "live-stopping",
-                    "live-ended",
-                    "perf-meeting",
-                ],
+                "scenes": [scene for scene, step in meeting_scene_steps if step in completed_steps],
+                "failed_scenes": [scene for scene, step in meeting_scene_steps if step not in completed_steps],
                 "persistence": "tested separately in headless mode with a fixture-seeded meeting and notes reload",
             }
 
@@ -2280,49 +2558,55 @@ def run_suite(args: argparse.Namespace) -> dict[str, Any]:
                 ],
                 ("meeting-view", "transcript-panel"),
             )
-            dynamic_step(
-                "09_note_clear",
-                [
-                    {"t": 0.2, "type": "tap", "key": "nav-meetings"},
-                    {"t": 0.5, "type": "tap", "key": result_key},
-                    {"t": 0.8, "type": "tap", "key": "notes-inspector-open"},
-                    {"t": 1.1, "type": "tap", "key": "segment1"},
-                    {"t": 1.4, "type": "tap", "key": "personal-open"},
-                    {"t": 1.8, "type": "tap", "key": "personal-input"},
-                    {"t": 2.0, "type": "key", "name": "a", "cmd": True},
-                    {"t": 2.2, "type": "key", "name": "Backspace"},
-                    {"t": 2.5, "type": "tap", "key": "personal-save"},
-                    {"t": 2.9, "type": "tap", "key": "personal-clear"},
-                    {"t": 4.2, "type": "mark", "name": "end"},
-                ],
-                ("personal-open",),
-                ("Add notes",),
-            )
-            cleared_md = notes_file.read_text(encoding="utf-8") if notes_file.is_file() else ""
-            if cleared_md != "":
-                raise QaFailure(
+            note_clear_tree = None
+            note_clear_restart_tree = None
+            if "02_note_create_edit" in completed_steps:
+                def validate_note_clear(_tree: dict[str, Any], artifacts: dict[str, str]) -> None:
+                    cleared_md = notes_file.read_text(encoding="utf-8") if notes_file.is_file() else ""
+                    if cleared_md != "":
+                        raise QaFailure(
+                            "09_note_clear",
+                            f"confirmed clear did not empty notes.md (got {cleared_md!r})",
+                            artifacts=artifacts,
+                        )
+
+                note_clear_tree = dynamic_step(
                     "09_note_clear",
-                    f"confirmed clear did not empty notes.md (got {cleared_md!r})",
-                    artifacts={"screenshot": str(tmp_root / "artifacts" / "09_note_clear.png")},
+                    [
+                        {"t": 0.2, "type": "tap", "key": "nav-meetings"},
+                        {"t": 0.5, "type": "tap", "key": result_key},
+                        {"t": 0.8, "type": "tap", "key": "notes-inspector-open"},
+                        {"t": 1.1, "type": "tap", "key": "segment1"},
+                        {"t": 1.4, "type": "tap", "key": "personal-open"},
+                        {"t": 1.8, "type": "tap", "key": "personal-input"},
+                        {"t": 2.0, "type": "key", "name": "a", "cmd": True},
+                        {"t": 2.2, "type": "key", "name": "Backspace"},
+                        {"t": 2.5, "type": "tap", "key": "personal-save"},
+                        {"t": 2.9, "type": "tap", "key": "personal-clear"},
+                        {"t": 4.2, "type": "mark", "name": "end"},
+                    ],
+                    ("personal-open",),
+                    ("Add notes",),
+                    validate=validate_note_clear,
                 )
-            dynamic_step(
-                "09_note_clear_restart",
-                [
-                    {"t": 0.2, "type": "tap", "key": "nav-meetings"},
-                    {"t": 0.5, "type": "tap", "key": result_key},
-                    {"t": 0.8, "type": "tap", "key": "notes-inspector-open"},
-                    {"t": 1.1, "type": "tap", "key": "segment1"},
-                    {"t": 1.6, "type": "mark", "name": "end"},
-                ],
-                ("personal-open",),
-                ("Add notes",),
-            )
+                note_clear_restart_tree = dynamic_step(
+                    "09_note_clear_restart",
+                    [
+                        {"t": 0.2, "type": "tap", "key": "nav-meetings"},
+                        {"t": 0.5, "type": "tap", "key": result_key},
+                        {"t": 0.8, "type": "tap", "key": "notes-inspector-open"},
+                        {"t": 1.1, "type": "tap", "key": "segment1"},
+                        {"t": 1.6, "type": "mark", "name": "end"},
+                    ],
+                    ("personal-open",),
+                    ("Add notes",),
+                )
             coverage["notes_crud"] = {
                 "kind": "headless",
-                "create_edit_reload_search": True,
-                "exact_multiline_markdown_bytes": True,
-                "confirmed_clear": True,
-                "clear_reloaded_after_restart": True,
+                "create_edit_reload_search": all(step in completed_steps for step in ("02_note_create_edit", "03a_note_search_results", "03b_note_reopen")),
+                "exact_multiline_markdown_bytes": "02_note_create_edit" in completed_steps,
+                "confirmed_clear": note_clear_tree is not None,
+                "clear_reloaded_after_restart": note_clear_restart_tree is not None,
             }
 
             dynamic_step(
@@ -2354,17 +2638,19 @@ def run_suite(args: argparse.Namespace) -> dict[str, Any]:
                 ],
                 ("meetings-filter-all", f"meetings-filter-project-{PROJECT_NAME}"),
             )
-            dynamic_step(
-                "10_notes_filter_project",
-                [
-                    {"t": 0.2, "type": "tap", "key": "nav-meetings"},
-                    {"t": 0.5, "type": "tap", "key": "meetings-filter"},
-                    {"t": 0.8, "type": "tap", "key": f"meetings-filter-project-{PROJECT_NAME}"},
-                    {"t": 1.3, "type": "mark", "name": "end"},
-                ],
-                (result_key,),
-                ("Design sync",),
-            )
+            if proj_id:
+                dynamic_step(
+                    "10_notes_filter_project",
+                    [
+                        {"t": 0.2, "type": "tap", "key": "nav-meetings"},
+                        {"t": 0.5, "type": "tap", "key": "meetings-filter"},
+                        {"t": 0.8, "type": "tap", "key": f"meetings-filter-project-{PROJECT_NAME}"},
+                        {"t": 1.3, "type": "mark", "name": "end"},
+                    ],
+                    (result_key,),
+                    ("Design sync",),
+                )
+
             dynamic_step(
                 "10_profile_menu",
                 [
@@ -2408,11 +2694,20 @@ def run_suite(args: argparse.Namespace) -> dict[str, Any]:
                 {"t": 0.2, "type": "tap", "key": "profile-button"},
                 {"t": 0.5, "type": "tap", "key": "profile-menu-item4"},
             ]
+            def validate_settings(step: str, page: str, tab: int | None = None) -> Callable[[dict[str, Any], dict[str, str]], None]:
+                def check(tree: dict[str, Any], artifacts: dict[str, str]) -> None:
+                    error = validate_settings_page_tree(tree, page, SETTINGS_PAGE_CONTENT.get(page, ()))
+                    if error is None and tab is not None:
+                        error = validate_settings_tab_tree(tree, tab, SETTINGS_TAB_CONTENT.get((page, tab), ()))
+                    if error is not None:
+                        raise QaFailure(step, error, artifacts=artifacts)
+                return check
+
             settings_home = dynamic_step(
                 "12_settings_open",
                 settings_prefix + [{"t": 1.1, "type": "mark", "name": "end"}],
                 ("settings-sidebar", "settings-title", "settings-page-General"),
-                ("General",),
+                validate=validate_settings("12_settings_open", "General"),
             )
             for page in SETTINGS_PAGE_NAMES:
                 key = f"settings-page-{page}"
@@ -2420,14 +2715,15 @@ def run_suite(args: argparse.Namespace) -> dict[str, Any]:
                     coverage["settings_pages_not_reachable"].append(page)
                     continue
                 slug = re.sub(r"[^a-z0-9]+", "-", page.lower()).strip("-")
+                settings_step = f"12_settings_{slug}"
                 dynamic_step(
-                    f"12_settings_{slug}",
+                    settings_step,
                     settings_prefix + [
                         {"t": 0.9, "type": "tap", "key": key},
                         {"t": 1.6, "type": "mark", "name": "end"},
                     ],
                     ("settings-sidebar", "settings-title", key),
-                    (page,),
+                    validate=validate_settings(settings_step, page),
                 )
                 if any(item == f"12_settings_{slug}" for item in completed_steps):
                     coverage["settings_pages"].append(page)
@@ -2439,15 +2735,16 @@ def run_suite(args: argparse.Namespace) -> dict[str, Any]:
             ):
                 page_key = f"settings-page-{page}"
                 if page in coverage["settings_pages"] or page == "Meetings":
+                    tab_step = f"12_settings_{slug}_tab"
                     dynamic_step(
-                        f"12_settings_{slug}_tab",
+                        tab_step,
                         settings_prefix + [
                             {"t": 0.9, "type": "tap", "key": page_key},
                             {"t": 1.2, "type": "tap", "key": f"settings-tab-{tab}"},
                             {"t": 1.9, "type": "mark", "name": "end"},
                         ],
                         ("settings-sidebar", "settings-title", f"settings-tab-{tab}"),
-                        (page,),
+                        validate=validate_settings(tab_step, page, tab),
                     )
 
             dynamic_step(
@@ -2555,17 +2852,19 @@ def run_suite(args: argparse.Namespace) -> dict[str, Any]:
             else:
                 coverage["chat_project_scope"] = "no chat-scope-proj-* choice rendered"
 
-            dynamic_step(
-                "14_project_scoped_chat",
-                [
-                    {"t": 0.2, "type": "tap", "key": "nav-all-projects"},
-                    {"t": 0.5, "type": "tap", "key": f"project-card-{proj_id}"},
-                    {"t": 0.9, "type": "tap", "key": "project-detail-ask"},
-                    {"t": 1.7, "type": "mark", "name": "end"},
-                ],
-                ("chats-conversation", "chat-composer"),
-                (PROJECT_NAME,),
-            )
+            if proj_id:
+                dynamic_step(
+                    "14_project_scoped_chat",
+                    [
+                        {"t": 0.2, "type": "tap", "key": "nav-all-projects"},
+                        {"t": 0.5, "type": "tap", "key": f"project-card-{proj_id}"},
+                        {"t": 0.9, "type": "tap", "key": "project-detail-ask"},
+                        {"t": 1.7, "type": "mark", "name": "end"},
+                    ],
+                    ("chats-conversation", "chat-composer"),
+                    (PROJECT_NAME,),
+                )
+
 
             for scene, height in FIXTURE_SCENES:
                 for theme in ("dark", "light"):
@@ -2590,7 +2889,10 @@ def run_suite(args: argparse.Namespace) -> dict[str, Any]:
                     done(step)
 
             try:
-                coverage["serve"] = check_serve(args.exe, tmp_root, env, deadline=min(12.0, max(1.0, total_deadline_at - time.monotonic())))
+                serve_remaining = total_deadline_at - time.monotonic()
+                if serve_remaining <= 0:
+                    raise QaFailure("15_serve_loopback", "total deadline exceeded before serve loopback check", code=124)
+                coverage["serve"] = check_serve(args.exe, tmp_root, env, deadline=min(12.0, serve_remaining))
                 if coverage["serve"]["status"] == "failed":
                     raise QaFailure("15_serve_loopback", coverage["serve"].get("reason", "serve loopback check failed"), artifacts={"log": coverage["serve"].get("log", "")})
                 done("15_serve_loopback")
@@ -2598,8 +2900,15 @@ def run_suite(args: argparse.Namespace) -> dict[str, Any]:
                 record_failure(fail)
 
             try:
+                if time.monotonic() >= total_deadline_at:
+                    raise QaFailure("16_desktop_live", "total deadline exceeded before live desktop pass", code=124)
                 coverage["desktop"] = run_desktop_pass(args.exe, tmp_root, env, total_deadline_at)
-                done("16_desktop_live")
+                failed_attempts = coverage["desktop"].get("failed_attempts", [])
+                if failed_attempts:
+                    for failure in desktop_validation_failures(coverage["desktop"], tmp_root):
+                        record_failure(failure)
+                else:
+                    done("16_desktop_live")
             except QaFailure as fail:
                 record_failure(fail)
 
@@ -2607,25 +2916,35 @@ def run_suite(args: argparse.Namespace) -> dict[str, Any]:
         gallery_count = 0
         gallery_counts: dict[str, dict[str, int]] = {"desktop": {}, "headless": {}, "fixture": {}}
         gallery_error = None
+        gallery_validation_failures: list[dict[str, str]] = []
         if args.gallery:
             try:
-                gallery_count, gallery_counts = publish_gallery(Path(args.gallery).expanduser(), tmp_root)
+                gallery_count, gallery_counts, gallery_validation_failures = publish_gallery(Path(args.gallery).expanduser(), tmp_root)
             except (OSError, ValueError) as exc:
                 gallery_error = str(exc)
-        if not args.keep:
-            shutil.rmtree(tmp_root, ignore_errors=True)
+        if gallery_validation_failures:
+            coverage["gallery_validation_failures"] = gallery_validation_failures
+        ok = suite_result_ok(coverage, gallery_error, gallery_validation_failures)
+        cleanup_tmp_workspace(tmp_root, ok, args.keep)
         return {
-            "ok": gallery_error is None and not coverage.get("failures"),
+            "ok": ok,
             "steps": len(completed_steps),
             "elapsed_s": elapsed,
             "checks": CHECKS_META,
             "coverage": coverage,
-            "gallery": {"dir": args.gallery, "png_count": gallery_count, "coverage_counts": gallery_counts, "error": gallery_error},
+            "gallery": {
+                "dir": args.gallery,
+                "png_count": gallery_count,
+                "coverage_counts": gallery_counts,
+                "error": gallery_error,
+                "validation_failures": gallery_validation_failures,
+            },
             "failed": None,
-            "_exit_code": 1 if gallery_error or coverage.get("failures") else 0,
+            "_exit_code": 0 if ok else 1,
         }
     except QaFailure as fail:
         elapsed = round(time.monotonic() - started, 3)
+        marked_artifacts = mark_failed_artifacts(fail.step, fail.artifacts, fail.reason, fail.code)
         if args.gallery:
             try:
                 publish_gallery(Path(args.gallery).expanduser(), tmp_root)
@@ -2640,10 +2959,10 @@ def run_suite(args: argparse.Namespace) -> dict[str, Any]:
             "elapsed_s": elapsed,
             "checks": CHECKS_META,
             "temp_dir": str(tmp_root),
-            "artifacts": fail.artifacts,
+            "artifacts": marked_artifacts,
         }
         diag_path.write_text(json.dumps(diag, indent=2) + "\n", encoding="utf-8")
-        artifacts = dict(fail.artifacts)
+        artifacts = dict(marked_artifacts)
         artifacts["diagnostics"] = str(diag_path)
         return {
             "ok": False,
