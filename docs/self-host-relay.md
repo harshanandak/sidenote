@@ -156,8 +156,11 @@ device. A prior removal must not be treated as proof that access was revoked.
 Distributed retirement, offline notification and old-history isolation still
 need implementation and independent re-review before removal can return.
 
-Known limitation: If a revoked device compacts its journals before it learns of
-the revocation, peers lose its pre-revoke history. Tracked in #1576.
+Revoked device history retention (#1576): pinned pre-revocation journals are
+retained under `state/retained-v1/` at revoke time and replayed from verified
+copies when the original file is compacted or deleted. If a pinned journal has
+neither a matching original nor a verified retained copy (missing or tampered),
+readers fail with an incomplete-history error while keeping revocation enforced.
 
 Known limitation: Enrolled compaction is skipped for any store directory where
 this device owns a pre-enrollment v2 journal. Enrollment is opt-in with no UI

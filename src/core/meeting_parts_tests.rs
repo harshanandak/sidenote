@@ -579,6 +579,42 @@ fn guard2_prepared_baseline_limit_includes_both_frames() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn ended_notes_admission_acquires_record_lock_while_a_process_is_starting() {
+    use std::{
+        io::{Read, Write},
+        os::unix::{net::UnixStream, process::CommandExt},
+        process::Command,
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let hex = root.join("hex");
+    let id = guard2_recording(root, &hex).id;
+    let ended = end_in_hex(root, &id, "200-2").unwrap().unwrap();
+    let record = path(root, &id).unwrap();
+    let lock =
+        crate::core::meeting_delete::MeetingClaim::lock(&record.with_extension("lock")).unwrap();
+    let (mut forked, child_forked) = UnixStream::pair().unwrap();
+    let (mut finish, child_finish) = UnixStream::pair().unwrap();
+    let starting = std::thread::spawn(move || {
+        let mut command = Command::new("true");
+        unsafe {
+            command.pre_exec(move || {
+                (&child_forked).write_all(&[1])?;
+                (&child_finish).read_exact(&mut [0])
+            });
+        }
+        command.status().unwrap()
+    });
+    forked.read_exact(&mut [0]).unwrap();
+    drop(lock);
+    let result = ended.admit_ended_notes(root, &hex, Automatic, |_, _, _| Ok(None::<()>));
+    finish.write_all(&[1]).unwrap();
+    assert!(starting.join().unwrap().success());
+    assert!(matches!(result.unwrap(), EndedNotes::Prepared(None)));
+}
+
 fn receipt_at_revision(legacy: &[u8], revision: &str) -> Vec<u8> {
     let mut receipt: serde_json::Value = serde_json::from_slice(legacy).unwrap();
     receipt["input_revision"] = revision.into();
@@ -2021,7 +2057,11 @@ fn empty_restore_cleanup_rereads_and_retains_the_record_lock() {
     let lock = record.with_extension("lock");
     let held = store_io::lock(&lock).unwrap();
     let (hook, waiting) = std::sync::mpsc::channel();
-    *RESTORE_EMPTY_LOCK_HOOK.lock().unwrap() = Some(hook);
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    *RESTORE_EMPTY_LOCK_HOOK.lock().unwrap() = Some(RestoreEmptyLockHook {
+        waiting: hook,
+        release: release_rx,
+    });
     let state = root.path().to_owned();
     let id = empty.id.clone();
     let worker = std::thread::spawn(move || restore_empty(&state, &id));
@@ -2035,6 +2075,7 @@ fn empty_restore_cleanup_rereads_and_retains_the_record_lock() {
     published.parts.push(part);
     store_io::write(&record, &published).unwrap();
     drop(held);
+    release_tx.send(()).unwrap();
     let fresh = worker.join().unwrap().unwrap().unwrap();
     assert_eq!(fresh.parts.len(), 1);
     assert_eq!(fresh.parts[0].id, "200-2");
