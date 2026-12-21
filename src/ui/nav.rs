@@ -1130,7 +1130,7 @@ fn listener_error_block(error: Option<&str>, heal_unfinished: bool) -> Option<&s
 }
 
 /// Why New meeting cannot start now, and whether the listener popover offers a retry.
-fn start_meeting_block(s: &State) -> Option<(&str, bool)> {
+pub(in crate::ui) fn start_meeting_block(s: &State) -> Option<(&str, bool)> {
     use super::live::Phase;
     let phase = s
         .live
@@ -1141,7 +1141,8 @@ fn start_meeting_block(s: &State) -> Option<(&str, bool)> {
                 .is_none_or(|session| session.phase != core::meeting_parts::Phase::Ended)
         })
         .map(|live| live.phase);
-    if cfg!(windows) && phase == Some(Phase::Paused) && !s.hex_stop_pending() {
+    let paused_ready = phase == Some(Phase::Paused) && super::live::paused_live_id(s).is_some();
+    if cfg!(windows) && phase == Some(Phase::Paused) && !paused_ready && !s.hex_stop_pending() {
         return Some(("Finish the paused meeting first", false));
     }
     if let Some(error) = listener_error_block(
@@ -1150,7 +1151,7 @@ fn start_meeting_block(s: &State) -> Option<(&str, bool)> {
     ) {
         return Some((error, true));
     }
-    hex::start_blocked(s)
+    hex::new_meeting_blocked(s)
         .or(match phase {
             Some(Phase::Starting | Phase::Recording) => Some("A meeting is already in progress"),
             _ => None,
