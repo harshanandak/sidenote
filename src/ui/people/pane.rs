@@ -263,7 +263,7 @@ fn meeting_row(meeting: &Meeting, today: NaiveDate, p: Palette) -> El {
             .px(Space::X10)
             .mx(-Space::X10)
             .radius(Radius::ROW)
-            .children(date.map(|date| roles::META.line(date, p.soft).w(56.0)))
+            .children(date.map(|date| roles::META.line(date, p.soft).w(72.0)))
             .child(
                 roles::SMALL
                     .line(full.clone(), p.ink)
