@@ -775,6 +775,16 @@ def validate_settings_tab_tree(tree: dict[str, Any], tab: int, content_keys: tup
     return None
 
 
+def validate_settings_tree(tree: dict[str, Any], page: str, tab: int | None = None) -> str | None:
+    page_content_keys = SETTINGS_PAGE_CONTENT.get(page, ()) if tab is None else ()
+    error = validate_settings_page_tree(tree, page, page_content_keys)
+    if error is not None:
+        return error
+    if tab is not None:
+        return validate_settings_tab_tree(tree, tab, SETTINGS_TAB_CONTENT.get((page, tab), ()))
+    return None
+
+
 def tree_signature(tree: dict[str, Any]) -> str:
     items = []
     for el in elements_list(tree):
@@ -2696,9 +2706,7 @@ def run_suite(args: argparse.Namespace) -> dict[str, Any]:
             ]
             def validate_settings(step: str, page: str, tab: int | None = None) -> Callable[[dict[str, Any], dict[str, str]], None]:
                 def check(tree: dict[str, Any], artifacts: dict[str, str]) -> None:
-                    error = validate_settings_page_tree(tree, page, SETTINGS_PAGE_CONTENT.get(page, ()))
-                    if error is None and tab is not None:
-                        error = validate_settings_tab_tree(tree, tab, SETTINGS_TAB_CONTENT.get((page, tab), ()))
+                    error = validate_settings_tree(tree, page, tab)
                     if error is not None:
                         raise QaFailure(step, error, artifacts=artifacts)
                 return check

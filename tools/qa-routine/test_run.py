@@ -166,6 +166,27 @@ class QaRoutineNegativeTests(unittest.TestCase):
         self.assertIn("expected active page", qa.validate_settings_page_tree(tree, "Meetings", ()))
         self.assertIn("not the active tab", qa.validate_settings_tab_tree(tree, 1, ()))
 
+    def test_real_settings_tab_trees_pass_combined_validation(self):
+        cases = {
+            "settings-summaries-tab-headless.json": ("Meetings", 1),
+            "settings-daily-check-tab-headless.json": ("Meetings", 2),
+            "settings-engine-tab-headless.json": ("Meetings", 3),
+            "settings-speech-tab-headless.json": ("Models and agents", 1),
+        }
+        fixture_dir = Path(__file__).with_name("testdata")
+        trees = {}
+        for filename, expected in cases.items():
+            payload = json.loads((fixture_dir / filename).read_text(encoding="utf-8"))
+            trees[expected] = payload
+            with self.subTest(fixture=filename, page=expected[0], tab=expected[1]):
+                self.assertIsNone(qa.validate_settings_tree(payload, *expected))
+        for expected, tree in trees.items():
+            for wrong in cases.values():
+                if wrong == expected:
+                    continue
+                with self.subTest(fixture=expected, wrong_page=wrong[0], wrong_tab=wrong[1]):
+                    self.assertIsNotNone(qa.validate_settings_tree(tree, *wrong))
+
 
 if __name__ == "__main__":
     unittest.main()
