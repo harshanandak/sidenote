@@ -2,11 +2,30 @@
 use serde::{Deserialize, Serialize};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::{self, Read, Write},
     path::Path,
 };
+
+const DEFAULT_TTL_SECS: i64 = 3600;
+const MAX_TTL_SECS: i64 = 24 * 3600;
+
+fn now_ms() -> i64 {
+    chrono::Utc::now().timestamp_millis()
+}
+
+fn is_live(expires_at_ms: Option<i64>) -> bool {
+    expires_at_ms.is_some_and(|exp| now_ms() < exp)
+}
+
+fn parse_ttl(text: &str) -> io::Result<i64> {
+    let secs = text.parse::<i64>().map_err(|_| denied())?;
+    if !(1..=MAX_TTL_SECS).contains(&secs) {
+        return Err(denied());
+    }
+    Ok(secs)
+}
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -18,6 +37,12 @@ pub struct Grant {
     /// Scope bound at issuance. Missing on legacy grants, which the remote transport denies.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     scope: Option<meetings_tools::ToolScope>,
+    /// Explicit capability set bound at issuance. Missing on legacy grants, which remote denies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    capabilities: Option<BTreeSet<meetings_tools::Capability>>,
+    /// Expiration timestamp in Unix milliseconds. Missing or elapsed entries are denied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    expires_at_ms: Option<i64>,
 }
 impl Grant {
     pub(crate) fn revision(&self) -> &str {
@@ -26,15 +51,28 @@ impl Grant {
     pub(crate) fn scope(&self) -> Option<&meetings_tools::ToolScope> {
         self.scope.as_ref()
     }
+    pub(crate) fn capabilities(&self) -> Option<&BTreeSet<meetings_tools::Capability>> {
+        self.capabilities.as_ref()
+    }
+    #[cfg(test)]
+    pub(crate) fn expires_at_ms(&self) -> Option<i64> {
+        self.expires_at_ms
+    }
     pub(crate) fn access(&self) -> Option<meetings_tools::Access> {
-        self.scope().cloned().map(|scope| meetings_tools::Access {
+        if self.speech || !is_live(self.expires_at_ms) {
+            return None;
+        }
+        let scope = self.scope()?.clone();
+        let capabilities = self.capabilities()?.clone();
+        Some(meetings_tools::Access {
             workspace: meetings_domain::PERSONAL_WORKSPACE_ID,
             scope,
             grant_revision: Some(self.revision().to_owned()),
+            capabilities: Some(capabilities),
         })
     }
 }
-/// Stored digests. Legacy entries are bare digests and carry no scope.
+/// Stored digests. Legacy entries are bare digests and carry no scope or capabilities.
 #[derive(Deserialize, Serialize)]
 #[serde(untagged)]
 enum StoredGrant {
@@ -42,6 +80,10 @@ enum StoredGrant {
     Scoped {
         revision: String,
         scope: meetings_tools::ToolScope,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        capabilities: Option<BTreeSet<meetings_tools::Capability>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expires_at_ms: Option<i64>,
     },
 }
 impl StoredGrant {
@@ -55,6 +97,18 @@ impl StoredGrant {
         match self {
             Self::Legacy(_) => None,
             Self::Scoped { scope, .. } => Some(scope.clone()),
+        }
+    }
+    fn capabilities(&self) -> Option<BTreeSet<meetings_tools::Capability>> {
+        match self {
+            Self::Legacy(_) => None,
+            Self::Scoped { capabilities, .. } => capabilities.clone(),
+        }
+    }
+    fn expires_at_ms(&self) -> Option<i64> {
+        match self {
+            Self::Legacy(_) => None,
+            Self::Scoped { expires_at_ms, .. } => *expires_at_ms,
         }
     }
 }
@@ -114,10 +168,20 @@ fn current_scope(root: &Path, client: &str, speech: bool) -> io::Result<Grant> {
         revision: stored.revision().to_owned(),
         speech,
         scope: stored.scope(),
+        capabilities: stored.capabilities(),
+        expires_at_ms: stored.expires_at_ms(),
     })
 }
 pub(crate) fn check(root: &Path, grant: &Grant) -> io::Result<()> {
-    if current_scope(root, &grant.client, grant.speech)?.revision != grant.revision {
+    let live = current_scope(root, &grant.client, grant.speech)?;
+    if live.revision != grant.revision
+        || live.scope != grant.scope
+        || live.capabilities != grant.capabilities
+        || live.expires_at_ms != grant.expires_at_ms
+    {
+        return Err(denied());
+    }
+    if !grant.speech && grant.scope.is_some() && !is_live(live.expires_at_ms) {
         return Err(denied());
     }
     Ok(())
@@ -146,6 +210,9 @@ fn authenticate_scope(root: &Path, bearer: &str, speech: bool) -> io::Result<Gra
     if grant.revision.len() != hash.len() || difference != 0 {
         return Err(denied());
     }
+    if !speech && grant.scope.is_some() && !is_live(grant.expires_at_ms) {
+        return Err(denied());
+    }
     Ok(grant)
 }
 fn update(
@@ -155,12 +222,28 @@ fn update(
     output: Option<&Path>,
     scope: Option<meetings_tools::ToolScope>,
 ) -> io::Result<()> {
+    update_with_policy(root, action, client, output, scope, None, None)
+}
+fn update_with_policy(
+    root: &Path,
+    action: &str,
+    client: &str,
+    output: Option<&Path>,
+    scope: Option<meetings_tools::ToolScope>,
+    capabilities: Option<BTreeSet<meetings_tools::Capability>>,
+    ttl_secs: Option<i64>,
+) -> io::Result<()> {
     if !valid(client)
         || !matches!(
             action,
             "grant" | "revoke" | "grant-speech" | "revoke-speech"
         )
-        || (scope.is_some() && action != "grant")
+        || ((scope.is_some() || capabilities.is_some() || ttl_secs.is_some()) && action != "grant")
+    {
+        return Err(denied());
+    }
+    if let Some(secs) = ttl_secs
+        && !(1..=MAX_TTL_SECS).contains(&secs)
     {
         return Err(denied());
     }
@@ -190,7 +273,19 @@ fn update(
         let token = zeroize::Zeroizing::new(format!("{label}.{}", encoded.as_str()));
         let revision = blake3::hash(token.as_bytes()).to_hex().to_string();
         let stored = match scope {
-            Some(scope) => StoredGrant::Scoped { revision, scope },
+            Some(scope) => {
+                let caps = capabilities.unwrap_or_else(meetings_tools::Capability::default_session);
+                let ttl = ttl_secs.unwrap_or(DEFAULT_TTL_SECS);
+                let expires_at_ms = now_ms()
+                    .checked_add(ttl.checked_mul(1000).ok_or_else(denied)?)
+                    .ok_or_else(denied)?;
+                StoredGrant::Scoped {
+                    revision,
+                    scope,
+                    capabilities: Some(caps),
+                    expires_at_ms: Some(expires_at_ms),
+                }
+            }
             None => StoredGrant::Legacy(revision),
         };
         grants.insert(client, stored);
@@ -238,17 +333,25 @@ pub fn cli(args: &[std::ffi::OsString]) -> i32 {
             Some(Path::new(output)),
             None,
         ),
-        [Some("grant"), Some(client), Some(output), Some(scope)] if *scope != "speech" => {
-            match meetings_tools::ToolScope::parse(scope) {
-                Ok(scope) => update(
+        [
+            Some("grant"),
+            Some(client),
+            Some(output),
+            Some(scope),
+            rest @ ..,
+        ] if *scope != "speech" => {
+            parse_grant_options(rest).and_then(|(capabilities, ttl_secs)| {
+                let scope = meetings_tools::ToolScope::parse(scope).map_err(|_| denied())?;
+                update_with_policy(
                     &crate::core::state_dir(),
                     "grant",
                     client,
                     Some(Path::new(output)),
                     Some(scope),
-                ),
-                Err(_) => Err(denied()),
-            }
+                    capabilities,
+                    ttl_secs,
+                )
+            })
         }
         [Some("revoke"), Some(client)] => {
             update(&crate::core::state_dir(), "revoke", client, None, None)
@@ -276,6 +379,29 @@ pub fn cli(args: &[std::ffi::OsString]) -> i32 {
         eprintln!("MCP_ACCESS_DENIED");
         2
     }
+}
+
+fn parse_grant_options(
+    rest: &[Option<&str>],
+) -> io::Result<(Option<BTreeSet<meetings_tools::Capability>>, Option<i64>)> {
+    let mut capabilities = None;
+    let mut ttl_secs = None;
+    let mut index = 0;
+    while index < rest.len() {
+        match (rest.get(index), rest.get(index + 1)) {
+            (Some(Some("--caps")), Some(Some(raw))) if capabilities.is_none() => {
+                capabilities =
+                    Some(meetings_tools::Capability::parse_list(raw).map_err(|_| denied())?);
+                index += 2;
+            }
+            (Some(Some("--ttl")), Some(Some(raw))) if ttl_secs.is_none() => {
+                ttl_secs = Some(parse_ttl(raw)?);
+                index += 2;
+            }
+            _ => return Err(denied()),
+        }
+    }
+    Ok((capabilities, ttl_secs))
 }
 #[cfg(test)]
 mod tests {
@@ -371,6 +497,62 @@ mod tests {
                 Some(meetings_tools::ToolScope::AllMeetings),
             )
             .is_err()
+        );
+    }
+    #[test]
+    fn session_grants_default_to_proposals_only_and_enforce_expiry_and_caps() {
+        let root = tempfile::tempdir().unwrap();
+        let output = root.path().join("token");
+        update(
+            root.path(),
+            "grant",
+            "agent",
+            Some(&output),
+            Some(meetings_tools::ToolScope::AllMeetings),
+        )
+        .unwrap();
+        let grant = current(root.path(), "agent").unwrap();
+        assert_eq!(
+            grant.capabilities(),
+            Some(&meetings_tools::Capability::default_session())
+        );
+        let access = grant.access().unwrap();
+        assert!(access.allows_tool("propose_task"));
+        assert!(!access.allows_tool("get_meeting"));
+        assert!(!access.allows_tool("transcript_slice"));
+        assert!(!access.allows_tool("propose_memory"));
+        assert!(!access.allows_tool("unknown_tool"));
+        assert!(grant.expires_at_ms().is_some());
+
+        let expired_revision = blake3::hash(b"expired-fixture").to_hex().to_string();
+        let path = root.path().join("local/mcp/clients.json");
+        crate::core::store_io::write(
+            &path,
+            &serde_json::json!({
+                "expired": {
+                    "revision": expired_revision,
+                    "scope": meetings_tools::ToolScope::AllMeetings,
+                    "capabilities": ["meetings:read"],
+                    "expires_at_ms": now_ms() - 1000
+                }
+            }),
+        )
+        .unwrap();
+        let expired = current(root.path(), "expired").unwrap();
+        assert!(check(root.path(), &expired).is_err());
+        assert!(expired.access().is_none());
+
+        assert!(parse_grant_options(&[Some("--caps"), Some("meetings:admin")]).is_err());
+        assert!(parse_grant_options(&[Some("--ttl"), Some("0")]).is_err());
+        assert!(parse_grant_options(&[Some("--ttl"), Some("999999")]).is_err());
+        assert!(
+            parse_grant_options(&[
+                Some("--caps"),
+                Some("meetings:read,transcripts:read"),
+                Some("--ttl"),
+                Some("300"),
+            ])
+            .is_ok()
         );
     }
     #[test]

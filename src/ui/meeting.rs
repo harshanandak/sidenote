@@ -19,12 +19,14 @@ use std::{borrow::Cow, collections::HashMap, ops::Range, rc::Rc, sync::Arc};
 pub(super) mod note_frame;
 pub(super) mod paragraphs;
 pub(in crate::ui) mod partial;
+pub(super) mod personal;
 pub(super) mod reading;
 mod sections;
 pub(super) mod speaker_names;
 pub(super) mod transcribe_again;
 
 struct CachedSavedParts {
+    editable: bool,
     state_dir: std::path::PathBuf,
     meeting_id: String,
     lines: std::sync::Weak<[core::Line]>,
@@ -91,12 +93,15 @@ impl ReadingUi {
         {
             return Arc::clone(&cached.parts);
         }
-        let saved = core::meeting_parts::read(&state_dir, meeting_id)
-            .ok()
-            .flatten();
+        let record = core::meeting_parts::read(&state_dir, meeting_id);
+        let editable = record
+            .as_ref()
+            .is_ok_and(|m| personal::finished(m.as_ref()));
+        let saved = record.ok().flatten();
         let parts: Arc<[core::meeting_parts::Part]> =
             saved.map_or_else(Vec::new, |session| session.parts).into();
         *slot = Some(Box::new(CachedSavedParts {
+            editable,
             state_dir,
             meeting_id: meeting_id.to_owned(),
             lines,
@@ -1317,7 +1322,7 @@ fn transcript_panel(
                     "Back to Memory"
                 } else if s.check_back {
                     "Back to the check"
-                } else if !s.citation_returns.is_empty() {
+                } else if s.returns_to_answer() {
                     "Back to your answer"
                 } else {
                     "Back to the summary point"

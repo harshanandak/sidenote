@@ -1,6 +1,30 @@
-# Run your own Sidenote relay
+# Run your own Sidenote relay (Labs preview)
 
-The relay is a small Cloudflare Worker, an HTTP/WebSocket service that Cloudflare
+> **Direction update (tunnel-first hub):** Target remote access goes directly to
+> **`sidenote serve` / hub** through an owner-managed tunnel rather than a hosted Cloudflare
+> Worker V3 relay or paid relay gate. The three target routes (not all validated end to end) are:
+> - **Tailscale** — private tailnet forwarding to the hub loopback port (do not use Tailscale
+>   Funnel or expose plaintext HTTP).
+> - **Cloudflare Tunnel (`cloudflared`)** — outbound tunnel to the hub loopback endpoint.
+> - **[OpenCode Open Tunnel (OpenTunnel)](https://github.com/anomalyco/opentunnel)** — direct
+>   tunnel route to the hub.
+>
+> **Current vs planned:** On `origin/main`, the binary runs headlessly via
+> `--server --device-role server|hub` and exposes a Linux loopback-only stateless Streamable HTTP
+> MCP endpoint at `http://127.0.0.1:6791/mcp` (`--mcp-port N`), gated to non-Stable, non-Full roles
+> (`src/sync_owner.rs:165`, `src/mcp/network.rs:129`), with scoped bearer tokens
+> (`--mcp-access grant|revoke`) and `--ops status|logs`. The endpoint accepts numeric loopback
+> `Host` values only and rejects all browser `Origin` headers
+> ([linux-operations.md](linux-operations.md), [linux-server.md](linux-server.md)). The unified
+> `sidenote serve` CLI and broader hub capabilities (direct-tunnel pairing/recovery and expanded
+> remote MCP beyond the current read-only loopback endpoint) remain planned.
+>
+> **About the rest of this guide:** The sections below document the **existing opt-in Labs
+> preview** (`Settings > This PC > Sync > Labs > Relay sync (preview)`), which uses the local or
+> self-hosted Cloudflare Worker relay. It is not the target V3 roadmap and carries no paid gate.
+> Keep all safety, limitation, and disable guidance below in mind when running the preview.
+
+The preview relay is a small Cloudflare Worker, an HTTP/WebSocket service that Cloudflare
 runs for you. Its Durable Object coordinates the devices in each room. You do not
 need a server, a domain, or a Cloudflare account to try the local version below.
 
@@ -131,6 +155,17 @@ the backend refuses it. Do not use this preview with a lost or stolen paired
 device. A prior removal must not be treated as proof that access was revoked.
 Distributed retirement, offline notification and old-history isolation still
 need implementation and independent re-review before removal can return.
+
+Known limitation: If a revoked device compacts its journals before it learns of
+the revocation, peers lose its pre-revoke history. Tracked in #1576.
+
+Known limitation: Enrolled compaction is skipped for any store directory where
+this device owns a pre-enrollment v2 journal. Enrollment is opt-in with no UI
+yet, and `ENTRIES_MAX` (8192) per directory leaves headroom. Tracked in #1577.
+
+Known limitation: Enrollment and pairing refuse while a legacy import is pending
+and report the store name and `backups/sync-migration/...` path. Automatic
+recovery from saved migration bytes is tracked in #1577.
 
 A device refuses a group it has durably retired, in either pairing direction.
 After switching groups, earlier local groups cannot be adopted again. This is a

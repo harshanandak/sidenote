@@ -86,6 +86,9 @@ fn unavailable_in_stable(args: &[std::ffi::OsString]) -> Option<&str> {
     {
         return Some("Server or hub mode");
     }
+    if sidenote::service::is_serve_command(args) {
+        return Some("serve");
+    }
     args.iter()
         .filter_map(|arg| arg.to_str())
         .find(|arg| DEV_FLAGS.contains(arg) || (!cfg!(windows) && *arg == "--listen"))
@@ -250,6 +253,9 @@ fn main() {
     #[cfg(target_os = "linux")]
     if args.iter().any(|a| a == "--mcp-access") {
         std::process::exit(sidenote::mcp::access::cli(&args));
+    }
+    if args.iter().any(|a| a == "--task-proposals") {
+        std::process::exit(sidenote::core::task_proposals::cli(&args));
     }
     #[cfg(target_os = "linux")]
     if args.iter().any(|a| a == "--ops") {

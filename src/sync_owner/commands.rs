@@ -350,7 +350,7 @@ fn mcp_request(_root: &Path, request: Request) -> io::Result<Value> {
         let access = grant
             .access()
             .ok_or_else(|| io::Error::other("MCP_ACCESS_DENIED"))?;
-        (true, Some(access))
+        (false, Some(access))
     } else {
         (false, access)
     };

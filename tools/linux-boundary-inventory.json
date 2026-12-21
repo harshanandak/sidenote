@@ -199,7 +199,7 @@
 
   "src/core/meeting_parts_left_out_tests.rs": "b2956c9c6c36de44cf1c67c30e6b10c2d13c2d4a1b295f8991581bec600318bd",
 
-  "src/core/meeting_parts_tests.rs": "6b22635465907258e95fb269fca167cfa351f1fbe591b043a536dd3d96f318ae",
+  "src/core/meeting_parts_tests.rs": "0e45f4af752c05ff7d5ec2f86d16ba3b14695edfc80c4f9749fb7b052ca045f6",
 
   "src/core/meeting_router/batches.rs": "a2a6fcc5e17ae3c4feeceb525ae8a38f1bf6291058d9ba7a6cfa990fb3bcf576",
 
@@ -437,7 +437,9 @@
 
   "src/core/summary_edits.rs": "6df7641cfe3f2ff44bdc97a8b4be19904f6c7be9e864b387cb26d8f104ff6062",
 
-  "src/core/sync_state.rs": "6795e48216f050b17b36839dcc59cbd0cbda57c73cf522b86c81066012f5fedb",
+  "src/core/sync_state.rs": "ad2b7620d592e5e084ea9e8538d9d2e6131fef7adb6926b85976b81fa65c581a",
+
+  "src/core/task_proposals.rs": "7135c003ca7353147eeaa0c916388a64cae2f716e3e0c0ad0f8c4372b562f889",
 
   "src/core/tasks.rs": "c58059a65dc60c9cb36b067613f3a4e1ce5072de3226103339eeb53ffe9d37f1",
 
@@ -448,6 +450,8 @@
   "src/core/tls12.rs": "e74799a8719a6f4ed8c5384c5af365c07e6dcfebed052a9721c49b6c9c69d6fc",
 
   "src/core/ui_prefs.rs": "648da1fb2a937974cd83048770024e0f997cfb3b1a13b40f0f9760736aa3e411",
+
+  "src/core/workspace_trust.rs": "eab8aaaad44bc2a6643d79850619307e0461ceb1f68144da192622920812f146",
 
   "src/desktop/startup.rs": "78c96cf9dd9d501ec7fdc81ef7b91f79bd9e1cbc700418717ee696f4d4bf2830",
 
@@ -487,7 +491,7 @@
 
   "src/mcp/access.rs": "c0f0380bb004feaa3ea9ee8b862cd034dadfd5102c18e8f8d5a178a4d0bf6d3c",
 
-  "src/mcp/network.rs": "83d33f4acfce1a0f84bc70021b7cbe710ab1fc22f10c3ddfc58b96d51663789f",
+  "src/mcp/network.rs": "a595f7bf371dddf283d360514e7adddce0ba856f931e3c3d6ddb5ebefd972ca7",
 
   "src/meeting_icon.rs": "f12ced1b2bbc36b67d35adfbff29fe724268f843b6e2ac5cd45c7e20c87a23f9",
 

@@ -629,6 +629,9 @@ impl ToolBackend for LocalBackend {
         if access.workspace != meetings_domain::PERSONAL_WORKSPACE_ID {
             return Err("Workspace unavailable.".into());
         }
+        if !access.allows_tool(tool) {
+            return Err("MCP_ACCESS_DENIED".into());
+        }
         require_tool_enabled(&state_dir(), tool).map_err(ToolError::new)?;
         let activity = if tool == "propose_memory" {
             Some(
@@ -653,6 +656,7 @@ impl ToolBackend for LocalBackend {
             ToolRequest::ListProjects(a) => project_rows(&a, access),
             ToolRequest::GetDailyCheck(a) => daily_check_data(&a, access),
             ToolRequest::ProposeMemory(a) => propose_memory_data(&a, access),
+            ToolRequest::ProposeTask(a) => propose_task_data(&a, access),
             ToolRequest::TranscriptSlice(a) => transcript_slice_data(&a, access),
             ToolRequest::Card(a) => {
                 let catalog = Catalog::load()?;
@@ -666,7 +670,7 @@ impl ToolBackend for LocalBackend {
             ToolRequest::Search(a) => search_rows(&a, access),
             ToolRequest::Fetch(a) => fetch_data(&a, access),
         }?;
-        if !matches!(access.scope, ToolScope::AllMeetings) {
+        if !matches!(access.scope, ToolScope::AllMeetings) || access.capabilities.is_some() {
             let (BackendResponse::Data { warnings, .. } | BackendResponse::Rows { warnings, .. }) =
                 &mut response;
             warnings.clear();
@@ -1213,7 +1217,9 @@ fn search_rows(a: &meetings_tools::Search, access: &Access) -> ToolResult<Backen
             if authorized.as_ref().is_some_and(|auth| !auth.meeting(&m.id)) {
                 continue;
             }
-            if m.search_hit(query).is_none() {
+            if m.search_hit_filtered(query, access.allows_transcripts())
+                .is_none()
+            {
                 continue;
             }
             let changed = meeting_changed(m);
@@ -1376,13 +1382,22 @@ fn fetch_data(a: &meetings_tools::Fetch, access: &Access) -> ToolResult<BackendR
             .find(|m| m.id == id)
             .filter(|m| authorized.as_ref().is_none_or(|auth| auth.meeting(&m.id)))
             .ok_or_else(missing)?;
-        let text = format!(
-            "{}\n{}\n{}\n{}",
-            m.title,
-            m.summary.texts().collect::<Vec<_>>().join("\n"),
-            m.notes,
-            m.transcript_raw
-        );
+        let text = if access.allows_transcripts() {
+            format!(
+                "{}\n{}\n{}\n{}",
+                m.title,
+                m.summary.texts().collect::<Vec<_>>().join("\n"),
+                m.notes,
+                m.transcript_raw
+            )
+        } else {
+            format!(
+                "{}\n{}\n{}",
+                m.title,
+                m.summary.texts().collect::<Vec<_>>().join("\n"),
+                m.notes
+            )
+        };
         return Ok(BackendResponse::Data {
             data: json!({"id": format!("meeting:{}", m.id), "kind": "meeting", "title": m.title,
                 "uri": format!("meeting://{}", m.id), "text": text}),
@@ -1416,6 +1431,9 @@ fn transcript_slice_data(
     a: &meetings_tools::TranscriptSlice,
     access: &Access,
 ) -> ToolResult<BackendResponse> {
+    if !access.allows_transcripts() {
+        return Err("MCP_ACCESS_DENIED".into());
+    }
     let missing = || {
         ToolError::new("Meeting not found. Use search_meetings or list_meetings to obtain an id.")
     };
@@ -1540,10 +1558,14 @@ fn meetings_rows(a: &meetings_tools::Filter, access: &Access) -> ToolResult<Back
             match &query {
                 Some(q) => {
                     let mut task_hits = HashMap::new();
-                    for hit in index.search(q, &[Kind::Task]).map_err(sql)? {
-                        task_hits.entry(hit.row.parent).or_insert(hit.body);
+                    if access.capabilities.is_none() {
+                        for hit in index.search(q, &[Kind::Task]).map_err(sql)? {
+                            task_hits.entry(hit.row.parent).or_insert(hit.body);
+                        }
                     }
-                    let meeting_hits = index.search(q, &[Kind::Meeting]).map_err(sql)?;
+                    let meeting_hits = index
+                        .search_filtered(q, &[Kind::Meeting], access.allows_transcripts())
+                        .map_err(sql)?;
                     if task_hits.is_empty() {
                         for hit in meeting_hits {
                             push_meeting(hit.row, Some((&hit.body, q)))?;
@@ -1599,28 +1621,34 @@ fn meetings_rows(a: &meetings_tools::Filter, access: &Access) -> ToolResult<Back
             continue;
         }
         let snippet = if let Some(query) = &query {
-            let hit = m.search_hit(query).map(|hit| hit.snippet.text).or_else(|| {
-                catalog
-                    .tasks
-                    .iter()
-                    .filter(|t| t.meeting_id == m.id)
-                    .find_map(|t| {
-                        let text = std::iter::once(t.title.as_str())
-                            .chain([
-                                t.task.as_str(),
-                                t.description.as_str(),
-                                t.project.as_str(),
-                                t.team.as_str(),
-                            ])
-                            .chain(t.owner.as_deref())
-                            .chain(t.waiting_label.as_deref())
-                            .chain(t.subtasks.iter().map(|s| s.title.as_str()))
-                            .collect::<Vec<_>>()
-                            .join("\n");
-                        (!super::search::match_ranges(&text, query).is_empty())
-                            .then(|| super::search::make_snippet(&text, query).text)
-                    })
-            });
+            let hit = m
+                .search_hit_filtered(query, access.allows_transcripts())
+                .map(|hit| hit.snippet.text)
+                .or_else(|| {
+                    if access.capabilities.is_some() {
+                        return None;
+                    }
+                    catalog
+                        .tasks
+                        .iter()
+                        .filter(|t| t.meeting_id == m.id)
+                        .find_map(|t| {
+                            let text = std::iter::once(t.title.as_str())
+                                .chain([
+                                    t.task.as_str(),
+                                    t.description.as_str(),
+                                    t.project.as_str(),
+                                    t.team.as_str(),
+                                ])
+                                .chain(t.owner.as_deref())
+                                .chain(t.waiting_label.as_deref())
+                                .chain(t.subtasks.iter().map(|s| s.title.as_str()))
+                                .collect::<Vec<_>>()
+                                .join("\n");
+                            (!super::search::match_ranges(&text, query).is_empty())
+                                .then(|| super::search::make_snippet(&text, query).text)
+                        })
+                });
             let Some(hit) = hit else {
                 continue;
             };
@@ -1648,15 +1676,25 @@ fn meetings_rows(a: &meetings_tools::Filter, access: &Access) -> ToolResult<Back
 
 fn meeting_data(a: &meetings_tools::GetMeeting, access: &Access) -> ToolResult<BackendResponse> {
     let parts = a.parts.clone().unwrap_or_else(|| {
-        vec![
-            "summary".into(),
-            "decisions".into(),
-            "tasks".into(),
-            "metadata".into(),
-        ]
+        if access.capabilities.is_some() {
+            vec!["summary".into(), "decisions".into(), "metadata".into()]
+        } else {
+            vec![
+                "summary".into(),
+                "decisions".into(),
+                "tasks".into(),
+                "metadata".into(),
+            ]
+        }
     });
     if parts.is_empty() {
         return Err("parts must contain at least one part.".into());
+    }
+    if access.capabilities.is_some() && parts.iter().any(|part| part == "tasks") {
+        return Err("MCP_ACCESS_DENIED".into());
+    }
+    if !access.allows_transcripts() && parts.iter().any(|part| part == "transcript") {
+        return Err("MCP_ACCESS_DENIED".into());
     }
     if matches!(access.scope, ToolScope::AllMeetings) {
         return Ok(indexed(|view| {
@@ -2187,6 +2225,69 @@ fn propose_memory_data(
     })
 }
 
+fn propose_task_data(
+    a: &meetings_tools::TaskProposal,
+    access: &Access,
+) -> ToolResult<BackendResponse> {
+    let mut warnings = Vec::new();
+    if let Some(id) = &a.source_meeting_id {
+        if access.capabilities.is_some() && !access.allows_tool("get_meeting") {
+            return Err("MCP_ACCESS_DENIED".into());
+        }
+        let missing = "Source meeting not found. Search for a valid id or omit source_meeting_id.";
+        if ask_scope_of(&access.scope).is_some() {
+            let catalog = Catalog::load()?;
+            warnings = catalog.warnings.clone();
+            let authorized = authorize(access, &catalog).map_err(|_| {
+                if access.capabilities.is_some() {
+                    ToolError::new("MCP_ACCESS_DENIED")
+                } else {
+                    ToolError::new("Scope unavailable.")
+                }
+            })?;
+            if !catalog.meetings.iter().any(|m| m.id == *id)
+                || authorized.as_ref().is_some_and(|auth| !auth.meeting(id))
+            {
+                return Err(missing.into());
+            }
+        } else {
+            let (meetings, errors) = scan();
+            warnings = errors;
+            if !meetings.iter().any(|m| m.id == *id) {
+                return Err(missing.into());
+            }
+        }
+    } else if ask_scope_of(&access.scope).is_some() {
+        authorize(access, &Catalog::load()?).map_err(|_| ToolError::new("MCP_ACCESS_DENIED"))?;
+    }
+    if access.capabilities.is_some() {
+        warnings.clear();
+    }
+    let draft = super::task_proposals::TaskProposalDraft {
+        title: a.title.trim().into(),
+        reason: a.reason.trim().into(),
+        description: a.description.as_deref().map(|s| s.trim().into()),
+        source_meeting_id: a.source_meeting_id.clone(),
+        due: a.due.as_deref().map(|s| s.trim().into()),
+        owner: a.owner.as_deref().map(|s| s.trim().into()),
+        project: a.project.as_deref().map(|s| s.trim().into()),
+    };
+    let saved = super::task_proposals::TaskProposalStore::default()
+        .stage(&draft)
+        .map_err(
+            |_| "Could not queue the task proposal. Check local folder permissions and retry.",
+        )?;
+    let pending = saved.status == meetings_domain::proposal::ProposalStatus::Pending;
+    Ok(BackendResponse::Data {
+        data: json!({
+            "id": saved.id,
+            "status": saved.status,
+            "reviewRequired": pending,
+        }),
+        warnings,
+    })
+}
+
 /// Executes an operation against a fresh merged view; the return value is independent of MCP.
 pub fn call_with_access(name: &str, arguments: Value, access: &Access) -> Result<Value, String> {
     meetings_tools::call(&LocalBackend, name, arguments, access)
@@ -2199,6 +2300,9 @@ pub fn call(name: &str, arguments: Value) -> Result<Value, String> {
 }
 
 pub fn meeting_resource_with_access(uri: &str, access: &Access) -> Result<String, String> {
+    if !access.allows_tool("get_meeting") {
+        return Err("MCP_ACCESS_DENIED".into());
+    }
     let id = uri
         .strip_prefix("meeting://")
         .ok_or("Use a meeting://<id> URI returned by search_meetings.")?;

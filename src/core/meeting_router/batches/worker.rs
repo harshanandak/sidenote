@@ -26,23 +26,107 @@ impl std::fmt::Display for WorkerFailure {
 impl std::error::Error for WorkerFailure {}
 type Cleanup = std::result::Result<(), WorkerFailure>;
 const SHUTDOWN_BOUND: Duration = Duration::from_millis(500);
+
+trait ClockImpl: Send + Sync {
+    fn now(&self) -> Duration;
+    fn sleep(&self, duration: Duration);
+    fn waited(&self, duration: Duration);
+}
+
+type Clock = Arc<dyn ClockImpl>;
+
+struct RealClock {
+    started: Instant,
+}
+
+impl ClockImpl for RealClock {
+    fn now(&self) -> Duration {
+        self.started.elapsed()
+    }
+
+    fn sleep(&self, duration: Duration) {
+        std::thread::sleep(duration);
+    }
+
+    fn waited(&self, _: Duration) {}
+}
+
+fn realtime_clock() -> Clock {
+    Arc::new(RealClock {
+        started: Instant::now(),
+    })
+}
+
+#[cfg(test)]
+#[derive(Default)]
+struct LogicalClock {
+    nanos: std::sync::atomic::AtomicU64,
+}
+
+#[cfg(test)]
+impl LogicalClock {
+    fn start() -> Clock {
+        Arc::new(Self::default())
+    }
+
+    fn advance(&self, duration: Duration) {
+        let nanos = duration.as_nanos().min(u64::MAX as u128) as u64;
+        self.nanos.fetch_add(nanos, Ordering::Relaxed);
+    }
+}
+
+#[cfg(test)]
+impl ClockImpl for LogicalClock {
+    fn now(&self) -> Duration {
+        Duration::from_nanos(self.nanos.load(Ordering::Relaxed))
+    }
+
+    fn sleep(&self, duration: Duration) {
+        self.advance(duration);
+        std::thread::sleep(duration);
+    }
+
+    fn waited(&self, duration: Duration) {
+        self.advance(duration);
+    }
+}
+
 #[cfg(test)]
 type DeadlineHook = Box<dyn FnOnce(&Worker)>;
 #[cfg(test)]
 std::thread_local! {
     static CONTROLLER_GATE: std::cell::RefCell<Option<Receiver<()>>> = const { std::cell::RefCell::new(None) };
-    static CONTROLLER_REPORTED: std::cell::RefCell<Option<Sender<()>>> = const { std::cell::RefCell::new(None) };
+    static CONTROLLER_REPORTED: std::cell::RefCell<Option<Sender<Cleanup>>> = const { std::cell::RefCell::new(None) };
+    static CANCEL_CLEANUP_REPORTED: std::cell::RefCell<Option<Sender<Cleanup>>> = const { std::cell::RefCell::new(None) };
     static AT_RESPONSE_DEADLINE: std::cell::RefCell<Option<DeadlineHook>> = const { std::cell::RefCell::new(None) };
+    static NEXT_CLOCK: std::cell::RefCell<Option<Clock>> = const { std::cell::RefCell::new(None) };
 }
+
+#[cfg(test)]
+fn install_clock(clock: Clock) {
+    NEXT_CLOCK.with(|slot| *slot.borrow_mut() = Some(clock));
+}
+
+fn clock_source() -> Clock {
+    #[cfg(test)]
+    if let Some(clock) = NEXT_CLOCK.with(|slot| slot.borrow_mut().take()) {
+        return clock;
+    }
+    realtime_clock()
+}
+
 fn controller(
     job: Arc<crate::platform::ProcessJob>,
     process: std::os::windows::io::OwnedHandle,
     cancel: Arc<AtomicBool>,
+    clock: Clock,
 ) -> std::io::Result<(Sender<()>, Receiver<Cleanup>)> {
     #[cfg(test)]
     let gate = CONTROLLER_GATE.with(|slot| slot.borrow_mut().take());
     #[cfg(test)]
     let reported = CONTROLLER_REPORTED.with(|slot| slot.borrow_mut().take());
+    #[cfg(test)]
+    let cancel_cleanup = CANCEL_CLEANUP_REPORTED.with(|slot| slot.borrow_mut().take());
     let (stop, requests) = mpsc::channel();
     let (finished, cleanup) = mpsc::channel();
     drop(
@@ -54,36 +138,50 @@ fn controller(
                 if let Some(gate) = gate {
                     let _ = gate.recv();
                 }
-                while !cancel.load(Ordering::Acquire)
-                    && matches!(JobProcess::wait_handle(&process, 0), Ok(None))
-                {
-                    if requests.recv_timeout(Duration::from_millis(10))
-                        != Err(mpsc::RecvTimeoutError::Timeout)
-                    {
+                #[cfg(test)]
+                let mut cancelled = false;
+                loop {
+                    if cancel.load(Ordering::Acquire) {
+                        #[cfg(test)]
+                        {
+                            cancelled = matches!(JobProcess::wait_handle(&process, 0), Ok(None));
+                        }
                         break;
                     }
+                    if !matches!(JobProcess::wait_handle(&process, 0), Ok(None)) {
+                        break;
+                    }
+                    let poll = Duration::from_millis(10);
+                    if requests.recv_timeout(poll) != Err(mpsc::RecvTimeoutError::Timeout) {
+                        break;
+                    }
+                    clock.waited(poll);
                 }
                 let drained = || -> std::io::Result<bool> {
                     Ok(JobProcess::wait_handle(&process, 0)?.is_some() && job.empty()?)
                 };
-                let deadline = Instant::now() + Duration::from_millis(250);
+                let deadline = clock.now() + Duration::from_millis(250);
                 let result = (|| {
                     job.terminate().map_err(|_| WorkerFailure::CleanupFailed)?;
                     loop {
                         match drained() {
                             Ok(true) => return Ok(()),
                             Err(_) => return Err(WorkerFailure::CleanupFailed),
-                            _ if Instant::now() >= deadline => {
+                            _ if clock.now() >= deadline => {
                                 return Err(WorkerFailure::CleanupTimeout);
                             }
-                            _ => std::thread::sleep(Duration::from_millis(5)),
+                            _ => clock.sleep(Duration::from_millis(5)),
                         }
                     }
                 })();
                 let _ = finished.send(result);
                 #[cfg(test)]
                 if let Some(reported) = reported {
-                    let _ = reported.send(());
+                    let _ = reported.send(result);
+                }
+                #[cfg(test)]
+                if cancelled && let Some(reported) = cancel_cleanup {
+                    let _ = reported.send(result);
                 }
                 // Retain both job and process handles until every descendant has terminated.
                 if result.is_err() {
@@ -104,6 +202,7 @@ pub struct Worker {
     cleaned: Option<Cleanup>,
     output: tempfile::TempDir,
     cancel: Arc<AtomicBool>,
+    clock: Clock,
     pub timeout: Duration,
 }
 impl Worker {
@@ -119,6 +218,7 @@ impl Worker {
         timeout: Duration,
         threads: NonZeroUsize,
     ) -> Result<Self> {
+        let clock = clock_source();
         if cancel.load(Ordering::Acquire) {
             return Err(WorkerFailure::Cancelled.into());
         }
@@ -135,7 +235,12 @@ impl Worker {
             .env("SIDENOTE_BATCH_THREADS", threads.to_string());
         let job = Arc::new(crate::platform::ProcessJob::new()?);
         let child = job.spawn(&command)?;
-        let (stop, cleanup) = controller(job.clone(), child.handle.try_clone()?, cancel.clone())?;
+        let (stop, cleanup) = controller(
+            job.clone(),
+            child.handle.try_clone()?,
+            cancel.clone(),
+            clock.clone(),
+        )?;
         let mut worker = Self {
             job,
             child,
@@ -144,15 +249,17 @@ impl Worker {
             cleaned: None,
             output,
             cancel,
+            clock,
             timeout,
         };
-        if let Err(error) = worker.send(b"start\n", Instant::now()) {
+        let started = worker.clock.now();
+        if let Err(error) = worker.send(b"start\n", started) {
             worker.shutdown()?;
             return Err(error);
         }
         Ok(worker)
     }
-    fn send(&mut self, command: &[u8], started: Instant) -> Result<()> {
+    fn send(&mut self, command: &[u8], started: Duration) -> Result<()> {
         let error = match self.child.input.write_all(command) {
             Ok(()) => return Ok(()),
             Err(error) => error,
@@ -163,7 +270,8 @@ impl Worker {
         }
         // Windows can close stdin before it signals the process handle.
         loop {
-            let remaining = self.timeout.saturating_sub(started.elapsed());
+            let elapsed = self.clock.now().saturating_sub(started);
+            let remaining = self.timeout.saturating_sub(elapsed);
             let wait_ms = remaining.as_millis().min(10) as u32;
             if wait_ms == 0 {
                 #[cfg(test)]
@@ -174,6 +282,9 @@ impl Worker {
                 return Err(error.into());
             }
             let status = self.child.wait_for(wait_ms)?;
+            if status.is_none() {
+                self.clock.waited(Duration::from_millis(u64::from(wait_ms)));
+            }
             if self.cancel.load(Ordering::Acquire) {
                 return Err(WorkerFailure::Cancelled.into());
             }
@@ -200,7 +311,7 @@ impl Worker {
     /// Wait at most 500 ms; a cleanup failure leaves the controller owning deferred reaping.
     pub fn shutdown(&mut self) -> Result<()> {
         let result = *self.cleaned.get_or_insert_with(|| {
-            let deadline = Instant::now() + SHUTDOWN_BOUND;
+            let deadline = self.clock.now() + SHUTDOWN_BOUND;
             // Request termination before waiting for a potentially unscheduled controller.
             let terminated = self
                 .job
@@ -208,12 +319,13 @@ impl Worker {
                 .map_err(|_| WorkerFailure::CleanupFailed);
             let _ = self.stop.send(());
             terminated?;
-            match self
-                .cleanup
-                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-            {
+            let remaining = deadline.saturating_sub(self.clock.now());
+            match self.cleanup.recv_timeout(remaining) {
                 Ok(result) => result,
-                Err(mpsc::RecvTimeoutError::Timeout) => Err(WorkerFailure::CleanupTimeout),
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    self.clock.waited(remaining);
+                    Err(WorkerFailure::CleanupTimeout)
+                }
                 Err(_) => Err(WorkerFailure::CleanupFailed),
             }
         });
@@ -239,12 +351,12 @@ impl Recognizer for Worker {
             if path.exists() {
                 std::fs::remove_file(&path)?;
             }
-            let started = Instant::now();
+            let started = self.clock.now();
             store_io::write(&self.output.path().join("range.json"), range)?;
             self.send(b"range\n", started)?;
             loop {
                 self.running()?;
-                if started.elapsed() >= self.timeout {
+                if self.clock.now().saturating_sub(started) >= self.timeout {
                     #[cfg(test)]
                     self.at_response_deadline();
                     if let Some(status) = self.child.try_wait()? {
@@ -258,7 +370,7 @@ impl Recognizer for Worker {
                         1 << 20,
                     )?)?);
                 }
-                std::thread::sleep(Duration::from_millis(10));
+                self.clock.sleep(Duration::from_millis(10));
             }
         })();
         if result.is_err() {

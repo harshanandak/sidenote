@@ -2,6 +2,7 @@
 use meetings_domain::{PERSONAL_WORKSPACE_ID, entity::Workspace, ids::Id};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 use std::fmt;
 
 pub const MAX_RESULTS: usize = 50;
@@ -101,6 +102,63 @@ impl ToolScope {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Capability {
+    #[serde(rename = "meetings:read")]
+    MeetingsRead,
+    #[serde(rename = "transcripts:read")]
+    TranscriptsRead,
+    #[serde(rename = "tasks:propose")]
+    TasksPropose,
+}
+impl Capability {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::MeetingsRead => "meetings:read",
+            Self::TranscriptsRead => "transcripts:read",
+            Self::TasksPropose => "tasks:propose",
+        }
+    }
+
+    pub fn parse(text: &str) -> ToolResult<Self> {
+        match text.trim() {
+            "meetings:read" => Ok(Self::MeetingsRead),
+            "transcripts:read" => Ok(Self::TranscriptsRead),
+            "tasks:propose" => Ok(Self::TasksPropose),
+            _ => Err(ToolError::new("Unknown capability.")),
+        }
+    }
+
+    pub fn parse_list(text: &str) -> ToolResult<BTreeSet<Self>> {
+        let mut caps = BTreeSet::new();
+        for item in text.split(',') {
+            if item.trim().is_empty() {
+                return Err(ToolError::new("Empty capability entry."));
+            }
+            caps.insert(Self::parse(item)?);
+        }
+        if caps.is_empty() {
+            return Err(ToolError::new("At least one capability is required."));
+        }
+        Ok(caps)
+    }
+
+    pub fn default_session() -> BTreeSet<Self> {
+        BTreeSet::from([Self::TasksPropose])
+    }
+
+    pub fn allows_tool(caps: &BTreeSet<Self>, tool: &str) -> bool {
+        match tool {
+            "propose_task" => caps.contains(&Self::TasksPropose),
+            "transcript_slice" => caps.contains(&Self::TranscriptsRead),
+            "list_meetings" | "search_meetings" | "get_meeting" => {
+                caps.contains(&Self::MeetingsRead)
+            }
+            _ => false,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Access {
     pub workspace: Id<Workspace>,
@@ -108,6 +166,8 @@ pub struct Access {
     pub scope: ToolScope,
     #[serde(default)]
     pub grant_revision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capabilities: Option<BTreeSet<Capability>>,
 }
 impl Access {
     pub fn local_all() -> Self {
@@ -115,6 +175,7 @@ impl Access {
             workspace: PERSONAL_WORKSPACE_ID,
             scope: ToolScope::AllMeetings,
             grant_revision: None,
+            capabilities: None,
         }
     }
     pub fn scoped(scope: ToolScope) -> Self {
@@ -123,9 +184,43 @@ impl Access {
             ..Self::local_all()
         }
     }
+    pub fn with_capabilities(mut self, capabilities: BTreeSet<Capability>) -> Self {
+        self.capabilities = Some(capabilities);
+        self
+    }
+    pub fn allows_tool(&self, tool: &str) -> bool {
+        match &self.capabilities {
+            None => true,
+            Some(caps) => Capability::allows_tool(caps, tool),
+        }
+    }
+    pub fn allows_transcripts(&self) -> bool {
+        match &self.capabilities {
+            None => true,
+            Some(caps) => caps.contains(&Capability::TranscriptsRead),
+        }
+    }
+    fn capabilities_hash(&self) -> String {
+        let mut h = blake3::Hasher::new();
+        h.update(b"tool-caps/v1\0");
+        match &self.capabilities {
+            None => {
+                h.update(b"local");
+            }
+            Some(caps) => {
+                for cap in caps {
+                    h.update(cap.as_str().as_bytes());
+                    h.update(b"\0");
+                }
+            }
+        }
+        h.finalize().to_hex()[..16].into()
+    }
     pub fn cursor_key(&self) -> String {
         let revision = self.grant_revision.as_deref().unwrap_or("");
-        blake3::hash(format!("{}:{}", self.scope.hash(), revision).as_bytes()).to_hex()[..16].into()
+        let caps = self.capabilities_hash();
+        blake3::hash(format!("{}:{revision}:{caps}", self.scope.hash()).as_bytes()).to_hex()[..16]
+            .into()
     }
 }
 
@@ -205,6 +300,18 @@ pub struct Proposal {
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct TaskProposal {
+    pub title: String,
+    pub reason: String,
+    pub description: Option<String>,
+    pub source_meeting_id: Option<String>,
+    pub due: Option<String>,
+    pub owner: Option<String>,
+    pub project: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TranscriptSlice {
     pub id: String,
     pub from_ms: u64,
@@ -250,6 +357,7 @@ pub enum ToolRequest {
     ListProjects(Page),
     GetDailyCheck(Check),
     ProposeMemory(Proposal),
+    ProposeTask(TaskProposal),
     TranscriptSlice(TranscriptSlice),
     Card(Card),
     Search(Search),
@@ -480,7 +588,24 @@ fn validate_proposal(a: &Proposal) -> ToolResult<()> {
     Ok(())
 }
 
-/// Content revision binding the returned data to the scope and grant revision.
+fn validate_task_proposal(a: &TaskProposal) -> ToolResult<()> {
+    if a.title.trim().is_empty()
+        || a.title.len() > 500
+        || a.reason.trim().is_empty()
+        || a.reason.len() > 2000
+        || a.description.as_ref().is_some_and(|d| d.len() > 4000)
+        || a.due.as_ref().is_some_and(|d| d.len() > 64)
+        || a.owner.as_ref().is_some_and(|o| o.len() > 200)
+        || a.project.as_ref().is_some_and(|p| p.len() > 200)
+    {
+        return Err(
+            "Provide non-empty title (at most 500 bytes) and reason (at most 2000 bytes).".into(),
+        );
+    }
+    Ok(())
+}
+
+/// Content revision binding the returned data to the scope, capabilities and grant revision.
 pub fn revision_of(data: &Value, access: &Access) -> String {
     let mut h = blake3::Hasher::new();
     h.update(b"tool-revision/v1 ");
@@ -489,6 +614,8 @@ pub fn revision_of(data: &Value, access: &Access) -> String {
     h.update(access.scope.hash().as_bytes());
     h.update(b" ");
     h.update(access.grant_revision.as_deref().unwrap_or("").as_bytes());
+    h.update(b" ");
+    h.update(access.capabilities_hash().as_bytes());
     h.finalize().to_hex().to_string()
 }
 
@@ -574,6 +701,11 @@ pub fn call(
             validate_proposal(&a)?;
             (ToolRequest::ProposeMemory(a), None)
         }
+        "propose_task" => {
+            let a: TaskProposal = args(arguments)?;
+            validate_task_proposal(&a)?;
+            (ToolRequest::ProposeTask(a), None)
+        }
         "transcript_slice" => {
             let a: TranscriptSlice = args(arguments)?;
             if a.from_ms > a.to_ms {
@@ -637,7 +769,7 @@ pub fn call(
         (BackendResponse::Data { data, warnings }, None) => (data, warnings),
         _ => return Err("MCP backend returned the wrong response shape.".into()),
     };
-    if name != "propose_memory" {
+    if !matches!(name, "propose_memory" | "propose_task") {
         let revision = revision_of(&data, access);
         if if_revision.as_deref() == Some(revision.as_str()) {
             data = json!({"notModified": true, "revision": revision});
@@ -738,6 +870,7 @@ mod tests {
                 "card",
                 "search",
                 "fetch",
+                "propose_task",
             ]
         );
     }

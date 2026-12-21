@@ -107,12 +107,17 @@ impl Meeting {
     }
 
     pub fn search_hit(&self, query: &str) -> Option<SearchHit> {
+        self.search_hit_filtered(query, true)
+    }
+
+    pub fn search_hit_filtered(&self, query: &str, include_transcript: bool) -> Option<SearchHit> {
         let q = query.trim().to_lowercase();
         if !self.search.contains(&q) {
             return None;
         }
         let found = self
             .search_fields()
+            .filter(|(_, source)| include_transcript || *source != SearchSource::Transcript)
             .find(|(text, _)| text.to_lowercase().contains(&q))?;
         Some(SearchHit {
             meeting_id: self.id.clone(),

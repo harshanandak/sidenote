@@ -230,6 +230,7 @@ pub enum Event {
     MemoryBulkUndone(memory::bulk::UndoDone),
     Annotations(annotations::Msg),
     AnnotationRecordingAvailable(bool),
+    PersonalNotes(meeting::personal::ResultMsg),
     TranscribeAgain(meeting::transcribe_again::Msg),
     AiNotes {
         generation: u64,
@@ -495,6 +496,7 @@ pub struct State {
     pub live: Option<live::Live>,
     pub live_open: bool,
     /// What the user types during the meeting. Saved to the meeting folder's `notes.md`.
+    personal: meeting::personal::Editor,
     pub live_notes: TextEdit,
     live_writer: Option<live::NoteWriter>,
     live_notes_requests: Vec<std::sync::Weak<()>>,
@@ -1006,6 +1008,7 @@ impl State {
             ai_notes: ai_notes::AiNotes::default(),
             live: None,
             live_open: false,
+            personal: Default::default(),
             live_notes: TextEdit::new(""),
             live_writer: None,
             live_notes_requests: Vec::new(),
@@ -1640,6 +1643,23 @@ impl State {
         }
     }
 
+    fn return_to_answer(&mut self, key: String) {
+        self.thread_hidden = false;
+        self.pending_thread = Some(PendingScroll {
+            key,
+            center: false,
+            left: 3,
+        });
+    }
+
+    fn returns_to_answer(&self) -> bool {
+        !self.citation_returns.is_empty()
+            || self
+                .back
+                .as_deref()
+                .is_some_and(|key| key.starts_with("msg-") || key.starts_with("all-msg-"))
+    }
+
     pub fn go_back(&mut self, tx: &mut Tx) {
         if self.memory_back {
             let key = self.back.take();
@@ -1687,12 +1707,13 @@ impl State {
             }
             self.back = returns.last().map(|(key, _)| key.clone());
             self.citation_returns = returns;
-            self.thread_hidden = false;
-            self.pending_thread = Some(PendingScroll {
-                key,
-                center: false,
-                left: 3,
-            });
+            self.return_to_answer(key);
+            return;
+        }
+        if self.returns_to_answer()
+            && let Some(key) = self.back.take()
+        {
+            self.return_to_answer(key);
             return;
         }
         let Some(origin) = self.back.take() else {
@@ -2315,6 +2336,7 @@ impl State {
             }
             Event::MemoryRewritten { id, result } => self.memory_rewritten(&id, result),
             Event::Edited(result) => self.edit_finished(result),
+            Event::PersonalNotes(msg) => meeting::personal::finish(self, msg),
             Event::TranscribeAgain(message) => self.transcribe_message(message),
             Event::MeetingRecycle { generation, result } => {
                 self.recycle_finished(generation, result)
@@ -3959,6 +3981,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     meeting_delete::overlay(s, p, &mut layer);
     meeting::speaker_names::overlay(s, &k, p, &mut layer);
     meeting::transcribe_again::overlay(s, &k, p, &mut layer);
+    meeting::personal::overlay(s, p, &mut layer);
     memory::close_guard::overlay(s, p, &mut layer);
     layer.extend(updates::notice(s, p));
     let root = rune_kit::root(app, layer).on_window_focus(window_focus);

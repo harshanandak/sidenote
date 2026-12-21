@@ -79,6 +79,34 @@ pub(super) fn resolve_part_speakers(
     }
     Some(rendered)
 }
+impl core::meeting_parts::Meeting {
+    /// Only the exact pinned bytes and the owning session can establish part boundaries.
+    pub(in crate::core) fn pinned_speakers(
+        &self,
+        root: &Path,
+        hex: &Path,
+        raw: &str,
+    ) -> Option<(String, PartSpans, String)> {
+        if self.shows_linked_text() {
+            return None;
+        }
+        let pin = queue::read(root, &self.id).ok()??.transcript_revision?;
+        let (revision, text, _, _, spans) = pinned(root, &self.id, &pin).ok()??;
+        let mut seen = std::collections::BTreeSet::new();
+        if text != raw
+            || !spans
+                .iter()
+                .map(|(id, _)| id)
+                .eq(self.parts.iter().map(|p| &p.id))
+            || !self.parts.iter().all(|p| seen.insert(&p.id))
+        {
+            return None;
+        }
+        let recorded = resolve_part_speakers(hex, &spans, raw)?;
+        Some((revision, spans, recorded))
+    }
+}
+
 fn waiting() -> io::Error {
     io::Error::new(
         io::ErrorKind::WouldBlock,

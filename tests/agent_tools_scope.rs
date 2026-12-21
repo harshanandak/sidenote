@@ -229,6 +229,7 @@ fn deleted_unresolved_and_foreign_scopes_fail_closed() {
             ),
             scope: ToolScope::Project(alpha.clone()),
             grant_revision: None,
+            capabilities: None,
         },
     ] {
         for tool in ["list_meetings", "list_tasks"] {
