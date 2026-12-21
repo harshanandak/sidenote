@@ -1135,7 +1135,11 @@ def check_serve(exe: str, tmp_root: Path, env: dict[str, str], deadline: float) 
                 except OSError:
                     time.sleep(min(0.1, max(0.0, deadline_at - time.monotonic())))
             if response_status != 401:
-                result.update(status="failed", reason=f"unauthenticated MCP request returned {response_status}, expected 401")
+                exit_code = proc.poll()
+                result.update(
+                    status="failed",
+                    reason=f"unauthenticated MCP request returned {response_status}, expected 401; process exit {exit_code}; stderr tail: {log_tail()}",
+                )
                 return result
             result.update(status="passed", reason=f"loopback endpoint {address} rejects unauthenticated requests with 401")
             return result
@@ -1382,6 +1386,12 @@ def run_desktop_pass(exe: str, tmp_root: Path, env: dict[str, str], deadline_at:
             except (OSError, RuntimeError) as exc:
                 raise QaFailure(step, f"inspect tree query failed: {exc}") from exc
 
+        def pause(seconds: float) -> None:
+            remaining = deadline_at - time.monotonic()
+            if remaining <= 0:
+                raise QaFailure(step, "total deadline exceeded during live desktop pass", code=124)
+            time.sleep(min(seconds, remaining))
+
         def activate() -> None:
             guard()
             raise_result = x11_tool(["xdotool", "windowraise", window_id], env, timeout=budget(2.0))
@@ -1390,19 +1400,19 @@ def run_desktop_pass(exe: str, tmp_root: Path, env: dict[str, str], deadline_at:
             focus_result = x11_tool(["xdotool", "windowfocus", "--sync", window_id], env, timeout=budget(3.0))
             if focus_result.returncode != 0:
                 raise QaFailure(step, f"xdotool windowfocus --sync failed: {focus_result.stderr.strip() or focus_result.stdout.strip()}")
-            time.sleep(0.12)
+            pause(0.12)
 
         def key(keys: str) -> None:
             guard()
             result = x11_tool(["xdotool", "key", "--window", window_id, keys], env, timeout=budget(2.0))
             require_x11_tool(result, step, f"xdotool key {keys}")
-            time.sleep(0.16)
+            pause(0.16)
 
         def type_text(text: str) -> None:
             guard()
             result = x11_tool(["xdotool", "type", "--window", window_id, "--delay", "12", text], env, timeout=budget(max(3.0, len(text) * 0.03 + 2.0)))
             require_x11_tool(result, step, "xdotool type")
-            time.sleep(0.2)
+            pause(0.2)
 
         def capture(name: str, evidence: dict[str, Any], tree: dict[str, Any], tree_meta: dict[str, Any], failed: bool = False) -> Path:
             nonlocal captures
@@ -1503,7 +1513,7 @@ def run_desktop_pass(exe: str, tmp_root: Path, env: dict[str, str], deadline_at:
                 tree_meta, tree = inspect_tree()
                 if tree_key_is_focused(tree, "finder-input"):
                     return None, tree_meta, tree
-                time.sleep(0.1)
+                pause(0.1)
             return "Ctrl+K did not focus finder-input", tree_meta, tree
 
         def finder_row_choice(tree: dict[str, Any], query: str) -> int | None:
@@ -1550,7 +1560,7 @@ def run_desktop_pass(exe: str, tmp_root: Path, env: dict[str, str], deadline_at:
                 focus_error, _, _ = open_confirmed_palette()
                 if focus_error is None:
                     type_text(query)
-                    time.sleep(0.2)
+                    pause(0.2)
                     _, palette_tree = inspect_tree()
                     row_index = finder_row_choice(palette_tree, query)
                     if row_index is None:
@@ -1560,7 +1570,7 @@ def run_desktop_pass(exe: str, tmp_root: Path, env: dict[str, str], deadline_at:
                         for _ in range(row_index):
                             key("Down")
                         key("Return")
-                        time.sleep(0.55)
+                        pause(0.55)
                         reason, tree_meta, tree = validate_destination(keys, texts)
                         if reason is None:
                             evidence["attempt"] = attempt
@@ -1583,7 +1593,7 @@ def run_desktop_pass(exe: str, tmp_root: Path, env: dict[str, str], deadline_at:
             client.call("window.resize", {"width": 1600, "height": 1000, "awaitFrame": True, "timeout": budget(3.0)}, timeout=budget(5.0))
         except RuntimeError as exc:
             raise QaFailure(step, f"could not resize desktop window to 1600x1000: {exc}") from exc
-        time.sleep(0.4)
+        pause(0.4)
         geometry = window_geometry(env, window_id, timeout=budget(2.0))
         if geometry.get("WIDTH", 0) < 1500 or geometry.get("HEIGHT", 0) < 900:
             raise QaFailure(step, f"desktop window did not resize as requested: {geometry}")
@@ -1601,7 +1611,7 @@ def run_desktop_pass(exe: str, tmp_root: Path, env: dict[str, str], deadline_at:
             capture("dx_palette_open", {"action": "open command palette", "validation": "focused finder-input", "input": "xdotool"}, palette_tree, palette_meta)
             type_text("Every meeting")
             key("Return")
-            time.sleep(0.55)
+            pause(0.55)
             reason, tree_meta, tree = validate_destination(("meetings-title-row",), ("Notes",))
             if reason is None:
                 capture("dx_notes_list", {"action": "command-palette navigation", "query": "Every meeting", "input": "xdotool"}, tree, tree_meta)
