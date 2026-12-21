@@ -189,7 +189,7 @@ impl TrustFile {
     fn encoded(&self) -> io::Result<Vec<u8>> {
         let bytes = serde_json::to_vec(self)?;
         if bytes.len() as u64 > MAX_TRUST_BYTES {
-            return Err(invalid("Workspace trust state exceeds size limit"));
+            return Err(invalid("Workspace trust state exceeds 4 MiB limit"));
         }
         Ok(bytes)
     }
@@ -322,6 +322,9 @@ pub fn verify_roster(
     if events.is_empty() || events.len() > MAX_ROSTER_EVENTS {
         return Err(invalid("Invalid workspace roster size"));
     }
+    if serde_json::to_vec(events)?.len() as u64 > MAX_TRUST_BYTES {
+        return Err(invalid("Workspace trust state exceeds 4 MiB limit"));
+    }
     let workspace_id = events[0].workspace_id;
     if workspace_id == PERSONAL_WORKSPACE_ID
         || expected_workspace.is_some_and(|e| e != workspace_id)
@@ -350,7 +353,6 @@ pub fn verify_roster(
                 if index != 0
                     || ev.epoch != 0
                     || ev.author_device_id != ev.target_device_id
-                    || ev.pinned_history.len() > super::file_reads::ENTRIES_MAX
                     || ev
                         .pinned_history
                         .iter()
@@ -402,7 +404,6 @@ pub fn verify_roster(
                 if index == 0
                     || ev.epoch != next_epoch
                     || ev.target_public_key.is_some()
-                    || ev.pinned_history.len() > super::file_reads::ENTRIES_MAX
                     || ev
                         .pinned_history
                         .iter()
@@ -1163,6 +1164,60 @@ mod tests {
             assert!(load_if_enrolled(root.path()).is_err(), "{name}");
             assert!(enroll(root.path()).is_err(), "{name}");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn trust_state_over_max_bytes_fails_with_distinct_error() -> io::Result<()> {
+        let workspace_id = Id::<Workspace>::new_v7();
+        let identity = Identity::generate();
+        let dev = "a".repeat(32);
+        let store_hash = "b".repeat(64);
+        let digest = "c".repeat(64);
+        let mut pinned_history = BTreeMap::new();
+        for index in 0..22_000usize {
+            let rel = format!("state/{dev}/{store_hash}/{index:032x}.json");
+            pinned_history.insert(rel, digest.clone());
+        }
+        let events = vec![
+            RosterEvent {
+                workspace_id,
+                seq: 0,
+                epoch: 0,
+                prev_hash: None,
+                action: RosterAction::Genesis,
+                author_device_id: dev.clone(),
+                target_device_id: dev.clone(),
+                target_public_key: Some(hex::encode(identity.public())),
+                pinned_history,
+                at: 0,
+                signature: String::new(),
+            }
+            .signed(&identity)?,
+        ];
+        let err = verify_roster(Some(workspace_id), &events).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("Workspace trust state exceeds 4 MiB limit"),
+            "{err}"
+        );
+        let file = TrustFile {
+            version: TRUST_VERSION,
+            workspace_id,
+            local_device_id: dev,
+            genesis_hash: "0".repeat(64),
+            roster_head_hash: "0".repeat(64),
+            roster_seq: 0,
+            roster_epoch: 0,
+            roster: events,
+        };
+        let enc_err = file.encoded().unwrap_err();
+        assert!(
+            enc_err
+                .to_string()
+                .contains("Workspace trust state exceeds 4 MiB limit"),
+            "{enc_err}"
+        );
         Ok(())
     }
 }

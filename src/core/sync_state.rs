@@ -5468,4 +5468,42 @@ mod tests {
         }
         Ok(())
     }
+
+    #[test]
+    fn enroll_allows_over_entries_max_pins_across_directories() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let own = DeviceSettings::load_in(root.path())?.id;
+        let stores = ["all.json", "projects.json"];
+        let per_dir = 4_100usize;
+        assert!(per_dir < super::super::file_reads::ENTRIES_MAX);
+        assert!(per_dir * stores.len() > super::super::file_reads::ENTRIES_MAX);
+        for store in stores {
+            let dir = root
+                .path()
+                .join("state")
+                .join(&own)
+                .join(hash(store.as_bytes()));
+            fs::create_dir_all(&dir)?;
+            for idx in 1..=per_dir {
+                let id = format!("{idx:032x}");
+                let mut j = Journal {
+                    version: 2,
+                    workspace_id: None,
+                    device: own.clone(),
+                    id: id.clone(),
+                    store: store.into(),
+                    changes: Vec::new(),
+                    sources: BTreeSet::new(),
+                    checksum: String::new(),
+                    signature: None,
+                };
+                j.checksum = j.checksum()?;
+                fs::write(dir.join(format!("{id}.json")), j.bytes()?)?;
+            }
+        }
+        let _ws = super::super::workspace_trust::enroll(root.path())?;
+        let loaded = super::super::workspace_trust::load_required(root.path())?;
+        assert_eq!(loaded.roster.pinned_v2.len(), per_dir * stores.len());
+        Ok(())
+    }
 }
