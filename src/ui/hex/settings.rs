@@ -4700,7 +4700,6 @@ pub(in crate::ui) mod tests {
             assert!(rt.find("sidenote-theme-options").is_some());
             assert_appearance(&mut rt, false, 2, true);
         }
-        // Windows dark with app set to Light: Match Windows tile still previews dark.
         let mut rt = appearance_runtime(root.path(), (1280.0, 800.0));
         rt.set_system_dark(true);
         tap_appearance(&mut rt, "theme-mode-light");
