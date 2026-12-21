@@ -3519,6 +3519,125 @@ mod tests {
     }
 
     #[test]
+    fn meeting_without_notes_hides_the_notes_tab() {
+        if reading_test_in_parent("meeting_without_notes_hides_the_notes_tab") {
+            return;
+        }
+        let mut catalog = Vec::new();
+        for (index, notes) in [(300, None), (301, Some(" \r\n\t"))] {
+            let id = header_fixture(index, false, true, Some("routed"));
+            if let Some(notes) = notes {
+                std::fs::write(core::meetings_dir().join(&id).join("notes.md"), notes).unwrap();
+            }
+            catalog.push(id.clone());
+            let ids: Vec<_> = catalog.iter().map(String::as_str).collect();
+            let rt = reading_page(&id, 1334.0, None);
+            assert_isolated_catalog(&rt, &ids);
+            assert_eq!(rt.state.meeting_tab, Tab::Summary);
+            assert_eq!(
+                main_tab(&rt.state, rt.state.current().unwrap()),
+                Tab::Summary
+            );
+            section_absent(&rt, "segment1");
+            element(&rt, "sec-context");
+        }
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn meeting_with_notes_opens_them_from_the_tab() {
+        if reading_test_in_parent("meeting_with_notes_opens_them_from_the_tab") {
+            return;
+        }
+        let id = header_fixture(302, false, true, Some("routed"));
+        std::fs::write(
+            core::meetings_dir().join(&id).join("notes.md"),
+            "Bring paper maps.\n",
+        )
+        .unwrap();
+        let mut rt = reading_page(&id, 1334.0, None);
+        assert_isolated_catalog(&rt, &[&id]);
+        assert_eq!(
+            element(&rt, "segment1").label.as_deref(),
+            Some("Your notes")
+        );
+        press_visible(&mut rt, "segment1");
+        assert_eq!(rt.state.meeting_tab, Tab::Notes);
+        assert_eq!(main_tab(&rt.state, rt.state.current().unwrap()), Tab::Notes);
+        element(&rt, "sec-your-notes");
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn clearing_notes_hides_the_tab_and_returns_to_summary() {
+        if reading_test_in_parent("clearing_notes_hides_the_tab_and_returns_to_summary") {
+            return;
+        }
+        fn click(rt: &mut Runtime<State>, key: &str) {
+            press_visible(rt, key);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            rt.update(|s, _| {
+                while s.personal.busy {
+                    let event = s
+                        .events_rx
+                        .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+                        .unwrap();
+                    s.apply_event(event);
+                }
+            });
+            settle_reading(rt);
+        }
+
+        let id = header_fixture(303, false, true, Some("routed"));
+        let folder = core::meetings_dir().join(&id);
+        std::fs::write(folder.join("notes.md"), "Bring paper maps.\n").unwrap();
+        let mut rt = reading_page(&id, 1334.0, None);
+        assert_isolated_catalog(&rt, &[&id]);
+        press_visible(&mut rt, "segment1");
+        assert_eq!(rt.state.meeting_tab, Tab::Notes);
+        click(&mut rt, "personal-open");
+        element(&rt, "personal-input");
+        rt.update(|s, _| s.personal.draft = TextEdit::new(""));
+        settle_reading(&mut rt);
+        click(&mut rt, "personal-save");
+        click(&mut rt, "personal-clear");
+        assert!(
+            core::live::read_notes_for_edit(&folder)
+                .unwrap()
+                .text()
+                .is_empty()
+        );
+        assert_eq!(rt.state.meeting_tab, Tab::Summary);
+        section_absent(&rt, "segment1");
+        element(&rt, "sec-context");
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn switching_meetings_does_not_carry_notes_selection() {
+        if reading_test_in_parent("switching_meetings_does_not_carry_notes_selection") {
+            return;
+        }
+        let with_notes = header_fixture(304, false, true, Some("routed"));
+        std::fs::write(
+            core::meetings_dir().join(&with_notes).join("notes.md"),
+            "Bring paper maps.\n",
+        )
+        .unwrap();
+        let without_notes = header_fixture(305, false, true, Some("routed"));
+        let mut rt = reading_page(&with_notes, 1334.0, None);
+        assert_isolated_catalog(&rt, &[&with_notes, &without_notes]);
+        press_visible(&mut rt, "segment1");
+        assert_eq!(rt.state.meeting_tab, Tab::Notes);
+        rt.update(|s, tx| s.select(&without_notes, tx));
+        settle_reading(&mut rt);
+        assert_eq!(rt.state.meeting_tab, Tab::Summary);
+        section_absent(&rt, "segment1");
+        element(&rt, "sec-context");
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
     fn saved_tabs_stay_anchored_at_every_width() {
         if reading_test_in_parent("saved_tabs_stay_anchored_at_every_width") {
             return;
