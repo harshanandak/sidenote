@@ -1326,8 +1326,7 @@ impl State {
         if self.note_pictures_status().is_some() {
             return false;
         }
-        let Some(core::note_catalog::NoteRef::Capture(raw_id)) =
-            core::note_catalog::parse(&row.id)
+        let Some(core::note_catalog::NoteRef::Capture(raw_id)) = core::note_catalog::parse(&row.id)
         else {
             return false;
         };

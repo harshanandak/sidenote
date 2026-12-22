@@ -159,12 +159,8 @@ pub(super) const READING_TAB_KEYS: [&str; 4] = [
     "meeting-steps",
 ];
 /// Element keys for the legacy tab row, in the same order as [`MEETING_TAB_LABELS`].
-pub(super) const LEGACY_TAB_KEYS: [&str; 4] = [
-    "tab-summary",
-    "tab-notes",
-    "tab-transcript",
-    "tab-steps",
-];
+pub(super) const LEGACY_TAB_KEYS: [&str; 4] =
+    ["tab-summary", "tab-notes", "tab-transcript", "tab-steps"];
 
 /// Shared width for the Ask stack and the live page.
 pub const COLUMN: f32 = 620.0;

@@ -1394,7 +1394,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
         let mut doc = col()
             .key("meeting-steps-view")
             .w_full()
-            .gap(14.0)
+            .gap(Space::X14)
             .children(switch.map(|el| row().w_full().justify_end().child(el)))
             .children(
                 s.note_pictures_status()

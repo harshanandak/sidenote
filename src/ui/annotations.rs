@@ -758,12 +758,11 @@ impl State {
         let wake = self.waker.clone();
         let links_root = self.store.root.clone();
         std::thread::spawn(move || {
-            let note_pictures =
-                sidenote::core::note_pictures::NotePicturesStore::new(links_root)
-                    .load()
-                    .map_err(|_| {
-                        "Could not read note picture links. Links were kept as they are.".to_owned()
-                    });
+            let note_pictures = sidenote::core::note_pictures::NotePicturesStore::new(links_root)
+                .load()
+                .map_err(|_| {
+                    "Could not read note picture links. Links were kept as they are.".to_owned()
+                });
             let engine = HexEngine::new();
             let listed = engine.annotation_bundles().ok();
             let discovered = listed.is_some();
@@ -1588,13 +1587,7 @@ pub(in crate::ui) fn steps_view(
                 .w_full()
                 .gap(Space::X8)
                 .child(heading)
-                .child(single_capture_steps(
-                    s,
-                    capture,
-                    width,
-                    p,
-                    show_typed_notes,
-                )),
+                .child(single_capture_steps(s, capture, width, p, show_typed_notes)),
         );
     }
     list
@@ -4111,7 +4104,8 @@ mod tests {
             captures.push(c);
         }
         s.annotations.captures = captures;
-        let links_store = sidenote::core::note_pictures::NotePicturesStore::new(s.store.root.clone());
+        let links_store =
+            sidenote::core::note_pictures::NotePicturesStore::new(s.store.root.clone());
         let note_id = sidenote::core::note_catalog::meeting_id(&id);
         for c in &s.annotations.captures {
             links_store.link(&c.data.id, &note_id).unwrap();
@@ -4187,8 +4181,16 @@ mod tests {
         assert!(rt.presented("meeting-steps-capture-0").is_some());
         assert!(rt.presented("meeting-steps-capture-1").is_some());
         let elements = rt.elements();
-        assert!(elements.iter().any(|el| el.text.as_deref() == Some("Note for capture 0")));
-        assert!(elements.iter().any(|el| el.text.as_deref() == Some("Note for capture 1")));
+        assert!(
+            elements
+                .iter()
+                .any(|el| el.text.as_deref() == Some("Note for capture 0"))
+        );
+        assert!(
+            elements
+                .iter()
+                .any(|el| el.text.as_deref() == Some("Note for capture 1"))
+        );
 
         rt.key(rune::KeyEvent {
             key: Key::Right,
@@ -4248,9 +4250,12 @@ mod tests {
     fn unreadable_note_pictures_hides_steps_and_keeps_store_file() {
         let root = tempfile::tempdir().unwrap();
         let mut s = meeting_with_captures(root.path(), 1);
-        let store_path = sidenote::core::note_pictures::NotePicturesStore::new(s.store.root.clone()).path();
+        let store_path =
+            sidenote::core::note_pictures::NotePicturesStore::new(s.store.root.clone()).path();
         assert!(store_path.exists());
-        s.apply_annotations(Msg::NotePictures(Err("Could not read note picture links.".into())));
+        s.apply_annotations(Msg::NotePictures(Err(
+            "Could not read note picture links.".into()
+        )));
         assert!(s.meeting_pictures(&s.meetings[0].id).is_empty());
         assert!(s.note_pictures_status().is_some());
         assert!(store_path.exists());
@@ -4264,7 +4269,11 @@ mod tests {
         let mut unlinked = linked.clone();
         unlinked.data.id = "unlinked-cap".into();
         s.annotations.captures.push(unlinked.clone());
-        s.note_catalog = sidenote::core::note_catalog::catalog(&s.meetings, &s.annotations.captures, Ok(Vec::new()));
+        s.note_catalog = sidenote::core::note_catalog::catalog(
+            &s.meetings,
+            &s.annotations.captures,
+            Ok(Vec::new()),
+        );
         s.refresh_list();
         let listed_ids: Vec<String> = s
             .groups
