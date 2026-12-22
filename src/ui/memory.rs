@@ -2766,6 +2766,20 @@ fn visible_panel_proposal(s: &State) -> Option<PendingProposal> {
     m.proposals.iter().find(|pp| pp.proposal.id == id).cloned()
 }
 
+fn apply_inbox_choice(s: &mut State, pp: &PendingProposal) {
+    let (action, _) = resolve_inbox_choice(&s.memory, pp);
+    let can_run =
+        s.memory.migrated && (action == InboxAction::AcceptOriginal || !unapplied_comment(pp));
+    if !can_run {
+        return;
+    }
+    match action {
+        InboxAction::RejectCurrent => s.proposal_reject(&pp.proposal.id),
+        InboxAction::AcceptOriginal => s.proposal_accept(pp, AcceptChoice::Original),
+        InboxAction::AcceptShown => s.proposal_accept(pp, AcceptChoice::Shown),
+    }
+}
+
 fn choice_card(
     digit: &str,
     title: &str,
@@ -2818,7 +2832,13 @@ fn choice_card(
         .on_press(move |s: &mut State| s.memory.inbox_choice = Some(press_target.clone()))
         .on_key(move |s: &mut State, event, tx| {
             if event.key == Key::Enter && event.mods == rune::Mods::default() && !tx.key_repeat() {
-                s.memory.inbox_choice = Some(target.clone());
+                if s.memory.inbox_choice.as_ref() == Some(&target) {
+                    if let Some(pp) = visible_panel_proposal(s) {
+                        apply_inbox_choice(s, &pp);
+                    }
+                } else {
+                    s.memory.inbox_choice = Some(target.clone());
+                }
                 true
             } else {
                 false
@@ -3303,7 +3323,14 @@ pub fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Enter if plain && !tx.key_repeat() && inbox_keys_ok => {
             let enter_allowed =
                 match tx.focused() {
-                    None | Some("memory-pane" | "memory-panel" | "memory-panel-scroll") => true,
+                    None
+                    | Some(
+                        "memory-pane"
+                        | "memory-panel"
+                        | "memory-panel-scroll"
+                        | "memory-deck-card"
+                        | "prop-accept",
+                    ) => true,
                     Some(key) => s.memory.cursor.as_deref().is_some_and(|id| {
                         key == format!("mprop-{id}") || key == format!("mrow-{id}")
                     }),
@@ -3312,15 +3339,7 @@ pub fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
                 return false;
             }
             if let Some(pp) = active_proposal {
-                let (action, _) = resolve_inbox_choice(&s.memory, &pp);
-                if action != InboxAction::AcceptOriginal && unapplied_comment(&pp) {
-                    return true;
-                }
-                match action {
-                    InboxAction::RejectCurrent => s.proposal_reject(&pp.proposal.id),
-                    InboxAction::AcceptOriginal => s.proposal_accept(&pp, AcceptChoice::Original),
-                    InboxAction::AcceptShown => s.proposal_accept(&pp, AcceptChoice::Shown),
-                }
+                apply_inbox_choice(s, &pp);
                 return true;
             }
             match s.memory.cursor.clone() {
@@ -6144,6 +6163,7 @@ mod refresh_tests {
             "memory-pane",
             "memory-panel",
             "memory-panel-scroll",
+            "memory-deck-card",
         ];
         let controls: Vec<String> = probe
             .elements()
@@ -6156,6 +6176,7 @@ mod refresh_tests {
         for key in controls {
             let root = tempfile::tempdir().unwrap();
             let mut rt = make_rt(root.path());
+            let records_before = rt.state.memory.records.clone();
             rt.update(|_, tx| tx.focus(&key, true));
             rt.frame(0.0);
             memory_key(&mut rt, Key::Enter);
@@ -6168,6 +6189,142 @@ mod refresh_tests {
                     .any(|p| p.proposal.id == "focus-guard-1"),
                 "Enter on focused {key} must not accept or reject focus-guard-1"
             );
+            assert_eq!(
+                rt.state.memory.records, records_before,
+                "Enter on focused {key} must not change saved records"
+            );
         }
+    }
+
+    #[test]
+    fn enter_on_focused_accept_accepts_once() {
+        let root = tempfile::tempdir().unwrap();
+        let mut file = migrated_snapshot().file.file;
+        let mut pp = sample_proposal();
+        pp.proposal.id = "acc-once".into();
+        pp.proposal.text = "Accept once claim.".into();
+        file.proposals = vec![pp];
+        seed_memory(root.path(), &file);
+        let mut rt = open_memory_fixture(root.path());
+        press_memory_button(&mut rt, "memory-view-Pending");
+        click_memory_key(&mut rt, "mprop-acc-once");
+        rt.update(|_, tx| tx.focus("prop-accept", true));
+        rt.frame(0.0);
+        memory_key(&mut rt, Key::Enter);
+        wait_memory(&mut rt);
+        assert!(rt.state.memory.proposals.is_empty());
+        assert_eq!(rt.state.memory.records.len(), 1);
+        assert_eq!(rt.state.memory.records[0].id, "memory-acc-once");
+    }
+
+    #[test]
+    fn enter_on_dimmed_accept_does_nothing() {
+        let root = tempfile::tempdir().unwrap();
+        let mut file = migrated_snapshot().file.file;
+        let mut pp = sample_proposal();
+        pp.proposal.id = "acc-dim".into();
+        pp.comment = Some("Unapplied rewrite comment".into());
+        file.proposals = vec![pp];
+        seed_memory(root.path(), &file);
+        let mut rt = open_memory_fixture(root.path());
+        press_memory_button(&mut rt, "memory-view-Pending");
+        click_memory_key(&mut rt, "mprop-acc-dim");
+        rt.update(|_, tx| tx.focus("prop-accept", true));
+        rt.frame(0.0);
+        memory_key(&mut rt, Key::Enter);
+        wait_memory(&mut rt);
+        assert!(
+            rt.state
+                .memory
+                .proposals
+                .iter()
+                .any(|p| p.proposal.id == "acc-dim")
+        );
+        assert!(rt.state.memory.records.is_empty());
+    }
+
+    #[test]
+    fn click_choice_two_then_enter_executes_choice_two() {
+        let root = tempfile::tempdir().unwrap();
+        let mut file = migrated_snapshot().file.file;
+        let target = synthetic_record("c2-target", RecordType::Decision, "Workshop");
+        file.records.push(target.clone());
+        let mut pp = sample_proposal();
+        pp.proposal.id = "c2-prop".into();
+        pp.proposal.op = ProposalOp::Supersede;
+        pp.proposal.target_id = Some(target.id.clone());
+        pp.proposal.target_updated_at = Some(target.updated_at.clone());
+        file.proposals = vec![pp];
+        seed_memory(root.path(), &file);
+        let mut rt = open_memory_fixture(root.path());
+        press_memory_button(&mut rt, "memory-view-Pending");
+        click_memory_key(&mut rt, "mprop-c2-prop");
+        click_memory_key(&mut rt, "prop-choice-2");
+        assert_eq!(
+            rt.state.memory.inbox_choice.as_ref(),
+            Some(&("c2-prop".into(), 1))
+        );
+        memory_key(&mut rt, Key::Enter);
+        wait_memory(&mut rt);
+        assert!(
+            !rt.state
+                .memory
+                .proposals
+                .iter()
+                .any(|p| p.proposal.id == "c2-prop")
+        );
+        assert_eq!(rt.state.memory.records.len(), 1);
+        assert_eq!(rt.state.memory.records[0].id, target.id);
+    }
+
+    #[test]
+    fn tab_to_unselected_choice_and_enter_only_selects_it() {
+        let root = tempfile::tempdir().unwrap();
+        let mut file = migrated_snapshot().file.file;
+        let target = synthetic_record("unsel-target", RecordType::Decision, "Workshop");
+        file.records.push(target.clone());
+        let mut pp = sample_proposal();
+        pp.proposal.id = "unsel-prop".into();
+        pp.proposal.op = ProposalOp::Supersede;
+        pp.proposal.target_id = Some(target.id.clone());
+        pp.proposal.target_updated_at = Some(target.updated_at.clone());
+        file.proposals = vec![pp];
+        seed_memory(root.path(), &file);
+        let mut rt = open_memory_fixture(root.path());
+        press_memory_button(&mut rt, "memory-view-Pending");
+        click_memory_key(&mut rt, "mprop-unsel-prop");
+        assert!(rt.state.memory.inbox_choice.is_none());
+
+        rt.update(|_, tx| tx.focus("prop-choice-1", true));
+        rt.frame(0.0);
+        memory_key(&mut rt, Key::Enter);
+        wait_memory(&mut rt);
+        assert_eq!(
+            rt.state.memory.inbox_choice.as_ref(),
+            Some(&("unsel-prop".into(), 0))
+        );
+        assert!(
+            rt.state
+                .memory
+                .proposals
+                .iter()
+                .any(|p| p.proposal.id == "unsel-prop")
+        );
+
+        rt.update(|_, tx| tx.focus("prop-choice-2", true));
+        rt.frame(0.0);
+        memory_key(&mut rt, Key::Enter);
+        wait_memory(&mut rt);
+        assert_eq!(
+            rt.state.memory.inbox_choice.as_ref(),
+            Some(&("unsel-prop".into(), 1))
+        );
+        assert!(
+            rt.state
+                .memory
+                .proposals
+                .iter()
+                .any(|p| p.proposal.id == "unsel-prop")
+        );
     }
 }
