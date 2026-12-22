@@ -117,7 +117,7 @@ where
     Ok(serde_json::from_value(serde_json::Value::deserialize(deserializer)?).unwrap_or_default())
 }
 
-const MY_THEME_COLOUR_IDS: [&str; 19] = [
+pub(crate) const MY_THEME_COLOUR_IDS: [&str; 19] = [
     "page_bg",
     "page_card",
     "page_raised",

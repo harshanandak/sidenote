@@ -100,6 +100,7 @@ mod runner_process;
 pub mod runners;
 mod search;
 mod tasks;
+pub mod theme_file;
 mod ui_prefs;
 pub use ask::{ask, ask_with_progress};
 pub use grouping::*;

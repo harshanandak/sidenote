@@ -17,6 +17,7 @@ use std::collections::BTreeMap;
 
 mod agents;
 mod appearance;
+pub(in crate::ui) use appearance::{ThemeFileMsg, theme_file_event};
 mod colours;
 mod engine;
 #[cfg(windows)]
@@ -5514,6 +5515,37 @@ pub(in crate::ui) mod tests {
                     "picker overflow at {width} dark={dark}: {:?}",
                     picker.rect
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn theme_file_row_lays_out_at_390_and_1280_in_light_and_dark() {
+        for (width, height) in [(390.0, 900.0), (1280.0, 900.0)] {
+            for dark in [false, true] {
+                let dir = tempfile::tempdir().unwrap();
+                let mut rt = appearance_runtime(dir.path(), (width, height));
+                rt.state.theme_mode = if dark {
+                    sidenote::core::ThemeMode::Dark
+                } else {
+                    sidenote::core::ThemeMode::Light
+                };
+                settle_appearance(&mut rt);
+                let elements = rt.elements();
+                let find = |key: &str| {
+                    elements
+                        .iter()
+                        .find(|item| item.key.as_deref() == Some(key))
+                        .unwrap_or_else(|| panic!("missing {key} at {width} dark={dark}"))
+                };
+                let row = find("theme-file-row");
+                assert!(
+                    row.rect[0] + row.rect[2] <= width + 1.0,
+                    "theme-file-row overflow at {width} dark={dark}: {:?}",
+                    row.rect
+                );
+                assert!(find("theme-file-open").rect[2] > 0.0);
+                assert!(find("theme-file-save").rect[2] > 0.0);
             }
         }
     }

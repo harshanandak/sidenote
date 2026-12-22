@@ -277,6 +277,7 @@ pub enum Event {
     Models(models::Msg),
     McpConnected(mcp_connect::Update),
     Import(import::Msg),
+    ThemeFile(hex::settings::ThemeFileMsg),
     /// The scan, its errors, and the pipeline's `tasks.json` of each meeting.
     Refreshed(refresh::Result),
     Progress {
@@ -2414,6 +2415,7 @@ impl State {
                 self.annotation_recording_available(available)
             }
             Event::Import(msg) => self.import_event(msg),
+            Event::ThemeFile(msg) => hex::settings::theme_file_event(self, msg),
             Event::McpConnected(result) => {
                 self.connection.busy = false;
                 self.connection.agents = result.agents;

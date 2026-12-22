@@ -451,6 +451,8 @@
 
   "src/core/tasks_v2.rs": "9face6906b8a469b159003a7e1e8056207de83433c9e6312fc7a95ee95268b35",
 
+  "src/core/theme_file.rs": "f260d57c3ad4c298262776170c245a136ea2702d7334646786346f30bf990883",
+
   "src/core/tls12.rs": "e74799a8719a6f4ed8c5384c5af365c07e6dcfebed052a9721c49b6c9c69d6fc",
 
   "src/core/ui_prefs.rs": "f86087610ed86cc0c46688dd561d6c4a191ffff6d9181f69280ca8b792462a87",
@@ -600,6 +602,8 @@
   "src/ui/hex/connection/stop_tests/timing.rs": "6b56183ec3ff4130702baf68a8720373c0f555304adcb4cdfd6f44fb8a98b4cb",
 
   "src/ui/hex/settings.rs": "16f41fb7be857fd20718ac0ba04ffdaf08317218bcfa93411767fa1589067082",
+
+  "src/ui/hex/settings/appearance.rs": "6b11c25e7d8f7c01fac99659c48a442be9375ec18fb4977c99cc3d0aa8f177f0",
 
   "src/ui/home.rs": "98c0547badaf84402aef1b5ecdf360460d4707219501ab2915c43ed5eeb9abf0",
 

@@ -9,10 +9,18 @@ use crate::ui::theme::{
     palette_for, palette_for_overrides, parse_hex_accent, sidebar_palette_for,
     sidebar_palette_for_overrides, text_contrast_ratio, token_rgb,
 };
-use crate::ui::widgets::{ButtonRole, button};
+use crate::ui::widgets::{ButtonDisabled, ButtonRole, button};
 use rune::{Key, KeyEvent, Mods, el};
-use sidenote::core::{DarkTheme, LightTheme, ThemeMode};
+use sidenote::core::{
+    DarkTheme, LightTheme, ThemeMode,
+    theme_file::{self, ThemeColours, ThemeFile},
+};
 use std::collections::BTreeMap;
+
+pub enum ThemeFileMsg {
+    Opened(Result<Option<ThemeFile>, String>),
+    Saved(Result<Option<()>, String>),
+}
 
 pub(super) const fn system_mode_label(windows: bool) -> &'static str {
     if windows {
@@ -97,6 +105,8 @@ pub(super) struct AppearanceUi {
     pub(super) selected_token: Option<ColourToken>,
     pub(super) token_input: TextEdit,
     pub(super) token_error: bool,
+    theme_file_busy: bool,
+    theme_file_status: Option<(String, bool)>,
     undo_stack: Vec<Snapshot>,
 }
 
@@ -168,6 +178,7 @@ fn apply_snapshot(s: &mut State, snap: Snapshot) {
     ui.my_dark_colors = snap.my_dark_colors;
     ui.accent_error = false;
     ui.token_error = false;
+    ui.theme_file_status = None;
     let selected = ui.selected_token;
     let editing_dark = ui.editing_dark;
     sync_accent_inputs(s);
@@ -621,6 +632,59 @@ fn my_theme_section(s: &State, k: &Kit, p: Palette, showing_dark: bool, system_d
                 .key("my-theme-contrast-warning")
                 .role("status")
         }));
+    let any_my_theme = ui.my_light_base.is_some() || ui.my_dark_base.is_some();
+    let theme_file_row = col()
+        .key("theme-file-row")
+        .w_full()
+        .border_sides([Space::X1, Space::X0, Space::X0, Space::X0], p.line)
+        .px(Space::X14)
+        .py(Space::X12)
+        .gap(Space::X6)
+        .child(
+            row()
+                .w_full()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap(Space::X12)
+                .child(
+                    col()
+                        .grow(Space::X1)
+                        .min_w(Space::X0)
+                        .gap(Space::X2)
+                        .child(roles::CONTROL.line("Theme file", p.ink))
+                        .child(roles::SMALL.wrap(
+                            "Send your theme to someone, or open one they sent you",
+                            p.soft,
+                        )),
+                )
+                .child(
+                    row()
+                        .items_center()
+                        .gap(Space::X8)
+                        .child(
+                            button("Open", "theme-file-open", ButtonRole::Ghost, p)
+                                .button_disabled(ui.theme_file_busy)
+                                .on_press(open_theme_file),
+                        )
+                        .child(
+                            button("Save", "theme-file-save", ButtonRole::Ghost, p)
+                                .button_disabled(ui.theme_file_busy || !any_my_theme)
+                                .on_press(save_theme_file),
+                        ),
+                ),
+        )
+        .children((!any_my_theme).then(|| {
+            roles::SMALL
+                .wrap("Make My theme first to save it.", p.soft)
+                .key("theme-file-save-hint")
+        }))
+        .children(ui.theme_file_status.as_ref().map(|(text, is_error)| {
+            roles::SMALL
+                .wrap(text, if *is_error { p.warn } else { p.soft })
+                .key("theme-file-status")
+                .role(if *is_error { "alert" } else { "status" })
+        }));
     col()
         .key("sidenote-my-theme")
         .w_full()
@@ -628,7 +692,13 @@ fn my_theme_section(s: &State, k: &Kit, p: Palette, showing_dark: bool, system_d
         .mt(Space::X16)
         .gap(Space::X6)
         .child(roles::CONTROL.bold().line("Your own", p.soft).ml(Space::X4))
-        .child(panel(p).w_full().child(customise_row).child(accent_row))
+        .child(
+            panel(p)
+                .w_full()
+                .child(customise_row)
+                .child(theme_file_row)
+                .child(accent_row),
+        )
 }
 
 struct ThemeGroup<T> {
@@ -929,6 +999,105 @@ pub(super) fn reset_all_colours(s: &mut State, dark: bool) -> bool {
         next.my_light_colors.clear();
     }
     commit_change(s, next)
+}
+
+fn current_theme_file(s: &State) -> Option<ThemeFile> {
+    let ui = &s.hex.shell.appearance;
+    let light = ui.my_light_base.map(|base| ThemeColours {
+        base,
+        accent: ui.my_light_accent,
+        colors: ui.my_light_colors.clone(),
+    });
+    let dark = ui.my_dark_base.map(|base| ThemeColours {
+        base,
+        accent: ui.my_dark_accent,
+        colors: ui.my_dark_colors.clone(),
+    });
+    (light.is_some() || dark.is_some()).then_some(ThemeFile { light, dark })
+}
+
+fn open_theme_file(s: &mut State) {
+    if s.hex.shell.appearance.theme_file_busy {
+        return;
+    }
+    s.hex.shell.appearance.theme_file_busy = true;
+    let events = s.events_tx.clone();
+    let wake = s.waker.clone();
+    std::thread::spawn(move || {
+        let picked = rfd::FileDialog::new()
+            .set_title("Open a theme file")
+            .add_filter("Sidenote theme", &["json"])
+            .pick_file();
+        let result = match picked {
+            None => Ok(None),
+            Some(path) => theme_file::read(&path)
+                .map(Some)
+                .map_err(|err| err.message().into()),
+        };
+        let _ = events.send(crate::ui::Event::ThemeFile(ThemeFileMsg::Opened(result)));
+        if let Some(wake) = wake {
+            wake();
+        }
+    });
+}
+
+fn save_theme_file(s: &mut State) {
+    if s.hex.shell.appearance.theme_file_busy {
+        return;
+    }
+    let Some(file) = current_theme_file(s) else {
+        return;
+    };
+    s.hex.shell.appearance.theme_file_busy = true;
+    let events = s.events_tx.clone();
+    let wake = s.waker.clone();
+    std::thread::spawn(move || {
+        let picked = rfd::FileDialog::new()
+            .set_title("Save theme file")
+            .add_filter("Sidenote theme", &["json"])
+            .set_file_name("my-theme.json")
+            .save_file();
+        let result = match picked {
+            None => Ok(None),
+            Some(path) => theme_file::write(&path, &file)
+                .map(|()| Some(()))
+                .map_err(|err| err.message().into()),
+        };
+        let _ = events.send(crate::ui::Event::ThemeFile(ThemeFileMsg::Saved(result)));
+        if let Some(wake) = wake {
+            wake();
+        }
+    });
+}
+
+pub fn theme_file_event(s: &mut State, msg: ThemeFileMsg) {
+    s.hex.shell.appearance.theme_file_busy = false;
+    match msg {
+        ThemeFileMsg::Opened(Ok(None)) | ThemeFileMsg::Saved(Ok(None)) => {}
+        ThemeFileMsg::Saved(Ok(Some(()))) => {
+            s.hex.shell.appearance.theme_file_status = Some(("Theme file saved.".into(), false));
+        }
+        ThemeFileMsg::Saved(Err(err)) | ThemeFileMsg::Opened(Err(err)) => {
+            s.hex.shell.appearance.theme_file_status = Some((err, true));
+        }
+        ThemeFileMsg::Opened(Ok(Some(file))) => {
+            let mut next = snapshot(s);
+            if let Some(light) = file.light {
+                next.my_light_base = Some(light.base);
+                next.my_light_accent = light.accent;
+                next.my_light_colors = light.colors;
+                next.use_my_light_theme = true;
+            }
+            if let Some(dark) = file.dark {
+                next.my_dark_base = Some(dark.base);
+                next.my_dark_accent = dark.accent;
+                next.my_dark_colors = dark.colors;
+                next.use_my_dark_theme = true;
+            }
+            commit_change(s, next);
+            s.hex.shell.appearance.theme_file_status = Some(("Theme file opened.".into(), false));
+        }
+    }
 }
 
 fn edit_accent(s: &mut State, dark: bool, rgb: [u8; 3]) -> bool {
@@ -1309,5 +1478,59 @@ mod tests {
         assert!(undo(&mut s));
         assert!(token_is_changed(&s, false, ColourToken::Bg));
         assert!(token_is_changed(&s, false, ColourToken::Accent));
+    }
+
+    #[test]
+    fn opening_theme_file_replaces_my_theme_as_one_undo_step_and_cancel_changes_nothing() {
+        let (_dir, mut s) = test_state();
+        assert!(set_token_colour(
+            &mut s,
+            false,
+            ColourToken::Bg,
+            [240, 236, 224]
+        ));
+        assert!(set_token_colour(
+            &mut s,
+            false,
+            ColourToken::Accent,
+            [30, 80, 120]
+        ));
+
+        let before = snapshot(&s);
+        theme_file_event(&mut s, ThemeFileMsg::Opened(Ok(None)));
+        assert_eq!(snapshot(&s), before);
+
+        let opened = ThemeFile {
+            light: Some(ThemeColours {
+                base: LightTheme::Rose,
+                accent: Some([120, 40, 80]),
+                colors: BTreeMap::from([(ColourToken::Card.id().into(), [255, 248, 246])]),
+            }),
+            dark: Some(ThemeColours {
+                base: DarkTheme::OliveLayers,
+                accent: None,
+                colors: BTreeMap::from([(ColourToken::SideBg.id().into(), [20, 24, 18])]),
+            }),
+        };
+        theme_file_event(&mut s, ThemeFileMsg::Opened(Ok(Some(opened))));
+        assert_eq!(s.hex.shell.appearance.my_light_base, Some(LightTheme::Rose));
+        assert_eq!(s.hex.shell.appearance.my_light_accent, Some([120, 40, 80]));
+        assert_eq!(
+            s.hex.shell.appearance.my_dark_base,
+            Some(DarkTheme::OliveLayers)
+        );
+        assert!(token_is_changed(&s, true, ColourToken::SideBg));
+
+        assert!(undo(&mut s));
+        assert_eq!(s.hex.shell.appearance.my_light_base, before.my_light_base);
+        assert_eq!(
+            s.hex.shell.appearance.my_light_accent,
+            before.my_light_accent
+        );
+        assert_eq!(
+            s.hex.shell.appearance.my_light_colors,
+            before.my_light_colors
+        );
+        assert_eq!(s.hex.shell.appearance.my_dark_base, before.my_dark_base);
     }
 }
