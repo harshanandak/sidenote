@@ -584,10 +584,14 @@ mod tests {
         click(&mut rt, "mem-search");
         rt.key(Key::Text("SIDE DOOR".into()).into());
         settle(&mut rt);
-        check_view(&mut rt, "Pending", &["sample"]);
-        check_view(&mut rt, "Review", &[]);
-        check_view(&mut rt, "Accepted", &[]);
-        check_view(&mut rt, "All", &["sample"]);
+        check_view(&mut rt, "Pending", 1, &["sample"]);
+        rt.update(|s, _| s.set_memory_view(Tab::Conflicts));
+        settle(&mut rt);
+        assert!(rt.state.memory.shown_ids().is_empty());
+        check_view(&mut rt, "Accepted", 0, &[]);
+        rt.update(|s, _| s.set_memory_view(Tab::All));
+        settle(&mut rt);
+        assert_eq!(rt.state.memory.shown_ids(), ["sample"]);
 
         rt.update(|s, _| s.open_check());
         rt.frame(0.0);
@@ -598,15 +602,18 @@ mod tests {
         press(&mut rt, &format!("diary-memory-{date}-saved"));
         wait_for_refresh(&mut rt);
         assert_eq!(rt.state.memory.shown_ids(), ["saved"]);
-        check_view(&mut rt, "All", &["conflict", "sample", "saved"]);
+        rt.update(|s, _| s.set_memory_view(Tab::All));
+        settle(&mut rt);
+        assert_eq!(rt.state.memory.shown_ids(), ["conflict", "sample", "saved"]);
 
-        check_view(&mut rt, "Pending", &["sample"]);
-        assert!(rt.find("memory-deck-card").is_some());
-        assert!(rt.find("memory-deck-Accept").is_some());
-        press(&mut rt, "memory-deck-Accept");
+        check_view(&mut rt, "Pending", 2, &["conflict", "sample"]);
+        click(&mut rt, "mprop-sample");
+        assert!(rt.find("memory-panel").is_some());
+        assert!(rt.find("prop-accept").is_some());
+        press(&mut rt, "prop-accept");
         wait_for_refresh(&mut rt);
-        check_view(&mut rt, "Pending", &[]);
-        check_view(&mut rt, "Accepted", &["memory-sample", "saved"]);
+        check_view(&mut rt, "Pending", 1, &["conflict"]);
+        check_view(&mut rt, "Accepted", 2, &["memory-sample", "saved"]);
         isolated_process::acknowledge_pass();
     }
 }

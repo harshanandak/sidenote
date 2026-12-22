@@ -714,7 +714,7 @@ pub(super) fn body(s: &State, width: f32, p: Palette) -> El {
         } else {
             col()
                 .w_full()
-                .child(proposal_list(s, lay, p))
+                .child(proposal_list(s, p))
                 .child(record_list(s, width, p))
         };
     }

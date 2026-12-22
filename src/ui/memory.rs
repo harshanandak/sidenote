@@ -715,7 +715,7 @@ impl MemState {
             || r.people.iter().any(|p| p.to_lowercase().contains(q))
     }
 
-    /// The ids of the rows on screen, in order.
+    #[cfg(test)]
     pub fn shown_ids(&self) -> Vec<String> {
         self.shown_ids_in(&[])
     }
@@ -1456,7 +1456,7 @@ fn record_row(m: &MemState, r: &MemoryRecord, width: f32, edit_busy: bool, p: Pa
         details.push(plural(r.sources.len(), "source", "sources"));
     }
     let id = r.id.clone();
-    if m.tab == Tab::Accepted && m.errors.get(&id).is_none() {
+    if m.tab == Tab::Accepted && !m.errors.contains_key(&id) {
         let when = r
             .last_confirmed
             .as_deref()
@@ -1886,7 +1886,7 @@ fn record_list(s: &State, width: f32, p: Palette) -> El {
     out
 }
 
-fn proposal_list(s: &State, lay: Lay, p: Palette) -> El {
+fn proposal_list(s: &State, p: Palette) -> El {
     let m = &s.memory;
     let proposals: Vec<_> = layout::proposals(m, m.kind).collect();
     if proposals.is_empty() {
@@ -2103,7 +2103,7 @@ fn list_column(
                 } else if m.tab == Tab::Accepted {
                     col().w_full().max_w(COLUMN).child(record_list(s, width, p))
                 } else if layout::proposals(m, m.kind).next().is_some() {
-                    proposal_list(s, lay, p)
+                    proposal_list(s, p)
                 } else if m.can_show_empty() {
                     if m.proposals.is_empty() {
                         memory_empty(
@@ -2126,7 +2126,7 @@ fn list_column(
             layout::EffectiveLayout::List => {
                 let mut list = col()
                     .w_full()
-                    .child(proposal_list(s, lay, p).key("memory-proposals-section"));
+                    .child(proposal_list(s, p).key("memory-proposals-section"));
                 if !layout::pending_only(m.tab) {
                     list = list.child(
                         col()
@@ -2742,7 +2742,7 @@ fn resolve_inbox_choice(m: &MemState, pp: &PendingProposal) -> (InboxAction, usi
 
 fn visible_panel_proposal(s: &State) -> Option<PendingProposal> {
     let m = &s.memory;
-    if !m.migrated || !layout::pending_only(m.tab) || !m.panel {
+    if !m.migrated || !(layout::pending_only(m.tab) || m.tab == Tab::All) || !m.panel {
         return None;
     }
     let id = m.cursor.as_deref()?;
@@ -5777,6 +5777,73 @@ mod refresh_tests {
         assert!(
             last_top >= panel_top && last_top + last_h <= ask_top + 1.0,
             "last content in overlay panel must scroll clear above the Ask bar"
+        );
+    }
+
+    #[test]
+    fn inbox_keys_work_on_all_tab_and_ignore_filtered_out() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut file = migrated_snapshot().file.file;
+        let mut vis = sample_proposal();
+        vis.proposal.id = "all-vis".into();
+        vis.proposal.op = ProposalOp::Supersede;
+        vis.proposal.record_type = RecordType::Decision;
+        vis.proposal.target_id = Some(file.records[0].id.clone());
+        vis.proposal.target_updated_at = Some(file.records[0].updated_at.clone());
+        let mut hidden = sample_proposal();
+        hidden.proposal.id = "all-hidden".into();
+        hidden.proposal.record_type = RecordType::Person;
+        file.proposals = vec![vis, hidden];
+        seed_memory(temp.path(), &file);
+
+        let mut rt = open_memory_fixture(temp.path());
+        rt.update(|s, _| {
+            s.memory.tab = Tab::All;
+            s.memory.kind = Some(RecordType::Decision);
+            s.memory.panel = true;
+            s.memory.cursor = Some("all-hidden".into());
+            s.memory.keyboard = true;
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+
+        memory_key(&mut rt, Key::Text("2".into()));
+        assert!(rt.state.memory.inbox_choice.is_none());
+        memory_key(&mut rt, Key::Text("x".into()));
+        wait_for_workers(&mut rt);
+        assert!(
+            rt.state
+                .memory
+                .proposals
+                .iter()
+                .any(|p| p.proposal.id == "all-hidden")
+        );
+
+        rt.update(|s, _| {
+            s.memory.cursor = Some("all-vis".into());
+            s.memory.inbox_choice = None;
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+
+        memory_key(&mut rt, Key::Text("2".into()));
+        assert_eq!(
+            rt.state.memory.inbox_choice.as_ref(),
+            Some(&("all-vis".into(), 1))
+        );
+        memory_key(&mut rt, Key::Text("1".into()));
+        assert_eq!(
+            rt.state.memory.inbox_choice.as_ref(),
+            Some(&("all-vis".into(), 0))
+        );
+        memory_key(&mut rt, Key::Text("x".into()));
+        wait_for_workers(&mut rt);
+        assert!(
+            !rt.state
+                .memory
+                .proposals
+                .iter()
+                .any(|p| p.proposal.id == "all-vis")
         );
     }
 }
