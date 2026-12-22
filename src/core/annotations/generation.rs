@@ -12,16 +12,12 @@ use std::{
     io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
     process::Stdio,
-    sync::{
-        Arc,
-        atomic::{AtomicU64, Ordering},
-        mpsc,
-    },
+    sync::{Arc, Mutex, mpsc},
     time::{Duration, Instant},
 };
 
 #[derive(Clone, Default)]
-pub struct Epoch(Arc<AtomicU64>);
+pub struct Epoch(Arc<Mutex<u64>>);
 #[cfg(test)]
 type FakeHelper = dyn Fn(bool) -> String + Send + Sync;
 
@@ -36,8 +32,10 @@ pub struct Ticket {
 }
 impl Epoch {
     pub fn begin(&self) -> Ticket {
+        let mut guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        *guard += 1;
         Ticket {
-            id: self.0.fetch_add(1, Ordering::SeqCst) + 1,
+            id: *guard,
             epoch: self.clone(),
             cancel: Cancel::new(),
             live_calls: None,
@@ -46,7 +44,8 @@ impl Epoch {
         }
     }
     pub fn invalidate(&self) {
-        self.0.fetch_add(1, Ordering::SeqCst);
+        let mut guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        *guard += 1;
     }
 }
 impl Ticket {
@@ -60,7 +59,8 @@ impl Ticket {
     }
 
     pub fn current(&self) -> bool {
-        self.id == self.epoch.0.load(Ordering::SeqCst) && !self.cancel.stopped()
+        let guard = self.epoch.0.lock().unwrap_or_else(|e| e.into_inner());
+        self.id == *guard && !self.cancel.stopped()
     }
     pub fn check(&self) -> Result<(), String> {
         if self.current() {
@@ -588,19 +588,30 @@ fn run_with_plan(
     )?;
     let value = note::parse_json(&answer)?;
     note::validate(&value, approved)?;
-    ticket.check()?;
+    publish_note(ticket, capture, approved, &value)?;
+    progress(Progress::Final {
+        note: value.clone(),
+        seconds: started.elapsed().as_secs_f64(),
+    });
+    Ok(value)
+}
+fn publish_note(
+    ticket: &Ticket,
+    capture: &Capture,
+    approved: &ApprovedCapture,
+    value: &Value,
+) -> Result<(), String> {
+    let guard = ticket.epoch.0.lock().unwrap_or_else(|e| e.into_inner());
+    if ticket.id != *guard || ticket.cancel.stopped() {
+        return Err("Stopped. The older job cannot replace this note.".into());
+    }
     approved.verify().map_err(|e| e.to_string())?;
     if super::media::source_fingerprint(capture).map_err(|e| e.to_string())?
         != approved.approval.source_fingerprint
     {
         return Err("Capture changed while the note was being written. Review it again.".into());
     }
-    note::save(&approved.folder, &value).map_err(|_| "Could not save the annotation note.")?;
-    progress(Progress::Final {
-        note: value.clone(),
-        seconds: started.elapsed().as_secs_f64(),
-    });
-    Ok(value)
+    note::save(&approved.folder, value).map_err(|_| "Could not save the annotation note.")
 }
 pub fn stream_preview(text: &str) -> String {
     let mut out = Vec::new();

@@ -1027,6 +1027,97 @@ fn ai_note_cutout_covers_marked_area_for_cropped_hex_capture() {
 }
 
 #[test]
+fn cancel_before_publish_leaves_saved_note_unchanged() {
+    use std::sync::{Arc, Barrier};
+    let (_temp, capture, approved, options) = hexannotation_to_generate();
+    let saved = note::synthetic_note(&approved);
+    note::save(&approved.folder, &saved).unwrap();
+    let mut replacement = saved.clone();
+    replacement["title"] = serde_json::json!("Replacement note");
+    let epoch = generation::Epoch::default();
+    let ready = Arc::new(Barrier::new(2));
+    let proceed = Arc::new(Barrier::new(2));
+    let worker_ready = ready.clone();
+    let worker_proceed = proceed.clone();
+    let ticket = epoch.begin().with_fake_helper(move |final_note| {
+        if final_note {
+            worker_ready.wait();
+            worker_proceed.wait();
+            replacement.to_string()
+        } else {
+            r#"{"frame_id":"frame-1","summary":"Materials review","callouts":[]}"#.into()
+        }
+    });
+    let worker_ticket = ticket.clone();
+    let worker_approved = approved.clone();
+    let handle = std::thread::spawn(move || {
+        generation::run(
+            &capture,
+            &worker_approved,
+            &options,
+            &worker_ticket,
+            |progress| {
+                assert!(!matches!(progress, generation::Progress::Final { .. }));
+            },
+        )
+        .err()
+        .unwrap_or_default()
+    });
+    ready.wait();
+    ticket.cancel.stop();
+    epoch.invalidate();
+    proceed.wait();
+    let error = handle.join().unwrap();
+    assert!(error.contains("Stopped"), "unexpected result: {error}");
+    assert!(!ticket.current());
+    assert_eq!(note::load(&approved.folder).unwrap(), Some(saved));
+}
+
+#[test]
+fn publish_before_cancel_keeps_new_note_and_does_not_deadlock() {
+    use std::sync::{Arc, Barrier};
+    let (_temp, capture, approved, options) = hexannotation_to_generate();
+    let saved = note::synthetic_note(&approved);
+    note::save(&approved.folder, &saved).unwrap();
+    let mut replacement = saved.clone();
+    replacement["title"] = serde_json::json!("Replacement note");
+    let expected = replacement.clone();
+    let epoch = generation::Epoch::default();
+    let published = Arc::new(Barrier::new(2));
+    let worker_published = published.clone();
+    let worker_epoch = epoch.clone();
+    let ticket = epoch.begin().with_fake_helper(move |final_note| {
+        if final_note {
+            replacement.to_string()
+        } else {
+            r#"{"frame_id":"frame-1","summary":"Materials review","callouts":[]}"#.into()
+        }
+    });
+    let worker_ticket = ticket.clone();
+    let worker_approved = approved.clone();
+    let handle = std::thread::spawn(move || {
+        generation::run(
+            &capture,
+            &worker_approved,
+            &options,
+            &worker_ticket,
+            |progress| {
+                if matches!(progress, generation::Progress::Final { .. }) {
+                    worker_epoch.invalidate();
+                    worker_published.wait();
+                }
+            },
+        )
+    });
+    published.wait();
+    ticket.cancel.stop();
+    epoch.invalidate();
+    let value = handle.join().unwrap().unwrap();
+    assert_eq!(value, expected);
+    assert_eq!(note::load(&approved.folder).unwrap(), Some(expected));
+}
+
+#[test]
 fn live_roots_come_from_listed_bundles_and_feed_the_unchanged_reader() {
     let temp = Temp::new();
     let live = temp.bundle("live", r#"{"id":"live","createdAtMs":2}"#);
