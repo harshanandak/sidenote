@@ -314,28 +314,14 @@ impl State {
         let root = self.store.root.clone();
         let note_id = note_links::open_note_id(self);
         let pressed_at_ms = note_links::now_ms();
-        let (current_seq, seq) = self.next_note_link_press();
         let sender = self.events_tx.clone();
         let wake = self.waker.clone();
         std::thread::spawn(move || {
             let store = sidenote::core::note_pictures::NotePicturesStore::new(root);
-            let mut store_err = note_links::begin_or_cancel(
-                &store,
-                note_id.as_deref(),
-                pressed_at_ms,
-                &current_seq,
-                seq,
-            )
-            .is_err();
-            let result = run_hex_start();
-            if result.is_err() && note_links::cancel_if_current(&store, &current_seq, seq).is_err()
-            {
-                store_err = true;
-            }
+            let (result, reply) =
+                note_links::start_with(&store, note_id.as_deref(), pressed_at_ms, run_hex_start);
             let _ = sender.send(Event::Annotations(Msg::Recording(result)));
-            if store_err {
-                let _ = sender.send(Event::Annotations(Msg::NoteLinks(note_links::Reply::Error)));
-            }
+            let _ = sender.send(Event::Annotations(Msg::NoteLinks(reply)));
             if let Some(w) = wake {
                 w();
             }

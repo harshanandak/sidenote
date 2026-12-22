@@ -864,11 +864,6 @@ impl State {
             Msg::NoteLinks(reply) => self.apply_note_link_reply(reply),
             Msg::Recording(result) => {
                 self.annotations.record_busy = false;
-                let failed = result.is_err();
-                let owned = self.finish_note_link_press();
-                if failed && !owned {
-                    self.cancel_note_link_wait();
-                }
                 self.annotations.status = match result {
                     Ok(()) => "Recording in Hex. Stop it in Hex, then refresh Annotations.".into(),
                     Err(e) => e,
