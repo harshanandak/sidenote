@@ -325,6 +325,19 @@ impl State {
             self.hex.error = Some("Save these notes before pausing the meeting.");
             return;
         }
+        let idless_part = if (confirmed || self.hex_fresh_recording())
+            && active_id.as_deref().is_none_or(str::is_empty)
+            && let Some(live) = self.live.as_ref()
+            && live.phase == Phase::Recording
+            && let Some(m) = live.session.as_ref()
+            && m.pending_start_ms.is_none()
+            && let Some(part) = m.parts.last()
+            && live.owns_observation(self)
+        {
+            Some(part.id.clone())
+        } else {
+            None
+        };
         let Some(live) = self.live.as_mut() else {
             return;
         };
@@ -417,7 +430,10 @@ impl State {
                 live.exact = true;
             }
             let duration = if let Some(part) = m.parts.last_mut()
-                && let Some(id) = active_id.as_deref()
+                && let Some(id) = active_id
+                    .as_deref()
+                    .filter(|id| !id.is_empty())
+                    .or(idless_part.as_deref())
                 && id == part.id
                 && let Some(elapsed) = elapsed
             {
