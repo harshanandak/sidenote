@@ -1338,6 +1338,7 @@ fn content(
                 let future: HashSet<_> = future.map(|m| m.id.as_str()).collect();
                 let visible_tasks = |rows: &[home_rows::TaskRow]| {
                     rows.iter()
+                        .filter(|_| on)
                         .map(|row| &t.all[row.index])
                         .filter(|task| !future.contains(task.meeting_id.as_str()))
                         .collect::<Vec<_>>()
@@ -1385,7 +1386,8 @@ fn content(
                 };
                 if recent.is_empty()
                     && summary.is_none()
-                    && (!on || (needs.is_empty() && waiting.is_empty()))
+                    && needs.is_empty()
+                    && waiting.is_empty()
                     && proposals.is_empty()
                     && right_sections.is_empty()
                 {
@@ -4074,6 +4076,26 @@ mod tests {
             assert_eq!(s.memory.cursor.as_deref(), Some("p-1"));
             assert!(s.memory.panel);
         });
+
+        rt.update(|s, _| {
+            s.config.features.tasks = false;
+            s.go_home();
+        });
+        settle(&mut rt);
+        let text: Vec<_> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+        for question in ["Pilot end date?", "Consent owner?", "Extra question?"] {
+            assert!(text.iter().any(|t| t == question), "{question}: {text:?}");
+        }
+        for task in [
+            "Overdue task",
+            "Due today task",
+            "Later task one",
+            "Later task two",
+        ] {
+            assert!(!text.iter().any(|t| t == task), "{task}: {text:?}");
+        }
+        assert!(rt.find("home-needs-more").is_none());
+        assert!(rt.find("home-open-memory").is_some());
         isolated_process::acknowledge_pass();
     }
 
