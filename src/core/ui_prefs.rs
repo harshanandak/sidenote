@@ -445,7 +445,7 @@ impl UiPrefs {
         }
         let mut saved = serde_json::to_value(local)?;
         // Another window or a newer version may have written these values.
-        const PRESERVED: [&str; 15] = [
+        const PRESERVED: [&str; 16] = [
             "theme_preset",
             "light_theme",
             "dark_theme",
