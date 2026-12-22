@@ -1936,7 +1936,7 @@ mod worker_tests {
             || {},
         );
         wait_for_scans(&handle, 1, Duration::from_secs(10));
-        for root in roots.all() {
+        for root in [&roots.state, &roots.meetings, &roots.peers] {
             for _ in std::fs::read_dir(root).unwrap() {}
         }
         let before = handle.metadata_scans();
