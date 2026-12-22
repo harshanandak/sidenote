@@ -72,10 +72,10 @@ SETTINGS_PAGE_NAMES = (
 )
 
 SETTINGS_PAGE_CONTENT = {
-    "General": ("notes-identity",),
+    "General": ("notes-identity", "feature-Tasks", "feature-People", "feature-Projects", "feature-Memory"),
     "Meetings": ("recorder-microphone-row",),
     "Prompt library": ("prompt-list",),
-    "Experimental features": ("feature-People",),
+    "Experimental features": ("feature-Annotations and pictures",),
     "Tasks": ("work-tasks-layout",),
     "Models and agents": ("ask-agent-row",),
     "Connected apps": ("mcp-connect",),

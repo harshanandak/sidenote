@@ -965,7 +965,31 @@ fn app_index() -> Vec<Destination> {
         entry(
             "feature-Tasks",
             "Tasks",
-            "features",
+            "features Turn Tasks and task tools on or off.",
+            Page::General,
+            0,
+            false,
+        ),
+        entry(
+            "feature-People",
+            "People",
+            "features experimental Turn People and meeting history on or off.",
+            Page::General,
+            0,
+            false,
+        ),
+        entry(
+            "feature-Projects",
+            "Projects",
+            "features experimental Turn Projects and project tools on or off.",
+            Page::General,
+            0,
+            false,
+        ),
+        entry(
+            "feature-Memory",
+            "Memory",
+            "features experimental Turn Memory, memory tools, and Daily check on or off.",
             Page::General,
             0,
             false,
@@ -1258,16 +1282,21 @@ fn index(s: &State) -> Vec<Destination> {
 
 fn index_for_channel(s: &State, channel: Channel) -> Vec<Destination> {
     let mut entries = app_index();
-    entries.extend(AppFeature::EXPERIMENTAL.map(|feature| {
-        entry(
-            &format!("feature-{}", feature.name()),
-            feature.name(),
-            feature.description(),
-            Page::Experimental,
-            0,
-            false,
-        )
-    }));
+    entries.extend(
+        AppFeature::EXPERIMENTAL
+            .into_iter()
+            .filter(|feat| !is_general_feature(*feat))
+            .map(|feat| {
+                entry(
+                    &format!("feature-{}", feat.name()),
+                    feat.name(),
+                    feat.description(),
+                    Page::Experimental,
+                    0,
+                    false,
+                )
+            }),
+    );
     entries.push(entry(
         "relay-preview",
         "Relay sync (preview)",
@@ -1711,6 +1740,69 @@ fn hex_rows(
     }
     body
 }
+const GENERAL_FEATURES: [AppFeature; 4] = [
+    AppFeature::Tasks,
+    AppFeature::People,
+    AppFeature::Projects,
+    AppFeature::Memory,
+];
+
+fn is_general_feature(feat: AppFeature) -> bool {
+    GENERAL_FEATURES.contains(&feat)
+}
+
+fn feature_description(feat: AppFeature) -> &'static str {
+    match feat {
+        AppFeature::Tasks => "Turn Tasks and task tools on or off.",
+        AppFeature::People => "Experimental. Turn People and meeting history on or off.",
+        AppFeature::Projects => "Experimental. Turn Projects and project tools on or off.",
+        AppFeature::Memory => "Experimental. Turn Memory, memory tools, and Daily check on or off.",
+        _ => feat.description(),
+    }
+}
+
+fn daily_check_needs_memory(s: &State, k: &Kit, p: Palette) -> El {
+    let switch = Switch::new(s.config.features.enabled(AppFeature::DailyCheck))
+        .label("Daily check")
+        .hide_label()
+        .on_toggle(move |s: &mut State| s.toggle_feature(AppFeature::DailyCheck))
+        .build(k);
+    let notice = row()
+        .key("daily-check-memory-notice")
+        .w_full()
+        .min_w(Space::X0)
+        .flex_wrap()
+        .items_center()
+        .gap(Space::X6)
+        .child(roles::META.wrap("Daily check needs Memory.", p.soft))
+        .child(
+            crate::ui::widgets::link("Memory setting", p)
+                .key("daily-check-memory-link")
+                .label("Memory setting")
+                .shrink()
+                .min_h(Space::X32)
+                .px(Space::X0)
+                .py(Space::X7)
+                .focus_ring(Space::X2, Space::X2, p.accent)
+                .on_press(|s: &mut State| {
+                    if let Some(dest) = index(s).into_iter().find(|d| d.key == "feature-Memory") {
+                        jump(s, dest);
+                    }
+                }),
+        );
+    let copy = cards::settings_copy("Daily check", p)
+        .child(roles::META.wrap(
+            "Sidenote checks your meeting knowledge for gaps and conflicts each day.",
+            p.soft,
+        ))
+        .child(notice);
+    cards::settings_row(true)
+        .key("feature-Daily check")
+        .fill(group_highlight(s, "feature-Daily check", p))
+        .child(copy)
+        .child(row_control(s, switch))
+}
+
 fn feature(s: &State, k: &Kit, feature: AppFeature, name: &str, help: &str, p: Palette) -> El {
     if feature == AppFeature::Translation
         && s.config
@@ -2987,17 +3079,24 @@ fn body(
 ) -> El {
     match (page, tab) {
         (Page::Experimental, _) => col().w_full().mt(18.0).child(
-            panel(p).children(AppFeature::EXPERIMENTAL.into_iter().map(|test| {
-                feature(s, k, test, test.name(), test.description(), p)
-            })),
+            panel(p).children(
+                AppFeature::EXPERIMENTAL
+                    .into_iter()
+                    .filter(|test| !is_general_feature(*test))
+                    .map(|test| feature(s, k, test, test.name(), test.description(), p)),
+            ),
         ),
         (Page::Tasks, _) => work_tasks(s, k, p, layer),
         (Page::General, _) => col()
             .w_full()
             .child(ai_notes::section(s, k, p, ai_notes::Part::Identity))
             .child(card(
-                "Sidebar features",
-                feature(s, k, AppFeature::Tasks, "Tasks", "Show Tasks in the sidebar.", p),
+                "Features",
+                col()
+                    .w_full()
+                    .children(GENERAL_FEATURES.into_iter().map(|feat| {
+                        feature(s, k, feat, feat.name(), feature_description(feat), p)
+                    })),
                 p,
             ))
             .child(card(
@@ -3063,17 +3162,22 @@ fn body(
         (Page::Meetings, _) => {
             let enabled = s.config.features.enabled(AppFeature::DailyCheck);
             let open = s.hex.shell.kb_open;
-            col()
-                .w_full()
-                .mt(roles::SECTION_TOP)
-                .child(panel(p).child(feature(
+            let daily_check_row = if s.config.features.memory {
+                feature(
                     s,
                     k,
                     AppFeature::DailyCheck,
                     "Daily check",
                     "Sidenote checks your meeting knowledge for gaps and conflicts each day.",
                     p,
-                )))
+                )
+            } else {
+                daily_check_needs_memory(s, k, p)
+            };
+            col()
+                .w_full()
+                .mt(roles::SECTION_TOP)
+                .child(panel(p).child(daily_check_row))
                 .children((!enabled).then(|| {
                     cards::fold_control("Configure knowledge base", "knowledge-base-fold", open, p)
                         .mt(12.0)
@@ -5795,7 +5899,21 @@ pub(in crate::ui) mod tests {
             .filter(|entry| entry.page == Page::Experimental)
             .map(|entry| entry.name.as_str())
             .collect();
-        assert_eq!(switches, AppFeature::EXPERIMENTAL.map(AppFeature::name));
+        let expected_experimental: Vec<_> = AppFeature::EXPERIMENTAL
+            .into_iter()
+            .filter(|feat| !is_general_feature(*feat))
+            .map(AppFeature::name)
+            .collect();
+        assert_eq!(switches, expected_experimental);
+        for feat in GENERAL_FEATURES {
+            let key = format!("feature-{}", feat.name());
+            assert!(
+                entries
+                    .iter()
+                    .any(|entry| entry.key == key && entry.page == Page::General),
+                "{key} should be in General"
+            );
+        }
         assert!(entries.iter().all(|entry| entry.page != Page::People));
         for key in [
             "feature-Daily check",
@@ -6026,6 +6144,174 @@ pub(in crate::ui) mod tests {
                 id: "app-1".to_owned(),
                 name: "Calls".to_owned(),
             }
+        );
+    }
+
+    #[test]
+    fn general_features_group_holds_four_switches_and_experimental_excludes_them() {
+        crate::test_paths::isolate();
+        let mut state = State::new();
+        state.hex_open = true;
+        navigate(&mut state, Page::General, 0);
+        let rt = settings_runtime(state, (1280.0, 900.0));
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.text.as_deref() == Some("Features"))
+        );
+        for key in [
+            "feature-Tasks",
+            "feature-People",
+            "feature-Projects",
+            "feature-Memory",
+        ] {
+            assert!(rt.find(key).is_some(), "{key} missing from General");
+        }
+        for (key, needle) in [
+            ("feature-People", "Experimental."),
+            ("feature-Projects", "Experimental."),
+            ("feature-Memory", "Experimental."),
+        ] {
+            let desc = match key {
+                "feature-People" => feature_description(AppFeature::People),
+                "feature-Projects" => feature_description(AppFeature::Projects),
+                _ => feature_description(AppFeature::Memory),
+            };
+            assert!(desc.contains(needle), "{key} missing experimental marker");
+        }
+
+        let mut exp = State::new();
+        exp.hex_open = true;
+        navigate(&mut exp, Page::Experimental, 0);
+        let rt_exp = settings_runtime(exp, (1280.0, 900.0));
+        for key in [
+            "feature-Tasks",
+            "feature-People",
+            "feature-Projects",
+            "feature-Memory",
+        ] {
+            assert!(
+                rt_exp.find(key).is_none(),
+                "{key} should not be in Experimental"
+            );
+        }
+        assert!(rt_exp.find("feature-Annotations and pictures").is_some());
+    }
+
+    #[test]
+    fn feature_toggles_save_same_config_keys() {
+        let root = tempfile::tempdir().unwrap();
+        crate::test_paths::isolate();
+        let mut state = State::new();
+        state.store.root = root.path().to_path_buf();
+        sidenote::core::Config::default().save(root.path()).unwrap();
+        for feat in GENERAL_FEATURES {
+            let before = state.config.features.enabled(feat);
+            state.toggle_feature(feat);
+            let loaded = sidenote::core::Config::load_in(root.path()).unwrap();
+            assert_eq!(loaded.features.enabled(feat), !before, "{:?}", feat);
+        }
+    }
+
+    #[test]
+    fn feature_search_and_legacy_aliases_land_and_highlight() {
+        crate::test_paths::isolate();
+        let mut state = State::new();
+        for (query, expected_page, expected_key) in [
+            ("features.memory", Page::General, "feature-Memory"),
+            ("features.projects", Page::General, "feature-Projects"),
+            ("features.tasks", Page::General, "feature-Tasks"),
+        ] {
+            state.hex.filter = TextEdit::new(query);
+            let dest = results(&state)
+                .into_iter()
+                .find(|d| d.key == expected_key)
+                .unwrap_or_else(|| panic!("{query} did not match {expected_key}"));
+            assert_eq!(dest.page, expected_page);
+            jump(&mut state, dest);
+            assert_eq!(active(&state), (expected_page, 0));
+            assert_eq!(
+                state.hex.shell.highlighted.as_ref().unwrap().0,
+                expected_key
+            );
+        }
+        let dev_entries = index_for_channel(&state, Channel::Dev);
+        let other = dev_entries
+            .into_iter()
+            .find(|d| d.key == "feature-Other devices")
+            .unwrap();
+        assert_eq!(other.page, Page::Sync);
+        assert!(other.words.contains("features.other_devices"));
+        jump(&mut state, other);
+        assert_eq!(active(&state), (Page::Sync, 0));
+        assert_eq!(
+            state.hex.shell.highlighted.as_ref().unwrap().0,
+            "feature-Other devices"
+        );
+    }
+
+    #[test]
+    fn daily_check_notice_shows_only_when_memory_off_and_links_to_memory() {
+        crate::test_paths::isolate();
+        let mut on_state = State::new();
+        on_state.hex_open = true;
+        on_state.config.features.memory = true;
+        on_state.config.features.daily_check = true;
+        navigate(&mut on_state, Page::Meetings, 2);
+        let rt_on = settings_runtime(on_state, (1280.0, 900.0));
+        assert!(rt_on.find("feature-Daily check").is_some());
+        assert!(rt_on.find("daily-check-memory-notice").is_none());
+        assert!(rt_on.find("daily-check-memory-link").is_none());
+
+        let mut off_state = State::new();
+        off_state.hex_open = true;
+        off_state.config.features.memory = false;
+        off_state.config.features.daily_check = true;
+        navigate(&mut off_state, Page::Meetings, 2);
+        let mut rt_off = settings_runtime(off_state, (1280.0, 900.0));
+        assert!(rt_off.find("feature-Daily check").is_some());
+        assert!(rt_off.find("daily-check-memory-notice").is_some());
+        assert!(rt_off.find("daily-check-memory-link").is_some());
+        assert!(rt_off.state.config.features.daily_check);
+        click(&mut rt_off, "daily-check-memory-link");
+        assert_eq!(active(&rt_off.state), (Page::General, 0));
+        assert_eq!(
+            rt_off.state.hex.shell.highlighted.as_ref().unwrap().0,
+            "feature-Memory"
+        );
+        assert!(rt_off.state.config.features.daily_check);
+    }
+
+    #[test]
+    fn feature_search_respects_stable_and_dev_channels() {
+        let state = State::new();
+        let stable = index_for_channel(&state, Channel::Stable);
+        let dev = index_for_channel(&state, Channel::Dev);
+        for entries in [&stable, &dev] {
+            for feat in GENERAL_FEATURES {
+                let key = format!("feature-{}", feat.name());
+                assert!(
+                    entries
+                        .iter()
+                        .any(|e| e.key == key && e.page == Page::General)
+                );
+            }
+            for feat in AppFeature::EXPERIMENTAL
+                .into_iter()
+                .filter(|f| !is_general_feature(*f))
+            {
+                let key = format!("feature-{}", feat.name());
+                assert!(
+                    entries
+                        .iter()
+                        .any(|e| e.key == key && e.page == Page::Experimental)
+                );
+            }
+        }
+        assert!(stable.iter().all(|e| e.key != "feature-Other devices"));
+        assert!(
+            dev.iter()
+                .any(|e| e.key == "feature-Other devices" && e.page == Page::Sync)
         );
     }
 }
