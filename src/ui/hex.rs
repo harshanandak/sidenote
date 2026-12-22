@@ -1852,6 +1852,17 @@ impl State {
             .is_some_and(|command| meeting.is_none_or(|id| command.meeting.as_deref() == Some(id)))
     }
 
+    pub(in crate::ui) fn hex_start_refused(&mut self) -> bool {
+        if !self.hex_start_unresolved(None) {
+            return false;
+        }
+        self.hex
+            .connection
+            .log_blocked(Some(START_CONFIRMATION_MISSING));
+        self.hex.error = Some(START_CONFIRMATION_MISSING);
+        true
+    }
+
     fn hex_queue_record_command(
         &mut self,
         command: RecordCommand,
