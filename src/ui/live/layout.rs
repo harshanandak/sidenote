@@ -1224,28 +1224,24 @@ mod tests {
             );
             let pill = element(&rt, "recording-logo-pill").rect;
             let ask = element(&rt, "ask-pill").rect;
-            assert!(
-                pill[0] + pill[2] < ask[0],
-                "pill left of Ask: {pill:?} {ask:?}"
-            );
-            assert!(
-                (ask[0] - (pill[0] + pill[2]) - 12.0).abs() <= 1.0,
-                "small capsule gap: {pill:?} {ask:?}"
-            );
-            assert!((pill[3] - 48.0).abs() <= 1.0, "pill height: {pill:?}");
-            assert!(
-                (pill[1] - ask[1]).abs() <= 1.0,
-                "pill top aligned with Ask: {pill:?} {ask:?}"
-            );
-            assert!(
-                ((pill[1] + pill[3]) - (ask[1] + ask[3])).abs() <= 1.0,
-                "same baseline as Ask: {pill:?} {ask:?}"
-            );
+            assert_capsule_inside(pill, ask);
         }
     );
 
+    fn assert_capsule_inside(pill: [f32; 4], ask: [f32; 4]) {
+        assert_eq!(pill[3], 32.0, "capsule height: {pill:?}");
+        assert!(
+            (pill[0] - ask[0] - 8.0).abs() <= 1.0 && pill[0] + pill[2] < ask[0] + ask[2],
+            "capsule at the start of the Ask bar: {pill:?} in {ask:?}"
+        );
+        assert!(
+            ((pill[1] + pill[3] / 2.0) - (ask[1] + ask[3] / 2.0)).abs() <= 1.0,
+            "capsule centred in the Ask bar: {pill:?} in {ask:?}"
+        );
+    }
+
     facts_fixture!(
-        ask_pill_sits_left_of_the_bar_on_home_and_inside_it_at_phone_width,
+        recording_capsule_sits_inside_the_ask_bar_on_home_and_at_phone_width,
         |rt| {
             rt.update(|s, _| {
                 layout_status(s, Some(754));
@@ -1260,18 +1256,7 @@ mod tests {
             );
             let pill = element(&rt, "recording-logo-pill").rect;
             let ask = element(&rt, "ask-pill").rect;
-            assert!(
-                pill[0] + pill[2] < ask[0],
-                "pill left of Ask: {pill:?} {ask:?}"
-            );
-            assert!(
-                (ask[0] - (pill[0] + pill[2]) - 12.0).abs() <= 1.0,
-                "small capsule gap: {pill:?} {ask:?}"
-            );
-            assert!(
-                ((pill[1] + pill[3]) - (ask[1] + ask[3])).abs() <= 1.0,
-                "same baseline as Ask: {pill:?} {ask:?}"
-            );
+            assert_capsule_inside(pill, ask);
             assert_eq!(
                 element(&rt, "recording-pill-time").text.as_deref(),
                 Some("12:34")

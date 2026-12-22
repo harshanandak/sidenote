@@ -307,7 +307,7 @@
 
   "src/core/notes/status_detail.rs": "26adca34398d89de3ae74de45b8e4341e2107c0253fd3ec16491eb797376b48b",
 
-  "src/core/notes/tests.rs": "55f898b2141e6630913b56baf2aa674fffd2a3ccdb200797acd525422b3b4f5b",
+  "src/core/notes/tests.rs": "9933ec19a99eb41e469bccb6db48a820afeb1ab8677e98226410f24ab29c5b71",
 
   "src/core/notes/tests/admission.rs": "772ffa21d5963393d6f748c0d05301d1849478638b3c99e6e5a831282f9ac355",
 
@@ -371,7 +371,7 @@
 
   "src/core/recognition/sources.rs": "62c6592b6d7b2ad3212f7b624acf9a1520d7e36225c3cb9a119d40d275d2d5c9",
 
-  "src/core/recording_guard.rs": "955b497891e44f665bbe30963d789d1e92bfc6bab8a709f8a514f831be85708a",
+  "src/core/recording_guard.rs": "607b74858ce8f38c8845c47b7bb03ec0db4edb3d01486596fb80b2c30770e235",
 
   "src/core/recording_source.rs": "ea2ffff73a7a2c0b703940fe09307bde30d9d5adcbcb5ca0419b01d16ae58a2c",
 
@@ -453,7 +453,7 @@
 
   "src/core/tls12.rs": "e74799a8719a6f4ed8c5384c5af365c07e6dcfebed052a9721c49b6c9c69d6fc",
 
-  "src/core/ui_prefs.rs": "9d53352912d9b3b4ac81376d64fe3a5b42e5fae28ca43add4e8ff9c2176cb533",
+  "src/core/ui_prefs.rs": "7cbee278a43746a8c3a7e3e4d8274f00b0ef1b4427fa08eb2f19988f7fd1f789",
 
   "src/core/workspace_trust.rs": "6381f180da3bd419ddc93d5fe539f8537b205850b39fd426e9ce403cfe2f4def",
 

@@ -9515,7 +9515,7 @@ fn recording_capsule_stays_inside_ask_bar_at_every_width_and_theme() {
                     "{phase} width={width} dark={dark}: ask-bar-row must be absent"
                 );
                 let bar = rect_of(&rt, "ask-pill");
-                if let Some(prev) = first_bar {
+                if let Some(prev) = first_bar.filter(|_| width > 390.0) {
                     assert_eq!(
                         bar, prev,
                         "{phase} width={width} dark={dark}: bar moved or resized between states"

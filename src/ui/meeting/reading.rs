@@ -5584,6 +5584,10 @@ mod tests {
             for dark in [false, true] {
                 let mut rt = header_list((width, 820.0), dark, &[&id], None);
                 press_visible(&mut rt, &format!("meeting-{id}"));
+                if width > 390.0 {
+                    press_visible(&mut rt, "notes-inspector-open");
+                }
+                element(&rt, "meeting-title");
                 section_absent(&rt, "meeting-mark-screen");
                 rt.update(|s, _| {
                     s.config.features.annotations = true;
@@ -5592,6 +5596,13 @@ mod tests {
                 });
                 rt.settle_all();
                 rt.frame(0.0);
+                assert!(
+                    rt.state.can_start_annotation(),
+                    "width={width} dark={dark} on={} busy={} status={:?}",
+                    rt.state.config.features.annotations,
+                    rt.state.annotation_record_busy(),
+                    rt.state.hex.status.as_ref().map(Result::is_ok)
+                );
                 let mark = element(&rt, "meeting-mark-screen");
                 assert_eq!(mark.label.as_deref(), Some("Mark the screen"));
                 assert_eq!(mark.help.as_deref(), Some("Mark the screen"));
@@ -5610,6 +5621,7 @@ mod tests {
         }
         let mut rt = header_list((1280.0, 820.0), false, &[&id], None);
         press_visible(&mut rt, &format!("meeting-{id}"));
+        press_visible(&mut rt, "notes-inspector-open");
         rt.update(|s, _| {
             s.config.features.annotations = false;
             s.hex.status = Some(Ok(crate::ui::ask_switch_tests::hex_engine_recording()));

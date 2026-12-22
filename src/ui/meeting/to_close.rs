@@ -279,7 +279,7 @@ pub(super) fn section(s: &State, m: &Meeting, panel: bool, p: Palette) -> Option
         container = container.child(
             pressable(
                 roles::META
-                    .line(format!("{more} more"), p.link.unwrap_or(p.accent))
+                    .line(format!("{more} more"), p.link.unwrap_or(p.ink))
                     .key("meeting-to-close-more-label"),
             )
             .key(MORE_KEY)
@@ -362,11 +362,8 @@ mod tests {
         )
         .unwrap();
         std::fs::write(
-            folder.join("transcript.json"),
-            serde_json::json!([
-                {"speaker": "Sam", "text": "Pilot ends in March.", "at": "00:01"}
-            ])
-            .to_string(),
+            folder.join("english-transcript.md"),
+            "[00:00:01.000] Sam (English): Pilot ends in March.\n",
         )
         .unwrap();
     }
@@ -402,6 +399,9 @@ mod tests {
         panel_open: bool,
         proposals: Vec<PendingProposal>,
     ) -> Runtime<State> {
+        if !root.join("memory/records.json").exists() {
+            write_memory_file(root, proposals.clone());
+        }
         let mut state = State::new_in(Some(core::StateStore::new(root.to_owned())), false);
         state.go_home();
         state.config.features.memory = true;
@@ -421,8 +421,7 @@ mod tests {
         rt.on_key = Some(crate::ui::on_key);
         rt.poll = Some(crate::ui::poll);
         rt.frame(0.0);
-        rt.settle_all();
-        rt.frame(0.0);
+        settle_workers(&mut rt);
         rt
     }
 
@@ -458,20 +457,36 @@ mod tests {
     #[test]
     fn only_this_meetings_pending_items_show_and_hide_when_memory_off() {
         let root = tempfile::tempdir().unwrap();
-        write_fixture_meeting(root.path(), "meet-1", false);
-        let mut accepted = sample_proposal("done", "meet-1", "Already accepted", ProposalOp::Add);
+        write_fixture_meeting(root.path(), "1760000000000-1", false);
+        let mut accepted = sample_proposal(
+            "done",
+            "1760000000000-1",
+            "Already accepted",
+            ProposalOp::Add,
+        );
         accepted.status = ProposalStatus::Accepted;
         let proposals = vec![
             sample_proposal(
                 "mine",
-                "meet-1",
+                "1760000000000-1",
                 "Keep pilot rate until March",
                 ProposalOp::Add,
             ),
-            sample_proposal("other", "meet-2", "Other meeting item", ProposalOp::Add),
+            sample_proposal(
+                "other",
+                "1760000000000-2",
+                "Other meeting item",
+                ProposalOp::Add,
+            ),
             accepted,
         ];
-        let mut rt = open_meeting_rt(root.path(), "meet-1", (1280.0, 820.0), false, proposals);
+        let mut rt = open_meeting_rt(
+            root.path(),
+            "1760000000000-1",
+            (1280.0, 820.0),
+            false,
+            proposals,
+        );
         assert_eq!(count_key(&rt, "meeting-to-close"), 1);
         assert_eq!(count_key(&rt, "meeting-to-close-row-mine"), 1);
         assert_eq!(count_key(&rt, "meeting-to-close-row-other"), 0);
@@ -487,15 +502,21 @@ mod tests {
     #[test]
     fn placement_never_duplicates_and_hides_on_transcript() {
         let root = tempfile::tempdir().unwrap();
-        write_fixture_meeting(root.path(), "meet-1", true);
+        write_fixture_meeting(root.path(), "1760000000000-1", true);
         let proposals = vec![
-            sample_proposal("p1", "meet-1", "First item", ProposalOp::Add),
-            sample_proposal("p2", "meet-1", "Second item", ProposalOp::Add),
-            sample_proposal("p3", "meet-1", "Third item", ProposalOp::Add),
-            sample_proposal("p4", "meet-1", "Fourth item", ProposalOp::Add),
+            sample_proposal("p1", "1760000000000-1", "First item", ProposalOp::Add),
+            sample_proposal("p2", "1760000000000-1", "Second item", ProposalOp::Add),
+            sample_proposal("p3", "1760000000000-1", "Third item", ProposalOp::Add),
+            sample_proposal("p4", "1760000000000-1", "Fourth item", ProposalOp::Add),
         ];
 
-        let mut rt = open_meeting_rt(root.path(), "meet-1", (1280.0, 820.0), true, proposals);
+        let mut rt = open_meeting_rt(
+            root.path(),
+            "1760000000000-1",
+            (1280.0, 820.0),
+            true,
+            proposals,
+        );
         assert_eq!(count_key(&rt, "meeting-to-close"), 1);
         let panel_rect = rect_of(&rt, "meeting-tasks-column");
         let tc_rect = rect_of(&rt, "meeting-to-close");
@@ -530,25 +551,53 @@ mod tests {
     #[test]
     fn accept_and_dismiss_store_through_memory_and_move_focus() {
         let root = tempfile::tempdir().unwrap();
-        write_fixture_meeting(root.path(), "meet-1", false);
-        let p1 = sample_proposal("p1", "meet-1", "Confirm pilot end", ProposalOp::Add);
-        let p2 = sample_proposal("p2", "meet-1", "Drop Friday call", ProposalOp::Add);
+        write_fixture_meeting(root.path(), "1760000000000-1", false);
+        let p1 = sample_proposal(
+            "p1",
+            "1760000000000-1",
+            "Confirm pilot end",
+            ProposalOp::Add,
+        );
+        let p2 = sample_proposal("p2", "1760000000000-1", "Drop Friday call", ProposalOp::Add);
         let (store, saved) = write_memory_file(root.path(), vec![p1, p2]);
 
         let mut rt = open_meeting_rt(
             root.path(),
-            "meet-1",
+            "1760000000000-1",
             (1280.0, 820.0),
             false,
             saved.proposals,
         );
         press_key(&mut rt, "meeting-to-close-accept-p1");
+        assert!(
+            rt.state.memory.errors.is_empty() && rt.state.memory.notice.is_none(),
+            "accept failed: {:?} {:?}",
+            rt.state.memory.errors,
+            rt.state.memory.notice
+        );
         rt.update(|_, tx| assert_eq!(tx.focused(), Some("meeting-to-close-accept-p2")));
         settle_workers(&mut rt);
         let after_accept = store.load().unwrap();
-        assert!(after_accept.records.iter().any(|r| {
-            r.status == RecordStatus::Active && r.text.as_deref() == Some("Confirm pilot end")
-        }));
+        assert!(
+            after_accept.records.iter().any(|r| {
+                r.status == RecordStatus::Active && r.text.as_deref() == Some("Confirm pilot end")
+            }),
+            "store={:?} root={:?} busy={} pending={:?} saved={:?}",
+            rt.state.store.root,
+            root.path(),
+            rt.state.memory.bulk_busy,
+            rt.state
+                .memory
+                .proposals
+                .iter()
+                .map(|p| (&p.proposal.id, p.status))
+                .collect::<Vec<_>>(),
+            after_accept
+                .proposals
+                .iter()
+                .map(|p| (&p.proposal.id, p.status))
+                .collect::<Vec<_>>()
+        );
         assert_eq!(
             after_accept
                 .proposals
@@ -560,7 +609,7 @@ mod tests {
         assert_eq!(count_key(&rt, "meeting-to-close-row-p1"), 0);
 
         press_key(&mut rt, "meeting-to-close-dismiss-p2");
-        rt.update(|_, tx| assert_eq!(tx.focused(), Some("meeting-view")));
+        rt.update(|_, tx| assert_eq!(tx.focused(), Some("segment0")));
         settle_workers(&mut rt);
         let after_dismiss = store.load().unwrap();
         assert_eq!(
@@ -577,13 +626,18 @@ mod tests {
     #[test]
     fn multi_choice_proposal_opens_memory_without_writing() {
         let root = tempfile::tempdir().unwrap();
-        write_fixture_meeting(root.path(), "meet-1", false);
-        let conflict = sample_proposal("c1", "meet-1", "New pilot end date", ProposalOp::Supersede);
+        write_fixture_meeting(root.path(), "1760000000000-1", false);
+        let conflict = sample_proposal(
+            "c1",
+            "1760000000000-1",
+            "New pilot end date",
+            ProposalOp::Supersede,
+        );
         let (store, saved) = write_memory_file(root.path(), vec![conflict]);
 
         let mut rt = open_meeting_rt(
             root.path(),
-            "meet-1",
+            "1760000000000-1",
             (1280.0, 820.0),
             false,
             saved.proposals,
@@ -606,14 +660,19 @@ mod tests {
     #[test]
     fn retire_proposal_opens_memory_without_removing_the_saved_item() {
         let root = tempfile::tempdir().unwrap();
-        write_fixture_meeting(root.path(), "meet-1", false);
-        let mut retire = sample_proposal("r1", "meet-1", "Old pilot date", ProposalOp::Retire);
+        write_fixture_meeting(root.path(), "1760000000000-1", false);
+        let mut retire = sample_proposal(
+            "r1",
+            "1760000000000-1",
+            "Old pilot date",
+            ProposalOp::Retire,
+        );
         retire.proposal.target_id = Some("saved-record".into());
         let (store, saved) = write_memory_file(root.path(), vec![retire]);
 
         let mut rt = open_meeting_rt(
             root.path(),
-            "meet-1",
+            "1760000000000-1",
             (1280.0, 820.0),
             false,
             saved.proposals,
@@ -630,15 +689,19 @@ mod tests {
     #[test]
     fn failed_decision_keeps_row_and_shows_error() {
         let root = tempfile::tempdir().unwrap();
-        write_fixture_meeting(root.path(), "meet-1", false);
-        let mut stale =
-            sample_proposal("s1", "meet-1", "Confirm deleted fact", ProposalOp::Confirm);
+        write_fixture_meeting(root.path(), "1760000000000-1", false);
+        let mut stale = sample_proposal(
+            "s1",
+            "1760000000000-1",
+            "Confirm deleted fact",
+            ProposalOp::Confirm,
+        );
         stale.proposal.target_id = Some("missing-record".into());
         let (_, saved) = write_memory_file(root.path(), vec![stale]);
 
         let mut rt = open_meeting_rt(
             root.path(),
-            "meet-1",
+            "1760000000000-1",
             (1280.0, 820.0),
             false,
             saved.proposals,
@@ -652,11 +715,22 @@ mod tests {
     #[test]
     fn long_text_stays_on_one_line_at_390_wide() {
         let root = tempfile::tempdir().unwrap();
-        write_fixture_meeting(root.path(), "meet-1", false);
+        write_fixture_meeting(root.path(), "1760000000000-1", false);
         let long = "Confirm the extended pilot schedule, courier pickup window, and revised pricing sheet before Friday noon";
-        let proposals = vec![sample_proposal("l1", "meet-1", long, ProposalOp::Add)];
+        let proposals = vec![sample_proposal(
+            "l1",
+            "1760000000000-1",
+            long,
+            ProposalOp::Add,
+        )];
 
-        let rt = open_meeting_rt(root.path(), "meet-1", (390.0, 820.0), false, proposals);
+        let rt = open_meeting_rt(
+            root.path(),
+            "1760000000000-1",
+            (390.0, 820.0),
+            false,
+            proposals,
+        );
         let row_rect = rect_of(&rt, "meeting-to-close-row-l1");
         let pane_rect = rect_of(&rt, "meeting-pane");
         assert_eq!(row_rect[3], Size::TO_CLOSE_ROW);

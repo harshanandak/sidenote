@@ -1112,7 +1112,7 @@ fn owned_ask_pill_pause_dispatches_the_stop_for_the_active_part() {
     assert!(!disabled.focusable);
 
     let [x, y, width, height] = disabled.rect;
-    assert_eq!((width, height), (32.0, 48.0));
+    assert_eq!((width, height), (32.0, 32.0));
     let (x, y) = (x + width / 2.0, y + height / 2.0);
     ui.pointer_move(x, y);
     ui.pointer_down(x, y);
