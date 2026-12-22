@@ -3,10 +3,20 @@ use crate::ui::theme::palette;
 use rune::{Key, Mods, el};
 use sidenote::core::ThemeMode;
 
+pub(super) const fn system_mode_label(windows: bool) -> &'static str {
+    if windows {
+        "Match Windows"
+    } else {
+        "Match system"
+    }
+}
+
+pub(super) const SYSTEM_MODE_LABEL: &str = system_mode_label(cfg!(windows));
+
 const MODES: [(ThemeMode, &str, &str); 3] = [
     (ThemeMode::Light, "theme-mode-light", "Light"),
     (ThemeMode::Dark, "theme-mode-dark", "Dark"),
-    (ThemeMode::System, "theme-mode-system", "Match Windows"),
+    (ThemeMode::System, "theme-mode-system", SYSTEM_MODE_LABEL),
 ];
 
 pub(super) fn mode_picker(s: &State, p: Palette, system_dark: bool) -> El {

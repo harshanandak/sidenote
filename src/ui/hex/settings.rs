@@ -3406,7 +3406,7 @@ pub fn pane(
                     )
                     .children(
                         (page != Page::Prompts)
-                            .then(|| roles::META.wrap("Applies to this PC", p.faint).mt(4.0)),
+                            .then(|| roles::META.wrap("Applies to this device", p.faint).mt(4.0)),
                     )
                     .children(
                         matches!(page, Page::Appearance | Page::Privacy | Page::Diagnostics)
@@ -4773,10 +4773,27 @@ pub(in crate::ui) mod tests {
                 .count(),
             3
         );
+        assert!(
+            elements
+                .iter()
+                .any(|item| item.text.as_deref() == Some("Applies to this device")),
+            "expected platform-neutral subtitle on Appearance page"
+        );
+        assert!(
+            elements
+                .iter()
+                .all(|item| item.text.as_deref() != Some("Applies to this PC")),
+            "Appearance page should not say Applies to this PC"
+        );
         for (index, key, label, preview_dark) in [
             (0, "theme-mode-light", "Light", false),
             (1, "theme-mode-dark", "Dark", true),
-            (2, "theme-mode-system", "Match Windows", system_dark),
+            (
+                2,
+                "theme-mode-system",
+                appearance::SYSTEM_MODE_LABEL,
+                system_dark,
+            ),
         ] {
             let radio = element(key);
             assert_eq!(radio.role, "radio");
@@ -4938,7 +4955,7 @@ pub(in crate::ui) mod tests {
                 rt.set_system_dark(dark);
                 assert_appearance(&mut rt, dark, 2, size.0 > DRAWER_AT);
                 let elements = rt.elements();
-                for label in ["Light", "Dark", "Match Windows"] {
+                for label in ["Light", "Dark", appearance::SYSTEM_MODE_LABEL] {
                     let item = elements
                         .iter()
                         .find(|item| {
@@ -4955,6 +4972,31 @@ pub(in crate::ui) mod tests {
             }
         }
         isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn appearance_theme_label_and_search_keywords_are_platform_aware() {
+        assert_eq!(appearance::system_mode_label(true), "Match Windows");
+        assert_eq!(appearance::system_mode_label(false), "Match system");
+        let expected = if cfg!(windows) {
+            "Match Windows"
+        } else {
+            "Match system"
+        };
+        assert_eq!(appearance::SYSTEM_MODE_LABEL, expected);
+
+        let entries = app_index();
+        let destination = entries
+            .iter()
+            .find(|item| item.key == "sidenote-theme-mode")
+            .unwrap();
+        assert_eq!(destination.page, Page::Appearance);
+        for query in ["windows", "system", "match windows", "match system"] {
+            assert!(
+                matches(destination, query),
+                "{query} should match theme mode"
+            );
+        }
     }
 
     #[test]
