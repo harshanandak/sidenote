@@ -523,47 +523,48 @@ fn company_query_keeps_alias_links_with_canonical_precedence_and_preserves_file(
     assert_eq!(assigned.people[0].name, "Avery Reed");
 }
 
+fn write_peer_company_journal(
+    root: &Path,
+    id: &str,
+    name: &str,
+) -> (Fixture, std::path::PathBuf, std::path::PathBuf) {
+    let peer_root = Fixture::new();
+    Companies::save_company(
+        &peer_root.0,
+        Company {
+            id: id.into(),
+            name: name.into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let store_hash = blake3::hash(b"companies.json").to_hex().to_string();
+    let peer_dir = fs::read_dir(peer_root.0.join("state"))
+        .unwrap()
+        .filter_map(Result::ok)
+        .find(|entry| entry.path().join(&store_hash).is_dir())
+        .unwrap();
+    let src_folder = peer_dir.path().join(&store_hash);
+    let src_file = fs::read_dir(&src_folder)
+        .unwrap()
+        .filter_map(Result::ok)
+        .find(|entry| entry.path().extension().is_some_and(|e| e == "json"))
+        .unwrap()
+        .path();
+    let dst_folder = root
+        .join("state")
+        .join(peer_dir.file_name())
+        .join(&store_hash);
+    fs::create_dir_all(&dst_folder).unwrap();
+    let dst_file = dst_folder.join(src_file.file_name().unwrap());
+    fs::copy(&src_file, &dst_file).unwrap();
+    (peer_root, dst_file, src_file)
+}
+
 #[test]
 fn damaged_peer_journal_marks_load_and_migrate_degraded_until_restored() {
     let f = Fixture::new();
-    let peer = "4".repeat(32);
-    let id = "b".repeat(32);
-    let folder =
-        f.0.join("state")
-            .join(&peer)
-            .join(blake3::hash(b"companies.json").to_hex().as_str());
-    fs::create_dir_all(&folder).unwrap();
-    let path = folder.join(format!("{id}.json"));
-    let changes = serde_json::json!([
-        {
-            "key": ["records", "peer-1"],
-            "at": 1000u64,
-            "value": {
-                "id": "peer-1",
-                "name": "Quarry Works",
-                "domain": null,
-                "notes": null,
-                "aliases": []
-            }
-        }
-    ]);
-    let sources = serde_json::json!([]);
-    let checksum = blake3::hash(
-        &serde_json::to_vec(&(2u32, &peer, &id, "companies.json", &changes, &sources)).unwrap(),
-    )
-    .to_hex()
-    .to_string();
-    let bytes = serde_json::to_vec(&serde_json::json!({
-        "version": 2,
-        "device": peer,
-        "id": id,
-        "store": "companies.json",
-        "changes": changes,
-        "sources": sources,
-        "checksum": checksum
-    }))
-    .unwrap();
-    fs::write(&path, &bytes).unwrap();
+    let (_peer_root, path, backup) = write_peer_company_journal(&f.0, "peer-1", "Quarry Works");
 
     let clean = Companies::load(&f.0).unwrap();
     assert!(!clean.degraded);
@@ -577,7 +578,7 @@ fn damaged_peer_journal_marks_load_and_migrate_degraded_until_restored() {
     assert!(migrated.degraded);
     assert!(!migrated.catalog.migrated);
 
-    fs::write(&path, &bytes).unwrap();
+    fs::copy(&backup, &path).unwrap();
     let restored = Companies::load(&f.0).unwrap();
     assert!(!restored.degraded);
     assert!(restored.catalog.records.contains_key("peer-1"));
