@@ -1551,12 +1551,13 @@ fn proposal_row(s: &State, pp: &PendingProposal, p: Palette) -> El {
         .a11y_hidden();
     let content = row()
         .w_full()
+        .min_w(Space::X0)
         .h(Size::MEMORY_ROW)
         .px(Space::X10)
         .gap(Space::X10)
         .items_center()
         .child(circle)
-        .child(roles::SMALL.bold().line(what, p.ink))
+        .child(roles::SMALL.bold().line(what, p.ink).shrink())
         .child(roles::SMALL.line(&claim, p.soft).grow(1.0).min_w(Space::X0))
         .children((!when.is_empty()).then(|| roles::META.line(when, p.faint)));
     row_shell(
@@ -1568,6 +1569,7 @@ fn proposal_row(s: &State, pp: &PendingProposal, p: Palette) -> El {
         pr.id.clone(),
         p,
     )
+    .min_w(Space::X0)
 }
 
 fn candidate_row(
@@ -6706,5 +6708,43 @@ mod refresh_tests {
         let missing_rt = render_memory_page(missing_state, 1320.0);
         assert!(missing_rt.find("prop-choice-1-quote").is_none());
         assert!(missing_rt.find("prop-choice-1-source").is_none());
+    }
+
+    #[test]
+    fn to_close_row_stays_on_one_line_wide_and_narrow() {
+        let long_question = "Should we keep the pilot discount fixed until March across every clinic in the northern region and extend the courier pickup schedule? ".repeat(4);
+        for (width, sidebar_open) in [(1280.0, true), (390.0, false)] {
+            let mut state = memory_page_state(true);
+            state.sidebar_open.set(sidebar_open);
+            state.memory.tab = Tab::Review;
+            let mut pp = sample_proposal();
+            pp.proposal.id = "long-row".into();
+            pp.proposal.project = Some("Northern Clinic Operations Pilot".into());
+            pp.proposal.text = long_question.clone();
+            state.memory.proposals = vec![pp];
+            let rt = render_memory_page(state, width);
+            let row_rect = page_rect(&rt, "mprop-long-row");
+            assert_eq!(row_rect[3], Size::MEMORY_ROW, "at {width}px");
+            assert!(
+                row_rect[0] + row_rect[2] <= width,
+                "row overflows frame at {width}px: {row_rect:?}"
+            );
+            let row_texts: Vec<_> = rt
+                .elements()
+                .into_iter()
+                .filter(|el| {
+                    el.text.is_some() && el.path.split('/').any(|seg| seg == "mprop-long-row")
+                })
+                .collect();
+            assert!(!row_texts.is_empty(), "at {width}px");
+            for el in row_texts {
+                assert!(
+                    el.rect[3] <= roles::SMALL.lh + 0.5,
+                    "text wrapped in mprop-long-row at {width}px: {:?} rect={:?}",
+                    el.text,
+                    el.rect
+                );
+            }
+        }
     }
 }
