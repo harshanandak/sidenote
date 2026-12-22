@@ -2158,6 +2158,7 @@ mod tests {
             vec!["xn--socit-esab.fr"]
         );
         assert!(rt.state.companies.domain_error.is_none());
+        assert!(shows(&rt, "xn--socit-esab.fr"));
     }
 
     #[test]
