@@ -183,7 +183,7 @@ fn apply_snapshot(s: &mut State, snap: Snapshot) {
     let editing_dark = ui.editing_dark;
     sync_accent_inputs(s);
     if let Some(token) = selected {
-        let dark = editing_dark.unwrap_or_else(|| matches!(s.theme_mode, ThemeMode::Dark));
+        let dark = editing_dark.unwrap_or(matches!(s.theme_mode, ThemeMode::Dark));
         let text = format_hex_accent(current_token_rgb(s, dark, token));
         s.hex.shell.appearance.token_input = TextEdit::new(&text);
     }
