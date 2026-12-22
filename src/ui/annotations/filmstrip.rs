@@ -224,5 +224,5 @@ pub(super) fn view(s: &State, c: &Capture, width: f32, p: Palette) -> El {
             },
             p,
         ))
-        .child(step_details(c, index, frame, p, true).w_full())
+        .child(step_details(s, c, index, frame, p, true).w_full())
 }

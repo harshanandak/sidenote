@@ -3778,9 +3778,12 @@ fn detail_property(name: &str, icon: &'static rune::Icon, control: El, p: Palett
 
 fn source_link(s: &State, t: &TaskItem, p: Palette) -> El {
     if t.manual {
-        let reference = t
-            .meeting_id
-            .strip_prefix("manual/")
+        let reference = s
+            .config
+            .features
+            .annotations
+            .then_some(t.meeting_id.as_str())
+            .and_then(|id| id.strip_prefix("manual/"))
             .and_then(|id| s.tasks.overrides.manual.iter().find(|m| m.id == id))
             .and_then(manual_picture_source)
             .and_then(|source| source.annotation_ref());

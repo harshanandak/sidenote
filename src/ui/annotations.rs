@@ -53,13 +53,6 @@ const MARK_EDGE: Color = Color::WHITE;
 const MARK_BADGE_LARGE: f32 = 23.0;
 const MARK_BADGE_SMALL: f32 = 18.0;
 
-#[derive(Clone)]
-struct CopyPicture {
-    folder: PathBuf,
-    frame_index: u64,
-    image: Image,
-}
-
 #[derive(Default)]
 pub struct Annotations {
     pub(super) response_time: u64,
@@ -104,8 +97,7 @@ pub struct Annotations {
     other_model: bool,
     copy_nonce: u64,
     copy_busy: Option<u64>,
-    copy_ready: Option<u64>,
-    copy_image: Option<CopyPicture>,
+    copy_ready: Option<(u64, Image)>,
     pending_step: Option<AnnotationRef>,
 }
 impl Annotations {
@@ -189,7 +181,6 @@ pub enum Msg {
     StepPicture {
         nonce: u64,
         folder: PathBuf,
-        frame_index: u64,
         result: Result<Image, String>,
     },
     Loaded {
@@ -453,39 +444,34 @@ impl State {
         let folder = folder.to_path_buf();
         self.annotations.copy_busy = Some(nonce);
         self.annotations.copy_ready = None;
-        let sender = self.events_tx.clone();
-        let wake = self.waker.clone();
+        let mut guard = CompletionGuard::new(
+            self,
+            Event::Annotations,
+            Msg::StepPicture {
+                nonce,
+                folder: folder.clone(),
+                result: Err("Could not prepare the marked picture.".into()),
+            },
+        );
         std::thread::spawn(move || {
             let result = marked_step_image(&capture, &frame);
-            let _ = sender.send(Event::Annotations(Msg::StepPicture {
+            guard.finish(Msg::StepPicture {
                 nonce,
                 folder,
-                frame_index: keyframe_index,
                 result,
-            }));
-            if let Some(wake) = wake {
-                wake();
-            }
+            });
         });
     }
 
     fn copy_ready_picture(&mut self, nonce: u64, tx: &mut rune::Tx) {
-        if self.annotations.copy_ready != Some(nonce) {
-            return;
-        }
-        self.annotations.copy_ready = None;
-        if let Some(image) = self
+        let Some((_, image)) = self
             .annotations
-            .copy_image
-            .as_ref()
-            .map(|p| p.image.clone())
-        {
-            self.queue_picture_copy(&image, tx);
-        }
-    }
-
-    fn queue_picture_copy(&mut self, image: &Image, tx: &mut rune::Tx) {
-        tx.copy_image_then(image, |s: &mut State, result, tx| {
+            .copy_ready
+            .take_if(|(ready, _)| *ready == nonce)
+        else {
+            return;
+        };
+        tx.copy_image_then(&image, |s: &mut State, result, tx| {
             let message = match result {
                 Ok(()) => "Picture copied.".into(),
                 Err(error) => format!("Could not copy the picture: {error}"),
@@ -789,19 +775,16 @@ impl State {
             Msg::StepPicture {
                 nonce,
                 folder,
-                frame_index,
                 result,
             } if self.annotations.copy_busy == Some(nonce) => {
                 self.annotations.copy_busy = None;
+                let showing = self.annotations.open
+                    && self.annotations.selected.as_deref() == Some(folder.as_path());
                 match result {
-                    Ok(image) => {
-                        self.annotations.copy_image = Some(CopyPicture {
-                            folder,
-                            frame_index,
-                            image,
-                        });
-                        self.annotations.copy_ready = Some(nonce);
+                    Ok(image) if showing => {
+                        self.annotations.copy_ready = Some((nonce, image));
                     }
+                    Ok(_) => {}
                     Err(error) => self.annotations.status = error,
                 }
             }
@@ -1302,7 +1285,7 @@ fn blocks(s: &State, c: &Capture, width: f32, p: Palette, mut page: El) -> El {
         .min(c.data.keyframes.len().saturating_sub(1));
     for (index, frame) in c.data.keyframes.iter().enumerate() {
         let selected = index == selected_step;
-        let details = step_details(c, index, frame, p, false);
+        let details = step_details(s, c, index, frame, p, false);
         let visual = pressable(frame_image(
             s,
             c,
@@ -1376,13 +1359,14 @@ fn step_task_title(c: &Capture, step: usize, frame: &Keyframe) -> String {
 
 fn step_memory_text(c: &Capture, step: usize, frame: &Keyframe) -> String {
     match step_mark_text(c, frame) {
-        Some((heading, excerpt)) if !excerpt.is_empty() => format!("{heading} — {excerpt}"),
+        Some((heading, excerpt)) if !excerpt.is_empty() => format!("{heading}: {excerpt}"),
         Some((heading, _)) => heading,
         None => step_fallback_title(c, step),
     }
 }
 
-fn step_actions(c: &Capture, index: usize, frame: &Keyframe, p: Palette) -> El {
+fn step_actions(s: &State, c: &Capture, index: usize, frame: &Keyframe, p: Palette) -> El {
+    let features = &s.config.features;
     let step = index + 1;
     let frame_index = frame.index;
     let task_folder = c.folder.clone();
@@ -1396,22 +1380,22 @@ fn step_actions(c: &Capture, index: usize, frame: &Keyframe, p: Palette) -> El {
     row()
         .gap(Space::X4)
         .items_center()
-        .child(
+        .children(features.tasks.then(|| {
             action(
                 &super::icons::TASKS,
                 "Make a task",
                 format!("annotation-step-{step}-task"),
             )
-            .on_press(move |s: &mut State| s.make_step_task(&task_folder, frame_index)),
-        )
-        .child(
+            .on_press(move |s: &mut State| s.make_step_task(&task_folder, frame_index))
+        }))
+        .children(features.memory.then(|| {
             action(
                 &super::icons::MEMORY,
                 "Remember",
                 format!("annotation-step-{step}-remember"),
             )
-            .on_press(move |s: &mut State| s.remember_step(&memory_folder, frame_index)),
-        )
+            .on_press(move |s: &mut State| s.remember_step(&memory_folder, frame_index))
+        }))
         .child(
             action(
                 &super::icons::COPY,
@@ -1424,7 +1408,14 @@ fn step_actions(c: &Capture, index: usize, frame: &Keyframe, p: Palette) -> El {
         )
 }
 
-fn step_details(c: &Capture, index: usize, frame: &Keyframe, p: Palette, filmstrip: bool) -> El {
+fn step_details(
+    s: &State,
+    c: &Capture,
+    index: usize,
+    frame: &Keyframe,
+    p: Palette,
+    filmstrip: bool,
+) -> El {
     let step = index + 1;
     let timestamp = time(frame.t);
     let transcript_part = c
@@ -1436,7 +1427,7 @@ fn step_details(c: &Capture, index: usize, frame: &Keyframe, p: Palette, filmstr
         .unwrap_or_else(|| c.data.transcript.words.len().saturating_sub(1))
         / TRANSCRIPT_CHUNK;
     let mut details = col().grow(1.0).min_w(0.0).gap(6.0);
-    let mut actions = Some(step_actions(c, index, frame, p));
+    let mut actions = Some(step_actions(s, c, index, frame, p));
     for (i, mark) in c.data.marks.iter().enumerate() {
         if c.frame_for_mark(mark)
             .is_some_and(|f| f.index == frame.index)
@@ -1609,7 +1600,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, _narrow: bool, layer: &mut Vec<El>) 
         }
         list
     };
-    if let Some(nonce) = s.annotations.copy_ready {
+    if let Some((nonce, _)) = s.annotations.copy_ready {
         content = content.child(
             el().absolute(0.0, 0.0)
                 .key(format!("annotation-copy-ready-{nonce}"))
@@ -2758,7 +2749,6 @@ mod tests {
             s.apply_event(Event::Annotations(Msg::StepPicture {
                 nonce: 7,
                 folder: PathBuf::from("missing.scrawl"),
-                frame_index: 1,
                 result: Err("Could not read this frame image.".into()),
             }));
         });
@@ -2768,6 +2758,46 @@ mod tests {
         assert!(rt.elements().iter().any(|el| {
             el.text.as_deref() == Some("Could not read this frame image.") && el.role == "status"
         }));
+    }
+
+    #[test]
+    fn a_step_picture_that_finishes_after_leaving_the_note_is_not_copied() {
+        let root = tempfile::tempdir().unwrap();
+        let mut s = step_action_state(root.path(), true);
+        let folder = s.annotations.captures[0].folder.clone();
+        let picture = || {
+            let image = ImageCache::new(Arc::new(|| {})).rgba(1, 1, vec![0, 0, 0, 255]);
+            image.wait().unwrap();
+            image
+        };
+        for (nonce, open, copied) in [(1, true, true), (2, false, false)] {
+            s.annotations.copy_ready = None;
+            s.annotations.open = open;
+            s.annotations.copy_busy = Some(nonce);
+            s.apply_event(Event::Annotations(Msg::StepPicture {
+                nonce,
+                folder: folder.clone(),
+                result: Ok(picture()),
+            }));
+            assert_eq!(s.annotations.copy_ready.is_some(), copied);
+            assert!(s.annotations.copy_busy.is_none());
+        }
+    }
+
+    #[test]
+    fn step_actions_follow_the_tasks_and_memory_switches() {
+        for filmstrip in [true, false] {
+            for (tasks, memory) in [(true, false), (false, true), (false, false)] {
+                let root = tempfile::tempdir().unwrap();
+                let mut s = step_action_state(root.path(), filmstrip);
+                s.config.features.tasks = tasks;
+                s.config.features.memory = memory;
+                let rt = alternate_page_runtime(s);
+                assert_eq!(rt.find("annotation-step-1-task").is_some(), tasks);
+                assert_eq!(rt.find("annotation-step-1-remember").is_some(), memory);
+                assert!(rt.find("annotation-step-1-copy").is_some());
+            }
+        }
     }
 
     #[test]
