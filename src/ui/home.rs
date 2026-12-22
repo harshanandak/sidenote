@@ -242,10 +242,11 @@ fn day_sentence(
         return today.format("%A, %-d %B").to_string();
     }
     let meetings_part = match meetings {
-        (0, _) => "No meetings today".to_string(),
-        (_, 0) => "All meetings are done today".to_string(),
+        (0, _) => "No meetings recorded today".to_string(),
+        (1, 0) => "1 meeting recorded today".to_string(),
+        (total, 0) => format!("{total} meetings recorded today"),
         (_, 1) => "1 meeting left today".to_string(),
-        (_, n) => format!("{n} meetings left today"),
+        (_, left) => format!("{left} meetings left today"),
     };
     if !tasks_enabled {
         return format!("{meetings_part}.");
@@ -270,40 +271,6 @@ fn day_sentence(
         None => format!("{meetings_part}, and nothing is late."),
         Some(rest) => format!("{meetings_part}. {rest}"),
     }
-}
-
-fn day_line(s: &State, now: DateTime<Local>) -> String {
-    let today = now.date_naive();
-    let loading = s.launch_preview.is_some() && s.meetings.is_empty();
-    let data_ready = !loading && s.scan_errors.is_empty();
-    if !data_ready {
-        return day_sentence(today, (0, 0), &[], 0, s.config.features.tasks, false);
-    }
-    let meetings = today_meeting_counts(&s.meetings, now);
-    if !s.config.features.tasks {
-        return day_sentence(today, meetings, &[], 0, false, true);
-    }
-    let owner = your_name(s);
-    let t = &s.tasks;
-    let (needs_rows, waiting_rows) =
-        home_rows::task_sections(&t.all, owner, &t.teams, t.cutoff, today);
-    let future: HashSet<_> = s
-        .meetings
-        .iter()
-        .filter(|m| m.started > Some(now))
-        .map(|m| m.id.as_str())
-        .collect();
-    let late: Vec<_> = needs_rows
-        .iter()
-        .map(|row| &t.all[row.index])
-        .filter(|task| !future.contains(task.meeting_id.as_str()) && task.is_overdue(today))
-        .collect();
-    let waiting_count = waiting_rows
-        .iter()
-        .map(|row| &t.all[row.index])
-        .filter(|task| !future.contains(task.meeting_id.as_str()))
-        .count();
-    day_sentence(today, meetings, &late, waiting_count, true, true)
 }
 
 fn overview_card(key: &str, title: &str, action: Option<El>, p: Palette) -> El {
@@ -725,18 +692,22 @@ fn content(
             .pred_opt()
             .and_then(|day| s.check.day_summaries.get(&day))
     });
-    let hello = text(greeting(now.hour(), owner)).key("home-greeting");
-    let date = roles::SMALL.wrap(day_line(s, now), p.soft).key("home-date");
-    // Task tiles and cards follow the Tasks feature switch, like the sidebar row.
+    let header = |sentence: String| {
+        let hello = text(greeting(now.hour(), owner)).key("home-greeting");
+        let date = roles::SMALL.wrap(sentence, p.soft).key("home-date");
+        home_screen_header(hello, date, p)
+    };
     let on = s.config.features.tasks;
     let t = &s.tasks;
-    let cards = if s.launch_preview.is_some() && s.meetings.is_empty() {
-        empty_state(
-            "Loading your notes...",
-            "Your summaries and tasks will appear here in a moment.",
-            None,
-            p,
-        )
+    let body_content = if s.launch_preview.is_some() && s.meetings.is_empty() {
+        col()
+            .child(header(day_sentence(today, (0, 0), &[], 0, on, false)))
+            .child(empty_state(
+                "Loading your notes...",
+                "Your summaries and tasks will appear here in a moment.",
+                None,
+                p,
+            ))
     } else if s.scan_errors.is_empty()
         && s.meetings.is_empty()
         && (!on || t.all.is_empty())
@@ -748,14 +719,19 @@ fn content(
                         .iter()
                         .any(|e| e.active))))
     {
-        empty_state(
-            "No meetings yet",
-            "Summaries and follow-ups from your meetings will appear here.",
-            None,
-            p,
-        )
+        col()
+            .child(header(day_sentence(today, (0, 0), &[], 0, on, true)))
+            .child(empty_state(
+                "No meetings yet",
+                "Summaries and follow-ups from your meetings will appear here.",
+                None,
+                p,
+            ))
     } else {
         let (meetings_fp, tasks_fp, teams_fp, nav_fp) = home_fingerprints(s);
+        let meetings_today = today_meeting_counts(&s.meetings, now);
+        let future_count = s.meetings.iter().filter(|m| m.started > Some(now)).count();
+        let data_ready = s.scan_errors.is_empty();
         rune::memo::memo(
             "home-cards",
             (
@@ -788,6 +764,7 @@ fn content(
                     !s.check.dates.is_empty(),
                     super::theme::palette_epoch(&p),
                     rune::text::font_epoch(),
+                    (meetings_today, future_count, data_ready, now.hour()),
                 ),
             ),
             || {
@@ -818,6 +795,19 @@ fn content(
                 };
                 let needs = visible_tasks(&needs_rows);
                 let waiting = visible_tasks(&waiting_rows);
+                let late: Vec<_> = needs
+                    .iter()
+                    .copied()
+                    .filter(|task| task.is_overdue(today))
+                    .collect();
+                let top = header(day_sentence(
+                    today,
+                    meetings_today,
+                    &late,
+                    waiting.len(),
+                    on,
+                    data_ready,
+                ));
                 let tasks = on.then(|| {
                     let (late, subline) = late_tasks(&needs, today);
                     tile(
@@ -837,7 +827,7 @@ fn content(
                     && (!on || (needs.is_empty() && waiting.is_empty()))
                     && projects.is_none()
                 {
-                    return col().child(
+                    return col().child(top).child(
                         cards::panel(p)
                             .key("home-quiet")
                             .px(OVERVIEW_GAP)
@@ -859,19 +849,18 @@ fn content(
                     col()
                 };
                 let tiles = tiles.children(tasks).child(meetings);
-                col().gap(16.0).child(tiles.gap(16.0)).child(overview(
-                    brief,
-                    on.then(|| tasks_card(s, &needs, &waiting, today, p)),
-                    projects,
-                    wide,
-                ))
+                col()
+                    .child(top)
+                    .child(col().gap(16.0).child(tiles.gap(16.0)).child(overview(
+                        brief,
+                        on.then(|| tasks_card(s, &needs, &waiting, today, p)),
+                        projects,
+                        wide,
+                    )))
             },
         )
     };
-    let body = col()
-        .pt(24.0)
-        .child(home_screen_header(hello, date, p))
-        .child(cards);
+    let body = col().pt(24.0).child(body_content);
     if s.config.features.daily_check && s.config.features.memory {
         body.child(
             roles::SECTION
@@ -939,9 +928,15 @@ mod tests {
 
     const TODAY: NaiveDate = NaiveDate::from_ymd_opt(2026, 11, 25).unwrap();
 
+    thread_local! {
+        static NOW_OVERRIDE: std::cell::Cell<Option<DateTime<Local>>> = const { std::cell::Cell::new(None) };
+    }
+
     pub(super) fn now() -> DateTime<Local> {
-        let time = TODAY.and_hms_opt(18, 0, 0).unwrap();
-        time.and_local_timezone(Local).unwrap()
+        NOW_OVERRIDE.get().unwrap_or_else(|| {
+            let time = TODAY.and_hms_opt(18, 0, 0).unwrap();
+            time.and_local_timezone(Local).unwrap()
+        })
     }
 
     #[test]
@@ -1109,7 +1104,7 @@ mod tests {
             }
             let elements = rt.elements();
             let shown = |text| elements.iter().any(|e| e.text.as_deref() == Some(text));
-            assert!(shown("All meetings are done today, and nothing is late."));
+            assert!(shown("1 meeting recorded today, and nothing is late."));
             assert!(shown("From 1 meeting since yesterday"));
         }
         isolated_process::acknowledge_pass();
@@ -2748,7 +2743,7 @@ mod tests {
         );
         assert_eq!(
             day_sentence(TODAY, (0, 0), &[], 0, true, true),
-            "No meetings today, and nothing is late."
+            "No meetings recorded today, and nothing is late."
         );
         assert_eq!(
             day_sentence(TODAY, (1, 1), &[], 0, true, true),
@@ -2759,8 +2754,12 @@ mod tests {
             "2 meetings left today, and nothing is late."
         );
         assert_eq!(
+            day_sentence(TODAY, (1, 0), &[], 0, true, true),
+            "1 meeting recorded today, and nothing is late."
+        );
+        assert_eq!(
             day_sentence(TODAY, (2, 0), &[], 0, true, true),
-            "All meetings are done today, and nothing is late."
+            "2 meetings recorded today, and nothing is late."
         );
         assert_eq!(
             day_sentence(TODAY, (2, 2), &[late_one], 0, true, true),
@@ -2772,7 +2771,7 @@ mod tests {
         );
         assert_eq!(
             day_sentence(TODAY, (1, 0), &[&late_blank], 0, true, true),
-            "All meetings are done today. 1 task is 1 day late."
+            "1 meeting recorded today. 1 task is 1 day late."
         );
         assert_eq!(
             day_sentence(TODAY, (2, 1), &[late_one, late_day], 0, true, true),
@@ -2780,15 +2779,15 @@ mod tests {
         );
         assert_eq!(
             day_sentence(TODAY, (0, 0), &[], 1, true, true),
-            "No meetings today. 1 task is waiting on others."
+            "No meetings recorded today. 1 task is waiting on others."
         );
         assert_eq!(
             day_sentence(TODAY, (0, 0), &[], 3, true, true),
-            "No meetings today. 3 tasks are waiting on others."
+            "No meetings recorded today. 3 tasks are waiting on others."
         );
         assert_eq!(
             day_sentence(TODAY, (0, 0), &[], 0, false, true),
-            "No meetings today."
+            "No meetings recorded today."
         );
         assert_eq!(
             day_sentence(TODAY, (2, 1), &[], 0, false, true),
@@ -2799,13 +2798,62 @@ mod tests {
             "2 meetings left today."
         );
         assert_eq!(
+            day_sentence(TODAY, (1, 0), &[], 0, false, true),
+            "1 meeting recorded today."
+        );
+        assert_eq!(
             day_sentence(TODAY, (2, 0), &[], 0, false, true),
-            "All meetings are done today."
+            "2 meetings recorded today."
         );
         assert_eq!(
             today_meeting_counts(&[past, upcoming, yesterday], now()),
             (2, 1)
         );
+    }
+
+    #[test]
+    fn day_sentence_updates_when_meeting_start_passes() {
+        if in_parent("day_sentence_updates_when_meeting_start_passes") {
+            return;
+        }
+        let before = TODAY
+            .and_hms_opt(11, 0, 0)
+            .unwrap()
+            .and_local_timezone(Local)
+            .unwrap();
+        let after = TODAY
+            .and_hms_opt(13, 0, 0)
+            .unwrap()
+            .and_local_timezone(Local)
+            .unwrap();
+        NOW_OVERRIDE.set(Some(before));
+        let root = tempfile::tempdir().unwrap();
+        let mut s = State::new();
+        s.go_home();
+        s.config.features.tasks = true;
+        s.config.features.projects = false;
+        s.meetings = vec![meeting(root.path(), TODAY, r#"{"title":"Noon sync"}"#)];
+        let mut rt = rune::Runtime::with_text(
+            s,
+            super::super::view,
+            (1300.0, 900.0),
+            rune::Env::default(),
+            rune::text::TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+        );
+        let shown = |rt: &rune::Runtime<State>, text: &str| {
+            rt.elements()
+                .iter()
+                .any(|el| el.text.as_deref() == Some(text))
+        };
+        settle(&mut rt);
+        assert!(shown(&rt, "1 meeting left today, and nothing is late."));
+        NOW_OVERRIDE.set(Some(after));
+        rt.update(|_, _| {});
+        settle(&mut rt);
+        assert!(shown(&rt, "1 meeting recorded today, and nothing is late."));
+        assert!(!shown(&rt, "1 meeting left today, and nothing is late."));
+        NOW_OVERRIDE.set(None);
+        isolated_process::acknowledge_pass();
     }
 
     #[test]
