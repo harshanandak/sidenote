@@ -415,6 +415,9 @@ impl State {
         if rune::tooling::headless_run().is_none() {
             let _ = UiPrefs::save_sidebar_mode(&self.store.root, resolved);
         }
+        if resolved == core::SidebarMode::Chats {
+            self.request_refresh();
+        }
     }
 
     pub fn toggle_sidebar_mode(&mut self) {
@@ -866,6 +869,11 @@ fn workspace_switcher_section(s: &State, p: Palette) -> El {
     };
 
     let mut rows = Vec::with_capacity(4);
+    let pad_rows = |rows: &mut Vec<El>| {
+        while rows.len() < 4 {
+            rows.push(el().w_full().h(Size::CONTROL));
+        }
+    };
     let page = s.page();
     match mode {
         core::SidebarMode::Projects => {
@@ -897,9 +905,6 @@ fn workspace_switcher_section(s: &State, p: Palette) -> El {
                     .on_press(move |s: &mut State| s.open_project_detail(Some(id.clone()))),
                 );
             }
-            while rows.len() < 3 {
-                rows.push(el().w_full().h(Size::CONTROL));
-            }
             let all_label = format!("All projects ({total})");
             rows.push(
                 nav_item(
@@ -917,6 +922,7 @@ fn workspace_switcher_section(s: &State, p: Palette) -> El {
                 .key("nav-all-projects")
                 .on_press(State::open_projects),
             );
+            pad_rows(&mut rows);
         }
         core::SidebarMode::Chats => {
             let threads = &s.chats_index.threads;
@@ -943,9 +949,6 @@ fn workspace_switcher_section(s: &State, p: Palette) -> El {
                     .on_press(move |s: &mut State| s.open_chats(Some(id.clone()))),
                 );
             }
-            while rows.len() < 3 {
-                rows.push(el().w_full().h(Size::CONTROL));
-            }
             let all_label = format!("All chats ({total})");
             rows.push(
                 nav_item(
@@ -963,6 +966,7 @@ fn workspace_switcher_section(s: &State, p: Palette) -> El {
                 .key("nav-all-chats")
                 .on_press(|s: &mut State| s.open_chats(None)),
             );
+            pad_rows(&mut rows);
         }
     }
 
@@ -3655,6 +3659,105 @@ mod tests {
             settle(&mut rt);
             assert_eq!(rt.state.sidebar_mode, mode);
         }
+    }
+
+    #[test]
+    fn sidebar_all_chats_row_follows_real_rows_before_reserved_space() {
+        for len in 0..=3 {
+            let mut rt = new_meeting_runtime(1320.0, false);
+            rt.update(|s, _| {
+                s.sidebar_open.set(true);
+                s.config.features.projects = true;
+                s.sidebar_mode = core::SidebarMode::Chats;
+                s.chats_index = std::sync::Arc::new(crate::ui::refresh::ChatsIndex {
+                    threads: (0..len)
+                        .map(|index| crate::ui::refresh::ChatSummary {
+                            id: format!("chat-{index}"),
+                            title: format!("Chat {index}"),
+                            ..Default::default()
+                        })
+                        .collect(),
+                });
+            });
+            settle(&mut rt);
+            let all = el(&rt, "nav-all-chats");
+            if len == 0 {
+                let header = el(&rt, "nav-mode-chats");
+                assert_eq!(
+                    all.rect[1],
+                    header.rect[1] + header.rect[3] + Space::X2 + Space::X6,
+                    "len={len}"
+                );
+            } else {
+                let last = el(&rt, &format!("nav-chat-chat-{}", len - 1));
+                assert_eq!(
+                    all.rect[1],
+                    last.rect[1] + last.rect[3] + ROW_GAP,
+                    "len={len}"
+                );
+            }
+            assert_eq!(all.rect[3], Size::CONTROL, "len={len}");
+        }
+    }
+
+    #[test]
+    fn sidebar_all_projects_row_follows_real_rows_before_reserved_space() {
+        for len in 0..=3 {
+            let mut rt = new_meeting_runtime(1320.0, false);
+            rt.update(|s, _| {
+                s.sidebar_open.set(true);
+                s.config.features.projects = true;
+                s.sidebar_mode = core::SidebarMode::Projects;
+                s.tasks.names = (0..len).map(|index| format!("Project {index}")).collect();
+            });
+            settle(&mut rt);
+            let all = el(&rt, "nav-all-projects");
+            if len == 0 {
+                let header = el(&rt, "nav-mode-projects");
+                assert_eq!(
+                    all.rect[1],
+                    header.rect[1] + header.rect[3] + Space::X2 + Space::X6,
+                    "len={len}"
+                );
+            } else {
+                let name = format!("Project {}", len - 1);
+                let last = el(
+                    &rt,
+                    &format!("nav-project-{}", core::areas::project_id(&name)),
+                );
+                assert_eq!(
+                    all.rect[1],
+                    last.rect[1] + last.rect[3] + ROW_GAP,
+                    "len={len}"
+                );
+            }
+            assert_eq!(all.rect[3], Size::CONTROL, "len={len}");
+        }
+    }
+
+    #[test]
+    fn entering_chats_requests_a_fresh_hub_snapshot_without_clearing_cached_rows() {
+        let mut state = State::new();
+        state.config.features.projects = true;
+        state.sidebar_mode = core::SidebarMode::Projects;
+        let (handle, dirty) = crate::ui::refresh::observing_handle();
+        state.scan_tx = Some(handle);
+        state.chats_index = std::sync::Arc::new(crate::ui::refresh::ChatsIndex {
+            threads: vec![crate::ui::refresh::ChatSummary {
+                id: "cached-chat".into(),
+                title: "Cached chat".into(),
+                ..Default::default()
+            }],
+        });
+        let cached = state.chats_index.clone();
+
+        state.set_sidebar_mode(core::SidebarMode::Chats);
+
+        assert!(dirty.load(std::sync::atomic::Ordering::Acquire));
+        assert!(std::sync::Arc::ptr_eq(&state.chats_index, &cached));
+        dirty.store(false, std::sync::atomic::Ordering::Release);
+        state.set_sidebar_mode(core::SidebarMode::Chats);
+        assert!(!dirty.load(std::sync::atomic::Ordering::Acquire));
     }
 
     #[test]
