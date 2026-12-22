@@ -2870,6 +2870,7 @@ impl State {
         if let Some(orgs) = result.orgs {
             self.orgs = orgs;
             self.resolve_selected_org();
+            self.finder_refresh();
             changed = true;
         }
         if let Some(chats) = result.chats {
