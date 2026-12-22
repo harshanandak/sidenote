@@ -13,6 +13,7 @@ pub enum NoteType {
     Annotation,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NoteRow {
     pub id: String,
     pub note_type: NoteType,
@@ -23,6 +24,7 @@ pub struct NoteRow {
     pub annotations: Option<u32>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Catalog {
     pub rows: Vec<NoteRow>,
     pub meetings: usize,

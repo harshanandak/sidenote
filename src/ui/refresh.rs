@@ -370,6 +370,7 @@ impl HubResult {
 
 pub(super) struct Data {
     pub meetings: Vec<Meeting>,
+    pub note_catalog: Option<core::note_catalog::Catalog>,
     // Candidate for these exact rows. The receiver must check the catalog after retention/deletion.
     pub search_index: Option<SearchCandidate>,
     pub short_recordings: Option<Vec<core::recording_guard::ShortRecording>>,
@@ -392,6 +393,25 @@ pub(crate) struct Result {
     pub(super) generation: u64,
     pub(super) options: Options,
     pub(super) data: Option<Box<Data>>,
+}
+fn read_note_catalog(
+    state: &Path,
+    meetings: &[Meeting],
+    capture_roots: &[PathBuf],
+) -> Option<core::note_catalog::Catalog> {
+    let captures = core::annotations::scan_roots(capture_roots);
+    if !captures.errors.is_empty() {
+        return None;
+    }
+    let notebooks = core::annotations::notebook::list(state);
+    if notebooks.is_err() {
+        return None;
+    }
+    Some(core::note_catalog::catalog(
+        meetings,
+        &captures.captures,
+        notebooks,
+    ))
 }
 fn loaded<T>(result: std::io::Result<T>) -> Option<T> {
     result
@@ -420,6 +440,11 @@ impl Data {
         });
         let device_error = device.is_err();
         let (meetings, mut errors) = core::scan();
+        let note_catalog = read_note_catalog(
+            &core::state_dir(),
+            &meetings,
+            &core::annotations::annotation_roots(),
+        );
         let short_recordings = loaded(core::recording_guard::short_recordings(
             &core::state_dir(),
             &core::meetings_dir(),
@@ -482,6 +507,7 @@ impl Data {
                 chrono::Utc::now().timestamp_millis(),
             ),
             meetings,
+            note_catalog,
             search_index: None,
             short_recordings,
             notes_jobs,
@@ -737,7 +763,12 @@ fn prepared_baselines_invalidate_notes_status_on_damage_and_repair() {
     }
 }
 
-fn background_metadata_in(root: &Path, meetings: &Path, peers: &Path) -> Metadata {
+fn background_metadata_in(
+    root: &Path,
+    meetings: &Path,
+    peers: &Path,
+    capture_roots: &[PathBuf],
+) -> Metadata {
     let mut out = Metadata {
         relay_revision: core::relay_preview::revision(root).ok().flatten(),
         ..Metadata::default()
@@ -746,9 +777,13 @@ fn background_metadata_in(root: &Path, meetings: &Path, peers: &Path) -> Metadat
         root.join("state"),
         root.join("memory"),
         root.join("checks"),
+        root.join("annotations/notebooks"),
         peers.to_path_buf(),
         meetings.to_path_buf(),
-    ] {
+    ]
+    .into_iter()
+    .chain(capture_roots.iter().cloned())
+    {
         walk(&folder, &mut out, None);
     }
     if let Ok(entries) = core::file_reads::entries(root) {
@@ -778,6 +813,7 @@ pub(super) fn metadata() -> (Metadata, Metadata) {
             &core::state_dir(),
             &core::meetings_dir(),
             &core::peers_dir(),
+            &core::annotations::annotation_roots(),
         ),
     )
 }
@@ -1001,6 +1037,7 @@ fn read_caught_with(read: impl FnOnce() -> Data + std::panic::UnwindSafe) -> (Da
                     recent_meeting: None,
                     short_recordings: None,
                     meetings: vec![],
+                    note_catalog: None,
                     search_index: None,
                     notes_jobs: Default::default(),
                     retained: vec![core::meetings_dir(), core::peers_dir()],
@@ -1410,8 +1447,12 @@ fn start_worker(
                 previous_meetings = Some(meetings);
             }
             if scan_background {
-                let background =
-                    background_metadata_in(&roots.state, &roots.meetings, &roots.peers);
+                let background = background_metadata_in(
+                    &roots.state,
+                    &roots.meetings,
+                    &roots.peers,
+                    &core::annotations::annotation_roots(),
+                );
                 changed |= previous_background.as_ref() != Some(&background);
                 temporary |= background.temporary;
                 previous_background = Some(background);
@@ -1980,5 +2021,194 @@ mod recycle_tests {
         ));
         assert_eq!(incoming.len(), 1);
         assert_eq!(incoming[0].folder, readable.folder);
+    }
+}
+
+#[cfg(test)]
+mod note_catalog_tests {
+    use super::*;
+    use serde_json::json;
+    use std::fs;
+
+    fn write_meeting(meetings: &Path, id: &str, started_ms: i64) {
+        let folder = meetings.join(id);
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(
+            folder.join("manifest.json"),
+            json!({"created_at_ms": started_ms, "duration_ms": 60_000}).to_string(),
+        )
+        .unwrap();
+        fs::write(
+            folder.join("english-summary.json"),
+            r#"{"title":"Planning sync"}"#,
+        )
+        .unwrap();
+    }
+
+    fn write_capture(root: &Path, name: &str, id: &str, at_ms: i64) -> PathBuf {
+        let folder = root.join(format!("{name}.scrawl"));
+        fs::create_dir_all(&folder).unwrap();
+        let manifest = folder.join("scrawl.json");
+        fs::write(
+            &manifest,
+            json!({
+                "id": id,
+                "createdAtMs": at_ms,
+                "durationMs": 90_000,
+                "target": {"windowTitle": name},
+                "marks": [],
+                "keyframes": []
+            })
+            .to_string(),
+        )
+        .unwrap();
+        folder
+    }
+
+    fn write_notebook(state: &Path, id: &str, title: &str) -> PathBuf {
+        let dir = state.join("annotations/notebooks");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(format!("{id}.json"));
+        let mut book = core::annotations::notebook::Notebook::new(title);
+        book.id = id.into();
+        fs::write(&path, serde_json::to_vec(&book).unwrap()).unwrap();
+        path
+    }
+
+    #[test]
+    fn mixed_catalog_loads_meetings_captures_and_notebooks_newest_first() {
+        let temp = tempfile::tempdir().unwrap();
+        let state = temp.path().join("state");
+        let meetings_dir = temp.path().join("meetings");
+        let peers_dir = temp.path().join("peers");
+        let captures_dir = temp.path().join("captures");
+        for dir in [&state, &meetings_dir, &peers_dir, &captures_dir] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        write_meeting(&meetings_dir, "100-1", 1_000);
+        write_capture(&captures_dir, "Sketch", "cap-1", 2_000);
+        write_notebook(&state, "3000000000-1-1", "Field guide");
+
+        let (meetings, errors) = core::scan_catalog(&state, &meetings_dir, &peers_dir);
+        assert!(errors.is_empty(), "{errors:?}");
+        let catalog = read_note_catalog(&state, &meetings, &[captures_dir]).unwrap();
+        let ids: Vec<_> = catalog.rows.iter().map(|row| row.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            ["notebook:3000000000-1-1", "capture:cap-1", "meeting:100-1",]
+        );
+        assert_eq!((catalog.meetings, catalog.annotations), (1, 2));
+        assert!(!catalog.notebooks_unavailable);
+    }
+
+    #[test]
+    fn failed_capture_or_notebook_read_returns_none_and_empty_read_clears() {
+        let temp = tempfile::tempdir().unwrap();
+        let state = temp.path().join("state");
+        let captures_dir = temp.path().join("captures");
+        fs::create_dir_all(&state).unwrap();
+        fs::create_dir_all(&captures_dir).unwrap();
+
+        let empty = read_note_catalog(&state, &[], std::slice::from_ref(&captures_dir)).unwrap();
+        assert!(empty.rows.is_empty());
+        assert_eq!((empty.meetings, empty.annotations), (0, 0));
+
+        let bad_capture = captures_dir.join("broken.scrawl");
+        fs::create_dir_all(&bad_capture).unwrap();
+        fs::write(bad_capture.join("scrawl.json"), b"{").unwrap();
+        assert!(read_note_catalog(&state, &[], std::slice::from_ref(&captures_dir)).is_none());
+        fs::remove_dir_all(&bad_capture).unwrap();
+
+        let notebook_dir = state.join("annotations/notebooks");
+        fs::create_dir_all(&notebook_dir).unwrap();
+        let bad_notebook = notebook_dir.join("broken.json");
+        fs::write(&bad_notebook, b"{").unwrap();
+        assert!(read_note_catalog(&state, &[], std::slice::from_ref(&captures_dir)).is_none());
+        fs::remove_file(&bad_notebook).unwrap();
+
+        let cleared = read_note_catalog(&state, &[], std::slice::from_ref(&captures_dir)).unwrap();
+        assert!(cleared.rows.is_empty());
+    }
+
+    #[test]
+    fn capture_and_notebook_changes_invalidate_background_metadata() {
+        let temp = tempfile::tempdir().unwrap();
+        let state = temp.path().join("state");
+        let meetings = temp.path().join("meetings");
+        let peers = temp.path().join("peers");
+        let captures = temp.path().join("captures");
+        for dir in [&state, &meetings, &peers, &captures] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        let meta =
+            || background_metadata_in(&state, &meetings, &peers, std::slice::from_ref(&captures));
+
+        let mut previous = meta();
+
+        let cap_folder = write_capture(&captures, "First", "cap-1", 1_000);
+        let current = meta();
+        assert!(refresh_needed(
+            false,
+            current != previous,
+            &Retry::default()
+        ));
+        previous = current;
+
+        let cap_manifest = cap_folder.join("scrawl.json");
+        fs::write(
+            &cap_manifest,
+            json!({
+                "id": "cap-1",
+                "createdAtMs": 1_000,
+                "durationMs": 120_000,
+                "target": {"windowTitle": "First updated"},
+                "marks": [],
+                "keyframes": []
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let current = meta();
+        assert!(refresh_needed(
+            false,
+            current != previous,
+            &Retry::default()
+        ));
+        previous = current;
+
+        fs::remove_dir_all(&cap_folder).unwrap();
+        let current = meta();
+        assert!(refresh_needed(
+            false,
+            current != previous,
+            &Retry::default()
+        ));
+        previous = current;
+
+        let notebook_path = write_notebook(&state, "3000000000-1-1", "Guide");
+        let current = meta();
+        assert!(refresh_needed(
+            false,
+            current != previous,
+            &Retry::default()
+        ));
+        previous = current;
+
+        write_notebook(&state, "3000000000-1-1", "Guide updated with longer title");
+        let current = meta();
+        assert!(refresh_needed(
+            false,
+            current != previous,
+            &Retry::default()
+        ));
+        previous = current;
+
+        fs::remove_file(&notebook_path).unwrap();
+        let current = meta();
+        assert!(refresh_needed(
+            false,
+            current != previous,
+            &Retry::default()
+        ));
     }
 }
