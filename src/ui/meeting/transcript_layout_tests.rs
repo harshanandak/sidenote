@@ -236,19 +236,13 @@ fn desktop_transcript_aligns_time_speaker_and_text_columns() {
         let [left, _, width, _] = element(&rt, "transcript-scroll").rect;
         let panel = element(&rt, "transcript-panel");
         assert_eq!(panel.fill, p.bg);
-        let tag = element(&rt, "transcript-ask-tag");
-        assert_eq!((tag.fill, tag.radius, tag.rect[3]), (p.chip, 6.0, 20.0));
-        assert_eq!(tag.rect[0], left);
-        assert_eq!(tag.rect[1], panel.rect[1] + 2.0);
-        assert_eq!(tag.visible, tag.rect);
-        assert_eq!(
-            element(&rt, "transcript-example").text.as_deref(),
-            Some("Try “when did we talk about the courier window?”")
-        );
-        let [hint_x, hint_y, hint_w, _] = element(&rt, "transcript-ask-hint").rect;
-        let [example_x, example_y, ..] = element(&rt, "transcript-example").rect;
-        assert_eq!(example_y, hint_y);
-        assert!(example_x >= hint_x + hint_w + 4.0);
+        for key in [
+            "transcript-ask-tag",
+            "transcript-ask-hint",
+            "transcript-example",
+        ] {
+            assert!(rt.find(key).is_none(), "unexpected {key}");
+        }
         assert!(element(&rt, "transcript-time-toggle").rect[3] <= 28.0);
         for key in [
             "transcript-top-rule",

@@ -154,6 +154,140 @@ class InventoryContract(unittest.TestCase):
     def test_windows_shards_complete(self):
         verify_shards(shard_reports("windows"), "windows")
 
+    def test_windows_combined_entries_complete(self):
+        full = shard_reports("windows")
+        entries = [
+            {"name": "checks-ui", "parts": ["checks", "ui-asr", "ui-kit"]},
+            {"name": "core-integration", "parts": ["library-asr", "admission-stress", "baseline-pipeline", "integration"]},
+        ]
+        combined = {
+            "checks-ui": full["ui-asr"],
+            "core-integration": [*full["library-asr"], *full["admission-stress"], *full["baseline-pipeline"], *full["integration"]],
+        }
+        verify_shards(combined, "windows", entries)
+
+    def test_windows_combined_entries_ui_only_and_tools_only(self):
+        full = shard_reports("windows")
+        ui_entries = [{"name": "checks-ui", "parts": ["checks", "ui-asr", "ui-kit"]}]
+        verify_shards({"checks-ui": full["ui-asr"]}, "windows", ui_entries)
+        tools_entries = [{"name": "ui-kit", "parts": ["ui-kit"]}]
+        verify_shards({}, "windows", tools_entries)
+
+    def test_windows_combined_entries_reject_missing_duplicate_unexpected(self):
+        full = shard_reports("windows")
+        valid_entries = [
+            {"name": "checks-ui", "parts": ["checks", "ui-asr", "ui-kit"]},
+            {"name": "core-integration", "parts": ["library-asr", "admission-stress", "baseline-pipeline", "integration"]},
+        ]
+        valid_artifacts = {
+            "checks-ui": full["ui-asr"],
+            "core-integration": [*full["library-asr"], *full["admission-stress"], *full["baseline-pipeline"], *full["integration"]],
+        }
+        # Missing command from one part inside a combined entry
+        missing_cmd = dict(valid_artifacts)
+        missing_cmd["core-integration"] = [r for r in valid_artifacts["core-integration"] if r["command"] != "sync"]
+        with self.assertRaisesRegex(ValueError, "missing, duplicate or misplaced"):
+            verify_shards(missing_cmd, "windows", valid_entries)
+        # Missing artifact for a combined entry
+        with self.assertRaisesRegex(ValueError, "Windows shard artifact"):
+            verify_shards({"checks-ui": full["ui-asr"]}, "windows", valid_entries)
+        # Unexpected artifact
+        extra = dict(valid_artifacts)
+        extra["extra"] = []
+        with self.assertRaisesRegex(ValueError, "Windows shard artifact"):
+            verify_shards(extra, "windows", valid_entries)
+        # Duplicate part across entries
+        dup_part = [
+            {"name": "a", "parts": ["checks", "ui-asr"]},
+            {"name": "b", "parts": ["ui-asr", "ui-kit"]},
+        ]
+        with self.assertRaisesRegex(ValueError, "duplicate Windows part"):
+            verify_shards({}, "windows", dup_part)
+        # Duplicate part within one entry
+        dup_same = [{"name": "a", "parts": ["ui-asr", "ui-asr"]}]
+        with self.assertRaisesRegex(ValueError, "duplicate Windows part"):
+            verify_shards({}, "windows", dup_same)
+        # Unexpected part name
+        unknown_part = [{"name": "a", "parts": ["checks", "bogus"]}]
+        with self.assertRaisesRegex(ValueError, "unexpected Windows part"):
+            verify_shards({}, "windows", unknown_part)
+        # Duplicate entry name
+        dup_name = [
+            {"name": "a", "parts": ["checks"]},
+            {"name": "a", "parts": ["ui-kit"]},
+        ]
+        with self.assertRaisesRegex(ValueError, "duplicate Windows entry name"):
+            verify_shards({}, "windows", dup_name)
+
+    def test_full_and_reduced_runs_reject_dropped_parts(self):
+        full_win = shard_reports("windows")
+        core_entries = [
+            {"name": "checks-ui", "parts": ["checks", "ui-asr", "ui-kit"]},
+            {"name": "core-integration", "parts": ["library-asr", "admission-stress", "baseline-pipeline", "integration"]},
+        ]
+        core_artifacts = {
+            "checks-ui": full_win["ui-asr"],
+            "core-integration": [
+                *full_win["library-asr"], *full_win["admission-stress"],
+                *full_win["baseline-pipeline"], *full_win["integration"],
+            ],
+        }
+        verify_shards(core_artifacts, "windows", core_entries, full_run=True)
+        full_7_entries = [{"name": part, "parts": [part]} for part in (
+            "library-asr", "ui-asr", "admission-stress", "baseline-pipeline",
+            "checks", "integration", "ui-kit",
+        )]
+        verify_shards(full_win, "windows", full_7_entries, full_run=True)
+        for drop in ("library-asr", "ui-asr", "admission-stress", "baseline-pipeline",
+                     "checks", "integration", "ui-kit"):
+            with self.subTest(job="windows-full", drop=drop):
+                reduced_entries = [
+                    {"name": e["name"], "parts": [p for p in e["parts"] if p != drop]}
+                    for e in core_entries
+                ]
+                with self.assertRaisesRegex(ValueError, f"missing required full-run Windows part.*{drop}"):
+                    verify_shards(core_artifacts, "windows", reduced_entries, full_run=True)
+
+        full_linux = shard_reports("linux")
+        all_linux = ["stable-asr", "dev-asr", "baseline"]
+        verify_shards(full_linux, "linux", all_linux, full_run=True)
+        for drop in all_linux:
+            with self.subTest(job="linux-full", drop=drop):
+                subset = [s for s in all_linux if s != drop]
+                with self.assertRaisesRegex(ValueError, f"missing required full-run Linux part.*{drop}"):
+                    verify_shards({s: full_linux[s] for s in subset}, "linux", subset, full_run=True)
+
+        ui_entries = [{"name": "checks-ui", "parts": ["checks", "ui-asr", "ui-kit"]}]
+        verify_shards({"checks-ui": full_win["ui-asr"]}, "windows", ui_entries, require_minimum=True)
+        for drop in ("checks", "ui-asr", "ui-kit"):
+            with self.subTest(job="windows-reduced", drop=drop):
+                reduced_entries = [{"name": "checks-ui", "parts": [p for p in ui_entries[0]["parts"] if p != drop]}]
+                with self.assertRaisesRegex(ValueError, f"missing required reduced-run Windows part.*{drop}"):
+                    verify_shards({"checks-ui": full_win["ui-asr"]}, "windows", reduced_entries, require_minimum=True)
+
+        ui_linux = ["dev-asr", "baseline"]
+        verify_shards({s: full_linux[s] for s in ui_linux}, "linux", ui_linux, require_minimum=True)
+        for drop in ui_linux:
+            with self.subTest(job="linux-reduced", drop=drop):
+                subset = [s for s in ui_linux if s != drop]
+                with self.assertRaisesRegex(ValueError, f"missing required reduced-run Linux part.*{drop}"):
+                    verify_shards({s: full_linux[s] for s in subset}, "linux", subset, require_minimum=True)
+
+    def test_windows_integration_fingerprints(self):
+        for name, args in (
+            ("sync", ["--locked", "-p", "sidenote-sync", "--lib", "--", "worker::tests::"]),
+            ("integration", ["--locked", "--features", "dev,asr-runtime", "-p", "sidenote",
+                             "--test", "idle_cpu", "--test", "relay_preview", "--test", "meeting_delete_storage",
+                             "--test", "meeting_delete_visibility", "--test", "fs_notify_contract"]),
+        ):
+            with self.subTest(command=name):
+                key = ["sidenote", "lib", name]
+                report = dict(command=name, args=args, status=0, expected=[key], suites=[suite(key, ["unit::ok"])])
+                verify_shard_arguments(report, "windows")
+                bad = dict(report, args=[*args, "extra"])
+                with self.assertRaisesRegex(ValueError, "arguments differ"):
+                    verify_shard_arguments(bad, "windows")
+
     def test_missing_windows_shard(self):
         shards = shard_reports("windows")
         del shards["ui-asr"]

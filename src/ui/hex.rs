@@ -1063,7 +1063,7 @@ impl State {
                 self.hex.settings_status_at = Some(Instant::now());
                 self.hex_observed_event(result);
                 if matches!(self.hex.status, Some(Ok(_)))
-                    && self.more_menu.as_deref() == Some(super::list::NEW_MENU)
+                    && self.more_menu.as_deref() == Some(super::list::TITLE_MENU)
                 {
                     self.probe_annotation_recording();
                 }

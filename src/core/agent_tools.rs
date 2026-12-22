@@ -32,9 +32,25 @@ struct Catalog {
     overrides_changed: StoreChange,
     local_device: String,
 }
+thread_local! { static CATALOG_LOADS: Cell<u64> = const { Cell::new(0) }; }
+thread_local! { static GET_MEETING_LOADS: Cell<u64> = const { Cell::new(0) }; }
+/// Total number of full catalogs loaded on this thread.
+pub fn catalog_loads() -> u64 {
+    CATALOG_LOADS.get()
+}
+
+/// Total number of meetings get_meeting has loaded directly on this thread.
+pub fn get_meeting_loads() -> u64 {
+    GET_MEETING_LOADS.get()
+}
+
 impl Catalog {
     fn load() -> Result<Self, String> {
-        let (meetings, mut warnings) = scan();
+        CATALOG_LOADS.set(catalog_loads() + 1);
+        let (meetings, warnings) = scan();
+        Self::from_meetings(meetings, warnings)
+    }
+    fn from_meetings(meetings: Vec<Meeting>, mut warnings: Vec<String>) -> Result<Self, String> {
         let store = TaskStore::default();
         let projects = read(store.load_projects())?;
         let mut ticks = HashMap::new();
@@ -726,6 +742,33 @@ fn not_suppressed(id: &str) -> ToolResult<bool> {
     let suppressed = meeting_delete::suppressed_ids(&state_dir())
         .map_err(|_| ToolError::new("Could not read merged app state. Check folder permissions and incomplete or corrupt local journals, then retry."))?;
     Ok(!suppressed.contains(id))
+}
+
+/// Loads one unmerged local or peer meeting when scan-independent folder lookup can find it.
+/// Any uncertain case returns None so the caller can use the exact catalog path.
+fn scoped_meeting(id: &str) -> Option<Meeting> {
+    if meeting_delete::suppressed_ids(&state_dir())
+        .ok()?
+        .contains(id)
+    {
+        return None;
+    }
+    let parts = super::meeting_parts::list(&state_dir()).ok()?;
+    if parts
+        .iter()
+        .any(|s| s.id == id || s.parts.iter().any(|p| p.id == id))
+    {
+        return None;
+    }
+    let folder = meeting_folder(id)?;
+    let peers = peers_dir();
+    let device = folder
+        .parent()
+        .filter(|parent| parent.parent() == Some(peers.as_path()))
+        .and_then(|parent| parent.file_name())
+        .map(|name| name.to_string_lossy().into_owned());
+    GET_MEETING_LOADS.set(get_meeting_loads() + 1);
+    super::meetings::load_scanned(&state_dir(), &folder, device.is_none(), device.as_deref())
 }
 
 /// Newest modification time across the files that make up one meeting's content.
@@ -1733,8 +1776,20 @@ fn meeting_data(a: &meetings_tools::GetMeeting, access: &Access) -> ToolResult<B
             })
         })?);
     }
-    let catalog = Catalog::load()?;
-    let authorized = authorize(access, &catalog)?;
+    let scoped = scoped_meeting(&a.id).and_then(|meeting| {
+        let catalog = Catalog::from_meetings(vec![meeting], Vec::new()).ok()?;
+        let authorized = authorize(access, &catalog).ok().flatten();
+        let allowed = authorized.as_ref().is_some_and(|auth| auth.meeting(&a.id));
+        allowed.then_some((catalog, authorized))
+    });
+    let (catalog, authorized) = match scoped {
+        Some(scoped) => scoped,
+        None => {
+            let catalog = Catalog::load()?;
+            let authorized = authorize(access, &catalog)?;
+            (catalog, authorized)
+        }
+    };
     let m = catalog
         .meetings
         .iter()

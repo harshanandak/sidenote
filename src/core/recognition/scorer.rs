@@ -1,7 +1,7 @@
 //! Non-additive max-primary scorer and fuzzy duplicate-person detector (suggestion-only in 2b).
 use super::{
     ActionBand, DecisionKind, MergeSuggestion, ParticipantSignal, ScoredSuggestion, SignalContext,
-    SignalKind,
+    SignalKind, denylists,
 };
 use crate::core::{
     Meeting,
@@ -39,7 +39,7 @@ impl CatalogIndex {
             if reg.data.active
                 && let Some((pid, _)) = tail.split_once(':')
             {
-                let norm = reg.data.address_norm.to_ascii_lowercase();
+                let norm = denylists::email_match_key(&reg.data.address_norm);
                 by_email.entry(norm).or_default().insert(canon(pid));
             }
         }
@@ -66,7 +66,7 @@ impl CatalogIndex {
             return (Some(graph.resolve_person_id(pid).0), false);
         }
         if let Some(email) = &sig.candidate_email
-            && let Some(pids) = self.by_email.get(&email.to_ascii_lowercase())
+            && let Some(pids) = self.by_email.get(&denylists::email_match_key(email))
         {
             return (
                 (pids.len() == 1).then(|| pids.first().cloned()).flatten(),

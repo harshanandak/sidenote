@@ -991,16 +991,19 @@ fn enqueue_with_override(
             .map(|j| j.routing_fallbacks.clone())
             .unwrap_or_default();
     }
-    if !recovery && let Some(previous) = previous.filter(|job| job.helper.is_some()) {
-        next.helper = previous.helper;
-        next.model = previous.model;
+    if !recovery && let Some(prior) = previous.as_ref().filter(|job| job.helper.is_some()) {
+        next.helper = prior.helper;
+        next.model.clone_from(&prior.model);
     }
     let generation = Generation::new()?;
     next.generation = Some(generation.clone());
     store_io::write(&job_path(root, id), &next)?;
     if short_override && let Err(error) = core::recording_guard::keep_in(root, id) {
         if read(root, id)?.is_some_and(|job| job.generation.as_ref() == Some(&generation)) {
-            fs::remove_file(job_path(root, id))?;
+            match previous.as_ref() {
+                Some(prior) => store_io::write(&job_path(root, id), prior)?,
+                None => fs::remove_file(job_path(root, id))?,
+            }
         }
         return Err(error);
     }

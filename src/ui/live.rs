@@ -2006,7 +2006,6 @@ fn live_transcript(s: &State, live: &Live, p: Palette) -> El {
 /// Reads everything it needs from `s` before locking the feed: the meeting's state locks it too.
 fn transcript_section(s: &State, live: &Live, p: Palette) -> El {
     let region_height = transcript_height(s);
-    let meeting_scoped = s.ask_current_live() || s.ask_meeting_id().is_some();
     let stopped = live.phase == Phase::Making || s.hex_stop_pending();
     let mut feed = live.feed.lock().unwrap_or_else(|e| e.into_inner());
     let (kind, region_label, content) = if let Some(error) = &live.transcript_error {
@@ -2135,11 +2134,7 @@ fn transcript_section(s: &State, live: &Live, p: Palette) -> El {
     if kind == TranscriptBody::Rows {
         let (words, speakers, minutes) = transcript_stats(&mut feed, live.recording_id);
         surface
-            .child(meeting::transcript_intro(
-                (words, speakers, minutes),
-                meeting_scoped,
-                p,
-            ))
+            .child(meeting::transcript_intro((words, speakers, minutes), p))
             .child(body)
     } else {
         surface.child(body)
@@ -2322,12 +2317,21 @@ fn notes_view(s: &State, k: &Kit, p: Palette, narrow: bool, more: Option<El>) ->
         }
         _ => notes_min_h,
     };
+    let listening = matches!(
+        RecordingStatus::for_live(s, s.live.as_ref()),
+        RecordingStatus::Starting | RecordingStatus::Recording
+    );
+    let placeholder = if listening {
+        "\u{2009}Write here, or just talk"
+    } else {
+        "\u{2009}Write notes\u{2026}"
+    };
     let field = rune::text_input(&s.live_notes, roles::READ.style())
         .key("live-notes-input")
         .w_full()
         .min_h(notes_h)
         .color(p.body)
-        .placeholder("\u{2009}Write notes\u{2026}", p.faint)
+        .placeholder(placeholder, p.faint)
         .caret(p.ink, k.selection())
         .label("Your notes");
     let field = if s.updates.applying || s.live_delete_running() {
@@ -2881,14 +2885,14 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
                 || s.ask_settings.scope_open
                 || s.runner_open))
     {
-        pane = pane.child(bar(s, k, p, layer).pr(meeting_frame.rail_slot()));
+        pane = pane.child(bar(s, k, p, layer).pr(meeting_frame.rail_slot(false)));
         if let Some(pill) = generate_pill(s, p) {
             pane = pane.child(
                 col()
                     .key("live-generate-pill")
                     .pin(Some(0.0), None, Some(0.0), Some(0.0))
                     .items_center()
-                    .pr(meeting_frame.rail_slot())
+                    .pr(meeting_frame.rail_slot(false))
                     .pb(GENERATE_BOTTOM)
                     .child(pill),
             );
@@ -4045,6 +4049,127 @@ mod writer_tests {
             "an unreadable meeting-parts folder must not cancel the wait"
         );
     }
+
+    #[test]
+    fn empty_editor_placeholder_matches_benchmark() {
+        use super::super::view;
+        for (phase, start_failed, evidenced, expected) in [
+            (
+                Phase::Starting,
+                false,
+                false,
+                "\u{2009}Write here, or just talk",
+            ),
+            (
+                Phase::Recording,
+                false,
+                true,
+                "\u{2009}Write here, or just talk",
+            ),
+            (Phase::Paused, false, false, "\u{2009}Write notes\u{2026}"),
+            (Phase::Starting, true, false, "\u{2009}Write notes\u{2026}"),
+        ] {
+            let (_root, mut state) = close_fixture();
+            state.live_notes = TextEdit::new("");
+            state.live_open = true;
+            if let Some(live) = state.live.as_mut() {
+                live.phase = phase;
+                live.scene = false;
+                live.start_failed = start_failed;
+                if evidenced {
+                    let mut feed = live.feed.lock().unwrap();
+                    feed.lines = vec![LiveLine {
+                        seconds: 1,
+                        you: true,
+                        speaker: None,
+                        text: "Listening".into(),
+                    }];
+                    feed.last_words = Some(Instant::now());
+                }
+            }
+            let mut rt = rune::Runtime::new(state, view, (1280.0, 900.0), rune::Env::default());
+            rt.settle_all();
+            rt.frame(0.0);
+            let tree = rt.accessibility_tree();
+            let placeholder = tree
+                .nodes
+                .iter()
+                .find(|(_, node)| node.author_id() == Some("live-notes-input"))
+                .and_then(|(_, node)| node.placeholder());
+            assert_eq!(
+                placeholder,
+                Some(expected),
+                "{phase:?} failed={start_failed}"
+            );
+        }
+    }
+
+    #[test]
+    fn start_failure_keeps_unsaved_text_without_recording_state() {
+        use super::super::view;
+        use sidenote::core::meeting_parts::Meeting;
+        let (_root, mut state) = close_fixture();
+        let draft = "Notes written before microphone error";
+        state.live_notes = TextEdit::new(draft);
+        state.live_open = true;
+        let meeting = Meeting {
+            id: "1890000000000-42".into(),
+            pending_start_ms: Some(123),
+            ..Default::default()
+        };
+        if let Some(live) = state.live.as_mut() {
+            live.phase = Phase::Starting;
+            live.scene = false;
+            live.saved.clear();
+            live.session = Some(meeting);
+        }
+        let reason = "No microphone found";
+        state.hex_retire_start(reason);
+        let mut rt = rune::Runtime::new(state, view, (1280.0, 900.0), rune::Env::default());
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(rt.state.on_live());
+        assert_eq!(rt.state.live_notes.text, draft);
+        assert_eq!(rt.state.hex.error, Some(reason));
+        assert_eq!(
+            RecordingStatus::for_live(&rt.state, rt.state.live.as_ref()),
+            RecordingStatus::StartFailed
+        );
+        assert_eq!(
+            derive(&rt.state, Some("1890000000000-42")).state,
+            MeetingState::Idle
+        );
+        assert!(rt.find("meeting-pause").is_none());
+        assert!(rt.find("recording-pill-time").is_none());
+    }
+
+    #[test]
+    fn ctrl_n_twice_and_while_recording_keeps_active_live() {
+        use super::super::{nav, view};
+        for phase in [Phase::Starting, Phase::Recording] {
+            let (_root, mut state) = close_fixture();
+            crate::ui::updates::settings_fixture(&mut state);
+            let draft = "Keep this active recording";
+            state.live_notes = TextEdit::new(draft);
+            state.live_open = true;
+            if let Some(live) = state.live.as_mut() {
+                live.phase = phase;
+                live.scene = false;
+            }
+            let before_id = state.live.as_ref().map(|live| live.recording_id);
+            let mut rt = rune::Runtime::new(state, view, (1280.0, 900.0), rune::Env::default());
+            rt.settle_all();
+            rt.frame(0.0);
+            rt.update(nav::start_meeting_key);
+            assert_eq!(
+                rt.state.live.as_ref().map(|live| live.recording_id),
+                before_id
+            );
+            assert_eq!(rt.state.live.as_ref().map(|live| live.phase), Some(phase));
+            assert_eq!(rt.state.live_notes.text, draft);
+            assert!(rt.state.toast.is_some());
+        }
+    }
 }
 
 #[cfg(test)]
@@ -4073,5 +4198,5 @@ pub(super) fn paused_live_id(s: &State) -> Option<String> {
 }
 pub(super) use recording_control::{
     RecordingStatus, generate_pill, generate_pill_in_stack, generate_pill_shown,
-    live_ask_bar_mounted, live_status_line, parts_control, recording_note, status as parts_status,
+    live_ask_bar_mounted, live_status_line, parts_control, status as parts_status,
 };
