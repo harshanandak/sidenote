@@ -1652,7 +1652,7 @@ pub(in crate::ui) fn tab_bar(s: &State, p: Palette, page: Page, selected: usize)
         .flex_wrap()
         .focus_group();
     for (tab, name) in names.iter().enumerate() {
-        if !tab_visible(s, page, tab) {
+        if !tab_visible(s, page, tab) && tab != selected {
             continue;
         }
         let selected = tab == selected;
@@ -1762,7 +1762,7 @@ fn feature_description(feat: AppFeature) -> &'static str {
 }
 
 fn daily_check_needs_memory(s: &State, k: &Kit, p: Palette) -> El {
-    let switch = Switch::new(s.config.features.enabled(AppFeature::DailyCheck))
+    let switch = Switch::new(s.config.features.daily_check)
         .label("Daily check")
         .hide_label()
         .on_toggle(move |s: &mut State| s.toggle_feature(AppFeature::DailyCheck))
@@ -6287,6 +6287,92 @@ pub(in crate::ui) mod tests {
             "feature-Memory"
         );
         assert!(rt_off.state.config.features.daily_check);
+    }
+
+    #[test]
+    fn daily_check_switch_with_memory_off_reflects_and_toggles_saved_value() {
+        crate::test_paths::isolate();
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(
+            root.path().join("config.json"),
+            r#"{"version":1,"features":{"memory":false,"daily_check":true},"notes":{}}"#,
+        )
+        .unwrap();
+        let mut state = State::new();
+        state.store.root = root.path().to_path_buf();
+        state.config = sidenote::core::Config::load_in(root.path()).unwrap();
+        state.hex_open = true;
+        navigate(&mut state, Page::Meetings, 2);
+        let mut rt = settings_runtime(state, (1280.0, 900.0));
+        let switch_toggled = |rt: &rune::Runtime<State>| {
+            rt.accessibility_tree()
+                .nodes
+                .iter()
+                .find(|(_, node)| {
+                    node.role() == rune::rune_a11y::Role::Switch
+                        && node.label() == Some("Daily check")
+                })
+                .and_then(|(_, node)| node.toggled())
+        };
+        let daily_tab_selected = |rt: &rune::Runtime<State>| {
+            rt.accessibility_tree().nodes.iter().any(|(_, node)| {
+                node.role() == rune::rune_a11y::Role::Tab
+                    && node.label() == Some("Daily check")
+                    && node.is_selected() == Some(true)
+            })
+        };
+        let tap_switch = |rt: &mut rune::Runtime<State>| {
+            let rect = rt
+                .elements()
+                .into_iter()
+                .find(|el| el.role == "switch" && el.label.as_deref() == Some("Daily check"))
+                .unwrap_or_else(|| panic!("missing Daily check switch"))
+                .rect;
+            let x = rect[0] + rect[2] / 2.0;
+            let y = rect[1] + rect[3] / 2.0;
+            rt.pointer_move(x, y);
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(0.2);
+        };
+
+        assert_eq!(
+            switch_toggled(&rt),
+            Some(rune::rune_a11y::Toggled::True),
+            "switch should show saved daily_check=true even when Memory is off"
+        );
+        assert!(daily_tab_selected(&rt));
+
+        tap_switch(&mut rt);
+        assert!(!rt.state.config.features.daily_check);
+        assert!(
+            !sidenote::core::Config::load_in(root.path())
+                .unwrap()
+                .features
+                .daily_check
+        );
+        assert_eq!(
+            switch_toggled(&rt),
+            Some(rune::rune_a11y::Toggled::False),
+            "switch should show Off after toggling saved daily_check to false"
+        );
+        assert!(rt.find("daily-check-memory-notice").is_some());
+        assert!(daily_tab_selected(&rt));
+
+        tap_switch(&mut rt);
+        assert!(rt.state.config.features.daily_check);
+        assert!(
+            sidenote::core::Config::load_in(root.path())
+                .unwrap()
+                .features
+                .daily_check
+        );
+        assert_eq!(
+            switch_toggled(&rt),
+            Some(rune::rune_a11y::Toggled::True),
+            "pressing again should restore saved daily_check=true and show On"
+        );
+        assert!(daily_tab_selected(&rt));
     }
 
     #[test]
