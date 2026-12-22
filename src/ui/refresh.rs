@@ -544,7 +544,7 @@ fn retain_catalog_in(
             incoming.push(old.clone());
         }
     }
-    incoming.sort_by(|a, b| b.started.cmp(&a.started).then(b.id.cmp(&a.id)));
+    incoming.sort_by(core::Meeting::cmp_newest_first);
     true
 }
 #[derive(Default, PartialEq, Eq)]
