@@ -335,7 +335,7 @@ fn play_mark(p: Palette, height: f32) -> El {
         .child(
             icon(&PLAY_MARK, GLYPH_SIZE)
                 .key(PLAY_MARK.name)
-                .color(p.accent)
+                .color(p.ink)
                 .absolute(GLYPH_OFFSET, GLYPH_OFFSET),
         )
         .absolute(LEADING, (height - MARK_SIZE) / 2.0)
@@ -507,7 +507,7 @@ mod tests {
         CAPSULE_HEIGHT, LINE, PAUSE_BARS, PLAY_MARK, SAMPLE_WIDTH, TimeTap, WAVE_FRAMES, logo, view,
     };
     use crate::ui::{State, live::RecordingStatus, theme};
-    use rune::{Cx, Env, Runtime, text::TextSystem};
+    use rune::{Cx, Env, Runtime, row, text::TextSystem};
 
     #[test]
     fn paused_line_is_straight_from_x3_to_the_tip() {
@@ -547,23 +547,23 @@ mod tests {
     fn capsule_keeps_one_size_across_states_and_resume_label() {
         fn recording_view(_: &State, _: &mut Cx<State>) -> super::El {
             let p = theme::palette(false);
-            view(
+            row().items_start().child(view(
                 p,
                 RecordingStatus::Recording,
                 "12:40".into(),
                 logo(p, false, RecordingStatus::Recording),
                 TimeTap::KeepFocus,
-            )
+            ))
         }
         fn paused_view(_: &State, _: &mut Cx<State>) -> super::El {
             let p = theme::palette(false);
-            view(
+            row().items_start().child(view(
                 p,
                 RecordingStatus::Paused,
                 "12:40".into(),
                 logo(p, true, RecordingStatus::Paused),
                 TimeTap::KeepFocus,
-            )
+            ))
         }
         let mut sizes = Vec::new();
         for (paused, view_fn) in [
