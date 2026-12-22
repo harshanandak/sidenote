@@ -1900,8 +1900,8 @@ fn ask_context_label(s: &State) -> String {
         s.companies
             .selected
             .as_ref()
-            .and_then(|id| s.companies.data.catalog.records.get(id))
-            .map(|c| c.name.trim())
+            .and_then(|id| s.orgs.orgs.get(&s.orgs.resolve_org_id(id).0))
+            .map(|org| org.data.name.trim())
             .filter(|name| !name.is_empty())
             .map(|name| format!("Ask about {name}"))
             .unwrap_or_else(|| "Ask about this company".into())
