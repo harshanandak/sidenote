@@ -336,7 +336,7 @@ fn agents_group(s: &State, p: Palette) -> El {
             title = title.child(
                 roles::META
                     .medium()
-                    .line("Default", p.accent)
+                    .line("Default", p.ink)
                     .px(Space::X6)
                     .py(Space::X1)
                     .radius(Radius::SWITCH)
@@ -473,7 +473,7 @@ mod tests {
                 model: None,
             },
         ];
-        s.runner_found.insert("Claude".into());
+        s.runner_found = ["Claude".into()].into();
         s.ai_notes.found = vec![(Helper::Claude, true)];
         s.ai_notes.settings = Some(NotesSettings {
             engine: "app".into(),
@@ -516,10 +516,7 @@ mod tests {
     #[test]
     fn each_agent_status_shows_expected_words() {
         let mut s = state_with_agents();
-        s.runner_found.insert("Codex".into());
-        s.runner_found.insert("OpenCode".into());
-        s.ai_notes.found.push((Helper::Codex, true));
-        s.ai_notes.found.push((Helper::OpenCode, true));
+        s.ai_notes.found = ai_notes::HELPERS.map(|helper| (helper, true)).to_vec();
 
         let rows = agent_rows(&s);
         assert_eq!(rows[0].status, AgentStatus::Installed);
