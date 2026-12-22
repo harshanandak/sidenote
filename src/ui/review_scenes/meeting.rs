@@ -289,7 +289,7 @@ mod tests {
         rt.settle_all();
         rt.frame(0.0);
         assert!(rt.find("meeting-tasks-column").is_some());
-        assert_eq!(rect("meeting-grid")[2], 1014.0);
+        assert_eq!(rt.presented("meeting-grid").unwrap().0[2], 1014.0);
         isolated_process::acknowledge_pass();
     }
 }
