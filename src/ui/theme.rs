@@ -335,9 +335,10 @@ mod classic {
     }
 }
 
+#[cfg(test)]
 type PresetConstructor = fn(bool) -> MeaningTokens;
 
-// `palette` uses the first constructor for existing renderers.
+#[cfg(test)]
 const PRESETS: [(&str, PresetConstructor); 3] =
     [("Olive", olive), ("Lime", lime), ("Rose Clay", rose_clay)];
 
@@ -513,51 +514,54 @@ fn rose_clay(dark: bool) -> MeaningTokens {
     }
 }
 
-fn light_benchmark_theme(
-    bg: &str,
-    card: &str,
-    side: &str,
-    ink: &str,
-    body: &str,
-    soft: &str,
-    faint: &str,
-    line: &str,
-    accent: &str,
-    chip: &str,
-    sel: &str,
-    sidesel: &str,
-    sideline: &str,
-) -> MeaningTokens {
+struct BenchmarkColors {
+    bg: &'static str,
+    card: &'static str,
+    raised: &'static str,
+    side: &'static str,
+    ink: &'static str,
+    body: &'static str,
+    soft: &'static str,
+    faint: &'static str,
+    line: &'static str,
+    accent: &'static str,
+    chip: &'static str,
+    sel: &'static str,
+    sidesel: &'static str,
+    sideline: &'static str,
+}
+
+fn light_benchmark_theme(c: BenchmarkColors) -> MeaningTokens {
     let base = olive(false);
-    let accent = hex(accent);
+    let accent = hex(c.accent);
     let white = hex("#ffffff");
     let page = SurfaceTokens {
-        fill: hex(bg),
+        fill: hex(c.bg),
         text: TextTokens {
-            primary: hex(ink),
-            body: hex(body),
-            secondary: hex(soft),
-            tertiary: hex(faint),
+            primary: hex(c.ink),
+            body: hex(c.body),
+            secondary: hex(c.soft),
+            tertiary: hex(c.faint),
         },
-        quiet_fill: hex(chip),
-        selected_fill: hex(sel),
-        border_subtle: hex(line),
+        quiet_fill: hex(c.chip),
+        selected_fill: hex(c.sel),
+        border_subtle: hex(c.line),
         focus_ring: accent,
         link: Some(accent),
         warning: hex("#8f5200"),
         ..base.page
     };
     let sidebar = SurfaceTokens {
-        fill: hex(side),
+        fill: hex(c.side),
         text: TextTokens {
-            primary: hex(ink),
-            body: hex(body),
-            secondary: hex(soft),
-            tertiary: hex(soft),
+            primary: hex(c.ink),
+            body: hex(c.body),
+            secondary: hex(c.soft),
+            tertiary: hex(c.soft),
         },
-        quiet_fill: hex(side),
-        selected_fill: hex(sidesel),
-        border_subtle: hex(sideline),
+        quiet_fill: hex(c.side),
+        selected_fill: hex(c.sidesel),
+        border_subtle: hex(c.sideline),
         focus_ring: accent,
         link: Some(accent),
         ..page
@@ -566,48 +570,34 @@ fn light_benchmark_theme(
         page,
         sidebar,
         page_inset: page.quiet_fill,
-        surface: hex(card),
-        floating_surface: hex(card),
+        surface: hex(c.card),
+        floating_surface: hex(c.card),
         border_strong: page.border_subtle,
         accent_solid: accent,
         accent_on: white,
         switch_track: accent,
         switch_knob: white,
-        segment_on: hex(card),
+        segment_on: hex(c.card),
         field_line: page.border_subtle,
         ..base
     }
 }
 
-fn dark_benchmark_theme(
-    bg: &str,
-    card: &str,
-    raised: &str,
-    side: &str,
-    ink: &str,
-    body: &str,
-    soft: &str,
-    faint: &str,
-    line: &str,
-    accent: &str,
-    chip: &str,
-    sidesel: &str,
-    sideline: &str,
-) -> MeaningTokens {
+fn dark_benchmark_theme(c: BenchmarkColors) -> MeaningTokens {
     let base = olive(true);
-    let accent = hex(accent);
+    let accent = hex(c.accent);
     let ink_on_accent = hex("#14180d");
-    let line = hex(line);
+    let line = hex(c.line);
     let page = SurfaceTokens {
-        fill: hex(bg),
+        fill: hex(c.bg),
         text: TextTokens {
-            primary: hex(ink),
-            body: hex(body),
-            secondary: hex(soft),
-            tertiary: hex(faint),
+            primary: hex(c.ink),
+            body: hex(c.body),
+            secondary: hex(c.soft),
+            tertiary: hex(c.faint),
         },
-        quiet_fill: hex(chip),
-        selected_fill: hex(sidesel),
+        quiet_fill: hex(c.chip),
+        selected_fill: hex(c.sidesel),
         border_subtle: line,
         focus_ring: accent,
         link: Some(accent),
@@ -615,18 +605,18 @@ fn dark_benchmark_theme(
         ..base.page
     };
     let sidebar = SurfaceTokens {
-        fill: hex(side),
-        quiet_fill: hex(chip),
-        selected_fill: hex(sidesel),
-        border_subtle: hex(sideline),
+        fill: hex(c.side),
+        quiet_fill: hex(c.chip),
+        selected_fill: hex(c.sidesel),
+        border_subtle: hex(c.sideline),
         ..page
     };
     MeaningTokens {
         page,
         sidebar,
         page_inset: page.quiet_fill,
-        surface: hex(card),
-        floating_surface: hex(raised),
+        surface: hex(c.card),
+        floating_surface: hex(c.raised),
         border_strong: line,
         accent_solid: accent,
         accent_on: ink_on_accent,
@@ -638,31 +628,79 @@ fn dark_benchmark_theme(
 }
 
 fn olive_soft() -> MeaningTokens {
-    light_benchmark_theme(
-        "#f6f2e8", "#fffefb", "#ebe5d3", "#1f2118", "#2b2d22", "#4f5143", "#5f6152", "#ddd4bf",
-        "#55682a", "#ece6d4", "#e2dac3", "#ddd5bd", "#d9d0b9",
-    )
+    light_benchmark_theme(BenchmarkColors {
+        bg: "#f6f2e8",
+        card: "#fffefb",
+        raised: "#fffefb",
+        side: "#ebe5d3",
+        ink: "#1f2118",
+        body: "#2b2d22",
+        soft: "#4f5143",
+        faint: "#5f6152",
+        line: "#ddd4bf",
+        accent: "#55682a",
+        chip: "#ece6d4",
+        sel: "#e2dac3",
+        sidesel: "#ddd5bd",
+        sideline: "#d9d0b9",
+    })
 }
 
 fn sage() -> MeaningTokens {
-    light_benchmark_theme(
-        "#f5f4ea", "#ffffff", "#e1e8d0", "#1c2016", "#292d22", "#4b5042", "#5b6051", "#dcdfcc",
-        "#4a6320", "#eaeedd", "#e3e9d3", "#d1dbb9", "#cfd8bb",
-    )
+    light_benchmark_theme(BenchmarkColors {
+        bg: "#f5f4ea",
+        card: "#ffffff",
+        raised: "#ffffff",
+        side: "#e1e8d0",
+        ink: "#1c2016",
+        body: "#292d22",
+        soft: "#4b5042",
+        faint: "#5b6051",
+        line: "#dcdfcc",
+        accent: "#4a6320",
+        chip: "#eaeedd",
+        sel: "#e3e9d3",
+        sidesel: "#d1dbb9",
+        sideline: "#cfd8bb",
+    })
 }
 
 fn olive_layers() -> MeaningTokens {
-    dark_benchmark_theme(
-        "#12150e", "#272f1f", "#2e3724", "#20281a", "#f0f2e8", "#e0e3d3", "#b8bda7", "#a3a992",
-        "#38422d", "#b4cc62", "#2f3825", "#2d3823", "#303a26",
-    )
+    dark_benchmark_theme(BenchmarkColors {
+        bg: "#12150e",
+        card: "#272f1f",
+        raised: "#2e3724",
+        side: "#20281a",
+        ink: "#f0f2e8",
+        body: "#e0e3d3",
+        soft: "#b8bda7",
+        faint: "#a3a992",
+        line: "#38422d",
+        accent: "#b4cc62",
+        chip: "#2f3825",
+        sel: "#2d3823",
+        sidesel: "#2d3823",
+        sideline: "#303a26",
+    })
 }
 
 fn charcoal() -> MeaningTokens {
-    dark_benchmark_theme(
-        "#181916", "#2d2f29", "#34362e", "#282a24", "#f1f2ec", "#e1e2da", "#b6b9ab", "#a2a597",
-        "#3d3f37", "#b9d067", "#363830", "#34362f", "#32342d",
-    )
+    dark_benchmark_theme(BenchmarkColors {
+        bg: "#181916",
+        card: "#2d2f29",
+        raised: "#34362e",
+        side: "#282a24",
+        ink: "#f1f2ec",
+        body: "#e1e2da",
+        soft: "#b6b9ab",
+        faint: "#a2a597",
+        line: "#3d3f37",
+        accent: "#b9d067",
+        chip: "#363830",
+        sel: "#34362f",
+        sidesel: "#34362f",
+        sideline: "#32342d",
+    })
 }
 
 fn light_tokens_for(theme: LightTheme) -> MeaningTokens {
@@ -693,21 +731,17 @@ fn tokens_for(dark: bool, light_theme: LightTheme, dark_theme: DarkTheme) -> Mea
     }
 }
 
-fn default_tokens(dark: bool) -> MeaningTokens {
-    let [(_, default), ..] = PRESETS;
-    default(dark)
-}
-
 pub fn palette(dark: bool) -> Palette {
-    component_palette(&default_tokens(dark))
+    palette_for(dark, LightTheme::default(), DarkTheme::default())
 }
 
 pub fn palette_for(dark: bool, light_theme: LightTheme, dark_theme: DarkTheme) -> Palette {
     component_palette(&tokens_for(dark, light_theme, dark_theme))
 }
 
+#[cfg(test)]
 pub fn sidebar_palette(dark: bool, page: Palette) -> Palette {
-    component_sidebar_palette(default_tokens(dark).sidebar, page)
+    sidebar_palette_for(dark, LightTheme::default(), DarkTheme::default(), page)
 }
 
 pub fn sidebar_palette_for(

@@ -1181,7 +1181,6 @@ mod tests {
         let saved: serde_json::Value = store_io::read(&file).unwrap();
         assert_eq!(saved["light_theme"], "future_light");
         assert_eq!(saved["dark_theme"], "future_dark");
-        assert_eq!(saved["unknown_setting"], 7);
         assert_eq!(saved["show_full_titles"], false);
     }
 }

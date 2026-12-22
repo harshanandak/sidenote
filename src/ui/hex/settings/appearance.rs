@@ -70,15 +70,17 @@ pub(super) fn mode_picker(s: &State, p: Palette, system_dark: bool) -> El {
                     let preview_side =
                         sidebar_palette_for(dark, s.light_theme, s.dark_theme, preview);
                     radio_tile(
-                        key,
-                        label,
-                        index,
-                        MODES.len(),
-                        selected,
-                        preview,
-                        preview_side,
-                        84.0,
-                        p,
+                        Tile {
+                            key,
+                            label,
+                            index,
+                            total: MODES.len(),
+                            selected,
+                            preview,
+                            preview_side,
+                            height: 84.0,
+                            page: p,
+                        },
                         move |s: &mut State| select_mode(s, mode),
                     )
                 }),
@@ -97,12 +99,12 @@ pub(super) fn mode_picker(s: &State, p: Palette, system_dark: bool) -> El {
                 .wrap("Could not save the theme. Try again.", p.warn)
                 .role("alert")
         }));
-    let light_section = theme_group(
-        "sidenote-light-theme",
-        "sidenote-light-theme-options",
-        "When it is light",
-        "Light theme",
-        LIGHT_THEMES
+    let light_section = theme_group(ThemeGroup {
+        section_key: "sidenote-light-theme",
+        group_key: "sidenote-light-theme-options",
+        heading: "When it is light",
+        group_label: "Light theme",
+        options: LIGHT_THEMES
             .into_iter()
             .map(|(theme, key, label)| {
                 let preview = palette_for(false, theme, s.dark_theme);
@@ -110,16 +112,16 @@ pub(super) fn mode_picker(s: &State, p: Palette, system_dark: bool) -> El {
                 (theme, key, label, preview, preview_side)
             })
             .collect(),
-        s.light_theme,
-        p,
-        select_light_theme,
-    );
-    let dark_section = theme_group(
-        "sidenote-dark-theme",
-        "sidenote-dark-theme-options",
-        "When it is dark",
-        "Dark theme",
-        DARK_THEMES
+        current: s.light_theme,
+        page: p,
+        on_select: select_light_theme,
+    });
+    let dark_section = theme_group(ThemeGroup {
+        section_key: "sidenote-dark-theme",
+        group_key: "sidenote-dark-theme-options",
+        heading: "When it is dark",
+        group_label: "Dark theme",
+        options: DARK_THEMES
             .into_iter()
             .map(|(theme, key, label)| {
                 let preview = palette_for(true, s.light_theme, theme);
@@ -127,10 +129,10 @@ pub(super) fn mode_picker(s: &State, p: Palette, system_dark: bool) -> El {
                 (theme, key, label, preview, preview_side)
             })
             .collect(),
-        s.dark_theme,
-        p,
-        select_dark_theme,
-    );
+        current: s.dark_theme,
+        page: p,
+        on_select: select_dark_theme,
+    });
     col()
         .w_full()
         .min_w(0.0)
@@ -144,8 +146,7 @@ pub(super) fn mode_picker(s: &State, p: Palette, system_dark: bool) -> El {
         }))
 }
 
-#[allow(clippy::too_many_arguments)]
-fn theme_group<T: Copy + Eq + 'static>(
+struct ThemeGroup<T> {
     section_key: &'static str,
     group_key: &'static str,
     heading: &'static str,
@@ -154,48 +155,9 @@ fn theme_group<T: Copy + Eq + 'static>(
     current: T,
     page: Palette,
     on_select: fn(&mut State, T),
-) -> El {
-    let total = options.len();
-    let control = row()
-        .key(group_key)
-        .role("radiogroup")
-        .label(group_label)
-        .focus_group()
-        .w_full()
-        .equal_columns(total)
-        .gap(12.0)
-        .px(4.0)
-        .py(14.0)
-        .border_sides([1.0, 0.0, 0.0, 0.0], page.line)
-        .children(options.into_iter().enumerate().map(
-            |(index, (theme, key, label, preview, preview_side))| {
-                let selected = current == theme;
-                radio_tile(
-                    key,
-                    label,
-                    index,
-                    total,
-                    selected,
-                    preview,
-                    preview_side,
-                    60.0,
-                    page,
-                    move |s: &mut State| on_select(s, theme),
-                )
-            },
-        ));
-    col()
-        .key(section_key)
-        .w_full()
-        .min_w(0.0)
-        .mt(16.0)
-        .gap(6.0)
-        .child(roles::CONTROL.bold().line(heading, page.soft).ml(4.0))
-        .child(control)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn radio_tile(
+struct Tile {
     key: &'static str,
     label: &'static str,
     index: usize,
@@ -205,31 +167,79 @@ fn radio_tile(
     preview_side: Palette,
     height: f32,
     page: Palette,
-    on_pick: impl Fn(&mut State) + Clone + 'static,
-) -> El {
+}
+
+fn theme_group<T: Copy + Eq + 'static>(group: ThemeGroup<T>) -> El {
+    let total = group.options.len();
+    let on_select = group.on_select;
+    let control = row()
+        .key(group.group_key)
+        .role("radiogroup")
+        .label(group.group_label)
+        .focus_group()
+        .w_full()
+        .equal_columns(total)
+        .gap(12.0)
+        .px(4.0)
+        .py(14.0)
+        .border_sides([1.0, 0.0, 0.0, 0.0], group.page.line)
+        .children(group.options.into_iter().enumerate().map(
+            |(index, (theme, key, label, preview, preview_side))| {
+                radio_tile(
+                    Tile {
+                        key,
+                        label,
+                        index,
+                        total,
+                        selected: group.current == theme,
+                        preview,
+                        preview_side,
+                        height: 60.0,
+                        page: group.page,
+                    },
+                    move |s: &mut State| on_select(s, theme),
+                )
+            },
+        ));
+    col()
+        .key(group.section_key)
+        .w_full()
+        .min_w(0.0)
+        .mt(16.0)
+        .gap(6.0)
+        .child(
+            roles::CONTROL
+                .bold()
+                .line(group.heading, group.page.soft)
+                .ml(4.0),
+        )
+        .child(control)
+}
+
+fn radio_tile(tile: Tile, on_pick: impl Fn(&mut State) + Clone + 'static) -> El {
     let on_enter = on_pick.clone();
     col()
-        .key(key)
+        .key(tile.key)
         .role("radio")
-        .label(label)
-        .position_in_set(index + 1, total)
+        .label(tile.label)
+        .position_in_set(tile.index + 1, tile.total)
         .focusable(true)
-        .focus_selected(selected)
-        .focus_ring(2.0, 1.0, page.accent)
+        .focus_selected(tile.selected)
+        .focus_ring(2.0, 1.0, tile.page.accent)
         .cursor(rune::Cursor::Pointer)
         .items_center()
         .gap(6.0)
         .child(mode_preview(
-            key,
-            preview,
-            preview_side,
-            height,
-            selected,
-            page,
+            tile.key,
+            tile.preview,
+            tile.preview_side,
+            tile.height,
+            tile.selected,
+            tile.page,
         ))
         .child(
             roles::CONTROL
-                .line(label, page.ink)
+                .line(tile.label, tile.page.ink)
                 .key("label")
                 .a11y_hidden(),
         )
