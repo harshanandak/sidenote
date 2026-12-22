@@ -5,7 +5,7 @@ use super::{
     theme::Palette,
     widgets::{home_page_shell, home_screen_header, link, notice_bar, state::empty_state},
 };
-use chrono::{DateTime, Datelike, Local, NaiveDate, Timelike};
+use chrono::{DateTime, Datelike, Local, NaiveDate, Timelike, Utc};
 use rune::{Color, El, col, el, row, text};
 use rune_kit::Kit;
 #[cfg(test)]
@@ -13,7 +13,7 @@ use sidenote::core::Teams;
 use sidenote::core::{
     Meeting, TaskItem, TaskStatus, UNSORTED,
     home_rows::{self, BRIEF_ROWS, BriefItem},
-    memory::{RecordStatus, RecordType},
+    memory::{MemoryRecord, RecordStatus, RecordType},
     people,
 };
 use std::collections::HashSet;
@@ -558,17 +558,30 @@ fn short_due_label(task: &TaskItem, today: NaiveDate) -> Option<(String, bool)> 
     }
 }
 
-fn memory_record_date(updated_at: &str) -> Option<NaiveDate> {
+fn parse_memory_instant(updated_at: &str) -> Option<DateTime<Utc>> {
     let trimmed = updated_at.trim();
     if trimmed.is_empty() {
         return None;
     }
-    if let Ok(dt) = DateTime::parse_from_rfc3339(trimmed) {
+    DateTime::parse_from_rfc3339(trimmed)
+        .ok()
+        .map(|dt| dt.with_timezone(&Utc))
+}
+
+fn memory_record_date(updated_at: &str) -> Option<NaiveDate> {
+    if let Some(dt) = parse_memory_instant(updated_at) {
         return Some(dt.with_timezone(&Local).date_naive());
     }
-    trimmed
+    updated_at
+        .trim()
         .get(..10)
         .and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok())
+}
+
+fn compare_memory_recency(a: &MemoryRecord, b: &MemoryRecord) -> std::cmp::Ordering {
+    parse_memory_instant(&a.updated_at)
+        .cmp(&parse_memory_instant(&b.updated_at))
+        .then_with(|| a.id.cmp(&b.id))
 }
 
 /// Picks a project's Home line in priority order: overdue task, active question,
@@ -609,11 +622,7 @@ fn project_update(
                         .is_some_and(|proj| proj.eq_ignore_ascii_case(project_name))
                     && r.text.as_deref().is_some_and(|t| !t.trim().is_empty())
             })
-            .max_by(|a, b| {
-                a.updated_at
-                    .cmp(&b.updated_at)
-                    .then_with(|| a.id.cmp(&b.id))
-            })
+            .max_by(|a, b| compare_memory_recency(a, b))
         && let Some(text) = rec.text.as_deref().map(str::trim).filter(|t| !t.is_empty())
     {
         return Some((1, text.to_string()));
@@ -633,11 +642,7 @@ fn project_update(
                     && memory_record_date(&r.updated_at)
                         .is_some_and(|d| d >= yesterday && d <= today)
             })
-            .max_by(|a, b| {
-                a.updated_at
-                    .cmp(&b.updated_at)
-                    .then_with(|| a.id.cmp(&b.id))
-            })
+            .max_by(|a, b| compare_memory_recency(a, b))
         && let Some(text) = rec.text.as_deref().map(str::trim).filter(|t| !t.is_empty())
     {
         return Some((2, text.to_string()));
@@ -742,6 +747,11 @@ fn active_projects(
     Some(section)
 }
 
+fn open_teams(s: &mut State) {
+    s.open_people();
+    s.people.teams_open = true;
+}
+
 fn teams_section(s: &State, today: NaiveDate, future: &HashSet<&str>, p: Palette) -> Option<El> {
     if !s.config.features.people || s.tasks.teams.teams.is_empty() {
         return None;
@@ -784,10 +794,7 @@ fn teams_section(s: &State, today: NaiveDate, future: &HashSet<&str>, p: Palette
         "Teams",
         format!("All {total}"),
         "home-all-teams",
-        |s: &mut State| {
-            s.open_people();
-            s.people.teams_open = true;
-        },
+        open_teams,
         p,
     );
     for (team, task) in rows {
@@ -796,7 +803,6 @@ fn teams_section(s: &State, today: NaiveDate, future: &HashSet<&str>, p: Palette
         } else {
             team.id.clone()
         };
-        let team_id = (!team.id.is_empty()).then(|| team.id.clone());
         let meta = short_due_label(task, today)
             .map(|(label, is_late)| (label, if is_late { p.warn } else { p.faint }));
         let row_el = right_row(
@@ -808,14 +814,7 @@ fn teams_section(s: &State, today: NaiveDate, future: &HashSet<&str>, p: Palette
                 detail_color: p.soft,
                 meta,
             },
-            move |s: &mut State| {
-                if let Some(id) = team_id.clone() {
-                    s.open_team_detail(Some(id));
-                } else {
-                    s.open_people();
-                    s.people.teams_open = true;
-                }
-            },
+            open_teams,
             p,
         );
         section = section.child(row_el);
@@ -848,11 +847,7 @@ fn memory_section(s: &State, today: NaiveDate, p: Palette) -> Option<El> {
     if rows.is_empty() {
         return None;
     }
-    rows.sort_by(|a, b| {
-        b.updated_at
-            .cmp(&a.updated_at)
-            .then_with(|| b.id.cmp(&a.id))
-    });
+    rows.sort_by(|a, b| compare_memory_recency(b, a));
     rows.truncate(RIGHT_SECTION_CAP);
     let mut section = right_section(
         "home-new-memory",
@@ -3787,6 +3782,209 @@ mod tests {
                 "{quiet} must stay off home-right-col"
             );
         }
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn memory_recency_orders_instants_and_unparseable_values() {
+        let earlier_instant_later_text = memory_record(
+            "z-earlier",
+            RecordType::Decision,
+            "earlier",
+            None,
+            "2026-11-25T10:00:00+02:00",
+        );
+        let later_instant_earlier_text = memory_record(
+            "a-later",
+            RecordType::Decision,
+            "later",
+            None,
+            "2026-11-25T09:30:00+00:00",
+        );
+        let unparseable_a = memory_record("a-bad", RecordType::Question, "bad a", None, "nope");
+        let unparseable_b = memory_record("b-bad", RecordType::Question, "bad b", None, "");
+        let utf8_bad = memory_record("c-utf8", RecordType::Question, "bad utf8", None, "éééééé");
+
+        assert_eq!(
+            compare_memory_recency(&earlier_instant_later_text, &later_instant_earlier_text),
+            std::cmp::Ordering::Less
+        );
+        assert_eq!(
+            compare_memory_recency(&unparseable_a, &earlier_instant_later_text),
+            std::cmp::Ordering::Less
+        );
+        assert_eq!(
+            compare_memory_recency(&earlier_instant_later_text, &unparseable_a),
+            std::cmp::Ordering::Greater
+        );
+        assert_eq!(
+            compare_memory_recency(&unparseable_a, &unparseable_b),
+            std::cmp::Ordering::Less
+        );
+        assert_eq!(
+            compare_memory_recency(&utf8_bad, &earlier_instant_later_text),
+            std::cmp::Ordering::Less
+        );
+        assert_eq!(memory_record_date("2026-11-25"), Some(TODAY));
+        assert_eq!(memory_record_date("nope"), None);
+        assert_eq!(memory_record_date("éééééé"), None);
+    }
+
+    #[test]
+    fn right_column_team_row_with_id_opens_people_teams_view() {
+        if in_parent("right_column_team_row_with_id_opens_people_teams_view") {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let mut s = State::new();
+        s.config.features.people = true;
+        s.config.features.tasks = true;
+        s.meetings = vec![meeting(root.path(), TODAY, r#"{"title":"Sync"}"#)];
+        let mid = s.meetings[0].id.clone();
+        s.tasks.teams.teams.push(sidenote::core::Team {
+            id: "t-1".into(),
+            name: "Operations".into(),
+            members: vec![],
+            aliases: Default::default(),
+        });
+        s.tasks.all.push(open_task(
+            &mid,
+            "Confirm launch checklist",
+            "",
+            "Operations",
+            Some(TODAY),
+        ));
+
+        let mut rt = enter_overview(s);
+        click(&mut rt, "home-team-t-1");
+        rt.update(|s, _| {
+            assert!(s.page() == Page::People);
+            assert!(s.people.teams_open);
+        });
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn right_column_ranks_memory_and_project_updates_by_instant() {
+        if in_parent("right_column_ranks_memory_and_project_updates_by_instant") {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let mut s = State::new();
+        s.config.features.projects = true;
+        s.config.features.tasks = true;
+        s.config.features.memory = true;
+        s.meetings = vec![meeting(root.path(), TODAY, r#"{"title":"Sync"}"#)];
+        s.refresh_areas();
+        wait_for_areas(&mut s);
+
+        let add_project = |s: &mut State, name: &str| {
+            s.tasks.names.push(name.into());
+            s.areas
+                .activity
+                .projects
+                .insert(sidenote::core::areas::project_id(name));
+        };
+        add_project(&mut s, "QuestionProj");
+        add_project(&mut s, "DecisionProj");
+        add_project(&mut s, "BadDateProj");
+
+        s.memory.records.push(memory_record(
+            "m-z-oldest",
+            RecordType::Decision,
+            "oldest-by-instant",
+            None,
+            "2026-11-25T10:00:00+02:00",
+        ));
+        s.memory.records.push(memory_record(
+            "m-third",
+            RecordType::Decision,
+            "third-by-instant",
+            None,
+            "2026-11-25T08:45:00+00:00",
+        ));
+        s.memory.records.push(memory_record(
+            "m-second",
+            RecordType::Decision,
+            "second-by-instant",
+            None,
+            "2026-11-25T09:30:00+00:00",
+        ));
+        s.memory.records.push(memory_record(
+            "m-first",
+            RecordType::Decision,
+            "first-by-instant",
+            None,
+            "2026-11-25T09:50:00+00:00",
+        ));
+
+        s.memory.records.push(memory_record(
+            "q-z-earlier",
+            RecordType::Question,
+            "question-earlier-instant",
+            Some("QuestionProj"),
+            "2026-11-25T10:00:00+02:00",
+        ));
+        s.memory.records.push(memory_record(
+            "q-a-later",
+            RecordType::Question,
+            "question-later-instant",
+            Some("QuestionProj"),
+            "2026-11-25T09:30:00+00:00",
+        ));
+        s.memory.records.push(memory_record(
+            "q-z-bad",
+            RecordType::Question,
+            "question-bad-date",
+            Some("QuestionProj"),
+            "not-a-date",
+        ));
+
+        s.memory.records.push(memory_record(
+            "d-z-earlier",
+            RecordType::Decision,
+            "decision-earlier-instant",
+            Some("DecisionProj"),
+            "2026-11-25T10:00:00+02:00",
+        ));
+        s.memory.records.push(memory_record(
+            "d-a-later",
+            RecordType::Decision,
+            "decision-later-instant",
+            Some("DecisionProj"),
+            "2026-11-25T09:30:00+00:00",
+        ));
+
+        s.memory.records.push(memory_record(
+            "q-only-bad",
+            RecordType::Question,
+            "only-bad-date-question",
+            Some("BadDateProj"),
+            "not-a-date",
+        ));
+
+        let rt = enter_overview(s);
+        let y_first = rt.presented("home-memory-m-first").unwrap().0[1];
+        let y_second = rt.presented("home-memory-m-second").unwrap().0[1];
+        let y_third = rt.presented("home-memory-m-third").unwrap().0[1];
+        assert!(
+            y_first < y_second && y_second < y_third,
+            "Expected newest memory rows first ({y_first}, {y_second}, {y_third})"
+        );
+        assert!(rt.find("home-memory-m-z-oldest").is_none());
+
+        let has_in = |section: &str, txt: &str| {
+            let prefix = format!("/{section}/");
+            rt.elements()
+                .iter()
+                .any(|e| e.path.contains(&prefix) && e.text.as_deref() == Some(txt))
+        };
+        assert!(has_in("home-active-projects", "question-later-instant"));
+        assert!(!has_in("home-active-projects", "question-earlier-instant"));
+        assert!(!has_in("home-active-projects", "question-bad-date"));
+        assert!(has_in("home-active-projects", "decision-later-instant"));
+        assert!(!has_in("home-active-projects", "decision-earlier-instant"));
+        assert!(has_in("home-active-projects", "only-bad-date-question"));
         isolated_process::acknowledge_pass();
     }
 }
