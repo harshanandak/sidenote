@@ -5188,6 +5188,9 @@ mod refresh_tests {
             assert!(!on_key(s, &Key::Enter.into(), tx));
             assert!(!s.memory.panel);
             assert!(on_key(s, &Key::Down.into(), tx));
+        });
+        rt.frame(0.0);
+        rt.update(|s, tx| {
             assert!(on_key(s, &Key::Enter.into(), tx));
         });
         assert_eq!(rt.state.memory.cursor.as_deref(), Some("sample"));
