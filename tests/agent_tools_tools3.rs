@@ -1416,24 +1416,15 @@ fn person_card_scoped_and_alias_only_round_trip() {
     );
 
     let scoped = Access::scoped(ToolScope::Meeting("300-1".into()));
-    let card_req = |id: &str| {
-        meetings_tools::ToolRequest::Card(
-            serde_json::from_value(json!({"kind":"person","id":id})).unwrap(),
-        )
-    };
-    let hidden = agent_tools::execute(card_req("sam k"), &scoped).unwrap();
-    let hidden_val = serde_json::to_value(hidden).unwrap();
-    assert_eq!(data(&hidden_val)["id"], "sam k", "{hidden_val}");
-    assert_eq!(data(&hidden_val)["name"], "Sam K", "{hidden_val}");
-    assert_eq!(data(&hidden_val)["organization"], "Acme", "{hidden_val}");
-    assert_eq!(
-        data(&hidden_val)["email"],
-        "sam@acme.example",
-        "{hidden_val}"
-    );
-    let again = agent_tools::execute(card_req("sam k"), &scoped).unwrap();
-    assert_eq!(
-        data(&serde_json::to_value(again).unwrap()),
-        data(&hidden_val)
-    );
+    let hidden =
+        agent_tools::call_with_access("card", json!({"kind":"person","id":"sam k"}), &scoped)
+            .unwrap();
+    assert_eq!(data(&hidden)["id"], "sam k", "{hidden}");
+    assert_eq!(data(&hidden)["name"], "Sam K", "{hidden}");
+    assert_eq!(data(&hidden)["organization"], "Acme", "{hidden}");
+    assert_eq!(data(&hidden)["email"], "sam@acme.example", "{hidden}");
+    let again =
+        agent_tools::call_with_access("card", json!({"kind":"person","id":"sam k"}), &scoped)
+            .unwrap();
+    assert_eq!(data(&again), data(&hidden));
 }

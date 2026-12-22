@@ -3200,58 +3200,39 @@ mod tests {
         );
 
         let limited = Access::scoped(ToolScope::Meeting("300-1".into()));
-        let card_req = |id: &str| serde_json::from_value(json!({"kind":"person","id":id})).unwrap();
-        let hidden = execute(
-            meetings_tools::ToolRequest::Card(card_req("avery r")),
+        let hidden =
+            call_with_access("card", json!({"kind":"person","id":"avery r"}), &limited).unwrap();
+        assert_eq!(hidden["data"]["id"], "avery r", "{hidden}");
+        assert_eq!(hidden["data"]["name"], "Avery R", "{hidden}");
+        assert!(hidden["data"]["organization"].is_null(), "{hidden}");
+        assert!(hidden["data"]["email"].is_null(), "{hidden}");
+        assert_eq!(hidden["data"]["counts"]["meetings"], 1, "{hidden}");
+        let again = call_with_access(
+            "card",
+            json!({"kind":"person","id":hidden["data"]["id"]}),
             &limited,
         )
         .unwrap();
-        let hidden_val = serde_json::to_value(hidden).unwrap();
-        assert_eq!(hidden_val["data"]["id"], "avery r", "{hidden_val}");
-        assert_eq!(hidden_val["data"]["name"], "Avery R", "{hidden_val}");
-        assert!(hidden_val["data"]["organization"].is_null(), "{hidden_val}");
-        assert!(hidden_val["data"]["email"].is_null(), "{hidden_val}");
-        assert_eq!(hidden_val["data"]["counts"]["meetings"], 1, "{hidden_val}");
-        let again = execute(
-            meetings_tools::ToolRequest::Card(card_req(hidden_val["data"]["id"].as_str().unwrap())),
-            &limited,
-        )
-        .unwrap();
-        assert_eq!(
-            serde_json::to_value(again).unwrap()["data"],
-            hidden_val["data"]
-        );
+        assert_eq!(again["data"], hidden["data"]);
         assert!(
-            execute(
-                meetings_tools::ToolRequest::Card(card_req("avery reed")),
-                &limited,
-            )
-            .is_err()
+            call_with_access("card", json!({"kind":"person","id":"avery reed"}), &limited,)
+                .is_err()
         );
 
         let both = Access::scoped(ToolScope::Meeting("500-1".into()));
-        let merged = execute(
-            meetings_tools::ToolRequest::Card(card_req("avery r")),
+        let merged =
+            call_with_access("card", json!({"kind":"person","id":"avery r"}), &both).unwrap();
+        assert_eq!(merged["data"]["id"], "avery reed", "{merged}");
+        assert_eq!(merged["data"]["name"], "Avery Reed", "{merged}");
+        assert_eq!(merged["data"]["organization"], "Acme", "{merged}");
+        assert_eq!(merged["data"]["email"], "reed@acme.example", "{merged}");
+        assert_eq!(merged["data"]["counts"]["meetings"], 1, "{merged}");
+        let merged_again = call_with_access(
+            "card",
+            json!({"kind":"person","id":merged["data"]["id"]}),
             &both,
         )
         .unwrap();
-        let merged_val = serde_json::to_value(merged).unwrap();
-        assert_eq!(merged_val["data"]["id"], "avery reed", "{merged_val}");
-        assert_eq!(merged_val["data"]["name"], "Avery Reed", "{merged_val}");
-        assert_eq!(merged_val["data"]["organization"], "Acme", "{merged_val}");
-        assert_eq!(
-            merged_val["data"]["email"], "reed@acme.example",
-            "{merged_val}"
-        );
-        assert_eq!(merged_val["data"]["counts"]["meetings"], 1, "{merged_val}");
-        let merged_again = execute(
-            meetings_tools::ToolRequest::Card(card_req(merged_val["data"]["id"].as_str().unwrap())),
-            &both,
-        )
-        .unwrap();
-        assert_eq!(
-            serde_json::to_value(merged_again).unwrap()["data"],
-            merged_val["data"]
-        );
+        assert_eq!(merged_again["data"], merged["data"]);
     }
 }
