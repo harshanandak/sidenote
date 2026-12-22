@@ -1,5 +1,5 @@
 //! Display-time roster from meeting names, owner identity and explicit team evidence.
-use super::{Config, Meeting, TaskItem, Teams, UiPrefs};
+use super::{Config, Meeting, TaskItem, Team, Teams, UiPrefs};
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -13,8 +13,35 @@ pub enum Side {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct RosterRow {
+    people: BTreeMap<String, String>,
+    aliases: BTreeSet<String>,
     names: BTreeSet<String>,
     automatic: BTreeSet<String>,
+}
+impl RosterRow {
+    fn teams(&self) -> Vec<Team> {
+        let single = self.people.len() == 1;
+        self.people
+            .values()
+            .map(|member| {
+                let canonical = key(member);
+                Team {
+                    id: String::new(),
+                    name: String::new(),
+                    members: vec![member.clone()],
+                    aliases: if single {
+                        self.aliases
+                            .iter()
+                            .filter(|alias| alias.as_str() != canonical.as_str())
+                            .map(|alias| (alias.clone(), member.clone()))
+                            .collect()
+                    } else {
+                        BTreeMap::new()
+                    },
+                }
+            })
+            .collect()
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -197,6 +224,12 @@ impl Affiliations {
         }
     }
 
+    fn alias_teams(&self) -> Teams {
+        Teams {
+            teams: self.members.iter().flat_map(|row| row.teams()).collect(),
+        }
+    }
+
     fn parse_members(text: &str) -> Option<Vec<RosterRow>> {
         let mut rows = Vec::new();
         let mut columns = None;
@@ -231,8 +264,19 @@ impl Affiliations {
             {
                 let clean = strip_brackets(cell);
                 for value in clean.split(['/', ',']) {
-                    let name = key(value.trim().trim_matches(['*', '`']));
+                    let display = value
+                        .trim()
+                        .trim_matches(['*', '`'])
+                        .split_whitespace()
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    let name = key(&display);
                     if named(&name) {
+                        if index == person {
+                            row.people.entry(name.clone()).or_insert(display);
+                        } else {
+                            row.aliases.insert(name.clone());
+                        }
                         if index != person || name.split_whitespace().count() > 1 {
                             row.automatic.insert(name.clone());
                         }
@@ -361,13 +405,13 @@ fn named(name: &str) -> bool {
         && !k.starts_with("speaker ")
         && !k.starts_with("them-")
 }
-fn names(m: &Meeting, teams: &Teams) -> BTreeSet<String> {
+fn names(m: &Meeting, teams: &Teams, fallback: &Teams) -> BTreeSet<String> {
     m.summary
         .people
         .iter()
         .map(String::as_str)
         .filter(|n| named(n))
-        .map(|n| teams.owner_name(n))
+        .map(|n| teams.owner_name_with_fallback(n, fallback))
         .collect()
 }
 
@@ -416,13 +460,14 @@ pub fn roster(
     let Some(since) = prefs.people_since_ms else {
         return Vec::new();
     };
+    let fallback = affiliations.alias_teams();
     let eligible: BTreeSet<_> = meetings
         .iter()
         .filter(|m| {
             !existing.contains(&meeting_key(m))
                 && m.started.is_some_and(|d| d.timestamp_millis() >= since)
         })
-        .flat_map(|m| names(m, teams))
+        .flat_map(|m| names(m, teams, &fallback))
         .map(|n| key(&n))
         .collect();
     if eligible.is_empty() {
@@ -432,7 +477,7 @@ pub fn roster(
     for m in meetings {
         // Multiple aliases of one person still count once per meeting.
         let mut seen = BTreeSet::new();
-        for name in names(m, teams) {
+        for name in names(m, teams, &fallback) {
             let id = key(&name);
             if !eligible.contains(&id) || !seen.insert(id.clone()) {
                 continue;
@@ -471,7 +516,7 @@ pub fn roster(
     }
     for t in tasks.iter().filter(|t| !t.done) {
         if let Some(owner) = &t.owner {
-            let id = key(&teams.owner_name(owner));
+            let id = key(&teams.owner_name_with_fallback(owner, &fallback));
             if let Some(person) = people.get_mut(&id) {
                 person.open += 1;
             }
@@ -495,6 +540,13 @@ mod tests {
         std::fs::write(folder.join("manifest.json"), r#"{"created_at_ms":1000}"#).unwrap();
         let (meetings, _) = super::super::scan_in(root.path());
         meetings
+    }
+    fn meeting_with_people(base: &Meeting, id: &str, people: &[&str]) -> Meeting {
+        let mut meeting = base.clone();
+        meeting.id = id.into();
+        meeting.started = Some(chrono::Local::now());
+        meeting.summary.people = people.iter().map(|name| (*name).to_owned()).collect();
+        meeting
     }
     fn affiliations() -> Affiliations {
         Affiliations {
@@ -830,6 +882,123 @@ mod tests {
             assert_eq!(evidence.company_for(name, &Teams::default()), None);
         }
         assert!(Affiliations::parse_members("Avery Reed is on the team").is_none());
+    }
+
+    #[test]
+    fn knowledge_base_aliases_share_one_person_and_count_once_on_people_tabs() {
+        let mut input = meetings();
+        let prefs = UiPrefs {
+            people_existing_meetings: Some(BTreeSet::new()),
+            people_since_ms: Some(0),
+            ..Default::default()
+        };
+        input[0] = meeting_with_people(&input[0], "kb-alias-full", &["Avery Reed"]);
+        input.push(meeting_with_people(
+            &input[0],
+            "kb-alias-short",
+            &[" AVERY   r "],
+        ));
+        let evidence = Affiliations::with_roster(
+            &Config::default(),
+            "| Person | Role | Aliases |\n|---|---|---|\n| Avery Reed | Engineer | Avery R |",
+        );
+        let people = roster(&input, &Teams::default(), &[], &prefs, &evidence);
+        assert_eq!(people.len(), 1);
+        assert_eq!(people[0].name, "Avery Reed");
+        assert_eq!(people[0].meetings, 2);
+        assert_eq!(people[0].side, Some(Side::OurTeam));
+        let everyone = people.len();
+        let our_team = people
+            .iter()
+            .filter(|person| person.side == Some(Side::OurTeam))
+            .count();
+        assert_eq!((everyone, our_team), (1, 1));
+    }
+
+    #[test]
+    fn ambiguous_knowledge_base_aliases_never_merge_different_people() {
+        let mut input = meetings();
+        input[0] = meeting_with_people(&input[0], "ambiguous-full", &["Avery Reed"]);
+        input.push(meeting_with_people(
+            &input[0],
+            "ambiguous-alias",
+            &["Avery R"],
+        ));
+        input.push(meeting_with_people(
+            &input[0],
+            "ambiguous-other",
+            &["Blake Bell"],
+        ));
+        let prefs = UiPrefs {
+            people_existing_meetings: Some(BTreeSet::new()),
+            people_since_ms: Some(0),
+            ..Default::default()
+        };
+        let evidence = Affiliations::with_roster(
+            &Config::default(),
+            "| Person | Role | Aliases |\n|---|---|---|\n| Avery Reed | Engineer | Avery R |\n| Blake Bell | Designer | Avery R |",
+        );
+        let people = roster(&input, &Teams::default(), &[], &prefs, &evidence);
+        let keys: Vec<_> = people.iter().map(|person| key(&person.name)).collect();
+        assert_eq!(
+            keys,
+            vec![key("Avery R"), key("Avery Reed"), key("Blake Bell")]
+        );
+        assert!(people.iter().all(|person| person.meetings == 1));
+    }
+
+    #[test]
+    fn local_teams_alias_wins_over_a_knowledge_base_alias() {
+        let mut input = meetings();
+        input[0] = meeting_with_people(&input[0], "local-alias", &["Avery R"]);
+        let prefs = UiPrefs {
+            people_existing_meetings: Some(BTreeSet::new()),
+            people_since_ms: Some(0),
+            ..Default::default()
+        };
+        let evidence = Affiliations::with_roster(
+            &Config::default(),
+            "| Person | Role | Aliases |\n|---|---|---|\n| Avery Reed | Engineer | Avery R |",
+        );
+        let teams = Teams {
+            teams: vec![super::super::Team {
+                id: String::new(),
+                name: "Design".into(),
+                members: vec!["Avery Stone".into()],
+                aliases: BTreeMap::from([("Avery R".into(), "Avery Stone".into())]),
+            }],
+        };
+        let people = roster(&input, &teams, &[], &prefs, &evidence);
+        assert_eq!(people.len(), 1);
+        assert_eq!(people[0].name, "Avery Stone");
+        assert_eq!(
+            people[0].team.as_ref().map(|team| team.name.as_str()),
+            Some("Design")
+        );
+    }
+
+    #[test]
+    fn an_alias_matching_another_person_full_name_stays_unmerged() {
+        let mut input = meetings();
+        input[0] = meeting_with_people(&input[0], "full-name", &["Avery Reed"]);
+        input.push(meeting_with_people(
+            &input[0],
+            "alias-full-name",
+            &["Avery R"],
+        ));
+        let prefs = UiPrefs {
+            people_existing_meetings: Some(BTreeSet::new()),
+            people_since_ms: Some(0),
+            ..Default::default()
+        };
+        let evidence = Affiliations::with_roster(
+            &Config::default(),
+            "| Person | Role | Aliases |\n|---|---|---|\n| Avery Reed | Engineer | Avery R |\n| Avery R | Designer | |",
+        );
+        let people = roster(&input, &Teams::default(), &[], &prefs, &evidence);
+        let keys: Vec<_> = people.iter().map(|person| key(&person.name)).collect();
+        assert_eq!(keys, vec![key("Avery R"), key("Avery Reed")]);
+        assert!(people.iter().all(|person| person.meetings == 1));
     }
 
     #[test]

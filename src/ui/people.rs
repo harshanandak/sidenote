@@ -1820,6 +1820,41 @@ mod tests {
     }
 
     #[test]
+    fn knowledge_base_alias_counts_once_after_people_navigation() {
+        let mut rt = fixture(1320.0, 900.0);
+        rt.update(|s, _| {
+            s.tasks.teams = core::Teams::default();
+            s.people.affiliations = core::people::Affiliations::with_roster(
+                &s.config,
+                "| Person | Role | Aliases |\n|---|---|---|\n| Avery Reed | Engineer | Avery R |",
+            );
+            s.meetings[0].summary.people = vec!["Avery Reed".into()];
+            s.meetings[1].summary.people = vec!["Avery R".into()];
+            s.people.prefs.people_existing_meetings = Some(Default::default());
+            s.people.prefs.people_since_ms = Some(0);
+            s.people.search = TextEdit::default();
+            s.go_meetings();
+            s.sidebar_open.set(true);
+        });
+        rt.settle_all();
+        rt.frame(0.2);
+        tap(&mut rt, "nav-people");
+        let tree = rt.accessibility_tree();
+        let descriptions = ["settings-tab-3", "settings-tab-0", "settings-tab-1"].map(|id| {
+            tree.nodes
+                .iter()
+                .find(|(_, n)| n.author_id() == Some(id))
+                .and_then(|(_, n)| n.description())
+        });
+        assert_eq!(
+            descriptions,
+            [Some("1 person"), Some("1 person"), Some("0 people")]
+        );
+        assert!(rt.find("person-avery reed").is_some());
+        assert!(rt.find("person-avery r").is_none());
+    }
+
+    #[test]
     fn people_tabs_and_grouping_are_reachable_from_navigation() {
         use crate::ui::isolated_process;
         let name = "ui::people::tests::people_tabs_and_grouping_are_reachable_from_navigation";

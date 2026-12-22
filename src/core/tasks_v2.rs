@@ -166,6 +166,11 @@ fn name(s: &str) -> String {
         .join(" ")
         .to_lowercase()
 }
+enum OwnerLookup<'a> {
+    Missing,
+    Unique(&'a str),
+    Ambiguous,
+}
 impl Teams {
     pub fn resolve(&self, owner: Option<&str>, suggested: Option<&str>) -> String {
         self.resolve_team(owner, suggested)
@@ -196,22 +201,46 @@ impl Teams {
         }
         suggested.and_then(|s| self.teams.iter().find(|t| name(&t.name) == name(s)))
     }
-    pub fn owner_name(&self, owner: &str) -> String {
-        let mut matches = self.teams.iter().flat_map(|team| {
-            team.members.iter().filter(move |member| {
-                name(member) == name(owner)
-                    || team.aliases.iter().any(|(alias, target)| {
-                        name(alias) == name(owner) && name(target) == name(member)
-                    })
-            })
-        });
-        let Some(first) = matches.next() else {
-            return owner.to_string();
-        };
-        if matches.any(|other| name(other) != name(first)) {
-            owner.to_string()
+    fn owner_lookup<'a>(&'a self, owner: &str) -> OwnerLookup<'a> {
+        let owner_key = name(owner);
+        let mut first = None;
+        let mut ambiguous = false;
+        for team in &self.teams {
+            for member in &team.members {
+                let member_key = name(member);
+                let aliased = team
+                    .aliases
+                    .iter()
+                    .any(|(alias, target)| name(alias) == owner_key && name(target) == member_key);
+                if member_key != owner_key && !aliased {
+                    continue;
+                }
+                match first {
+                    Some(found) if name(found) != member_key => ambiguous = true,
+                    Some(_) => {}
+                    None => first = Some(member),
+                }
+            }
+        }
+        if ambiguous {
+            OwnerLookup::Ambiguous
+        } else if let Some(member) = first {
+            OwnerLookup::Unique(member)
         } else {
-            first.clone()
+            OwnerLookup::Missing
+        }
+    }
+    pub fn owner_name(&self, owner: &str) -> String {
+        match self.owner_lookup(owner) {
+            OwnerLookup::Unique(member) => member.to_owned(),
+            _ => owner.to_owned(),
+        }
+    }
+    pub(crate) fn owner_name_with_fallback(&self, owner: &str, fallback: &Teams) -> String {
+        match self.owner_lookup(owner) {
+            OwnerLookup::Missing => fallback.owner_name(owner),
+            OwnerLookup::Unique(member) => member.to_owned(),
+            OwnerLookup::Ambiguous => owner.to_owned(),
         }
     }
     pub fn apply(&self, tasks: &mut [TaskItem]) {
@@ -1002,6 +1031,48 @@ mod tests {
         assert_eq!(groups.len(), 1);
         assert_eq!(groups[0].label, "Alex Chen");
         assert_eq!(groups[0].rows.len(), 2);
+    }
+    #[test]
+    fn fallback_owner_names_yield_to_local_claims_and_refuse_ambiguity() {
+        let local = Teams {
+            teams: vec![Team {
+                id: String::new(),
+                name: "Design".into(),
+                members: vec!["Avery Stone".into()],
+                aliases: BTreeMap::from([("Avery R".into(), "Avery Stone".into())]),
+            }],
+        };
+        let fallback = Teams {
+            teams: vec![
+                Team {
+                    id: String::new(),
+                    name: String::new(),
+                    members: vec!["Avery Reed".into()],
+                    aliases: BTreeMap::from([("Avery R".into(), "Avery Reed".into())]),
+                },
+                Team {
+                    id: String::new(),
+                    name: String::new(),
+                    members: vec!["Blake Bell".into()],
+                    aliases: BTreeMap::from([("Avery R".into(), "Blake Bell".into())]),
+                },
+            ],
+        };
+        let unique = Teams {
+            teams: vec![fallback.teams[0].clone()],
+        };
+        assert_eq!(
+            local.owner_name_with_fallback(" avery   r ", &fallback),
+            "Avery Stone"
+        );
+        assert_eq!(
+            Teams::default().owner_name_with_fallback(" avery   r ", &unique),
+            "Avery Reed"
+        );
+        assert_eq!(
+            Teams::default().owner_name_with_fallback("Avery R", &fallback),
+            "Avery R"
+        );
     }
     #[test]
     fn each_grouping_keeps_subtasks_with_parent() {
