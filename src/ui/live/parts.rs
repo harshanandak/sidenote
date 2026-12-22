@@ -1269,6 +1269,9 @@ impl State {
             self.native_resume_recording();
             return;
         }
+        if self.hex_start_refused() {
+            return;
+        }
         if let Some(reason) = hex::start_blocked(self) {
             self.hex.error = Some(reason);
             return;
