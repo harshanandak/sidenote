@@ -1829,14 +1829,8 @@ fn begin_at_the_entry_limit_preserves_existing_owners_without_writing() {
     legacy.resume_part("200-2", 200);
     legacy.save(state).unwrap();
     let record = path(state, "200-2").unwrap();
-    let filler = record.with_file_name("fixture.lock");
-    fs::File::create(&filler).unwrap();
-    for index in 0..file_reads::ENTRIES_MAX - 3 {
-        fs::hard_link(
-            &filler,
-            record.with_file_name(format!("fixture-{index}.lock")),
-        )
-        .unwrap();
+    for index in 0..file_reads::ENTRIES_MAX - 2 {
+        fs::File::create(record.with_file_name(format!("fixture-{index}.lock"))).unwrap();
     }
     let directory = record.parent().unwrap();
     assert_eq!(

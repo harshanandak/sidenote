@@ -256,6 +256,7 @@ fn scan_owner_details(root: &Path, part: &str, require_unique: bool) -> io::Resu
         match std::fs::symlink_metadata(&path) {
             Ok(meta) if file_reads::regular(&meta) => {}
             Ok(_) => continue,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
             Err(e) => return Err(e),
         }
         if let Some(meeting) = read_locked(&path, id)?
