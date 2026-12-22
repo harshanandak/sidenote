@@ -175,6 +175,13 @@ impl RosterKey {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResolvedName<T> {
+    Unset,
+    Conflict,
+    Value(T),
+}
+
 impl Affiliations {
     /// Diagnostic counter used to measure cold versus warm background roster reads.
     pub fn cache_reads() -> usize {
@@ -266,16 +273,16 @@ impl Affiliations {
         out
     }
 
-    /// Resolves a name-keyed value: canonical wins; otherwise use alias values if they agree.
-    pub fn resolve_by_name<T: PartialEq>(
+    /// Resolves a name-keyed value, distinguishing unset aliases from conflicting ones.
+    pub fn resolve_by_name_state<T: PartialEq>(
         &self,
         name: &str,
         teams: &Teams,
         mut lookup: impl FnMut(&str) -> Option<T>,
-    ) -> Option<T> {
+    ) -> ResolvedName<T> {
         let canonical = self.owner_name(name, teams);
         if let Some(value) = lookup(&key(&canonical)) {
-            return Some(value);
+            return ResolvedName::Value(value);
         }
         let mut found: Option<T> = None;
         for alias in self.aliases_for(&canonical, teams) {
@@ -283,11 +290,24 @@ impl Affiliations {
                 continue;
             };
             if found.as_ref().is_some_and(|first| *first != value) {
-                return None;
+                return ResolvedName::Conflict;
             }
             found = Some(value);
         }
-        found
+        found.map_or(ResolvedName::Unset, ResolvedName::Value)
+    }
+
+    /// Resolves a name-keyed value: canonical wins; otherwise use alias values if they agree.
+    pub fn resolve_by_name<T: PartialEq>(
+        &self,
+        name: &str,
+        teams: &Teams,
+        lookup: impl FnMut(&str) -> Option<T>,
+    ) -> Option<T> {
+        match self.resolve_by_name_state(name, teams, lookup) {
+            ResolvedName::Value(value) => Some(value),
+            ResolvedName::Unset | ResolvedName::Conflict => None,
+        }
     }
 
     fn parse_members(text: &str) -> Option<Vec<RosterRow>> {
