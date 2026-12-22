@@ -153,6 +153,165 @@ fn person_pane_orders_open_tasks_before_meetings_and_hides_empty_sections() {
 }
 
 #[test]
+fn person_pane_knowledge_base_alias_lists_all_meetings_and_tasks() {
+    let mut rt = fixture(1320.0, 820.0);
+    rt.update(|s, _| {
+        let prototype = s.meetings[0].clone();
+        s.meetings.clear();
+        for (day, person, title, task) in [
+            (0, "Avery Reed", "Canonical sync", "Canonical follow-up"),
+            (1, "Avery R", "Alias sync", "Alias follow-up"),
+        ] {
+            let mut meeting = prototype.clone();
+            meeting.id = format!("{}-1", date(day).timestamp_millis());
+            meeting.started = Some(date(day));
+            meeting.summary = serde_json::from_value(json!({
+                "title":title,
+                "people":[person],
+                "todo":[{"id":format!("followup-{day}"),"task":task,"owner":person}]
+            }))
+            .unwrap();
+            meeting.title = meeting.summary.title.clone();
+            meeting.diary_title = meeting.title.clone();
+            s.meetings.push(meeting);
+        }
+        s.people.prefs.people_existing_meetings = Some(Default::default());
+        s.people.prefs.people_since_ms = Some(0);
+        s.tasks.teams = core::Teams::default();
+        s.people.affiliations = core::people::Affiliations::with_roster(
+            &s.config,
+            "| Person | Role | Aliases |\n|---|---|---|\n| Avery Reed | Engineer | Avery R |",
+        );
+        let meetings = &s.meetings;
+        let t = &mut s.tasks;
+        t.all = core::build_tasks(meetings, &t.pipeline, &t.projects, &t.overrides, &t.checked);
+        s.go_home();
+    });
+    rt.on_key = Some(ui::on_key);
+    settle(&mut rt);
+    if !rt.state.sidebar_is_open() {
+        tap(&mut rt, "sidebar-toggle");
+    }
+    tap(&mut rt, "nav-people");
+    tap(&mut rt, "person-open-avery reed");
+    settle(&mut rt);
+    let state = &rt.state;
+    let person = core::people::roster(
+        &state.meetings,
+        &state.tasks.teams,
+        &state.tasks.all,
+        &state.people.prefs,
+        &state.people.affiliations,
+    )
+    .into_iter()
+    .find(|person| person.name == "Avery Reed")
+    .unwrap();
+    assert_eq!((person.meetings, person.open), (2, 2));
+    let card = pane(&rt);
+    let task_rows = rows(&card, "tasks");
+    assert_eq!(task_rows.len(), person.open);
+    assert!(
+        task_rows
+            .iter()
+            .any(|row| row.contains("Canonical follow-up"))
+    );
+    assert!(task_rows.iter().any(|row| row.contains("Alias follow-up")));
+    let meeting_rows = rows(&card, "meetings");
+    assert_eq!(meeting_rows.len(), person.meetings);
+    assert!(
+        meeting_rows
+            .iter()
+            .any(|row| row.contains("Canonical sync"))
+    );
+    assert!(meeting_rows.iter().any(|row| row.contains("Alias sync")));
+}
+
+#[test]
+fn person_pane_alias_email_respects_canonical_clear_and_alias_conflicts() {
+    let mut rt = fixture(1320.0, 820.0);
+    rt.update(|s, _| {
+        let prototype = s.meetings[0].clone();
+        s.meetings.clear();
+        let mut meeting = prototype;
+        meeting.id = format!("{}-1", date(0).timestamp_millis());
+        meeting.started = Some(date(0));
+        meeting.summary = serde_json::from_value(json!({
+            "title":"Alias email sync",
+            "people":["Avery Reed"],
+            "todo":[]
+        }))
+        .unwrap();
+        meeting.title = meeting.summary.title.clone();
+        meeting.diary_title = meeting.title.clone();
+        s.meetings.push(meeting);
+        s.people.prefs.people_existing_meetings = Some(Default::default());
+        s.people.prefs.people_since_ms = Some(0);
+        s.tasks.teams = core::Teams::default();
+        s.people.affiliations = core::people::Affiliations::with_roster(
+            &s.config,
+            "| Person | Role | Aliases |\n|---|---|---|\n| Avery Reed | Engineer | Avery R / A. Reed |",
+        );
+        s.companies.data.catalog.people.insert(
+            core::people::key("Avery R"),
+            core::companies::PersonLink {
+                explicitly_unlinked: false,
+                company_id: None,
+                email: Some("  avery@north.example  ".into()),
+            },
+        );
+        s.go_home();
+    });
+    rt.on_key = Some(ui::on_key);
+    settle(&mut rt);
+    if !rt.state.sidebar_is_open() {
+        tap(&mut rt, "sidebar-toggle");
+    }
+    tap(&mut rt, "nav-people");
+    tap(&mut rt, "person-open-avery reed");
+    settle(&mut rt);
+    let shown = pane(&rt)
+        .into_iter()
+        .find(|el| el.key.as_deref() == Some("person-email-address"))
+        .and_then(|el| el.text);
+    assert_eq!(shown.as_deref(), Some("avery@north.example"));
+
+    rt.update(|s, _| {
+        s.companies.data.catalog.people.insert(
+            core::people::key("A. Reed"),
+            core::companies::PersonLink {
+                explicitly_unlinked: false,
+                company_id: None,
+                email: Some("other@north.example".into()),
+            },
+        );
+    });
+    settle(&mut rt);
+    assert!(
+        pane(&rt)
+            .iter()
+            .all(|el| el.key.as_deref() != Some("person-email-address"))
+    );
+
+    rt.update(|s, _| {
+        s.companies.data.catalog.people.remove("a. reed");
+        s.companies.data.catalog.people.insert(
+            core::people::key("Avery Reed"),
+            core::companies::PersonLink {
+                explicitly_unlinked: false,
+                company_id: None,
+                email: Some("   ".into()),
+            },
+        );
+    });
+    settle(&mut rt);
+    assert!(
+        pane(&rt)
+            .iter()
+            .all(|el| el.key.as_deref() != Some("person-email-address"))
+    );
+}
+
+#[test]
 fn person_history() {
     let name = "ui::people::pane::tests::person_history";
     if isolated_process::run("SIDENOTE_PEOPLE_HISTORY_TEST", name, |_| {}) {
@@ -628,9 +787,10 @@ fn person_meetings_order_is_stable_across_input_orders() {
     let mut refreshed = [d, b, c, a];
     refreshed.sort_by(core::Meeting::cmp_newest_first);
 
+    let affiliations = core::people::Affiliations::default();
     let teams = core::Teams::default();
-    let h_initial = super::person_meetings(&initial, &teams, "priya nair");
-    let h_refreshed = super::person_meetings(&refreshed, &teams, "priya nair");
+    let h_initial = super::person_meetings(&initial, &affiliations, &teams, "priya nair");
+    let h_refreshed = super::person_meetings(&refreshed, &affiliations, &teams, "priya nair");
 
     fn ids<'a>(items: &[&'a core::Meeting]) -> Vec<&'a str> {
         items.iter().map(|m| m.id.as_str()).collect()
