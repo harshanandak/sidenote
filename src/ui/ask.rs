@@ -937,19 +937,18 @@ fn ask_menu_row(name: impl Into<String>, p: Palette, detail: Option<&str>) -> El
 /// Model row in Ask options: keeps the detail on one truncated line so long ids never
 /// wrap past the row's 42 px height, while exposing the full id to assistive tech and tooltips.
 fn ask_model_row(name: impl Into<String>, p: Palette, detail: &str) -> El {
-    use crate::ui::kit::tokens::{Radius, Space};
+    use crate::ui::kit::tokens::{Radius, Size, Space};
     let name = name.into();
     let text = col()
         .grow(1.0)
         .shrink()
-        .min_w(0.0)
+        .min_w(Space::X0)
         .gap(Space::X1)
         .a11y_hidden()
         .child(roles::NAV.line(name.clone(), p.ink).key("label"))
         .child(
             roles::META
                 .line(detail, p.faint)
-                .min_w(0.0)
                 .key("description")
                 .help_when_truncated(detail),
         );
@@ -961,8 +960,8 @@ fn ask_model_row(name: impl Into<String>, p: Palette, detail: &str) -> El {
         .px(Space::X10)
         .py(Space::X5)
         .gap(Space::X9)
-        .min_h(40.0)
-        .min_w(0.0)
+        .min_h(Size::ROW)
+        .min_w(Space::X0)
         .items_center()
         .focusable(true)
         .no_focus_ring()
@@ -2858,6 +2857,7 @@ mod meeting_agent_tests {
         state.runner_found = runners.iter().map(|r| r.name.clone()).collect();
         state.runners = runners;
         state.ask_open = true;
+        state.thread_hidden = true;
         state.question = rune::TextEdit::new("");
         state.question.focused = true;
         state.saved.messages.push(core::Message {
@@ -2930,20 +2930,10 @@ mod meeting_agent_tests {
             mods: rune::Mods::default(),
         };
 
-        runtime.update(|_, tx| tx.focus("ask-input", true));
+        runtime.update(|_, tx| tx.focus("before-ask", true));
         runtime.frame(0.0);
-        runtime.key(shift_tab.clone());
-        runtime.frame(0.0);
-        assert_eq!(
-            focused_key(&runtime).as_deref(),
-            Some("before-ask"),
-            "Shift+Tab from ask-input must reach previous control"
-        );
-
-        runtime.update(|_, tx| tx.focus("ask-input", true));
-        runtime.frame(0.0);
-        let mut forward = vec!["ask-input".to_owned()];
-        for _ in 0..10 {
+        let mut forward = vec!["before-ask".to_owned()];
+        for _ in 0..12 {
             runtime.key(tab.clone());
             runtime.frame(0.0);
             let key =
@@ -2959,27 +2949,34 @@ mod meeting_agent_tests {
             Some("after-ask"),
             "Tab from History must reach next control: {forward:?}"
         );
+        let pos = |target: &str| {
+            forward
+                .iter()
+                .position(|k| k == target)
+                .unwrap_or_else(|| panic!("forward Tab skipped {target}: {forward:?}"))
+        };
+        let toggle_pos = pos("ask-toggle");
+        let clear_pos = pos("ask-clear");
+        let input_pos = pos("ask-input");
+        let options_pos = pos("ask-options");
+        let more_pos = pos("ask-more-prompts");
+        let hist_pos = pos("ask-history");
         assert!(
-            forward.iter().any(|k| k == "ask-options"),
-            "missing ask-options in {forward:?}"
+            toggle_pos < clear_pos
+                && clear_pos < input_pos
+                && input_pos < options_pos
+                && options_pos < more_pos
+                && more_pos < hist_pos,
+            "Tab order violated: {forward:?}"
         );
-        let more_pos = forward
-            .iter()
-            .position(|k| k == "ask-more-prompts")
-            .unwrap_or_else(|| panic!("forward Tab skipped ask-more-prompts: {forward:?}"));
-        let hist_pos = forward
-            .iter()
-            .position(|k| k == "ask-history")
-            .unwrap_or_else(|| panic!("forward Tab skipped ask-history: {forward:?}"));
-        assert!(more_pos < hist_pos, "visual order violated: {forward:?}");
 
         let mut backward = vec!["after-ask".to_owned()];
-        for _ in 0..10 {
+        for _ in 0..12 {
             runtime.key(shift_tab.clone());
             runtime.frame(0.0);
             let key = focused_key(&runtime)
                 .unwrap_or_else(|| panic!("focus dropped while reversing after {backward:?}"));
-            let done = key == "ask-input";
+            let done = key == "before-ask";
             backward.push(key);
             if done {
                 break;
@@ -3004,10 +3001,12 @@ mod meeting_agent_tests {
             model_id.clone(),
             |id: &String, _| {
                 let p = super::super::theme::palette(false);
-                col().w(200.0).child(
-                    ask_model_row("Model", p, id)
-                        .key("ask-options-model")
-                        .h(42.0),
+                col().child(
+                    col().key("model-menu").w(200.0).child(
+                        ask_model_row("Model", p, id)
+                            .key("ask-options-model")
+                            .h(42.0),
+                    ),
                 )
             },
             (240.0, 200.0),
@@ -3016,6 +3015,10 @@ mod meeting_agent_tests {
         );
         runtime.frame(0.0);
         let elements = runtime.elements();
+        let menu = elements
+            .iter()
+            .find(|e| e.key.as_deref() == Some("model-menu"))
+            .unwrap();
         let row = elements
             .iter()
             .find(|e| e.key.as_deref() == Some("ask-options-model"))
@@ -3027,7 +3030,17 @@ mod meeting_agent_tests {
         assert_eq!(row.label.as_deref(), Some("Model"));
         assert_eq!(row.description.as_deref(), Some(model_id.as_str()));
         assert_eq!(desc.help.as_deref(), Some(model_id.as_str()));
-        assert!(row.rect[2] <= 200.5, "row overflowed width: {:?}", row.rect);
+        assert_eq!(
+            menu.rect[2], 200.0,
+            "menu container widened beyond 200 px: {:?}",
+            menu.rect
+        );
+        assert!(
+            row.rect[2] <= menu.rect[2] + 0.5,
+            "row overflowed width: row={:?} menu={:?}",
+            row.rect,
+            menu.rect
+        );
         assert_eq!(row.rect[3], 42.0, "row height changed: {:?}", row.rect);
         assert!(
             desc.rect[3] <= 18.0,
