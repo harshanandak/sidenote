@@ -3508,13 +3508,13 @@ mod tests {
         );
 
         click(&mut rt, "home-all-projects");
-        rt.update(|s, _| assert_eq!(s.page(), Page::Projects));
+        rt.update(|s, _| assert!(s.page() == Page::Projects));
 
         rt.update(|s, _| s.go_home());
         settle(&mut rt);
         click(&mut rt, "home-all-teams");
         rt.update(|s, _| {
-            assert_eq!(s.page(), Page::People);
+            assert!(s.page() == Page::People);
             assert!(s.people.teams_open);
         });
 
