@@ -212,7 +212,8 @@ impl Page {
 fn current(section: Section) -> (Page, usize) {
     match section {
         Section::Identity => (Page::General, 0),
-        Section::Meetings | Section::Vocabulary => (Page::Hex, 3),
+        Section::Meetings => (Page::Hex, 3),
+        Section::Vocabulary => (Page::Hex, 0),
         Section::AiNotes => (Page::Meetings, 0),
         Section::Features => (Page::Meetings, 1),
         Section::Experimental => (Page::Experimental, 0),
@@ -4748,20 +4749,8 @@ pub(in crate::ui) mod tests {
                 .iter()
                 .find(|d| d.key == alias.target)
                 .unwrap_or_else(|| panic!("Missing destination {key}"));
-            let expected_home = match key {
-                "meetings.silence_threshold"
-                | "meetings.auto_start"
-                | "meetings.record_my_microphone"
-                | "labs.meeting_finished_event"
-                | "labs.live_captions"
-                | "meeting_languages"
-                | "hex.vocabulary" => "Recording",
-                _ => dest.page.name(),
-            };
             assert!(
-                expected_home == dest.page.name()
-                    && (expected_home == "Recording"
-                        || row["home"].as_str().unwrap().starts_with(dest.page.name())),
+                row["home"].as_str().unwrap().starts_with(dest.page.name()),
                 "Wrong page for {key}"
             );
             assert!(
@@ -6271,6 +6260,7 @@ pub(in crate::ui) mod tests {
         assert_eq!(current(Section::Dictation), (Page::Hex, 1));
         assert_eq!(current(Section::Shortcuts), (Page::Hex, 2));
         assert_eq!(current(Section::Meetings), (Page::Hex, 3));
+        assert_eq!(current(Section::Vocabulary), (Page::Hex, 0));
         assert_eq!(Page::Hex.name(), "Recording");
         for page in Page::ALL {
             assert!(page.tabs().len() <= 4);
@@ -6923,6 +6913,30 @@ pub(in crate::ui) mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn vocabulary_and_languages_destinations_render_on_engine_tab() {
+        crate::test_paths::isolate();
+        let mut state = State::new();
+        state.config.features.indic_engine = true;
+        state.open_hex();
+        state.hex.section = Section::Vocabulary;
+        assert_eq!(active(&state), (Page::Hex, 0));
+        let mut rt = settings_runtime(state, (1320.0, 900.0));
+        assert!(rt.find("hex-vocabulary").is_some());
+        for key in ["hex-vocabulary", "spoken-languages"] {
+            let dest = index(&rt.state)
+                .into_iter()
+                .find(|d| d.key == key)
+                .unwrap_or_else(|| panic!("missing destination {key}"));
+            assert_eq!((dest.page, dest.tab), (Page::Hex, 0), "{key}");
+            rt.update(|s, _| jump(s, dest));
+            rt.settle_all();
+            rt.frame(0.0);
+            assert_eq!(active(&rt.state), (Page::Hex, 0), "{key}");
+            assert!(rt.find(key).is_some(), "missing rendered card {key}");
         }
     }
 }
