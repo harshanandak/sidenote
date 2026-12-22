@@ -213,9 +213,98 @@ const TASK_TITLE: roles::Role = roles::Role {
     ..roles::SMALL
 };
 const OVERVIEW_GAP: f32 = 16.0;
+const HOME_RIGHT_COL: f32 = 320.0;
+const HOME_COL_GAP: f32 = 56.0;
 // Home is an overview: the rest of each list sits behind a row that opens Tasks.
 const NEEDS_CAP: usize = 5;
 const WAITING_CAP: usize = 3;
+
+fn today_meeting_counts(meetings: &[Meeting], now: DateTime<Local>) -> (usize, usize) {
+    let today = now.date_naive();
+    meetings
+        .iter()
+        .filter_map(|m| m.started)
+        .filter(|started| started.date_naive() == today)
+        .fold((0, 0), |(total, left), started| {
+            (total + 1, left + usize::from(started > now))
+        })
+}
+
+fn day_sentence(
+    today: NaiveDate,
+    meetings: (usize, usize),
+    late: &[&TaskItem],
+    waiting_count: usize,
+    tasks_enabled: bool,
+    data_ready: bool,
+) -> String {
+    if !data_ready {
+        return today.format("%A, %-d %B").to_string();
+    }
+    let meetings_part = match meetings {
+        (0, _) => "No meetings today".to_string(),
+        (_, 0) => "All meetings are done today".to_string(),
+        (_, 1) => "1 meeting left today".to_string(),
+        (_, n) => format!("{n} meetings left today"),
+    };
+    if !tasks_enabled {
+        return format!("{meetings_part}.");
+    }
+    let holding_up = match late {
+        [] if waiting_count == 0 => None,
+        [] if waiting_count == 1 => Some("1 task is waiting on others.".to_string()),
+        [] => Some(format!("{waiting_count} tasks are waiting on others.")),
+        [single] => {
+            let days = single.due_date.map_or(0, |d| (today - d).num_days().max(1));
+            let unit = if days == 1 { "day" } else { "days" };
+            let title = single.title.trim();
+            if title.is_empty() {
+                Some(format!("1 task is {days} {unit} late."))
+            } else {
+                Some(format!("{title} is {days} {unit} late."))
+            }
+        }
+        many => Some(format!("{} tasks are late.", many.len())),
+    };
+    match holding_up {
+        None => format!("{meetings_part}, and nothing is late."),
+        Some(rest) => format!("{meetings_part}. {rest}"),
+    }
+}
+
+fn day_line(s: &State, now: DateTime<Local>) -> String {
+    let today = now.date_naive();
+    let loading = s.launch_preview.is_some() && s.meetings.is_empty();
+    let data_ready = !loading && s.scan_errors.is_empty();
+    if !data_ready {
+        return day_sentence(today, (0, 0), &[], 0, s.config.features.tasks, false);
+    }
+    let meetings = today_meeting_counts(&s.meetings, now);
+    if !s.config.features.tasks {
+        return day_sentence(today, meetings, &[], 0, false, true);
+    }
+    let owner = your_name(s);
+    let t = &s.tasks;
+    let (needs_rows, waiting_rows) =
+        home_rows::task_sections(&t.all, owner, &t.teams, t.cutoff, today);
+    let future: HashSet<_> = s
+        .meetings
+        .iter()
+        .filter(|m| m.started > Some(now))
+        .map(|m| m.id.as_str())
+        .collect();
+    let late: Vec<_> = needs_rows
+        .iter()
+        .map(|row| &t.all[row.index])
+        .filter(|task| !future.contains(task.meeting_id.as_str()) && task.is_overdue(today))
+        .collect();
+    let waiting_count = waiting_rows
+        .iter()
+        .map(|row| &t.all[row.index])
+        .filter(|task| !future.contains(task.meeting_id.as_str()))
+        .count();
+    day_sentence(today, meetings, &late, waiting_count, true, true)
+}
 
 fn overview_card(key: &str, title: &str, action: Option<El>, p: Palette) -> El {
     cards::panel(p).key(key).px(16.0).py(14.0).gap(10.0).child(
@@ -462,22 +551,30 @@ fn active_projects(s: &State, p: Palette) -> Option<El> {
 }
 
 fn overview(brief: El, needs: Option<El>, projects: Option<El>, wide: bool) -> El {
-    const KEY: &str = "home-overview";
-    let width = rune::memo::layout_with(KEY, |rect| rect[2]);
-    let cards: Vec<_> = [Some(brief), needs, projects]
-        .into_iter()
-        .flatten()
-        .collect();
-    let grid = if let (true, Some(width)) = (wide, width) {
-        let count = cards.len() as f32;
-        let track = (width - (count - 1.0) * OVERVIEW_GAP) / count;
-        row()
-            .items_stretch()
-            .children(cards.into_iter().map(|card| card.w(track)))
-    } else {
-        col().children(cards)
+    let left = col()
+        .key("home-left-col")
+        .gap(OVERVIEW_GAP)
+        .children([Some(brief), needs].into_iter().flatten());
+    let Some(right) = projects else {
+        return col().key("home-overview").w_full().child(left.w_full());
     };
-    grid.key(KEY).w_full().gap(OVERVIEW_GAP)
+    let right = col().key("home-right-col").child(right.w_full());
+    if wide {
+        row()
+            .key("home-overview")
+            .w_full()
+            .gap(HOME_COL_GAP)
+            .items_start()
+            .child(left.grow(1.0).min_w(0.0))
+            .child(right.w(HOME_RIGHT_COL))
+    } else {
+        col()
+            .key("home-overview")
+            .w_full()
+            .gap(OVERVIEW_GAP)
+            .child(left.w_full())
+            .child(right.w_full())
+    }
 }
 
 /// Fingerprints of everything the home cards derive from. There is no
@@ -629,8 +726,7 @@ fn content(
             .and_then(|day| s.check.day_summaries.get(&day))
     });
     let hello = text(greeting(now.hour(), owner)).key("home-greeting");
-    let date = format!("{} · All teams", today.format("%A, %-d %B"));
-    let date = roles::SMALL.wrap(date, p.soft).key("home-date");
+    let date = roles::SMALL.wrap(day_line(s, now), p.soft).key("home-date");
     // Task tiles and cards follow the Tasks feature switch, like the sidebar row.
     let on = s.config.features.tasks;
     let t = &s.tasks;
@@ -963,7 +1059,7 @@ mod tests {
         if in_parent("home_uses_the_page_shell") {
             return;
         }
-        for (width, frame_width, column_width) in [(1500.0, 1000.0, 936.0), (360.0, 360.0, 328.0)] {
+        for (width, frame_width, column_width) in [(1500.0, 984.0, 920.0), (360.0, 360.0, 328.0)] {
             let root = tempfile::tempdir().unwrap();
             let mut state = State::new();
             state.config.features.people = true;
@@ -1013,7 +1109,7 @@ mod tests {
             }
             let elements = rt.elements();
             let shown = |text| elements.iter().any(|e| e.text.as_deref() == Some(text));
-            assert!(shown("Wednesday, 25 November · All teams"));
+            assert!(shown("All meetings are done today, and nothing is late."));
             assert!(shown("From 1 meeting since yesterday"));
         }
         isolated_process::acknowledge_pass();
@@ -1084,27 +1180,18 @@ mod tests {
                 let brief = rect(&rt, brief_key);
                 let needs = rect(&rt, needs_key);
                 close(brief[0], overview[0]);
-                let width = pane.min(1000.0) - if pane >= 780.0 { 64.0 } else { 32.0 };
+                let width = pane.min(984.0) - if pane >= 780.0 { 64.0 } else { 32.0 };
                 close(overview[2], width);
-                if pane >= 780.0 {
-                    let track = (width - 16.0) / 2.0;
-                    close(brief[2], track);
-                    close(needs[2], track);
-                    close(needs[0], brief[0] + brief[2] + 16.0);
-                    close(needs[1], brief[1]);
-                    close(needs[3], brief[3]);
-                } else {
-                    close(brief[2], width);
-                    close(needs[2], width);
-                    close(needs[0], brief[0]);
-                    close(needs[1], brief[1] + brief[3] + 16.0);
-                }
+                close(brief[2], width);
+                close(needs[2], width);
+                close(needs[0], brief[0]);
+                close(needs[1], brief[1] + brief[3] + 16.0);
                 let elements = rt.elements();
                 let title = elements
                     .iter()
                     .find(|e| e.text.as_deref() == Some(&token))
                     .expect("Owned task title");
-                if pane == 780.0 {
+                if pane == 390.0 {
                     assert!(title.rect[3] > 18.0, "Unbroken title should wrap");
                 }
                 for (key, card) in [(brief_key, brief), (needs_key, needs)] {
@@ -1132,7 +1219,7 @@ mod tests {
         rt.set_viewport((1300.0, 900.0), 1.0);
         rt.update(|s, _| s.config.features.tasks = false);
         settle(&mut rt);
-        close(rect(&rt, brief_key)[2], 936.0);
+        close(rect(&rt, brief_key)[2], 920.0);
         assert!(rt.find(needs_key).is_none() && rt.find("home-open-tasks").is_none());
         isolated_process::acknowledge_pass();
     }
@@ -1485,7 +1572,7 @@ mod tests {
                 .filter_map(|(_, n)| n.label())
                 .any(project_data)
         );
-        for (width, column) in [(390.0, 358.0), (780.0, 716.0), (1500.0, 936.0)] {
+        for (width, column) in [(390.0, 358.0), (780.0, 716.0), (1500.0, 920.0)] {
             rt.set_viewport((width, 900.0), 1.0);
             settle(&mut rt);
             let [x, y, w, h] = rt.presented("home-tasks-tile").unwrap().0;
@@ -1666,11 +1753,12 @@ mod tests {
         let [brief, needs, projects] =
             ["home-daily-brief", "home-needs-you", "home-active-projects"]
                 .map(|key| rt.presented(key).expect(key).0);
-        for card in [needs, projects] {
-            assert!((card[2] - brief[2]).abs() <= 1.0);
-            assert_eq!(card[1], brief[1]);
-        }
-        assert!(projects[0] > needs[0] && needs[0] > brief[0]);
+        assert!((needs[2] - brief[2]).abs() <= 1.0);
+        assert_eq!(needs[0], brief[0]);
+        assert!((needs[1] - (brief[1] + brief[3] + 16.0)).abs() <= 1.0);
+        assert!((projects[2] - HOME_RIGHT_COL).abs() <= 1.0);
+        assert!((projects[0] - (brief[0] + brief[2] + HOME_COL_GAP)).abs() <= 1.0);
+        assert_eq!(projects[1], brief[1]);
         rt.update(|s, _| s.config.features.daily_check = false);
         settle(&mut rt);
         assert!(rt.find("diary-timeline").is_none());
@@ -2618,6 +2706,168 @@ mod tests {
                 Some("Vendor pilot")
             );
         });
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn day_sentence_covers_meetings_waiting_and_unloaded_data() {
+        let root = tempfile::tempdir().unwrap();
+        let upcoming_root = tempfile::tempdir().unwrap();
+        let mut past = meeting(
+            root.path(),
+            TODAY,
+            r#"{"title":"Morning standup","todo":[
+                {"task":"Confirm the clinic list","owner":"Casey","due":"2026-11-23"},
+                {"task":"Send deck","owner":"Casey","due":"2026-11-24"},
+                {"task":"Draft note","owner":"Casey","due":"2026-11-24"}
+            ]}"#,
+        );
+        past.started = Some(now() - chrono::TimeDelta::hours(2));
+        let mut upcoming = meeting(upcoming_root.path(), TODAY, r#"{"title":"Evening sync"}"#);
+        upcoming.started = Some(now() + chrono::TimeDelta::hours(1));
+        let mut yesterday = meeting(
+            root.path(),
+            TODAY - chrono::Days::new(1),
+            r#"{"title":"Yesterday sync"}"#,
+        );
+        yesterday.started = Some(now() - chrono::TimeDelta::days(1));
+        let tasks = build_tasks(
+            std::slice::from_ref(&past),
+            &Default::default(),
+            &Default::default(),
+            &Default::default(),
+            &Default::default(),
+        );
+        let late_one = &tasks[0];
+        let late_day = &tasks[1];
+        let mut late_blank = tasks[2].clone();
+        late_blank.title = String::new();
+        assert_eq!(
+            day_sentence(TODAY, (0, 0), &[], 0, true, false),
+            "Wednesday, 25 November"
+        );
+        assert_eq!(
+            day_sentence(TODAY, (0, 0), &[], 0, true, true),
+            "No meetings today, and nothing is late."
+        );
+        assert_eq!(
+            day_sentence(TODAY, (1, 1), &[], 0, true, true),
+            "1 meeting left today, and nothing is late."
+        );
+        assert_eq!(
+            day_sentence(TODAY, (2, 2), &[], 0, true, true),
+            "2 meetings left today, and nothing is late."
+        );
+        assert_eq!(
+            day_sentence(TODAY, (2, 0), &[], 0, true, true),
+            "All meetings are done today, and nothing is late."
+        );
+        assert_eq!(
+            day_sentence(TODAY, (2, 2), &[late_one], 0, true, true),
+            "2 meetings left today. Confirm the clinic list is 2 days late."
+        );
+        assert_eq!(
+            day_sentence(TODAY, (1, 1), &[late_day], 0, true, true),
+            "1 meeting left today. Send deck is 1 day late."
+        );
+        assert_eq!(
+            day_sentence(TODAY, (1, 0), &[&late_blank], 0, true, true),
+            "All meetings are done today. 1 task is 1 day late."
+        );
+        assert_eq!(
+            day_sentence(TODAY, (2, 1), &[late_one, late_day], 0, true, true),
+            "1 meeting left today. 2 tasks are late."
+        );
+        assert_eq!(
+            day_sentence(TODAY, (0, 0), &[], 1, true, true),
+            "No meetings today. 1 task is waiting on others."
+        );
+        assert_eq!(
+            day_sentence(TODAY, (0, 0), &[], 3, true, true),
+            "No meetings today. 3 tasks are waiting on others."
+        );
+        assert_eq!(
+            day_sentence(TODAY, (0, 0), &[], 0, false, true),
+            "No meetings today."
+        );
+        assert_eq!(
+            day_sentence(TODAY, (2, 1), &[], 0, false, true),
+            "1 meeting left today."
+        );
+        assert_eq!(
+            day_sentence(TODAY, (2, 2), &[], 0, false, true),
+            "2 meetings left today."
+        );
+        assert_eq!(
+            day_sentence(TODAY, (2, 0), &[], 0, false, true),
+            "All meetings are done today."
+        );
+        assert_eq!(
+            today_meeting_counts(&[past, upcoming, yesterday], now()),
+            (2, 1)
+        );
+    }
+
+    #[test]
+    fn home_two_column_layout_stacks_and_fits_small_window() {
+        if in_parent("home_two_column_layout_stacks_and_fits_small_window") {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let mut s = State::new();
+        s.config.features.projects = true;
+        s.config.features.tasks = true;
+        s.meetings = vec![meeting(
+            root.path(),
+            TODAY,
+            r#"{"title":"Planning sync","todo":[{"task":"Send updated schedule"}]}"#,
+        )];
+        s.tasks.names.push("Pilot".into());
+        s.areas
+            .activity
+            .projects
+            .insert(sidenote::core::areas::project_id("Pilot"));
+        s.refresh_areas();
+        wait_for_areas(&mut s);
+        let mut rt = enter_overview(s);
+        let rect = |rt: &rune::Runtime<State>, key| rt.presented(key).expect(key).0;
+        let close = |a: f32, b: f32| assert!((a - b).abs() <= 1.0, "{a} != {b}");
+        let sidebar = rect(&rt, "meeting-pane")[0];
+
+        rt.set_viewport((1500.0, 900.0), 1.0);
+        settle(&mut rt);
+        let overview = rect(&rt, "home-overview");
+        let left = rect(&rt, "home-left-col");
+        let right = rect(&rt, "home-right-col");
+        close(overview[2], 920.0);
+        close(right[2], HOME_RIGHT_COL);
+        close(left[2], 920.0 - HOME_RIGHT_COL - HOME_COL_GAP);
+        close(right[0], left[0] + left[2] + HOME_COL_GAP);
+        close(right[1], left[1]);
+
+        for window in [779.0 + sidebar, 360.0] {
+            rt.set_viewport((window, 900.0), 1.0);
+            settle(&mut rt);
+            let overview = rect(&rt, "home-overview");
+            let left = rect(&rt, "home-left-col");
+            let right = rect(&rt, "home-right-col");
+            close(left[2], overview[2]);
+            close(right[2], overview[2]);
+            close(right[0], left[0]);
+            close(right[1], left[1] + left[3] + OVERVIEW_GAP);
+            for el in rt
+                .elements()
+                .into_iter()
+                .filter(|el| el.text.is_some() && el.path.contains("/home-overview/"))
+            {
+                assert!(
+                    el.rect[0] >= overview[0] - 1.0
+                        && el.rect[0] + el.rect[2] <= overview[0] + overview[2] + 1.0,
+                    "{:?} overflows at {window}",
+                    el.text
+                );
+            }
+        }
         isolated_process::acknowledge_pass();
     }
 }
