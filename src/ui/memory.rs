@@ -3939,7 +3939,7 @@ mod refresh_tests {
             let controls_w = (search_box[0] + search_box[2]) - layout_box[0];
             assert_eq!(
                 page_rect(&rt, "screen-header")[2],
-                frame - gutters - controls_w - 12.0
+                (frame - gutters).min(Size::MEMORY_COL) - controls_w - 12.0
             );
             page_rect(&rt, "mprop-sample")[3]
         });
