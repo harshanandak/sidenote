@@ -2,7 +2,11 @@
 use super::*;
 use crate::ui::{
     ai_notes, cards, icons, import,
-    kit::{motion, tokens::Space},
+    kit::{
+        motion,
+        nav_item::{ICON_SLOT, NavItemState, ROW_GAP, ROW_PAD, nav_item},
+        tokens::Space,
+    },
     nav, tasks,
     widgets::ButtonDisabled,
 };
@@ -18,7 +22,6 @@ mod host;
 mod registry;
 
 pub(in crate::ui) const DRAWER_AT: f32 = 600.0;
-const LIST_ROW_H: f32 = 32.0;
 const TAB_H: f32 = 28.0;
 const PAGE_COLUMN: f32 = 640.0;
 
@@ -1493,19 +1496,20 @@ fn close_drawer(s: &mut State) {
 
 fn list_row(glyph: &'static rune::Icon, name: &str, active: bool, p: Palette) -> El {
     let ink = if active { p.ink } else { p.soft };
-    pressable(
-        row()
-            .w_full()
-            .h(LIST_ROW_H)
-            .items_center()
-            .gap(10.0)
-            .px(8.0)
-            .child(icons::draw(glyph, icons::ROW, ink))
-            .child(roles::NAV.line(name, ink).grow(1.0).help(name)),
+    let state = if active {
+        NavItemState::Selected
+    } else {
+        NavItemState::Rest
+    };
+    nav_item(
+        name,
+        Some(icons::draw(glyph, ICON_SLOT, ink).a11y_hidden()),
+        None,
+        state,
+        true,
+        p,
     )
-    .radius(7.0)
-    .fill(if active { p.sel } else { p.side })
-    .hover(p.chip)
+    .help(name)
     .focus_fill(p.chip)
     .focus_ring(1.0, 0.0, p.line)
 }
@@ -1519,7 +1523,7 @@ fn settings_back(p: Palette) -> El {
 fn settings_list(s: &State, k: &Kit, p: Palette, width: f32, docked: bool) -> El {
     let mut list = col()
         .w_full()
-        .gap(1.0)
+        .gap(ROW_GAP)
         .px(8.0)
         .pt(12.0)
         .pb(8.0)
@@ -1596,7 +1600,7 @@ fn settings_list(s: &State, k: &Kit, p: Palette, width: f32, docked: bool) -> El
                 list = list.child(
                     row()
                         .h(28.0)
-                        .px(8.0)
+                        .px(ROW_PAD)
                         .items_center()
                         .mt(12.0)
                         .child(roles::META.line(group, p.faint))
@@ -3970,6 +3974,275 @@ pub(in crate::ui) mod tests {
             assert_eq!(rect(key)[3], height, "{key}");
         }
         assert_eq!(rect("hex-filter")[2], rect("settings-sidebar")[2] - 16.0);
+    }
+
+    #[test]
+    fn settings_rows_share_the_sidebar_grid_wide_and_narrow() {
+        use crate::ui::kit::nav_item::{ITEM_GAP, ROW_H, ROW_RADIUS};
+
+        for size in [(1280.0, 900.0), (390.0, 844.0)] {
+            crate::test_paths::isolate();
+            let mut state = State::new();
+            state.open_hex();
+            navigate(&mut state, Page::Meetings, 0);
+            let mut rt = settings_runtime(state, size);
+            let narrow = size.0 < DRAWER_AT;
+            if narrow {
+                tap_key(&mut rt, "sidebar-toggle");
+                rt.settle_all();
+                rt.frame(0.0);
+            }
+            let elements = rt.elements();
+            let sidebar_key = if narrow {
+                "settings-drawer"
+            } else {
+                "settings-sidebar"
+            };
+            let sidebar_rect = element_rect(&elements, sidebar_key);
+            assert_eq!(sidebar_rect[2], nav::WIDE, "{size:?}: sidebar width");
+            let direct_children = |parent: &rune::ElementInfo| {
+                let path = parent.path.clone();
+                elements
+                    .iter()
+                    .filter(|element| {
+                        element
+                            .path
+                            .rsplit_once('/')
+                            .is_some_and(|(parent_path, _)| parent_path == path)
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let rows = elements
+                .iter()
+                .filter(|element| {
+                    element.key.as_deref().is_some_and(|key| {
+                        key == "settings-back" || key.starts_with("settings-page-")
+                    })
+                })
+                .collect::<Vec<_>>();
+            assert!(rows.len() > 2, "{size:?}: expected settings rows");
+            for row in rows {
+                let key = row.key.as_deref().unwrap_or("");
+                assert_eq!(row.rect[3], ROW_H, "{size:?} {key}: row height");
+                assert_eq!(row.radius, ROW_RADIUS, "{size:?} {key}: row radius");
+                let kids = direct_children(row);
+                assert!(kids.len() >= 2, "{size:?} {key}: icon and label");
+                let icon = kids[0];
+                let label = kids[1];
+                assert_eq!(
+                    icon.rect[0],
+                    row.rect[0] + ROW_PAD,
+                    "{size:?} {key}: icon x"
+                );
+                assert_eq!(icon.rect[2], ICON_SLOT, "{size:?} {key}: icon width");
+                assert_eq!(
+                    label.rect[0],
+                    row.rect[0] + ROW_PAD + ICON_SLOT + ITEM_GAP,
+                    "{size:?} {key}: label x"
+                );
+                assert_eq!(
+                    label.rect[0] - row.rect[0],
+                    36.0,
+                    "{size:?} {key}: text starts at 36"
+                );
+                assert!(
+                    label.rect[3] <= roles::NAV.lh + 0.5,
+                    "{size:?} {key}: single line label"
+                );
+                assert!(
+                    label.rect[0] + label.rect[2] <= row.rect[0] + row.rect[2] - ROW_PAD + 0.5,
+                    "{size:?} {key}: label inside row"
+                );
+            }
+            let base = crate::ui::theme::palette(false);
+            let sidebar_p = crate::ui::theme::sidebar_palette(false, base);
+            let active_row = elements
+                .iter()
+                .find(|element| element.key.as_deref() == Some("settings-page-Meetings"))
+                .expect("active settings row");
+            assert_eq!(active_row.fill, sidebar_p.sel, "{size:?}: active fill");
+
+            rt.update(|_, tx| tx.focus("settings-back", true));
+            rt.frame(0.05);
+            rt.key(rune::KeyEvent {
+                key: rune::Key::Tab,
+                mods: rune::Mods::default(),
+            });
+            rt.frame(0.05);
+            rt.key(rune::KeyEvent {
+                key: rune::Key::Tab,
+                mods: rune::Mods::default(),
+            });
+            rt.frame(0.05);
+            let focused = rt
+                .elements()
+                .into_iter()
+                .find(|element| element.focused)
+                .expect("focus stays in settings list");
+            assert!(
+                focused
+                    .key
+                    .as_deref()
+                    .is_some_and(|key| key.starts_with("settings-page-")),
+                "{size:?}: Tab moved focus to {:?}",
+                focused.key
+            );
+            tap_key(&mut rt, "settings-page-General");
+            assert_eq!(active(&rt.state).0, Page::General, "{size:?}: click active");
+        }
+    }
+
+    #[test]
+    fn settings_long_row_name_stays_on_one_line_and_trailing_aligns() {
+        use crate::ui::kit::nav_item::ROW_H;
+
+        let p = crate::ui::theme::palette(false);
+        let view = |p: &Palette, _: &mut rune::Cx<Palette>| {
+            let long_name = "A very long settings section name that must stay on one single line";
+            col()
+                .w(nav::WIDE - 16.0)
+                .gap(ROW_GAP)
+                .child(list_row(&icons::SETTINGS, long_name, false, *p).key("settings-long"))
+                .child(
+                    nav_item(
+                        "Short",
+                        Some(icons::draw(&icons::SETTINGS, ICON_SLOT, p.soft).a11y_hidden()),
+                        Some(roles::META.line("4", p.faint).a11y_hidden()),
+                        NavItemState::Rest,
+                        true,
+                        *p,
+                    )
+                    .key("nav-trailing-short"),
+                )
+                .child(
+                    nav_item(
+                        "Meetings",
+                        Some(icons::draw(&icons::MEETINGS, ICON_SLOT, p.soft).a11y_hidden()),
+                        Some(roles::META.line("12", p.faint).a11y_hidden()),
+                        NavItemState::Rest,
+                        true,
+                        *p,
+                    )
+                    .key("nav-trailing-wide"),
+                )
+        };
+        let mut rt = rune::Runtime::with_text(
+            p,
+            view,
+            (nav::WIDE, 160.0),
+            rune::Env::default(),
+            rune::text::TextSystem::new(
+                crate::ui::theme::fonts(),
+                (crate::ui::theme::SANS, "Inter Variable"),
+            ),
+        );
+        rt.frame(0.0);
+        let elements = rt.elements();
+        let direct_children = |parent: &rune::ElementInfo| {
+            let path = parent.path.clone();
+            elements
+                .iter()
+                .filter(|element| {
+                    element
+                        .path
+                        .rsplit_once('/')
+                        .is_some_and(|(parent_path, _)| parent_path == path)
+                })
+                .collect::<Vec<_>>()
+        };
+        let find = |key: &str| {
+            elements
+                .iter()
+                .find(|element| element.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("missing {key}"))
+        };
+        let long = find("settings-long");
+        assert_eq!(long.rect[3], ROW_H);
+        let long_kids = direct_children(long);
+        assert!(long_kids.len() >= 2);
+        let long_label = long_kids[1];
+        assert_eq!(long_label.rect[0] - long.rect[0], 36.0);
+        assert!(long_label.rect[3] <= roles::NAV.lh + 0.5);
+        assert!(
+            long_label.rect[0] + long_label.rect[2] <= long.rect[0] + long.rect[2] - ROW_PAD + 0.5
+        );
+
+        let short = find("nav-trailing-short");
+        let wide = find("nav-trailing-wide");
+        let short_trailing = direct_children(short).pop().expect("short trailing");
+        let wide_trailing = direct_children(wide).pop().expect("wide trailing");
+        let expected_right = short.rect[0] + short.rect[2] - ROW_PAD;
+        assert!((short_trailing.rect[0] + short_trailing.rect[2] - expected_right).abs() <= 0.5);
+        assert!((wide_trailing.rect[0] + wide_trailing.rect[2] - expected_right).abs() <= 0.5);
+    }
+
+    #[test]
+    fn settings_row_matches_main_sidebar_row_geometry() {
+        let p = crate::ui::theme::palette(false);
+        let view = |p: &Palette, _: &mut rune::Cx<Palette>| {
+            col()
+                .w(nav::WIDE - 16.0)
+                .gap(ROW_GAP)
+                .child(list_row(&icons::MEETINGS, "Meetings", true, *p).key("settings-sample"))
+                .child(
+                    nav_item(
+                        "Meetings",
+                        Some(icons::draw(&icons::MEETINGS, ICON_SLOT, p.ink).a11y_hidden()),
+                        None,
+                        NavItemState::Selected,
+                        false,
+                        *p,
+                    )
+                    .key("main-sample"),
+                )
+        };
+        let mut rt = rune::Runtime::with_text(
+            p,
+            view,
+            (nav::WIDE, 120.0),
+            rune::Env::default(),
+            rune::text::TextSystem::new(
+                crate::ui::theme::fonts(),
+                (crate::ui::theme::SANS, "Inter Variable"),
+            ),
+        );
+        rt.frame(0.0);
+        let elements = rt.elements();
+        let direct_children = |parent: &rune::ElementInfo| {
+            let path = parent.path.clone();
+            elements
+                .iter()
+                .filter(|element| {
+                    element
+                        .path
+                        .rsplit_once('/')
+                        .is_some_and(|(parent_path, _)| parent_path == path)
+                })
+                .collect::<Vec<_>>()
+        };
+        let find = |key: &str| {
+            elements
+                .iter()
+                .find(|element| element.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("missing {key}"))
+        };
+        let settings_row = find("settings-sample");
+        let main_row = find("main-sample");
+        let settings_kids = direct_children(settings_row);
+        let main_kids = direct_children(main_row);
+        assert_eq!(settings_row.rect[2], main_row.rect[2]);
+        assert_eq!(settings_row.rect[3], main_row.rect[3]);
+        assert_eq!(settings_row.radius, main_row.radius);
+        assert_eq!(settings_row.fill, main_row.fill);
+        assert_eq!(
+            settings_kids[0].rect[0] - settings_row.rect[0],
+            main_kids[0].rect[0] - main_row.rect[0]
+        );
+        assert_eq!(settings_kids[0].rect[2], main_kids[0].rect[2]);
+        assert_eq!(
+            settings_kids[1].rect[0] - settings_row.rect[0],
+            main_kids[1].rect[0] - main_row.rect[0]
+        );
     }
 
     #[test]
