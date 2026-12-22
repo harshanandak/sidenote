@@ -611,7 +611,8 @@ fn publish_note(
     if ticket.id != *guard || ticket.cancel.stopped() {
         return Err("Stopped. The older job cannot replace this note.".into());
     }
-    note::save(&approved.folder, value).map_err(|_| "Could not save the annotation note.")
+    note::save(&approved.folder, value)
+        .map_err(|_| "Could not save the annotation note.".to_string())
 }
 pub fn stream_preview(text: &str) -> String {
     let mut out = Vec::new();
