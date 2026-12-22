@@ -140,6 +140,20 @@ pub(super) fn load_note(
     note::validate(&note, &approved).map_err(std::io::Error::other)?;
     Ok(Some((approved, note)))
 }
+pub(super) fn ensure_review_source_unchanged(
+    capture: &Capture,
+    expected: Option<&str>,
+) -> Result<(), String> {
+    if media::source_fingerprint(capture)
+        .map_err(|e| e.to_string())?
+        .as_str()
+        != expected.unwrap_or("")
+    {
+        return Err("Capture changed since review. Open Write note and review it again.".into());
+    }
+    Ok(())
+}
+
 impl State {
     pub fn cancel_annotation_note(&mut self) {
         if let Some(t) = self.annotations.ticket.take() {
@@ -458,15 +472,8 @@ impl State {
         let _ = self.spawn_annotation_note(id, move |guard| {
             let result = (|| {
                 ticket.check()?;
-                if preparing
-                    && media::source_fingerprint(&capture)
-                        .map_err(|e| e.to_string())?
-                        .as_str()
-                        != expected.as_deref().unwrap_or("")
-                {
-                    return Err(
-                        "Capture changed since review. Open Write note and review it again.".into(),
-                    );
+                if preparing {
+                    ensure_review_source_unchanged(&capture, expected.as_deref())?;
                 }
                 let approved = if let Some(a) = previous {
                     a

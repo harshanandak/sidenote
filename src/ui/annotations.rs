@@ -686,6 +686,10 @@ impl State {
             return;
         }
         self.annotations.loading = true;
+        #[cfg(test)]
+        if SKIP_REFRESH_SPAWN.get() {
+            return;
+        }
         let sender = self.events_tx.clone();
         let wake = self.waker.clone();
         std::thread::spawn(move || {
@@ -1305,6 +1309,104 @@ fn capture_menu(s: &State, c: &Capture, p: Palette, layer: &mut Vec<El>) -> El {
     .build(&theme::kit(&p), layer)
 }
 
+const MAX_TYPED_NOTE_CHARS: usize = 4000;
+const MAX_REASON_CHARS: usize = 400;
+const MAX_SOURCE_CHARS: usize = 64;
+
+#[cfg(test)]
+thread_local! {
+    static SKIP_REFRESH_SPAWN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn bounded_text(raw: &str, max_chars: usize) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut chars = trimmed.chars();
+    let taken: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        Some(format!("{taken}..."))
+    } else {
+        Some(taken)
+    }
+}
+
+fn one_line(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn capture_source(c: &Capture) -> Option<String> {
+    if let Some(name) = c
+        .data
+        .device
+        .as_ref()
+        .and_then(|d| d.name.as_deref())
+        .and_then(|n| bounded_text(n, MAX_SOURCE_CHARS))
+    {
+        return Some(one_line(&name));
+    }
+    let raw = c
+        .data
+        .source
+        .as_deref()
+        .and_then(|s| bounded_text(s, MAX_SOURCE_CHARS))?;
+    let label = match raw.to_ascii_lowercase().as_str() {
+        "iphone" => "iPhone",
+        "ipad" => "iPad",
+        "mac" | "macos" => "Mac",
+        "windows" => "Windows",
+        "linux" => "Linux",
+        "android" => "Android",
+        "web" => "Web",
+        _ => return Some(one_line(&raw)),
+    };
+    Some(label.into())
+}
+
+fn missing_transcript_message(missing: Option<&annotations::MissingTranscript>) -> String {
+    let Some(missing) = missing else {
+        return "This capture has no transcript yet.".into();
+    };
+    let base = missing
+        .reason
+        .as_deref()
+        .and_then(|reason| bounded_text(reason, MAX_REASON_CHARS))
+        .map(|s| one_line(&s))
+        .unwrap_or_else(|| "This capture has no transcript yet.".into());
+    if missing.retry == Some(true) {
+        let sep = if base.ends_with(['.', '!', '?']) {
+            ""
+        } else {
+            "."
+        };
+        format!("{base}{sep} Hex can try again.")
+    } else {
+        base
+    }
+}
+
+fn typed_note_section(c: &Capture, p: Palette) -> Option<El> {
+    let note = c
+        .data
+        .note
+        .as_deref()
+        .and_then(|text| bounded_text(text, MAX_TYPED_NOTE_CHARS))?;
+    Some(
+        col()
+            .w_full()
+            .gap(Space::X6)
+            .key("annotation-typed-note")
+            .child(roles::GROUP.wrap("Your notes", p.soft))
+            .child(
+                roles::READ
+                    .wrap(note, p.ink)
+                    .key("annotation-typed-note-body")
+                    .selectable(true),
+            ),
+    )
+}
+
 const TRANSCRIPT_CHUNK: usize = 28;
 
 fn close_capture_to_notes(s: &mut State, tx: &mut rune::Tx) {
@@ -1335,7 +1437,14 @@ pub(in crate::ui) fn steps_view(s: &State, captures: &[Capture], width: f32, p: 
         body = blocks(s, c, width, p, body);
     }
     if steps == 0 {
-        body = body.child(roles::SMALL.wrap("This capture has no keyframes yet.", p.soft));
+        let empty = c
+            .data
+            .no_screen
+            .as_deref()
+            .and_then(|reason| bounded_text(reason, MAX_REASON_CHARS))
+            .map(|s| one_line(&s))
+            .unwrap_or_else(|| "This capture has no keyframes yet.".into());
+        body = body.child(roles::SMALL.wrap(empty, p.soft).key("annotation-no-screen"));
     }
     let missing: Vec<_> = c
         .data
@@ -1398,6 +1507,10 @@ fn capture_page(s: &State, c: &Capture, width: f32, p: Palette, layer: &mut Vec<
             .child(el().grow(1.0))
             .child(filmstrip::view_switch(s, &capture_key, p))
     };
+    let mut fact_parts = vec![date(c), c.app().to_owned()];
+    if let Some(source) = capture_source(c) {
+        fact_parts.push(source);
+    }
     let header = super::meeting::note_frame::NoteFrame {
         key_prefix: "annotation",
         title: c.title(),
@@ -1407,7 +1520,7 @@ fn capture_page(s: &State, c: &Capture, width: f32, p: Palette, layer: &mut Vec<
         back_overhang: frame.back_overhang,
         reading_rhythm: true,
         gutter: 0.0,
-        facts: vec![roles::meta_line(&[date(c), c.app().to_owned()], p)],
+        facts: vec![roles::meta_line(&fact_parts, p)],
         tabs,
         sections: None,
         status: None,
@@ -1451,17 +1564,26 @@ fn capture_page(s: &State, c: &Capture, width: f32, p: Palette, layer: &mut Vec<
                 text = text.child(roles::READ.wrap(&segment.text, p.ink).selectable(true));
             }
         } else {
-            text = text.child(roles::SMALL.wrap("This capture has no transcript yet.", p.soft));
+            text = text.child(
+                roles::SMALL
+                    .wrap(
+                        missing_transcript_message(transcript.missing.as_ref()),
+                        p.soft,
+                    )
+                    .key("annotation-transcript-missing"),
+            );
         }
         return col()
             .w_full()
             .child(header)
             .child(hex::settings::panel(p).child(text.padding(18.0)));
     }
-    col()
-        .w_full()
-        .child(header)
-        .child(steps_view(s, std::slice::from_ref(c), width, p))
+    let mut body = col().w_full().gap(CAPTURE_GAP);
+    if let Some(note) = typed_note_section(c, p) {
+        body = body.child(note);
+    }
+    body = body.child(steps_view(s, std::slice::from_ref(c), width, p));
+    col().w_full().child(header).child(body)
 }
 fn blocks(s: &State, c: &Capture, width: f32, p: Palette, mut page: El) -> El {
     let side_by_side = width >= BLOCK_SIDE_BY_SIDE_MIN;
@@ -3553,5 +3675,272 @@ mod tests {
         assert_eq!(rt.state.page(), nav::Page::Meetings);
         assert!(rt.state.annotations.selected.is_none());
         assert_eq!(rt.state.cursor, 1);
+    }
+
+    #[test]
+    fn capture_source_prefers_device_name_formats_known_sources_and_hides_empty() {
+        let mut c = Capture {
+            folder: PathBuf::from("synthetic/source"),
+            data: annotations::Scrawl::default(),
+        };
+        assert_eq!(capture_source(&c), None);
+
+        c.data.device = Some(annotations::DeviceInfo::default());
+        assert_eq!(capture_source(&c), None);
+
+        c.data.source = Some("iphone".into());
+        assert_eq!(capture_source(&c).as_deref(), Some("iPhone"));
+
+        c.data.source = Some("  custom\nfield\tdevice  ".into());
+        assert_eq!(capture_source(&c).as_deref(), Some("custom field device"));
+
+        c.data.device = Some(annotations::DeviceInfo {
+            name: Some("Harsha's Phone".into()),
+            model: Some("iPhone17,2".into()),
+            system: Some("iOS 19.0".into()),
+            app: Some("Hex".into()),
+            app_short_version: Some("1.2.3".into()),
+        });
+        assert_eq!(capture_source(&c).as_deref(), Some("Harsha's Phone"));
+
+        c.data.source = Some("x".repeat(200));
+        c.data.device = None;
+        let bounded = capture_source(&c).unwrap();
+        assert_eq!(bounded.chars().count(), MAX_SOURCE_CHARS + 3);
+        assert!(bounded.ends_with("..."));
+    }
+
+    #[test]
+    fn missing_transcript_message_handles_absent_empty_retry_and_long_reason() {
+        assert_eq!(
+            missing_transcript_message(None),
+            "This capture has no transcript yet."
+        );
+        assert_eq!(
+            missing_transcript_message(Some(&annotations::MissingTranscript {
+                reason: Some("   ".into()),
+                retry: Some(false),
+            })),
+            "This capture has no transcript yet."
+        );
+        assert_eq!(
+            missing_transcript_message(Some(&annotations::MissingTranscript {
+                reason: Some("Mic muted\nduring call".into()),
+                retry: None,
+            })),
+            "Mic muted during call"
+        );
+        assert_eq!(
+            missing_transcript_message(Some(&annotations::MissingTranscript {
+                reason: Some("Mic muted".into()),
+                retry: Some(true),
+            })),
+            "Mic muted. Hex can try again."
+        );
+        let long = "a".repeat(MAX_REASON_CHARS + 50);
+        let shown = missing_transcript_message(Some(&annotations::MissingTranscript {
+            reason: Some(long),
+            retry: Some(false),
+        }));
+        assert_eq!(shown.chars().count(), MAX_REASON_CHARS + 3);
+        assert!(shown.ends_with("..."));
+    }
+
+    #[test]
+    fn typed_note_never_reaches_approval_or_prompt() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("sample.hexannotation");
+        std::fs::create_dir_all(folder.join("frames")).unwrap();
+        std::fs::write(
+            folder.join("annotation.json"),
+            r#"{"formatVersion":1,"annotation":{"id":"sample","note":"PRIVATE-TYPED-NOTE-SENTINEL-9482","keyframes":[
+                {"index":1,"file":"frames/frame-01.png","reason":"Marked"}
+            ]}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            folder.join("frames/frame-01.png"),
+            include_bytes!("../../tests/fixtures/annotations/synthetic.scrawl/frames/frame-01.png"),
+        )
+        .unwrap();
+        let capture = annotations::scan(root.path()).captures.pop().unwrap();
+        assert_eq!(
+            capture.data.note.as_deref(),
+            Some("PRIVATE-TYPED-NOTE-SENTINEL-9482")
+        );
+        let approved = media::approve(
+            &capture,
+            &[ReviewFrame {
+                index: 1,
+                included: true,
+                masks: Vec::new(),
+            }],
+            &root.path().join("state"),
+        )
+        .unwrap();
+        let approval_json = std::fs::read_to_string(approved.folder.join("approval.json")).unwrap();
+        let prompt = note::notebook_prompt(&approved, &[]);
+        assert!(!approval_json.contains("PRIVATE-TYPED-NOTE-SENTINEL-9482"));
+        assert!(!prompt.contains("PRIVATE-TYPED-NOTE-SENTINEL-9482"));
+    }
+
+    #[test]
+    fn capture_details_render_and_fit_at_390_and_1280_in_light_and_dark() {
+        for (width, dark) in [
+            (390.0, false),
+            (390.0, true),
+            (1280.0, false),
+            (1280.0, true),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let mut s = step_action_state(root.path(), true);
+            s.theme_mode = if dark {
+                sidenote::core::ThemeMode::Dark
+            } else {
+                sidenote::core::ThemeMode::Light
+            };
+            let capture = &mut s.annotations.captures[0];
+            capture.data.keyframes.clear();
+            capture.data.note = Some("Line one\nLine two".into());
+            capture.data.no_screen = Some("Camera only on iPhone".into());
+            capture.data.source = Some("iphone".into());
+            capture.data.transcript.words.clear();
+            capture.data.transcript.segments.clear();
+            capture.data.transcript.text.clear();
+            capture.data.transcript.missing = Some(annotations::MissingTranscript {
+                reason: Some("Offline while transcribing".into()),
+                retry: Some(true),
+            });
+            let mut rt = rune::Runtime::with_text(
+                s,
+                super::super::view,
+                (width, 900.0),
+                rune::Env::default(),
+                rune::text::TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+            );
+            rt.settle_all();
+            rt.frame(0.0);
+            assert!(rt.presented("annotation-typed-note").is_some());
+            assert!(rt.presented("annotation-no-screen").is_some());
+            let elements = rt.elements();
+            assert!(
+                elements
+                    .iter()
+                    .any(|el| el.text.as_deref() == Some("Your notes"))
+            );
+            assert!(
+                elements
+                    .iter()
+                    .any(|el| el.text.as_deref() == Some("Line one\nLine two"))
+            );
+            assert!(
+                elements
+                    .iter()
+                    .any(|el| el.text.as_deref() == Some("Camera only on iPhone"))
+            );
+            for key in ["annotation-typed-note", "annotation-no-screen"] {
+                let rect = rt.presented(key).unwrap().0;
+                assert!(
+                    rect[0] >= 0.0 && rect[0] + rect[2] <= width + 1.0,
+                    "{key} at {rect:?} overflows width {width}"
+                );
+            }
+            rt.update(|s, _| s.annotations.transcript = true);
+            rt.settle_all();
+            rt.frame(0.0);
+            assert!(rt.presented("annotation-transcript-missing").is_some());
+            assert!(rt.elements().iter().any(|el| {
+                el.text.as_deref() == Some("Offline while transcribing. Hex can try again.")
+            }));
+        }
+    }
+
+    #[test]
+    fn capture_typed_note_absent_and_long_text_are_bounded() {
+        let root = tempfile::tempdir().unwrap();
+        let mut s = step_action_state(root.path(), true);
+        s.annotations.captures[0].data.note = None;
+        assert!(typed_note_section(&s.annotations.captures[0], theme::palette(false)).is_none());
+        s.annotations.captures[0].data.note = Some("  \n\t ".into());
+        assert!(typed_note_section(&s.annotations.captures[0], theme::palette(false)).is_none());
+        let long = "n".repeat(MAX_TYPED_NOTE_CHARS + 25);
+        assert_eq!(
+            bounded_text(&long, MAX_TYPED_NOTE_CHARS)
+                .unwrap()
+                .chars()
+                .count(),
+            MAX_TYPED_NOTE_CHARS + 3
+        );
+    }
+
+    #[test]
+    fn refresh_annotations_allows_selected_busy_job_and_blocks_unselected() {
+        let root = tempfile::tempdir().unwrap();
+        let mut s = step_action_state(root.path(), true);
+        s.annotations.loading = false;
+        s.annotations.review = None;
+        s.annotations.busy = true;
+        s.annotations.selected = Some(s.annotations.captures[0].folder.clone());
+        let prev = SKIP_REFRESH_SPAWN.replace(true);
+        s.refresh_annotations();
+        let started_when_selected = s.annotations.loading;
+        s.annotations.loading = false;
+        s.annotations.selected = None;
+        s.refresh_annotations();
+        let started_when_unselected = s.annotations.loading;
+        SKIP_REFRESH_SPAWN.set(prev);
+        assert!(started_when_selected);
+        assert!(!started_when_unselected);
+    }
+
+    #[test]
+    fn readable_frame_change_blocks_send_and_save() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("sample.hexannotation");
+        std::fs::create_dir_all(folder.join("frames")).unwrap();
+        std::fs::write(
+            folder.join("annotation.json"),
+            r#"{"formatVersion":1,"annotation":{"id":"sample","keyframes":[
+                {"index":1,"file":"frames/frame-01.png","reason":"Marked"}
+            ]}}"#,
+        )
+        .unwrap();
+        let frame_path = folder.join("frames/frame-01.png");
+        std::fs::write(
+            &frame_path,
+            include_bytes!("../../tests/fixtures/annotations/synthetic.scrawl/frames/frame-01.png"),
+        )
+        .unwrap();
+        let state_root = root.path().join("state");
+        let capture = annotations::scan(root.path()).captures.pop().unwrap();
+        let review = vec![ReviewFrame {
+            index: 1,
+            included: true,
+            masks: Vec::new(),
+        }];
+        let expected = media::source_fingerprint(&capture).unwrap();
+        let preview = media::prepare(&capture, &review, &state_root).unwrap();
+
+        std::fs::write(
+            &frame_path,
+            include_bytes!("../../tests/fixtures/annotations/synthetic.scrawl/frames/frame-02.png"),
+        )
+        .unwrap();
+        let send_err = ensure_review_source_unchanged(&capture, Some(&expected)).unwrap_err();
+        assert!(send_err.contains("Capture changed since review"));
+        let save_err = media::approve_preview(&capture, preview, &review).unwrap_err();
+        assert!(save_err.to_string().contains("Review changed"));
+
+        let fresh = annotations::scan(root.path()).captures.pop().unwrap();
+        let approved = media::approve(&fresh, &review, &state_root).unwrap();
+        let saved = note::synthetic_note(&approved);
+        note::save(&approved.folder, &saved).unwrap();
+        media::publish_latest(&state_root, &approved).unwrap();
+        std::fs::write(
+            &frame_path,
+            include_bytes!("../../tests/fixtures/annotations/synthetic.scrawl/frames/frame-01.png"),
+        )
+        .unwrap();
+        assert!(load_note(&state_root, &fresh).unwrap().is_none());
     }
 }
