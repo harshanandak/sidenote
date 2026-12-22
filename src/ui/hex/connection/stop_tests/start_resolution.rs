@@ -285,3 +285,215 @@ fn retired_start_reply_keeps_other_error() {
     assert!(state.hex.start_command.is_none());
     assert_eq!(state.hex.error, Some(START_NOT_CONFIRMED));
 }
+
+fn empty_failed_start(state: &mut State) -> String {
+    let (_recording, id) = pending_start(state);
+    state.hex_retire_start(START_CONFIRMATION_MISSING);
+    id
+}
+
+#[test]
+fn empty_failed_start_stays_open_without_recording_state() {
+    if isolated_api_test("start_resolution::empty_failed_start_stays_open_without_recording_state")
+    {
+        return;
+    }
+    let (_api, mut state, _) = Fixture::start_idle();
+    let id = empty_failed_start(&mut state);
+    let root = core::state_dir();
+
+    assert!(state.live_open);
+    let live = state.live.as_ref().expect("failed start page kept open");
+    assert!(live.start_failed);
+    let session = live.session.as_ref().expect("session kept on page");
+    assert_eq!(session.id, id);
+    assert_eq!(session.pending_start_ms, None);
+    assert!(session.is_empty());
+    assert_eq!(state.hex.error, Some(START_CONFIRMATION_MISSING));
+    assert_eq!(state.hex.retry_start, Some(START_CONFIRMATION_MISSING));
+    assert_eq!(
+        live::RecordingStatus::for_live(&state, state.live.as_ref()),
+        live::RecordingStatus::StartFailed
+    );
+    assert_eq!(
+        live::derive(&state, Some(&id)).state,
+        live::MeetingState::Idle
+    );
+    assert!(!state.pending_recording_start());
+    assert!(state.live_install_blocker().is_none());
+
+    let saved = meeting_parts::read(&root, &id)
+        .unwrap()
+        .expect("saved unfinished record");
+    assert_eq!(saved.pending_start_ms, None);
+    assert_eq!(saved.phase, meeting_parts::Phase::Paused);
+    assert!(saved.is_empty());
+}
+
+#[test]
+fn empty_failed_start_keeps_page_open_through_typing_save_and_close() {
+    if isolated_api_test(
+        "start_resolution::empty_failed_start_keeps_page_open_through_typing_save_and_close",
+    ) {
+        return;
+    }
+    let (_api, mut state, _) = Fixture::start_idle();
+    let id = empty_failed_start(&mut state);
+    let root = core::state_dir();
+    let folder = meeting_parts::inputs(&root).join(&id);
+    let work = state.capture_live_work();
+
+    state.live_notes.text = "First line".into();
+    state.live_flush();
+    work.try_recv().expect("first note save")();
+    state.live_tick();
+    assert!(state.live_open);
+    let live = state.live.as_ref().expect("page kept open after autosave");
+    assert!(live.start_failed);
+    assert_eq!(live.saving, live::Saving::Saved);
+    assert_eq!(core::live::read_notes(&folder), "First line");
+
+    state.live_notes.text = "First line\nSecond line".into();
+    state.live_flush();
+    work.try_recv().expect("second note save")();
+    state.live_tick();
+    assert!(state.live_open);
+    assert_eq!(core::live::read_notes(&folder), "First line\nSecond line");
+
+    state.live_writer = None;
+    drop(work);
+    assert!(state.live_close());
+    assert!(state.live.is_none());
+    assert!(!state.live_open);
+    let saved = meeting_parts::read(&root, &id)
+        .unwrap()
+        .expect("ended note record");
+    assert_eq!(saved.phase, meeting_parts::Phase::Ended);
+    assert_eq!(core::live::read_notes(&folder), "First line\nSecond line");
+}
+
+#[test]
+fn empty_failed_start_close_without_typing_leaves_nothing() {
+    if isolated_api_test("start_resolution::empty_failed_start_close_without_typing_leaves_nothing")
+    {
+        return;
+    }
+    let (_api, mut state, _) = Fixture::start_idle();
+    let id = empty_failed_start(&mut state);
+    let root = core::state_dir();
+    let folder = meeting_parts::inputs(&root).join(&id);
+
+    assert!(state.live_close());
+    assert!(state.live.is_none());
+    assert!(!state.live_open);
+    assert!(meeting_parts::read(&root, &id).unwrap().is_none());
+    assert!(!folder.exists());
+}
+
+#[test]
+fn empty_failed_start_type_delete_all_stays_open_and_close_leaves_nothing() {
+    if isolated_api_test(
+        "start_resolution::empty_failed_start_type_delete_all_stays_open_and_close_leaves_nothing",
+    ) {
+        return;
+    }
+    let (_api, mut state, _) = Fixture::start_idle();
+    let id = empty_failed_start(&mut state);
+    let root = core::state_dir();
+    let folder = meeting_parts::inputs(&root).join(&id);
+    let work = state.capture_live_work();
+
+    state.live_notes.text = "a".into();
+    state.live_flush();
+    work.try_recv().expect("draft save")();
+    state.live_tick();
+    assert!(state.live_open);
+
+    state.live_notes.text.clear();
+    state.live_flush();
+    work.try_recv().expect("cleared draft save")();
+    state.live_tick();
+    assert!(state.live_open);
+    assert!(state.live.as_ref().is_some_and(|live| live.start_failed));
+
+    state.live_writer = None;
+    drop(work);
+    assert!(state.live_close());
+    assert!(state.live.is_none());
+    assert!(!state.live_open);
+    assert!(meeting_parts::read(&root, &id).unwrap().is_none());
+    assert!(!folder.exists());
+}
+
+#[test]
+fn empty_failed_start_relaunch_cleans_up_empty_and_keeps_saved_notes() {
+    if isolated_api_test(
+        "start_resolution::empty_failed_start_relaunch_cleans_up_empty_and_keeps_saved_notes",
+    ) {
+        return;
+    }
+    let (_api, mut state, _) = Fixture::start_idle();
+    let empty_id = empty_failed_start(&mut state);
+    let root = core::state_dir();
+    let empty_folder = meeting_parts::inputs(&root).join(&empty_id);
+
+    state.live = None;
+    state.live_open = false;
+    state.hex.parts_restore_checked = false;
+    state.parts_sync();
+    assert!(state.live.is_none());
+    assert!(!state.live_open);
+    assert!(meeting_parts::read(&root, &empty_id).unwrap().is_none());
+    assert!(!empty_folder.exists());
+
+    let saved_id = empty_failed_start(&mut state);
+    let saved_folder = meeting_parts::inputs(&root).join(&saved_id);
+    let work = state.capture_live_work();
+    state.live_notes.text = "Saved before crash".into();
+    state.live_flush();
+    work.try_recv().expect("saved draft before crash")();
+    state.live_tick();
+
+    state.live_writer = None;
+    drop(work);
+    state.live = None;
+    state.live_open = false;
+    state.hex.parts_restore_checked = false;
+    state.parts_sync();
+    assert!(state.live.is_none());
+    assert!(!state.live_open);
+    let saved = meeting_parts::read(&root, &saved_id)
+        .unwrap()
+        .expect("saved note record preserved on relaunch");
+    assert_eq!(saved.phase, meeting_parts::Phase::Ended);
+    assert_eq!(core::live::read_notes(&saved_folder), "Saved before crash");
+    assert_ne!(
+        live::derive(&state, Some(&saved_id)).state,
+        live::MeetingState::Starting
+    );
+}
+
+#[test]
+fn empty_failed_start_retry_starts_new_recording() {
+    if isolated_api_test("start_resolution::empty_failed_start_retry_starts_new_recording") {
+        return;
+    }
+    let (_api, mut state, _) = Fixture::start_idle();
+    let id = empty_failed_start(&mut state);
+    let root = core::state_dir();
+
+    sidenote::recorder::set_native_ready_for_tests(Some(true));
+    crate::ui::hex::retry_failed_start(&mut state);
+    sidenote::recorder::set_native_ready_for_tests(None);
+
+    assert!(meeting_parts::read(&root, &id).unwrap().is_none());
+    assert!(state.live_open);
+    assert!(state.live.as_ref().is_some_and(|live| {
+        live.phase == Phase::Starting
+            && !live.start_failed
+            && live
+                .session
+                .as_ref()
+                .is_some_and(|meeting| meeting.id != id && meeting.pending_start_ms.is_some())
+    }));
+}
