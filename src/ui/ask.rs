@@ -17,7 +17,7 @@ use super::{
 };
 use regex::{Captures, Regex};
 use rune::{
-    Align, El, Key, KeyEvent, Shadow, Side, Spring, SpringPair, Transition, Tx, col, el, row,
+    Align, Color, El, Key, KeyEvent, Shadow, Side, Spring, SpringPair, Transition, Tx, col, el, row,
 };
 use rune_kit::{Kit, Markdown, MarkdownStyle, TextInput};
 use rune_motion::tokens::{SNAP, pair};
@@ -1313,6 +1313,108 @@ fn open_prompt_library(s: &mut State, tx: &mut Tx) {
     tx.focus_when_shown(focus_key, tx.by_keys());
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InputMenuAction {
+    Pick,
+    Handled,
+}
+
+fn input_menu_key(
+    e: &KeyEvent,
+    index: &Cell<usize>,
+    total: usize,
+    enabled: bool,
+    tab_picks: bool,
+    dismissed: &Cell<bool>,
+) -> Option<InputMenuAction> {
+    if e.mods != rune::Mods::default() {
+        return None;
+    }
+    match e.key {
+        Key::Down if enabled => {
+            index.set((index.get() + 1).min(total - 1));
+            Some(InputMenuAction::Handled)
+        }
+        Key::Up if enabled => {
+            index.set(index.get().saturating_sub(1));
+            Some(InputMenuAction::Handled)
+        }
+        Key::Enter if enabled => Some(InputMenuAction::Pick),
+        Key::Tab if enabled && tab_picks => Some(InputMenuAction::Pick),
+        Key::Escape => {
+            dismissed.set(true);
+            Some(InputMenuAction::Handled)
+        }
+        _ => None,
+    }
+}
+
+fn input_menu_width(s: &State) -> f32 {
+    280.0_f32.min((s.app_w.get() - Space::X16).max(Space::X0))
+}
+
+fn input_menu_row(
+    key: String,
+    label: impl Into<String>,
+    icon: Option<&'static rune::Icon>,
+    ink: Color,
+    active: bool,
+    p: Palette,
+    on_press: impl Fn(&mut State, &mut Tx) + 'static,
+) -> El {
+    let label = label.into();
+    let role = if active {
+        roles::COMPACT_SECTION
+    } else {
+        roles::COMPACT_SECTION.regular()
+    };
+    let mut content = row().items_center().gap(Space::X10);
+    if let Some(icon) = icon {
+        content = content.child(icons::draw(icon, icons::ROW, p.soft).a11y_hidden());
+    }
+    pressable(content.child(role.line(label.clone(), ink).a11y_hidden()))
+        .key(key)
+        .role("option")
+        .label(label)
+        .checked(active)
+        .focus_selected(active)
+        .h(DOCK_BUTTON)
+        .px(Space::X10)
+        .radius(crate::ui::kit::tokens::Radius::MENU_ITEM)
+        .fill(if active { p.chip } else { p.raised })
+        .hover(p.chip)
+        .preserve_focus_on_press(true)
+        .focusable(false)
+        .on_press(on_press)
+}
+
+fn input_menu_surface(
+    key: &'static str,
+    label: &'static str,
+    scroll: &str,
+    rows: El,
+    width: f32,
+    k: &Kit,
+    p: Palette,
+) -> El {
+    col()
+        .key(key)
+        .w(width)
+        .min_h(Space::X0)
+        .role("listbox")
+        .label(label)
+        .radius(crate::ui::kit::tokens::Radius::NOTICE)
+        .fill(p.raised)
+        .child(menu_scroll(k, scroll, rows))
+        .shadow(10.0, 28.0, p.shadow)
+        .box_shadow(Shadow {
+            spread: 1.0,
+            color: p.line,
+            ..Shadow::default()
+        })
+        .anchored_fit("ask-pill", Side::Top, Align::Start, Space::X8)
+}
+
 fn slash_query(text: &str) -> Option<&str> {
     text.strip_prefix('/')
 }
@@ -1354,7 +1456,6 @@ fn mount_slash_menu(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) {
     };
     let selected = s.ask_scroll.slash_index.get().min(total - 1);
     s.ask_scroll.slash_index.set(selected);
-    let width = 280.0_f32.min((s.app_w.get() - Space::X16).max(Space::X0));
     let mut rows = col().padding(Space::X6).items_stretch();
     if matches.is_empty() {
         rows = rows.child(
@@ -1367,76 +1468,166 @@ fn mount_slash_menu(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) {
         );
     } else {
         for (idx, prompt) in matches.iter().copied().enumerate() {
-            let active = idx == selected;
-            rows = rows.child(
-                pressable(
-                    row()
-                        .items_center()
-                        .gap(Space::X10)
-                        .child(roles::NAV.line(prompt, p.ink).a11y_hidden()),
-                )
-                .key(format!("ask-slash-{idx}"))
-                .role("option")
-                .label(prompt)
-                .checked(active)
-                .focus_selected(active)
-                .h(DOCK_BUTTON)
-                .px(Space::X10)
-                .radius(crate::ui::kit::tokens::Radius::MENU_ITEM)
-                .fill(if active { p.sel } else { p.raised })
-                .hover(p.chip)
-                .preserve_focus_on_press(true)
-                .focusable(false)
-                .on_press(move |s: &mut State, tx: &mut Tx| {
+            rows = rows.child(input_menu_row(
+                format!("ask-slash-{idx}"),
+                prompt,
+                None,
+                p.ink,
+                idx == selected,
+                p,
+                move |s: &mut State, tx: &mut Tx| {
                     s.question.clear();
                     submit(s, prompt, tx);
-                }),
-            );
+                },
+            ));
         }
     }
     rows = rows.child(ask_menu_separator(p));
     let lib_active = !matches.is_empty() && selected == matches.len();
-    rows = rows.child(
-        pressable(
-            row()
-                .items_center()
-                .gap(Space::X10)
-                .child(roles::NAV.line("Prompt library", p.soft).a11y_hidden()),
-        )
-        .key("ask-slash-library")
-        .role("option")
-        .label("Prompt library")
-        .checked(lib_active)
-        .focus_selected(lib_active)
-        .h(DOCK_BUTTON)
-        .px(Space::X10)
-        .radius(crate::ui::kit::tokens::Radius::MENU_ITEM)
-        .fill(if lib_active { p.sel } else { p.raised })
-        .hover(p.chip)
-        .preserve_focus_on_press(true)
-        .focusable(false)
-        .on_press(|s: &mut State, tx: &mut Tx| {
+    rows = rows.child(input_menu_row(
+        "ask-slash-library".into(),
+        "Prompt library",
+        None,
+        p.soft,
+        lib_active,
+        p,
+        |s: &mut State, tx: &mut Tx| {
             s.question.clear();
             open_prompt_library(s, tx);
-        }),
-    );
-    let surface = col()
-        .key("ask-slash-menu")
-        .w(width)
-        .min_h(Space::X0)
-        .role("listbox")
-        .label("Saved prompts")
-        .radius(crate::ui::kit::tokens::Radius::NOTICE)
-        .fill(p.raised)
-        .child(menu_scroll(k, "ask-slash-scroll-area", rows))
-        .shadow(10.0, 28.0, p.shadow)
-        .box_shadow(Shadow {
-            spread: 1.0,
-            color: p.line,
-            ..Shadow::default()
+        },
+    ));
+    layer.push(input_menu_surface(
+        "ask-slash-menu",
+        "Saved prompts",
+        "ask-slash-scroll-area",
+        rows,
+        input_menu_width(s),
+        k,
+        p,
+    ));
+}
+
+fn at_query(edit: &rune::TextEdit) -> Option<(usize, usize, &str)> {
+    let (start_sel, end_sel) = edit.range();
+    if start_sel != end_sel {
+        return None;
+    }
+    let before = &edit.text[..end_sel];
+    let start = before
+        .char_indices()
+        .rev()
+        .find(|(_, c)| c.is_whitespace())
+        .map_or(0, |(index, c)| index + c.len_utf8());
+    let query = before[start..end_sel].strip_prefix('@')?;
+    Some((start, end_sel, query))
+}
+
+fn at_matches(s: &State) -> Vec<bool> {
+    let Some((_, _, query)) = at_query(&s.question) else {
+        return Vec::new();
+    };
+    let needle = query.trim().to_ascii_lowercase();
+    ask_scope_entries(s)
+        .into_iter()
+        .filter(|choice| {
+            needle.is_empty() || scope_label(*choice).to_ascii_lowercase().contains(&needle)
         })
-        .anchored_fit("ask-pill", Side::Top, Align::Start, Space::X8);
-    layer.push(surface);
+        .collect()
+}
+
+fn at_menu_open(s: &State) -> bool {
+    s.question.focused
+        && at_query(&s.question).is_some()
+        && !s.ask_scroll.at_dismissed.get()
+        && slash_query(&s.question.text).is_none()
+        && !s.companies.open
+        && !no_agent(s, s.asks.contains_key(&s.ask_key()))
+        && !s.runner_open
+        && !s.ask_settings.scope_open
+}
+
+fn remove_at_query(s: &mut State) {
+    let Some((mut start, caret)) = at_query(&s.question).map(|(start, caret, _)| (start, caret))
+    else {
+        return;
+    };
+    let mut end = s.question.text[caret..]
+        .char_indices()
+        .find(|(_, c)| c.is_whitespace())
+        .map_or(s.question.text.len(), |(index, _)| caret + index);
+    if end == s.question.text.len() && start > 0 {
+        start -= s.question.text[..start]
+            .chars()
+            .next_back()
+            .filter(|c| c.is_whitespace())
+            .map_or(0, |c| c.len_utf8());
+    } else {
+        end += s.question.text[end..]
+            .chars()
+            .next()
+            .filter(|c| c.is_whitespace())
+            .map_or(0, |c| c.len_utf8());
+    }
+    s.question.set_selection(start, end);
+    s.question.insert("");
+}
+
+fn pick_at_scope(s: &mut State, all: bool, tx: &mut Tx) {
+    remove_at_query(s);
+    s.set_ask_scope(all);
+    s.ask_scroll.at_index.set(0);
+    s.ask_scroll.at_dismissed.set(false);
+    keep_question_focus(s, tx);
+}
+
+fn mount_at_menu(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) {
+    if at_query(&s.question).is_none() {
+        s.ask_scroll.at_dismissed.set(false);
+        s.ask_scroll.at_index.set(0);
+        return;
+    }
+    if !at_menu_open(s) {
+        return;
+    }
+    let matches = at_matches(s);
+    let selected = if matches.is_empty() {
+        0
+    } else {
+        s.ask_scroll.at_index.get().min(matches.len() - 1)
+    };
+    s.ask_scroll.at_index.set(selected);
+    let mut rows = col().padding(Space::X6).items_stretch();
+    if matches.is_empty() {
+        rows = rows.child(
+            roles::META
+                .line("No matching scopes", p.faint)
+                .key("ask-at-empty")
+                .role("status")
+                .px(Space::X10)
+                .py(Space::X6),
+        );
+    } else {
+        for (idx, choice) in matches.iter().copied().enumerate() {
+            rows = rows.child(input_menu_row(
+                format!("ask-at-{idx}"),
+                scope_label(choice),
+                Some(scope_icon(choice)),
+                p.ink,
+                idx == selected,
+                p,
+                move |s: &mut State, tx: &mut Tx| pick_at_scope(s, choice, tx),
+            ));
+        }
+    }
+    layer.push(input_menu_surface(
+        "ask-at-menu",
+        "Ask scopes",
+        "ask-at-scroll-area",
+        rows,
+        input_menu_width(s),
+        k,
+        p,
+    ));
 }
 
 fn prompt_choices(s: &State, p: Palette, menu: &mut AskMenu) {
@@ -1455,6 +1646,41 @@ fn prompt_choices(s: &State, p: Palette, menu: &mut AskMenu) {
             .key("ask-options-all-prompts")
             .on_press(open_prompt_library),
     );
+}
+
+fn scope_label(all: bool) -> &'static str {
+    if all { "All notes" } else { "This meeting" }
+}
+
+fn scope_icon(all: bool) -> &'static rune::Icon {
+    if all {
+        &icons::MEMORY
+    } else {
+        &icons::MEETINGS
+    }
+}
+
+fn current_scope_all(s: &State) -> bool {
+    !(s.ask_current_live() || s.ask_meeting_id().is_some())
+}
+
+fn ask_scope_entries(s: &State) -> Vec<bool> {
+    let mut entries = Vec::with_capacity(2);
+    if s.selected.is_some() || s.live_scope_available() {
+        entries.push(false);
+    }
+    entries.push(true);
+    entries
+}
+
+fn page_scope_all(s: &State) -> bool {
+    !(s.selected.is_some() || s.live_scope_available())
+}
+
+fn scope_token_all(s: &State) -> Option<bool> {
+    let page = page_scope_all(s);
+    let current = current_scope_all(s);
+    (!s.companies.open && current != page).then_some(current)
 }
 
 fn scope_choices(s: &State, p: Palette, menu: &mut AskMenu) {
@@ -2090,13 +2316,63 @@ pub(super) const DOCK_BUTTON: f32 = 32.0;
 const CAPSULE_GAP: f32 = Space::X12;
 pub(super) const FADE_CLEAR: f32 = 190.0;
 
+const TOKEN_H: f32 = Space::X20 + Space::X4;
+const TOKEN_CLOSE: f32 = Space::X20;
+const TOKEN_CHROME: f32 = Space::X8 + Space::X4 + Space::X20 + Space::X4;
+
+fn scope_token(s: &State, p: Palette, max_width: f32) -> Option<El> {
+    let scope = scope_label(scope_token_all(s)?);
+    let label = format!("@{scope}");
+    let close_label = format!("Remove {scope} scope");
+    let text_width = (max_width - TOKEN_CHROME).max(Space::X32);
+    let close = pressable(
+        row()
+            .size(TOKEN_CLOSE, TOKEN_CLOSE)
+            .center()
+            .child(icons::draw(&icons::X, icons::INLINE, p.soft).a11y_hidden()),
+    )
+    .key("ask-scope-token-clear")
+    .role("button")
+    .label(close_label.clone())
+    .help(close_label)
+    .radius(TOKEN_CLOSE / 2.0)
+    .hover(p.chip)
+    .preserve_focus_on_press(true)
+    .focusable(false)
+    .on_press(|s: &mut State, tx: &mut Tx| {
+        s.set_ask_scope(page_scope_all(s));
+        keep_question_focus(s, tx);
+    });
+    Some(
+        row()
+            .key("ask-scope-token")
+            .role("group")
+            .label(format!("Ask scope: {scope}"))
+            .h(TOKEN_H)
+            .max_w(max_width)
+            .shrink()
+            .pl(Space::X8)
+            .pr(Space::X4)
+            .gap(Space::X4)
+            .items_center()
+            .radius(crate::ui::kit::tokens::Radius::CARD)
+            .fill(p.sel)
+            .child(
+                roles::NAV
+                    .medium()
+                    .line(label, p.ink)
+                    .max_w(text_width)
+                    .a11y_hidden(),
+            )
+            .child(close),
+    )
+}
+
 fn scope_text(s: &State) -> &'static str {
     if s.companies.open {
         "This company"
-    } else if s.ask_current_live() || s.ask_meeting_id().is_some() {
-        "This meeting"
     } else {
-        "All notes"
+        scope_label(current_scope_all(s))
     }
 }
 
@@ -2141,6 +2417,8 @@ pub(super) struct DockScroll {
     shown: Option<&'static str>,
     slash_index: Cell<usize>,
     slash_dismissed: Cell<bool>,
+    at_index: Cell<usize>,
+    at_dismissed: Cell<bool>,
 }
 
 fn dock_scroll_key(s: &State, key: &'static str) -> &'static str {
@@ -2587,14 +2865,25 @@ fn overlay_at(
         (20.0, 8.0, 4.0)
     };
     let show_mic = VOICE_INPUT_AVAILABLE && open && empty && !pending;
+    let mic_room = if show_mic { DOCK_BUTTON + gap } else { 0.0 };
     let editor_min = if compact_lead {
-        let mic_room = if show_mic { DOCK_BUTTON + gap } else { 0.0 };
         let field_overhead = left + right + 3.0 * gap + DOCK_BUTTON + mic_room;
         let room = ask_width.min(pane_width - 2.0 * gutter) - lead_width - field_overhead;
         (room - DOCK_BUTTON).clamp(0.0, 90.0)
     } else {
         0.0
     };
+    let lead_room = if lead.is_some() {
+        lead_width + gap
+    } else {
+        0.0
+    };
+    let input_room = ask_width.min(pane_width - 2.0 * gutter)
+        - left
+        - right
+        - lead_room
+        - mic_room
+        - 2.0 * (gap + DOCK_BUTTON);
     let motion = motion_policy(s);
     let field = row()
         .key("ask-field")
@@ -2628,6 +2917,7 @@ fn overlay_at(
     };
     mount_ask_menus(s, k, p, layer);
     mount_slash_menu(s, k, p, layer);
+    mount_at_menu(s, k, p, layer);
     if no_agent {
         let field = field.children(lead);
         let field = if super::ai_notes::setup_visible(s) && !s.ai_notes.ask_setup_open {
@@ -2658,6 +2948,7 @@ fn overlay_at(
         return place(s, stack.child(dock), bottom_inset);
     }
     let ask_label = ask_context_label(s);
+    let token_width = (input_room.max(0.0) / 3.0).min(ORDINARY_ASK_WIDTH / 4.0);
     let input = TextInput::new(&s.question)
         .plain()
         .placeholder(format!("\u{2009}{ask_label}"))
@@ -2671,6 +2962,31 @@ fn overlay_at(
             submit(s, &q, tx);
         })
         .on_key(|s: &mut State, e: &KeyEvent, tx: &mut Tx| {
+            if e.key == Key::Backspace
+                && e.mods == rune::Mods::default()
+                && scope_token_all(s).is_some()
+                && s.question.range() == (0, 0)
+            {
+                s.set_ask_scope(page_scope_all(s));
+                return true;
+            }
+            if at_menu_open(s) {
+                let matches = at_matches(s);
+                if let Some(action) = input_menu_key(
+                    e,
+                    &s.ask_scroll.at_index,
+                    matches.len(),
+                    !matches.is_empty(),
+                    true,
+                    &s.ask_scroll.at_dismissed,
+                ) {
+                    if action == InputMenuAction::Pick {
+                        let selected = s.ask_scroll.at_index.get().min(matches.len() - 1);
+                        pick_at_scope(s, matches[selected], tx);
+                    }
+                    return true;
+                }
+            }
             if slash_menu_open(s) {
                 let matches = slash_matches(s);
                 let total = if matches.is_empty() {
@@ -2678,19 +2994,15 @@ fn overlay_at(
                 } else {
                     matches.len() + 1
                 };
-                match e.key {
-                    _ if e.mods != rune::Mods::default() => {}
-                    Key::Down if !matches.is_empty() => {
-                        let next = (s.ask_scroll.slash_index.get() + 1).min(total - 1);
-                        s.ask_scroll.slash_index.set(next);
-                        return true;
-                    }
-                    Key::Up if !matches.is_empty() => {
-                        let next = s.ask_scroll.slash_index.get().saturating_sub(1);
-                        s.ask_scroll.slash_index.set(next);
-                        return true;
-                    }
-                    Key::Enter if !matches.is_empty() => {
+                if let Some(action) = input_menu_key(
+                    e,
+                    &s.ask_scroll.slash_index,
+                    total,
+                    !matches.is_empty(),
+                    false,
+                    &s.ask_scroll.slash_dismissed,
+                ) {
+                    if action == InputMenuAction::Pick {
                         let selected = s.ask_scroll.slash_index.get().min(total - 1);
                         s.question.clear();
                         if selected < matches.len() {
@@ -2698,13 +3010,8 @@ fn overlay_at(
                         } else {
                             open_prompt_library(s, tx);
                         }
-                        return true;
                     }
-                    Key::Escape => {
-                        s.ask_scroll.slash_dismissed.set(true);
-                        return true;
-                    }
-                    _ => {}
+                    return true;
                 }
             }
             if e.key != Key::Escape {
@@ -2719,11 +3026,12 @@ fn overlay_at(
                 tx.blur();
             }
             true
-        })
-        .build(k)
-        .key("ask-input")
-        .grow(1.0)
-        .min_w(editor_min);
+        });
+    let input = match scope_token(s, p, token_width) {
+        Some(token) => input.leading(token),
+        None => input,
+    };
+    let input = input.build(k).key("ask-input").grow(1.0).min_w(editor_min);
     let stack = stack.children(s.runner_error.as_ref().map(|error| {
         roles::META
             .wrap(format!("Could not load Ask models. {error}"), p.warn)
