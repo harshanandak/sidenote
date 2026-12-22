@@ -1664,6 +1664,94 @@ fn competing_manifest_in_the_window_blocks_adoption_until_it_leaves() {
 }
 
 #[test]
+fn adoption_skips_manifest_owned_by_another_meeting() {
+    let root = tempfile::tempdir().unwrap();
+    let state = root.path();
+    let hex = state.join("hex");
+    part(&hex, "100-1", 1000, "complete");
+    let mut a = Meeting::begin(state, "100-1", 100).unwrap();
+    a.pause(state).unwrap();
+    a.pending_start_ms = Some(200);
+    a.save(state).unwrap();
+
+    part(&hex, "210-2", 1000, "complete");
+    let b = Meeting::begin(state, "210-2", 210).unwrap();
+    part(&hex, "220-3", 1000, "complete");
+
+    assert!(
+        a.adoption_rejection_reason(state, &hex, None, false)
+            .is_none()
+    );
+    assert!(a.adopt_part(state, &hex, None, false).unwrap());
+    let saved_a = read(state, &a.id).unwrap().unwrap();
+    assert_eq!(saved_a.pending_start_ms, None);
+    assert_eq!(saved_a.parts.last().unwrap().id, "220-3");
+    assert_eq!(owner(state, "220-3").unwrap().unwrap().id, a.id);
+
+    let saved_b = read(state, &b.id).unwrap().unwrap();
+    assert_eq!(saved_b.parts.len(), 1);
+    assert_eq!(saved_b.parts[0].id, "210-2");
+    assert_eq!(owner(state, "210-2").unwrap().unwrap().id, b.id);
+}
+
+#[test]
+fn adoption_blocks_when_two_unowned_parts_share_the_window() {
+    let root = tempfile::tempdir().unwrap();
+    let state = root.path();
+    let hex = state.join("hex");
+    part(&hex, "100-1", 1000, "complete");
+    let mut a = Meeting::begin(state, "100-1", 100).unwrap();
+    a.pause(state).unwrap();
+    a.pending_start_ms = Some(200);
+    a.save(state).unwrap();
+
+    part(&hex, "210-2", 1000, "complete");
+    part(&hex, "220-3", 1000, "complete");
+
+    assert!(!a.adopt_part(state, &hex, None, false).unwrap());
+    let reason = a
+        .adoption_rejection_reason(state, &hex, None, false)
+        .expect("two unowned manifests must still block adoption");
+    assert!(
+        reason.contains("Could not identify the resumed recording"),
+        "{reason}"
+    );
+    assert_eq!(
+        read(state, &a.id).unwrap().unwrap().pending_start_ms,
+        Some(200)
+    );
+    assert!(owner(state, "210-2").unwrap().is_none());
+    assert!(owner(state, "220-3").unwrap().is_none());
+}
+
+#[test]
+fn recovery_stays_waiting_when_all_window_parts_are_owned_by_others() {
+    let root = tempfile::tempdir().unwrap();
+    let state = root.path();
+    let hex = state.join("hex");
+    part(&hex, "100-1", 1000, "complete");
+    let mut a = Meeting::begin(state, "100-1", 100).unwrap();
+    a.pause(state).unwrap();
+    a.pending_start_ms = Some(200);
+    a.save(state).unwrap();
+
+    part(&hex, "210-2", 1000, "complete");
+    part(&hex, "220-3", 1000, "complete");
+    let b = Meeting::begin(state, "210-2", 210).unwrap();
+    let c = Meeting::begin(state, "220-3", 220).unwrap();
+
+    assert!(matches!(
+        a.recover_pending_start(state, &hex).unwrap(),
+        PendingStartRecovery::Waiting
+    ));
+    let saved_a = read(state, &a.id).unwrap().unwrap();
+    assert_eq!(saved_a.pending_start_ms, Some(200));
+    assert_eq!(saved_a.parts.len(), 1);
+    assert_eq!(owner(state, "210-2").unwrap().unwrap().id, b.id);
+    assert_eq!(owner(state, "220-3").unwrap().unwrap().id, c.id);
+}
+
+#[test]
 fn listener_claim_wins_against_a_stale_external_adoption() {
     let root = tempfile::tempdir().unwrap();
     let state = root.path();
