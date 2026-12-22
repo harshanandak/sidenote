@@ -13,7 +13,6 @@ const ALL_W: f32 = 48.0;
 const ROW_H: f32 = 40.0;
 const HEADER_H: f32 = 34.0;
 const TOP_NOTES: usize = 8;
-const COMPACT_AT: f32 = 700.0;
 const MIX_BASE: f32 = 0.15;
 const MIX_SPREAD: f32 = 0.30;
 const GROUP_ROWS: usize = 6;
@@ -688,14 +687,7 @@ pub(super) fn body(s: &State, width: f32, p: Palette) -> El {
     let data = data(m, &s.meetings);
     if data.is_empty() {
         return if layout::pending_only(m.tab) {
-            deck::body(
-                s,
-                Lay {
-                    compact: width < COMPACT_AT,
-                },
-                width,
-                p,
-            )
+            deck::body(s, width, p)
         } else {
             record_list(s, width, p)
         };

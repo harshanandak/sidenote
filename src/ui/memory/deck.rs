@@ -158,7 +158,7 @@ fn selected_pair(s: &State) -> Option<(Vec<&PendingProposal>, usize)> {
     Some((waiting, index))
 }
 
-pub(super) fn body(s: &State, lay: Lay, width: f32, p: Palette) -> El {
+pub(super) fn body(s: &State, width: f32, p: Palette) -> El {
     let m = &s.memory;
     if !layout::pending_only(m.tab) {
         return proposal_list(s, p);

@@ -2099,7 +2099,7 @@ fn list_column(
             layout::EffectiveLayout::Ledger => ledger::body(s, page_width, p),
             layout::EffectiveLayout::Deck => {
                 if layout::pending_only(m.tab) {
-                    deck::body(s, lay, page_width, p)
+                    deck::body(s, page_width, p)
                 } else if m.tab == Tab::Accepted {
                     col().w_full().max_w(COLUMN).child(record_list(s, width, p))
                 } else if layout::proposals(m, m.kind).next().is_some() {

@@ -12,7 +12,6 @@ const MENU_W: f32 = 260.0;
 const WAIT_W: f32 = 84.0;
 const DIS_W: f32 = 84.0;
 const NAME_MIN_W: f32 = 64.0;
-const COMPACT_AT: f32 = 700.0;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct PersonRow {
@@ -706,11 +705,8 @@ pub(super) fn body(s: &State, width: f32, p: Palette) -> El {
     let m = &s.memory;
     let rows = people(m);
     if rows.is_empty() {
-        let lay = Lay {
-            compact: width < COMPACT_AT,
-        };
         return if layout::pending_only(m.tab) {
-            deck::body(s, lay, width, p)
+            deck::body(s, width, p)
         } else {
             col()
                 .w_full()
