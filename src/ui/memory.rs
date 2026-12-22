@@ -3187,7 +3187,7 @@ fn move_cursor(s: &mut State, delta: isize, tx: &mut Tx) {
         .and_then(|c| ids.iter().position(|i| i == c));
     let deck = layout::pending_only(s.memory.tab) && layout::shows_deck(&s.memory);
     let next = match at {
-        Some(i) if s.memory.keyboard => {
+        Some(i) if s.memory.keyboard || s.memory.panel => {
             (i as isize + delta).clamp(0, ids.len() as isize - 1) as usize
         }
         Some(i) => i,
