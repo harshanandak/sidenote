@@ -136,10 +136,10 @@ fn entries(s: &State, query: &str) -> Vec<Entry> {
         pages.retain(|e| contains(&e.title, &q) || contains(&e.detail, &q));
     }
 
-    if f.people && (!typed || contains("Companies company records people", &q)) {
+    if f.people && (!typed || contains("All companies company records people", &q)) {
         pages.push(page(
             "Companies",
-            "Company records and people",
+            "All companies and records",
             Target::Company(None),
         ));
     }
@@ -572,6 +572,84 @@ mod tests {
             entries(&state, "cedar")
                 .iter()
                 .any(|entry| matches!(&entry.target, Target::Company(Some(id)) if id == "old"))
+        );
+    }
+
+    #[test]
+    fn palette_matches_all_companies_and_opens_company_by_name_or_domain() {
+        crate::test_paths::isolate();
+        let mut state = State::new();
+        state.config.features.people = true;
+        let mut orgs = sidenote::core::orgs::OrgsSnapshot::default();
+        orgs.orgs.insert(
+            "northstar".into(),
+            meetings_domain::entity::Register::new(
+                meetings_domain::PERSONAL_WORKSPACE_ID,
+                sidenote::core::orgs::Organization {
+                    name: "Northstar".into(),
+                    domains: vec!["northstar.example".into()],
+                    ..Default::default()
+                },
+            ),
+        );
+        state.orgs = std::sync::Arc::new(orgs);
+
+        assert!(
+            entries(&state, "all companies")
+                .iter()
+                .any(|entry| matches!(entry.target, Target::Company(None)))
+        );
+        assert!(
+            !entries(&state, "nonexistent")
+                .iter()
+                .any(|entry| matches!(entry.target, Target::Company(_)))
+        );
+
+        let mut rt = rune::Runtime::new(
+            state,
+            |s: &State, _| {
+                let p = super::super::theme::palette(true);
+                overlay(s, &super::super::theme::kit(&p), p, false).unwrap_or_else(el)
+            },
+            (1280.0, 900.0),
+            rune::Env::default(),
+        );
+        for query in ["northstar", "northstar.example"] {
+            rt.update(|s, _| {
+                s.companies.open = false;
+                s.companies.selected = None;
+                s.open_finder();
+                s.finder_query.text = query.into();
+                s.finder_changed();
+            });
+            rt.frame(0.0);
+            assert!(matches!(
+                rt.state
+                    .finder
+                    .as_ref()
+                    .and_then(|f| f.entries.first())
+                    .map(|e| &e.target),
+                Some(Target::Company(Some(id))) if id == "northstar"
+            ));
+            rt.key(KeyEvent {
+                key: Key::Enter,
+                mods: rune::Mods::default(),
+            });
+            assert!(rt.state.finder.is_none());
+            assert!(rt.state.companies.open);
+            assert_eq!(rt.state.companies.selected.as_deref(), Some("northstar"));
+        }
+
+        rt.update(|s, _| {
+            s.open_finder();
+            s.finder_query.text = "nonexistent".into();
+            s.finder_changed();
+        });
+        rt.frame(0.0);
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|node| node.text.as_deref() == Some("Nothing matches."))
         );
     }
 
