@@ -1259,11 +1259,7 @@ fn meeting_meta_facts_and_popover_work_by_keyboard() {
     let date = chrono::DateTime::from_timestamp_millis(start)
         .unwrap()
         .with_timezone(&chrono::Local);
-    // S4 fact format change: was "%-d %b" (for example "6 Nov"), now includes weekday and time.
-    let facts = format!(
-        "Date: {}. Duration: 22 min",
-        date.format("%a %-d %b, %H:%M")
-    );
+    let facts = format!("Date: {}", date.format("%a %-d %b, %H:%M"));
     rt.update(|s, tx| {
         while s.areas.refresh_pending {
             let event = s.events_rx.recv().expect("area worker finished");
@@ -1290,22 +1286,25 @@ fn meeting_meta_facts_and_popover_work_by_keyboard() {
             .all(|e| !e.key.as_deref().unwrap_or("").starts_with("help-hint")),
         "the facts row has no help hints"
     );
-    assert_eq!(
-        rt.elements()
-            .iter()
-            .filter(|e| e.text.as_deref() == Some("Sam, Ravi"))
-            .count(),
-        1
-    );
+    assert!(rt.find("meeting-people").is_none());
+    let people_toggle = element(&rt, "meeting-people-toggle");
+    assert!(people_toggle.focusable);
+    assert_eq!(people_toggle.label.as_deref(), Some("People"));
+    assert_eq!(people_toggle.expanded, Some(false));
+    let people_text: Vec<_> = rt
+        .elements()
+        .into_iter()
+        .filter(|e| e.path.starts_with(&format!("{}/", people_toggle.path)))
+        .filter_map(|e| e.text)
+        .collect();
+    assert_eq!(people_text, ["People", "2"]);
     assert!(rt.find("meeting-english-only").is_some());
-    // Tab reaches the facts from More; Shift+Tab comes back, then the forward order is exact.
     press(&mut rt, Key::Tab, false);
     assert!(element(&rt, "meeting-facts").focused);
     press(&mut rt, Key::Tab, true);
     for (index, (key, name, height)) in [
         (more.as_str(), "More actions", 28.0),
         ("meeting-facts", facts.as_str(), 16.0),
-        ("meeting-people", "People: Sam, Ravi", 16.0),
         (&project, "Suggested project: Atlas 2. Change it", 20.0),
         ("segment0", "Summary", 24.0),
         ("meeting-status", "Transcript status: English only", 0.0),
@@ -6868,36 +6867,31 @@ fn the_meta_facts_show_date_and_duration_as_separate_items() {
     let date_only = serde_json::json!({"status":"complete","created_at_ms":start});
     let duration_only = serde_json::json!({"status":"complete","duration_ms":1320000});
     let cases = [
-        (both, format!("Date: {date}. Duration: 22 min"), true, true),
-        (date_only, format!("Date: {date}"), true, false),
-        (duration_only, "Duration: 22 min".to_string(), false, true),
+        (both, Some(format!("Date: {date}")), true),
+        (date_only, Some(format!("Date: {date}")), true),
+        (duration_only, None, false),
     ];
-    for (manifest, label, has_date, has_duration) in cases {
+    for (manifest, label, has_date) in cases {
         let rt = page_with(DEFAULT_SIZE, || {
             let path = core::meetings_dir().join(MEETING).join("manifest.json");
             std::fs::write(path, manifest.to_string()).unwrap();
         });
-        let facts = element(&rt, "meeting-facts");
-        assert_eq!(facts.label.as_deref(), Some(label.as_str()));
-        assert_eq!(rt.find("meeting-date").is_some(), has_date, "{label}");
-        assert_eq!(
-            rt.find("meeting-duration").is_some(),
-            has_duration,
-            "{label}"
-        );
+        assert!(rt.find("meeting-duration").is_none());
         assert!(rt.find("meeting-fact-separator").is_none());
-        let shown: Vec<_> = rt
-            .elements()
-            .into_iter()
-            .filter(|e| e.path.starts_with(&format!("{}/", facts.path)))
-            .filter_map(|e| e.text)
-            .collect();
-        let want: Vec<&str> = label
-            .trim_start_matches("Date: ")
-            .trim_start_matches("Duration: ")
-            .split(". Duration: ")
-            .collect();
-        assert_eq!(shown, want, "{label}");
+        assert_eq!(rt.find("meeting-date").is_some(), has_date, "{label:?}");
+        if let Some(label) = label {
+            let facts = element(&rt, "meeting-facts");
+            assert_eq!(facts.label.as_deref(), Some(label.as_str()));
+            let shown: Vec<_> = rt
+                .elements()
+                .into_iter()
+                .filter(|e| e.path.starts_with(&format!("{}/", facts.path)))
+                .filter_map(|e| e.text)
+                .collect();
+            assert_eq!(shown, [label.trim_start_matches("Date: ")], "{label}");
+        } else {
+            assert!(rt.find("meeting-facts").is_none());
+        }
     }
     let rt = page_with(DEFAULT_SIZE, || {
         let path = core::meetings_dir()
@@ -6906,6 +6900,7 @@ fn the_meta_facts_show_date_and_duration_as_separate_items() {
         std::fs::write(path, serde_json::json!({"people":[" "]}).to_string()).unwrap();
     });
     assert!(rt.find("meeting-people").is_none());
+    assert!(rt.find("meeting-people-card").is_none());
 }
 
 #[test]
@@ -6950,27 +6945,24 @@ fn a_phone_page_has_a_32_line_title_then_facts_then_the_view_switch() {
         (view[0], view[1]),
         (left, facts_row[1] + facts_row[3] + 14.0)
     );
-    // The facts wrap in reading order; the visible status text stays below the view switch.
-    let (people, chip, status) = (r("meeting-people"), r(&project), r("meeting-status"));
-    for (before, after) in [(facts, people), (people, chip)] {
-        assert!(
-            after[1] >= before[1] + before[3]
-                || (after[0] >= before[0] + before[2]
-                    && after[1] + after[3] / 2.0 == before[1] + before[3] / 2.0),
-            "{after:?} follows {before:?}"
-        );
-    }
-    // S4 status change: was an icon beside the view switch; now the visible text is below it.
+    assert!(rt.find("meeting-people").is_none());
+    assert!(rt.find("meeting-duration").is_none());
+    let (chip, status) = (r(&project), r("meeting-status"));
+    assert!(
+        chip[1] >= facts[1] + facts[3]
+            || (chip[0] >= facts[0] + facts[2]
+                && chip[1] + chip[3] / 2.0 == facts[1] + facts[3] / 2.0),
+        "{chip:?} follows {facts:?}"
+    );
     assert!(
         status[1] >= view[1] + view[3],
         "status {status:?} is below the switch {view:?}"
     );
     assert_eq!(r("sec-context")[0], left, "notes gutter");
     assert_inside(&rt, 390.0);
-    // Every fact stays reachable: each is on the page with its name.
     for key in [
         "meeting-facts",
-        "meeting-people",
+        "meeting-people-toggle",
         "meeting-status",
         &project,
         &more,
@@ -7139,18 +7131,18 @@ fn the_phone_header_keeps_short_and_long_facts_inside_the_page() {
                     .unwrap()
                     .with_timezone(&chrono::Local)
                     .format("%a %-d %b, %H:%M");
-                let facts_label = format!("Date: {date}. Duration: 105 min");
+                let facts_label = format!("Date: {date}");
                 assert_eq!(facts.label.as_deref(), Some(facts_label.as_str()));
-                // S4 people presentation change: was a count ("12 people"), now the joined names.
-                let people_label = format!("People: {}", people.join(", "));
-                let people = element(&rt, "meeting-people");
-                assert_eq!(people.label.as_deref(), Some(people_label.as_str()));
+                assert!(rt.find("meeting-duration").is_none());
+                assert!(rt.find("meeting-people").is_none());
+                let people_toggle = element(&rt, "meeting-people-toggle");
+                assert_eq!(people_toggle.label.as_deref(), Some("People"));
+                assert_eq!(people_toggle.expanded, Some(false));
                 assert!(project_chip.label.as_deref().unwrap().contains(project));
                 let title_right = title[0] + title[2];
                 let glyphs: Vec<_> = rt
                     .instances
                     .iter()
-                    // Glyphs that start in the title box; others on the same band are not the title's.
                     .filter(|i| {
                         i.params[1] == rune::render::KIND_GLYPH
                             && i.rect[1] < title[1] + title[3]
@@ -7158,7 +7150,6 @@ fn the_phone_header_keeps_short_and_long_facts_inside_the_page() {
                             && i.rect[0] >= title[0] - 0.5
                             && i.rect[0] < title_right
                     })
-                    // Ink right edge: Rune pads each glyph mask by one clear pixel a side (text/area.rs).
                     .map(|i| i.rect[0] + i.rect[2] - 1.0)
                     .collect();
                 assert!(
@@ -7166,7 +7157,7 @@ fn the_phone_header_keeps_short_and_long_facts_inside_the_page() {
                     "page {page}: title glyph ink is missing or crosses the title box {title:?}: {glyphs:?}"
                 );
                 let pane = rect_of(&rt, "meeting-pane");
-                for fact in [&facts, &people, &project_chip] {
+                for fact in [&facts, &project_chip] {
                     let [x, y, w, h] = fact.rect;
                     assert!(y + h <= view[1], "page {page}: {:?}", fact.label);
                     assert!(
@@ -8614,11 +8605,15 @@ fn meeting_header_matches_design_spacing() {
     let rt = page_with_every_meta_item(DEFAULT_SIZE);
     let rect = |key: &str| rect_of(&rt, key);
     let date = rect("meeting-date");
-    let duration = rect("meeting-duration");
-    let people = rect("meeting-people");
+    let project = rect(&format!("meeting-project-{MEETING}"));
+    assert!(rt.find("meeting-duration").is_none());
+    assert!(rt.find("meeting-people").is_none());
+    assert_eq!(
+        element(&rt, "meeting-people-toggle").label.as_deref(),
+        Some("People")
+    );
     assert_eq!(date[3], 16.0);
-    assert_eq!(duration[0] - (date[0] + date[2]), 14.0);
-    assert_eq!(people[0] - (duration[0] + duration[2]), 14.0);
+    assert_eq!(project[0] - (date[0] + date[2]), 14.0);
     let view = element(&rt, "meeting-view");
     let facts = rect("meeting-facts-row");
     assert_eq!(view.rect[1] - (facts[1] + facts[3]), 14.0);
