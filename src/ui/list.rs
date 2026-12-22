@@ -323,27 +323,22 @@ const INLINE_META_MIN_LIST_W: f32 = 2.0 * crate::ui::kit::tokens::Size::PAGE_GUT
     + crate::ui::kit::tokens::Size::ICON_BUTTON
     + 5.0 * crate::ui::kit::tokens::Space::X12;
 
-/// Whether the list pane is wide enough for inline people and project columns beside
-/// the title, action, time and More button without squeezing the title.
-/// Measures `notes-split` minus the inspector panel when open so the decision cannot
-/// oscillate between frames.
-fn stack_row_meta(narrow: bool, wide: bool, inspector_open: bool) -> bool {
-    if narrow {
+const _: () = assert!(crate::ui::widgets::WIDE_WIDTH >= INLINE_META_MIN_LIST_W);
+
+/// Whether row metadata (people and project) stacks under the title.
+/// Non-wide windows use the 640px `page_shell` cap, so inline columns never fit.
+/// Wide windows keep metadata inline when the inspector is closed (`WIDE_WIDTH >=
+/// INLINE_META_MIN_LIST_W`), and stack it when `notes-split` minus `PANE_WIDTH`
+/// falls below `INLINE_META_MIN_LIST_W`.
+fn stack_row_meta(wide: bool, inspector_open: bool) -> bool {
+    if !wide {
         return true;
     }
-    let split_width = rune::memo::layout_with("notes-split", |rect| rect[2]).unwrap_or_else(|| {
-        if wide {
-            crate::ui::widgets::WIDE_WIDTH
-        } else {
-            0.0
-        }
-    });
-    let list_width = if inspector_open {
-        (split_width - super::widgets::PANE_WIDTH).max(0.0)
-    } else {
-        split_width
-    };
-    list_width < INLINE_META_MIN_LIST_W
+    if !inspector_open {
+        return false;
+    }
+    rune::memo::layout_with("notes-split", |rect| rect[2])
+        .is_none_or(|split_width| split_width - super::widgets::PANE_WIDTH < INLINE_META_MIN_LIST_W)
 }
 
 fn home_row(
@@ -752,7 +747,7 @@ pub fn home(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
     let today = chrono::Local::now().date_naive();
     let wide = inspector::wide();
     let detail = wide.then(|| inspector::view(s, p)).flatten();
-    let stack_meta = stack_row_meta(narrow, wide, detail.is_some());
+    let stack_meta = stack_row_meta(wide, detail.is_some());
     let title = row()
         .key("meetings-title-row")
         .w_full()
@@ -1602,86 +1597,104 @@ mod tests {
     }
 
     #[test]
-    fn row_stacks_metadata_when_inspector_narrows_the_list() {
-        for with_meta in [true, false] {
-            crate::test_paths::isolate();
-            let mut meeting = fixture();
-            if with_meta {
-                meeting.summary.people = vec!["Ada".into(), "Boris".into()];
-            } else {
-                meeting.summary.people.clear();
-            }
-            let id = meeting.id.clone();
-            let title = meeting.title.clone();
-            let mut state = home_state(vec![meeting]);
-            state.sidebar_open.set(false);
-            state.sidebar_sized.set(true);
-            state.ai_notes.found = vec![(core::notes::Helper::Claude, true)];
-            state.ai_notes.jobs.insert(
-                id.clone(),
-                serde_json::from_str(r#"{"state":"no_helper"}"#).unwrap(),
-            );
-            if with_meta {
-                state.config.features.projects = true;
-                state.areas.meeting_projects.insert(
+    fn row_metadata_placement_follows_the_list_width() {
+        let cases = [
+            ("phone", 390.0, false, true, true),
+            ("900 non-wide", 900.0, false, true, false),
+            ("below wide", WIDE_WIDTH - 1.0, false, true, false),
+            ("wide closed", WIDE_WIDTH, false, false, false),
+            ("wide open", WIDE_WIDTH, true, true, false),
+            (
+                "below open threshold",
+                INLINE_META_MIN_LIST_W + super::widgets::PANE_WIDTH - 1.0,
+                true,
+                true,
+                false,
+            ),
+            (
+                "at open threshold",
+                INLINE_META_MIN_LIST_W + super::widgets::PANE_WIDTH,
+                true,
+                false,
+                false,
+            ),
+        ];
+        for (name, width, open_inspector, expect_stacked, expect_action_below) in cases {
+            for with_meta in [true, false] {
+                crate::test_paths::isolate();
+                let mut meeting = fixture();
+                if with_meta {
+                    meeting.summary.people = vec!["Ada".into(), "Boris".into()];
+                } else {
+                    meeting.summary.people.clear();
+                }
+                let id = meeting.id.clone();
+                let title = meeting.title.clone();
+                let mut state = home_state(vec![meeting]);
+                state.sidebar_open.set(false);
+                state.sidebar_sized.set(true);
+                state.ai_notes.found = vec![(core::notes::Helper::Claude, true)];
+                state.ai_notes.jobs.insert(
                     id.clone(),
-                    super::super::project::MeetingProject {
-                        name: Some("Invented Atlas".into()),
-                        confirmed: true,
-                    },
+                    serde_json::from_str(r#"{"state":"no_helper"}"#).unwrap(),
                 );
-            }
-            state.notes_inspector = Some(id.clone());
+                if with_meta {
+                    state.config.features.projects = true;
+                    state.areas.meeting_projects.insert(
+                        id.clone(),
+                        super::super::project::MeetingProject {
+                            name: Some("Invented Atlas".into()),
+                            confirmed: true,
+                        },
+                    );
+                }
+                state.notes_inspector = open_inspector.then(|| id.clone());
 
-            let mut rt = render_home(state, 1040.0);
-            rt.settle_all();
-            rt.frame(0.0);
-            let elements = rt.elements();
-            let (title_rect, action_rect) =
-                title_and_action(&elements, &title, "notes-list-action-1793955600000-1");
-            let main_rect = elements
-                .iter()
-                .find(|e| e.key.as_deref() == Some("meeting-1793955600000-1"))
-                .expect("title area")
-                .rect;
-            assert!(
-                main_rect[2] >= MIN_TITLE_W,
-                "title area width {} >= {MIN_TITLE_W} (with_meta={with_meta})",
-                main_rect[2]
-            );
-            assert!(
-                action_rect[0] >= main_rect[0] + main_rect[2],
-                "action stays inline beside main (with_meta={with_meta})"
-            );
-            if with_meta {
-                let project_rect = elements
-                    .iter()
-                    .find(|e| e.text.as_deref() == Some("Invented Atlas"))
-                    .expect("project text")
-                    .rect;
-                assert!(
-                    project_rect[1] >= title_rect[1] + title_rect[3],
-                    "metadata sits below the title when inspector narrows the list"
-                );
-            }
-
-            // Closing the inspector restores the inline columns.
-            rt.update(|s, _| s.notes_inspector = None);
-            rt.settle_all();
-            rt.frame(0.0);
-            let elements = rt.elements();
-            if with_meta {
-                let (title_rect, _) =
+                let mut rt = render_home(state, width);
+                rt.settle_all();
+                rt.frame(0.0);
+                let elements = rt.elements();
+                let (title_rect, action_rect) =
                     title_and_action(&elements, &title, "notes-list-action-1793955600000-1");
-                let project_rect = elements
+                let main_rect = elements
                     .iter()
-                    .find(|e| e.text.as_deref() == Some("Invented Atlas"))
-                    .expect("project text")
+                    .find(|e| e.key.as_deref() == Some("meeting-1793955600000-1"))
+                    .expect("title area")
                     .rect;
                 assert!(
-                    project_rect[0] >= title_rect[0] + title_rect[2],
-                    "project returns to its column after closing the inspector"
+                    main_rect[2] >= MIN_TITLE_W,
+                    "{name} (with_meta={with_meta}): title area width {} < {MIN_TITLE_W}",
+                    main_rect[2]
                 );
+                if expect_action_below {
+                    assert!(
+                        action_rect[1] >= title_rect[1] + title_rect[3],
+                        "{name} (with_meta={with_meta}): action sits below title"
+                    );
+                } else {
+                    assert!(
+                        action_rect[0] >= main_rect[0] + main_rect[2],
+                        "{name} (with_meta={with_meta}): action stays inline beside main"
+                    );
+                }
+                if with_meta {
+                    let project_rect = elements
+                        .iter()
+                        .find(|e| e.text.as_deref() == Some("Invented Atlas"))
+                        .expect("project text")
+                        .rect;
+                    if expect_stacked {
+                        assert!(
+                            project_rect[1] >= title_rect[1] + title_rect[3],
+                            "{name}: project sits below title"
+                        );
+                    } else {
+                        assert!(
+                            project_rect[0] >= title_rect[0] + title_rect[2],
+                            "{name}: project sits beside title in its column"
+                        );
+                    }
+                }
             }
         }
     }
@@ -2715,7 +2728,6 @@ mod tests {
             assert_eq!(rt.state.more_menu.as_deref(), Some(menu));
             assert!(rt.find(&format!("{menu}-menu")).is_some());
             tap(&mut rt, "notes-new");
-            // The first tap may only dismiss the menu overlay.
             if rt.state.toast.is_none() {
                 tap(&mut rt, "notes-new");
             }
