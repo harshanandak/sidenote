@@ -1267,3 +1267,83 @@ fn undone_proposal_decision_advances_since() {
     store.undo_event(&decision.record_id, &decision.at).unwrap();
     assert_eq!(data(&read())["items"][0]["id"], id);
 }
+
+fn meeting_with_people(folder: &Path, title: &str, people: &[&str]) {
+    fs::create_dir_all(folder).unwrap();
+    write(
+        &folder.join("manifest.json"),
+        r#"{"status":"complete","created_at_ms":1767225600000,"ended_at_ms":1767229200000}"#,
+    );
+    write(
+        &folder.join("english-summary.json"),
+        &json!({"title":title,"people":people,"context":[],"topics":[],"todo":[]}).to_string(),
+    );
+    write(&folder.join("english-transcript.md"), "");
+    write(&folder.join("notes.md"), "Synthetic typed notes\n");
+}
+
+#[test]
+fn person_card_resolves_local_teams_alias_company_email_and_meetings() {
+    let _tmp = common::scoped();
+    let state = sidenote::core::state_dir();
+    let meetings = sidenote::core::meetings_dir();
+    write(
+        &state.join("config.json"),
+        r#"{"version":1,"features":{"memory":false,"daily_check":true,"people":true,"projects":true,"tasks":true},"notes":{}}"#,
+    );
+    write(
+        &state.join("teams.json"),
+        r#"{"teams":[{"name":"Core","members":["Sam Knight"],"aliases":{"Sam K":"Sam Knight"}}]}"#,
+    );
+    meeting_with_people(&meetings.join("300-1"), "Alpha", &["Sam Knight"]);
+    meeting_with_people(&meetings.join("400-1"), "Beta", &["Sam K"]);
+    sidenote::core::TaskStore::new(state.clone())
+        .update_org("org-1", |org| {
+            org.name = "Acme".into();
+        })
+        .unwrap();
+    let companies_path = state.join("companies.json");
+    write(
+        &companies_path,
+        &json!({
+            "catalog": {
+                "records": {
+                    "org-1": {"id":"org-1","name":"Acme","domain":null,"aliases":[],"notes":""}
+                },
+                "people": {
+                    sidenote::core::people::key("Sam K"): {"company_id":"org-1","email":"sam@acme.example"}
+                },
+                "migrated": true
+            },
+            "undo": null
+        })
+        .to_string(),
+    );
+    let before_bytes = fs::read(&companies_path).unwrap();
+
+    let knight = agent_tools::call(
+        "card",
+        json!({"kind":"person","id":sidenote::core::people::key("Sam Knight")}),
+    )
+    .unwrap();
+    let card = data(&knight);
+    assert_eq!(card["id"], "sam knight", "{knight}");
+    assert_eq!(card["name"], "Sam Knight", "{knight}");
+    assert_eq!(card["organization"], "Acme", "{knight}");
+    assert_eq!(card["email"], "sam@acme.example", "{knight}");
+    assert_eq!(card["counts"]["meetings"], 2, "{knight}");
+
+    let alias = agent_tools::call(
+        "card",
+        json!({"kind":"person","id":sidenote::core::people::key("Sam K")}),
+    )
+    .unwrap();
+    let alias_card = data(&alias);
+    assert_eq!(alias_card["id"], "sam knight", "{alias}");
+    assert_eq!(alias_card["name"], "Sam Knight", "{alias}");
+    assert_eq!(alias_card["organization"], "Acme", "{alias}");
+    assert_eq!(alias_card["email"], "sam@acme.example", "{alias}");
+    assert_eq!(alias_card["counts"]["meetings"], 2, "{alias}");
+
+    assert_eq!(fs::read(&companies_path).unwrap(), before_bytes);
+}
