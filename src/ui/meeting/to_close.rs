@@ -277,7 +277,7 @@ pub(super) fn section(s: &State, m: &Meeting, panel: bool, p: Palette) -> Option
         container = container.child(
             pressable(
                 roles::META
-                    .line(format!("{more} more"), p.link)
+                    .line(format!("{more} more"), p.link.unwrap_or(p.accent))
                     .key("meeting-to-close-more-label"),
             )
             .key(MORE_KEY)
