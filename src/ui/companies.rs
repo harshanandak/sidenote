@@ -93,11 +93,14 @@ impl CompanyUi {
     }
 
     pub(super) fn apply_catalog_read(&mut self, data: Option<Companies>) -> bool {
+        let degraded = data.as_ref().is_some_and(|data| data.degraded);
         let migrated = data.as_ref().is_some_and(|data| data.catalog.migrated);
-        let failed = data.is_none() || self.needs_migration && !migrated;
+        let failed = data.is_none() || degraded || (self.needs_migration && !migrated);
         let mut changed = self.read_error != failed;
         self.read_error = failed;
-        if let Some(data) = data {
+        if let Some(data) = data
+            && !degraded
+        {
             self.needs_migration &= !migrated;
             changed |= self.data != data;
             self.data = data;
@@ -3212,5 +3215,155 @@ mod tests {
         drain(&mut rt);
         assert!(rt.state.companies.notice.is_some());
         assert!(rt.find("company-notice").is_some());
+    }
+
+    fn write_peer_company_journal(
+        root: &Path,
+        peer: &str,
+        id: &str,
+        name: &str,
+    ) -> (std::path::PathBuf, Vec<u8>) {
+        let folder = root
+            .join("state")
+            .join(peer)
+            .join(blake3::hash(b"companies.json").to_hex().as_str());
+        fs::create_dir_all(&folder).unwrap();
+        let path = folder.join(format!("{}.json", "a".repeat(32)));
+        let changes = serde_json::json!([
+            {
+                "key": ["records", id],
+                "at": 1000u64,
+                "value": {
+                    "id": id,
+                    "name": name,
+                    "domain": null,
+                    "notes": null,
+                    "aliases": []
+                }
+            }
+        ]);
+        let sources = serde_json::json!([]);
+        let checksum = blake3::hash(
+            &serde_json::to_vec(&(
+                2u32,
+                peer,
+                "a".repeat(32),
+                "companies.json",
+                &changes,
+                &sources,
+            ))
+            .unwrap(),
+        )
+        .to_hex()
+        .to_string();
+        let bytes = serde_json::to_vec(&serde_json::json!({
+            "version": 2,
+            "device": peer,
+            "id": "a".repeat(32),
+            "store": "companies.json",
+            "changes": changes,
+            "sources": sources,
+            "checksum": checksum
+        }))
+        .unwrap();
+        fs::write(&path, &bytes).unwrap();
+        (path, bytes)
+    }
+
+    #[test]
+    fn damaged_peer_journal_keeps_last_complete_catalog_and_recovers_via_keyboard_retry() {
+        let root = tempfile::tempdir().unwrap();
+        let peer = "2".repeat(32);
+        let (journal, saved) =
+            write_peer_company_journal(root.path(), &peer, "peer-co", "Harbor Labs");
+
+        let mut rt = directory(root.path());
+        drain(&mut rt);
+        assert!(
+            rt.state
+                .companies
+                .data
+                .catalog
+                .records
+                .contains_key("peer-co")
+        );
+        assert!(!rt.state.companies.read_error);
+
+        fs::write(&journal, b"{damaged").unwrap();
+        let degraded = Companies::load(root.path()).unwrap();
+        assert!(degraded.degraded);
+        assert!(!degraded.catalog.records.contains_key("peer-co"));
+        refresh_catalog(&mut rt, Some(degraded));
+        assert!(rt.state.companies.read_error);
+        assert!(rt.state.company_edit_blocked());
+        assert!(shows(&rt, "Could not read companies"));
+        assert!(!shows(&rt, "No companies yet"));
+        assert!(
+            rt.state
+                .companies
+                .data
+                .catalog
+                .records
+                .contains_key("peer-co")
+        );
+
+        fs::write(&journal, &saved).unwrap();
+        rt.update(|_, tx| tx.focus("company-read-retry", true));
+        rt.frame(0.0);
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Enter,
+            mods: rune::Mods::default(),
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+        drain(&mut rt);
+        assert!(!rt.state.companies.read_error);
+        assert!(rt.find("company-read-retry").is_none());
+        assert!(!shows(&rt, "Could not read companies"));
+        assert!(
+            rt.state
+                .companies
+                .data
+                .catalog
+                .records
+                .contains_key("peer-co")
+        );
+    }
+
+    #[test]
+    fn damaged_peer_journal_hides_empty_state_until_restored() {
+        let root = tempfile::tempdir().unwrap();
+        let peer = "3".repeat(32);
+        let (journal, saved) = write_peer_company_journal(root.path(), &peer, "only-co", "Sole Co");
+        fs::write(&journal, b"{damaged").unwrap();
+
+        let mut rt = directory(root.path());
+        assert!(rt.state.companies.read_error);
+        assert!(rt.state.company_edit_blocked());
+        assert!(shows(&rt, "Could not read companies"));
+        assert!(!shows(&rt, "No companies yet"));
+        assert!(rt.find("company-read-retry").is_some());
+
+        fs::write(&journal, &saved).unwrap();
+        rt.update(|_, tx| tx.focus("company-read-retry", true));
+        rt.frame(0.0);
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Enter,
+            mods: rune::Mods::default(),
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+        drain(&mut rt);
+        assert!(!rt.state.companies.read_error);
+        assert!(rt.find("company-read-retry").is_none());
+        assert!(!shows(&rt, "Could not read companies"));
+        assert!(
+            rt.state
+                .companies
+                .data
+                .catalog
+                .records
+                .contains_key("only-co")
+        );
     }
 }

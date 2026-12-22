@@ -44,6 +44,8 @@ pub struct Undo {
 pub struct Companies {
     pub catalog: Catalog,
     pub undo: Option<Undo>,
+    #[serde(skip)]
+    pub degraded: bool,
 }
 #[derive(Clone, Debug, Default)]
 pub enum LinkIntent {
@@ -55,7 +57,9 @@ pub enum LinkIntent {
 
 impl Companies {
     pub fn load(root: &Path) -> io::Result<Self> {
-        sync_state::load(root, STORE)
+        let (mut data, degraded) = sync_state::load_report::<Self>(root, STORE)?;
+        data.degraded = degraded;
+        Ok(data)
     }
     pub fn find(&self, name: &str) -> Option<&Company> {
         let key = people::key(name);
@@ -74,7 +78,7 @@ impl Companies {
     /// Only explicit, previously saved company text is imported. Meetings are never an input.
     pub fn migrate(root: &Path) -> io::Result<Self> {
         let current = Self::load(root)?;
-        if current.catalog.migrated {
+        if current.degraded || current.catalog.migrated {
             return Ok(current);
         }
         let prefs: serde_json::Value = store_io::read(&root.join("local/ui.json"))?;

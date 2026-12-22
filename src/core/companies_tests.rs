@@ -522,3 +522,63 @@ fn company_query_keeps_alias_links_with_canonical_precedence_and_preserves_file(
     assert_eq!(assigned.people.len(), 1);
     assert_eq!(assigned.people[0].name, "Avery Reed");
 }
+
+#[test]
+fn damaged_peer_journal_marks_load_and_migrate_degraded_until_restored() {
+    let f = Fixture::new();
+    let peer = "4".repeat(32);
+    let id = "b".repeat(32);
+    let folder =
+        f.0.join("state")
+            .join(&peer)
+            .join(blake3::hash(b"companies.json").to_hex().as_str());
+    fs::create_dir_all(&folder).unwrap();
+    let path = folder.join(format!("{id}.json"));
+    let changes = serde_json::json!([
+        {
+            "key": ["records", "peer-1"],
+            "at": 1000u64,
+            "value": {
+                "id": "peer-1",
+                "name": "Quarry Works",
+                "domain": null,
+                "notes": null,
+                "aliases": []
+            }
+        }
+    ]);
+    let sources = serde_json::json!([]);
+    let checksum = blake3::hash(
+        &serde_json::to_vec(&(2u32, &peer, &id, "companies.json", &changes, &sources)).unwrap(),
+    )
+    .to_hex()
+    .to_string();
+    let bytes = serde_json::to_vec(&serde_json::json!({
+        "version": 2,
+        "device": peer,
+        "id": id,
+        "store": "companies.json",
+        "changes": changes,
+        "sources": sources,
+        "checksum": checksum
+    }))
+    .unwrap();
+    fs::write(&path, &bytes).unwrap();
+
+    let clean = Companies::load(&f.0).unwrap();
+    assert!(!clean.degraded);
+    assert!(clean.catalog.records.contains_key("peer-1"));
+
+    fs::write(&path, b"{damaged").unwrap();
+    let degraded = Companies::load(&f.0).unwrap();
+    assert!(degraded.degraded);
+    assert!(!degraded.catalog.records.contains_key("peer-1"));
+    let migrated = Companies::migrate(&f.0).unwrap();
+    assert!(migrated.degraded);
+    assert!(!migrated.catalog.migrated);
+
+    fs::write(&path, &bytes).unwrap();
+    let restored = Companies::load(&f.0).unwrap();
+    assert!(!restored.degraded);
+    assert!(restored.catalog.records.contains_key("peer-1"));
+}
