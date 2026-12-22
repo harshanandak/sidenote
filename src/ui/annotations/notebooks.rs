@@ -1234,6 +1234,7 @@ mod tests {
         rt.update(|s, _| {
             s.apply_annotations(Msg::Scanned {
                 scan: Scan::default(),
+                roots: None,
                 shortcut: None,
                 disabled: false,
                 can_record: true,
@@ -1266,6 +1267,7 @@ mod tests {
             s.load_notebooks();
             s.apply_annotations(Msg::Scanned {
                 scan: Scan::default(),
+                roots: None,
                 shortcut: None,
                 disabled: false,
                 can_record: true,
