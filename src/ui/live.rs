@@ -2006,7 +2006,6 @@ fn live_transcript(s: &State, live: &Live, p: Palette) -> El {
 /// Reads everything it needs from `s` before locking the feed: the meeting's state locks it too.
 fn transcript_section(s: &State, live: &Live, p: Palette) -> El {
     let region_height = transcript_height(s);
-    let meeting_scoped = s.ask_current_live() || s.ask_meeting_id().is_some();
     let stopped = live.phase == Phase::Making || s.hex_stop_pending();
     let mut feed = live.feed.lock().unwrap_or_else(|e| e.into_inner());
     let (kind, region_label, content) = if let Some(error) = &live.transcript_error {
@@ -2135,11 +2134,7 @@ fn transcript_section(s: &State, live: &Live, p: Palette) -> El {
     if kind == TranscriptBody::Rows {
         let (words, speakers, minutes) = transcript_stats(&mut feed, live.recording_id);
         surface
-            .child(meeting::transcript_intro(
-                (words, speakers, minutes),
-                meeting_scoped,
-                p,
-            ))
+            .child(meeting::transcript_intro((words, speakers, minutes), p))
             .child(body)
     } else {
         surface.child(body)

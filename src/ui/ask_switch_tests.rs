@@ -8281,8 +8281,8 @@ fn live_resting_ask_bar_orders_controls_and_sizes_the_options_chip() {
 }
 
 #[test]
-fn transcript_ask_hint_follows_the_ask_scope_on_saved_and_live_pages() {
-    if in_parent("transcript_ask_hint_follows_the_ask_scope_on_saved_and_live_pages") {
+fn transcript_ask_hint_is_absent_on_saved_and_live_pages() {
+    if in_parent("transcript_ask_hint_is_absent_on_saved_and_live_pages") {
         return;
     }
     let mut rt = page_with(DEFAULT_SIZE, || {

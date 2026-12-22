@@ -254,22 +254,99 @@ fn flat_logo(logo: El) -> El {
         .corners([END, 0.0, 0.0, END])
 }
 
-/// One smooth breath of the recording wave. Reduced motion holds the first pose.
-const WAVE_PULSE: &[Beat] = &[
-    Beat::new(0.0),
-    Beat::new(0.7)
-        .scale(0.84)
-        .opacity(0.86)
-        .easing(Easing::EASE_IN_OUT),
-    Beat::new(1.05)
-        .scale(1.02)
-        .opacity(1.0)
-        .easing(Easing::EASE_IN_OUT),
-    Beat::new(1.4).easing(Easing::EASE_IN_OUT),
+const WAVE_FRAME_BEATS: [&[Beat]; pill::WAVE_FRAME_COUNT] = [
+    &[
+        Beat::new(0.0).opacity(1.0),
+        Beat::new(0.2).opacity(0.0).easing(Easing::LINEAR),
+        Beat::new(2.2).opacity(0.0).easing(Easing::LINEAR),
+        Beat::new(2.4).opacity(1.0).easing(Easing::LINEAR),
+    ],
+    &[
+        Beat::new(0.0).opacity(0.0),
+        Beat::new(0.2).opacity(1.0).easing(Easing::LINEAR),
+        Beat::new(0.4).opacity(0.0).easing(Easing::LINEAR),
+        Beat::new(2.4).opacity(0.0).easing(Easing::LINEAR),
+    ],
+    &[
+        Beat::new(0.0).opacity(0.0),
+        Beat::new(0.2).opacity(0.0).easing(Easing::LINEAR),
+        Beat::new(0.4).opacity(1.0).easing(Easing::LINEAR),
+        Beat::new(0.6).opacity(0.0).easing(Easing::LINEAR),
+        Beat::new(2.4).opacity(0.0).easing(Easing::LINEAR),
+    ],
+    &[
+        Beat::new(0.0).opacity(0.0),
+        Beat::new(0.4).opacity(0.0).easing(Easing::LINEAR),
+        Beat::new(0.6).opacity(1.0).easing(Easing::LINEAR),
+        Beat::new(0.8).opacity(0.0).easing(Easing::LINEAR),
+        Beat::new(2.4).opacity(0.0).easing(Easing::LINEAR),
+    ],
+    &[
+        Beat::new(0.0).opacity(0.0),
+        Beat::new(0.6).opacity(0.0).easing(Easing::LINEAR),
+        Beat::new(0.8).opacity(1.0).easing(Easing::LINEAR),
+        Beat::new(1.0).opacity(0.0).easing(Easing::LINEAR),
+        Beat::new(2.4).opacity(0.0).easing(Easing::LINEAR),
+    ],
+    &[
+        Beat::new(0.0).opacity(0.0),
+        Beat::new(0.8).opacity(0.0).easing(Easing::LINEAR),
+        Beat::new(1.0).opacity(1.0).easing(Easing::LINEAR),
+        Beat::new(1.2).opacity(0.0).easing(Easing::LINEAR),
+        Beat::new(2.4).opacity(0.0).easing(Easing::LINEAR),
+    ],
+    &[
+        Beat::new(0.0).opacity(0.0),
+        Beat::new(1.0).opacity(0.0).easing(Easing::LINEAR),
+        Beat::new(1.2).opacity(1.0).easing(Easing::LINEAR),
+        Beat::new(1.4).opacity(0.0).easing(Easing::LINEAR),
+        Beat::new(2.4).opacity(0.0).easing(Easing::LINEAR),
+    ],
+    &[
+        Beat::new(0.0).opacity(0.0),
+        Beat::new(1.2).opacity(0.0).easing(Easing::LINEAR),
+        Beat::new(1.4).opacity(1.0).easing(Easing::LINEAR),
+        Beat::new(1.6).opacity(0.0).easing(Easing::LINEAR),
+        Beat::new(2.4).opacity(0.0).easing(Easing::LINEAR),
+    ],
+    &[
+        Beat::new(0.0).opacity(0.0),
+        Beat::new(1.4).opacity(0.0).easing(Easing::LINEAR),
+        Beat::new(1.6).opacity(1.0).easing(Easing::LINEAR),
+        Beat::new(1.8).opacity(0.0).easing(Easing::LINEAR),
+        Beat::new(2.4).opacity(0.0).easing(Easing::LINEAR),
+    ],
+    &[
+        Beat::new(0.0).opacity(0.0),
+        Beat::new(1.6).opacity(0.0).easing(Easing::LINEAR),
+        Beat::new(1.8).opacity(1.0).easing(Easing::LINEAR),
+        Beat::new(2.0).opacity(0.0).easing(Easing::LINEAR),
+        Beat::new(2.4).opacity(0.0).easing(Easing::LINEAR),
+    ],
+    &[
+        Beat::new(0.0).opacity(0.0),
+        Beat::new(1.8).opacity(0.0).easing(Easing::LINEAR),
+        Beat::new(2.0).opacity(1.0).easing(Easing::LINEAR),
+        Beat::new(2.2).opacity(0.0).easing(Easing::LINEAR),
+        Beat::new(2.4).opacity(0.0).easing(Easing::LINEAR),
+    ],
+    &[
+        Beat::new(0.0).opacity(0.0),
+        Beat::new(2.0).opacity(0.0).easing(Easing::LINEAR),
+        Beat::new(2.2).opacity(1.0).easing(Easing::LINEAR),
+        Beat::new(2.4).opacity(0.0).easing(Easing::LINEAR),
+    ],
 ];
 
-/// The recording mark on its own keyed layer so only the wave animates smoothly
-/// while the tip dot, capsule, hover surface, and focus ring hold still.
+const TIP_PULSE: &[Beat] = &[
+    Beat::new(0.0).opacity(0.55),
+    Beat::new(0.72).opacity(1.0).easing(Easing::EASE_IN_OUT),
+    Beat::new(2.4).opacity(0.55).easing(Easing::EASE_IN_OUT),
+];
+
+/// The recording mark on its own keyed layer so only the wave frames travel
+/// across the benchmark 2.4 s cycle while the capsule, hover surface, and focus
+/// ring hold still. Reduced motion and `Unknown` hold frame 0.
 fn wave_graphic(p: Palette, status: RecordingStatus, reduced_motion: bool) -> El {
     if !matches!(
         status,
@@ -277,13 +354,28 @@ fn wave_graphic(p: Palette, status: RecordingStatus, reduced_motion: bool) -> El
     ) {
         return pill::held_logo(p, status).a11y_hidden().inert();
     }
-    let wave = pill::wave_icon(p, status)
+    let animate = status == RecordingStatus::Recording && !reduced_motion;
+    let mut wave = el()
         .key("recording-pill-wave-motion")
-        .origin(0.5, 0.5);
-    let wave = if status == RecordingStatus::Recording && !reduced_motion {
-        wave.sequence(Sequence::new(WAVE_PULSE).repeating().fps(AMBIENT_FPS))
+        .size(pill::MARK_SIZE, pill::MARK_SIZE)
+        .a11y_hidden()
+        .inert();
+    if animate {
+        for (i, beats) in WAVE_FRAME_BEATS.iter().enumerate() {
+            let icon = pill::wave_frame(i, p, status)
+                .opacity(if i == 0 { 1.0 } else { 0.0 })
+                .sequence(Sequence::new(beats).repeating().fps(AMBIENT_FPS))
+                .absolute(0.0, 0.0);
+            wave = wave.child(icon);
+        }
     } else {
-        wave
+        wave = wave.child(pill::wave_icon(p, status).absolute(0.0, 0.0));
+    }
+    let tip = pill::tip_icon(p, status);
+    let tip = if animate {
+        tip.sequence(Sequence::new(TIP_PULSE).repeating().fps(AMBIENT_FPS))
+    } else {
+        tip
     };
     el().size(Size::LIVE_PILL, Size::LIVE_PILL)
         .a11y_hidden()
@@ -294,7 +386,7 @@ fn wave_graphic(p: Palette, status: RecordingStatus, reduced_motion: bool) -> El
                 .a11y_hidden()
                 .inert()
                 .child(wave.absolute(0.0, 0.0))
-                .child(pill::tip_icon(p, status).absolute(0.0, 0.0))
+                .child(tip.absolute(0.0, 0.0))
                 .absolute(pill::LEADING, (Size::LIVE_PILL - pill::MARK_SIZE) / 2.0),
         )
 }
@@ -329,6 +421,11 @@ fn pause_capsule(s: &State, p: Palette, view: &meeting_state::MeetingView, id: S
         super::super::hex::stop_blocked(s)
     } else {
         super::super::hex::stop_blocked(s).filter(|_| !s.hex_running() && !s.hex_recording())
+    };
+    let pause = if status == RecordingStatus::Unknown {
+        pause.label("Pause recording, Checking the recording\u{2026}")
+    } else {
+        pause
     };
     let pause = if let Some(reason) = unavailable {
         pause.help_row(reason).button_disabled(true)
@@ -393,13 +490,21 @@ fn held_capsule(s: &State, p: Palette, view: &meeting_state::MeetingView) -> El 
     } else {
         control_status(s, view)
     };
-    pill::view(
+    let capsule = pill::view(
         p,
         status,
         elapsed_text(view),
         wave_graphic(p, status, s.ask_settings.reduced_motion.get()),
         open_live_timer(s, view),
-    )
+    );
+    if status == RecordingStatus::Unknown {
+        capsule
+            .label(RecordingStatus::Unknown.label())
+            .help(RecordingStatus::Unknown.label())
+            .help_above()
+    } else {
+        capsule
+    }
 }
 
 fn writing_capsule(s: &State, p: Palette, view: &meeting_state::MeetingView) -> El {
@@ -2054,6 +2159,13 @@ mod tests {
         settle_transcript(&mut rt);
         let pause = transcript_element(&rt, "meeting-pause");
         assert!(!pause.focusable);
+        assert!(
+            pause
+                .label
+                .as_deref()
+                .unwrap()
+                .contains("Checking the recording\u{2026}")
+        );
         let help = pause.help.unwrap();
         assert_eq!(help.lines().next(), Some("Pause"));
         assert!(help.contains("Checking the recording\u{2026}"));
@@ -2281,20 +2393,25 @@ mod tests {
             let (still, mut low) = (place(&rt), f32::MAX);
             for _ in 0..28 {
                 rt.frame(0.05);
-                low = low.min(
-                    rt.presented_pose("recording-pill-wave-motion")
-                        .unwrap()
-                        .scale(),
-                );
+                if status == Paused {
+                    assert!(rt.find("recording-pill-wave-motion").is_none());
+                    assert!(rt.find("recording-pill-wave").is_none());
+                    assert!(rt.find("recording-pill-play").is_some());
+                } else {
+                    low = low.min(transcript_element(&rt, "recording-pill-wave").opacity);
+                }
                 assert_eq!(
                     rt.presented_pose("recording-pill-mark").unwrap().scale(),
                     1.0,
-                    "tip and mark box stay still while only the wave breathes"
+                    "mark never scales"
                 );
                 assert_eq!(place(&rt), still, "{status:?}");
             }
+            if status == Paused {
+                continue;
+            }
             let moves = status == Recording && !reduced;
-            let seen = (low < 0.86, low == 1.0);
+            let seen = (low < 0.86, (low - 1.0).abs() < 1e-4);
             assert_eq!(seen, (moves, !moves), "{status:?} {reduced} {low}");
         }
     }
@@ -2710,16 +2827,17 @@ mod tests {
         let (mut low_before, mut high_before) = (f32::MAX, 0.0f32);
         for _ in 0..28 {
             rt.frame(0.05);
-            let scale = rt
-                .presented_pose("recording-pill-wave-motion")
-                .unwrap()
-                .scale();
-            low_before = low_before.min(scale);
-            high_before = high_before.max(scale);
+            let opacity = transcript_element(&rt, "recording-pill-wave").opacity;
+            low_before = low_before.min(opacity);
+            high_before = high_before.max(opacity);
+            assert_eq!(
+                rt.presented_pose("recording-pill-mark").unwrap().scale(),
+                1.0
+            );
         }
         assert!(
-            low_before < 0.86 && high_before > 1.01,
-            "elsewhere active recording wave animates: {low_before}..{high_before}"
+            low_before < 0.2 && high_before > 0.8,
+            "elsewhere active recording wave travels across frames: {low_before}..{high_before}"
         );
 
         click(&mut rt, "recording-elsewhere-pill");
@@ -2747,16 +2865,17 @@ mod tests {
                 rt.update(|s, _| s.ask_open = false);
             }
             rt.frame(0.05);
-            let scale = rt
-                .presented_pose("recording-pill-wave-motion")
-                .unwrap()
-                .scale();
-            low_after = low_after.min(scale);
-            high_after = high_after.max(scale);
+            let opacity = transcript_element(&rt, "recording-pill-wave").opacity;
+            low_after = low_after.min(opacity);
+            high_after = high_after.max(opacity);
+            assert_eq!(
+                rt.presented_pose("recording-pill-mark").unwrap().scale(),
+                1.0
+            );
         }
         assert!(
-            low_after < 0.86 && high_after > 1.01,
-            "active meeting wave animates smoothly after clicking Open the active meeting: {low_after}..{high_after}"
+            low_after < 0.2 && high_after > 0.8,
+            "active meeting wave travels across frames after clicking Open the active meeting: {low_after}..{high_after}"
         );
         isolated_process::acknowledge_pass();
     }

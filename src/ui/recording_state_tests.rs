@@ -137,21 +137,19 @@ fn hex_records(rt: &mut Runtime<State>) {
 }
 
 #[test]
-fn the_notes_say_they_update_on_pause_only_while_recording() {
-    if in_parent("the_notes_say_they_update_on_pause_only_while_recording") {
+fn recording_badge_stays_hidden_across_recording_paused_and_ended() {
+    if in_parent("recording_badge_stays_hidden_across_recording_paused_and_ended") {
         return;
     }
     let mut rt = page(SavedPhase::Recording, DEFAULT_SIZE);
     hex_records(&mut rt);
     rt.settle_all();
     rt.frame(0.0);
-    // The top Recording badge is removed; the recording state lives in the capsule.
     assert!(
         rt.find("meeting-recording-note").is_none(),
         "top Recording badge should be absent while recording"
     );
     assert!(rt.find("sec-context").is_some());
-    // Pause finishes: still no line.
     rt.update(|s, _| s.parts_paused());
     rt.frame(0.2);
     assert!(
@@ -159,7 +157,6 @@ fn the_notes_say_they_update_on_pause_only_while_recording() {
         "still shown after Pause"
     );
     assert!(rt.find("sec-context").is_some());
-    // A meeting that has ended never shows it either.
     rt.update(|s, _| {
         let live = s.live.as_mut().unwrap();
         live.session.as_mut().unwrap().phase = SavedPhase::Ended;
@@ -169,7 +166,6 @@ fn the_notes_say_they_update_on_pause_only_while_recording() {
         rt.find("meeting-recording-note").is_none(),
         "shown for an ended meeting"
     );
-    // At 390 wide the badge remains absent.
     let rt = page(SavedPhase::Recording, (390.0, 900.0));
     assert!(rt.find("meeting-recording-note").is_none());
 }
@@ -195,7 +191,6 @@ fn saved_caption_and_live_pill_show_recording_and_pause_in_their_own_headers() {
     if in_parent("saved_caption_and_live_pill_show_recording_and_pause_in_their_own_headers") {
         return;
     }
-    // The pill shows the clock; no top Recording badge appears over the notes.
     let mut rt = page(SavedPhase::Recording, DEFAULT_SIZE);
     assert!(rt.find("meeting-recording-note").is_none());
     assert_eq!(

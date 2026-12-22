@@ -588,7 +588,6 @@ fn tab_row(s: &State, k: &Kit, m: &Meeting, p: Palette, layer: &mut Vec<El>) -> 
 
 pub(in crate::ui) fn transcript_intro(
     (words, speakers, minutes): (usize, usize, Option<u64>),
-    _meeting_scoped: bool,
     p: Palette,
 ) -> El {
     let counts = transcript_counts((words, speakers, minutes), p);
@@ -609,13 +608,7 @@ fn transcript_counts((words, speakers, minutes): (usize, usize, Option<u64>), p:
     roles::meta(counts.join(" \u{b7} "), p)
 }
 
-fn reading_intro(
-    window: &TranscriptWindow,
-    minutes: Option<u64>,
-    _scoped: bool,
-    tools: El,
-    p: Palette,
-) -> El {
+fn reading_intro(window: &TranscriptWindow, minutes: Option<u64>, tools: El, p: Palette) -> El {
     let counts = transcript_counts((window.words, window.speakers, minutes), p);
     col().key("transcript-intro").w_full().child(
         row()
@@ -1299,13 +1292,7 @@ fn transcript_panel(
             );
         }
         if total != 0 {
-            frame = frame.child(reading_intro(
-                &window,
-                m.minutes,
-                s.ask_meeting_id().is_some(),
-                tools,
-                p,
-            ));
+            frame = frame.child(reading_intro(&window, m.minutes, tools, p));
         }
         let viewport = ask::detail_scroll(
             s,

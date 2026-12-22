@@ -243,7 +243,6 @@ fn desktop_transcript_aligns_time_speaker_and_text_columns() {
         ] {
             assert!(rt.find(key).is_none(), "unexpected {key}");
         }
-        let _ = left;
         assert!(element(&rt, "transcript-time-toggle").rect[3] <= 28.0);
         for key in [
             "transcript-top-rule",
