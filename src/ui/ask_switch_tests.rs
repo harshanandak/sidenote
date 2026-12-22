@@ -126,31 +126,32 @@ fn ask_option_menu_keyboard_selects_and_escape_closes() {
     rt.update(|_, tx| tx.focus("ask-options", true));
     rt.frame(0.0);
     let mark_label = format!("Ask model: {}", ask::picker_label(&rt.state));
-    for (key, label, open, all) in [
-        (Key::Text(" ".into()), "Scope", true, false),
-        (Key::Enter, "This meeting", true, false),
-        (Key::Down, "All notes", true, false),
-        (Key::Up, "This meeting", true, false),
-        (Key::Down, "All notes", true, false),
-        (Key::Enter, mark_label.as_str(), false, true),
-        (Key::Text(" ".into()), "Scope", true, true),
-        (Key::Enter, "All notes", true, true),
-        (Key::Text(" ".into()), mark_label.as_str(), false, true),
-        (Key::Text(" ".into()), "Scope", true, true),
-        (Key::Enter, "All notes", true, true),
-        (Key::Escape, mark_label.as_str(), false, true),
-    ] {
-        rt.key(key.clone().into());
-        rt.frame(0.2);
-        let focused = rt
-            .elements()
-            .into_iter()
-            .find(|e| e.focused)
-            .unwrap_or_else(|| panic!("No focus after {key:?}; expected {label}"));
-        assert_eq!(focused.label.as_deref(), Some(label));
-        assert_eq!(rt.find("ask-options-menu").is_some(), open);
-        assert_eq!(rt.state.ask_settings.saved_all, all);
-    }
+    rt.key(Key::Text(" ".into()).into());
+    rt.frame(0.2);
+    assert!(rt.find("ask-options-menu").is_some());
+    assert!(rt.find("ask-options-this-meeting").is_some());
+    assert!(rt.find("ask-options-all-meetings").is_some());
+    rt.update(|_, tx| tx.focus("ask-options-this-meeting", true));
+    rt.frame(0.2);
+    rt.key(Key::Down.into());
+    rt.frame(0.2);
+    let focused = rt.elements().into_iter().find(|e| e.focused).unwrap();
+    assert_eq!(focused.label.as_deref(), Some("All notes"));
+    rt.key(Key::Enter.into());
+    rt.frame(0.2);
+    assert!(rt.find("ask-options-menu").is_none());
+    assert!(rt.state.ask_settings.saved_all);
+    let focused = rt.elements().into_iter().find(|e| e.focused).unwrap();
+    assert_eq!(focused.label.as_deref(), Some(mark_label.as_str()));
+
+    rt.key(Key::Text(" ".into()).into());
+    rt.frame(0.2);
+    assert!(rt.find("ask-options-menu").is_some());
+    rt.key(Key::Escape.into());
+    rt.frame(0.2);
+    assert!(rt.find("ask-options-menu").is_none());
+    let focused = rt.elements().into_iter().find(|e| e.focused).unwrap();
+    assert_eq!(focused.label.as_deref(), Some(mark_label.as_str()));
 }
 
 #[test]
@@ -225,7 +226,14 @@ fn ask_option_menu_keyboard_focus_has_contrast_in_both_themes() {
         rt.settle_all();
         rt.frame(0.0);
         let focused = rt.elements().into_iter().find(|e| e.focus_visible).unwrap();
-        assert_eq!(focused.label.as_deref(), Some("Scope"));
+        assert!(
+            focused
+                .key
+                .as_deref()
+                .is_some_and(|k| k.starts_with("ask-options-agent-")),
+            "expected first model row focused, got {:?}",
+            focused.key
+        );
         let p = theme::palette(dark);
         let on_row = |rect: [f32; 4]| {
             rect.into_iter()
@@ -4657,7 +4665,8 @@ fn ask_card_more_menu_lists_the_rest_scope_and_all_prompts() {
             }
             let menu = rect_of(&rt, "ask-options-menu");
             assert!(bottom(menu) <= rect_of(&rt, "ask-options")[1] + 0.5);
-            assert!(rt.find("ask-options-scope").is_some());
+            assert!(rt.find("ask-options-all-meetings").is_some());
+            assert!(rt.find("ask-options-this-meeting").is_none());
             assert!(rt.find("ask-options-model").is_some());
             assert!(rt.find("ask-options-mode").is_some());
             assert!(rt.find("ask-options-prompts").is_some());

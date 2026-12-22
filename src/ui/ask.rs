@@ -1001,7 +1001,11 @@ fn mount_ask_menu(
     } else {
         OPTIONS_KEY
     };
-    let preferred: f32 = if key == PICKER_KEY { 240.0 } else { 300.0 };
+    let preferred: f32 = if key == PICKER_KEY || key == OPTIONS_KEY {
+        240.0
+    } else {
+        300.0
+    };
     let width = preferred.min((s.app_w.get() - 16.0).max(0.0));
     let width = if menu.agents.is_some() { 424.0 } else { width };
     let rows = col()
@@ -1096,16 +1100,132 @@ fn prompt_list(s: &State) -> Vec<&'static str> {
         .collect()
 }
 
+fn ask_menu_separator(p: Palette) -> El {
+    el().h(1.0).w_full().fill(p.line).my(4.0).a11y_hidden()
+}
+
+fn current_agent_name(s: &State) -> Option<&'static str> {
+    if s.ask_settings.connection.settings.enabled {
+        return Some("Local");
+    }
+    let name = s.ask_runner_name()?;
+    s.runners
+        .iter()
+        .find(|r| r.name == name)
+        .map(core::ask_options::agent_name)
+}
+
+fn first_options_focus_key(s: &State) -> String {
+    if let Some(group) = picker_groups(s).first() {
+        return format!("{OPTIONS_KEY}-agent-{}", group.0);
+    }
+    if let Some(name) = missing_agents(s).first() {
+        return format!("{OPTIONS_KEY}-agent-{name}");
+    }
+    format!("{OPTIONS_KEY}-agent-Local")
+}
+
+fn unified_model_rows(s: &State, p: Palette, menu: &mut AskMenu) {
+    let active_agent = current_agent_name(s);
+    let connected = s.ask_settings.connection.settings.enabled;
+    let busy_connected = connected && s.asks.contains_key(&s.ask_key());
+    let mut first = true;
+    for (agent, runner, models, _) in picker_groups(s) {
+        let checked = active_agent == Some(agent);
+        let default_model = models.first().and_then(|(_, id)| id.clone());
+        let provider = agent_provider(agent);
+        let item = ask_menu_checked(
+            ask_menu_focus(
+                menu_row_base(agent, p, None, Some(icons::provider_mark(provider)), None)
+                    .hover(p.chip)
+                    .h(32.0),
+                p,
+            ),
+            p,
+            checked,
+        )
+        .key(format!("{OPTIONS_KEY}-agent-{agent}"));
+        let item = if first {
+            first = false;
+            item.autofocus()
+        } else {
+            item
+        };
+        menu.item(if busy_connected {
+            ask_menu_disabled(item)
+        } else {
+            item.on_press(move |s: &mut State, tx: &mut Tx| {
+                s.ask_settings.scope_open = false;
+                s.choose_ask_pick_with_feedback(runner.clone(), default_model.clone(), tx);
+            })
+        });
+    }
+    for agent in missing_agents(s) {
+        let provider = agent_provider(agent);
+        let item = ask_menu_focus(
+            menu_row_base(
+                agent,
+                p,
+                Some("Not installed"),
+                Some(icons::provider_mark(provider)),
+                None,
+            )
+            .hover(p.chip)
+            .h(32.0),
+            p,
+        )
+        .key(format!("{OPTIONS_KEY}-agent-{agent}"))
+        .on_press(move |s: &mut State, tx: &mut Tx| {
+            s.ask_settings.scope_open = false;
+            open_model_picker(s, tx);
+            open_picker_models(s, tx, agent, 0);
+        });
+        let item = if first {
+            first = false;
+            item.autofocus()
+        } else {
+            item
+        };
+        menu.item(item);
+    }
+    let local_checked = active_agent == Some("Local");
+    let local_item = ask_menu_checked(
+        ask_menu_focus(
+            menu_row_base(
+                "On this PC",
+                p,
+                None,
+                Some(icons::provider_mark("local")),
+                None,
+            )
+            .hover(p.chip)
+            .h(32.0),
+            p,
+        ),
+        p,
+        local_checked,
+    )
+    .key(format!("{OPTIONS_KEY}-agent-Local"))
+    .on_press(|s: &mut State, tx: &mut Tx| {
+        s.ask_settings.scope_open = false;
+        if s.ask_settings.connection.settings.enabled && !local_picker::configured(s) {
+            s.open_connection_settings();
+        } else {
+            open_model_picker(s, tx);
+            open_picker_models(s, tx, "Local", 0);
+        }
+    });
+    let local_item = if first {
+        local_item.autofocus()
+    } else {
+        local_item
+    };
+    menu.item(local_item);
+}
+
 fn options_choices(s: &State, p: Palette) -> AskMenu {
     use AskOptionsSection::{Mode, Prompts, Scope};
     let mut menu = AskMenu::default();
-    let scope_item = if s.companies.open {
-        "ask-options-this-company"
-    } else if s.ask_current_live() || s.ask_meeting_id().is_some() {
-        "ask-options-this-meeting"
-    } else {
-        "ask-options-all-meetings"
-    };
     let open = |section, first| {
         move |s: &mut State, tx: &mut Tx| {
             s.ask_settings.options_section = Some(section);
@@ -1121,16 +1241,14 @@ fn options_choices(s: &State, p: Palette) -> AskMenu {
                 .on_press(|s: &mut State| s.ask_settings.scope_open = false),
         ),
         None => {
-            menu.item(
-                ask_menu_row("Scope", p, Some(scope_text(s)))
-                    .key("ask-options-scope")
-                    .h(42.0)
-                    .autofocus()
-                    .on_press(open(Scope, scope_item)),
-            );
-            let model = ask_model_row("Model", p, &picker_label(s))
+            unified_model_rows(s, p, &mut menu);
+            menu.item(ask_menu_separator(p));
+            menu.section("Ask about", p);
+            scope_choices(s, p, &mut menu);
+            menu.item(ask_menu_separator(p));
+            let model = ask_model_row("More models", p, &picker_label(s))
                 .key("ask-options-model")
-                .h(42.0);
+                .h(32.0);
             let connected = s.ask_settings.connection.settings.enabled;
             menu.item(if connected && s.asks.contains_key(&s.ask_key()) {
                 ask_menu_disabled(model)
@@ -1147,7 +1265,7 @@ fn options_choices(s: &State, p: Palette) -> AskMenu {
             menu.item(
                 ask_menu_row("Mode", p, Some("Read only"))
                     .key("ask-options-mode")
-                    .h(42.0)
+                    .h(32.0)
                     .on_press(open(Mode, "ask-options-read-only")),
             );
             let first_prompt = prompt_list(s)
@@ -1157,7 +1275,7 @@ fn options_choices(s: &State, p: Palette) -> AskMenu {
             menu.item(
                 ask_menu_row("Prompts", p, Some("Saved prompts"))
                     .key("ask-options-prompts")
-                    .h(42.0)
+                    .h(32.0)
                     .on_press(move |s: &mut State, tx: &mut Tx| {
                         s.ask_settings.options_section = Some(Prompts);
                         tx.focus_when_shown(first_prompt.clone(), tx.by_keys());
@@ -1165,7 +1283,7 @@ fn options_choices(s: &State, p: Palette) -> AskMenu {
             );
             let history = ask_menu_row("History", p, Some("Past chats"))
                 .key("ask-options-history")
-                .h(42.0);
+                .h(32.0);
             menu.item(if s.saved.messages.is_empty() {
                 ask_menu_disabled(history)
             } else {
@@ -1214,23 +1332,25 @@ fn prompt_choices(s: &State, p: Palette, menu: &mut AskMenu) {
 fn scope_choices(s: &State, p: Palette, menu: &mut AskMenu) {
     if !s.companies.open {
         let this = s.ask_current_live() || s.ask_meeting_id().is_some();
-        let this_meeting = ask_menu_checked(ask_menu_row("This meeting", p, None), p, this)
-            .key("ask-options-this-meeting");
-        let this_meeting = if s.selected.is_none() && !s.live_scope_available() {
-            ask_menu_disabled(this_meeting)
-        } else {
-            this_meeting.on_press(|s: &mut State| s.set_ask_scope(false))
-        };
-        menu.item(this_meeting);
+        if s.selected.is_some() || s.live_scope_available() {
+            menu.item(
+                ask_menu_checked(ask_menu_row("This meeting", p, None), p, this)
+                    .key("ask-options-this-meeting")
+                    .h(32.0)
+                    .on_press(|s: &mut State| s.set_ask_scope(false)),
+            );
+        }
         menu.item(
             ask_menu_checked(ask_menu_row("All notes", p, None), p, !this)
                 .key("ask-options-all-meetings")
+                .h(32.0)
                 .on_press(|s: &mut State| s.set_ask_scope(true)),
         );
     } else {
         menu.item(
             ask_menu_checked(ask_menu_row("This company", p, None), p, true)
                 .key("ask-options-this-company")
+                .h(32.0)
                 .on_press(|s: &mut State| s.ask_settings.scope_open = false),
         );
     }
@@ -1402,7 +1522,7 @@ fn options_button(s: &State, p: Palette) -> El {
         settings.scope_open = !settings.scope_open;
         settings.options_section = None;
         if settings.scope_open {
-            tx.focus_when_shown("ask-options-scope", tx.by_keys());
+            tx.focus_when_shown(first_options_focus_key(s), tx.by_keys());
         }
     };
     pressable(

@@ -169,13 +169,23 @@ fn reading_ask_focus_layer_has_prompt_and_history_actions() {
 
     click(&mut rt, "ask-options");
     let options = element(&rt, "ask-options-menu");
+    assert_eq!(options.rect[2], 240.0);
     let rows: Vec<_> = rt
         .elements()
         .into_iter()
-        .filter(|row| row.path.starts_with(&options.path) && row.role == "menuitem" && !row.exiting)
+        .filter(|row| {
+            row.path.starts_with(&options.path)
+                && matches!(row.role.as_str(), "menuitem" | "menuitemcheckbox")
+                && !row.exiting
+        })
         .filter_map(|row| row.label)
         .collect();
-    assert_eq!(rows, ["Scope", "Model", "Mode", "Prompts", "History"]);
+    assert!(rows.contains(&"This meeting".to_owned()));
+    assert!(rows.contains(&"All notes".to_owned()));
+    assert!(rows.contains(&"More models".to_owned()));
+    assert!(rows.contains(&"Mode".to_owned()));
+    assert!(rows.contains(&"Prompts".to_owned()));
+    assert!(rows.contains(&"History".to_owned()));
     press(&mut rt, Key::Escape);
 
     check_actions(&mut rt);
@@ -939,13 +949,26 @@ fn ask_model_mark_has_name_tooltip_and_opens_menu_by_mouse_and_enter() {
     click(&mut rt, "ask-options");
     assert!(rt.find("ask-options-menu").is_some());
     let menu = element(&rt, "ask-options-menu");
+    assert_eq!(menu.rect[2], 240.0);
     let rows: Vec<_> = rt
         .elements()
         .into_iter()
-        .filter(|e| e.path.starts_with(&menu.path) && e.role == "menuitem" && !e.exiting)
+        .filter(|e| {
+            e.path.starts_with(&menu.path)
+                && matches!(e.role.as_str(), "menuitem" | "menuitemcheckbox")
+                && !e.exiting
+        })
         .filter_map(|e| e.label)
         .collect();
-    assert_eq!(rows, ["Scope", "Model", "Mode", "Prompts", "History"]);
+    assert!(
+        !rows.contains(&"This meeting".to_owned()),
+        "This meeting must be hidden when no meeting is open: {rows:?}"
+    );
+    assert!(rows.contains(&"All notes".to_owned()));
+    assert!(rows.contains(&"More models".to_owned()));
+    assert!(rows.contains(&"Mode".to_owned()));
+    assert!(rows.contains(&"Prompts".to_owned()));
+    assert!(rows.contains(&"History".to_owned()));
     press(&mut rt, Key::Escape);
     assert!(rt.find("ask-options-menu").is_none());
 
