@@ -10,7 +10,17 @@ pub fn run(process_started: std::time::Instant, open_screens: impl FnOnce()) {
         eprintln!("UNAVAILABLE_ON_PLATFORM");
         return;
     }
-    let headless = headless_args(std::env::args().skip(1));
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(flag) = missing_tooling_flag(
+        args.iter().map(String::as_str),
+        !rune::tooling::flags().is_empty(),
+    ) {
+        eprintln!(
+            "{flag} requires Rune agent tooling; rebuild with --features rune/tooling (debug builds include it automatically)."
+        );
+        std::process::exit(2);
+    }
+    let headless = headless_args(args);
     #[cfg(windows)]
     let _proof_instance = probe::instance_lock();
     #[cfg(windows)]
@@ -108,6 +118,29 @@ fn launch_instance<T>(
     }
 }
 
+fn missing_tooling_flag<'a>(
+    args: impl IntoIterator<Item = &'a str>,
+    tooling_enabled: bool,
+) -> Option<&'a str> {
+    if tooling_enabled {
+        return None;
+    }
+    args.into_iter().find(|arg| {
+        matches!(
+            *arg,
+            "--snap"
+                | "--tree"
+                | "--script"
+                | "--frames"
+                | "--video"
+                | "--strip"
+                | "--list-scenes"
+                | "--scene"
+                | "--help"
+        )
+    })
+}
+
 fn headless_args(args: impl IntoIterator<Item = String>) -> bool {
     args.into_iter().any(|arg| {
         matches!(
@@ -127,7 +160,7 @@ fn headless_args(args: impl IntoIterator<Item = String>) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{DesktopInstance, headless_args, launch_instance};
+    use super::{DesktopInstance, headless_args, launch_instance, missing_tooling_flag};
     use std::{cell::RefCell, io};
 
     #[test]
@@ -198,5 +231,32 @@ mod tests {
         }
         assert!(!headless_args(["--response-times".to_owned()]));
         assert!(!headless_args([]));
+    }
+
+    #[test]
+    fn tooling_only_flags_fail_fast_without_tooling() {
+        let tooling_flags = [
+            "--snap",
+            "--tree",
+            "--script",
+            "--frames",
+            "--video",
+            "--strip",
+            "--list-scenes",
+            "--scene",
+            "--help",
+        ];
+        for flag in tooling_flags {
+            assert_eq!(missing_tooling_flag([flag], false), Some(flag));
+            assert_eq!(missing_tooling_flag([flag], true), None);
+        }
+        assert_eq!(
+            missing_tooling_flag(["--data-dir", "/tmp/d", "--snap", "a.png"], false),
+            Some("--snap")
+        );
+        assert_eq!(missing_tooling_flag(["--export-chats"], false), None);
+        assert_eq!(missing_tooling_flag(["--response-times"], false), None);
+        assert_eq!(missing_tooling_flag([], false), None);
+        assert!(!rune::tooling::flags().is_empty());
     }
 }
