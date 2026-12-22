@@ -5,7 +5,7 @@ use crate::ui::cards::panel;
 use crate::ui::kit::tokens::{Size, Space};
 use crate::ui::theme::{
     ColourGroup, ColourToken, MIN_READABLE_ACCENT_CONTRAST, accent_color, format_hex_accent,
-    palette_for, parse_hex_accent, text_contrast_ratio,
+    nearest_readable_rgb, palette_for, parse_hex_accent, text_contrast_ratio,
 };
 use crate::ui::widgets::{ButtonRole, button};
 use rune::{Key, Mods, el};
@@ -21,9 +21,22 @@ fn editing_dark(s: &State, system_dark: bool) -> bool {
         .unwrap_or_else(|| s.theme_mode.is_dark(system_dark))
 }
 
-fn is_text_contrast_token(token: ColourToken) -> bool {
-    matches!(token.group(), ColourGroup::Text | ColourGroup::Status)
-        || matches!(token, ColourToken::Accent | ColourToken::Link)
+fn contrast_bg_token(token: ColourToken) -> Option<ColourToken> {
+    match token {
+        ColourToken::ButtonInk => Some(ColourToken::Accent),
+        ColourToken::SideInk | ColourToken::SideSoft => Some(ColourToken::SideBg),
+        ColourToken::Accent | ColourToken::Link => Some(ColourToken::Bg),
+        t if matches!(t.group(), ColourGroup::Text | ColourGroup::Status) => Some(ColourToken::Bg),
+        _ => None,
+    }
+}
+
+fn contrast_surface_words(token: ColourToken) -> &'static str {
+    match token {
+        ColourToken::ButtonInk => "on this accent",
+        ColourToken::SideInk | ColourToken::SideSoft => "on this sidebar",
+        _ => "on this page",
+    }
 }
 
 fn select_mode(s: &mut State, dark: bool) {
@@ -301,10 +314,16 @@ fn picker_panel(
     let hex = format_hex_accent(rgb);
     let changed = appearance::token_is_changed(s, dark, token);
     let base_hex = format_hex_accent(base_rgb_for(s, dark, token));
-    let page_bg = accent_color(appearance::current_token_rgb(s, dark, ColourToken::Bg));
-    let ratio = text_contrast_ratio(rgb, page_bg);
-    let show_contrast = is_text_contrast_token(token);
-    let low_contrast = show_contrast && ratio < MIN_READABLE_ACCENT_CONTRAST;
+    let contrast_bg = contrast_bg_token(token)
+        .map(|bg_token| accent_color(appearance::current_token_rgb(s, dark, bg_token)));
+    let ratio = contrast_bg.map(|bg| text_contrast_ratio(rgb, bg));
+    let low_contrast = ratio.is_some_and(|r| r < MIN_READABLE_ACCENT_CONTRAST);
+    let suggestion = if low_contrast {
+        contrast_bg.and_then(|bg| nearest_readable_rgb(rgb, bg, MIN_READABLE_ACCENT_CONTRAST))
+    } else {
+        None
+    };
+    let surface_words = contrast_surface_words(token);
     let swatch = el()
         .key("colour-picker-swatch")
         .w(Space::X20)
@@ -392,17 +411,57 @@ fn picker_panel(
                         .role("alert")
                 }))
                 .children(low_contrast.then(|| {
-                    roles::SMALL
-                        .wrap(
-                            "This colour is hard to read on this page (below 4.5:1).",
-                            p.warn,
+                    row()
+                        .w_full()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(Space::X8)
+                        .child(
+                            roles::SMALL
+                                .wrap(
+                                    format!(
+                                        "This colour is hard to read {surface_words} (below 4.5:1)."
+                                    ),
+                                    p.warn,
+                                )
+                                .key("colour-picker-contrast-warning")
+                                .role("status"),
                         )
-                        .key("colour-picker-contrast-warning")
-                        .role("status")
+                        .children(suggestion.map(|suggested| {
+                            let label = format!(
+                                "Use {}",
+                                format_hex_accent(suggested).to_ascii_uppercase()
+                            );
+                            row()
+                                .items_center()
+                                .gap(Space::X6)
+                                .child(
+                                    el().key("colour-picker-suggest-swatch")
+                                        .w(Space::X12)
+                                        .h(Space::X12)
+                                        .radius(Space::X4)
+                                        .fill(accent_color(suggested))
+                                        .border(Space::X1, p.line)
+                                        .a11y_hidden(),
+                                )
+                                .child(
+                                    button(
+                                        label,
+                                        "colour-picker-suggest",
+                                        ButtonRole::Secondary,
+                                        p,
+                                    )
+                                    .on_press(
+                                        move |s: &mut State| {
+                                            appearance::set_token_colour(s, dark, token, suggested);
+                                        },
+                                    ),
+                                )
+                        }))
                 }))
-                .children((show_contrast && !low_contrast).then(|| {
+                .children((!low_contrast).then_some(ratio).flatten().map(|r| {
                     roles::SMALL
-                        .wrap(format!("Easy to read, {ratio:.1} to 1."), p.soft)
+                        .wrap(format!("Easy to read, {r:.1} to 1."), p.soft)
                         .key("colour-picker-contrast-ok")
                         .role("status")
                 })),
@@ -541,5 +600,48 @@ mod tests {
         assert!(!appearance::token_is_changed(&s, false, ColourToken::Ok));
         assert!(appearance::undo(&mut s));
         assert!(appearance::token_is_changed(&s, false, ColourToken::Ok));
+    }
+
+    #[test]
+    fn button_ink_and_sidebar_text_use_their_own_backgrounds_and_suggestion_joins_undo() {
+        let (_dir, mut s) = test_state();
+        assert_eq!(
+            contrast_bg_token(ColourToken::ButtonInk),
+            Some(ColourToken::Accent)
+        );
+        assert_eq!(
+            contrast_bg_token(ColourToken::SideInk),
+            Some(ColourToken::SideBg)
+        );
+        assert_eq!(
+            contrast_bg_token(ColourToken::SideSoft),
+            Some(ColourToken::SideBg)
+        );
+        assert_eq!(contrast_bg_token(ColourToken::Bg), None);
+
+        let accent = accent_color(appearance::current_token_rgb(
+            &s,
+            false,
+            ColourToken::Accent,
+        ));
+        let bad = [100, 115, 70];
+        let suggested = nearest_readable_rgb(bad, accent, MIN_READABLE_ACCENT_CONTRAST).unwrap();
+        assert!(text_contrast_ratio(suggested, accent) >= MIN_READABLE_ACCENT_CONTRAST);
+        assert!(appearance::set_token_colour(
+            &mut s,
+            false,
+            ColourToken::ButtonInk,
+            suggested
+        ));
+        assert_eq!(
+            appearance::current_token_rgb(&s, false, ColourToken::ButtonInk),
+            suggested
+        );
+        assert!(appearance::undo(&mut s));
+        assert!(!appearance::token_is_changed(
+            &s,
+            false,
+            ColourToken::ButtonInk
+        ));
     }
 }

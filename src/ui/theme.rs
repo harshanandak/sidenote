@@ -988,6 +988,51 @@ pub fn accent_is_readable(rgb: [u8; 3], page_bg: Color) -> bool {
     text_contrast_ratio(rgb, page_bg) >= MIN_READABLE_ACCENT_CONTRAST
 }
 
+fn move_toward(rgb: [u8; 3], target: u8, t: f32) -> [u8; 3] {
+    let step = |c: u8| (f32::from(c) + (f32::from(target) - f32::from(c)) * t).round() as u8;
+    [step(rgb[0]), step(rgb[1]), step(rgb[2])]
+}
+
+fn search_readable(rgb: [u8; 3], target: u8, bg: Color, min_ratio: f32) -> Option<(f32, [u8; 3])> {
+    if contrast_ratio(accent_color([target, target, target]), bg) < min_ratio {
+        return None;
+    }
+    let mut lo = 0.0_f32;
+    let mut hi = 1.0_f32;
+    for _ in 0..24 {
+        let mid = (lo + hi) * 0.5;
+        let cand = move_toward(rgb, target, mid);
+        if contrast_ratio(accent_color(cand), bg) >= min_ratio {
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+    }
+    let best = move_toward(rgb, target, hi);
+    if contrast_ratio(accent_color(best), bg) < min_ratio {
+        return None;
+    }
+    let dist = (f32::from(best[0]) - f32::from(rgb[0])).powi(2)
+        + (f32::from(best[1]) - f32::from(rgb[1])).powi(2)
+        + (f32::from(best[2]) - f32::from(rgb[2])).powi(2);
+    Some((dist, best))
+}
+
+pub fn nearest_readable_rgb(rgb: [u8; 3], bg: Color, min_ratio: f32) -> Option<[u8; 3]> {
+    if contrast_ratio(accent_color(rgb), bg) >= min_ratio {
+        return Some(rgb);
+    }
+    match (
+        search_readable(rgb, 0, bg, min_ratio),
+        search_readable(rgb, 255, bg, min_ratio),
+    ) {
+        (Some((da, a)), Some((db, b))) => Some(if da <= db { a } else { b }),
+        (Some((_, a)), None) => Some(a),
+        (None, Some((_, b))) => Some(b),
+        (None, None) => None,
+    }
+}
+
 pub fn base_accent_rgb(dark: bool, light_theme: LightTheme, dark_theme: DarkTheme) -> [u8; 3] {
     color_to_rgb(palette_for(dark, light_theme, dark_theme).accent)
 }
@@ -1698,6 +1743,70 @@ mod tests {
         assert_ne!(side_changed.chip, base_side.chip);
         assert_ne!(side_changed.line, base_side.line);
         assert_eq!(side_changed.okbg, base.okbg);
+    }
+
+    #[test]
+    fn nearest_readable_passes_for_every_text_token_and_is_the_least_move() {
+        use super::{
+            ColourGroup, ColourToken, MIN_READABLE_ACCENT_CONTRAST, accent_color, contrast_ratio,
+            nearest_readable_rgb, palette_for, sidebar_palette_for, token_rgb,
+        };
+        use sidenote::core::{DarkTheme, LightTheme};
+
+        let impossible_bg = accent_color([120, 120, 120]);
+        assert_eq!(
+            nearest_readable_rgb([120, 120, 120], impossible_bg, MIN_READABLE_ACCENT_CONTRAST),
+            None
+        );
+
+        for (dark, light, night) in [
+            (false, LightTheme::Olive, DarkTheme::OliveCharcoal),
+            (true, LightTheme::Olive, DarkTheme::OliveCharcoal),
+        ] {
+            let page = palette_for(dark, light, night);
+            let side = sidebar_palette_for(dark, light, night, page);
+            for token in ColourToken::ALL {
+                let bg = match token {
+                    ColourToken::ButtonInk => page.accent,
+                    ColourToken::SideInk | ColourToken::SideSoft => side.side,
+                    ColourToken::Accent | ColourToken::Link => page.bg,
+                    t if matches!(t.group(), ColourGroup::Text | ColourGroup::Status) => page.bg,
+                    _ => continue,
+                };
+                let start = if dark { [70, 75, 65] } else { [200, 205, 190] };
+                let suggested = nearest_readable_rgb(start, bg, MIN_READABLE_ACCENT_CONTRAST)
+                    .expect("a readable colour exists on theme backgrounds");
+                assert!(
+                    contrast_ratio(accent_color(suggested), bg) >= MIN_READABLE_ACCENT_CONTRAST,
+                    "{token:?} dark={dark}: {suggested:?}"
+                );
+                let step_back = |c: u8, s: u8| {
+                    if c < s {
+                        c.saturating_add(1)
+                    } else if c > s {
+                        c.saturating_sub(1)
+                    } else {
+                        c
+                    }
+                };
+                let closer = [
+                    step_back(suggested[0], start[0]),
+                    step_back(suggested[1], start[1]),
+                    step_back(suggested[2], start[2]),
+                ];
+                if closer != start && closer != suggested {
+                    assert!(
+                        contrast_ratio(accent_color(closer), bg) < MIN_READABLE_ACCENT_CONTRAST,
+                        "{token:?} dark={dark}: {closer:?} already passed"
+                    );
+                }
+                let unchanged = token_rgb(token, page, side);
+                assert_eq!(
+                    nearest_readable_rgb(unchanged, bg, MIN_READABLE_ACCENT_CONTRAST),
+                    Some(unchanged)
+                );
+            }
+        }
     }
 }
 
