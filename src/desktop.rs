@@ -15,9 +15,6 @@ pub fn run(process_started: std::time::Instant, open_screens: impl FnOnce()) {
         args.iter().map(String::as_str),
         !rune::tooling::flags().is_empty(),
     ) {
-        // Check before locking or opening a window: without `rune/tooling`
-        // (or `debug_assertions` + `devtools`), Rune ignores CLI flags and
-        // opens a normal interactive window.
         eprintln!(
             "{flag} requires Rune agent tooling; rebuild with --features rune/tooling (debug builds include it automatically)."
         );
