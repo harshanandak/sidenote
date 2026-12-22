@@ -1794,6 +1794,78 @@ fn part_lock_does_not_use_a_record_directory_entry() {
 }
 
 #[test]
+fn owner_scan_ignores_a_record_named_without_a_valid_meeting_id() {
+    let root = tempfile::tempdir().unwrap();
+    let state = root.path();
+    let record = path(state, "200-2").unwrap();
+    fs::create_dir_all(record.parent().unwrap()).unwrap();
+    fs::write(
+        record.with_file_name("backup.json"),
+        br#"{"id":"backup","parts":[{"id":"200-2","started_ms":200,"duration_ms":0}]}"#,
+    )
+    .unwrap();
+    assert!(owner(state, "200-2").unwrap().is_none());
+}
+
+#[cfg(unix)]
+#[test]
+fn owner_scan_skips_a_linked_record_next_to_an_unrelated_one() {
+    use std::os::unix::fs::symlink;
+    let root = tempfile::tempdir().unwrap();
+    let state = root.path();
+    let meeting = Meeting::begin(state, "200-2", 200).unwrap();
+    symlink(path(state, "200-2").unwrap(), path(state, "300-3").unwrap()).unwrap();
+    assert_eq!(owner(state, "200-2").unwrap().unwrap().id, meeting.id);
+}
+
+#[test]
+fn begin_at_the_entry_limit_preserves_existing_owners_without_writing() {
+    let root = tempfile::tempdir().unwrap();
+    let state = root.path();
+    let mut legacy = Meeting {
+        id: "200-2".into(),
+        ..Default::default()
+    };
+    legacy.resume_part("200-2", 200);
+    legacy.save(state).unwrap();
+    let record = path(state, "200-2").unwrap();
+    for index in 0..file_reads::ENTRIES_MAX - 2 {
+        fs::File::create(record.with_file_name(format!("fixture-{index}.lock"))).unwrap();
+    }
+    let directory = record.parent().unwrap();
+    assert_eq!(
+        fs::read_dir(directory).unwrap().count(),
+        file_reads::ENTRIES_MAX
+    );
+    assert_eq!(Meeting::begin(state, "200-2", 200).unwrap().id, legacy.id);
+    assert_eq!(
+        Meeting::begin(state, "300-3", 300).unwrap_err().kind(),
+        io::ErrorKind::InvalidData
+    );
+    assert!(!path(state, "300-3").unwrap().exists());
+    assert!(
+        !path(state, "300-3")
+            .unwrap()
+            .with_extension("lock")
+            .exists()
+    );
+    assert_eq!(
+        fs::read_dir(directory).unwrap().count(),
+        file_reads::ENTRIES_MAX
+    );
+}
+
+#[test]
+fn owner_scan_still_errors_for_a_corrupt_record_with_a_valid_id() {
+    let root = tempfile::tempdir().unwrap();
+    let state = root.path();
+    let record = path(state, "300-3").unwrap();
+    fs::create_dir_all(record.parent().unwrap()).unwrap();
+    fs::write(record, b"invalid").unwrap();
+    assert!(owner(state, "200-2").is_err());
+}
+
+#[test]
 fn begin_retries_a_missing_view_without_creating_a_new_owner() {
     let root = tempfile::tempdir().unwrap();
     let state = root.path();
