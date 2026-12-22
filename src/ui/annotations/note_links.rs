@@ -6,14 +6,7 @@ use sidenote::core::{
     note_pictures::{ArriveOutcome, NotePicturesStore},
     personal_notes::PersonalNoteId,
 };
-use std::{
-    collections::BTreeMap,
-    sync::{
-        Arc,
-        atomic::{AtomicU64, Ordering},
-    },
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 pub(super) const AMBIGUOUS_STATUS: &str =
     "Two pictures arrived together, so neither was added to the note.";
@@ -21,23 +14,25 @@ pub(super) const STORE_ERROR_STATUS: &str = "Could not update note pictures on t
 
 #[derive(Default)]
 pub(super) struct Ui {
-    press_seq: Arc<AtomicU64>,
-    pending_starts: usize,
-    links: BTreeMap<String, String>,
+    wait_blocked: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Reply {
-    Linked { capture_id: String, note_id: String },
+    Ready,
     Ambiguous,
     Error,
 }
 
-/// Returns the stored note id for a saved meeting or personal note open right now.
-/// Live meetings are skipped because their id can be absent, inferred, or differ from parts.
+/// Returns the stored note id for the recording, saved meeting or personal note open right now.
+/// A recording is saved under its session id, so its pictures can link before the save.
 pub(super) fn open_note_id(s: &State) -> Option<String> {
-    if s.annotations.open || s.live_open {
+    if s.annotations.open {
         return None;
+    }
+    if s.live_open {
+        let session = s.live.as_ref()?.session.as_ref()?;
+        return Some(note_catalog::meeting_id(&session.id));
     }
     let raw = s.selected.as_deref()?;
     if raw.is_empty() {
@@ -58,88 +53,39 @@ pub(super) fn now_ms() -> i64 {
         .min(i64::MAX as u128) as i64
 }
 
-pub(super) fn begin_or_cancel(
+pub(super) fn start_with(
     store: &NotePicturesStore,
     note_id: Option<&str>,
     pressed_at_ms: i64,
-    current_seq: &AtomicU64,
-    seq: u64,
-) -> Result<(), ()> {
-    if current_seq.load(Ordering::SeqCst) != seq {
-        return Ok(());
+    start_hex: impl FnOnce() -> Result<(), String>,
+) -> (Result<(), String>, Reply) {
+    let mut store_err = match note_id {
+        Some(id) => store.begin(id, pressed_at_ms).is_err(),
+        None => store.cancel().is_err(),
+    };
+    let result = start_hex();
+    if result.is_err() && store.cancel().is_err() {
+        store_err = true;
     }
-    match note_id {
-        Some(id) => store.begin(id, pressed_at_ms).map_err(|_| ()),
-        None => store.cancel().map(|_| ()).map_err(|_| ()),
-    }
-}
-
-pub(super) fn cancel_if_current(
-    store: &NotePicturesStore,
-    current_seq: &AtomicU64,
-    seq: u64,
-) -> Result<(), ()> {
-    if current_seq.load(Ordering::SeqCst) != seq {
-        return Ok(());
-    }
-    store.cancel().map(|_| ()).map_err(|_| ())
+    let reply = if store_err {
+        Reply::Error
+    } else {
+        Reply::Ready
+    };
+    (result, reply)
 }
 
 pub(super) fn arrive(store: &NotePicturesStore, captures: &[Capture]) -> Option<Reply> {
     match store.arrive(captures) {
-        Ok(ArriveOutcome::Linked {
-            capture_id,
-            note_id,
-        }) => Some(Reply::Linked {
-            capture_id,
-            note_id,
-        }),
         Ok(ArriveOutcome::Ambiguous) => Some(Reply::Ambiguous),
-        Ok(ArriveOutcome::Idle | ArriveOutcome::Waiting) => None,
+        Ok(ArriveOutcome::Linked { .. } | ArriveOutcome::Idle | ArriveOutcome::Waiting) => None,
         Err(_) => Some(Reply::Error),
     }
 }
 
 impl State {
-    pub(super) fn next_note_link_press(&mut self) -> (Arc<AtomicU64>, u64) {
-        let seq = self
-            .annotations
-            .note_links
-            .press_seq
-            .fetch_add(1, Ordering::SeqCst)
-            + 1;
-        self.annotations.note_links.pending_starts += 1;
-        (Arc::clone(&self.annotations.note_links.press_seq), seq)
-    }
-
-    pub(super) fn finish_note_link_press(&mut self) -> bool {
-        if self.annotations.note_links.pending_starts > 0 {
-            self.annotations.note_links.pending_starts -= 1;
-            true
-        } else {
-            false
-        }
-    }
-
-    pub(super) fn cancel_note_link_wait(&mut self) {
-        let root = self.store.root.clone();
-        let current_seq = Arc::clone(&self.annotations.note_links.press_seq);
-        let seq = current_seq.load(Ordering::SeqCst);
-        let sender = self.events_tx.clone();
-        let wake = self.waker.clone();
-        std::thread::spawn(move || {
-            let store = NotePicturesStore::new(root);
-            if cancel_if_current(&store, &current_seq, seq).is_err() {
-                let _ = sender.send(Event::Annotations(Msg::NoteLinks(Reply::Error)));
-                if let Some(w) = wake {
-                    w();
-                }
-            }
-        });
-    }
-
     pub(super) fn check_note_link_arrival(&mut self, captures: Vec<Capture>) {
-        if captures.is_empty() {
+        if captures.is_empty() || self.annotations.note_links.wait_blocked {
             return;
         }
         let root = self.store.root.clone();
@@ -158,19 +104,14 @@ impl State {
 
     pub(super) fn apply_note_link_reply(&mut self, reply: Reply) {
         match reply {
-            Reply::Linked {
-                capture_id,
-                note_id,
-            } => {
-                self.annotations
-                    .note_links
-                    .links
-                    .insert(capture_id, note_id);
+            Reply::Ready => {
+                self.annotations.note_links.wait_blocked = false;
             }
             Reply::Ambiguous => {
                 self.annotations.status = AMBIGUOUS_STATUS.into();
             }
             Reply::Error => {
+                self.annotations.note_links.wait_blocked = true;
                 self.annotations.status = STORE_ERROR_STATUS.into();
             }
         }
@@ -253,14 +194,6 @@ mod tests {
             store.note_of("new-1").unwrap().as_deref(),
             Some("meeting:100-1")
         );
-        assert_eq!(
-            s.annotations
-                .note_links
-                .links
-                .get("new-1")
-                .map(String::as_str),
-            Some("meeting:100-1")
-        );
     }
 
     #[test]
@@ -283,7 +216,7 @@ mod tests {
     }
 
     #[test]
-    fn press_from_list_captures_or_live_cancels_older_wait() {
+    fn press_from_list_captures_or_live_without_session_cancels_older_wait() {
         let (dir, mut s) = ready_state();
         let store = NotePicturesStore::new(dir.path().to_path_buf());
 
@@ -303,25 +236,72 @@ mod tests {
     }
 
     #[test]
-    fn failed_start_cancels_and_stale_press_does_not_undo_newer() {
+    fn press_during_recording_links_after_the_meeting_is_saved() {
+        let (dir, mut s) = ready_state();
+        let store = NotePicturesStore::new(dir.path().to_path_buf());
+        s.selected = Some("100-1".to_owned());
+        s.live_open = true;
+        s.live = Some(crate::ui::live::Live::with_session(
+            sidenote::core::meeting_parts::Meeting {
+                id: "200-1".to_owned(),
+                ..Default::default()
+            },
+        ));
+        s.start_annotation();
+        drain_events(&mut s);
+        let pressed = store.load().unwrap().waiting().unwrap().pressed_at_ms;
+
+        s.live = None;
+        s.live_open = false;
+        s.apply_annotations(scanned(vec![capture("shot-1", pressed + 5)], Vec::new()));
+        drain_events(&mut s);
+        assert_eq!(
+            store.note_of("shot-1").unwrap().as_deref(),
+            Some("meeting:200-1")
+        );
+    }
+
+    #[test]
+    fn failed_start_cancels_wait() {
         let dir = tempfile::tempdir().unwrap();
         let store = NotePicturesStore::new(dir.path().to_path_buf());
-        let seq = AtomicU64::new(2);
+        let (result, reply) = start_with(&store, Some("meeting:100-1"), 5_000, || {
+            Err("Hex failed".into())
+        });
+        assert_eq!(result, Err("Hex failed".into()));
+        assert_eq!(reply, Reply::Ready);
+        assert_eq!(store.load().unwrap().waiting(), None);
+    }
 
-        store.begin("meeting:new", 5_000).unwrap();
-        begin_or_cancel(&store, Some("meeting:old"), 1_000, &seq, 1).unwrap();
-        cancel_if_current(&store, &seq, 1).unwrap();
+    #[test]
+    fn failed_begin_blocks_arrivals_until_a_later_press_succeeds() {
+        let (dir, mut s) = ready_state();
+        let store = NotePicturesStore::new(dir.path().to_path_buf());
+        store.begin("meeting:older", 10_000).unwrap();
+
+        s.apply_annotations(Msg::NoteLinks(Reply::Error));
+        assert!(s.annotations.note_links.wait_blocked);
+        assert_eq!(s.annotations.status, STORE_ERROR_STATUS);
+
+        s.apply_annotations(scanned(vec![capture("cap-1", 10_500)], Vec::new()));
+        drain_events(&mut s);
+        assert_eq!(store.note_of("cap-1").unwrap(), None);
         assert_eq!(
             store.load().unwrap().waiting().unwrap().note_id,
-            "meeting:new"
+            "meeting:older"
         );
 
-        let (_, mut s) = ready_state();
-        let s_store = NotePicturesStore::new(s.store.root.clone());
-        s_store.begin("meeting:wait", 5_000).unwrap();
-        s.apply_annotations(Msg::Recording(Err("Hex failed".into())));
+        s.selected = Some("meeting-next".to_owned());
+        s.start_annotation();
         drain_events(&mut s);
-        assert_eq!(s_store.load().unwrap().waiting(), None);
+        assert!(!s.annotations.note_links.wait_blocked);
+        let pressed = store.load().unwrap().waiting().unwrap().pressed_at_ms;
+        s.apply_annotations(scanned(vec![capture("cap-2", pressed + 10)], Vec::new()));
+        drain_events(&mut s);
+        assert_eq!(
+            store.note_of("cap-2").unwrap().as_deref(),
+            Some("meeting:meeting-next")
+        );
     }
 
     #[test]
@@ -372,5 +352,6 @@ mod tests {
         assert_eq!(fs::read(&path).unwrap().as_slice(), damaged);
         assert_eq!(s.annotations.status, STORE_ERROR_STATUS);
         assert!(!s.annotations.record_busy);
+        assert!(s.annotations.note_links.wait_blocked);
     }
 }

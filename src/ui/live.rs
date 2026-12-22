@@ -674,6 +674,13 @@ impl Live {
         }) || !self.known.contains(id) && self.meeting_id().as_deref() == Some(id)
     }
 
+    #[cfg(test)]
+    pub(in crate::ui) fn with_session(session: sidenote::core::meeting_parts::Meeting) -> Self {
+        let mut live = Self::new(Phase::Recording, HashSet::new());
+        live.session = Some(session);
+        live
+    }
+
     pub fn scene_pending(mut self, id: &str) -> Self {
         self.folder = Some(PathBuf::from(id));
         self
