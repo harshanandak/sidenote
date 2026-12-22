@@ -626,6 +626,16 @@ impl State {
         let target_scope = to_chat_scope(&scope);
         let store = chat_store(self);
         let saved_tid = self.ask_settings.scoped_threads.get(&key).cloned();
+        if let Some(tid) = &saved_tid
+            && self
+                .chats
+                .unsaved_replies
+                .iter()
+                .any(|r| r.thread_id == *tid)
+        {
+            self.ask_errors.insert(key, PENDING_REPLY_WARNING.into());
+            return;
+        }
         let existing = match saved_tid {
             Some(tid) => match store.load_thread(&tid) {
                 Ok(Some(full)) if full.meta.scope == target_scope => Some(full),
@@ -674,7 +684,16 @@ impl State {
                 .cloned()
         });
         let saved_msg = match retained {
-            Some(record) => record,
+            Some(record) => {
+                if plan.local_target
+                    && !thread.meta.local_locked
+                    && let Err(error) = store.lock_local(&thread.meta.id)
+                {
+                    self.ask_errors.insert(key, error.to_string());
+                    return;
+                }
+                record
+            }
             None => match store.append_message(
                 &thread.meta.id,
                 ChatRole::User,

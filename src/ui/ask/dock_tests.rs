@@ -1865,6 +1865,10 @@ fn scoped_ask_reuses_retained_question_and_preserves_other_chat_draft() {
             .scoped_threads
             .insert(key.clone(), target.id.clone());
         s.set_ask_target(scope.clone());
+        let mut local = sidenote::core::provider::Settings::local();
+        local.enabled = true;
+        local.base_url = "http://127.0.0.1:1/v1".into();
+        s.ask_settings.connection.settings = local;
         s.send_question("Original question", Some(&retained.msg_id));
         s.stop_ask();
     });
@@ -1872,6 +1876,10 @@ fn scoped_ask_reuses_retained_question_and_preserves_other_chat_draft() {
     let reloaded = store.load_thread(&target.id).unwrap().unwrap();
     assert_eq!(reloaded.messages.len(), 1);
     assert_eq!(reloaded.messages[0].msg_id, retained.msg_id);
+    assert!(
+        reloaded.meta.local_locked,
+        "a retried question answered locally keeps the chat local"
+    );
     assert_eq!(
         rt.state.chats.drafts.get(&other.id).map(String::as_str),
         Some("Draft for other chat")

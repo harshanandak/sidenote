@@ -1642,13 +1642,14 @@ fn scoped_display_name(s: &State, scope: &AskScope) -> String {
             .people
             .get(id)
             .filter(|r| r.workspace_id == ws && !r.data.hidden)
-            .and_then(|_| {
+            .map(|_| {
                 s.graph
                     .person_names
                     .get(id)
                     .map(|r| r.data.display_name.trim())
                     .filter(|n| !n.is_empty())
-                    .map(str::to_owned)
+                    .unwrap_or("Unnamed person")
+                    .to_owned()
             })
             .unwrap_or_else(|| "Deleted person".into()),
         AskScope::Team(id) => s
@@ -1887,7 +1888,7 @@ fn ask_scope_entries(s: &State) -> Vec<AtScopeEntry> {
                 .get(id)
                 .map(|r| r.data.display_name.trim())
                 .filter(|n| !n.is_empty())
-                .unwrap_or(id.as_str())
+                .unwrap_or("Unnamed person")
                 .to_owned();
             (id.clone(), name)
         })
