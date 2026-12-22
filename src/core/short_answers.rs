@@ -252,48 +252,85 @@ fn match_positions(tokens: &[&str], len: usize) -> Vec<(usize, Range<usize>)> {
 }
 
 fn collect_dates(tokens: &[&str], today: NaiveDate) -> Vec<(NaiveDate, Range<usize>)> {
-    if let Some(d) = parse_due(&tokens.join(" "), today) {
-        return vec![(d, 0..tokens.len())];
-    }
     let mut out = Vec::new();
     let mut i = 0;
     while i < tokens.len() {
         let t = tokens[i];
-        let hit = if t == "next"
+        if t == "next"
             && let Some(day) = tokens.get(i + 1).and_then(|w| w.parse::<Weekday>().ok())
         {
             let off = i64::from(day.num_days_from_monday());
-            (Some(next_week(today) + Duration::days(off)), 2)
-        } else if let Some(day) = parse_day_token(t)
-            && let Some((m, step)) = month_after_day(tokens, i)
-        {
-            (parse_day_month(day, m, today), step)
-        } else if let Some(day) = in_list(MONTHS, t)
-            .then(|| tokens.get(i + 1).and_then(|w| parse_day_token(w)))
-            .flatten()
-        {
-            (parse_day_month(day, t, today), 2)
-        } else if t == "today" || t == "tomorrow" || t.parse::<Weekday>().is_ok() {
-            (parse_due(t, today), 1)
+            out.push((next_week(today) + Duration::days(off), i..i + 2));
+            i += 2;
+        } else if let Some((date, step)) = parse_calendar_date(&tokens[i..], today) {
+            out.push((date, i..i + step));
+            i += step;
+        } else if let Ok(weekday) = t.parse::<Weekday>() {
+            if let Some((date, cal_step)) = parse_calendar_date(&tokens[i + 1..], today) {
+                if date.weekday() != weekday
+                    && let Some(wd_date) = parse_due(t, today)
+                {
+                    out.push((wd_date, i..i + 1));
+                }
+                out.push((date, i..i + 1 + cal_step));
+                i += 1 + cal_step;
+            } else {
+                if let Some(d) = parse_due(t, today) {
+                    out.push((d, i..i + 1));
+                }
+                i += 1;
+            }
+        } else if t == "today" || t == "tomorrow" {
+            if let Some(d) = parse_due(t, today) {
+                out.push((d, i..i + 1));
+            }
+            i += 1;
         } else if let Some(day) = parse_ordinal_number(t).filter(|n| (1..=31).contains(n)) {
             let pos_ctx = tokens
                 .get(i + 1)
                 .is_some_and(|w| matches!(*w, "one" | "option" | "choice" | "item"))
                 || (i > 0 && POSITION_MARKERS.contains(&tokens[i - 1]));
-            if pos_ctx {
-                (None, 1)
-            } else {
-                (next_day_of_month(day as u32, today), 1)
+            if !pos_ctx && let Some(d) = next_day_of_month(day as u32, today) {
+                out.push((d, i..i + 1));
             }
+            i += 1;
         } else {
-            (None, 1)
-        };
-        if let Some(d) = hit.0 {
-            out.push((d, i..i + hit.1));
+            i += 1;
         }
-        i += hit.1;
     }
     out
+}
+
+fn parse_calendar_date(tokens: &[&str], today: NaiveDate) -> Option<(NaiveDate, usize)> {
+    let first = *tokens.first()?;
+    if first.len() == 4
+        && first.bytes().all(|b| b.is_ascii_digit())
+        && let (Some(m), Some(d)) = (tokens.get(1), tokens.get(2))
+        && let Some(date) = parse_due(&format!("{first}-{m}-{d}"), today)
+    {
+        return Some((date, 3));
+    }
+    if let Some(day) = parse_day_token(first)
+        && let Some((month, mut step)) = month_after_day(tokens, 0)
+    {
+        let year = parse_year_token(tokens.get(step).copied());
+        if year.is_some() {
+            step += 1;
+        }
+        return parse_day_month(day, month, year, today).map(|d| (d, step));
+    }
+    if in_list(MONTHS, first)
+        && let Some(day) = tokens.get(1).and_then(|w| parse_day_token(w))
+    {
+        let year = parse_year_token(tokens.get(2).copied());
+        let step = if year.is_some() { 3 } else { 2 };
+        return parse_day_month(day, first, year, today).map(|d| (d, step));
+    }
+    None
+}
+
+fn parse_year_token(token: Option<&str>) -> Option<&str> {
+    token.filter(|t| t.len() == 4 && t.bytes().all(|b| b.is_ascii_digit()))
 }
 
 fn month_after_day<'a>(tokens: &[&'a str], i: usize) -> Option<(&'a str, usize)> {
@@ -310,9 +347,18 @@ fn month_after_day<'a>(tokens: &[&'a str], i: usize) -> Option<(&'a str, usize)>
     }
 }
 
-fn parse_day_month(day: u32, month: &str, today: NaiveDate) -> Option<NaiveDate> {
+fn parse_day_month(
+    day: u32,
+    month: &str,
+    year: Option<&str>,
+    today: NaiveDate,
+) -> Option<NaiveDate> {
     let m = if month == "sept" { "sep" } else { month };
-    parse_due(&format!("{day} {m}"), today)
+    let text = match year {
+        Some(y) => format!("{day} {m} {y}"),
+        None => format!("{day} {m}"),
+    };
+    parse_due(&text, today)
 }
 
 fn parse_day_token(token: &str) -> Option<u32> {
@@ -510,6 +556,68 @@ mod tests {
         assert_eq!(
             match_answer("January 14th", &[], wed),
             MatchResult::Matched(Answer::Date(d(2027, 1, 14)))
+        );
+        assert_eq!(
+            match_answer("next Friday", &[], wed),
+            MatchResult::Matched(Answer::Date(d(2026, 11, 13)))
+        );
+        assert_eq!(
+            match_answer("Monday Monday", &[], wed),
+            MatchResult::Matched(Answer::Date(d(2026, 11, 9)))
+        );
+        assert_eq!(
+            match_answer("Sat 7 Nov", &[], wed),
+            MatchResult::Matched(Answer::Date(d(2026, 11, 7)))
+        );
+        assert_eq!(
+            match_answer("Saturday 7 November 2026", &[], wed),
+            MatchResult::Matched(Answer::Date(d(2026, 11, 7)))
+        );
+        assert_eq!(
+            match_answer("Monday 2026-11-09", &[], wed),
+            MatchResult::Matched(Answer::Date(d(2026, 11, 9)))
+        );
+        assert_eq!(
+            match_answer("Monday Friday", &[], wed),
+            MatchResult::Unsure {
+                candidates: vec![Answer::Date(d(2026, 11, 9)), Answer::Date(d(2026, 11, 6))]
+            }
+        );
+        assert_eq!(
+            match_answer("Friday Monday", &[], wed),
+            MatchResult::Unsure {
+                candidates: vec![Answer::Date(d(2026, 11, 6)), Answer::Date(d(2026, 11, 9))]
+            }
+        );
+        assert_eq!(
+            match_answer("Monday tomorrow", &[], wed),
+            MatchResult::Unsure {
+                candidates: vec![Answer::Date(d(2026, 11, 9)), Answer::Date(d(2026, 11, 5))]
+            }
+        );
+        assert_eq!(
+            match_answer("Sunday 7 Nov", &[], wed),
+            MatchResult::Unsure {
+                candidates: vec![Answer::Date(d(2026, 11, 8)), Answer::Date(d(2026, 11, 7))]
+            }
+        );
+    }
+
+    #[test]
+    fn treats_calendar_ordinal_and_skip_with_date_as_unsure() {
+        let wed = d(2026, 11, 4);
+        let choices = ["Friday release", "Monday release"];
+        assert_eq!(
+            match_answer("January 2nd", &choices, wed),
+            MatchResult::Unsure {
+                candidates: vec![Answer::Choice(1), Answer::Date(d(2027, 1, 2))]
+            }
+        );
+        assert_eq!(
+            match_answer("skip tomorrow", &[], wed),
+            MatchResult::Unsure {
+                candidates: vec![Answer::Action(Action::Skip), Answer::Date(d(2026, 11, 5))]
+            }
         );
     }
 
