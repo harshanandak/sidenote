@@ -1,6 +1,6 @@
 use super::{
-    COLUMN, Capture, El, Palette, State, col, draw_marks, el, frame_image, pressable, roles, row,
-    step_details, theme, time,
+    COLUMN, Capture, El, FrameStyle, ImageRect, Palette, State, col, draw_marks, el, frame_image,
+    pressable, roles, row, step_details, theme, time,
 };
 use crate::ui::kit::tokens::{Radius, Space};
 use rune::{Key, KeyEvent, Mods, SurfaceFit, Tx};
@@ -107,15 +107,20 @@ pub(super) fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     true
 }
 
-fn fitted_rect(box_w: f32, box_h: f32, image_size: [u32; 2]) -> Option<(f32, f32, f32, f32)> {
+fn fitted_rect(box_w: f32, box_h: f32, image_size: [u32; 2]) -> Option<ImageRect> {
     let [iw, ih] = image_size;
     if iw == 0 || ih == 0 || box_w <= 0.0 || box_h <= 0.0 {
         return None;
     }
     let scale = (box_w / iw as f32).min(box_h / ih as f32);
-    let fw = iw as f32 * scale;
-    let fh = ih as f32 * scale;
-    Some(((box_w - fw) / 2.0, (box_h - fh) / 2.0, fw, fh))
+    let w = iw as f32 * scale;
+    let h = ih as f32 * scale;
+    Some(ImageRect {
+        x: (box_w - w) / 2.0,
+        y: (box_h - h) / 2.0,
+        w,
+        h,
+    })
 }
 
 fn thumb_key(index: usize) -> String {
@@ -148,12 +153,12 @@ pub(super) fn view(s: &State, c: &Capture, width: f32, p: Palette) -> El {
         if let Some(Ok(image)) = s.annotations.images.get(i) {
             shot = shot.pixels_fit(image.pixels(), SurfaceFit::Fit);
             if image.error().is_none()
-                && let Some((ox, oy, fw, fh)) = image
+                && let Some(rect) = image
                     .size()
                     .and_then(|size| fitted_rect(thumb_width, thumb_height, size))
             {
                 let prefix = format!("annotation-thumb-{}", i + 1);
-                for mark in draw_marks(c, frame, ox, oy, fw, fh, true, &prefix) {
+                for mark in draw_marks(c, frame, rect, true, &prefix) {
                     shot = shot.child(mark);
                 }
             }
@@ -185,7 +190,7 @@ pub(super) fn view(s: &State, c: &Capture, width: f32, p: Palette) -> El {
                 .checked(selected)
                 .focus_ring(RING_WIDTH, RING_OFFSET, p.ink)
                 .child(thumbnail)
-                .child(label_role.line(&timestamp, if selected { p.ink } else { p.soft }))
+                .child(label_role.line(timestamp, if selected { p.ink } else { p.soft }))
                 .on_press(move |s: &mut State, tx: &mut rune::Tx| select_step(s, i, tx)),
         );
     }
@@ -212,9 +217,11 @@ pub(super) fn view(s: &State, c: &Capture, width: f32, p: Palette) -> El {
             c,
             index,
             frame,
-            width.min(COLUMN),
-            LARGE_RADIUS,
-            false,
+            FrameStyle {
+                width: width.min(COLUMN),
+                radius: LARGE_RADIUS,
+                selected: false,
+            },
             p,
         ))
         .child(step_details(c, index, frame, p, true).w_full())

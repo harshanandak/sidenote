@@ -649,13 +649,25 @@ fn mark_badge(n: usize, size: f32) -> El {
         .label(format!("Mark {n}"))
 }
 
+#[derive(Clone, Copy)]
+struct ImageRect {
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+}
+
+#[derive(Clone, Copy)]
+struct FrameStyle {
+    width: f32,
+    radius: f32,
+    selected: bool,
+}
+
 fn draw_marks(
     c: &Capture,
     frame: &Keyframe,
-    offset_x: f32,
-    offset_y: f32,
-    width: f32,
-    height: f32,
+    rect: ImageRect,
     compact: bool,
     key_prefix: &str,
 ) -> Vec<El> {
@@ -676,10 +688,10 @@ fn draw_marks(
         if let Some([x, y, w, h]) = mark.box_norm.filter(|b| b.iter().all(|n| n.is_finite())) {
             let x = x.clamp(0.0, 1.0);
             let y = y.clamp(0.0, 1.0);
-            let bx = offset_x + x * width;
-            let by = offset_y + y * height;
-            let bw = w.clamp(0.0, 1.0 - x) * width;
-            let bh = h.clamp(0.0, 1.0 - y) * height;
+            let bx = rect.x + x * rect.w;
+            let by = rect.y + y * rect.h;
+            let bw = w.clamp(0.0, 1.0 - x) * rect.w;
+            let bh = h.clamp(0.0, 1.0 - y) * rect.h;
             let outline = el()
                 .key(format!("{key_prefix}-box-{}", i + 1))
                 .absolute(bx, by)
@@ -698,8 +710,8 @@ fn draw_marks(
             let badge = mark_badge(i + 1, badge_size)
                 .key(format!("{key_prefix}-badge-{}", i + 1))
                 .absolute(
-                    (bx - half).clamp(offset_x, offset_x + (width - badge_size).max(0.0)),
-                    (by - half).clamp(offset_y, offset_y + (height - badge_size).max(0.0)),
+                    (bx - half).clamp(rect.x, rect.x + (rect.w - badge_size).max(0.0)),
+                    (by - half).clamp(rect.y, rect.y + (rect.h - badge_size).max(0.0)),
                 );
             overlays.push(outline);
             overlays.push(badge);
@@ -713,11 +725,10 @@ fn frame_image(
     c: &Capture,
     index: usize,
     frame: &Keyframe,
-    width: f32,
-    radius: f32,
-    selected: bool,
+    style: FrameStyle,
     p: Palette,
 ) -> El {
+    let width = style.width;
     let unavailable = "Frame image unavailable";
     let loading = || {
         loading_state("Loading frame image...", s, p)
@@ -745,31 +756,28 @@ fn frame_image(
         .w(width)
         .h(height)
         .pixels(image.pixels())
-        .clip_rounded(radius)
+        .clip_rounded(style.radius)
         .role("img")
         .label(format!(
             "{}: {}",
             c.app(),
             frame.reason.as_deref().unwrap_or("Capture frame")
         ));
-    for overlay in draw_marks(
-        c,
-        frame,
-        0.0,
-        0.0,
-        width,
-        height,
-        width < BLOCK_IMAGE_WIDTH,
-        "annotation",
-    ) {
+    let rect = ImageRect {
+        x: 0.0,
+        y: 0.0,
+        w: width,
+        h: height,
+    };
+    for overlay in draw_marks(c, frame, rect, width < BLOCK_IMAGE_WIDTH, "annotation") {
         canvas = canvas.child(overlay);
     }
-    if selected {
+    if style.selected {
         let inset = filmstrip::RING_WIDTH + filmstrip::RING_OFFSET;
         col().child(canvas).child(
             el().absolute(-inset, -inset)
                 .size(width + 2.0 * inset, height + 2.0 * inset)
-                .radius(radius + inset)
+                .radius(style.radius + inset)
                 .border(filmstrip::RING_WIDTH, p.ink),
         )
     } else {
@@ -978,9 +986,11 @@ fn blocks(s: &State, c: &Capture, width: f32, p: Palette, mut page: El) -> El {
             c,
             index,
             frame,
-            image_width,
-            BLOCK_IMAGE_RADIUS,
-            selected,
+            FrameStyle {
+                width: image_width,
+                radius: BLOCK_IMAGE_RADIUS,
+                selected,
+            },
             p,
         ))
         .label(format!("Step {}", index + 1))
