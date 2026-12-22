@@ -1596,16 +1596,26 @@ impl State {
     fn return_to_list(&mut self, tx: &mut Tx, navigate: fn(&mut Self)) {
         let target = self.notes_return.take();
         navigate(self);
-        if let Some((id, original_position, [x, y])) = target
-            && let Some(position) = self.notes_row_position(&id)
-        {
-            self.cursor = position;
-            if position == original_position {
-                tx.scroll_to_instant("list-scroll", x, y);
+        if let Some((id, original_position, [x, y])) = target {
+            let restored = if let Some(position) = self.notes_row_position(&id) {
+                Some((
+                    position,
+                    format!("meeting-row-{id}"),
+                    format!("meeting-{id}"),
+                ))
             } else {
-                tx.scroll_into_view(format!("meeting-row-{id}"));
+                self.note_row_position(&id)
+                    .map(|position| (position, format!("note-row-{id}"), format!("note-{id}")))
+            };
+            if let Some((position, outer_key, focus_key)) = restored {
+                self.cursor = position;
+                if position == original_position {
+                    tx.scroll_to_instant("list-scroll", x, y);
+                } else {
+                    tx.scroll_into_view(outer_key);
+                }
+                tx.focus_when_shown(focus_key, true);
             }
-            tx.focus_when_shown(format!("meeting-{id}"), true);
         }
     }
 
@@ -1717,6 +1727,12 @@ impl State {
             }
             ListKind::Annotation { catalog_id, .. } => {
                 self.open_annotation_catalog_row(&catalog_id);
+                if self.annotations.open && self.annotations.selected.is_some() {
+                    tx.read_scroll_offset("list-scroll", move |s: &mut State, pos, _| {
+                        s.notes_return =
+                            Some((catalog_id, s.cursor, pos.map_or([0.0; 2], |p| p.offset)));
+                    });
+                }
             }
         }
     }

@@ -199,16 +199,16 @@ pub fn gutter(s: &State) -> f32 {
 
 /// The one page frame shared by the live and saved meeting pages.
 #[derive(Clone, Copy)]
-pub(super) struct MeetingFrame {
-    pub(super) wide: bool,
-    pub(super) strip: bool,
-    pub(super) phone: bool,
-    pub(super) side: f32,
-    pub(super) back_overhang: Option<f32>,
+pub(in crate::ui) struct MeetingFrame {
+    pub(in crate::ui) wide: bool,
+    pub(in crate::ui) strip: bool,
+    pub(in crate::ui) phone: bool,
+    pub(in crate::ui) side: f32,
+    pub(in crate::ui) back_overhang: Option<f32>,
 }
 
 impl MeetingFrame {
-    pub(super) fn new(s: &State) -> Self {
+    pub(in crate::ui) fn new(s: &State) -> Self {
         let wide = wide(s);
         let strip = strip(s);
         let phone = phone(s);
