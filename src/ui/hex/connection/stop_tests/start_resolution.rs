@@ -161,9 +161,17 @@ fn resume_starts_after_retired_start_reply_arrives() {
     let other = "200-2";
     save_paused_meeting(other);
     state.selected = Some(other.to_owned());
+    state.hex.error = None;
+
+    sidenote::recorder::set_native_ready_for_tests(Some(true));
+    state.meeting_resume();
+    sidenote::recorder::set_native_ready_for_tests(None);
+    assert_eq!(state.hex.error, Some(START_CONFIRMATION_MISSING));
+    assert!(state.hex.retry_start.is_none());
 
     state.hex_apply(Msg::StartDone(sequence, StartOutcome::Unchanged));
     assert!(state.hex.start_command.is_none());
+    assert_eq!(state.hex.error, None);
 
     sidenote::recorder::set_native_ready_for_tests(Some(true));
     state.meeting_resume();
@@ -243,4 +251,37 @@ fn new_note_starts_after_retired_start_reply_arrives() {
             .as_ref()
             .is_some_and(|command| !command.retired && command.sequence != sequence)
     );
+}
+
+#[test]
+fn retired_start_reply_keeps_retry_start_error() {
+    if isolated_api_test("start_resolution::retired_start_reply_keeps_retry_start_error") {
+        return;
+    }
+    let (_api, mut state, _) = Fixture::start_idle();
+    let sequence = failed_start_waiting_for_reply(&mut state);
+    state.hex.retry_start = Some(START_CONFIRMATION_MISSING);
+    state.hex.error = Some(START_CONFIRMATION_MISSING);
+
+    state.hex_apply(Msg::StartDone(sequence, StartOutcome::Unchanged));
+
+    assert!(state.hex.start_command.is_none());
+    assert_eq!(state.hex.retry_start, Some(START_CONFIRMATION_MISSING));
+    assert_eq!(state.hex.error, Some(START_CONFIRMATION_MISSING));
+}
+
+#[test]
+fn retired_start_reply_keeps_other_error() {
+    if isolated_api_test("start_resolution::retired_start_reply_keeps_other_error") {
+        return;
+    }
+    let (_api, mut state, _) = Fixture::start_idle();
+    let sequence = failed_start_waiting_for_reply(&mut state);
+    state.hex.retry_start = None;
+    state.hex.error = Some(START_NOT_CONFIRMED);
+
+    state.hex_apply(Msg::StartDone(sequence, StartOutcome::Unchanged));
+
+    assert!(state.hex.start_command.is_none());
+    assert_eq!(state.hex.error, Some(START_NOT_CONFIRMED));
 }

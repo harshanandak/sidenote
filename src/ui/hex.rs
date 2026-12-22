@@ -1760,6 +1760,10 @@ impl State {
         if command.retired {
             // An idle response sampled before the old command ended cannot admit a retry.
             self.hex.start_recheck_after = Some(Instant::now());
+            if self.hex.error == Some(START_CONFIRMATION_MISSING) && self.hex.retry_start.is_none()
+            {
+                self.hex.error = None;
+            }
         } else {
             self.hex.record_busy = false;
         }
