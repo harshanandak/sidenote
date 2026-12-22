@@ -24,7 +24,7 @@ mod registry;
 
 pub(in crate::ui) const DRAWER_AT: f32 = 600.0;
 const TAB_H: f32 = 28.0;
-const PAGE_COLUMN: f32 = 640.0;
+const PAGE_COLUMN: f32 = 700.0;
 
 #[derive(Default)]
 pub struct Settings {
@@ -3439,12 +3439,7 @@ pub fn pane(
     let (page, tab) = active(s);
     let narrow = s.app_w.get() < DRAWER_AT;
     let gutter = if narrow { 16.0 } else { 40.0 };
-    let col_width = if (page, tab) == (Page::Helpers, 0) {
-        agents::COLUMN
-    } else {
-        PAGE_COLUMN
-    };
-    let pane_width = col_width + 2.0 * gutter;
+    let pane_width = PAGE_COLUMN + 2.0 * gutter;
     let drawer = drawer_open(s);
     let header_layer = layer.len();
     let page_note = super::page_note(s);
@@ -6942,6 +6937,58 @@ pub(in crate::ui) mod tests {
             rt.frame(0.0);
             assert_eq!(active(&rt.state), (Page::Hex, 0), "{key}");
             assert!(rt.find(key).is_some(), "missing rendered card {key}");
+        }
+    }
+
+    #[test]
+    fn settings_column_is_700_centred_and_fits_narrow_windows() {
+        crate::test_paths::isolate();
+        for (page, label) in [(Page::General, "short"), (Page::Hex, "long")] {
+            for (dark, mode) in [(false, ThemeMode::Light), (true, ThemeMode::Dark)] {
+                let mut state = State::new();
+                super::super::super::models::scene(&mut state, "empty");
+                state.theme_mode = mode;
+                navigate(&mut state, page, 0);
+                let mut rt = settings_runtime(state, (1280.0, 900.0));
+                rt.set_system_dark(dark);
+                settle_appearance(&mut rt);
+                let elements = rt.elements();
+                let pane = element_rect(&elements, "hex-pane");
+                let top = element_rect(&elements, "hex-top");
+                assert_eq!(top[2], 700.0 + 2.0 * 40.0, "{label} dark={dark}");
+                let left_gap = top[0] - pane[0];
+                let right_gap = (pane[0] + pane[2]) - (top[0] + top[2]);
+                assert!(
+                    (left_gap - right_gap).abs() <= 1.0,
+                    "{label} dark={dark}: pane={pane:?} top={top:?}"
+                );
+                assert!(
+                    top[0] >= pane[0] - 0.5 && top[0] + top[2] <= pane[0] + pane[2] + 0.5,
+                    "{label} dark={dark}: pane={pane:?} top={top:?}"
+                );
+            }
+            for size in [(1000.0, 900.0), (390.0, 844.0)] {
+                let mut state = State::new();
+                super::super::super::models::scene(&mut state, "empty");
+                navigate(&mut state, page, 0);
+                let rt = settings_runtime(state, size);
+                let elements = rt.elements();
+                let pane = element_rect(&elements, "hex-pane");
+                let top = element_rect(&elements, "hex-top");
+                assert!(
+                    top[0] >= pane[0] - 0.5 && top[0] + top[2] <= pane[0] + pane[2] + 0.5,
+                    "{label} {size:?}: pane={pane:?} top={top:?}"
+                );
+                assert!(
+                    top[0] >= -0.5 && top[0] + top[2] <= size.0 + 0.5,
+                    "{label} {size:?}: top={top:?}"
+                );
+                if size.0 >= DRAWER_AT {
+                    assert_eq!(top[2], 700.0 + 2.0 * 40.0, "{label} {size:?}");
+                } else {
+                    assert_eq!(top[2], size.0, "{label} {size:?}");
+                }
+            }
         }
     }
 }

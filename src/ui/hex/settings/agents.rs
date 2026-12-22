@@ -10,9 +10,6 @@ use crate::ui::{
 use rune::{Color, El, col, row};
 use sidenote::core::{ask_options, notes::Helper, provider::local_models::Endpoint};
 
-/// Column width for the Models and agents page, matching the UI benchmark contract.
-pub(super) const COLUMN: f32 = 700.0;
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum AgentStatus {
     Ready,
