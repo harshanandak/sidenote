@@ -661,17 +661,26 @@ impl State {
         true
     }
     pub(super) fn parts_drop_unstarted(&mut self, closing: bool) -> bool {
+        if !closing
+            && self
+                .live
+                .as_ref()
+                .is_none_or(|live| live.retirement_error.is_none())
+        {
+            return false;
+        }
+        self.parts_retire_unstarted(closing)
+    }
+
+    fn parts_retire_unstarted(&mut self, closing: bool) -> bool {
         if self.hex_stop_pending() {
             return false;
         }
-        let Some(live) = &mut self.live else {
+        let Some(live) = &self.live else {
             return false;
         };
         let text = self.live_notes.text.as_str();
-        if !live.start_failed
-            || !live.can_close(text)
-            || (!closing && (live.retirement_error.is_none() || live.saved != text))
-        {
+        if !live.start_failed || !live.can_close(text) || (!closing && live.saved != text) {
             return false;
         }
         let draft = if live.saved != text {
@@ -860,8 +869,13 @@ impl State {
         }
         if m.parts.is_empty() {
             live.start_failed = true;
+            let keep_open = live.phase == Phase::Starting;
             self.live_flush();
-            self.parts_retire_start(None, false);
+            if keep_open {
+                self.parts_retire_start(None, false);
+            } else {
+                self.parts_retire_unstarted(false);
+            }
         } else {
             live.phase = Phase::Paused;
             live.stopped = Some(Instant::now());

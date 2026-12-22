@@ -387,7 +387,7 @@ fn discard_empty_record(
             "The primary notes file is missing",
         ));
     }
-    if remove_empty_inputs(&folder, &m.view_manifest()).unwrap_or(false) {
+    if remove_empty_inputs(&folder, &m.empty_view_manifest()).unwrap_or(false) {
         return std::fs::remove_file(record);
     }
     if m.pending_start_ms.take().is_some() | m.pending_start_id.take().is_some()
@@ -468,7 +468,7 @@ pub fn restore_empty(root: &Path, id: &str) -> io::Result<Option<Meeting>> {
     if !m.is_empty() {
         return Ok(Some(m));
     }
-    if remove_empty_inputs(&inputs(root).join(id), &m.view_manifest())? {
+    if remove_empty_inputs(&inputs(root).join(id), &m.empty_view_manifest())? {
         std::fs::remove_file(&record)?;
     } else {
         m.phase = Phase::Ended;
@@ -617,6 +617,11 @@ impl Meeting {
     fn view_manifest(&self) -> serde_json::Value {
         serde_json::json!({"schema_version":1,
         "status":"complete","created_at_ms":self.parts.first().map(|p|p.started_ms).or(self.pending_start_ms),"duration_ms":self.elapsed_ms()})
+    }
+
+    fn empty_view_manifest(&self) -> serde_json::Value {
+        serde_json::json!({"schema_version":1,
+        "status":"complete","created_at_ms":self.start_ms(),"duration_ms":self.elapsed_ms()})
     }
 
     fn write_view_claimed(&self, root: &Path) -> io::Result<()> {
