@@ -921,7 +921,7 @@ impl Meeting {
         let Some(since) = self.pending_start_ms else {
             return Ok(false);
         };
-        let Ok(Some(candidate)) = adoption_candidate(hex, since, &self.parts) else {
+        let Ok(Some(candidate)) = adoption_candidate(root, hex, since, &self.parts) else {
             return Ok(false);
         };
         if active && wire.is_none() {
@@ -950,7 +950,7 @@ impl Meeting {
         let Some(since) = self.pending_start_ms else {
             return Some("no pending start".to_owned());
         };
-        let (id, at, manifest) = match adoption_candidate(hex, since, &self.parts) {
+        let (id, at, manifest) = match adoption_candidate(root, hex, since, &self.parts) {
             Err(error) => {
                 return Some(format!("adoption scan rejected the manifests: {error}"));
             }
@@ -1100,7 +1100,7 @@ impl Meeting {
         let Some(since) = self.pending_start_ms else {
             return Ok(PendingStartRecovery::Waiting);
         };
-        Ok(match adoption_candidate(hex, since, &self.parts) {
+        Ok(match adoption_candidate(root, hex, since, &self.parts) {
             Ok(Some(candidate)) => {
                 if self.adopt_candidate(root, None, false, candidate)? {
                     PendingStartRecovery::Adopted
@@ -1282,6 +1282,7 @@ fn window_manifests(
 }
 
 fn adoption_candidate(
+    root: &Path,
     hex: &Path,
     since: i64,
     owned: &[Part],
@@ -1290,9 +1291,17 @@ fn adoption_candidate(
     match found.len() {
         0 => Ok(None),
         1 => Ok(found.pop()),
-        _ => Err(store_io::invalid(
-            "Could not identify the resumed recording",
-        )),
+        _ => {
+            let held = held_ids(root)?;
+            found.retain(|(id, _, _)| !held.contains(id));
+            if found.len() == 1 {
+                Ok(found.pop())
+            } else {
+                Err(store_io::invalid(
+                    "Could not identify the resumed recording",
+                ))
+            }
+        }
     }
 }
 

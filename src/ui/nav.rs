@@ -481,10 +481,14 @@ fn main_row(place: Place, icon: El, p: Palette) -> El {
     } else {
         super::kit::nav_item::NavItemState::Rest
     };
+    let trailing = place
+        .count
+        .map(|n| roles::META.line(n.to_string(), p.faint).a11y_hidden())
+        .or_else(|| place.flag.map(signal));
     super::kit::nav_item::nav_item(
         place.name,
         Some(icon),
-        place.flag.map(signal),
+        trailing,
         super::kit::nav_item::NavItemVariant::Regular,
         state,
         p,
@@ -498,7 +502,7 @@ fn main_row(place: Place, icon: El, p: Palette) -> El {
 /// A place or a tool in the rail: the icon alone, with the place's dot on its corner.
 fn rail_item(place: Place, icon: El, p: Palette) -> El {
     let mut b = col().size(RAIL_ITEM_W, RAIL_ITEM_H).center().child(icon);
-    if let Some(c) = place.flag {
+    if let Some(c) = place.flag.or(place.count.map(|_| p.warn)) {
         b = b.child(
             signal(c)
                 .absolute(RAIL_ITEM_W - SIGNAL_INSET - SIGNAL_D, 5.0)
@@ -566,6 +570,7 @@ struct Place {
     active: bool,
     icon: &'static rune::Icon,
     flag: Option<Color>,
+    count: Option<usize>,
     press: fn(&mut State),
 }
 
@@ -595,9 +600,10 @@ fn places(s: &State, p: Palette) -> (Vec<Place>, Option<Place>) {
         } else {
             "Home".into()
         },
-        active: matches!(page, Page::Home | Page::Check),
+        active: page == Page::Home,
         icon: icons::HOME,
         flag: (high > 0).then_some(p.warn),
+        count: None,
         press: |s| {
             s.go_home();
             if s.config.features.daily_check && s.config.features.memory {
@@ -613,8 +619,24 @@ fn places(s: &State, p: Palette) -> (Vec<Place>, Option<Place>) {
         active: page == Page::Meetings && s.filter == Filter::All,
         icon: &icons::MEETINGS,
         flag: None,
+        count: None,
         press: State::go_meetings,
     });
+    if features.daily_check && features.memory {
+        places.push(Place {
+            key: "nav-diary",
+            name: "Diary",
+            help: "Diary".into(),
+            active: page == Page::Check,
+            icon: &icons::DIARY,
+            flag: None,
+            count: None,
+            press: |s| {
+                s.open_check();
+                s.nav_done();
+            },
+        });
+    }
     if features.tasks {
         places.push(Place {
             key: "view-tasks",
@@ -626,6 +648,7 @@ fn places(s: &State, p: Palette) -> (Vec<Place>, Option<Place>) {
             active: page == Page::Tasks,
             icon: &icons::TASKS,
             flag: None,
+            count: None,
             press: |s| {
                 s.set_view(View::Tasks);
                 s.nav_done();
@@ -639,20 +662,22 @@ fn places(s: &State, p: Palette) -> (Vec<Place>, Option<Place>) {
         active: page == Page::People,
         icon: &icons::PEOPLE,
         flag: None,
+        count: None,
         press: State::open_people,
     }));
     if features.memory {
         places.push(Place {
             key: "view-memory",
             name: "Memory",
-            help: if proposals > 0 {
-                format!("Memory, {proposals} proposals to review")
-            } else {
-                "Memory".into()
+            help: match proposals {
+                0 => "Memory".into(),
+                1 => "Memory, 1 proposal to review".into(),
+                n => format!("Memory, {n} proposals to review"),
             },
             active: page == Page::Memory,
             icon: &icons::MEMORY,
-            flag: (proposals > 0).then_some(p.warn),
+            flag: None,
+            count: (proposals > 0).then_some(proposals),
             press: |s| {
                 s.open_memory();
                 s.nav_done();
@@ -666,6 +691,7 @@ fn places(s: &State, p: Palette) -> (Vec<Place>, Option<Place>) {
         active: page == Page::Annotations,
         icon: &icons::ANNOTATIONS,
         flag: None,
+        count: None,
         press: |s| s.open_annotations(),
     }));
     let peers = (features.other_devices && s.nav.peers > 0).then(|| Place {
@@ -678,6 +704,7 @@ fn places(s: &State, p: Palette) -> (Vec<Place>, Option<Place>) {
         active: page == Page::Meetings && s.filter == Filter::Peers,
         icon: &icons::DEVICE,
         flag: None,
+        count: None,
         press: |s| s.set_filter(Filter::Peers),
     });
     (places, peers)
@@ -949,12 +976,19 @@ fn workspace_switcher_section(s: &State, p: Palette) -> El {
                     .on_press(move |s: &mut State| s.open_chats(Some(id.clone()))),
                 );
             }
-            let all_label = format!("All chats ({total})");
+            let (all_count, all_label) = if total > 0 {
+                (
+                    Some(roles::META.line(total.to_string(), p.faint).a11y_hidden()),
+                    format!("All chats {total}"),
+                )
+            } else {
+                (None, "All chats".to_string())
+            };
             rows.push(
                 nav_item(
-                    all_label,
+                    "All chats",
                     Some(icons::draw(&icons::MESSAGE_SQUARE, PLACE_ICON, p.faint).a11y_hidden()),
-                    None,
+                    all_count,
                     NavItemVariant::Compact,
                     if page == Page::Chats && s.hub.chat_id.is_none() {
                         NavItemState::Selected
@@ -964,9 +998,25 @@ fn workspace_switcher_section(s: &State, p: Palette) -> El {
                     p,
                 )
                 .key("nav-all-chats")
+                .label(all_label)
                 .on_press(|s: &mut State| s.open_chats(None)),
             );
-            pad_rows(&mut rows);
+            if total == 0 {
+                rows.push(
+                    col()
+                        .key("nav-chats-empty")
+                        .w_full()
+                        .h(Size::CONTROL * 3.0 + ROW_GAP * 2.0)
+                        .px(Space::X8)
+                        .pt(Space::X6)
+                        .child(roles::META.wrap(
+                            "No chats yet. Ask anything below and the chat is kept here.",
+                            p.faint,
+                        )),
+                );
+            } else {
+                pad_rows(&mut rows);
+            }
         }
     }
 
@@ -3342,7 +3392,7 @@ mod tests {
         s.nav.peers = 1;
         let (places, peers) = places(&s, super::super::theme::palette(true));
         let names: Vec<_> = places.iter().map(|place| place.name).collect();
-        let expected = "Home, Notes, Tasks, People, Memory, Annotations";
+        let expected = "Home, Notes, Diary, Tasks, People, Memory, Annotations";
         assert_eq!(
             (Size::NAV, WIDE, names.join(", ").as_str()),
             (30.0, Size::SIDEBAR, expected)
@@ -3351,6 +3401,7 @@ mod tests {
         let glyphs = [
             "solar-home-smile",
             "solar-document",
+            "solar-calendar-minimalistic",
             "solar-check-circle",
             "solar-users-group-rounded",
             "solar-pin",
@@ -3376,15 +3427,21 @@ mod tests {
         let (places, _) = places(&s, super::super::theme::palette(true));
         let keys: Vec<_> = places.iter().map(|place| place.key).collect();
         assert!(places.iter().any(|place| place.key == "nav-home"
-            && place.active
+            && !place.active
             && place.flag.is_some()
             && place.help == "Home, 2 open high-severity findings"));
+        assert!(
+            places
+                .iter()
+                .any(|place| place.key == "nav-diary" && place.active)
+        );
+        let notes = keys.iter().position(|key| *key == "nav-meetings");
+        let diary = keys.iter().position(|key| *key == "nav-diary");
         let memory = keys.iter().position(|key| *key == "view-memory");
-        let diary = keys.iter().position(|key| *key == "view-check");
         let annotations = keys.iter().position(|key| *key == "nav-annotations");
         assert_eq!(
-            (memory, diary, annotations),
-            (Some(4), None, Some(5)),
+            (notes, diary, memory, annotations),
+            (Some(1), Some(2), Some(5), Some(6)),
             "{keys:?}"
         );
     }
@@ -3768,6 +3825,9 @@ mod tests {
             s.config.features.projects = true;
             s.sidebar_mode = core::SidebarMode::Projects;
             s.tasks.names = vec!["Alpha".into()];
+            s.chats_index = std::sync::Arc::new(crate::ui::refresh::ChatsIndex {
+                threads: vec![chat_summary("chat-1", "First chat")],
+            });
         });
         settle(&mut rt);
         let projects_rect = el(&rt, "nav-workspace-switcher").rect;
@@ -3781,5 +3841,200 @@ mod tests {
         assert_eq!(count(&rt, "nav-all-projects"), 0);
         assert_eq!(projects_rect[1], chats_rect[1]);
         assert_eq!(projects_rect[3], chats_rect[3]);
+    }
+
+    fn chat_summary(id: &str, title: &str) -> crate::ui::refresh::ChatSummary {
+        crate::ui::refresh::ChatSummary {
+            id: id.into(),
+            title: title.into(),
+            ..Default::default()
+        }
+    }
+
+    fn row_texts(rt: &rune::Runtime<State>, key: &str) -> Vec<String> {
+        let prefix = format!("{}/", el(rt, key).path);
+        rt.elements()
+            .into_iter()
+            .filter(|e| e.path.starts_with(&prefix))
+            .filter_map(|e| e.text)
+            .collect()
+    }
+
+    #[test]
+    fn sidebar_diary_opens_page_and_shows_in_compact_rail() {
+        let mut rt = new_meeting_runtime(1320.0, false);
+        own_prefs(&mut rt);
+        rt.set_full_keyboard_access(true);
+        let dark = false;
+        rt.update(|s, _| {
+            s.theme_mode = core::ThemeMode::Light;
+            s.sidebar_open.set(true);
+            s.config.features.daily_check = true;
+            s.config.features.memory = true;
+        });
+        settle(&mut rt);
+
+        let notes = el(&rt, "nav-meetings");
+        let diary = el(&rt, "nav-diary");
+        assert_eq!(diary.rect[1] - (notes.rect[1] + notes.rect[3]), ROW_GAP);
+        assert!(diary.focusable);
+        assert_eq!(diary.label.as_deref(), Some("Diary"));
+
+        let nav_order: Vec<_> = rt
+            .elements()
+            .into_iter()
+            .filter_map(|e| e.key)
+            .filter(|k| matches!(k.as_str(), "nav-home" | "nav-meetings" | "nav-diary"))
+            .collect();
+        assert_eq!(nav_order, ["nav-home", "nav-meetings", "nav-diary"]);
+
+        tap(&mut rt, "nav-diary");
+        assert!(rt.state.page() == Page::Check);
+        let p = super::super::theme::sidebar_palette(dark, super::super::theme::palette(dark));
+        assert_eq!(el(&rt, "nav-diary").fill, p.sel);
+        assert_eq!(el(&rt, "nav-home").fill, p.side);
+
+        rt.update(|s, _| {
+            set_recording(s);
+            s.sidebar_open.set(false);
+        });
+        settle(&mut rt);
+        let rail_diary = el(&rt, "nav-diary");
+        assert_eq!(rail_diary.label.as_deref(), Some("Diary"));
+        assert_eq!(rail_diary.fill, p.sel);
+    }
+
+    #[test]
+    fn sidebar_memory_count_replaces_warning_dot() {
+        let mut rt = new_meeting_runtime(1320.0, false);
+        let dark = false;
+        rt.update(|s, _| {
+            s.theme_mode = core::ThemeMode::Light;
+            s.sidebar_open.set(true);
+            s.config.features.memory = true;
+        });
+        settle(&mut rt);
+
+        for (n, expected_label, expected_texts) in [
+            (0usize, "Memory", &["Memory"][..]),
+            (1, "Memory, 1 proposal to review", &["Memory", "1"][..]),
+            (3, "Memory, 3 proposals to review", &["Memory", "3"][..]),
+        ] {
+            rt.update(|s, _| {
+                s.memory.proposals = (0..n)
+                    .map(|_| crate::ui::memory::sample_proposal())
+                    .collect();
+            });
+            settle(&mut rt);
+            let mem = el(&rt, "view-memory");
+            assert_eq!(mem.label.as_deref(), Some(expected_label));
+            let texts = row_texts(&rt, "view-memory");
+            assert_eq!(
+                texts.iter().map(String::as_str).collect::<Vec<_>>(),
+                expected_texts
+            );
+            let prefix = format!("{}/", mem.path);
+            let p = super::super::theme::sidebar_palette(dark, super::super::theme::palette(dark));
+            assert!(
+                rt.elements()
+                    .iter()
+                    .all(|e| !(e.path.starts_with(&prefix) && e.fill == p.warn)),
+                "warning dot should not appear for n={n}"
+            );
+            let tree = rt.accessibility_tree();
+            let (_, node) = tree
+                .nodes
+                .iter()
+                .find(|(_, node)| node.author_id() == Some("view-memory"))
+                .expect("Memory accessibility node");
+            assert_eq!(node.label(), Some(expected_label));
+            if n > 0 {
+                assert_ne!(node.label(), Some(n.to_string().as_str()));
+            }
+        }
+
+        let (places, _) = places(&rt.state, super::super::theme::palette(dark));
+        let mem = places
+            .iter()
+            .find(|place| place.key == "view-memory")
+            .unwrap();
+        assert!(mem.flag.is_none());
+        assert_eq!(mem.count, Some(3));
+
+        rt.update(|s, _| {
+            set_recording(s);
+            s.sidebar_open.set(false);
+        });
+        settle(&mut rt);
+        let p = super::super::theme::sidebar_palette(dark, super::super::theme::palette(dark));
+        let rail_mem = el(&rt, "view-memory");
+        let rail_prefix = format!("{}/", rail_mem.path);
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.path.starts_with(&rail_prefix) && e.fill == p.warn),
+            "collapsed rail should show warning dot for 3 proposals"
+        );
+
+        rt.update(|s, _| s.memory.proposals.clear());
+        settle(&mut rt);
+        let rail_mem = el(&rt, "view-memory");
+        let rail_prefix = format!("{}/", rail_mem.path);
+        assert!(
+            rt.elements()
+                .iter()
+                .all(|e| !(e.path.starts_with(&rail_prefix) && e.fill == p.warn)),
+            "collapsed rail should hide warning dot for 0 proposals"
+        );
+    }
+
+    #[test]
+    fn sidebar_chats_empty_and_full_states() {
+        let mut rt = new_meeting_runtime(1320.0, false);
+        rt.update(|s, _| {
+            s.sidebar_open.set(true);
+            s.config.features.projects = true;
+            s.sidebar_mode = core::SidebarMode::Projects;
+        });
+        settle(&mut rt);
+        let projects_rect = el(&rt, "nav-workspace-switcher").rect;
+
+        rt.update(|s, _| s.set_sidebar_mode(core::SidebarMode::Chats));
+        settle(&mut rt);
+        assert_eq!(count(&rt, "nav-chats-empty"), 1);
+        assert_eq!(count(&rt, "nav-all-chats"), 1);
+        assert_eq!(el(&rt, "nav-all-chats").label.as_deref(), Some("All chats"));
+        assert_eq!(row_texts(&rt, "nav-all-chats"), vec!["All chats"]);
+        assert_eq!(
+            row_texts(&rt, "nav-chats-empty"),
+            vec!["No chats yet. Ask anything below and the chat is kept here."]
+        );
+        let empty_rect = el(&rt, "nav-workspace-switcher").rect;
+        assert_eq!(empty_rect[3], projects_rect[3]);
+        tap(&mut rt, "nav-all-chats");
+        assert!(rt.state.page() == Page::Chats);
+
+        for n in [1usize, 4] {
+            rt.update(|s, _| {
+                s.chats_index = std::sync::Arc::new(crate::ui::refresh::ChatsIndex {
+                    threads: (0..n)
+                        .map(|i| chat_summary(&format!("chat-{i}"), &format!("Chat {i}")))
+                        .collect(),
+                });
+            });
+            settle(&mut rt);
+            assert_eq!(count(&rt, "nav-chats-empty"), 0);
+            assert_eq!(count(&rt, "nav-all-chats"), 1);
+            let all = el(&rt, "nav-all-chats");
+            assert_eq!(
+                all.label.as_deref(),
+                Some(format!("All chats {n}").as_str())
+            );
+            assert_eq!(
+                row_texts(&rt, "nav-all-chats"),
+                vec!["All chats".to_string(), n.to_string()]
+            );
+            assert_eq!(el(&rt, "nav-workspace-switcher").rect[3], projects_rect[3]);
+        }
     }
 }

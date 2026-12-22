@@ -402,6 +402,25 @@ impl CompanyData<'_> {
         )
     }
 }
+fn resolved_company_for<'a>(
+    companies: &'a Companies,
+    affiliations: &people::Affiliations,
+    teams: &Teams,
+    name: &str,
+) -> Option<&'a Company> {
+    let id = affiliations
+        .resolve_by_name(name, teams, |k| {
+            let link = companies.catalog.people.get(k)?;
+            (link.explicitly_unlinked || link.company_id.is_some()).then(|| {
+                link.company_id
+                    .as_deref()
+                    .filter(|_| !link.explicitly_unlinked)
+            })
+        })
+        .flatten()?;
+    companies.catalog.records.get(id)
+}
+
 pub fn query<'a>(
     id: &str,
     companies: &Companies,
@@ -414,7 +433,10 @@ pub fn query<'a>(
     let roster = people::roster(meetings, teams, tasks, prefs, affiliations);
     let people: Vec<_> = roster
         .iter()
-        .filter(|p| companies.company_for(&p.name).is_some_and(|c| c.id == id))
+        .filter(|p| {
+            resolved_company_for(companies, affiliations, teams, &p.name)
+                .is_some_and(|c| c.id == id)
+        })
         .map(|p| people::key(&p.name))
         .collect();
     let mut found: Vec<_> = meetings
@@ -423,7 +445,7 @@ pub fn query<'a>(
             m.summary
                 .people
                 .iter()
-                .any(|n| people.contains(&people::key(&teams.owner_name(n))))
+                .any(|n| people.contains(&people::key(&affiliations.owner_name(n, teams))))
         })
         .collect();
     found.sort_by_key(|m| std::cmp::Reverse(m.started));
@@ -431,9 +453,9 @@ pub fn query<'a>(
         .iter()
         .filter(|t| {
             !t.done
-                && t.owner
-                    .as_ref()
-                    .is_some_and(|n| people.contains(&people::key(&teams.owner_name(n))))
+                && t.owner.as_ref().is_some_and(|n| {
+                    people.contains(&people::key(&affiliations.owner_name(n, teams)))
+                })
         })
         .collect();
     let ours = tasks
@@ -444,7 +466,8 @@ pub fn query<'a>(
                 && t.owner.as_ref().is_some_and(|n| {
                     roster.iter().any(|p| {
                         p.side == Some(people::Side::OurTeam)
-                            && people::key(&p.name) == people::key(&teams.owner_name(n))
+                            && people::key(&p.name)
+                                == people::key(&affiliations.owner_name(n, teams))
                     })
                 })
         })

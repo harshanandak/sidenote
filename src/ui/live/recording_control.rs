@@ -3709,6 +3709,97 @@ mod tests {
         );
     }
 
+    fn recording_status_with_start(
+        id: Option<&str>,
+        started_ms: i64,
+        elapsed_seconds: u64,
+    ) -> sidenote::hex_engine::EngineState {
+        let mut status = crate::ui::ask_switch_tests::hex_engine_recording();
+        let recording = status.recording.as_mut().unwrap();
+        recording.id = id.map(str::to_owned);
+        recording.since = Some(
+            std::time::SystemTime::UNIX_EPOCH
+                + Duration::from_millis(u64::try_from(started_ms).unwrap()),
+        );
+        recording.elapsed_seconds = Some(elapsed_seconds);
+        status
+    }
+
+    #[test]
+    fn parts_sync_advances_idless_recording_when_start_matches() {
+        let mut state = recording_live(60, 10_000);
+        let started_ms = state.live.as_ref().unwrap().session.as_ref().unwrap().parts[0].started_ms;
+        state.hex.status = Some(Ok(recording_status_with_start(None, started_ms, 60)));
+        state.parts_sync();
+        let live = state.live.as_ref().unwrap();
+        let meeting = live.session.as_ref().unwrap();
+        let duration_ms = meeting.parts[0].duration_ms;
+        assert!(
+            duration_ms > 10_000,
+            "matching id-less recording advances saved duration, got {duration_ms}ms"
+        );
+        let adopted = live
+            .adopted_duration
+            .as_ref()
+            .expect("matching id-less recording adopts its duration");
+        assert_eq!(adopted.part_id, "1800000000000-1");
+        assert_eq!(adopted.base_ms, duration_ms);
+        let secs = recording_elapsed_secs(live, meeting);
+        assert!(
+            secs > 10,
+            "matching id-less recording advances the dock timer, got {secs}s"
+        );
+    }
+
+    #[test]
+    fn parts_sync_ignores_idless_recording_outside_start_tolerance() {
+        let mut state = recording_live(60, 10_000);
+        let started_ms = state.live.as_ref().unwrap().session.as_ref().unwrap().parts[0].started_ms;
+        let offset = i64::try_from(STOP_START_TOLERANCE_MS).unwrap() + 5_000;
+        state.hex.status = Some(Ok(recording_status_with_start(
+            None,
+            started_ms - offset,
+            65,
+        )));
+        state.parts_sync();
+        let live = state.live.as_ref().unwrap();
+        let meeting = live.session.as_ref().unwrap();
+        assert_eq!(meeting.parts[0].duration_ms, 10_000);
+        assert!(live.adopted_duration.is_none());
+        assert_eq!(recording_elapsed_secs(live, meeting), 10);
+    }
+
+    #[test]
+    fn parts_sync_ignores_recording_with_different_id() {
+        let mut state = recording_live(60, 10_000);
+        let started_ms = state.live.as_ref().unwrap().session.as_ref().unwrap().parts[0].started_ms;
+        state.hex.status = Some(Ok(recording_status_with_start(
+            Some("other-meeting"),
+            started_ms,
+            60,
+        )));
+        state.parts_sync();
+        let live = state.live.as_ref().unwrap();
+        let meeting = live.session.as_ref().unwrap();
+        assert_eq!(meeting.parts[0].duration_ms, 10_000);
+        assert!(live.adopted_duration.is_none());
+        assert_eq!(recording_elapsed_secs(live, meeting), 10);
+    }
+
+    #[test]
+    fn parts_sync_ignores_idless_recording_when_paused() {
+        let mut state = recording_live(60, 10_000);
+        let started_ms = state.live.as_ref().unwrap().session.as_ref().unwrap().parts[0].started_ms;
+        state.live.as_mut().unwrap().phase = Phase::Paused;
+        state.hex.status = Some(Ok(recording_status_with_start(None, started_ms, 60)));
+        state.parts_sync();
+        let live = state.live.as_ref().unwrap();
+        let meeting = live.session.as_ref().unwrap();
+        assert_eq!(meeting.parts[0].duration_ms, 10_000);
+        assert!(live.adopted_duration.is_none());
+        assert_eq!(recording_elapsed_secs(live, meeting), 10);
+    }
+
     #[test]
     fn mismatched_observation_keeps_recording_while_lines_arrive() {
         let mut state = recording_live(95, 0);
