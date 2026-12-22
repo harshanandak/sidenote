@@ -3232,7 +3232,7 @@ fn choice_card(spec: ChoiceCard<'_>, p: Palette) -> El {
     } else {
         Elevation::RING_SPREAD
     };
-    let border_col = if spec.selected { p.accent } else { p.line };
+    let border_col = if spec.selected { p.ink } else { p.line };
     let bg = if spec.selected {
         p.card
     } else {
@@ -7274,12 +7274,12 @@ mod refresh_tests {
         assert!(y_sources < y_used);
         assert!(y_used < y_before);
         assert!(y_before < y_history);
-        assert!(has_text(&rt, "Where it came from"));
+        assert!(has_text(&rt, "WHERE IT CAME FROM"));
         assert!(has_text(&rt, "Workshop planning"));
         assert!(has_text(&rt, "25 Nov"));
-        assert!(has_text(&rt, "Used in"));
+        assert!(has_text(&rt, "USED IN"));
         assert!(has_text(&rt, "Vendor pilot"));
-        assert!(has_text(&rt, "Before"));
+        assert!(has_text(&rt, "BEFORE"));
         assert!(has_text(&rt, "Pilot runs to March"));
         assert!(has_text(&rt, "3 Nov"));
         assert!(rt.find("mem-edit").is_some());
