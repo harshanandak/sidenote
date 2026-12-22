@@ -202,9 +202,13 @@ impl MeetingFrame {
         }
     }
 
-    /// The rail slot reserved on wide panes, whether or not it holds content.
-    pub(super) fn rail_slot(&self) -> f32 {
-        if self.wide { RAIL_GAP + RAIL } else { 0.0 }
+    /// The rail slot reserved on wide panes when the right panel is open.
+    pub(super) fn rail_slot(&self, rail_open: bool) -> f32 {
+        if self.wide && rail_open {
+            RAIL_GAP + RAIL
+        } else {
+            0.0
+        }
     }
 
     /// How far the strip body reaches past the wide gutter for the back button.
@@ -227,12 +231,12 @@ impl MeetingFrame {
         WIDE_GUTTER + READING_COLUMN + self.strip_extra()
     }
 
-    /// The strip body width, always including the wide rail slot.
-    pub(super) fn strip_body_w(&self) -> f32 {
-        self.strip_notes_w() + self.rail_slot()
+    /// The strip body width, including the wide rail slot only when the panel is open.
+    pub(super) fn strip_body_w(&self, rail_open: bool) -> f32 {
+        self.strip_notes_w() + self.rail_slot(rail_open)
     }
 
-    /// Centre `content` on the body column, with the marks gutter and rail slot around it.
+    /// Centre `content` on the body column, with the marks gutter around it.
     /// Its box also holds the back button's overhang, as padding.
     pub(super) fn wrap(&self, content: El, key: &'static str) -> El {
         let overhang = self.back_overhang.unwrap_or(0.0);
@@ -240,7 +244,7 @@ impl MeetingFrame {
         if self.strip {
             let extra = self.strip_extra();
             let notes_w = self.strip_notes_w();
-            let body_w = self.strip_body_w();
+            let body_w = self.strip_body_w(false);
             row().w_full().justify_center().child(
                 row()
                     .key(key)
@@ -584,22 +588,14 @@ fn tab_row(s: &State, k: &Kit, m: &Meeting, p: Palette, layer: &mut Vec<El>) -> 
 
 pub(in crate::ui) fn transcript_intro(
     (words, speakers, minutes): (usize, usize, Option<u64>),
-    meeting_scoped: bool,
+    _meeting_scoped: bool,
     p: Palette,
 ) -> El {
-    let (hint, counts) = transcript_details((words, speakers, minutes), meeting_scoped, p);
-    col()
-        .key("transcript-intro")
-        .gap(4.0)
-        .child(hint)
-        .child(counts)
+    let counts = transcript_counts((words, speakers, minutes), p);
+    col().key("transcript-intro").gap(4.0).child(counts)
 }
 
-fn transcript_details(
-    (words, speakers, minutes): (usize, usize, Option<u64>),
-    meeting_scoped: bool,
-    p: Palette,
-) -> (El, El) {
+fn transcript_counts((words, speakers, minutes): (usize, usize, Option<u64>), p: Palette) -> El {
     let mut counts = vec![format!("{words} words")];
     if speakers > 0 {
         counts.push(format!(
@@ -610,70 +606,27 @@ fn transcript_details(
     if let Some(minutes) = minutes {
         counts.push(format!("{minutes} min"));
     }
-    let hint = if meeting_scoped {
-        "To search this transcript, ask below."
-    } else {
-        "To search this transcript, set Ask to This meeting."
-    };
-    (
-        roles::SMALL.wrap(hint, p.soft).key("transcript-ask-hint"),
-        roles::meta(counts.join(" \u{b7} "), p),
-    )
+    roles::meta(counts.join(" \u{b7} "), p)
 }
 
 fn reading_intro(
     window: &TranscriptWindow,
     minutes: Option<u64>,
-    scoped: bool,
+    _scoped: bool,
     tools: El,
     p: Palette,
 ) -> El {
-    let (hint, counts) = transcript_details((window.words, window.speakers, minutes), scoped, p);
-    let tag = row()
-        .key("transcript-ask-tag")
-        .h(Space::X20)
-        .px(Space::X6)
-        .radius(6.0)
-        .fill(p.chip)
-        .items_center()
-        .child(
-            text("Ask")
-                .font(roles::SMALL.medium().style().lh(Space::X20))
-                .color(p.ink),
-        );
-    let message = row()
-        .flex_wrap()
-        .gaps(3.0, Space::X4)
-        .min_w(0.0)
-        .grow(1.0)
-        .child(hint)
-        .children(scoped.then(|| {
-            roles::SMALL
-                .wrap("Try “when did we talk about the courier window?”", p.soft)
-                .key("transcript-example")
-        }));
-    col()
-        .key("transcript-intro")
-        .w_full()
-        .child(
-            row()
-                .w_full()
-                .mt(Space::X2)
-                .mb(Space::X4)
-                .gap(Space::X8)
-                .child(tag)
-                .child(message),
-        )
-        .child(
-            row()
-                .key("transcript-footer")
-                .w_full()
-                .items_center()
-                .flex_wrap()
-                .gap(Space::X8)
-                .child(counts)
-                .child(tools),
-        )
+    let counts = transcript_counts((window.words, window.speakers, minutes), p);
+    col().key("transcript-intro").w_full().child(
+        row()
+            .key("transcript-footer")
+            .w_full()
+            .items_center()
+            .flex_wrap()
+            .gap(Space::X8)
+            .child(counts)
+            .child(tools),
+    )
 }
 
 /// Where `needle` (already lower case) occurs in `text`, as byte ranges that are safe to

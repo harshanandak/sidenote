@@ -136,25 +136,6 @@ fn hex_records(rt: &mut Runtime<State>) {
     rt.frame(0.2);
 }
 
-const NOTE: &str = "Recording. These notes update when you pause.";
-
-/// The texts inside the line over the notes; empty when the page has no such line.
-fn note_texts(rt: &Runtime<State>) -> Vec<String> {
-    let Some(root) = rt
-        .elements()
-        .into_iter()
-        .find(|e| e.key.as_deref() == Some("meeting-recording-note"))
-        .map(|e| e.path)
-    else {
-        return Vec::new();
-    };
-    rt.elements()
-        .into_iter()
-        .filter(|e| e.path.starts_with(&format!("{root}/")))
-        .filter_map(|e| e.text)
-        .collect()
-}
-
 #[test]
 fn the_notes_say_they_update_on_pause_only_while_recording() {
     if in_parent("the_notes_say_they_update_on_pause_only_while_recording") {
@@ -164,25 +145,13 @@ fn the_notes_say_they_update_on_pause_only_while_recording() {
     hex_records(&mut rt);
     rt.settle_all();
     rt.frame(0.0);
-    // The line is the first thing in the notes: 16 above the Context heading, in its column.
-    assert_eq!(note_texts(&rt), [NOTE]);
-    let (note, context) = (
-        element(&rt, "meeting-recording-note").rect,
-        element(&rt, "sec-context").rect,
+    // The top Recording badge is removed; the recording state lives in the capsule.
+    assert!(
+        rt.find("meeting-recording-note").is_none(),
+        "top Recording badge should be absent while recording"
     );
-    assert_eq!(context[1] - (note[1] + note[3]), 16.0);
-    assert_eq!(note[0], context[0]);
-    let dot = rt
-        .elements()
-        .into_iter()
-        .find(|e| {
-            e.path
-                .starts_with(&element(&rt, "meeting-recording-note").path)
-                && e.radius == 4.0
-        })
-        .expect("the live dot");
-    assert_eq!(dot.fill, theme::palette(true).danger);
-    // Pause finishes: the same page, a moment later, has no line.
+    assert!(rt.find("sec-context").is_some());
+    // Pause finishes: still no line.
     rt.update(|s, _| s.parts_paused());
     rt.frame(0.2);
     assert!(
@@ -200,10 +169,9 @@ fn the_notes_say_they_update_on_pause_only_while_recording() {
         rt.find("meeting-recording-note").is_none(),
         "shown for an ended meeting"
     );
-    // At 390 wide the line stays inside the page.
+    // At 390 wide the badge remains absent.
     let rt = page(SavedPhase::Recording, (390.0, 900.0));
-    let note = element(&rt, "meeting-recording-note").rect;
-    assert!(note[0] >= 0.0 && note[0] + note[2] <= 390.0, "{note:?}");
+    assert!(rt.find("meeting-recording-note").is_none());
 }
 
 /// The caption under the meta row (or the live page's header), joined; None when it is absent.
@@ -227,9 +195,9 @@ fn saved_caption_and_live_pill_show_recording_and_pause_in_their_own_headers() {
     if in_parent("saved_caption_and_live_pill_show_recording_and_pause_in_their_own_headers") {
         return;
     }
-    // The pill already shows the clock, so the meeting page says "recording" in two places only.
+    // The pill shows the clock; no top Recording badge appears over the notes.
     let mut rt = page(SavedPhase::Recording, DEFAULT_SIZE);
-    assert!(rt.find("meeting-recording-note").is_some());
+    assert!(rt.find("meeting-recording-note").is_none());
     assert_eq!(
         caption(&rt),
         None,

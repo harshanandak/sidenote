@@ -8297,18 +8297,16 @@ fn transcript_ask_hint_follows_the_ask_scope_on_saved_and_live_pages() {
     rt.update(|s, _| s.meeting_tab = meeting::Tab::Transcript);
     rt.settle_all();
     rt.frame(0.0);
-    assert_eq!(
-        element(&rt, "transcript-ask-hint").text.as_deref(),
-        Some("To search this transcript, ask below."),
+    assert!(
+        rt.find("transcript-ask-hint").is_none(),
         "saved meeting, This meeting"
     );
     rt.update(|s, _| s.set_ask_scope(true));
     rt.settle_all();
     rt.frame(0.0);
     assert!(rt.state.ask_settings.saved_all);
-    assert_eq!(
-        element(&rt, "transcript-ask-hint").text.as_deref(),
-        Some("To search this transcript, set Ask to This meeting."),
+    assert!(
+        rt.find("transcript-ask-hint").is_none(),
         "saved meeting, All notes"
     );
     let detect = hex::SKIP_INSTALL_DETECT.replace(true);
@@ -8321,18 +8319,16 @@ fn transcript_ask_hint_follows_the_ask_scope_on_saved_and_live_pages() {
     });
     rt.settle_all();
     rt.frame(0.0);
-    assert_eq!(
-        element(&rt, "transcript-ask-hint").text.as_deref(),
-        Some("To search this transcript, ask below."),
+    assert!(
+        rt.find("transcript-ask-hint").is_none(),
         "live meeting, This meeting"
     );
     rt.update(|s, _| s.set_ask_scope(true));
     rt.settle_all();
     rt.frame(0.0);
     assert!(rt.state.ask_settings.live_all);
-    assert_eq!(
-        element(&rt, "transcript-ask-hint").text.as_deref(),
-        Some("To search this transcript, set Ask to This meeting."),
+    assert!(
+        rt.find("transcript-ask-hint").is_none(),
         "live meeting, All notes"
     );
     rt.update(|s, _| {
@@ -8342,18 +8338,16 @@ fn transcript_ask_hint_follows_the_ask_scope_on_saved_and_live_pages() {
     rt.settle_all();
     rt.frame(0.0);
     assert!(rt.state.hex_recording() && !rt.state.ask_settings.live_all);
-    assert_eq!(
-        element(&rt, "transcript-ask-hint").text.as_deref(),
-        Some("To search this transcript, ask below."),
+    assert!(
+        rt.find("transcript-ask-hint").is_none(),
         "live recording, This meeting"
     );
     rt.update(|s, _| s.set_ask_scope(true));
     rt.settle_all();
     rt.frame(0.0);
     assert!(rt.state.ask_settings.live_all);
-    assert_eq!(
-        element(&rt, "transcript-ask-hint").text.as_deref(),
-        Some("To search this transcript, set Ask to This meeting."),
+    assert!(
+        rt.find("transcript-ask-hint").is_none(),
         "live recording, All notes"
     );
 }
@@ -8382,7 +8376,7 @@ fn live_transcript_tab_surface_sits_below_header_at_short_heights() {
                 assert_eq!(idle_pill[3], 48.0);
                 let paused = phase == "paused";
                 let (action, label) = if paused {
-                    ("meeting-resume", "Resume recording")
+                    ("meeting-resume", "Resume")
                 } else {
                     ("meeting-pause", "Pause recording")
                 };
@@ -8478,11 +8472,7 @@ fn live_transcript_tab_surface_sits_below_header_at_short_heights() {
                         "{context}"
                     );
                     assert!(surface[1] >= header[1] + header[3], "{context}");
-                    let hint = element(&rt, "transcript-ask-hint").text.clone();
-                    assert_eq!(
-                        hint.as_deref(),
-                        Some("To search this transcript, ask below.")
-                    );
+                    assert!(rt.find("transcript-ask-hint").is_none());
                     assert!(
                         !element(&rt, "live-transcript-surface")
                             .path

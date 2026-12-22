@@ -1031,7 +1031,7 @@ mod tests {
         assert!(rt.state.hex_stop_pending());
         assert_no_facts_row(&rt);
         assert!(rt.find("live-stop-progress").is_some());
-        assert!(rt.find("recording-pill-line").is_some());
+        assert!(rt.find("recording-pill-play").is_some());
         assert!(rt.find("meeting-pause").is_none());
         assert!(rt.find("ask-pill").is_some());
 
@@ -1039,7 +1039,7 @@ mod tests {
         assert!(rt.state.hex_stop_pending());
         assert_no_facts_row(&rt);
         assert!(rt.find("live-stop-progress").is_some());
-        assert!(rt.find("recording-pill-line").is_some());
+        assert!(rt.find("recording-pill-play").is_some());
         assert!(rt.find("meeting-pause").is_none());
         assert!(rt.find("ask-pill").is_some());
 
