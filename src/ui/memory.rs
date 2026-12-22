@@ -3301,6 +3301,16 @@ pub fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Down => move_cursor(s, 1, tx),
         Key::Up => move_cursor(s, -1, tx),
         Key::Enter if plain && !tx.key_repeat() && inbox_keys_ok => {
+            let enter_allowed =
+                match tx.focused() {
+                    None | Some("memory-pane" | "memory-panel" | "memory-panel-scroll") => true,
+                    Some(key) => s.memory.cursor.as_deref().is_some_and(|id| {
+                        key == format!("mprop-{id}") || key == format!("mrow-{id}")
+                    }),
+                };
+            if !enter_allowed {
+                return false;
+            }
             if let Some(pp) = active_proposal {
                 let (action, _) = resolve_inbox_choice(&s.memory, &pp);
                 if action != InboxAction::AcceptOriginal && unapplied_comment(&pp) {
@@ -6104,5 +6114,60 @@ mod refresh_tests {
                 .iter()
                 .any(|p| p.proposal.id == "all-vis")
         );
+    }
+
+    #[test]
+    fn enter_on_every_other_focusable_control_does_not_decide_proposal() {
+        let make_rt = |root: &Path| {
+            let mut file = migrated_snapshot().file.file;
+            let target = synthetic_record("fg-target", RecordType::Decision, "Workshop");
+            file.records.push(target.clone());
+            let mut pp = sample_proposal();
+            pp.proposal.id = "focus-guard-1".into();
+            pp.proposal.op = ProposalOp::Supersede;
+            pp.proposal.target_id = Some(target.id.clone());
+            pp.proposal.target_updated_at = Some(target.updated_at.clone());
+            pp.comment = Some("Draft comment".into());
+            file.proposals = vec![pp];
+            seed_memory(root, &file);
+            let mut rt = open_memory_fixture(root);
+            press_memory_button(&mut rt, "memory-view-Pending");
+            click_memory_key(&mut rt, "mprop-focus-guard-1");
+            rt
+        };
+        let probe_root = tempfile::tempdir().unwrap();
+        let probe = make_rt(probe_root.path());
+        let allowed = [
+            "prop-accept",
+            "prop-reject",
+            "mprop-focus-guard-1",
+            "memory-pane",
+            "memory-panel",
+            "memory-panel-scroll",
+        ];
+        let controls: Vec<String> = probe
+            .elements()
+            .into_iter()
+            .filter(|el| el.focusable && el.path.split('/').any(|seg| seg == "memory-pane"))
+            .filter_map(|el| el.key)
+            .filter(|key| !allowed.contains(&key.as_str()))
+            .collect();
+        assert!(!controls.is_empty());
+        for key in controls {
+            let root = tempfile::tempdir().unwrap();
+            let mut rt = make_rt(root.path());
+            rt.update(|_, tx| tx.focus(&key, true));
+            rt.frame(0.0);
+            memory_key(&mut rt, Key::Enter);
+            wait_memory(&mut rt);
+            assert!(
+                rt.state
+                    .memory
+                    .proposals
+                    .iter()
+                    .any(|p| p.proposal.id == "focus-guard-1"),
+                "Enter on focused {key} must not accept or reject focus-guard-1"
+            );
+        }
     }
 }
