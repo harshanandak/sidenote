@@ -1302,7 +1302,7 @@ mod tests {
     }
     #[test]
     fn manual_task_picture_source_is_optional_and_round_trips() {
-        let old: super::ManualTask = serde_json::from_str(
+        let old: core::ManualTask = serde_json::from_str(
             r#"{"id":"old","task":"Print the cards","added":"2026-01-01","done":false}"#,
         )
         .unwrap();
@@ -1318,14 +1318,14 @@ mod tests {
             .unwrap(),
         };
         let source = MemorySource::from_annotation_frame(&capture, 3).unwrap();
-        let mut task = super::ManualTask {
+        let mut task = core::ManualTask {
             id: "new".into(),
             task: "Check the review step".into(),
-            ..super::ManualTask::default()
+            ..Default::default()
         };
         set_manual_picture_source(&mut task, &source);
         let saved = serde_json::to_string(&task).unwrap();
-        let back: super::ManualTask = serde_json::from_str(&saved).unwrap();
+        let back: core::ManualTask = serde_json::from_str(&saved).unwrap();
         let reference = manual_picture_source(&back)
             .and_then(|source| source.annotation_ref())
             .expect("picture source survives a save and load");
