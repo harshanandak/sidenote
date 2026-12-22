@@ -1,6 +1,6 @@
 use super::kit::tokens::{Radius, Space};
 use super::{
-    State, ask, cards, icons, roles,
+    State, ask, cards, icons, memory, roles,
     tasks::View,
     theme::Palette,
     widgets::{home_page_shell, home_screen_header, link, notice_bar, state::empty_state},
@@ -13,7 +13,7 @@ use sidenote::core::Teams;
 use sidenote::core::{
     Meeting, TaskItem, TaskStatus, UNSORTED,
     home_rows::{self, BRIEF_ROWS, BriefItem},
-    memory::{RecordStatus, RecordType},
+    memory::{PendingProposal, ProposalOp, ProposalStatus, RecordStatus, RecordType},
     people,
 };
 use std::collections::HashSet;
@@ -223,7 +223,7 @@ const RIGHT_ROW_GAP: f32 = 10.0;
 const RIGHT_ROW_PAD_X: f32 = 10.0;
 const RIGHT_SECTION_CAP: usize = 3;
 // Home is an overview: the rest of each list sits behind a row that opens Tasks.
-const NEEDS_CAP: usize = 5;
+const NEEDS_CAP: usize = 4;
 const WAITING_CAP: usize = 3;
 
 fn today_meeting_counts(meetings: &[Meeting], now: DateTime<Local>) -> (usize, usize) {
@@ -416,6 +416,133 @@ fn open_tasks(s: &mut State) {
     s.nav_done();
 }
 
+fn open_memory_to_close(s: &mut State) {
+    s.open_memory();
+    if s.config.features.memory {
+        s.set_memory_view(memory::Tab::Review);
+    }
+    s.nav_done();
+}
+
+fn open_memory_proposal(s: &mut State, id: &str) {
+    s.open_memory();
+    if s.config.features.memory {
+        s.set_memory_view(memory::Tab::Review);
+        let _ = s.try_open_memory_detail(id, false);
+    }
+    s.nav_done();
+}
+
+enum NeedsItem<'a> {
+    Task(&'a TaskItem),
+    Memory(&'a PendingProposal),
+}
+
+fn needs_items<'a>(
+    needs: &[&'a TaskItem],
+    proposals: &'a [PendingProposal],
+    today: NaiveDate,
+) -> (Vec<NeedsItem<'a>>, usize, usize) {
+    let split = needs
+        .iter()
+        .position(|task| !task.is_overdue(today) && task.due_date != Some(today))
+        .unwrap_or(needs.len());
+    let (urgent, later) = needs.split_at(split);
+    let mut visible = Vec::with_capacity(NEEDS_CAP);
+    let mut shown_tasks = 0;
+    let mut shown_memory = 0;
+    for item in urgent
+        .iter()
+        .map(|task| NeedsItem::Task(*task))
+        .chain(proposals.iter().map(NeedsItem::Memory))
+        .chain(later.iter().map(|task| NeedsItem::Task(*task)))
+        .take(NEEDS_CAP)
+    {
+        match item {
+            NeedsItem::Task(_) => shown_tasks += 1,
+            NeedsItem::Memory(_) => shown_memory += 1,
+        }
+        visible.push(item);
+    }
+    (
+        visible,
+        needs.len() - shown_tasks,
+        proposals.len() - shown_memory,
+    )
+}
+
+fn memory_needs_row(pp: &PendingProposal, p: Palette) -> El {
+    let pr = &pp.proposal;
+    let question = home_rows::tidy(pp.revision_text().unwrap_or(&pr.text));
+    let what = pr
+        .project
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let accessible = match what {
+        Some(label) => format!("Open in Memory: {label}, {question}"),
+        None => format!("Open in Memory: {question}"),
+    };
+    let id = pr.id.clone();
+    let mut r = super::widgets::pressable(row())
+        .key(format!("home-needs-memory-{}", pr.id))
+        .label(accessible)
+        .focus_ring(1.0, 0.0, p.accent)
+        .w_full()
+        .min_h(RIGHT_ROW_H)
+        .radius(Radius::ROW)
+        .items_center()
+        .gap(9.0)
+        .child(icons::draw(&icons::MEMORY, 16.0, p.soft).a11y_hidden());
+    if let Some(label) = what {
+        r = r
+            .child(roles::SMALL.bold().line(label, p.ink).shrink())
+            .child(
+                roles::SMALL
+                    .line(question, p.soft)
+                    .grow(1.0)
+                    .min_w(Space::X0),
+            );
+    } else {
+        r = r.child(
+            roles::SMALL
+                .line(question, p.ink)
+                .grow(1.0)
+                .min_w(Space::X0),
+        );
+    }
+    r.on_press(move |s: &mut State| open_memory_proposal(s, &id))
+}
+
+fn needs_more_row(hidden_tasks: usize, hidden_memory: usize, p: Palette) -> Option<El> {
+    if hidden_tasks == 0 && hidden_memory == 0 {
+        return None;
+    }
+    let mut line = row().ml(21.0).items_center().flex_wrap();
+    if hidden_tasks > 0 {
+        let label = counted_phrase(hidden_tasks, "more task", "more tasks");
+        line = line.child(
+            link(label, p)
+                .key("home-needs-more")
+                .focus_ring(1.0, 0.0, p.accent)
+                .on_press(open_tasks),
+        );
+    }
+    if hidden_tasks > 0 && hidden_memory > 0 {
+        line = line.child(roles::META.wrap(",", p.faint));
+    }
+    if hidden_memory > 0 {
+        let label = format!("{hidden_memory} more to close");
+        line = line.child(
+            link(label, p)
+                .key("home-needs-more-memory")
+                .focus_ring(1.0, 0.0, p.accent)
+                .on_press(open_memory_to_close),
+        );
+    }
+    Some(line)
+}
+
 fn more_row(key: &str, hidden: usize, p: Palette) -> Option<El> {
     (hidden > 0).then(|| {
         // Lines up with the task titles: the 16px mark and 9px gap, less the link's own padding.
@@ -430,37 +557,48 @@ fn more_row(key: &str, hidden: usize, p: Palette) -> Option<El> {
 fn tasks_card(
     s: &State,
     needs: &[&TaskItem],
+    proposals: &[PendingProposal],
     waiting: &[&TaskItem],
     today: NaiveDate,
     p: Palette,
 ) -> El {
-    let open = link("Open Tasks", p)
-        .key("home-open-tasks")
-        .focus_ring(1.0, 0.0, p.accent)
-        .on_press(open_tasks);
+    let open = if s.config.features.tasks {
+        link("Open Tasks", p)
+            .key("home-open-tasks")
+            .focus_ring(1.0, 0.0, p.accent)
+            .on_press(open_tasks)
+    } else {
+        link("Open Memory", p)
+            .key("home-open-memory")
+            .focus_ring(1.0, 0.0, p.accent)
+            .on_press(open_memory_to_close)
+    };
     let projects = s.config.features.projects && s.areas.has_projects_snapshot();
     let owner = people::key(&s.tasks.teams.owner_name(your_name(s)));
-    let render = |task: &&TaskItem, waiting| {
+    let render_task = |task: &TaskItem, waiting| {
         let show_owner = waiting && !home_rows::owned_by_you(task, &owner, &s.tasks.teams);
         task_row(task, waiting, show_owner, projects, today, p)
     };
-    let empty = needs
+    let (visible, hidden_tasks, hidden_memory) = needs_items(needs, proposals, today);
+    let empty = visible
         .is_empty()
         .then(|| roles::SMALL.wrap("No tasks", p.soft));
-    let (needs, needs_hidden) = needs.split_at(needs.len().min(NEEDS_CAP));
     let (waiting, waiting_hidden) = waiting.split_at(waiting.len().min(WAITING_CAP));
     let waiting = (!waiting.is_empty()).then(|| {
         col()
             .key("home-waiting")
             .mt(4.0)
             .child(roles::META.bold().wrap("Waiting on others", p.faint))
-            .children(waiting.iter().map(|task| render(task, true)))
+            .children(waiting.iter().map(|task| render_task(task, true)))
             .children(more_row("home-waiting-more", waiting_hidden.len(), p))
     });
     let body = col()
         .children(empty)
-        .children(needs.iter().map(|task| render(task, false)))
-        .children(more_row("home-needs-more", needs_hidden.len(), p))
+        .children(visible.into_iter().map(|item| match item {
+            NeedsItem::Task(task) => render_task(task, false),
+            NeedsItem::Memory(pp) => memory_needs_row(pp, p),
+        }))
+        .children(needs_more_row(hidden_tasks, hidden_memory, p))
         .children(waiting);
     overview_card("home-needs-you", "Needs you", Some(open), p).child(body)
 }
@@ -1062,6 +1200,24 @@ fn home_fingerprints(s: &State) -> (u64, u64, u64, u64, u64) {
         memory.text(rec.project.as_deref().unwrap_or_default());
         memory.text(&rec.updated_at);
     }
+    for pp in &s.memory.proposals {
+        let pr = &pp.proposal;
+        memory.text(&pr.id);
+        memory.value(match pr.op {
+            ProposalOp::Add => 0,
+            ProposalOp::Confirm => 1,
+            ProposalOp::Supersede => 2,
+            ProposalOp::Retire => 3,
+        });
+        memory.value(match pp.status {
+            ProposalStatus::Pending => 0,
+            ProposalStatus::Accepted => 1,
+            ProposalStatus::Rejected => 2,
+        });
+        memory.text(pp.revision_text().unwrap_or(&pr.text));
+        memory.text(pr.project.as_deref().unwrap_or_default());
+        memory.text(&pp.created_at);
+    }
     (
         meetings.finish(),
         tasks.finish(),
@@ -1106,6 +1262,7 @@ fn content(
     } else if s.scan_errors.is_empty()
         && s.meetings.is_empty()
         && (!on || t.all.is_empty())
+        && (!s.config.features.memory || s.memory.proposals.is_empty())
         && summary.is_none()
         && !(s.config.features.projects
             && (s.areas.projects_unreadable
@@ -1226,9 +1383,15 @@ fn content(
                 .into_iter()
                 .flatten()
                 .collect();
+                let proposals: &[PendingProposal] = if s.config.features.memory {
+                    &s.memory.proposals
+                } else {
+                    &[]
+                };
                 if recent.is_empty()
                     && summary.is_none()
                     && (!on || (needs.is_empty() && waiting.is_empty()))
+                    && proposals.is_empty()
                     && right_sections.is_empty()
                 {
                     return col().child(top).child(
@@ -1253,14 +1416,15 @@ fn content(
                     col()
                 };
                 let tiles = tiles.children(tasks).child(meetings);
-                col()
-                    .child(top)
-                    .child(col().gap(16.0).child(tiles.gap(16.0)).child(overview(
+                col().child(top).child(
+                    col().gap(16.0).child(tiles.gap(16.0)).child(overview(
                         brief,
-                        on.then(|| tasks_card(s, &needs, &waiting, today, p)),
+                        (on || !proposals.is_empty())
+                            .then(|| tasks_card(s, &needs, proposals, &waiting, today, p)),
                         right_sections,
                         wide,
-                    )))
+                    )),
+                )
             },
         )
     };
@@ -1776,23 +1940,42 @@ mod tests {
                     .collect()
             };
             let load = format!("{needs} needs, {waiting} waiting");
-            assert_eq!(rows("Own "), first("Own", needs.min(5)), "{load}: {text:?}");
+            assert_eq!(rows("Own "), first("Own", needs.min(4)), "{load}: {text:?}");
             assert_eq!(rows("Other "), first("Other", waiting.min(3)), "{load}");
             let empty = text.iter().any(|row| row == "No tasks");
             assert_eq!(empty, needs == 0, "{load}");
-            let more = [
-                ("home-needs-more", needs.saturating_sub(5)),
-                ("home-waiting-more", waiting.saturating_sub(3)),
-            ];
-            for (key, hidden) in more {
-                assert_eq!(rt.find(key).is_some(), hidden > 0, "{key}, {load}");
-                let label = format!("{hidden} more");
-                assert_eq!(text.contains(&label), hidden > 0, "{label}, {load}");
-            }
+            let needs_hidden = needs.saturating_sub(4);
+            let waiting_hidden = waiting.saturating_sub(3);
+            assert_eq!(
+                rt.find("home-needs-more").is_some(),
+                needs_hidden > 0,
+                "home-needs-more, {load}"
+            );
+            let needs_label = if needs_hidden == 1 {
+                "1 more task".to_string()
+            } else {
+                format!("{needs_hidden} more tasks")
+            };
+            assert_eq!(
+                text.contains(&needs_label),
+                needs_hidden > 0,
+                "{needs_label}, {load}"
+            );
+            assert_eq!(
+                rt.find("home-waiting-more").is_some(),
+                waiting_hidden > 0,
+                "home-waiting-more, {load}"
+            );
+            let waiting_label = format!("{waiting_hidden} more");
+            assert_eq!(
+                text.contains(&waiting_label),
+                waiting_hidden > 0,
+                "{waiting_label}, {load}"
+            );
             all.push(heights(&mut rt));
             if needs == 40 {
                 let has = |label: &str| text.iter().any(|row| row == label);
-                assert!(has("35 more") && has("37 more"));
+                assert!(has("36 more tasks") && has("37 more"));
                 click(&mut rt, "home-needs-more");
                 rt.update(|s, _| assert!(s.page() == Page::Tasks));
                 settle_areas(&mut rt);
@@ -2619,6 +2802,7 @@ mod tests {
             "Future item",
             "Future delegation",
             "Future blocker",
+            "Archive follow-up",
         ] {
             assert!(!text.contains(&excluded), "{excluded}");
         }
@@ -2630,7 +2814,7 @@ mod tests {
             "Today sample task",
             "Future sample task",
             "Released sample task",
-            "Archive follow-up",
+            "1 more task",
             "Waiting on others",
             "External sample task",
             "Waiting sample task",
@@ -3787,6 +3971,243 @@ mod tests {
                 "{quiet} must stay off home-right-col"
             );
         }
+        isolated_process::acknowledge_pass();
+    }
+
+    fn pending_proposal(id: &str, text: &str, project: Option<&str>) -> PendingProposal {
+        PendingProposal {
+            proposal: sidenote::core::memory::MemoryProposal {
+                id: id.into(),
+                op: ProposalOp::Add,
+                target_id: None,
+                text: text.into(),
+                record_type: RecordType::Question,
+                project: project.map(Into::into),
+                people: vec![],
+                sources: vec![],
+                rationale: String::new(),
+                target_updated_at: None,
+            },
+            status: ProposalStatus::Pending,
+            created_at: format!("{}T09:00:00+00:00", TODAY.format("%Y-%m-%d")),
+            decided_at: None,
+            comment: None,
+            revision: None,
+        }
+    }
+
+    #[test]
+    fn needs_you_mixes_tasks_and_memory_in_order_capped_at_four() {
+        if in_parent("needs_you_mixes_tasks_and_memory_in_order_capped_at_four") {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let mut s = State::new();
+        s.config.features.tasks = true;
+        s.config.features.memory = true;
+        s.ai_notes.settings = Some(profile("Casey"));
+        s.meetings = vec![meeting(root.path(), TODAY, r#"{"title":"Sync"}"#)];
+        let mid = s.meetings[0].id.clone();
+        let mut overdue = open_task(
+            &mid,
+            "Overdue task",
+            "",
+            "",
+            Some(TODAY - chrono::Duration::days(1)),
+        );
+        overdue.mine = Some(true);
+        let mut due_today = open_task(&mid, "Due today task", "", "", Some(TODAY));
+        due_today.mine = Some(true);
+        let mut later_one = open_task(
+            &mid,
+            "Later task one",
+            "",
+            "",
+            Some(TODAY + chrono::Duration::days(2)),
+        );
+        later_one.mine = Some(true);
+        let mut later_two = open_task(
+            &mid,
+            "Later task two",
+            "",
+            "",
+            Some(TODAY + chrono::Duration::days(3)),
+        );
+        later_two.mine = Some(true);
+        s.tasks.all = vec![later_two, due_today, later_one, overdue];
+        s.memory.proposals = vec![
+            pending_proposal("p-1", "Pilot end date?", Some("Vendor pilot")),
+            pending_proposal("p-2", "Consent owner?", None),
+            pending_proposal("p-3", "Extra question?", None),
+        ];
+
+        let mut rt = enter_overview(s);
+        let text: Vec<_> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+        let pos = |label: &str| {
+            text.iter()
+                .position(|t| t == label)
+                .unwrap_or_else(|| panic!("Missing {label} in {text:?}"))
+        };
+        assert!(pos("Overdue task") < pos("Due today task"));
+        assert!(pos("Due today task") < pos("Pilot end date?"));
+        assert!(pos("Pilot end date?") < pos("Consent owner?"));
+        assert!(!text.iter().any(|t| t == "Extra question?"));
+        assert!(!text.iter().any(|t| t == "Later task one"));
+        assert!(!text.iter().any(|t| t == "Later task two"));
+        assert!(text.iter().any(|t| t == "2 more tasks"));
+        assert!(text.iter().any(|t| t == "1 more to close"));
+        assert!(rt.find("home-needs-more").is_some());
+        assert!(rt.find("home-needs-more-memory").is_some());
+
+        click(&mut rt, "home-needs-more");
+        rt.update(|s, _| assert!(s.page() == Page::Tasks));
+
+        rt.update(|s, _| s.go_home());
+        settle(&mut rt);
+        click(&mut rt, "home-needs-more-memory");
+        rt.update(|s, _| {
+            assert!(s.on_memory());
+            assert_eq!(s.memory.tab, memory::Tab::Review);
+        });
+
+        rt.update(|s, _| s.go_home());
+        settle(&mut rt);
+        click(&mut rt, "home-needs-memory-p-1");
+        rt.update(|s, _| {
+            assert!(s.on_memory());
+            assert_eq!(s.memory.tab, memory::Tab::Review);
+            assert_eq!(s.memory.cursor.as_deref(), Some("p-1"));
+            assert!(s.memory.panel);
+        });
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn needs_you_overflow_covers_tasks_only_memory_only_and_singular() {
+        if in_parent("needs_you_overflow_covers_tasks_only_memory_only_and_singular") {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let mut s = State::new();
+        s.config.features.tasks = true;
+        s.config.features.memory = true;
+        s.ai_notes.settings = Some(profile("Casey"));
+        s.meetings = vec![meeting(root.path(), TODAY, r#"{"title":"Sync"}"#)];
+        let mid = s.meetings[0].id.clone();
+        let mut rt = enter_overview(s);
+        let texts = |rt: &rune::Runtime<State>| -> Vec<String> {
+            rt.elements().into_iter().filter_map(|e| e.text).collect()
+        };
+        let task = |i: usize| {
+            let mut t = open_task(
+                &mid,
+                &format!("Task {i}"),
+                "",
+                "",
+                Some(TODAY + chrono::Duration::days(1)),
+            );
+            t.mine = Some(true);
+            t
+        };
+
+        rt.update(|s, _| {
+            s.tasks.all = (0..5).map(task).collect();
+            s.memory.proposals.clear();
+        });
+        settle(&mut rt);
+        assert!(texts(&rt).iter().any(|t| t == "1 more task"));
+        assert!(rt.find("home-needs-more").is_some());
+        assert!(rt.find("home-needs-more-memory").is_none());
+
+        rt.update(|s, _| {
+            s.tasks.all.clear();
+            s.memory.proposals = (0..5)
+                .map(|i| pending_proposal(&format!("m-{i}"), &format!("Question {i}?"), None))
+                .collect();
+        });
+        settle(&mut rt);
+        assert!(texts(&rt).iter().any(|t| t == "1 more to close"));
+        assert!(rt.find("home-needs-more").is_none());
+        assert!(rt.find("home-needs-more-memory").is_some());
+
+        rt.update(|s, _| {
+            let mut urgent = open_task(&mid, "Urgent task", "", "", Some(TODAY));
+            urgent.mine = Some(true);
+            s.tasks.all = vec![urgent, task(0)];
+            s.memory.proposals = (0..4)
+                .map(|i| pending_proposal(&format!("m-{i}"), &format!("Question {i}?"), None))
+                .collect();
+        });
+        settle(&mut rt);
+        let both = texts(&rt);
+        assert!(both.iter().any(|t| t == "1 more task"));
+        assert!(both.iter().any(|t| t == "1 more to close"));
+        assert!(rt.find("home-needs-more").is_some());
+        assert!(rt.find("home-needs-more-memory").is_some());
+
+        rt.update(|s, _| {
+            s.tasks.all = (0..2).map(task).collect();
+            s.memory.proposals = (0..2)
+                .map(|i| pending_proposal(&format!("m-{i}"), &format!("Question {i}?"), None))
+                .collect();
+        });
+        settle(&mut rt);
+        assert!(rt.find("home-needs-more").is_none());
+        assert!(rt.find("home-needs-more-memory").is_none());
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn needs_you_hides_memory_when_switched_off_and_quiet_day_stays_quiet() {
+        if in_parent("needs_you_hides_memory_when_switched_off_and_quiet_day_stays_quiet") {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let mut s = State::new();
+        s.config.features.tasks = true;
+        s.config.features.memory = false;
+        s.ai_notes.settings = Some(profile("Casey"));
+        s.meetings = vec![meeting(root.path(), TODAY, r#"{"title":"Sync"}"#)];
+        let mid = s.meetings[0].id.clone();
+        s.tasks.all = (0..5)
+            .map(|i| {
+                let mut t = open_task(
+                    &mid,
+                    &format!("Only task {i}"),
+                    "",
+                    "",
+                    Some(TODAY + chrono::Duration::days(1)),
+                );
+                t.mine = Some(true);
+                t
+            })
+            .collect();
+        s.memory.proposals = vec![pending_proposal("p-off", "Hidden question?", None)];
+        let mut rt = enter_overview(s);
+        let text: Vec<_> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+        assert!(!text.iter().any(|t| t == "Hidden question?"));
+        assert!(rt.find("home-needs-memory-p-off").is_none());
+        assert!(rt.find("home-needs-more-memory").is_none());
+        assert!(text.iter().any(|t| t == "1 more task"));
+        assert!(text.iter().any(|t| t == "Only task 3"));
+        assert!(!text.iter().any(|t| t == "Only task 4"));
+
+        let old_meeting = meeting(
+            root.path(),
+            TODAY - chrono::Duration::days(7),
+            r#"{"title":"Past sync"}"#,
+        );
+        rt.update(|s, _| {
+            s.meetings = vec![old_meeting];
+            s.tasks.all.clear();
+            s.memory.proposals.clear();
+            s.config.features.memory = true;
+        });
+        settle(&mut rt);
+        assert!(rt.find("home-quiet").is_some());
+        assert!(rt.find("home-needs-you").is_none());
+        assert!(rt.find("home-needs-more").is_none());
+        assert!(rt.find("home-needs-more-memory").is_none());
         isolated_process::acknowledge_pass();
     }
 }
