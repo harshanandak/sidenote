@@ -159,7 +159,10 @@ def check_release(directory):
     return errors, len(binaries) + len(outer)
 
 
-def fixture_pe(dll=None, *, delay=False, machine=0x8664):
+def fixture_pe(dll=None, *, delay=False, delay_va=False, hard_dll=None, machine=0x8664):
+    if hard_dll is not None and not delay:
+        raise ValueError("hard_dll requires delay=True")
+    image_base = 0x400000
     data = bytearray(0x400)
     data[:2] = b"MZ"
     struct.pack_into("<I", data, 0x3C, 0x80)
@@ -167,18 +170,22 @@ def fixture_pe(dll=None, *, delay=False, machine=0x8664):
     struct.pack_into("<HHIIIHH", data, 0x84, machine, 1, 0, 0, 0, 240, 0x2000)
     optional = 0x98
     struct.pack_into("<H", data, optional, 0x20B)
+    struct.pack_into("<Q", data, optional + 24, image_base)
     struct.pack_into("<I", data, optional + 60, 0x200)
     struct.pack_into("<I", data, optional + 108, 16)
     section = optional + 240
     struct.pack_into("<8sIIII", data, section, b".rdata", 0x200, 0x1000, 0x200, 0x200)
-    if dll:
-        index, size = (13, 64) if delay else (1, 40)
-        struct.pack_into("<II", data, optional + 112 + index * 8, 0x1000, size)
-        if delay:
-            struct.pack_into("<II", data, 0x200, 1, 0x1100)
-        else:
-            struct.pack_into("<I", data, 0x20C, 0x1100)
-        data[0x300:0x300 + len(dll)] = dll.encode("ascii")
+    hard = hard_dll if delay else dll
+    delayed = dll if delay else None
+    if hard:
+        struct.pack_into("<II", data, optional + 112 + 8, 0x1000, 40)
+        struct.pack_into("<I", data, 0x20C, 0x1100)
+        data[0x300:0x300 + len(hard)] = hard.encode("ascii")
+    if delayed:
+        struct.pack_into("<II", data, optional + 112 + 13 * 8, 0x1040, 64)
+        attrs, name_addr = (0, image_base + 0x1180) if delay_va else (1, 0x1180)
+        struct.pack_into("<II", data, 0x240, attrs, name_addr)
+        data[0x380:0x380 + len(delayed)] = delayed.encode("ascii")
     return data
 
 
@@ -234,6 +241,30 @@ def self_test():
             diagnostic = f"{importer}: missing imported DLL {dll.casefold()}" if missing else None
             assert_check(root, f"{dll}, delay={delay}, runtimes={runtimes!r}", diagnostic)
 
+        va_cases = (
+            ("unknown.dll", "", True),
+            ("vulkan-1.dll", "", False),
+            ("VCRUNTIME140.dll", "", True),
+            ("VCRUNTIME140.dll", "vcredist143-x64", False),
+        )
+        for dll, runtimes, missing in va_cases:
+            write_fixture(archive, [(importer, fixture_pe(dll, delay=True, delay_va=True))], runtimes)
+            diagnostic = f"{importer}: missing imported DLL {dll.casefold()}" if missing else None
+            assert_check(root, f"{dll}, delay_va=True, runtimes={runtimes!r}", diagnostic)
+
+        mixed_cases = (
+            ("kernel32.dll", "vulkan-1.dll", False, None),
+            ("vulkan-1.dll", "kernel32.dll", False, f"{importer}: missing imported DLL vulkan-1.dll"),
+            ("kernel32.dll", "unknown.dll", True, f"{importer}: missing imported DLL unknown.dll"),
+            ("unknown.dll", "vulkan-1.dll", False, f"{importer}: missing imported DLL unknown.dll"),
+            ("unknown.dll", "other.dll", False,
+             f"{importer}: missing imported DLL unknown.dll\n{importer}: missing imported DLL other.dll"),
+        )
+        for hard_dll, delay_dll, delay_va, diagnostic in mixed_cases:
+            pe = fixture_pe(delay_dll, delay=True, delay_va=delay_va, hard_dll=hard_dll)
+            write_fixture(archive, [(importer, pe)])
+            assert_check(root, f"mixed hard={hard_dll} delay={delay_dll} va={delay_va}", diagnostic)
+
         for label, copy, machine, missing in layouts:
             write_fixture(archive, [(importer, fixture_pe("unknown.dll", delay=True)),
                                     (f"lib/app/{copy}", fixture_pe(machine=machine))])
@@ -258,7 +289,8 @@ def self_test():
             stream.seek(entry.header_offset + 30 + len(importer))
             stream.write(b"\x07")  # Reserved DEFLATE block type.
         assert_check(root, "corrupt deflate member", "Package import check failed: Error")
-    print(f"Package import self-test passed ({len(cases) + 2 * len(layouts) + 1} cases).")
+    total = len(cases) + len(va_cases) + len(mixed_cases) + 2 * len(layouts) + 1
+    print(f"Package import self-test passed ({total} cases).")
 
 
 def main(argv=None):
