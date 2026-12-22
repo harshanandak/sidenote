@@ -3650,6 +3650,149 @@ mod tests {
     }
 
     #[test]
+    fn first_note_save_selects_notes_tab() {
+        if reading_test_in_parent("first_note_save_selects_notes_tab") {
+            return;
+        }
+        fn click(rt: &mut Runtime<State>, key: &str) {
+            press_visible(rt, key);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            rt.update(|s, _| {
+                while s.personal.busy {
+                    let event = s
+                        .events_rx
+                        .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+                        .unwrap();
+                    s.apply_event(event);
+                }
+            });
+            settle_reading(rt);
+        }
+
+        let id = header_fixture(306, false, true, Some("routed"));
+        let folder = core::meetings_dir().join(&id);
+        let mut rt = reading_page(&id, 1334.0, None);
+        assert_isolated_catalog(&rt, &[&id]);
+        assert_eq!(rt.state.meeting_tab, Tab::Summary);
+        section_absent(&rt, "segment1");
+
+        click(&mut rt, "personal-open");
+        element(&rt, "personal-input");
+        rt.update(|s, _| s.personal.draft = TextEdit::new("Bring paper maps.\n"));
+        settle_reading(&mut rt);
+        click(&mut rt, "personal-save");
+
+        assert_eq!(
+            core::live::read_notes_for_edit(&folder).unwrap().text(),
+            "Bring paper maps.\n"
+        );
+        assert_eq!(rt.state.meeting_tab, Tab::Notes);
+        assert_eq!(main_tab(&rt.state, rt.state.current().unwrap()), Tab::Notes);
+        assert_eq!(
+            element(&rt, "segment1").label.as_deref(),
+            Some("Your notes")
+        );
+        element(&rt, "sec-your-notes");
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn saving_empty_or_failed_first_note_stays_on_summary() {
+        if reading_test_in_parent("saving_empty_or_failed_first_note_stays_on_summary") {
+            return;
+        }
+        fn click(rt: &mut Runtime<State>, key: &str) {
+            press_visible(rt, key);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            rt.update(|s, _| {
+                while s.personal.busy {
+                    let event = s
+                        .events_rx
+                        .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+                        .unwrap();
+                    s.apply_event(event);
+                }
+            });
+            settle_reading(rt);
+        }
+
+        let id = header_fixture(307, false, true, Some("routed"));
+        let mut rt = reading_page(&id, 1334.0, None);
+        assert_isolated_catalog(&rt, &[&id]);
+
+        click(&mut rt, "personal-open");
+        rt.update(|s, _| s.personal.draft = TextEdit::new("   \n\t"));
+        settle_reading(&mut rt);
+        click(&mut rt, "personal-save");
+        assert_eq!(rt.state.meeting_tab, Tab::Summary);
+        section_absent(&rt, "segment1");
+        element(&rt, "sec-context");
+
+        click(&mut rt, "personal-open");
+        rt.update(|s, _| {
+            s.personal.draft = TextEdit::new("Keep me");
+            personal::finish(
+                s,
+                personal::ResultMsg::Saved(Err(core::live::SaveNotesError::DeletedOrNotFound)),
+            );
+        });
+        settle_reading(&mut rt);
+        assert_eq!(rt.state.meeting_tab, Tab::Summary);
+        assert_eq!(rt.state.personal.draft.text, "Keep me");
+        section_absent(&rt, "segment1");
+        element(&rt, "sec-context");
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn first_note_save_does_not_pull_user_back_after_switch() {
+        if reading_test_in_parent("first_note_save_does_not_pull_user_back_after_switch") {
+            return;
+        }
+        let first = header_fixture(308, false, true, Some("routed"));
+        let second = header_fixture(309, false, true, Some("routed"));
+        let first_folder = core::meetings_dir().join(&first);
+        let second_folder = core::meetings_dir().join(&second);
+        let mut rt = reading_page(&first, 1334.0, None);
+        assert_isolated_catalog(&rt, &[&first, &second]);
+
+        // Switched to Transcript before the first save finished.
+        rt.update(|s, _| {
+            s.set_meeting_tab(Tab::Transcript);
+            assert_eq!(s.meeting_tab, Tab::Transcript);
+            personal::finish(
+                s,
+                personal::ResultMsg::Saved(Ok((first_folder.clone(), "First note".into()))),
+            );
+            assert_eq!(s.meeting_tab, Tab::Transcript);
+            assert_eq!(s.current().unwrap().notes, "First note");
+        });
+
+        // Existing notes edited while on Summary must not jump to Your notes.
+        rt.update(|s, _| {
+            s.set_meeting_tab(Tab::Summary);
+            assert_eq!(s.meeting_tab, Tab::Summary);
+            personal::finish(
+                s,
+                personal::ResultMsg::Saved(Ok((first_folder.clone(), "Updated note".into()))),
+            );
+            assert_eq!(s.meeting_tab, Tab::Summary);
+            assert_eq!(s.current().unwrap().notes, "Updated note");
+        });
+
+        // Switched to another meeting before the first save finished.
+        rt.update(|s, _| {
+            personal::finish(
+                s,
+                personal::ResultMsg::Saved(Ok((second_folder, "Other note".into()))),
+            );
+            assert_eq!(s.selected.as_deref(), Some(first.as_str()));
+            assert_eq!(s.meeting_tab, Tab::Summary);
+        });
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
     fn switching_meetings_does_not_carry_notes_selection() {
         if reading_test_in_parent("switching_meetings_does_not_carry_notes_selection") {
             return;
