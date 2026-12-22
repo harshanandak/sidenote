@@ -3756,7 +3756,6 @@ mod tests {
         let mut rt = reading_page(&first, 1334.0, None);
         assert_isolated_catalog(&rt, &[&first, &second]);
 
-        // Switched to Transcript before the first save finished.
         rt.update(|s, _| {
             s.set_meeting_tab(Tab::Transcript);
             assert_eq!(s.meeting_tab, Tab::Transcript);
@@ -3768,7 +3767,6 @@ mod tests {
             assert_eq!(s.current().unwrap().notes, "First note");
         });
 
-        // Existing notes edited while on Summary must not jump to Your notes.
         rt.update(|s, _| {
             s.set_meeting_tab(Tab::Summary);
             assert_eq!(s.meeting_tab, Tab::Summary);
@@ -3780,7 +3778,6 @@ mod tests {
             assert_eq!(s.current().unwrap().notes, "Updated note");
         });
 
-        // Switched to another meeting before the first save finished.
         rt.update(|s, _| {
             personal::finish(
                 s,
