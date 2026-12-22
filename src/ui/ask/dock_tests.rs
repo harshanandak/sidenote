@@ -1029,3 +1029,100 @@ fn assert_no_bar_overlap(rt: &Runtime<State>, expected_w: f32, with_capsule: boo
         "{ctx}: send={send:?} pill={pill:?}"
     );
 }
+
+#[test]
+fn unified_ask_menu_keyboard_ticks_and_window_bounds() {
+    for (w, h) in [(390.0, 844.0), (1280.0, 900.0)] {
+        for mode in [ThemeMode::Light, ThemeMode::Dark] {
+            let mut rt = home((w, h));
+            rt.update(|s, _| s.theme_mode = mode);
+            settle(&mut rt);
+            click(&mut rt, "ask-options");
+            let menu = element(&rt, "ask-options-menu");
+            assert!(
+                menu.rect[0] >= 0.0
+                    && menu.rect[1] >= 0.0
+                    && menu.rect[0] + menu.rect[2] <= w + 0.5
+                    && menu.rect[1] + menu.rect[3] <= h + 0.5,
+                "{w}x{h} {mode:?}: menu out of bounds {:?}",
+                menu.rect
+            );
+            assert!(rt.find("ask-options-this-meeting").is_none());
+            assert!(element(&rt, "ask-options-all-meetings").item_selected);
+            press(&mut rt, Key::Escape);
+            assert!(rt.find("ask-options-menu").is_none());
+        }
+    }
+}
+
+#[test]
+fn slash_menu_first_vs_later_filter_escape_backspace_enter_and_no_match() {
+    for (w, h) in [(390.0, 844.0), (1280.0, 900.0)] {
+        for mode in [ThemeMode::Light, ThemeMode::Dark] {
+            let mut rt = home((w, h));
+            rt.update(|s, _| s.theme_mode = mode);
+            settle(&mut rt);
+            focus_question(&mut rt);
+
+            press(&mut rt, Key::Text("h".into()));
+            press(&mut rt, Key::Text("/".into()));
+            assert!(
+                rt.find("ask-slash-menu").is_none(),
+                "slash later in text must not open menu"
+            );
+            press(&mut rt, Key::Backspace);
+            press(&mut rt, Key::Backspace);
+
+            press(&mut rt, Key::Text("/".into()));
+            let menu = element(&rt, "ask-slash-menu");
+            assert_eq!(menu.role, "listbox");
+            assert_eq!(menu.rect[2], 280.0);
+            assert!(
+                menu.rect[0] >= 0.0
+                    && menu.rect[1] >= 0.0
+                    && menu.rect[0] + menu.rect[2] <= w + 0.5
+                    && menu.rect[1] + menu.rect[3] <= h + 0.5,
+                "{w}x{h} {mode:?}: slash menu out of bounds {:?}",
+                menu.rect
+            );
+            assert!(rt.find("ask-slash-library").is_some());
+            assert!(rt.state.question.focused, "focus must stay in ask-input");
+            assert!(element(&rt, "ask-slash-0").item_selected);
+
+            press(&mut rt, Key::Down);
+            assert!(element(&rt, "ask-slash-1").item_selected);
+            press(&mut rt, Key::Up);
+            assert!(element(&rt, "ask-slash-0").item_selected);
+
+            press(&mut rt, Key::Escape);
+            assert!(rt.find("ask-slash-menu").is_none());
+            assert_eq!(rt.state.question.text, "/");
+            assert!(rt.state.question.focused);
+
+            press(&mut rt, Key::Backspace);
+            assert_eq!(rt.state.question.text, "");
+            press(&mut rt, Key::Text("/".into()));
+            assert!(rt.find("ask-slash-menu").is_some());
+
+            for ch in "zzzzzz".chars() {
+                press(&mut rt, Key::Text(ch.to_string()));
+            }
+            assert!(rt.find("ask-slash-empty").is_some());
+            assert!(rt.find("ask-slash-0").is_none());
+
+            for _ in 0..6 {
+                press(&mut rt, Key::Backspace);
+            }
+            assert!(rt.find("ask-slash-0").is_some());
+            let first_label = element(&rt, "ask-slash-0").label.unwrap();
+            press(&mut rt, Key::Enter);
+            assert!(rt.find("ask-slash-menu").is_none());
+            assert_eq!(rt.state.question.text, "");
+            assert_eq!(
+                rt.state.saved.messages.last().map(|m| m.text.as_str()),
+                Some(first_label.as_str())
+            );
+            assert!(rt.state.question.focused);
+        }
+    }
+}

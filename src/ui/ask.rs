@@ -982,6 +982,14 @@ fn ask_menu_disabled(row: El) -> El {
     row.disabled(true).focusable(false).layer_opacity(0.5)
 }
 
+fn menu_scroll(k: &Kit, id: &str, rows: El) -> El {
+    let scroll = rune_kit::popover::fit_scroll(rows);
+    rune_kit::scroll_bar(k, id, "scroll", scroll)
+        .w_full()
+        .shrink()
+        .min_h(0.0)
+}
+
 fn mount_ask_menu(
     s: &State,
     k: &Kit,
@@ -1022,7 +1030,6 @@ fn mount_ask_menu(
     } else {
         rows
     };
-    let scroll = rune_kit::popover::fit_scroll(rows);
     let surface = col()
         .key(format!("{key}-menu"))
         .w(width)
@@ -1032,12 +1039,7 @@ fn mount_ask_menu(
         .focus_group()
         .radius(10.0)
         .fill(p.raised)
-        .child(
-            rune_kit::scroll_bar(k, &format!("{key}-scroll-area"), "scroll", scroll)
-                .w_full()
-                .shrink()
-                .min_h(0.0),
-        )
+        .child(menu_scroll(k, &format!("{key}-scroll-area"), rows))
         .shadow(8.0, 24.0, p.shadow)
         .box_shadow(Shadow {
             spread: 1.0,
@@ -1138,7 +1140,7 @@ fn unified_model_rows(s: &State, p: Palette, menu: &mut AskMenu) {
             ask_menu_focus(
                 menu_row_base(agent, p, None, Some(icons::provider_mark(provider)), None)
                     .hover(p.chip)
-                    .h(32.0),
+                    .h(DOCK_BUTTON),
                 p,
             ),
             p,
@@ -1171,7 +1173,7 @@ fn unified_model_rows(s: &State, p: Palette, menu: &mut AskMenu) {
                 None,
             )
             .hover(p.chip)
-            .h(32.0),
+            .h(DOCK_BUTTON),
             p,
         )
         .key(format!("{OPTIONS_KEY}-agent-{agent}"))
@@ -1199,7 +1201,7 @@ fn unified_model_rows(s: &State, p: Palette, menu: &mut AskMenu) {
                 None,
             )
             .hover(p.chip)
-            .h(32.0),
+            .h(DOCK_BUTTON),
             p,
         ),
         p,
@@ -1248,7 +1250,7 @@ fn options_choices(s: &State, p: Palette) -> AskMenu {
             menu.item(ask_menu_separator(p));
             let model = ask_model_row("More models", p, &picker_label(s))
                 .key("ask-options-model")
-                .h(32.0);
+                .h(DOCK_BUTTON);
             let connected = s.ask_settings.connection.settings.enabled;
             menu.item(if connected && s.asks.contains_key(&s.ask_key()) {
                 ask_menu_disabled(model)
@@ -1265,7 +1267,7 @@ fn options_choices(s: &State, p: Palette) -> AskMenu {
             menu.item(
                 ask_menu_row("Mode", p, Some("Read only"))
                     .key("ask-options-mode")
-                    .h(32.0)
+                    .h(DOCK_BUTTON)
                     .on_press(open(Mode, "ask-options-read-only")),
             );
             let first_prompt = prompt_list(s)
@@ -1275,7 +1277,7 @@ fn options_choices(s: &State, p: Palette) -> AskMenu {
             menu.item(
                 ask_menu_row("Prompts", p, Some("Saved prompts"))
                     .key("ask-options-prompts")
-                    .h(32.0)
+                    .h(DOCK_BUTTON)
                     .on_press(move |s: &mut State, tx: &mut Tx| {
                         s.ask_settings.options_section = Some(Prompts);
                         tx.focus_when_shown(first_prompt.clone(), tx.by_keys());
@@ -1283,7 +1285,7 @@ fn options_choices(s: &State, p: Palette) -> AskMenu {
             );
             let history = ask_menu_row("History", p, Some("Past chats"))
                 .key("ask-options-history")
-                .h(32.0);
+                .h(DOCK_BUTTON);
             menu.item(if s.saved.messages.is_empty() {
                 ask_menu_disabled(history)
             } else {
@@ -1296,6 +1298,149 @@ fn options_choices(s: &State, p: Palette) -> AskMenu {
         }
     }
     menu
+}
+
+fn open_prompt_library(s: &mut State, tx: &mut Tx) {
+    s.ask_settings.scope_open = false;
+    s.open_hex();
+    s.hex.section = super::hex::Section::PromptLibrary;
+    super::scene_scroll(s, "agent-instructions");
+    let focus_key =
+        if super::prompt_library::single_pane(s) && s.ai_notes.library.selected.is_some() {
+            "prompt-back"
+        } else {
+            "prompt-row-meeting-summary"
+        };
+    tx.focus_when_shown(focus_key, tx.by_keys());
+}
+
+fn slash_query(text: &str) -> Option<&str> {
+    text.strip_prefix('/')
+}
+
+fn slash_matches(s: &State) -> Vec<&'static str> {
+    let Some(query) = slash_query(&s.question.text) else {
+        return Vec::new();
+    };
+    let needle = query.trim().to_ascii_lowercase();
+    prompt_list(s)
+        .into_iter()
+        .filter(|prompt| needle.is_empty() || prompt.to_ascii_lowercase().contains(&needle))
+        .collect()
+}
+
+fn slash_menu_open(s: &State) -> bool {
+    slash_query(&s.question.text).is_some()
+        && !s.ask_scroll.slash_dismissed.get()
+        && !no_agent(s, s.asks.contains_key(&s.ask_key()))
+        && !s.runner_open
+        && !s.ask_settings.scope_open
+}
+
+fn mount_slash_menu(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) {
+    if slash_query(&s.question.text).is_none() {
+        s.ask_scroll.slash_dismissed.set(false);
+        s.ask_scroll.slash_index.set(0);
+        return;
+    }
+    if !slash_menu_open(s) {
+        return;
+    }
+    let matches = slash_matches(s);
+    let total = if matches.is_empty() {
+        1
+    } else {
+        matches.len() + 1
+    };
+    let selected = s.ask_scroll.slash_index.get().min(total - 1);
+    s.ask_scroll.slash_index.set(selected);
+    let width = 280.0_f32.min((s.app_w.get() - Space::X16).max(Space::X0));
+    let mut rows = col().padding(Space::X6).items_stretch();
+    if matches.is_empty() {
+        rows = rows.child(
+            roles::META
+                .line("No matching prompts", p.faint)
+                .key("ask-slash-empty")
+                .role("status")
+                .px(Space::X10)
+                .py(Space::X6),
+        );
+    } else {
+        for (idx, prompt) in matches.iter().copied().enumerate() {
+            let active = idx == selected;
+            rows = rows.child(
+                pressable(
+                    row()
+                        .items_center()
+                        .gap(Space::X10)
+                        .child(roles::NAV.line(prompt, p.ink).a11y_hidden()),
+                )
+                .key(format!("ask-slash-{idx}"))
+                .role("option")
+                .label(prompt)
+                .checked(active)
+                .focus_selected(active)
+                .h(DOCK_BUTTON)
+                .px(Space::X10)
+                .radius(crate::ui::kit::tokens::Radius::MENU_ITEM)
+                .fill(if active { p.sel } else { p.raised })
+                .hover(p.chip)
+                .preserve_focus_on_press(true)
+                .focusable(false)
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    s.question.text.clear();
+                    s.ask_scroll.slash_dismissed.set(false);
+                    s.ask_scroll.slash_index.set(0);
+                    submit(s, prompt, tx);
+                }),
+            );
+        }
+    }
+    rows = rows.child(ask_menu_separator(p));
+    let lib_active = !matches.is_empty() && selected == matches.len();
+    rows = rows.child(
+        pressable(
+            row()
+                .items_center()
+                .gap(Space::X10)
+                .child(roles::NAV.line("Prompt library", p.soft).a11y_hidden()),
+        )
+        .key("ask-slash-library")
+        .role("option")
+        .label("Prompt library")
+        .checked(lib_active)
+        .focus_selected(lib_active)
+        .h(DOCK_BUTTON)
+        .px(Space::X10)
+        .radius(crate::ui::kit::tokens::Radius::MENU_ITEM)
+        .fill(if lib_active { p.sel } else { p.raised })
+        .hover(p.chip)
+        .preserve_focus_on_press(true)
+        .focusable(false)
+        .on_press(|s: &mut State, tx: &mut Tx| {
+            s.question.text.clear();
+            s.ask_scroll.slash_dismissed.set(false);
+            s.ask_scroll.slash_index.set(0);
+            open_prompt_library(s, tx);
+        }),
+    );
+    let surface = col()
+        .key("ask-slash-menu")
+        .w(width)
+        .min_h(Space::X0)
+        .role("listbox")
+        .label("Saved prompts")
+        .radius(crate::ui::kit::tokens::Radius::NOTICE)
+        .fill(p.raised)
+        .child(menu_scroll(k, "ask-slash-scroll-area", rows))
+        .shadow(10.0, 28.0, p.shadow)
+        .box_shadow(Shadow {
+            spread: 1.0,
+            color: p.line,
+            ..Shadow::default()
+        })
+        .anchored_fit("ask-pill", Side::Top, Align::Start, Space::X8);
+    layer.push(surface);
 }
 
 fn prompt_choices(s: &State, p: Palette, menu: &mut AskMenu) {
@@ -1312,20 +1457,7 @@ fn prompt_choices(s: &State, p: Palette, menu: &mut AskMenu) {
     menu.item(
         ask_menu_row("All prompts", p, None)
             .key("ask-options-all-prompts")
-            .on_press(|s: &mut State, tx: &mut rune::Tx| {
-                s.ask_settings.scope_open = false;
-                s.open_hex();
-                s.hex.section = super::hex::Section::PromptLibrary;
-                super::scene_scroll(s, "agent-instructions");
-                let focus_key = if super::prompt_library::single_pane(s)
-                    && s.ai_notes.library.selected.is_some()
-                {
-                    "prompt-back"
-                } else {
-                    "prompt-row-meeting-summary"
-                };
-                tx.focus_when_shown(focus_key, tx.by_keys());
-            }),
+            .on_press(open_prompt_library),
     );
 }
 
@@ -1336,21 +1468,21 @@ fn scope_choices(s: &State, p: Palette, menu: &mut AskMenu) {
             menu.item(
                 ask_menu_checked(ask_menu_row("This meeting", p, None), p, this)
                     .key("ask-options-this-meeting")
-                    .h(32.0)
+                    .h(DOCK_BUTTON)
                     .on_press(|s: &mut State| s.set_ask_scope(false)),
             );
         }
         menu.item(
             ask_menu_checked(ask_menu_row("All notes", p, None), p, !this)
                 .key("ask-options-all-meetings")
-                .h(32.0)
+                .h(DOCK_BUTTON)
                 .on_press(|s: &mut State| s.set_ask_scope(true)),
         );
     } else {
         menu.item(
             ask_menu_checked(ask_menu_row("This company", p, None), p, true)
                 .key("ask-options-this-company")
-                .h(32.0)
+                .h(DOCK_BUTTON)
                 .on_press(|s: &mut State| s.ask_settings.scope_open = false),
         );
     }
@@ -2009,6 +2141,8 @@ pub(super) fn thread_shown(s: &State) -> bool {
 pub(super) struct DockScroll {
     observed: Rc<Cell<Option<&'static str>>>,
     shown: Option<&'static str>,
+    slash_index: Cell<usize>,
+    slash_dismissed: Cell<bool>,
 }
 
 fn dock_scroll_key(s: &State, key: &'static str) -> &'static str {
@@ -2495,6 +2629,7 @@ fn overlay_at(
         14.0
     };
     mount_ask_menus(s, k, p, layer);
+    mount_slash_menu(s, k, p, layer);
     if no_agent {
         let field = field.children(lead);
         let field = if super::ai_notes::setup_visible(s) && !s.ai_notes.ask_setup_open {
@@ -2538,6 +2673,43 @@ fn overlay_at(
             submit(s, &q, tx);
         })
         .on_key(|s: &mut State, e: &KeyEvent, tx: &mut Tx| {
+            if slash_menu_open(s) {
+                let matches = slash_matches(s);
+                let total = if matches.is_empty() {
+                    1
+                } else {
+                    matches.len() + 1
+                };
+                match e.key {
+                    Key::Down if !matches.is_empty() => {
+                        let next = (s.ask_scroll.slash_index.get() + 1).min(total - 1);
+                        s.ask_scroll.slash_index.set(next);
+                        return true;
+                    }
+                    Key::Up if !matches.is_empty() => {
+                        let next = s.ask_scroll.slash_index.get().saturating_sub(1);
+                        s.ask_scroll.slash_index.set(next);
+                        return true;
+                    }
+                    Key::Enter if !matches.is_empty() => {
+                        let selected = s.ask_scroll.slash_index.get().min(total - 1);
+                        s.question.text.clear();
+                        s.ask_scroll.slash_dismissed.set(false);
+                        s.ask_scroll.slash_index.set(0);
+                        if selected < matches.len() {
+                            submit(s, matches[selected], tx);
+                        } else {
+                            open_prompt_library(s, tx);
+                        }
+                        return true;
+                    }
+                    Key::Escape => {
+                        s.ask_scroll.slash_dismissed.set(true);
+                        return true;
+                    }
+                    _ => {}
+                }
+            }
             if e.key != Key::Escape {
                 return false;
             }

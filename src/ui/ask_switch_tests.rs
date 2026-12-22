@@ -4888,13 +4888,19 @@ fn ask_motion_card_grows_from_the_bottom_edge() {
 #[test]
 fn ask_motion_idle_frames_stop_after_settle() {
     if in_parent("ask_motion_idle_frames_stop_after_settle") { return; }
-    for (mut rt, _) in ask_card_pages() {
+    for (mut rt, p) in ask_card_pages() {
         press_ask_input_for_motion(&mut rt);
+        rt.key(Key::Text("A".into()).into());
         let mut frames = 0;
+        let mut send_changed = false;
         while rt.frame(1.0 / 60.0) {
             frames += 1;
+            if element(&rt, "ask-send").fill != p.chip {
+                send_changed = true;
+            }
             assert!(frames < 120, "ask card still animating after {frames} frames");
         }
+        assert!(frames > 0 && send_changed, "typing must animate send paint before settling");
         let rested = presented_rect(&rt, "ask-wrap");
         for _ in 0..30 {
             assert!(!rt.frame(1.0 / 60.0), "idle ask card keeps requesting frames");
