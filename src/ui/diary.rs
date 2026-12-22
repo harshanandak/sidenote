@@ -1634,15 +1634,15 @@ mod tests {
             rt.settle_all();
             rt.frame(0.0);
         }
-        let (tab, id) = if mixed {
-            (Tab::Review, "sample")
+        let (tab, id, expected) = if mixed {
+            (Tab::Review, "sample", vec!["conflict", "sample"])
         } else {
-            (Tab::Conflicts, "conflict")
+            (Tab::Conflicts, "conflict", vec!["conflict"])
         };
         assert!(rt.state.on_memory());
         assert_eq!(rt.state.memory.tab, tab);
-        assert!(rt.find("memory-deck-card").is_some());
-        assert_eq!(rt.state.memory.shown_ids(), [id]);
+        assert!(rt.find(&format!("mprop-{id}")).is_some());
+        assert_eq!(rt.state.memory.shown_ids(), expected);
         isolated_process::acknowledge_pass();
     }
 
@@ -1679,7 +1679,7 @@ mod tests {
         reopened.store.root = root.path().into();
         reopened.config.features.memory = true;
         reopened.open_memory();
-        assert_eq!(reopened.memory.tab, Tab::All);
+        assert_eq!(reopened.memory.tab, Tab::Accepted);
         assert_eq!(reopened.memory.kind, Some(RecordType::Decision));
         for (route, id) in [
             (Route::Memory("person-record".into()), "person-record"),

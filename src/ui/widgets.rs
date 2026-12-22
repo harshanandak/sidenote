@@ -243,7 +243,9 @@ impl ButtonDisabled for El {
 
 /// A text link with a quiet hover.
 pub fn link(s: impl Into<String>, p: Palette) -> El {
-    pressable(roles::CONTROL.icon_label(s, p.ink).px(4.0).radius(5.0)).hover(p.chip)
+    pressable(roles::CONTROL.icon_label(s, p.ink).px(4.0).radius(5.0))
+        .hover(p.chip)
+        .press_on_return()
 }
 
 /// Drill-down navigation has one parent and one current item.
@@ -876,6 +878,42 @@ mod tests {
         runtime.pointer_up(x, y);
         runtime.frame(1.0 / 60.0);
         assert_eq!(runtime.state.count, 1);
+    }
+
+    #[test]
+    fn link_enter_and_space_each_activate_once() {
+        use super::link;
+        use rune::{Cx, El, Env, Key, KeyEvent, Mods, Runtime};
+        #[derive(Default)]
+        struct Clicks {
+            count: usize,
+            window_enter: usize,
+        }
+        fn view(_: &Clicks, _: &mut Cx<Clicks>) -> El {
+            link("Open Tasks", crate::ui::theme::palette(false))
+                .key("open-tasks")
+                .on_press(|s: &mut Clicks| s.count += 1)
+        }
+        let mut runtime = Runtime::new(Clicks::default(), view, (180.0, 80.0), Env::default());
+        runtime.on_key = Some(|s, event, _| {
+            if event.key == Key::Enter {
+                s.window_enter += 1;
+                return true;
+            }
+            false
+        });
+        runtime.frame(0.0);
+        runtime.update(|_, tx| tx.focus("open-tasks", true));
+        runtime.frame(0.0);
+        for key in [Key::Enter, Key::Text(" ".into())] {
+            runtime.key(KeyEvent {
+                key,
+                mods: Mods::default(),
+            });
+            runtime.frame(0.0);
+        }
+        assert_eq!(runtime.state.count, 2);
+        assert_eq!(runtime.state.window_enter, 0);
     }
 
     #[test]

@@ -44,6 +44,8 @@ pub struct Undo {
 pub struct Companies {
     pub catalog: Catalog,
     pub undo: Option<Undo>,
+    #[serde(skip)]
+    pub degraded: bool,
 }
 #[derive(Clone, Debug, Default)]
 pub enum LinkIntent {
@@ -55,7 +57,9 @@ pub enum LinkIntent {
 
 impl Companies {
     pub fn load(root: &Path) -> io::Result<Self> {
-        sync_state::load(root, STORE)
+        let (mut data, degraded) = sync_state::load_report::<Self>(root, STORE)?;
+        data.degraded = degraded;
+        Ok(data)
     }
     pub fn find(&self, name: &str) -> Option<&Company> {
         let key = people::key(name);
@@ -74,7 +78,7 @@ impl Companies {
     /// Only explicit, previously saved company text is imported. Meetings are never an input.
     pub fn migrate(root: &Path) -> io::Result<Self> {
         let current = Self::load(root)?;
-        if current.catalog.migrated {
+        if current.degraded || current.catalog.migrated {
             return Ok(current);
         }
         let prefs: serde_json::Value = store_io::read(&root.join("local/ui.json"))?;
@@ -128,7 +132,7 @@ impl Companies {
                 )?;
             }
         }
-        sync_state::update_checked(root, STORE, |file: &mut Self| {
+        Self::save(root, |file: &mut Self| {
             if file.catalog.migrated {
                 return Ok(());
             }
@@ -301,12 +305,16 @@ impl Companies {
             Ok(())
         })
     }
+    /// Refuses to save over a partial read, so a result is always the complete catalog.
+    fn save(root: &Path, change: impl FnOnce(&mut Self) -> io::Result<()>) -> io::Result<Self> {
+        sync_state::update_checked_complete(root, STORE, change, |_| Ok(()))
+    }
     fn change(
         root: &Path,
         label: &str,
         change: impl FnOnce(&mut Self) -> io::Result<()>,
     ) -> io::Result<Self> {
-        sync_state::update_checked(root, STORE, |file: &mut Self| {
+        Self::save(root, |file: &mut Self| {
             let before = file.catalog.clone();
             change(file)?;
             if file.catalog != before {
@@ -320,7 +328,7 @@ impl Companies {
         })
     }
     pub fn undo(root: &Path) -> io::Result<Self> {
-        sync_state::update_checked(root, STORE, |file: &mut Self| {
+        Self::save(root, |file: &mut Self| {
             let undo = file
                 .undo
                 .as_ref()
@@ -402,6 +410,25 @@ impl CompanyData<'_> {
         )
     }
 }
+fn resolved_company_for<'a>(
+    companies: &'a Companies,
+    affiliations: &people::Affiliations,
+    teams: &Teams,
+    name: &str,
+) -> Option<&'a Company> {
+    let id = affiliations
+        .resolve_by_name(name, teams, |k| {
+            let link = companies.catalog.people.get(k)?;
+            (link.explicitly_unlinked || link.company_id.is_some()).then(|| {
+                link.company_id
+                    .as_deref()
+                    .filter(|_| !link.explicitly_unlinked)
+            })
+        })
+        .flatten()?;
+    companies.catalog.records.get(id)
+}
+
 pub fn query<'a>(
     id: &str,
     companies: &Companies,
@@ -414,7 +441,10 @@ pub fn query<'a>(
     let roster = people::roster(meetings, teams, tasks, prefs, affiliations);
     let people: Vec<_> = roster
         .iter()
-        .filter(|p| companies.company_for(&p.name).is_some_and(|c| c.id == id))
+        .filter(|p| {
+            resolved_company_for(companies, affiliations, teams, &p.name)
+                .is_some_and(|c| c.id == id)
+        })
         .map(|p| people::key(&p.name))
         .collect();
     let mut found: Vec<_> = meetings
@@ -423,7 +453,7 @@ pub fn query<'a>(
             m.summary
                 .people
                 .iter()
-                .any(|n| people.contains(&people::key(&teams.owner_name(n))))
+                .any(|n| people.contains(&people::key(&affiliations.owner_name(n, teams))))
         })
         .collect();
     found.sort_by_key(|m| std::cmp::Reverse(m.started));
@@ -431,9 +461,9 @@ pub fn query<'a>(
         .iter()
         .filter(|t| {
             !t.done
-                && t.owner
-                    .as_ref()
-                    .is_some_and(|n| people.contains(&people::key(&teams.owner_name(n))))
+                && t.owner.as_ref().is_some_and(|n| {
+                    people.contains(&people::key(&affiliations.owner_name(n, teams)))
+                })
         })
         .collect();
     let ours = tasks
@@ -444,7 +474,8 @@ pub fn query<'a>(
                 && t.owner.as_ref().is_some_and(|n| {
                     roster.iter().any(|p| {
                         p.side == Some(people::Side::OurTeam)
-                            && people::key(&p.name) == people::key(&teams.owner_name(n))
+                            && people::key(&p.name)
+                                == people::key(&affiliations.owner_name(n, teams))
                     })
                 })
         })

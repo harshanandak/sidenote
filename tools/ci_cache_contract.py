@@ -34,10 +34,10 @@ SAVE = "actions/cache/save"
 UPLOAD = "actions/upload-artifact"
 DOWNLOAD = "actions/download-artifact"
 WRITER_SHARDS = {
-    "linux": "stable-asr",
-    "windows": "library-asr",
+    "linux": "matrix.shard == 'stable-asr'",
+    "windows": "matrix.entry.name == 'library-asr'",
 }
-RESTORE_ONLY = {"windows-checks", "windows-integration", "ui-kit"}
+RESTORE_ONLY = set()
 CARGO_JOBS = set(WRITER_SHARDS) | RESTORE_ONLY
 WINDOWS_WRITER_JOB = "windows"
 PATHS = [
@@ -130,7 +130,7 @@ def restore_key_prefix(runner_label, extra_dimensions=(), hash_files=ROOT_HASH_F
 
 
 def writer_save_if(job_id):
-    return SAVE_IF + f" && matrix.shard == '{WRITER_SHARDS[job_id]}'"
+    return SAVE_IF + f" && {WRITER_SHARDS[job_id]}"
 
 
 def run_commands(step):
@@ -272,6 +272,10 @@ def check_cargo_producers(jobs):
         if action_steps(job, SAVE):
             key = action_steps(job, RESTORE)[0].get("with", {}).get("key")
             producers.setdefault(key, []).append(job_id)
+    windows = jobs[WINDOWS_WRITER_JOB]
+    require(windows.get("runs-on") == "windows-latest"
+            and cargo_signature(windows) == ("x86_64-pc-windows-gnu", "stable-x86_64-pc-windows-gnu", "x86_64-pc-windows-gnu"),
+            f"{WINDOWS_WRITER_JOB}: cache key has no compatible cache-writer producer")
     for job_id in sorted(CARGO_JOBS):
         job = jobs[job_id]
         key = action_steps(job, RESTORE)[0].get("with", {}).get("key")
@@ -399,7 +403,16 @@ def self_test(workflow):
         writer_save(document, WINDOWS_WRITER_JOB)["if"] = "success()"
 
     def ui_kit_cache_writer(document):
-        add_cache_writer(document, "ui-kit")["if"] = "success()"
+        writer_save(document, WINDOWS_WRITER_JOB)["if"] = SAVE_IF + " && matrix.entry.name == 'ui-kit'"
+
+    def checks_cache_writer(document):
+        writer_save(document, WINDOWS_WRITER_JOB)["if"] = SAVE_IF + " && matrix.entry.name == 'checks'"
+
+    def integration_cache_writer(document):
+        writer_save(document, WINDOWS_WRITER_JOB)["if"] = SAVE_IF + " && matrix.entry.name == 'integration'"
+
+    def combined_entry_cache_writer(document):
+        writer_save(document, WINDOWS_WRITER_JOB)["if"] = SAVE_IF + " && contains(matrix.entry.parts, 'library-asr')"
 
     def main_cancellation(document):
         document["concurrency"]["cancel-in-progress"] = "true"
@@ -437,7 +450,7 @@ def self_test(workflow):
         writer_save(document, WINDOWS_WRITER_JOB)["if"] = SAVE_IF
 
     def windows_writer_wrong_shard(document):
-        writer_save(document, WINDOWS_WRITER_JOB)["if"] = SAVE_IF + " && matrix.shard == 'ui-asr'"
+        writer_save(document, WINDOWS_WRITER_JOB)["if"] = SAVE_IF + " && matrix.entry.name == 'ui-asr'"
 
     def windows_writer_second_shard(document):
         first = writer_save_if(WINDOWS_WRITER_JOB)
@@ -447,14 +460,8 @@ def self_test(workflow):
     def second_windows_cache_writer(document):
         add_cache_writer(document, WINDOWS_WRITER_JOB)
 
-    def linux_coverage_cache_writer(document):
-        add_cache_writer(document, "linux-coverage")["with"]["key"] = "shared-linux-cache"
-
-    def windows_coverage_cache_writer(document):
-        add_cache_writer(document, "windows-coverage")["with"]["key"] = "shared-windows-cache"
-
-    def windows_checks_cache_writer(document):
-        add_cache_writer(document, "windows-checks")
+    def gate_cache_writer(document):
+        add_cache_writer(document, "gate")["with"]["key"] = "shared-gate-cache"
 
     def writer_key_mismatch(document):
         job = document["jobs"][WINDOWS_WRITER_JOB]
@@ -509,16 +516,17 @@ def self_test(workflow):
     rejects(missing_merge_group, "CI triggers must be")
     rejects(extra_trigger, "CI triggers must be")
     rejects(pr_cache_write, "save must require")
-    rejects(ui_kit_cache_writer, "ui-kit must be restore-only")
+    rejects(ui_kit_cache_writer, "designated writer shard")
+    rejects(checks_cache_writer, "designated writer shard")
+    rejects(integration_cache_writer, "designated writer shard")
+    rejects(combined_entry_cache_writer, "designated writer shard")
     rejects(linux_writer_without_shard, "designated writer shard")
     rejects(linux_writer_wrong_shard, "designated writer shard")
     rejects(windows_writer_without_shard, "designated writer shard")
     rejects(windows_writer_wrong_shard, "designated writer shard")
     rejects(windows_writer_second_shard, "designated writer shard")
     rejects(second_windows_cache_writer, "expected one designated Cargo save")
-    rejects(linux_coverage_cache_writer, "unexpected cache action")
-    rejects(windows_coverage_cache_writer, "unexpected cache action")
-    rejects(windows_checks_cache_writer, "windows-checks must be restore-only")
+    rejects(gate_cache_writer, "unexpected cache action")
     rejects(writer_key_mismatch, "no compatible cache-writer producer")
     rejects(writer_toolchain_mismatch, "no compatible cache-writer producer")
     rejects(missing_restore_keys, "restore-keys must be exactly the compatibility prefix")

@@ -344,3 +344,275 @@ fn tab_queries_use_confirmed_links_and_aliases_without_exposing_old_only_people(
             && empty.ours.is_empty()
     );
 }
+
+#[test]
+fn company_query_uses_knowledge_base_aliases_for_person_history_and_tasks() {
+    let f = Fixture::new();
+    let north = f.company("Northwind");
+    Companies::link(
+        &f.0,
+        "Avery Reed",
+        LinkIntent::Assign(north.id.clone()),
+        None,
+    )
+    .unwrap();
+    for (id, person, at, with_task) in [
+        ("100-1", "Avery Reed", 1000, false),
+        ("200-1", "Avery R", 2000, true),
+    ] {
+        let todo = if with_task {
+            serde_json::json!([{"id":"followup","task":"Confirm prototype","owner":person}])
+        } else {
+            serde_json::json!([])
+        };
+        let dir = f.0.join("meetings").join(id);
+        fs::create_dir_all(&dir).unwrap();
+        store_io::write(
+            &dir.join("english-summary.json"),
+            &serde_json::json!({"title":id,"people":[person],"todo":todo}),
+        )
+        .unwrap();
+        store_io::write(
+            &dir.join("manifest.json"),
+            &serde_json::json!({"created_at_ms":at}),
+        )
+        .unwrap();
+    }
+    let (meetings, errors) = super::super::scan_in(&f.0.join("meetings"));
+    assert!(errors.is_empty());
+    let tasks = super::super::build_tasks(
+        &meetings,
+        &Default::default(),
+        &Default::default(),
+        &Default::default(),
+        &Default::default(),
+    );
+    let prefs = UiPrefs {
+        people_existing_meetings: Some(BTreeSet::new()),
+        people_since_ms: Some(0),
+        ..Default::default()
+    };
+    let affiliations = people::Affiliations::with_roster(
+        &Default::default(),
+        "| Person | Role | Aliases |\n|---|---|---|\n| Avery Reed | Engineer | Avery R |",
+    );
+    let companies = Companies::load(&f.0).unwrap();
+    let data = query(
+        &north.id,
+        &companies,
+        &meetings,
+        &Teams::default(),
+        &tasks,
+        &prefs,
+        &affiliations,
+    );
+    assert_eq!(data.people.len(), 1);
+    assert_eq!(data.people[0].name, "Avery Reed");
+    assert_eq!(
+        data.meetings
+            .iter()
+            .map(|meeting| meeting.id.as_str())
+            .collect::<Vec<_>>(),
+        ["200-1", "100-1"]
+    );
+    assert_eq!(data.open.len(), 1);
+    assert_eq!(data.open[0].title, "Confirm prototype");
+    assert_eq!(data.ours.len(), 1);
+}
+
+#[test]
+fn company_query_keeps_alias_links_with_canonical_precedence_and_preserves_file() {
+    let f = Fixture::new();
+    let north = f.company("Northwind");
+    let south = f.company("Southwind");
+    Companies::link(&f.0, "Avery R", LinkIntent::Assign(north.id.clone()), None).unwrap();
+    for (id, person, at) in [("100-1", "Avery Reed", 1000), ("200-1", "Avery R", 2000)] {
+        let dir = f.0.join("meetings").join(id);
+        fs::create_dir_all(&dir).unwrap();
+        store_io::write(
+            &dir.join("english-summary.json"),
+            &serde_json::json!({"title":id,"people":[person],"todo":[]}),
+        )
+        .unwrap();
+        store_io::write(
+            &dir.join("manifest.json"),
+            &serde_json::json!({"created_at_ms":at}),
+        )
+        .unwrap();
+    }
+    let (meetings, errors) = super::super::scan_in(&f.0.join("meetings"));
+    assert!(errors.is_empty());
+    let prefs = UiPrefs {
+        people_existing_meetings: Some(BTreeSet::new()),
+        people_since_ms: Some(0),
+        ..Default::default()
+    };
+    let affiliations = people::Affiliations::with_roster(
+        &Default::default(),
+        "| Person | Role | Aliases |\n|---|---|---|\n| Avery Reed | Engineer | Avery R / A. Reed |",
+    );
+    let companies = Companies::load(&f.0).unwrap();
+    let before = companies.clone();
+    let data = query(
+        &north.id,
+        &companies,
+        &meetings,
+        &Teams::default(),
+        &[],
+        &prefs,
+        &affiliations,
+    );
+    assert_eq!(data.people.len(), 1);
+    assert_eq!(data.people[0].name, "Avery Reed");
+    assert_eq!(
+        data.meetings
+            .iter()
+            .map(|meeting| meeting.id.as_str())
+            .collect::<Vec<_>>(),
+        ["200-1", "100-1"]
+    );
+    assert_eq!(Companies::load(&f.0).unwrap(), before);
+
+    Companies::link(&f.0, "A. Reed", LinkIntent::Assign(south.id.clone()), None).unwrap();
+    let companies = Companies::load(&f.0).unwrap();
+    for company_id in [&north.id, &south.id] {
+        let data = query(
+            company_id,
+            &companies,
+            &meetings,
+            &Teams::default(),
+            &[],
+            &prefs,
+            &affiliations,
+        );
+        assert!(data.people.is_empty());
+    }
+
+    Companies::link(&f.0, "Avery Reed", LinkIntent::Unlink, None).unwrap();
+    let companies = Companies::load(&f.0).unwrap();
+    let unlinked = query(
+        &north.id,
+        &companies,
+        &meetings,
+        &Teams::default(),
+        &[],
+        &prefs,
+        &affiliations,
+    );
+    assert!(unlinked.people.is_empty());
+    assert!(unlinked.meetings.is_empty());
+
+    Companies::link(
+        &f.0,
+        "Avery Reed",
+        LinkIntent::Assign(south.id.clone()),
+        None,
+    )
+    .unwrap();
+    let companies = Companies::load(&f.0).unwrap();
+    let assigned = query(
+        &south.id,
+        &companies,
+        &meetings,
+        &Teams::default(),
+        &[],
+        &prefs,
+        &affiliations,
+    );
+    assert_eq!(assigned.people.len(), 1);
+    assert_eq!(assigned.people[0].name, "Avery Reed");
+}
+
+fn write_peer_company_journal(
+    root: &Path,
+    id: &str,
+    name: &str,
+) -> (Fixture, std::path::PathBuf, std::path::PathBuf) {
+    let peer_root = Fixture::new();
+    Companies::save_company(
+        &peer_root.0,
+        Company {
+            id: id.into(),
+            name: name.into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let store_hash = blake3::hash(b"companies.json").to_hex().to_string();
+    let peer_dir = fs::read_dir(peer_root.0.join("state"))
+        .unwrap()
+        .filter_map(Result::ok)
+        .find(|entry| entry.path().join(&store_hash).is_dir())
+        .unwrap();
+    let src_folder = peer_dir.path().join(&store_hash);
+    let src_file = fs::read_dir(&src_folder)
+        .unwrap()
+        .filter_map(Result::ok)
+        .find(|entry| entry.path().extension().is_some_and(|e| e == "json"))
+        .unwrap()
+        .path();
+    let dst_folder = root
+        .join("state")
+        .join(peer_dir.file_name())
+        .join(&store_hash);
+    fs::create_dir_all(&dst_folder).unwrap();
+    let dst_file = dst_folder.join(src_file.file_name().unwrap());
+    fs::copy(&src_file, &dst_file).unwrap();
+    fs::copy(
+        peer_dir.path().join("graph-format.json"),
+        root.join("state")
+            .join(peer_dir.file_name())
+            .join("graph-format.json"),
+    )
+    .unwrap();
+    (peer_root, dst_file, src_file)
+}
+
+#[test]
+fn damaged_peer_journal_marks_load_and_migrate_degraded_until_restored() {
+    let f = Fixture::new();
+    let (_peer_root, path, backup) = write_peer_company_journal(&f.0, "peer-1", "Quarry Works");
+
+    let clean = Companies::load(&f.0).unwrap();
+    assert!(!clean.degraded);
+    assert!(clean.catalog.records.contains_key("peer-1"));
+
+    fs::write(&path, b"{damaged").unwrap();
+    let degraded = Companies::load(&f.0).unwrap();
+    assert!(degraded.degraded);
+    assert!(!degraded.catalog.records.contains_key("peer-1"));
+    let migrated = Companies::migrate(&f.0).unwrap();
+    assert!(migrated.degraded);
+    assert!(!migrated.catalog.migrated);
+
+    fs::copy(&backup, &path).unwrap();
+    let restored = Companies::load(&f.0).unwrap();
+    assert!(!restored.degraded);
+    assert!(restored.catalog.records.contains_key("peer-1"));
+}
+
+#[test]
+fn damaged_peer_journal_blocks_saves_and_migrations_until_restored() {
+    let f = Fixture::new();
+    let (_peer_root, path, backup) = write_peer_company_journal(&f.0, "peer-1", "Quarry Works");
+    let local = || Company {
+        id: "local-1".into(),
+        name: "Lantern Press".into(),
+        ..Default::default()
+    };
+    let store = crate::core::TaskStore::new(f.0.clone());
+
+    fs::write(&path, b"{damaged").unwrap();
+    let error = Companies::save_company(&f.0, local()).unwrap_err();
+    assert!(error.to_string().contains("Unreadable synced state"));
+    let error = store.migrate_legacy_all().unwrap_err();
+    assert!(error.to_string().contains("could not be read completely"));
+    assert!(store.orgs_snapshot().unwrap().orgs.is_empty());
+
+    fs::copy(&backup, &path).unwrap();
+    let saved = Companies::save_company(&f.0, local()).unwrap();
+    assert!(saved.catalog.records.contains_key("peer-1"));
+    assert!(saved.catalog.records.contains_key("local-1"));
+    store.migrate_legacy_all().unwrap();
+    assert_eq!(store.orgs_snapshot().unwrap().orgs.len(), 2);
+}
