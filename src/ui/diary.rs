@@ -1634,15 +1634,15 @@ mod tests {
             rt.settle_all();
             rt.frame(0.0);
         }
-        let (tab, id) = if mixed {
-            (Tab::Review, "sample")
+        let (tab, id, expected) = if mixed {
+            (Tab::Review, "sample", vec!["conflict", "sample"])
         } else {
-            (Tab::Conflicts, "conflict")
+            (Tab::Conflicts, "conflict", vec!["conflict"])
         };
         assert!(rt.state.on_memory());
         assert_eq!(rt.state.memory.tab, tab);
         assert!(rt.find(&format!("mprop-{id}")).is_some());
-        assert_eq!(rt.state.memory.shown_ids(), [id]);
+        assert_eq!(rt.state.memory.shown_ids(), expected);
         isolated_process::acknowledge_pass();
     }
 

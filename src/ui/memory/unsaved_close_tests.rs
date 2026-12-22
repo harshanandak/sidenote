@@ -426,6 +426,7 @@ fn quit_save_failure_keeps_dialog_open_and_preserves_text() {
     press_button(&mut rt, "memory-close-stay");
     press_button(&mut rt, "mem-edit-cancel");
 
+    press_button(&mut rt, "memory-view-Pending");
     click_key(&mut rt, "mprop-sample");
     press_button(&mut rt, "memory-comment-sample");
     rt.update(|s, _| s.memory.comment = TextEdit::new("   "));

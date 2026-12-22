@@ -2810,11 +2810,20 @@ fn choice_card(
         )
         .children(detail.map(|text| roles::SMALL.wrap(text, p.body)))
         .child(roles::META.wrap(effect, p.soft).mt(Space::X4));
+    let press_target = target.clone();
     pressable(card)
         .key(format!("prop-choice-{digit}"))
         .label(format!("Choice {digit}: {title}"))
         .hover(p.sel)
-        .on_press(move |s: &mut State| s.memory.inbox_choice = Some(target.clone()))
+        .on_press(move |s: &mut State| s.memory.inbox_choice = Some(press_target.clone()))
+        .on_key(move |s: &mut State, event, tx| {
+            if event.key == Key::Enter && event.mods == rune::Mods::default() && !tx.key_repeat() {
+                s.memory.inbox_choice = Some(target.clone());
+                true
+            } else {
+                false
+            }
+        })
 }
 
 fn proposal_panel(s: &State, k: &Kit, pp: &PendingProposal, overlay: bool, p: Palette) -> El {
@@ -2958,13 +2967,25 @@ fn proposal_panel(s: &State, k: &Kit, pp: &PendingProposal, overlay: bool, p: Pa
             .gap(Space::X8)
             .items_center()
             .child(accept.label(btn_a11y))
-            .child(
+            .child({
+                let reject_key = id2.clone();
                 kit_button("Reject", ButtonVariant::Neutral, p)
                     .key("prop-reject")
                     .child(super::widgets::keycap("X", p).a11y_hidden())
                     .label("Reject this suggestion")
-                    .on_press(move |s: &mut State| s.proposal_reject(&id2)),
-            ),
+                    .on_press(move |s: &mut State| s.proposal_reject(&id2))
+                    .on_key(move |s: &mut State, event, tx| {
+                        if event.key == Key::Enter
+                            && event.mods == rune::Mods::default()
+                            && !tx.key_repeat()
+                        {
+                            s.proposal_reject(&reject_key);
+                            true
+                        } else {
+                            false
+                        }
+                    })
+            }),
     );
     panel_frame(
         "memory-panel",
@@ -3525,7 +3546,7 @@ mod refresh_tests {
             assert_eq!(title[3], 32.0);
             assert!(title[2] <= content_w);
             assert_eq!(meta[1] - (title[1] + title[3]), 4.0);
-            let pills = rect("memory-view-Pending");
+            let pills = rect("memory-views");
             let record = rect("mrow-sample");
             assert_eq!((pills[0], record[0]), (title[0], title[0]));
             assert_eq!(record[2], content_w.min(Size::MEMORY_COL));
@@ -3894,7 +3915,10 @@ mod refresh_tests {
             );
             page_rect(&rt, "mprop-sample")[3]
         });
-        assert_eq!(heights, [54.0, 54.0, 54.0]);
+        assert_eq!(
+            heights,
+            [Size::MEMORY_ROW, Size::MEMORY_ROW, Size::MEMORY_ROW]
+        );
         let mut narrow = memory_page_state(true);
         narrow.sidebar_open.set(false);
         narrow.memory.tab = Tab::All;
@@ -3902,7 +3926,7 @@ mod refresh_tests {
         narrow.memory.proposals = vec![sample_proposal()];
         assert_eq!(
             page_rect(&render_memory_page(narrow, 640.0), "mprop-sample")[3],
-            54.0
+            Size::MEMORY_ROW
         );
     }
 
@@ -5447,6 +5471,7 @@ mod refresh_tests {
 
         rt.update(|s, _| {
             s.memory.cursor = Some("inbox-3".into());
+            s.memory.panel = true;
             s.memory.inbox_choice = None;
         });
         rt.frame(0.0);
