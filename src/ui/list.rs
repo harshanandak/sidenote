@@ -317,6 +317,7 @@ const INLINE_META_MIN_LIST_W: f32 = 2.0 * crate::ui::kit::tokens::Size::PAGE_GUT
     + 2.0 * crate::ui::kit::tokens::Space::X10
     + MIN_TITLE_W
     + ACTION_COL_W
+    + 2.0 * crate::ui::kit::tokens::Elevation::RING_SPREAD
     + TIME_COL_W
     + PEOPLE_COL_W
     + PROJECT_COL_W
