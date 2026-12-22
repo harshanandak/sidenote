@@ -731,7 +731,7 @@ fn content(
         let (meetings_fp, tasks_fp, teams_fp, nav_fp) = home_fingerprints(s);
         let meetings_today = today_meeting_counts(&s.meetings, now);
         let future_count = s.meetings.iter().filter(|m| m.started > Some(now)).count();
-        let data_ready = s.scan_errors.is_empty();
+        let data_ready = s.launch_preview.is_none() && s.scan_errors.is_empty();
         rune::memo::memo(
             "home-cards",
             (
