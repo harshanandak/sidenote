@@ -15,6 +15,8 @@ pub(super) struct Ui {
     pub purpose: TextEdit,
     pub add: bool,
     pub picker: Option<Capture>,
+    pub error: Option<String>,
+    pub loaded: bool,
     pub note_open: bool,
     pub pending: Option<String>,
     pub editing: BTreeMap<String, TextEdit>,
@@ -25,11 +27,14 @@ pub(super) struct Ui {
 impl State {
     pub(super) fn load_notebooks(&mut self) {
         match notebook::list(&self.store.root) {
-            Ok(books) => self.annotations.notebooks.books = books,
-            Err(e) => self
-                .annotations
-                .errors
-                .push(format!("Could not load notebooks: {e}")),
+            Ok(books) => {
+                self.annotations.notebooks.books = books;
+                self.annotations.notebooks.error = None;
+                self.annotations.notebooks.loaded = true;
+            }
+            Err(e) => {
+                self.annotations.notebooks.error = Some(e.to_string());
+            }
         }
     }
     fn book(&self) -> Option<&Notebook> {
@@ -429,7 +434,17 @@ pub(super) fn list_section(s: &State, p: Palette) -> El {
             .on_press(move |s: &mut State| s.open_notebook(&id)),
         );
     }
-    if s.annotations.notebooks.books.is_empty() {
+    if let Some(error) = &s.annotations.notebooks.error {
+        let retry = crate::ui::widgets::action("Retry", p)
+            .key("notebooks-retry")
+            .on_press(|s: &mut State| s.load_notebooks());
+        items = items.child(error_state(
+            "Could not load notebooks",
+            error,
+            Some(retry),
+            p,
+        ));
+    } else if s.annotations.notebooks.loaded && s.annotations.notebooks.books.is_empty() {
         items = items.child(
             roles::SMALL
                 .wrap(
@@ -1137,5 +1152,106 @@ mod tests {
             field_label("/sections/0/figures/1/callouts/0/explanation", &value),
             "Capture 1 frame 2 mark 3 explanation"
         );
+    }
+
+    #[test]
+    fn notebook_read_error_survives_scan_keeps_cache_and_retries() {
+        use rune::{Env, Runtime, text::TextSystem};
+
+        const EMPTY_HELPER: &str = "Group captures into a notebook, then explain the whole story.";
+        const ERROR_TITLE: &str = "Could not load notebooks";
+
+        let root = tempfile::tempdir().unwrap();
+        let notebooks_dir = root.path().join("annotations/notebooks");
+        std::fs::create_dir_all(&notebooks_dir).unwrap();
+        let bad_file = notebooks_dir.join("bad.json");
+        std::fs::write(&bad_file, "{not valid json").unwrap();
+
+        let store = sidenote::core::StateStore::new(root.path().to_path_buf());
+        let mut s = State::new_in(Some(store), false);
+        s.annotations.open = true;
+        s.load_notebooks();
+
+        let mut rt = Runtime::with_text(
+            s,
+            |s, _| {
+                let p = theme::palette(false);
+                list_section(s, p)
+            },
+            (720.0, 900.0),
+            Env::default(),
+            TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+        );
+        rt.settle_all();
+        rt.frame(0.0);
+
+        let has_text = |rt: &Runtime<State>, needle: &str| {
+            rt.elements()
+                .iter()
+                .any(|el| !el.exiting && el.text.as_deref() == Some(needle))
+        };
+        let click = |rt: &mut Runtime<State>, key: &str| {
+            let (x, y) = rt.find(key).expect("retry button should exist");
+            rt.pointer_move(x, y);
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.settle_all();
+            rt.frame(0.0);
+        };
+
+        assert!(has_text(&rt, ERROR_TITLE));
+        assert!(!has_text(&rt, EMPTY_HELPER));
+        assert!(rt.find("notebooks-retry").is_some());
+
+        rt.update(|s, _| {
+            s.apply_annotations(Msg::Scanned {
+                scan: Scan::default(),
+                shortcut: None,
+                disabled: false,
+                can_record: true,
+            });
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(has_text(&rt, ERROR_TITLE));
+        assert!(rt.find("notebooks-retry").is_some());
+
+        click(&mut rt, "notebooks-retry");
+        assert!(has_text(&rt, ERROR_TITLE));
+        assert!(!has_text(&rt, EMPTY_HELPER));
+
+        std::fs::remove_file(&bad_file).unwrap();
+        click(&mut rt, "notebooks-retry");
+        assert!(!has_text(&rt, ERROR_TITLE));
+        assert!(has_text(&rt, EMPTY_HELPER));
+
+        let book = Notebook::new("Cached notebook");
+        notebook::save(root.path(), &book).unwrap();
+        rt.update(|s, _| s.load_notebooks());
+        rt.settle_all();
+        rt.frame(0.0);
+        assert_eq!(rt.state.annotations.notebooks.books.len(), 1);
+        assert!(!has_text(&rt, ERROR_TITLE));
+
+        std::fs::write(&bad_file, "{still broken").unwrap();
+        rt.update(|s, _| {
+            s.load_notebooks();
+            s.apply_annotations(Msg::Scanned {
+                scan: Scan::default(),
+                shortcut: None,
+                disabled: false,
+                can_record: true,
+            });
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+        assert_eq!(rt.state.annotations.notebooks.books.len(), 1);
+        assert!(has_text(&rt, ERROR_TITLE));
+        assert!(rt.find(&format!("notebook-row-{}", book.id)).is_some());
+
+        std::fs::remove_file(&bad_file).unwrap();
+        click(&mut rt, "notebooks-retry");
+        assert_eq!(rt.state.annotations.notebooks.books.len(), 1);
+        assert!(!has_text(&rt, ERROR_TITLE));
     }
 }
