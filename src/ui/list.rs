@@ -1606,14 +1606,14 @@ mod tests {
             ("wide open", WIDE_WIDTH, true, true, false),
             (
                 "below open threshold",
-                INLINE_META_MIN_LIST_W + super::widgets::PANE_WIDTH - 1.0,
+                INLINE_META_MIN_LIST_W + crate::ui::widgets::PANE_WIDTH - 1.0,
                 true,
                 true,
                 false,
             ),
             (
                 "at open threshold",
-                INLINE_META_MIN_LIST_W + super::widgets::PANE_WIDTH,
+                INLINE_META_MIN_LIST_W + crate::ui::widgets::PANE_WIDTH,
                 true,
                 false,
                 false,
