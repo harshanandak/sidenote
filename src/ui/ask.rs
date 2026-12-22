@@ -2957,7 +2957,7 @@ mod meeting_agent_tests {
         };
         let toggle_pos = pos("ask-toggle");
         let clear_pos = pos("ask-clear");
-        let input_pos = pos("ask-input");
+        let input_pos = pos("input");
         let options_pos = pos("ask-options");
         let more_pos = pos("ask-more-prompts");
         let hist_pos = pos("ask-history");
