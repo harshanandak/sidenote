@@ -629,7 +629,9 @@ fn person_meetings_order_is_stable_across_input_orders() {
     let h_initial = super::person_meetings(&initial, &teams, "priya nair");
     let h_refreshed = super::person_meetings(&refreshed, &teams, "priya nair");
 
-    let ids = |items: &[&core::Meeting]| items.iter().map(|m| m.id.as_str()).collect::<Vec<_>>();
+    fn ids<'a>(items: &[&'a core::Meeting]) -> Vec<&'a str> {
+        items.iter().map(|m| m.id.as_str()).collect()
+    }
     assert_eq!(ids(&h_initial), ids(&h_refreshed));
     assert_eq!(
         ids(&h_initial),
