@@ -688,22 +688,19 @@ fn explicitly_unlinked(s: &State, person: &Person) -> bool {
 }
 
 fn legacy_company<'a>(s: &'a State, person: &'a Person) -> Option<&'a core::companies::Company> {
-    if matches!(
-        super::companies::company_link(s, &person.name),
-        core::people::ResolvedName::Conflict
-    ) {
-        return None;
+    let fallback = || {
+        person
+            .company
+            .as_deref()
+            .and_then(|name| s.companies.data.find(name))
+    };
+    match super::companies::company_link_raw(s, &person.name) {
+        core::people::ResolvedName::Conflict | core::people::ResolvedName::Value(None) => None,
+        core::people::ResolvedName::Value(Some(id)) => {
+            s.companies.data.catalog.records.get(&id).or_else(fallback)
+        }
+        core::people::ResolvedName::Unset => fallback(),
     }
-    if let Some(company) = s.companies.data.company_for(&person.name) {
-        return Some(company);
-    }
-    if explicitly_unlinked(s, person) {
-        return None;
-    }
-    person
-        .company
-        .as_deref()
-        .and_then(|name| s.companies.data.find(name))
 }
 
 fn company_parts<'a>(s: &'a State, company: &'a core::companies::Company) -> (&'a str, String) {
@@ -2054,6 +2051,54 @@ mod tests {
         assert_eq!(linked_id(s, person), None);
         assert_eq!(legacy_company(s, person).map(|c| c.name.as_str()), None);
         assert_eq!(company_name(s, person), None);
+    }
+
+    #[test]
+    fn alias_link_to_legacy_only_company_shows_on_canonical_person() {
+        let mut rt = fixture(1320.0, 900.0);
+        rt.update(|s, _| {
+            s.tasks.teams = core::Teams::default();
+            s.people.affiliations = core::people::Affiliations::with_roster(
+                &s.config,
+                "| Person | Role | Aliases |\n|---|---|---|\n| Avery Reed | Engineer | Avery R |",
+            );
+            s.meetings[0].summary.people = vec!["Avery Reed".into()];
+            s.people.prefs.people_existing_meetings = Some(Default::default());
+            s.people.prefs.people_since_ms = Some(0);
+            s.companies.data.catalog.records.insert(
+                "legacy-north".into(),
+                core::companies::Company {
+                    id: "legacy-north".into(),
+                    name: "Northwind".into(),
+                    ..Default::default()
+                },
+            );
+            s.companies.data.catalog.people.insert(
+                core::people::key("Avery R"),
+                core::companies::PersonLink {
+                    explicitly_unlinked: false,
+                    company_id: Some("legacy-north".into()),
+                    email: None,
+                },
+            );
+        });
+        let s = &rt.state;
+        let roster = core::people::roster(
+            &s.meetings,
+            &s.tasks.teams,
+            &s.tasks.all,
+            &s.people.prefs,
+            &s.people.affiliations,
+        );
+        let person = roster
+            .iter()
+            .find(|person| person.name == "Avery Reed")
+            .unwrap();
+        assert_eq!(
+            legacy_company(s, person).map(|c| c.name.as_str()),
+            Some("Northwind")
+        );
+        assert_eq!(company_name(s, person), Some("Northwind"));
     }
 
     #[test]

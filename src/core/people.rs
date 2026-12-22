@@ -257,6 +257,14 @@ impl Affiliations {
                     }
                 }
             }
+            if !single {
+                for alias in &row.aliases {
+                    let alias_key = key(alias);
+                    if !row.people.contains_key(&alias_key) {
+                        kb_owners.insert(alias_key, KbOwner::Ambiguous);
+                    }
+                }
+            }
         }
         self.kb_owners = kb_owners;
         self.kb_aliases = kb_aliases;
@@ -1374,6 +1382,24 @@ mod tests {
         assert_eq!(evidence.owner_name("Avery R", &teams), "Blake Bell");
         assert_eq!(evidence.company_for("Blake Bell", &teams), None);
         assert!(!evidence.automatic("Blake Bell", &teams));
+    }
+
+    #[test]
+    fn shared_alias_with_multi_person_row_stays_ambiguous_in_both_orders() {
+        let teams = Teams::default();
+        for roster_text in [
+            "| Person | Role | Aliases |\n|---|---|---|\n| Avery Reed | Engineer | Shared A |\n| Blake Bell, Drew Day | Designer | Shared A |",
+            "| Person | Role | Aliases |\n|---|---|---|\n| Blake Bell, Drew Day | Designer | Shared A |\n| Avery Reed | Engineer | Shared A |",
+        ] {
+            let evidence = Affiliations::with_roster(&Config::default(), roster_text);
+            assert_eq!(evidence.owner_name("Shared A", &teams), "Shared A");
+            assert!(
+                !evidence
+                    .aliases_for("Avery Reed", &teams)
+                    .iter()
+                    .any(|alias| key(alias) == key("Shared A"))
+            );
+        }
     }
 
     #[test]

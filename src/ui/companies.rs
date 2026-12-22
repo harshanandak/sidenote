@@ -307,6 +307,20 @@ pub(super) fn company_link(s: &State, name: &str) -> core::people::ResolvedName<
     }
 }
 
+/// Resolves a person's raw company id across canonical and agreeing alias entries.
+pub(super) fn company_link_raw(
+    s: &State,
+    name: &str,
+) -> core::people::ResolvedName<Option<String>> {
+    match company_link_entry(s, name) {
+        core::people::ResolvedName::Unset => core::people::ResolvedName::Unset,
+        core::people::ResolvedName::Conflict => core::people::ResolvedName::Conflict,
+        core::people::ResolvedName::Value(id) => {
+            core::people::ResolvedName::Value(id.map(|link| link.raw))
+        }
+    }
+}
+
 /// Resolves a person's saved email; a canonical record wins even when empty, else agreeing non-empty aliases.
 pub(super) fn person_email(s: &State, name: &str) -> Option<String> {
     let canonical = core::people::key(&s.people.affiliations.owner_name(name, &s.tasks.teams));
