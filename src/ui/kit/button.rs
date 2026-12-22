@@ -62,7 +62,8 @@ pub(crate) fn stateful_shell(
         .hover(paint.hover)
         .press(paint.pressed)
         .press_scale(Motion::PRESS)
-        .focus_ring(2.0, 2.0, p.accent);
+        .focus_ring(2.0, 2.0, p.accent)
+        .press_on_return();
     if let Some(border) = paint.border {
         e = e.border(Elevation::RING_SPREAD, border);
     }
@@ -117,7 +118,15 @@ pub(crate) fn button_with_state(
 mod tests {
     use super::*;
     use crate::ui::theme;
-    use rune::{Cx, Env, Runtime, col, text::TextSystem};
+    use rune::{Cx, Env, Key, KeyEvent, Mods, Runtime, col, text::TextSystem};
+
+    #[derive(Default)]
+    struct Counts {
+        presses: usize,
+        window_enter: usize,
+        aria_disabled: bool,
+        with_plain_enter: bool,
+    }
 
     fn text_system() -> TextSystem {
         TextSystem::new(theme::fonts(), (theme::SANS, "Inter"))
@@ -128,6 +137,44 @@ mod tests {
         col()
             .items_start()
             .child(button("Save", ButtonVariant::Neutral, p).key("button"))
+    }
+
+    fn button_fixture(s: &Counts, _: &mut Cx<Counts>) -> El {
+        let p = theme::palette(false);
+        let mut control = button("Save", ButtonVariant::Neutral, p)
+            .key("button")
+            .aria_disabled(s.aria_disabled)
+            .on_press(|s: &mut Counts| s.presses += 1);
+        if s.with_plain_enter {
+            control = control.on_key(|s: &mut Counts, event, tx| {
+                let enter = event.key == Key::Enter && event.mods == Mods::default();
+                if enter && !tx.key_repeat() {
+                    s.presses += 1;
+                }
+                enter
+            });
+        }
+        col().items_start().child(control)
+    }
+
+    fn mount_focused(state: Counts) -> Runtime<Counts> {
+        let mut rt = Runtime::new(state, button_fixture, (180.0, 80.0), Env::default());
+        rt.on_key = Some(|s, event, _| {
+            if event.key == Key::Enter {
+                s.window_enter += 1;
+                return true;
+            }
+            false
+        });
+        rt.frame(0.0);
+        rt.update(|_, tx| tx.focus("button", true));
+        rt.frame(0.0);
+        rt
+    }
+
+    fn send_key(rt: &mut Runtime<Counts>, key: Key, mods: Mods) {
+        rt.key(KeyEvent { key, mods });
+        rt.frame(0.0);
     }
 
     #[test]
@@ -148,5 +195,69 @@ mod tests {
             .find(|e| e.text.as_deref() == Some("Save"))
             .expect("label");
         assert_eq!(text.rect[0] - element.rect[0], Space::X12);
+    }
+
+    #[test]
+    fn enter_and_space_each_activate_focused_button_once() {
+        let mut rt = mount_focused(Counts::default());
+        send_key(&mut rt, Key::Enter, Mods::default());
+        assert_eq!(rt.state.presses, 1);
+        assert_eq!(rt.state.window_enter, 0);
+        send_key(&mut rt, Key::Text(" ".into()), Mods::default());
+        assert_eq!(rt.state.presses, 2);
+        assert_eq!(rt.state.window_enter, 0);
+    }
+
+    #[test]
+    fn repeat_and_modified_enter_do_nothing() {
+        let mut rt = mount_focused(Counts::default());
+        rt.repeat_key(KeyEvent {
+            key: Key::Enter,
+            mods: Mods::default(),
+        });
+        rt.frame(0.0);
+        for mods in [
+            Mods {
+                ctrl: true,
+                ..Mods::default()
+            },
+            Mods {
+                alt: true,
+                ..Mods::default()
+            },
+            Mods {
+                shift: true,
+                ..Mods::default()
+            },
+            Mods {
+                logo: true,
+                ..Mods::default()
+            },
+        ] {
+            send_key(&mut rt, Key::Enter, mods);
+        }
+        assert_eq!(rt.state.presses, 0);
+    }
+
+    #[test]
+    fn aria_disabled_button_ignores_enter_and_blocks_window_on_key() {
+        let mut rt = mount_focused(Counts {
+            aria_disabled: true,
+            ..Counts::default()
+        });
+        send_key(&mut rt, Key::Enter, Mods::default());
+        assert_eq!(rt.state.presses, 0);
+        assert_eq!(rt.state.window_enter, 0);
+    }
+
+    #[test]
+    fn caller_plain_enter_runs_once() {
+        let mut rt = mount_focused(Counts {
+            with_plain_enter: true,
+            ..Counts::default()
+        });
+        send_key(&mut rt, Key::Enter, Mods::default());
+        assert_eq!(rt.state.presses, 1);
+        assert_eq!(rt.state.window_enter, 0);
     }
 }
