@@ -244,6 +244,52 @@ impl Affiliations {
         teams.owner_name_with_fallback(name, &self.owner_aliases)
     }
 
+    /// Returns unambiguous aliases (local Teams before knowledge base) for `name`.
+    pub fn aliases_for(&self, name: &str, teams: &Teams) -> Vec<String> {
+        let id = key(name);
+        let mut seen = BTreeSet::new();
+        let mut out = Vec::new();
+        for alias in teams
+            .teams
+            .iter()
+            .chain(self.owner_aliases.teams.iter())
+            .flat_map(|t| t.aliases.keys())
+        {
+            let alias_key = key(alias);
+            if alias_key != id
+                && seen.insert(alias_key)
+                && key(&self.owner_name(alias, teams)) == id
+            {
+                out.push(alias.clone());
+            }
+        }
+        out
+    }
+
+    /// Resolves a name-keyed value: canonical wins; otherwise use alias values if they agree.
+    pub fn resolve_by_name<T: PartialEq>(
+        &self,
+        name: &str,
+        teams: &Teams,
+        mut lookup: impl FnMut(&str) -> Option<T>,
+    ) -> Option<T> {
+        let canonical = self.owner_name(name, teams);
+        if let Some(value) = lookup(&key(&canonical)) {
+            return Some(value);
+        }
+        let mut found: Option<T> = None;
+        for alias in self.aliases_for(&canonical, teams) {
+            let Some(value) = lookup(&key(&alias)) else {
+                continue;
+            };
+            if found.as_ref().is_some_and(|first| *first != value) {
+                return None;
+            }
+            found = Some(value);
+        }
+        found
+    }
+
     fn parse_members(text: &str) -> Option<Vec<RosterRow>> {
         let mut rows = Vec::new();
         let mut columns = None;
@@ -342,12 +388,7 @@ impl Affiliations {
     }
 
     pub fn manual_side(&self, name: &str, teams: &Teams, prefs: &UiPrefs) -> Option<Side> {
-        prefs.people_sides.get(&key(name)).copied().or_else(|| {
-            prefs
-                .people_sides
-                .get(&key(&teams.owner_name(name)))
-                .copied()
-        })
+        self.resolve_by_name(name, teams, |k| prefs.people_sides.get(k).copied())
     }
 
     pub fn suggested(&self, name: &str, teams: &Teams, prefs: &UiPrefs) -> bool {
@@ -497,13 +538,7 @@ pub fn roster(
             }
             let side = affiliations.side(&name, teams, prefs);
             let person = people.entry(id).or_insert_with(|| Person {
-                aliases: teams
-                    .teams
-                    .iter()
-                    .flat_map(|t| t.aliases.iter())
-                    .filter(|(_, target)| key(target) == key(&name))
-                    .map(|(alias, _)| alias.clone())
-                    .collect(),
+                aliases: affiliations.aliases_for(&name, teams),
                 company: (side == Some(Side::OurTeam))
                     .then_some(affiliations.company.as_deref())
                     .flatten()
@@ -1095,5 +1130,85 @@ mod tests {
         let restored: UiPrefs =
             serde_json::from_slice(&serde_json::to_vec(&prefs).unwrap()).unwrap();
         assert_eq!(restored, prefs);
+    }
+
+    #[test]
+    fn knowledge_base_aliases_attach_uniquely_and_exclude_ambiguous_or_claimed() {
+        let mut input = meetings();
+        input[0] = meeting_with_people(&input[0], "kb-a", &["Avery Reed"]);
+        input.push(meeting_with_people(&input[0], "kb-b", &["Blake Bell"]));
+        input.push(meeting_with_people(&input[0], "kb-s", &["Avery Stone"]));
+        input.push(meeting_with_people(&input[0], "kb-amb", &["Shared A"]));
+        let prefs = UiPrefs {
+            people_existing_meetings: Some(BTreeSet::new()),
+            people_since_ms: Some(0),
+            ..Default::default()
+        };
+        let evidence = Affiliations::with_roster(
+            &Config::default(),
+            "| Person | Role | Aliases |\n|---|---|---|\n| Avery Reed | Engineer | A. Reed / Shared A / Local A |\n| Blake Bell | Designer | Shared A |",
+        );
+        let teams = Teams {
+            teams: vec![Team {
+                id: String::new(),
+                name: "Design".into(),
+                members: vec!["Avery Stone".into()],
+                aliases: BTreeMap::from([("Local A".into(), "Avery Stone".into())]),
+            }],
+        };
+        let people = roster(&input, &teams, &[], &prefs, &evidence);
+        let avery = people.iter().find(|p| p.name == "Avery Reed").unwrap();
+        assert_eq!(avery.aliases, vec!["a. reed".to_owned()]);
+        let blake = people.iter().find(|p| p.name == "Blake Bell").unwrap();
+        assert!(blake.aliases.is_empty());
+        let stone = people.iter().find(|p| p.name == "Avery Stone").unwrap();
+        assert_eq!(stone.aliases, vec!["Local A".to_owned()]);
+        let shared = people.iter().find(|p| p.name == "Shared A").unwrap();
+        assert!(shared.aliases.is_empty());
+    }
+
+    #[test]
+    fn manual_side_preserves_alias_choices_with_canonical_precedence() {
+        let mut input = meetings();
+        input[0] = meeting_with_people(&input[0], "side-a", &["Avery Reed"]);
+        let evidence = Affiliations::with_roster(
+            &Config::default(),
+            "| Person | Role | Aliases |\n|---|---|---|\n| Avery Reed | Engineer | Avery R / A. Reed |",
+        );
+        let teams = Teams::default();
+        let mut prefs = UiPrefs {
+            people_existing_meetings: Some(BTreeSet::new()),
+            people_since_ms: Some(0),
+            ..Default::default()
+        };
+        prefs.people_sides.insert(key("Avery R"), Side::External);
+        let before = prefs.clone();
+        let people = roster(&input, &teams, &[], &prefs, &evidence);
+        assert_eq!(people[0].side, Some(Side::External));
+        assert!(people[0].manual_side);
+        assert_eq!(prefs, before);
+
+        prefs.people_sides.insert(key("A. Reed"), Side::OurTeam);
+        let people = roster(&input, &teams, &[], &prefs, &evidence);
+        assert_eq!(evidence.manual_side("Avery Reed", &teams, &prefs), None);
+        assert_eq!(people[0].side, Some(Side::OurTeam));
+        assert!(!people[0].manual_side);
+
+        prefs.people_sides.insert(key("Avery Reed"), Side::External);
+        let before = prefs.clone();
+        let people = roster(&input, &teams, &[], &prefs, &evidence);
+        assert_eq!(
+            evidence.manual_side("Avery Reed", &teams, &prefs),
+            Some(Side::External)
+        );
+        assert_eq!(people[0].side, Some(Side::External));
+        assert!(people[0].manual_side);
+        assert_eq!(prefs, before);
+
+        prefs.people_sides.insert(key("Avery Reed"), Side::OurTeam);
+        assert_eq!(
+            evidence.manual_side("Avery Reed", &teams, &prefs),
+            Some(Side::OurTeam)
+        );
     }
 }

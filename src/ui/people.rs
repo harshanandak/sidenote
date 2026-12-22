@@ -667,15 +667,18 @@ pub fn person_row(
 }
 
 fn linked_id(s: &State, person: &Person) -> Option<String> {
-    let id = s
-        .companies
-        .data
-        .catalog
-        .people
-        .get(&core::people::key(&person.name))?
-        .company_id
-        .as_ref()?;
-    Some(s.orgs.resolve_org_id(id).0)
+    s.people
+        .affiliations
+        .resolve_by_name(&person.name, &s.tasks.teams, |k| {
+            let link = s.companies.data.catalog.people.get(k)?;
+            (link.explicitly_unlinked || link.company_id.is_some()).then(|| {
+                link.company_id
+                    .as_deref()
+                    .filter(|_| !link.explicitly_unlinked)
+                    .map(|id| s.orgs.resolve_org_id(id).0)
+            })
+        })
+        .flatten()
 }
 
 fn person_company_parts<'a>(s: &'a State, person: &'a Person) -> Option<(&'a str, String)> {
@@ -1852,6 +1855,82 @@ mod tests {
         );
         assert!(rt.find("person-avery reed").is_some());
         assert!(rt.find("person-avery r").is_none());
+    }
+
+    #[test]
+    fn knowledge_base_alias_search_finds_person_and_keeps_alias_company_link() {
+        let mut rt = fixture(1320.0, 900.0);
+        rt.update(|s, _| {
+            s.tasks.teams = core::Teams::default();
+            s.people.affiliations = core::people::Affiliations::with_roster(
+                &s.config,
+                "| Person | Role | Aliases |\n|---|---|---|\n| Avery Reed | Engineer | Avery R / A. Reed |",
+            );
+            s.meetings[0].summary.people = vec!["Avery Reed".into()];
+            s.meetings[1].summary.people = vec!["A. Reed".into()];
+            s.people.prefs.people_existing_meetings = Some(Default::default());
+            s.people.prefs.people_since_ms = Some(0);
+            s.companies.data.catalog.records.insert(
+                "north".into(),
+                core::companies::Company {
+                    id: "north".into(),
+                    name: "Northwind".into(),
+                    ..Default::default()
+                },
+            );
+            s.companies.data.catalog.records.insert(
+                "south".into(),
+                core::companies::Company {
+                    id: "south".into(),
+                    name: "Southwind".into(),
+                    ..Default::default()
+                },
+            );
+            s.companies.data.catalog.people.insert(
+                core::people::key("Avery R"),
+                core::companies::PersonLink {
+                    explicitly_unlinked: false,
+                    company_id: Some("north".into()),
+                    email: None,
+                },
+            );
+        });
+        let s = &rt.state;
+        let roster = core::people::roster(
+            &s.meetings,
+            &s.tasks.teams,
+            &s.tasks.all,
+            &s.people.prefs,
+            &s.people.affiliations,
+        );
+        let found = filtered_people(s, &roster, EVERYONE, "a. reed");
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].name, "Avery Reed");
+        assert_eq!(linked_id(s, found[0]).as_deref(), Some("north"));
+
+        rt.update(|s, _| {
+            s.companies.data.catalog.people.insert(
+                core::people::key("A. Reed"),
+                core::companies::PersonLink {
+                    explicitly_unlinked: false,
+                    company_id: Some("south".into()),
+                    email: None,
+                },
+            );
+        });
+        assert_eq!(linked_id(&rt.state, found[0]), None);
+
+        rt.update(|s, _| {
+            s.companies.data.catalog.people.insert(
+                core::people::key("Avery Reed"),
+                core::companies::PersonLink {
+                    explicitly_unlinked: true,
+                    company_id: None,
+                    email: None,
+                },
+            );
+        });
+        assert_eq!(linked_id(&rt.state, found[0]), None);
     }
 
     #[test]

@@ -402,6 +402,25 @@ impl CompanyData<'_> {
         )
     }
 }
+fn resolved_company_for<'a>(
+    companies: &'a Companies,
+    affiliations: &people::Affiliations,
+    teams: &Teams,
+    name: &str,
+) -> Option<&'a Company> {
+    let id = affiliations
+        .resolve_by_name(name, teams, |k| {
+            let link = companies.catalog.people.get(k)?;
+            (link.explicitly_unlinked || link.company_id.is_some()).then(|| {
+                link.company_id
+                    .as_deref()
+                    .filter(|_| !link.explicitly_unlinked)
+            })
+        })
+        .flatten()?;
+    companies.catalog.records.get(id)
+}
+
 pub fn query<'a>(
     id: &str,
     companies: &Companies,
@@ -414,7 +433,10 @@ pub fn query<'a>(
     let roster = people::roster(meetings, teams, tasks, prefs, affiliations);
     let people: Vec<_> = roster
         .iter()
-        .filter(|p| companies.company_for(&p.name).is_some_and(|c| c.id == id))
+        .filter(|p| {
+            resolved_company_for(companies, affiliations, teams, &p.name)
+                .is_some_and(|c| c.id == id)
+        })
         .map(|p| people::key(&p.name))
         .collect();
     let mut found: Vec<_> = meetings
