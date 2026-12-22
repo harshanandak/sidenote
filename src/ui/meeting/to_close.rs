@@ -41,7 +41,7 @@ pub(super) fn pending<'a>(s: &'a State, meeting_id: &str) -> Vec<&'a PendingProp
 
 pub(super) fn needs_memory_review(s: &State, pp: &PendingProposal) -> bool {
     !s.memory.migrated
-        || pp.proposal.op == ProposalOp::Supersede
+        || matches!(pp.proposal.op, ProposalOp::Supersede | ProposalOp::Retire)
         || (pp.can_rewrite() && pp.comment.is_some())
 }
 
@@ -599,6 +599,30 @@ mod tests {
                 .map(|p| p.status),
             Some(ProposalStatus::Pending)
         );
+    }
+
+    #[test]
+    fn retire_proposal_opens_memory_without_removing_the_saved_item() {
+        let root = tempfile::tempdir().unwrap();
+        write_fixture_meeting(root.path(), "meet-1", false);
+        let mut retire = sample_proposal("r1", "meet-1", "Old pilot date", ProposalOp::Retire);
+        retire.proposal.target_id = Some("saved-record".into());
+        let (store, saved) = write_memory_file(root.path(), vec![retire]);
+
+        let mut rt = open_meeting_rt(
+            root.path(),
+            "meet-1",
+            (1280.0, 820.0),
+            false,
+            saved.proposals,
+        );
+        press_key(&mut rt, "meeting-to-close-accept-r1");
+        assert!(rt.state.on_memory());
+        assert_eq!(rt.state.memory.tab, memory::Tab::Review);
+        assert_eq!(rt.state.memory.cursor.as_deref(), Some("r1"));
+        let loaded = store.load().unwrap();
+        assert_eq!(loaded.proposals.len(), 1);
+        assert_eq!(loaded.proposals[0].status, ProposalStatus::Pending);
     }
 
     #[test]
