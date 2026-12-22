@@ -2704,11 +2704,13 @@ def run_suite(args: argparse.Namespace) -> dict[str, Any]:
                         {"t": 0.2, "type": "tap", "key": "nav-meetings"},
                         {"t": 0.5, "type": "tap", "key": result_key},
                         {"t": 0.8, "type": "tap", "key": "notes-inspector-open"},
-                        {"t": 1.1, "type": "tap", "key": "segment1"},
                         {"t": 1.6, "type": "mark", "name": "end"},
                     ],
                     ("personal-open",),
                     ("Add notes",),
+                    # A meeting without personal notes hides the Your notes tab and
+                    # offers Add notes on Summary (#1613).
+                    ("segment1",),
                 )
             coverage["notes_crud"] = {
                 "kind": "headless",
@@ -2908,7 +2910,7 @@ def run_suite(args: argparse.Namespace) -> dict[str, Any]:
                 ("QA Org",),
                 ("company-editor",),
             )
-            dynamic_step(
+            company_restart = dynamic_step(
                 "13_company_restart",
                 [
                     {"t": 0.2, "type": "tap", "key": "nav-people"},
@@ -2918,6 +2920,62 @@ def run_suite(args: argparse.Namespace) -> dict[str, Any]:
                 ],
                 (),
                 ("QA Org",),
+            )
+            company_rows = [
+                el.get("key")
+                for el in find_keys_prefix(company_restart or {}, "company-org-")
+                if is_live_element(el)
+            ]
+            if company_rows:
+                def validate_breadcrumb_external(tree: dict[str, Any], artifacts: dict[str, str]) -> None:
+                    tab = find_key(tree, "settings-tab-1")
+                    if tab is None or tab.get("itemSelected") is not True:
+                        raise QaFailure(
+                            "13_company_breadcrumb",
+                            "company breadcrumb did not return to the External tab (#892)",
+                            artifacts=artifacts,
+                        )
+
+                # Company detail -> People breadcrumb must land on the External tab (#892).
+                dynamic_step(
+                    "13_company_breadcrumb",
+                    [
+                        {"t": 0.2, "type": "tap", "key": "nav-people"},
+                        {"t": 0.5, "type": "tap", "key": "settings-tab-1"},
+                        {"t": 0.8, "type": "tap", "key": "people-companies"},
+                        {"t": 1.3, "type": "tap", "key": company_rows[0]},
+                        {"t": 1.9, "type": "tap", "key": "company-breadcrumb-parent"},
+                        {"t": 2.6, "type": "mark", "name": "end"},
+                    ],
+                    ("people-pane", "settings-tab-1"),
+                    validate=validate_breadcrumb_external,
+                )
+            else:
+                coverage["company_breadcrumb"] = "no live company row after restart"
+
+            def validate_people_totals(tree: dict[str, Any], artifacts: dict[str, str]) -> None:
+                headers = [
+                    element_text(el)
+                    for el in elements_list(tree)
+                    if is_live_element(el) and re.match(r"^\d+ (person|people)\b.*·", element_text(el))
+                ]
+                if not any(text.startswith("0 people") for text in headers):
+                    raise QaFailure(
+                        "13_people_search_totals",
+                        f"people header totals ignore the search filter (#893): {headers!r}",
+                        artifacts=artifacts,
+                    )
+
+            dynamic_step(
+                "13_people_search_totals",
+                [
+                    {"t": 0.2, "type": "tap", "key": "nav-people"},
+                    {"t": 0.5, "type": "tap", "key": "people-search"},
+                    {"t": 0.7, "paste": MISS_QUERY_DEFAULT},
+                    {"t": 1.2, "type": "mark", "name": "end"},
+                ],
+                ("people-clear-search",),
+                validate=validate_people_totals,
             )
 
             dynamic_step(
