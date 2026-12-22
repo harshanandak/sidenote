@@ -386,9 +386,10 @@ fn nav_item_gallery(s: &State, dark: bool, p: Palette) -> El {
         .items_start()
         .child(
             col()
+                .h_full()
                 .gap(roles::META_GAP)
                 .child(roles::GROUP.wrap("Rest, hover target and selected", p.soft))
-                .child(wide),
+                .child(col().grow(1.0).min_h(Space::X0).child(wide)),
         )
         .child(
             col()
