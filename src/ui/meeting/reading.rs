@@ -5592,6 +5592,13 @@ mod tests {
                 });
                 rt.settle_all();
                 rt.frame(0.0);
+                assert!(
+                    rt.state.can_start_annotation(),
+                    "width={width} dark={dark} on={} busy={} status={:?}",
+                    rt.state.config.features.annotations,
+                    rt.state.annotation_record_busy(),
+                    rt.state.hex.status.as_ref().map(Result::is_ok)
+                );
                 let mark = element(&rt, "meeting-mark-screen");
                 assert_eq!(mark.label.as_deref(), Some("Mark the screen"));
                 assert_eq!(mark.help.as_deref(), Some("Mark the screen"));

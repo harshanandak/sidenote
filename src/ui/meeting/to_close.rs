@@ -279,7 +279,7 @@ pub(super) fn section(s: &State, m: &Meeting, panel: bool, p: Palette) -> Option
         container = container.child(
             pressable(
                 roles::META
-                    .line(format!("{more} more"), p.link.unwrap_or(p.accent))
+                    .line(format!("{more} more"), p.link.unwrap_or(p.ink))
                     .key("meeting-to-close-more-label"),
             )
             .key(MORE_KEY)
@@ -402,6 +402,9 @@ mod tests {
         panel_open: bool,
         proposals: Vec<PendingProposal>,
     ) -> Runtime<State> {
+        if !root.join("memory/records.json").exists() {
+            write_memory_file(root, proposals.clone());
+        }
         let mut state = State::new_in(Some(core::StateStore::new(root.to_owned())), false);
         state.go_home();
         state.config.features.memory = true;
@@ -421,8 +424,7 @@ mod tests {
         rt.on_key = Some(crate::ui::on_key);
         rt.poll = Some(crate::ui::poll);
         rt.frame(0.0);
-        rt.settle_all();
-        rt.frame(0.0);
+        settle_workers(&mut rt);
         rt
     }
 
@@ -543,12 +545,35 @@ mod tests {
             saved.proposals,
         );
         press_key(&mut rt, "meeting-to-close-accept-p1");
+        assert!(
+            rt.state.memory.errors.is_empty() && rt.state.memory.notice.is_none(),
+            "accept failed: {:?} {:?}",
+            rt.state.memory.errors,
+            rt.state.memory.notice
+        );
         rt.update(|_, tx| assert_eq!(tx.focused(), Some("meeting-to-close-accept-p2")));
         settle_workers(&mut rt);
         let after_accept = store.load().unwrap();
-        assert!(after_accept.records.iter().any(|r| {
-            r.status == RecordStatus::Active && r.text.as_deref() == Some("Confirm pilot end")
-        }));
+        assert!(
+            after_accept.records.iter().any(|r| {
+                r.status == RecordStatus::Active && r.text.as_deref() == Some("Confirm pilot end")
+            }),
+            "store={:?} root={:?} busy={} pending={:?} saved={:?}",
+            rt.state.store.root,
+            root.path(),
+            rt.state.memory.bulk_busy,
+            rt.state
+                .memory
+                .proposals
+                .iter()
+                .map(|p| (&p.proposal.id, p.status))
+                .collect::<Vec<_>>(),
+            after_accept
+                .proposals
+                .iter()
+                .map(|p| (&p.proposal.id, p.status))
+                .collect::<Vec<_>>()
+        );
         assert_eq!(
             after_accept
                 .proposals
