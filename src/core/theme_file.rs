@@ -101,7 +101,7 @@ fn format_hex(rgb: [u8; 3]) -> String {
 
 fn parse_hex(text: &str) -> Option<[u8; 3]> {
     let hex = text.strip_prefix('#')?;
-    if hex.len() != 6 || !hex.is_ascii() {
+    if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
     let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
@@ -281,7 +281,7 @@ mod tests {
 
     #[test]
     fn refuses_each_bad_or_untrusted_file_with_plain_sentence() {
-        let cases: [(&[u8], ThemeFileError); 9] = [
+        let cases: [(&[u8], ThemeFileError); 10] = [
             (
                 b"{\"format\":\"other\",\"version\":1,\"light\":{\"base\":\"olive\"}}",
                 ThemeFileError::WrongFormat,
@@ -304,6 +304,10 @@ mod tests {
             ),
             (
                 b"{\"format\":\"sidenote.theme\",\"version\":1,\"light\":{\"base\":\"olive\",\"colors\":{\"accent\":\"#12345\"}}}",
+                ThemeFileError::BadColour,
+            ),
+            (
+                b"{\"format\":\"sidenote.theme\",\"version\":1,\"light\":{\"base\":\"olive\",\"colors\":{\"accent\":\"#+1+2+3\"}}}",
                 ThemeFileError::BadColour,
             ),
             (
