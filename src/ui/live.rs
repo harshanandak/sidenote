@@ -2006,7 +2006,6 @@ fn live_transcript(s: &State, live: &Live, p: Palette) -> El {
 /// Reads everything it needs from `s` before locking the feed: the meeting's state locks it too.
 fn transcript_section(s: &State, live: &Live, p: Palette) -> El {
     let region_height = transcript_height(s);
-    let meeting_scoped = s.ask_current_live() || s.ask_meeting_id().is_some();
     let stopped = live.phase == Phase::Making || s.hex_stop_pending();
     let mut feed = live.feed.lock().unwrap_or_else(|e| e.into_inner());
     let (kind, region_label, content) = if let Some(error) = &live.transcript_error {
@@ -2135,11 +2134,7 @@ fn transcript_section(s: &State, live: &Live, p: Palette) -> El {
     if kind == TranscriptBody::Rows {
         let (words, speakers, minutes) = transcript_stats(&mut feed, live.recording_id);
         surface
-            .child(meeting::transcript_intro(
-                (words, speakers, minutes),
-                meeting_scoped,
-                p,
-            ))
+            .child(meeting::transcript_intro((words, speakers, minutes), p))
             .child(body)
     } else {
         surface.child(body)
@@ -2881,14 +2876,14 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
                 || s.ask_settings.scope_open
                 || s.runner_open))
     {
-        pane = pane.child(bar(s, k, p, layer).pr(meeting_frame.rail_slot()));
+        pane = pane.child(bar(s, k, p, layer).pr(meeting_frame.rail_slot(false)));
         if let Some(pill) = generate_pill(s, p) {
             pane = pane.child(
                 col()
                     .key("live-generate-pill")
                     .pin(Some(0.0), None, Some(0.0), Some(0.0))
                     .items_center()
-                    .pr(meeting_frame.rail_slot())
+                    .pr(meeting_frame.rail_slot(false))
                     .pb(GENERATE_BOTTOM)
                     .child(pill),
             );
@@ -4073,5 +4068,5 @@ pub(super) fn paused_live_id(s: &State) -> Option<String> {
 }
 pub(super) use recording_control::{
     RecordingStatus, generate_pill, generate_pill_in_stack, generate_pill_shown,
-    live_ask_bar_mounted, live_status_line, parts_control, recording_note, status as parts_status,
+    live_ask_bar_mounted, live_status_line, parts_control, status as parts_status,
 };
