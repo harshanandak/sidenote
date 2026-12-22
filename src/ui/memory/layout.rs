@@ -295,6 +295,7 @@ pub(super) fn toolbar(
                     p,
                 )
                 .key(format!("memory-view-{key_name}"))
+                .role("tab")
                 .label(text_label)
                 .checked(selected)
                 .position_in_set(index + 1, two_tabs.len())

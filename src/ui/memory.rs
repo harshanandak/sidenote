@@ -3686,7 +3686,7 @@ mod refresh_tests {
         const ERROR: &str = "Reopen Memory or Diary to try again.";
         for (tab, empty, row_key) in [
             (Tab::All, "No memories saved yet", "mrow-sample"),
-            (Tab::Review, "All caught up", "memory-deck-card"),
+            (Tab::Review, "All caught up", "mprop-sample"),
         ] {
             let mut state = memory_page_state(true);
             state.memory.tab = tab;
@@ -4239,6 +4239,9 @@ mod refresh_tests {
         seed_memory(root.path(), &file);
         let mut rt = open_memory_fixture(root.path());
         press_memory_button(&mut rt, "memory-view-Pending");
+        rt.update(|s, _| s.set_memory_layout(layout::LayoutChoice::Deck));
+        rt.settle_all();
+        rt.frame(0.0);
         let sheet = page_rect(&rt, "memory-deck-sheet-1");
         let accept_rest = page_rect(&rt, "memory-deck-accept-rest");
         assert!(accept_rest[1] >= sheet[1] + sheet[3]);
@@ -4416,6 +4419,7 @@ mod refresh_tests {
     #[test]
     fn pending_deck_groups_waiting_proposals_by_note() {
         let mut state = memory_page_state(true);
+        state.memory.layout_choice = layout::LayoutChoice::Deck;
         state.memory.tab = Tab::Review;
         state.memory.proposals = [
             ("first", "First synthetic fact", "note-a@00:10"),
@@ -4497,6 +4501,7 @@ mod refresh_tests {
     #[test]
     fn pending_deck_orders_notes_by_date_and_keyboard_follows_the_queue() {
         let mut state = memory_page_state(true);
+        state.memory.layout_choice = layout::LayoutChoice::Deck;
         state.memory.tab = Tab::Review;
         state.meetings = vec![
             synthetic_meeting("note-old", "Old note", "2026-11-01T10:00:00Z"),
@@ -4530,6 +4535,7 @@ mod refresh_tests {
     #[test]
     fn review_deck_uses_choice_labels_and_warn_comparison() {
         let mut state = memory_page_state(true);
+        state.memory.layout_choice = layout::LayoutChoice::Deck;
         state.memory.tab = Tab::Conflicts;
         let mut remembered = synthetic_record("remembered", RecordType::Decision, "Workshop");
         remembered.text = Some("the old wording".into());
@@ -4562,6 +4568,7 @@ mod refresh_tests {
     #[test]
     fn deck_marks_an_untimed_source_unclear() {
         let mut state = memory_page_state(true);
+        state.memory.layout_choice = layout::LayoutChoice::Deck;
         state.memory.tab = Tab::Review;
         state.meetings = vec![synthetic_meeting(
             "note-a",
@@ -4577,6 +4584,7 @@ mod refresh_tests {
     #[test]
     fn deck_names_the_kb_revision_behind_a_suggestion() {
         let mut state = memory_page_state(true);
+        state.memory.layout_choice = layout::LayoutChoice::Deck;
         state.memory.tab = Tab::Review;
         let mut pp = noted_proposal("sample", "note-a", "Documented fact");
         pp.proposal.sources.push(MemorySource::Kb {
@@ -4592,6 +4600,7 @@ mod refresh_tests {
     fn deck_sheet_count_follows_waiting_items() {
         for (items, first, second) in [(1, false, false), (2, true, false), (3, true, true)] {
             let mut state = memory_page_state(true);
+            state.memory.layout_choice = layout::LayoutChoice::Deck;
             state.memory.tab = Tab::Review;
             state.memory.proposals = (0..items)
                 .map(|n| noted_proposal(&format!("item-{n}"), "note-a", "Synthetic fact"))
@@ -4622,6 +4631,7 @@ mod refresh_tests {
     #[test]
     fn narrow_deck_stays_inside_the_page() {
         let mut state = memory_page_state(true);
+        state.memory.layout_choice = layout::LayoutChoice::Deck;
         state.memory.tab = Tab::Review;
         state.memory.proposals = vec![
             noted_proposal("sample", "note-a", "Narrow synthetic fact"),
@@ -4738,7 +4748,7 @@ mod refresh_tests {
     }
 
     fn type_proposal_comment(rt: &mut Runtime<State>, id: &str, text: &str) {
-        if rt.state.memory.tab == Tab::Review {
+        if rt.state.memory.tab == Tab::Review && layout::shows_deck(&rt.state.memory) {
             press_memory_button(rt, "memory-deck-Edit");
             assert_eq!(rt.state.memory.comment_for.as_deref(), Some(id));
         } else {
@@ -4967,6 +4977,7 @@ mod refresh_tests {
         let root = tempfile::tempdir().unwrap();
         let mut state = memory_page_state(true);
         state.store.root = root.path().to_owned();
+        state.memory.layout_choice = layout::LayoutChoice::Deck;
         state.memory.tab = Tab::Review;
         state.memory.snapshot_loaded = true;
         state.memory.meeting = Some("synthetic-workshop".into());
@@ -5249,6 +5260,8 @@ mod refresh_tests {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
         let mut file = migrated_snapshot().file.file;
+        let target = synthetic_record("inbox-target", RecordType::Decision, "Workshop");
+        file.records.push(target.clone());
         let mut p1 = sample_proposal();
         p1.proposal.id = "inbox-1".into();
         p1.proposal.text = "First inbox decision.".into();
@@ -5259,8 +5272,8 @@ mod refresh_tests {
         p3.proposal.id = "inbox-3".into();
         p3.proposal.text = "Third inbox decision.".into();
         p3.proposal.op = ProposalOp::Supersede;
-        p3.proposal.target_id = Some(file.records[0].id.clone());
-        p3.proposal.target_updated_at = Some(file.records[0].updated_at.clone());
+        p3.proposal.target_id = Some(target.id.clone());
+        p3.proposal.target_updated_at = Some(target.updated_at.clone());
         file.proposals = vec![p1, p2, p3];
         let _store = seed_memory(root, &file);
 
@@ -5427,17 +5440,18 @@ mod refresh_tests {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
         let mut file = migrated_snapshot().file.file;
+        let rec_a = synthetic_record("rec-a", RecordType::Decision, "Workshop");
         let second_record = MemoryRecord {
             id: "rec-b".into(),
             text: Some("Original claim B.".into()),
-            ..file.records[0].clone()
+            ..rec_a.clone()
         };
-        file.records.push(second_record.clone());
+        file.records = vec![rec_a.clone(), second_record.clone()];
         let mut a = sample_proposal();
         a.proposal.id = "prop-a".into();
         a.proposal.op = ProposalOp::Supersede;
-        a.proposal.target_id = Some(file.records[0].id.clone());
-        a.proposal.target_updated_at = Some(file.records[0].updated_at.clone());
+        a.proposal.target_id = Some(rec_a.id.clone());
+        a.proposal.target_updated_at = Some(rec_a.updated_at.clone());
         let mut b = sample_proposal();
         b.proposal.id = "prop-b".into();
         b.proposal.op = ProposalOp::Supersede;
@@ -5606,13 +5620,15 @@ mod refresh_tests {
 
         let temp_plain = tempfile::tempdir().unwrap();
         let mut file = migrated_snapshot().file.file;
-        file.records[0].text = Some(SAVED.into());
+        let mut base = synthetic_record("sup-base", RecordType::Decision, "Workshop");
+        base.text = Some(SAVED.into());
+        file.records.push(base.clone());
         let mut plain = sample_proposal();
         plain.proposal.id = "sup-plain".into();
         plain.proposal.op = ProposalOp::Supersede;
         plain.proposal.text = "New workshop wording.".into();
-        plain.proposal.target_id = Some(file.records[0].id.clone());
-        plain.proposal.target_updated_at = Some(file.records[0].updated_at.clone());
+        plain.proposal.target_id = Some(base.id.clone());
+        plain.proposal.target_updated_at = Some(base.updated_at.clone());
         file.proposals = vec![plain];
         seed_memory(temp_plain.path(), &file);
         let mut rt = open_memory_fixture(temp_plain.path());
@@ -5627,13 +5643,15 @@ mod refresh_tests {
 
         let temp_rw = tempfile::tempdir().unwrap();
         let mut file = migrated_snapshot().file.file;
-        file.records[0].text = Some(SAVED.into());
+        let mut base = synthetic_record("sup-rw-base", RecordType::Decision, "Workshop");
+        base.text = Some(SAVED.into());
+        file.records.push(base.clone());
         let mut rw = sample_proposal();
         rw.proposal.id = "sup-rw".into();
         rw.proposal.op = ProposalOp::Supersede;
         rw.proposal.text = "Original update wording.".into();
-        rw.proposal.target_id = Some(file.records[0].id.clone());
-        rw.proposal.target_updated_at = Some(file.records[0].updated_at.clone());
+        rw.proposal.target_id = Some(base.id.clone());
+        rw.proposal.target_updated_at = Some(base.updated_at.clone());
         rw.comment = Some("Shorten it".into());
         file.proposals = vec![rw.clone()];
         let store = seed_memory(temp_rw.path(), &file);
@@ -5726,10 +5744,12 @@ mod refresh_tests {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
         let mut file = migrated_snapshot().file.file;
+        let stale_target = synthetic_record("stale-target", RecordType::Decision, "Workshop");
+        file.records.push(stale_target.clone());
         let mut stale = sample_proposal();
         stale.proposal.id = "stale-1".into();
         stale.proposal.op = ProposalOp::Supersede;
-        stale.proposal.target_id = Some(file.records[0].id.clone());
+        stale.proposal.target_id = Some(stale_target.id);
         stale.proposal.target_updated_at = Some("2020-01-01T00:00:00Z".into());
         file.proposals = vec![stale];
         let _store = seed_memory(root, &file);
@@ -5775,12 +5795,13 @@ mod refresh_tests {
                     pp
                 })
                 .collect();
+            let base_rec = synthetic_record("scroll-base", RecordType::Decision, "Workshop");
             s.memory.records = (1..=40)
                 .map(|i| MemoryRecord {
                     id: format!("r-{i}"),
                     text: Some(format!("Kept memory {i}")),
                     status: RecordStatus::Active,
-                    ..migrated_snapshot().file.file.records[0].clone()
+                    ..base_rec.clone()
                 })
                 .collect();
             s
@@ -5818,12 +5839,14 @@ mod refresh_tests {
     fn inbox_keys_work_on_all_tab_and_ignore_filtered_out() {
         let temp = tempfile::tempdir().unwrap();
         let mut file = migrated_snapshot().file.file;
+        let all_target = synthetic_record("all-target", RecordType::Decision, "Workshop");
+        file.records.push(all_target.clone());
         let mut vis = sample_proposal();
         vis.proposal.id = "all-vis".into();
         vis.proposal.op = ProposalOp::Supersede;
         vis.proposal.record_type = RecordType::Decision;
-        vis.proposal.target_id = Some(file.records[0].id.clone());
-        vis.proposal.target_updated_at = Some(file.records[0].updated_at.clone());
+        vis.proposal.target_id = Some(all_target.id.clone());
+        vis.proposal.target_updated_at = Some(all_target.updated_at.clone());
         let mut hidden = sample_proposal();
         hidden.proposal.id = "all-hidden".into();
         hidden.proposal.record_type = RecordType::Person;
