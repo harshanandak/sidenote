@@ -1494,6 +1494,114 @@ fn failed_redo_keeps_original_summary_and_overrides() {
     assert_eq!(state(&root.0), JobState::BadOutput);
 }
 
+fn write_two_row_redo_capture(folder: &Path) -> (String, String) {
+    let first_text = format!("first synthetic capture {}", vec!["word"; 25].join(" "));
+    let second_text = "second synthetic capture marker";
+    let first =
+        serde_json::json!({"start_ms":1000,"end_ms":2000,"source":"microphone","text":first_text});
+    let second =
+        serde_json::json!({"start_ms":2000,"end_ms":3000,"source":"system","text":second_text});
+    fs::write(
+        folder.join("transcript.ndjson"),
+        format!("{first}\n{second}\n"),
+    )
+    .unwrap();
+    (first_text, second_text.into())
+}
+
+#[test]
+fn redo_defers_when_capture_is_cut_after_classification() {
+    let root = Temp::new();
+    let folder = meeting(&root.0, PRIVATE);
+    write_two_row_redo_capture(&folder);
+    fs::write(folder.join("english-summary.json"), summary()).unwrap();
+    let s = settings_fixture();
+    enqueue(&root.0, &s, Some(Request::RedoTasks));
+    let transcript = folder.join("transcript.ndjson");
+    queue::AFTER_JOB_INPUT.set(Some(Box::new(move || {
+        let bytes = fs::read(&transcript).unwrap();
+        let second_row = bytes.iter().position(|byte| *byte == b'\n').unwrap() + 1;
+        let cut = second_row + (bytes.len() - second_row) / 2;
+        fs::write(&transcript, &bytes[..cut]).unwrap();
+    })));
+    let mut fake = Fake::new(vec![
+        Ok(serde_json::json!({"todo":[{"title":"Synthetic redo task"}]}).to_string()),
+        Ok(sorted()),
+    ]);
+    drain(&root.0, &s, &mut fake);
+    assert!(
+        fake.calls.is_empty(),
+        "cut capture reached the helper prompt: {:?}",
+        fake.calls
+    );
+    let job = queue::read(&root.0, ID).unwrap().unwrap();
+    assert_eq!(job.state, JobState::Queued);
+}
+
+#[test]
+fn redo_uses_unchanged_capture_with_all_rows() {
+    let root = Temp::new();
+    let folder = meeting(&root.0, PRIVATE);
+    let (first_text, second_text) = write_two_row_redo_capture(&folder);
+    fs::write(folder.join("english-summary.json"), summary()).unwrap();
+    let s = settings_fixture();
+    enqueue(&root.0, &s, Some(Request::RedoTasks));
+    let mut fake = Fake::new(vec![
+        Ok(serde_json::json!({"todo":[{"title":"Synthetic redo task"}]}).to_string()),
+        Ok(sorted()),
+    ]);
+    drain(&root.0, &s, &mut fake);
+    assert!(matches!(
+        state(&root.0),
+        JobState::Done {
+            tasks_failed: false,
+            ..
+        }
+    ));
+    assert_eq!(fake.calls.len(), 2);
+    assert!(fake.calls[0].0.contains(&first_text));
+    assert!(fake.calls[0].0.contains(&second_text));
+}
+
+#[test]
+fn kept_short_original_does_not_block_the_job_behind_it() {
+    let root = Temp::new();
+    let folder = meeting(&root.0, PRIVATE);
+    let second_id = "1793946600001-123";
+    let second = root.0.join("meetings").join(second_id);
+    fs::create_dir_all(&second).unwrap();
+    for name in ["manifest.json", "transcript.ndjson", "quick-title.json"] {
+        fs::copy(folder.join(name), second.join(name)).unwrap();
+    }
+    fs::write(
+        folder.join("transcript.ndjson"),
+        serde_json::json!({"start_ms":1000,"end_ms":2000,"source":"microphone","text":"kept short synthetic capture"}).to_string(),
+    )
+    .unwrap();
+    crate::core::recording_guard::keep_in(&root.0, ID).unwrap();
+    let s = settings_fixture();
+    enqueue(&root.0, &s, None);
+    queue::enqueue_in(&root.0, &root.0.join("meetings"), second_id, None, &s).unwrap();
+    let mut fake = Fake::new(vec![
+        Ok(summary()),
+        Ok(sorted()),
+        Ok(summary()),
+        Ok(sorted()),
+    ]);
+    drain(&root.0, &s, &mut fake);
+    assert_eq!(fake.calls.len(), 4);
+    assert!(fake.calls[0].0.contains("kept short synthetic capture"));
+    for id in [ID, second_id] {
+        assert!(matches!(
+            queue::read(&root.0, id).unwrap().unwrap().state,
+            JobState::Done {
+                tasks_failed: false,
+                ..
+            }
+        ));
+    }
+}
+
 #[test]
 fn redo_uses_existing_english_transcript_without_rewriting_it() {
     let root = Temp::new();

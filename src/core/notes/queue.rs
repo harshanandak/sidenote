@@ -247,6 +247,24 @@ enum Input {
     Saved(String),
     Pinned(Box<transcript::Selection>),
 }
+struct ValidatedOriginal<'a> {
+    folder: &'a Path,
+    bytes: std::cell::RefCell<Option<std::rc::Rc<[u8]>>>,
+}
+impl ValidatedOriginal<'_> {
+    fn bytes(&self) -> io::Result<std::rc::Rc<[u8]>> {
+        if let Some(bytes) = self.bytes.borrow().as_ref() {
+            return Ok(bytes.clone());
+        }
+        let bytes: std::rc::Rc<[u8]> = core::recording_guard::eligible_capture(self.folder)?.into();
+        *self.bytes.borrow_mut() = Some(bytes.clone());
+        Ok(bytes)
+    }
+    fn render(&self) -> io::Result<String> {
+        let bytes = self.bytes()?;
+        Ok(transcript::render(&String::from_utf8_lossy(&bytes)))
+    }
+}
 #[cfg(all(test, windows))]
 thread_local! {
     pub(super) static BEFORE_PIN_CHECK: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
@@ -670,6 +688,8 @@ thread_local! {
     pub(in crate::core) static BEFORE_TRY_JOB_CLAIM: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::Cell::new(None) };
     pub(in crate::core) static BEFORE_BINDING_MARKER_READ: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::Cell::new(None) };
+    pub(in crate::core) static AFTER_JOB_INPUT: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::Cell::new(None) };
     pub(super) static ON_ADMISSION_LOCK: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::Cell::new(None) };
@@ -1165,6 +1185,10 @@ fn process(
         job.routing_fallbacks.clear();
     }
     let folder = core::meeting_parts::source(root, hex, id).join(id);
+    let original = matches!(&input, Input::Original(None)).then(|| ValidatedOriginal {
+        folder: &folder,
+        bytes: std::cell::RefCell::new(None),
+    });
     store_io::reject_reparse(&folder)?;
     // Both engines hold this OS lock until publication finishes; a crash releases it immediately.
     let _claim = match meeting_job::claim(&folder) {
@@ -1320,18 +1344,22 @@ fn process(
             )?;
             (reading.map(transcript::joined_selection), None)
         }
-        Input::Original(None) => (
-            transcript::chosen_sized(
-                root,
-                id,
-                &folder,
-                job.transcript_revision.as_deref(),
-                end.unwrap_or(job.updated_at),
-                &now,
-                duration.or_else(|| end.zip(started).map(|(e, s)| e.saturating_sub(s) as f64)),
-            )?,
-            None,
-        ),
+        Input::Original(None) => {
+            let original = original.as_ref().ok_or(io::ErrorKind::InvalidInput)?;
+            (
+                transcript::chosen_sized_with(
+                    root,
+                    id,
+                    &folder,
+                    || original.bytes(),
+                    job.transcript_revision.as_deref(),
+                    end.unwrap_or(job.updated_at),
+                    &now,
+                    duration.or_else(|| end.zip(started).map(|(e, s)| e.saturating_sub(s) as f64)),
+                )?,
+                None,
+            )
+        }
         Input::Saved(saved) => (None, Some(saved)),
         Input::Pinned(selection) => {
             if selection.transcript.is_none() {
@@ -1383,7 +1411,10 @@ fn process(
             source_revision = revision;
             Ok(transcript::render(&String::from_utf8_lossy(&bytes)))
         }
-        None => transcript::read(&folder),
+        None => match original.as_ref() {
+            Some(original) => original.render(),
+            None => transcript::read(&folder),
+        },
     };
     let raw = if resume_sorting {
         String::new()
@@ -1985,6 +2016,10 @@ pub(super) fn drain_locked(
             deferred.insert(id);
             continue;
         };
+        #[cfg(test)]
+        if let Some(checkpoint) = AFTER_JOB_INPUT.take() {
+            checkpoint();
+        }
         #[cfg(test)]
         if matches!(input, Input::Original(Some(_)))
             && let Some(checkpoint) = AFTER_BOUND_CAPTURE.take()

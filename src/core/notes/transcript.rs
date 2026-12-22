@@ -137,10 +137,32 @@ pub(super) fn chosen(
     chosen_sized(root, id, folder, chosen, ended_ms, &|| now_ms, None)
 }
 /// `duration_ms` is the meeting's length, so a long one starts from English at once.
+#[cfg(test)]
 pub(super) fn chosen_sized(
     root: &Path,
     id: &str,
     folder: &Path,
+    chosen: Option<&str>,
+    ended_ms: i64,
+    now: &dyn Fn() -> i64,
+    duration_ms: Option<f64>,
+) -> io::Result<Option<Selection>> {
+    chosen_sized_with(
+        root,
+        id,
+        folder,
+        || captured(folder),
+        chosen,
+        ended_ms,
+        now,
+        duration_ms,
+    )
+}
+pub(super) fn chosen_sized_with<B: AsRef<[u8]>>(
+    root: &Path,
+    id: &str,
+    folder: &Path,
+    capture: impl FnOnce() -> io::Result<B>,
     chosen: Option<&str>,
     ended_ms: i64,
     now: &dyn Fn() -> i64,
@@ -158,15 +180,7 @@ pub(super) fn chosen_sized(
         )
         .map(|reading| reading.map(joined_selection));
     }
-    chosen_part_sized(
-        root,
-        id,
-        || captured(folder),
-        chosen,
-        ended_ms,
-        now,
-        duration_ms,
-    )
+    chosen_part_sized(root, id, capture, chosen, ended_ms, now, duration_ms)
 }
 pub(super) fn joined_selection(
     (revision, rendered, reasons, language, part_spans): super::joined::Stored,
