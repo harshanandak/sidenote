@@ -411,6 +411,7 @@ pub struct State {
     pub feature_error: Option<String>,
     pub meetings: Vec<Meeting>,
     pub note_catalog: core::note_catalog::Catalog,
+    note_catalog_sources: refresh::RetainedNoteSources,
     pub scan_errors: Vec<String>,
     delete_recovery_failed: bool,
     pub short_recordings: Vec<core::recording_guard::ShortRecording>,
@@ -945,6 +946,7 @@ impl State {
             notes_return: None,
             meetings,
             note_catalog: core::note_catalog::Catalog::default(),
+            note_catalog_sources: refresh::RetainedNoteSources::default(),
             scan_errors,
             delete_recovery_failed: false,
             short_recordings: if previewing {
@@ -2464,7 +2466,7 @@ impl State {
                 };
                 let refresh::Data {
                     mut meetings,
-                    note_catalog,
+                    note_catalog_read,
                     short_recordings,
                     retained,
                     errors,
@@ -2487,14 +2489,6 @@ impl State {
                 }
                 self.cancel_missing_summary(known, &meetings, &retained);
                 let mut content_changed = !same_catalog(&self.meetings, &meetings);
-                if known
-                    && retained.is_empty()
-                    && let Some(catalog) = note_catalog
-                    && self.note_catalog != catalog
-                {
-                    self.note_catalog = catalog;
-                    content_changed = true;
-                }
                 observe_refreshed(RefreshedStage::Catalog);
                 if content_changed {
                     let previous = std::mem::replace(&mut self.meetings, meetings);
@@ -2522,6 +2516,13 @@ impl State {
                     self.refresh_list();
                 }
                 observe_refreshed(RefreshedStage::List);
+                if let Some(read) = note_catalog_read {
+                    let catalog = self.note_catalog_sources.build(&self.meetings, read);
+                    if self.note_catalog != catalog {
+                        self.note_catalog = catalog;
+                        content_changed = true;
+                    }
+                }
                 self.acknowledge_floating_draft();
                 if let Some(recordings) = short_recordings {
                     self.short_recordings = recordings;
