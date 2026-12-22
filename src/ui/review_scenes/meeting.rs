@@ -172,16 +172,12 @@ mod tests {
             };
             for e in expected {
                 let key = e["key"].as_str().unwrap();
-                if key == "meeting-duration" {
-                    assert!(!shown(key), "meeting-duration must be absent at {width}");
-                    assert!(
-                        shown("meeting-date"),
-                        "meeting-date must be visible at {width}"
-                    );
-                } else {
-                    assert!(shown(key), "{key} must be visible at {width}");
-                }
+                assert!(shown(key), "{key} must be visible at {width}");
             }
+            assert!(
+                !shown("meeting-duration"),
+                "meeting-duration must be absent at {width}"
+            );
             assert!(shown("meeting-sections") != desktop);
             assert!(shown("sidebar-divider") == desktop);
             assert!(shown("meeting-rail-scroll") == desktop);
