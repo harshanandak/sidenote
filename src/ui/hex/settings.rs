@@ -6273,7 +6273,7 @@ pub(in crate::ui) mod tests {
         assert!(rt_off.find("daily-check-memory-notice").is_some());
         assert!(rt_off.find("daily-check-memory-link").is_some());
         assert!(rt_off.state.config.features.daily_check);
-        click(&mut rt_off, "daily-check-memory-link");
+        tap_key(&mut rt_off, "daily-check-memory-link");
         assert_eq!(active(&rt_off.state), (Page::General, 0));
         assert_eq!(
             rt_off.state.hex.shell.highlighted.as_ref().unwrap().0,
