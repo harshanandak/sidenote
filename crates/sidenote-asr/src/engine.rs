@@ -15,6 +15,7 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use sidenote_recorder::ASR_SAMPLE_RATE;
+use sidenote_recorder::noisy_speech;
 use sidenote_recorder::segment::{FRAME_SAMPLES, SpeechFrames};
 use transcribe_cpp::{
     Backend, Capabilities, DeviceType, Error, Feature, Model, ModelOptions,
@@ -580,11 +581,13 @@ fn detector_heard_nothing(samples: &[f32], vad: Option<&mut SpeechDetector>) -> 
 /// skipped tail drops them from the transcript. Audio with a voiced run at
 /// speech level ([`VOICED_RUN_FRAMES`]) is decoded; only a piece that is quiet
 /// by both measures is skipped. A key click in a quiet room lasts a frame or
-/// two, and decoding it alone lets a model invent text.
-/// Adapted from Hex `worth_decoding` (MIT, #3502, #4098); `unheard` is
+/// two, and decoding it alone lets a model invent text. Speech only a few dB
+/// over steady background noise reaches neither measure, so a piece with a
+/// voiced run over its own raised steady floor is decoded too (#4284).
+/// Adapted from Hex `worth_decoding` (MIT, #3502, #4098, #4285); `unheard` is
 /// [`detector_heard_nothing`] for the same samples.
 fn worth_decoding(unheard: bool, samples: &[f32]) -> bool {
-    !unheard || speech_level(samples)
+    !unheard || speech_level(samples) || noisy_speech::voiced(samples, noisy_speech::PIECE)
 }
 
 /// Consecutive 20 ms speech-level frames (100 ms) a piece the detector heard
@@ -1620,6 +1623,27 @@ mod tests {
             .collect()
     }
 
+    /// A steady mains hum at 120 Hz and `level_db` dBFS.
+    fn hum(duration_ms: usize, level_db: f32) -> Vec<f32> {
+        let amplitude = 10f32.powf(level_db / 20.0) * 2f32.sqrt();
+        (0..duration_ms * 16)
+            .map(|index| {
+                amplitude * (index as f32 * 120.0 * std::f32::consts::TAU / 16_000.0).sin()
+            })
+            .collect()
+    }
+
+    /// `count` 40 ms clicks at -10 dBFS, `every_ms` apart, over `floor_db`.
+    fn clicks(floor_db: f32, every_ms: usize, count: usize, seed: &mut u32) -> Vec<f32> {
+        let mut audio = noise(500, floor_db, seed);
+        for _ in 0..count {
+            audio.extend(noise(40, -10.0, seed));
+            audio.extend(noise(every_ms - 40, floor_db, seed));
+        }
+        audio.extend(noise(500, floor_db, seed));
+        audio
+    }
+
     #[test]
     fn a_last_word_the_detector_misses_is_still_decoded() {
         let mut seed = 5;
@@ -1637,6 +1661,25 @@ mod tests {
         }
         assert!(!worth_decoding(true, &clicks), "key clicks are not speech");
         assert!(worth_decoding(false, &noise(800, -60.0, &mut seed)));
+    }
+
+    #[test]
+    fn a_last_phrase_a_few_db_over_steady_noise_is_still_decoded() {
+        let mut seed = 9;
+        let mut tail = noise(800, -27.0, &mut seed);
+        tail.extend(noise(600, -22.0, &mut seed));
+        tail.extend(noise(1_500, -27.0, &mut seed));
+        assert!(worth_decoding(true, &tail));
+    }
+
+    #[test]
+    fn steady_noise_hum_key_clicks_and_silence_stay_skipped() {
+        let mut seed = 21;
+        assert!(!worth_decoding(true, &noise(4_000, -27.0, &mut seed)));
+        assert!(!worth_decoding(true, &hum(4_000, -27.0)));
+        assert!(!worth_decoding(true, &clicks(-27.0, 100, 30, &mut seed)));
+        let silence = vec![0.0; 4_000 * 16];
+        assert!(!worth_decoding(true, &silence));
     }
 
     #[test]
