@@ -88,11 +88,11 @@ pub(super) fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     let Some(last) = capture.data.keyframes.len().checked_sub(1) else {
         return false;
     };
-    let next = a
-        .filmstrip_step
-        .min(last)
-        .saturating_add_signed(delta)
-        .min(last);
+    let current = a.filmstrip_step.min(last);
+    let next = current.saturating_add_signed(delta).min(last);
+    if next == current && matches!(e.key, Key::Up | Key::Down) {
+        return false;
+    }
     let filmstrip = a.filmstrip;
     let frame_index = capture.data.keyframes[next].index;
     if filmstrip {
@@ -105,6 +105,17 @@ pub(super) fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         );
     }
     true
+}
+
+fn fitted_rect(box_w: f32, box_h: f32, image_size: [u32; 2]) -> Option<(f32, f32, f32, f32)> {
+    let [iw, ih] = image_size;
+    if iw == 0 || ih == 0 || box_w <= 0.0 || box_h <= 0.0 {
+        return None;
+    }
+    let scale = (box_w / iw as f32).min(box_h / ih as f32);
+    let fw = iw as f32 * scale;
+    let fh = ih as f32 * scale;
+    Some(((box_w - fw) / 2.0, (box_h - fh) / 2.0, fw, fh))
 }
 
 fn thumb_key(index: usize) -> String {
@@ -136,9 +147,16 @@ pub(super) fn view(s: &State, c: &Capture, width: f32, p: Palette) -> El {
             .fill(p.card);
         if let Some(Ok(image)) = s.annotations.images.get(i) {
             shot = shot.pixels_fit(image.pixels(), SurfaceFit::Fit);
-        }
-        for mark in draw_marks(c, frame, thumb_width, thumb_height, true) {
-            shot = shot.child(mark);
+            if image.error().is_none()
+                && let Some((ox, oy, fw, fh)) = image
+                    .size()
+                    .and_then(|size| fitted_rect(thumb_width, thumb_height, size))
+            {
+                let prefix = format!("annotation-thumb-{}", i + 1);
+                for mark in draw_marks(c, frame, ox, oy, fw, fh, true, &prefix) {
+                    shot = shot.child(mark);
+                }
+            }
         }
         // Paint the border outside the rounded clip so the active ring matches the 2px offset.
         let ring = if selected {

@@ -649,7 +649,16 @@ fn mark_badge(n: usize, size: f32) -> El {
         .label(format!("Mark {n}"))
 }
 
-fn draw_marks(c: &Capture, frame: &Keyframe, width: f32, height: f32, compact: bool) -> Vec<El> {
+fn draw_marks(
+    c: &Capture,
+    frame: &Keyframe,
+    offset_x: f32,
+    offset_y: f32,
+    width: f32,
+    height: f32,
+    compact: bool,
+    key_prefix: &str,
+) -> Vec<El> {
     let badge_size = if compact {
         MARK_BADGE_SMALL
     } else {
@@ -667,35 +676,31 @@ fn draw_marks(c: &Capture, frame: &Keyframe, width: f32, height: f32, compact: b
         if let Some([x, y, w, h]) = mark.box_norm.filter(|b| b.iter().all(|n| n.is_finite())) {
             let x = x.clamp(0.0, 1.0);
             let y = y.clamp(0.0, 1.0);
+            let bx = offset_x + x * width;
+            let by = offset_y + y * height;
             let bw = w.clamp(0.0, 1.0 - x) * width;
             let bh = h.clamp(0.0, 1.0 - y) * height;
             let outline = el()
-                .absolute(x * width, y * height)
+                .key(format!("{key_prefix}-box-{}", i + 1))
+                .absolute(bx, by)
                 .w(bw)
                 .h(bh)
                 .border(1.5, MARK_EDGE)
                 .radius(4.0)
                 .child(
-                    el().absolute(1.5, 1.5)
+                    el().key(format!("{key_prefix}-box-inner-{}", i + 1))
+                        .absolute(1.5, 1.5)
                         .w((bw - 3.0).max(0.0))
                         .h((bh - 3.0).max(0.0))
                         .border(1.5, MARK_OUTLINE)
                         .radius(2.5),
                 );
-            let outline = if compact {
-                outline
-            } else {
-                outline.key(format!("annotation-box-{}", i + 1))
-            };
-            let badge = mark_badge(i + 1, badge_size).absolute(
-                (x * width - half).clamp(0.0, (width - badge_size).max(0.0)),
-                (y * height - half).clamp(0.0, (height - badge_size).max(0.0)),
-            );
-            let badge = if compact {
-                badge
-            } else {
-                badge.key(format!("annotation-badge-{}", i + 1))
-            };
+            let badge = mark_badge(i + 1, badge_size)
+                .key(format!("{key_prefix}-badge-{}", i + 1))
+                .absolute(
+                    (bx - half).clamp(offset_x, offset_x + (width - badge_size).max(0.0)),
+                    (by - half).clamp(offset_y, offset_y + (height - badge_size).max(0.0)),
+                );
             overlays.push(outline);
             overlays.push(badge);
         }
@@ -747,7 +752,16 @@ fn frame_image(
             c.app(),
             frame.reason.as_deref().unwrap_or("Capture frame")
         ));
-    for overlay in draw_marks(c, frame, width, height, width < BLOCK_IMAGE_WIDTH) {
+    for overlay in draw_marks(
+        c,
+        frame,
+        0.0,
+        0.0,
+        width,
+        height,
+        width < BLOCK_IMAGE_WIDTH,
+        "annotation",
+    ) {
         canvas = canvas.child(overlay);
     }
     if selected {
@@ -1513,9 +1527,211 @@ mod tests {
         press(&mut rt, Key::Right);
         assert_eq!(rt.state.annotations.filmstrip_step, 1);
 
-        // Mark colors stay fixed across light and dark palettes.
-        assert_eq!(MARK_OUTLINE, Color::BLACK);
-        assert_eq!(MARK_EDGE, Color::WHITE);
+        // Mark colors stay identical across light and dark palettes.
+        let mark_colors = |dark: bool| {
+            let mut s = State::new_in(
+                Some(sidenote::core::StateStore::new(root.path().to_path_buf())),
+                false,
+            );
+            s.annotations.captures = vec![capture.clone()];
+            s.annotations.selected = Some(capture.folder.clone());
+            s.annotations.images = images(&capture, Arc::new(|| {}), true);
+            s.annotations.open = true;
+            s.annotations.filmstrip = true;
+            s.app_w.set(pane_width + nav::width(&s));
+            let mut themed = Runtime::with_text(
+                s,
+                move |s, _| {
+                    let p = theme::palette(dark);
+                    pane(s, &theme::kit(&p), p, false, &mut Vec::new())
+                },
+                (pane_width, 900.0),
+                Env::default(),
+                TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+            );
+            themed.settle_all();
+            themed.frame(0.0);
+            let els = themed.elements();
+            let by_key = |k: &str| els.iter().find(|e| e.key.as_deref() == Some(k)).unwrap();
+            let outer = by_key("annotation-box-1");
+            let inner = by_key("annotation-box-inner-1");
+            let badge = by_key("annotation-badge-1");
+            let label = els
+                .iter()
+                .find(|e| {
+                    e.text.as_deref() == Some("1")
+                        && e.rect[0] >= badge.rect[0]
+                        && e.rect[1] >= badge.rect[1]
+                        && e.rect[0] + e.rect[2] <= badge.rect[0] + badge.rect[2] + 1.0
+                        && e.rect[1] + e.rect[3] <= badge.rect[1] + badge.rect[3] + 1.0
+                })
+                .unwrap();
+            (
+                outer.border_color,
+                inner.border_color,
+                badge.fill,
+                badge.border_color,
+                label.text_color,
+            )
+        };
+        assert_eq!(mark_colors(false), mark_colors(true));
+    }
+
+    #[test]
+    fn thumbnail_marks_follow_fitted_image_rect_and_skip_missing() {
+        use image::{ImageFormat, Rgba, RgbaImage};
+        use rune::{Env, Runtime, text::TextSystem};
+        use std::io::Cursor;
+
+        let png = |w: u32, h: u32| {
+            let mut bytes = Vec::new();
+            RgbaImage::from_pixel(w, h, Rgba([120, 120, 120, 255]))
+                .write_to(&mut Cursor::new(&mut bytes), ImageFormat::Png)
+                .unwrap();
+            bytes
+        };
+        let load = |w: u32, h: u32| {
+            let img = ImageCache::new(Arc::new(|| {})).load(png(w, h));
+            img.wait().unwrap();
+            Ok(img)
+        };
+        let make_capture = |box_norm: [f32; 4]| Capture {
+            folder: PathBuf::from("fit.scrawl"),
+            data: serde_json::from_value(serde_json::json!({
+                "id": "fit",
+                "keyframes": [
+                    {"index": 1, "t": 1.0, "file": "frames/1.png"},
+                    {"index": 2, "t": 2.0, "file": "frames/2.png"},
+                    {"index": 3, "t": 3.0, "file": "frames/3.png"}
+                ],
+                "marks": [
+                    {"t0": 1.0, "t1": 1.0, "frame": 1, "box_norm": box_norm},
+                    {"t0": 2.0, "t1": 2.0, "frame": 2, "box_norm": box_norm},
+                    {"t0": 3.0, "t1": 3.0, "frame": 3, "box_norm": box_norm}
+                ]
+            }))
+            .unwrap(),
+        };
+        let root = tempfile::tempdir().unwrap();
+        let store = sidenote::core::StateStore::new(root.path().to_path_buf());
+        let mut s = State::new_in(Some(store), false);
+        let capture = make_capture([0.25, 0.5, 0.5, 0.25]);
+        s.annotations.selected = Some(capture.folder.clone());
+        s.annotations.captures = vec![capture];
+        s.annotations.images = vec![load(160, 90), load(90, 160), Err("missing".into())];
+        s.annotations.open = true;
+        s.annotations.filmstrip = true;
+        let pane_width = COLUMN + 2.0 * SIDE_GUTTER;
+        s.app_w.set(pane_width + nav::width(&s));
+        let mut rt = Runtime::with_text(
+            s,
+            |s, _| {
+                let p = theme::palette(false);
+                pane(s, &theme::kit(&p), p, false, &mut Vec::new())
+            },
+            (pane_width, 900.0),
+            Env::default(),
+            TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+        );
+        rt.settle_all();
+        rt.frame(0.0);
+
+        let approx = |a: f32, b: f32| assert!((a - b).abs() < 0.05, "{a} != {b}");
+        // 16:9 image (160x90) letterboxed to 148x83.25 at offset (0, 4.375).
+        let t1 = rt.presented("annotation-thumbnail-1").unwrap().0;
+        let m1 = rt.presented("annotation-thumb-1-box-1").unwrap().0;
+        approx(m1[0] - t1[0], 0.25 * 148.0);
+        approx(m1[1] - t1[1], 4.375 + 0.5 * 83.25);
+        approx(m1[2], 0.5 * 148.0);
+        approx(m1[3], 0.25 * 83.25);
+
+        // Portrait image (90x160) pillarboxed to 51.75x92 at offset (48.125, 0).
+        let t2 = rt.presented("annotation-thumbnail-2").unwrap().0;
+        let m2 = rt.presented("annotation-thumb-2-box-2").unwrap().0;
+        approx(m2[0] - t2[0], 48.125 + 0.25 * 51.75);
+        approx(m2[1] - t2[1], 0.5 * 92.0);
+        approx(m2[2], 0.5 * 51.75);
+        approx(m2[3], 0.25 * 92.0);
+
+        // Missing image renders no mark overlay on its thumbnail.
+        assert!(rt.presented("annotation-thumb-3-box-3").is_none());
+    }
+
+    #[test]
+    fn up_down_return_false_at_bounds_and_on_single_step_note() {
+        use rune::{Env, Runtime, text::TextSystem};
+        use std::cell::Cell;
+
+        thread_local! {
+            static LAST_HANDLED: Cell<bool> = const { Cell::new(false) };
+        }
+        let make_rt = |steps: usize| {
+            let root = tempfile::tempdir().unwrap();
+            let store = sidenote::core::StateStore::new(root.path().to_path_buf());
+            let mut s = State::new_in(Some(store), false);
+            let keyframes: Vec<_> = (1..=steps)
+                .map(|i| serde_json::json!({"index": i, "t": i as f64}))
+                .collect();
+            let capture = Capture {
+                folder: PathBuf::from("keys.scrawl"),
+                data: serde_json::from_value(serde_json::json!({
+                    "id": "keys",
+                    "keyframes": keyframes
+                }))
+                .unwrap(),
+            };
+            s.annotations.selected = Some(capture.folder.clone());
+            s.annotations.captures = vec![capture];
+            s.annotations.open = true;
+            s.annotations.filmstrip = false;
+            let mut rt = Runtime::with_text(
+                s,
+                |s, _| {
+                    let p = theme::palette(false);
+                    pane(s, &theme::kit(&p), p, false, &mut Vec::new())
+                },
+                (COLUMN + 2.0 * SIDE_GUTTER, 900.0),
+                Env::default(),
+                TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+            );
+            rt.on_key = Some(|s, e, tx| {
+                let res = super::super::on_key(s, e, tx);
+                LAST_HANDLED.with(|cell| cell.set(res));
+                res
+            });
+            rt.settle_all();
+            rt.frame(0.0);
+            rt
+        };
+        let press = |rt: &mut Runtime<State>, key: Key| {
+            LAST_HANDLED.with(|cell| cell.set(false));
+            rt.key(rune::KeyEvent {
+                key,
+                mods: rune::Mods::default(),
+            });
+            rt.frame(0.0);
+            LAST_HANDLED.with(Cell::get)
+        };
+
+        // Single-step note: Up/Down return false; Left/Right stay handled.
+        let mut rt = make_rt(1);
+        assert!(!press(&mut rt, Key::Up));
+        assert!(!press(&mut rt, Key::Down));
+        assert!(press(&mut rt, Key::Left));
+        assert!(press(&mut rt, Key::Right));
+
+        // Multi-step note: Up returns false at start, Down returns false at end.
+        let mut rt = make_rt(2);
+        assert!(!press(&mut rt, Key::Up));
+        assert!(press(&mut rt, Key::Down));
+        assert_eq!(rt.state.annotations.filmstrip_step, 1);
+        assert!(!press(&mut rt, Key::Down));
+        assert_eq!(rt.state.annotations.filmstrip_step, 1);
+        assert!(press(&mut rt, Key::Up));
+        assert_eq!(rt.state.annotations.filmstrip_step, 0);
+        assert!(press(&mut rt, Key::Left));
+        assert!(press(&mut rt, Key::Right));
+        assert_eq!(rt.state.annotations.filmstrip_step, 1);
     }
 
     #[test]
