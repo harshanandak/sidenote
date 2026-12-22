@@ -792,14 +792,6 @@ pub enum ColourGroup {
 }
 
 impl ColourGroup {
-    pub const ALL: [Self; 5] = [
-        Self::Page,
-        Self::Text,
-        Self::Accent,
-        Self::Sidebar,
-        Self::Status,
-    ];
-
     pub fn title(self) -> &'static str {
         match self {
             Self::Page => "Page",
@@ -992,10 +984,6 @@ pub fn contrast_ratio(a: Color, b: Color) -> f32 {
 
 pub fn text_contrast_ratio(rgb: [u8; 3], page_bg: Color) -> f32 {
     contrast_ratio(accent_color(rgb), page_bg)
-}
-
-pub fn accent_is_readable(rgb: [u8; 3], page_bg: Color) -> bool {
-    text_contrast_ratio(rgb, page_bg) >= MIN_READABLE_ACCENT_CONTRAST
 }
 
 fn move_toward(rgb: [u8; 3], target: u8, t: f32) -> [u8; 3] {
@@ -1617,8 +1605,8 @@ mod tests {
     #[test]
     fn custom_accent_helpers_round_trip_hex_and_preserve_builtin_palettes() {
         use super::{
-            accent_color, accent_is_readable, base_accent_rgb, format_hex_accent, palette_for,
-            palette_for_custom, parse_hex_accent,
+            MIN_READABLE_ACCENT_CONTRAST, accent_color, base_accent_rgb, format_hex_accent,
+            palette_for, palette_for_custom, parse_hex_accent, text_contrast_ratio,
         };
         use sidenote::core::{DarkTheme, LightTheme};
 
@@ -1644,8 +1632,8 @@ mod tests {
 
         let sage_accent = base_accent_rgb(false, LightTheme::Sage, DarkTheme::Charcoal);
         assert_eq!(format_hex_accent(sage_accent), "#4a6320");
-        assert!(!accent_is_readable([245, 245, 235], builtin.bg));
-        assert!(accent_is_readable([40, 60, 20], builtin.bg));
+        assert!(text_contrast_ratio([245, 245, 235], builtin.bg) < MIN_READABLE_ACCENT_CONTRAST);
+        assert!(text_contrast_ratio([40, 60, 20], builtin.bg) >= MIN_READABLE_ACCENT_CONTRAST);
     }
 
     #[test]
