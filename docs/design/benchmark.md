@@ -5,8 +5,7 @@ in a browser. Light and Dark switch every frame between Olive light and Olive ch
 dark; Fit toggles between scaled and actual size.
 
 The page is the approved 2026-11-30 benchmark with a short list of changes. Its tokens,
-type, logo, sidebar, note style, segmented tabs, Ask bar and settings layout are kept as
-they were. Every frame says what is kept and what changed.
+type, logo, note style, segmented tabs and settings layout are kept as they were. Every frame says what is kept and what changed.
 
 ## Rules for UI lanes
 
@@ -21,16 +20,46 @@ they were. Every frame says what is kept and what changed.
 
 | Area | Change | Sizes |
 | --- | --- | --- |
-| Meeting note | Your notes is hidden while empty. The rail moves into a closable Details panel on the page colour with one soft left border. With the panel closed, the column and Ask bar centre on the page. No transcript hint line. | Panel 304, column 640 |
-| Recording and paused | Start: flat wave, no timer. Recording: the wave moves, the timer counts. Paused: flat line, grey timer, Generate notes above the bar. The meeting ends only on Generate notes or New meeting. No Recording badge. | Ask bar 640 x 48 |
-| Ask bar | Same bar on every page, no backdrop. `@` picks the scope (meeting, project, person, workspace, Memory) and leaves a token in the input; the scope chip follows. `/` opens saved prompts. | Menu 330 wide |
-| Sidebar | One workspace row above Projects and Chats opens the workspace and space menu. Chats ends with an All chats row; an empty list says what to do. | Sidebar 204 |
+| Home | Greeting and date, the next meeting with a quiet Start recording, Needs you (three tasks at most, then one row into Memory), Since yesterday (two sentences, Decided and Still open). The three tiles are gone: they repeated these sections. A quiet day says so and stops. | Column 560, rows 34 |
+| Meeting note | Your notes is hidden while empty. The side panel starts closed and opens from the title bar; Sidenote remembers the choice. It shows To close and Your tasks, one line per row and three rows at most, then Everyone else, People and Remembered as closed rows with a count; one opens at a time. Nothing shows twice: To close sits in the panel while it is open and at the top of the Summary while it is closed. While recording, the panel holds To close, From the invite and People. The note is a 560 reading column on the same centre line as the Ask bar, panel open or closed. The template name moves to the ... menu. No transcript hint line. Under the title: the date and the project only. People are in the side panel; a status shows only while something is running or has failed. | Panel 304, rows 32, column 560 |
+| Recording and paused | The wave capsule shows only while a meeting is running. Before the start: no capsule, Start recording above the bar. Recording: the wave moves, the timer counts. Paused: a plain flat line, grey timer. The capsule wave drops the logo's hooked left end, still or moving. Generate notes sits above the bar. The meeting ends only on Generate notes or New meeting. No Recording badge. | Ask bar 640 x 48 |
+| Ask bar | Same bar on every page, no backdrop: the input, the model mark and one round button. The model mark, icon only, opens one menu for the model and what to ask about. The placeholder says the context ("Ask about this meeting"). The button is a mic at rest and send once there is text. While you talk, a soft filled wave runs across the whole bar under the words and follows loudness; the model mark steps aside. With reduced motion the wave stays still. `@` also picks the context (meeting, project, person, workspace, team, Memory) and leaves a token in the input. `/` opens saved prompts. Hold Space anywhere outside a text field to talk; the words appear as you speak. Letting go leaves the text for Enter; a setting sends it right away. | Buttons 32, model menu 280, `@` and `/` menus 330 |
+| Sidebar | Diary moves into the main group after Notes; no separate gap. Memory shows how many items need you. As in the approved Round 17, the workspace is the top row in place of the wordmark (logo, name, chevron) and opens the workspace menu; the team scope sits right under it and opens the team menu. Every page follows both. Chats ends with an All chats row; an empty list says what to do. One grid for every row: icons share a column, text starts at 36, counts and arrows end at the same edge. The settings sidebar uses the same grid. | Sidebar 204, rows 32, side padding 10, icon 16, gap 10, radius 8 |
 | People | A To confirm tab and a short box when Sidenote cannot tell our team from external, each with its reason. O and X answer; it asks once per person. | Pane 372 |
-| Memory and Decisions | The decision inbox: one summary line, tabs Needs you, Worth seeing, Sorted for later, Remembered. One-line rows with a faint context line and relative time; order is the priority, no badges. Hidden items say why. The pane shows the quote, what will be remembered and what it replaces. Keys A E S D, J K, Z; decisions pick 1 or 2, Enter confirms, R asks. | Pane 420 |
-| Settings | Recording is a bring-your-own-model engine: voice activity, language detection, transcription, speakers; any step takes your model; transcription routes by language. Sync pairs by QR code or a six-digit code, Tailscale first, then Cloudflare Tunnel, OpenTunnel, same network; paired devices show their keys; `sidenote serve` sits under Advanced. Models and agents lists Claude Code, Codex, on this PC and any ACP agent, which does what, and what agents can touch. Workspaces and People panes added. | Column 700 |
+| Memory | A list on the left, the right panel for the detail. Two tabs: To close and Kept. A row is one line: what it is, the question, when. The panel shows one question, why, the choices with who said what and what each changes, and one main button. Enter takes the suggestion, 1 and 2 pick, X rejects, J and K move. Hold Space and say what to change: the same panel shows what Sidenote will keep and what else changes; Z undoes it. Review by voice keeps listening and moves down the list; Esc stops. Kept items show where they came from, where they are used and what they replaced. There is no separate decision page. Every meeting, person and project page shows a To close section, and one spoken sentence can close several items there. | Column 560, rows 40, kept rows 34, panel 372, To close rows 34 |
+| Settings | Recording is a bring-your-own-model engine: voice activity, language detection, transcription, speakers; any step takes your model; transcription routes by language. Voice sets hold Space, what happens on letting go, Review by voice and the models it uses on this PC. Sync adds a phone, a laptop or a server; see "Adding a device". Models and agents lists Claude Code, Codex, on this PC and any ACP agent, which does what, and what agents can touch. Workspaces and People panes added. | Column 700 |
 
-The Details panel, the 420 pane and the inbox rows are the only new measurements. Add them
+The side panel and its rows (32 high), the Memory rows (40 high), the Memory panel (372 wide) and the To close section (rows 34 high) are the only new measurements. Add them
 as named tokens in the lane that first ships them.
+
+## Adding a device
+
+| Device | How it joins |
+| --- | --- |
+| Phone | Scans the QR code, or types the eight digit code. |
+| Laptop | On first start: Use your notes on this laptop. One click if both are on the same Tailscale network, otherwise type the code from Settings, Sync. |
+| Server or VM | Run `sidenote pair` over SSH. It prints an eight digit code to type in Settings, Sync, Server. No window or browser. |
+
+Both sides show the same three words, and the device that already has the notes must confirm.
+There is no account or password. Tailscale is the default; Cloudflare Tunnel, OpenTunnel and
+same network only are in the same menu.
+
+Today the app has the eight digit code, the ten minute limit and a check on both devices
+(`docs/self-host-relay.md`). Still to build: `sidenote pair`, finding a laptop over Tailscale,
+the first start screen, and words in place of the current hex phrase. Three words are drawn as
+an example; the security review of that lane sets how many are needed.
+
+## Voice models
+
+Proposed, not built or measured in Sidenote. Speeds are published figures or estimates.
+
+| Step | Model | Note |
+| --- | --- | --- |
+| Hearing you | Moonshine v2 Tiny or Small, English, MIT | Streams words while Space is held. Check that the pinned `transcribe.cpp` supports it. Only Tiny is estimated to fit in 100 MB. |
+| Other languages | The models picked in Recording | |
+| Knowing when you finished | Silero VAD v6.2 (already used) and Smart Turn v3 | Smart Turn is needed only for Review by voice. |
+| Short answers | Direct matching: yes, no, skip, a date, an option name | No model. Estimated under 200 ms after letting go. |
+| Longer answers | Qwen3.5 2B, Q4, limited to the open items and their options | Optional download, about 1.4 to 2.2 GB of memory, unloaded when idle. Estimated 0.8 to 1.8 s on a laptop CPU. Without it, the default agent answers. |
 
 ## The page
 
