@@ -182,8 +182,14 @@ pub fn menu(s: &State, k: &Kit, m: &Meeting, scope: &str, p: Palette, layer: &mu
     } else {
         trigger
     };
+    let is_meeting = scope == "meeting";
+    let meeting_id = m.id.clone();
     let trigger = menu_trigger(trigger, open, p, move |s| {
         let same = s.more_menu.as_deref() == Some(toggle.as_str());
+        if !same && is_meeting {
+            s.meeting_ui
+                .refresh_summary_template(&s.store.root, &meeting_id);
+        }
         s.more_menu = (!same).then(|| toggle.clone());
     });
     if open {
