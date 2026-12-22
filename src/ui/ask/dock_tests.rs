@@ -1126,3 +1126,267 @@ fn slash_menu_first_vs_later_filter_escape_backspace_enter_and_no_match() {
         }
     }
 }
+
+fn write_at_scope_meeting(id: &str) {
+    crate::test_paths::isolate();
+    let meeting = sidenote::core::meetings_dir().join(id);
+    std::fs::create_dir_all(&meeting).unwrap();
+    std::fs::write(
+        meeting.join("english-summary.json"),
+        br#"{"title":"Synthetic at scope","context":["Synthetic summary"]}"#,
+    )
+    .unwrap();
+}
+
+fn open_at_scope_meeting(rt: &mut Runtime<State>, id: &str) {
+    rt.update(|s, tx| {
+        s.meeting_ui.tabs = false;
+        s.select(id, tx);
+    });
+    settle(rt);
+    assert_eq!(rt.state.ask_meeting_id(), Some(id));
+}
+
+fn at_option_labels(rt: &Runtime<State>) -> Vec<String> {
+    let menu = element(rt, "ask-at-menu");
+    rt.elements()
+        .into_iter()
+        .filter(|row| row.path.starts_with(&menu.path) && row.role == "option" && !row.exiting)
+        .filter_map(|row| row.label)
+        .collect()
+}
+
+#[test]
+fn at_menu_keyboard_filter_token_and_submit_clean_text() {
+    write_at_scope_meeting("1800000000011");
+    let mut rt = home((1280.0, 900.0));
+    open_at_scope_meeting(&mut rt, "1800000000011");
+    focus_question(&mut rt);
+
+    press(&mut rt, Key::Text("h".into()));
+    press(&mut rt, Key::Text("@".into()));
+    press(&mut rt, Key::Text("example.com".into()));
+    assert!(
+        rt.find("ask-at-menu").is_none(),
+        "@ inside an email address must not open the scope menu"
+    );
+    for _ in 0.."h@example.com".len() {
+        press(&mut rt, Key::Backspace);
+    }
+    press(&mut rt, Key::Text("h @".into()));
+    assert_eq!(at_option_labels(&rt), vec!["This meeting", "All notes"]);
+    assert!(element(&rt, "ask-at-0").item_selected);
+    assert!(rt.state.question.focused);
+
+    press(&mut rt, Key::Text("a".into()));
+    assert_eq!(at_option_labels(&rt), vec!["All notes"]);
+    press(&mut rt, Key::Text("z".into()));
+    assert!(rt.find("ask-at-empty").is_some());
+    assert!(rt.find("ask-at-0").is_none());
+    press(&mut rt, Key::Backspace);
+    press(&mut rt, Key::Backspace);
+    assert_eq!(at_option_labels(&rt), vec!["This meeting", "All notes"]);
+
+    press(&mut rt, Key::Down);
+    assert!(element(&rt, "ask-at-1").item_selected);
+    press(&mut rt, Key::Up);
+    assert!(element(&rt, "ask-at-0").item_selected);
+    press(&mut rt, Key::Down);
+    assert!(element(&rt, "ask-at-1").item_selected);
+    press(&mut rt, Key::Enter);
+    assert!(rt.find("ask-at-menu").is_none());
+    assert_eq!(rt.state.question.text, "h");
+    assert_eq!(rt.state.ask_meeting_id(), None);
+    assert_eq!(rt.state.ask_key(), sidenote::core::ALL_KEY);
+    assert_eq!(
+        element(&rt, "ask-scope-token").label.as_deref(),
+        Some("Ask scope: All notes")
+    );
+    assert!(rt.state.question.focused);
+
+    press(&mut rt, Key::Text(" what changed".into()));
+    press(&mut rt, Key::Enter);
+    assert_eq!(
+        rt.state.saved.messages.last().map(|m| m.text.as_str()),
+        Some("h what changed")
+    );
+    assert!(
+        !rt.state
+            .saved
+            .messages
+            .last()
+            .is_some_and(|m| m.text.contains('@')),
+        "the scope token must not leak into the sent question"
+    );
+    assert!(rt.find("ask-scope-token").is_some());
+    assert!(rt.state.question.focused);
+}
+
+#[test]
+fn at_menu_escape_mouse_tab_close_and_backspace_keep_focus() {
+    write_at_scope_meeting("1800000000012");
+    let mut rt = home((1280.0, 900.0));
+    open_at_scope_meeting(&mut rt, "1800000000012");
+    focus_question(&mut rt);
+
+    press(&mut rt, Key::Text("@".into()));
+    assert!(rt.find("ask-at-menu").is_some());
+    press(&mut rt, Key::Escape);
+    assert!(rt.find("ask-at-menu").is_none());
+    assert_eq!(rt.state.question.text, "@");
+    assert!(rt.state.question.focused);
+
+    press(&mut rt, Key::Backspace);
+    press(&mut rt, Key::Text("@".into()));
+    assert!(rt.find("ask-at-menu").is_some());
+    click(&mut rt, "ask-at-1");
+    assert!(rt.find("ask-at-menu").is_none());
+    assert_eq!(rt.state.question.text, "");
+    assert_eq!(rt.state.ask_meeting_id(), None);
+    assert!(rt.find("ask-scope-token").is_some());
+    assert!(rt.state.question.focused);
+
+    click(&mut rt, "ask-scope-token-clear");
+    assert!(rt.find("ask-scope-token").is_none());
+    assert_eq!(
+        rt.state.ask_meeting_id(),
+        Some("1800000000012"),
+        "clearing the token restores the page scope"
+    );
+    assert!(rt.state.question.focused);
+
+    press(&mut rt, Key::Text("@".into()));
+    press(&mut rt, Key::Down);
+    assert!(element(&rt, "ask-at-1").item_selected);
+    press(&mut rt, Key::Tab);
+    assert!(rt.find("ask-at-menu").is_none());
+    assert_eq!(rt.state.ask_meeting_id(), None);
+    assert!(rt.find("ask-scope-token").is_some());
+    press(&mut rt, Key::Text("@".into()));
+    assert!(rt.find("ask-at-menu").is_some());
+    press(&mut rt, Key::Escape);
+    press(&mut rt, Key::Backspace);
+
+    press(&mut rt, Key::Backspace);
+    assert!(rt.find("ask-scope-token").is_none());
+    assert_eq!(rt.state.ask_meeting_id(), Some("1800000000012"));
+    assert!(rt.state.question.focused);
+}
+
+#[test]
+fn at_scope_agrees_with_the_unified_ask_menu_in_both_directions() {
+    write_at_scope_meeting("1800000000014");
+    let mut rt = home((1280.0, 900.0));
+    open_at_scope_meeting(&mut rt, "1800000000014");
+    focus_question(&mut rt);
+
+    press(&mut rt, Key::Text("@".into()));
+    press(&mut rt, Key::Down);
+    press(&mut rt, Key::Enter);
+    assert!(rt.find("ask-scope-token").is_some());
+    click(&mut rt, "ask-options");
+    assert!(element(&rt, "ask-options-all-meetings").item_selected);
+    click(&mut rt, "ask-options-this-meeting");
+    assert!(rt.find("ask-scope-token").is_none());
+    assert_eq!(rt.state.ask_meeting_id(), Some("1800000000014"));
+
+    click(&mut rt, "ask-options");
+    click(&mut rt, "ask-options-all-meetings");
+    assert!(rt.find("ask-scope-token").is_some());
+    assert_eq!(rt.state.ask_key(), sidenote::core::ALL_KEY);
+}
+
+#[test]
+fn ask_scope_token_geometry_and_at_menu_bounds() {
+    write_at_scope_meeting("1800000000013");
+    for (w, h) in [(390.0, 844.0), (1280.0, 900.0)] {
+        for mode in [ThemeMode::Light, ThemeMode::Dark] {
+            let mut rt = home((w, h));
+            rt.update(|s, _| s.theme_mode = mode);
+            settle(&mut rt);
+            open_at_scope_meeting(&mut rt, "1800000000013");
+            assert!(rt.find("ask-scope-token").is_none());
+            let input_before = element(&rt, "ask-input").rect;
+            let options_before = element(&rt, "ask-options").rect;
+            let send_before = element(&rt, "ask-send").rect;
+
+            rt.update(|s, _| s.set_ask_scope(true));
+            settle(&mut rt);
+            let p = theme::palette(mode.is_dark(rt.env().system_dark));
+            let token = element(&rt, "ask-scope-token");
+            let close = element(&rt, "ask-scope-token-clear");
+            let input = element(&rt, "ask-input").rect;
+            let token_cap = (input[2] / 3.0).min(super::ORDINARY_ASK_WIDTH / 4.0);
+            assert_eq!(token.rect[3], 24.0, "{w}x{h} {mode:?}");
+            assert_eq!(token.radius, 12.0, "{w}x{h} {mode:?}");
+            assert_eq!(token.fill, p.sel, "{w}x{h} {mode:?}");
+            assert_eq!(
+                token.label.as_deref(),
+                Some("Ask scope: All notes"),
+                "{w}x{h} {mode:?}"
+            );
+            assert_eq!(
+                close.label.as_deref(),
+                Some("Remove All notes scope"),
+                "{w}x{h} {mode:?}"
+            );
+            assert_eq!(
+                close.help.as_deref(),
+                Some("Remove All notes scope"),
+                "{w}x{h} {mode:?}"
+            );
+            assert_eq!(
+                (close.rect[2], close.rect[3], close.radius),
+                (20.0, 20.0, 10.0),
+                "{w}x{h} {mode:?}"
+            );
+            assert!(
+                token.rect[2] <= token_cap + 0.5,
+                "{w}x{h} {mode:?}: token={:?} cap={token_cap}",
+                token.rect
+            );
+            assert!(
+                token.rect[0] >= input[0] - 0.5
+                    && token.rect[0] + token.rect[2] <= input[0] + input[2] + 0.5,
+                "{w}x{h} {mode:?}: token outside input token={:?} input={input:?}",
+                token.rect
+            );
+            assert_eq!(input, input_before, "{w}x{h} {mode:?}: input moved");
+            assert_eq!(
+                element(&rt, "ask-options").rect,
+                options_before,
+                "{w}x{h} {mode:?}: options moved"
+            );
+            assert_eq!(
+                element(&rt, "ask-send").rect,
+                send_before,
+                "{w}x{h} {mode:?}: send moved"
+            );
+            let (label, _) = ask_field_a11y(&rt);
+            assert_eq!(
+                label.as_deref(),
+                Some("Ask about your meetings"),
+                "{w}x{h} {mode:?}: input scope label"
+            );
+
+            focus_question(&mut rt);
+            press(&mut rt, Key::Text("@".into()));
+            let menu = element(&rt, "ask-at-menu");
+            assert_eq!(menu.rect[2], 280.0, "{w}x{h} {mode:?}");
+            assert!(
+                menu.rect[0] >= 0.0
+                    && menu.rect[1] >= 0.0
+                    && menu.rect[0] + menu.rect[2] <= w + 0.5
+                    && menu.rect[1] + menu.rect[3] <= h + 0.5,
+                "{w}x{h} {mode:?}: @ menu out of bounds {:?}",
+                menu.rect
+            );
+            assert_eq!(
+                at_option_labels(&rt),
+                vec!["This meeting", "All notes"],
+                "{w}x{h} {mode:?}"
+            );
+            press(&mut rt, Key::Escape);
+        }
+    }
+}
