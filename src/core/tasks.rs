@@ -1484,7 +1484,7 @@ mod due_tests {
         }
     }
 
-    fn tasks(m: &Meeting, overrides: &Overrides) -> Vec<TaskItem> {
+    fn built_tasks(m: &Meeting, overrides: &Overrides) -> Vec<TaskItem> {
         build_tasks(
             std::slice::from_ref(m),
             &Default::default(),
@@ -1500,7 +1500,7 @@ mod due_tests {
             date(2026, 11, 6),
             &["Friday", "thursday", "MONDAY", "2026-11-20", "whenever"],
         );
-        let tasks = tasks(&meeting, &Overrides::default());
+        let tasks = built_tasks(&meeting, &Overrides::default());
         assert_eq!(tasks[0].due_date, Some(date(2026, 11, 6)));
         assert_eq!(tasks[1].due_date, Some(date(2026, 11, 12)));
         assert_eq!(tasks[2].due_date, Some(date(2026, 11, 9)));
@@ -1527,7 +1527,7 @@ mod due_tests {
     #[test]
     fn weekday_resolution_crosses_month_and_year() {
         let meeting = meeting_on(date(2025, 12, 31), &["Friday"]);
-        let tasks = tasks(&meeting, &Overrides::default());
+        let tasks = built_tasks(&meeting, &Overrides::default());
         assert_eq!(tasks[0].due_date, Some(date(2026, 1, 2)));
     }
 
@@ -1546,7 +1546,7 @@ mod due_tests {
                     ..Default::default()
                 },
             );
-        let tasks = tasks(&meeting, &overrides);
+        let tasks = built_tasks(&meeting, &overrides);
         assert_eq!(tasks[0].due_date, Some(date(2026, 11, 20)));
 
         overrides
@@ -1556,7 +1556,7 @@ mod due_tests {
             .get_mut("0")
             .unwrap()
             .due = Some(String::new());
-        let tasks = tasks(&meeting, &overrides);
+        let tasks = built_tasks(&meeting, &overrides);
         assert_eq!(tasks[0].due_date, None);
         assert_eq!(tasks[0].due, None);
     }
