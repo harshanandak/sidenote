@@ -609,7 +609,7 @@ mod tests {
         assert_eq!(count_key(&rt, "meeting-to-close-row-p1"), 0);
 
         press_key(&mut rt, "meeting-to-close-dismiss-p2");
-        rt.update(|_, tx| assert_eq!(tx.focused(), Some("meeting-view")));
+        rt.update(|_, tx| assert_eq!(tx.focused(), Some("segment0")));
         settle_workers(&mut rt);
         let after_dismiss = store.load().unwrap();
         assert_eq!(
