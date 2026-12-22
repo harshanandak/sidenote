@@ -268,7 +268,7 @@ mod tests {
                 .0
         };
         let (pane, grid) = (rect("meeting-pane"), rect("meeting-grid"));
-        assert_eq!(grid[2], 1014.0);
+        assert_eq!(grid[2], 678.0);
         let (left, right) = (
             grid[0] + 38.0 - pane[0],
             pane[0] + pane[2] - grid[0] - grid[2],
@@ -289,6 +289,7 @@ mod tests {
         rt.settle_all();
         rt.frame(0.0);
         assert!(rt.find("meeting-tasks-column").is_some());
+        assert_eq!(rt.presented("meeting-grid").unwrap().0[2], 1014.0);
         isolated_process::acknowledge_pass();
     }
 }

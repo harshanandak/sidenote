@@ -1109,6 +1109,13 @@ fn peer_source_device(
     matches.next().is_none().then(|| first.clone())
 }
 
+impl Meeting {
+    /// Orders meetings newest first, breaking timestamp ties deterministically by id.
+    pub fn cmp_newest_first(a: &Self, b: &Self) -> std::cmp::Ordering {
+        b.started.cmp(&a.started).then_with(|| b.id.cmp(&a.id))
+    }
+}
+
 pub fn scan_catalog(state: &Path, local: &Path, peers: &Path) -> (Vec<Meeting>, Vec<String>) {
     scan_catalog_with(state, local, peers, None)
 }
@@ -1162,7 +1169,7 @@ fn scan_catalog_with(
                     meetings.push(m);
                 }
             }
-            meetings.sort_by_key(|m| std::cmp::Reverse(m.started));
+            meetings.sort_by(Meeting::cmp_newest_first);
         }
         Err(_) => errors.push("Could not read meeting parts".into()),
     }
@@ -1257,7 +1264,7 @@ fn scan_sources_filtered(
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(_) => errors.push("Could not read peer meetings".into()),
     }
-    meetings.sort_by(|a, b| b.started.cmp(&a.started).then(b.id.cmp(&a.id)));
+    meetings.sort_by(Meeting::cmp_newest_first);
     (meetings, errors)
 }
 /// Returns saved and complete pending local meetings, newest first, plus read errors.
@@ -1401,8 +1408,28 @@ fn scan_in_filtered(
             }
         }
     }
-    meetings.sort_by(|a, b| b.started.cmp(&a.started).then(b.id.cmp(&a.id)));
+    meetings.sort_by(Meeting::cmp_newest_first);
     (meetings, errors)
+}
+
+/// Loads one located folder with the scan's saved/pending rules and source-device labels.
+pub(super) fn load_scanned(
+    state: &Path,
+    folder: &Path,
+    pending: bool,
+    device: Option<&str>,
+) -> Option<Meeting> {
+    let (meeting, _, _) = load_scan_folder(state, folder, pending, false);
+    let mut meeting = meeting?;
+    let own = own_source_device(state);
+    if let Some(device) = device {
+        let markers = super::graph_version::marker_names(state).unwrap_or_default();
+        meeting.device = Some(device.into());
+        meeting.source_device_id = peer_source_device(device, own.as_deref(), &markers);
+    } else {
+        meeting.source_device_id = own;
+    }
+    Some(meeting)
 }
 
 fn scan_pending(

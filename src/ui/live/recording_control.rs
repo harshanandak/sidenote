@@ -8,9 +8,9 @@ use crate::ui::{
         motion::AMBIENT_FPS,
         tokens::{Size, Space},
     },
-    widgets::{ButtonDisabled, ButtonRole, button, dot},
+    widgets::{ButtonDisabled, ButtonRole, button},
 };
-use rune_motion::{Beat, Easing, Sequence};
+use rune_motion::{Beat, Easing, Sequence, StepPosition};
 use sidenote::core::{
     self,
     live::{RECOVERY_START_TOLERANCE_MS, STOP_START_TOLERANCE_MS},
@@ -157,29 +157,6 @@ fn session(s: &State) -> Option<meeting_parts::Meeting> {
                 .and_then(|id| meeting_parts::read(&core::state_dir(), id).ok().flatten())
         })
 }
-fn is_recording(s: &State, m: &Option<meeting_parts::Meeting>) -> bool {
-    m.as_ref().is_some_and(|m| m.phase == SavedPhase::Recording)
-        || (s.selected.is_none() && s.live.as_ref().is_some_and(|l| l.phase == Phase::Recording))
-}
-/// Level E: the line over the notes of the meeting that is recording. The notes are written when
-/// it pauses, so until then they are the last ones.
-pub(in crate::ui) fn recording_note(s: &State, p: Palette) -> Option<El> {
-    is_recording(s, &session(s)).then(|| {
-        let unknown = RecordingStatus::for_live(s, s.live.as_ref()) == RecordingStatus::Unknown;
-        let words = if unknown {
-            RecordingStatus::Unknown.label()
-        } else {
-            "Recording. These notes update when you pause."
-        };
-        row()
-            .key("meeting-recording-note")
-            .gap(8.0)
-            .items_center()
-            .mb(16.0)
-            .child(dot(8.0, if unknown { p.warn } else { p.danger }))
-            .child(roles::SMALL.wrap(words, p.faint))
-    })
-}
 /// Whether `pane` mounts the live page's Ask bar, which carries the
 /// recording nub: it stays while the transcript finishes, except on the page
 /// that asks to save notes first. While Making it needs a focused question or
@@ -277,42 +254,126 @@ fn flat_logo(logo: El) -> El {
         .corners([END, 0.0, 0.0, END])
 }
 
-/// One smooth breath of the recording wave. Reduced motion holds the first pose.
-const WAVE_PULSE: &[Beat] = &[
-    Beat::new(0.0),
-    Beat::new(0.45)
-        .scale(0.80)
-        .opacity(0.78)
-        .easing(Easing::EASE_IN_OUT),
-    Beat::new(0.95)
-        .scale(1.06)
-        .opacity(1.0)
-        .easing(Easing::EASE_IN_OUT),
-    Beat::new(1.4).easing(Easing::EASE_IN_OUT),
-];
+const STEP: Easing = Easing::Steps(1, StepPosition::End);
 
-/// The recording mark on its own keyed layer so the wave animates smoothly while
-/// the capsule, hover surface, and focus ring hold still.
-fn wave_graphic(p: Palette, status: RecordingStatus) -> El {
-    /// The middle of the 22 px mark, which sits 8 px into its 32 px box.
-    const MARK_CENTER: f32 = 19.0 / Size::LIVE_PILL;
-    let graphic = pill::held_logo(p, status)
-        .key("recording-pill-wave-motion")
-        .a11y_hidden()
-        .inert()
-        .origin(MARK_CENTER, 0.5);
-    if status == RecordingStatus::Recording {
-        graphic.sequence(Sequence::new(WAVE_PULSE).repeating().fps(AMBIENT_FPS))
+const WAVE_STEP: f64 = 0.04;
+const WAVE_CYCLE: f64 = frame_time(pill::WAVE_FRAME_COUNT);
+
+const fn frame_time(i: usize) -> f64 {
+    (i as f64) * WAVE_STEP
+}
+
+const fn wave_beats(i: usize) -> [Beat; 4] {
+    if i == 0 {
+        [
+            Beat::new(0.0).opacity(1.0),
+            Beat::new(frame_time(1)).opacity(0.0).easing(STEP),
+            Beat::new(WAVE_CYCLE).opacity(0.0).easing(STEP),
+            Beat::new(WAVE_CYCLE).opacity(0.0).easing(STEP),
+        ]
+    } else if i == pill::WAVE_FRAME_COUNT - 1 {
+        [
+            Beat::new(0.0).opacity(0.0),
+            Beat::new(frame_time(i)).opacity(1.0).easing(STEP),
+            Beat::new(WAVE_CYCLE).opacity(0.0).easing(STEP),
+            Beat::new(WAVE_CYCLE).opacity(0.0).easing(STEP),
+        ]
     } else {
-        graphic
+        [
+            Beat::new(0.0).opacity(0.0),
+            Beat::new(frame_time(i)).opacity(1.0).easing(STEP),
+            Beat::new(frame_time(i + 1)).opacity(0.0).easing(STEP),
+            Beat::new(WAVE_CYCLE).opacity(0.0).easing(STEP),
+        ]
     }
 }
 
-/// [`pill::logo`]'s pause button, with the graphic as its own layer so the wave
-/// can move while the button, its hover and its focus ring keep still.
-fn pause_logo(p: Palette, status: RecordingStatus) -> El {
-    let graphic =
-        wave_graphic(p, status).absolute(0.0, (pill::CAPSULE_HEIGHT - Size::LIVE_PILL) / 2.0);
+const fn build_wave_beats() -> [[Beat; 4]; pill::WAVE_FRAME_COUNT] {
+    let mut table = [wave_beats(0); pill::WAVE_FRAME_COUNT];
+    let mut i = 1;
+    while i < pill::WAVE_FRAME_COUNT {
+        table[i] = wave_beats(i);
+        i += 1;
+    }
+    table
+}
+
+static WAVE_FRAME_BEATS: [[Beat; 4]; pill::WAVE_FRAME_COUNT] = build_wave_beats();
+
+fn wave_frame_beats(i: usize) -> &'static [Beat] {
+    if i == 0 || i == pill::WAVE_FRAME_COUNT - 1 {
+        &WAVE_FRAME_BEATS[i][..3]
+    } else {
+        &WAVE_FRAME_BEATS[i]
+    }
+}
+
+const TIP_PULSE: &[Beat] = &[
+    Beat::new(0.0).opacity(0.55),
+    Beat::new(0.72).opacity(1.0).easing(Easing::EASE_IN_OUT),
+    Beat::new(2.4).opacity(0.55).easing(Easing::EASE_IN_OUT),
+];
+
+/// The recording mark on its own keyed layer so only the wave frames travel
+/// across the benchmark 2.4 s cycle while the capsule, hover surface, and focus
+/// ring hold still. Reduced motion and `Unknown` hold frame 0.
+fn wave_graphic(p: Palette, status: RecordingStatus, reduced_motion: bool) -> El {
+    if !matches!(
+        status,
+        RecordingStatus::Recording | RecordingStatus::Unknown
+    ) {
+        return pill::held_logo(p, status).a11y_hidden().inert();
+    }
+    let animate = status == RecordingStatus::Recording && !reduced_motion;
+    let mut wave = el()
+        .key("recording-pill-wave-motion")
+        .size(pill::MARK_SIZE, pill::MARK_SIZE)
+        .a11y_hidden()
+        .inert();
+    if animate {
+        for i in 0..pill::WAVE_FRAME_COUNT {
+            let icon = pill::wave_frame(i, p, status)
+                .sequence(
+                    Sequence::new(wave_frame_beats(i))
+                        .repeating()
+                        .fps(AMBIENT_FPS),
+                )
+                .absolute(0.0, 0.0);
+            wave = wave.child(icon);
+        }
+    } else {
+        wave = wave.child(pill::wave_icon(p, status).absolute(0.0, 0.0));
+    }
+    let tip = pill::tip_icon(p, status);
+    let tip = if animate {
+        tip.sequence(Sequence::new(TIP_PULSE).repeating().fps(AMBIENT_FPS))
+    } else {
+        tip
+    };
+    el().size(Size::LIVE_PILL, Size::LIVE_PILL)
+        .a11y_hidden()
+        .inert()
+        .child(
+            el().key("recording-pill-mark")
+                .size(pill::MARK_SIZE, pill::MARK_SIZE)
+                .a11y_hidden()
+                .inert()
+                .child(wave.absolute(0.0, 0.0))
+                .child(tip.absolute(0.0, 0.0))
+                .absolute(pill::LEADING, (Size::LIVE_PILL - pill::MARK_SIZE) / 2.0),
+        )
+}
+
+/// [`pill::logo`]'s pause button: shows the wave at rest and swaps to filled
+/// pause bars in the same space when pointing at the capsule.
+fn pause_logo(p: Palette, status: RecordingStatus, reduced_motion: bool) -> El {
+    let graphic = wave_graphic(p, status, reduced_motion)
+        .group_opacity(1.0, 0.0)
+        .absolute(0.0, (pill::CAPSULE_HEIGHT - Size::LIVE_PILL) / 2.0);
+    let hover_pause = pill::pause_bars(p).group_opacity(0.0, 1.0).absolute(
+        pill::LEADING,
+        (pill::CAPSULE_HEIGHT - pill::MARK_SIZE) / 2.0,
+    );
     button("", "meeting-pause", ButtonRole::Ghost, p)
         .size(Size::LIVE_PILL, pill::CAPSULE_HEIGHT)
         .px(Space::X0)
@@ -320,17 +381,24 @@ fn pause_logo(p: Palette, status: RecordingStatus) -> El {
         .help("Pause")
         .help_above()
         .child(graphic)
+        .child(hover_pause)
 }
 
 fn pause_capsule(s: &State, p: Palette, view: &meeting_state::MeetingView, id: String) -> El {
     let status = control_status(s, view);
+    let reduced = s.ask_settings.reduced_motion.get();
     let wire_id = crate::ui::hex::recording_id(s);
     let start_ms = crate::ui::hex::recording_start_ms(s);
-    let pause = flat_logo(pause_logo(p, status)).focus_return("live-title");
+    let pause = flat_logo(pause_logo(p, status, reduced)).focus_return("live-title");
     let unavailable = if s.native_backend_owns() {
         super::super::hex::stop_blocked(s)
     } else {
         super::super::hex::stop_blocked(s).filter(|_| !s.hex_running() && !s.hex_recording())
+    };
+    let pause = if status == RecordingStatus::Unknown {
+        pause.description(RecordingStatus::Unknown.label())
+    } else {
+        pause
     };
     let pause = if let Some(reason) = unavailable {
         pause.help_row(reason).button_disabled(true)
@@ -349,6 +417,7 @@ fn pause_capsule(s: &State, p: Palette, view: &meeting_state::MeetingView, id: S
         pause,
         open_live_timer(s, view),
     )
+    .hover_group()
 }
 
 fn resume_capsule(
@@ -365,6 +434,7 @@ fn resume_capsule(
         )
     });
     let resume = flat_logo(pill::logo(p, true, RecordingStatus::Paused));
+    let can_resume = !another_records && !view.busy;
     let resume = if another_records {
         resume
             .help_row("Another meeting is recording")
@@ -380,13 +450,11 @@ fn resume_capsule(
                 s.meeting_resume_for(Some(rendered_id.as_str()));
             })
     };
-    pill::view(
-        p,
-        RecordingStatus::Paused,
-        elapsed_text(view),
-        resume,
-        open_live_timer(s, view),
-    )
+    let tap = match open_live_timer(s, view) {
+        pill::TimeTap::KeepFocus if can_resume => pill::TimeTap::Resume(id),
+        other => other,
+    };
+    pill::view(p, RecordingStatus::Paused, elapsed_text(view), resume, tap)
 }
 
 fn held_capsule(s: &State, p: Palette, view: &meeting_state::MeetingView) -> El {
@@ -395,13 +463,21 @@ fn held_capsule(s: &State, p: Palette, view: &meeting_state::MeetingView) -> El 
     } else {
         control_status(s, view)
     };
-    pill::view(
+    let capsule = pill::view(
         p,
         status,
         elapsed_text(view),
-        wave_graphic(p, status),
+        wave_graphic(p, status, s.ask_settings.reduced_motion.get()),
         open_live_timer(s, view),
-    )
+    );
+    if status == RecordingStatus::Unknown {
+        capsule
+            .label(RecordingStatus::Unknown.label())
+            .help(RecordingStatus::Unknown.label())
+            .help_above()
+    } else {
+        capsule
+    }
 }
 
 fn writing_capsule(s: &State, p: Palette, view: &meeting_state::MeetingView) -> El {
@@ -418,7 +494,12 @@ fn start_capsule(p: Palette) -> El {
     )
 }
 
-fn elsewhere_capsule(p: Palette, view: &meeting_state::MeetingView, id: String) -> El {
+fn elsewhere_capsule(
+    p: Palette,
+    view: &meeting_state::MeetingView,
+    id: String,
+    reduced_motion: bool,
+) -> El {
     use crate::ui::widgets::pressable;
     let starting = view.state == meeting_state::MeetingState::Starting;
     let is_recording = matches!(
@@ -440,7 +521,7 @@ fn elsewhere_capsule(p: Palette, view: &meeting_state::MeetingView, id: String) 
         p,
         status,
         elapsed,
-        wave_graphic(p, status),
+        wave_graphic(p, status, reduced_motion),
         pill::TimeTap::PassThrough,
     )))
     .key("recording-elsewhere-pill")
@@ -560,7 +641,12 @@ pub(in crate::ui) fn parts_control(s: &State, p: Palette) -> Option<El> {
                     .as_ref()
                     .filter(|other| other.id.as_deref() == Some(id.as_str()))
                 {
-                    other_capsule = Some(elsewhere_capsule(p, other, id));
+                    other_capsule = Some(elsewhere_capsule(
+                        p,
+                        other,
+                        id,
+                        s.ask_settings.reduced_motion.get(),
+                    ));
                 }
             }
             item @ (meeting_state::Control::Generate(_) | meeting_state::Control::Update(_))
@@ -1140,9 +1226,9 @@ mod tests {
                     } else {
                         side.min(38.0)
                     };
-                    let rail_slot = if wide { 336.0 } else { 0.0 };
+                    let rail_slot = 0.0;
                     let body_x = if strip {
-                        pane[0] + (pane_w - 640.0 - rail_slot) / 2.0
+                        pane[0] + (pane_w - 640.0) / 2.0
                     } else {
                         pane[0] + side
                     };
@@ -1150,6 +1236,14 @@ mod tests {
                     assert_eq!(header[2], column_w + lead, "{context}");
                     assert_eq!(notes[0], body_x, "{context}");
                     assert_eq!(notes[2], column_w, "{context}");
+                    if strip {
+                        let pane_center = pane[0] + pane_w / 2.0;
+                        let notes_center = notes[0] + notes[2] / 2.0;
+                        assert_eq!(
+                            notes_center, pane_center,
+                            "{context}: note column truly centred"
+                        );
+                    }
                     assert!(ask[2] <= (pane[2] - 32.0).min(640.0), "{context}");
                     assert!(rt.find("live-transcript-surface").is_none(), "{context}");
                     assert!(
@@ -1160,6 +1254,11 @@ mod tests {
                             <= 1.0,
                         "{context}: ask {ask:?} pane {pane:?}"
                     );
+                    if strip {
+                        let bar_row = rect("ask-bar-row");
+                        assert_eq!(bar_row[0], notes[0], "{context}: Ask bar shares left edge");
+                        assert_eq!(bar_row[2], notes[2], "{context}: Ask bar shares right edge");
+                    }
                     assert!(
                         (pane[1] + pane[3] - ask[1] - ask[3] - 20.0).abs() <= 1.0,
                         "{context}"
@@ -1393,7 +1492,7 @@ mod tests {
             assert_eq!(surface.fill, rune::Color::TRANSPARENT);
             assert!(rt.find("live-panel").is_none());
             assert!(rt.find("live-panel-title").is_none());
-            assert!(rt.find("transcript-ask-hint").is_some());
+            assert!(rt.find("transcript-ask-hint").is_none());
             assert!(
                 rt.elements()
                     .iter()
@@ -1574,7 +1673,7 @@ mod tests {
             assert!(rt.find("live-facts-row").is_none());
             assert!(rt.find("live-title").is_some());
             assert!(rt.find("meeting-pause").is_none());
-            assert_eq!(rt.find("recording-pill-line").is_some(), docked);
+            assert_eq!(rt.find("recording-pill-play").is_some(), docked);
             assert_eq!(rt.find("ask-pill").is_some(), docked);
         };
         assert_facts(&rt, true);
@@ -2033,6 +2132,13 @@ mod tests {
         settle_transcript(&mut rt);
         let pause = transcript_element(&rt, "meeting-pause");
         assert!(!pause.focusable);
+        assert_eq!(pause.label.as_deref(), Some("Pause recording"));
+        assert!(
+            pause
+                .description
+                .as_deref()
+                .is_some_and(|d| d.contains("Checking the recording\u{2026}"))
+        );
         let help = pause.help.unwrap();
         assert_eq!(help.lines().next(), Some("Pause"));
         assert!(help.contains("Checking the recording\u{2026}"));
@@ -2216,14 +2322,29 @@ mod tests {
                     assert_eq!((c[1], c[3]), (a[1], a[3]), "{context}");
                     assert_eq!(capsule.radius, ask.radius, "{context}");
                     assert!((a[0] - c[0] - c[2] - 12.0).abs() <= 0.5, "{context}");
-                    let (logo, mark) = if scene == "paused" {
-                        ("meeting-resume", "recording-pill-line")
+                    let logo = if scene == "paused" {
+                        "meeting-resume"
                     } else {
-                        ("meeting-pause", "recording-pill-wave")
+                        "meeting-pause"
                     };
                     let logo = transcript_element(&rt, logo);
                     assert_eq!(logo.fill, rune::Color::TRANSPARENT, "{context}");
-                    let mark = transcript_element(&rt, mark);
+                    let mark = transcript_element(&rt, "recording-pill-mark");
+                    if scene == "paused" {
+                        let play = transcript_element(&rt, "recording-pill-play");
+                        assert_eq!(play.rect[2], 14.0, "{context}: play width");
+                        assert_eq!(play.rect[3], 14.0, "{context}: play height");
+                        assert_eq!(
+                            play.rect[0],
+                            mark.rect[0] + (mark.rect[2] - play.rect[2]) / 2.0,
+                            "{context}: play x centered"
+                        );
+                        assert_eq!(
+                            play.rect[1],
+                            mark.rect[1] + (mark.rect[3] - play.rect[3]) / 2.0,
+                            "{context}: play y centered"
+                        );
+                    }
                     places.push((context, [c, a, logo.rect, mark.rect]));
                 }
             }
@@ -2231,6 +2352,38 @@ mod tests {
         for (context, place) in &places {
             assert_eq!(*place, places[0].1, "{context} moved");
         }
+    }
+
+    fn active_wave_frame(rt: &Runtime<State>, context: &str) -> usize {
+        assert_eq!(
+            rt.presented_pose("recording-pill-mark").unwrap().scale(),
+            1.0,
+            "{context}: mark never scales"
+        );
+        let elements = rt.elements();
+        let mut active = Vec::new();
+        for i in 0..pill::WAVE_FRAME_COUNT {
+            let key = if i == 0 {
+                "recording-pill-wave".to_owned()
+            } else {
+                format!("recording-pill-wave-{i}")
+            };
+            if let Some(el) = elements
+                .iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some(key.as_str()))
+            {
+                assert!(
+                    el.opacity == 0.0 || el.opacity == 1.0,
+                    "{context} {key} opacity={} (must be 0 or 1)",
+                    el.opacity
+                );
+                if el.opacity == 1.0 {
+                    active.push(i);
+                }
+            }
+        }
+        assert_eq!(active.len(), 1, "{context} active frames={active:?}");
+        active[0]
     }
 
     #[test]
@@ -2257,15 +2410,60 @@ mod tests {
             let place = |rt: &Runtime<State>| {
                 ["recording-logo-pill", "ask-pill"].map(|key| rt.presented(key).unwrap())
             };
-            let (still, mut low) = (place(&rt), f32::MAX);
-            for _ in 0..28 {
-                rt.frame(0.05);
-                low = low.min(rt.presented_pose("recording-pill-mark").unwrap().scale());
-                assert_eq!(place(&rt), still, "{status:?}");
+            let (still, still_mark) = (place(&rt), rt.presented("recording-pill-mark").unwrap());
+            let mut seen_frames = std::collections::BTreeSet::new();
+            let mut first_frame = None;
+            let mut last_frame = None;
+            for step in 0..73 {
+                if step > 0 {
+                    rt.frame(1.0 / 30.0);
+                }
+                assert_eq!(
+                    rt.presented_pose("recording-pill-mark").unwrap().scale(),
+                    1.0,
+                    "mark never scales"
+                );
+                assert_eq!(
+                    rt.presented("recording-pill-mark").unwrap(),
+                    still_mark,
+                    "{status:?} mark moved"
+                );
+                assert_eq!(place(&rt), still, "{status:?} capsule moved");
+                if status == Paused {
+                    assert!(rt.find("recording-pill-wave-motion").is_none());
+                    assert!(rt.find("recording-pill-wave").is_none());
+                    assert!(rt.find("recording-pill-play").is_some());
+                    continue;
+                }
+                let frame = active_wave_frame(&rt, &format!("{status:?} step={step}"));
+                seen_frames.insert(frame);
+                if step == 0 {
+                    first_frame = Some(frame);
+                }
+                if step == 72 {
+                    last_frame = Some(frame);
+                }
             }
-            let moves = status == Recording && !reduced;
-            let seen = (low < 0.86, low == 1.0);
-            assert_eq!(seen, (moves, !moves), "{status:?} {reduced} {low}");
+            if status == Paused {
+                continue;
+            }
+            if status == Recording && !reduced {
+                assert!(
+                    seen_frames.len() >= 48,
+                    "expected >=48 distinct frames across 2.4s at 1/30s, got {}",
+                    seen_frames.len()
+                );
+                assert_eq!(
+                    first_frame, last_frame,
+                    "loop did not return to first frame"
+                );
+            } else {
+                assert_eq!(
+                    seen_frames.into_iter().collect::<Vec<_>>(),
+                    vec![0],
+                    "{status:?} reduced={reduced} should stay on frame 0"
+                );
+            }
         }
     }
 
@@ -2677,16 +2875,15 @@ mod tests {
         assert_eq!(capsule_counts(&rt), (1, 1), "one capsule before clicking");
         assert!(rt.find("recording-elsewhere-pill").is_some());
         assert!(rt.find("recording-pill-wave").is_some());
-        let (mut low_before, mut high_before) = (f32::MAX, 0.0f32);
-        for _ in 0..28 {
+        let mut seen_before = std::collections::BTreeSet::new();
+        for step in 0..28 {
             rt.frame(0.05);
-            let scale = rt.presented_pose("recording-pill-mark").unwrap().scale();
-            low_before = low_before.min(scale);
-            high_before = high_before.max(scale);
+            seen_before.insert(active_wave_frame(&rt, &format!("before step={step}")));
         }
         assert!(
-            low_before < 0.86 && high_before > 1.01,
-            "elsewhere active recording wave animates: {low_before}..{high_before}"
+            seen_before.len() >= 10,
+            "elsewhere active recording wave advances through distinct frames: {}",
+            seen_before.len()
         );
 
         click(&mut rt, "recording-elsewhere-pill");
@@ -2708,19 +2905,18 @@ mod tests {
         assert!(rt.find("meeting-pause").is_some());
         assert!(rt.find("recording-pill-wave").is_some());
 
-        let (mut low_after, mut high_after) = (f32::MAX, 0.0f32);
+        let mut seen_after = std::collections::BTreeSet::new();
         for step in 0..28 {
             if step == 10 {
                 rt.update(|s, _| s.ask_open = false);
             }
             rt.frame(0.05);
-            let scale = rt.presented_pose("recording-pill-mark").unwrap().scale();
-            low_after = low_after.min(scale);
-            high_after = high_after.max(scale);
+            seen_after.insert(active_wave_frame(&rt, &format!("after step={step}")));
         }
         assert!(
-            low_after < 0.86 && high_after > 1.01,
-            "active meeting wave animates smoothly after clicking Open the active meeting: {low_after}..{high_after}"
+            seen_after.len() >= 10,
+            "active meeting wave advances through distinct frames after clicking Open the active meeting: {}",
+            seen_after.len()
         );
         isolated_process::acknowledge_pass();
     }

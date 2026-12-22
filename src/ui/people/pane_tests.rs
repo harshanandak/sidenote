@@ -68,7 +68,7 @@ fn pane(rt: &Runtime<State>) -> Vec<ElementInfo> {
 }
 
 fn rows(pane: &[ElementInfo], section: &str) -> Vec<String> {
-    let prefix = format!("person-more-{section}-");
+    let prefix = format!("people-pane-more-{section}-");
     pane.iter()
         .filter(|el| el.key.as_ref().is_some_and(|key| key.starts_with(&prefix)))
         .map(|row| {
@@ -150,6 +150,165 @@ fn person_pane_orders_open_tasks_before_meetings_and_hides_empty_sections() {
             .any(|el| el.text.as_deref() == Some("RECENT MEETINGS"))
     );
     assert!(rows(&card, "tasks").is_empty());
+}
+
+#[test]
+fn person_pane_knowledge_base_alias_lists_all_meetings_and_tasks() {
+    let mut rt = fixture(1320.0, 820.0);
+    rt.update(|s, _| {
+        let prototype = s.meetings[0].clone();
+        s.meetings.clear();
+        for (day, person, title, task) in [
+            (0, "Avery Reed", "Canonical sync", "Canonical follow-up"),
+            (1, "Avery R", "Alias sync", "Alias follow-up"),
+        ] {
+            let mut meeting = prototype.clone();
+            meeting.id = format!("{}-1", date(day).timestamp_millis());
+            meeting.started = Some(date(day));
+            meeting.summary = serde_json::from_value(json!({
+                "title":title,
+                "people":[person],
+                "todo":[{"id":format!("followup-{day}"),"task":task,"owner":person}]
+            }))
+            .unwrap();
+            meeting.title = meeting.summary.title.clone();
+            meeting.diary_title = meeting.title.clone();
+            s.meetings.push(meeting);
+        }
+        s.people.prefs.people_existing_meetings = Some(Default::default());
+        s.people.prefs.people_since_ms = Some(0);
+        s.tasks.teams = core::Teams::default();
+        s.people.affiliations = core::people::Affiliations::with_roster(
+            &s.config,
+            "| Person | Role | Aliases |\n|---|---|---|\n| Avery Reed | Engineer | Avery R |",
+        );
+        let meetings = &s.meetings;
+        let t = &mut s.tasks;
+        t.all = core::build_tasks(meetings, &t.pipeline, &t.projects, &t.overrides, &t.checked);
+        s.go_home();
+    });
+    rt.on_key = Some(ui::on_key);
+    settle(&mut rt);
+    if !rt.state.sidebar_is_open() {
+        tap(&mut rt, "sidebar-toggle");
+    }
+    tap(&mut rt, "nav-people");
+    tap(&mut rt, "person-open-avery reed");
+    settle(&mut rt);
+    let state = &rt.state;
+    let person = core::people::roster(
+        &state.meetings,
+        &state.tasks.teams,
+        &state.tasks.all,
+        &state.people.prefs,
+        &state.people.affiliations,
+    )
+    .into_iter()
+    .find(|person| person.name == "Avery Reed")
+    .unwrap();
+    assert_eq!((person.meetings, person.open), (2, 2));
+    let card = pane(&rt);
+    let task_rows = rows(&card, "tasks");
+    assert_eq!(task_rows.len(), person.open);
+    assert!(
+        task_rows
+            .iter()
+            .any(|row| row.contains("Canonical follow-up"))
+    );
+    assert!(task_rows.iter().any(|row| row.contains("Alias follow-up")));
+    let meeting_rows = rows(&card, "meetings");
+    assert_eq!(meeting_rows.len(), person.meetings);
+    assert!(
+        meeting_rows
+            .iter()
+            .any(|row| row.contains("Canonical sync"))
+    );
+    assert!(meeting_rows.iter().any(|row| row.contains("Alias sync")));
+}
+
+#[test]
+fn person_pane_alias_email_respects_canonical_clear_and_alias_conflicts() {
+    let mut rt = fixture(1320.0, 820.0);
+    rt.update(|s, _| {
+        let prototype = s.meetings[0].clone();
+        s.meetings.clear();
+        let mut meeting = prototype;
+        meeting.id = format!("{}-1", date(0).timestamp_millis());
+        meeting.started = Some(date(0));
+        meeting.summary = serde_json::from_value(json!({
+            "title":"Alias email sync",
+            "people":["Avery Reed"],
+            "todo":[]
+        }))
+        .unwrap();
+        meeting.title = meeting.summary.title.clone();
+        meeting.diary_title = meeting.title.clone();
+        s.meetings.push(meeting);
+        s.people.prefs.people_existing_meetings = Some(Default::default());
+        s.people.prefs.people_since_ms = Some(0);
+        s.tasks.teams = core::Teams::default();
+        s.people.affiliations = core::people::Affiliations::with_roster(
+            &s.config,
+            "| Person | Role | Aliases |\n|---|---|---|\n| Avery Reed | Engineer | Avery R / A. Reed |",
+        );
+        s.companies.data.catalog.people.insert(
+            core::people::key("Avery R"),
+            core::companies::PersonLink {
+                explicitly_unlinked: false,
+                company_id: None,
+                email: Some("  avery@north.example  ".into()),
+            },
+        );
+        s.go_home();
+    });
+    rt.on_key = Some(ui::on_key);
+    settle(&mut rt);
+    if !rt.state.sidebar_is_open() {
+        tap(&mut rt, "sidebar-toggle");
+    }
+    tap(&mut rt, "nav-people");
+    tap(&mut rt, "person-open-avery reed");
+    settle(&mut rt);
+    let shown = pane(&rt)
+        .into_iter()
+        .find(|el| el.key.as_deref() == Some("person-email-address"))
+        .and_then(|el| el.text);
+    assert_eq!(shown.as_deref(), Some("avery@north.example"));
+
+    rt.update(|s, _| {
+        s.companies.data.catalog.people.insert(
+            core::people::key("A. Reed"),
+            core::companies::PersonLink {
+                explicitly_unlinked: false,
+                company_id: None,
+                email: Some("other@north.example".into()),
+            },
+        );
+    });
+    settle(&mut rt);
+    assert!(
+        pane(&rt)
+            .iter()
+            .all(|el| el.key.as_deref() != Some("person-email-address"))
+    );
+
+    rt.update(|s, _| {
+        s.companies.data.catalog.people.remove("a. reed");
+        s.companies.data.catalog.people.insert(
+            core::people::key("Avery Reed"),
+            core::companies::PersonLink {
+                explicitly_unlinked: false,
+                company_id: None,
+                email: Some("   ".into()),
+            },
+        );
+    });
+    settle(&mut rt);
+    assert!(
+        pane(&rt)
+            .iter()
+            .all(|el| el.key.as_deref() != Some("person-email-address"))
+    );
 }
 
 #[test]
@@ -251,7 +410,7 @@ fn person_history() {
             ("meetings", meetings.as_slice(), 4),
         ] {
             assert_eq!(rows(&pane(&rt), section), expected[..batch]);
-            let control = format!("person-more-{section}");
+            let control = format!("people-pane-more-{section}");
             let more_label = match section {
                 "tasks" => "Show 1 more task",
                 "meetings" => "Show 1 more meeting",
@@ -274,7 +433,7 @@ fn person_history() {
             assert!(expanded.iter().any(focused));
         }
         let viewport = rt.presented("people-detail-scroll").unwrap().0;
-        let is_row = |el: &ElementInfo| el.key.as_deref() == Some("person-more-meetings-4");
+        let is_row = |el: &ElementInfo| el.key.as_deref() == Some("people-pane-more-meetings-4");
         let row = pane(&rt).into_iter().find(is_row).unwrap().rect;
         assert!(
             (row[3] - 30.0).abs() <= 0.5,
@@ -448,9 +607,11 @@ fn meeting_id(day: i64) -> String {
 #[test]
 fn person_pane_meeting_row_opens_by_click() {
     let mut rt = priya_runtime();
-    rt.update(|_, tx| tx.scroll_into_view_in("people-detail-scroll", "person-more-meetings-0"));
+    rt.update(|_, tx| {
+        tx.scroll_into_view_in("people-detail-scroll", "people-pane-more-meetings-0")
+    });
     settle(&mut rt);
-    tap(&mut rt, "person-more-meetings-0");
+    tap(&mut rt, "people-pane-more-meetings-0");
     settle(&mut rt);
     assert_eq!(rt.state.selected.as_deref(), Some(meeting_id(0).as_str()));
 }
@@ -458,11 +619,13 @@ fn person_pane_meeting_row_opens_by_click() {
 #[test]
 fn person_pane_meeting_row_opens_by_enter() {
     let mut rt = priya_runtime();
-    rt.update(|_, tx| tx.scroll_into_view_in("people-detail-scroll", "person-more-meetings-1"));
+    rt.update(|_, tx| {
+        tx.scroll_into_view_in("people-detail-scroll", "people-pane-more-meetings-1")
+    });
     settle(&mut rt);
-    rt.update(|_, tx| tx.focus("person-more-meetings-1", true));
+    rt.update(|_, tx| tx.focus("people-pane-more-meetings-1", true));
     settle(&mut rt);
-    assert!(focused(&rt, "person-more-meetings-1"));
+    assert!(focused(&rt, "people-pane-more-meetings-1"));
     rt.key(Key::Enter.into());
     settle(&mut rt);
     assert_eq!(rt.state.selected.as_deref(), Some(meeting_id(1).as_str()));
@@ -471,11 +634,13 @@ fn person_pane_meeting_row_opens_by_enter() {
 #[test]
 fn person_pane_meeting_row_opens_by_space() {
     let mut rt = priya_runtime();
-    rt.update(|_, tx| tx.scroll_into_view_in("people-detail-scroll", "person-more-meetings-2"));
+    rt.update(|_, tx| {
+        tx.scroll_into_view_in("people-detail-scroll", "people-pane-more-meetings-2")
+    });
     settle(&mut rt);
-    rt.update(|_, tx| tx.focus("person-more-meetings-2", true));
+    rt.update(|_, tx| tx.focus("people-pane-more-meetings-2", true));
     settle(&mut rt);
-    assert!(focused(&rt, "person-more-meetings-2"));
+    assert!(focused(&rt, "people-pane-more-meetings-2"));
     rt.key(Key::Text(" ".into()).into());
     settle(&mut rt);
     assert_eq!(rt.state.selected.as_deref(), Some(meeting_id(2).as_str()));
@@ -543,7 +708,7 @@ fn person_pane_opens_a_task_the_cutoff_cleared() {
         s.tasks.show_cleared = false;
     });
     settle(&mut rt);
-    tap(&mut rt, "person-more-tasks-0");
+    tap(&mut rt, "people-pane-more-tasks-0");
     settle(&mut rt);
     let Some(ui::tasks::Panel::Task((id, index))) = rt.state.tasks.panel.clone() else {
         panic!("the task panel did not open");
@@ -555,5 +720,97 @@ fn person_pane_opens_a_task_the_cutoff_cleared() {
             .items
             .iter()
             .any(|t| t.meeting_id == id && t.index == index)
+    );
+}
+
+#[test]
+fn person_pane_more_buttons_do_not_collide_with_roster_names() {
+    let mut rt = priya_runtime();
+    rt.update(|s, _| {
+        let mut extra = s.meetings[0].clone();
+        extra.id = format!("{}-extra", date(0).timestamp_millis());
+        extra.started = Some(date(0));
+        extra.summary = serde_json::from_value(json!({
+            "title": "Roster collision check",
+            "people": ["Tasks", "Meetings"]
+        }))
+        .unwrap();
+        extra.title = extra.summary.title.clone();
+        extra.diary_title = extra.title.clone();
+        s.meetings.push(extra);
+        s.tasks.teams.teams[0]
+            .members
+            .extend(["Tasks".to_string(), "Meetings".to_string()]);
+    });
+    settle(&mut rt);
+    assert!(rt.find("person-more-tasks").is_some());
+    assert!(rt.find("person-more-meetings").is_some());
+    for section in ["tasks", "meetings"] {
+        let control = format!("people-pane-more-{section}");
+        let roster_menu = format!("person-more-{section}");
+        rt.update(|_, tx| tx.scroll_into_view_in("people-detail-scroll", &control));
+        settle(&mut rt);
+        tap(&mut rt, &control);
+        settle(&mut rt);
+        assert!(focused(&rt, &control), "{control} should receive focus");
+        assert!(
+            !focused(&rt, &roster_menu),
+            "roster menu {roster_menu} must not steal focus from {control}"
+        );
+    }
+}
+
+#[test]
+fn person_meetings_order_is_stable_across_input_orders() {
+    let rt = priya_runtime();
+    let base = rt.state.meetings[0].clone();
+    let same_time = Some(date(0));
+    let make = |id: &str, title: &str| {
+        let mut m = base.clone();
+        m.id = id.into();
+        m.started = same_time;
+        m.summary = serde_json::from_value(json!({
+            "title": title,
+            "people": ["Priya Nair"]
+        }))
+        .unwrap();
+        m.title = title.into();
+        m.diary_title = title.into();
+        m
+    };
+    let a = make("2026-12-01-a", "Alpha");
+    let b = make("2026-12-01-b", "Beta");
+    let c = make("2026-12-01-c", "Alpha");
+    let d = make("2026-12-01-d", "Beta");
+
+    let initial = [a.clone(), b.clone(), c.clone(), d.clone()];
+    let mut refreshed = [d, b, c, a];
+    refreshed.sort_by(core::Meeting::cmp_newest_first);
+
+    let affiliations = core::people::Affiliations::default();
+    let teams = core::Teams::default();
+    let h_initial = super::person_meetings(&initial, &affiliations, &teams, "priya nair");
+    let h_refreshed = super::person_meetings(&refreshed, &affiliations, &teams, "priya nair");
+
+    fn ids<'a>(items: &[&'a core::Meeting]) -> Vec<&'a str> {
+        items.iter().map(|m| m.id.as_str()).collect()
+    }
+    assert_eq!(ids(&h_initial), ids(&h_refreshed));
+    assert_eq!(
+        ids(&h_initial),
+        vec![
+            "2026-12-01-d",
+            "2026-12-01-c",
+            "2026-12-01-b",
+            "2026-12-01-a"
+        ]
+    );
+    assert_eq!(
+        super::recurring_meeting(&h_initial),
+        super::recurring_meeting(&h_refreshed)
+    );
+    assert_eq!(
+        super::recurring_meeting(&h_initial).as_deref(),
+        Some("Beta +1")
     );
 }

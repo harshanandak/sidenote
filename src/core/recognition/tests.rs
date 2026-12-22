@@ -112,6 +112,65 @@ fn denylists_reject_shared_mailboxes_and_80_plus_freemail_domains() {
         denylists::org_domain("<Priya.Nair@Northwind.IO>").as_deref(),
         Some("northwind.io")
     );
+    assert_eq!(
+        denylists::canonical_email("Ana@société.fr").as_deref(),
+        Some("ana@xn--socit-esab.fr")
+    );
+    for raw in ["Ana@société.fr", "ANA@SOCIÉTÉ.FR", "ana@xn--socit-esab.fr"] {
+        assert_eq!(
+            denylists::org_domain(raw).as_deref(),
+            Some("xn--socit-esab.fr"),
+            "{raw}"
+        );
+    }
+    assert_eq!(
+        denylists::canonical_email("Ana@foo_bar.example").as_deref(),
+        Some("ana@foo_bar.example")
+    );
+    assert_eq!(denylists::email_match_key("NOT-AN-EMAIL"), "not-an-email");
+}
+
+#[test]
+fn unicode_stored_email_resolves_a_punycode_email_only_signal() {
+    let root = tempfile::tempdir().unwrap();
+    let m = make_meeting(root.path(), "200-1");
+    let mut graph = GraphSnapshot::default();
+    graph.person_emails.insert(
+        "p-idn:e1".into(),
+        reg(PersonEmail {
+            address_norm: "ana@société.fr".into(),
+            source: "calendar".into(),
+            primary: true,
+            active: true,
+            locked: false,
+            updated_at: String::new(),
+        }),
+    );
+    let aff = Affiliations::default();
+    let domains = BTreeMap::new();
+    let orgs = OrgsSnapshot::default();
+    let ctx = SignalContext {
+        graph: &graph,
+        affiliations: &aff,
+        org_domains: &domains,
+        orgs: &orgs,
+    };
+
+    let rows = score_meeting(
+        &m,
+        &[sig(
+            "hex_manifest",
+            DecisionKind::SpeakerTurn,
+            SignalKind::TrustedSpeakerEmail,
+            Some("s1"),
+            None,
+            Some("ana@xn--socit-esab.fr"),
+        )],
+        &ctx,
+    );
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].candidate_person_id.as_deref(), Some("p-idn"));
+    assert_eq!(rows[0].score, 95);
 }
 
 #[test]

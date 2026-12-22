@@ -2766,9 +2766,10 @@ fn paused_meeting_keeps_its_status_when_hex_expires() {
                 || element.key.as_deref() != Some("live-recorded-duration"))
         );
         assert_eq!(keyed("recording-pill-time").text.as_deref(), Some("12:34"));
-        assert_eq!(
-            keyed("transcript-ask-hint").text.as_deref(),
-            Some("To search this transcript, ask below.")
+        assert!(
+            elements
+                .iter()
+                .all(|e| e.exiting || e.key.as_deref() != Some("transcript-ask-hint"))
         );
         assert!(keyed("live-tx-scroll").visible[3] > 0.0);
         assert!(

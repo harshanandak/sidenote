@@ -262,7 +262,81 @@ fn latest_merge<'a>(orgs: &'a OrgsSnapshot, device: &str) -> Option<(&'a str, &'
         .map(|(id, r)| (id.as_str(), &r.data))
 }
 fn email_domain(email: &str) -> Option<String> {
-    Some(email.trim().rsplit_once('@')?.1.trim().to_ascii_lowercase())
+    normalize_domain(email.trim().rsplit_once('@')?.1).ok()
+}
+
+struct ResolvedCompany {
+    raw: String,
+    resolved: String,
+}
+
+impl PartialEq for ResolvedCompany {
+    fn eq(&self, other: &Self) -> bool {
+        self.resolved == other.resolved
+    }
+}
+
+fn company_link_entry(
+    s: &State,
+    name: &str,
+) -> core::people::ResolvedName<Option<ResolvedCompany>> {
+    s.people
+        .affiliations
+        .resolve_by_name_state(name, &s.tasks.teams, |k| {
+            let link = s.companies.data.catalog.people.get(k)?;
+            (link.explicitly_unlinked || link.company_id.is_some()).then(|| {
+                link.company_id
+                    .as_deref()
+                    .filter(|_| !link.explicitly_unlinked)
+                    .map(|id| ResolvedCompany {
+                        raw: id.to_owned(),
+                        resolved: s.orgs.resolve_org_id(id).0,
+                    })
+            })
+        })
+}
+
+/// Resolves a person's explicit company link across canonical and agreeing alias entries.
+pub(super) fn company_link(s: &State, name: &str) -> core::people::ResolvedName<Option<String>> {
+    match company_link_entry(s, name) {
+        core::people::ResolvedName::Unset => core::people::ResolvedName::Unset,
+        core::people::ResolvedName::Conflict => core::people::ResolvedName::Conflict,
+        core::people::ResolvedName::Value(id) => {
+            core::people::ResolvedName::Value(id.map(|link| link.resolved))
+        }
+    }
+}
+
+/// Resolves a person's raw company id across canonical and agreeing alias entries.
+pub(super) fn company_link_raw(
+    s: &State,
+    name: &str,
+) -> core::people::ResolvedName<Option<String>> {
+    match company_link_entry(s, name) {
+        core::people::ResolvedName::Unset => core::people::ResolvedName::Unset,
+        core::people::ResolvedName::Conflict => core::people::ResolvedName::Conflict,
+        core::people::ResolvedName::Value(id) => {
+            core::people::ResolvedName::Value(id.map(|link| link.raw))
+        }
+    }
+}
+
+/// Resolves a person's saved email; a canonical record wins even when empty, else agreeing non-empty aliases.
+pub(super) fn person_email(s: &State, name: &str) -> Option<String> {
+    let canonical = core::people::key(&s.people.affiliations.owner_name(name, &s.tasks.teams));
+    s.people
+        .affiliations
+        .resolve_by_name(name, &s.tasks.teams, |k| {
+            let link = s.companies.data.catalog.people.get(k)?;
+            let email = link
+                .email
+                .as_deref()
+                .map(str::trim)
+                .filter(|email| !email.is_empty())
+                .map(str::to_owned);
+            (k == canonical || email.is_some()).then_some(email)
+        })
+        .flatten()
 }
 
 /// A catalog holding only this org and the person links that belong to it.
@@ -278,22 +352,25 @@ fn org_view(s: &State, id: &str) -> (String, Companies) {
         },
     );
     for (person, link) in &s.companies.data.catalog.people {
-        if link.explicitly_unlinked {
-            continue;
-        }
-        let linked = link
-            .company_id
-            .as_ref()
-            .map(|c| s.orgs.resolve_org_id(c).0 == canon);
-        let by_email = || {
-            let host = email_domain(link.email.as_deref()?)?;
-            Some(domains.contains(&host))
+        let email = person_email(s, person);
+        let belongs = match company_link(s, person) {
+            core::people::ResolvedName::Value(Some(org)) => org == canon,
+            core::people::ResolvedName::Value(None) | core::people::ResolvedName::Conflict => false,
+            core::people::ResolvedName::Unset
+                if link.company_id.is_some() || link.explicitly_unlinked =>
+            {
+                false
+            }
+            core::people::ResolvedName::Unset => email
+                .as_deref()
+                .and_then(email_domain)
+                .is_some_and(|host| domains.contains(&host)),
         };
-        if linked.or_else(by_email).unwrap_or(false) {
+        if belongs {
             let link = core::companies::PersonLink {
                 explicitly_unlinked: false,
                 company_id: Some(canon.clone()),
-                email: link.email.clone(),
+                email,
             };
             view.catalog.people.insert(person.clone(), link);
         }
@@ -550,17 +627,13 @@ impl State {
         if self.company_edit_blocked() {
             return;
         }
-        let link = self
-            .companies
-            .data
-            .catalog
-            .people
-            .get(&core::people::key(person));
         self.companies.person = Some(person.into());
         self.companies.link_intent = LinkIntent::Keep;
-        self.companies.person_company = link.and_then(|l| l.company_id.clone());
-        self.companies.email =
-            TextEdit::new(link.and_then(|l| l.email.clone()).unwrap_or_default());
+        self.companies.person_company = match company_link_entry(self, person) {
+            core::people::ResolvedName::Value(id) => id.map(|link| link.raw),
+            core::people::ResolvedName::Unset | core::people::ResolvedName::Conflict => None,
+        };
+        self.companies.email = TextEdit::new(person_email(self, person).unwrap_or_default());
     }
 }
 fn button(label: &str, key: &str, p: Palette) -> El {
@@ -750,16 +823,8 @@ pub(super) fn person_company_choices(s: &State) -> Vec<(String, String)> {
 }
 fn inferred_person_company(s: &State) -> Option<(String, String)> {
     let person = s.companies.person.as_deref()?;
-    if s.companies.person_company.is_some() {
-        return None;
-    }
-    let key = core::people::key(person);
-    if s.companies
-        .data
-        .catalog
-        .people
-        .get(&key)
-        .is_some_and(|link| link.explicitly_unlinked || link.company_id.is_some())
+    if s.companies.person_company.is_some()
+        || !matches!(company_link(s, person), core::people::ResolvedName::Unset)
     {
         return None;
     }
@@ -1057,7 +1122,21 @@ fn decision_row(s: &State, group: &core::companies::DecisionGroup<'_>, i: usize,
     }
     out
 }
+fn task_columns(theirs: El, ours: El, narrow: bool) -> El {
+    if narrow {
+        col().w_full().gap(18.0).child(theirs).child(ours)
+    } else {
+        row()
+            .w_full()
+            .gap(20.0)
+            .items_start()
+            .child(theirs.grow(1.0).min_w(0.0))
+            .child(ours.grow(1.0).min_w(0.0))
+    }
+}
+
 fn task_group(
+    key: &str,
     title: String,
     empty: String,
     tasks: &[&core::TaskItem],
@@ -1065,12 +1144,13 @@ fn task_group(
     p: Palette,
 ) -> El {
     if tasks.is_empty() {
-        return empty_state(&title, &empty, None, p);
+        return empty_state(&title, &empty, None, p).key(key);
     }
     let mut out = col()
+        .key(key)
         .w_full()
         .gap(8.0)
-        .child(roles::GROUP.wrap(title, p.ink));
+        .child(roles::GROUP.wrap(title, p.ink).wrap_anywhere().w_full());
     let mut panel = cards::panel(p);
     for (i, t) in tasks.iter().enumerate() {
         if i > 0 {
@@ -1461,6 +1541,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
                 .iter()
                 .all(|person| person.side == Some(core::people::Side::External));
             let theirs = task_group(
+                "company-tasks-theirs",
                 if known_external {
                     format!("Waiting on {}", c.name)
                 } else {
@@ -1476,22 +1557,14 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
                 p,
             );
             let ours = task_group(
+                "company-tasks-ours",
                 "Our tasks".into(),
                 format!("No open tasks for {}.", c.name),
                 &data.ours,
                 &icons::CIRCLE,
                 p,
             );
-            doc = doc.child(if narrow {
-                col().w_full().gap(18.0).child(theirs).child(ours)
-            } else {
-                row()
-                    .w_full()
-                    .gap(20.0)
-                    .items_start()
-                    .child(theirs.grow(1.0).min_w(0.0))
-                    .child(ours.grow(1.0).min_w(0.0))
-            });
+            doc = doc.child(task_columns(theirs, ours, narrow));
         }
     }
     col()
@@ -1671,6 +1744,123 @@ mod tests {
         });
         rt.settle_all();
         rt.frame(0.0);
+    }
+
+    const LONG_COMPANY: &str = "averylongcompanynamethatneverbreaksbecausetherearenowhitespacesorhyphensinithereanywhereatall";
+
+    fn layout_task() -> core::TaskItem {
+        core::TaskItem {
+            meeting_id: "meeting".into(),
+            meeting_title: "Meeting".into(),
+            meeting_date: None,
+            meeting_rank: 0,
+            index: 0,
+            task: "Follow up".into(),
+            stable_id: "stable".into(),
+            title: "Follow up".into(),
+            description: String::new(),
+            status: core::TaskStatus::Todo,
+            waiting_on: None,
+            waiting_label: None,
+            subtasks: Vec::new(),
+            team: String::new(),
+            owner: Some("External Person".into()),
+            due: None,
+            due_date: None,
+            due_default: false,
+            stamp: None,
+            project: String::new(),
+            area_id: None,
+            mine: None,
+            done: false,
+            edited: false,
+            manual: false,
+        }
+    }
+
+    fn task_layout_view(state: &(bool, bool), _: &mut rune::Cx<(bool, bool)>) -> El {
+        let (narrow, populated) = *state;
+        let p = theme::palette(true);
+        let item = layout_task();
+        let empty: [&core::TaskItem; 0] = [];
+        let open = if populated { vec![&item] } else { Vec::new() };
+        let theirs = task_group(
+            "company-tasks-theirs",
+            format!("Waiting on {LONG_COMPANY}"),
+            format!("Nothing waiting on {LONG_COMPANY}."),
+            &open,
+            &icons::CIRCLE_PAUSE,
+            p,
+        );
+        let ours = task_group(
+            "company-tasks-ours",
+            "Our tasks".into(),
+            format!("No open tasks for {LONG_COMPANY}."),
+            &empty,
+            &icons::CIRCLE,
+            p,
+        );
+        col().w_full().child(task_columns(theirs, ours, narrow))
+    }
+
+    fn task_layout_runtime(width: f32) -> Runtime<(bool, bool)> {
+        Runtime::with_text(
+            (false, false),
+            task_layout_view,
+            (width, 900.0),
+            Env::default(),
+            TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+        )
+    }
+
+    fn assert_text_inside(rt: &Runtime<(bool, bool)>, key: &str, value: &str, width: f32) {
+        let group = rt.presented(key).unwrap().0;
+        assert!(group[0] >= -0.5, "{key} group left {group:?}");
+        assert!(
+            group[0] + group[2] <= width + 0.5,
+            "{key} group right {group:?} viewport {width}"
+        );
+        let rect = rt
+            .elements()
+            .iter()
+            .find(|e| e.text.as_deref() == Some(value))
+            .unwrap_or_else(|| panic!("missing {value}"))
+            .rect;
+        assert!(
+            rect[0] + 0.5 >= group[0],
+            "{value} left {rect:?} group {group:?}"
+        );
+        assert!(
+            rect[0] + rect[2] <= group[0] + group[2] + 0.5,
+            "{value} right {rect:?} group {group:?}"
+        );
+    }
+
+    #[test]
+    fn company_task_group_text_stays_inside_columns() {
+        let waiting = format!("Waiting on {LONG_COMPANY}");
+        let nothing = format!("Nothing waiting on {LONG_COMPANY}.");
+        let no_open = format!("No open tasks for {LONG_COMPANY}.");
+        let mut rt = task_layout_runtime(1100.0);
+        for (width, narrow) in [(1100.0, false), (360.0, true)] {
+            rt.update(|s, _| {
+                s.0 = narrow;
+                s.1 = false;
+            });
+            rt.set_viewport((width, 900.0), 1.0);
+            rt.settle_all();
+            rt.frame(0.0);
+            rt.frame(0.0);
+            assert_text_inside(&rt, "company-tasks-theirs", &nothing, width);
+            assert_text_inside(&rt, "company-tasks-ours", &no_open, width);
+
+            rt.update(|s, _| s.1 = true);
+            rt.settle_all();
+            rt.frame(0.0);
+            rt.frame(0.0);
+            assert_text_inside(&rt, "company-tasks-theirs", &waiting, width);
+            assert_text_inside(&rt, "company-tasks-ours", &no_open, width);
+        }
     }
 
     fn reg<T>(data: T) -> meetings_domain::entity::Register<T> {
@@ -2020,6 +2210,26 @@ mod tests {
     }
 
     #[test]
+    fn internationalized_company_domain_saves_in_canonical_form() {
+        let root = tempfile::tempdir().unwrap();
+        let mut rt = directory(root.path());
+        tap(&mut rt, "company-add");
+        rt.update(|s, _| {
+            s.companies.name = TextEdit::new("Société");
+            s.companies.domains = TextEdit::new("société.fr XN--SOCIT-ESAB.FR");
+        });
+        tap(&mut rt, "company-save");
+        drain(&mut rt);
+        let id = rt.state.companies.new_company_id.clone().unwrap();
+        assert_eq!(
+            rt.state.orgs.orgs[&id].data.domains,
+            vec!["xn--socit-esab.fr"]
+        );
+        assert!(rt.state.companies.domain_error.is_none());
+        assert!(shows(&rt, "xn--socit-esab.fr"));
+    }
+
+    #[test]
     fn retry_company_read_reconciles_selected_company_after_on_disk_merge() {
         let root = tempfile::tempdir().unwrap();
         let store = core::TaskStore::new(root.path().to_path_buf());
@@ -2332,6 +2542,29 @@ mod tests {
     }
 
     #[test]
+    fn internationalized_people_email_domains_match_canonical_org_domains() {
+        let root = tempfile::tempdir().unwrap();
+        let mut rt = directory(root.path());
+        rt.update(|s, _| {
+            let mut orgs = OrgsSnapshot::default();
+            orgs.orgs
+                .insert("idn".into(), reg(org("Société", &["xn--socit-esab.fr"])));
+            set_orgs(s, orgs);
+            s.companies.data.catalog.people.insert(
+                "ana".into(),
+                core::companies::PersonLink {
+                    explicitly_unlinked: false,
+                    company_id: None,
+                    email: Some("Ana@SOCIÉTÉ.FR".into()),
+                },
+            );
+            let (id, view) = org_view(s, "idn");
+            assert_eq!(id, "idn");
+            assert!(view.catalog.people.contains_key("ana"));
+        });
+    }
+
+    #[test]
     fn people_match_every_effective_domain_and_merge_redirects() {
         let root = tempfile::tempdir().unwrap();
         let mut rt = directory(root.path());
@@ -2589,6 +2822,374 @@ mod tests {
             s.orgs = store.orgs_snapshot().unwrap();
             assert!(org_view(s, "a").1.catalog.people.contains_key("ada"));
             assert!(!org_view(s, "b").1.catalog.people.contains_key("ada"));
+        });
+    }
+
+    #[test]
+    fn org_view_applies_alias_precedence_and_hides_conflicts() {
+        let root = tempfile::tempdir().unwrap();
+        let mut rt = directory(root.path());
+        let store = core::TaskStore::new(root.path().to_path_buf());
+        store.update_org("a", |o| o.name = "Acme".into()).unwrap();
+        store.update_org("b", |o| o.name = "Bolt".into()).unwrap();
+        let affiliations = core::people::Affiliations::with_roster(
+            &core::Config::default(),
+            "| Person | Role | Aliases |\n|---|---|---|\n| Avery Reed | Engineer | Avery R / A. Reed |",
+        );
+        rt.update(|s, _| {
+            s.orgs = store.orgs_snapshot().unwrap();
+            s.tasks.teams = core::Teams::default();
+            s.people.affiliations = affiliations;
+            s.companies.data =
+                Companies::link(root.path(), "Avery R", LinkIntent::Assign("a".into()), None)
+                    .unwrap();
+            s.companies.data = Companies::link(
+                root.path(),
+                "Avery Reed",
+                LinkIntent::Assign("b".into()),
+                None,
+            )
+            .unwrap();
+            assert!(org_view(s, "a").1.catalog.people.is_empty());
+            assert!(org_view(s, "b").1.catalog.people.contains_key("avery reed"));
+            assert!(org_view(s, "b").1.catalog.people.contains_key("avery r"));
+
+            s.companies.data =
+                Companies::link(root.path(), "Avery Reed", LinkIntent::Unlink, None).unwrap();
+            assert!(org_view(s, "a").1.catalog.people.is_empty());
+            assert!(org_view(s, "b").1.catalog.people.is_empty());
+
+            s.companies.data.catalog.people.remove("avery reed");
+            s.companies.data.catalog.people.insert(
+                "a. reed".into(),
+                core::companies::PersonLink {
+                    explicitly_unlinked: false,
+                    company_id: Some("b".into()),
+                    email: None,
+                },
+            );
+            assert!(org_view(s, "a").1.catalog.people.is_empty());
+            assert!(org_view(s, "b").1.catalog.people.is_empty());
+        });
+    }
+
+    #[test]
+    fn person_editor_loads_alias_details_without_writing_and_keep_preserves_both() {
+        let root = tempfile::tempdir().unwrap();
+        let mut rt = directory(root.path());
+        let store = core::TaskStore::new(root.path().to_path_buf());
+        store
+            .update_org("a", |o| {
+                o.name = "Acme".into();
+                o.domains = vec!["acme.example".into()];
+            })
+            .unwrap();
+        store
+            .update_org("b", |o| {
+                o.name = "Bolt".into();
+                o.domains = vec!["bolt.example".into()];
+            })
+            .unwrap();
+        rt.update(|s, _| {
+            s.orgs = store.orgs_snapshot().unwrap();
+            s.tasks.teams = core::Teams::default();
+            s.people.affiliations = core::people::Affiliations::with_roster(
+                &core::Config::default(),
+                "| Person | Role | Aliases |\n|---|---|---|\n| Avery Reed | Engineer | Avery R / A. Reed |",
+            );
+            s.companies.data = Companies::link(
+                root.path(),
+                "Avery R",
+                LinkIntent::Assign("a".into()),
+                Some("  avery@bolt.example  ".into()),
+            )
+            .unwrap();
+            let before = Companies::load(root.path()).unwrap().catalog.people;
+
+            s.edit_person_company("Avery Reed");
+            assert_eq!(s.companies.person_company.as_deref(), Some("a"));
+            assert_eq!(s.companies.email.text, "avery@bolt.example");
+            assert!(inferred_person_company(s).is_none());
+            assert_eq!(Companies::load(root.path()).unwrap().catalog.people, before);
+
+            s.companies.data = Companies::link(
+                root.path(),
+                "Avery Reed",
+                s.companies.link_intent.clone(),
+                Some(s.companies.email.text.trim().into()),
+            )
+            .unwrap();
+            assert_eq!(
+                company_link(s, "Avery Reed"),
+                core::people::ResolvedName::Value(Some("a".into()))
+            );
+            assert_eq!(
+                person_email(s, "Avery Reed").as_deref(),
+                Some("avery@bolt.example")
+            );
+
+            s.companies.data = Companies::link(
+                root.path(),
+                "Avery Reed",
+                LinkIntent::Keep,
+                Some("   ".into()),
+            )
+            .unwrap();
+            assert_eq!(person_email(s, "Avery Reed"), None);
+
+            s.companies.data.catalog.people.remove("avery reed");
+            s.companies.data.catalog.people.insert(
+                "avery r".into(),
+                core::companies::PersonLink {
+                    explicitly_unlinked: true,
+                    company_id: None,
+                    email: Some("avery@bolt.example".into()),
+                },
+            );
+            s.edit_person_company("Avery Reed");
+            assert_eq!(s.companies.person_company, None);
+            assert!(inferred_person_company(s).is_none());
+
+            s.companies.data.catalog.people.insert(
+                "a. reed".into(),
+                core::companies::PersonLink {
+                    explicitly_unlinked: false,
+                    company_id: None,
+                    email: Some("other@bolt.example".into()),
+                },
+            );
+            assert_eq!(person_email(s, "Avery Reed"), None);
+        });
+    }
+
+    #[test]
+    fn org_query_uses_resolved_email_for_domain_inference() {
+        let root = tempfile::tempdir().unwrap();
+        let mut rt = directory(root.path());
+        rt.update(|s, _| {
+            let mut orgs = OrgsSnapshot::default();
+            orgs.orgs
+                .insert("a".into(), reg(org("Acme", &["acme.example"])));
+            orgs.orgs
+                .insert("b".into(), reg(org("Bolt", &["bolt.example"])));
+            set_orgs(s, orgs);
+            s.tasks.teams = core::Teams::default();
+            s.people.affiliations = core::people::Affiliations::with_roster(
+                &core::Config::default(),
+                "| Person | Role | Aliases |\n|---|---|---|\n| Avery Reed | Engineer | Avery R |",
+            );
+            s.people.prefs.people_existing_meetings = Some(Default::default());
+            s.people.prefs.people_since_ms = Some(0);
+            let meeting_dir = root.path().join("meetings").join("100-1");
+            fs::create_dir_all(&meeting_dir).unwrap();
+            fs::write(
+                meeting_dir.join("english-summary.json"),
+                r#"{"title":"Org email sync","people":["Avery Reed","Solo Person"],"todo":[]}"#,
+            )
+            .unwrap();
+            fs::write(
+                meeting_dir.join("manifest.json"),
+                r#"{"created_at_ms":1000}"#,
+            )
+            .unwrap();
+            let (meetings, errors) = core::scan_in(&root.path().join("meetings"));
+            assert!(errors.is_empty());
+            let people_names = |data: core::companies::CompanyData<'_>| -> Vec<String> {
+                data.people.into_iter().map(|p| p.name).collect()
+            };
+
+            let link = |email: &str| core::companies::PersonLink {
+                explicitly_unlinked: false,
+                company_id: None,
+                email: Some(email.into()),
+            };
+            s.companies
+                .data
+                .catalog
+                .people
+                .insert("avery r".into(), link("avery@acme.example"));
+            s.companies
+                .data
+                .catalog
+                .people
+                .insert("solo person".into(), link("solo@acme.example"));
+            assert_eq!(
+                people_names(org_query(s, "a", &meetings, &[])),
+                vec!["Avery Reed", "Solo Person"]
+            );
+            assert!(org_query(s, "b", &meetings, &[]).people.is_empty());
+
+            s.companies
+                .data
+                .catalog
+                .people
+                .insert("avery reed".into(), link("avery@bolt.example"));
+            assert_eq!(
+                people_names(org_query(s, "a", &meetings, &[])),
+                vec!["Solo Person"]
+            );
+            assert_eq!(
+                people_names(org_query(s, "b", &meetings, &[])),
+                vec!["Avery Reed"]
+            );
+            assert_eq!(
+                org_view(s, "b").1.catalog.people["avery r"]
+                    .email
+                    .as_deref(),
+                Some("avery@bolt.example")
+            );
+
+            s.companies
+                .data
+                .catalog
+                .people
+                .insert("avery reed".into(), link("   "));
+            assert_eq!(
+                people_names(org_query(s, "a", &meetings, &[])),
+                vec!["Solo Person"]
+            );
+            assert!(org_query(s, "b", &meetings, &[]).people.is_empty());
+        });
+    }
+
+    #[test]
+    fn conflicting_alias_links_block_domain_inference_in_org_view_and_editor() {
+        let root = tempfile::tempdir().unwrap();
+        let mut rt = directory(root.path());
+        rt.update(|s, _| {
+            let mut orgs = OrgsSnapshot::default();
+            orgs.orgs
+                .insert("a".into(), reg(org("Acme", &["acme.example"])));
+            orgs.orgs
+                .insert("b".into(), reg(org("Bolt", &["bolt.example"])));
+            set_orgs(s, orgs);
+            s.tasks.teams = core::Teams::default();
+            s.people.affiliations = core::people::Affiliations::with_roster(
+                &core::Config::default(),
+                "| Person | Role | Aliases |\n|---|---|---|\n| Avery Reed | Engineer | Avery R / A. Reed |",
+            );
+            s.companies.data.catalog.people.insert(
+                "avery r".into(),
+                core::companies::PersonLink {
+                    explicitly_unlinked: false,
+                    company_id: Some("a".into()),
+                    email: None,
+                },
+            );
+            s.companies.data.catalog.people.insert(
+                "a. reed".into(),
+                core::companies::PersonLink {
+                    explicitly_unlinked: false,
+                    company_id: Some("b".into()),
+                    email: None,
+                },
+            );
+            s.companies.data.catalog.people.insert(
+                "avery reed".into(),
+                core::companies::PersonLink {
+                    explicitly_unlinked: false,
+                    company_id: None,
+                    email: Some("avery@acme.example".into()),
+                },
+            );
+            assert_eq!(
+                company_link(s, "Avery Reed"),
+                core::people::ResolvedName::Conflict
+            );
+            assert!(org_view(s, "a").1.catalog.people.is_empty());
+            assert!(org_view(s, "b").1.catalog.people.is_empty());
+
+            s.edit_person_company("Avery Reed");
+            assert_eq!(s.companies.person_company, None);
+            assert!(inferred_person_company(s).is_none());
+
+            s.companies.data.catalog.people.insert(
+                "solo person".into(),
+                core::companies::PersonLink {
+                    explicitly_unlinked: false,
+                    company_id: None,
+                    email: Some("solo@acme.example".into()),
+                },
+            );
+            assert!(org_view(s, "a").1.catalog.people.contains_key("solo person"));
+            s.edit_person_company("Solo Person");
+            assert_eq!(
+                inferred_person_company(s),
+                Some(("a".into(), "Acme".into()))
+            );
+        });
+    }
+
+    #[test]
+    fn merged_alias_links_agree_in_editor_and_keep_preserves_links() {
+        let root = tempfile::tempdir().unwrap();
+        let mut rt = directory(root.path());
+        let store = core::TaskStore::new(root.path().to_path_buf());
+        store.update_org("a", |o| o.name = "Acme".into()).unwrap();
+        store.update_org("b", |o| o.name = "Bolt".into()).unwrap();
+        store.update_org("c", |o| o.name = "Core".into()).unwrap();
+        store.merge_orgs("b", "a").unwrap();
+        rt.update(|s, _| {
+            s.orgs = store.orgs_snapshot().unwrap();
+            s.tasks.teams = core::Teams::default();
+            s.people.affiliations = core::people::Affiliations::with_roster(
+                &core::Config::default(),
+                "| Person | Role | Aliases |\n|---|---|---|\n| Avery Reed | Engineer | Avery R / A. Reed |",
+            );
+            Companies::link(root.path(), "Avery R", LinkIntent::Assign("a".into()), None).unwrap();
+            s.companies.data =
+                Companies::link(root.path(), "A. Reed", LinkIntent::Assign("b".into()), None)
+                    .unwrap();
+            assert_eq!(
+                company_link(s, "Avery Reed"),
+                core::people::ResolvedName::Value(Some("a".into()))
+            );
+            let (_, view) = org_view(s, "a");
+            assert!(view.catalog.people.contains_key("avery r"));
+            assert!(view.catalog.people.contains_key("a. reed"));
+
+            s.edit_person_company("Avery Reed");
+            let raw = s
+                .companies
+                .person_company
+                .as_deref()
+                .expect("merged aliases should select surviving company");
+            assert_eq!(s.orgs.resolve_org_id(raw).0, "a");
+
+            s.companies.data = Companies::link(
+                root.path(),
+                "Avery Reed",
+                s.companies.link_intent.clone(),
+                None,
+            )
+            .unwrap();
+            assert_eq!(
+                s.companies.data.catalog.people["avery r"]
+                    .company_id
+                    .as_deref(),
+                Some("a")
+            );
+            assert_eq!(
+                s.companies.data.catalog.people["a. reed"]
+                    .company_id
+                    .as_deref(),
+                Some("b")
+            );
+            assert_eq!(
+                company_link(s, "Avery Reed"),
+                core::people::ResolvedName::Value(Some("a".into()))
+            );
+
+            s.companies.data =
+                Companies::link(root.path(), "A. Reed", LinkIntent::Assign("c".into()), None)
+                    .unwrap();
+            assert_eq!(
+                company_link(s, "Avery Reed"),
+                core::people::ResolvedName::Conflict
+            );
+            s.edit_person_company("Avery Reed");
+            assert_eq!(s.companies.person_company, None);
+            assert!(inferred_person_company(s).is_none());
         });
     }
 

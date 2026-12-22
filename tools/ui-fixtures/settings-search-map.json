@@ -567,7 +567,7 @@
   {
     "key": "features.tasks",
     "owner": "Sidenote",
-    "home": "General / Sidebar features",
+    "home": "General / Features",
     "preserve_controls": [
       "feature-Tasks"
     ],
@@ -580,7 +580,7 @@
   {
     "key": "features.memory",
     "owner": "Sidenote",
-    "home": "Experimental features",
+    "home": "General / Features",
     "preserve_controls": [
       "feature-Memory"
     ],
@@ -606,7 +606,7 @@
   {
     "key": "features.projects",
     "owner": "Sidenote",
-    "home": "Experimental features",
+    "home": "General / Features",
     "preserve_controls": [
       "feature-Projects"
     ],
