@@ -1,3 +1,4 @@
+use super::kit::tokens::{Radius, Space};
 use super::{
     State, ask, cards, icons, roles,
     tasks::View,
@@ -486,12 +487,12 @@ fn right_section(
         .key(action_key)
         .focus_ring(1.0, 0.0, p.accent)
         .on_press(on_action);
-    col().key(key).gap(2.0).child(
+    col().key(key).gap(Space::X2).child(
         row()
             .items_center()
             .px(RIGHT_ROW_PAD_X)
             .mb(4.0)
-            .gap(8.0)
+            .gap(Space::X8)
             .child(roles::NAV.bold().line(title, p.ink).grow(1.0))
             .child(action),
     )
@@ -512,7 +513,7 @@ fn right_row(spec: RightRow, on_press: impl Fn(&mut State) + 'static, p: Palette
         .w_full()
         .min_h(RIGHT_ROW_H)
         .px(RIGHT_ROW_PAD_X)
-        .radius(8.0)
+        .radius(Radius::ROW)
         .gap(RIGHT_ROW_GAP)
         .items_center();
     if let Some(lead) = spec.lead {
@@ -525,7 +526,7 @@ fn right_row(spec: RightRow, on_press: impl Fn(&mut State) + 'static, p: Palette
         roles::SMALL
             .line(spec.detail, spec.detail_color)
             .grow(1.0)
-            .min_w(0.0),
+            .min_w(Space::X0),
     );
     if let Some((label, color)) = spec.meta {
         r = r.child(roles::META.line(label, color).shrink());
