@@ -411,10 +411,6 @@ impl UiPrefs {
         if let Ok(Some(prior)) = &prior {
             local.theme_mode = prior.theme_mode;
         }
-        let prior_json = match &prior {
-            Ok(Some(prior)) => Some(serde_json::to_value(prior)?),
-            _ => None,
-        };
         if super::relay_preview::Settings::load(root)?.enabled {
             let prior = prior?.unwrap_or_default();
             let before = self
@@ -430,18 +426,8 @@ impl UiPrefs {
             local.people_sides = prior.people_sides;
         }
         let mut saved = serde_json::to_value(local)?;
-        if let (Some(latest_map), Some(saved_map)) = (latest.as_object(), saved.as_object_mut()) {
-            let prior_map = prior_json.as_ref().and_then(serde_json::Value::as_object);
-            for (key, value) in latest_map {
-                let known = saved_map.contains_key(key)
-                    || prior_map.is_some_and(|map| map.contains_key(key));
-                if !known {
-                    saved_map.insert(key.clone(), value.clone());
-                }
-            }
-        }
         // Another window or a newer version may have written these values.
-        for key in [
+        const PRESERVED: [&str; 10] = [
             "theme_preset",
             "light_theme",
             "dark_theme",
@@ -452,9 +438,12 @@ impl UiPrefs {
             "recorder_system_audio",
             "recorder_discard_no_speech",
             "recorder_system_source",
-        ] {
-            if let Some(value) = latest.get(key) {
-                saved[key] = value.clone();
+        ];
+        if let (Some(latest_map), Some(saved_map)) = (latest.as_object(), saved.as_object_mut()) {
+            for (key, value) in latest_map {
+                if !saved_map.contains_key(key) || PRESERVED.contains(&key.as_str()) {
+                    saved_map.insert(key.clone(), value.clone());
+                }
             }
         }
         store_io::write(&file, &saved)
