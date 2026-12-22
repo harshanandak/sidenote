@@ -2777,26 +2777,127 @@ fn apply_inbox_choice(s: &mut State, pp: &PendingProposal) {
     }
 }
 
-fn choice_card(
-    digit: &str,
-    title: &str,
-    detail: Option<&str>,
-    effect: &str,
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct ChoiceEvidence {
+    quote: Option<String>,
+    source_label: Option<String>,
+    source_target: Option<String>,
+}
+
+fn choice_evidence(
+    sources: &[MemorySource],
+    meetings: &[sidenote::core::Meeting],
+) -> ChoiceEvidence {
+    let mut best: Option<ChoiceEvidence> = None;
+    for source in sources {
+        let MemorySource::Meeting { reference } = source else {
+            continue;
+        };
+        let Some((id, stamp)) = deck::meeting_parts(reference) else {
+            continue;
+        };
+        let Some(meeting) = meetings.iter().find(|m| m.id == id) else {
+            continue;
+        };
+        let title = meeting.title.trim();
+        let date = meeting
+            .started
+            .map(|started| started.format("%-d %b").to_string());
+        let source_label = if title.is_empty() {
+            None
+        } else {
+            Some(match date {
+                Some(d) => format!("{title}, {d}"),
+                None => title.to_string(),
+            })
+        };
+        let source_target = source_label
+            .as_ref()
+            .map(|_| stamp.map_or_else(|| id.to_string(), |at| format!("{id}@{at}")));
+        let quote = stamp.and_then(|at| {
+            let line = meeting.lines.get(meeting.target(at)?)?;
+            let text = line.text.trim();
+            if text.is_empty() {
+                return None;
+            }
+            let who = line.who.trim();
+            Some(if who.is_empty() {
+                format!("\u{201c}{text}\u{201d}")
+            } else {
+                format!("{who}: \u{201c}{text}\u{201d}")
+            })
+        });
+        let candidate = ChoiceEvidence {
+            quote,
+            source_label,
+            source_target,
+        };
+        if candidate.quote.is_some() {
+            return candidate;
+        }
+        if best.is_none() && candidate.source_label.is_some() {
+            best = Some(candidate);
+        }
+    }
+    best.unwrap_or_default()
+}
+
+struct ChoiceCard<'a> {
+    digit: &'a str,
+    title: &'a str,
+    detail: Option<&'a str>,
+    evidence: ChoiceEvidence,
+    effect: &'a str,
     selected: bool,
     target: (String, usize),
-    p: Palette,
-) -> El {
-    let border_w = if selected {
+}
+
+fn choice_card(spec: ChoiceCard<'_>, p: Palette) -> El {
+    let border_w = if spec.selected {
         1.5
     } else {
         Elevation::RING_SPREAD
     };
-    let border_col = if selected { p.ink } else { p.line };
-    let bg = if selected {
+    let border_col = if spec.selected { p.accent } else { p.line };
+    let bg = if spec.selected {
         p.card
     } else {
         rune::Color::TRANSPARENT
     };
+    let source_el = spec
+        .evidence
+        .source_label
+        .zip(spec.evidence.source_target)
+        .map(|(label, cite_target)| {
+            let src_key = format!("prop-choice-{}-source", spec.digit);
+            let on_key_target = cite_target.clone();
+            let on_key_origin = src_key.clone();
+            let a11y = format!("Open source meeting: {label}");
+            pressable(
+                roles::META
+                    .line(label.as_str(), p.faint)
+                    .min_w(Space::X0)
+                    .shrink(),
+            )
+            .key(src_key.clone())
+            .label(a11y)
+            .hover(p.chip)
+            .radius(Radius::ROW)
+            .on_press(move |s: &mut State, tx: &mut Tx| {
+                s.open_check_citation(&cite_target, src_key.clone(), tx);
+            })
+            .on_key(move |s: &mut State, event, tx| {
+                if event.key == Key::Enter
+                    && event.mods == rune::Mods::default()
+                    && !tx.key_repeat()
+                {
+                    s.open_check_citation(&on_key_target, on_key_origin.clone(), tx);
+                    true
+                } else {
+                    false
+                }
+            })
+        });
     let card = col()
         .w_full()
         .px(Space::X14)
@@ -2810,21 +2911,32 @@ fn choice_card(
                 .w_full()
                 .gap(Space::X8)
                 .items_center()
-                .child(super::widgets::keycap(digit, p))
+                .child(super::widgets::keycap(spec.digit, p))
                 .child(
                     roles::SMALL
                         .bold()
-                        .wrap(title, p.ink)
+                        .wrap(spec.title, p.ink)
                         .grow(1.0)
                         .min_w(Space::X0),
                 ),
         )
-        .children(detail.map(|text| roles::SMALL.wrap(text, p.body)))
-        .child(roles::META.wrap(effect, p.soft).mt(Space::X4));
+        .children(
+            spec.detail
+                .filter(|text| !text.trim().is_empty())
+                .map(|text| roles::SMALL.wrap(text, p.body)),
+        )
+        .children(spec.evidence.quote.map(|quote| {
+            roles::SMALL
+                .wrap(quote, p.body)
+                .key(format!("prop-choice-{}-quote", spec.digit))
+        }))
+        .children(source_el)
+        .child(roles::META.wrap(spec.effect, p.soft).mt(Space::X4));
+    let target = spec.target;
     let press_target = target.clone();
     pressable(card)
-        .key(format!("prop-choice-{digit}"))
-        .label(format!("Choice {digit}: {title}"))
+        .key(format!("prop-choice-{}", spec.digit))
+        .label(format!("Choice {}: {}", spec.digit, spec.title))
         .hover(p.sel)
         .on_press(move |s: &mut State| s.memory.inbox_choice = Some(press_target.clone()))
         .on_key(move |s: &mut State, event, tx| {
@@ -2862,38 +2974,58 @@ fn proposal_panel(s: &State, k: &Kit, pp: &PendingProposal, overlay: bool, p: Pa
         ProposalOp::Supersede => "Update",
         ProposalOp::Retire => "Retire",
     };
+    let show_original_choice = has_original_choice(pp);
+    let (choice_one_ev, choice_two_ev) = if show_original_choice {
+        let ev = choice_evidence(&pr.sources, &s.meetings);
+        (ev.clone(), ev)
+    } else {
+        (
+            choice_evidence(&pr.sources, &s.meetings),
+            target
+                .map(|claim| choice_evidence(&claim.sources, &s.meetings))
+                .unwrap_or_default(),
+        )
+    };
     let choice_one = choice_card(
-        "1",
-        if pp.revision_text().is_some() {
-            "Use revised wording"
-        } else {
-            primary_label
+        ChoiceCard {
+            digit: "1",
+            title: if pp.revision_text().is_some() {
+                "Use revised wording"
+            } else {
+                primary_label
+            },
+            detail: Some(pp.revision_text().unwrap_or(&pr.text)),
+            evidence: choice_one_ev,
+            effect: primary_effect,
+            selected: selected_choice == 0,
+            target: (pr.id.clone(), 0),
         },
-        Some(pp.revision_text().unwrap_or(&pr.text)),
-        primary_effect,
-        selected_choice == 0,
-        (pr.id.clone(), 0),
         p,
     );
-    let show_original_choice = has_original_choice(pp);
     let choice_two = if show_original_choice {
         Some(choice_card(
-            "2",
-            "Use original wording",
-            Some(&pr.text),
-            "Saves the original suggestion without your comment",
-            selected_choice == 1,
-            (pr.id.clone(), 1),
+            ChoiceCard {
+                digit: "2",
+                title: "Use original wording",
+                detail: Some(&pr.text),
+                evidence: choice_two_ev,
+                effect: "Saves the original suggestion without your comment",
+                selected: selected_choice == 1,
+                target: (pr.id.clone(), 1),
+            },
             p,
         ))
     } else if pr.op != ProposalOp::Add && target.is_some() {
         Some(choice_card(
-            "2",
-            "Keep current version",
-            Some(&target_text),
-            "Rejects this update and leaves memory unchanged",
-            selected_choice == 1,
-            (pr.id.clone(), 1),
+            ChoiceCard {
+                digit: "2",
+                title: "Keep current version",
+                detail: Some(&target_text),
+                evidence: choice_two_ev,
+                effect: "Rejects this update and leaves memory unchanged",
+                selected: selected_choice == 1,
+                target: (pr.id.clone(), 1),
+            },
             p,
         ))
     } else {
@@ -6371,5 +6503,208 @@ mod refresh_tests {
         );
         assert_eq!(rt.state.memory.records.len(), 1);
         assert_eq!(rt.state.memory.records[0].id, target.id);
+    }
+
+    fn synthetic_meeting_with_line(
+        id: &str,
+        title: &str,
+        started_rfc3339: Option<&str>,
+        who: &str,
+        line_text: &str,
+    ) -> sidenote::core::Meeting {
+        sidenote::core::Meeting {
+            source_device_id: None,
+            folder: Default::default(),
+            device: None,
+            id: id.into(),
+            title: title.into(),
+            diary_title: String::new(),
+            summary: Default::default(),
+            summary_raw: String::new(),
+            draft_raw: String::new(),
+            transcript_raw: String::new(),
+            routed: None,
+            routed_revision: String::new(),
+            summary_language: None,
+            notes_freshness: Default::default(),
+            notes: String::new(),
+            lines: vec![sidenote::core::Line {
+                at: "00:01:00".into(),
+                seconds: Some(60),
+                who: who.into(),
+                language: String::new(),
+                text: line_text.into(),
+            }]
+            .into(),
+            started: started_rfc3339
+                .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+                .map(|dt| dt.with_timezone(&Local)),
+            minutes: None,
+            export_path: None,
+            tags: Vec::new(),
+            search: String::new(),
+        }
+    }
+
+    #[test]
+    fn proposal_choices_show_quote_speaker_source_and_effect() {
+        let m1 = synthetic_meeting_with_line(
+            "m-march",
+            "Workshop planning",
+            Some("2026-11-25T12:00:00Z"),
+            "Ravi",
+            "The pilot rate is the same until March.",
+        );
+        let m2 = synthetic_meeting_with_line(
+            "m-feb",
+            "Courier options review",
+            Some("2026-11-24T12:00:00Z"),
+            "Sam",
+            "The courier contract runs to the end of February.",
+        );
+
+        let mut update_state = memory_page_state(true);
+        update_state.memory.tab = Tab::Review;
+        update_state.meetings = vec![m1, m2];
+        let mut target = synthetic_record("pilot-end", RecordType::Decision, "Pilot");
+        target.text = Some("The pilot ends in February.".into());
+        target.sources = vec![MemorySource::Meeting {
+            reference: "[[m-feb@00:01:00]]".into(),
+        }];
+        let mut pp = sample_proposal();
+        pp.proposal.id = "pilot-update".into();
+        pp.proposal.op = ProposalOp::Supersede;
+        pp.proposal.target_id = Some(target.id.clone());
+        pp.proposal.target_updated_at = Some(target.updated_at.clone());
+        pp.proposal.text = "The pilot ends in March.".into();
+        pp.proposal.sources = vec![MemorySource::Meeting {
+            reference: "[[m-march@00:01:00]]".into(),
+        }];
+        update_state.memory.records = vec![target];
+        update_state.memory.proposals = vec![pp];
+        update_state.memory.panel = true;
+        update_state.memory.cursor = Some("pilot-update".into());
+
+        let mut rt = render_memory_page(update_state, 1320.0);
+        assert!(has_text(
+            &rt,
+            "Ravi: \u{201c}The pilot rate is the same until March.\u{201d}"
+        ));
+        assert!(has_text(
+            &rt,
+            "Sam: \u{201c}The courier contract runs to the end of February.\u{201d}"
+        ));
+        assert!(has_text(&rt, "Workshop planning, 25 Nov"));
+        assert!(has_text(&rt, "Courier options review, 24 Nov"));
+        assert!(has_text(&rt, "Replaces the saved version"));
+        assert!(has_text(
+            &rt,
+            "Rejects this update and leaves memory unchanged"
+        ));
+        assert!(rt.find("proposal-saved-now").is_none());
+
+        click_memory_key(&mut rt, "prop-choice-1-source");
+        assert_eq!(rt.state.selected.as_deref(), Some("m-march"));
+        assert!(rt.state.memory_back);
+
+        let mut add_state = memory_page_state(true);
+        add_state.memory.tab = Tab::Review;
+        let mut add_pp = sample_proposal();
+        add_pp.proposal.id = "pilot-add".into();
+        add_pp.proposal.op = ProposalOp::Add;
+        add_pp.proposal.text = "Third clinic opens on Thursdays.".into();
+        add_state.memory.proposals = vec![add_pp];
+        add_state.memory.panel = true;
+        add_state.memory.cursor = Some("pilot-add".into());
+        let add_rt = render_memory_page(add_state, 1320.0);
+        assert!(has_text(&add_rt, "Saves this to Memory"));
+        assert!(add_rt.find("prop-choice-2").is_none());
+    }
+
+    #[test]
+    fn proposal_choice_omits_missing_speaker_quote_or_meeting() {
+        let no_speaker = synthetic_meeting_with_line(
+            "m-anon",
+            "Anon review",
+            None,
+            "",
+            "Rate stays fixed until March.",
+        );
+        let empty_quote = synthetic_meeting_with_line(
+            "m-empty",
+            "Empty quote note",
+            Some("2026-11-22T12:00:00Z"),
+            "Priya",
+            "   ",
+        );
+        let meetings = [no_speaker, empty_quote];
+
+        let ev_no_speaker = choice_evidence(
+            &[MemorySource::Meeting {
+                reference: "[[m-anon@00:01:00]]".into(),
+            }],
+            &meetings,
+        );
+        assert_eq!(
+            ev_no_speaker.quote.as_deref(),
+            Some("\u{201c}Rate stays fixed until March.\u{201d}")
+        );
+        assert_eq!(ev_no_speaker.source_label.as_deref(), Some("Anon review"));
+
+        let ev_empty_quote = choice_evidence(
+            &[MemorySource::Meeting {
+                reference: "[[m-empty@00:01:00]]".into(),
+            }],
+            &meetings,
+        );
+        assert_eq!(ev_empty_quote.quote, None);
+        assert_eq!(
+            ev_empty_quote.source_label.as_deref(),
+            Some("Empty quote note, 22 Nov")
+        );
+
+        let ev_unknown = choice_evidence(
+            &[MemorySource::Meeting {
+                reference: "[[missing@00:01:00]]".into(),
+            }],
+            &meetings,
+        );
+        assert_eq!(ev_unknown, ChoiceEvidence::default());
+
+        let mut state = memory_page_state(true);
+        state.memory.tab = Tab::Review;
+        state.meetings = meetings.to_vec();
+        let mut pp = sample_proposal();
+        pp.proposal.id = "no-speaker-prop".into();
+        pp.proposal.op = ProposalOp::Add;
+        pp.proposal.sources = vec![MemorySource::Meeting {
+            reference: "[[m-anon@00:01:00]]".into(),
+        }];
+        state.memory.proposals = vec![pp];
+        state.memory.panel = true;
+        state.memory.cursor = Some("no-speaker-prop".into());
+        let rt = render_memory_page(state, 1320.0);
+        assert!(rt.find("prop-choice-1-quote").is_some());
+        assert!(rt.find("prop-choice-1-source").is_some());
+        assert!(
+            !rt.elements()
+                .iter()
+                .any(|el| el.text.as_deref().is_some_and(|t| t.starts_with(": ")))
+        );
+
+        let mut missing_state = memory_page_state(true);
+        missing_state.memory.tab = Tab::Review;
+        let mut missing_pp = sample_proposal();
+        missing_pp.proposal.id = "missing-meeting-prop".into();
+        missing_pp.proposal.op = ProposalOp::Add;
+        missing_pp.proposal.sources = vec![MemorySource::Meeting {
+            reference: "[[missing@00:01:00]]".into(),
+        }];
+        missing_state.memory.proposals = vec![missing_pp];
+        missing_state.memory.panel = true;
+        missing_state.memory.cursor = Some("missing-meeting-prop".into());
+        let missing_rt = render_memory_page(missing_state, 1320.0);
+        assert!(missing_rt.find("prop-choice-1-quote").is_none());
+        assert!(missing_rt.find("prop-choice-1-source").is_none());
     }
 }
