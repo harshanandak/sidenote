@@ -497,34 +497,47 @@ fn right_section(
     )
 }
 
-fn right_row(
+struct RightRow {
     key: String,
     lead: Option<El>,
     name: Option<String>,
     detail: String,
     detail_color: Color,
     meta: Option<(String, Color)>,
-    on_press: impl Fn(&mut State) + 'static,
-) -> El {
+}
+
+fn right_row(spec: RightRow, on_press: impl Fn(&mut State) + 'static, p: Palette) -> El {
     let mut r = super::widgets::pressable(row())
-        .key(key)
+        .key(spec.key)
         .w_full()
         .min_h(RIGHT_ROW_H)
         .px(RIGHT_ROW_PAD_X)
         .radius(8.0)
         .gap(RIGHT_ROW_GAP)
         .items_center();
-    if let Some(lead) = lead {
+    if let Some(lead) = spec.lead {
         r = r.child(lead);
     }
-    if let Some(name) = name {
-        r = r.child(roles::SMALL.bold().line(name, detail_color).shrink());
+    if let Some(name) = spec.name {
+        r = r.child(roles::SMALL.bold().line(name, p.ink).shrink());
     }
-    r = r.child(roles::SMALL.line(detail, detail_color).grow(1.0).min_w(0.0));
-    if let Some((label, color)) = meta {
+    r = r.child(
+        roles::SMALL
+            .line(spec.detail, spec.detail_color)
+            .grow(1.0)
+            .min_w(0.0),
+    );
+    if let Some((label, color)) = spec.meta {
         r = r.child(roles::META.line(label, color).shrink());
     }
     r.on_press(on_press)
+}
+
+fn task_in_home_window(task: &TaskItem, today: NaiveDate) -> bool {
+    !task.done
+        && task
+            .due_date
+            .is_some_and(|d| d <= today + chrono::Duration::days(6))
 }
 
 fn short_due_label(task: &TaskItem, today: NaiveDate) -> Option<(String, bool)> {
@@ -557,28 +570,31 @@ fn memory_record_date(updated_at: &str) -> Option<NaiveDate> {
         .and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok())
 }
 
+/// Picks a project's Home line in priority order: overdue task, active question,
+/// recent decision (yesterday/today), task due within 6 days, recent meeting (yesterday/today).
 fn project_update(
     s: &State,
     project_name: &str,
     today: NaiveDate,
     now: DateTime<Local>,
-) -> Option<(String, bool)> {
-    // 1. Most urgent overdue open task on this project.
+    future: &HashSet<&str>,
+) -> Option<(u8, String)> {
+    let yesterday = today.pred_opt().unwrap_or(today);
     if let Some(task) = s
         .tasks
         .all
         .iter()
         .filter(|t| {
             !t.done
+                && !future.contains(t.meeting_id.as_str())
                 && t.is_overdue(today)
                 && t.project.eq_ignore_ascii_case(project_name)
                 && !t.title.trim().is_empty()
         })
         .min_by_key(|t| t.due_date)
     {
-        return Some((task.title.trim().to_string(), true));
+        return Some((0, task.title.trim().to_string()));
     }
-    // 2. Most recent active Memory question or decision linked to this project.
     if s.config.features.memory
         && let Some(rec) = s
             .memory
@@ -586,7 +602,7 @@ fn project_update(
             .iter()
             .filter(|r| {
                 r.status == RecordStatus::Active
-                    && matches!(r.record_type, RecordType::Question | RecordType::Decision)
+                    && r.record_type == RecordType::Question
                     && r.project
                         .as_deref()
                         .is_some_and(|proj| proj.eq_ignore_ascii_case(project_name))
@@ -599,26 +615,52 @@ fn project_update(
             })
         && let Some(text) = rec.text.as_deref().map(str::trim).filter(|t| !t.is_empty())
     {
-        return Some((text.to_string(), false));
+        return Some((1, text.to_string()));
     }
-    // 3. Earliest-due open task on this project.
+    if s.config.features.memory
+        && let Some(rec) = s
+            .memory
+            .records
+            .iter()
+            .filter(|r| {
+                r.status == RecordStatus::Active
+                    && r.record_type == RecordType::Decision
+                    && r.project
+                        .as_deref()
+                        .is_some_and(|proj| proj.eq_ignore_ascii_case(project_name))
+                    && r.text.as_deref().is_some_and(|t| !t.trim().is_empty())
+                    && memory_record_date(&r.updated_at)
+                        .is_some_and(|d| d >= yesterday && d <= today)
+            })
+            .max_by(|a, b| {
+                a.updated_at
+                    .cmp(&b.updated_at)
+                    .then_with(|| a.id.cmp(&b.id))
+            })
+        && let Some(text) = rec.text.as_deref().map(str::trim).filter(|t| !t.is_empty())
+    {
+        return Some((2, text.to_string()));
+    }
     if let Some(task) = s
         .tasks
         .all
         .iter()
         .filter(|t| {
-            !t.done && t.project.eq_ignore_ascii_case(project_name) && !t.title.trim().is_empty()
+            task_in_home_window(t, today)
+                && !future.contains(t.meeting_id.as_str())
+                && t.project.eq_ignore_ascii_case(project_name)
+                && !t.title.trim().is_empty()
         })
-        .min_by_key(|t| t.due_date.unwrap_or(NaiveDate::MAX))
+        .min_by_key(|t| t.due_date)
     {
-        return Some((task.title.trim().to_string(), false));
+        return Some((3, task.title.trim().to_string()));
     }
-    // 4. Most recent non-future meeting linked to this project.
     if let Some(meeting) = s
         .meetings
         .iter()
         .filter(|m| {
-            m.started.is_none_or(|at| at <= now)
+            m.started
+                .is_some_and(|at| at <= now && at.date_naive() >= yesterday)
                 && !m.title.trim().is_empty()
                 && s.nav
                     .meeting_project
@@ -627,12 +669,18 @@ fn project_update(
         })
         .max_by_key(|m| m.started)
     {
-        return Some((meeting.title.trim().to_string(), false));
+        return Some((4, meeting.title.trim().to_string()));
     }
     None
 }
 
-fn active_projects(s: &State, today: NaiveDate, now: DateTime<Local>, p: Palette) -> Option<El> {
+fn active_projects(
+    s: &State,
+    today: NaiveDate,
+    now: DateTime<Local>,
+    future: &HashSet<&str>,
+    p: Palette,
+) -> Option<El> {
     use super::projects_page::{project_dot_color, project_entries};
     if !s.config.features.projects {
         return None;
@@ -656,14 +704,14 @@ fn active_projects(s: &State, today: NaiveDate, now: DateTime<Local>, p: Palette
         .into_iter()
         .filter(|e| e.active)
         .filter_map(|e| {
-            let (detail, is_late) = project_update(s, &e.name, today, now)?;
-            Some((e, detail, is_late))
+            let (priority, detail) = project_update(s, &e.name, today, now, future)?;
+            Some((e, priority, detail))
         })
         .collect();
     if rows.is_empty() {
         return None;
     }
-    rows.sort_by_key(|(e, _, is_late)| (!*is_late, e.overdue_tasks == 0, e.open_tasks == 0));
+    rows.sort_by_key(|(_, priority, _)| *priority);
     rows.truncate(RIGHT_SECTION_CAP);
     let mut section = right_section(
         "home-active-projects",
@@ -673,22 +721,21 @@ fn active_projects(s: &State, today: NaiveDate, now: DateTime<Local>, p: Palette
         State::open_projects,
         p,
     );
-    for (e, detail, _is_late) in rows {
+    for (e, _, detail) in rows {
         let id = e.id;
         let dot = project_dot_color(e.color_token.as_deref(), true, p);
-        let lead = super::widgets::dot(8.0, dot).mx(4.0).a11y_hidden();
-        let row_el = super::widgets::pressable(row())
-            .key(format!("home-project-{id}"))
-            .w_full()
-            .min_h(RIGHT_ROW_H)
-            .px(RIGHT_ROW_PAD_X)
-            .radius(8.0)
-            .gap(RIGHT_ROW_GAP)
-            .items_center()
-            .child(lead)
-            .child(roles::SMALL.bold().line(e.name, p.ink).shrink())
-            .child(roles::SMALL.line(detail, p.soft).grow(1.0).min_w(0.0))
-            .on_press(move |s: &mut State| s.open_project_detail(Some(id.clone())));
+        let row_el = right_row(
+            RightRow {
+                key: format!("home-project-{id}"),
+                lead: Some(super::widgets::dot(8.0, dot).mx(4.0).a11y_hidden()),
+                name: Some(e.name),
+                detail,
+                detail_color: p.soft,
+                meta: None,
+            },
+            move |s: &mut State| s.open_project_detail(Some(id.clone())),
+            p,
+        );
         section = section.child(row_el);
     }
     Some(section)
@@ -710,7 +757,9 @@ fn teams_section(s: &State, today: NaiveDate, future: &HashSet<&str>, p: Palette
                 .all
                 .iter()
                 .filter(|t| {
-                    !t.done && !future.contains(t.meeting_id.as_str()) && !t.title.trim().is_empty()
+                    task_in_home_window(t, today)
+                        && !future.contains(t.meeting_id.as_str())
+                        && !t.title.trim().is_empty()
                 })
                 .filter(|t| {
                     let resolved = s
@@ -720,20 +769,14 @@ fn teams_section(s: &State, today: NaiveDate, future: &HashSet<&str>, p: Palette
                     resolved.eq_ignore_ascii_case(&team.name)
                         || t.team.eq_ignore_ascii_case(&team.name)
                 })
-                .min_by_key(|t| {
-                    let overdue = !t.is_overdue(today);
-                    (overdue, t.due_date.unwrap_or(NaiveDate::MAX))
-                })?;
+                .min_by_key(|t| (!t.is_overdue(today), t.due_date))?;
             Some((team, task))
         })
         .collect();
     if rows.is_empty() {
         return None;
     }
-    rows.sort_by_key(|(_, task)| {
-        let overdue = !task.is_overdue(today);
-        (overdue, task.due_date.unwrap_or(NaiveDate::MAX))
-    });
+    rows.sort_by_key(|(_, task)| (!task.is_overdue(today), task.due_date));
     rows.truncate(RIGHT_SECTION_CAP);
     let mut section = right_section(
         "home-teams",
@@ -753,37 +796,28 @@ fn teams_section(s: &State, today: NaiveDate, future: &HashSet<&str>, p: Palette
             team.id.clone()
         };
         let team_id = (!team.id.is_empty()).then(|| team.id.clone());
-        let lead = icons::draw(&icons::PEOPLE, 16.0, p.soft).a11y_hidden();
         let meta = short_due_label(task, today)
             .map(|(label, is_late)| (label, if is_late { p.warn } else { p.faint }));
-        let mut r = super::widgets::pressable(row())
-            .key(format!("home-team-{key_id}"))
-            .w_full()
-            .min_h(RIGHT_ROW_H)
-            .px(RIGHT_ROW_PAD_X)
-            .radius(8.0)
-            .gap(RIGHT_ROW_GAP)
-            .items_center()
-            .child(lead)
-            .child(roles::SMALL.bold().line(&team.name, p.ink).shrink())
-            .child(
-                roles::SMALL
-                    .line(task.title.trim(), p.soft)
-                    .grow(1.0)
-                    .min_w(0.0),
-            );
-        if let Some((label, color)) = meta {
-            r = r.child(roles::META.line(label, color).shrink());
-        }
-        r = r.on_press(move |s: &mut State| {
-            if let Some(id) = team_id.clone() {
-                s.open_team_detail(Some(id));
-            } else {
-                s.open_people();
-                s.people.teams_open = true;
-            }
-        });
-        section = section.child(r);
+        let row_el = right_row(
+            RightRow {
+                key: format!("home-team-{key_id}"),
+                lead: Some(icons::draw(&icons::PEOPLE, 16.0, p.soft).a11y_hidden()),
+                name: Some(team.name.clone()),
+                detail: task.title.trim().to_string(),
+                detail_color: p.soft,
+                meta,
+            },
+            move |s: &mut State| {
+                if let Some(id) = team_id.clone() {
+                    s.open_team_detail(Some(id));
+                } else {
+                    s.open_people();
+                    s.people.teams_open = true;
+                }
+            },
+            p,
+        );
+        section = section.child(row_el);
     }
     Some(section)
 }
@@ -830,13 +864,16 @@ fn memory_section(s: &State, today: NaiveDate, p: Palette) -> Option<El> {
     for rec in rows {
         let text = rec.text.as_deref().unwrap_or_default().trim();
         let row_el = right_row(
-            format!("home-memory-{}", rec.id),
-            None,
-            None,
-            text.to_string(),
-            p.body,
-            None,
+            RightRow {
+                key: format!("home-memory-{}", rec.id),
+                lead: None,
+                name: None,
+                detail: text.to_string(),
+                detail_color: p.body,
+                meta: None,
+            },
             State::open_memory,
+            p,
         );
         section = section.child(row_el);
     }
@@ -1181,7 +1218,7 @@ fn content(
                 let ds = if decisions == 1 { "" } else { "s" };
                 let qs = if questions == 1 { "" } else { "s" };
                 let right_sections: Vec<El> = [
-                    active_projects(s, today, now, p),
+                    active_projects(s, today, now, &future, p),
                     teams_section(s, today, &future, p),
                     memory_section(s, today, p),
                 ]
@@ -2109,9 +2146,13 @@ mod tests {
                 .projects
                 .insert(sidenote::core::areas::project_id("Pilot"));
             let mid = s.meetings[0].id.clone();
-            s.tasks
-                .all
-                .push(open_task(&mid, "Confirm pilot scope", "Pilot", "", None));
+            s.tasks.all.push(open_task(
+                &mid,
+                "Confirm pilot scope",
+                "Pilot",
+                "",
+                Some(TODAY),
+            ));
         });
         settle(&mut rt);
         assert!(rt.find("home-quiet").is_none());
@@ -2991,7 +3032,7 @@ mod tests {
         assert!(
             rt.elements()
                 .iter()
-                .any(|e| e.text.as_deref() == Some("Synced standup"))
+                .any(|e| e.text.as_deref() == Some("Workshop"))
         );
         isolated_process::acknowledge_pass();
     }
@@ -3248,9 +3289,13 @@ mod tests {
             .projects
             .insert(sidenote::core::areas::project_id("Pilot"));
         let mid = s.meetings[0].id.clone();
-        s.tasks
-            .all
-            .push(open_task(&mid, "Review pilot checklist", "Pilot", "", None));
+        s.tasks.all.push(open_task(
+            &mid,
+            "Review pilot checklist",
+            "Pilot",
+            "",
+            Some(TODAY),
+        ));
         let mut rt = enter_overview(s);
         let rect = |rt: &rune::Runtime<State>, key| rt.presented(key).expect(key).0;
         let close = |a: f32, b: f32| assert!((a - b).abs() <= 1.0, "{a} != {b}");
@@ -3399,7 +3444,6 @@ mod tests {
                 &format!("{}T10:0{idx}:00+00:00", TODAY.format("%Y-%m-%d")),
             ));
         }
-        // One older active record should count in "All 5" but stay out of the 3 new rows.
         s.memory.records.push(memory_record(
             "m-old",
             RecordType::Story,
@@ -3452,7 +3496,6 @@ mod tests {
         );
         assert!(has_text(&rt, "All 5"), "Memory All 5 link shown");
 
-        // Verify vertical order: Projects above Teams above New in Memory.
         let py = rt.presented("home-active-projects").unwrap().0[1];
         let ty = rt.presented("home-teams").unwrap().0[1];
         let my = rt.presented("home-new-memory").unwrap().0[1];
@@ -3495,20 +3538,17 @@ mod tests {
         s.refresh_areas();
         wait_for_areas(&mut s);
 
-        // Quiet project (active flag set, no tasks/meetings/memory).
         s.tasks.names.push("QuietProject".into());
         s.areas
             .activity
             .projects
             .insert(sidenote::core::areas::project_id("QuietProject"));
-        // Quiet team (no open tasks).
         s.tasks.teams.teams.push(sidenote::core::Team {
             id: "t-quiet".into(),
             name: "QuietTeam".into(),
             members: vec![],
             aliases: Default::default(),
         });
-        // Old memory record and Question record (neither belongs in New in Memory).
         s.memory.records.push(memory_record(
             "m-old",
             RecordType::Decision,
@@ -3600,6 +3640,130 @@ mod tests {
         );
         assert!(has_text(&rt, "Today"), "updated due label shown");
         assert!(has_text(&rt, "pilot-price-v2"), "updated memory text shown");
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn right_column_filters_tasks_decisions_and_meetings_by_window() {
+        if in_parent("right_column_filters_tasks_decisions_and_meetings_by_window") {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let mut s = State::new();
+        s.config.features.projects = true;
+        s.config.features.people = true;
+        s.config.features.tasks = true;
+        s.config.features.memory = true;
+        let old_meeting = meeting(
+            root.path(),
+            TODAY - chrono::Duration::days(5),
+            r#"{"title":"Old project meeting"}"#,
+        );
+        let old_mid = old_meeting.id.clone();
+        s.meetings = vec![old_meeting];
+        s.refresh_areas();
+        wait_for_areas(&mut s);
+
+        let add_project = |s: &mut State, name: &str| {
+            s.tasks.names.push(name.into());
+            s.areas
+                .activity
+                .projects
+                .insert(sidenote::core::areas::project_id(name));
+        };
+        let add_team = |s: &mut State, id: &str, name: &str| {
+            s.tasks.teams.teams.push(sidenote::core::Team {
+                id: id.into(),
+                name: name.into(),
+                members: vec![],
+                aliases: Default::default(),
+            });
+        };
+
+        add_project(&mut s, "UndatedProj");
+        add_team(&mut s, "t-undated", "UndatedTeam");
+        s.tasks.all.push(open_task(
+            &old_mid,
+            "undated-task",
+            "UndatedProj",
+            "UndatedTeam",
+            None,
+        ));
+
+        add_project(&mut s, "FarProj");
+        add_team(&mut s, "t-far", "FarTeam");
+        s.tasks.all.push(open_task(
+            &old_mid,
+            "far-task",
+            "FarProj",
+            "FarTeam",
+            Some(TODAY + chrono::Duration::days(10)),
+        ));
+
+        add_project(&mut s, "OldDecisionProj");
+        s.memory.records.push(memory_record(
+            "m-old-dec",
+            RecordType::Decision,
+            "old-project-decision",
+            Some("OldDecisionProj"),
+            &format!(
+                "{}T10:00:00+00:00",
+                (TODAY - chrono::Duration::days(5)).format("%Y-%m-%d")
+            ),
+        ));
+
+        add_project(&mut s, "OldMeetingProj");
+        s.nav
+            .meeting_project
+            .insert(old_mid.clone(), "OldMeetingProj".into());
+
+        add_project(&mut s, "QuestionProj");
+        s.memory.records.push(memory_record(
+            "m-old-q",
+            RecordType::Question,
+            "old-active-question",
+            Some("QuestionProj"),
+            &format!(
+                "{}T10:00:00+00:00",
+                (TODAY - chrono::Duration::days(30)).format("%Y-%m-%d")
+            ),
+        ));
+
+        add_project(&mut s, "SoonProj");
+        add_team(&mut s, "t-soon", "SoonTeam");
+        s.tasks.all.push(open_task(
+            &old_mid,
+            "soon-task",
+            "SoonProj",
+            "SoonTeam",
+            Some(TODAY + chrono::Duration::days(6)),
+        ));
+
+        let rt = enter_overview(s);
+        let has_text = |txt: &str| rt.elements().iter().any(|e| e.text.as_deref() == Some(txt));
+        for quiet in [
+            "UndatedProj",
+            "FarProj",
+            "OldDecisionProj",
+            "OldMeetingProj",
+            "UndatedTeam",
+            "FarTeam",
+            "undated-task",
+            "far-task",
+            "old-project-decision",
+            "Old project meeting",
+        ] {
+            assert!(!has_text(quiet), "{quiet} must stay off Home");
+        }
+        for shown in [
+            "QuestionProj",
+            "old-active-question",
+            "SoonProj",
+            "SoonTeam",
+            "soon-task",
+        ] {
+            assert!(has_text(shown), "{shown} must show on Home");
+        }
         isolated_process::acknowledge_pass();
     }
 }
