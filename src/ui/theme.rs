@@ -5,9 +5,9 @@
 use rune::{Color, Family, TextStyle};
 use rune_kit::{Kit, PaletteSeed};
 
-// The Appearance palette consumers in plan row 43 select the saved preset.
 #[cfg(test)]
 use sidenote::core::ThemePreset;
+use sidenote::core::{DarkTheme, LightTheme};
 
 #[derive(Clone, Copy)]
 pub struct Palette {
@@ -513,6 +513,186 @@ fn rose_clay(dark: bool) -> MeaningTokens {
     }
 }
 
+fn light_benchmark_theme(
+    bg: &str,
+    card: &str,
+    side: &str,
+    ink: &str,
+    body: &str,
+    soft: &str,
+    faint: &str,
+    line: &str,
+    accent: &str,
+    chip: &str,
+    sel: &str,
+    sidesel: &str,
+    sideline: &str,
+) -> MeaningTokens {
+    let base = olive(false);
+    let accent = hex(accent);
+    let white = hex("#ffffff");
+    let page = SurfaceTokens {
+        fill: hex(bg),
+        text: TextTokens {
+            primary: hex(ink),
+            body: hex(body),
+            secondary: hex(soft),
+            tertiary: hex(faint),
+        },
+        quiet_fill: hex(chip),
+        selected_fill: hex(sel),
+        border_subtle: hex(line),
+        focus_ring: accent,
+        link: Some(accent),
+        warning: hex("#8f5200"),
+        ..base.page
+    };
+    let sidebar = SurfaceTokens {
+        fill: hex(side),
+        text: TextTokens {
+            primary: hex(ink),
+            body: hex(body),
+            secondary: hex(soft),
+            tertiary: hex(soft),
+        },
+        quiet_fill: hex(side),
+        selected_fill: hex(sidesel),
+        border_subtle: hex(sideline),
+        focus_ring: accent,
+        link: Some(accent),
+        ..page
+    };
+    MeaningTokens {
+        page,
+        sidebar,
+        page_inset: page.quiet_fill,
+        surface: hex(card),
+        floating_surface: hex(card),
+        border_strong: page.border_subtle,
+        accent_solid: accent,
+        accent_on: white,
+        switch_track: accent,
+        switch_knob: white,
+        segment_on: hex(card),
+        field_line: page.border_subtle,
+        ..base
+    }
+}
+
+fn dark_benchmark_theme(
+    bg: &str,
+    card: &str,
+    raised: &str,
+    side: &str,
+    ink: &str,
+    body: &str,
+    soft: &str,
+    faint: &str,
+    line: &str,
+    accent: &str,
+    chip: &str,
+    sidesel: &str,
+    sideline: &str,
+) -> MeaningTokens {
+    let base = olive(true);
+    let accent = hex(accent);
+    let ink_on_accent = hex("#14180d");
+    let line = hex(line);
+    let page = SurfaceTokens {
+        fill: hex(bg),
+        text: TextTokens {
+            primary: hex(ink),
+            body: hex(body),
+            secondary: hex(soft),
+            tertiary: hex(faint),
+        },
+        quiet_fill: hex(chip),
+        selected_fill: hex(sidesel),
+        border_subtle: line,
+        focus_ring: accent,
+        link: Some(accent),
+        warning: hex("#e8b25e"),
+        ..base.page
+    };
+    let sidebar = SurfaceTokens {
+        fill: hex(side),
+        quiet_fill: hex(chip),
+        selected_fill: hex(sidesel),
+        border_subtle: hex(sideline),
+        ..page
+    };
+    MeaningTokens {
+        page,
+        sidebar,
+        page_inset: page.quiet_fill,
+        surface: hex(card),
+        floating_surface: hex(raised),
+        border_strong: line,
+        accent_solid: accent,
+        accent_on: ink_on_accent,
+        switch_track: accent,
+        switch_knob: ink_on_accent,
+        shadow: hex("#00000073"),
+        ..base
+    }
+}
+
+fn olive_soft() -> MeaningTokens {
+    light_benchmark_theme(
+        "#f6f2e8", "#fffefb", "#ebe5d3", "#1f2118", "#2b2d22", "#4f5143", "#5f6152", "#ddd4bf",
+        "#55682a", "#ece6d4", "#e2dac3", "#ddd5bd", "#d9d0b9",
+    )
+}
+
+fn sage() -> MeaningTokens {
+    light_benchmark_theme(
+        "#f5f4ea", "#ffffff", "#e1e8d0", "#1c2016", "#292d22", "#4b5042", "#5b6051", "#dcdfcc",
+        "#4a6320", "#eaeedd", "#e3e9d3", "#d1dbb9", "#cfd8bb",
+    )
+}
+
+fn olive_layers() -> MeaningTokens {
+    dark_benchmark_theme(
+        "#12150e", "#272f1f", "#2e3724", "#20281a", "#f0f2e8", "#e0e3d3", "#b8bda7", "#a3a992",
+        "#38422d", "#b4cc62", "#2f3825", "#2d3823", "#303a26",
+    )
+}
+
+fn charcoal() -> MeaningTokens {
+    dark_benchmark_theme(
+        "#181916", "#2d2f29", "#34362e", "#282a24", "#f1f2ec", "#e1e2da", "#b6b9ab", "#a2a597",
+        "#3d3f37", "#b9d067", "#363830", "#34362f", "#32342d",
+    )
+}
+
+fn light_tokens_for(theme: LightTheme) -> MeaningTokens {
+    match theme {
+        LightTheme::Olive => olive(false),
+        LightTheme::OliveSoft => olive_soft(),
+        LightTheme::Sage => sage(),
+        LightTheme::Lime => lime(false),
+        LightTheme::Rose => rose_clay(false),
+    }
+}
+
+fn dark_tokens_for(theme: DarkTheme) -> MeaningTokens {
+    match theme {
+        DarkTheme::OliveCharcoal => olive(true),
+        DarkTheme::OliveLayers => olive_layers(),
+        DarkTheme::Charcoal => charcoal(),
+        DarkTheme::Lime => lime(true),
+        DarkTheme::Rose => rose_clay(true),
+    }
+}
+
+fn tokens_for(dark: bool, light_theme: LightTheme, dark_theme: DarkTheme) -> MeaningTokens {
+    if dark {
+        dark_tokens_for(dark_theme)
+    } else {
+        light_tokens_for(light_theme)
+    }
+}
+
 fn default_tokens(dark: bool) -> MeaningTokens {
     let [(_, default), ..] = PRESETS;
     default(dark)
@@ -522,8 +702,21 @@ pub fn palette(dark: bool) -> Palette {
     component_palette(&default_tokens(dark))
 }
 
+pub fn palette_for(dark: bool, light_theme: LightTheme, dark_theme: DarkTheme) -> Palette {
+    component_palette(&tokens_for(dark, light_theme, dark_theme))
+}
+
 pub fn sidebar_palette(dark: bool, page: Palette) -> Palette {
     component_sidebar_palette(default_tokens(dark).sidebar, page)
+}
+
+pub fn sidebar_palette_for(
+    dark: bool,
+    light_theme: LightTheme,
+    dark_theme: DarkTheme,
+    page: Palette,
+) -> Palette {
+    component_sidebar_palette(tokens_for(dark, light_theme, dark_theme).sidebar, page)
 }
 
 fn component_sidebar_palette(sidebar: SurfaceTokens, page: Palette) -> Palette {
@@ -576,18 +769,7 @@ pub(super) fn preset_palettes(
         ThemePreset::Lime => lime,
         ThemePreset::RoseClay => rose_clay,
     };
-    let mut tokens = constructor(dark);
-    if dark && matches!(preset, ThemePreset::Lime | ThemePreset::RoseClay) {
-        // Every preset shares the olive-charcoal layers in dark mode.
-        let line = hex(OLIVE_CHARCOAL_LINE);
-        tokens.page.fill = hex(OLIVE_CHARCOAL_BG);
-        tokens.sidebar.fill = hex(OLIVE_CHARCOAL_SIDE);
-        tokens.surface = hex(OLIVE_CHARCOAL_CARD);
-        tokens.floating_surface = hex(OLIVE_CHARCOAL_RAISED);
-        tokens.page.border_subtle = line;
-        tokens.sidebar.border_subtle = line;
-        tokens.border_strong = line;
-    }
+    let tokens = constructor(dark);
 
     let page = component_palette(&tokens);
     let sidebar = Palette {
@@ -1107,7 +1289,7 @@ mod preset_role_tests {
 
     #[test]
     fn every_dark_preset_has_the_approved_layers() {
-        for preset in PRESETS {
+        for preset in [ThemePreset::Olive, ThemePreset::Custom] {
             let p = preset_palettes(preset, None, true);
             assert_eq!(
                 [
@@ -1123,6 +1305,103 @@ mod preset_role_tests {
             assert_eq!(p.sidebar.line, hex("#3f4337"));
             assert_eq!(p.page.button_border, hex("#3f4337"));
         }
+
+        for (theme, expected) in [
+            (
+                DarkTheme::OliveCharcoal,
+                ["#1b1d17", "#252820", "#2b2e25", "#32352c", "#3f4337"],
+            ),
+            (
+                DarkTheme::OliveLayers,
+                ["#12150e", "#20281a", "#272f1f", "#2e3724", "#38422d"],
+            ),
+            (
+                DarkTheme::Charcoal,
+                ["#181916", "#282a24", "#2d2f29", "#34362e", "#3d3f37"],
+            ),
+            (
+                DarkTheme::Lime,
+                ["#0e0f0d", "#0a0b09", "#171915", "#1d1f1a", "#2a2d26"],
+            ),
+            (
+                DarkTheme::Rose,
+                ["#1a1214", "#140d0f", "#231a1c", "#2b2023", "#3a2b2e"],
+            ),
+        ] {
+            let page = palette_for(true, LightTheme::Olive, theme);
+            let sidebar = sidebar_palette_for(true, LightTheme::Olive, theme, page);
+            assert_eq!(
+                [page.bg, sidebar.side, page.card, page.raised, page.line],
+                expected.map(hex),
+                "{theme:?}"
+            );
+            assert_eq!(page.button_border, hex(expected[4]), "{theme:?}");
+        }
+    }
+
+    #[test]
+    fn every_new_theme_keeps_four_and_a_half_to_one_text_contrast() {
+        let mut failures = Vec::new();
+        let all_tokens: Vec<(&str, MeaningTokens)> = vec![
+            ("olive light", light_tokens_for(LightTheme::Olive)),
+            ("olive soft light", light_tokens_for(LightTheme::OliveSoft)),
+            ("sage light", light_tokens_for(LightTheme::Sage)),
+            ("lime light", light_tokens_for(LightTheme::Lime)),
+            ("rose light", light_tokens_for(LightTheme::Rose)),
+            (
+                "olive charcoal dark",
+                dark_tokens_for(DarkTheme::OliveCharcoal),
+            ),
+            ("olive layers dark", dark_tokens_for(DarkTheme::OliveLayers)),
+            ("charcoal dark", dark_tokens_for(DarkTheme::Charcoal)),
+            ("lime dark", dark_tokens_for(DarkTheme::Lime)),
+            ("rose dark", dark_tokens_for(DarkTheme::Rose)),
+        ];
+        for (label, tokens) in all_tokens {
+            let p = component_palette(&tokens);
+            let k = kit(&p);
+            let plain = [p.bg, p.card, p.raised, p.chip, p.sel, p.hit];
+            let side = tokens.sidebar;
+            let sidebar_fills = [side.fill, side.quiet_fill, side.selected_fill];
+            for (name, ink, fills) in [
+                ("ink", p.ink, plain.as_slice()),
+                ("body", p.body, plain.as_slice()),
+                ("soft", p.soft, plain.as_slice()),
+                ("faint", p.faint, plain.as_slice()),
+                ("sidebar ink", side.text.primary, sidebar_fills.as_slice()),
+                ("sidebar body", side.text.body, sidebar_fills.as_slice()),
+                (
+                    "sidebar soft",
+                    side.text.secondary,
+                    sidebar_fills.as_slice(),
+                ),
+                (
+                    "sidebar faint",
+                    side.text.tertiary,
+                    sidebar_fills.as_slice(),
+                ),
+                ("accent", p.accent, &[p.bg, p.card, p.raised][..]),
+                ("sidebar accent", side.focus_ring, &[side.fill][..]),
+                ("link", k.c.text_accent, &[p.bg, p.card, p.raised][..]),
+                ("danger", p.danger, &[p.bg, p.card, p.raised][..]),
+                ("ok", p.ok, &[p.bg, p.card, p.okbg][..]),
+                (
+                    "warn",
+                    p.warn,
+                    &[p.bg, p.card, p.raised, p.chip, p.warnbg][..],
+                ),
+                ("button ink", p.button_ink, &[p.button_fill][..]),
+                ("switch knob", p.switch_knob, &[p.switch_on][..]),
+            ] {
+                for (i, &fill) in fills.iter().enumerate() {
+                    let r = ratio(ink, fill);
+                    if r < 4.5 {
+                        failures.push(format!("{label} {name} on fill {i}: {r:.2}"));
+                    }
+                }
+            }
+        }
+        assert!(failures.is_empty(), "below 4.5:1: {failures:#?}");
     }
 
     #[test]
