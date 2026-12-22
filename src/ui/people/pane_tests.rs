@@ -227,6 +227,91 @@ fn person_pane_knowledge_base_alias_lists_all_meetings_and_tasks() {
 }
 
 #[test]
+fn person_pane_alias_email_respects_canonical_clear_and_alias_conflicts() {
+    let mut rt = fixture(1320.0, 820.0);
+    rt.update(|s, _| {
+        let prototype = s.meetings[0].clone();
+        s.meetings.clear();
+        let mut meeting = prototype;
+        meeting.id = format!("{}-1", date(0).timestamp_millis());
+        meeting.started = Some(date(0));
+        meeting.summary = serde_json::from_value(json!({
+            "title":"Alias email sync",
+            "people":["Avery Reed"],
+            "todo":[]
+        }))
+        .unwrap();
+        meeting.title = meeting.summary.title.clone();
+        meeting.diary_title = meeting.title.clone();
+        s.meetings.push(meeting);
+        s.people.prefs.people_existing_meetings = Some(Default::default());
+        s.people.prefs.people_since_ms = Some(0);
+        s.tasks.teams = core::Teams::default();
+        s.people.affiliations = core::people::Affiliations::with_roster(
+            &s.config,
+            "| Person | Role | Aliases |\n|---|---|---|\n| Avery Reed | Engineer | Avery R / A. Reed |",
+        );
+        s.companies.data.catalog.people.insert(
+            core::people::key("Avery R"),
+            core::companies::PersonLink {
+                explicitly_unlinked: false,
+                company_id: None,
+                email: Some("  avery@north.example  ".into()),
+            },
+        );
+        s.go_home();
+    });
+    rt.on_key = Some(ui::on_key);
+    settle(&mut rt);
+    if !rt.state.sidebar_is_open() {
+        tap(&mut rt, "sidebar-toggle");
+    }
+    tap(&mut rt, "nav-people");
+    tap(&mut rt, "person-open-avery reed");
+    settle(&mut rt);
+    let shown = pane(&rt)
+        .into_iter()
+        .find(|el| el.key.as_deref() == Some("person-email-address"))
+        .and_then(|el| el.text);
+    assert_eq!(shown.as_deref(), Some("avery@north.example"));
+
+    rt.update(|s, _| {
+        s.companies.data.catalog.people.insert(
+            core::people::key("A. Reed"),
+            core::companies::PersonLink {
+                explicitly_unlinked: false,
+                company_id: None,
+                email: Some("other@north.example".into()),
+            },
+        );
+    });
+    settle(&mut rt);
+    assert!(
+        pane(&rt)
+            .iter()
+            .all(|el| el.key.as_deref() != Some("person-email-address"))
+    );
+
+    rt.update(|s, _| {
+        s.companies.data.catalog.people.remove("a. reed");
+        s.companies.data.catalog.people.insert(
+            core::people::key("Avery Reed"),
+            core::companies::PersonLink {
+                explicitly_unlinked: false,
+                company_id: None,
+                email: Some("   ".into()),
+            },
+        );
+    });
+    settle(&mut rt);
+    assert!(
+        pane(&rt)
+            .iter()
+            .all(|el| el.key.as_deref() != Some("person-email-address"))
+    );
+}
+
+#[test]
 fn person_history() {
     let name = "ui::people::pane::tests::person_history";
     if isolated_process::run("SIDENOTE_PEOPLE_HISTORY_TEST", name, |_| {}) {

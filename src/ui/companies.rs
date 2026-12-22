@@ -265,8 +265,11 @@ fn email_domain(email: &str) -> Option<String> {
     Some(email.trim().rsplit_once('@')?.1.trim().to_ascii_lowercase())
 }
 
-/// Resolves a person's explicit company link across canonical and agreeing alias entries.
-pub(super) fn company_link(s: &State, name: &str) -> Option<Option<String>> {
+fn company_link_with(
+    s: &State,
+    name: &str,
+    resolve: impl Fn(&str) -> String,
+) -> Option<Option<String>> {
     s.people
         .affiliations
         .resolve_by_name(name, &s.tasks.teams, |k| {
@@ -275,9 +278,32 @@ pub(super) fn company_link(s: &State, name: &str) -> Option<Option<String>> {
                 link.company_id
                     .as_deref()
                     .filter(|_| !link.explicitly_unlinked)
-                    .map(|id| s.orgs.resolve_org_id(id).0)
+                    .map(&resolve)
             })
         })
+}
+
+/// Resolves a person's explicit company link across canonical and agreeing alias entries.
+pub(super) fn company_link(s: &State, name: &str) -> Option<Option<String>> {
+    company_link_with(s, name, |id| s.orgs.resolve_org_id(id).0)
+}
+
+/// Resolves a person's saved email; a canonical record wins even when empty, else agreeing non-empty aliases.
+pub(super) fn person_email(s: &State, name: &str) -> Option<String> {
+    let canonical = core::people::key(&s.people.affiliations.owner_name(name, &s.tasks.teams));
+    s.people
+        .affiliations
+        .resolve_by_name(name, &s.tasks.teams, |k| {
+            let link = s.companies.data.catalog.people.get(k)?;
+            let email = link
+                .email
+                .as_deref()
+                .map(str::trim)
+                .filter(|email| !email.is_empty())
+                .map(str::to_owned);
+            (k == canonical || email.is_some()).then_some(email)
+        })
+        .flatten()
 }
 
 /// A catalog holding only this org and the person links that belong to it.
@@ -561,17 +587,10 @@ impl State {
         if self.company_edit_blocked() {
             return;
         }
-        let link = self
-            .companies
-            .data
-            .catalog
-            .people
-            .get(&core::people::key(person));
         self.companies.person = Some(person.into());
         self.companies.link_intent = LinkIntent::Keep;
-        self.companies.person_company = link.and_then(|l| l.company_id.clone());
-        self.companies.email =
-            TextEdit::new(link.and_then(|l| l.email.clone()).unwrap_or_default());
+        self.companies.person_company = company_link_with(self, person, str::to_owned).flatten();
+        self.companies.email = TextEdit::new(person_email(self, person).unwrap_or_default());
     }
 }
 fn button(label: &str, key: &str, p: Palette) -> El {
@@ -761,17 +780,7 @@ pub(super) fn person_company_choices(s: &State) -> Vec<(String, String)> {
 }
 fn inferred_person_company(s: &State) -> Option<(String, String)> {
     let person = s.companies.person.as_deref()?;
-    if s.companies.person_company.is_some() {
-        return None;
-    }
-    let key = core::people::key(person);
-    if s.companies
-        .data
-        .catalog
-        .people
-        .get(&key)
-        .is_some_and(|link| link.explicitly_unlinked || link.company_id.is_some())
-    {
+    if s.companies.person_company.is_some() || company_link(s, person).is_some() {
         return None;
     }
     let host = email_domain(&s.companies.email.text)?;
@@ -2648,6 +2657,84 @@ mod tests {
             );
             assert!(org_view(s, "a").1.catalog.people.is_empty());
             assert!(org_view(s, "b").1.catalog.people.is_empty());
+        });
+    }
+
+    #[test]
+    fn person_editor_loads_alias_details_without_writing_and_keep_preserves_both() {
+        let root = tempfile::tempdir().unwrap();
+        let mut rt = directory(root.path());
+        rt.update(|s, _| {
+            let mut orgs = OrgsSnapshot::default();
+            orgs.orgs
+                .insert("a".into(), reg(org("Acme", &["acme.example"])));
+            orgs.orgs
+                .insert("b".into(), reg(org("Bolt", &["bolt.example"])));
+            set_orgs(s, orgs);
+            s.tasks.teams = core::Teams::default();
+            s.people.affiliations = core::people::Affiliations::with_roster(
+                &core::Config::default(),
+                "| Person | Role | Aliases |\n|---|---|---|\n| Avery Reed | Engineer | Avery R / A. Reed |",
+            );
+            s.companies.data = Companies::link(
+                root.path(),
+                "Avery R",
+                LinkIntent::Assign("a".into()),
+                Some("  avery@bolt.example  ".into()),
+            )
+            .unwrap();
+            let before = Companies::load(root.path()).unwrap().catalog.people;
+
+            s.edit_person_company("Avery Reed");
+            assert_eq!(s.companies.person_company.as_deref(), Some("a"));
+            assert_eq!(s.companies.email.text, "avery@bolt.example");
+            assert!(inferred_person_company(s).is_none());
+            assert_eq!(Companies::load(root.path()).unwrap().catalog.people, before);
+
+            s.companies.data = Companies::link(
+                root.path(),
+                "Avery Reed",
+                s.companies.link_intent.clone(),
+                Some(s.companies.email.text.trim().into()),
+            )
+            .unwrap();
+            assert_eq!(company_link(s, "Avery Reed"), Some(Some("a".into())));
+            assert_eq!(
+                person_email(s, "Avery Reed").as_deref(),
+                Some("avery@bolt.example")
+            );
+
+            s.companies.data = Companies::link(
+                root.path(),
+                "Avery Reed",
+                LinkIntent::Keep,
+                Some("   ".into()),
+            )
+            .unwrap();
+            assert_eq!(person_email(s, "Avery Reed"), None);
+
+            s.companies.data.catalog.people.remove("avery reed");
+            s.companies.data.catalog.people.insert(
+                "avery r".into(),
+                core::companies::PersonLink {
+                    explicitly_unlinked: true,
+                    company_id: None,
+                    email: Some("avery@bolt.example".into()),
+                },
+            );
+            s.edit_person_company("Avery Reed");
+            assert_eq!(s.companies.person_company, None);
+            assert!(inferred_person_company(s).is_none());
+
+            s.companies.data.catalog.people.insert(
+                "a. reed".into(),
+                core::companies::PersonLink {
+                    explicitly_unlinked: false,
+                    company_id: None,
+                    email: Some("other@bolt.example".into()),
+                },
+            );
+            assert_eq!(person_email(s, "Avery Reed"), None);
         });
     }
 

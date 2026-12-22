@@ -359,8 +359,8 @@ impl Affiliations {
     }
 
     pub fn is_self(&self, name: &str, teams: &Teams) -> bool {
-        let name = key(&teams.owner_name(name));
-        let owner = key(&teams.owner_name(&self.your_name));
+        let name = key(&self.owner_name(name, teams));
+        let owner = key(&self.owner_name(&self.your_name, teams));
         if matches!(name.as_str(), "you" | "me") || (!owner.is_empty() && name == owner) {
             return true;
         }
@@ -1210,5 +1210,26 @@ mod tests {
             evidence.manual_side("Avery Reed", &teams, &prefs),
             Some(Side::OurTeam)
         );
+    }
+
+    #[test]
+    fn owner_name_alias_marks_merged_person_as_self_unless_ambiguous() {
+        let teams = Teams::default();
+        let mut evidence = Affiliations::with_roster(
+            &Config::default(),
+            "| Person | Role | Aliases |\n|---|---|---|\n| Avery Reed | Engineer | Avery R |",
+        );
+        evidence.your_name = "Avery R".into();
+        assert!(evidence.is_self("Avery Reed", &teams));
+        assert!(evidence.is_self("Avery R", &teams));
+        assert!(!evidence.is_self("Blake Bell", &teams));
+
+        let mut ambiguous = Affiliations::with_roster(
+            &Config::default(),
+            "| Person | Role | Aliases |\n|---|---|---|\n| Avery Reed | Engineer | Avery R |\n| Avery Roe | Designer | Avery R |",
+        );
+        ambiguous.your_name = "Avery R".into();
+        assert!(!ambiguous.is_self("Avery Reed", &teams));
+        assert!(!ambiguous.is_self("Avery Roe", &teams));
     }
 }

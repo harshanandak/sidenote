@@ -302,20 +302,9 @@ fn prefill_ask(question: String) -> impl Fn(&mut State, &mut Tx) + Clone + 'stat
 
 fn person_card(s: &State, person: &Person, k: &Kit, p: Palette, shown: [usize; 2]) -> El {
     let id = key(&person.name);
-    let links = &s.companies.data.catalog.people;
     let teams = &s.tasks.teams;
     let affiliations = &s.people.affiliations;
-    let alias_email = || {
-        person
-            .aliases
-            .iter()
-            .filter(|name| key(&affiliations.owner_name(name, teams)) == id)
-            .filter_map(|name| links.get(&key(name))?.email.as_deref())
-            .find(|email| !email.trim().is_empty())
-    };
-    let canonical = links.get(&id);
-    let email = canonical.map_or_else(alias_email, |link| link.email.as_deref());
-    let email = email.map(str::trim).filter(|email| !email.is_empty());
+    let email = companies::person_email(s, &person.name);
     let history = person_meetings(&s.meetings, affiliations, teams, &id);
     let tasks: Vec<_> = s
         .tasks

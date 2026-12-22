@@ -347,13 +347,7 @@ fn person_menu(
     if !open {
         return trigger;
     }
-    let email = s
-        .companies
-        .data
-        .catalog
-        .people
-        .get(&id)
-        .and_then(|l| l.email.clone());
+    let email = super::companies::person_email(s, &person.name);
     let name = person.name.clone();
     let edit_name = name.clone();
     let item = |name| menu_row(name, p, None, None, None);
@@ -500,13 +494,7 @@ pub fn person_row(
             tx.focus("people-panel-close", tx.by_keys() || tx.focus_visible());
         }
     };
-    let email = s
-        .companies
-        .data
-        .catalog
-        .people
-        .get(&id)
-        .and_then(|l| l.email.as_deref());
+    let email = super::companies::person_email(s, &person.name);
     let mut name_text = if on_people_page {
         roles::TITLE.line(person.name.clone(), p.ink)
     } else {
@@ -1921,6 +1909,77 @@ mod tests {
             );
         });
         assert_eq!(linked_id(&rt.state, found[0]), None);
+    }
+
+    #[test]
+    fn person_row_and_menu_use_resolved_alias_email_and_company() {
+        let mut rt = fixture(1320.0, 900.0);
+        rt.update(|s, _| {
+            s.tasks.teams = core::Teams::default();
+            s.people.affiliations = core::people::Affiliations::with_roster(
+                &s.config,
+                "| Person | Role | Aliases |\n|---|---|---|\n| Avery Reed | Engineer | Avery R / A. Reed |",
+            );
+            s.meetings[0].summary.people = vec!["Avery Reed".into()];
+            s.people.prefs.people_existing_meetings = Some(Default::default());
+            s.people.prefs.people_since_ms = Some(0);
+            let store = core::TaskStore::new(s.store.root.clone());
+            store
+                .update_org("north", |o| o.name = "Northwind".into())
+                .unwrap();
+            s.orgs = store.orgs_snapshot().unwrap();
+            s.companies.data.catalog.people.insert(
+                core::people::key("Avery R"),
+                core::companies::PersonLink {
+                    explicitly_unlinked: false,
+                    company_id: Some("north".into()),
+                    email: Some("  avery@north.example  ".into()),
+                },
+            );
+            s.open_people_tab(EVERYONE);
+            s.more_menu = Some("person-menu-avery reed".into());
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+        let texts: Vec<_> = rt.elements().into_iter().filter_map(|el| el.text).collect();
+        assert!(texts.iter().any(|t| t == "Edit email"));
+        assert!(texts.iter().any(|t| t == "Copy email"));
+        assert!(texts.iter().all(|t| t != "Add email"));
+
+        rt.update(|s, _| {
+            s.more_menu = None;
+            s.go_home();
+            s.companies.open = true;
+            s.companies.selected = Some("north".into());
+            s.companies.tab = 1;
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+        let row_email = rt
+            .elements()
+            .into_iter()
+            .find(|el| el.key.as_deref() == Some("person-email-value-avery reed"))
+            .and_then(|el| el.text);
+        assert_eq!(row_email.as_deref(), Some("avery@north.example"));
+
+        rt.update(|s, _| {
+            s.companies.data.catalog.people.insert(
+                core::people::key("A. Reed"),
+                core::companies::PersonLink {
+                    explicitly_unlinked: false,
+                    company_id: None,
+                    email: Some("other@north.example".into()),
+                },
+            );
+            s.companies.open = false;
+            s.open_people_tab(EVERYONE);
+            s.more_menu = Some("person-menu-avery reed".into());
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+        let texts: Vec<_> = rt.elements().into_iter().filter_map(|el| el.text).collect();
+        assert!(texts.iter().any(|t| t == "Add email"));
+        assert!(texts.iter().all(|t| t != "Copy email"));
     }
 
     #[test]
