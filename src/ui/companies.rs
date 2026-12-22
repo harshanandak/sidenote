@@ -2860,13 +2860,21 @@ mod tests {
     fn person_editor_loads_alias_details_without_writing_and_keep_preserves_both() {
         let root = tempfile::tempdir().unwrap();
         let mut rt = directory(root.path());
+        let store = core::TaskStore::new(root.path().to_path_buf());
+        store
+            .update_org("a", |o| {
+                o.name = "Acme".into();
+                o.domains = vec!["acme.example".into()];
+            })
+            .unwrap();
+        store
+            .update_org("b", |o| {
+                o.name = "Bolt".into();
+                o.domains = vec!["bolt.example".into()];
+            })
+            .unwrap();
         rt.update(|s, _| {
-            let mut orgs = OrgsSnapshot::default();
-            orgs.orgs
-                .insert("a".into(), reg(org("Acme", &["acme.example"])));
-            orgs.orgs
-                .insert("b".into(), reg(org("Bolt", &["bolt.example"])));
-            set_orgs(s, orgs);
+            s.orgs = store.orgs_snapshot().unwrap();
             s.tasks.teams = core::Teams::default();
             s.people.affiliations = core::people::Affiliations::with_roster(
                 &core::Config::default(),

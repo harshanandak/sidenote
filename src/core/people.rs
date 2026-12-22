@@ -412,10 +412,16 @@ impl Affiliations {
     }
 
     pub fn suggested(&self, name: &str, teams: &Teams, prefs: &UiPrefs) -> bool {
+        let name_key = key(name);
+        let owner_key = key(&self.owner_name(name, teams));
         self.side(name, teams, prefs).is_none()
             && self.members.iter().any(|row| {
-                row.names.contains(&key(name))
-                    || row.names.contains(&key(&self.owner_name(name, teams)))
+                row.names.contains(&name_key)
+                    || row.names.contains(&owner_key)
+                    || row
+                        .people
+                        .keys()
+                        .any(|person| key(&self.owner_name(person, teams)) == owner_key)
             })
     }
 
@@ -426,9 +432,15 @@ impl Affiliations {
     }
 
     fn automatic(&self, name: &str, teams: &Teams) -> bool {
+        let name_key = key(name);
+        let owner_key = key(&self.owner_name(name, teams));
         self.members.iter().any(|row| {
-            row.automatic.contains(&key(name))
-                || row.automatic.contains(&key(&self.owner_name(name, teams)))
+            row.automatic.contains(&name_key)
+                || row.automatic.contains(&owner_key)
+                || row.people.keys().any(|person| {
+                    row.automatic.contains(person)
+                        && key(&self.owner_name(person, teams)) == owner_key
+                })
         })
     }
 
@@ -1293,5 +1305,25 @@ mod tests {
             evidence.owner_name("Unknown Person", &teams),
             "Unknown Person"
         );
+    }
+
+    #[test]
+    fn local_claim_of_kb_alias_does_not_inherit_roster_company_or_automatic_side() {
+        let teams = Teams {
+            teams: vec![Team {
+                id: "design".into(),
+                name: "Design".into(),
+                members: vec!["Blake Bell".into()],
+                aliases: BTreeMap::from([("Avery R".into(), "Blake Bell".into())]),
+            }],
+        };
+        let mut evidence = Affiliations::with_roster(
+            &Config::default(),
+            "| Person | Role | Aliases |\n|---|---|---|\n| Avery Reed | Engineer | Avery R |",
+        );
+        evidence.company = Some("Example Company".into());
+        assert_eq!(evidence.owner_name("Avery R", &teams), "Blake Bell");
+        assert_eq!(evidence.company_for("Blake Bell", &teams), None);
+        assert!(!evidence.automatic("Blake Bell", &teams));
     }
 }
