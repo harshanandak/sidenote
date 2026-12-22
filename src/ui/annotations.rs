@@ -1479,7 +1479,6 @@ mod tests {
             rt.frame(0.0);
         };
 
-        // Filmstrip dimensions: 148-wide thumbnail, 640-wide main picture.
         let thumb = rt.presented("annotation-thumbnail-1").unwrap().0;
         assert_eq!(thumb[2], 148.0);
         let main_img = rt
@@ -1491,13 +1490,11 @@ mod tests {
             .0;
         assert_eq!(main_img[2], 640.0);
 
-        // Arrow keys move in Filmstrip.
         press(&mut rt, Key::Right);
         assert_eq!(rt.state.annotations.filmstrip_step, 1);
         press(&mut rt, Key::Left);
         assert_eq!(rt.state.annotations.filmstrip_step, 0);
 
-        // Switch to Blocks: 260-wide picture and arrow keys move steps.
         rt.update(|s, _| s.annotations.filmstrip = false);
         rt.frame(0.0);
         let block_img = rt
@@ -1513,7 +1510,6 @@ mod tests {
         press(&mut rt, Key::Up);
         assert_eq!(rt.state.annotations.filmstrip_step, 0);
 
-        // Focused text field blocks arrow navigation.
         rt.update(|s, _| s.search.focused = true);
         press(&mut rt, Key::Right);
         assert_eq!(rt.state.annotations.filmstrip_step, 0);
@@ -1527,7 +1523,6 @@ mod tests {
         press(&mut rt, Key::Right);
         assert_eq!(rt.state.annotations.filmstrip_step, 1);
 
-        // Mark colors stay identical across light and dark palettes.
         let mark_colors = |dark: bool| {
             let mut s = State::new_in(
                 Some(sidenote::core::StateStore::new(root.path().to_path_buf())),
@@ -1637,7 +1632,6 @@ mod tests {
         rt.frame(0.0);
 
         let approx = |a: f32, b: f32| assert!((a - b).abs() < 0.05, "{a} != {b}");
-        // 16:9 image (160x90) letterboxed to 148x83.25 at offset (0, 4.375).
         let t1 = rt.presented("annotation-thumbnail-1").unwrap().0;
         let m1 = rt.presented("annotation-thumb-1-box-1").unwrap().0;
         approx(m1[0] - t1[0], 0.25 * 148.0);
@@ -1645,7 +1639,6 @@ mod tests {
         approx(m1[2], 0.5 * 148.0);
         approx(m1[3], 0.25 * 83.25);
 
-        // Portrait image (90x160) pillarboxed to 51.75x92 at offset (48.125, 0).
         let t2 = rt.presented("annotation-thumbnail-2").unwrap().0;
         let m2 = rt.presented("annotation-thumb-2-box-2").unwrap().0;
         approx(m2[0] - t2[0], 48.125 + 0.25 * 51.75);
@@ -1653,7 +1646,6 @@ mod tests {
         approx(m2[2], 0.5 * 51.75);
         approx(m2[3], 0.25 * 92.0);
 
-        // Missing image renders no mark overlay on its thumbnail.
         assert!(rt.presented("annotation-thumb-3-box-3").is_none());
     }
 
@@ -1713,14 +1705,12 @@ mod tests {
             LAST_HANDLED.with(Cell::get)
         };
 
-        // Single-step note: Up/Down return false; Left/Right stay handled.
         let mut rt = make_rt(1);
         assert!(!press(&mut rt, Key::Up));
         assert!(!press(&mut rt, Key::Down));
         assert!(press(&mut rt, Key::Left));
         assert!(press(&mut rt, Key::Right));
 
-        // Multi-step note: Up returns false at start, Down returns false at end.
         let mut rt = make_rt(2);
         assert!(!press(&mut rt, Key::Up));
         assert!(press(&mut rt, Key::Down));

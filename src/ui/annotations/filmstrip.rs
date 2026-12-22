@@ -158,7 +158,6 @@ pub(super) fn view(s: &State, c: &Capture, width: f32, p: Palette) -> El {
                 }
             }
         }
-        // Paint the border outside the rounded clip so the active ring matches the 2px offset.
         let ring = if selected {
             let inset = RING_WIDTH + RING_OFFSET;
             el().absolute(-inset, -inset)
