@@ -263,14 +263,12 @@ fn agent_actions(s: &State, item: &AgentRow, p: Palette) -> Option<El> {
                             .disabled(s.ai_notes.pending.is_some())
                             .on_press(move |s: &mut State| s.test_helper(index)),
                     );
-                any = true;
             } else if item.status == AgentStatus::CheckFailed {
                 bar = bar.child(
                     row_action("Retry", &format!("notes-test-{index}"), p)
                         .disabled(s.ai_notes.pending.is_some())
                         .on_press(move |s: &mut State| s.test_helper(index)),
                 );
-                any = true;
             }
             if item.selected_for_notes {
                 bar = bar.child(
@@ -489,15 +487,21 @@ mod tests {
         s
     }
 
+    fn fixture<const DARK: bool>(s: &State, _: &mut rune::Cx<State>) -> El {
+        let p = crate::ui::theme::palette(DARK);
+        let k = crate::ui::theme::kit(&p);
+        let mut layer = Vec::new();
+        let body = view(s, &k, p, &mut layer);
+        col().w_full().child(body).children(layer)
+    }
+
     fn mount(s: State, width: f32, dark: bool) -> rune::Runtime<State> {
         let mut rt = rune::Runtime::new(
             s,
-            move |s, _cx| {
-                let p = crate::ui::theme::palette(dark);
-                let k = crate::ui::theme::kit(&p);
-                let mut layer = Vec::new();
-                let body = view(s, &k, p, &mut layer);
-                col().w_full().child(body).children(layer)
+            if dark {
+                fixture::<true>
+            } else {
+                fixture::<false>
             },
             (width, 960.0),
             rune::Env::default(),
@@ -745,7 +749,7 @@ mod tests {
         );
         rt.update(|_, tx| tx.focus("agent-local-settings", true));
         rt.frame(0.05);
-        rt.key(rune::Key::Space.into());
+        rt.key(rune::Key::Text(" ".into()).into());
         rt.frame(0.05);
         assert_eq!(
             rt.state.pending_scroll.as_ref().map(|s| s.key.as_str()),

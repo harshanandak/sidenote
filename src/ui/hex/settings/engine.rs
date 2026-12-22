@@ -880,7 +880,12 @@ fn notes(
     layer: &mut Vec<El>,
     st: &BTreeMap<String, FieldStatus>,
 ) -> El {
-    let extras = notes_extras(s, p, st);
+    let model = ai_notes::summary_model_row(s, k, p, layer).map(|picker| {
+        panel(p)
+            .key("notes-model-card")
+            .child(picker)
+            .children(notes_extras(s, p, st))
+    });
     col()
         .w_full()
         .gap(8.0)
@@ -888,7 +893,7 @@ fn notes(
         .key("engine-notes")
         .child(roles::GROUP.wrap("Notes", p.soft))
         .child(notes_writer(s, p, st))
-        .child(ai_notes::summary_model(s, k, p, layer, extras))
+        .children(model)
 }
 /// What the Summary model card says besides its picker: a save in progress and a failed save.
 /// The picker is the existing one, so its save reports through the existing notes state.
