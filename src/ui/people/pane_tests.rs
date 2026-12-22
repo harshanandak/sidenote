@@ -429,7 +429,8 @@ fn person_history() {
             settle(&mut rt);
             let expanded = pane(&rt);
             assert_eq!(rows(&expanded, section), expected);
-            let focused = |el: &ElementInfo| el.focused && el.key.as_ref() == Some(&control);
+            let first_new = format!("{control}-{batch}");
+            let focused = |el: &ElementInfo| el.focused && el.key.as_ref() == Some(&first_new);
             assert!(expanded.iter().any(focused));
         }
         let viewport = rt.presented("people-detail-scroll").unwrap().0;
@@ -745,17 +746,18 @@ fn person_pane_more_buttons_do_not_collide_with_roster_names() {
     settle(&mut rt);
     assert!(rt.find("person-more-tasks").is_some());
     assert!(rt.find("person-more-meetings").is_some());
-    for section in ["tasks", "meetings"] {
+    for (section, batch) in [("tasks", 2), ("meetings", 4)] {
         let control = format!("people-pane-more-{section}");
+        let first_new = format!("{control}-{batch}");
         let roster_menu = format!("person-more-{section}");
         rt.update(|_, tx| tx.scroll_into_view_in("people-detail-scroll", &control));
         settle(&mut rt);
         tap(&mut rt, &control);
         settle(&mut rt);
-        assert!(focused(&rt, &control), "{control} should receive focus");
+        assert!(focused(&rt, &first_new), "{first_new} should receive focus");
         assert!(
             !focused(&rt, &roster_menu),
-            "roster menu {roster_menu} must not steal focus from {control}"
+            "roster menu {roster_menu} must not steal focus from {first_new}"
         );
     }
 }
@@ -813,4 +815,79 @@ fn person_meetings_order_is_stable_across_input_orders() {
         super::recurring_meeting(&h_initial).as_deref(),
         Some("Beta +1")
     );
+}
+
+#[test]
+fn person_pane_expand_history_keeps_focus_visible() {
+    let titles = ["Kickoff", "Review", "Planning", "Sync", "Retro"];
+    let mut rt = fixture(1320.0, 820.0);
+    rt.update(|s, _| {
+        seed(
+            s,
+            "Priya Nair",
+            "Design",
+            &titles,
+            "priya@brightside.example",
+        );
+        let tall_title = "Follow up on launch checklist ".repeat(80);
+        let third = s
+            .tasks
+            .all
+            .iter_mut()
+            .find(|task| task.title == "Share notes")
+            .expect("third open task");
+        third.title = tall_title;
+    });
+    rt.on_key = Some(ui::on_key);
+    settle(&mut rt);
+    open_priya_pane(&mut rt);
+
+    for (section, first_new_index, via_key) in [("tasks", 2, false), ("meetings", 4, true)] {
+        let control = format!("people-pane-more-{section}");
+        let first_new = format!("{control}-{first_new_index}");
+        rt.update(|_, tx| tx.scroll_into_view_in("people-detail-scroll", &control));
+        settle(&mut rt);
+        if via_key {
+            rt.update(|_, tx| tx.focus(&control, true));
+            settle(&mut rt);
+            rt.key(Key::Enter.into());
+        } else {
+            tap(&mut rt, &control);
+        }
+        settle(&mut rt);
+
+        let viewport = rt.presented("people-detail-scroll").unwrap().0;
+        let focused_el = pane(&rt)
+            .into_iter()
+            .find(|el| el.focused)
+            .expect("expanded history should keep an element focused");
+        assert_eq!(
+            focused_el.key.as_deref(),
+            Some(first_new.as_str()),
+            "{section} expansion should focus the first new row"
+        );
+        assert!(
+            focused_el.rect[1] >= viewport[1] - 0.5
+                && focused_el.rect[1] < viewport[1] + viewport[3] - 0.5,
+            "focused {section} element {:?} is outside viewport {viewport:?}",
+            focused_el.rect
+        );
+        if via_key {
+            assert!(
+                focused_el.focus_visible,
+                "keyboard expansion should keep focus visible"
+            );
+        }
+
+        rt.update(|_, tx| tx.scroll_into_view_in("people-detail-scroll", &control));
+        settle(&mut rt);
+        tap(&mut rt, &control);
+        settle(&mut rt);
+        let collapsed = pane(&rt);
+        let collapse_focus = collapsed
+            .iter()
+            .find(|el| el.focused)
+            .expect("collapsing history should keep toggle focused");
+        assert_eq!(collapse_focus.key.as_deref(), Some(control.as_str()));
+    }
 }
