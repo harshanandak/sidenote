@@ -5,12 +5,14 @@ use super::{
 use crate::ui::cards::panel;
 use crate::ui::kit::tokens::{Size, Space};
 use crate::ui::theme::{
-    accent_color, accent_is_readable, base_accent_rgb, format_hex_accent, palette_for,
-    palette_for_custom, parse_hex_accent, sidebar_palette_for, sidebar_palette_for_custom,
+    ColourToken, MIN_READABLE_ACCENT_CONTRAST, accent_color, base_accent_rgb, format_hex_accent,
+    palette_for, palette_for_overrides, parse_hex_accent, sidebar_palette_for,
+    sidebar_palette_for_overrides, text_contrast_ratio, token_rgb,
 };
 use crate::ui::widgets::{ButtonRole, button};
 use rune::{Key, KeyEvent, Mods, el};
 use sidenote::core::{DarkTheme, LightTheme, ThemeMode};
+use std::collections::BTreeMap;
 
 pub(super) const fn system_mode_label(windows: bool) -> &'static str {
     if windows {
@@ -62,7 +64,7 @@ enum Choice<T> {
     MyTheme,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Snapshot {
     theme_mode: ThemeMode,
     light_theme: LightTheme,
@@ -73,6 +75,8 @@ struct Snapshot {
     my_dark_base: Option<DarkTheme>,
     my_light_accent: Option<[u8; 3]>,
     my_dark_accent: Option<[u8; 3]>,
+    my_light_colors: BTreeMap<String, [u8; 3]>,
+    my_dark_colors: BTreeMap<String, [u8; 3]>,
 }
 
 #[derive(Default)]
@@ -84,6 +88,8 @@ pub(super) struct AppearanceUi {
     my_dark_base: Option<DarkTheme>,
     my_light_accent: Option<[u8; 3]>,
     my_dark_accent: Option<[u8; 3]>,
+    my_light_colors: BTreeMap<String, [u8; 3]>,
+    my_dark_colors: BTreeMap<String, [u8; 3]>,
     light_accent_input: TextEdit,
     dark_accent_input: TextEdit,
     accent_error: bool,
@@ -102,6 +108,8 @@ pub(super) fn load(s: &mut State) {
         my_dark_base: prefs.my_dark_base,
         my_light_accent: prefs.custom_accent,
         my_dark_accent: prefs.my_dark_accent,
+        my_light_colors: prefs.my_light_colors,
+        my_dark_colors: prefs.my_dark_colors,
     };
     s.hex.shell.appearance.loaded = true;
     s.hex.shell.appearance.undo_stack.clear();
@@ -120,6 +128,8 @@ fn snapshot(s: &State) -> Snapshot {
         my_dark_base: ui.my_dark_base,
         my_light_accent: ui.my_light_accent,
         my_dark_accent: ui.my_dark_accent,
+        my_light_colors: ui.my_light_colors.clone(),
+        my_dark_colors: ui.my_dark_colors.clone(),
     }
 }
 
@@ -140,11 +150,13 @@ fn apply_snapshot(s: &mut State, snap: Snapshot) {
     ui.my_dark_base = snap.my_dark_base;
     ui.my_light_accent = snap.my_light_accent;
     ui.my_dark_accent = snap.my_dark_accent;
+    ui.my_light_colors = snap.my_light_colors;
+    ui.my_dark_colors = snap.my_dark_colors;
     ui.accent_error = false;
     sync_accent_inputs(s);
 }
 
-fn persist_snapshot(s: &State, snap: Snapshot) -> std::io::Result<()> {
+fn persist_snapshot(s: &State, snap: &Snapshot) -> std::io::Result<()> {
     let mut prefs = UiPrefs::load(&s.store.root);
     prefs.theme_mode = snap.theme_mode;
     prefs.light_theme = Some(snap.light_theme);
@@ -155,16 +167,57 @@ fn persist_snapshot(s: &State, snap: Snapshot) -> std::io::Result<()> {
     prefs.my_dark_base = snap.my_dark_base;
     prefs.custom_accent = snap.my_light_accent;
     prefs.my_dark_accent = snap.my_dark_accent;
+    prefs.my_light_colors = snap.my_light_colors.clone();
+    prefs.my_dark_colors = snap.my_dark_colors.clone();
     UiPrefs::save_my_theme_prefs(&s.store.root, &prefs)
 }
 
-fn current_accent_rgb(s: &State, dark: bool) -> [u8; 3] {
-    let active = if dark {
-        s.dark_theme_accent
+fn current_token_rgb(s: &State, dark: bool, token: ColourToken) -> [u8; 3] {
+    let ui = &s.hex.shell.appearance;
+    let empty = BTreeMap::new();
+    let (accent, overrides) = if dark {
+        let active = ui.use_my_dark_theme && ui.my_dark_base.is_some();
+        (
+            active.then_some(ui.my_dark_accent).flatten(),
+            if active { &ui.my_dark_colors } else { &empty },
+        )
     } else {
-        s.light_theme_accent
+        let active = ui.use_my_light_theme && ui.my_light_base.is_some();
+        (
+            active.then_some(ui.my_light_accent).flatten(),
+            if active { &ui.my_light_colors } else { &empty },
+        )
     };
-    active.unwrap_or_else(|| base_accent_rgb(dark, s.light_theme, s.dark_theme))
+    let page = palette_for_overrides(dark, s.light_theme, s.dark_theme, accent, overrides);
+    let side =
+        sidebar_palette_for_overrides(dark, s.light_theme, s.dark_theme, accent, overrides, page);
+    token_rgb(token, page, side)
+}
+
+fn token_is_changed(s: &State, dark: bool, token: ColourToken) -> bool {
+    let ui = &s.hex.shell.appearance;
+    if token == ColourToken::Accent {
+        let (use_my, base, active) = if dark {
+            (ui.use_my_dark_theme, ui.my_dark_base, ui.my_dark_accent)
+        } else {
+            (ui.use_my_light_theme, ui.my_light_base, ui.my_light_accent)
+        };
+        let (Some(rgb), Some(_)) = (active, base) else {
+            return false;
+        };
+        use_my && rgb != base_accent_rgb(dark, s.light_theme, s.dark_theme)
+    } else {
+        let (use_my, base, colors) = if dark {
+            (ui.use_my_dark_theme, ui.my_dark_base, &ui.my_dark_colors)
+        } else {
+            (ui.use_my_light_theme, ui.my_light_base, &ui.my_light_colors)
+        };
+        use_my && base.is_some() && colors.contains_key(token.id())
+    }
+}
+
+fn current_accent_rgb(s: &State, dark: bool) -> [u8; 3] {
+    current_token_rgb(s, dark, ColourToken::Accent)
 }
 
 fn sync_accent_inputs(s: &mut State) {
@@ -181,7 +234,7 @@ fn commit_change(s: &mut State, next: Snapshot) -> bool {
         s.hex.shell.appearance.accent_error = false;
         return false;
     }
-    let failed = persist_snapshot(s, next).is_err();
+    let failed = persist_snapshot(s, &next).is_err();
     s.theme_choice_save_failed = failed;
     if failed {
         return false;
@@ -216,7 +269,7 @@ pub(super) fn undo(s: &mut State) -> bool {
     let Some(prev) = s.hex.shell.appearance.undo_stack.pop() else {
         return false;
     };
-    let failed = persist_snapshot(s, prev).is_err();
+    let failed = persist_snapshot(s, &prev).is_err();
     s.theme_choice_save_failed = failed;
     if failed {
         s.hex.shell.appearance.undo_stack.push(prev);
@@ -246,17 +299,35 @@ pub(super) fn mode_picker(s: &State, k: &Kit, p: Palette, system_dark: bool) -> 
                 .enumerate()
                 .map(|(index, (mode, key, label))| {
                     let dark = mode.is_dark(system_dark);
-                    let accent = if dark {
-                        s.dark_theme_accent
+                    let (accent, overrides) = if dark {
+                        (s.dark_theme_accent, &ui.my_dark_colors)
                     } else {
-                        s.light_theme_accent
+                        (s.light_theme_accent, &ui.my_light_colors)
                     };
-                    let preview = palette_for_custom(dark, s.light_theme, s.dark_theme, accent);
-                    let preview_side = sidebar_palette_for_custom(
+                    let empty = BTreeMap::new();
+                    let active_overrides = if accent.is_some()
+                        || if dark {
+                            ui.use_my_dark_theme
+                        } else {
+                            ui.use_my_light_theme
+                        } {
+                        overrides
+                    } else {
+                        &empty
+                    };
+                    let preview = palette_for_overrides(
                         dark,
                         s.light_theme,
                         s.dark_theme,
                         accent,
+                        active_overrides,
+                    );
+                    let preview_side = sidebar_palette_for_overrides(
+                        dark,
+                        s.light_theme,
+                        s.dark_theme,
+                        accent,
+                        active_overrides,
                         preview,
                     );
                     radio_tile(
@@ -358,12 +429,13 @@ fn preview_pair(
     night: DarkTheme,
     accent: Option<[u8; 3]>,
 ) -> (Palette, Palette) {
+    let empty = BTreeMap::new();
     let preview = match accent {
-        Some(rgb) => palette_for_custom(dark, light, night, Some(rgb)),
+        Some(rgb) => palette_for_overrides(dark, light, night, Some(rgb), &empty),
         None => palette_for(dark, light, night),
     };
     let side = match accent {
-        Some(rgb) => sidebar_palette_for_custom(dark, light, night, Some(rgb), preview),
+        Some(rgb) => sidebar_palette_for_overrides(dark, light, night, Some(rgb), &empty, preview),
         None => sidebar_palette_for(dark, light, night, preview),
     };
     (preview, side)
@@ -408,7 +480,9 @@ fn my_theme_section(s: &State, k: &Kit, p: Palette, showing_dark: bool, system_d
     let accent_rgb = current_accent_rgb(s, showing_dark);
     let accent_hex = format_hex_accent(accent_rgb);
     let page_preview = palette_for(showing_dark, s.light_theme, s.dark_theme);
-    let low_contrast = !accent_is_readable(accent_rgb, page_preview.bg);
+    let low_contrast =
+        text_contrast_ratio(accent_rgb, page_preview.bg) < MIN_READABLE_ACCENT_CONTRAST;
+    let accent_changed = token_is_changed(s, showing_dark, ColourToken::Accent);
     let has_my_theme = if showing_dark {
         ui.my_dark_base.is_some()
     } else {
@@ -481,7 +555,10 @@ fn my_theme_section(s: &State, k: &Kit, p: Palette, showing_dark: bool, system_d
                         .grow(1.0)
                         .min_w(Space::X0)
                         .gap(Space::X2)
-                        .child(roles::CONTROL.line("Accent colour", p.ink))
+                        .child(
+                            roles::CONTROL
+                                .line(format!("{} colour", ColourToken::Accent.label()), p.ink),
+                        )
                         .child(roles::SMALL.wrap(
                             "Changes show straight away. Ctrl+Z takes back the last one.",
                             p.soft,
@@ -497,9 +574,12 @@ fn my_theme_section(s: &State, k: &Kit, p: Palette, showing_dark: bool, system_d
                             button("Apply", "my-theme-accent-apply", ButtonRole::Secondary, p)
                                 .on_press(move |s: &mut State| apply_accent_input(s, system_dark)),
                         )
-                        .children(has_my_theme.then(|| {
-                            button("Reset", "my-theme-reset", ButtonRole::Ghost, p)
-                                .on_press(move |s: &mut State| reset_accent(s, system_dark))
+                        .children((has_my_theme || accent_changed).then(|| {
+                            button("Reset", "my-theme-reset", ButtonRole::Ghost, p).on_press(
+                                move |s: &mut State| {
+                                    reset_all_colours(s, s.theme_mode.is_dark(system_dark));
+                                },
+                            )
                         })),
                 ),
         )
@@ -714,32 +794,89 @@ fn customise_current(s: &mut State, system_dark: bool) {
         let base = next.dark_theme;
         next.my_dark_base = Some(base);
         next.my_dark_accent = Some(base_accent_rgb(true, next.light_theme, base));
+        next.my_dark_colors.clear();
         next.use_my_dark_theme = true;
     } else {
         let base = next.light_theme;
         next.my_light_base = Some(base);
         next.my_light_accent = Some(base_accent_rgb(false, base, next.dark_theme));
+        next.my_light_colors.clear();
         next.use_my_light_theme = true;
     }
     commit_change(s, next);
 }
 
-fn edit_accent(s: &mut State, dark: bool, rgb: [u8; 3]) -> bool {
+fn set_token_colour(s: &mut State, dark: bool, token: ColourToken, rgb: [u8; 3]) -> bool {
     let mut next = snapshot(s);
     if dark {
         if !next.use_my_dark_theme || next.my_dark_base.is_none() {
             next.my_dark_base = Some(next.dark_theme);
             next.use_my_dark_theme = true;
         }
-        next.my_dark_accent = Some(rgb);
+        if token == ColourToken::Accent {
+            next.my_dark_accent = Some(rgb);
+        } else {
+            next.my_dark_colors.insert(token.id().into(), rgb);
+        }
     } else {
         if !next.use_my_light_theme || next.my_light_base.is_none() {
             next.my_light_base = Some(next.light_theme);
             next.use_my_light_theme = true;
         }
-        next.my_light_accent = Some(rgb);
+        if token == ColourToken::Accent {
+            next.my_light_accent = Some(rgb);
+        } else {
+            next.my_light_colors.insert(token.id().into(), rgb);
+        }
     }
     commit_change(s, next)
+}
+
+#[cfg(test)]
+fn reset_token_colour(s: &mut State, dark: bool, token: ColourToken) -> bool {
+    let mut next = snapshot(s);
+    if dark {
+        let Some(base) = next.my_dark_base else {
+            return false;
+        };
+        if token == ColourToken::Accent {
+            next.my_dark_accent = Some(base_accent_rgb(true, next.light_theme, base));
+        } else {
+            next.my_dark_colors.remove(token.id());
+        }
+    } else {
+        let Some(base) = next.my_light_base else {
+            return false;
+        };
+        if token == ColourToken::Accent {
+            next.my_light_accent = Some(base_accent_rgb(false, base, next.dark_theme));
+        } else {
+            next.my_light_colors.remove(token.id());
+        }
+    }
+    commit_change(s, next)
+}
+
+fn reset_all_colours(s: &mut State, dark: bool) -> bool {
+    let mut next = snapshot(s);
+    if dark {
+        let Some(base) = next.my_dark_base else {
+            return false;
+        };
+        next.my_dark_accent = Some(base_accent_rgb(true, next.light_theme, base));
+        next.my_dark_colors.clear();
+    } else {
+        let Some(base) = next.my_light_base else {
+            return false;
+        };
+        next.my_light_accent = Some(base_accent_rgb(false, base, next.dark_theme));
+        next.my_light_colors.clear();
+    }
+    commit_change(s, next)
+}
+
+fn edit_accent(s: &mut State, dark: bool, rgb: [u8; 3]) -> bool {
+    set_token_colour(s, dark, ColourToken::Accent, rgb)
 }
 
 fn apply_accent_input(s: &mut State, system_dark: bool) {
@@ -757,21 +894,10 @@ fn apply_accent_input(s: &mut State, system_dark: bool) {
     edit_accent(s, dark, rgb);
 }
 
+#[cfg(test)]
 fn reset_accent(s: &mut State, system_dark: bool) {
     let dark = s.theme_mode.is_dark(system_dark);
-    let mut next = snapshot(s);
-    if dark {
-        let Some(base) = next.my_dark_base else {
-            return;
-        };
-        next.my_dark_accent = Some(base_accent_rgb(true, next.light_theme, base));
-    } else {
-        let Some(base) = next.my_light_base else {
-            return;
-        };
-        next.my_light_accent = Some(base_accent_rgb(false, base, next.dark_theme));
-    }
-    commit_change(s, next);
+    reset_token_colour(s, dark, ColourToken::Accent);
 }
 
 fn mode_preview(
@@ -1062,7 +1188,76 @@ mod tests {
     #[test]
     fn contrast_check_flags_low_contrast_accent_and_clears_for_readable_accent() {
         let page = palette_for(false, LightTheme::Olive, DarkTheme::OliveCharcoal);
-        assert!(!accent_is_readable([250, 250, 240], page.bg));
-        assert!(accent_is_readable([40, 60, 20], page.bg));
+        assert!(text_contrast_ratio([250, 250, 240], page.bg) < MIN_READABLE_ACCENT_CONTRAST);
+        assert!(text_contrast_ratio([40, 60, 20], page.bg) >= MIN_READABLE_ACCENT_CONTRAST);
+    }
+
+    #[test]
+    fn token_set_reset_one_reset_all_undo_and_restart_keep_light_and_dark_apart() {
+        let (dir, mut s) = test_state();
+        s.theme_mode = ThemeMode::Light;
+        s.light_theme = LightTheme::Olive;
+        s.dark_theme = DarkTheme::OliveCharcoal;
+
+        assert!(!token_is_changed(&s, false, ColourToken::Bg));
+        assert!(!token_is_changed(&s, false, ColourToken::Accent));
+
+        let light_bg = [240, 236, 224];
+        let dark_bg = [20, 24, 18];
+        let light_accent = [30, 80, 120];
+        assert!(set_token_colour(&mut s, false, ColourToken::Bg, light_bg));
+        assert!(s.hex.shell.appearance.use_my_light_theme);
+        assert_eq!(
+            s.hex.shell.appearance.my_light_base,
+            Some(LightTheme::Olive)
+        );
+        assert!(token_is_changed(&s, false, ColourToken::Bg));
+        assert!(!token_is_changed(&s, true, ColourToken::Bg));
+        assert_eq!(current_token_rgb(&s, false, ColourToken::Bg), light_bg);
+
+        assert!(set_token_colour(
+            &mut s,
+            false,
+            ColourToken::Accent,
+            light_accent
+        ));
+        assert!(set_token_colour(&mut s, true, ColourToken::Bg, dark_bg));
+        assert_eq!(current_token_rgb(&s, false, ColourToken::Bg), light_bg);
+        assert_eq!(current_token_rgb(&s, true, ColourToken::Bg), dark_bg);
+        assert!(token_is_changed(&s, false, ColourToken::Accent));
+
+        let mut reloaded = State::new_in(
+            Some(sidenote::core::StateStore::new(dir.path().to_path_buf())),
+            false,
+        );
+        load(&mut reloaded);
+        assert_eq!(
+            current_token_rgb(&reloaded, false, ColourToken::Bg),
+            light_bg
+        );
+        assert_eq!(
+            current_token_rgb(&reloaded, false, ColourToken::Accent),
+            light_accent
+        );
+        assert_eq!(current_token_rgb(&reloaded, true, ColourToken::Bg), dark_bg);
+
+        assert!(reset_token_colour(&mut s, false, ColourToken::Bg));
+        assert!(!token_is_changed(&s, false, ColourToken::Bg));
+        assert!(token_is_changed(&s, false, ColourToken::Accent));
+        assert!(token_is_changed(&s, true, ColourToken::Bg));
+
+        assert!(undo(&mut s));
+        assert!(token_is_changed(&s, false, ColourToken::Bg));
+        assert_eq!(current_token_rgb(&s, false, ColourToken::Bg), light_bg);
+
+        assert!(reset_all_colours(&mut s, false));
+        assert!(!token_is_changed(&s, false, ColourToken::Bg));
+        assert!(!token_is_changed(&s, false, ColourToken::Accent));
+        assert!(token_is_changed(&s, true, ColourToken::Bg));
+        assert_eq!(current_token_rgb(&s, true, ColourToken::Bg), dark_bg);
+
+        assert!(undo(&mut s));
+        assert!(token_is_changed(&s, false, ColourToken::Bg));
+        assert!(token_is_changed(&s, false, ColourToken::Accent));
     }
 }

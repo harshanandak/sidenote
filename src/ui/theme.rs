@@ -772,6 +772,151 @@ fn component_sidebar_palette(sidebar: SurfaceTokens, page: Palette) -> Palette {
 
 pub const MIN_READABLE_ACCENT_CONTRAST: f32 = 4.5;
 
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ColourGroup {
+    Page,
+    Text,
+    Accent,
+    Sidebar,
+    Status,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ColourToken {
+    Bg,
+    Card,
+    Raised,
+    Chip,
+    Sel,
+    Line,
+    Ink,
+    Body,
+    Soft,
+    Faint,
+    Accent,
+    ButtonInk,
+    Link,
+    SideBg,
+    SideInk,
+    SideSoft,
+    SideSel,
+    Ok,
+    Warn,
+    Danger,
+}
+
+const TOKEN_INFO: [(ColourToken, &str, &str); 20] = [
+    (ColourToken::Bg, "page_bg", "Background"),
+    (ColourToken::Card, "page_card", "Cards"),
+    (ColourToken::Raised, "page_raised", "Menus and panels"),
+    (ColourToken::Chip, "page_chip", "Buttons and tags"),
+    (ColourToken::Sel, "page_sel", "Selected row"),
+    (ColourToken::Line, "page_line", "Lines"),
+    (ColourToken::Ink, "text_ink", "Headings"),
+    (ColourToken::Body, "text_body", "Note text"),
+    (ColourToken::Soft, "text_soft", "Secondary"),
+    (ColourToken::Faint, "text_faint", "Faint"),
+    (ColourToken::Accent, "accent", "Accent"),
+    (ColourToken::ButtonInk, "accent_ink", "Text on accent"),
+    (ColourToken::Link, "link", "Links"),
+    (ColourToken::SideBg, "side_bg", "Background"),
+    (ColourToken::SideInk, "side_ink", "Text"),
+    (ColourToken::SideSoft, "side_soft", "Secondary"),
+    (ColourToken::SideSel, "side_sel", "Selected row"),
+    (ColourToken::Ok, "ok", "Done"),
+    (ColourToken::Warn, "warn", "Warning"),
+    (ColourToken::Danger, "danger", "Error"),
+];
+
+impl ColourToken {
+    #[cfg(test)]
+    pub const ALL: [Self; 20] = [
+        Self::Bg,
+        Self::Card,
+        Self::Raised,
+        Self::Chip,
+        Self::Sel,
+        Self::Line,
+        Self::Ink,
+        Self::Body,
+        Self::Soft,
+        Self::Faint,
+        Self::Accent,
+        Self::ButtonInk,
+        Self::Link,
+        Self::SideBg,
+        Self::SideInk,
+        Self::SideSoft,
+        Self::SideSel,
+        Self::Ok,
+        Self::Warn,
+        Self::Danger,
+    ];
+
+    pub fn id(self) -> &'static str {
+        TOKEN_INFO
+            .iter()
+            .find(|(t, _, _)| *t == self)
+            .map(|(_, id, _)| *id)
+            .expect("every ColourToken has an id")
+    }
+
+    pub fn label(self) -> &'static str {
+        TOKEN_INFO
+            .iter()
+            .find(|(t, _, _)| *t == self)
+            .map(|(_, _, label)| *label)
+            .expect("every ColourToken has a label")
+    }
+
+    #[cfg(test)]
+    pub fn picker_name(self) -> &'static str {
+        match self {
+            Self::Bg => "bg",
+            Self::Card => "card",
+            Self::Raised => "raised",
+            Self::Chip => "chip",
+            Self::Sel => "sel",
+            Self::Line => "line",
+            Self::Ink => "ink",
+            Self::Body => "body",
+            Self::Soft => "soft",
+            Self::Faint => "faint",
+            Self::Accent => "accent",
+            Self::ButtonInk => "button_ink",
+            Self::Link => "link",
+            Self::SideBg => "side.bg",
+            Self::SideInk => "side.ink",
+            Self::SideSoft => "side.soft",
+            Self::SideSel => "side.sel",
+            Self::Ok => "ok",
+            Self::Warn => "warn",
+            Self::Danger => "danger",
+        }
+    }
+
+    #[cfg(test)]
+    pub fn group(self) -> ColourGroup {
+        match self {
+            Self::Bg | Self::Card | Self::Raised | Self::Chip | Self::Sel | Self::Line => {
+                ColourGroup::Page
+            }
+            Self::Ink | Self::Body | Self::Soft | Self::Faint => ColourGroup::Text,
+            Self::Accent | Self::ButtonInk | Self::Link => ColourGroup::Accent,
+            Self::SideBg | Self::SideInk | Self::SideSoft | Self::SideSel => ColourGroup::Sidebar,
+            Self::Ok | Self::Warn | Self::Danger => ColourGroup::Status,
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<Self> {
+        TOKEN_INFO
+            .iter()
+            .find(|(_, key, _)| *key == id)
+            .map(|(t, _, _)| *t)
+    }
+}
+
 pub fn accent_color(rgb: [u8; 3]) -> Color {
     let linear = |channel| rune::color::srgb_decode(f32::from(channel) / 255.0);
     Color {
@@ -779,6 +924,35 @@ pub fn accent_color(rgb: [u8; 3]) -> Color {
         g: linear(rgb[1]),
         b: linear(rgb[2]),
         a: 1.0,
+    }
+}
+
+pub fn color_to_rgb(color: Color) -> [u8; 3] {
+    let byte =
+        |channel: f32| (rune::color::srgb_encode(channel).clamp(0.0, 1.0) * 255.0).round() as u8;
+    [byte(color.r), byte(color.g), byte(color.b)]
+}
+
+fn mix(a: Color, b: Color, t: f32) -> Color {
+    let t = t.clamp(0.0, 1.0);
+    let inv = 1.0 - t;
+    Color {
+        r: a.r * inv + b.r * t,
+        g: a.g * inv + b.g * t,
+        b: a.b * inv + b.b * t,
+        a: 1.0,
+    }
+}
+
+fn with_alpha(color: Color, a: f32) -> Color {
+    Color { a, ..color }
+}
+
+fn readable_ink_for(fill: Color) -> Color {
+    if contrast_ratio(Color::BLACK, fill) >= contrast_ratio(Color::WHITE, fill) {
+        Color::BLACK
+    } else {
+        Color::WHITE
     }
 }
 
@@ -790,15 +964,208 @@ pub fn contrast_ratio(a: Color, b: Color) -> f32 {
     (hi + 0.05) / (lo + 0.05)
 }
 
+pub fn text_contrast_ratio(rgb: [u8; 3], page_bg: Color) -> f32 {
+    contrast_ratio(accent_color(rgb), page_bg)
+}
+
 pub fn accent_is_readable(rgb: [u8; 3], page_bg: Color) -> bool {
-    contrast_ratio(accent_color(rgb), page_bg) >= MIN_READABLE_ACCENT_CONTRAST
+    text_contrast_ratio(rgb, page_bg) >= MIN_READABLE_ACCENT_CONTRAST
 }
 
 pub fn base_accent_rgb(dark: bool, light_theme: LightTheme, dark_theme: DarkTheme) -> [u8; 3] {
-    let color = palette_for(dark, light_theme, dark_theme).accent;
-    let byte =
-        |channel: f32| (rune::color::srgb_encode(channel).clamp(0.0, 1.0) * 255.0).round() as u8;
-    [byte(color.r), byte(color.g), byte(color.b)]
+    color_to_rgb(palette_for(dark, light_theme, dark_theme).accent)
+}
+
+pub fn token_rgb(token: ColourToken, page: Palette, sidebar: Palette) -> [u8; 3] {
+    let color = match token {
+        ColourToken::Bg => page.bg,
+        ColourToken::Card => page.card,
+        ColourToken::Raised => page.raised,
+        ColourToken::Chip => page.chip,
+        ColourToken::Sel => page.sel,
+        ColourToken::Line => page.line,
+        ColourToken::Ink => page.ink,
+        ColourToken::Body => page.body,
+        ColourToken::Soft => page.soft,
+        ColourToken::Faint => page.faint,
+        ColourToken::Accent => page.accent,
+        ColourToken::ButtonInk => page.button_ink,
+        ColourToken::Link => page.link.unwrap_or(page.ink),
+        ColourToken::SideBg => sidebar.side,
+        ColourToken::SideInk => sidebar.ink,
+        ColourToken::SideSoft => sidebar.soft,
+        ColourToken::SideSel => sidebar.sel,
+        ColourToken::Ok => page.ok,
+        ColourToken::Warn => page.warn,
+        ColourToken::Danger => page.danger,
+    };
+    color_to_rgb(color)
+}
+
+fn apply_colour_overrides(
+    tokens: &mut MeaningTokens,
+    accent: Option<[u8; 3]>,
+    overrides: &std::collections::BTreeMap<String, [u8; 3]>,
+) {
+    let has_known = overrides
+        .keys()
+        .any(|id| ColourToken::from_id(id).is_some());
+    if accent.is_none() && !has_known {
+        return;
+    }
+    let old_surface = tokens.surface;
+    let old_floating = tokens.floating_surface;
+    let old_segment_on = tokens.segment_on;
+    let old_quiet_fill = tokens.page.quiet_fill;
+    let old_page_inset = tokens.page_inset;
+    let old_border_subtle = tokens.page.border_subtle;
+    let old_border_strong = tokens.border_strong;
+    let old_field_line = tokens.field_line;
+    let old_shadow = tokens.shadow;
+    let old_scrim = tokens.scrim;
+    let color_for = |token: ColourToken| overrides.get(token.id()).copied().map(accent_color);
+
+    if let Some(c) = color_for(ColourToken::Bg) {
+        tokens.page.fill = c;
+    }
+    if let Some(c) = color_for(ColourToken::Card) {
+        tokens.surface = c;
+        if old_floating == old_surface {
+            tokens.floating_surface = c;
+        }
+        if old_segment_on == old_surface {
+            tokens.segment_on = c;
+        }
+    }
+    if let Some(c) = color_for(ColourToken::Raised) {
+        tokens.floating_surface = c;
+    }
+    if let Some(c) = color_for(ColourToken::Chip) {
+        tokens.page.quiet_fill = c;
+        if old_page_inset == old_quiet_fill {
+            tokens.page_inset = c;
+        }
+    }
+    if let Some(c) = color_for(ColourToken::Sel) {
+        tokens.page.selected_fill = c;
+    }
+    if let Some(c) = color_for(ColourToken::Line) {
+        tokens.page.border_subtle = c;
+        let strong = if old_border_strong == old_border_subtle {
+            c
+        } else {
+            mix(c, tokens.page.text.primary, 0.14)
+        };
+        tokens.border_strong = strong;
+        if old_field_line == old_border_strong {
+            tokens.field_line = strong;
+        }
+    }
+    if let Some(c) = color_for(ColourToken::Ink) {
+        tokens.page.text.primary = c;
+        if old_shadow.r > 0.0 || old_shadow.g > 0.0 || old_shadow.b > 0.0 {
+            tokens.shadow = with_alpha(c, old_shadow.a);
+        }
+        if old_scrim.r > 0.0 || old_scrim.g > 0.0 || old_scrim.b > 0.0 {
+            tokens.scrim = with_alpha(c, old_scrim.a);
+        }
+    }
+    if let Some(c) = color_for(ColourToken::Body) {
+        tokens.page.text.body = c;
+    }
+    if let Some(c) = color_for(ColourToken::Soft) {
+        tokens.page.text.secondary = c;
+        tokens.mark = mix(c, tokens.page.fill, 0.45);
+    }
+    if let Some(c) = color_for(ColourToken::Faint) {
+        tokens.page.text.tertiary = c;
+    }
+    if let Some(rgb) = accent {
+        let c = accent_color(rgb);
+        let ink = readable_ink_for(c);
+        tokens.page.focus_ring = c;
+        tokens.sidebar.focus_ring = c;
+        tokens.page.link = tokens.page.link.map(|_| c);
+        tokens.accent_solid = c;
+        tokens.accent_on = ink;
+        tokens.switch_track = c;
+        tokens.switch_knob = ink;
+        let (hover, pressed) = if ink == Color::BLACK {
+            (
+                with_alpha(Color::BLACK, 0.08),
+                with_alpha(Color::BLACK, 0.16),
+            )
+        } else {
+            (
+                with_alpha(Color::WHITE, 0.08),
+                with_alpha(Color::WHITE, 0.14),
+            )
+        };
+        tokens.accent_hover_overlay = hover;
+        tokens.accent_pressed_overlay = pressed;
+    }
+    if let Some(c) = color_for(ColourToken::ButtonInk) {
+        tokens.accent_on = c;
+        tokens.switch_knob = c;
+    }
+    if let Some(c) = color_for(ColourToken::Link) {
+        tokens.page.link = Some(c);
+    }
+    if let Some(c) = color_for(ColourToken::SideBg) {
+        tokens.sidebar.fill = c;
+        tokens.sidebar.quiet_fill = mix(c, tokens.sidebar.text.primary, 0.08);
+        tokens.sidebar.border_subtle = mix(c, tokens.sidebar.text.primary, 0.12);
+    }
+    if let Some(c) = color_for(ColourToken::SideInk) {
+        tokens.sidebar.text.primary = c;
+        tokens.sidebar.text.body = mix(c, tokens.sidebar.fill, 0.12);
+    }
+    if let Some(c) = color_for(ColourToken::SideSoft) {
+        tokens.sidebar.text.secondary = c;
+        tokens.sidebar.text.tertiary = mix(c, tokens.sidebar.fill, 0.22);
+    }
+    if let Some(c) = color_for(ColourToken::SideSel) {
+        tokens.sidebar.selected_fill = c;
+    }
+    if let Some(c) = color_for(ColourToken::Ok) {
+        tokens.positive = c;
+        tokens.positive_fill = mix(tokens.page.fill, c, 0.14);
+    }
+    if let Some(c) = color_for(ColourToken::Warn) {
+        tokens.page.warning = c;
+        tokens.sidebar.warning = c;
+        tokens.warning_fill = mix(tokens.page.fill, c, 0.14);
+    }
+    if let Some(c) = color_for(ColourToken::Danger) {
+        tokens.page.danger = c;
+        tokens.sidebar.danger = c;
+        tokens.danger_outline = mix(tokens.page.fill, c, 0.28);
+    }
+}
+
+pub fn palette_for_overrides(
+    dark: bool,
+    light_theme: LightTheme,
+    dark_theme: DarkTheme,
+    custom_accent: Option<[u8; 3]>,
+    overrides: &std::collections::BTreeMap<String, [u8; 3]>,
+) -> Palette {
+    let mut tokens = tokens_for(dark, light_theme, dark_theme);
+    apply_colour_overrides(&mut tokens, custom_accent, overrides);
+    component_palette(&tokens)
+}
+
+pub fn sidebar_palette_for_overrides(
+    dark: bool,
+    light_theme: LightTheme,
+    dark_theme: DarkTheme,
+    custom_accent: Option<[u8; 3]>,
+    overrides: &std::collections::BTreeMap<String, [u8; 3]>,
+    page: Palette,
+) -> Palette {
+    let mut tokens = tokens_for(dark, light_theme, dark_theme);
+    apply_colour_overrides(&mut tokens, custom_accent, overrides);
+    component_sidebar_palette(tokens.sidebar, page)
 }
 
 pub fn apply_accent(palette: Palette, rgb: [u8; 3]) -> Palette {
@@ -1196,6 +1563,140 @@ mod tests {
         assert_eq!(format_hex_accent(sage_accent), "#4a6320");
         assert!(!accent_is_readable([245, 245, 235], builtin.bg));
         assert!(accent_is_readable([40, 60, 20], builtin.bg));
+    }
+
+    #[test]
+    fn twenty_colour_tokens_have_unique_ids_and_groups() {
+        use super::{ColourGroup, ColourToken};
+        use std::collections::BTreeSet;
+
+        assert_eq!(ColourToken::ALL.len(), 20);
+        let ids: BTreeSet<&str> = ColourToken::ALL.iter().map(|t| t.id()).collect();
+        assert_eq!(ids.len(), 20);
+        for token in ColourToken::ALL {
+            assert_eq!(ColourToken::from_id(token.id()), Some(token));
+            assert!(!token.label().is_empty());
+            assert!(!token.picker_name().is_empty());
+        }
+        assert_eq!(ColourToken::from_id("unknown"), None);
+        let count = |group| {
+            ColourToken::ALL
+                .iter()
+                .filter(|t| t.group() == group)
+                .count()
+        };
+        assert_eq!(count(ColourGroup::Page), 6);
+        assert_eq!(count(ColourGroup::Text), 4);
+        assert_eq!(count(ColourGroup::Accent), 3);
+        assert_eq!(count(ColourGroup::Sidebar), 4);
+        assert_eq!(count(ColourGroup::Status), 3);
+    }
+
+    #[test]
+    fn empty_overrides_leave_every_builtin_palette_byte_for_byte_unchanged() {
+        use super::{
+            palette_epoch, palette_for, palette_for_overrides, sidebar_palette_for,
+            sidebar_palette_for_overrides,
+        };
+        use sidenote::core::{DarkTheme, LightTheme};
+        use std::collections::BTreeMap;
+
+        let empty = BTreeMap::new();
+        for light in [
+            LightTheme::Olive,
+            LightTheme::OliveSoft,
+            LightTheme::Sage,
+            LightTheme::Lime,
+            LightTheme::Rose,
+        ] {
+            let base = palette_for(false, light, DarkTheme::OliveCharcoal);
+            let same = palette_for_overrides(false, light, DarkTheme::OliveCharcoal, None, &empty);
+            assert_eq!(palette_epoch(&base), palette_epoch(&same), "{light:?}");
+            let base_side = sidebar_palette_for(false, light, DarkTheme::OliveCharcoal, base);
+            let same_side = sidebar_palette_for_overrides(
+                false,
+                light,
+                DarkTheme::OliveCharcoal,
+                None,
+                &empty,
+                same,
+            );
+            assert_eq!(
+                palette_epoch(&base_side),
+                palette_epoch(&same_side),
+                "{light:?} sidebar"
+            );
+        }
+        for dark in [
+            DarkTheme::OliveCharcoal,
+            DarkTheme::OliveLayers,
+            DarkTheme::Charcoal,
+            DarkTheme::Lime,
+            DarkTheme::Rose,
+        ] {
+            let base = palette_for(true, LightTheme::Olive, dark);
+            let same = palette_for_overrides(true, LightTheme::Olive, dark, None, &empty);
+            assert_eq!(palette_epoch(&base), palette_epoch(&same), "{dark:?}");
+            let base_side = sidebar_palette_for(true, LightTheme::Olive, dark, base);
+            let same_side =
+                sidebar_palette_for_overrides(true, LightTheme::Olive, dark, None, &empty, same);
+            assert_eq!(
+                palette_epoch(&base_side),
+                palette_epoch(&same_side),
+                "{dark:?} sidebar"
+            );
+        }
+    }
+
+    #[test]
+    fn derived_colours_follow_their_token_and_ignore_unrelated_changes() {
+        use super::{
+            ColourToken, accent_color, palette_for, palette_for_overrides, sidebar_palette_for,
+            sidebar_palette_for_overrides,
+        };
+        use sidenote::core::{DarkTheme, LightTheme};
+        use std::collections::BTreeMap;
+
+        let base = palette_for(false, LightTheme::Olive, DarkTheme::OliveCharcoal);
+        let base_side =
+            sidebar_palette_for(false, LightTheme::Olive, DarkTheme::OliveCharcoal, base);
+
+        let mut ok_override = BTreeMap::new();
+        ok_override.insert(ColourToken::Ok.id().into(), [20, 140, 180]);
+        let changed = palette_for_overrides(
+            false,
+            LightTheme::Olive,
+            DarkTheme::OliveCharcoal,
+            None,
+            &ok_override,
+        );
+        assert_eq!(changed.ok, accent_color([20, 140, 180]));
+        assert_ne!(changed.okbg, base.okbg);
+        assert_eq!(changed.warnbg, base.warnbg);
+        assert_eq!(changed.danger_border, base.danger_border);
+        assert_eq!(changed.mark, base.mark);
+
+        let mut side_override = BTreeMap::new();
+        side_override.insert(ColourToken::SideBg.id().into(), [40, 50, 70]);
+        let side_page = palette_for_overrides(
+            false,
+            LightTheme::Olive,
+            DarkTheme::OliveCharcoal,
+            None,
+            &side_override,
+        );
+        let side_changed = sidebar_palette_for_overrides(
+            false,
+            LightTheme::Olive,
+            DarkTheme::OliveCharcoal,
+            None,
+            &side_override,
+            side_page,
+        );
+        assert_eq!(side_changed.side, accent_color([40, 50, 70]));
+        assert_ne!(side_changed.chip, base_side.chip);
+        assert_ne!(side_changed.line, base_side.line);
+        assert_eq!(side_changed.okbg, base.okbg);
     }
 }
 
