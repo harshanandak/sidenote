@@ -385,6 +385,18 @@ fn type_in_question(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     let typing = matches!(&e.key, Key::Text(t) if t != " ") && !((e.mods.cmd || e.mods.ctrl) && (cfg!(target_os = "macos") || !e.mods.alt)); // Space presses the focused row.
     if typing { s.ask_settings.scope_open = false; s.question.key(e, None); keep_question_focus(s, tx); } typing }
 
+fn focus_in_ask(s: &State, tx: &Tx) -> bool {
+    s.question.focused
+        || tx.focused().is_some_and(|key| {
+            matches!(
+                key,
+                "ask-endpoint-settings" | "ask-options" | "ask-send" | "ask-stop"
+            ) || matches!(key, "meeting-pause" | "meeting-resume")
+                || key.starts_with("ask-options-")
+                || key.starts_with("ask-model-picker-")
+        })
+}
+
 pub(super) fn focus_open(s: &mut State, tx: &mut Tx) -> bool {
     if (s.runner_open || s.ask_settings.scope_open)
         && no_agent(s, s.asks.contains_key(&s.ask_key()))
@@ -397,15 +409,7 @@ pub(super) fn focus_open(s: &mut State, tx: &mut Tx) -> bool {
         s.ask_settings.scope_open = false;
         tx.focus(no_agent_focus_key(s), true);
     }
-    let open = s.question.focused
-        || tx.focused().is_some_and(|key| {
-            matches!(
-                key,
-                "ask-endpoint-settings" | "ask-options" | "ask-send" | "ask-stop"
-            ) || matches!(key, "meeting-pause" | "meeting-resume")
-                || key.starts_with("ask-options-")
-                || key.starts_with("ask-model-picker-")
-        });
+    let open = focus_in_ask(s, tx);
     if s.ask_settings.scope_open && !open {
         s.ask_settings.scope_open = false;
         keep_question_focus(s, tx);
@@ -1004,11 +1008,7 @@ fn mount_ask_menu(
     } else {
         Transition::opacity().springs(pair::SNAP)
     };
-    let return_to = if key == "ask-prompts" {
-        "ask-input"
-    } else {
-        OPTIONS_KEY
-    };
+    let return_to = OPTIONS_KEY;
     let preferred: f32 = if key == PICKER_KEY || key == OPTIONS_KEY {
         240.0
     } else {
@@ -1646,10 +1646,12 @@ fn options_button(s: &State, p: Palette) -> El {
     let scope = scope_text(s);
     let model = picker_label(s);
     let toggle = |s: &mut State, tx: &mut Tx| {
-        let settings = &mut s.ask_settings;
-        settings.scope_open = !settings.scope_open;
-        settings.options_section = None;
-        if settings.scope_open {
+        s.ask_settings.scope_open = !s.ask_settings.scope_open;
+        s.ask_settings.options_section = None;
+        if s.ask_settings.scope_open {
+            if !focus_in_ask(s, tx) {
+                tx.focus(OPTIONS_KEY, tx.by_keys());
+            }
             tx.focus_when_shown(first_options_focus_key(s), tx.by_keys());
         }
     };
@@ -2732,6 +2734,7 @@ fn overlay_at(
         pill.border(1.0, p.warn)
     } else {
         pill.focus_within_ring(1.5, -1.5, p.accent)
+            .focus_within_flat()
     };
     let field = field
         .children(lead)

@@ -1115,7 +1115,8 @@ fn slash_menu_first_vs_later_filter_escape_backspace_enter_and_no_match() {
             }
             assert!(rt.find("ask-slash-0").is_some());
             let first_label = element(&rt, "ask-slash-0").label.unwrap();
-            press(&mut rt, Key::Enter);
+            rt.key(Key::Enter.into());
+            rt.frame(0.0);
             assert!(rt.find("ask-slash-menu").is_none());
             assert_eq!(rt.state.question.text, "");
             assert_eq!(

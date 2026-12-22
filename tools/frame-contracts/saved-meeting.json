@@ -1,7 +1,7 @@
 {
   "version": 1,
   "scene_summary_sha256": "1e7acb605a272f3046c34f381cc7ccd6a98028787d6dcfbf4cb4d79ea0176aa1",
-  "focused_ask_wrap": {"1320": [262, 714, 648, 90], "390": [12, 674, 366, 90]},
+  "focused_ask_wrap": {"1320": [266, 752, 640, 48], "390": [16, 712, 358, 48]},
   "provenance": "The Saved Meeting frames supply the desktop and stacked layouts. The approved Ask frame resolution uses a 20-point dock inset on both. Scroll and rail offsets are app-specific. Nested bounds are layout-only. The scene test checks visibility. Open-answer geometry is unspecified.",
   "cases": [
     {
