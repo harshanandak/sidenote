@@ -1,6 +1,8 @@
 //! Matches short spoken English answers against offered choices without reading the clock, filesystem, or network.
 //! Adding another language means supplying its own phrase, filler, ordinal, negator, and month tables to the same matcher.
 
+use std::ops::Range;
+
 use chrono::{Datelike, Duration, NaiveDate, Weekday};
 
 use crate::core::tasks::{next_week, parse_due};
@@ -53,78 +55,102 @@ pub fn match_answer(input: &str, choices: &[&str], today: NaiveDate) -> MatchRes
     if input.len() > MAX_INPUT_BYTES {
         return MatchResult::NoMatch;
     }
-    let tokens = tokenize(input);
+    let owned = tokenize(input);
+    let tokens: Vec<&str> = owned.iter().map(String::as_str).collect();
     if tokens.is_empty() {
         return MatchResult::NoMatch;
     }
-    let refs: Vec<&str> = tokens.iter().map(String::as_str).collect();
-    let has_negator = refs.iter().any(|t| in_pipe_list(STRONG_NEGATORS, t));
-    let actions = collect_actions(&refs, has_negator);
-    if has_negator && actions.is_empty() {
-        return MatchResult::NoMatch;
-    }
-    if !has_negator {
-        let picks = match_choices(&refs, choices);
-        if !picks.is_empty() {
-            return finalize(
-                picks.into_iter().map(Answer::Choice).collect(),
-                actions.contains(&Action::No),
-            );
+    let mut used: Vec<bool> = tokens.iter().map(|t| in_list(FILLER_WORDS, t)).collect();
+    if tokens.iter().any(|t| in_list(STRONG_NEGATORS, t)) {
+        let not_now = find_spans(&tokens, &["not", "now"]);
+        if not_now.is_empty() {
+            return MatchResult::NoMatch;
         }
-        let dates = collect_dates(&refs, today);
-        if !dates.is_empty() {
-            return finalize(
-                dates.into_iter().map(Answer::Date).collect(),
-                actions.contains(&Action::No),
-            );
+        for s in not_now {
+            used[s].fill(true);
+        }
+        return finish(vec![Answer::Action(Action::Skip)], &used);
+    }
+
+    let dates = collect_dates(&tokens, today);
+    let date_spans: Vec<Range<usize>> = dates.iter().map(|(_, s)| s.clone()).collect();
+    let (actions, action_spans) = collect_actions(&tokens, &date_spans);
+    let positions = match_positions(&tokens, choices.len());
+    for s in action_spans
+        .iter()
+        .chain(&date_spans)
+        .chain(positions.iter().map(|(_, s)| s))
+    {
+        used[s.clone()].fill(true);
+    }
+
+    let query_idx: Vec<usize> = (0..tokens.len())
+        .filter(|&i| {
+            !in_list(FILLER_WORDS, tokens[i]) && !action_spans.iter().any(|s| s.contains(&i))
+        })
+        .collect();
+    let query_words: Vec<&str> = query_idx.iter().map(|&i| tokens[i]).collect();
+    let named = match_choices_by_name(&query_words, choices);
+    if !named.is_empty() {
+        for i in query_idx {
+            used[i] = true;
         }
     }
-    finalize(actions.into_iter().map(Answer::Action).collect(), false)
+
+    let mut candidates = Vec::new();
+    let mut push = |a: Answer| {
+        if !candidates.contains(&a) {
+            candidates.push(a);
+        }
+    };
+    let has_target = !named.is_empty() || !positions.is_empty() || !dates.is_empty();
+    if !has_target || actions.as_slice() != [Action::Yes] {
+        for a in actions {
+            push(Answer::Action(a));
+        }
+    }
+    for idx in &named {
+        push(Answer::Choice(*idx));
+    }
+    for (idx, _) in positions {
+        push(Answer::Choice(idx));
+    }
+    if named.is_empty() {
+        for (date, _) in dates {
+            push(Answer::Date(date));
+        }
+    }
+    finish(candidates, &used)
 }
 
-fn finalize(mut candidates: Vec<Answer>, mixed_with_no: bool) -> MatchResult {
-    if mixed_with_no && !candidates.is_empty() {
-        let mut mixed = vec![Answer::Action(Action::No)];
-        mixed.extend(candidates);
-        return MatchResult::Unsure { candidates: mixed };
-    }
+fn finish(mut candidates: Vec<Answer>, used: &[bool]) -> MatchResult {
+    let leftover = used.iter().any(|u| !*u);
     match candidates.len() {
         0 => MatchResult::NoMatch,
-        1 => MatchResult::Matched(candidates.remove(0)),
+        1 if !leftover => MatchResult::Matched(candidates.remove(0)),
         _ => MatchResult::Unsure { candidates },
     }
 }
 
-fn in_pipe_list(list: &str, token: &str) -> bool {
+fn in_list(list: &str, token: &str) -> bool {
     list.split('|').any(|entry| entry == token)
 }
 
-fn month_after_day<'a>(tokens: &[&'a str], i: usize) -> Option<(&'a str, usize)> {
-    let next = tokens.get(i + 1)?;
-    if in_pipe_list(MONTHS, next) {
-        Some((next, 2))
-    } else if *next == "of" {
-        tokens
-            .get(i + 2)
-            .filter(|m| in_pipe_list(MONTHS, m))
-            .map(|m| (*m, 3))
-    } else {
-        None
+fn find_spans(tokens: &[&str], needle: &[&str]) -> Vec<Range<usize>> {
+    if needle.is_empty() || needle.len() > tokens.len() {
+        return Vec::new();
     }
-}
-
-fn parse_day_month(day: u32, month: &str, today: NaiveDate) -> Option<NaiveDate> {
-    parse_due(
-        &format!("{day} {}", if month == "sept" { "sep" } else { month }),
-        today,
-    )
+    (0..=tokens.len() - needle.len())
+        .filter(|&i| &tokens[i..i + needle.len()] == needle)
+        .map(|i| i..i + needle.len())
+        .collect()
 }
 
 fn tokenize(input: &str) -> Vec<String> {
     input
         .split(|ch: char| !ch.is_alphanumeric() && !matches!(ch, '\'' | '\u{2018}' | '\u{2019}'))
         .filter_map(|raw| {
-            let normalized: String = raw
+            let s: String = raw
                 .chars()
                 .map(|c| {
                     if matches!(c, '\u{2018}' | '\u{2019}') {
@@ -135,157 +161,158 @@ fn tokenize(input: &str) -> Vec<String> {
                 })
                 .flat_map(char::to_lowercase)
                 .collect();
-            let trimmed = normalized.trim_matches('\'');
-            (!trimmed.is_empty()).then(|| trimmed.to_string())
+            let t = s.trim_matches('\'');
+            (!t.is_empty()).then(|| t.to_string())
         })
         .collect()
 }
 
-fn collect_actions(tokens: &[&str], has_negator: bool) -> Vec<Action> {
-    if has_negator {
-        return contains_subslice(tokens, &["not", "now"])
-            .then_some(Action::Skip)
-            .into_iter()
-            .collect();
-    }
-    [
+fn collect_actions(
+    tokens: &[&str],
+    date_spans: &[Range<usize>],
+) -> (Vec<Action>, Vec<Range<usize>>) {
+    let (mut actions, mut spans) = (Vec::new(), Vec::new());
+    for (action, phrases) in [
         (Action::Yes, YES_PHRASES),
         (Action::No, NO_PHRASES),
         (Action::Skip, SKIP_PHRASES),
         (Action::Undo, UNDO_PHRASES),
-    ]
-    .into_iter()
-    .filter(|(_, phrases)| {
-        phrases.split('|').any(|p| {
-            let parts: Vec<&str> = p.split(' ').collect();
-            contains_subslice(tokens, &parts)
-        })
-    })
-    .map(|(action, _)| action)
-    .collect()
+    ] {
+        for phrase in phrases.split('|') {
+            let parts: Vec<&str> = phrase.split(' ').collect();
+            for span in find_spans(tokens, &parts) {
+                let inside_date = date_spans
+                    .iter()
+                    .any(|d| d.start <= span.start && span.end <= d.end);
+                if !inside_date {
+                    if !actions.contains(&action) {
+                        actions.push(action);
+                    }
+                    spans.push(span);
+                }
+            }
+        }
+    }
+    (actions, spans)
 }
 
-fn match_choices(tokens: &[&str], choices: &[&str]) -> Vec<usize> {
-    if choices.is_empty() {
+fn match_choices_by_name(query: &[&str], choices: &[&str]) -> Vec<usize> {
+    if query.is_empty() || choices.is_empty() {
         return Vec::new();
     }
-    let positions = match_positions(tokens, choices.len());
-    let utt_content = content_words(tokens);
-    let (mut best_score, mut best) = (None::<(bool, usize, usize)>, Vec::new());
+    let (mut exact, mut partial) = (Vec::new(), Vec::new());
     for (idx, choice) in choices.iter().enumerate() {
         let owned = tokenize(choice);
         let words: Vec<&str> = owned.iter().map(String::as_str).collect();
         if words.is_empty() {
             continue;
         }
-        let content = content_words(&words);
+        let content: Vec<&str> = words
+            .iter()
+            .copied()
+            .filter(|w| !in_list(FILLER_WORDS, w))
+            .collect();
         let keys = if content.is_empty() { &words } else { &content };
-        let exact = utt_content == keys || contains_subslice(tokens, &words);
-        let matched = keys.iter().filter(|w| tokens.contains(w)).count();
-        if matched == 0 && !exact {
-            continue;
-        }
-        let score = (exact, matched, matched * 100 / keys.len());
-        match best_score {
-            Some(prev) if score < prev => {}
-            Some(prev) if score == prev => best.push(idx),
-            _ => (best_score, best) = (Some(score), vec![idx]),
+        if query.iter().all(|w| keys.contains(w)) {
+            if keys.len() == query.len() && keys.iter().all(|w| query.contains(w)) {
+                exact.push(idx);
+            } else {
+                partial.push(idx);
+            }
         }
     }
-    if best.is_empty() {
-        return positions;
-    }
-    if best_score.is_some_and(|(exact, _, _)| !exact) {
-        for pos in positions.into_iter().filter(|p| !best.contains(p)) {
-            best.push(pos);
-        }
-    }
-    best.sort_unstable();
-    best
+    if !exact.is_empty() { exact } else { partial }
 }
 
-fn match_positions(tokens: &[&str], len: usize) -> Vec<usize> {
+fn match_positions(tokens: &[&str], len: usize) -> Vec<(usize, Range<usize>)> {
     let mut out = Vec::new();
     for (i, token) in tokens.iter().enumerate() {
-        let candidate = if *token == "last" {
-            Some(len - 1)
+        let hit = if *token == "last" && len > 0 {
+            Some((len - 1, i..i + 1))
         } else if let Some(idx) = ORDINAL_WORDS.iter().position(|w| w == token) {
-            Some(idx)
+            Some((idx, i..i + 1))
         } else if let Some(n) = parse_ordinal_number(token) {
-            n.checked_sub(1)
+            n.checked_sub(1).map(|idx| (idx, i..i + 1))
         } else if i > 0 && POSITION_MARKERS.contains(&tokens[i - 1]) {
             NUMBER_WORDS
                 .iter()
                 .position(|w| w == token)
                 .or_else(|| token.parse::<usize>().ok().and_then(|n| n.checked_sub(1)))
+                .map(|idx| (idx, i - 1..i + 1))
         } else {
             None
         };
-        if let Some(idx) = candidate
+        if let Some((idx, span)) = hit
             && idx < len
-            && !out.contains(&idx)
         {
-            out.push(idx);
+            out.push((idx, span));
         }
     }
     out
 }
 
-fn content_words<'a>(tokens: &[&'a str]) -> Vec<&'a str> {
-    tokens
-        .iter()
-        .copied()
-        .filter(|w| !in_pipe_list(FILLER_WORDS, w))
-        .collect()
-}
-
-fn contains_subslice(haystack: &[&str], needle: &[&str]) -> bool {
-    !needle.is_empty() && haystack.windows(needle.len()).any(|w| w == needle)
-}
-
-fn collect_dates(tokens: &[&str], today: NaiveDate) -> Vec<NaiveDate> {
+fn collect_dates(tokens: &[&str], today: NaiveDate) -> Vec<(NaiveDate, Range<usize>)> {
     if let Some(d) = parse_due(&tokens.join(" "), today) {
-        return vec![d];
+        return vec![(d, 0..tokens.len())];
     }
-    let mut dates = Vec::new();
-    let mut push = |d: Option<NaiveDate>| {
-        if let Some(date) = d
-            && !dates.contains(&date)
-        {
-            dates.push(date);
-        }
-    };
+    let mut out = Vec::new();
     let mut i = 0;
     while i < tokens.len() {
         let t = tokens[i];
-        if t == "next"
+        let hit = if t == "next"
             && let Some(day) = tokens.get(i + 1).and_then(|w| w.parse::<Weekday>().ok())
         {
-            let offset = i64::from(day.num_days_from_monday());
-            push(Some(next_week(today) + Duration::days(offset)));
-            i += 2;
+            let off = i64::from(day.num_days_from_monday());
+            (Some(next_week(today) + Duration::days(off)), 2)
         } else if let Some(day) = parse_day_token(t)
-            && let Some((month, step)) = month_after_day(tokens, i)
+            && let Some((m, step)) = month_after_day(tokens, i)
         {
-            push(parse_day_month(day, month, today));
-            i += step;
-        } else if let Some(day) = in_pipe_list(MONTHS, t)
+            (parse_day_month(day, m, today), step)
+        } else if let Some(day) = in_list(MONTHS, t)
             .then(|| tokens.get(i + 1).and_then(|w| parse_day_token(w)))
             .flatten()
         {
-            push(parse_day_month(day, t, today));
-            i += 2;
+            (parse_day_month(day, t, today), 2)
         } else if t == "today" || t == "tomorrow" || t.parse::<Weekday>().is_ok() {
-            push(parse_due(t, today));
-            i += 1;
-        } else {
-            if let Some(day) = parse_ordinal_number(t).filter(|n| (1..=31).contains(n)) {
-                push(next_day_of_month(day as u32, today));
+            (parse_due(t, today), 1)
+        } else if let Some(day) = parse_ordinal_number(t).filter(|n| (1..=31).contains(n)) {
+            let pos_ctx = tokens
+                .get(i + 1)
+                .is_some_and(|w| matches!(*w, "one" | "option" | "choice" | "item"))
+                || (i > 0 && POSITION_MARKERS.contains(&tokens[i - 1]));
+            if pos_ctx {
+                (None, 1)
+            } else {
+                (next_day_of_month(day as u32, today), 1)
             }
-            i += 1;
+        } else {
+            (None, 1)
+        };
+        if let Some(d) = hit.0 {
+            out.push((d, i..i + hit.1));
         }
+        i += hit.1;
     }
-    dates
+    out
+}
+
+fn month_after_day<'a>(tokens: &[&'a str], i: usize) -> Option<(&'a str, usize)> {
+    let next = tokens.get(i + 1)?;
+    if in_list(MONTHS, next) {
+        Some((next, 2))
+    } else if *next == "of" {
+        tokens
+            .get(i + 2)
+            .filter(|m| in_list(MONTHS, m))
+            .map(|m| (*m, 3))
+    } else {
+        None
+    }
+}
+
+fn parse_day_month(day: u32, month: &str, today: NaiveDate) -> Option<NaiveDate> {
+    let m = if month == "sept" { "sep" } else { month };
+    parse_due(&format!("{day} {m}"), today)
 }
 
 fn parse_day_token(token: &str) -> Option<u32> {
@@ -381,11 +408,19 @@ mod tests {
             MatchResult::Matched(Answer::Choice(0))
         );
         assert_eq!(
+            match_answer("yes, the Friday one", &choices, today),
+            MatchResult::Matched(Answer::Choice(0))
+        );
+        assert_eq!(
             match_answer("Monday", &choices, today),
             MatchResult::Matched(Answer::Choice(1))
         );
         assert_eq!(
             match_answer("the second one", &choices, today),
+            MatchResult::Matched(Answer::Choice(1))
+        );
+        assert_eq!(
+            match_answer("the 2nd one", &choices, today),
             MatchResult::Matched(Answer::Choice(1))
         );
         assert_eq!(
@@ -399,6 +434,41 @@ mod tests {
         assert_eq!(
             match_answer("option 9", &choices, today),
             MatchResult::NoMatch
+        );
+    }
+
+    #[test]
+    fn rejects_ambiguous_extra_words_and_conflicting_commands() {
+        let today = d(2026, 11, 4);
+        let release = ["Friday release", "Monday release"];
+        let calls = ["Friday call", "Friday call with the whole team"];
+        let cases: &[(&str, &[&str])] = &[
+            ("no idea", &[]),
+            ("no problem", &[]),
+            ("I have no preference", &[]),
+            ("right, let me think", &[]),
+            ("ok wait", &[]),
+            ("next week", &[]),
+            ("skip the Friday one", &release),
+            ("drop Friday", &release),
+            ("delete the second one", &release),
+            ("undo Friday", &release),
+            ("anything but Friday", &release),
+            ("other than Friday", &release),
+            ("the Friday one", &calls),
+            ("Friday release or Monday", &release),
+            ("the 2nd", &release),
+        ];
+        for (phrase, choices) in cases {
+            let res = match_answer(phrase, choices, today);
+            assert!(
+                !matches!(res, MatchResult::Matched(_)),
+                "phrase={phrase} unexpectedly matched {res:?}"
+            );
+        }
+        assert_eq!(
+            match_answer("Friday call", &calls, today),
+            MatchResult::Matched(Answer::Choice(0))
         );
     }
 
