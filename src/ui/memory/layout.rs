@@ -305,7 +305,7 @@ pub(super) fn toolbar(
             "Accepted",
             "Kept",
             kept_count,
-            m.tab == Tab::Accepted,
+            matches!(m.tab, Tab::Accepted | Tab::All),
         ),
     ];
     let segments =
@@ -350,18 +350,21 @@ pub(super) fn toolbar(
         .role("tablist")
         .label("Memory sections")
         .focus_group();
+    let divider = el().w(Space::X1).h(Space::X16).fill(p.line).a11y_hidden();
     let row2 = row()
         .w_full()
         .flex_wrap()
         .gap(Space::X8)
         .items_center()
         .child(seg)
+        .children((!narrow).then_some(divider))
+        .child(ledger::person_pill(s, k, p, layer))
+        .child(landing::chips(s, k, p, layer))
         .children(s.memory.diary_claim_only.then(|| {
             button("Saved claims from Diary ×", "memory-clear-diary", false, p)
                 .label("Clear Saved claims from Diary")
                 .on_press(State::clear_diary_claim_scope)
         }));
-    let _ = (k, layer, narrow);
     col().w_full().child(row2)
 }
 
@@ -569,9 +572,8 @@ mod tests {
         };
         let assert_count = |rt: &Runtime<State>, filter: &str, count: usize| {
             let visible = match filter {
-                "Pending" => "To review",
-                "Review" => "Conflicts",
-                "Accepted" => "Saved",
+                "Pending" => "To close",
+                "Accepted" => "Kept",
                 _ => filter,
             };
             let label = format!("{visible} {count}");
@@ -584,8 +586,8 @@ mod tests {
                 "Missing {label}"
             );
         };
-        let check_view = |rt: &mut Runtime<State>, filter: &str, ids: &[&str]| {
-            assert_count(rt, filter, ids.len());
+        let check_view = |rt: &mut Runtime<State>, filter: &str, count: usize, ids: &[&str]| {
+            assert_count(rt, filter, count);
             press(rt, &format!("memory-view-{filter}"));
             assert_eq!(rt.state.memory.shown_ids(), ids, "{filter} rows");
         };
@@ -594,16 +596,17 @@ mod tests {
         press(&mut rt, "view-memory");
         wait_for_refresh(&mut rt);
         assert!(rt.state.on_memory());
-        check_view(&mut rt, "Pending", &["sample"]);
-        check_view(&mut rt, "Review", &["conflict"]);
-        check_view(&mut rt, "Accepted", &["saved"]);
-        check_view(&mut rt, "All", &["conflict", "sample", "saved"]);
+        check_view(&mut rt, "Pending", 2, &["conflict", "sample"]);
+        check_view(&mut rt, "Accepted", 1, &["saved"]);
+        rt.update(|s, _| s.set_memory_view(Tab::All));
+        settle(&mut rt);
+        assert_eq!(rt.state.memory.shown_ids(), ["conflict", "sample", "saved"]);
 
         assert!(rt.find("memory-layout-List").is_some());
         press(&mut rt, "memory-layout-List");
         press(&mut rt, "memory-collapse-Decision");
         assert_eq!(rt.state.memory.shown_ids(), ["conflict", "sample"]);
-        assert_count(&rt, "All", 3);
+        assert_count(&rt, "Pending", 2);
         assert_count(&rt, "Accepted", 1);
         press(&mut rt, "memory-collapse-Decision");
         rt.update(|s, _| s.set_memory_layout(LayoutChoice::Auto));

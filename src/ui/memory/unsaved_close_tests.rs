@@ -191,7 +191,7 @@ fn legacy_edit_link_preserves_active_claim_draft_when_refused() {
     seed_memory(root.path(), &file);
 
     let mut rt = open_memory_fixture(root.path());
-    press_button(&mut rt, "memory-view-All");
+    press_button(&mut rt, "memory-view-Accepted");
     assert!(rt.find("memory-legacy-edit-claim-b").is_some());
 
     click_key(&mut rt, "mrow-claim-a");
